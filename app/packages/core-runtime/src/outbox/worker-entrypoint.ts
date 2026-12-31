@@ -50,6 +50,14 @@ export {
   defineReadResourcePermission,
 } from '../reads/definition.ts';
 export { OperationContextUnavailable } from '../operations/operation-context-unavailable.ts';
+// Owner code that runs in the host asks the database for the time, as it does behind an API.
+export {
+  TrustedClock,
+  trustedNow,
+  trustedNowAtEarliest,
+  trustedNowAtLatest,
+  withTrustedClock,
+} from '../operations/transaction-time.ts';
 // Owner Actions run in the worker host's own marked transactions, so their declared evidence calls (DEPLOYMENT.md,
 // demo divergence) need the same guard module the worker's ActionRuntime marks with.
 export { declaredEvidenceCallInsideTransaction } from '../db/transaction-io-guard.ts';

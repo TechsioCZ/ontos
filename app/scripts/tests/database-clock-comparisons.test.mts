@@ -54,9 +54,9 @@ const REVIEWED = {
   'the answer says whether it covers the named time; neither is refused': [
     'commerce_market_catalog.read_market_eligibility_snapshot',
   ],
-  'the approval Action sends its trusted now': [
+  'the approval Action sends its trusted now': ['commerce_customer_context.revalidate_purchase_approval'],
+  'the approval Action sends the stored time the Order was confirmed at': [
     'commerce_customer_context.consume_purchase_approval',
-    'commerce_customer_context.revalidate_purchase_approval',
   ],
   'the caller names the time to read at; the clock is stated in the answer': [
     'commerce_market_catalog.read_current_market_catalog',

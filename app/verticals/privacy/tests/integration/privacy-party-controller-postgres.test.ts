@@ -95,7 +95,7 @@ import { ProcessingActivityAuthoritativeCoverageSchema } from '../../shared/doma
 import { responsibilityAssignmentsRead } from '../../src/api/responsibility-assignments.read.ts';
 import { legalBasisAssignmentsRead } from '../../src/api/legal-basis-assignments.read.ts';
 import { processingActivitiesRead } from '../../src/api/processing-activities.read.ts';
-import { standInDatabaseClock } from '../support/trusted-clock.ts';
+import { standInDatabaseClock, withDatabaseClockOnTestClock } from '../support/trusted-clock.ts';
 
 const appRoot = new URL('../../../../', import.meta.url).pathname;
 
@@ -1056,7 +1056,7 @@ const proveControllerArrangement = Effect.fn('ControllerOwnerTest.proveArrangeme
           })
           .pipe(Effect.provideContext(context))).items,
       ).toEqual(beforeBases.items);
-    }).pipe(Effect.provideContext(yield* Layer.build(TestClock.layer())));
+    }).pipe(withDatabaseClockOnTestClock, Effect.provideContext(yield* Layer.build(TestClock.layer())));
     if (canonical !== undefined) {
       const after = yield* executePartyDetailWithAuthorization(
         { partyRef: canonical.partyRef },

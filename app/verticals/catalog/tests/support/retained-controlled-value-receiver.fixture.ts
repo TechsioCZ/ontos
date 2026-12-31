@@ -19,6 +19,7 @@ import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { createCatalogDeniedAccess } from './live-access-authority.ts';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { deriveActualCatalogCompositionSnapshot } from './actual-catalog-composition.fixture.ts';
+import { standInDatabaseClock } from './trusted-clock.ts';
 import { NodeChildProcessSpawner, NodeCrypto, NodeHttpServer, NodeRuntime, NodeServices } from '@effect/platform-node';
 import { eq } from 'drizzle-orm';
 import { Config, ConfigProvider, Context, DateTime, Effect, Layer, Match, Option, Redacted, Schema } from 'effect';
@@ -859,7 +860,7 @@ if (process.argv.includes('--serve-retained-controlled')) {
   NodeRuntime.runMain(
     Effect.scoped(
       Effect.gen(function* serveWithTestServices() {
-        const context = yield* Layer.build(retainedControlledValueTestServices);
+        const context = yield* Layer.build(Layer.merge(retainedControlledValueTestServices, standInDatabaseClock));
         return yield* serveReceiver.pipe(Effect.provideContext(context));
       }),
     ),

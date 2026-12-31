@@ -40,6 +40,7 @@ import { catalogSelectionCurrentBasisForScope } from '../../src/persistence/cata
 import { categoryPersistenceForScope } from '../../src/persistence/category-persistence.ts';
 import { axisFreeCombinationKey } from '../../src/persistence/variant-current-basis.ts';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
+import { withTrustedClock } from '@app/core-runtime/testing/reads';
 
 const FIXTURE_DATABASE_IDENTITY_ENROLLMENT = defineDatabaseIdentityEnrollment([]);
 
@@ -474,7 +475,7 @@ export const bootstrapInternalC14CatalogPricingReadiness = Effect.fn('InternalC1
             return yield* unavailable('Expected the actual current human and active Tenant');
           }
           yield* requireOwnership;
-          return yield* storeReadiness(scoped, scope, facts);
+          return yield* storeReadiness(scoped, scope, facts).pipe(withTrustedClock(transaction));
         }),
       )
       .pipe(Effect.mapError(unavailable));

@@ -173,19 +173,24 @@ const currentForSameSubject = (
   );
 };
 
-const guardedClock = (initial: string) => {
+/**
+ * The database clock of one Read, refused once it runs backwards. Purchases ask it side by side and their answers may
+ * arrive in any order, so an instant is held only against those already known when it was asked for.
+ */
+export const guardedClock = (initial: string) => {
   let latest = initial;
   return () =>
     Effect.gen(function* monotonicObservation() {
+      const known = latest;
       const asked = yield* Effect.option(trustedNow);
       if (Option.isNone(asked)) {
         return yield* Effect.fail(unavailable);
       }
       const now = DateTime.formatIso(asked.value);
-      if (now < latest) {
+      if (now < known) {
         return yield* Effect.fail(unavailable);
       }
-      latest = now;
+      latest = now < latest ? latest : now;
       return now;
     });
 };

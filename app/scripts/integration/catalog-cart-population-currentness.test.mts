@@ -46,6 +46,7 @@ import { initializePopulationAuthorityAction } from '../../verticals/commerce-ca
 import { CartOwnerAuthorizationOverlayLive } from '../../verticals/commerce-cart/src/policies/cart-owner-authorization-overlay-live.ts';
 import { cartPopulationService } from '../../verticals/commerce-cart/src/services/cart-population.service.ts';
 import { commerceCartRegistration } from '../../verticals/commerce-cart/vertical.registration.ts';
+import { standInDatabaseClock } from '../../verticals/catalog/tests/support/trusted-clock.ts';
 
 /*
  * #1804 (C04): can Cart's population move between Catalog's observation and its material commit?
@@ -668,7 +669,7 @@ const cartPopulationCurrentnessScenario = Effect.gen(function* cartPopulationCur
   yield* Ref.set(pageSize, Option.none());
 });
 
-it.layer(nativeServices, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(nativeServices, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'holds a Cart Action until a material Variant change commits, though the Cart service alone is not held',
     () => cartPopulationCurrentnessScenario,

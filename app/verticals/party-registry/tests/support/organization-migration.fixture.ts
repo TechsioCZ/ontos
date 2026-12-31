@@ -30,6 +30,7 @@ import {
 import type { PartyTransaction } from '../../src/db/types.ts';
 import { readCounterpartyOrganizationIcoFacts } from '../../src/services/counterparty-organization-ico-facts.service.ts';
 import { legacyIcoAssertionRevision } from '../../src/services/legacy-ico-authority.service.ts';
+import { withTrustedClock } from '@app/core-runtime/testing/reads';
 
 const SeedSchema = Schema.Struct({
   originalInput: Schema.Union([
@@ -353,7 +354,7 @@ export const seedOrganizationMigrationFixture = Effect.fn('PartyOrganizationMigr
           }),
           legacyAssertionRevision: legacyIcoAssertionRevision(legacy),
         };
-      }),
+      }).pipe(withTrustedClock(transaction)),
     );
   },
 );

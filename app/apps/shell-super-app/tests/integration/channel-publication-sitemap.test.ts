@@ -46,6 +46,7 @@ import {
 } from '../../../../verticals/channel-publication/tests/support/acceptance-world.fixture.ts';
 import { operatorOwners } from '../../../../verticals/channel-publication/tests/support/operator-owners.fixture.ts';
 import { registryOwnersOver } from '../../../../verticals/channel-publication/tests/support/registry-owners.fixture.ts';
+import { standInDatabaseClock } from '../../../../verticals/channel-publication/tests/support/trusted-clock.ts';
 
 /*
  * #2385. REAL: the Storefront Registry, Assortment, Market Catalog, Catalog and Storefront API processes with their own
@@ -361,10 +362,16 @@ const heldAcrossDisable = Effect.fn('Sitemap.heldAcrossDisable')(function* heldA
   return { release };
 });
 
-it.layer(Layer.mergeAll(accessAdminTemplateLayer, Layer.merge(NodeServices.layer, acceptanceServices)), {
-  excludeTestServices: true,
-  timeout: '300 seconds',
-})('#2385: Registry, Storefront API and Channel Publication', (suite) => {
+it.layer(
+  Layer.mergeAll(
+    accessAdminTemplateLayer,
+    Layer.mergeAll(NodeServices.layer, acceptanceServices, standInDatabaseClock),
+  ),
+  {
+    excludeTestServices: true,
+    timeout: '300 seconds',
+  },
+)('#2385: Registry, Storefront API and Channel Publication', (suite) => {
   suite.effect(
     'lists a reserved Product URL whose translation the Storefront API returns',
     () =>

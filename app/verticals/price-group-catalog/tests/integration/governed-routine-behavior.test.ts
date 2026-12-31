@@ -26,6 +26,7 @@ import {
 import { priceGroupCatalogRelations } from '../../src/database/schema.ts';
 import { handleRetirePriceGroup, retirePriceGroupAction } from '../../src/actions/retire-price-group.action.ts';
 import { priceGroupCatalogPersistenceFromRoutineInvoker } from '../../src/persistence/price-group-catalog-persistence.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 // Both tenants are generated per run so concurrent runs against the same database cannot delete
 // each other's rows: every invocation-identity constraint in this schema is UNIQUE(tenant_id, ...),
@@ -837,7 +838,7 @@ it.live('executes the tenant-only Price Group lifecycle through the six governed
             recordDataAccess: collector.recordDataAccess,
             scope,
             services: priceGroupCatalogPersistenceFromRoutineInvoker(invoker, scope),
-          });
+          }).pipe(withStandInDatabaseClock);
         });
       });
       const actionDbRetirement = yield* Effect.scoped(

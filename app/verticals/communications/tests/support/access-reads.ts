@@ -22,6 +22,7 @@ import { SourceScopeVisibility } from '../../src/domain/access/source-visibility
 import { SourceScopeVisibilityUnavailable } from '../../src/domain/access/source-visibility-errors.ts';
 import type { SourceVisibility, SourceVisibilityQuery } from '../../src/domain/access/source-visibility.ts';
 import { communicationsRegistration } from '../../vertical.registration.ts';
+import { withDatabaseClockOnTestClock } from './trusted-clock.ts';
 
 /**
  * TEST-ONLY wiring of the public history Reads through Core's REAL Read lifecycle (scripted access gate, scope installation,
@@ -166,23 +167,27 @@ export const accessReads = Effect.fn('CommunicationsAccessTest.reads')(function*
     scope,
   });
   const transport = { correlationId: scope.correlationId };
+  // READ_TIME is Core's Operation time. The history judges what waits on the clock its rows were written on.
   return {
     /** The detail of ONE message (by its intent); a request-level answer for it would be a defect of the Read. */
     detail: (input: { readonly intentId: string }) =>
-      harness.runtime
-        .runRead({ input, principal, registration: messageHistoryDetailRead, transport })
-        .pipe(
-          Effect.flatMap((found) =>
-            'message' in found ? Effect.succeed(found) : Effect.die('a message detail answered a request-level row'),
-          ),
+      harness.runtime.runRead({ input, principal, registration: messageHistoryDetailRead, transport }).pipe(
+        withDatabaseClockOnTestClock,
+        Effect.flatMap((found) =>
+          'message' in found ? Effect.succeed(found) : Effect.die('a message detail answered a request-level row'),
         ),
+      ),
     harness,
     list: (input: typeof MessageHistoryListRequestSchema.Encoded = {}) =>
-      harness.runtime.runRead({ input, principal, registration: messageHistoryListRead, transport }),
+      harness.runtime
+        .runRead({ input, principal, registration: messageHistoryListRead, transport })
+        .pipe(withDatabaseClockOnTestClock),
     ownerStatements: () => statements.count,
     /** The detail of a request-level decision that has no message (by its request), or of whatever the input names. */
     requestDetail: (input: MessageHistoryDetailRequest) =>
-      harness.runtime.runRead({ input, principal, registration: messageHistoryDetailRead, transport }),
+      harness.runtime
+        .runRead({ input, principal, registration: messageHistoryDetailRead, transport })
+        .pipe(withDatabaseClockOnTestClock),
     /** The Tenant administrator's list of Template Revisions of the exact scope of the principal. */
     templateRevisions: (input: typeof TemplateRevisionListRequestSchema.Encoded = {}) =>
       harness.runtime.runRead({ input, principal, registration: templateRevisionListRead, transport }),

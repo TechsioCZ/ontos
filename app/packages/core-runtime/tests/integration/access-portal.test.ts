@@ -42,7 +42,7 @@ import { installOperationalScope } from '../../src/db/scoped-transaction.ts';
 import type { CoreDatabaseExecutor } from '../../src/db/types.ts';
 import { defineTenantModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
 import type { OperationalScope } from '../../src/operations/context.ts';
-import { withTrustedClock } from '../../src/operations/transaction-time.ts';
+import { DatabaseClock, withTrustedClock } from '../../src/operations/transaction-time.ts';
 import { insertTenantStatement } from '../support/access-scenarios/database.ts';
 import { acquireScenarioDatabase, projectionScenarioLayer } from '../support/access-scenarios/template.ts';
 import { makeTestDatabaseFromClient, makeTestPgClient } from '../support/database.ts';
@@ -302,6 +302,7 @@ const runAt = (instant: Date) => {
           monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
           sleep: (duration) => clock.sleep(duration),
         }),
+        Effect.provideService(DatabaseClock, () => Effect.succeed(DateTime.fromDateUnsafe(instant))),
       ),
     );
 };
@@ -313,7 +314,8 @@ const nativeServices = projectionScenarioLayer().pipe(
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto)),
 );
 
-it.layer(nativeServices, { concurrent: true })('portal access written by Core', (suite) => {
+// A grant starts on the database clock, so what follows it reads the real clock too.
+it.layer(nativeServices, { concurrent: true, excludeTestServices: true })('portal access written by Core', (suite) => {
   suite.effect('gives a granted customer its portal role, ends it with the grant, and grants it afresh later', () =>
     withTenant((tenant) =>
       Effect.gen(function* grantsAndRevokes() {

@@ -86,6 +86,7 @@ import {
   inventoryOwnerAcceptanceBindingCorrectionFixture,
 } from '../support/inventory-owner-acceptance-binding-correction.ts';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
+import { withTrustedClock } from '@app/core-runtime/testing/reads';
 
 const FIXTURE_DATABASE_IDENTITY_ENROLLMENT = defineDatabaseIdentityEnrollment([]);
 
@@ -734,7 +735,7 @@ const bindingCorrectionProductionAcceptanceScenario = Effect.gen(function* bindi
         ),
         services,
       });
-    }),
+    }).pipe(withTrustedClock(transaction)),
   );
 
   const failed = yield* Effect.flip(runInjectedFailure);

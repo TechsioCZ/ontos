@@ -2,7 +2,7 @@ import { NodeCrypto } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
 import { ContextAccess, ReadRuntime, toContextPermissionAccessKey } from '@app/core-runtime';
 import { makeGovernedReadHttpHandler } from '@app/core-runtime/http/governed-read';
-import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
+import { DatabaseClock, makeReadTestHarness } from '@app/core-runtime/testing/reads';
 import { makeGovernedReadProblems } from '@app/shared-contracts/server/effect-bff-runtime';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
 import { HttpApiBuilder, HttpRouter, HttpServer } from '@modern-js/bff-effect/effect-edge';
@@ -82,7 +82,7 @@ import {
 } from '../unit/tax-evaluation-fixtures.ts';
 import { occurrenceInput, purchaseBindingInput } from '../unit/tax-domain-fixtures.ts';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
-import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
+import { askTestClock, withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const FIXTURE_DATABASE_IDENTITY_ENROLLMENT = defineDatabaseIdentityEnrollment([]);
 
@@ -238,7 +238,8 @@ const evaluationHttp = Effect.fn('TaxEvaluationTest.evaluationHttp')(function* e
     ),
     (ownedServer) => Effect.promise(() => ownedServer.dispose()).pipe(Effect.orDie),
   );
-  const requestContext = Context.make(ReadRuntime, harness.runtime);
+  // The harness states a fixed Operation time; the owner's database clock is the one its rows were written on.
+  const requestContext = Context.make(ReadRuntime, harness.runtime).pipe(Context.add(DatabaseClock, askTestClock));
   const wireRequests: unknown[] = [];
   const statuses: number[] = [];
   const routerFetch: typeof fetch = (url, init) => {

@@ -2,7 +2,7 @@ import {
   PricingPurchaseContextVerificationRequestSchema,
   PricingPurchaseContextVerificationResponseSchema,
 } from '@app/commerce-customer-context/api/pricing-purchase-context-verification';
-import { OperationContextUnavailable } from '@app/core-runtime';
+import { OperationContextUnavailable, TrustedClock } from '@app/core-runtime';
 import type { OperationalScope, ReadOwnerTransaction } from '@app/core-runtime';
 import {
   CurrentPricingAlternativesResponseSchema,
@@ -16,7 +16,7 @@ import { PricingSourceEvidenceVerifiedPresentSchema } from '@app/pricing-contrac
 import { PricingLineSchema } from '@app/pricing-contracts/pricing-decision';
 import type { PricingLine } from '@app/pricing-contracts/pricing-decision';
 import { NodeCrypto } from '@effect/platform-node';
-import { DateTime, Deferred, Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { DateTime, Deferred, Effect, Exit, Fiber, Layer, Option, Redacted, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { assert, expect, it } from 'effect-rstest';
@@ -48,6 +48,7 @@ import { currentPricingAlternativesRequirements } from '../../src/integrations/p
 import {
   makeCurrentPricingAlternativesEvaluator,
   evaluateCurrentPricingAlternatives,
+  guardedClock,
   prepareCurrentPricingAlternatives,
 } from '../../src/services/current-pricing-alternatives.service.ts';
 import {
@@ -996,6 +997,8 @@ const sixAlternatives = Effect.fn('Pricing.testConcurrentAlternatives')(function
   expect(events).toEqual(['started', 'waiting', 'failed', 'cancelled', 'drained']);
 });
 
+const clockSecond = (second: number) => DateTime.makeUnsafe(`2026-01-01T00:00:0${second}.000Z`);
+
 it.layer(services)('Current Pricing alternatives', (suite) => {
   suite.effect('prepares six alternatives before publishing three at a time and drains one SQL lane on failure', () =>
     withModuleOperationExecution(execution, sixAlternatives()).pipe(withStandInDatabaseClock),
@@ -1370,6 +1373,21 @@ it.layer(services)('Current Pricing alternatives', (suite) => {
       }),
     ).pipe(...owner.services, withStandInDatabaseClock);
   });
+
+  suite.effect('accepts clock answers that arrive out of order and refuses a clock that runs backwards', () =>
+    Effect.gen(function* clockAnswers() {
+      const readClock = guardedClock(DateTime.formatIso(clockSecond(0)));
+      const readAt = (answer: Effect.Effect<DateTime.Utc>) =>
+        readClock().pipe(Effect.provideService(TrustedClock, answer), Effect.map(DateTime.makeUnsafe));
+      const later = yield* Deferred.make<DateTime.Utc>();
+      const first = yield* later.pipe(Deferred.await, readAt, Effect.forkChild({ startImmediately: true }));
+      expect(yield* clockSecond(2).pipe(Effect.succeed, readAt)).toEqual(clockSecond(2));
+      // Asked before the second instant was known, answered after it.
+      yield* Deferred.succeed(later, clockSecond(1));
+      expect(yield* Fiber.join(first)).toEqual(clockSecond(1));
+      expect(Exit.isFailure(yield* clockSecond(1).pipe(Effect.succeed, readAt, Effect.exit))).toBe(true);
+    }),
+  );
 
   suite.effect('two independent six-unit choices never receive the ten-unit tier of a joint purchase', () =>
     withModuleOperationExecution(execution, compareTiers).pipe(withStandInDatabaseClock),

@@ -27,6 +27,7 @@ import type { ChangeRead } from '../../verticals/channel-publication/src/ports/c
 import { PublicMediaPort } from '../../verticals/channel-publication/src/ports/public-media.ts';
 import { expectTagged } from '../../verticals/channel-publication/tests/support/tagged.ts';
 import { feedContext } from '../../verticals/channel-publication/tests/unit/domain/fixtures.ts';
+import { standInDatabaseClock } from '../../verticals/catalog/tests/support/trusted-clock.ts';
 
 /*
  * Channel Publication's Catalog translation over the real Catalog publication Read and real Catalog records (#1722,
@@ -222,7 +223,7 @@ const catalogSourceAcceptanceScenario = Effect.gen(function* catalogSourceAccept
   }).pipe(Effect.provide(ports));
 });
 
-it.layer(publicationSourceServices, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(publicationSourceServices, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect('reads what is sellable, what it is and what changed from the real Catalog', () =>
     catalogSourceAcceptanceScenario.pipe(Effect.scoped, Effect.timeout('180 seconds')),
   );

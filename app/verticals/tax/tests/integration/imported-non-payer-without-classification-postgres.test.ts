@@ -11,7 +11,7 @@ import type {
   ScopedTransactionExecutor,
 } from '@app/core-runtime';
 import { makeGovernedReadHttpHandler } from '@app/core-runtime/http/governed-read';
-import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
+import { DatabaseClock, makeReadTestHarness } from '@app/core-runtime/testing/reads';
 import { taxRegistration } from '../../vertical.registration.ts';
 import { NodeCrypto } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
@@ -64,7 +64,7 @@ import { orderTaxFinalizationsForScope } from '../../src/services/order-tax-fina
 import { sellerVatRegimeDeclarationsForScope } from '../../src/services/seller-vat-regime-declaration.service.ts';
 import { purchaseBindingInput } from '../unit/tax-domain-fixtures.ts';
 import { evaluationRequestInput } from '../unit/tax-evaluation-fixtures.ts';
-import { standInDatabaseClock } from '../support/trusted-clock.ts';
+import { askTestClock, standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const nextUuid = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 const T = '2026-06-01T10:00:00.000Z';
@@ -199,7 +199,8 @@ const evaluationHttp = Effect.fn('ImportedNonPayerTest.evaluationHttp')(function
     ),
     (ownedServer) => Effect.promise(() => ownedServer.dispose()).pipe(Effect.orDie),
   );
-  const requestContext = Context.make(ReadRuntime, harness.runtime);
+  // The harness states a fixed Operation time; the owner's database clock is the one its rows were written on.
+  const requestContext = Context.make(ReadRuntime, harness.runtime).pipe(Context.add(DatabaseClock, askTestClock));
   const statuses: number[] = [];
   const routerFetch: typeof fetch = (url, init) =>
     server.handler(new Request(url, init), requestContext).then((response) => {

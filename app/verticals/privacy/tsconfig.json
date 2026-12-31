@@ -26,6 +26,7 @@
     "scripts/legacy-completion-runtime-pair.ts",
     "vertical.runtime-declaration.ts",
     "tests/support/owner-descriptors.ts",
+    "tests/support/trusted-clock.ts",
     "tests/support/source-processing-native.ts",
     "tests/support/native-profile-export-fixture-prerequisite-error.ts",
     "tests/support/organization-ico-native.ts",

@@ -229,8 +229,8 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
             singles: { identityLocks: 16, privacy: 16, privacyUnderLock: 0, statements: 736 },
           },
           onboard: {
-            bulk: { identityLocks: 1, privacy: 32, privacyUnderLock: 0, statements: 283 },
-            singles: { identityLocks: 32, privacy: 32, privacyUnderLock: 0, statements: 704 },
+            bulk: { identityLocks: 1, privacy: 32, privacyUnderLock: 0, statements: 299 },
+            singles: { identityLocks: 32, privacy: 32, privacyUnderLock: 0, statements: 720 },
           },
         });
       }),

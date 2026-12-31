@@ -29,6 +29,7 @@ import {
   retentionRules,
 } from '../../src/database/schema.ts';
 import type { privacyOperationRepositoryForScope } from '../../src/persistence/privacy-operation-postgres-repository.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * E29 #1978 / #1781 part B against a real PostgreSQL: the Cart's Record Content Scopes are decided from a governed
@@ -153,6 +154,7 @@ const decideOn = Effect.fn('CartRetentionTest.decide')(function* decideOn(
         { actionInvocationId, scope: operational, services },
       ),
     ),
+    withStandInDatabaseClock,
     Effect.provideContext(yield* Layer.build(TestClock.layer())),
   );
 }, Effect.scoped);

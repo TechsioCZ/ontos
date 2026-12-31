@@ -80,7 +80,7 @@ import {
   seedCoreScope,
 } from './evidence-native-support.ts';
 import type { EvidenceNativeDatabase, EvidenceScenario } from './evidence-native-support.ts';
-import { standInDatabaseClock } from '../support/trusted-clock.ts';
+import { standInDatabaseClock, withDatabaseClockOnTestClock } from '../support/trusted-clock.ts';
 
 const nativeServices = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -347,7 +347,7 @@ const expiredProviderWindowScenario = Effect.gen(function* expiredProviderWindow
             return yield* evidence
               .recover(request)
               .pipe(Effect.provideService(PaymentProviderReplayEvidencePort, replayEvidence));
-          }),
+          }).pipe(withDatabaseClockOnTestClock),
           clock,
         ),
       ),

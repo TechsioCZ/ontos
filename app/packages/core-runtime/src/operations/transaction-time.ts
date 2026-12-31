@@ -59,6 +59,21 @@ export interface TrustedInstant {
   readonly statedAt: DateTime.Utc;
 }
 
+type ClockDatabase = Pick<CoreDbExecutor, 'execute'>;
+const askDatabaseClock = (database: ClockDatabase) =>
+  readOperationTime(database, sql`select clock_timestamp() as operation_at`);
+
+/**
+ * How Core reads the clock of a database. Only a test that moves time stands its own clock here, because it cannot move
+ * PostgreSQL's; no production code provides it.
+ */
+export const DatabaseClock = Context.Reference<
+  (database: ClockDatabase) => Effect.Effect<DateTime.Utc, OperationContextUnavailable>
+>('@app/core-runtime/operations/transaction-time/DatabaseClock', { defaultValue: () => askDatabaseClock });
+
+/** A clock a test moves is asked every time: an instant PostgreSQL stated beside it says nothing about it. */
+const isClockMoved = DatabaseClock.pipe(Effect.map((ask) => ask !== askDatabaseClock));
+
 /** The newest instant one request holds, shared by every step and transaction of it: they all read one database. */
 interface HeldTrustedInstantState {
   newest: TrustedInstant | null;
@@ -125,7 +140,9 @@ export const latestAfter = ({ askedAtNanos, statedAt }: TrustedInstant) =>
  * never ahead of it, and one that ended is never still current at it. It costs no statement while the request holds an
  * instant. Never write it, state it on a proof or give it to an owner routine: that is `trustedNowAtEarliest`.
  */
-export const trustedNowAtLatest = heldTrustedInstant.pipe(Effect.flatMap(latestAfter));
+export const trustedNowAtLatest = Effect.gen(function* trustedNowAtLatest() {
+  return (yield* isClockMoved) ? yield* trustedNow : yield* latestAfter(yield* heldTrustedInstant);
+});
 
 /**
  * "Now" for what this owner writes, states on a proof or gives to a routine: the database's clock already reached it, so
@@ -133,6 +150,9 @@ export const trustedNowAtLatest = heldTrustedInstant.pipe(Effect.flatMap(latestA
  * another owner stated a moment ago, so never judge a proof with it: that is `trustedNowAtLatest`.
  */
 export const trustedNowAtEarliest = Effect.gen(function* trustedNowAtEarliest() {
+  if (yield* isClockMoved) {
+    return yield* trustedNow;
+  }
   const { answeredAtNanos, statedAt } = yield* heldTrustedInstant;
   const elapsed = Math.floor(millisBetween(answeredAtNanos, yield* Clock.monotonicTimeNanos));
   const held = yield* HeldTrustedInstant;
@@ -183,9 +203,7 @@ export const withTrustedClock =
   (database: Pick<CoreDbExecutor, 'execute'>) =>
   <Value, Failure, Requirements>(step: Effect.Effect<Value, Failure, Requirements>) =>
     step.pipe(
-      Effect.updateService(TrustedClock, () =>
-        readOperationTime(database, sql`select clock_timestamp() as operation_at`),
-      ),
+      Effect.updateService(TrustedClock, () => DatabaseClock.pipe(Effect.flatMap((ask) => ask(database)))),
       Effect.updateService(HeldTrustedInstant, (held) => held ?? { newest: null, reachedMillis: 0 }),
     );
 

@@ -189,6 +189,7 @@ const scenario = () => {
         };
         return { attempt: current.attempt, outcome: 'INDETERMINATE' as const };
       }),
+    databaseNow: () => DateTime.now,
     read: () => Effect.sync(() => current.attempt),
     readOwnerOperation: () => Effect.sync(() => current.operation),
     reconcileOutcome: (_input, resolution) =>

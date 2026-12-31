@@ -563,7 +563,7 @@ export const makeReadTestHarness = Effect.fn('ReadTestHarness.make')(function* m
 });
 
 /** The database clock Core gives an owner step, for a test that runs the step itself. */
-export { withTrustedClock } from '../operations/transaction-time.ts';
+export { DatabaseClock, withTrustedClock } from '../operations/transaction-time.ts';
 
 /** Test-owned access to the original registration factory. */
 export { getReadServiceFactory } from '../reads/definition.ts';

@@ -7,7 +7,7 @@ import {
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime';
 import { bindActionTestServices, makeActionTestHarness } from '@app/core-runtime/testing/actions';
-import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
+import { makeReadTestHarness, withTrustedClock } from '@app/core-runtime/testing/reads';
 import type { ReadTestHarnessOptions } from '@app/core-runtime/testing/reads';
 import { PaymentTermDefinitionSnapshotSchema } from '@app/payment-term-catalog-contracts/payment-term';
 import { DateTime, Deferred, Effect, Fiber, Layer, Match, Option, Predicate, Schema } from 'effect';
@@ -88,7 +88,7 @@ const withApplicability = <Value, Failure>(
         defineDatabaseIdentityEnrollment([]),
       );
       return yield* operation(paymentApplicabilityPersistenceForTransaction(scoped));
-    }),
+    }).pipe(withTrustedClock(transaction)),
   );
 
 const nativeDatabase = Effect.gen(function* nativeDatabase() {

@@ -75,7 +75,7 @@ import {
   seedCoreScope,
 } from './evidence-native-support.ts';
 import type { EvidenceNativeDatabase } from './evidence-native-support.ts';
-import { standInDatabaseClock } from '../support/trusted-clock.ts';
+import { standInDatabaseClock, withDatabaseClockOnTestClock } from '../support/trusted-clock.ts';
 
 /**
  * #1157 native evidence for `capture-provider-notification` on the worktree PostgreSQL: the registered
@@ -277,7 +277,10 @@ const deliver = Effect.fn('PspCaptureNative.deliver')(function* deliver(
               registration: captureProviderNotificationAction,
               transport: { correlationId: 'payment-psp-capture', idempotencyKey: input.idempotencyKey },
             });
-          }).pipe(Effect.provideService(GatewayProviderAdapters, input.adapters ?? stripeAdapters)),
+          }).pipe(
+            Effect.provideService(GatewayProviderAdapters, input.adapters ?? stripeAdapters),
+            withDatabaseClockOnTestClock,
+          ),
           clock,
         ),
       ),

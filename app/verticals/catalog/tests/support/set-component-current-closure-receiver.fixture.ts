@@ -27,6 +27,7 @@ import { SecureRandom } from 'effect/crypto';
 import { createSetCompositionActionApiLive } from '../../api/create-set-composition-action-server.ts';
 import { CreateSetCompositionResultSchema } from '../../shared/actions/create-set-composition.ts';
 import { requireExecutionResult } from './action-execution-result.ts';
+import { standInDatabaseClock } from './trusted-clock.ts';
 import { createSetCompositionAction } from '../../src/actions/create-set-composition.action.ts';
 import { executeCreateSetCompositionWithAuthorization } from '../../src/api/create-set-composition-action-client.ts';
 import { SetCompositionMutationPayloadSchema } from '../../shared/actions/set-composition-contract.ts';
@@ -1214,7 +1215,7 @@ if (process.argv.includes('--serve-set-component')) {
   NodeRuntime.runMain(
     Effect.scoped(
       Effect.gen(function* serveWithTestServices() {
-        const context = yield* Layer.build(setComponentTestServices);
+        const context = yield* Layer.build(Layer.merge(setComponentTestServices, standInDatabaseClock));
         return yield* serveReceiver.pipe(Effect.provideContext(context));
       }),
     ),

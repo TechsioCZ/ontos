@@ -7,6 +7,7 @@ import { intakeWorld } from './intake-world.ts';
 import { makeRuntimeDatabase, nativePlatform } from './persistence.fixture.ts';
 import { recoverableType } from './recovery-world.ts';
 import { resendAdapter, senderOf, sentText, TagsSchema, variablesOf } from './resend-adapter-world.ts';
+import { standInDatabaseClock } from './trusted-clock.ts';
 
 /** One handoff in its own Node process. Only the fictional correlation tags cross back to the test. */
 const worker = Effect.gen(function* run() {
@@ -30,7 +31,7 @@ const worker = Effect.gen(function* run() {
 NodeRuntime.runMain(
   Effect.scoped(
     Effect.gen(function* runWorker() {
-      const platform = yield* Layer.build(nativePlatform);
+      const platform = yield* Layer.build(Layer.merge(nativePlatform, standInDatabaseClock));
       return yield* worker.pipe(Effect.provideContext(platform));
     }),
   ),

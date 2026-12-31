@@ -1768,8 +1768,11 @@ const runsHandoffRestart = (host: string, statement: Node) => {
   if (statement.type !== 'ExpressionStatement') {
     return false;
   }
-  const suite = sourceCall(host, statement.expression, 'it.layer(nativePlatform, { excludeTestServices: true })')
-    ?.arguments[1];
+  const suite = sourceCall(
+    host,
+    statement.expression,
+    'it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })',
+  )?.arguments[1];
   return registeredEffects(host, suite).some((run) => {
     const program = sourceCall(host, run.body, 'Effect.gen');
     return (
@@ -1805,8 +1808,10 @@ const launchesHandoffWorker = (host: string, worker: string) => {
     source.errors.length === 0 &&
     !declaresTests(worker, handoffWorker) &&
     importsBinding(source, '../support/persistence.fixture.ts', 'nativePlatform') &&
+    importsBinding(source, '../support/trusted-clock.ts', 'standInDatabaseClock') &&
     importsBinding(source, 'effect-rstest', 'it') &&
     importsBinding(source, 'effect', 'Effect') &&
+    importsBinding(source, 'effect', 'Layer') &&
     importsBinding(source, 'effect/process', 'ChildProcess') &&
     importsBinding(source, 'node:url', 'fileURLToPath') &&
     importsBinding(child, '@effect/platform-node', 'NodeRuntime') &&

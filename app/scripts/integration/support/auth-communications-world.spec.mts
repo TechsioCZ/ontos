@@ -14,6 +14,7 @@ import {
   makeSourceOwnerWorld,
   messagingAdapterDouble,
   nativePlatform,
+  standInDatabaseClock,
 } from '@app/communications/testing/source-owner-world';
 import type {
   CommunicationRequestEncoded,
@@ -134,8 +135,11 @@ export interface AuthWorldOptions {
   readonly withPrivacyPolicies?: boolean;
 }
 
-/** Each world opens its own Communications database. Only the platform and Privacy's runtime pool are shared. */
-export const worldServices = Layer.mergeAll(nativePlatform, preVerificationPrivacyDatabaseLive);
+/**
+ * Each world opens its own Communications database. Only the platform and Privacy's runtime pool are shared. No Core
+ * runtime runs the owner code here, so the test's clock stands in for the database clock Core gives it.
+ */
+export const worldServices = Layer.mergeAll(nativePlatform, preVerificationPrivacyDatabaseLive, standInDatabaseClock);
 
 /** A FICTIONAL Privacy owner policy for one Auth flow in one Tenant, with no Legal Entity: test data, never a product value. */
 const fictionalPolicy = (tenantId: string, flow: PortalAuthEmailFlow, legalBasis: 'CONSENT' | 'CONTRACT') =>

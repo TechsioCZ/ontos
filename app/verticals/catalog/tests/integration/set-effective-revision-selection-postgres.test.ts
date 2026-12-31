@@ -81,6 +81,7 @@ import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { createCatalogDeniedAccess } from '../support/live-access-authority.ts';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
+import { DatabaseClock } from '@app/core-runtime/testing/reads';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import { NodeChildProcessSpawner, NodeCrypto, NodeHttpServer, NodeServices } from '@effect/platform-node';
@@ -136,7 +137,7 @@ import {
 } from '../../src/persistence/variant-axis-persistence.ts';
 import { variantPersistenceForScope } from '../../src/persistence/variant-persistence.ts';
 import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
-import { standInDatabaseClock } from '../support/trusted-clock.ts';
+import { askTestClock, standInDatabaseClock } from '../support/trusted-clock.ts';
 
 class ProductAxisReceiverFailure extends Schema.TaggedError<ProductAxisReceiverFailure>()(
   'ProductAxisReceiverFailure',
@@ -1088,7 +1089,9 @@ const makeSetEffectiveFixture = Effect.fn('SetEffectiveRevision.makeFixture')(fu
           pinnedMillis = null;
         }),
     );
-  const requestContext = Context.add(Context.makeUnsafe<unknown>(new Map()), Clock.Clock, servedClock);
+  const requestContext = Context.add(Context.makeUnsafe<unknown>(new Map()), Clock.Clock, servedClock).pipe(
+    Context.add(DatabaseClock, askTestClock),
+  );
   const serverContext = yield* Layer.build(NodeHttpServer.layerTest);
   const server = Context.get(serverContext, HttpServer.HttpServer);
   yield* server.serve(

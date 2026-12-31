@@ -67,6 +67,7 @@ import {
 } from './database-fixture.ts';
 import type { PaymentTestDatabase, PaymentTestScope } from './database-fixture.ts';
 import { standInDatabaseClock } from '../support/trusted-clock.ts';
+import { withTrustedClock } from '@app/core-runtime/testing/reads';
 
 /**
  * #1155 native evidence for the Provider Account Binding Actions and both binding resolvers on the worktree
@@ -84,6 +85,7 @@ const inTransaction = <Value, Failure, Requirements = never>(
   database.transaction((transaction: PaymentTestTransaction) =>
     installOperationalScope(transaction, operationalScopeOf(scope), defineDatabaseIdentityEnrollment([])).pipe(
       Effect.flatMap(operation),
+      withTrustedClock(transaction),
     ),
   );
 

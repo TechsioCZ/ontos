@@ -91,6 +91,10 @@ export const publicOfferPriceSources: ReadServiceFactory<PublicOfferPriceSources
     })),
   );
 
+const readTrustedNow = Effect.fn('PublicOfferPriceRead.prepare')(function* prepare() {
+  return yield* trustedNow;
+});
+
 export const readPublicOfferPrice = Effect.fn('PublicOfferPriceRead.handle')(function* handle(
   input: PublicOfferPriceRequest,
   { prepared, scope, services }: ReadLoadContext<PublicOfferPriceSources, DateTime.Utc>,
@@ -162,6 +166,6 @@ export const publicOfferPriceRead = defineRead(
     resultSchema: PublicOfferPriceResponseSchema,
     schemaVersion: '2',
   },
-  { load: readPublicOfferPrice, prepare: () => trustedNow },
+  { load: readPublicOfferPrice, prepare: readTrustedNow },
   publicOfferPriceSources,
 );

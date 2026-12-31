@@ -122,6 +122,7 @@ import {
   sourceProcessingAdmissions,
   sourceProcessingAuthorizations,
 } from '../../src/database/schema.ts';
+import { withDatabaseClockOnTestClock, withStandInDatabaseClock } from './trusted-clock.ts';
 
 const Ref = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(300));
 const PrincipalId = Schema.String.check(Schema.isUUID()).pipe(
@@ -1278,6 +1279,7 @@ export const seedCommittedProfileSourceProcessingNativeFixture = Effect.fn('Priv
             );
           }
           const resolvedPerson = yield* admitCurrentSourcePersonProof(partyRef, input.tenantId, currentAdmission).pipe(
+            withStandInDatabaseClock,
             Effect.mapError((cause) => unavailable(cause, 'The committed Profile current Party proof is unavailable')),
           );
           return {
@@ -2081,6 +2083,7 @@ export const seedNativeProfileExportFixture = Effect.fn('PrivacyNativeFixture.se
       };
     }).pipe(
       Effect.provideContext(setup.actionContext),
+      withDatabaseClockOnTestClock,
       Effect.provideContext(yield* Layer.build(TestClock.layer())),
       Effect.mapError((cause) => {
         if (Schema.is(NativeProfileExportFixturePrerequisiteError)(cause)) {
@@ -2472,6 +2475,7 @@ export const seedNativeOrganizationNameExportFixture = Effect.fn(
     };
   }).pipe(
     Effect.provideContext(setup.actionContext),
+    withDatabaseClockOnTestClock,
     Effect.provideContext(yield* Layer.build(TestClock.layer())),
     Effect.mapError((cause) =>
       Schema.is(NativeProfileExportFixturePrerequisiteError)(cause)

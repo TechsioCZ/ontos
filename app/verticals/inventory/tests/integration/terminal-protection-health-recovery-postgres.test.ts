@@ -119,7 +119,7 @@ import {
   buildInventoryOwnerAcceptanceBindingCorrectionLineage,
   inventoryOwnerAcceptanceBindingCorrectionFixture,
 } from '../support/inventory-owner-acceptance-binding-correction.ts';
-import { standInDatabaseClock } from '../support/trusted-clock.ts';
+import { standInDatabaseClock, withDatabaseClockOnTestClock } from '../support/trusted-clock.ts';
 
 const nativeServices = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -515,7 +515,7 @@ const makeScenario = Effect.fn('TerminalProtectionHealth.makeScenario')(function
       principal,
       registration: establishCommitmentProtectionAction,
       transport: { correlationId: `protection-${key}`, idempotencyKey: key },
-    }).pipe(Effect.provideContext(runtime), Effect.provideService(Clock.Clock, clock));
+    }).pipe(Effect.provideContext(runtime), withDatabaseClockOnTestClock, Effect.provideService(Clock.Clock, clock));
   const observe = () =>
     fixture
       .prepareOwner(
@@ -589,7 +589,7 @@ const makeScenario = Effect.fn('TerminalProtectionHealth.makeScenario')(function
         });
         return executePrepared(execution, ownerIdentity, request);
       }, 'required')
-      .pipe(Effect.provideContext(runtime), Effect.provideService(Clock.Clock, clock));
+      .pipe(Effect.provideContext(runtime), withDatabaseClockOnTestClock, Effect.provideService(Clock.Clock, clock));
   const recover = (key: string, actor = principal) =>
     runAction({
       payload: {
@@ -603,6 +603,7 @@ const makeScenario = Effect.fn('TerminalProtectionHealth.makeScenario')(function
     }).pipe(
       Effect.provideContext(runtime),
       Effect.provideService(InventoryEffectRecoveryAuthorityPort, recoveryAuthority),
+      withDatabaseClockOnTestClock,
       Effect.provideService(Clock.Clock, clock),
     );
   const correct = (
@@ -637,7 +638,7 @@ const makeScenario = Effect.fn('TerminalProtectionHealth.makeScenario')(function
           correlationId: 'supported-binding-correction',
           idempotencyKey: options.key ?? 'supported-binding-correction',
         },
-      }).pipe(Effect.provideContext(runtime), Effect.provideService(Clock.Clock, clock));
+      }).pipe(Effect.provideContext(runtime), withDatabaseClockOnTestClock, Effect.provideService(Clock.Clock, clock));
     });
   const impair = (at: string) =>
     clock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(at))).pipe(

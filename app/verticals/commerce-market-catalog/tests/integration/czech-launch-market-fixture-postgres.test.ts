@@ -26,6 +26,7 @@ import { makeCurrentStorefrontApplicationAuthority } from '../../src/integration
 import { marketCatalogReadPersistenceForScope } from '../../src/persistence/market-catalog-read-persistence.ts';
 import { CurrentMarketCatalogRequestSchema } from '../../shared/apis/current-market-catalog.ts';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
+import { withTrustedClock } from '@app/core-runtime/testing/reads';
 
 const FIXTURE_DATABASE_IDENTITY_ENROLLMENT = defineDatabaseIdentityEnrollment([]);
 
@@ -100,7 +101,7 @@ const scoped = <Value, Failure>(
         scope,
         FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
       );
-      return yield* operation(scopedTransaction).pipe(withUnrecordedStaffWrites);
+      return yield* operation(scopedTransaction).pipe(withUnrecordedStaffWrites, withTrustedClock(transaction));
     }),
   );
 

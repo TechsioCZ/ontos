@@ -1,6 +1,6 @@
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
 import type { OperationalScope } from '@app/core-runtime';
-import { TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { TrustedPrincipalContextSchema, withTrustedClock } from '@app/core-runtime';
 import type { PriceIdentityKey } from '@app/pricing-contracts/domain/price-definition';
 import { PriceSourceAssertionInputSchema } from '@app/pricing-contracts/domain/price-source-provenance';
 import type { PriceSourceAssertionInput } from '@app/pricing-contracts/domain/price-source-provenance';
@@ -153,7 +153,7 @@ const scoped = <Value, Failure>(
         'objects',
       );
       return yield* operation(yield* installOperationalScope(transaction, scope, defineDatabaseIdentityEnrollment([])));
-    }),
+    }).pipe(withTrustedClock(transaction)),
   );
 
 const withPersistence = <Value, Failure>(

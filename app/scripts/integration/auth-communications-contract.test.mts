@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { Effect, Option, Result, Schema } from 'effect';
+import { Effect, Layer, Option, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
@@ -24,6 +24,7 @@ import {
   makeSourceOwnerWorld,
   messagingAdapterDouble,
   nativePlatform,
+  standInDatabaseClock,
   portalAuthDefaultCopy,
   recoveryPolicyOf,
   resendPolicyOf,
@@ -155,7 +156,7 @@ describe('The Portal Auth vocabulary and the approved Communications catalog agr
 /** Portal Auth has no part in an invitation: asking it would be a dispatch error. */
 const noPortalAuth = () => Effect.fail({ status: 503 });
 
-it.layer(nativePlatform, { excludeTestServices: true })(
+it.layer(Layer.merge(nativePlatform, standInDatabaseClock), { excludeTestServices: true })(
   'The invitation producer and the Communications invitation adapters agree (#1405)',
   (suite) => {
     suite.effect(

@@ -87,7 +87,7 @@ import {
   withPersistence,
 } from './database-fixture.ts';
 import type { PaymentTestDatabase, PaymentTestScope } from './database-fixture.ts';
-import { standInDatabaseClock } from '../support/trusted-clock.ts';
+import { standInDatabaseClock, withDatabaseClockOnTestClock } from '../support/trusted-clock.ts';
 
 /**
  * #1149 Payment Authorization through the REAL registered Action/Read descriptors, the Core Action
@@ -633,7 +633,7 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
           'payment_authorization_issuance_conflict',
         );
         // The business clock moves past A's expiry instead of waiting for it: every proof decision here
-        // reads expiry off the Effect clock, and PostgreSQL only stores the instants it is given.
+        // reads expiry off the clock Core gives it, and PostgreSQL only stores the instants it is given.
         const { expiredA, validations } = yield* Effect.scoped(
           Layer.build(TestClock.layer()).pipe(
             Effect.flatMap((clock) =>
@@ -653,7 +653,7 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
                     { concurrency: 1 },
                   );
                   return { expiredA: expiredProofA, validations: laterValidations };
-                }),
+                }).pipe(withDatabaseClockOnTestClock),
                 clock,
               ),
             ),
@@ -1238,7 +1238,7 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
       const queued = yield* Deferred.make<boolean>();
       /*
        * The business clock starts at that same request instant and passes E only once the validation is
-       * proven to be queued on the Payment row lock. Expiry is decided off the Effect clock and never in
+       * proven to be queued on the Payment row lock. Expiry is decided off the clock Core gives and never in
        * SQL, so no wall-clock wait is needed to put the decision after E.
        */
       const validating = yield* Effect.scoped(
@@ -1257,7 +1257,7 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
                 const replayAtR2 = yield* harness.issue(issuePayload(binding, 'expiring', 1), R2);
                 const afterReplay = yield* harness.validate({ authorizationId, binding });
                 return { afterReplay, replay, replayAtR2, waited };
-              }),
+              }).pipe(withDatabaseClockOnTestClock),
               clock,
             ),
           ),

@@ -34,6 +34,7 @@ import { noApplicableOffer, promotionOwnerFixture } from '../unit/support/promot
 import type { PromotionOwnerFixtureInput } from '../unit/support/promotion-application-set.fixture.ts';
 import { mapFixtureChildren, produceNativePrice } from '../support/native-price-producer.ts';
 import type { FixtureValue } from '../support/native-price-producer.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * A GROSS Voucher result through Pricing over a real PostgreSQL as the request role (w81, PO decision H4, #1957, #894, #1808).
@@ -361,6 +362,6 @@ it.live(
             .pipe(Effect.provideContext(fixtureContext));
         }).pipe(Effect.provideContext(services));
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   180_000,
 );

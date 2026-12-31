@@ -77,6 +77,7 @@ export { RecipientAuthorityUnavailable } from '../../src/domain/recipient/curren
 export { RecipientGateVerdict } from '../../src/domain/recipient/current-gate.ts';
 export { handoffDouble as messagingAdapterDouble } from './intake-fixtures.ts';
 export { makeRuntimeDatabase, nativePlatform } from './persistence.fixture.ts';
+export { standInDatabaseClock } from './trusted-clock.ts';
 
 /** The FICTIONAL copy of one approved Template Revision a source owner's suite seeds for one type and language. */
 export interface FictionalRevision {
