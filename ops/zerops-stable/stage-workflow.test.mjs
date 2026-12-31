@@ -279,7 +279,7 @@ const runStep = (step, env, tools = {}, plan) => {
       },
     });
     const read = (name) => (existsSync(join(directory, name)) ? readFileSync(join(directory, name), 'utf8') : '');
-    return { ...result, calls: read('calls'), runner, state: readdirSync(runner) };
+    return { ...result, calls: read('calls'), githubEnv: read('github-env'), runner, state: readdirSync(runner) };
   } finally {
     rmSync(directory, { force: true, recursive: true });
   }
@@ -299,6 +299,7 @@ const vpnTools = {
     esac`,
   getent: `test "$1 $2" = 'hosts db18' || exit 1
     case "$SCENARIO" in
+      foreign) test "$LOCALDOMAIN" = zerops;;
       retry) test "$(grep -c up "$SCRATCH/calls")" = 2;;
       never) exit 1;;
     esac`,
@@ -321,6 +322,15 @@ test('all three STABLE joins reconnect once when DNS is missing', () => {
     assert.equal(result.calls, 'up\ndown\nup\ntcp\n');
     assert.match(result.stderr, /resolver=.*db18=no db18.zerops=no tunnel=present/);
     assert.doesNotMatch(result.stderr, /fake-token/);
+  }
+});
+
+test('short names resolve through a resolver without the zerops search domain, also in later steps', () => {
+  for (const step of joins) {
+    const result = runStep(step, { ...stable, LOCALDOMAIN: '', SCENARIO: 'foreign' }, vpnTools);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.calls, 'up\ntcp\n');
+    assert.equal(result.githubEnv, 'LOCALDOMAIN=zerops\n');
   }
 });
 

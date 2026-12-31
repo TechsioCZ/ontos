@@ -42,6 +42,9 @@ if [[ "$1" == clear ]]; then cleanup; exit 0; fi
 trap cleanup EXIT
 trap 'exit 1' INT TERM
 printf 'state-directory=%s\ncli-path=%s\n' "$VPN_STATE_DIRECTORY" "$VPN_CLI_PATH" >>"$GITHUB_OUTPUT"
+# zcli gives the search domain `zerops` to systemd-resolved. When /etc/resolv.conf names another resolver, that one
+# finds db18.zerops and not db18 (run 52931731567), so glibc gets the domain itself, here and in the later steps.
+export LOCALDOMAIN=zerops
 resolve() { timeout 2 getent hosts "$1" >/dev/null 2>&1 && echo yes || echo no; }
 for attempt in 1 2; do
   # Bound the entire attempt, including zcli, NSS and stalled TCP connects.
@@ -49,6 +52,7 @@ for attempt in 1 2; do
     "$@" >/dev/null 2>&1 || exit 1
     until getent hosts db18 >/dev/null 2>&1 && nc -z -w 3 db18 5432 >/dev/null 2>&1; do sleep 1; done
   ' bash "${vpn[@]}" up --project-id "$ZEROPS_PROJECT_ID" --mtu 1350; then
+    echo "LOCALDOMAIN=$LOCALDOMAIN" >>"$GITHUB_ENV"
     trap - EXIT
     exit 0
   fi
