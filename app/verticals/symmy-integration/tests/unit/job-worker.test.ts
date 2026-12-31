@@ -291,6 +291,51 @@ const claimMode = (state: string): SymmyCallClaim['mode'] => {
   return state === 'settled' ? 'settled' : 'recover';
 };
 
+const ownerCallOf = (effectIds: readonly string[], idempotencyKey = jobId) =>
+  Schema.decodeUnknownEffect(SymmyOwnerCallSchema)({ effectIds, idempotencyKey });
+type PinCall = ReturnType<typeof symmyJobExecutionStore>['pinCall'];
+/**
+ * Whether `pin_symmy_owner_call` takes these pins: the whole call in its order while nothing of it is pinned, and
+ * afterwards any distinct effects of it that this claim holds under exactly the same call and request.
+ */
+const pinsAccepted = (
+  effects: SymmyExecutionJob['effects'],
+  { authContextRef, executorPrincipalId, ownerCall, requestHash }: Parameters<PinCall>[2],
+  pins: Parameters<PinCall>[3],
+): boolean => {
+  const saved = new Map<string, (typeof effects)[number]>(effects.map((entry) => [entry.effect.ref.effectId, entry]));
+  const { effectIds, idempotencyKey } = ownerCall;
+  const pinnedIds = pins.map((pin): string => pin.effectId);
+  const callIds = new Set<string>(effectIds);
+  const operations = new Set(effectIds.map((id) => JSON.stringify(saved.get(id)?.effect.ref.operation)));
+  return (
+    pins.length > 0 &&
+    callIds.size === effectIds.length &&
+    effectIds.every((id) => saved.has(id)) &&
+    operations.size === 1 &&
+    new Set(pinnedIds).size === pinnedIds.length &&
+    pins.every((pin) => {
+      const entry = saved.get(pin.effectId);
+      if (entry?.state !== 'attempting' || entry.version !== pin.version || !callIds.has(pin.effectId)) {
+        return false;
+      }
+      const executor = Option.getOrUndefined(entry.ownerExecutorPrincipalId ?? Option.none());
+      const hash = Option.getOrUndefined(entry.ownerRequestHash ?? Option.none());
+      const authority = Option.getOrUndefined(entry.ownerAuthContextRef ?? Option.none());
+      const call = Option.getOrUndefined(entry.ownerCall ?? Option.none());
+      if (executor !== undefined && executor !== executorPrincipalId) {
+        return false;
+      }
+      return hash === undefined && authority === undefined && call === undefined
+        ? pinnedIds.join(',') === effectIds.join(',')
+        : hash === requestHash &&
+            authority === authContextRef &&
+            call?.idempotencyKey === idempotencyKey &&
+            call.effectIds.join(',') === effectIds.join(',');
+    })
+  );
+};
+
 /**
  * What OutboxWorkerTenantScope spends on every transaction around the engine's own statements: BEGIN, the composition
  * fence lock, the authority read, the scope settings, the tenant read and COMMIT.
@@ -422,9 +467,11 @@ const harness = () => {
         return rows;
       }),
     pinCall: (_job, _token, identity, pins) =>
-      Effect.sync(() => {
+      Effect.gen(function* applyPins() {
         statements += 1;
-        expect(pins.map((pin) => pin.effectId)).toEqual(identity.ownerCall.effectIds);
+        if (!pinsAccepted(job.effects, identity, pins)) {
+          return yield* new SymmyJobExecutionStoreError({ code: 'unavailable' });
+        }
         const byId = new Map(pins.map((pin) => [pin.effectId, pin]));
         job = {
           ...job,
@@ -433,7 +480,6 @@ const harness = () => {
             if (pin === undefined) {
               return saved;
             }
-            expect(pin.version).toBe(saved.version);
             return {
               ...saved,
               ownerAuthContextRef: Option.some(identity.authContextRef),
@@ -446,6 +492,7 @@ const harness = () => {
             };
           }),
         };
+        return yield* Effect.void;
       }),
   };
   const store = {
@@ -2899,15 +2946,15 @@ describe('Symmy bulk owner calls', () => {
         const key = input.idempotencyKey;
         const effectIds = input.effects.map(({ ref }) => ref.effectId);
         const requestHash = Buffer.from(effectIds.join(',')).toString('hex').slice(-64);
-        if (input.original === undefined) {
-          yield* input.recordOwnerRequest({
-            authContextRef: 'fixture-owner-authorization',
-            executorPrincipalId: systemId,
-            requestHash,
-          });
-        } else {
-          expect(input.original.requestHash).toBe(requestHash);
+        // As the owner adapter does: a pin that is not the request it makes now is never sent.
+        if (input.original !== undefined && input.original.requestHash !== requestHash) {
+          return yield* symmyJobWorkerUnavailable();
         }
+        yield* input.recordOwnerRequest({
+          authContextRef: 'fixture-owner-authorization',
+          executorPrincipalId: systemId,
+          requestHash,
+        });
         const delivery = deliveries[calls.length] ?? 'answered';
         calls.push({ effectIds, key });
         if (delivery === 'request_lost') {
@@ -3274,6 +3321,69 @@ describe('Symmy bulk owner calls', () => {
     }),
   );
 
+  it.effect('pins a call as the ledger does: whole at first, then only what is held under exactly that call', () =>
+    Effect.gen(function* ledgerPins() {
+      const { effects } = customersJob(group(3));
+      const ids = [0, 1, 2].map(customerId);
+      const request = {
+        authContextRef: 'fixture-owner-authorization',
+        executorPrincipalId: systemId,
+        requestHash: 'a'.repeat(64),
+      };
+      const identity = { ...request, ownerCall: yield* ownerCallOf(ids) };
+      const fresh = effects.map((saved) => ({ ...saved, state: 'attempting' as const, version: 1 }));
+      const pinnedAlready = yield* Effect.all(
+        fresh.map((saved) =>
+          Schema.encodeEffect(SymmyExecutionEffectStateSchema)(saved).pipe(
+            Effect.flatMap((encoded) =>
+              Schema.decodeUnknownEffect(SymmyExecutionEffectStateSchema)({
+                ...encoded,
+                ownerAuthContextRef: request.authContextRef,
+                ownerCall: { effectIds: ids, idempotencyKey: jobId },
+                ownerExecutorPrincipalId: systemId,
+                ownerRequestHash: request.requestHash,
+              }),
+            ),
+          ),
+        ),
+        { concurrency: 1 },
+      );
+      const pinsOf = (indexes: readonly number[], version = 1) =>
+        indexes.flatMap((index) =>
+          fresh
+            .slice(index, index + 1)
+            .map(({ effect }) => ({ effectId: effect.ref.effectId, resolved: Option.none(), version })),
+        );
+      expect(pinsAccepted(fresh, identity, pinsOf([0, 1, 2]))).toBe(true);
+      expect(pinsAccepted(pinnedAlready, identity, pinsOf([1, 2]))).toBe(true);
+      expect(pinsAccepted(pinnedAlready, identity, pinsOf([2, 0]))).toBe(true);
+      // A first pin is the whole call in its own order.
+      expect(pinsAccepted(fresh, identity, pinsOf([1, 2]))).toBe(false);
+      expect(pinsAccepted(fresh, identity, pinsOf([1, 0, 2]))).toBe(false);
+      for (const stored of [fresh, pinnedAlready]) {
+        expect(pinsAccepted(stored, identity, [])).toBe(false);
+        expect(pinsAccepted(stored, identity, pinsOf([0, 1, 1]))).toBe(false);
+        expect(pinsAccepted(stored, identity, pinsOf([0, 1, 2], 2))).toBe(false);
+      }
+      const settledFirst = pinnedAlready.map((saved, index) =>
+        index === 0 ? { ...saved, state: 'settled' as const } : saved,
+      );
+      expect(pinsAccepted(settledFirst, identity, pinsOf([1, 2]))).toBe(true);
+      expect(pinsAccepted(settledFirst, identity, pinsOf([0, 1, 2]))).toBe(false);
+      for (const other of [
+        { ...identity, authContextRef: 'another-authorization' },
+        { ...identity, executorPrincipalId: principalId },
+        { ...identity, requestHash: 'b'.repeat(64) },
+        { ...identity, ownerCall: yield* ownerCallOf(ids, routeId) },
+        { ...identity, ownerCall: yield* ownerCallOf(ids.toReversed()) },
+        { ...identity, ownerCall: yield* ownerCallOf(ids.slice(1)) },
+        { ...identity, ownerCall: yield* ownerCallOf([...ids, routeId]) },
+      ]) {
+        expect(pinsAccepted(pinnedAlready, other, pinsOf([1, 2]))).toBe(false);
+      }
+    }),
+  );
+
   it.effect('sends an effect its owner rolled back again in another call, without the settled ones', () =>
     Effect.gen(function* rolledBack() {
       const fixture = harness();
@@ -3398,6 +3508,58 @@ describe('Symmy bulk owner calls', () => {
         }
       }
     }),
+  );
+
+  it.effect('never ends an effect on the last attempt whose pin is not the request its call was sent as', () =>
+    Effect.gen(function* wrongPins() {
+      // One pin that differs from the others of the call, and a whole call of pins that agree and are all wrong.
+      for (const wrong of [[0], [0, 1, 2]]) {
+        for (const delivery of ['reply_lost', 'request_lost'] as const) {
+          const fixture = harness();
+          fixture.replaceJob(customersJob(group(3)));
+          const owner = bulkOwner(fixture);
+          owner.lostAs(undecidable);
+          owner.deliver(delivery);
+          yield* Effect.exit((yield* owner.worker).execute({ jobId }, context));
+          const left = fixture.job();
+          const tamper = Effect.fnUntraced(function* tamper(saved: (typeof left.effects)[number], index: number) {
+            const encoded = yield* Schema.encodeEffect(SymmyExecutionEffectStateSchema)(saved);
+            return yield* Schema.decodeUnknownEffect(SymmyExecutionEffectStateSchema)({
+              ...encoded,
+              ownerRequestHash: wrong.includes(index) ? 'b'.repeat(64) : encoded.ownerRequestHash,
+            });
+          });
+          const effects = yield* Effect.all(left.effects.map(tamper), { concurrency: 1 });
+          fixture.replaceJob({ ...left, effects });
+          // Core finds an original only by its exact request, and it has none of these.
+          fixture.readOriginal(() => Effect.succeed(Option.none()));
+          const exit = yield* Effect.exit((yield* owner.recoveryWorker).execute({ jobId }, lastContext));
+          expect(Exit.isSuccess(exit)).toBe(false);
+          expect(owner.calls).toHaveLength(1);
+          expect(fixture.executed).toEqual([]);
+          for (const { outcome, ownerCall, state } of fixture.job().effects) {
+            expect([state, Option.isNone(outcome)]).toEqual(['indeterminate', true]);
+            expect(Option.isSome(ownerCall ?? Option.none())).toBe(true);
+          }
+        }
+      }
+    }),
+  );
+
+  it.effect(
+    'ends a pinned call as unavailable on the last attempt once its exact request is known never to have arrived',
+    () =>
+      Effect.gen(function* neverArrived() {
+        const fixture = harness();
+        fixture.replaceJob(customersJob(group(2)));
+        const owner = bulkOwner(fixture);
+        owner.lostAs(undecidable);
+        owner.deliver('request_lost', 'request_lost');
+        yield* Effect.exit((yield* owner.worker).execute({ jobId }, context));
+        yield* (yield* owner.recoveryWorker).execute({ jobId }, lastContext);
+        expect(owner.calls).toHaveLength(2);
+        expect([0, 1].map((index) => statusOf(fixture, index))).toEqual(['unavailable', 'unavailable']);
+      }),
   );
 
   it.effect('finishes a job an earlier release left half sent: the call it made alone is recovered alone', () =>

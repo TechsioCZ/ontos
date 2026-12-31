@@ -6,10 +6,13 @@ import { withFixtureStaffWriters } from '@app/core-runtime/testing/staff-writers
 import { bootstrapInternalC14PricingSourceAuthority } from '@app/pricing/testing/c14-source-authority-bootstrap';
 import { PriceGroupRefSchema } from '@app/price-group-catalog/resources/price-group';
 import { SymmyJobStatusResponseSchema } from '@app/symmy-integration/api/symmy-job-status';
-import { DateTime, Duration, Effect, Option, Redacted, Schedule, Schema } from 'effect';
+import { ConfigProvider, DateTime, Duration, Effect, Layer, Option, Redacted, Schedule, Schema } from 'effect';
 import { HttpBody, HttpClient } from 'effect/http';
 import { assert, expect, it } from 'effect-rstest';
 
+import { symmyJobRetryPolicy } from '../../verticals/symmy-integration/src/services/symmy-worker-identity.service.ts';
+import { ApplicationCompositionAuthorityAdminDatabaseLive } from '../application-composition-authority-publication.mts';
+import { settleDeadSymmyJobs } from '../demo/symmy-demo-dead-job-settlement.mts';
 import { nativeHttpScenario } from './support/native-http-platform.mts';
 import type { InternalC14PriceLoss } from './support/symmy-c14-pricing-routes-barrier.mts';
 import { bootstrapInternalC14PricingRouteInputs } from './support/symmy-c14-pricing-routes-inputs.mts';
@@ -19,7 +22,6 @@ import {
   makeInternalC14PricingRouteFixture,
 } from './support/symmy-c14-pricing-routes-runtime.mts';
 import {
-  awaitDeliveryAttemptSettled,
   buildProductWorker,
   expireCrashedWorkerLeases,
   startProductWorker,
@@ -30,7 +32,8 @@ const bulkWorkerHost = fileURLToPath(new URL('support/symmy-c14-bulk-price-worke
 const singleAction = 'commerce.pricing.define-price';
 const bulkAction = 'commerce.pricing.define-prices-bulk';
 /** Pricing accepts a Price of these quantities; it holds one of any other, which its source was never granted. */
-const grantedQuantities = 8;
+const grantedQuantities = 10;
+const lastAttempt = symmyJobRetryPolicy.maxAttempts;
 const ungrantedQuantity = grantedQuantities + 1;
 
 const { jobId: JobIdSchema } = SymmyJobStatusResponseSchema.members[0].fields;
@@ -266,7 +269,47 @@ const releaseMixScenario = Effect.gen(function* releaseMix() {
     ).toEqual([true, true]);
   }
 
-  // A pin that does not match the request the owner got proves nothing: nothing is sent, and nothing ends.
+  const deliveryOf = (jobId: string) =>
+    admin<{ readonly attempts: number; readonly id: string; readonly status: string }>`
+      select d.outbox_delivery_id::text as id,d.attempts_count as attempts,d.status from core.outbox_deliveries d
+      join core.outbox_messages m on m.outbox_message_id=d.outbox_message_id
+      where m.tenant_id=${tenantId} and m.payload_json->>'jobId'=${jobId}
+        and d.worker_key='integration.symmy.execute-symmy-job'`.pipe(
+      Effect.flatMap(([row]) => Effect.fromNullishOr(row)),
+    );
+  /** The boot step that releases dead deliveries and settles their jobs. */
+  const settleDead = Effect.gen(function* settleAsAdmin() {
+    const adminDatabase = yield* Layer.build(ApplicationCompositionAuthorityAdminDatabaseLive);
+    return yield* settleDeadSymmyJobs().pipe(Effect.provideContext(adminDatabase));
+  }).pipe(
+    Effect.scoped,
+    Effect.provideService(
+      ConfigProvider.ConfigProvider,
+      ConfigProvider.fromUnknown({
+        DATABASE_ADMIN_URL: fixture.isolated.connections.admin.connectionString,
+        DATABASE_URL: fixture.isolated.connections.runtime.connectionString,
+      }),
+    ),
+  );
+  const endsOf = (jobId: string) =>
+    effectsOf(jobId).pipe(
+      Effect.map((effects) => effects.map(({ invocationId, state, status }) => ({ invocationId, state, status }))),
+    );
+  /** What two Prices end as that one committed call of their job wrote. */
+  const expectWritten = Effect.fn('SymmyPriceReleaseMix.expectWritten')(function* expectWritten(
+    jobId: string,
+    pricesBefore: number,
+  ) {
+    const [call, ...others] = yield* invocationsOf(jobId);
+    assert.isDefined(call);
+    expect(others).toEqual([]);
+    const end = { invocationId: call.id, state: 'settled', status: 'accepted_change' };
+    expect(yield* endsOf(jobId)).toEqual([end, end]);
+    expect((yield* written()).prices).toBe(pricesBefore + 2);
+  });
+
+  // A pin that does not match the request the owner got proves nothing, on the last attempt either: nothing is sent, and
+  // nothing ends before the pin is mended. Then the settlement reads what Pricing committed.
   const wrong = yield* loseCall('next', 'WRONG_HASH', 'reply', [6, 7]);
   const [tampered] = wrong.left;
   assert.isDefined(tampered);
@@ -276,24 +319,45 @@ const releaseMixScenario = Effect.gen(function* releaseMix() {
   const pinHash = (hash: string) => admin`update symmy_integration.job_effects set owner_request_hash=${hash}
     where tenant_id=${tenantId} and effect_id=${tampered.effectId}`;
   yield* pinHash('b'.repeat(64));
+  // The next worker takes over the crashed attempt under its number.
+  const { id: wrongDelivery } = yield* deliveryOf(wrong.jobId);
+  yield* admin`update core.outbox_deliveries set attempts_count=${lastAttempt}
+    where outbox_delivery_id=${wrongDelivery}`;
   yield* priceLoss.takeSends;
   const refusing = yield* start('this', 'WRONG_HASH');
-  yield* awaitDeliveryAttemptSettled(admin, { jobId: wrong.jobId, tenantId });
+  yield* deliveryOf(wrong.jobId).pipe(
+    Effect.repeat({ schedule: Schedule.spaced('100 millis'), until: ({ status }) => status === 'dead' }),
+    Effect.timeout('60 seconds'),
+  );
   yield* stop(refusing);
+  expect(yield* deliveryOf(wrong.jobId)).toEqual({ attempts: lastAttempt, id: wrongDelivery, status: 'dead' });
   expect(yield* priceLoss.takeSends).toEqual([]);
-  expect(
-    (yield* effectsOf(wrong.jobId)).map(({ invocationId, state, status }) => [state, status, invocationId]),
-  ).toEqual([
-    ['indeterminate', null, null],
-    ['indeterminate', null, null],
-  ]);
+  const open = { invocationId: null, state: 'indeterminate', status: null };
+  expect(yield* endsOf(wrong.jobId)).toEqual([open, open]);
+  expect(yield* settleDead).toEqual({ refused: [wrong.jobId], settled: [] });
+  expect(yield* endsOf(wrong.jobId)).toEqual([open, open]);
   yield* pinHash(pinned.hash);
-  yield* expireCrashedWorkerLeases(admin, { jobId: wrong.jobId, tenantId });
-  const mended = yield* start('this', 'MENDED_HASH');
-  expect((yield* finish(wrong.jobId, mended)).status).toBe('completed_all');
-  yield* stop(mended);
-  expect(yield* invocationsOf(wrong.jobId)).toHaveLength(1);
-  expect((yield* written()).prices).toBe(wrong.before.prices + 2);
+  expect((yield* settleDead).settled).toHaveLength(1);
+  yield* expectWritten(wrong.jobId, wrong.before.prices);
+
+  // The worker is killed after Pricing committed, and its delivery is given up with the claims still on the Prices.
+  const killed = yield* loseCall('next', 'KILLED', 'reply', [9, 10]);
+  const { id: abandoned } = yield* deliveryOf(killed.jobId);
+  yield* admin`update core.outbox_attempts set finished_at=clock_timestamp(),error_message='lost claim'
+    where outbox_delivery_id=${abandoned} and finished_at is null`;
+  yield* admin`update core.outbox_deliveries set status='dead',claimed_by=null,claimed_at=null,claim_expires_at=null
+    where outbox_delivery_id=${abandoned}`;
+  const lease = (ends: string) => admin`update symmy_integration.job_effects
+    set lease_until=clock_timestamp()+${ends}::interval
+    where tenant_id=${tenantId} and job_id=${killed.jobId} and state='attempting'`;
+  const claimed = { invocationId: null, state: 'attempting', status: null };
+  // A claim that still stands is nobody else's to end.
+  yield* lease('5 minutes');
+  expect(yield* settleDead).toEqual({ refused: [killed.jobId], settled: [] });
+  expect(yield* endsOf(killed.jobId)).toEqual([claimed, claimed]);
+  yield* lease('-1 second');
+  expect((yield* settleDead).settled).toHaveLength(1);
+  yield* expectWritten(killed.jobId, killed.before.prices);
 
   // The other way round: a Price this release sent alone is ended alone by the next one, from the reply Pricing kept.
   const alone = yield* loseCall('this', 'ALONE', 'reply', [8]);

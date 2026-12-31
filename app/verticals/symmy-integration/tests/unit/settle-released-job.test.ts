@@ -121,6 +121,7 @@ const ownerCall = (overrides: Partial<typeof SymmyReleasedJobInvocationSchema.En
     actionInvocationId: invocationId,
     actionKey: 'commerce.catalog.confirm-variant-combination',
     authContextRef: null,
+    bulkAnswer: null,
     change: null,
     changed: false,
     effectId: id(1),
@@ -173,6 +174,25 @@ describe('a released Symmy job keeps what its owner committed', () => {
     // An uncommitted call under an effect with no recorded invocation stays fenced.
     const fenced = releasedJobOwnerCalls([pinnedConfirm(null)], [ownerCall({ status: 'received', uncompleted: true })]);
     expect(Option.getOrUndefined(fenced)?.uncommitted).toEqual([invocationId]);
+  });
+
+  it('takes nothing of a call sent alone under another authority than the one pinned', () => {
+    const authContextRef = 'job:worker:run:pinned';
+    for (const recorded of [invocationId, null]) {
+      const effectOfRun = { ...pinnedConfirm(recorded), authContextRef: Option.some(authContextRef) };
+      expect(Option.isSome(releasedJobOwnerCalls([effectOfRun], [ownerCall({ authContextRef })]))).toBe(true);
+      for (const other of ['job:worker:run:another', null]) {
+        expect(Option.isNone(releasedJobOwnerCalls([effectOfRun], [ownerCall({ authContextRef: other })]))).toBe(true);
+      }
+    }
+    const waiting = { ...pinnedConfirm(null), authContextRef: Option.some(authContextRef) };
+    const open = { status: 'received', uncompleted: true };
+    expect(Option.isSome(releasedJobOwnerCalls([waiting], [ownerCall({ ...open, authContextRef })]))).toBe(true);
+    expect(
+      Option.isNone(
+        releasedJobOwnerCalls([waiting], [ownerCall({ ...open, authContextRef: 'job:worker:run:another' })]),
+      ),
+    ).toBe(true);
   });
 });
 
@@ -256,6 +276,13 @@ describe('a released customer import whose owner calls carried several effects',
       unclaimed: true,
       version: 2,
     });
+  /** The same effect as its worker left it when it died holding its claim. */
+  const expired = (index: number) => ({
+    ...member(index),
+    expiredClaim: true,
+    state: 'attempting',
+    unclaimed: false,
+  });
   const answered = (index: number, overrides: Partial<typeof SymmyReleasedJobInvocationSchema.Encoded> = {}) =>
     ownerCall({
       actionKey: bulkActionKey,
@@ -266,6 +293,8 @@ describe('a released customer import whose owner calls carried several effects',
       ...overrides,
     });
   const refusal = { changed: null, noReply: true, status: 'rejected' };
+  const open = { changed: null, noReply: true, status: 'received', uncompleted: true };
+  const rolledBack = { changed: null, status: 'rolled_back' };
 
   it('settles each effect from its own item of the one committed call', () => {
     // The third item was rolled back, so the call is no invocation of its effect.
@@ -277,9 +306,54 @@ describe('a released customer import whose owner calls carried several effects',
   });
 
   it('names a call that is still open once and keeps it behind the cancelled fence', () => {
-    const open = { changed: null, noReply: true, status: 'received', uncompleted: true };
     const calls = releasedJobOwnerCalls([member(1), member(2)], [answered(1, open), answered(2, open)]);
     expect(Option.getOrThrow(calls).uncommitted).toEqual([invocationId]);
+  });
+
+  it('settles an expired claim from the exact answer to its call, and from nothing less', () => {
+    const read = Option.getOrThrow(
+      releasedJobOwnerCalls(
+        [expired(1), expired(2), expired(3)],
+        [answered(1), answered(2, refusal), answered(3, rolledBack)],
+      ),
+    );
+    expect(Object.fromEntries(read.reconciled)).toEqual({ [id(1)]: { invocationId, status: 'accepted_change' } });
+    expect(read.rejectedInvocationIds).toEqual([invocationId]);
+    for (const invocations of [
+      [],
+      [answered(1, open)],
+      [answered(1, { changed: null })],
+      [answered(1, { authContextRef: 'another-authority' })],
+      [answered(1), answered(1)],
+    ]) {
+      expect(Option.isNone(releasedJobOwnerCalls([expired(1)], invocations))).toBe(true);
+    }
+    // A claim sent alone needs the authority it pinned as well.
+    const alone = { ...expired(1), bulkCallKey: Option.none() };
+    const answer = answered(1, { actionKey, idempotencyKey: id(1) });
+    expect(Option.isSome(releasedJobOwnerCalls([alone], [answer]))).toBe(true);
+    expect(Option.isNone(releasedJobOwnerCalls([{ ...alone, authContextRef: Option.none() }], [answer]))).toBe(true);
+  });
+
+  it('refuses every answer to a call that is not exactly the pinned one', () => {
+    for (const outcome of [{}, refusal, rolledBack, open]) {
+      expect(Option.isSome(releasedJobOwnerCalls([member(1)], [answered(1, outcome)]))).toBe(true);
+      for (const other of [
+        { authContextRef: 'another-authority' },
+        { authContextRef: null },
+        { principalId: invocationId },
+        { requestHash: '8'.repeat(64) },
+        { actionKey },
+        { idempotencyKey: id(1) },
+      ]) {
+        const calls = releasedJobOwnerCalls([member(1)], [answered(1, { ...outcome, ...other })]);
+        expect(Option.isNone(calls), JSON.stringify({ ...outcome, ...other })).toBe(true);
+      }
+      const unpinned = { ...member(1), authContextRef: Option.none<string>() };
+      expect(
+        Option.isNone(releasedJobOwnerCalls([unpinned], [answered(1, { ...outcome, authContextRef: null })])),
+      ).toBe(true);
+    }
   });
 
   it('refuses a committed call that is not the pinned one or states no answer', () => {

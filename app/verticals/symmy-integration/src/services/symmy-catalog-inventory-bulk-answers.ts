@@ -13,6 +13,7 @@ type CreateAnswer = CreateProductsBulkResult['items'][number];
 export type SymmyBulkCreatedProduct = Extract<CreateAnswer, { readonly outcome: 'COMPLETED' }>['result'];
 type ReadinessAnswer = PrepareSourceProductsBulkResult['items'][number];
 type ReadinessResult = Extract<ReadinessAnswer, { readonly outcome: 'COMPLETED' }>['result'];
+export type SymmyReadinessStep = ReadinessResult['step'];
 
 /** What one item of a bulk Catalog or Inventory call ended as, read as its single command would be read. */
 export type SymmyCatalogInventoryBulkAnswer =
@@ -142,9 +143,16 @@ const preparedAnswer = (itemKey: string, prepared: ReadinessResult): SymmyCatalo
       UNTYPED: ({ result }) => changed(itemKey, result.changed),
     }),
   );
-export const readinessStepAnswer = (item: ReadinessAnswer): SymmyCatalogInventoryBulkAnswer => {
+/**
+ * One Action carries every readiness step, and its answer names the step. Only the step that was sent is answered by it:
+ * the answer of another one is none, whether or not it leaves a receipt.
+ */
+export const readinessStepAnswer = (
+  item: ReadinessAnswer,
+  step: SymmyReadinessStep,
+): Option.Option<SymmyCatalogInventoryBulkAnswer> => {
   if (item.outcome === 'UNAVAILABLE') {
-    return unavailable(item.itemKey);
+    return Option.some(unavailable(item.itemKey));
   }
   if (item.outcome === 'REFUSED') {
     const { code, kind } = item.refusal;
@@ -154,7 +162,7 @@ export const readinessStepAnswer = (item: ReadinessAnswer): SymmyCatalogInventor
       Match.when('NOT_FOUND', () => 'unresolved' as const),
       Match.exhaustive,
     );
-    return refused(item.itemKey, settledAs, code);
+    return Option.some(refused(item.itemKey, settledAs, code));
   }
-  return preparedAnswer(item.itemKey, item.result);
+  return item.result.step === step ? Option.some(preparedAnswer(item.itemKey, item.result)) : Option.none();
 };
