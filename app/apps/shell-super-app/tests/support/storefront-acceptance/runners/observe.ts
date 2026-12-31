@@ -36,9 +36,13 @@ export const neverStored = (label: string, response: RawResponse): Check => {
   );
 };
 
+/** The random nonce of every script and style tag: any three letters may turn up in one, also those of a currency. */
+const NONCE = /nonce="[^"]*"/gu;
+
 /** Whether none of the words a page must not show is in it. */
 export const holdsNone = (label: string, response: RawResponse, words: readonly string[]): Check => {
-  const found = words.filter((word) => response.body.includes(word));
+  const stated = response.body.replaceAll(NONCE, '');
+  const found = words.filter((word) => stated.includes(word));
   return check(`${label} holds nothing it must not`, found.length === 0, 'none', show(found));
 };
 
