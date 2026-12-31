@@ -247,6 +247,7 @@ const blockedSessions = (holder: Pick<Database, 'execute'>, count: number) =>
     .execute<{ readonly waiting: number }>(
       sql`select count(distinct pid)::integer as waiting from pg_locks
         where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))`,
+      'objects',
     )
     .pipe(
       Effect.repeat({ schedule: Schedule.spaced('20 millis'), until: ([row]) => row?.waiting === count }),
@@ -1391,6 +1392,10 @@ it.layer(NodeServices.layer)((suite) => {
               admin.execute(sql`delete from symmy_integration.shop_copies where tenant_id = ${tenantId}::uuid`),
             ),
             Effect.andThen(admin.execute(sql`delete from core.action_invocations where tenant_id = ${tenantId}::uuid`)),
+            // The stock route names no company, so Core keeps a gate for it that names the principal.
+            Effect.andThen(
+              admin.execute(sql`delete from core.source_execution_gates where tenant_id = ${tenantId}::uuid`),
+            ),
             Effect.andThen(admin.execute(sql`delete from core.principals where tenant_id = ${tenantId}::uuid`)),
             Effect.andThen(admin.execute(sql`delete from core.tenants where tenant_id = ${tenantId}::uuid`)),
             Effect.orDie,
