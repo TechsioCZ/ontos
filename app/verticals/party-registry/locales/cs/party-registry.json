@@ -114,6 +114,8 @@
         "detail": {
           "cancel": "Zavřít",
           "city": "Město",
+          "aresDifference": "Údaje v ARES se liší od uložených údajů.",
+          "registerUnverified": "Údaje se nepodařilo ověřit v registru.",
           "companyId": "IČO",
           "conflict": "Záznam mezitím upravil někdo jiný. Načtěte ho znovu a změnu zopakujte.",
           "createdAt": "Vytvořeno",

@@ -2,6 +2,7 @@ import { defineOntosMcpContribution, OntosMcpHidden } from '@app/core-runtime';
 
 export const partyRegistryMcpContribution = defineOntosMcpContribution({
   actions: {
+    'apply-register-enrichment': OntosMcpHidden,
     // Introduced by main #2289; hidden until its agent tool text is designed.
     'replace-party-official-identifier': OntosMcpHidden,
     // Commerce's enrollment workload accepts verified retail evidence; never an agent tool.

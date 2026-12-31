@@ -288,11 +288,16 @@ export {
 } from './update-retail-customer-profile-action-client.ts';
 export type { UpdateRetailCustomerProfileActionClientOptions } from './update-retail-customer-profile-action-client.ts';
 export {
+  executeApplyRegisterEnrichment,
+  executeApplyRegisterEnrichmentWithAuthorization,
+} from './apply-register-enrichment-action-client.ts';
+export type { ApplyRegisterEnrichmentActionClientOptions } from './apply-register-enrichment-action-client.ts';
+// </generated-action-http-client-exports>
+export {
   executeRetailCustomerProfile,
   executeRetailCustomerProfileWithAuthorization,
 } from './retail-customer-profile-client.ts';
 export type { RetailCustomerProfileClientOptions } from './retail-customer-profile-client.ts';
-// </generated-action-http-client-exports>
 export {
   executeOwnedRetailPartyResult,
   executeOwnedRetailPartyResultWithAuthorization,

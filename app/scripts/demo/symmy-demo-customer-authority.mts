@@ -174,6 +174,12 @@ export const symmyDemoCustomerWorkloadRequirements = {
 export const symmyDemoCustomerInternalWorkloadDeclarations = [
   {
     appId: partyApp,
+    label: 'Party register enrichment',
+    moduleKey: partyModule,
+    workloadKey: 'party.registry.register-enrichment',
+  },
+  {
+    appId: partyApp,
     label: 'Party source write',
     moduleKey: partyModule,
     workloadKey: 'party.registry.source-write',
@@ -814,6 +820,9 @@ const PartyBindingKeySchema = Schema.fromJsonString(
     DemoRouteIdSchema,
   ]),
 );
+const RegisterEnrollmentJsonSchema = Schema.fromJsonString(
+  Schema.Struct({ legalEntityId: LegalEntityIdSchema, tenantId: TenantIdSchema }),
+);
 const PartyBindingsJsonSchema = Schema.fromJsonString(Schema.Array(PartyBindingSchema));
 
 /** Additive owner configuration. The parent publishes this to Party, never to another Tenant's owner scope. */
@@ -857,6 +866,9 @@ export const symmyDemoCustomerEnvironment = (
   return {
     ONTOS_COMMERCE_ERP_MEMBERSHIP_DECISION_KEY: erpMembershipDecisionKey,
     ONTOS_PARTY_CLIENT_SOURCE_BINDINGS: encodedBindings,
+    ONTOS_PARTY_REGISTER_ENRICHMENT: Result.getOrThrow(
+      Schema.encodeResult(RegisterEnrollmentJsonSchema)({ legalEntityId, tenantId }),
+    ),
     ONTOS_PRIVACY_SOURCE_SYNC_PROCESSING_ENABLED: 'true' as const,
   };
 };
@@ -1831,6 +1843,7 @@ const EnvironmentOutputSchema = Schema.fromJsonString(
   Schema.Struct({
     ONTOS_COMMERCE_ERP_MEMBERSHIP_DECISION_KEY: Schema.String,
     ONTOS_PARTY_CLIENT_SOURCE_BINDINGS: Schema.String,
+    ONTOS_PARTY_REGISTER_ENRICHMENT: Schema.String,
     ONTOS_PRIVACY_SOURCE_SYNC_PROCESSING_ENABLED: Schema.Literal('true'),
   }),
 );

@@ -107,6 +107,10 @@ it('covers RLS-protected Party and Contacts tables while keeping source receipts
   );
   expect(ownedGrants.map((grant) => grant.table).toSorted()).toEqual(rlsTables);
   for (const grant of ownedGrants) {
+    if (grant.table === 'party.party_register_enrichment') {
+      expect(grant.privileges).toEqual(['select', 'insert', 'update']);
+      continue;
+    }
     if (LEAST_PRIVILEGE_PARTY_TABLES.includes(grant.table)) {
       continue;
     }

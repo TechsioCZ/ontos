@@ -18,7 +18,7 @@ import { makeTestDatabase } from '../../packages/core-runtime/tests/support/data
 import { TrustedPrincipalContextSchema } from '../../packages/core-runtime/src/actions/principal-context.ts';
 import { writeWorkloadBindings } from '../../packages/core-runtime/src/access/workloads/binding-store.ts';
 import { AccessWorkloadBindingIdSchema } from '../../packages/core-runtime/src/access/workloads/store.ts';
-import { TenantIdSchema, PrincipalIdSchema } from '../../packages/core-runtime/src/access/ids.ts';
+import { LegalEntityIdSchema, TenantIdSchema, PrincipalIdSchema } from '../../packages/core-runtime/src/access/ids.ts';
 import { WorkloadKeySchema } from '../../packages/core-runtime/src/authorization/access-declaration.ts';
 import { stageWorkloadBindingIds } from './register-stage-workloads.mts';
 import { SymmyCustomersBatchRequestSchema } from '../../apps/shell-super-app/api/symmy/customers-batch-request-contract.ts';
@@ -276,39 +276,63 @@ it('retains only typed fixed enrollment categories and strips arbitrary reasons 
   ).toBe('additive-step-create-principal:23514:core_principals_platform_role_ck');
 });
 
-it('plans exactly seven canonical AKROS company registrations without retiring unrelated platform jobs', () => {
+it('plans eight canonical AKROS registrations once without retiring unrelated platform jobs', () => {
   const tenantId = SYMMY_DEMO_CUSTOMER_TENANT;
   const legalEntityId = SYMMY_DEMO_CUSTOMER_COMPANY;
+  const state = {
+    activeCompanies: new Set([legalEntityId, foreignCompany]),
+    activeModuleKeys: new Set(symmyDemoCustomerInternalWorkloadDeclarations.map(({ moduleKey }) => moduleKey)),
+    companyNames: new Map([[legalEntityId, 'AKROS']]),
+    registrations: [
+      {
+        activeCompanyBindingId: identities.partyReaderId,
+        activeWorkloadBindingId: identities.partyWriterId,
+        companyBindingCount: 1,
+        displayName: 'Existing CRM',
+        extraCompanyBindingIds: [],
+        legalEntityId: foreignCompany,
+        principalId: identities.partyWriterId,
+        principalStatus: 'active' as const,
+        workloadBindingCount: 1,
+        workloadKey: 'demo.crm.party-intake',
+      },
+    ],
+    tenantId,
+  };
   const plan = planAdditiveCompanyInternalWorkloads(
+    state,
+    symmyDemoCustomerInternalWorkloadDeclarations,
+    legalEntityId,
+  );
+  expect(plan.registered).toBe(8);
+  expect(plan.retired).toBe(0);
+  const createPrincipal = 'create-principal';
+  const created = plan.steps.filter((step) => step.kind === createPrincipal);
+  expect(created.map((step) => step.workloadKey)).toContain('party.registry.register-enrichment');
+  const replay = planAdditiveCompanyInternalWorkloads(
     {
-      activeCompanies: new Set([legalEntityId, foreignCompany]),
-      activeModuleKeys: new Set(symmyDemoCustomerInternalWorkloadDeclarations.map(({ moduleKey }) => moduleKey)),
-      companyNames: new Map([[legalEntityId, 'AKROS']]),
-      registrations: [
-        {
-          activeCompanyBindingId: identities.partyReaderId,
-          activeWorkloadBindingId: identities.partyWriterId,
-          companyBindingCount: 1,
-          displayName: 'Existing CRM',
-          extraCompanyBindingIds: [],
-          legalEntityId: foreignCompany,
-          principalId: identities.partyWriterId,
-          principalStatus: 'active',
-          workloadBindingCount: 1,
-          workloadKey: 'demo.crm.party-intake',
-        },
-      ],
-      tenantId,
+      ...state,
+      registrations: created.map(({ displayName, principalId, workloadKey }) => ({
+        activeCompanyBindingId: identities.partyReaderId,
+        activeWorkloadBindingId: identities.partyWriterId,
+        companyBindingCount: 1,
+        displayName,
+        extraCompanyBindingIds: [],
+        legalEntityId,
+        principalId,
+        principalStatus: 'active' as const,
+        workloadBindingCount: 1,
+        workloadKey,
+      })),
     },
     symmyDemoCustomerInternalWorkloadDeclarations,
     legalEntityId,
   );
-  expect(plan.registered).toBe(7);
-  expect(plan.retired).toBe(0);
+  expect(replay).toMatchObject({ registered: 0, steps: [], unchanged: 8 });
   for (const unit of plan.units) {
     for (const step of unit.steps) {
-      expect(['create-principal', 'bind-workload', 'bind-company']).toContain(step.kind);
-      if (step.kind === 'create-principal') {
+      expect([createPrincipal, 'bind-workload', 'bind-company']).toContain(step.kind);
+      if (step.kind === createPrincipal) {
         expect(step.legalEntityId).toBe(legalEntityId);
         expect(step.principalId).toBe(
           internalWorkloadPrincipalId({ legalEntityId, tenantId, workloadKey: step.workloadKey }),
@@ -591,9 +615,15 @@ it('merges only exact tenant-local Party source bindings and never fabricates Pr
   const entries = Schema.decodeUnknownSync(PartyBindingsEnvironmentSchema)(first.ONTOS_PARTY_CLIENT_SOURCE_BINDINGS);
   expect(entries).toHaveLength(4);
   expect(symmyDemoCustomerEnvironment(identities, decisionKey, entries)).toEqual(first);
+  expect(
+    Schema.decodeUnknownSync(
+      Schema.fromJsonString(Schema.Struct({ legalEntityId: LegalEntityIdSchema, tenantId: TenantIdSchema })),
+    )(first.ONTOS_PARTY_REGISTER_ENRICHMENT),
+  ).toEqual({ legalEntityId: SYMMY_DEMO_CUSTOMER_COMPANY, tenantId: SYMMY_DEMO_CUSTOMER_TENANT });
   expect(Object.keys(first)).toEqual([
     'ONTOS_COMMERCE_ERP_MEMBERSHIP_DECISION_KEY',
     'ONTOS_PARTY_CLIENT_SOURCE_BINDINGS',
+    'ONTOS_PARTY_REGISTER_ENRICHMENT',
     'ONTOS_PRIVACY_SOURCE_SYNC_PROCESSING_ENABLED',
   ]);
   expect(entries.map(({ principalId }) => principalId)).toEqual([

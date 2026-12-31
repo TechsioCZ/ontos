@@ -39,6 +39,7 @@ import {
   gatewayAssertionRedemptionPgClient,
 } from './auth/gateway-assertion-redemption.ts';
 // <generated-governed-http-handler-imports>
+import { applyRegisterEnrichmentActionApiLive } from './apply-register-enrichment-action-server.ts';
 import { aresLookupReadApiLive } from './ares-lookup-read-server.ts';
 import { contactPointCounterpartyLinkReadApiLive } from './contact-point-counterparty-link-read-server.ts';
 import { contactPointOriginalEmailReadApiLive } from './contact-point-original-email-read-server.ts';
@@ -235,6 +236,7 @@ export const makePartyRegistryApiRuntime: (...args: PartyRegistryApiRuntimeArgum
       GovernedReadLayer.provide(governedActionRuntimeLive),
     ),
     // <generated-governed-http-handler-layers>
+    applyRegisterEnrichmentActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     aresLookupReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive), Layer.provide(aresSubjectService)),
     contactPointCounterpartyLinkReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     contactPointOriginalEmailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

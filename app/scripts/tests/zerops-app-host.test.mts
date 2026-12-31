@@ -554,6 +554,16 @@ describe('processEnvironment', () => {
     expect(environment['ONTOS_PRIVACY_SOURCE_SYNC_PROCESSING_ENABLED']).toBe('true');
   });
 
+  it('passes only the host enrollment to the combined Party worker, not the request process', () => {
+    const key = 'ONTOS_PARTY_REGISTER_ENRICHMENT';
+    const secrets = { [PARTY_REGISTRY]: { [key]: 'other' } };
+    const outbox = ['outbox-worker-host', PARTY_REGISTRY];
+    const enrolled = { [key]: 'approved' };
+    expect(processEnvironment(outbox, secrets, {}).environment[key]).toBeUndefined();
+    expect(processEnvironment(outbox, secrets, enrolled).environment[key]).toBe('approved');
+    expect(processEnvironment([PARTY_REGISTRY], secrets, enrolled).environment[key]).toBeUndefined();
+  });
+
   it("keeps an owner's request-only credential out of the Outbox host and passes it to the owner's own process", () => {
     const secrets = {
       [COMMERCE_SEARCH]: { ONTOS_SEARCH_ADDRESS_CONSUMER_CREDENTIALS: 'k', OTHER: 'v' },

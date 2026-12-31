@@ -1,3 +1,4 @@
+import type { OfficialIdentifierAssertion } from '../../../../../shared/domain/identifier-contracts.ts';
 import { ViesStatus } from './vies-status.tsx';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
 import { useRouterState } from '@modern-js/plugin-tanstack/runtime';
@@ -216,6 +217,8 @@ const FactsFollowDraft = ({ detail, shown }: { readonly detail: CustomerDetailMo
   return null;
 };
 
+const showVatCheck = (existing: OfficialIdentifierAssertion | undefined, value: string | undefined) =>
+  existing?.registerStatus === undefined || existing.vies !== undefined || existing.normalizedValue !== value;
 /** The identity's facts below the name: official identifiers and contact points, all part of the one draft. */
 const CustomerFacts = ({
   detail,
@@ -228,6 +231,7 @@ const CustomerFacts = ({
 }) => {
   const { t } = useModernI18n();
   const hasParty = detail.party !== undefined;
+  const organization = snapshot.counterparty.party.partyType === 'ORGANIZATION';
   const ico = detail.identifierRows.find((row) => row.type === 'ICO');
   const compareIco = ico === undefined ? undefined : shown[identifierDraftKey(ico.id)]?.trim();
   return (
@@ -244,7 +248,13 @@ const CustomerFacts = ({
                 id={key}
                 label={t(`${CUSTOMER_DETAIL_KEY}.${type === 'ICO' ? 'companyId' : 'vatId'}`)}
               />
-              {type === 'CZ_DIC' && (
+              {existing?.registerStatus === 'difference' && (
+                <StatusText status="warning">{t(`${CUSTOMER_DETAIL_KEY}.aresDifference`)}</StatusText>
+              )}
+              {['failed', 'not_found'].includes(existing?.registerStatus ?? '') && (
+                <StatusText status="warning">{t(`${CUSTOMER_DETAIL_KEY}.registerUnverified`)}</StatusText>
+              )}
+              {organization && type === 'CZ_DIC' && showVatCheck(existing, shown[key]) && (
                 <ViesStatus
                   compareIco={compareIco}
                   saved={existing?.normalizedValue === shown[key] ? existing?.vies : undefined}

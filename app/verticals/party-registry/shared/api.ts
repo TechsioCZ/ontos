@@ -9,6 +9,7 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup, Schema } from '@modern-js/bff-e
 import { Brand, identity } from 'effect';
 
 // <generated-governed-http-api-imports>
+import { ApplyRegisterEnrichmentActionApi } from './apis/apply-register-enrichment-action.ts';
 import { AresLookupApi } from './apis/ares-lookup.ts';
 import { ContactPointCounterpartyLinkApi } from './apis/contact-point-counterparty-link.ts';
 import { ContactPointOriginalEmailApi } from './apis/contact-point-original-email.ts';
@@ -636,6 +637,7 @@ export const partyRegistryApi = HttpApi.make('PartyRegistryApi')
   .addHttpApi(OwnerActionApprovalApi)
   .annotate(HttpApi.HeadersParseOptions, { onExcessProperty: 'ignore' })
   // <generated-governed-http-api-additions>
+  .addHttpApi(ApplyRegisterEnrichmentActionApi)
   .addHttpApi(AresLookupApi)
   .addHttpApi(ContactPointCounterpartyLinkApi)
   .addHttpApi(ContactPointOriginalEmailApi)

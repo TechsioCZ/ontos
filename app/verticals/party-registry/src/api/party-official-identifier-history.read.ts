@@ -35,7 +35,13 @@ export const partyOfficialIdentifierHistoryRead = defineRead(
     accessFieldGroups: [
       {
         fieldClass: 'personal_data',
-        fields: ['items.normalizedValue', 'items.originalInputDigits', 'items.externalEvidence', 'items.vies'],
+        fields: [
+          'items.normalizedValue',
+          'items.originalInputDigits',
+          'items.externalEvidence',
+          'items.vies',
+          'items.registerStatus',
+        ],
         key: 'party.registry.official-identifier-value.read-history',
         kind: 'field_read',
         modes: ['run'],

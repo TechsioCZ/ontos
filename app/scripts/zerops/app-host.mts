@@ -362,6 +362,7 @@ const SUPERVISOR_ONLY_KEYS: readonly string[] = [
  * Search's storefront address reader keys). The Outbox host runs every owner's workers, so it never gets them.
  */
 const WORKER_ONLY_KEYS = [
+  'ONTOS_PARTY_REGISTER_ENRICHMENT',
   ...OWNER_RUNTIME_CONFIGURATIONS.flatMap(({ workerCredentialVariables = [] }) => workerCredentialVariables),
   ...WORKER_OPERATOR_VALUES.flatMap(({ variables }) => variables),
 ];
@@ -385,6 +386,7 @@ const HOST_CONTROLLED_KEYS: ReadonlySet<string> = new Set([
   'ONTOS_SHELL_GATEWAY_BASE_URL',
   'ONTOS_SHELL_RENDER_API_URL',
   'ONTOS_PARTY_CLIENT_SOURCE_BINDINGS',
+  'ONTOS_PARTY_REGISTER_ENRICHMENT',
   'ONTOS_PRIVACY_SOURCE_SYNC_PROCESSING_ENABLED',
   'PORT',
   'SPICEDB_CA_CERT',
@@ -843,7 +845,12 @@ const runSymmyBootstraps = (phase: 'preflight' | 'release') =>
       }
       const outcome = yield* Effect.gen(function* bootstrapSettings() {
         const selected: ChildEnvironment = { ...settings };
-        if (kind === CUSTOMER_AUTHORITY || kind === 'inventory-authority' || kind === DEAD_JOB_SETTLEMENT) {
+        if (
+          kind === CUSTOMER_AUTHORITY ||
+          kind === 'inventory-authority' ||
+          kind === 'source-policies' ||
+          kind === DEAD_JOB_SETTLEMENT
+        ) {
           selected['DATABASE_URL'] = Redacted.value(yield* Config.Redacted('DATABASE_URL'));
         }
         if (kind === CUSTOMER_AUTHORITY) {
