@@ -1,6 +1,5 @@
-import { PROVIDER_EFFECT_WORKERS, UNKNOWN_OUTCOME } from './interruption.ts';
 import { attestNativeOutboxClaim, prepareNativeOutboxClaimAdmission } from './worker-runtime-binding.ts';
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 import type { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
 import type { SQL } from 'drizzle-orm';
 import { Context, DateTime, Effect, Layer, Option, Schema } from 'effect';
@@ -87,7 +86,6 @@ export interface OutboxRepositoryService {
     safeErrorMessage: string,
     now: Date,
     wakeAt?: Date,
-    quarantine?: boolean,
   ) => Effect.Effect<OutboxFailureStatus, OutboxClaimLostError | PersistenceFailure>;
   readonly matchUnmatched: (
     compositionRevision: string,
@@ -506,7 +504,7 @@ export const makeOutboxRepository = (
               // A lost lease has no handler outcome. Keep each claim in the audit, but charge only
               // one retry slot until a handler actually settles it, even on the last allowed try.
               const reclaim = candidate.status === 'processing';
-              const uncertain = reclaim && PROVIDER_EFFECT_WORKERS.includes(candidate.workerKey);
+              let invalidAttempt = false;
               let crashLoop = false;
               if (reclaim) {
                 // Only inspect the bounded audit tail on expiry. Any settled attempt breaks the streak.
@@ -528,21 +526,23 @@ export const makeOutboxRepository = (
                 const abandoned = yield* transaction
                   .update(outboxAttempts)
                   .set({
-                    errorMessage: uncertain ? UNKNOWN_OUTCOME : lostReason,
+                    errorMessage: lostReason,
                     finishedAt: now,
                   })
                   .where(
                     and(eq(outboxAttempts.outboxDeliveryId, candidate.deliveryId), isNull(outboxAttempts.finishedAt)),
                   )
                   .returning({ id: outboxAttempts.outboxAttemptId });
-                if (abandoned.length !== 1 || candidate.attemptsCount < 1) {
-                  return yield* new OutboxRepositoryInvariantError({
-                    reason: 'Expected one open attempt for the expired claim',
+                invalidAttempt = abandoned.length !== 1 || candidate.attemptsCount < 1;
+                if (invalidAttempt) {
+                  yield* Effect.annotateLogs(Effect.logError('Invalid expired Outbox attempt; delivery set aside'), {
+                    deliveryId: candidate.deliveryId,
+                    openAttempts: abandoned.length,
                   });
                 }
               }
               const attemptNumber = reclaim ? candidate.attemptsCount : candidate.attemptsCount + 1;
-              if (uncertain || crashLoop || attemptNumber > registration.descriptor.retryPolicy.maxAttempts) {
+              if (invalidAttempt || crashLoop || attemptNumber > registration.descriptor.retryPolicy.maxAttempts) {
                 yield* transaction
                   .update(outboxDeliveries)
                   .set({
@@ -690,7 +690,7 @@ export const makeOutboxRepository = (
           Effect.catchDefect((defect) => (isSqlError(defect) ? Effect.fail(defect) : Effect.die(defect))),
           Effect.mapError(claimLostOrPersistenceError),
         ),
-    fail: (claim, safeErrorMessage, now, wakeAt, quarantine = false) =>
+    fail: (claim, safeErrorMessage, now, wakeAt) =>
       executor
         .transaction(
           Effect.fn('failEffect')(function* failEffect(transaction: CoreTransaction) {
@@ -702,7 +702,6 @@ export const makeOutboxRepository = (
                   eq(outboxDeliveries.outboxDeliveryId, claim.deliveryId),
                   eq(outboxDeliveries.status, 'processing'),
                   eq(outboxDeliveries.claimedBy, claim.claimId),
-                  wakeAt === undefined ? undefined : gt(outboxDeliveries.claimExpiresAt, now),
                 ),
               )
               .for('update');
@@ -721,9 +720,7 @@ export const makeOutboxRepository = (
               return yield* claimLost();
             }
             const status: OutboxFailureStatus =
-              quarantine || (wakeAt === undefined && claim.attemptNumber >= claim.retryPolicy.maxAttempts)
-                ? 'dead'
-                : 'pending';
+              wakeAt === undefined && claim.attemptNumber >= claim.retryPolicy.maxAttempts ? 'dead' : 'pending';
             const availableAt =
               wakeAt ??
               (status === 'dead' ? now : addMilliseconds(now, retryBackoffMs(claim.retryPolicy, claim.attemptNumber)));

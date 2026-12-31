@@ -19,7 +19,10 @@ import { attemptsOf, recoverableType } from '../support/recovery-world.ts';
  * LABELLED doubles: the Messaging Adapter (`handoffDouble`, which counts every call that reaches it) and the owners.
  */
 
-const makeTenant = Effect.fn('CallBoundaryRedelivery.tenant')(function* tenant() {
+const makeTenant = Effect.fn('CallBoundaryRedelivery.tenant')(function* tenant(
+  answer?: Parameters<typeof handoffDouble>[0],
+) {
+  const handoff = handoffDouble(answer);
   const core = yield* makeCoreDeliveryWorld(yield* DateTime.now);
   const tenantId = yield* core.newTenant();
   const world = yield* intakeWorld(core.database, { tenantId, types: [recoverableType(MAX_DELIVERIES)] });
@@ -27,7 +30,6 @@ const makeTenant = Effect.fn('CallBoundaryRedelivery.tenant')(function* tenant()
   const outboxMessageId = yield* core.publish(tenantId, submitted);
   const { decision } = decided(submitted);
   const intentId = yield* intentIdAt(decision.kind === 'MESSAGE_INTENTS' ? decision.intents : []);
-  const handoff = handoffDouble();
   const ports = Layer.merge(world.portsFor(world.types), handoff.layer);
   const deliver = (...[fault, options]: [Parameters<typeof core.cycle>[1]?, Parameters<typeof core.cycle>[2]?]) =>
     core.cycle(ports, fault, options);
@@ -51,6 +53,31 @@ const statesOf = (attempts: readonly { readonly state: string }[]) => attempts.m
 it.layer(nativePlatform, { concurrent: true, excludeTestServices: true })(
   'Core redelivery of an attempt that stays PREPARED (#1656)',
   (suite) => {
+    suite.effect('a restart before handoff resumes; a restart during submission never submits twice', () =>
+      Effect.gen(function* interruptedHandoff() {
+        const before = yield* makeTenant();
+        const preparing = yield* Deferred.make<null>();
+        const { answer } = before.world.release.state;
+        before.world.release.state.answer = () => Deferred.succeed(preparing, null).pipe(Effect.andThen(Effect.never));
+        const first = yield* before.deliver().pipe(Effect.forkChild);
+        yield* Deferred.await(preparing);
+        yield* Fiber.interrupt(first);
+        expect(before.handoff.calls).toHaveLength(0);
+        before.world.release.state.answer = answer;
+        expect(yield* before.deliver()).toMatchObject({ claimed: 1, succeeded: 1 });
+        expect(before.handoff.calls).toHaveLength(1);
+
+        const submitted = yield* Deferred.make<null>();
+        const after = yield* makeTenant(() => Deferred.succeed(submitted, null).pipe(Effect.andThen(Effect.never)));
+        const second = yield* after.deliver().pipe(Effect.forkChild);
+        yield* Deferred.await(submitted);
+        yield* Fiber.interrupt(second);
+        expect(after.handoff.calls).toHaveLength(1);
+        expect(yield* after.deliver()).toMatchObject({ claimed: 1 });
+        expect(after.handoff.calls).toHaveLength(1);
+      }),
+    );
+
     suite.effect(
       'a lost begin acknowledgement: deferred inside the window without spending the budget, closed as not attempted after it, then one call',
       () =>
@@ -81,7 +108,7 @@ it.layer(nativePlatform, { concurrent: true, excludeTestServices: true })(
     );
 
     suite.effect(
-      'a stalled owner whose claim expires: reclaimed and deferred, not done after the window, refused when it wakes, one call',
+      'a stalled owner whose claim expires stops on takeover; the deferred delivery calls once',
       () =>
         Effect.gen(function* stalledOwner() {
           const one = yield* makeTenant();
@@ -97,11 +124,10 @@ it.layer(nativePlatform, { concurrent: true, excludeTestServices: true })(
               ),
             );
           const arrived = yield* Deferred.make<null>();
-          const released = yield* Deferred.make<null>();
           const claimedAt = DateTime.toEpochMillis(yield* DateTime.now);
           const stalled = yield* Effect.forkChild(
             one.deliver('NONE', {
-              beforePermit: Deferred.succeed(arrived, null).pipe(Effect.andThen(Deferred.await(released))),
+              beforePermit: Deferred.succeed(arrived, null).pipe(Effect.andThen(Effect.never)),
               realTime: true,
             }),
           );
@@ -114,24 +140,15 @@ it.layer(nativePlatform, { concurrent: true, excludeTestServices: true })(
           yield* Effect.sleep(Math.max(0, claimedAt + 31_000 - DateTime.toEpochMillis(yield* DateTime.now)));
           const reclaimed = yield* one.deliver('NONE', { realTime: true });
           const deferred = yield* one.delivery;
-          yield* Effect.sleep(untilPastWindowOf(attempt?.preparedAt, yield* DateTime.now));
-          const afterWindow = yield* one.deliver('NONE', { realTime: true });
-          const failed = yield* one.delivery;
-          // the owner is released before anything is asserted, so a failing case never leaves it stalled
-          yield* Deferred.succeed(released, null);
-          // deferred: the reclaim is the second claim and the deferral gives it back
+          // The reclaim reuses the abandoned retry slot and deferral gives it back.
           expect(reclaimed).toMatchObject({ claimed: 1, failed: 0, succeeded: 0 });
-          expect(deferred).toEqual([{ attemptsCount: 1, status: 'pending' }]);
-          expect(afterWindow).toMatchObject({ claimed: 1, failed: 1, succeeded: 0 });
-          expect(failed).toEqual([{ attemptsCount: 2, status: 'pending' }]);
-          // the late owner wakes with the whole message: refused on the database clock, and its claim is no longer its own
-          yield* Effect.exit(Fiber.join(stalled));
+          expect(deferred).toEqual([{ attemptsCount: 0, status: 'pending' }]);
+          // Confirmed takeover interrupts the old owner before its permit. Its finalizer proves no call was made.
+          yield* Fiber.await(stalled);
           expect(one.handoff.calls).toEqual([]);
           expect(statesOf(yield* one.attempts)).toEqual(['NOT_ATTEMPTED']);
-          one.world.release.state.answer = (request) =>
-            Effect.succeed(ProtectedReleaseAnswer.Released(faithfulReleaseOf(request)));
-          // the next delivery continues the intent by a new attempt with its own permit
-          expect(yield* one.deliver()).toMatchObject({ claimed: 1, succeeded: 1 });
+          yield* Effect.sleep(untilPastWindowOf(attempt?.preparedAt, yield* DateTime.now));
+          expect(yield* one.deliver('NONE', { realTime: true })).toMatchObject({ claimed: 1, succeeded: 1 });
           expect(one.handoff.calls).toHaveLength(1);
           expect(statesOf(yield* one.attempts)).toEqual(['NOT_ATTEMPTED', 'ACCEPTED']);
           expect(yield* one.delivery).toMatchObject([{ status: 'done' }]);
@@ -161,7 +178,7 @@ it.layer(nativePlatform, { concurrent: true, excludeTestServices: true })(
           // the owner is released before anything is asserted, so a failing case never leaves it stalled
           yield* Deferred.succeed(released, null);
           expect(reclaimed).toMatchObject({ claimed: 1, failed: 1, succeeded: 0 });
-          expect(failed).toEqual([{ attemptsCount: 2, status: 'pending' }]);
+          expect(failed).toEqual([{ attemptsCount: 1, status: 'pending' }]);
           // the owner wakes with no time left: it records that it never called, into a claim that is no longer its own
           yield* Effect.exit(Fiber.join(stalled));
           expect(one.handoff.calls).toEqual([]);
