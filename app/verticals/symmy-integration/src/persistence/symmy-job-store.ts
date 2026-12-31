@@ -2523,9 +2523,9 @@ export const symmyJobStoreFactory = (
       // Validate the materialized plan before writing it. The insert stores this exact value; returning the whole
       // plan would transfer every owner command back through the tenant's write transaction a second time.
       if (preparedPlan !== null) {
-        yield* Schema.decodeUnknownEffect(SymmyPinnedJobPlanSchema, { onExcessProperty: 'error' })(preparedPlan).pipe(
-          Effect.mapError(unavailable),
-        );
+        yield* Schema.decodeUnknownEffect(Schema.toType(SymmyPinnedJobPlanSchema), { onExcessProperty: 'error' })(
+          preparedPlan,
+        ).pipe(Effect.mapError(unavailable));
       }
       // Claimed last, so that the parts of one request plan side by side and wait for one another's commit alone.
       if (!keyHeld) {

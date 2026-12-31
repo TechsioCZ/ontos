@@ -3731,6 +3731,14 @@ it.effect('serves the public price batch route at its own path with 202 queued a
     const oldPath = `${SYMMY_REST_PREFIX}/price-lists/some-code/prices/batch`;
     expect((yield* post(batch([definePriceRow]), authorized, '', oldPath)).status).toBe(404);
 
+    const { unitBasis: _basis, ...withoutBasis } = definePriceRow;
+    // The enrolled sales unit is resolved by the owner, not synthesized by Shell.
+    expect((yield* post(batch([withoutBasis]), authorized)).status).toBe(202);
+    expect(forwarded.at(-1)).toEqual({
+      idempotencyKey,
+      priceBatch: { priceGroupRef: priceGroupRefOfBatch, prices: [{ ...withoutBasis, effectiveFrom: definedAt }] },
+      route: 'priceListPricesBatch',
+    });
     const before = forwarded.length;
     const valid = batch([definePriceRow]);
     expect((yield* post(valid, { 'x-api-key': validKey })).status).toBe(400);
@@ -3738,7 +3746,6 @@ it.effect('serves the public price batch route at its own path with 202 queued a
     expect((yield* post(valid, { ...authorized, 'idempotency-key': 'not a key' })).status).toBe(400);
     expect((yield* post(valid, authorized, '?limit=1')).status).toBe(400);
     const { commercialScope: _scope, ...withoutScope } = definePriceRow;
-    const { unitBasis: _basis, ...withoutBasis } = definePriceRow;
     const { operation: _operation, ...withoutOperation } = definePriceRow;
     const { priceRef: _priceRef, ...reviseWithoutRef } = revisePriceRow;
     const { expectedRevision: _revision, ...reviseWithoutRevision } = revisePriceRow;
@@ -3761,7 +3768,6 @@ it.effect('serves the public price batch route at its own path with 202 queued a
       ['no operation', JSON.parse(batch([withoutOperation]))],
       ['another operation', JSON.parse(batch([{ ...definePriceRow, operation: 'RETIRE' }]))],
       ['a DEFINE without a scope', JSON.parse(batch([withoutScope]))],
-      ['a DEFINE without a unit basis', JSON.parse(batch([withoutBasis]))],
       ['a DEFINE with a priceRef', JSON.parse(batch([{ ...definePriceRow, priceRef: revisePriceRow.priceRef }]))],
       ['a REVISE without a priceRef', JSON.parse(batch([reviseWithoutRef]))],
       ['a REVISE without an expectedRevision', JSON.parse(batch([reviseWithoutRevision]))],

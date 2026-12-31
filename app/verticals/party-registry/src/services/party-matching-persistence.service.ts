@@ -217,17 +217,14 @@ const explainCandidateEvidence = (
   },
 ];
 
-/** Exact weak evidence proposes review candidates only; it can never establish MATCHED. */
-const findWeakCandidatePartyIds = Effect.fn('PartyMatchingPersistenceService.findWeakCandidatePartyIds')(
-  function* findCanonicalWeakCandidates(
+// Source creates have already checked the same tenant fence under the identity lock.
+const findAuthorizedWeakCandidates = Effect.fn('PartyMatchingPersistenceService.findAuthorizedWeakCandidates')(
+  function* findAuthorizedWeakCandidates(
     transaction: Pick<PartyTransaction, 'select'>,
     tenantId: string,
     candidate: PartyCandidate,
     now: Date,
   ) {
-    if (candidate.officialIdentifiers.some((identifier) => identifier.identifierType === 'ICO')) {
-      yield* requireLegacyIcoAuthority(transaction, tenantId).pipe(Effect.mapError(unavailable));
-    }
     const displayName = derivePartyDisplayName(candidate);
     const displayNamePartyIds =
       displayName === null
@@ -241,38 +238,55 @@ const findWeakCandidatePartyIds = Effect.fn('PartyMatchingPersistenceService.fin
               Effect.mapError(unavailable),
               Effect.map((rows) => rows.map(({ partyId }) => partyId)),
             );
-    const identifierPartyIds = yield* Effect.forEach(
-      candidate.officialIdentifiers.map(normalizeOfficialIdentifier),
-      (identifier) =>
-        transaction
-          .select({ partyId: partyOfficialIdentifiers.partyId })
-          .from(partyOfficialIdentifiers)
-          .where(
-            and(
-              eq(partyOfficialIdentifiers.tenantId, tenantId),
-              eq(partyOfficialIdentifiers.identifierTypeKey, identifier.identifierType),
-              eq(partyOfficialIdentifiers.namespace, identifier.namespace),
-              eq(partyOfficialIdentifiers.normalizedValue, identifier.normalizedValue),
-              eq(partyOfficialIdentifiers.state, 'ACTIVE'),
-              eq(partyOfficialIdentifiers.isCurrent, true),
-              lte(partyOfficialIdentifiers.validFrom, now),
-              or(isNull(partyOfficialIdentifiers.validTo), gt(partyOfficialIdentifiers.validTo, now)),
-            ),
-          )
-          .limit(25)
-          .pipe(
-            Effect.mapError(unavailable),
-            Effect.map((rows) => rows.map(({ partyId }) => partyId)),
+    // Keep each identifier's own limit, but send all probes in one round trip.
+    const [first, second, ...rest] = candidate.officialIdentifiers.map(normalizeOfficialIdentifier).map((identifier) =>
+      transaction
+        .select({ partyId: partyOfficialIdentifiers.partyId })
+        .from(partyOfficialIdentifiers)
+        .where(
+          and(
+            eq(partyOfficialIdentifiers.tenantId, tenantId),
+            eq(partyOfficialIdentifiers.identifierTypeKey, identifier.identifierType),
+            eq(partyOfficialIdentifiers.namespace, identifier.namespace),
+            eq(partyOfficialIdentifiers.normalizedValue, identifier.normalizedValue),
+            eq(partyOfficialIdentifiers.state, 'ACTIVE'),
+            eq(partyOfficialIdentifiers.isCurrent, true),
+            lte(partyOfficialIdentifiers.validFrom, now),
+            or(isNull(partyOfficialIdentifiers.validTo), gt(partyOfficialIdentifiers.validTo, now)),
           ),
-      { concurrency: 1 },
+        )
+        .limit(25),
     );
-    const candidateIds = [...displayNamePartyIds, ...identifierPartyIds.flat()];
+    const candidateIds = [...displayNamePartyIds];
+    if (first !== undefined) {
+      let query = second === undefined ? first : first.unionAll(second);
+      for (const probe of rest) {
+        query = query.unionAll(probe);
+      }
+      const matches = yield* query.pipe(Effect.mapError(unavailable));
+      candidateIds.push(...matches.map(({ partyId }) => partyId));
+    }
     const canonicalIds = yield* Effect.forEach(
       [...new Set(candidateIds)].slice(0, 25),
       (partyId) => canonicalPartyId(transaction, tenantId, partyId),
       { concurrency: 1 },
     );
     return [...new Set(canonicalIds)].toSorted();
+  },
+);
+
+/** Exact weak evidence proposes review candidates only; it can never establish MATCHED. */
+const findWeakCandidatePartyIds = Effect.fn('PartyMatchingPersistenceService.findWeakCandidatePartyIds')(
+  function* findCanonicalWeakCandidates(
+    transaction: Pick<PartyTransaction, 'select'>,
+    tenantId: string,
+    candidate: PartyCandidate,
+    now: Date,
+  ) {
+    if (candidate.officialIdentifiers.some((identifier) => identifier.identifierType === 'ICO')) {
+      yield* requireLegacyIcoAuthority(transaction, tenantId).pipe(Effect.mapError(unavailable));
+    }
+    return yield* findAuthorizedWeakCandidates(transaction, tenantId, candidate, now);
   },
 );
 
@@ -1652,7 +1666,7 @@ const createOrganizationSourceParty = Effect.fn('PartyMatchingPersistenceService
     // The company DIČ the source states becomes a current Party identifier, on a new Party or on the one it matched.
     const acceptedIds = new Set<string>();
     if (partyId === undefined) {
-      const possibleDuplicates = yield* findWeakCandidatePartyIds(
+      const possibleDuplicates = yield* findAuthorizedWeakCandidates(
         transaction,
         input.tenantId,
         input.candidate,

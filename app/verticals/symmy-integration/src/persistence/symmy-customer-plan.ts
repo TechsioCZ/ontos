@@ -1,8 +1,8 @@
-import { isValidCzechIco } from '@app/party-registry/domain/identifier-contracts';
 import { symmyCustomerSourceRecordId } from '@app/shared-contracts/symmy';
 import {
   OrganizationBusinessCounterpartyContextReason,
   OrganizationBusinessCustomerRoleReason,
+  OrganizationBusinessSourceIdentifierSchema,
   OrganizationBusinessSourceStatement,
 } from '@app/party-registry/apis/organization-record-facts';
 import { Array as EffectArray, DateTime, Effect, Option, Result, Schema } from 'effect';
@@ -139,7 +139,8 @@ const profileSubject = (facts: ItemFacts, kind: 'COUNTERPARTY' | 'RETAIL') => ({
 });
 
 /** The one ICO an organization states, or none when it states none or states two different ones. */
-const validIco = (value: string) => value.length <= 8 && isValidCzechIco(value.padStart(8, '0'));
+const validIco = (value: string) =>
+  Schema.is(OrganizationBusinessSourceIdentifierSchema)({ identifierType: 'ICO', value });
 const organizationIco = (row: SymmyCustomerRow): Option.Option<string> => {
   const values = row.officialIdentifiers.flatMap(({ identifierType, value }) =>
     identifierType === 'ICO' && validIco(value) ? [value] : [],
