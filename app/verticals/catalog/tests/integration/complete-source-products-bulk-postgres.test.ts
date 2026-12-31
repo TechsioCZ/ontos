@@ -31,6 +31,30 @@ const masked = (row: string, names: ReadonlyMap<string, string>) =>
     .replaceAll(/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}/giu, (id) => names.get(id.toLowerCase()) ?? 'ID')
     .replaceAll(/\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:\d{2})/gu, 'AT')
     .replaceAll(/[\da-f]{64}/gu, 'DIGEST');
+/**
+ * One sequence numbers the search impacts and the statements of every Tenant, so no two Tenants hold the same numbers.
+ * The epoch is the Tenant's own and stays compared; `searchEpochs` compares what the numbers order.
+ */
+const unnumbered = (name: string, row: string) =>
+  name === 'search_source_impacts' ? row.replaceAll(/(?<="(?:impact_seq|statement_id)": )\d+/gu, '"NUMBER"') : row;
+const withoutSearch = (rows: readonly string[]) => rows.filter((row) => !row.startsWith('search_source_'));
+interface SearchImpact {
+  /** The whole impact but its epoch and its numbers. */
+  readonly held: string;
+  readonly names: string;
+}
+const byContent = (left: SearchImpact, right: SearchImpact) => (left.held < right.held ? -1 : 1);
+const namesOfEach = (epochs: readonly (readonly SearchImpact[])[]) =>
+  epochs.map((impacts) => impacts.map(({ names }) => names));
+/** What each statement of a completion that search depends on changes, in the order of the six steps. */
+const COMPLETION_FAMILIES = [
+  'VARIANT_AXES',
+  'VARIANT_LIFECYCLE',
+  'VARIANT_LIFECYCLE',
+  'PRODUCT_LOCALIZED',
+  'PRODUCT_LOCALIZED',
+  'PRODUCT',
+] as const;
 const withoutReads = (rows: readonly string[]) => rows.filter((row) => !row.startsWith('data_access_events'));
 const naming = (rows: readonly string[], label: string) => rows.filter((row) => row.includes(`-${label}`));
 
@@ -187,12 +211,54 @@ const completionFixture = Effect.fnUntraced(function* completionFixture() {
           .append(sql` order by 1, 2`),
         'objects',
       )
-      .pipe(Effect.map((rows) => rows.map(({ held: row, name }) => `${name} ${masked(row, names)}`).toSorted()));
+      .pipe(
+        Effect.map((rows) =>
+          rows.map(({ held: row, name }) => `${name} ${masked(unnumbered(name, row), names)}`).toSorted(),
+        ),
+      );
   };
+  /**
+   * The search impacts of the Tenant by epoch, in the order search reads them. Each source statement has one epoch, the
+   * epochs follow the statements without a gap, and the Tenant's own is the last of them.
+   */
+  const searchEpochs = Effect.fnUntraced(function* searchEpochs(targets: readonly Draft[]) {
+    const names = namesOf(targets);
+    const impacts = yield* admin.execute<{
+      epoch: number;
+      family: string;
+      held: string;
+      product: string | null;
+      statement: number;
+    }>(
+      sql`select impact.epoch::int as epoch, impact.family, impact.product_id::text as product,
+          dense_rank() over (order by impact.statement_id)::int as statement,
+          (to_jsonb(impact) - array['epoch', 'impact_seq', 'statement_id']::text[])::text as held
+        from catalog.search_source_impacts impact where impact.tenant_id = ${tenantId}::uuid order by impact.impact_seq`,
+      'objects',
+    );
+    const heads = yield* admin.execute<{ epoch: number }>(
+      sql`select epoch::int as epoch from catalog.search_source_epochs where tenant_id = ${tenantId}::uuid`,
+      'objects',
+    );
+    const epochs = Map.groupBy(impacts, ({ epoch }) => epoch);
+    const inOrder = impacts.map(({ epoch }) => epoch);
+    expect([...epochs.keys()]).toEqual([...epochs.keys()].map((_epoch, index) => index + 1));
+    expect(inOrder).toEqual(inOrder.toSorted((left, right) => left - right));
+    expect(inOrder).toEqual(impacts.map(({ statement }) => statement));
+    expect(heads).toEqual([{ epoch: epochs.size }]);
+    return [...epochs.values()].map((group) =>
+      group
+        .map(({ family, held: row, product }): SearchImpact => ({
+          held: masked(row, names),
+          names: `${family} ${product === null ? 'SHARED' : (names.get(product) ?? 'ID')}`,
+        }))
+        .toSorted(byContent),
+    );
+  });
   /** The staff search entries of the calls so far. */
   const staffEntries = (targets: readonly Draft[]) =>
     staffWrites.map((entry) => masked(JSON.stringify(entry), namesOf(targets))).toSorted();
-  return { admin, complete, draft, held, run, runSteps, staffEntries, tenantId };
+  return { admin, complete, draft, held, run, runSteps, searchEpochs, staffEntries, tenantId };
 });
 const outcomes = ({ items }: { readonly items: readonly { readonly outcome: string }[] }) =>
   items.map(({ outcome }) => outcome);
@@ -218,7 +284,27 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
           })),
         );
         const after = yield* whole.held(together);
-        expect(after).toEqual(yield* stepwise.held(byStep));
+        expect(withoutSearch(after)).toEqual(withoutSearch(yield* stepwise.held(byStep)));
+        // The Unit and the three creations are written alike. Then each step alone is an epoch of one Product, and each
+        // statement of the one call is one epoch of all three, with the same impacts.
+        const alone = yield* stepwise.searchEpochs(byStep);
+        const joined = yield* whole.searchEpochs(together);
+        const created = 11;
+        expect(joined.slice(0, created)).toEqual(alone.slice(0, created));
+        const single = alone.slice(created);
+        expect(namesOfEach(single)).toEqual(
+          labels.flatMap((label) => COMPLETION_FAMILIES.map((family) => [`${family} PRODUCT-${label}`])),
+        );
+        expect(namesOfEach(joined.slice(created))).toEqual(
+          COMPLETION_FAMILIES.map((family) => labels.map((label) => `${family} PRODUCT-${label}`)),
+        );
+        expect(joined.slice(created)).toEqual(
+          COMPLETION_FAMILIES.map((_family, step) =>
+            labels
+              .flatMap((_label, index) => single[index * COMPLETION_FAMILIES.length + step] ?? [])
+              .toSorted(byContent),
+          ),
+        );
         const entries = whole.staffEntries(together);
         // At least one of each creation and one of each name.
         expect(entries.length).toBeGreaterThanOrEqual(6);
@@ -255,6 +341,7 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
           const { items } = yield* whole.complete([target]);
           expect(items).toMatchObject([{ outcome: 'COMPLETED', result: { changed: done < 4, productRevision: 2 } }]);
           expect(withoutReads(yield* whole.held([target]))).toEqual(withoutReads(yield* stepwise.held([expected])));
+          expect(yield* whole.searchEpochs([target])).toEqual(yield* stepwise.searchEpochs([expected]));
         }),
       ),
     );
@@ -402,6 +489,7 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
           { itemKey: 'effect:A-AGAIN', outcome: 'COMPLETED', result: { changed: false, productRevision: 2 } },
         ]);
         expect(yield* twice.held([target])).toEqual(yield* once.held([single]));
+        expect(yield* twice.searchEpochs([target])).toEqual(yield* once.searchEpochs([single]));
       }),
     ),
   );
