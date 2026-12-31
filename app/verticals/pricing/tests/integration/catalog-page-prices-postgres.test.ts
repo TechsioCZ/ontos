@@ -1203,9 +1203,23 @@ it.live('gives the one-item lookup answer for every group, scope, period and pos
         fullPage.map((request, position) => ({ _tag: pricedAt.has(position) ? 'FOUND' : 'ABSENT', request })),
       );
 
+      // Which index the planner takes follows from the size and the statistics of the table. Four Prices without an
+      // ANALYZE of their own leave both to chance, so the plan is read over a company that sells, with statistics.
+      yield* Effect.forEach(
+        Array.from({ length: 300 }),
+        () =>
+          withCrypto(
+            nextId.pipe(
+              Effect.flatMap((variantId) => definePrice(ids, runtime, companyA, keyOf(ids, variantId, companyA), '50')),
+            ),
+          ),
+        { concurrency: 4, discard: true },
+      );
+      yield* admin.execute(sql`analyze pricing.prices`, 'objects');
       const plan = yield* explainPageLookup(ids, runtime, companyA, fullPage);
       const identityScans = plan.filter((node) => node['Index Name'] === 'pricing_prices_identity_lookup_idx');
-      expect(identityScans).toHaveLength(1);
+      const planned = plan.flatMap((node) => node['Index Name'] ?? []).join(', ');
+      expect(identityScans, `indexes of the plan: ${planned}`).toHaveLength(1);
       expect(identityScans[0]?.['Index Cond']).toContain('price_identity_hash_v1');
     }),
   ),
