@@ -3,9 +3,9 @@
 // Prices are net first: a market charges the market net of the CZK net (`marketNetMinor`), and shows that net plus VAT.
 // Every conversion is exact decimal arithmetic in the market currency's minor units.
 import { PricingCurrencyCodeSchema } from '@app/pricing-contracts/domain/currency-support';
+import { minorDigitsOf } from '@app/shared-contracts/currency-minor-digits';
 import { grossUnitPriceMinor } from '@app/shared-contracts/order-line-amounts';
 import { Option, Schema } from 'effect';
-import { memoize } from 'effect/Function';
 
 /** Opaque reference to a `commerce.market-catalog.market` resource of the same tenant. Never joined here. */
 export const MarketIdSchema = Schema.String.check(Schema.isUUID()).pipe(Schema.brand('MerchandiseMarketId'));
@@ -96,14 +96,10 @@ export type OrderMarket = typeof OrderMarketSchema.Type;
 export const currencyOf = (market: Pick<OrderMarket, 'currency'> | undefined): MarketCurrency =>
   market?.currency ?? 'CZK';
 
-const currencyDigits = (formatter: Intl.NumberFormat) =>
-  formatter.formatToParts(0).find(({ type }) => type === 'fraction')?.value.length ?? 0;
-
 /** Czech text of an amount (order history, storefront issue messages): `1 290 Kč`, `5,20 €`. */
 export const formatMarketMoney = (minor: number, currency: MarketCurrency = 'CZK'): string => {
   const formatter = new Intl.NumberFormat('cs-CZ', { currency, currencyDisplay: 'narrowSymbol', style: 'currency' });
-  const digits = currencyDigits(formatter);
-  const scale = 10 ** digits;
+  const scale = 10 ** minorDigitsOf(currency);
   return formatter
     .formatToParts(minor / scale)
     .map(({ type, value }) => {
@@ -133,22 +129,9 @@ export const isOfferedInMarket = (mode: MarketOfferMode, exception: Option.Optio
 export const isMarketException = (mode: MarketOfferMode, offered: boolean): boolean =>
   offered !== offeredByDefault(mode);
 
-const moneyLocale = Object.freeze({ language: 'cs-CZ' });
-const minorDigitsIn = ({ language }: typeof moneyLocale, currency: MarketCurrency) =>
-  currencyDigits(new Intl.NumberFormat(language, { currency, style: 'currency' }));
-
-/**
- * The minor-unit digits of every currency `Intl` knows, asked once, at the first conversion: a formatter takes tens of
- * microseconds to build, and one catalogue page converts tens of thousands of prices.
- */
-const knownMinorDigits = memoize(
-  (locale: typeof moneyLocale): ReadonlyMap<MarketCurrency, number> =>
-    new Map(Intl.supportedValuesOf('currency').map((currency) => [currency, minorDigitsIn(locale, currency)] as const)),
-);
-
 /** Convert the major-unit rate to target minor units per CZK haléř. */
 const rateParts = ({ currency, exchangeRate: rate }: MarketPricing) => {
-  const digits = knownMinorDigits(moneyLocale).get(currency) ?? minorDigitsIn(moneyLocale, currency);
+  const digits = minorDigitsOf(currency);
   const [whole = '0', fraction = ''] = rate.split('.');
   return {
     denominator: 10n ** BigInt(fraction.length + 2),

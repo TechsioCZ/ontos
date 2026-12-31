@@ -10,6 +10,7 @@
     "./ultramodern-build": "./src/ultramodern-build.ts",
     "./problem-details": "./src/problem-details.ts",
     "./stock-quantity": "./src/stock-quantity.ts",
+    "./currency-minor-digits": "./src/currency-minor-digits.ts",
     "./order-line-amounts": "./src/order-line-amounts.ts",
     "./browser-telemetry": "./src/browser-telemetry.ts",
     "./client-runtime": "./src/client-runtime.ts",

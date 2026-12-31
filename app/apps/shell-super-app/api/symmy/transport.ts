@@ -960,6 +960,21 @@ const submitUnits = Effect.fn('SymmyIngress.submitUnits')(function* submitUnits(
   return Option.getOrElse(cut, (): EffectArray.NonEmptyReadonlyArray<FixtureSubmit> => [request]);
 });
 
+/**
+ * The digest each unit's own admission saves its rows by. One pace for all the units: a large import is cut into many,
+ * and each of them alone is too short to give the other requests of the process a turn.
+ */
+export const symmyIntentDigests = (units: readonly FixtureSubmit[]) =>
+  forEachInTurns(
+    units,
+    Effect.fnUntraced(function* intentDigestOf(unit) {
+      const payload = Option.getOrElse(yield* encodeRows(unit), () => '');
+      return symmyDigestOf(
+        yield* encodeSymmyCallerIntent({ contract: SYMMY_PUBLIC_ROWS_CONTRACT, payload, routeKey: unit.route }),
+      );
+    }),
+  ).pipe(Effect.catchTag('SchemaError', () => Effect.fail(symmyInvalidProblem)));
+
 type AcceptedUnits = ReadonlyMap<number, typeof SymmyFixtureJobIdSchema.Type>;
 const noAcceptedUnits: AcceptedUnits = new Map();
 /**
@@ -983,16 +998,7 @@ const acceptedUnits = Effect.fn('SymmyIngress.acceptedUnits')(function* accepted
     return noAcceptedUnits;
   }
   const { bodyDigest, requestKey } = first.requestPart;
-  const intentDigests = yield* Effect.forEach(
-    units,
-    Effect.fnUntraced(function* intentDigestOf(unit) {
-      const payload = Option.getOrElse(yield* encodeRows(unit), () => '');
-      return symmyDigestOf(
-        yield* encodeSymmyCallerIntent({ contract: SYMMY_PUBLIC_ROWS_CONTRACT, payload, routeKey: unit.route }),
-      );
-    }),
-    { concurrency: 1 },
-  ).pipe(Effect.catchTag('SchemaError', () => Effect.fail(symmyInvalidProblem)));
+  const intentDigests = yield* symmyIntentDigests(units);
   const context = yield* admission
     .acquireRouteAssertion({ replayRequest: { bodyDigest, intentDigests, requestKey }, routeKey: first.route })
     .pipe(

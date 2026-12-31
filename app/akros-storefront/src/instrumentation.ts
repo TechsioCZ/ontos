@@ -22,9 +22,10 @@ let instrumentationRuntime:
 // the reads it started have ended too, a step waits while a shopper does, and the two shops take turns (warm-rounds.ts).
 /** What a round may take before a page of every second round (8 minutes) passes the 10 minutes its answer may serve. */
 const LATE_ROUND_MS = 2 * 60_000;
-const WARM_PAGES = [
+/** A list of products, sold by both shops. */
+const WARM_PRODUCTS = "/cs/novinky-a-akce";
+const WARM_TEXTS = [
   "/cs/blog",
-  "/cs/novinky-a-akce",
   "/cs/kontakty",
   "/cs/faq",
   "/cs/o-nas",
@@ -112,19 +113,22 @@ const warmLanding = async (
       });
       await search.arrayBuffer();
       if (!search.ok) {
+        warn(`AKROS warm-up could not search: status ${search.status}`);
         return false;
       }
       // Any landing: the process has rendered it once. An owner outage holds a deploy only for the route's one minute.
       markLandingAnswered();
       if (!landing.ok) {
+        warn(`AKROS warm-up could not read /cs: status ${landing.status}`);
         return false;
       }
       const categoriesDue = round % 2 === 0;
-      // ŠroubShop publishes none of these texts: Content refuses them, and a refusal is never kept.
-      const textsDue = isAkros && (round === 0 || !categoriesDue);
+      const textRound = round === 0 || !categoriesDue;
       round += 1;
       await visitInTurn([
-        ...(textsDue ? WARM_PAGES : []),
+        ...(textRound ? [WARM_PRODUCTS] : []),
+        // ŠroubShop publishes none of these texts: Content refuses them, and a refusal is never kept.
+        ...(textRound && isAkros ? WARM_TEXTS : []),
         ...(categoriesDue ? categoryPaths(html) : []),
       ]);
       // After the pages: a crawler can wait, a shopper should not. A failed round leaves the kept feeds in service.
@@ -132,7 +136,8 @@ const warmLanding = async (
       const { refreshAkrosFeeds } = await import("./feeds/public-feeds.ts");
       await Promise.allSettled([refreshAkrosFeeds()]);
       return true;
-    } catch {
+    } catch (error) {
+      warn(`AKROS warm-up round ended early: ${String(error)}`);
       return false;
     }
   };

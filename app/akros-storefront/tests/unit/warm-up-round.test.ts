@@ -97,3 +97,57 @@ it("reads the stale answers of a round one at a time and opens a page only when 
     rstest.unstubAllEnvs();
   }
 }, 30_000);
+
+it("warms the products but none of the texts in ŠroubShop, and says that its search failed", async () => {
+  const owners = ownerDouble((owner) =>
+    Response.json(
+      owner.owner === "commerce-market-catalog"
+        ? activeMarketCatalog
+        : {
+            categories: [],
+            market: catalogMarket,
+            products: [],
+            revision: 1,
+            suggestions: [suggestionRow({ id: "vrut", name: "Vrut", sku: "V" })],
+            total: 1,
+          },
+    ),
+  );
+  const visited: string[] = [];
+  let searches = 0;
+  const network = await serveHttp(async (request) => {
+    const { pathname } = new URL(request.url);
+    if (pathname === "/api/ontos/search") {
+      searches += 1;
+      return Response.json({ items: [], total: 0 }, { status: searches === 1 ? 503 : 200 });
+    }
+    if (!pathname.startsWith("/cs")) {
+      return await owners(request);
+    }
+    visited.push(pathname);
+    return new Response(pathname === "/cs" ? LANDING : "<html></html>");
+  });
+  rstest.stubEnv("NEXT_RUNTIME", "nodejs");
+  rstest.stubEnv("STOREFRONT_BRAND", "sroubshop");
+  rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
+  rstest.stubEnv("PORT", new URL(network.origin).port);
+  stubStorefrontClient();
+  const logged = rstest.spyOn(console, "log").mockImplementation(() => {});
+  try {
+    rstest.resetModules();
+    const instrumentation = await import("@/instrumentation");
+    await instrumentation.register();
+    await rstest.waitFor(() => expect(visited).toHaveLength(2 + 1 + CATEGORIES.length), {
+      timeout: 20_000,
+    });
+    expect(visited).toEqual(["/cs", "/cs", "/cs/novinky-a-akce", ...CATEGORIES]);
+    expect(logged.mock.calls.flat().join(" ")).toContain(
+      "AKROS warm-up could not search: status 503",
+    );
+  } finally {
+    logged.mockRestore();
+    await network.idle();
+    await network.close();
+    rstest.unstubAllEnvs();
+  }
+}, 30_000);
