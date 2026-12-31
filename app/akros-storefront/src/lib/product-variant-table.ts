@@ -4,17 +4,8 @@ import type { VariantRangeFilter } from "@/lib/product-variant-filters";
 /** Rows per page of a product's variant table; the server renders only the first page. */
 export const VARIANT_PAGE_SIZE = 20;
 
-export const formatVariantLabel = (variant: Pick<CatalogPurchaseVariant, "label">) => {
-  const dimension =
-    /\b[Mm]\s*(?<diameter>\d+(?:[.,]\d+)?)\s*[xX×]\s*(?<length>\d+(?:[.,]\d+)?)/u.exec(
-      variant.label,
-    )?.groups;
-  if (!dimension) {
-    return variant.label;
-  }
-
-  return `M ${dimension.diameter} × ${dimension.length}`;
-};
+/** The full variant name from the catalogue source, never shortened to just its dimensions. */
+export const formatVariantLabel = (variant: Pick<CatalogPurchaseVariant, "label">) => variant.label;
 
 const variantCollator = new Intl.Collator("cs-CZ", {
   numeric: true,

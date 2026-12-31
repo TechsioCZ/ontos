@@ -173,6 +173,21 @@ afterEach(async () => {
 });
 
 describe("ProductPurchaseForm", () => {
+  it("shows the full ABRA variant names in the table instead of shortening them to dimensions", () => {
+    const full = [
+      { ...variants[0], label: "šroub M 2 x 5,(6hr.cz), DIN 933/A2" },
+      { ...variants[1], label: "šroub s okem 4 x 10 AN 9078/A2" },
+    ];
+    render(
+      <CartProvider storage={null}>
+        <ProductPurchaseForm product={product} variants={full} />
+      </CartProvider>,
+    );
+    for (const item of full) {
+      expect(within(rowFor(item)).getByRole("link").textContent).toBe(item.label);
+    }
+  });
+
   it("uses the supplied cutting limits and keeps the ruler and length editor in sync", async () => {
     await servePurchases();
     const user = userEvent.setup();
