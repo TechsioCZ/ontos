@@ -127,6 +127,7 @@ const repository = (
   return {
     probe,
     service: {
+      checkClaim: () => Effect.void,
       claimNext: (_registrations, _owner, now) =>
         Effect.sync(() => {
           probe.claimedAt.push(now);
@@ -630,7 +631,7 @@ const jobCapture = () => {
   return { events, logger, spans, tracer };
 };
 
-it.effect('leaves an interrupted handler unfinalized for lease recovery', () =>
+it.effect('returns an interrupted handler without acknowledging completion', () =>
   Effect.gen(function* interruptedHandler() {
     const { events, logger } = jobCapture();
     const controlled = repository({ claims: [claim()] });
@@ -643,7 +644,8 @@ it.effect('leaves an interrupted handler unfinalized for lease recovery', () =>
     yield* TestClock.adjust('1 second');
     yield* Fiber.interrupt(running);
     expect(controlled.probe.completed).toEqual([]);
-    expect(controlled.probe.failed).toEqual([]);
+    expect(controlled.probe.failed).toHaveLength(1);
+    expect(controlled.probe.failed[0]?.message).toContain('planned stop');
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ 'ontos.duration_ms': 1000, 'ontos.outcome': 'interrupted' });
   }).pipe(

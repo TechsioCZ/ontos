@@ -136,9 +136,14 @@ const insertTenant = (database: CoreDatabaseExecutor) =>
     });
     return tenantId;
   });
-const activateConsumer = (database: CoreDatabaseExecutor, tenantId: string, state = 'active') =>
+const activateConsumer = (
+  database: CoreDatabaseExecutor,
+  tenantId: string,
+  state = 'active',
+  moduleKey = 'consumer.fixture',
+) =>
   database.insert(tenantModuleStates).values({
-    moduleKey: 'consumer.fixture',
+    moduleKey,
     state,
     tenantId,
   });
@@ -248,7 +253,7 @@ const matchedWorker = Effect.fn(function* matchedWorker(
     readonly messages?: number;
   } = {},
 ) {
-  yield* activateConsumer(database, tenantId);
+  yield* activateConsumer(database, tenantId, 'active', options.consumerModuleKey);
   const messages = yield* Effect.forEach(Array.from({ length: options.messages ?? 1 }), (_value, index) =>
     insertMessage(
       database,
@@ -1901,7 +1906,43 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
     );
   }
 
-  suite.effect('runtime restart reclaims exactly at expiry and rejects both stale finalizers', () =>
+  suite.effect('parks an interrupted provider call until reconciliation', () =>
+    Effect.gen(function* providerInterrupted() {
+      const { adminDatabase, database, tenantId } = yield* tenantFixture;
+      const { compositionRevision, now, registration, repository } = yield* matchedWorker(
+        adminDatabase,
+        database,
+        tenantId,
+        'payment.core.execute-gateway-operation',
+        { consumerModuleKey: 'payment.core' },
+      );
+      const entered = yield* Deferred.make<null>();
+      const worker = defineOutboxWorker(registration.descriptor, () =>
+        Deferred.succeed(entered, null).pipe(Effect.andThen(Effect.never)),
+      );
+      const running = yield* makeOutboxRuntime(repository)
+        .runCycle({
+          claimOwner: 'old',
+          compositionRevision,
+          maxDeliveries: 1,
+          now,
+          registrations: [worker],
+          subscriptions: [worker.descriptor],
+        })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(entered);
+      yield* Fiber.interrupt(running);
+      const [row] = yield* database
+        .select()
+        .from(outboxDeliveries)
+        .where(eq(outboxDeliveries.workerKey, registration.descriptor.workerKey));
+      expect(row).toMatchObject({ attemptsCount: 1, claimedBy: null, status: 'dead' });
+      expect(
+        Option.isNone(yield* repository.claimNext([registration], 'new', advanceDate(now, 5000), compositionRevision)),
+      ).toBe(true);
+    }),
+  );
+  suite.effect('planned stop returns a hung claim immediately and rejects both stale finalizers', () =>
     Effect.gen(function* nativeClockRestart() {
       const { adminDatabase, configuration, database, tenantId } = yield* tenantFixture;
       const {
@@ -1969,7 +2010,11 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
           return claimed;
         }),
       );
-      yield* clock.setTime(now.getTime() + 999);
+      const [returned] = yield* database
+        .select()
+        .from(outboxDeliveries)
+        .where(eq(outboxDeliveries.outboxDeliveryId, first.deliveryId));
+      expect(returned).toMatchObject({ attemptsCount: 0, claimedBy: null, status: 'pending' });
       const { executor: restartedExecutor } = yield* makeCoreDatabase(configuration.runtime, DATABASE_POOLS.worker);
       const restarted = makeOutboxRepository(restartedExecutor, yield* SecureRandom.SecureRandom, claimFixture);
       const input = {
@@ -1979,10 +2024,7 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
         registrations: [registration],
         subscriptions: [registration.descriptor],
       };
-      expect(
-        (yield* makeOutboxRuntime(restarted).runCycle(input).pipe(Effect.provideService(Clock.Clock, clock))).claimed,
-      ).toBe(0);
-      yield* clock.setTime(now.getTime() + 1000);
+      yield* clock.setTime(now.getTime() + 1);
       const result = yield* makeOutboxRuntime(restarted)
         .runCycle(input)
         .pipe(Effect.provideService(Clock.Clock, clock));
@@ -2001,9 +2043,9 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
         .where(eq(outboxAttempts.outboxDeliveryId, first.deliveryId))
         .orderBy(asc(outboxAttempts.startedAt));
       expect(attempts).toHaveLength(2);
-      expect(attempts[0]?.finishedAt?.getTime()).toBe(now.getTime() + 1000);
-      expect(attempts[1]?.startedAt.getTime()).toBe(now.getTime() + 1000);
-      expect(attempts[1]?.finishedAt?.getTime()).toBe(now.getTime() + 1000);
+      expect(attempts[0]?.finishedAt?.getTime()).toBe(now.getTime());
+      expect(attempts[1]?.startedAt.getTime()).toBe(now.getTime() + 1);
+      expect(attempts[1]?.finishedAt?.getTime()).toBe(now.getTime() + 1);
       expect(effects.size).toBe(1);
     }),
   );

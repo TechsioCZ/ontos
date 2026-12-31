@@ -143,12 +143,12 @@ const completionDebtCarries = (keys: ReleaseCarryOverKeys) =>
 
 /** Whether resetting a claim to pending would produce transferable work. This does not release a
  * claim: the drain itself always requires the delivery to already be pending and unclaimed. */
-export const eligibleForCarryOverWhenPending = (keys: ReleaseCarryOverKeys): SQL | undefined => {
+export const eligibleForCarryOverWhenPending = (keys: ReleaseCarryOverKeys, refundClaim = false): SQL | undefined => {
   const untouched =
     keys.carriedOverWorkerKeys.length === 0
       ? undefined
       : sql`(
-        ${outboxDeliveries.attemptsCount} = 0
+        ${outboxDeliveries.attemptsCount} = ${refundClaim ? 1 : 0}
         and ${outboxDeliveries.workerKey} in (${keyList(keys.carriedOverWorkerKeys)})
         and exists (
           select 1 from ${outboxMessages}

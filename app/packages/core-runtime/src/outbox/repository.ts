@@ -1,3 +1,4 @@
+import { PROVIDER_EFFECT_WORKERS, UNKNOWN_OUTCOME } from './interruption.ts';
 import { attestNativeOutboxClaim, prepareNativeOutboxClaimAdmission } from './worker-runtime-binding.ts';
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 import type { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
@@ -73,6 +74,7 @@ const LOST_CLAIM_LIMIT = 5;
 const OutboxFailureStatusSchema = Schema.Literals(['dead', 'pending']);
 export type OutboxFailureStatus = typeof OutboxFailureStatusSchema.Type;
 export interface OutboxRepositoryService {
+  readonly checkClaim: (claim: OutboxClaim) => Effect.Effect<void, OutboxClaimLostError | PersistenceFailure>;
   readonly claimNext: (
     registrations: readonly AnyOutboxWorkerRegistration[],
     claimOwner: string,
@@ -85,6 +87,7 @@ export interface OutboxRepositoryService {
     safeErrorMessage: string,
     now: Date,
     wakeAt?: Date,
+    quarantine?: boolean,
   ) => Effect.Effect<OutboxFailureStatus, OutboxClaimLostError | PersistenceFailure>;
   readonly matchUnmatched: (
     compositionRevision: string,
@@ -389,6 +392,21 @@ export const makeOutboxRepository = (
         Effect.mapError(compositionAuthorityOrPersistenceError),
       );
   return {
+    checkClaim: (claim) =>
+      executor
+        .select({ id: outboxDeliveries.outboxDeliveryId })
+        .from(outboxDeliveries)
+        .where(
+          and(
+            eq(outboxDeliveries.outboxDeliveryId, claim.deliveryId),
+            eq(outboxDeliveries.claimedBy, claim.claimId),
+            eq(outboxDeliveries.status, 'processing'),
+          ),
+        )
+        .pipe(
+          Effect.mapError(outboxPersistenceFailure),
+          Effect.flatMap((rows) => (rows.length === 1 ? Effect.void : Effect.fail(claimLost()))),
+        ),
     claimNext: (registrations, claimOwner, now, compositionRevision) => {
       if (registrations.length === 0) {
         return Effect.succeedNone;
@@ -488,6 +506,7 @@ export const makeOutboxRepository = (
               // A lost lease has no handler outcome. Keep each claim in the audit, but charge only
               // one retry slot until a handler actually settles it, even on the last allowed try.
               const reclaim = candidate.status === 'processing';
+              const uncertain = reclaim && PROVIDER_EFFECT_WORKERS.includes(candidate.workerKey);
               let crashLoop = false;
               if (reclaim) {
                 // Only inspect the bounded audit tail on expiry. Any settled attempt breaks the streak.
@@ -503,10 +522,13 @@ export const makeOutboxRepository = (
                   .orderBy(desc(outboxAttempts.startedAt), desc(outboxAttempts.finishedAt))
                   .limit(LOST_CLAIM_LIMIT - 1);
                 crashLoop = prior.length === LOST_CLAIM_LIMIT - 1 && prior.every(({ reason }) => reason === LOST_CLAIM);
+                const lostReason = crashLoop
+                  ? 'Five consecutive lost claims; check outcome before redrive'
+                  : LOST_CLAIM;
                 const abandoned = yield* transaction
                   .update(outboxAttempts)
                   .set({
-                    errorMessage: crashLoop ? 'Five consecutive lost claims; check outcome before redrive' : LOST_CLAIM,
+                    errorMessage: uncertain ? UNKNOWN_OUTCOME : lostReason,
                     finishedAt: now,
                   })
                   .where(
@@ -520,7 +542,7 @@ export const makeOutboxRepository = (
                 }
               }
               const attemptNumber = reclaim ? candidate.attemptsCount : candidate.attemptsCount + 1;
-              if (crashLoop || attemptNumber > registration.descriptor.retryPolicy.maxAttempts) {
+              if (uncertain || crashLoop || attemptNumber > registration.descriptor.retryPolicy.maxAttempts) {
                 yield* transaction
                   .update(outboxDeliveries)
                   .set({
@@ -668,7 +690,7 @@ export const makeOutboxRepository = (
           Effect.catchDefect((defect) => (isSqlError(defect) ? Effect.fail(defect) : Effect.die(defect))),
           Effect.mapError(claimLostOrPersistenceError),
         ),
-    fail: (claim, safeErrorMessage, now, wakeAt) =>
+    fail: (claim, safeErrorMessage, now, wakeAt, quarantine = false) =>
       executor
         .transaction(
           Effect.fn('failEffect')(function* failEffect(transaction: CoreTransaction) {
@@ -699,7 +721,9 @@ export const makeOutboxRepository = (
               return yield* claimLost();
             }
             const status: OutboxFailureStatus =
-              wakeAt === undefined && claim.attemptNumber >= claim.retryPolicy.maxAttempts ? 'dead' : 'pending';
+              quarantine || (wakeAt === undefined && claim.attemptNumber >= claim.retryPolicy.maxAttempts)
+                ? 'dead'
+                : 'pending';
             const availableAt =
               wakeAt ??
               (status === 'dead' ? now : addMilliseconds(now, retryBackoffMs(claim.retryPolicy, claim.attemptNumber)));
