@@ -1,15 +1,20 @@
 -- A search finds a standard however it is typed, but the stored search texts knew only „DIN 933“ and „DIN933“: with a
 -- dash, or as an EN standard, a category's search found nothing although the header's search did. The texts now take the
 -- one spelling the shops read a query in (`TECHNICAL_TEXT_STEPS` of `@app/merchandise-storefront-contracts/search-text`).
--- No table is rewritten and no reader waits. The functions change, and only the rows whose text reads differently (it
--- names a standard with a dash, an EN one or a Czech number) are written once, so PostgreSQL derives them again.
--- Writers wait for the few moments this takes: a row they wrote with the old function would keep the old spelling.
--- The first condition is one cheap test that leaves out nearly every row before the whole fold is compared.
--- Safe while either release serves: the release before finds „DIN 933“ and „EN 4017“ in the new spelling as in the old,
--- and its shop folds the texts once more, which changes nothing. No revision, document or timestamp changes. Idempotent.
+-- `storefront_text` of both tables is a stored column built with the function, and replacing a function derives no
+-- stored value again: the rows whose text reads differently are written once. No index holds the text or the function.
+--
+-- Locks: SHARE ROW EXCLUSIVE on `products` and `product_variants`, from the DO block to the commit, for one scan of each.
+-- Reads go on; writers wait. A writer beside this transaction would still fold with the old function, unseen. Both
+-- tables need it at once, because both columns are built with the one function.
+-- An import writes the variants first, a stock change the products first, so no fixed order is free of deadlocks: the
+-- wait for one table never holds the other. Writers queue behind a wait for 5 s at most, then get a pause. When imports
+-- leave no gap in five tries, it fails as a lock timeout (55P03), which rolls back and which the migrator tries again.
+-- The release before goes on serving. Its category search reads „DIN 933“, „din933“ and „EN 4017“ in the new texts as in
+-- the old ones. A dash still finds nothing there, now not even the few texts that were written „EN-1092“ themselves,
+-- until this release answers. The shop asks these texts for the new spelling, so it follows this migration, never leads.
+-- No revision, document or timestamp changes.
 -- The migration administrator is not bound by the tables' row-level security: every tenant's rows change.
-SET LOCAL lock_timeout = '5s';--> statement-breakpoint
-SET LOCAL statement_timeout = '5s';--> statement-breakpoint
 CREATE FUNCTION "demo_merchandise"."storefront_technical_text"(p_folded text)
 RETURNS text
 LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
@@ -26,7 +31,27 @@ AS $function$
 $function$;--> statement-breakpoint
 REVOKE ALL ON FUNCTION "demo_merchandise"."storefront_technical_text"(text) FROM PUBLIC;--> statement-breakpoint
 GRANT EXECUTE ON FUNCTION "demo_merchandise"."storefront_technical_text"(text) TO ontos_runtime;--> statement-breakpoint
-LOCK TABLE "demo_merchandise"."products", "demo_merchandise"."product_variants" IN SHARE ROW EXCLUSIVE MODE;--> statement-breakpoint
+SET LOCAL lock_timeout = '5s';--> statement-breakpoint
+SET LOCAL statement_timeout = '60s';--> statement-breakpoint
+DO $lock$
+BEGIN
+  FOR attempt IN 1..5 LOOP
+    BEGIN
+      LOCK TABLE "demo_merchandise"."products" IN SHARE ROW EXCLUSIVE MODE;
+      LOCK TABLE "demo_merchandise"."product_variants" IN SHARE ROW EXCLUSIVE MODE NOWAIT;
+      RETURN;
+    EXCEPTION WHEN lock_not_available THEN
+      -- The handler has released both.
+      IF attempt = 5 THEN
+        RAISE;
+      END IF;
+    END;
+    PERFORM pg_sleep(attempt);
+  END LOOP;
+END
+$lock$;--> statement-breakpoint
+-- Writers are waiting from here on.
+SET LOCAL statement_timeout = '10s';--> statement-breakpoint
 CREATE OR REPLACE FUNCTION "demo_merchandise"."storefront_search_text"(p_document jsonb, p_sku text, p_extra text)
 RETURNS text
 LANGUAGE sql IMMUTABLE PARALLEL SAFE
@@ -40,11 +65,11 @@ AS $function$
          WITH ORDINALITY AS parameters(p, position))
   ), NFD), '[\u0300-\u036F]', '', 'g')))
 $function$;--> statement-breakpoint
+-- The first condition is one cheap test that leaves out nearly every row before the whole fold is compared.
 UPDATE "demo_merchandise"."product_variants" SET document = document
- WHERE storefront_text ~ '(?<![a-z0-9])(din|iso|csn|en)(\d\d)?([\s\u00A0–-]|din|iso|csn|en)|\u00A0[x×]|[x×]\u00A0'
+ WHERE storefront_text ~ '(^|[^a-z0-9])(din|iso|csn|en)(\d\d)?([\s\u00A0–-]|din|iso|csn|en)|\u00A0[x×]|[x×]\u00A0'
    AND storefront_text <> "demo_merchandise"."storefront_technical_text"(storefront_text);--> statement-breakpoint
 UPDATE "demo_merchandise"."products" SET document = document
- WHERE storefront_text ~ '(?<![a-z0-9])(din|iso|csn|en)(\d\d)?([\s\u00A0–-]|din|iso|csn|en)|\u00A0[x×]|[x×]\u00A0'
+ WHERE storefront_text ~ '(^|[^a-z0-9])(din|iso|csn|en)(\d\d)?([\s\u00A0–-]|din|iso|csn|en)|\u00A0[x×]|[x×]\u00A0'
    AND storefront_text <> "demo_merchandise"."storefront_technical_text"(storefront_text);--> statement-breakpoint
-SET LOCAL statement_timeout TO DEFAULT;--> statement-breakpoint
-SET LOCAL lock_timeout TO DEFAULT;
+SET LOCAL statement_timeout TO DEFAULT;
