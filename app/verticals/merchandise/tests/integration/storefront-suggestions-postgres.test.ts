@@ -2,6 +2,13 @@
 // lists the same products in the same order, with the same match, prices and stock, as the search in PostgreSQL.
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
+import {
+  foldSearchText,
+  holdsWords,
+  readSearchQuery,
+  searchRankOf,
+  technicalSearchText,
+} from '@app/merchandise-storefront-contracts/search-text';
 import { MarketIdSchema } from '@app/merchandise-storefront-contracts/market-offers';
 import { StorefrontAppIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type {
@@ -19,7 +26,6 @@ import { applyMarketCommand } from '../../src/services/market-commands.ts';
 import { catalogMarketScope, loadMarket, NO_CATALOG_MARKET } from '../../src/services/market-store.ts';
 import type { CatalogMarketScope } from '../../src/services/market-store.ts';
 import { storefrontProducts } from '../../src/services/merchandise-queries.ts';
-import { normalizeSearchText, storefrontSearchWords } from '../../src/services/storefront-catalog.ts';
 import { storefrontSuggestions } from '../../src/services/storefront-suggestions.ts';
 import type { MerchandiseFixture } from './support/merchandise-database.ts';
 import { at, catalogInput, decodeState, withMerchandise } from './support/merchandise-database.ts';
@@ -82,6 +88,12 @@ const state = decodeState({
       published: false,
       variants: [variant('hidden', 'tyč M8 x 30')],
     }),
+    // Every spelling of a standard, in a name, a description and a variant.
+    product('sroub-93', 'Šroub 1 DIN 933', {
+      variants: [variant('a', 'M8 DIN-EN-ISO 4017'), variant('b', 'M8 ČSN 02 1101')],
+    }),
+    product('sroub-931', 'Šroub 0 DIN 9331', { description: 'Náhrada za DIN–933, dineniso4017' }),
+    product('en', 'Sestava EN-14399', { description: 'Podle DIN\u00A0933' }),
     product('off', 'Matice', { variants: [variant('only-off', 'matice zrušená', { active: false })] }),
     product('archive', 'Neaktivní závitová tyč', { active: false }),
   ],
@@ -123,21 +135,15 @@ const searchedMatchOf = ({ gallery, searchMatch: match }: ProductRecord) => {
 
 /** The storefront's search over its memory, by the rules of the storefront search in PostgreSQL. */
 const searchMemory = (memory: readonly StorefrontSuggestion[], q: string) => {
-  const needle = normalizeSearchText(q);
-  const words = storefrontSearchWords(q);
-  const holds = (text: string) => words.every((word) => text.includes(word));
-  const rank = ({ nameKey, skuKey }: StorefrontSuggestion) => {
-    if (nameKey === needle || skuKey === needle) {
-      return 0;
-    }
-    if (nameKey.includes(needle) || skuKey.includes(needle)) {
-      return 1;
-    }
-    return holds(`${nameKey} ${skuKey}`) ? 2 : 3;
-  };
+  const search = readSearchQuery(q);
+  const { literal, words } = search;
+  const holds = (text: string) => holdsWords(text, words);
+  const rankOf = searchRankOf(search);
+  const rank = ({ nameKey, skuKey }: StorefrontSuggestion) =>
+    rankOf(technicalSearchText(nameKey), technicalSearchText(skuKey));
   const matchOf = ({ product: { gallery }, text, variants }: StorefrontSuggestion) => {
     const remaining = words.filter((word) => !text.includes(word));
-    const exact = variants.filter((entry) => normalizeSearchText(entry[2]) === needle);
+    const exact = variants.filter((entry) => foldSearchText(entry[2]) === literal);
     const partial =
       remaining.length === 0 ? [] : variants.filter((entry) => remaining.every((word) => entry[3].includes(word)));
     const matching = exact.length > 0 ? exact : partial;
@@ -192,12 +198,15 @@ it.live('answers a header search as the storefront search does', () =>
   withMerchandise(state, (fixture) =>
     Effect.gen(function* equalSearches() {
       const memory = yield* readMemory(fixture);
-      expect([memory.head.revision, memory.total]).toEqual([fixture.revision, 4]);
+      expect([memory.head.revision, memory.total]).toEqual([fixture.revision, 7]);
       expect(memory.nextOffset).toBeUndefined();
       // Unpublished and inactive products are not in the memory at all, nor is an inactive variant's text.
       expect(memory.suggestions.map((entry) => String(entry.product.id)).toSorted()).toEqual([
+        'en',
         'off',
         'sada',
+        'sroub-93',
+        'sroub-931',
         'vruty',
         'zavitova-tyc',
       ]);
@@ -213,6 +222,16 @@ it.live('answers a header search as the storefront search does', () =>
         ['závitová', ['zavitova-tyc']],
         ['ZAVITOVA tyč', ['zavitova-tyc']],
         ['šroubů', ['sada']],
+        // The very standard first, then those that only mention it or start with its number.
+        ['din-933', ['sroub-93', 'sroub-931', 'en']],
+        ['DIN933', ['sroub-93', 'sroub-931', 'en']],
+        ['DIN – 933', ['sroub-93', 'sroub-931', 'en']],
+        ['EN 14399', ['en']],
+        ['EN14399', ['en']],
+        ['ISO-4017', ['sroub-931', 'sroub-93']],
+        ['din en iso 4017', ['sroub-931', 'sroub-93']],
+        ['ČSN 021101', ['sroub-93']],
+        ['csn-02-1101', ['sroub-93']],
         ['SKU-hidden', []],
         ['SKU-v30-off', []],
         ['vyřazený', []],

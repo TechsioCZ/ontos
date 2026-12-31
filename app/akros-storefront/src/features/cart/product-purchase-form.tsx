@@ -1,5 +1,7 @@
 "use client";
 
+import { readSearchQuery } from "@app/merchandise-storefront-contracts/search-text";
+import type { SearchQuery } from "@app/merchandise-storefront-contracts/search-text";
 import { cartPurchaseTerms } from "@/ontos/purchase-constraints";
 
 import { useEffect, useId, useState } from "react";
@@ -27,10 +29,7 @@ import { getVariantRangeFilters } from "@/lib/product-variant-filters";
 import type { NumericRange } from "@/lib/product-variant-filters";
 import { useStockLimit } from "./stock-limit";
 import { VariantRangeFilter } from "./variant-range-filter";
-import {
-  matchesProductVariantSearch,
-  normalizeCatalogSearchTerm,
-} from "@/lib/product-variant-search";
+import { matchesProductVariantSearch } from "@/lib/product-variant-search";
 import {
   getMaximumOrderQuantity,
   getPackageQuantityConstraints,
@@ -612,12 +611,12 @@ const filterVariants = (
   allVariants: CatalogPurchaseVariant[] | undefined,
   filters: ReturnType<typeof getRangeFilters>,
   ranges: Record<string, NumericRange>,
-  normalizedSearchTerm: string,
+  search: SearchQuery,
 ) =>
   allVariants
     ?.filter(
       (item) =>
-        (normalizedSearchTerm === "" || matchesProductVariantSearch(item, normalizedSearchTerm)) &&
+        matchesProductVariantSearch(item, search) &&
         filters.every((filter) => {
           const range = ranges[filter.id];
           const value = filter.values.get(item.id);
@@ -641,8 +640,8 @@ const useVariantTable = ({
   const [ranges, setRanges] = useState<Record<string, NumericRange>>({});
   const [filterRevision, setFilterRevision] = useState(0);
   const [page, setPage] = useState(1);
-  const normalizedSearchTerm = normalizeCatalogSearchTerm(initialVariantSearch ?? "");
-  const visibleVariants = filterVariants(allVariants, filters, ranges, normalizedSearchTerm);
+  const search = readSearchQuery(initialVariantSearch ?? "");
+  const visibleVariants = filterVariants(allVariants, filters, ranges, search);
   const visibleCount = visibleVariants?.length ?? variantPage?.matching ?? 0;
   const totalCount = allVariants?.length ?? variantPage?.total ?? 0;
   const pageCount = Math.max(1, Math.ceil(visibleCount / VARIANT_PAGE_SIZE));

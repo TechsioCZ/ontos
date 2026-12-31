@@ -1,4 +1,5 @@
 import { normalizeQuantity } from '@app/merchandise-storefront-contracts/order-quantity';
+import { foldSearchText } from '@app/merchandise-storefront-contracts/search-text';
 import { categoryForestIssue } from '../../shared/domain/category-forest.ts';
 import type { AgentHistoryRequest } from '@app/shared-contracts/agent-proposals';
 // Row mapping between the merchandise domain values and the normalized tables (src/database/schema.ts), plus the
@@ -49,7 +50,6 @@ import { foldStockMovements, productRateOf, realVariantsOf, toProductRecord } fr
 import type { StockLevels } from './stock-levels.ts';
 import { CompanyTaxRatesSchema, heldRatesOf, sellableRatesOf } from './tax-rates.ts';
 import type { CompanyTaxRates, HeldProductRates, SellableVatRates } from './tax-rates.ts';
-import { normalizeSearchText } from './storefront-catalog.ts';
 import { TRANSLATED_LOCALES } from '@app/merchandise-storefront-contracts/localized-names';
 import type { LocalizedNames, LocalizedVariantNames } from '@app/merchandise-storefront-contracts/localized-names';
 import {
@@ -216,7 +216,7 @@ const otherLanguageNames = (localized: LocalizedNames | LocalizedVariantNames | 
 export const productSearchText = (
   product: Pick<Product, 'localized' | 'name' | 'parameters' | 'shortDescription' | 'sku' | 'variants'>,
 ) =>
-  normalizeSearchText(
+  foldSearchText(
     [
       product.name,
       ...otherLanguageNames(product.localized),
@@ -344,7 +344,7 @@ export const productRowsOf = Effect.fn('MerchandiseStore.productRowsOf')(functio
     isRecommended: product.isRecommended === true,
     isSale: product.isSale === true,
     name: product.name,
-    nameKey: normalizeSearchText(product.name),
+    nameKey: foldSearchText(product.name),
     published: product.published !== false,
     searchText: productSearchText(product),
     sku: product.sku,
@@ -508,7 +508,7 @@ export const hydrateProducts = Effect.fn('MerchandiseStore.hydrateProducts')(fun
 type OrderRow = typeof orders.$inferInsert;
 
 const orderSearchText = (order: Order) =>
-  normalizeSearchText(
+  foldSearchText(
     [order.number, order.contact?.name ?? '', order.contact?.email ?? '', order.contact?.phone ?? ''].join(' '),
   );
 

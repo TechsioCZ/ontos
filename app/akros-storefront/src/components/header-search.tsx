@@ -1,6 +1,7 @@
 "use client";
 
 import { MarketCurrencySchema } from "@app/merchandise-storefront-contracts/market-offers";
+import { SEARCH_QUERY_MAX_LENGTH } from "@app/merchandise-storefront-contracts/search-text";
 import { Predicate, Result, Schema, Struct } from "effect";
 import Image from "next/image";
 import StoreLink from "@/components/store-link";
@@ -22,7 +23,7 @@ import type { StoreCurrency } from "@/lib/format";
 import { describeCatalogPrice } from "@/lib/product-price";
 import { useDictionary, useMarket, useMoney, useStoreHref } from "@/ontos/market-context";
 import { marketRequestHeaders } from "@/ontos/market-locale";
-import { SEARCH_QUERY_MAX_LENGTH, SEARCH_QUERY_MIN_LENGTH } from "@/ontos/search-query";
+import { SEARCH_QUERY_MIN_LENGTH } from "@/ontos/search-query";
 import { searchHitPath } from "@/ontos/search-suggestions";
 import type { RemoteCategorySuggestion, RemoteSearchResponse } from "@/ontos/search-suggestions";
 import { startNavigationProgress } from "@/components/navigation-start";

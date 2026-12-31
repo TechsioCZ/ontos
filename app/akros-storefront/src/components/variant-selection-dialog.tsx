@@ -1,5 +1,6 @@
 "use client";
 
+import { readSearchQuery } from "@app/merchandise-storefront-contracts/search-text";
 import type { Dispatch, SetStateAction } from "react";
 import { createContext, useContext, useEffect, useId, useRef, useState } from "react";
 import { ActionIcon } from "@techsio/ui-kit/atoms/action-icon";
@@ -13,10 +14,7 @@ import { DataTable } from "@techsio/ui-kit/organisms/data-table";
 import type { CellContext, ColumnDef } from "@techsio/ui-kit/organisms/data-table";
 import { loadFavoriteProduct } from "@/features/favorites/catalog";
 import type { FavoriteCatalogProduct } from "@/features/favorites/catalog";
-import {
-  matchesProductVariantSearch,
-  normalizeCatalogSearchTerm,
-} from "@/lib/product-variant-search";
+import { matchesProductVariantSearch } from "@/lib/product-variant-search";
 import { describeVariantAvailability } from "@/lib/variant-availability";
 import { displayedAmounts } from "@/lib/product-price";
 import type { CatalogProductVariant } from "@/ontos/catalog-types";
@@ -186,8 +184,8 @@ export const VariantSelectionDialog = ({
   const [submitting, setSubmitting] = useState(false);
   const heading = useRef<HTMLSpanElement>(null);
   const variants = catalog?.variants ?? [];
-  const normalized = normalizeCatalogSearchTerm(query);
-  const filtered = variants.filter((item) => matchesProductVariantSearch(item, normalized));
+  const search = readSearchQuery(query);
+  const filtered = variants.filter((item) => matchesProductVariantSearch(item, search));
   const visibleSelected = filtered.filter((item) => selected.has(item.id)).length;
   const allFiltered = filtered.length > 0 && visibleSelected === filtered.length;
   const initialIds = new Set(initialSelection);
