@@ -12,12 +12,11 @@ import {
   bindGatewayPrincipalVerifier,
 } from '@app/gateway-principal-verifier/server';
 import type { GatewayAssertionClaimsVerification } from '@app/gateway-principal-verifier/server';
-import { sql } from 'drizzle-orm';
-import { Effect, Layer, Schema } from 'effect';
+import { Effect, Layer } from 'effect';
 import type { Redacted } from 'effect';
 
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
-import { CommerceEnrollmentOwnerTransactionRunner } from '../../src/enrollment/orchestration/owner-transition-production.ts';
+import { enrollmentDatabaseTimeSeconds } from '../../src/enrollment/orchestration/enrollment-database-time.ts';
 
 const ACTION_GATEWAY_AUDIENCE = 'commerce-customer-context' as const;
 // The staff namespace registration the generated boundary merges in here is part of this vertical's
@@ -42,30 +41,18 @@ export const authenticateOperationPrincipal = makeMicroverticalHttpPrincipalAuth
 /** The one module that may relay a storefront to the storefront realm routes (ADR-0039). */
 const STOREFRONT_API_EDGE_APP_ID = 'commerce-storefront-api';
 
-const decodeDatabaseTime = Schema.decodeUnknownEffect(
-  Schema.Tuple([Schema.Struct({ database_seconds: Schema.Finite })]),
-);
-
 /**
  * Nothing redeems the assertion on these enrollment routes before they spend a budget, so its time is judged here, on
- * the clock of the owner's database. No Tenant is installed: the statement reads nothing but the clock.
+ * the clock of the owner's database.
  */
-const databaseTimeSeconds = CommerceEnrollmentOwnerTransactionRunner.pipe(
-  Effect.flatMap(({ runWorker }) =>
-    runWorker((execute) =>
-      execute(sql`select extract(epoch from clock_timestamp())::double precision as database_seconds`),
+const databaseTimeSeconds = enrollmentDatabaseTimeSeconds.pipe(
+  Effect.mapError((cause) =>
+    Object.defineProperty(
+      ActionPrincipalUnavailableErrorSchema.make({ reason: 'The database clock is unavailable' }),
+      'cause',
+      { enumerable: false, value: cause },
     ),
   ),
-  Effect.flatMap(decodeDatabaseTime),
-  Effect.mapBoth({
-    onFailure: (cause) =>
-      Object.defineProperty(
-        ActionPrincipalUnavailableErrorSchema.make({ reason: 'The database clock is unavailable' }),
-        'cause',
-        { enumerable: false, value: cause },
-      ),
-    onSuccess: ([{ database_seconds: seconds }]) => seconds,
-  }),
 );
 
 /*

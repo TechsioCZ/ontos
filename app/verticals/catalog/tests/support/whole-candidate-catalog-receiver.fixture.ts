@@ -10,7 +10,6 @@ import {
   DatabaseConfig,
   DatabaseIdentityEnrollmentContext,
   GatewayAssertionRedemptionService,
-  GatewayAssertionReplayError,
   ModuleEntrypointGateway,
   ModuleStateGate,
   OperationalScopeResolver,
@@ -101,6 +100,7 @@ import { VariantRefSchema } from '@app/catalog-selection-contracts/resources/var
 import { catalogApi } from '../../shared/api.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
 import { ActionRepository, makeActionRuntime } from '@app/core-runtime/testing/actions';
+import { makeSingleUseRedemption } from '@app/gateway-principal-verifier/testing/single-use-redemption';
 import { CatalogScriptedAccess, catalogScriptedAccessLayer } from './catalog-scripted-access-seam.ts';
 import { UnrecordedStaffWritersLive } from './recording-staff-writers.ts';
 
@@ -677,17 +677,7 @@ const serveCatalog = Effect.fn('WholeCandidateCatalog.serve')(function* serveCat
   if (p === undefined || q === undefined) {
     return yield* unavailable('product-sequence');
   }
-  const redeemed = new Set<string>();
-  const redemption = Layer.succeed(GatewayAssertionRedemptionService, {
-    consume: ({ jti }) =>
-      Effect.suspend(() => {
-        if (redeemed.has(jti)) {
-          return Effect.fail(new GatewayAssertionReplayError({ reason: 'TEST single-use Catalog assertion' }));
-        }
-        redeemed.add(jti);
-        return Effect.void;
-      }),
-  });
+  const redemption = Layer.succeed(GatewayAssertionRedemptionService, makeSingleUseRedemption());
   const encodedComposition = yield* Schema.encodeEffect(
     Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema),
   )(bootstrap.composition);

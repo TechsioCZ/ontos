@@ -1039,6 +1039,7 @@ it.layer(
             audience: 'symmy-integration',
             binding,
             installed,
+            now: Math.floor((yield* DateTime.nowAsDate).getTime() / 1000),
             subject: opaqueSubject,
           }).pipe(
             Effect.provideContext(admissionContext),

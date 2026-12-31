@@ -10,6 +10,7 @@ import {
   makeRuntimeDatabase,
   makeSourceOwnerWorld,
   nativePlatform,
+  standInDatabaseClock,
 } from '@app/communications/testing/source-owner-world';
 import { Config, Effect, FileSystem, Layer, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
@@ -122,9 +123,14 @@ const work = Effect.fn('InvitationRestartWorker.work')(function* restartedWorker
   return { asked: input.steps.length };
 });
 
-it.layer(Layer.merge(nativePlatform, makeDatabaseIdentityEnrollmentLive(APP_DATABASE_IDENTITY_ENROLLMENT)), {
-  excludeTestServices: true,
-})('one restarted invitation handoff worker', (suite) => {
+it.layer(
+  Layer.mergeAll(
+    nativePlatform,
+    standInDatabaseClock,
+    makeDatabaseIdentityEnrollmentLive(APP_DATABASE_IDENTITY_ENROLLMENT),
+  ),
+  { excludeTestServices: true },
+)('one restarted invitation handoff worker', (suite) => {
   suite.effect('runs the steps it was given', () =>
     work().pipe(Effect.tap(({ asked }) => Effect.sync(() => expect(asked).toBeGreaterThan(0)))),
   );

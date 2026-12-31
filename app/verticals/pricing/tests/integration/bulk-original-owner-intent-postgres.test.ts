@@ -26,7 +26,6 @@ import {
   CorePersistenceLive,
   DatabaseConfig,
   GatewayAssertionRedemptionService,
-  GatewayAssertionReplayError,
   makeReadRuntimeLive,
   ModuleEntrypointGateway,
   ModuleStateGate,
@@ -153,6 +152,7 @@ import {
   STAFF_AUTHENTICATION_NAMESPACE_ID,
   staffAuthenticationNamespaceRegistryLayer,
 } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { makeSingleUseRedemption } from '@app/gateway-principal-verifier/testing/single-use-redemption';
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
 import { CatalogQuantityHandoffReadySchema } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
 import { ProductUnitRefSchema } from '@app/catalog-selection-contracts/resources/product-unit';
@@ -1369,21 +1369,7 @@ const makeRegisteredBulkHttp = Effect.fn('BulkOriginalIntent.makeRegisteredHttp'
     { asPrimary: true },
   );
   // TEST limitation: atomic in-process single-use redemption, not production durable redemption configuration.
-  const consumed = new Set<string>();
-  const redemption = Layer.succeed(GatewayAssertionRedemptionService, {
-    consume: ({ jti }) =>
-      Effect.suspend(() => {
-        if (consumed.has(jti)) {
-          return Effect.fail(
-            new GatewayAssertionReplayError({
-              reason: 'Owned TEST Pricing assertion already redeemed',
-            }),
-          );
-        }
-        consumed.add(jti);
-        return Effect.void;
-      }),
-  });
+  const redemption = Layer.succeed(GatewayAssertionRedemptionService, makeSingleUseRedemption());
   const encodedComposition = yield* Schema.encodeEffect(
     Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema),
   )(input.composition);

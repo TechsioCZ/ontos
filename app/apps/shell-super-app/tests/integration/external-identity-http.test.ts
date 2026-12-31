@@ -175,6 +175,9 @@ const authenticationNamespaceRegistry = makeAuthenticationNamespaceRegistry([
   }),
 ]);
 
+/** The second of the issuer's database: what it answers as now, and when the access token of a channel client was signed. */
+const issuerSeconds = 1_700_000_000;
+
 const makeAdmissionClock = (initial: DateTime.Utc): Clock.Clock => {
   const currentMillis = DateTime.toEpochMillis(initial);
   return {
@@ -411,13 +414,13 @@ const makeServer = (
           apiBaseUrl:
             '/shell-super-app-api/module-api/commerce-customer-context/test-build/commerce-customer-context-api',
           compositionRevision,
-          expiresAt: 1_700_000_300,
+          expiresAt: issuerSeconds + 300,
           token: 'fixture-gateway-token',
         });
       },
       issueDocument: () => Effect.die('Unexpected document issuance in the provider fixture'),
       issueSymmy: () => Effect.die('Unexpected Symmy issuance in this fixture'),
-      now: () => Effect.succeed(1_700_000_000),
+      now: () => Effect.succeed(issuerSeconds),
     };
     const dependencies = Layer.mergeAll(
       Layer.succeed(ActionRuntime, scopedActionRuntime),
@@ -612,7 +615,7 @@ it.live('projects resolve and gateway subjects before the Core read decoder', ()
         apiBaseUrl:
           '/shell-super-app-api/module-api/commerce-customer-context/test-build/commerce-customer-context-api',
         compositionRevision: fixture.compositionRevision,
-        expiresAt: 1_700_000_300,
+        expiresAt: issuerSeconds + 300,
         token: 'fixture-gateway-token',
       },
       status: 200,
@@ -1082,7 +1085,6 @@ const channelClientCase = Effect.fn('ExternalIdentityHttpTest.channelClient')(fu
     undefined,
     { admission, deniedReads, keys },
   );
-  const now = Math.floor((yield* Clock.currentTimeMillis) / 1000);
   const accessToken = yield* Effect.promise(
     async () =>
       await new SignJWT({
@@ -1106,8 +1108,8 @@ const channelClientCase = Effect.fn('ExternalIdentityHttpTest.channelClient')(fu
         .setIssuer(gatewayIssuerUrl)
         .setAudience(edgeAppId)
         .setSubject(workloadPrincipalId)
-        .setIssuedAt(now)
-        .setExpirationTime(now + 300)
+        .setIssuedAt(issuerSeconds)
+        .setExpirationTime(issuerSeconds + 300)
         .setJti('65000000-0000-4000-8000-000000000001')
         .sign(privateKey),
   );
