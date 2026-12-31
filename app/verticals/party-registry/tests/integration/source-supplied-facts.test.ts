@@ -60,6 +60,7 @@ import {
   registerPartyGatewayScope,
   establishPartyGatewayScope,
 } from '../support/database-boundary.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = 'bc110000-0000-4000-8000-0000000000a1';
 const legalEntityId = 'bc120000-0000-4000-8000-0000000000a1';
@@ -607,7 +608,7 @@ const shownOf = (found: Effect.Success<ReturnType<typeof findMatchDecision>>) =>
     Match.orElse(() => Effect.die('The decision must exist')),
   );
 
-it.layer(services, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'a PERSON source record resent with a changed name is stated, remembered, and never merged across issuers',
     () =>

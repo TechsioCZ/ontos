@@ -1,7 +1,7 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
 import { and, eq } from 'drizzle-orm';
-import { DateTime, Effect, Result, Schema } from 'effect';
+import { Layer, DateTime, Effect, Result, Schema } from 'effect';
 import { assert, expect, it } from 'effect-rstest';
 import { makeTestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
 import {
@@ -31,6 +31,7 @@ import {
   registerPartyGatewayScope,
   establishPartyGatewayScope,
 } from '../support/database-boundary.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = 'dfa10000-0000-4000-8000-000000000001';
 const principalId = 'dfa20000-0000-4000-8000-000000000001';
@@ -68,7 +69,7 @@ const payload = {
   validTo: end,
 };
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'bounded native organization onboarding preserves explicit approvals, period equivalence, overlap and minimal current facts',
     () =>

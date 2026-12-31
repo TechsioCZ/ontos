@@ -3,7 +3,7 @@
 // @ontos-action-slug enroll-retail-customer
 import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { DateTime, Effect, Option, Schema } from 'effect';
-import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import type { ActionHandlerContext, ActionServiceFactory, ActionRuntime } from '@app/core-runtime';
 
 import {
@@ -128,7 +128,7 @@ const handleEnrollRetailCustomer = Effect.fn('EnrollRetailCustomerAction.handle'
 ) {
   // This proof derives the Party from its native owned Create; the payload cannot choose another target.
   const partyRef = yield* context.services.prove(payload);
-  const validFrom = DateTime.formatIso(yield* DateTime.now);
+  const validFrom = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
   const evidenceReference = `commerce.portal-enrollment:${payload.originalInvocationId}`;
   const onboard = yield* Schema.decodeUnknownEffect(CounterpartyCustomerOnboardPayloadSchema)({
     counterpartyProvenance: {

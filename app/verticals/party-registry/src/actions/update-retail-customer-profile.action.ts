@@ -2,7 +2,7 @@
 // @ontos-action-owner party.registry
 // @ontos-action-slug update-retail-customer-profile
 import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
-import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import type { ActionHandlerContext, ActionServiceFactory } from '@app/core-runtime';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { AddContactPointPayloadSchema } from '../../shared/actions/add-contact-point.ts';
@@ -173,7 +173,7 @@ export const handleUpdateRetailCustomerProfile = Effect.fn('UpdateRetailCustomer
   ) {
     const { update } = payload;
     const before = yield* context.services.profile.lockSnapshot(payload.attestation, update.version);
-    const validFrom = DateTime.formatIso(yield* DateTime.now);
+    const validFrom = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
     const evidenceReference = `commerce.customer-profile:${context.actionInvocationId}`;
     // Decode the whole intent before the first canonical writer.
     const [{ name, requestedDisplayName }, plans] = yield* Effect.all(

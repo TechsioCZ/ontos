@@ -19,6 +19,7 @@ import {
   retailCustomerProfileService,
   selectRetailProfileContact,
 } from '../../src/services/retail-customer-profile.service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const uid = (value: number) => `85000000-0000-4000-8000-${value.toString().padStart(12, '0')}`;
 const tenantId = uid(1);
@@ -171,7 +172,7 @@ it.effect('PROFILE has a fixed projection with empty declared contacts and a sta
     expect(result.profile.version).toMatch(/^[a-f0-9]{64}$/u);
     expect(result).toEqual(expected);
     expect(yield* service.read({ attestation, view: 'PROFILE' })).toEqual(result);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect.each([

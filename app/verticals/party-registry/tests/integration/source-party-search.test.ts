@@ -1,6 +1,6 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
-import { Array as EffectArray, ConfigProvider, DateTime, Duration, Effect, Result, Schema } from 'effect';
+import { Layer, Array as EffectArray, ConfigProvider, DateTime, Duration, Effect, Result, Schema } from 'effect';
 import { assert, expect, it } from 'effect-rstest';
 import { makeTestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { OrganizationBusinessSourceStatement } from '../../shared/apis/organization-record-facts.ts';
@@ -20,6 +20,7 @@ import {
   registerPartyGatewayScope,
   establishPartyGatewayScope,
 } from '../support/database-boundary.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = 'df710000-0000-4000-8000-000000000001';
 const otherTenantId = 'df710000-0000-4000-8000-000000000002';
@@ -42,7 +43,7 @@ const partyRefOf = (partyId: string, tenant = tenantId) =>
     tenantId: tenant,
   }) as const;
 const searchBounds = { includeOrganizationName: true, includePersonProfile: true };
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'searches only candidate Parties, literally and ignoring case, on the fields their current Privacy export allows',
     () =>

@@ -1,3 +1,4 @@
+import { trustedNow } from '@app/core-runtime';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { PartySourceNameAssertionSelectorSchema } from '../../shared/actions/update-party.ts';
@@ -114,7 +115,7 @@ export const resolveOrganizationSourceName = Effect.fn('OrganizationSourceName.r
   record: SourceRecord,
   lock: boolean,
 ) {
-  const now = yield* DateTime.nowAsDate;
+  const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
   const query = transaction
     .select({
       acceptedByActionInvocationId: partyFactAssertions.acceptedByActionInvocationId,

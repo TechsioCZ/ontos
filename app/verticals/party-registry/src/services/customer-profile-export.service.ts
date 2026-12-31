@@ -1,4 +1,4 @@
-import { ReadHandlerUnavailable } from '@app/core-runtime';
+import { ReadHandlerUnavailable, trustedNow } from '@app/core-runtime';
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import {
   readVerifiedGatewayActor,
@@ -68,7 +68,7 @@ const assertCurrentDisclosurePermission = Effect.fn('CustomerProfileExport.curre
     const validUntil = yield* Schema.decodeUnknownEffect(
       CustomerProfileExportAvailableSchema.fields.profileExportValidUntil,
     )(permission.validUntil).pipe(Effect.mapError(customerExportUnavailable));
-    const now = yield* DateTime.now;
+    const now = yield* trustedNow.pipe(Effect.orDie);
     if (DateTime.toEpochMillis(DateTime.makeUnsafe(validUntil)) <= DateTime.toEpochMillis(now)) {
       return yield* customerExportUnavailable();
     }
@@ -153,7 +153,7 @@ export const resolveExportParty = Effect.fn('CustomerProfileExport.resolveParty'
   ) {
     return Option.none();
   }
-  const now = yield* DateTime.nowAsDate;
+  const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
   const rows = yield* transaction
     .select({
       counterpartyId: counterparties.counterpartyId,
@@ -336,7 +336,7 @@ const readExportDetails = Effect.fn('CustomerProfileExport.details')(function* d
           ),
         ),
     contacts: Effect.fn('CustomerProfileExport.contacts')(function* contacts(types: readonly ('EMAIL' | 'PHONE')[]) {
-      const now = yield* DateTime.nowAsDate;
+      const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
       const rows = yield* transaction
         .select({ type: partyContactPoints.contactPointType, value: partyContactPoints.normalizedValue })
         .from(partyContactPoints)

@@ -1,3 +1,4 @@
+import { TrustedClock } from '@app/core-runtime';
 import { Context, DateTime, Effect, Fiber, Layer, Logger, Option, Predicate, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
@@ -5,6 +6,7 @@ import { HttpClient, HttpClientError, HttpClientResponse } from 'effect/http';
 import type { HttpClientRequest } from 'effect/http';
 
 import { AresSubjectService, AresSubjectServiceLive } from '../../src/integrations/ares/ares-subject.service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 type HttpRunner = Parameters<typeof HttpClient.make>[0];
 
@@ -116,7 +118,7 @@ it.effect('maps a bounded ARES observation and sends an exact credential-free JS
     expect(requests[0]?.request.headers['accept']).toBe('application/json');
     expect(requests[0]?.request.headers['authorization']).toBe(undefined);
     expect(requests[0]?.request.headers['cookie']).toBe(undefined);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects malformed IČOs before provider I/O', () =>
@@ -164,7 +166,7 @@ it.effect('represents absent optional provider facts explicitly without inventin
     });
     expect(Option.isNone(result.providerChangedOn)).toBe(true);
     expect(Option.isNone(result.providerRecordRef)).toBe(true);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('keeps not-found, denial, throttling, timeout, and unavailable failures distinct and safe', () =>
@@ -334,6 +336,28 @@ it.effect('rejects malformed JSON, schema drift, mismatched IČO, and oversized 
   }),
 );
 
+it.effect.each([-300_000, -5000, 5000, 300_000])(
+  'states the database time and the true age with the process clock %i ms off it',
+  (offset) =>
+    Effect.gen(function* processClockOff() {
+      const service = yield* aresFor(clientFrom((request) => Effect.succeed(jsonResponse(request, 200, rawSubject()))));
+      const lookupAt = (database: string) =>
+        service.subject({ correlationId: 'skew', ico: '48039101' }).pipe(
+          Effect.provideService(TrustedClock, Effect.succeed(DateTime.makeUnsafe(database))),
+          Effect.map(({ cacheAgeSeconds, observedAt, servedAt }) => [
+            cacheAgeSeconds,
+            DateTime.formatIso(observedAt),
+            DateTime.formatIso(servedAt),
+          ]),
+        );
+      const first = '2026-12-31T10:00:00.000Z';
+      yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(first)) + offset);
+      expect(yield* lookupAt(first)).toEqual([0, first, first]);
+      yield* TestClock.adjust('1 minute');
+      expect(yield* lookupAt('2026-12-31T10:01:00.000Z')).toEqual([60, first, '2026-12-31T10:01:00.000Z']);
+    }).pipe(Effect.scoped),
+);
+
 it.effect('coalesces identical requests and exposes cache age without changing observedAt', () =>
   Effect.gen(function* aresSubjectServiceCase12() {
     let requests = 0;
@@ -368,7 +392,7 @@ it.effect('coalesces identical requests and exposes cache age without changing o
     expect(result.cached.observedAt).toBe(result.initial[0]?.observedAt);
     expect(result.cached.cacheAgeSeconds).toBe(120);
     expect(result.cached.servedAt).not.toBe(result.cached.observedAt);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('bounds distinct upstream lookups to four concurrent requests', () =>
@@ -414,5 +438,5 @@ it.effect('bounds distinct upstream lookups to four concurrent requests', () =>
     expect(requests).toBe(8);
     expect(maximumActive).toBe(4);
     expect(active).toBe(0);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

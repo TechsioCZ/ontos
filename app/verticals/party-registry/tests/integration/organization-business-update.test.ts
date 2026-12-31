@@ -48,6 +48,7 @@ import {
   registerPartyGatewayScope,
   establishPartyGatewayScope,
 } from '../support/database-boundary.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = 'bb110000-0000-4000-8000-000000000001';
 const legalEntityId = 'bb120000-0000-4000-8000-000000000001';
@@ -74,7 +75,7 @@ const assertion = {
 };
 const services = NodeCrypto.layer.pipe(Layer.provideMerge(DefaultServices));
 
-it.layer(services, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'bounded source organization update never reads or returns legacy personal fields and keeps original minimal receipts',
     () =>

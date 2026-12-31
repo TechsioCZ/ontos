@@ -17,6 +17,7 @@ import {
   listPartyContactPointRecords,
   updateContactPointRecord as updateRecord,
 } from '../../src/services/party-contact-point-persistence.service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = Schema.decodeSync(TenantIdSchema)('10000000-0000-4000-8000-000000000001');
 const partyId = '20000000-0000-4000-8000-000000000001';
@@ -228,7 +229,7 @@ it.effect('stores future end provenance while keeping the contact current until 
     expect(harness.updateSets[0]?.['endEvidenceRefs']).toEqual(['evidence:contact-end:1']);
     expect(harness.updateSets[0]?.['endReason']).toBe('Party retired this mailbox');
     expect(result.contactPoint.end?.provenance.evidenceReferences).toEqual(['evidence:contact-end:1']);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 it.effect('stores end provenance on both a last ADDRESS purpose and its owning address', () =>
   Effect.gen(function* contactPointScenario() {
@@ -294,7 +295,7 @@ it.effect('stores end provenance on both a last ADDRESS purpose and its owning a
     expect(result.contactPoint.value.type === 'ADDRESS' && result.contactPoint.value.purposes[0]?.end?.reason).toBe(
       'Party retired this mailbox',
     );
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 it.effect('reuses only an exact end request and rejects changed evidence at the same boundary', () =>
   Effect.gen(function* contactPointScenario() {
@@ -323,7 +324,7 @@ it.effect('reuses only an exact end request and rejects changed evidence at the 
     );
     expect(Predicate.isTagged(changed, 'Failure')).toBe(true);
     expect(changedHarness.updateSets.length).toBe(0);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 it.effect('stores correction end provenance on the preserved original Contact Point', () =>
   Effect.gen(function* contactPointScenario() {
@@ -365,7 +366,7 @@ it.effect('stores correction end provenance on the preserved original Contact Po
     expect(harness.updateSets[0]?.['endEvidenceRefs']).toEqual(['evidence:wrong-mailbox:1']);
     expect(harness.insertValues[0]?.['contactPointId']).toBe(contactPointId);
     expect(result.end?.reason).toBe('Mailbox was attached to the wrong Party');
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 const addressRow = (overrides: Readonly<Record<string, unknown>> = {}) =>
   contactRow({
@@ -437,7 +438,7 @@ it.effect('re-adds a scheduled-ended purpose as a new period without reopening i
       expect(result.value.purposes[0]?.current).toBe(false);
       expect(result.value.purposes[1]?.validTo).toBe(null);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 it.effect('rejects a REGISTERED context collision as a typed domain conflict before mutation', () =>
   Effect.gen(function* contactPointScenario() {
@@ -514,7 +515,7 @@ it.effect('rejects a REGISTERED context collision as a typed domain conflict bef
     expect(Predicate.isTagged(addError, 'PartyContactPointAlreadyExists')).toBe(true);
     expect(addHarness.insertValues.length).toBe(0);
     expect(addHarness.updateSets.length).toBe(0);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 it.effect('advances revisions on both the transferred purpose and its owning address', () =>
   Effect.gen(function* contactPointScenario() {
@@ -551,7 +552,7 @@ it.effect('advances revisions on both the transferred purpose and its owning add
     }
     expect(harness.updateSets[2]?.['revision']).toBe(2);
     expect(harness.updateSets[3]?.['revision']).toBe(2);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 it.effect('preserves original provenance evidence and appends deduplicated enrichment', () =>
   Effect.gen(function* contactPointScenario() {
@@ -582,7 +583,7 @@ it.effect('preserves original provenance evidence and appends deduplicated enric
     expect(harness.updateSets[0]?.['evidenceReference']).toBe(undefined);
     expect(harness.updateSets[0]?.['additionalEvidenceRefs']).toEqual(['evidence:second', 'evidence:third']);
     expect(result.provenance.evidenceReferences).toEqual(['evidence:first', 'evidence:second', 'evidence:third']);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 it.effect('rejects invalid E.164 and oversized extensions through the service typed-error path', () =>
   Effect.forEach(
@@ -730,7 +731,7 @@ it.effect(
       );
       expect(endResult.contactPoint.partyRef.resourceId).toBe(canonicalPartyId);
       expect(endHarness.updateSets.length).toBe(1);
-    }),
+    }).pipe(withStandInDatabaseClock),
 );
 it.effect('advances the replaced channel preference revision as well as the selected contact', () =>
   Effect.gen(function* contactPointScenario() {
@@ -748,7 +749,7 @@ it.effect('advances the replaced channel preference revision as well as the sele
       return expect.unreachable('Expected SQL revision');
     }
     expect(harness.updateSets[1]?.['revision']).toBe(2);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 it.effect(
   'persists bounded ARES provenance on the address and purpose without using observation time as effective time',
@@ -826,7 +827,7 @@ it.effect(
       if (result.value.type === 'ADDRESS') {
         expect(result.value.purposes[0]?.provenance.externalEvidence).toEqual(externalEvidence);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
 );
 it.effect('treats PHONE extensions as distinct endpoints while rejecting an exact duplicate extension', () =>
   Effect.gen(function* contactPointScenario() {
@@ -875,7 +876,7 @@ it.effect('treats PHONE extensions as distinct endpoints while rejecting an exac
     const duplicate = yield* Effect.flip(addContactPointRecord(duplicateHarness.transaction, scope, command('101')));
     expect(Predicate.isTagged(duplicate, 'PartyContactPointAlreadyExists')).toBe(true);
     expect(duplicateHarness.insertValues.length).toBe(0);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 it.effect('whole ADDRESS end preserves an earlier purpose end and its independent accepted evidence', () =>
   Effect.gen(function* contactPointScenario() {
@@ -936,7 +937,7 @@ it.effect('whole ADDRESS end preserves an earlier purpose end and its independen
     } else {
       expect.unreachable('Expected ADDRESS result');
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 const scheduledPostalEndEvidence = {
@@ -984,7 +985,7 @@ it.effect('projects a scheduled whole ADDRESS End as Current strictly before its
       expect(harness.updateSets).toEqual([]);
       expect(harness.insertValues).toEqual([]);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 for (const field of ['privacyClassification', 'provenanceMethod', 'provenanceSource', 'state'] as const) {
@@ -997,7 +998,7 @@ for (const field of ['privacyClassification', 'provenanceMethod', 'provenanceSou
       expect(error).toBeInstanceOf(PartyContactPointPersistenceUnavailable);
       expect(harness.updateSets).toEqual([]);
       expect(harness.insertValues).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 }
 
@@ -1034,7 +1035,7 @@ it.effect('projects an open-ended ADDRESS as non-Current at the exact End of its
       expect(harness.updateSets).toEqual([]);
       expect(harness.insertValues).toEqual([]);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('stores a declared REGISTERED address without invented registry context or verification', () =>
@@ -1069,7 +1070,7 @@ it.effect('stores a declared REGISTERED address without invented registry contex
       expect(result.value.purposes[0]).not.toHaveProperty('registryContext');
       expect(result.value.purposes[0]).not.toHaveProperty('verification');
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('ends a declared REGISTERED purpose without inventing a registry context', () =>
@@ -1108,7 +1109,7 @@ it.effect('ends a declared REGISTERED purpose without inventing a registry conte
       expect(result.contactPoint.value.purposes[0]?.end?.reason).toBe('Party retired this mailbox');
       expect(result.contactPoint.value.purposes[0]).not.toHaveProperty('registryContext');
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('lists every contact of a Party with one purpose read and one alias resolution', () =>
@@ -1155,5 +1156,5 @@ it.effect('lists every contact of a Party with one purpose read and one alias re
     ]);
     // Alias, Party, contacts and purposes: independent of how many contacts the Party has.
     expect(harness.selectWheres).toHaveLength(4);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

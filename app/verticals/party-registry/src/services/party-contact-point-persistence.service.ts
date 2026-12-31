@@ -2,6 +2,7 @@
 /* eslint-disable prefer-destructuring, unicorn/prefer-ternary -- One closed owner-local service keeps type, temporal, duplicate, purpose, and preference invariants transactional; the Update purpose-end variant delegates to the same End implementation declared below. expires: 2026-12-31. */
 /* eslint-disable anti-slop/no-conditional-empty-object-spread -- Optional DTO fields must remain absent rather than undefined. expires: 2026-12-31. */
 import type { OperationalScope } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { and, asc, eq, inArray, ne, sql } from 'drizzle-orm';
 import { Array as Arr, DateTime, Effect, Match, Option, Schema } from 'effect';
 
@@ -566,7 +567,7 @@ export const addContactPointRecord = Effect.fn('PartyContactPointPersistenceServ
       command.partyRef.resourceId,
       command.contactPoint.type,
     );
-    const now = yield* DateTime.nowAsDate;
+    const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
     const expired = selected.filter((row) => row.validTo !== null && toEpochMillis(row.validTo) <= toEpochMillis(now));
     yield* Effect.forEach(
       expired,
@@ -758,7 +759,7 @@ const loadUpdatedContactPoint = Effect.fn('PartyContactPointPersistenceService.l
     if (updated === undefined) {
       return yield* unavailable();
     }
-    const now = yield* DateTime.nowAsDate;
+    const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
     return yield* loadDto(transaction, updated, now, aliases);
   },
 );
@@ -779,6 +780,9 @@ const validatePurposeEnd = Effect.fn('PartyContactPointPersistenceService.valida
     }
   },
 );
+
+/** `recorded_at` is the database's, and an end is never recorded before it, so the end is recorded on the same clock. */
+const databaseNow = sql<Date>`statement_timestamp()`;
 
 export const endContactPointRecord = Effect.fn('PartyContactPointPersistenceService.endContactPointRecord')(
   function* endContactPoint(
@@ -810,7 +814,7 @@ export const endContactPointRecord = Effect.fn('PartyContactPointPersistenceServ
         reason: 'The effective end cannot precede the Contact Point effective start',
       });
     }
-    const now = yield* DateTime.nowAsDate;
+    const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
     const effectiveEndMillis = toEpochMillis(effectiveEnd);
     const nowMillis = toEpochMillis(now);
     const isFutureEnd = effectiveEndMillis > nowMillis;
@@ -821,7 +825,7 @@ export const endContactPointRecord = Effect.fn('PartyContactPointPersistenceServ
       endReason: command.reason,
       endedByActionInvocationId: command.acceptedByActionInvocationId,
       endedByPrincipalId: command.acceptedByPrincipalId,
-      endedRecordedAt: now,
+      endedRecordedAt: databaseNow,
     };
     if (effectiveEndMillis < nowMillis - 60_000 && command.provenance.evidenceReference === undefined) {
       return yield* new PartyContactPointInvalid({
@@ -1057,7 +1061,7 @@ export const listPartyContactPointRecords = Effect.fn(
     )
     .orderBy(asc(partyContactPoints.recordedAt))
     .pipe(Effect.mapError(unavailable));
-  const now = yield* DateTime.nowAsDate;
+  const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
   // Only an address has purposes. Every row belongs to the canonical Party resolved above, so none is resolved again.
   const addressIds = rows.flatMap((row) => (row.contactPointType === 'ADDRESS' ? [row.contactPointId] : []));
   const purposes = Arr.groupBy(
@@ -1090,7 +1094,7 @@ export const findPartyContactPointRecord = Effect.fn('PartyContactPointPersisten
     if (row === undefined) {
       return Option.none<PartyContactPoint>();
     }
-    const now = yield* DateTime.nowAsDate;
+    const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
     return Option.some(yield* loadDto(transaction, row, now, aliases));
   },
 );
@@ -1114,7 +1118,7 @@ export const updateContactPointRecord = Effect.fn('PartyContactPointPersistenceS
     }
     const [locked] = yield* lockContactPoint(transaction, scope.tenantId, command.contactPointRef.resourceId);
     const row = yield* requireMutableContact(locked, command.contactPointRef, command.expectedRevision);
-    const operationTime = yield* DateTime.nowAsDate;
+    const operationTime = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
     if (row.validTo !== null && toEpochMillis(row.validTo) <= toEpochMillis(operationTime)) {
       yield* transaction
         .update(partyContactPoints)
@@ -1162,7 +1166,7 @@ export const updateContactPointRecord = Effect.fn('PartyContactPointPersistenceS
           endReason: change.reason,
           endedByActionInvocationId: command.acceptedByActionInvocationId,
           endedByPrincipalId: command.acceptedByPrincipalId,
-          endedRecordedAt: operationTime,
+          endedRecordedAt: databaseNow,
         };
         const correctedState: 'RETRACTED' | 'SUPERSEDED' =
           change.replacement === undefined ? 'RETRACTED' : 'SUPERSEDED';

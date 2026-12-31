@@ -1,6 +1,7 @@
 import { readScopedAdmittedWorkload } from '@app/core-runtime/access/enforcement';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import type { OperationalScope, ScopedTransactionExecutor, TrustedPrincipalContext } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { SourceProcessingEligibilityResponseSchema } from '@app/privacy-contracts/source-processing-eligibility';
 import { readVerifiedGatewayWorkload } from '@app/core-runtime/auth/system-principal-context-provenance';
 import {
@@ -327,7 +328,7 @@ export const authorizePartyEvidenceWithProjection = Effect.fn('PartyClientSource
     if (evidence?.length !== 1) {
       return yield* evidenceDenied('one_client_source_assertion_required');
     }
-    const now = yield* DateTime.now;
+    const now = yield* trustedNow.pipe(Effect.mapError(unavailable));
     if (DateTime.Order(assertion.sourceObservedAt, now) > 0) {
       return yield* evidenceDenied('client_source_observation_is_future');
     }

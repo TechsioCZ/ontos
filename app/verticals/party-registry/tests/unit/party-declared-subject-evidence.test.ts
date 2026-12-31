@@ -15,6 +15,7 @@ import {
   authorizePartyEvidence,
   PartyClientSourcePrivacy,
 } from '../../src/services/party-client-source-evidence.service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = 'bc100000-0000-4000-8000-000000000001';
 const principalId = 'bc200000-0000-4000-8000-000000000001';
@@ -141,5 +142,5 @@ it.effect('manual and client-source assertions are admitted only in their verifi
       );
       expect(denied).toMatchObject({ reason: 'client_source_not_authorized' });
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

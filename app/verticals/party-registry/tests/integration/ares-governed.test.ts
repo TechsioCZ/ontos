@@ -69,6 +69,7 @@ import {
 import { AresSubjectServiceLive } from '../../src/integrations/ares/ares-subject.service.ts';
 import { preparePartyReconciliationNative } from '../support/party-reconciliation-native.fixture.ts';
 import { partyCompositionSnapshot } from './application-composition.setup.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const nextUuid = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 
@@ -108,7 +109,7 @@ const nativeServices = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeCrypto.layer),
 );
 
-it.layer(nativeServices, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(nativeServices, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'exported ARES coordinator uses real authorized HTTP commands, canonical persistence and reviewed correction',
     () =>

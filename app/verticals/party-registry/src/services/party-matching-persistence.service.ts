@@ -1,3 +1,4 @@
+import { trustedNow } from '@app/core-runtime';
 import { hasAbraAssertion, registerInput } from '../../shared/domain/abra-register-enrichment.ts';
 import type { ViesObservations } from './vies-observations.ts';
 import { OrganizationBusinessSourceInputSchema } from '../../shared/apis/organization-record-facts.ts';
@@ -120,6 +121,9 @@ const unavailable = (cause?: unknown) =>
     }),
     { cause },
   );
+
+/** The instant identity facts are judged at: they were recorded on the database clock, so it is asked too. */
+const identityNow = trustedNow.pipe(Effect.mapBoth({ onFailure: unavailable, onSuccess: DateTime.toDateUtc }));
 
 const candidateInstant = (instant: PartyCandidate['validFrom'] | string): DateTime.Utc =>
   DateTime.isDateTime(instant) ? DateTime.toUtc(instant) : DateTime.makeUnsafe(instant);
@@ -1270,7 +1274,7 @@ const requireOrganizationSourceTarget = Effect.fn('PartyMatchingPersistenceServi
     if (!permitsQualifiedOrganizationSource(projected)) {
       return yield* organizationReviewRequired('organization_business_projection_required');
     }
-    const now = yield* DateTime.nowAsDate;
+    const now = yield* identityNow;
     const current = yield* transaction
       .select({ partyId: parties.partyId, type: partyFactAssertions.normalizedValue })
       .from(parties)
@@ -1702,7 +1706,7 @@ const refreshAbraIdentifiers = Effect.fn('PartyMatching.refreshAbraIdentifiers')
 const createOrganizationSourceParty = Effect.fn('PartyMatchingPersistenceService.createOrganizationSourceParty')(
   function* createOrganization(
     transaction: Parameters<CreateOrMatchPartyOperation>[0],
-    input: Parameters<CreateOrMatchPartyOperation>[1],
+    { now, ...input }: Parameters<CreateOrMatchPartyOperation>[1] & { readonly now: Date },
   ) {
     const validated = yield* validateOrganizationSourceCandidate(input.candidate, 'CREATE');
     const { candidate } = validated.payload;
@@ -1746,12 +1750,7 @@ const createOrganizationSourceParty = Effect.fn('PartyMatchingPersistenceService
     // The company DIČ the source states becomes a current Party identifier, on a new Party or on the one it matched.
     const acceptedIds = new Set<string>();
     if (partyId === undefined) {
-      const possibleDuplicates = yield* findAuthorizedWeakCandidates(
-        transaction,
-        input.tenantId,
-        input.candidate,
-        yield* DateTime.nowAsDate,
-      );
+      const possibleDuplicates = yield* findAuthorizedWeakCandidates(transaction, input.tenantId, input.candidate, now);
       partyId = yield* insertOrganizationSourceParty(transaction, input, candidate.businessName, possibleDuplicates);
     } else {
       if (
@@ -1800,7 +1799,7 @@ const matchOrganizationSourceParty = Effect.fn('PartyMatchingPersistenceService.
     const { candidate } = validated.payload;
     const [assertion] = candidate.subjectEvidence;
     const scope = input.sourceScope;
-    const now = yield* DateTime.nowAsDate;
+    const now = yield* identityNow;
     if (
       scope === undefined ||
       input.priorCandidateCaseId !== undefined ||
@@ -1972,7 +1971,7 @@ export const createOrMatchParty: CreateOrMatchPartyOperation = Effect.fn(
     operation === 'REVIEW_CREATE' ? 'REVIEW' : 'CREATE',
   );
   yield* lockTenantIdentityWrites(transaction, input.tenantId);
-  const now = yield* DateTime.nowAsDate;
+  const now = yield* identityNow;
   if (input.candidate.validFrom.pipe(candidateInstant, DateTime.toDateUtc) > now) {
     return yield* new PartyEvidenceInsufficient({
       code: 'party_evidence_insufficient',
@@ -1988,7 +1987,7 @@ export const createOrMatchParty: CreateOrMatchPartyOperation = Effect.fn(
   }
   yield* requirePartySubjectEvidence(input.candidate);
   if (input.candidate.partyType === 'ORGANIZATION' && permitsQualifiedOrganizationSource(organizationProjection)) {
-    return yield* createOrganizationSourceParty(transaction, input);
+    return yield* createOrganizationSourceParty(transaction, { ...input, now });
   }
   const identifiers = input.candidate.officialIdentifiers.map(normalizeOfficialIdentifier);
   const fingerprint = createCandidateFingerprint(input.candidate);
@@ -2274,7 +2273,7 @@ export const matchParty = Effect.fn('PartyMatchingPersistenceService.matchParty'
   }
   yield* requireMatchingGuestScope(input);
   yield* requirePartySubjectEvidence(input.candidate);
-  const now = yield* DateTime.nowAsDate;
+  const now = yield* identityNow;
   if (input.candidate.validFrom.pipe(candidateInstant, DateTime.toDateUtc) > now) {
     return yield* new PartyEvidenceInsufficient({
       code: 'party_evidence_insufficient',
@@ -2405,7 +2404,7 @@ export const transitionDuplicateCandidateCase: TransitionDuplicateCandidateCaseO
     { kind: 'DUPLICATE_CANDIDATE', caseId: input.candidateCaseId },
   );
   const lifecycleState = resolvedCaseLifecycle(input.outcome);
-  const now = yield* DateTime.nowAsDate;
+  const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
   yield* transaction
     .update(duplicateCandidateCases)
     .set({
@@ -2547,7 +2546,7 @@ export const resolveDuplicateCandidateMatch: ResolveDuplicateCandidateMatchOpera
     partyIds: [selectedPartyId],
     tenantId: input.tenantId,
   });
-  const now = yield* DateTime.nowAsDate;
+  const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
   yield* transaction
     .update(duplicateCandidateCases)
     .set({
@@ -2665,7 +2664,7 @@ export const resolveDuplicateCandidateCreate: ResolveDuplicateCandidateCreateOpe
       reason: 'Canonical recheck does not permit creating a new Party',
     });
   }
-  const now = yield* DateTime.nowAsDate;
+  const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
   yield* transaction
     .update(duplicateCandidateCases)
     .set({
@@ -2701,7 +2700,7 @@ export const previewPartyMatch = Effect.fn('PartyMatchingPersistenceService.prev
   sourceScope?: PartyClientSourceScope,
 ) {
   yield* requireSupportedPartyEvidenceOperation(candidate.subjectEvidence, 'MATCH_PREVIEW', sourceScope);
-  const now = yield* DateTime.nowAsDate;
+  const now = yield* identityNow;
   const ids = yield* findWeakCandidatePartyIds(transaction, tenantId, candidate, now);
   yield* authorizeSourceTargets(
     clientSourceAssertion(candidate.subjectEvidence),
@@ -3163,7 +3162,7 @@ export const acceptRetailEnrollmentEvidence = Effect.fn(
       transaction,
       input.tenantId,
       candidate,
-      yield* DateTime.nowAsDate,
+      yield* identityNow,
     );
     if (currentPartyIds.length > 0) {
       yield* transaction
@@ -3194,7 +3193,7 @@ export const acceptRetailEnrollmentEvidence = Effect.fn(
     if (accepted.outcome !== 'CREATED') {
       return { created: false, result: accepted };
     }
-    const now = yield* DateTime.nowAsDate;
+    const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
     yield* transaction
       .update(duplicateCandidateCases)
       .set({

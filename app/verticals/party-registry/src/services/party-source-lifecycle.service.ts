@@ -2,6 +2,7 @@
 import { isAbraCustomerSource, registerInput } from '../../shared/domain/abra-register-enrichment.ts';
 import { readVerifiedGatewayRecovery } from '@app/core-runtime/auth/system-principal-context-provenance';
 import type { OperationalScope } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { and, eq, inArray, ne, notInArray, sql } from 'drizzle-orm';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 
@@ -190,7 +191,7 @@ const heldContact = Effect.fn('PartySourceLifecycle.contactStillHeld')(function*
   const found = yield* findPartyContactPointRecord(transaction, scope, contactPointId).pipe(
     Effect.mapError(unavailable),
   );
-  const now = yield* DateTime.nowAsDate;
+  const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
   return Option.isSome(found) &&
     found.value.state === 'ACTIVE' &&
     (found.value.validTo === null || DateTime.toDateUtc(found.value.validTo) > now)
@@ -871,7 +872,7 @@ export const replaceOfficialIdentifierSourceRecord = Effect.fn('PartySourceLifec
     command: ReplaceOfficialIdentifierCommand,
   ) {
     const { payload } = command;
-    if (DateTime.toDateUtc(payload.effectiveAt) > (yield* DateTime.nowAsDate)) {
+    if (DateTime.toDateUtc(payload.effectiveAt) > DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie))) {
       return yield* new OfficialIdentifierInvalid({
         code: 'party_official_identifier_invalid',
         reason: 'Future identifier acceptance requires a scheduled lifecycle operation',

@@ -91,6 +91,7 @@ import {
   preparePartyReconciliationNative,
 } from '../support/party-reconciliation-native.fixture.ts';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 const emptyContext = Context.makeUnsafe<unknown>(new Map());
@@ -144,7 +145,10 @@ const createSourceConcurrently = Effect.fn('ReviewedMatchReuse.createSourceConcu
 );
 
 it.layer(
-  NodeChildProcessSpawner.layer.pipe(Layer.provideMerge(NodeServices.layer), Layer.provideMerge(NodeCrypto.layer)),
+  Layer.merge(
+    NodeChildProcessSpawner.layer.pipe(Layer.provideMerge(NodeServices.layer), Layer.provideMerge(NodeCrypto.layer)),
+    standInDatabaseClock,
+  ),
   { excludeTestServices: true },
 )((suite) => {
   suite.effect('governed Party source lifecycle preserves review provenance, exact receipts and current Privacy', () =>

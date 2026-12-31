@@ -1,7 +1,7 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
 import { and, eq, sql } from 'drizzle-orm';
-import { ConfigProvider, DateTime, Effect, Schema, Result } from 'effect';
+import { Layer, ConfigProvider, DateTime, Effect, Schema, Result } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { assert, expect, it } from 'effect-rstest';
 import { makeTestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
@@ -30,6 +30,7 @@ import {
   registerPartyGatewayScope,
   establishPartyGatewayScope,
 } from '../support/database-boundary.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = 'dfc10000-0000-4000-8000-000000000001';
 const principalId = 'dfc20000-0000-4000-8000-000000000001';
@@ -47,7 +48,7 @@ const source = {
 const sourceRecord = { source, recordId: 'organization-record' };
 const instant = '2020-01-01T00:00:00.000Z';
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'native general organization record facts use original accepted record citation, current facts and CUSTOMER role without Privacy recursion or source fabrication',
     () =>

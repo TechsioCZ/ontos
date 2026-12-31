@@ -24,7 +24,7 @@ import { makeInMemoryCoreSearchStaffCorpus } from '@app/core-runtime/search/stru
 import { addTestGatewayScopeGrantCleanup } from '@app/core-runtime/testing/gateway-scope-grant';
 import { NodeCrypto } from '@effect/platform-node';
 import { and, eq } from 'drizzle-orm';
-import { DateTime, Effect, Schema } from 'effect';
+import { Layer, DateTime, Effect, Schema } from 'effect';
 import type { SqlError } from 'effect/sql/SqlError';
 import { expect, it } from 'effect-rstest';
 
@@ -57,6 +57,7 @@ import {
   openPartyBoundaryClients,
   registerPartyGatewayScope,
 } from '../support/database-boundary.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * The Party unit of the OntOS Search staff corpus on real PostgreSQL: every Party change below runs
@@ -172,7 +173,7 @@ const staffTransaction = (transaction: PartyTransaction): PartyStaffIndexTransac
   update: transaction.update.bind(transaction),
 });
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'real PostgreSQL Party changes refresh the Party entry in their own transaction and a rebuild serves the owner',
     () =>

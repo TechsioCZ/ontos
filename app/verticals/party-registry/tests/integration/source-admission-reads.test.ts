@@ -1,7 +1,7 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
 import { and, eq, sql } from 'drizzle-orm';
-import { ConfigProvider, DateTime, Effect, Schema, Result } from 'effect';
+import { Layer, ConfigProvider, DateTime, Effect, Schema, Result } from 'effect';
 import { assert, expect, it } from 'effect-rstest';
 import { makeTestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { SourcePersonOccurrenceRequestSchema } from '../../shared/apis/source-person-admission.ts';
@@ -22,6 +22,7 @@ import {
   registerPartyGatewayScope,
   establishPartyGatewayScope,
 } from '../support/database-boundary.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = 'df610000-0000-4000-8000-000000000001';
 const principalId = 'df620000-0000-4000-8000-000000000001';
@@ -37,7 +38,7 @@ const source = {
 };
 const instant = '2020-01-01T00:00:00.000Z';
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'native source proof uses real accepted source occurrence/receipt and current PERSON, contact and CUSTOMER facts, rejecting missing authority and ended roles',
     () =>

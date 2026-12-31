@@ -42,6 +42,7 @@ import {
   resolveDuplicateCandidateMatch,
 } from '../../src/services/party-matching-persistence.service.ts';
 import { withStubbedPersistenceStaffWriters } from '../support/party-staff-writers.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = Schema.decodeSync(TenantIdSchema)('10000000-0000-4000-8000-000000000001');
 const partyA = '20000000-0000-4000-8000-000000000001';
@@ -296,7 +297,7 @@ it.layer(
         expect(recordedRow(subject.inserts[2]?.values)['candidateCaseId']).toBe(candidateCaseId);
         expect(subject.updates.length).toBe(0);
         expect(subject.reads[0]?.table, 'tenant serialization lock precedes canonical lookups').toBeInstanceOf(SQL);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   testIt.effect(
@@ -311,7 +312,7 @@ it.layer(
         });
         expect(subject.inserts.map(({ table }) => table)).toEqual([partyMatchDecisions]);
         expect(subject.updates.length, 'the original case snapshot is never overwritten').toBe(0);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   testIt.effect(
@@ -349,7 +350,7 @@ it.layer(
         expect(result.candidateParties).toEqual([]);
         expect(subject.inserts.map(({ table }) => table)).toEqual([partyMatchDecisions]);
         expect(subject.updates).toEqual([]);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   testIt.effect('declared identifiers never select an existing Party without an accepted review decision', () =>
@@ -369,7 +370,7 @@ it.layer(
       expect(result.outcome).toBe('AMBIGUOUS');
       expect(result.candidateParties.map((ref) => ref.resourceId)).toEqual([partyA]);
       expect(subject.updates).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   const resolutionInput = {
@@ -444,7 +445,7 @@ it.layer(
       expect(result.outcome).toBe('AMBIGUOUS');
       expect(subject.inserts.some(({ table }) => table === parties || table === partyOfficialIdentifiers)).toBe(false);
       expect(subject.updates).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   for (const operation of ['Create', 'Match'] as const) {
@@ -503,7 +504,7 @@ it.layer(
         );
         expect(subject.inserts.filter(({ table }) => table === duplicateCandidateCases)).toEqual([]);
         expect(subject.inserts.filter(({ table }) => table === partyMatchDecisions)).toHaveLength(1);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   }
 
@@ -567,7 +568,7 @@ it.layer(
           );
           expect(subject.inserts.some(({ table }) => table === parties)).toBe(false);
           expect(subject.updates).toEqual([]);
-        }),
+        }).pipe(withStandInDatabaseClock),
       );
     }
   }
@@ -615,7 +616,7 @@ it.layer(
       const insertedValues = inserted as Readonly<Record<string, unknown>>;
       expect(insertedValues['priorCandidateCaseId']).toBe(priorId);
       expect(insertedValues['lifecycleState']).toBeUndefined();
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   const invokeReviewedMatch = (subject: ReturnType<typeof harness>) =>
@@ -672,7 +673,7 @@ it.layer(
         expect(evidence.outboxMessages[0]?.domainEventIndex).toBe(0);
         expect(evidence.outboxMessages[0]?.message.topic).toBe('party.registry.official-identifier-added.v1');
         expect(evidence.outboxMessages[0]?.message.payloadJson).toEqual(evidence.domainEvents[0]?.payloadJson);
-      }).pipe(withStubbedPersistenceStaffWriters),
+      }).pipe(withStubbedPersistenceStaffWriters, withStandInDatabaseClock),
   );
 
   testIt.effect(
@@ -706,7 +707,7 @@ it.layer(
         expect(subject.updates.some(({ table }) => table === partyOfficialIdentifiers)).toBe(false);
         expect(collector.snapshot().domainEvents).toEqual([]);
         expect(collector.snapshot().outboxMessages).toEqual([]);
-      }).pipe(withStubbedPersistenceStaffWriters),
+      }).pipe(withStubbedPersistenceStaffWriters, withStandInDatabaseClock),
   );
 
   testIt.effect('repeated Candidate facts accepted in one reviewed transaction publish one identifier event', () =>
@@ -755,7 +756,7 @@ it.layer(
         'party.registry.official-identifier-added.v1',
       ]);
       expect(collector.snapshot().outboxMessages).toHaveLength(1);
-    }).pipe(withStubbedPersistenceStaffWriters),
+    }).pipe(withStubbedPersistenceStaffWriters, withStandInDatabaseClock),
   );
 
   testIt.effect(
@@ -848,7 +849,7 @@ it.layer(
       );
       expect(Predicate.isTagged(failure, 'PartyEvidenceInsufficient')).toBe(true);
       expect(subject.inserts).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it('durable matching is an idempotent identity Action and the separate UX preview remains a governed read', () => {
@@ -902,7 +903,7 @@ it.layer(
       expect(result.caseRef?.resourceId).toBe(candidateCaseId);
       expect(result.candidateParties.map((ref) => ref.resourceId)).toEqual([partyA]);
       expect(subject.inserts.some(({ table }) => table === parties)).toBe(false);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   testIt.effect(
@@ -932,7 +933,7 @@ it.layer(
         );
         expect(links.map((row) => row['partyId'])).toEqual([partyA]);
         expect(subject.inserts.some(({ table }) => table === parties)).toBe(false);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   testIt.effect('weak names compare only the exact complete projection and never establish a strong match', () =>
@@ -962,7 +963,7 @@ it.layer(
       }
       const query = new PgDialect().sqlToQuery(nameRead.predicate);
       expect(query.params).toEqual([tenantId, 'Ada Lovelace']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   testIt.effect('a null derived display produces no name query even when unused source fields exist', () =>
@@ -977,7 +978,7 @@ it.layer(
         expect(result.outcome).toBe('NO_MATCH');
         expect(subject.reads.some((read) => read.table === parties)).toBe(false);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   testIt.effect('duplicate-case detail restores all source names including non-rendered fields and omits nulls', () =>
@@ -1069,7 +1070,7 @@ it.layer(
       expect(result.evidenceExplanation[0]?.identifierType).toBeUndefined();
       expect(result.evidenceExplanation[0]?.normalizedValue).toBeUndefined();
       expect(subject.updates).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   testIt.effect('explicit prior-case continuation rejects foreign or missing review references', () =>
@@ -1130,7 +1131,7 @@ it.layer(
         expect(Predicate.isTagged(failure, 'PartyEvidenceInsufficient')).toBe(true);
         expect(subject.inserts.length).toBe(0);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   testIt.effect('reviewer selection cannot waive missing subject/type evidence from a retained case', () =>
@@ -1218,7 +1219,7 @@ it.effect('bound Guest evidence cannot enter Create or Match without its exact t
         expect(subject.updates).toEqual([]);
       }
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it('Guest candidate fingerprint survives nested JSON object reordering without accepting changed scope', () => {
@@ -1307,7 +1308,7 @@ it.effect('accepted Guest binding remains in the immutable matching snapshot and
     });
     expect(candidateFingerprint(changed)).not.toBe(candidateFingerprint(bound));
     expect(candidateFingerprint(bound)).toBe(candidateFingerprint(guestCandidate()));
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('reviewed Guest binding is restored from the immutable case and cannot change trusted LE', () =>
@@ -1348,7 +1349,7 @@ it.effect('reviewed Guest binding is restored from the immutable case and cannot
       expect(subject.inserts).toEqual([]);
       expect(subject.updates).toEqual([]);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 const storedClientSourceEvidence = [
@@ -1446,7 +1447,7 @@ for (const operation of ['CREATE', 'MATCH'] as const) {
         }
         expect(targets).toEqual(denied === 'PARTY' ? [partyTarget] : [partyTarget, caseTarget]);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 }
 
@@ -1489,7 +1490,7 @@ it.effect('an ambiguous source Create replay rechecks retained Party Privacy eve
       expect(seenTargets[1]).toEqual(retained.length === 0 ? undefined : { kind: 'PARTY', partyId: partyA });
       expect(replay.inserts).toEqual([]);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('source Match checks exact prior case Privacy before its lookup', () =>
@@ -1519,7 +1520,7 @@ it.effect('source Match checks exact prior case Privacy before its lookup', () =
     expect(seenTargets).toEqual([{ kind: 'DUPLICATE_CANDIDATE', caseId: candidateCaseId }]);
     expect(subject.reads.some(({ table }) => table === duplicateCandidateCases)).toBe(false);
     expect(subject.inserts).toEqual([]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('a stored source case cannot authorize a later duplicate Match or Create', () =>

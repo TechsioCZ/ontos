@@ -16,6 +16,7 @@ import {
   ensureReferencesBelongToTenant,
   organizationEngagementProfileFromRecord,
 } from '../../src/services/engagement-profile-persistence.service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = 'c1000000-0000-4000-8000-000000000001';
 const refs = {
@@ -256,6 +257,6 @@ for (const kind of profileKinds) {
       ).toBe(true);
       assert.equal(writes, 2);
       assert.equal(locks, 4);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 }

@@ -22,6 +22,7 @@ import {
   findPartyCorrection,
 } from '../../src/services/party-correction.service.ts';
 import { partyRelationshipRef } from '../../shared/domain/relationship-contract.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const decode = Schema.decodeUnknownSync;
 const evidence = {
@@ -286,7 +287,7 @@ it.effect(
       expect(Object.hasOwn(h.insertValues[1] ?? {}, 'approvingPrincipalId')).toBe(false);
       expect(Option.getOrThrow(result.relationshipRef).resourceId).toBe(assertionId);
       expect(Option.getOrThrow(result.replacementRelationshipRef).resourceId).toBe(replacementId);
-    }),
+    }).pipe(withStandInDatabaseClock),
 );
 it.effect('relationship retraction retains original effective validity and creates no replacement', () =>
   Effect.gen(function* correctionScenario2() {
@@ -315,7 +316,7 @@ it.effect('relationship retraction retains original effective validity and creat
     });
     expect(h.insertValues.length).toBe(1);
     expect(Option.isNone(result.replacementAssertionId)).toBe(true);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 it.effect('stale revision and foreign-tenant relationship correction fail before business writes', () =>
   Effect.forEach(
@@ -343,7 +344,7 @@ it.effect('stale revision and foreign-tenant relationship correction fail before
         expect(h.insertValues.length).toBe(0);
       }),
     { concurrency: 1 },
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 it.effect('detail exposes immutable original/result semantics, governance, and source distinct from actor', () =>
   Effect.gen(function* correctionScenario6() {
@@ -440,7 +441,7 @@ it.effect(
       expect(h.insertValues.length).toBe(1);
       // The failed Effect leaves the enclosing Core transaction to roll back the original transition.
       expect(h.insertValues[0]?.['supersedesRelationshipId']).toBe(assertionId);
-    }),
+    }).pipe(withStandInDatabaseClock),
 );
 it.effect('correction of a durable relationship preserves stored alias endpoints', () =>
   Effect.gen(function* correctionScenario8() {
@@ -465,7 +466,7 @@ it.effect('correction of a durable relationship preserves stored alias endpoints
     });
     expect(h.insertValues[0]?.['fromPartyId']).toBe(partyId);
     expect(h.insertValues[0]?.['fromPartyId']).not.toBe(canonicalId);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 it('correction history is its own governed read on the correction record, never the Party identity read', () => {
   const { accessDeclaration } = partyCorrectionRead.descriptor;
@@ -541,7 +542,7 @@ for (const scenario of [
       expect(Predicate.isTagged(error, 'PartyCorrectionConflict')).toBe(true);
       expect(h.updateSets.length).toBe(0);
       expect(h.insertValues.length).toBe(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 }
 
@@ -580,7 +581,7 @@ it.effect('type Correction cannot treat a reviewer decision or source label as s
     expect(error.reason).toBe('subject_evidence_required');
     expect(h.insertValues.length).toBe(0);
     expect(h.updateSets.length).toBe(0);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect(
@@ -682,7 +683,7 @@ it.effect(
           expect(h.insertValues.length).toBe(0);
         }),
       { concurrency: 1 },
-    ),
+    ).pipe(withStandInDatabaseClock),
 );
 
 it.effect(
@@ -727,7 +728,7 @@ it.effect(
       expect(result.factKind).toBe('PARTY_TYPE');
       expect(h.updateSets.length).toBe(2);
       expect(h.insertValues.length).toBe(2);
-    }),
+    }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('Party Type correction preserves the SQL-selected incompatible relationship reference', () =>
@@ -774,7 +775,7 @@ it.effect('Party Type correction preserves the SQL-selected incompatible relatio
     expect(error.conflictingRelationshipRefs?.map((ref) => ref.resourceId)).toEqual([conflictingRow.relationshipId]);
     expect(h.updateSets.length).toBe(0);
     expect(h.insertValues.length).toBe(0);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 const identifierCorrectionRow = (overrides: Readonly<Record<string, unknown>> = {}) => ({
@@ -844,7 +845,7 @@ it.effect('identifier correction converges to existing Current B without inserti
         validTo: DateTime.toDateUtc(DateTime.makeUnsafe('2026-01-01T00:00:00.000Z')),
       },
     ]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 it.effect('identifier correction rejects same-ID and incompatible replacement before changing A', () =>
   Effect.gen(function* identifierReuseNegatives() {
@@ -875,7 +876,7 @@ it.effect('identifier correction rejects same-ID and incompatible replacement be
       expect(h.updateSets).toEqual([]);
       expect(h.insertValues).toEqual([]);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect(
@@ -898,5 +899,5 @@ it.effect(
       expect(Predicate.isTagged(failure, 'PartyPersistenceUnavailable')).toBe(true);
       expect(h.insertValues).toEqual([]);
       expect(h.updateSets).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
 );

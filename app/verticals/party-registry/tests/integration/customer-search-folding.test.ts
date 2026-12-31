@@ -5,6 +5,7 @@ import { expect, it } from 'effect-rstest';
 import { listCustomerRecords } from '../../src/services/customer-list-persistence.service.ts';
 import { customerListSelectHarness } from '../support/customer-list-select-harness.ts';
 import { openPartyBoundaryClients } from '../support/database-boundary.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const dialect = new PgDialect();
 
@@ -40,7 +41,7 @@ it.live('folds a stored value exactly as the typed search, for every character P
     expect(original.length).toBeGreaterThan(100_000);
     expect(stored).toHaveLength(original.length);
     expect(original.filter((_, index) => stored[index] !== typed[index])).toEqual([]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.live('finds a name typed without its accents or in the other case', () =>
@@ -65,5 +66,5 @@ it.live('finds a name typed without its accents or in the other case', () =>
         select party.fold_search_text(${stored}) like ${pattern} as found`;
       expect(row?.found, `${stored} by ${search}`).toBe(true);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

@@ -3,7 +3,7 @@ import { NodeCrypto } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { and, eq } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { ConfigProvider, DateTime, Effect, Result, Schema } from 'effect';
+import { Layer, ConfigProvider, DateTime, Effect, Result, Schema } from 'effect';
 import { assert, expect, it } from 'effect-rstest';
 
 import { AddContactPointPayloadSchema } from '../../shared/actions/add-contact-point.ts';
@@ -32,6 +32,7 @@ import {
   registerPartyGatewayScope,
   establishPartyGatewayScope,
 } from '../support/database-boundary.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = 'ad110000-0000-4000-8000-000000000001';
 const legalEntityId = 'ad120000-0000-4000-8000-000000000001';
@@ -61,7 +62,7 @@ const customerReference = {
 const contactReference = { source: contactSource, recordId: 'address-id-1', occurrenceId: 'contact-add-1' };
 const provenance = { authoritative: false, method: 'DECLARED_BY_PARTY', source: 'PARTY_DECLARATION' } as const;
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'native source lifecycle writes keep exact receipts, issuer targets, current Privacy and revocation through replay',
     () =>

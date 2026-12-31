@@ -1,5 +1,5 @@
 // @generated-origin OntOS Codesmith Action Service v1
-import { findPostgresFailure } from '@app/core-runtime';
+import { findPostgresFailure, trustedNow } from '@app/core-runtime';
 import { and, eq } from 'drizzle-orm';
 import type { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
 import { DateTime, Effect, Option, Schema } from 'effect';
@@ -175,7 +175,7 @@ const engagementProfilePersistence = <Value>(
       if ((state === 'archived') === (current.archivedAt !== null)) {
         return { _tag: 'conflict', value: toDto(current) } as const;
       }
-      const now = yield* DateTime.nowAsDate;
+      const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
       const [updated] = yield* transaction
         .update(table)
         .set({

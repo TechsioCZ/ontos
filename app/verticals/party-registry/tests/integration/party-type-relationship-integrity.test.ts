@@ -28,6 +28,7 @@ import {
   openPartyBoundaryClients,
   registerPartyGatewayScope,
 } from '../support/database-boundary.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const makeFixtureIds = Effect.fnUntraced(function* makeFixtureIds(crypto: SecureRandom.SecureRandom['Service']) {
   const nextUuid = crypto.uuidV4();
@@ -500,5 +501,5 @@ it.live('Party Type correction and relationship creation serialize in either ord
         1,
       );
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

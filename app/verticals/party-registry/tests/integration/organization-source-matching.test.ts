@@ -27,6 +27,7 @@ import {
   registerPartyGatewayScope,
   establishPartyGatewayScope,
 } from '../support/database-boundary.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = 'bc110000-0000-4000-8000-000000000001';
 const legalEntityId = 'bc120000-0000-4000-8000-000000000001';
@@ -64,7 +65,7 @@ const organization = (businessName: string, recordId: string, occurrenceId: stri
     ],
   });
 
-it.layer(services, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'bounded organization source decisions use minimal current metadata and preserve receipt identity through replay',
     () =>

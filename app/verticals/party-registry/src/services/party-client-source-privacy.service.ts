@@ -14,7 +14,7 @@ import {
 import type { OrganizationBusinessApplicabilityResponse } from '@app/privacy/api/organization-business-applicability';
 import { executeOrganizationBusinessApplicabilityWithAuthorization } from '@app/privacy/api/organization-business-applicability/client';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
-import { readScopedCurrentActionInvocation, requireModuleOperation } from '@app/core-runtime';
+import { readScopedCurrentActionInvocation, requireModuleOperation, trustedNow } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor, ScopedCurrentActionInvocationFact } from '@app/core-runtime';
 import { executeSourceProcessingEligibilityWithAuthorization } from '@app/privacy-contracts/source-processing-eligibility/client';
 import { executeSourceProcessingEligibilitySetWithAuthorization } from '@app/privacy-contracts/source-processing-eligibility-set/client';
@@ -951,7 +951,12 @@ export const checkPartyClientSourcePrivacy = Effect.fn('PartyClientSourcePrivacy
       return 'DENIED' as const;
     }
     const { payload, result } = yield* readPartySourceProcessing(input, crypto.value, operationRequirementKey);
-    return sourceSyncPartyProcessingAuthority({ scope, request: payload, result, now: yield* DateTime.now });
+    return sourceSyncPartyProcessingAuthority({
+      scope,
+      request: payload,
+      result,
+      now: yield* trustedNow.pipe(Effect.orDie),
+    });
   }
   const sourceOrganization = yield* checkSourceOrganization(input, crypto.value, operationRequirementKey);
   if (sourceOrganization !== undefined) {
@@ -1130,7 +1135,7 @@ export const checkPartyClientSourcePrivacySet = Effect.fn('PartyClientSourcePriv
   if (answered.length !== asked.length) {
     return yield* failUnavailable('privacy-read');
   }
-  const now = yield* DateTime.now;
+  const now = yield* trustedNow.pipe(Effect.orDie);
   let next = 0;
   return witnessed.map((admitted): PartyClientSourcePrivacyDecision => {
     if (!admitted) {

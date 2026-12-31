@@ -1,4 +1,5 @@
 import type { OperationalScope } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { and, eq, inArray, isNull, lte, or, gt } from 'drizzle-orm';
 import { DateTime, Effect, Option, Predicate } from 'effect';
 
@@ -73,7 +74,7 @@ const hasCurrentContactPersonOf = Effect.fn('ContactPointCounterpartyLink.hasCur
       [
         partyIdsResolvingTo(transaction, tenantId, [personPartyId], new Set([personPartyId])),
         partyIdsResolvingTo(transaction, tenantId, [organizationPartyId], new Set([organizationPartyId])),
-        DateTime.nowAsDate,
+        trustedNow.pipe(Effect.orDie, Effect.map(DateTime.toDateUtc)),
       ],
       { concurrency: 1 },
     );

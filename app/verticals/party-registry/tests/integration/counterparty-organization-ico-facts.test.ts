@@ -1,7 +1,7 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
 import { and, eq, sql } from 'drizzle-orm';
-import { DateTime, Effect, Schema, Result } from 'effect';
+import { Layer, DateTime, Effect, Schema, Result } from 'effect';
 import { assert, expect, it } from 'effect-rstest';
 import { makeTestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
 import {
@@ -18,6 +18,7 @@ import {
   registerPartyGatewayScope,
   establishPartyGatewayScope,
 } from '../support/database-boundary.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = 'dfa10000-0000-4000-8000-000000000001';
 const principalId = 'dfa20000-0000-4000-8000-000000000001';
@@ -28,7 +29,7 @@ const counterpartyId = 'dfa60000-0000-4000-8000-000000000001';
 const rolePeriodId = 'dfa70000-0000-4000-8000-000000000001';
 const instant = '2020-01-01T00:00:00.000Z';
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'native exact Counterparty company ICO facts require canonical ORG and effective CUSTOMER, expose only opaque versions and reject wrong scope or lifecycle',
     () =>

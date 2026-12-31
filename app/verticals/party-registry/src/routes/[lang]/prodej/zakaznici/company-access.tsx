@@ -39,7 +39,6 @@ const invite = Effect.fn('CompanyAccess.invite')(function* invite(counterpartyRe
       counterpartyRef,
       deliveryMethod: 'VERIFIED_CONTACT_POINT',
       deliveryReference,
-      expiresAt: now.pipe(DateTime.add({ days: 7 }), DateTime.formatIso),
       intendedPermissions: [
         profileRead,
         'counterparty.purchase.prepare',

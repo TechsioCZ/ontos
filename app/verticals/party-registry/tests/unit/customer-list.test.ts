@@ -19,6 +19,7 @@ import {
   listCustomerRecords,
 } from '../../src/services/customer-list-persistence.service.ts';
 import { customerListSelectHarness as harness } from '../support/customer-list-select-harness.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const legalEntityId = '20000000-0000-4000-8000-000000000001';
@@ -203,7 +204,7 @@ it.effect('reads one scoped page, resolves aliases, and loads Party facts in one
     expect(
       page.items.map(({ city, companyId, counterpartyId: id, partyId }) => ({ city, companyId, id, partyId })),
     ).toEqual([{ city: 'Jihlava', companyId: '27082440', id: counterpartyId, partyId: canonicalPartyId }]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('keeps a page bounded and uses the requested offset past the first 500 rows', () =>
@@ -236,7 +237,7 @@ it.effect('keeps a page bounded and uses the requested offset past the first 500
     expect(Schema.is(CustomerListResponseSchema)({ items: page.items, stats: page.stats, total: page.total })).toBe(
       true,
     );
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('returns an empty page without loading Party facts when the filtered count is zero', () =>
@@ -255,7 +256,7 @@ it.effect('returns an empty page without loading Party facts when the filtered c
     expect(selectsLog).toHaveLength(1);
     expect(selectedTables).not.toContain('party_official_identifiers');
     expect(selectedTables).not.toContain('party_contact_points');
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('runs a constant number of set-based queries for a full 200-row page (no per-row queries)', () =>
@@ -276,7 +277,7 @@ it.effect('runs a constant number of set-based queries for a full 200-row page (
     // stats + page rows + parties + identifiers + contacts: independent of the row count.
     expect(selectsLog).toHaveLength(5);
     expect(selectsLog[1]).toMatchObject({ limit: 200, ordered: true });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('takes the total of a status from the tiles instead of counting the register again', () =>
@@ -309,7 +310,7 @@ it.effect('takes the total of a status from the tiles instead of counting the re
       );
       expect(page.total).toBe(3);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('still answers how many customers match for a page past the last one', () =>
@@ -325,7 +326,7 @@ it.effect('still answers how many customers match for a page past the last one',
 
     expect(page).toEqual({ items: [], stats: statsRow({ total: 3 }), total: 3 });
     expect(selectsLog).toHaveLength(2);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('leaves the whole-register tiles uncounted and out of the answer only when asked to', () =>
@@ -351,7 +352,7 @@ it.effect('leaves the whole-register tiles uncounted and out of the answer only 
       identityAliases,
     );
     expect(absent).toEqual({ items: [], total: 0 });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('keeps tenant and legal-entity isolation in every query condition', () =>
@@ -376,7 +377,7 @@ it.effect('keeps tenant and legal-entity isolation in every query condition', ()
       expect(query.params).toContain(otherLegalEntityId);
       expect(query.params).not.toContain(tenantId);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('pushes status, text search, phone digits and B2B filters into the database query', () =>
@@ -400,7 +401,7 @@ it.effect('pushes status, text search, phone digits and B2B filters into the dat
     // Wildcards typed by the user are escaped so the index sees a literal substring.
     const wildcard = yield* readSearchCondition('a%b_c');
     expect(wildcard.params).toContain(String.raw`%a\%b\_c%`);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it('validates the paged request while keeping legacy includeArchived/limit callers valid', () => {
@@ -490,7 +491,7 @@ it.effect('finds an imported customer by current IČO through its stored alias, 
       stats: { archived: 0, newLast30Days: 0, total: 0, withEmail: 0 },
       total: 0,
     });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 const accessOf = (predicate: ListAccessPredicate) => predicate;
@@ -554,7 +555,7 @@ it.effect('applies list-access RecordKeyIn in SQL before stats, count and page l
       expect(query.params).not.toContain(counterpartyRowOf(8).counterpartyId);
     }
     expect(selectsLog[1]).toMatchObject({ limit: 50, ordered: true });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('fails closed when list access names a condition the customer projection cannot evaluate', () =>
@@ -590,7 +591,7 @@ it.effect('fails closed when list access names a condition the customer projecti
     for (const condition of conditions.slice(0, 2)) {
       expect(sqlOf(condition).sql).toMatch(/\bfalse\b/u);
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('keeps an unrestricted all-in-scope clause open while narrowing an AND group', () =>
@@ -635,5 +636,5 @@ it.effect('keeps an unrestricted all-in-scope clause open while narrowing an AND
       ],
     });
     expect(sqlOf(restricted).sql).toContain('"counterparties"."counterparty_id" in');
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

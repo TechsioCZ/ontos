@@ -1,6 +1,6 @@
 import { addTestGatewayScopeGrantCleanup } from '@app/core-runtime/testing/gateway-scope-grant';
 import { eq } from 'drizzle-orm';
-import { Effect, Predicate } from 'effect';
+import { Layer, Effect, Predicate } from 'effect';
 import { NodeCrypto } from '@effect/platform-node';
 import { expect, it } from 'effect-rstest';
 
@@ -22,6 +22,7 @@ import {
   openPartyBoundaryClients,
   registerPartyGatewayScope,
 } from '../support/database-boundary.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '91000000-0000-4000-8000-000000000001';
 const legalEntityId = '92000000-0000-4000-8000-000000000001';
@@ -30,7 +31,7 @@ const rollbackPartyId = '93000000-0000-4000-8000-000000000002';
 const principalId = '94000000-0000-4000-8000-000000000001';
 const rolePeriodStart = '2026-01-01T00:00:00.000Z';
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'PostgreSQL locking yields one Counterparty and one equivalent CUSTOMER period for concurrent requests',
     () =>

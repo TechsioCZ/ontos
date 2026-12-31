@@ -1,4 +1,5 @@
 import type { OperationalScope } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { and, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import type { AnyColumn } from 'drizzle-orm';
 import { DateTime, Effect, Schema } from 'effect';
@@ -185,7 +186,7 @@ export const searchSourceParties = Effect.fn('SourcePartySearch.search')(functio
   const organizationIds = input.includeOrganizationName
     ? types.filter(({ currentType }) => currentType === 'ORGANIZATION').map(({ partyId }) => partyId)
     : [];
-  const now = yield* DateTime.nowAsDate;
+  const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
   const textMatches = yield* Effect.forEach(
     input.terms,
     (term) =>

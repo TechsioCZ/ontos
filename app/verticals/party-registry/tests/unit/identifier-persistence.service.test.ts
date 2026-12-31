@@ -12,6 +12,7 @@ import {
   addOfficialIdentifierRecord,
   endOfficialIdentifierRecord,
 } from '../../src/services/party-official-identifier-persistence.service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const partyId = '20000000-0000-4000-8000-000000000001';
@@ -225,7 +226,7 @@ it.effect('ending an identifier preserves its fact and acceptance', () =>
     expect(db.updates[0]?.['isCurrent']).toBe(false);
     expect(db.deleted()).toBe(0);
     expect(db.lockedTables).toEqual([parties, partyOfficialIdentifiers]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('a future end does not end a presently valid identifier', () =>
@@ -241,7 +242,7 @@ it.effect('a future end does not end a presently valid identifier', () =>
     expect(Predicate.isTagged(result, 'conflict')).toBe(true);
     expect(db.updates.length).toBe(0);
     expect(db.deleted()).toBe(0);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('standalone Add stores source ICO digits independently of the normalized claim identity', () =>

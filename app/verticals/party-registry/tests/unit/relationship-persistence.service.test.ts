@@ -17,6 +17,7 @@ import {
   findPartyRelationshipRecord,
   updatePartyRelationshipRecord,
 } from '../../src/services/party-relationship-persistence.service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const fromPartyId = '20000000-0000-4000-8000-000000000001';
@@ -173,7 +174,7 @@ it.layer(
       expect(harness.insertValues[0]?.['validFrom']).toBe(null);
       expect('state' in (harness.insertValues[0] ?? {})).toBe(false);
       expect('isCurrent' in (harness.insertValues[0] ?? {})).toBe(false);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   relationshipIt.effect('update refines an unknown historical validFrom through the persistence service', () =>
@@ -210,7 +211,7 @@ it.layer(
       expect(result.relationship.state).toBe('HISTORICAL');
       expect(harness.updateSets[0]?.['validFrom']).toEqual(DateTime.toDateUtc(DateTime.makeUnsafe(refinedAt)));
       expect(harness.updateSets[0]?.['revision']).toBe(2);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   relationshipIt.effect('end keeps a future-ended relationship current and exposes bounded end history', () =>
@@ -280,7 +281,7 @@ it.layer(
       expect(Option.getOrThrow(endEvidence.reason)).toBe('A successor contact takes responsibility');
       expect('state' in (harness.updateSets[0] ?? {})).toBe(false);
       expect('isCurrent' in (harness.updateSets[0] ?? {})).toBe(false);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   relationshipIt.effect('detail derives scheduled state and resolves stored endpoint aliases independently', () =>
@@ -323,7 +324,7 @@ it.layer(
       }
       expect(Option.getOrThrow(detail.from.requestedAlias).resourceId).toBe(fromPartyId);
       expect(Option.isNone(detail.to.requestedAlias)).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   relationshipIt.effect('non-active assertions never read as current even with an open effective interval', () =>
@@ -335,7 +336,7 @@ it.layer(
         expect(detail?.assertionState).toBe(assertionState);
         expect(detail?.state).toBe('HISTORICAL');
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
   );
 
   relationshipIt.effect(
@@ -387,7 +388,7 @@ it.layer(
         expect(result.relationship.from.canonicalPartyRef.resourceId).toBe(survivorId);
         expect(result.relationship.from.storedPartyRef.resourceId).toBe(fromPartyId);
         expect('fromPartyId' in (harness.updateSets[0] ?? {})).toBe(false);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   relationshipIt.effect('create rejects an explicit alias endpoint with canonical survivor guidance', () =>
@@ -474,7 +475,7 @@ it.layer(
         expect(rejection.fact).toBe('validFrom');
       }
       expect(harness.updateSets.length).toBe(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   relationshipIt.effect(
@@ -522,7 +523,7 @@ it.layer(
           }
           expect(Option.getOrThrow(previousEndEvidence.reason)).toBe('A planned contact handover');
         }
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   relationshipIt.effect('update can shorten a future planned end to a valid retrospective end with new evidence', () =>
@@ -572,7 +573,7 @@ it.layer(
       expect(DateTime.formatIso(endEvidence.effectiveAt)).toBe(effectiveAt);
       expect(harness.updateSets[0]?.['endProvenanceSource']).toBe('ENGAGEMENT_RECORD');
       expect(harness.updateSets[0]?.['endedByActionInvocationId']).toBe(actionInvocationId);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   relationshipIt.effect('an evidence-backed end without a generic reason stays visible and retries exactly', () =>
@@ -626,6 +627,6 @@ it.layer(
       );
       expect(retry.outcome).toBe('UNCHANGED');
       expect(retryHarness.updateSets.length).toBe(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

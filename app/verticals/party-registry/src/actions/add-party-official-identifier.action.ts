@@ -6,7 +6,7 @@ import type { ViesObservations } from '../services/vies-observations.ts';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
 
-import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import type { ActionHandlerContext, ActionServiceFactory } from '@app/core-runtime';
 import { DateTime, Effect, Match, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
@@ -114,7 +114,7 @@ const servicesWithVies =
         payload: AddPartyOfficialIdentifierPayload,
         actionInvocationId: string,
       ) {
-        const now = yield* DateTime.nowAsDate;
+        const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
         if (payload.validFrom.pipe(DateTime.makeUnsafe, DateTime.toDateUtc) > now) {
           return yield* new OfficialIdentifierInvalid({
             code: 'party_official_identifier_invalid',

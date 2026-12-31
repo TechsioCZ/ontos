@@ -786,7 +786,8 @@ export const applyAresObservationWithActions = Effect.fn('ActionGateway.applyAre
     ).pipe(
       Effect.mapError((error) => invalidSelection('ARES observation cannot be encoded for policy evaluation', error)),
     );
-    const decisionTime = yield* DateTime.now;
+    // The owner's own time of this fresh answer, never this device's clock: evidence and decision share one clock.
+    const decisionTime = observation.servedAt;
     const decisionEpochMillis = DateTime.toEpochMillis(decisionTime);
     const decidedAt = DateTime.formatIso(decisionTime);
     const { canonical, revision } = yield* loadCanonicalSnapshot(

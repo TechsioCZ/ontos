@@ -36,6 +36,7 @@ import {
   openPartyBoundaryClients,
   registerPartyGatewayScope,
 } from '../support/database-boundary.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = 'bd110000-0000-4000-8000-0000000000a1';
 const legalEntityId = 'bd120000-0000-4000-8000-0000000000a1';
@@ -84,7 +85,7 @@ const after = {
   contactResent: { privacy: 2, privacyUnderLock: 0, statements: 9 },
 };
 
-it.layer(services, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect('one source customer waits for no HTTP answer under the tenant lock and repeats no statement', () =>
     Effect.gen(function* customerCost() {
       const events: string[] = [];

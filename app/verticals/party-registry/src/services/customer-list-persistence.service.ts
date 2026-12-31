@@ -1,3 +1,4 @@
+import { trustedNow } from '@app/core-runtime';
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, ne, or, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
@@ -650,7 +651,7 @@ export const listCustomerRecords = Effect.fn('CustomerListPersistenceService.lis
     ) => Effect.Effect<ReadonlyMap<string, string>, PartyAliasResolutionError> = (partyIds) =>
       resolvePartyAliases(transaction, scope.tenantId, partyIds),
   ): Effect.fn.Return<CustomerListResult, CounterpartyPersistenceUnavailable> {
-    const nowInstant = yield* DateTime.now;
+    const nowInstant = yield* trustedNow.pipe(Effect.orDie);
     const now = DateTime.toDateUtc(nowInstant);
     const limit = Math.min(Math.max(Math.trunc(query.limit), 1), CUSTOMER_LIST_MAX_LIMIT);
     const offset = Math.max(0, Math.trunc(query.offset ?? 0));
@@ -730,7 +731,7 @@ export const listCounterpartyIdentityRecords = Effect.fn('CustomerListPersistenc
     if (ids.length === 0) {
       return [];
     }
-    const now = yield* DateTime.nowAsDate;
+    const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
     const counterpartyRows: readonly CustomerCounterpartyRow[] = yield* transaction
       .select({
         archivedAt: counterparties.archivedAt,

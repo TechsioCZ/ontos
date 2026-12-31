@@ -2,7 +2,7 @@ import type { PrivacyMeasureHandoff } from '@app/privacy/domain/privacy-measure-
 import { addTestGatewayScopeGrantCleanup } from '@app/core-runtime/testing/gateway-scope-grant';
 import { NodeCrypto } from '@effect/platform-node';
 import { eq, sql } from 'drizzle-orm';
-import { DateTime, Effect } from 'effect';
+import { Layer, DateTime, Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 import {
   makeTestDatabaseFromClient,
@@ -16,6 +16,7 @@ import {
   openPartyBoundaryClients,
   registerPartyGatewayScope,
 } from '../support/database-boundary.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = 'e1000000-0000-4000-8000-000000000001';
 const legalEntityId = 'e2000000-0000-4000-8000-000000000002';
@@ -46,7 +47,7 @@ const handoff: PrivacyMeasureHandoff = {
   tenantId,
 };
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect('records unsupported Party measures without changing canonical lifecycle state', () =>
     Effect.scoped(
       Effect.gen(function* partyPrivacyMeasurePostgresAcceptance() {

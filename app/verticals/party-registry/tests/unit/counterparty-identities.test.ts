@@ -12,6 +12,7 @@ import { counterpartyIdentitiesRead } from '../../src/api/counterparty-identitie
 import { customerListRead } from '../../src/api/customer-list.read.ts';
 import { listCounterpartyIdentityRecords } from '../../src/services/customer-list-persistence.service.ts';
 import { customerListSelectHarness as harness } from '../support/customer-list-select-harness.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const legalEntityId = '20000000-0000-4000-8000-000000000001';
@@ -97,7 +98,7 @@ it.effect('reads named supplier-only and archived Counterparties of the company,
         vatId: null,
       },
     ]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('asks nothing for an empty list of names', () =>

@@ -22,6 +22,7 @@ import {
   unarchivePartyWithReview,
   updatePartyIdentityRecord,
 } from '../../src/services/party-identity-persistence.service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const partyId = '22222222-2222-4222-8222-222222222222';
@@ -253,7 +254,7 @@ it.layer(
         expect(Option.getOrNull(result.value.lastName)).toBe('Lovelace');
         expect(Option.getOrNull(result.value.businessName)).toBe('Analytical Engines');
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   testIt.effect('changing a non-rendered source name still records its assertion and revision', () =>
@@ -282,7 +283,7 @@ it.layer(
       expect(harness.insertedValues[0]).toEqual([
         expect.objectContaining({ factKind: 'FIRST_NAME', normalizedValue: 'Ada' }),
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   testIt.effect('identity updates close the preceding assertion before accepting its replacement', () =>
@@ -316,7 +317,7 @@ it.layer(
       // SAFETY: The update service inserts only the replacement fact assertions captured here.
       const assertions = harness.insertedValues[0] as readonly (typeof partyFactAssertions.$inferInsert)[];
       expect(assertions[0]?.externalEvidence).toEqual(encodedAppliedEvidence);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   testIt.effect('future-effective identity updates do not replace current facts early', () =>
@@ -335,7 +336,7 @@ it.layer(
       expect(Predicate.isTagged(result, 'conflict')).toBe(true);
       expect(harness.insertedValues).toEqual([]);
       expect(harness.updateSets).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   testIt.effect('unresolved unnamed unarchive review persists no invented display-name evidence', () =>
@@ -371,7 +372,7 @@ it.layer(
       expect(persistedCase.candidateSnapshot.officialIdentifiers).toEqual([]);
       expect(harness.updateSets).toEqual([]);
       expect(blocked.reasonCode).toBe('UNRESOLVED_IDENTITY');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   testIt.effect('archive acquires the tenant identity lock before any Party row lock', () =>
@@ -402,7 +403,7 @@ it.layer(
           Object.entries(harness.updateSets[0] as Partial<PartyRecord>).filter(([key]) => key !== 'updatedAt'),
         ),
       ).toEqual({ archivedAt: null, revision: 5 });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   testIt.effect('unarchive rejects an alias rather than forwarding the write to its survivor', () =>
@@ -433,7 +434,7 @@ it.layer(
       expect(Predicate.isTagged(result, 'found')).toBe(true);
       expect(harness.insertedValues).toEqual([]);
       expect(harness.updateSets.length).toBe(1);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   testIt.effect('unarchive requires review while a duplicate case involving the Party remains open', () =>
@@ -476,7 +477,7 @@ it.layer(
       expect(Predicate.isTagged(result, 'found')).toBe(true);
       expect(harness.updateSets.length).toBe(1);
       expect(harness.insertedValues).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   testIt.effect('Party type enrichment accepts the fact without manufacturing an identifier claim', () =>
@@ -513,7 +514,7 @@ it.layer(
       expect(harness.insertedValues).toHaveLength(1);
       expect(harness.deletedTargets).toEqual([]);
       expect(harness.updateSets.length).toBe(2);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   testIt.effect('identity updates reject a historical end earlier than the assertion being replaced', () =>
@@ -536,7 +537,7 @@ it.layer(
       });
       expect(Predicate.isTagged(result, 'conflict')).toBe(true);
       assertNoIdentityWrites(harness);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   testIt.effect('type enrichment rejects unevidenced type before accepting facts or claims', () =>
@@ -561,6 +562,6 @@ it.layer(
       expect(Predicate.isTagged(error, 'PartyEvidenceInsufficient')).toBe(true);
       expect(harness.insertedValues).toEqual([]);
       expect(harness.updateSets).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

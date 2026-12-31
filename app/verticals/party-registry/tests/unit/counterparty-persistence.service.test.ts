@@ -13,6 +13,7 @@ import {
   listCounterpartyRoleHistory,
   onboardCounterpartyCustomerRecord,
 } from '../../src/services/counterparty-persistence.service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const legalEntityId = '20000000-0000-4000-8000-000000000001';
@@ -209,7 +210,7 @@ it.effect('keeps a future-ended role active until its exclusive effective end', 
     expect(harness.updateSets[0]?.['endProvenanceMethod']).toBe('CONFIRMED_CUSTOMER_RELATIONSHIP_END');
     expect(harness.insertValues.length).toBe(2);
     expect(harness.insertValues[1]?.['endProvenanceMethod']).toBe('CONFIRMED_CUSTOMER_RELATIONSHIP_END');
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('records a retrospective end as historical without deleting the role period', () =>
@@ -230,7 +231,7 @@ it.effect('records a retrospective end as historical without deleting the role p
 
     expect(harness.updateSets[0]?.['state']).toBe('ENDED');
     expect(harness.updateSets[0]?.['isCurrent']).toBe(false);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects inactivity evidence before persisting a CUSTOMER end', () =>
@@ -305,7 +306,7 @@ it.effect('reads end provenance independently from the role-add provenance', () 
       reason: 'Customer agreement terminated',
       source: 'customer-offboarding.core',
     });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('allows the authorized tenant-admin path to read history without payload Legal Entity data', () =>
@@ -321,7 +322,7 @@ it.effect('allows the authorized tenant-admin path to read history without paylo
     }
     expect(result.value[0]?.roleType).toBe('CUSTOMER');
     expect(harness.selectedTables).toEqual(['counterparty_admin_read_models', 'counterparty_role_admin_read_models']);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects an alias Party create target with canonical survivor guidance', () =>
@@ -392,7 +393,7 @@ it.effect('admin detail follows a complete Party alias chain while retaining the
     expect(result.value.legalEntityRef.resourceId).toBe(legalEntityId);
     expect(harness.selectedTables.includes('counterparties')).toBe(false);
     expect(harness.selectedTables.includes('counterparty_role_periods')).toBe(false);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('creates the tenant-admin snapshot atomically without creating an implicit role', () =>
@@ -466,7 +467,7 @@ it.effect('adds a future role and its admin history projection in the same trans
       'counterparty_admin_read_models',
       'counterparty_role_admin_read_models',
     ]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('onboards a fresh Counterparty and CUSTOMER period in one persistence composition', () =>
@@ -501,7 +502,7 @@ it.effect('onboards a fresh Counterparty and CUSTOMER period in one persistence 
       'counterparty_admin_read_models',
       'counterparty_role_admin_read_models',
     ]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('reuses an existing Counterparty while creating its first CUSTOMER period', () =>
@@ -537,7 +538,7 @@ it.effect('reuses an existing Counterparty while creating its first CUSTOMER per
     expect(result.rolePeriodCreated).toBe(true);
     expect(harness.insertValues[0]?.['partyId']).toBe(partyId);
     expect(harness.insertedTables).toContain('counterparty_role_periods');
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('reuses an exact empty CUSTOMER period without a duplicate role write or event input', () =>
@@ -680,5 +681,5 @@ it.effect(
       expect(Predicate.isTagged(failure, 'CounterpartyPersistenceUnavailable')).toBe(true);
       expect(harness.insertedTables).toContain('counterparties');
       expect(harness.insertedTables).toContain('counterparty_role_periods');
-    }),
+    }).pipe(withStandInDatabaseClock),
 );

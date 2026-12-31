@@ -47,6 +47,7 @@ import {
 } from '../support/party-reconciliation-native.fixture.ts';
 import { UnrecordedPartyStaffWritersLive } from '../support/party-staff-writers.ts';
 import { DATABASE_POOLS } from '@app/core-runtime/db/client';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const services = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -276,7 +277,7 @@ const waitForProfileLockWaiter = (
     ),
   );
 
-it.layer(services, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect('schema-valid invalid phone or surname removal cannot partially change the profile', () =>
     Effect.gen(function* invalidPhoneRollback() {
       const fixture = yield* makeProfileFixture();

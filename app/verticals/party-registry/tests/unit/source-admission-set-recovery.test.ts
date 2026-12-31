@@ -24,6 +24,7 @@ import {
   withPartyClientSourcePrivacyRequirement,
 } from '../../src/services/party-client-source-privacy.service.ts';
 import { partyRegistryBackendRegistration } from '../../vertical.runtime-declaration.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const at = '2026-11-23T12:00:00.000Z';
 // The one tenant and company whose source-sync decisions Privacy's contract can carry.
@@ -211,6 +212,6 @@ it.layer(layers)('the Privacy call of a source admission set', (suite) => {
       );
       expect(yield* check(true, live.fetch).pipe(Effect.flip)).toMatchObject({ code: 'party_persistence_unavailable' });
       expect(live.seen).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

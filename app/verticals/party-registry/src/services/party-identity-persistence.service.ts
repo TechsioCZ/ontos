@@ -1,3 +1,4 @@
+import { trustedNow } from '@app/core-runtime';
 import { PartySourceUpdateReceiptResultSchema } from '../../shared/apis/party-source-effect-receipt.ts';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
@@ -472,7 +473,7 @@ export const updatePartyIdentityRecord = Effect.fn('PartyIdentityPersistenceServ
     if (prepared === undefined) {
       yield* requireCanonicalPartyWriteTarget(transaction, tenantId, input.partyId);
     }
-    const now = yield* DateTime.nowAsDate;
+    const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
     if (identityUpdateConflicts(current, input, now)) {
       return { _tag: 'conflict', value: partyDto(current) } as const;
     }
@@ -622,7 +623,7 @@ export const transitionPartyRecord = Effect.fn('PartyIdentityPersistenceService.
     if (current.revision !== expectedRevision || archived === (state === 'ARCHIVED')) {
       return { _tag: 'conflict', value: partyDto(current) } as const;
     }
-    const now = yield* DateTime.nowAsDate;
+    const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
     const [updated] = yield* transaction
       .update(parties)
       .set({
@@ -703,7 +704,7 @@ export const unarchivePartyRecord = Effect.fn('PartyIdentityPersistenceService.u
         } as const;
       }
     }
-    const now = yield* DateTime.nowAsDate;
+    const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
     const [updated] = yield* transaction
       .update(parties)
       .set({ archivedAt: null, revision: current.revision + 1, updatedAt: now })
@@ -771,7 +772,7 @@ const createUnarchiveReviewCase = Effect.fn('PartyIdentityPersistenceService.cre
         .pipe(Effect.mapError(unavailable));
       return existing === undefined ? yield* unavailable() : existing;
     }
-    const now = yield* DateTime.nowAsDate;
+    const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
     const identifiers = yield* transaction
       .select()
       .from(partyOfficialIdentifiers)

@@ -107,7 +107,6 @@ const approveRequest = Effect.fn('B2bRequests.approve')(function* approveRequest
       counterpartyRef: customer.counterpartyRef,
       deliveryMethod: 'VERIFIED_CONTACT_POINT',
       deliveryReference: `${contact.contactPointRef.resourceId}:${contact.revision}`,
-      expiresAt: now.pipe(DateTime.add({ days: 7 }), DateTime.formatIso),
       intendedPermissions: [...permissions],
       reason: invitationReason,
       scope,

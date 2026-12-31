@@ -1,7 +1,7 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
 import { and, eq } from 'drizzle-orm';
-import { DateTime, Effect, Schema, Result } from 'effect';
+import { Layer, DateTime, Effect, Schema, Result } from 'effect';
 import { assert, expect, it } from 'effect-rstest';
 import { makeTestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
 import {
@@ -22,6 +22,7 @@ import {
   registerPartyGatewayScope,
   establishPartyGatewayScope,
 } from '../support/database-boundary.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = 'df810000-0000-4000-8000-000000000001';
 const principalId = 'df820000-0000-4000-8000-000000000001';
@@ -32,7 +33,7 @@ const personId = 'df850000-0000-4000-8000-000000000002';
 const unresolvedId = 'df850000-0000-4000-8000-000000000003';
 const instant = '2020-01-01T00:00:00.000Z';
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'native organization ICO facts prove one current canonical ORG type and revision without exempting PERSON, unresolved, stale, conflicting or foreign facts',
     () =>

@@ -54,6 +54,7 @@ import type {
   CustomerExportPorts,
   NativeCustomerExportUse,
 } from '../../src/services/customer-profile-export.service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const companyId = '10000000-0000-4000-8000-000000000002';
@@ -177,7 +178,7 @@ it.effect('requires an ACTIVE customer role in the native Party query, not only 
         expect(roles).toContainEqual([field, [{ String: { sval: '=' } }], value]);
       }
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.effect('exports local shop identity only after exact native owner, company CUSTOMER and Privacy proofs', () =>
@@ -190,7 +191,7 @@ it.effect('exports local shop identity only after exact native owner, company CU
     expect(input).not.toHaveProperty('consent');
     expect(result).not.toHaveProperty('addresses');
     expect(result).not.toHaveProperty('identifiers');
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 it.effect(
   'ineligible profile, expired/foreign company role, unresolved/archived Party or Privacy denial never reads names/contacts',
@@ -226,7 +227,7 @@ it.effect('a fresh read observes revocation, with no retained positive permit', 
     calls.length = 0;
     expect(yield* exportCustomerProfile(input, current)).toEqual({ outcome: 'NOT_AVAILABLE' });
     expect(calls).not.toContain('names-contacts');
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 it.effect('a finite owner permission cannot release fields at or after its expiry', () =>
   Effect.gen(function* expiredPermission() {
@@ -239,7 +240,7 @@ it.effect('a finite owner permission cannot release fields at or after its expir
     };
     expect(Schema.is(ReadHandlerUnavailable)(yield* Effect.flip(exportCustomerProfile(input, current)))).toBe(true);
     expect(calls).not.toContain('names-contacts');
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 it.effect('contact-only authority expiring during the detail read cannot release the response', () =>
   Effect.gen(function* expiresDuringContacts() {
@@ -254,7 +255,7 @@ it.effect('contact-only authority expiring during the detail read cannot release
         }),
     };
     expect(Schema.is(ReadHandlerUnavailable)(yield* Effect.flip(exportCustomerProfile(input, current)))).toBe(true);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 it.effect('owner and indeterminate Privacy failures stay unavailable rather than absence', () =>
   Effect.gen(function* unavailable() {
@@ -426,7 +427,7 @@ it.effect('carries the actual PERSON permit deadline, not a detail reader deadli
       details: () => Effect.succeed(Option.some({ ...available, profileExportValidUntil: '2026-11-08T12:00:00.000Z' })),
     });
     expect(result).toEqual({ ...available, profileExportValidUntil: decision.profileExportValidUntil });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 it.effect('a real PERSON permit expiring at Party return is refused despite a later detail deadline', () =>
   Effect.gen(function* expiredNativePermission() {
@@ -442,7 +443,7 @@ it.effect('a real PERSON permit expiring at Party return is refused despite a la
         }),
     };
     expect(Schema.is(ReadHandlerUnavailable)(yield* Effect.flip(exportCustomerProfile(input, current)))).toBe(true);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 it.effect('missing or invalid finite PERSON authority never becomes permission', () =>
   Effect.gen(function* invalidPersonAuthority() {
@@ -576,7 +577,7 @@ it.effect('carries real finite organization business evidence into the private A
       details: () => Effect.succeed(Option.some(organization)),
     });
     expect(result).toEqual({ ...organization, profileExportValidUntil });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 it('the native discriminator cannot bypass the evidence union tenant and exclusive-time validation', () => {
   const decision = Schema.decodeUnknownSync(SourceProcessingEligibilityResponseSchema.members[1])(
@@ -847,7 +848,7 @@ describe('maximum native batch budget', () => {
               'party.registry.requirement.customer-profile-export-privacy',
             ]),
           );
-        }),
+        }).pipe(withStandInDatabaseClock),
     );
   });
 });
@@ -961,7 +962,7 @@ it.effect('a later row cannot release an earlier row whose actual native deadlin
     );
     expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
     expect(details).toBe(2);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 it.effect('a detail reader cannot substitute the Party behind a correlated profile result', () =>
   Effect.gen(function* substitutedParty() {
@@ -975,5 +976,5 @@ it.effect('a detail reader cannot substitute the Party behind a correlated profi
       }),
     );
     expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

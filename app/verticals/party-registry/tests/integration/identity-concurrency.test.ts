@@ -1,6 +1,6 @@
 import { addTestGatewayScopeGrantCleanup } from '@app/core-runtime/testing/gateway-scope-grant';
 import { eq } from 'drizzle-orm';
-import { ConfigProvider, DateTime, Effect, Match, Schema } from 'effect';
+import { Layer, ConfigProvider, DateTime, Effect, Match, Schema } from 'effect';
 import { NodeCrypto } from '@effect/platform-node';
 import { assert, expect, it } from 'effect-rstest';
 
@@ -37,11 +37,12 @@ import {
   openPartyBoundaryClients,
   registerPartyGatewayScope,
 } from '../support/database-boundary.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = 'bc100000-0000-4000-8000-000000000001';
 const principalId = 'bc200000-0000-4000-8000-000000000001';
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'real PostgreSQL identity locks serialize concurrent review cases and repeated identifier acceptance',
     () =>

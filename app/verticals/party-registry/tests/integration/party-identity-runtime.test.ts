@@ -68,6 +68,7 @@ import {
   PARTY_REGISTRY_REQUEST_IDENTITY,
 } from '@app/party-registry-identity-contracts';
 import { UnrecordedPartyStaffWritersLive } from '../support/party-staff-writers.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 type EncodedPartyCandidate = typeof PartyCandidateSchema.Encoded;
 type EncodedFixturePrincipal = typeof TrustedPrincipalContextSchema.Encoded;
@@ -208,7 +209,7 @@ const purgeWorkerTenant = (admin: PgClient.PgClient, tenantId: string) =>
     { discard: true },
   );
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'runs a Party Action, Read and Search through the production layers on the Party request identity',
     () =>

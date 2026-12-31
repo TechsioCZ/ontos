@@ -69,6 +69,7 @@ import {
 import { partiesRead, PartySearchProjectionGatewayLive } from '../../src/search/parties.provider.ts';
 import { partyCompositionSnapshot } from './application-composition.setup.ts';
 import { UnrecordedPartyStaffWritersLive } from '../support/party-staff-writers.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 type EncodedPartyCandidate = typeof PartyCandidateSchema.Encoded;
 const testAuthenticationNamespaceId = 'test.party.better-auth.v1';
@@ -128,7 +129,7 @@ const historyOf = <Fact>(detail: { readonly factHistory?: readonly Fact[] }): re
 const resultingOf = <Fact>(detail: { readonly resultingAssertion?: Option.Option<Fact> }) =>
   Option.getOrNull(detail.resultingAssertion ?? Option.none());
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'governed Party identity uses real PostgreSQL and SpiceDB for explicit identity review, recovery and temporal authorization',
     () =>

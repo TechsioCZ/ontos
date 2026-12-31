@@ -1,7 +1,7 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
 import { eq, sql } from 'drizzle-orm';
-import { DateTime, Effect, Result, Schema } from 'effect';
+import { Layer, DateTime, Effect, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 import { makeTestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
@@ -26,6 +26,7 @@ import {
   establishPartyGatewayScope,
   hasPostgreSqlCode,
 } from '../support/database-boundary.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = 'df100000-0000-4000-8000-000000000001';
 const legalEntityId = 'df500000-0000-4000-8000-000000000001';
@@ -33,7 +34,7 @@ const principalId = 'df200000-0000-4000-8000-000000000001';
 const partyId = 'df300000-0000-4000-8000-000000000001';
 const invocationId = 'df400000-0000-4000-8000-000000000001';
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'native Party scope fences an exact complete snapshot, recovers the same proof, and permanently rejects ICO writes while DIČ remains writable',
     () =>

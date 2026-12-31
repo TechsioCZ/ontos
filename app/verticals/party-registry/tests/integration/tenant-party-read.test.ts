@@ -34,8 +34,9 @@ import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { partyRegistryBackendRegistration } from '../../vertical.runtime-declaration.ts';
 import { partyCompositionSnapshot } from './application-composition.setup.ts';
 import { UnrecordedPartyStaffWritersLive } from '../support/party-staff-writers.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'tenant Party detail checks independent native tenant and module grants without selected Legal Entity',
     () =>

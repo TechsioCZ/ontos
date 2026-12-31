@@ -1,4 +1,4 @@
-import { OperationContextUnavailable } from '@app/core-runtime';
+import { OperationContextUnavailable, trustedNow } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import type { OwnerExecutionOutcome, PrivacyMeasureHandoff } from '@app/privacy/domain/privacy-measure-handoff';
 import { and, eq } from 'drizzle-orm';
@@ -139,7 +139,7 @@ export const privacyMeasureExecutionService = (
         );
       }
 
-      const now = yield* DateTime.nowAsDate;
+      const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
       const crypto = yield* SecureRandom.SecureRandom;
       const outcomeId = yield* crypto.uuidV4();
       const outcome = makeOutcome({

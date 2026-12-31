@@ -1,5 +1,5 @@
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Predicate } from 'effect';
+import { Layer, Effect, Predicate } from 'effect';
 import { assert, expect, it } from 'effect-rstest';
 
 import type { CounterpartyCustomerOnboardPayloadSchema } from '../../shared/actions/counterparty-customer-onboard.ts';
@@ -19,6 +19,7 @@ import { createPartiesBulkAction } from '../../src/actions/create-parties-bulk.a
 import { createPartyAction } from '../../src/actions/create-party.action.ts';
 import { onboardCounterpartyCustomersBulkAction } from '../../src/actions/onboard-counterparty-customers-bulk.action.ts';
 import { bulkSource, makeSourceActionRuntime, PRIVACY_QUESTION } from '../support/source-action-runtime.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const instant = '2020-01-01T00:00:00.000Z';
 /** Distinct company numbers with a valid check digit. */
@@ -185,164 +186,167 @@ const makeSuite = Effect.gen(function* makeSuite() {
   return { ...fixture, createBulk, createOne, measure, onboardBulk, onboardOne, written };
 });
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })('Bulk customer Actions', (suite) => {
-  suite.effect('sixteen customers cost one call per step and end as sixteen single calls end', () =>
-    Effect.gen(function* sixteenCustomers() {
-      const { createBulk, createOne, measure, onboardBulk, onboardOne, written } = yield* makeSuite;
-      const singles = customers(0, 16);
-      const singleItems = createItems(singles);
-      const createSingles = yield* measure(Effect.forEach(singleItems.items, createOne, { concurrency: 1 }));
-      const singleOnboarding = onboardItems(singles, {
-        items: createSingles.value.map((result, index) => ({
-          itemKey: singles[index]?.itemKey ?? '',
-          outcome: 'COMPLETED' as const,
-          result,
-        })),
-      });
-      const onboardSingles = yield* measure(Effect.forEach(singleOnboarding.items, onboardOne, { concurrency: 1 }));
-      const afterSingles = yield* written;
-
-      const bulk = customers(16, 16);
-      const createdBulk = yield* measure(createBulk(createItems(bulk), 'create-16'));
-      const onboardedBulk = yield* measure(onboardBulk(onboardItems(bulk, createdBulk.value), 'onboard-16'));
-      const afterBulk = yield* written;
-
-      expect(createdBulk.value.items.map(({ itemKey }) => itemKey)).toEqual(bulk.map(({ itemKey }) => itemKey));
-      expect(onboardedBulk.value.items.every(({ outcome }) => outcome === 'COMPLETED')).toBe(true);
-      // The same rows, events, messages and access evidence per customer; one invocation and one audit record per call.
-      expect(afterBulk).toEqual({
-        ...Object.fromEntries(Object.entries(afterSingles).map(([key, count]) => [key, count * 2])),
-        audits: afterSingles.audits + 2,
-        invocations: afterSingles.invocations + 2,
-      });
-      // Sixteen onboardings alone took the tenant's identity lock thirty-two times and waited for Privacy between them.
-      // The statements include Core's bookkeeping, which a bulk call pays once; what is left per customer is the owner's.
-      expect({
-        create: { bulk: createdBulk.cost, singles: createSingles.cost },
-        onboard: { bulk: onboardedBulk.cost, singles: onboardSingles.cost },
-      }).toEqual({
-        create: {
-          bulk: { identityLocks: 1, privacy: 16, privacyUnderLock: 0, statements: 329 },
-          singles: { identityLocks: 16, privacy: 16, privacyUnderLock: 0, statements: 704 },
-        },
-        onboard: {
-          bulk: { identityLocks: 1, privacy: 32, privacyUnderLock: 0, statements: 267 },
-          singles: { identityLocks: 32, privacy: 32, privacyUnderLock: 0, statements: 688 },
-        },
-      });
-    }),
-  );
-
-  suite.effect(
-    'one refused item leaves the other fifteen applied, and a resent call answers the same without a write',
-    () =>
-      Effect.gen(function* oneRefused() {
-        const { createBulk, onboardBulk, scriptPrivacy, written } = yield* makeSuite;
-        const group = customers(32, 16);
-        const refused = group.find((_, index) => index === 5);
-        assert.isOk(refused);
-        scriptPrivacy((recordId) => (recordId === refused.recordId ? 'DENIED' : 'ORGANIZATION_BUSINESS_ALLOWED'));
-        const created = yield* createBulk(createItems(group), 'refused-create');
-        expect(created.items[5]).toMatchObject({
-          itemKey: refused.itemKey,
-          outcome: 'REFUSED',
-          refusal: { _tag: 'PartyEvidenceInsufficient', reason: 'client_source_privacy_denied' },
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })(
+  'Bulk customer Actions',
+  (suite) => {
+    suite.effect('sixteen customers cost one call per step and end as sixteen single calls end', () =>
+      Effect.gen(function* sixteenCustomers() {
+        const { createBulk, createOne, measure, onboardBulk, onboardOne, written } = yield* makeSuite;
+        const singles = customers(0, 16);
+        const singleItems = createItems(singles);
+        const createSingles = yield* measure(Effect.forEach(singleItems.items, createOne, { concurrency: 1 }));
+        const singleOnboarding = onboardItems(singles, {
+          items: createSingles.value.map((result, index) => ({
+            itemKey: singles[index]?.itemKey ?? '',
+            outcome: 'COMPLETED' as const,
+            result,
+          })),
         });
-        expect(created.items.filter(({ outcome }) => outcome === 'COMPLETED')).toHaveLength(15);
-        const afterCreate = yield* written;
-        expect(afterCreate).toMatchObject({
-          accesses: 15,
-          audits: 1,
-          events: 15,
-          invocations: 1,
-          outbox: 15,
-          parties: 15,
+        const onboardSingles = yield* measure(Effect.forEach(singleOnboarding.items, onboardOne, { concurrency: 1 }));
+        const afterSingles = yield* written;
+
+        const bulk = customers(16, 16);
+        const createdBulk = yield* measure(createBulk(createItems(bulk), 'create-16'));
+        const onboardedBulk = yield* measure(onboardBulk(onboardItems(bulk, createdBulk.value), 'onboard-16'));
+        const afterBulk = yield* written;
+
+        expect(createdBulk.value.items.map(({ itemKey }) => itemKey)).toEqual(bulk.map(({ itemKey }) => itemKey));
+        expect(onboardedBulk.value.items.every(({ outcome }) => outcome === 'COMPLETED')).toBe(true);
+        // The same rows, events, messages and access evidence per customer; one invocation and one audit record per call.
+        expect(afterBulk).toEqual({
+          ...Object.fromEntries(Object.entries(afterSingles).map(([key, count]) => [key, count * 2])),
+          audits: afterSingles.audits + 2,
+          invocations: afterSingles.invocations + 2,
         });
-
-        // The reply was lost: Core gives the committed one again for the same key and request, whatever Privacy says now.
-        scriptPrivacy(() => 'ORGANIZATION_BUSINESS_ALLOWED');
-        expect(yield* createBulk(createItems(group), 'refused-create')).toEqual(created);
-        expect(yield* written).toEqual(afterCreate);
-        const otherRequest = yield* createBulk(createItems(group.slice(1)), 'refused-create').pipe(Effect.flip);
-        expect(Predicate.isTagged(otherRequest, 'ActionRequestHashConflict')).toBe(true);
-
-        // Under another key the owner still knows each source record: only the customer it refused before is created now.
-        const otherKey = yield* createBulk(createItems(group), 'refused-create-other-key');
-        expect(otherKey.items.filter((_, index) => index !== 5)).toEqual(
-          created.items.filter((_, index) => index !== 5),
-        );
-        expect(otherKey.items[5]).toMatchObject({ outcome: 'COMPLETED', result: { outcome: 'CREATED' } });
-        expect(yield* written).toMatchObject({ events: 16, invocations: 2, outbox: 16, parties: 16 });
-
-        const kept = group.filter((one) => one !== refused);
-        const items = onboardItems(kept, { items: created.items.filter(({ outcome }) => outcome === 'COMPLETED') });
-        const [first, ...rest] = items.items;
-        assert.isOk(first);
-        const unknownParty = {
-          ...first,
-          payload: {
-            ...first.payload,
-            partyRef: { ...first.payload.partyRef, resourceId: 'bd140000-0000-4000-8000-0000000000a1' },
+        // Sixteen onboardings alone took the tenant's identity lock thirty-two times and waited for Privacy between them.
+        // The statements include Core's bookkeeping, which a bulk call pays once; what is left per customer is the owner's.
+        expect({
+          create: { bulk: createdBulk.cost, singles: createSingles.cost },
+          onboard: { bulk: onboardedBulk.cost, singles: onboardSingles.cost },
+        }).toEqual({
+          create: {
+            bulk: { identityLocks: 1, privacy: 16, privacyUnderLock: 0, statements: 361 },
+            singles: { identityLocks: 16, privacy: 16, privacyUnderLock: 0, statements: 736 },
           },
-        };
-        const onboarded = yield* onboardBulk({ items: [...rest, unknownParty] }, 'refused-onboard');
-        expect(onboarded.items.map(({ outcome }) => outcome)).toEqual([...rest.map(() => 'COMPLETED'), 'REFUSED']);
-        const afterOnboard = yield* written;
-        expect(afterOnboard).toMatchObject({
-          counterparties: 14,
-          events: 44,
-          invocations: 3,
-          outbox: 44,
-          receipts: 14,
+          onboard: {
+            bulk: { identityLocks: 1, privacy: 32, privacyUnderLock: 0, statements: 283 },
+            singles: { identityLocks: 32, privacy: 32, privacyUnderLock: 0, statements: 704 },
+          },
         });
-        expect(yield* onboardBulk({ items: [...rest, unknownParty] }, 'refused-onboard')).toEqual(onboarded);
-        expect(yield* written).toEqual(afterOnboard);
-
-        // Under another key the owner still knows each onboarded customer: the same references, and nothing written twice.
-        const onboardedAgain = yield* onboardBulk({ items: rest }, 'refused-onboard-other-key');
-        expect(onboardedAgain.items.map(({ outcome }) => outcome)).toEqual(rest.map(() => 'COMPLETED'));
-        const referencesOf = ({ items: answers }: typeof onboarded) =>
-          answers.flatMap((answer) =>
-            answer.outcome === 'COMPLETED'
-              ? [{ counterpartyRef: answer.result.counterpartyRef, rolePeriodRef: answer.result.rolePeriodRef }]
-              : [],
-          );
-        expect(referencesOf(onboardedAgain)).toEqual(referencesOf(onboarded));
-        expect(yield* written).toMatchObject({ counterparties: 14, events: 44, invocations: 4, outbox: 44 });
       }),
-  );
+    );
 
-  suite.effect('an item that failed after its writes is rolled back alone and may be sent again', () =>
-    Effect.gen(function* oneUnavailable() {
-      const { createBulk, scriptStaffWrites, written } = yield* makeSuite;
-      const group = customers(32, 16);
-      scriptStaffWrites((write) => write === 4);
-      const created = yield* createBulk(createItems(group), 'unavailable-create');
-      expect(
-        created.items.flatMap(({ outcome }, index) => (outcome === 'COMPLETED' ? [] : [[index, outcome]])),
-      ).toEqual([[3, 'UNAVAILABLE']]);
-      expect(yield* written).toMatchObject({ accesses: 15, events: 15, outbox: 15, parties: 15 });
+    suite.effect(
+      'one refused item leaves the other fifteen applied, and a resent call answers the same without a write',
+      () =>
+        Effect.gen(function* oneRefused() {
+          const { createBulk, onboardBulk, scriptPrivacy, written } = yield* makeSuite;
+          const group = customers(32, 16);
+          const refused = group.find((_, index) => index === 5);
+          assert.isOk(refused);
+          scriptPrivacy((recordId) => (recordId === refused.recordId ? 'DENIED' : 'ORGANIZATION_BUSINESS_ALLOWED'));
+          const created = yield* createBulk(createItems(group), 'refused-create');
+          expect(created.items[5]).toMatchObject({
+            itemKey: refused.itemKey,
+            outcome: 'REFUSED',
+            refusal: { _tag: 'PartyEvidenceInsufficient', reason: 'client_source_privacy_denied' },
+          });
+          expect(created.items.filter(({ outcome }) => outcome === 'COMPLETED')).toHaveLength(15);
+          const afterCreate = yield* written;
+          expect(afterCreate).toMatchObject({
+            accesses: 15,
+            audits: 1,
+            events: 15,
+            invocations: 1,
+            outbox: 15,
+            parties: 15,
+          });
 
-      const again = yield* createBulk(createItems(group.slice(3, 4)), 'unavailable-create-again');
-      expect(again.items).toMatchObject([{ outcome: 'COMPLETED', result: { outcome: 'CREATED' } }]);
-      expect(yield* written).toMatchObject({ accesses: 16, events: 16, outbox: 16, parties: 16 });
-    }),
-  );
+          // The reply was lost: Core gives the committed one again for the same key and request, whatever Privacy says now.
+          scriptPrivacy(() => 'ORGANIZATION_BUSINESS_ALLOWED');
+          expect(yield* createBulk(createItems(group), 'refused-create')).toEqual(created);
+          expect(yield* written).toEqual(afterCreate);
+          const otherRequest = yield* createBulk(createItems(group.slice(1)), 'refused-create').pipe(Effect.flip);
+          expect(Predicate.isTagged(otherRequest, 'ActionRequestHashConflict')).toBe(true);
 
-  suite.effect('a call that settled no item commits nothing, and its own key may be sent again', () =>
-    Effect.gen(function* nothingSettled() {
-      const { createBulk, scriptStaffWrites, written } = yield* makeSuite;
-      const items = createItems(customers(32, 2));
-      scriptStaffWrites(() => true);
-      const failed = yield* createBulk(items, 'nothing').pipe(Effect.flip);
-      expect(Predicate.isTagged(failed, 'PartyPersistenceUnavailable')).toBe(true);
-      expect(yield* written).toMatchObject({ accesses: 0, events: 0, outbox: 0, parties: 0 });
-      scriptStaffWrites(() => false);
-      expect((yield* createBulk(items, 'nothing')).items.map(({ outcome }) => outcome)).toEqual([
-        'COMPLETED',
-        'COMPLETED',
-      ]);
-      expect(yield* written).toMatchObject({ accesses: 2, events: 2, outbox: 2, parties: 2 });
-    }),
-  );
-});
+          // Under another key the owner still knows each source record: only the customer it refused before is created now.
+          const otherKey = yield* createBulk(createItems(group), 'refused-create-other-key');
+          expect(otherKey.items.filter((_, index) => index !== 5)).toEqual(
+            created.items.filter((_, index) => index !== 5),
+          );
+          expect(otherKey.items[5]).toMatchObject({ outcome: 'COMPLETED', result: { outcome: 'CREATED' } });
+          expect(yield* written).toMatchObject({ events: 16, invocations: 2, outbox: 16, parties: 16 });
+
+          const kept = group.filter((one) => one !== refused);
+          const items = onboardItems(kept, { items: created.items.filter(({ outcome }) => outcome === 'COMPLETED') });
+          const [first, ...rest] = items.items;
+          assert.isOk(first);
+          const unknownParty = {
+            ...first,
+            payload: {
+              ...first.payload,
+              partyRef: { ...first.payload.partyRef, resourceId: 'bd140000-0000-4000-8000-0000000000a1' },
+            },
+          };
+          const onboarded = yield* onboardBulk({ items: [...rest, unknownParty] }, 'refused-onboard');
+          expect(onboarded.items.map(({ outcome }) => outcome)).toEqual([...rest.map(() => 'COMPLETED'), 'REFUSED']);
+          const afterOnboard = yield* written;
+          expect(afterOnboard).toMatchObject({
+            counterparties: 14,
+            events: 44,
+            invocations: 3,
+            outbox: 44,
+            receipts: 14,
+          });
+          expect(yield* onboardBulk({ items: [...rest, unknownParty] }, 'refused-onboard')).toEqual(onboarded);
+          expect(yield* written).toEqual(afterOnboard);
+
+          // Under another key the owner still knows each onboarded customer: the same references, and nothing written twice.
+          const onboardedAgain = yield* onboardBulk({ items: rest }, 'refused-onboard-other-key');
+          expect(onboardedAgain.items.map(({ outcome }) => outcome)).toEqual(rest.map(() => 'COMPLETED'));
+          const referencesOf = ({ items: answers }: typeof onboarded) =>
+            answers.flatMap((answer) =>
+              answer.outcome === 'COMPLETED'
+                ? [{ counterpartyRef: answer.result.counterpartyRef, rolePeriodRef: answer.result.rolePeriodRef }]
+                : [],
+            );
+          expect(referencesOf(onboardedAgain)).toEqual(referencesOf(onboarded));
+          expect(yield* written).toMatchObject({ counterparties: 14, events: 44, invocations: 4, outbox: 44 });
+        }),
+    );
+
+    suite.effect('an item that failed after its writes is rolled back alone and may be sent again', () =>
+      Effect.gen(function* oneUnavailable() {
+        const { createBulk, scriptStaffWrites, written } = yield* makeSuite;
+        const group = customers(32, 16);
+        scriptStaffWrites((write) => write === 4);
+        const created = yield* createBulk(createItems(group), 'unavailable-create');
+        expect(
+          created.items.flatMap(({ outcome }, index) => (outcome === 'COMPLETED' ? [] : [[index, outcome]])),
+        ).toEqual([[3, 'UNAVAILABLE']]);
+        expect(yield* written).toMatchObject({ accesses: 15, events: 15, outbox: 15, parties: 15 });
+
+        const again = yield* createBulk(createItems(group.slice(3, 4)), 'unavailable-create-again');
+        expect(again.items).toMatchObject([{ outcome: 'COMPLETED', result: { outcome: 'CREATED' } }]);
+        expect(yield* written).toMatchObject({ accesses: 16, events: 16, outbox: 16, parties: 16 });
+      }),
+    );
+
+    suite.effect('a call that settled no item commits nothing, and its own key may be sent again', () =>
+      Effect.gen(function* nothingSettled() {
+        const { createBulk, scriptStaffWrites, written } = yield* makeSuite;
+        const items = createItems(customers(32, 2));
+        scriptStaffWrites(() => true);
+        const failed = yield* createBulk(items, 'nothing').pipe(Effect.flip);
+        expect(Predicate.isTagged(failed, 'PartyPersistenceUnavailable')).toBe(true);
+        expect(yield* written).toMatchObject({ accesses: 0, events: 0, outbox: 0, parties: 0 });
+        scriptStaffWrites(() => false);
+        expect((yield* createBulk(items, 'nothing')).items.map(({ outcome }) => outcome)).toEqual([
+          'COMPLETED',
+          'COMPLETED',
+        ]);
+        expect(yield* written).toMatchObject({ accesses: 2, events: 2, outbox: 2, parties: 2 });
+      }),
+    );
+  },
+);
