@@ -168,7 +168,7 @@ it.effect('refuses before asking Customer Context without the edge relay, bindin
         expiresAtEpochSeconds: epoch / 1000 + STOREFRONT_SEARCH_READ_TTL_SECONDS,
         jti: id(30),
       },
-      { admit: () => Effect.void },
+      { admit: () => Effect.void, admitted: Effect.succeed(true) },
     );
     for (const scope of [
       client,
