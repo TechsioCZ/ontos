@@ -228,6 +228,8 @@ zerops:
         # Stage mail goes through the Cloudflare Email Service REST API. Outbound SMTP over TLS is blocked from Zerops.
         CLOUDFLARE_EMAIL_ACCOUNT_ID: 384e8a94acf428ce447e7e73122d91d1
         CLOUDFLARE_EMAIL_API_TOKEN: ${SMTP_PASSWORD}
+        # Stage test copy of the AKROS withdrawal confirmation. Change to info@akros.cz after verification.
+        AKROS_WITHDRAWAL_COPY_TO: pisezdenekpise@seznam.cz
         EMAIL_PROVIDER: cloudflare-api
         # Keep verification, password reset and OTP on one route until the Tenant has enrolled the relay and
         # Privacy policies. The Customer Context owner entry selects the cutover for API and worker together.

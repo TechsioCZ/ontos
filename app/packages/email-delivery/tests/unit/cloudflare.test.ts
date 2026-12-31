@@ -90,6 +90,36 @@ it.layer(cloudflareTestLayer(success.fetch), { excludeTestServices: true })(
   },
 );
 
+const bccSuccess = respondWith(200, envelope(acceptedResult));
+
+it.layer(cloudflareTestLayer(bccSuccess.fetch), { excludeTestServices: true })(
+  'Cloudflare Email Service API hidden copy',
+  (test) => {
+    test.effect('posts the hidden copy as bcc without replacing to', () =>
+      Effect.gen(function* bccSubmission() {
+        const service = yield* EmailDeliveryService;
+        expect(yield* service.send({ ...message, bcc: ' copy@example.test ' })).toEqual({
+          accepted: true,
+          id: 'cf-message-1',
+        });
+        const request = bccSuccess.requests.at(0);
+        expect(request).toBeDefined();
+        if (request === undefined) {
+          return;
+        }
+        expect(yield* Effect.promise(() => request.json())).toEqual({
+          bcc: 'copy@example.test',
+          from: configuration.from,
+          html: Redacted.value(message.html),
+          subject: message.subject,
+          text: Redacted.value(message.text),
+          to: message.to,
+        });
+      }),
+    );
+  },
+);
+
 const throttled = respondWith(
   429,
   '{"success":false,"errors":[{"code":10004,"message":"email.sending.error.throttled"}],"messages":[],"result":null}',

@@ -38,6 +38,7 @@ const invalidReason = {
   too_long: true,
 } satisfies Record<EmailDeliveryInvalidMessage['reason'], true>;
 const invalidField = {
+  bcc: true,
   from: true,
   html: true,
   idempotencyKey: true,

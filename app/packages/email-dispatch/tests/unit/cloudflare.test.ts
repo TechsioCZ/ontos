@@ -219,6 +219,28 @@ describe('test recipients on a Worker', () => {
         expect(calls).toBe(1);
       }),
     );
+    test.effect('forwards a planned hidden copy as the provider BCC recipient', () =>
+      Effect.gen(function* withdrawalCopy() {
+        const sent: { readonly bcc?: string; readonly to?: string }[] = [];
+        const outcome = yield* submitEmail(
+          { ...planned, bcc: 'pisezdenekpise@seznam.cz' },
+          {
+            kind: 'cloudflare',
+            provider: { configured: true, label: 'Cloudflare' },
+            providerLayer: () =>
+              Layer.succeed(EmailDeliveryService, {
+                send: (email) => {
+                  sent.push(email.bcc === undefined ? { to: email.to } : { bcc: email.bcc, to: email.to });
+                  return Effect.succeed({ accepted: true, id: 'accepted' });
+                },
+              }),
+            testSinkLayer: Option.none(),
+          },
+        );
+        expect(outcome).toEqual({ messageId: 'accepted', status: 'SENT' });
+        expect(sent).toEqual([{ bcc: 'pisezdenekpise@seznam.cz', to: planned.recipient }]);
+      }),
+    );
   });
 });
 

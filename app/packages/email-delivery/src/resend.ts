@@ -69,6 +69,7 @@ const validateConfiguration = (configuration: ResendEmailDeliveryConfigValue): b
   resolveEndpoint(configuration.endpoint) !== undefined;
 
 interface ResendEmailPayload {
+  readonly bcc?: readonly [string];
   readonly from: string;
   readonly html?: string;
   readonly subject: string;
@@ -87,7 +88,8 @@ const makePayload = (
     text: Redacted.value(message.text),
     to: [message.to.trim()] as const,
   };
-  const content = message.html === undefined ? payload : { ...payload, html: Redacted.value(message.html) };
+  const withCopy = message.bcc === undefined ? payload : { ...payload, bcc: [message.bcc.trim()] as const };
+  const content = message.html === undefined ? withCopy : { ...withCopy, html: Redacted.value(message.html) };
   return message.tags === undefined
     ? content
     : { ...content, tags: Object.entries(message.tags).map(([name, value]) => ({ name, value })) };

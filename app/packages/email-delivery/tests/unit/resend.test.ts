@@ -92,6 +92,33 @@ it.layer(resendTestLayer(mappingFixture.fetch), { excludeTestServices: true })('
   );
 });
 
+const bccFixture = makeFetchFixture(200, { id: 'resend-message-2' });
+
+it.layer(resendTestLayer(bccFixture.fetch), { excludeTestServices: true })('Resend hidden copy', (test) => {
+  test.effect('maps a hidden copy to the Resend bcc recipient without replacing to', () =>
+    Effect.gen(function* bccMapping() {
+      const service = yield* EmailDeliveryService;
+      expect(yield* service.send({ ...message, bcc: ' copy@example.test ' })).toEqual({
+        accepted: true,
+        id: 'resend-message-2',
+      });
+      const request = bccFixture.requests.at(0);
+      expect(request).toBeDefined();
+      if (request === undefined) {
+        return;
+      }
+      expect(yield* Effect.promise(() => request.json())).toEqual({
+        bcc: ['copy@example.test'],
+        from: configuration.from,
+        html: Redacted.value(message.html),
+        subject: message.subject,
+        text: Redacted.value(message.text),
+        to: [message.to],
+      });
+    }),
+  );
+});
+
 const rejectionFixture = makeFetchFixture(422, {
   message: 'recipient body should never be retained',
   name: 'validation_error',
