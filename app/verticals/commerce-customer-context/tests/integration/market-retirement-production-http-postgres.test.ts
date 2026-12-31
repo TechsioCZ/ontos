@@ -591,6 +591,12 @@ it.layer(Layer.mergeAll(NodeServices.layer, commercePortalAuthPlatformCryptoLive
             SPICEDB_ENDPOINT: spiceDb.endpoint,
             SPICEDB_PRESHARED_KEY: spiceDb.preSharedKey,
           };
+          yield* database.execute(
+            sql`insert into core.tenant_module_states (tenant_id, module_key, state)
+            values (${fixture.tenantId}::uuid, 'commerce.cart', 'active')
+            on conflict (tenant_id, module_key) do update set state = excluded.state`,
+            'objects',
+          );
           const installedSnapshot = yield* compositionSnapshot(clock, { installedOwner: true });
           expect(
             installedSnapshot.composition.modules.find(({ deployment }) => deployment.appId === 'commerce-cart')

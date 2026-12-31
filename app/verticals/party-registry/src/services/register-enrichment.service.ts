@@ -40,10 +40,12 @@ const unavailable = (cause: unknown) =>
   );
 /** The queue and the identity facts it fills are dated by the database, so it is asked for "now" too. */
 const registerNow = trustedNow.pipe(Effect.mapBoth({ onFailure: unavailable, onSuccess: DateTime.toDateUtc }));
-export const registerRetry = (attempts: number) => ({
-  status: attempts >= 5 ? ('failed' as const) : ('pending' as const),
-  delaySeconds: Duration.toSeconds(Duration.minutes(2 ** (attempts - 1))),
-});
+/**
+ * A register that did not answer says nothing about the organization, so its check stays due: VIES refuses Czech numbers
+ * for hours when too many are asked at once (MS_MAX_CONCURRENT_REQ).
+ */
+export const registerRetrySeconds = (attempts: number) =>
+  Duration.toSeconds(Duration.minutes(Math.min(2 ** (attempts - 1), 360)));
 const registerUnavailable = (result: ApplyRegisterEnrichmentPayload['result']) =>
   result.kind === 'UNAVAILABLE' || (result.kind === 'VIES' && result.observation.status === 'UNAVAILABLE');
 export const applyRegisterEvidence = Effect.fn('PartyRegistry.applyRegisterEvidence')(function* apply(
@@ -110,8 +112,7 @@ export const applyRegisterEvidence = Effect.fn('PartyRegistry.applyRegisterEvide
     return yield* finish('difference', now);
   }
   if (registerUnavailable(result)) {
-    const retry = registerRetry(attempts);
-    return yield* finish(retry.status, now, retry.delaySeconds);
+    return yield* finish('pending', now, registerRetrySeconds(attempts));
   }
   if (result.kind === 'NOT_FOUND' && register === 'ARES') {
     return yield* finish('not_found', now);

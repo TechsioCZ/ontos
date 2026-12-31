@@ -332,7 +332,7 @@ const migrationFixture = Effect.fnUntraced(function* migrationFixture(options: M
             }
             if (sql.includes('"durable_work_admission"')) {
               durablePoll = true;
-              return [{ durableWorkAdmission: admission, phase, revision: oldRevision }];
+              return [{ durableWorkAdmission: pendingAdmissions.at(-1) ?? admission, phase, revision: oldRevision }];
             }
             return sql.includes('"valid_until"')
               ? [{ phase, revision: oldRevision, validUntil }]
@@ -413,6 +413,8 @@ it.effect('commits draining and sealing before migration, then records completio
 
     expect(fixture.events).toEqual([
       'SESSION LOCK',
+      // The close transaction observes its own write before deciding which reservations to retain.
+      DURABLE_COMPLETE,
       COMMITTED_ADMISSION_CLOSED,
       DURABLE_COMPLETE,
       // No database-wide legacy transaction check before entering draining (4fce160ce6): the authority lock fences.
@@ -483,7 +485,7 @@ it.effect('retries a busy durable poll in a fresh transaction without reopening 
     expect(fixture.phase()).toBe('active');
     yield* TestClock.adjust('3 seconds');
     yield* Fiber.join(fiber);
-    expect(fixture.events.indexOf(DURABLE_COMPLETE)).toBeGreaterThan(fixture.events.indexOf(ROLLBACK_EVENT));
+    expect(fixture.events.lastIndexOf(DURABLE_COMPLETE)).toBeGreaterThan(fixture.events.indexOf(ROLLBACK_EVENT));
     expect(fixture.events).not.toContain(COMMITTED_ADMISSION_OPEN);
     expect(fixture.phase()).toBe('migrated');
   }),
@@ -503,7 +505,7 @@ it.effect('keeps retrying a busy durable poll past the fixed retry cap within th
     expect(fixture.phase()).toBe('active');
     yield* TestClock.adjust('90 seconds');
     yield* Fiber.join(fiber);
-    expect(fixture.events.indexOf(DURABLE_COMPLETE)).toBeGreaterThan(fixture.events.indexOf(ROLLBACK_EVENT));
+    expect(fixture.events.lastIndexOf(DURABLE_COMPLETE)).toBeGreaterThan(fixture.events.indexOf(ROLLBACK_EVENT));
     expect(fixture.events).not.toContain(COMMITTED_ADMISSION_OPEN);
     expect(fixture.phase()).toBe('migrated');
   }),
@@ -511,7 +513,7 @@ it.effect('keeps retrying a busy durable poll past the fixed retry cap within th
 
 it.effect('closes new durable admission and leaves existing jobs active until the durable ledger is empty', () =>
   Effect.gen(function* waitsForDurableOwnerCompletion() {
-    const fixture = yield* migrationFixture({ durableBlocks: [true, false] });
+    const fixture = yield* migrationFixture({ durableBlocks: [true, true, false] });
     const fiber = yield* runApplicationCompositionMigration(
       Effect.sync(() => {
         fixture.events.push(MIGRATION_EVENT);

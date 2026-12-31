@@ -425,111 +425,115 @@ it.layer(nativeOwnerServices, { excludeTestServices: true, timeout: '120 seconds
       }).pipe(Effect.scoped),
   );
 
-  suite.effect('keeps an installed suspended Customer Context owner mandatory without future dummy providers', () =>
-    Effect.gen(function* suspendedInstalledReferenceOwner() {
-      const owner = yield* makeMarketRevisionNativeOwner();
-      expect(owner.snapshot.composition.modules).toHaveLength(3);
-      expect(owner.snapshot.composition.modules.map((module) => module.moduleId)).toEqual(
-        expect.arrayContaining([
+  suite.effect(
+    'keeps an installed suspended Customer Context owner mandatory beside deployed owners the Tenant never installed',
+    () =>
+      Effect.gen(function* suspendedInstalledReferenceOwner() {
+        const owner = yield* makeMarketRevisionNativeOwner();
+        // Cart and Order are deployed, as in production, but this Tenant never installed them: only Customer Context blocks.
+        expect(owner.snapshot.composition.modules.map((module) => module.moduleId).toSorted()).toEqual([
+          'commerce.cart',
           'commerce.customer-context',
           'commerce.market-catalog',
+          'commerce.order',
           'commerce.storefront-registry',
-        ]),
-      );
-      const admit = Effect.fn('NativeSuspendedOwner.admit')(function* admit(suffix: string) {
-        const requestCorrelation = `native-suspended-${suffix}`;
-        const admitted = yield* owner.issue({
-          audience: 'commerce-market-catalog',
-          compositionRevision: owner.compositionRevision,
-          legalEntityId: owner.legalEntityId,
-          requestCorrelation,
-        });
-        return {
-          authorization: Redacted.value(admitted.credential),
-          options: {
-            baseUrl: admitted.baseUrl,
+        ]);
+        const admit = Effect.fn('NativeSuspendedOwner.admit')(function* admit(suffix: string) {
+          const requestCorrelation = `native-suspended-${suffix}`;
+          const admitted = yield* owner.issue({
+            audience: 'commerce-market-catalog',
             compositionRevision: owner.compositionRevision,
-            idempotencyKey: requestCorrelation,
+            legalEntityId: owner.legalEntityId,
+            requestCorrelation,
+          });
+          return {
+            authorization: Redacted.value(admitted.credential),
+            options: {
+              baseUrl: admitted.baseUrl,
+              compositionRevision: owner.compositionRevision,
+              idempotencyKey: requestCorrelation,
+            },
+            requestCorrelation,
+          };
+        });
+        const creation = yield* admit('create');
+        const created = yield* executeCreateMarketWithAuthorization(
+          {
+            channels: ['B2C'],
+            effectivePeriod: { startsAt: DateTime.makeUnsafe(DateTime.toEpochMillis(owner.now) - 3_600_000) },
+            jurisdictions: [{ code: 'CZ', kind: 'COUNTRY' }],
+            lifecycle: 'ACTIVE',
+            marketCode: 'NATIVE_SUSPENDED_OWNER',
+            marketId: owner.marketRef.resourceId,
+            purpose: 'Retain installed reference-owner obligations',
+            reason: 'Create a Market without future Cart or Order providers',
+            sellingLegalEntityRef: owner.sellerRef,
+            supportedLocales: ['cs-CZ'],
           },
-          requestCorrelation,
+          creation.authorization,
+          creation.requestCorrelation,
+          creation.options,
+        );
+        assert(!Predicate.isTagged(created, actionProposalAcceptedTag), committedActionRequired);
+        const before = yield* owner.evidence();
+        yield* owner.setCustomerContextState('suspended');
+        const retirementPayload = {
+          effectiveAt: DateTime.makeUnsafe(DateTime.toEpochMillis(owner.now) + 1),
+          expectedCurrentDefinitionRevisionRef: created.definitionRevisionRef,
+          expectedRevision: created.revision,
+          marketRef: owner.marketRef,
+          reason: 'Require the installed Customer Context owner even while suspended',
         };
-      });
-      const creation = yield* admit('create');
-      const created = yield* executeCreateMarketWithAuthorization(
-        {
-          channels: ['B2C'],
-          effectivePeriod: { startsAt: DateTime.makeUnsafe(DateTime.toEpochMillis(owner.now) - 3_600_000) },
-          jurisdictions: [{ code: 'CZ', kind: 'COUNTRY' }],
+        const blockedAdmission = yield* admit('blocked');
+        const blocked = yield* executeRetireMarketWithAuthorization(
+          retirementPayload,
+          blockedAdmission.authorization,
+          blockedAdmission.requestCorrelation,
+          blockedAdmission.options,
+        ).pipe(Effect.result);
+        expect(blocked).toMatchObject({
+          failure: { code: 'market_retirement_impact_assessment_unavailable', status: 503 },
+        });
+        const blockedEvidence = yield* owner.evidence();
+        expect(blockedEvidence.admissions).toEqual([]);
+        expect(blockedEvidence.outboxCount).toBe(before.outboxCount);
+        const readback = yield* admit('readback');
+        const current = yield* executeCurrentMarketCatalogWithAuthorization(
+          { at: DateTime.makeUnsafe(DateTime.toEpochMillis(owner.now) + 2) },
+          readback.authorization,
+          readback.requestCorrelation,
+          readback.options,
+        );
+        expect(
+          current.markets.find((value) => value.marketRef.resourceId === owner.marketRef.resourceId),
+        ).toMatchObject({
+          definitionRevisionRef: created.definitionRevisionRef,
           lifecycle: 'ACTIVE',
-          marketCode: 'NATIVE_SUSPENDED_OWNER',
-          marketId: owner.marketRef.resourceId,
-          purpose: 'Retain installed reference-owner obligations',
-          reason: 'Create a Market without future Cart or Order providers',
-          sellingLegalEntityRef: owner.sellerRef,
-          supportedLocales: ['cs-CZ'],
-        },
-        creation.authorization,
-        creation.requestCorrelation,
-        creation.options,
-      );
-      assert(!Predicate.isTagged(created, actionProposalAcceptedTag), committedActionRequired);
-      const before = yield* owner.evidence();
-      yield* owner.setCustomerContextState('suspended');
-      const retirementPayload = {
-        effectiveAt: DateTime.makeUnsafe(DateTime.toEpochMillis(owner.now) + 1),
-        expectedCurrentDefinitionRevisionRef: created.definitionRevisionRef,
-        expectedRevision: created.revision,
-        marketRef: owner.marketRef,
-        reason: 'Require the installed Customer Context owner even while suspended',
-      };
-      const blockedAdmission = yield* admit('blocked');
-      const blocked = yield* executeRetireMarketWithAuthorization(
-        retirementPayload,
-        blockedAdmission.authorization,
-        blockedAdmission.requestCorrelation,
-        blockedAdmission.options,
-      ).pipe(Effect.result);
-      expect(blocked).toMatchObject({
-        failure: { code: 'market_retirement_impact_assessment_unavailable', status: 503 },
-      });
-      const blockedEvidence = yield* owner.evidence();
-      expect(blockedEvidence.admissions).toEqual([]);
-      expect(blockedEvidence.outboxCount).toBe(before.outboxCount);
-      const readback = yield* admit('readback');
-      const current = yield* executeCurrentMarketCatalogWithAuthorization(
-        { at: DateTime.makeUnsafe(DateTime.toEpochMillis(owner.now) + 2) },
-        readback.authorization,
-        readback.requestCorrelation,
-        readback.options,
-      );
-      expect(current.markets.find((value) => value.marketRef.resourceId === owner.marketRef.resourceId)).toMatchObject({
-        definitionRevisionRef: created.definitionRevisionRef,
-        lifecycle: 'ACTIVE',
-        marketRef: owner.marketRef,
-      });
-      const historyAdmission = yield* admit('history');
-      const history = yield* executeMarketHistoryWithAuthorization(
-        { marketRef: owner.marketRef },
-        historyAdmission.authorization,
-        historyAdmission.requestCorrelation,
-        historyAdmission.options,
-      );
-      expect(history.definitions).toHaveLength(1);
-      yield* owner.setCustomerContextState('active');
-      const restoredAdmission = yield* admit('restored');
-      const retired = yield* executeRetireMarketWithAuthorization(
-        retirementPayload,
-        restoredAdmission.authorization,
-        restoredAdmission.requestCorrelation,
-        restoredAdmission.options,
-      );
-      assert(!Predicate.isTagged(retired, actionProposalAcceptedTag), committedActionRequired);
-      expect(retired).toMatchObject({ changed: true, lifecycle: 'RETIRED', marketRef: owner.marketRef });
-      const restoredEvidence = yield* owner.evidence();
-      expect(restoredEvidence.admissions).toEqual([{ status: 'COMMITTED' }]);
-      expect(restoredEvidence.outboxCount).toBeGreaterThan(before.outboxCount);
-      expect(owner.compositionRevision).toBe(owner.snapshot.composition.revision);
-    }).pipe(Effect.scoped),
+          marketRef: owner.marketRef,
+        });
+        const historyAdmission = yield* admit('history');
+        const history = yield* executeMarketHistoryWithAuthorization(
+          { marketRef: owner.marketRef },
+          historyAdmission.authorization,
+          historyAdmission.requestCorrelation,
+          historyAdmission.options,
+        );
+        expect(history.definitions).toHaveLength(1);
+        yield* owner.setCustomerContextState('active');
+        const restoredAdmission = yield* admit('restored');
+        const retired = yield* executeRetireMarketWithAuthorization(
+          retirementPayload,
+          restoredAdmission.authorization,
+          restoredAdmission.requestCorrelation,
+          restoredAdmission.options,
+        );
+        assert(!Predicate.isTagged(retired, actionProposalAcceptedTag), committedActionRequired);
+        expect(retired).toMatchObject({ changed: true, lifecycle: 'RETIRED', marketRef: owner.marketRef });
+        const restoredEvidence = yield* owner.evidence();
+        expect(restoredEvidence.admissions).toEqual([{ status: 'COMMITTED' }]);
+        expect(restoredEvidence.outboxCount).toBeGreaterThan(before.outboxCount);
+        expect(owner.compositionRevision).toBe(owner.snapshot.composition.revision);
+      }).pipe(Effect.scoped),
   );
 
   suite.effect('denies private retirement management for the real actor while retaining public Retire rights', () =>

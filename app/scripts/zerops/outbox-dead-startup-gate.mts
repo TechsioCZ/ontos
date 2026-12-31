@@ -1,6 +1,5 @@
 import { Effect, Predicate, Schema } from 'effect';
 
-import { describeDeadOutboxDeliveries } from '../../packages/core-runtime/src/outbox/dead-delivery-resolution.ts';
 import type { DeadOutboxDelivery } from '../../packages/core-runtime/src/outbox/dead-delivery-resolution.ts';
 
 export class OutboxDeadStartupBlocked extends Schema.TaggedError<OutboxDeadStartupBlocked>()(
@@ -23,38 +22,11 @@ export const deadOutboxSummary = (dead: readonly Pick<DeadOutboxDelivery, 'tenan
   return `${String(dead.length)} dead Outbox deliver${dead.length === 1 ? 'y' : 'ies'} listed in Tenant${tenants.length === 1 ? '' : 's'} ${tenants.join(', ')}`;
 };
 
-/** Only a missing Core catalog means first install. On the opted-in demo, the existing owner settlement must
- * run before a dead import can hold the boot. Always use a fresh, unfiltered inventory for the final verdict:
- * a refused settlement, an unrelated worker or a row beyond the initial limit must still block startup. */
-export const startupDeadOutboxInventory = <
-  CatalogError,
-  CatalogRequirements,
-  ListError,
-  ListRequirements,
-  SettlementError = never,
-  SettlementRequirements = never,
->(
+/** Only a missing Core catalog means first install. Settlement is not a startup prerequisite. */
+export const startupDeadOutboxInventory = <CatalogError, CatalogRequirements, ListError, ListRequirements>(
   coreSchemaExists: Effect.Effect<boolean, CatalogError, CatalogRequirements>,
   list: Effect.Effect<readonly DeadOutboxDelivery[], ListError, ListRequirements>,
-  settleDemoImports?: Effect.Effect<void, SettlementError, SettlementRequirements>,
-) =>
-  Effect.gen(function* readStartupInventory() {
-    if (!(yield* coreSchemaExists)) {
-      return [];
-    }
-    const dead = yield* list;
-    if (
-      settleDemoImports !== undefined &&
-      dead.some(
-        ({ consumerModuleKey, workerKey }) =>
-          consumerModuleKey === 'integration.symmy' && workerKey === 'integration.symmy.execute-symmy-job',
-      )
-    ) {
-      yield* settleDemoImports;
-      return yield* list;
-    }
-    return dead;
-  });
+) => coreSchemaExists.pipe(Effect.flatMap((exists) => (exists ? list : Effect.succeed([]))));
 
 /** Fail before owner DDL or authority mutation. Never resolves, ignores, or redrives existing work. */
 export const withOutboxDeadStartupGate = <Value, StartupError, Requirements, ListError, ListRequirements>(
@@ -71,15 +43,12 @@ export const withOutboxDeadStartupGate = <Value, StartupError, Requirements, Lis
           summary: `the dead Outbox inventory could not be read (${errorClassOf(cause)})`,
         }),
     ),
-    Effect.flatMap((dead): Effect.Effect<Value, StartupError | OutboxDeadStartupBlocked, Requirements> =>
+    Effect.tap((dead) =>
       dead.length === 0
-        ? startup
-        : Effect.fail(
-            new OutboxDeadStartupBlocked({
-              inventoryUnavailable: false,
-              reason: `Dead Outbox deliveries block this startup before owner migrations or authority publication. The existing authority was not changed. Resolve each through the audited outbox:dead-delivery CLI; no automatic retry or release. 'pnpm outbox:dead-delivery redrive --tenant-id … --message-id … --worker-key … --operator … --reason …' returns it to the running release with a fresh budget (if it fails again and backs off, it carries over to the next release instead of blocking it); 'release' ends it once its effect is settled by hand: ${describeDeadOutboxDeliveries(dead)}`,
-              summary: deadOutboxSummary(dead),
-            }),
+        ? Effect.void
+        : Effect.logWarning(
+            `${deadOutboxSummary(dead)}; quarantined, check outcomes with pnpm outbox:dead-delivery list before any explicit redrive`,
           ),
     ),
+    Effect.andThen(startup),
   );

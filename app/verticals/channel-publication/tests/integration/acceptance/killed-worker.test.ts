@@ -44,6 +44,7 @@ type Mounted = Effect.Success<ReturnType<typeof mountChannelPublication>>;
 
 const Counted = Schema.Array(
   Schema.Struct({
+    attemptRows: Schema.Int,
     attempts: Schema.Int,
     deliveries: Schema.Int,
     issuances: Schema.Int,
@@ -57,10 +58,11 @@ const stateOf = (mounted: Mounted, tenantId: string) =>
   mounted.administrator
     .unsafe(
       `WITH built AS (
-         SELECT delivery.status, delivery.attempts_count FROM core.outbox_deliveries AS delivery
+         SELECT delivery.outbox_delivery_id, delivery.status, delivery.attempts_count FROM core.outbox_deliveries AS delivery
            JOIN core.outbox_messages AS message ON message.outbox_message_id = delivery.outbox_message_id
           WHERE message.tenant_id = $1 AND delivery.worker_key = 'commerce.channel-publication.build-revision')
        SELECT (SELECT coalesce(max(attempts_count), 0) FROM built)::int AS attempts,
+              (SELECT count(*) FROM core.outbox_attempts JOIN built USING (outbox_delivery_id))::int AS "attemptRows",
               (SELECT count(*) FROM built)::int AS deliveries,
               (SELECT count(*) FROM channel_publication.issuance WHERE tenant_id = $1)::int AS issuances,
               (SELECT count(*) FROM channel_publication.generation_attempt
@@ -70,7 +72,9 @@ const stateOf = (mounted: Mounted, tenantId: string) =>
     )
     .pipe(
       Effect.flatMap(Schema.decodeUnknownEffect(Counted)),
-      Effect.map((rows) => rows[0] ?? { attempts: 0, deliveries: 0, issuances: 0, running: 0, unfinished: 0 }),
+      Effect.map(
+        (rows) => rows[0] ?? { attemptRows: 0, attempts: 0, deliveries: 0, issuances: 0, running: 0, unfinished: 0 },
+      ),
       Effect.orDie,
     );
 
@@ -270,6 +274,7 @@ it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: tru
             const lost = yield* stateOf(mounted, target.tenantId);
             // The activation itself announced one build; the killed process still holds its claim.
             expect({ ...lost, stop }).toEqual({
+              attemptRows: 1,
               attempts: 1,
               deliveries: 1,
               issuances: issuedWhenKilled,
@@ -281,7 +286,8 @@ it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: tru
 
             yield* recoverUntil(target, (state) => state.unfinished === 0);
             expect({ ...(yield* stateOf(mounted, target.tenantId)), stop }).toEqual({
-              attempts: 2,
+              attemptRows: 2,
+              attempts: 1,
               deliveries: 1,
               issuances: 1,
               running: 0,
@@ -307,7 +313,10 @@ it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: tru
           yield* mounted.administrator`UPDATE core.access_workload_bindings
             SET status = 'revoked', revoked_at = now() WHERE tenant_id = ${revoked.target.tenantId}`;
           const identities = yield* identitiesOf(mounted, revoked.target.tenantId);
-          yield* recoverUntil(revoked.target, (state) => state.attempts > 1 && state.unfinished === 0);
+          yield* recoverUntil(
+            revoked.target,
+            (state) => state.attemptRows > state.deliveries && state.attempts === 1 && state.unfinished === 0,
+          );
           expect((yield* stateOf(mounted, revoked.target.tenantId)).issuances).toBe(0);
           expect((yield* download(documentPath(revoked.target))).status).toBe(503);
           expect(yield* identitiesOf(mounted, revoked.target.tenantId)).toEqual(identities);
@@ -316,7 +325,10 @@ it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: tru
           yield* killAt(withdrawn.target, 'BUILD');
           expect((yield* withdrawn.withdraw).outcome).toBe('WITHDRAWN');
           yield* matchAnnounced(mounted.compositionRevision);
-          yield* recoverUntil(withdrawn.target, (state) => state.attempts > 1 && state.unfinished === 0);
+          yield* recoverUntil(
+            withdrawn.target,
+            (state) => state.attemptRows > state.deliveries && state.attempts === 1 && state.unfinished === 0,
+          );
           expect((yield* stateOf(mounted, withdrawn.target.tenantId)).issuances).toBe(0);
           expect((yield* download(documentPath(withdrawn.target))).status).toBe(404);
         }),

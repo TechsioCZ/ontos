@@ -1,7 +1,7 @@
 import type { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 
-import { ConfigProvider, Duration, Effect, Fiber, Option, Predicate, Ref, Schema } from 'effect';
+import { Clock, ConfigProvider, Deferred, Duration, Effect, Fiber, Option, Predicate, Ref, Schema } from 'effect';
 import { HttpClient, HttpClientResponse, HttpServerRequest } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
@@ -22,6 +22,8 @@ import {
   moduleCredentialCallersOf,
   observeBootOwners,
   routeRequest,
+  reconcileFixtures,
+  serveWithFixtures,
   waitForReplicas,
 } from '../zerops/app-host.mts';
 import { AppHostBootRefused, BOOT_REFUSAL_RECHECK, untilBootAccepted } from '../zerops/boot-refusal.mts';
@@ -42,6 +44,101 @@ const COMMERCE_CUSTOMER_CONTEXT = 'commerce-customer-context';
 const ORIGIN = 'https://ontos.example.com';
 const DIST = '/abs/app/dist';
 const resolvePackage = (specifier: string) => `/abs/app/node_modules/${specifier}/index.js`;
+
+it.effect('settlement refusal cannot hold readiness and retries stop after five growing pauses', () =>
+  Effect.gen(function* settlementRetries() {
+    const attempts: number[] = [];
+    const done = yield* Deferred.make<true>();
+    const start = yield* Clock.currentTimeMillis;
+    const refuse = Clock.currentTimeMillis.pipe(
+      Effect.flatMap((now) => {
+        attempts.push((now - start) / 60_000);
+        return Effect.fail(new AppHostError({ reason: 'refused' }));
+      }),
+    );
+    const settlement = reconcileFixtures([{ kind: 'dead-job-settlement', run: refuse }], [], Effect.succeed(true)).pipe(
+      Effect.ensuring(Deferred.succeed(done, true)),
+    );
+    expect(yield* serveWithFixtures(Effect.succeed('ready'), settlement, yield* Deferred.make<true>())).toBe('ready');
+    yield* TestClock.adjust(Duration.minutes(40));
+    yield* Deferred.await(done);
+    expect(attempts).toEqual([0, 1, 3, 8, 18, 33]);
+  }),
+);
+
+it.effect('only the refused permission keeps retrying, not successful background work', () =>
+  Effect.gen(function* isolatedRetries() {
+    const calls: string[] = [];
+    const record = (kind: string) =>
+      Effect.sync(() => {
+        calls.push(kind);
+      });
+    const permission = {
+      kind: 'customer-authority',
+      run: record('customer').pipe(Effect.andThen(Effect.fail(new AppHostError({ reason: 'refused' })))),
+    };
+    const task = reconcileFixtures(
+      [{ kind: 'tenant-themes', run: record('theme') }],
+      [permission],
+      Effect.succeed(true),
+    );
+    const fiber = yield* Effect.forkChild(task);
+    yield* TestClock.adjust(Duration.minutes(40));
+    yield* Fiber.join(fiber);
+    expect(calls).toEqual(['theme', 'customer', 'customer', 'customer', 'customer', 'customer']);
+  }),
+);
+
+it.effect('checks the authority again before retrying an enrollment even before the watch notices takeover', () =>
+  Effect.gen(function* takeover() {
+    let writes = 0;
+    const retry = reconcileFixtures(
+      [],
+      [
+        {
+          kind: 'source-policies',
+          run: Effect.sync(() => {
+            writes += 1;
+          }),
+        },
+      ],
+      Effect.succeed(false),
+    );
+    const fiber = yield* Effect.forkChild(retry);
+    yield* TestClock.adjust(Duration.minutes(1));
+    yield* Fiber.join(fiber);
+    expect(writes).toBe(0);
+  }),
+);
+
+it.effect('does not await a stuck fixture, stops it on supersession and propagates release gate failures', () =>
+  Effect.gen(function* fixtureLifetime() {
+    const superseded = yield* Deferred.make<true>();
+    const started = yield* Deferred.make<true>();
+    const stopped = yield* Deferred.make<true>();
+    const fixture = reconcileFixtures(
+      [],
+      [
+        {
+          kind: 'customer-authority',
+          run: Deferred.succeed(started, true).pipe(
+            Effect.andThen(Effect.never),
+            Effect.ensuring(Deferred.succeed(stopped, true)),
+          ),
+        },
+      ],
+      Effect.succeed(true),
+    );
+    const refused = Effect.fail(new AppHostError({ reason: 'release access refused' }));
+    expect((yield* Effect.flip(serveWithFixtures(refused, fixture, superseded))).reason).toBe('release access refused');
+    expect(yield* Deferred.isDone(started)).toBe(false);
+    expect(yield* serveWithFixtures(Effect.succeed('ready'), fixture, superseded)).toBe('ready');
+    yield* TestClock.adjust(Duration.minutes(1));
+    yield* Deferred.await(started);
+    yield* Deferred.succeed(superseded, true);
+    yield* Deferred.await(stopped);
+  }),
+);
 
 it.effect('rejects credential URLs and native login POSTs at the public host before forwarding to any owner', () =>
   Effect.gen(function* publicCredentialGuard() {

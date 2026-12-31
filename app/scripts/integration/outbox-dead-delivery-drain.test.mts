@@ -1,3 +1,5 @@
+import { listDeadOutboxDeliveries } from '../../packages/core-runtime/src/outbox/dead-delivery-resolution.ts';
+import { withOutboxDeadStartupGate } from '../zerops/outbox-dead-startup-gate.mts';
 import { createHash } from 'node:crypto';
 
 import { applicationCompositionContentRevision, DATABASE_POOLS } from '@app/core-runtime';
@@ -17,7 +19,7 @@ import {
   tenantModuleStates,
   tenants,
 } from '../../packages/core-runtime/src/db/schema.ts';
-import { ApplicationCompositionAuthorityError } from '../../packages/core-runtime/src/modules/application-composition-authority.ts';
+import { releaseOutboxSubscriptions } from '../../packages/core-runtime/src/modules/application-composition-authority.ts';
 import {
   ActiveApplicationCompositionService,
   validateActiveApplicationCompositionSnapshot,
@@ -29,7 +31,6 @@ import {
   LegacyCompletionTransactionIdSchema,
 } from '../../packages/core-runtime/src/modules/legacy-completion-publication.ts';
 import { defineTenantModuleEntrypoint } from '../../packages/core-runtime/src/modules/module-entrypoint.ts';
-import { resolveDeadOutboxDelivery } from '../../packages/core-runtime/src/outbox/dead-delivery-resolution.ts';
 import {
   defineOutboxWorker,
   extractOutboxWorkerSubscriptions,
@@ -43,7 +44,6 @@ import {
   makeModuleContractFixture,
 } from '../../packages/core-runtime/src/testing/module-contract.ts';
 import { runApplicationCompositionMigration } from '../application-composition-authority-publication.mts';
-import { CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS } from '../../packages/core-runtime/src/outbox/core-system-subscriptions.ts';
 
 const services = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -257,58 +257,27 @@ const fixture = Effect.gen(function* deadDeliveryDrainFixture() {
     context: Context.add(owners, CoreDatabase, admin),
     messageId,
     runtime,
+    successor: yield* releaseOutboxSubscriptions(snapshot),
     tenantId,
     workerKey: dead.workerKey,
   };
 });
 
 it.layer(services, { excludeTestServices: true })('composition drain with a dead tracked delivery', (suite) => {
-  suite.effect(
-    'names the dead tracked delivery when the drain times out, then completes after an operator release',
-    () =>
-      Effect.gen(function* namesDeadDelivery() {
-        const f = yield* fixture;
-        // A short freshness lease bounds the drain wait at about ten seconds.
-        yield* f.admin.executor
-          .update(applicationCompositionAuthority)
-          .set({ validUntil: sql`clock_timestamp() + interval '85 seconds'` });
-        const failure = yield* runApplicationCompositionMigration(
-          Effect.void,
-          Effect.void,
-          CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
-        ).pipe(Effect.provideContext(f.context), Effect.flip);
-        expect(Schema.is(ApplicationCompositionAuthorityError)(failure)).toBe(true);
-        const reason = Schema.is(ApplicationCompositionAuthorityError)(failure) ? failure.reason : '';
-        // The pre-flight now refuses before durable admission closes, so the old release never stops serving.
-        expect(reason).toContain('drain was not started: durable admission is unchanged');
-        expect(reason).toContain('Dead Outbox deliveries block the drain');
-        expect(reason).toContain(
-          `--tenant-id ${f.tenantId} --message-id ${f.messageId} --worker-key ${f.workerKey} (attempts 1)`,
-        );
-        // The refused drain changed nothing at all; the debt still waits for the operator.
-        expect((yield* f.runtime.select().from(applicationCompositionAuthority))[0]).toMatchObject({
-          durableWorkAdmission: 'open',
-          phase: 'active',
-        });
-        expect(yield* f.runtime.select().from(applicationCompositionDurableWork)).toHaveLength(1);
-
-        yield* f.admin.executor
-          .update(applicationCompositionAuthority)
-          .set({ validUntil: sql`clock_timestamp() + interval '1 hour'` });
-        yield* f.admin.executor.transaction((transaction) =>
-          resolveDeadOutboxDelivery(transaction, {
-            action: 'release',
-            operatorName: 'operator@example.test',
-            outboxMessageId: f.messageId,
-            reason: 'Buyer-facing Order reconciled by hand; the approval was revised after commit',
-            tenantId: f.tenantId,
-            workerKey: f.workerKey,
-          }),
-        );
-        yield* runApplicationCompositionMigration(Effect.void, Effect.void, CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS).pipe(
+  suite.effect('migrates with dead work still quarantined and its debt intact', () =>
+    Effect.gen(function* preservesDeadDelivery() {
+      const f = yield* fixture;
+      yield* withOutboxDeadStartupGate(
+        listDeadOutboxDeliveries(f.admin.executor, { limit: 10 }),
+        runApplicationCompositionMigration(Effect.void, Effect.void, f.successor).pipe(
           Effect.provideContext(f.context),
-        );
-        expect((yield* f.runtime.select().from(applicationCompositionAuthority))[0]?.phase).toBe('migrated');
-      }),
+        ),
+      );
+      expect((yield* f.runtime.select().from(applicationCompositionAuthority))[0]?.phase).toBe('migrated');
+      expect(yield* f.runtime.select().from(applicationCompositionDurableWork)).toHaveLength(1);
+      expect(yield* f.runtime.select().from(outboxDeliveries)).toContainEqual(
+        expect.objectContaining({ attemptsCount: 1, status: 'dead', workerKey: f.workerKey }),
+      );
+    }),
   );
 });

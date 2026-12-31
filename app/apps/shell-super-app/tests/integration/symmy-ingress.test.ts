@@ -736,11 +736,16 @@ const internalProductInput = {
 
 it.effect('accepts the public products body and forwards the rows with their identity and no contract version', () =>
   Effect.gen(function* versionedBusinessRequest() {
+    const recoveryRoutes: string[] = [];
     const forwarded: SymmyIngressRequest[] = [];
     const admittedJobId = yield* Schema.decodeUnknownEffect(SymmyFixtureJobIdSchema)(jobId);
     const server = yield* Effect.acquireRelease(
       Effect.sync(() =>
         start({
+          acquireRouteAssertion: ({ routeKey }) => {
+            recoveryRoutes.push(routeKey);
+            return Effect.never;
+          },
           dispatch: {
             apply: () => Effect.fail(symmyUnavailableProblem),
             poll: () => Effect.fail(symmyUnavailableProblem),
@@ -754,6 +759,15 @@ it.effect('accepts the public products body and forwards the rows with their ide
       ),
       (fixture) => Effect.promise(fixture.dispose),
     );
+    const refused = yield* Effect.promise(() =>
+      server.request(SYMMY_ROUTES.productsBatch.path, {
+        ...productsJson(),
+        headers: { 'content-type': 'application/json', 'idempotency-key': idempotencyKey, 'x-api-key': wrongKindKey },
+        method: 'POST',
+      }),
+    );
+    expect(refused.status).toBe(403);
+    expect(recoveryRoutes).toEqual([]);
     const response = yield* Effect.promise(() =>
       server.request(SYMMY_ROUTES.productsBatch.path, {
         ...productsJson(),
@@ -763,6 +777,7 @@ it.effect('accepts the public products body and forwards the rows with their ide
     );
     expect(response.status).toBe(202);
     expect(yield* Effect.promise(() => response.json())).toEqual({ jobId, status: 'queued' });
+    expect(recoveryRoutes).toEqual(['productsBatch']);
     expect(forwarded).toEqual([{ idempotencyKey, products: publicProductRows, route: 'productsBatch' }]);
   }),
 );

@@ -194,10 +194,16 @@ const absentOwnerReads: MarketReferenceOwnerReads = {
   'commerce.order': () => Effect.die('Order must not be read while it is absent'),
 };
 
+const installedStates = (_tenantId: string, keys: readonly string[]) =>
+  Effect.succeed(keys.map((moduleKey) => ({ moduleKey, state: 'active' as const })));
 const authorityFor = (
   active: Effect.Success<ReturnType<typeof snapshot>>,
   reads: MarketReferenceOwnerReads = absentOwnerReads,
-) => makeApplicationCompositionMarketReferenceOwnerDeploymentStateAuthority(Effect.succeed(active), reads);
+) =>
+  makeApplicationCompositionMarketReferenceOwnerDeploymentStateAuthority(Effect.succeed(active), {
+    ownerReads: reads,
+    readStates: installedStates,
+  });
 
 const servicesFor = (authority: MarketReferenceOwnerDeploymentStateAuthority) =>
   makeMarketAffectedUseAssessmentServices(
@@ -237,6 +243,42 @@ it.effect('proves absent Cart and Order as UNIMPLEMENTED against the active comp
     }
   }),
 );
+
+it.effect('binds stable absence to the trusted tenant without calling either deployed owner', () =>
+  Effect.gen(function* tenantAbsence() {
+    const active = yield* snapshot([module('commerce.cart'), module('commerce.order')]);
+    const authority = makeApplicationCompositionMarketReferenceOwnerDeploymentStateAuthority(Effect.succeed(active), {
+      ownerReads: absentOwnerReads,
+      readStates: (trustedTenant, keys) => {
+        expect(trustedTenant).toBe(scope.tenantId);
+        expect(keys).toHaveLength(1);
+        return Effect.succeed([]);
+      },
+    });
+    const proof = yield* authority.proveReferenceOwnerStates(request, scope);
+    expect(proof.sourceEvidence.map(({ digest: sourceDigest, sourceId }) => [sourceId, sourceDigest])).toEqual(
+      ['commerce.cart', 'commerce.order'].map((key) => [
+        `application-composition:${key}:NOT_INSTALLED_FOR_TENANT`,
+        sha256(`${active.composition.revision}\0${key}\0NOT_INSTALLED_FOR_TENANT\0${scope.tenantId}`),
+      ]),
+    );
+    expect(yield* authority.proveReferenceOwnerStates(request, scope)).toEqual(proof);
+  }),
+);
+
+for (const state of ['inactive', 'archived', 'suspended', 'quarantined', 'deprecated', 'read_only'] as const) {
+  it.effect(`does not clear a ${state} Cart without owner evidence`, () =>
+    Effect.gen(function* retainedCart() {
+      const active = yield* snapshot([module('commerce.cart')]);
+      const authority = makeApplicationCompositionMarketReferenceOwnerDeploymentStateAuthority(Effect.succeed(active), {
+        ownerReads: { ...absentOwnerReads, 'commerce.cart': failingOwnerRead('commerce.cart') },
+        readStates: () => Effect.succeed([{ moduleKey: 'commerce.cart', state }]),
+      });
+      const failure = yield* authority.proveReferenceOwnerStates(request, scope).pipe(Effect.flip);
+      expect(failure.reason).toContain(`tenant state ${state}`);
+    }),
+  );
+}
 
 it.effect('proves installed Cart and Order through their own affected-use evidence and allows only history', () =>
   Effect.gen(function* installedOwnersWithHistory() {
@@ -363,7 +405,7 @@ it.effect('fails closed when active Application Composition authority is unavail
       Effect.fail(
         new ActiveApplicationCompositionUnavailableError({ reason: 'Active revision source is unavailable' }),
       ),
-      absentOwnerReads,
+      { ownerReads: absentOwnerReads, readStates: installedStates },
     );
     const failure = yield* authority.proveReferenceOwnerStates(request, scope).pipe(Effect.flip);
 

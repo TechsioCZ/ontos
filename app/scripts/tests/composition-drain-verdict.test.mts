@@ -225,6 +225,7 @@ describe('what each check of a drain asks', () => {
     coreSystemConsumers: [live, changed],
     idleCarriedOverWorkerKeys: ['integration.symmy.execute-symmy-job'],
     liveCoreSystemConsumers: [live],
+    quarantineSubscriptions: [],
     retiringRevision: 'a'.repeat(64),
     workerKeyDenial,
   };
@@ -239,6 +240,7 @@ describe('what each check of a drain asks', () => {
       coreSystemConsumers: [live],
       idleCarriedOverWorkerKeys: ['integration.symmy.execute-symmy-job'],
       liveCoreSystemConsumers: [live],
+      quarantineSubscriptions: [],
       remainingMs: 200_000,
       retiringRevision: 'a'.repeat(64),
       workerKeyDenial,

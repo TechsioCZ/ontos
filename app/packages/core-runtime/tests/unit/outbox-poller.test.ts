@@ -254,6 +254,7 @@ it.effect('the default poller preserves operation time across a slow sequential 
     let remaining = 2;
     const clockWorker = defineOutboxWorker(registration.descriptor, () => TestClock.adjust('8 seconds'));
     const repository: OutboxRepositoryService = {
+      checkClaim: () => Effect.void,
       claimNext: (_registrations, _owner, now) =>
         Effect.sync(() => {
           if (remaining === 0) {

@@ -1,3 +1,5 @@
+import { SymmyCopyRecoveryRequestSchema } from '@app/symmy-integration/api/symmy-copy-recovery';
+import type { SymmyCopyRecoveryResponseSchema } from '@app/symmy-integration/api/symmy-copy-recovery';
 import {
   CatalogSourceProductPageRequestSchema,
   CatalogSourceProductPageResponseSchema,
@@ -25,6 +27,7 @@ import {
   copySymmyProductsToMerchandise,
   copySymmyStockToMerchandise,
   makeSymmyCopyProcess,
+  recoverSymmyCopies,
   renewSymmyCopyCredentials,
   scheduleSymmyMerchandiseCopy,
   SymmyCopyProcess,
@@ -799,36 +802,48 @@ it.effect('does no owner work when the route is not enrolled for the import', ()
   }),
 );
 
-const checkCoalescing = Effect.fn('test.SymmyCopy.coalescing')(function* checkCoalescing(refuseFirst: boolean) {
-  const current = fixture(true, refuseFirst);
-  const program = Effect.gen(function* notifications() {
+it.effect('requires a new read after a day and never schedules a delayed full sweep', () => {
+  const current = fixture();
+  return Effect.gen(function* gateSweeps() {
     yield* scheduleSymmyMerchandiseCopy(current.admission('first'));
-    yield* Effect.promise(() => current.entered.promise);
-    yield* scheduleSymmyMerchandiseCopy(current.admission('middle'));
-    yield* scheduleSymmyMerchandiseCopy(current.admission('latest'));
-    current.release();
-    yield* TestClock.adjust('59 seconds');
+    yield* TestClock.adjust('24 hours');
+    expect(current.pages()).toBe(0);
+    yield* scheduleSymmyMerchandiseCopy(current.admission('eligible'));
+    yield* TestClock.adjust('1 second');
     expect(current.pages()).toBe(1);
+    yield* scheduleSymmyMerchandiseCopy(current.admission('early'));
+    yield* TestClock.adjust('24 hours');
+    expect(current.pages()).toBe(1);
+    yield* scheduleSymmyMerchandiseCopy(current.admission('next'));
     yield* TestClock.adjust('1 second');
     expect(current.pages()).toBe(2);
-    expect(current.identifiers.has('first')).toBe(true);
-    expect(current.identifiers.has('middle')).toBe(false);
-    expect(current.identifiers.has('latest')).toBe(true);
   }).pipe(
-    Effect.ensuring(
-      Effect.gen(function* drainFixtureQueue() {
-        current.release();
-        yield* TestClock.adjust('60 seconds');
-      }),
-    ),
+    Effect.provideService(SymmyCopyProcess, makeSymmyCopyProcess()),
+    Effect.provideService(FetchHttpClient.Fetch, current.fakeFetch),
   );
-  yield* program.pipe(Effect.provideService(FetchHttpClient.Fetch, current.fakeFetch));
 });
 
-it.effect('coalesces notifications received during a full copy into the latest pending admission', () =>
-  checkCoalescing(false),
-);
-it.effect('runs the pending admission even after the current owner read fails', () => checkCoalescing(true));
+it.effect('drops reads during a sweep and keeps the daily limit after owner failure', () => {
+  const current = fixture(true, true);
+  return Effect.gen(function* failedSweep() {
+    yield* scheduleSymmyMerchandiseCopy(current.admission('first'));
+    yield* TestClock.adjust('24 hours');
+    yield* scheduleSymmyMerchandiseCopy(current.admission('refused'));
+    yield* Effect.promise(() => current.entered.promise);
+    yield* scheduleSymmyMerchandiseCopy(current.admission('during'));
+    current.release();
+    yield* TestClock.adjust('1 minute');
+    yield* scheduleSymmyMerchandiseCopy(current.admission('early'));
+    yield* TestClock.adjust('1439 minutes');
+    expect(current.pages()).toBe(1);
+    yield* scheduleSymmyMerchandiseCopy(current.admission('retry'));
+    yield* TestClock.adjust('1 second');
+    expect(current.pages()).toBe(2);
+  }).pipe(
+    Effect.provideService(SymmyCopyProcess, makeSymmyCopyProcess()),
+    Effect.provideService(FetchHttpClient.Fetch, current.fakeFetch),
+  );
+});
 
 it.effect('fails closed before sending owner requests when runtime identifiers are unavailable', () =>
   Effect.gen(function* requireRuntimeIdentifiers() {
@@ -865,6 +880,7 @@ const ownedProducts = (count: number): OwnedProduct[] =>
 interface OwnerHooks {
   /** Runs before each call to an owner (its audience). */
   asked: (audience: string) => Effect.Effect<unknown>;
+  recovery: (request: typeof SymmyCopyRecoveryRequestSchema.Type) => typeof SymmyCopyRecoveryResponseSchema.Encoded;
   /** The answer of a refused read or write. */
   refusal: () => Response;
   /** Whether the owner refuses a read (the last segment of its path) or the write of a product. */
@@ -923,6 +939,7 @@ const ownersOf = (
   const called = (name: string) => calls.get(name) ?? 0;
   const hooks: OwnerHooks = {
     asked: Effect.succeed,
+    recovery: () => ({ items: [] }),
     refusal: () => Response.json({ detail: 'Refused by the test' }, { status: 503 }),
     refusesRead: () => false,
     refusesWrite: () => false,
@@ -1060,6 +1077,9 @@ const ownersOf = (
     }
     if (pathname.endsWith('/reads/symmy-variant-sales-terms')) {
       return { items: [] };
+    }
+    if (pathname.endsWith('/reads/symmy-copy-recovery')) {
+      return hooks.recovery(Schema.decodeUnknownSync(SymmyCopyRecoveryRequestSchema)(body));
     }
     if (pathname.endsWith('/reads/symmy-job-status')) {
       return hooks.statusOf(Schema.decodeUnknownSync(SymmyJobStatusRequestSchema)(body).jobId);
@@ -1394,6 +1414,78 @@ const statusOf = (
 const queued = (jobId: string) => statusOf(jobId, 'admitted', ['waiting', 'waiting']);
 const completed = (jobId: string) => statusOf(jobId, 'completed_all', ['accepted_change', 'accepted_change']);
 const JOB = uuidOf(8, 1);
+
+it.effect(
+  'recovers only interrupted imports and stock across processes, retrying and paging without a sweep',
+  () => {
+    const owners = ownersOf(ownedProducts(203), 19);
+    owners.hooks.refusesRead = (name) => name === 'symmy-copy-recovery' && owners.called(name) === 1;
+    owners.hooks.recovery = ({ after }) => {
+      if (after === undefined) {
+        return {
+          items: ownedProducts(200).map(({ code }, index) => ({
+            codes: [code],
+            id: JOB,
+            index,
+            route: 'productsBatch',
+            settledAt: at,
+          })),
+        };
+      }
+      expect(after.index).toBe(199);
+      return {
+        items: [
+          { codes: ['P-0200'], id: uuidOf(8, 2), index: 0, route: 'inventoryStockBatch', settledAt: at },
+          { codes: ['P-0201'], id: uuidOf(8, 3), index: 0, route: 'productsBatch', settledAt: null },
+        ],
+      };
+    };
+    owners.hooks.statusOf = queued;
+    return Effect.gen(function* restart() {
+      yield* shellProcess(owners, () =>
+        copySymmyProductsOnCommit(owners.admission, JOB, [['P-0000']]).pipe(Effect.andThen(settle)),
+      );
+      for (const count of [3, 5]) {
+        yield* shellProcess(owners, () =>
+          Effect.gen(function* firstRequest() {
+            yield* recoverSymmyCopies(owners.admission);
+            yield* recoverSymmyCopies(owners.admission);
+            yield* seconds(10);
+            expect(owners.called('symmy-copy-recovery')).toBe(count);
+            expect(new Set(codesOf(owners.writes))).toEqual(new Set(ownedProducts(202).map(({ code }) => code)));
+            expect(owners.catalogReads.every((read) => read.named > 0)).toBe(true);
+            owners.writes.length = 0;
+          }),
+        );
+      }
+    });
+  },
+  LONG_TEST_MS,
+);
+
+it.effect(
+  'starts the catch-up again with the next request when the owner stayed busy after the restart',
+  () => {
+    const owners = ownersOf(ownedProducts(1), 20);
+    let busy = true;
+    owners.hooks.refusesRead = (name) => busy && name === 'symmy-copy-recovery';
+    owners.hooks.recovery = () => ({
+      items: [{ codes: ['P-0000'], id: JOB, index: 0, route: 'productsBatch', settledAt: at }],
+    });
+    return shellProcess(owners, () =>
+      Effect.gen(function* busyAfterRestart() {
+        yield* recoverSymmyCopies(owners.admission);
+        yield* advance(60_000).pipe(Effect.repeat({ times: 10 }));
+        expect(owners.writes).toEqual([]);
+        busy = false;
+        yield* recoverSymmyCopies(owners.admission);
+        yield* seconds(10);
+        expect(codesOf(owners.writes)).toEqual(['P-0000']);
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);
 
 it.effect(
   'still copies the products of a job that waited 25 hours in the queue, and gives up aloud after 26',
