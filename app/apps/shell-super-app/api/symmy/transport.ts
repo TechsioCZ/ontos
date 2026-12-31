@@ -1,4 +1,5 @@
 import { SymmyCustomerExportResponseSchema } from './customer-export-public-contract.ts';
+import { forEachInTurns } from '@app/core-runtime/runtime/fair-turn';
 import { GatewayAuthenticationRequiredProblemSchema } from '@app/shared-contracts';
 import { problemDetailsContentType } from '@app/shared-contracts/problem-details';
 import {
@@ -101,7 +102,6 @@ import type { SymmyStockBatchRequest } from './stock-batch-request-contract.ts';
 import { mapSymmyPriceListsBatchRequest } from './price-lists-batch-upsert-public-contract.ts';
 import { mapSymmyPriceListPricesBatchRequest } from './price-lists-prices-batch-public-contract.ts';
 import { mapSymmyProductsBatchRequest } from './products-batch-public-contract.ts';
-import { SYMMY_PRODUCTS_PER_TURN } from './products-batch-request-contract.ts';
 import { mapSymmyCustomersProjection, SymmyCustomersResponseSchema } from './customers-public-contract.ts';
 import {
   mapSymmyProductsProjection,
@@ -460,14 +460,7 @@ const queryRepeatsCredential = Effect.fn('SymmyIngress.queryRepeatsCredential')(
 const encodeProductRow = Schema.encodeEffect(Schema.fromJsonString(SymmyProductRowSchema));
 /** The text the whole list encodes to, written a few products at a time: other requests have their turn between them. */
 const encodeProductRows = (products: SymmyProductRows) =>
-  Effect.forEach(
-    products,
-    (product, index) =>
-      index % SYMMY_PRODUCTS_PER_TURN === 0
-        ? Effect.andThen(Effect.yieldNow, encodeProductRow(product))
-        : encodeProductRow(product),
-    { concurrency: 1 },
-  ).pipe(Effect.map((rows) => `[${rows.join(',')}]`));
+  forEachInTurns(products, (product) => encodeProductRow(product)).pipe(Effect.map((rows) => `[${rows.join(',')}]`));
 
 /** The rows of a public write as one text, equal for equal bodies. None for a request that carries none. */
 const encodeRows = Effect.fn('SymmyIngress.encodeRows')(
@@ -967,6 +960,21 @@ const submitUnits = Effect.fn('SymmyIngress.submitUnits')(function* submitUnits(
   return Option.getOrElse(cut, (): EffectArray.NonEmptyReadonlyArray<FixtureSubmit> => [request]);
 });
 
+/**
+ * The digest each unit's own admission saves its rows by. One pace for all the units: a large import is cut into many,
+ * and each of them alone is too short to give the other requests of the process a turn.
+ */
+export const symmyIntentDigests = (units: readonly FixtureSubmit[]) =>
+  forEachInTurns(
+    units,
+    Effect.fnUntraced(function* intentDigestOf(unit) {
+      const payload = Option.getOrElse(yield* encodeRows(unit), () => '');
+      return symmyDigestOf(
+        yield* encodeSymmyCallerIntent({ contract: SYMMY_PUBLIC_ROWS_CONTRACT, payload, routeKey: unit.route }),
+      );
+    }),
+  ).pipe(Effect.catchTag('SchemaError', () => Effect.fail(symmyInvalidProblem)));
+
 type AcceptedUnits = ReadonlyMap<number, typeof SymmyFixtureJobIdSchema.Type>;
 const noAcceptedUnits: AcceptedUnits = new Map();
 /**
@@ -990,16 +998,7 @@ const acceptedUnits = Effect.fn('SymmyIngress.acceptedUnits')(function* accepted
     return noAcceptedUnits;
   }
   const { bodyDigest, requestKey } = first.requestPart;
-  const intentDigests = yield* Effect.forEach(
-    units,
-    Effect.fnUntraced(function* intentDigestOf(unit) {
-      const payload = Option.getOrElse(yield* encodeRows(unit), () => '');
-      return symmyDigestOf(
-        yield* encodeSymmyCallerIntent({ contract: SYMMY_PUBLIC_ROWS_CONTRACT, payload, routeKey: unit.route }),
-      );
-    }),
-    { concurrency: 1 },
-  ).pipe(Effect.catchTag('SchemaError', () => Effect.fail(symmyInvalidProblem)));
+  const intentDigests = yield* symmyIntentDigests(units);
   const context = yield* admission
     .acquireRouteAssertion({ replayRequest: { bodyDigest, intentDigests, requestKey }, routeKey: first.route })
     .pipe(

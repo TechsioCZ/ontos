@@ -1,7 +1,13 @@
-import { Result, Schema } from 'effect';
+import { Effect, Fiber, Ref, References, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { SymmyProductsBatchRequestSchema } from '../../api/symmy/products-batch-request-contract.ts';
+import {
+  SymmyProductsBatchPayloadSchema,
+  SymmyProductsBatchRequestSchema,
+} from '../../api/symmy/products-batch-request-contract.ts';
+import { mapSymmyProductsBatchRequest } from '../../api/symmy/products-batch-public-contract.ts';
+import { SymmyClientIdempotencyKeySchema } from '../../api/symmy/contract.ts';
+import { symmyIntentDigests } from '../../api/symmy/transport.ts';
 import { priceGroupRef, productRef, unitRef, variantRef } from './symmy-price-requests.fixtures.ts';
 import type { Json } from './symmy-price-requests.fixtures.ts';
 
@@ -368,4 +374,49 @@ describe('Symmy products batch request: variants', () => {
       expect(accepts(withVariant({ unitCode }))).toBe(false);
     }
   });
+
+  it.live('reads a large body in turns by time, not one for every few products', () =>
+    Effect.gen(function* largeBody() {
+      const turns = yield* Ref.make(0);
+      const neighbour = yield* Effect.yieldNow.pipe(
+        Effect.andThen(Ref.update(turns, (count) => count + 1)),
+        Effect.forever,
+        Effect.forkChild,
+      );
+      const body = yield* Schema.decodeUnknownEffect(SymmyProductsBatchPayloadSchema)({ products: products(4000) });
+      const during = yield* Ref.get(turns);
+      yield* Fiber.interrupt(neighbour);
+      expect(body.products).toHaveLength(4000);
+      expect(during).toBeGreaterThan(0);
+      // With a turn for every eight products the neighbour ran 250 times, and the body waited for each run.
+      expect(during).toBeLessThan(150);
+    }),
+  );
+
+  it.live('gives turns across the many small units of a repeated import, each too short to give one itself', () =>
+    Effect.gen(function* manyUnits() {
+      const body = yield* Schema.decodeUnknownEffect(SymmyProductsBatchRequestSchema)({ products: products(8) });
+      const rows = yield* mapSymmyProductsBatchRequest(body);
+      const unit = {
+        idempotencyKey: SymmyClientIdempotencyKeySchema.make('unit-of-a-large-import'),
+        products: rows,
+        route: 'productsBatch' as const,
+      };
+      const turns = yield* Ref.make(0);
+      const neighbour = yield* Effect.yieldNow.pipe(
+        Effect.andThen(Ref.update(turns, (count) => count + 1)),
+        Effect.forever,
+        Effect.forkChild,
+      );
+      // Only the turns the loop gives itself count, not those the scheduler takes after many operations.
+      const digests = yield* symmyIntentDigests(Array.from({ length: 1000 }, () => unit)).pipe(
+        Effect.provideService(References.MaxOpsBeforeYield, Number.MAX_SAFE_INTEGER),
+      );
+      const during = yield* Ref.get(turns);
+      yield* Fiber.interrupt(neighbour);
+      expect(new Set(digests).size).toBe(1);
+      expect(during).toBeGreaterThan(1);
+      expect(during).toBeLessThan(500);
+    }),
+  );
 });

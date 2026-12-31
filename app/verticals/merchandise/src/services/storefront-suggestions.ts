@@ -1,5 +1,6 @@
 // The storefront's header-search memory: every product a listing shows, with its active priced variants, in one
 // statement per page. Visibility, tax, prices, stock and texts are those of the storefront search itself.
+import { forEachInTurns } from '@app/core-runtime/runtime/fair-turn';
 import { asc, sql } from 'drizzle-orm';
 import { Array as EffectArray, Effect, Option, Schema, Struct } from 'effect';
 import type {
@@ -178,26 +179,19 @@ export const storefrontSuggestions = Effect.fn('MerchandiseQueries.storefrontSug
     if (page.head === null) {
       return yield* new MerchandiseStoreFailure({ reason: CATALOG_NOT_INITIALIZED_REASON });
     }
-    // One product at a time, then every other request of this process has its turn: a page is seconds of work, and each
-    // statement of a neighbour's read otherwise waits for a long stretch of it.
-    const evidence = yield* Effect.forEach(
-      page.searchRows,
-      (_rows, index) =>
-        decodeSearchRows(scope, SuggestionRowsSchema, page, index).pipe(
-          Effect.tap(({ variants }) => withinVariantBound(variants)),
-          Effect.tap(Effect.yieldNow),
-        ),
-      { concurrency: 1 },
+    const evidence = yield* forEachInTurns(page.searchRows, (_rows, index) =>
+      decodeSearchRows(scope, SuggestionRowsSchema, page, index).pipe(
+        Effect.tap(({ variants }) => withinVariantBound(variants)),
+      ),
     );
     const shown = rowsWithinVariantBudget(
       evidence.map(({ variants }) => ({ variantCount: variants.length })),
       PAGE_PRODUCTS,
       PAGE_VARIANTS,
     );
-    const suggestions = yield* Effect.forEach(
+    const suggestions = yield* forEachInTurns(
       evidence.slice(0, shown),
       Effect.fnUntraced(function* suggestionOf(rows, index) {
-        yield* Effect.yieldNow;
         const record = page.products[index];
         if (record === undefined) {
           return yield* new MerchandiseStoreFailure({ reason: 'Stored rows do not decode' });
@@ -218,7 +212,6 @@ export const storefrontSuggestions = Effect.fn('MerchandiseQueries.storefrontSug
         const suggestion: StorefrontSuggestion = { ...rows, product, variants };
         return suggestion;
       }),
-      { concurrency: 1 },
     );
     return {
       head: page.head,

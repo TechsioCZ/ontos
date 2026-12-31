@@ -1,5 +1,5 @@
 import { DateTime, Effect, Option, Predicate, Schema } from 'effect';
-import { expect, it } from 'effect-rstest';
+import { expect, it, rstest } from 'effect-rstest';
 import { MerchandiseCommandSchema, merchandiseMarketCommandSchemas } from '../../shared/actions/apply-command.ts';
 import { assertCommandAllowed } from '../../shared/actions/command-guard.ts';
 import { RecordsResponseSchema, RecordsViewSchema } from '../../shared/apis/records.ts';
@@ -67,6 +67,24 @@ it('maps major-unit rates to the same half-step boundaries across currency preci
     expect(marketNetMinor(1000, pricing, 20)).toBe(50);
     expect(marketGrossMinor(1000, pricing, 20)).toBe(60);
   }
+});
+
+it('converts prices without building a currency formatter for each of them', () => {
+  // The first conversion asks for the digits of every currency; no later one does.
+  marketNetMinor(10_000, czk, 21);
+  const formatted = rstest.spyOn(Intl.NumberFormat.prototype, 'formatToParts');
+  try {
+    for (const pricing of [eur, pln, czk]) {
+      expect(marketGrossMinor(10_000, pricing, 21)).toBeGreaterThan(0);
+    }
+    expect(formatted).not.toHaveBeenCalled();
+  } finally {
+    formatted.mockRestore();
+  }
+});
+
+it('still refuses a currency code that is not one', () => {
+  expect(() => marketNetMinor(100, { ...czk, currency: 'KORUNA' }, 21)).toThrow(RangeError);
 });
 
 it('converts gross CZK into market minor units, rounded half-up to the rounding step', () => {

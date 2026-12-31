@@ -30,12 +30,22 @@ interface Index {
   controls: Set<Control>;
   /** Ends the pause after a renewal pass; held only while the pause lasts. */
   pause?: ReturnType<typeof setTimeout>;
+  /** Ends with the last stale answer that waits to be read again. */
+  refreshTail: Promise<null>;
   renewing: number | null;
   renewNext: number | null;
+  /** Every read that has not ended, also those whose caller has its answer already. */
+  running: Set<Promise<unknown>>;
 }
 // SAFETY: this module alone initializes the process-wide INDEX symbol with the declared type.
 const store = globalThis as typeof globalThis & { [INDEX]?: Index };
-store[INDEX] ??= { controls: new Set<Control>(), renewing: null, renewNext: null };
+store[INDEX] ??= {
+  controls: new Set<Control>(),
+  refreshTail: Promise.resolve(null),
+  renewing: null,
+  renewNext: null,
+  running: new Set(),
+};
 const index = store[INDEX];
 const { controls } = index;
 // Full product records are large and the heap is about 281 MB: bound all namespaces together.
@@ -50,8 +60,40 @@ export const clearSharedReads = () => {
   controls.clear();
   clearTimeout(index.pause);
   delete index.pause;
+  index.refreshTail = Promise.resolve(null);
   index.renewing = null;
   index.renewNext = null;
+  index.running.clear();
+};
+
+const followed = async <A>(read: Promise<A>): Promise<A> => {
+  index.running.add(read);
+  try {
+    return await read;
+  } finally {
+    index.running.delete(read);
+  }
+};
+
+/** Ends once every read that runs or waits now has ended, also one that goes on behind a page already answered. */
+export const sharedReadsSettled = async (): Promise<void> => {
+  await Promise.allSettled(index.running);
+};
+
+/**
+ * Nobody waits for the refresh of a stale answer, and the owner process that reads it also answers shoppers: one at a
+ * time in this process. Visits that each find a stale answer end at once, so without a turn all their reads run together.
+ */
+const inRefreshTurn = async (work: () => Promise<void>): Promise<void> => {
+  const before = index.refreshTail;
+  const turn = Promise.withResolvers<null>();
+  index.refreshTail = turn.promise;
+  await before;
+  try {
+    await work();
+  } finally {
+    turn.resolve(null);
+  }
 };
 
 const detached = async <A>(load: (operation: Operation) => Promise<A>): Promise<A> => {
@@ -186,6 +228,8 @@ const within = async <A>(entry: Entry<A>, waitMs: number | undefined): Promise<A
 interface ReadOptions {
   caller?: Operation;
   generation?: number;
+  /** The load reads many pages and takes a turn for each itself (catalog-turn.ts): it must not hold up every refresh. */
+  ownTurns?: boolean;
   /** Read again in the background at a new generation (default); see `Control.renewable`. */
   renewable?: boolean;
   stale?: boolean;
@@ -219,8 +263,12 @@ export const createSharedReader = <A>(entries = sharedEntries<A>()) => {
     held: Entry<A>,
     load: (operation: Operation) => Promise<A>,
   ) => {
+    // Evicted, or read by a visitor of a newer generation, while it waited for its turn.
+    if (entries.get(key) !== held) {
+      held.refreshing = false;
+      return;
+    }
     const at = Date.now();
-    held.refreshing = true;
     try {
       const value = await detached(load);
       // A newer generation (or eviction) owns the key now: this refresh no longer belongs here.
@@ -245,6 +293,7 @@ export const createSharedReader = <A>(entries = sharedEntries<A>()) => {
     generation: number | undefined,
     waitMs: number | undefined,
     renewable: boolean,
+    ownTurns: boolean,
     renewal = false,
   ): Promise<A> => {
     const found = entries.get(key);
@@ -266,12 +315,14 @@ export const createSharedReader = <A>(entries = sharedEntries<A>()) => {
       }
       if (stale && Date.now() - held.at < MAX_STALE_MS) {
         if (!held.refreshing) {
-          void refresh(key, held, load);
+          held.refreshing = true;
+          const again = async () => await refresh(key, held, load);
+          void followed(ownTurns ? again() : inRefreshTurn(again));
         }
         return await held.value;
       }
     }
-    const value = detached(load);
+    const value = followed(detached(load));
     let replaced: Answer<A> | undefined;
     if (found !== undefined && found !== held) {
       replaced = found.done ? { at: found.at, value: found.value } : found.replaced;
@@ -290,7 +341,7 @@ export const createSharedReader = <A>(entries = sharedEntries<A>()) => {
           return;
         }
         try {
-          await read(key, ttlMs, load, stale, next, undefined, renewable, true);
+          await read(key, ttlMs, load, stale, next, undefined, renewable, ownTurns, true);
         } catch {
           // Failed generations are evicted; the other renewal workers must continue.
         }
@@ -324,13 +375,20 @@ export const createSharedReader = <A>(entries = sharedEntries<A>()) => {
     key: string,
     ttlMs: number,
     load: (operation: Operation) => Promise<A>,
-    { caller, generation, renewable = true, stale = false, waitMs }: ReadOptions = {},
+    {
+      caller,
+      generation,
+      ownTurns = false,
+      renewable = true,
+      stale = false,
+      waitMs,
+    }: ReadOptions = {},
   ): Promise<A> => {
     const channel = await requestChannel();
     const scoped = async (operation: Operation) =>
       await inChannel(channel, async () => await load(operation));
     return await joined(
-      read(`${channel}:${key}`, ttlMs, scoped, stale, generation, waitMs, renewable),
+      read(`${channel}:${key}`, ttlMs, scoped, stale, generation, waitMs, renewable, ownTurns),
       caller,
     );
   };

@@ -3,6 +3,7 @@
 // Prices are net first: a market charges the market net of the CZK net (`marketNetMinor`), and shows that net plus VAT.
 // Every conversion is exact decimal arithmetic in the market currency's minor units.
 import { PricingCurrencyCodeSchema } from '@app/pricing-contracts/domain/currency-support';
+import { minorDigitsOf } from '@app/shared-contracts/currency-minor-digits';
 import { grossUnitPriceMinor } from '@app/shared-contracts/order-line-amounts';
 import { Option, Schema } from 'effect';
 
@@ -95,14 +96,10 @@ export type OrderMarket = typeof OrderMarketSchema.Type;
 export const currencyOf = (market: Pick<OrderMarket, 'currency'> | undefined): MarketCurrency =>
   market?.currency ?? 'CZK';
 
-const currencyDigits = (formatter: Intl.NumberFormat) =>
-  formatter.formatToParts(0).find(({ type }) => type === 'fraction')?.value.length ?? 0;
-
 /** Czech text of an amount (order history, storefront issue messages): `1 290 Kč`, `5,20 €`. */
 export const formatMarketMoney = (minor: number, currency: MarketCurrency = 'CZK'): string => {
   const formatter = new Intl.NumberFormat('cs-CZ', { currency, currencyDisplay: 'narrowSymbol', style: 'currency' });
-  const digits = currencyDigits(formatter);
-  const scale = 10 ** digits;
+  const scale = 10 ** minorDigitsOf(currency);
   return formatter
     .formatToParts(minor / scale)
     .map(({ type, value }) => {
@@ -134,7 +131,7 @@ export const isMarketException = (mode: MarketOfferMode, offered: boolean): bool
 
 /** Convert the major-unit rate to target minor units per CZK haléř. */
 const rateParts = ({ currency, exchangeRate: rate }: MarketPricing) => {
-  const digits = currencyDigits(new Intl.NumberFormat('cs-CZ', { currency, style: 'currency' }));
+  const digits = minorDigitsOf(currency);
   const [whole = '0', fraction = ''] = rate.split('.');
   return {
     denominator: 10n ** BigInt(fraction.length + 2),
