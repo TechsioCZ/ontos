@@ -1,6 +1,7 @@
 import { readVerifiedGatewayRecovery } from '../auth/system-principal-context-provenance.ts';
 import { and, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
 import { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
+import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { Cause, Context, DateTime, Effect, Layer, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { isSqlError } from 'effect/sql/SqlError';
@@ -314,6 +315,76 @@ export const logActionTransactionFailureCause = (
   return cause === undefined ? Effect.void : Effect.annotateLogs(Effect.logError(message, cause), annotations);
 };
 
+// A selected parameter has no column to take its type from, so each one names its own.
+const uuidValue = (column: AnyPgColumn, value: string | undefined) =>
+  sql<string | null>`${value ?? null}::uuid`.as(column.name);
+const textValue = (column: AnyPgColumn, value: string | undefined) =>
+  sql<string | null>`${value ?? null}::text`.as(column.name);
+
+/** The one invocation an idempotency identity names; a request without a key names none. */
+const sameIdempotencyIdentity = (input: PrepareActionInvocationInput, idempotencyKey: string | undefined) =>
+  and(
+    eq(actionInvocations.tenantId, input.principal.tenantId),
+    eq(actionInvocations.actionKey, input.actionKey),
+    eq(actionInvocations.principalId, input.principal.principalId),
+    idempotencyKey === undefined ? sql`false` : eq(actionInvocations.idempotencyKey, idempotencyKey),
+  );
+
+/**
+ * Answers the invocation an idempotent retry already recorded, or records a new one, in one statement.
+ * The insert is fed no row when the lookup finds one, so a retry writes nothing and never waits for the
+ * transaction that is running the original: `on conflict` alone would wait for its uncommitted update.
+ * No row at all means a concurrent same-key insert committed after this statement's snapshot.
+ */
+const recordInvocationOnce = (transaction: CoreTransaction, input: PrepareActionInvocationInput) => {
+  const existing = transaction
+    .$with('existing')
+    .as(
+      transaction
+        .select(invocationSelection)
+        .from(actionInvocations)
+        .where(sameIdempotencyIdentity(input, input.idempotencyKey))
+        .limit(1),
+    );
+  const created = transaction.$with('created').as(
+    transaction
+      .insert(actionInvocations)
+      .select(
+        transaction
+          .select({
+            actionKey: textValue(actionInvocations.actionKey, input.actionKey),
+            authBindingId: uuidValue(actionInvocations.authBindingId, input.principal.authBindingId),
+            authContextRef: textValue(actionInvocations.authContextRef, input.principal.authContextRef),
+            authMethod: textValue(actionInvocations.authMethod, input.principal.authMethod),
+            correlationId: textValue(actionInvocations.correlationId, input.transport.correlationId),
+            idempotencyKey: textValue(actionInvocations.idempotencyKey, input.idempotencyKey),
+            impersonatedByPrincipalId: uuidValue(
+              actionInvocations.impersonatedByPrincipalId,
+              input.principal.impersonatedByPrincipalId,
+            ),
+            legalEntityId: uuidValue(actionInvocations.legalEntityId, input.principal.legalEntityId),
+            principalId: uuidValue(actionInvocations.principalId, input.principal.principalId),
+            requestHash: textValue(actionInvocations.requestHash, input.requestHash),
+            status: textValue(actionInvocations.status, 'received'),
+            targetModuleKey: textValue(actionInvocations.targetModuleKey, input.transport.targetModuleKey),
+            targetResourceId: textValue(actionInvocations.targetResourceId, input.transport.targetResourceId),
+            targetResourceType: textValue(actionInvocations.targetResourceType, input.transport.targetResourceType),
+            tenantId: uuidValue(actionInvocations.tenantId, input.principal.tenantId),
+            traceId: textValue(actionInvocations.traceId, input.transport.traceId),
+          })
+          .from(sql`(select 1) as request`)
+          .where(sql`not exists (select 1 from ${existing})`),
+      )
+      .onConflictDoNothing()
+      .returning(invocationSelection),
+  );
+  // PostgreSQL allows an inserting CTE only at the top of the statement, so the union is a CTE beside it.
+  const recorded = transaction
+    .$with('recorded')
+    .as(transaction.select().from(existing).unionAll(transaction.select().from(created)));
+  return transaction.with(existing, created, recorded).select().from(recorded);
+};
+
 /** Loads the invocation an idempotent retry of `input` already recorded, if any. */
 const resolveIdempotentInvocation = (
   transaction: CoreTransaction,
@@ -324,14 +395,7 @@ const resolveIdempotentInvocation = (
   transaction
     .select(invocationSelection)
     .from(actionInvocations)
-    .where(
-      and(
-        eq(actionInvocations.tenantId, input.principal.tenantId),
-        eq(actionInvocations.actionKey, input.actionKey),
-        eq(actionInvocations.principalId, input.principal.principalId),
-        eq(actionInvocations.idempotencyKey, idempotencyKey),
-      ),
-    )
+    .where(sameIdempotencyIdentity(input, idempotencyKey))
     .limit(1)
     .pipe(Effect.mapError((cause) => persistenceFailure(failureReason, cause)));
 
@@ -490,43 +554,15 @@ export const makeActionRepository = (crypto: SecureRandom.SecureRandom['Service'
     const transactionBody = Effect.fn('createOrResolveInvocation.transactionBody')(function* createOrResolveTransaction(
       transaction: CoreTransaction,
     ) {
+      const [recorded] = yield* recordInvocationOnce(transaction, input).pipe(
+        Effect.mapError((cause) => persistenceFailure(failureReason, cause)),
+      );
+      if (recorded !== undefined) {
+        return recorded;
+      }
+
+      // The statement saw no invocation and inserted none: a same-key request committed one after it began.
       const { idempotencyKey } = input;
-      if (idempotencyKey !== undefined) {
-        const [existing] = yield* resolveIdempotentInvocation(transaction, input, idempotencyKey, failureReason);
-        if (existing !== undefined) {
-          return existing;
-        }
-      }
-
-      const inserted = yield* transaction
-        .insert(actionInvocations)
-        .values({
-          actionKey: input.actionKey,
-          authBindingId: input.principal.authBindingId,
-          authContextRef: input.principal.authContextRef,
-          authMethod: input.principal.authMethod,
-          correlationId: input.transport.correlationId,
-          idempotencyKey: input.idempotencyKey,
-          impersonatedByPrincipalId: input.principal.impersonatedByPrincipalId,
-          legalEntityId: input.principal.legalEntityId,
-          principalId: input.principal.principalId,
-          requestHash: input.requestHash,
-          status: 'received',
-          targetModuleKey: input.transport.targetModuleKey,
-          targetResourceId: input.transport.targetResourceId,
-          targetResourceType: input.transport.targetResourceType,
-          tenantId: input.principal.tenantId,
-          traceId: input.transport.traceId,
-        })
-        .onConflictDoNothing()
-        .returning(invocationSelection)
-        .pipe(Effect.mapError((cause) => persistenceFailure(failureReason, cause)));
-
-      const [created] = inserted;
-      if (created !== undefined) {
-        return created;
-      }
-
       if (idempotencyKey === undefined) {
         return yield* persistenceFailure(
           failureReason,

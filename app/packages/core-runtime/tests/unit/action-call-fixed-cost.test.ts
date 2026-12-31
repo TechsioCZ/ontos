@@ -162,7 +162,7 @@ const runCall = Effect.fn(function* runCall(options: CallOptions = {}) {
     target_resource_type: null,
   });
   const invocationRows = (text: string, params: readonly unknown[]) => {
-    if (text.startsWith('insert into "core"."action_invocations"')) {
+    if (text.includes('insert into "core"."action_invocations"')) {
       requestHash = params.filter(Predicate.isString).find((value) => /^[\da-f]{64}$/u.test(value)) ?? '';
       return options.insertFails === true
         ? Effect.fail(new SqlError({ reason: new ConnectionError({ cause: new Error('insert refused') }) }))
@@ -175,7 +175,7 @@ const runCall = Effect.fn(function* runCall(options: CallOptions = {}) {
           : [invocationRow('running')],
       );
     }
-    // The first lookup by idempotency key finds nothing; the later locked read finds the created row.
+    // The locked read of the owner transaction finds the created row.
     return Effect.succeed(text.includes('for update') ? [invocationRow('received')] : []);
   };
   const scopeRow = {
@@ -272,16 +272,16 @@ it.layer(NodeCrypto.layer)('The fixed SQL cost of one governed Action call', (su
       const { exit, installedScopes, statements } = yield* runCall();
       expect(Exit.isSuccess(exit)).toBe(true);
       // Before, the invocation's savepoint read the connected role and installed the same scope again: 23 statements in
-      // all, 11 of them under the fence, with three scope installs. The change notification was a statement of its own (19).
-      expect(statements).toHaveLength(18);
+      // all, 11 of them under the fence, with three scope installs. The change notification was a statement of its own (19),
+      // and so was the lookup by idempotency key ahead of the insert (18).
+      expect(statements).toHaveLength(17);
       const fenced = transactionOf(statements, 0);
-      expect(fenced).toHaveLength(8);
+      expect(fenced).toHaveLength(7);
       const order = [
         'BEGIN',
         'set_config',
         'lock_source_execution_fence',
         'SAVEPOINT',
-        'select "action_invocation_id"',
         'insert into "core"."action_invocations"',
         'RELEASE SAVEPOINT',
         'COMMIT',
@@ -303,7 +303,7 @@ it.layer(NodeCrypto.layer)('The fixed SQL cost of one governed Action call', (su
       expect(Exit.isSuccess(exit)).toBe(true);
       // The event insert itself takes the Tenant's event order lock in the database. Before, a third statement locked
       // the Tenant row FOR UPDATE ahead of the inserts: 24 statements in all.
-      expect(statements).toHaveLength(20);
+      expect(statements).toHaveLength(19);
       const event = statements.findIndex((statement) => statement.startsWith('insert into "core"."domain_events"'));
       expect(event).toBeGreaterThan(0);
       expect(statements[event + 1]).toMatch(/^insert into "core"\."outbox_messages"/u);
@@ -401,7 +401,7 @@ const runProtectedCall = Effect.fn(function* runProtectedCall(options: Protected
     targetResourceType: null,
   });
   const answer = (text: string, params: readonly unknown[]): readonly object[] => {
-    if (text.startsWith('insert into "core"."action_invocations"')) {
+    if (text.includes('insert into "core"."action_invocations"')) {
       requestHash = params.filter(Predicate.isString).find((value) => /^[\da-f]{64}$/u.test(value)) ?? '';
       return [invocationRow('received')];
     }
@@ -551,8 +551,8 @@ it.layer(NodeCrypto.layer)('The fixed SQL cost of one protected company Action',
       const owner = all.slice(ownerAt);
       // Before, the scope resolution and the gate each read the caller's kind and bindings in transactions of their own,
       // the owner transaction took both fences twice, and a Policy's audit row and the notification were statements of
-      // their own: 41 and 24.
-      expect([admission.length, owner.length]).toEqual([26, 18]);
+      // their own: 41 and 24. The lookup by idempotency key ahead of the insert was one more admission statement (26).
+      expect([admission.length, owner.length]).toEqual([25, 18]);
       expect(reading(admission, 'principals')).toBe(0);
       expect(reading(admission, 'access_workload_bindings')).toBe(1);
       // The owner transaction decides on what it reads itself, after it holds the tenant's and the company's fence.
