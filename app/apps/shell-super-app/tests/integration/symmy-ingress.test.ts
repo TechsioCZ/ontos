@@ -23,7 +23,19 @@ import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { DEFAULT_DATA_BATCH_ENDPOINT } from '@modern-js/bff-effect/data-platform';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from '@modern-js/bff-effect/effect-client';
 import { dispatchEffectBffRequest, HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { Array as EffectArray, Cause, Deferred, Effect, Layer, Logger, Option, Redacted, Schema } from 'effect';
+import {
+  Array as EffectArray,
+  Cause,
+  Deferred,
+  Effect,
+  Fiber,
+  Layer,
+  Logger,
+  Option,
+  Redacted,
+  Ref,
+  Schema,
+} from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import {
   PriceGroupDefinitionRequestSchema,
@@ -1085,6 +1097,30 @@ it.effect('admits at most six units of one request at once', () =>
     expect((yield* post(SYMMY_ROUTES.productsBatch.path, manyProducts(1300))).status).toBe(202);
     expect(admittedUnits(dispatched)).toEqual(expectedUnits(11));
     expect(flight.peak).toBe(6);
+  }),
+);
+
+it.effect('lets the other requests of the Shell run while it reads a large products request', () =>
+  Effect.gen(function* sharesTheLoop() {
+    const turns = yield* Ref.make(0);
+    const turnsBeforeAdmission = yield* Deferred.make<number>();
+    const { dispatched, post } = yield* unitServer(() =>
+      Ref.get(turns).pipe(Effect.flatMap((count) => Deferred.succeed(turnsBeforeAdmission, count))),
+    );
+    // Another request of the process goes on by one step at every turn of the event loop.
+    const neighbour = yield* Effect.yieldNow.pipe(
+      Effect.andThen(Ref.update(turns, (count) => count + 1)),
+      Effect.forever,
+      Effect.forkChild,
+    );
+    const response = yield* post(SYMMY_ROUTES.productsBatch.path, manyProducts(800));
+    yield* Fiber.interrupt(neighbour);
+    expect(response.status).toBe(202);
+    // The body is read in 100 steps of eight products and written as one text in 100 more. The neighbour shares the
+    // scheduler, so it goes on once in two of them.
+    expect(yield* Deferred.await(turnsBeforeAdmission)).toBeGreaterThanOrEqual(100);
+    // Saved admissions name this digest: another one would refuse a repeated request as a different body.
+    expect(bodyDigests(dispatched)).toEqual(['89734bd3b6f13ecc0c25ab4beec118f033ba7742f31df489fc8bd2df71d71ca7']);
   }),
 );
 

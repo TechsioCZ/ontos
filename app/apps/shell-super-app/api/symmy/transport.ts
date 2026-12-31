@@ -24,7 +24,7 @@ import {
   SymmyInternalExecutionPlanSchema,
   SymmyPriceBatchSchema,
   SymmyPriceListRowsSchema,
-  SymmyProductRowsSchema,
+  SymmyProductRowSchema,
   SymmyStockRowsSchema,
 } from '@app/symmy-integration/symmy-internal-contracts';
 import type {
@@ -96,6 +96,7 @@ import type { SymmyStockBatchRequest } from './stock-batch-request-contract.ts';
 import { mapSymmyPriceListsBatchRequest } from './price-lists-batch-upsert-public-contract.ts';
 import { mapSymmyPriceListPricesBatchRequest } from './price-lists-prices-batch-public-contract.ts';
 import { mapSymmyProductsBatchRequest } from './products-batch-public-contract.ts';
+import { SYMMY_PRODUCTS_PER_TURN } from './products-batch-request-contract.ts';
 import { mapSymmyCustomersProjection, SymmyCustomersResponseSchema } from './customers-public-contract.ts';
 import {
   mapSymmyProductsProjection,
@@ -450,6 +451,18 @@ const queryRepeatsCredential = Effect.fn('SymmyIngress.queryRepeatsCredential')(
   return encoded.includes(raw) || (read.query?.q ?? '').includes(raw);
 });
 
+const encodeProductRow = Schema.encodeEffect(Schema.fromJsonString(SymmyProductRowSchema));
+/** The text the whole list encodes to, written a few products at a time: other requests have their turn between them. */
+const encodeProductRows = (products: SymmyProductRows) =>
+  Effect.forEach(
+    products,
+    (product, index) =>
+      index % SYMMY_PRODUCTS_PER_TURN === 0
+        ? Effect.andThen(Effect.yieldNow, encodeProductRow(product))
+        : encodeProductRow(product),
+    { concurrency: 1 },
+  ).pipe(Effect.map((rows) => `[${rows.join(',')}]`));
+
 /** The rows of a public write as one text, equal for equal bodies. None for a request that carries none. */
 const encodeRows = Effect.fn('SymmyIngress.encodeRows')(
   function* encodeRequestRows(request: SymmyIngressRequest) {
@@ -470,7 +483,7 @@ const encodeRows = Effect.fn('SymmyIngress.encodeRows')(
       );
     }
     if ('products' in request) {
-      return Option.some(yield* Schema.encodeEffect(Schema.fromJsonString(SymmyProductRowsSchema))(request.products));
+      return Option.some(yield* encodeProductRows(request.products));
     }
     if ('priceBatch' in request) {
       return Option.some(yield* Schema.encodeEffect(Schema.fromJsonString(SymmyPriceBatchSchema))(request.priceBatch));
@@ -487,6 +500,7 @@ const encodeRows = Effect.fn('SymmyIngress.encodeRows')(
 
 const repeatsCredential = Effect.fn('SymmyIngress.repeatsCredential')(function* credentialInRequest(
   request: SymmyIngressRequest,
+  rows: Option.Option<string>,
   credential: Redacted.Redacted,
 ) {
   const raw = Redacted.value(credential);
@@ -498,7 +512,6 @@ const repeatsCredential = Effect.fn('SymmyIngress.repeatsCredential')(function* 
   ) {
     return true;
   }
-  const rows = yield* encodeRows(request);
   if (Option.isSome(rows)) {
     return rows.value.includes(raw);
   }
@@ -583,16 +596,19 @@ const handle = <Request extends SymmyIngressRequest, Result, DispatchProblem>(
   dispatch: (
     ingress: typeof SymmyIngress.Service,
     input: FixtureInput<Request>,
+    /** The rows of a public write as one text. A request of any size is written as one only once. */
+    body: Option.Option<string>,
   ) => Effect.Effect<Result, DispatchProblem>,
 ) => {
   const validateResult = Schema.decodeUnknownEffect(Schema.toType(success));
   return Effect.fn('SymmyIngress.handle')(function* handleSymmyIngress(request: Request) {
     const { admission, credential } = yield* SymmyAdmittedCaller;
-    if (yield* repeatsCredential(request, credential)) {
+    const body = yield* encodeRows(request);
+    if (yield* repeatsCredential(request, body, credential)) {
       return yield* Effect.fail(symmyInvalidProblem);
     }
     const ingress = yield* SymmyIngress;
-    const result = yield* dispatch(ingress, { admission, request }).pipe(
+    const result = yield* dispatch(ingress, { admission, request }, body).pipe(
       // The host cuts a request off at 30 s with a bare 500. Answer before it does, with the retryable problem a
       // caller can act on: the same body under the same key carries on where this attempt stopped.
       Effect.timeoutOrElse({ duration: SYMMY_ANSWER_DEADLINE, orElse: () => Effect.fail(symmyUnavailableProblem) }),
@@ -803,7 +819,7 @@ interface UnitPart {
  * request that is one unit: it is admitted as it came, under the caller's own key.
  */
 const cutIntoUnits = Effect.fn('SymmyIngress.cutIntoUnits')(function* cutIntoUnits<Row, Unit>(
-  request: SymmyIngressRequest,
+  body: Option.Option<string>,
   requestKey: ClientIdempotencyKey,
   rows: EffectArray.NonEmptyReadonlyArray<Row>,
   planItems: (row: Row) => number,
@@ -813,7 +829,6 @@ const cutIntoUnits = Effect.fn('SymmyIngress.cutIntoUnits')(function* cutIntoUni
   if (units.length === 1) {
     return Option.none<EffectArray.NonEmptyReadonlyArray<Unit>>();
   }
-  const body = yield* encodeRows(request);
   if (Option.isNone(body)) {
     return yield* Effect.die('Only a request of rows is cut');
   }
@@ -877,11 +892,14 @@ const settleUnits = Effect.fn('SymmyIngress.settleUnits')(function* settleUnits<
 });
 
 /** The jobs a durable request is admitted as, in request order. Only the public bodies are cut. */
-const submitUnits = Effect.fn('SymmyIngress.submitUnits')(function* submitUnits(request: FixtureSubmit) {
+const submitUnits = Effect.fn('SymmyIngress.submitUnits')(function* submitUnits(
+  request: FixtureSubmit,
+  body: Option.Option<string>,
+) {
   let cut = Option.none<EffectArray.NonEmptyReadonlyArray<FixtureSubmit>>();
   if ('products' in request) {
     cut = yield* cutIntoUnits(
-      request,
+      body,
       request.idempotencyKey,
       request.products,
       symmyProductPlanItems,
@@ -893,7 +911,7 @@ const submitUnits = Effect.fn('SymmyIngress.submitUnits')(function* submitUnits(
     );
   } else if ('customers' in request) {
     cut = yield* cutIntoUnits(
-      request,
+      body,
       request.idempotencyKey,
       request.customers,
       symmyCustomerPlanItems,
@@ -905,7 +923,7 @@ const submitUnits = Effect.fn('SymmyIngress.submitUnits')(function* submitUnits(
     );
   } else if ('groupCustomers' in request) {
     cut = yield* cutIntoUnits(
-      request,
+      body,
       request.idempotencyKey,
       request.groupCustomers,
       symmySinglePlanItem,
@@ -917,7 +935,7 @@ const submitUnits = Effect.fn('SymmyIngress.submitUnits')(function* submitUnits(
     );
   } else if ('priceBatch' in request) {
     cut = yield* cutIntoUnits(
-      request,
+      body,
       request.idempotencyKey,
       request.priceBatch.prices,
       symmySinglePlanItem,
@@ -929,7 +947,7 @@ const submitUnits = Effect.fn('SymmyIngress.submitUnits')(function* submitUnits(
     );
   } else if ('priceLists' in request) {
     cut = yield* cutIntoUnits(
-      request,
+      body,
       request.idempotencyKey,
       request.priceLists,
       symmyPriceListRowPlanItems,
@@ -1015,6 +1033,7 @@ const applyRows = Effect.fn('SymmyIngress.applyRows')(function* applyRowsAndRest
 const applyInUnits = Effect.fn('SymmyIngress.applyInUnits')(function* applyInUnits<Row>(
   ingress: typeof SymmyIngress.Service,
   input: FixtureInput<FixtureApply>,
+  body: Option.Option<string>,
   requestKey: ClientIdempotencyKey,
   rows: EffectArray.NonEmptyReadonlyArray<Row>,
   rowKey: (row: Row) => string,
@@ -1031,7 +1050,7 @@ const applyInUnits = Effect.fn('SymmyIngress.applyInUnits')(function* applyInUni
         return EffectArray.isReadonlyArrayNonEmpty(applied) ? answeredRows(applied) : Effect.void;
       }),
     );
-  const cut = yield* cutIntoUnits(input.request, requestKey, rows, symmySinglePlanItem, (unitRows, part) => ({
+  const cut = yield* cutIntoUnits(body, requestKey, rows, symmySinglePlanItem, (unitRows, part) => ({
     part,
     unitRows,
   }));
@@ -1054,37 +1073,41 @@ const applyInUnits = Effect.fn('SymmyIngress.applyInUnits')(function* applyInUni
 });
 
 /** One result per submitted group, in request order, each carrying the code of the group it answers. */
-const handleGroupApply = handle(SymmyCustomerGroupsBatchResponseSchema, (ingress, input: FixtureInput<GroupApply>) =>
-  (input.request.idempotencyKey === undefined
-    ? Effect.fail(symmyIdempotencyRequiredProblem)
-    : applyInUnits(
-        ingress,
-        input,
-        input.request.idempotencyKey,
-        input.request.customerGroups,
-        ({ code }) => code,
-        (customerGroups, part) => ({ ...part, customerGroups, route: 'customerGroupsBatch' }),
-      )
-  ).pipe(
-    Effect.flatMap((items) =>
-      items.length === input.request.customerGroups.length
-        ? Effect.succeed({
-            items: EffectArray.zipWith(projectItems(items), input.request.customerGroups, (item, group) => ({
-              ...item,
-              code: group.code,
-            })),
-          })
-        : Effect.die('Invalid Symmy customer groups response'),
+const handleGroupApply = handle(
+  SymmyCustomerGroupsBatchResponseSchema,
+  (ingress, input: FixtureInput<GroupApply>, body) =>
+    (input.request.idempotencyKey === undefined
+      ? Effect.fail(symmyIdempotencyRequiredProblem)
+      : applyInUnits(
+          ingress,
+          input,
+          body,
+          input.request.idempotencyKey,
+          input.request.customerGroups,
+          ({ code }) => code,
+          (customerGroups, part) => ({ ...part, customerGroups, route: 'customerGroupsBatch' }),
+        )
+    ).pipe(
+      Effect.flatMap((items) =>
+        items.length === input.request.customerGroups.length
+          ? Effect.succeed({
+              items: EffectArray.zipWith(projectItems(items), input.request.customerGroups, (item, group) => ({
+                ...item,
+                code: group.code,
+              })),
+            })
+          : Effect.die('Invalid Symmy customer groups response'),
+      ),
     ),
-  ),
 );
 /** One result per submitted row, in request order, each carrying the keys of the row it answers. */
-const handleStockApply = handle(SymmyStockBatchResponseSchema, (ingress, input: FixtureInput<StockApply>) =>
+const handleStockApply = handle(SymmyStockBatchResponseSchema, (ingress, input: FixtureInput<StockApply>, body) =>
   (input.request.idempotencyKey === undefined
     ? Effect.fail(symmyIdempotencyRequiredProblem)
     : applyInUnits(
         ingress,
         input,
+        body,
         input.request.idempotencyKey,
         input.request.stock,
         symmyStockScopeKey,
@@ -1126,6 +1149,7 @@ const handleSubmit = handle(
   Effect.fn('SymmyIngress.submitRequest')(function* submitRequest(
     ingress: typeof SymmyIngress.Service,
     input: FixtureInput<FixtureSubmit>,
+    body: Option.Option<string>,
   ) {
     // A membership takes its place in its customer's lineage when it is admitted: those keep request order.
     const concurrency = input.request.route === 'customerGroupCustomersBatch' ? 1 : UNIT_ADMISSION_CONCURRENCY;
@@ -1134,7 +1158,7 @@ const handleSubmit = handle(
         .submit({ admission: input.admission, request })
         .pipe(Effect.catchTag('SchemaError', () => Effect.fail(symmyInvalidProblem)));
     const settled = yield* settleUnits(
-      yield* submitUnits(input.request),
+      yield* submitUnits(input.request, body),
       (request) =>
         submit(request).pipe(
           // A products job: its products are copied the moment their owners commit the job's effects, polled or

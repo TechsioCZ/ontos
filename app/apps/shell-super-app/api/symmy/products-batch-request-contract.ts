@@ -23,7 +23,7 @@ import {
   SymmyGtinCandidateCodeSchema,
   SymmyVariantSalesTermsSchema,
 } from '@app/symmy-integration/symmy-internal-contracts';
-import { Schema } from 'effect';
+import { Effect, Ref, Schema } from 'effect';
 
 const text = (maximum: number) => Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(maximum));
 const instant = Schema.DateTimeUtcFromString;
@@ -211,14 +211,33 @@ const SymmyProductSchema = Schema.Struct({
 });
 
 /**
+ * How many products of one body are read or written before every other request of the process has its turn. Not one:
+ * in a busy process each turn is a wait, and the request answers within 30 seconds.
+ */
+export const SYMMY_PRODUCTS_PER_TURN = 8;
+/** Counts the products of all requests: it only paces them. */
+const productsRead = Ref.makeUnsafe(0);
+const SymmyProductInTurnSchema = SymmyProductSchema.pipe(
+  Schema.middlewareDecoding((decode) =>
+    Ref.updateAndGet(productsRead, (count) => (count + 1) % SYMMY_PRODUCTS_PER_TURN).pipe(
+      Effect.flatMap((count) => (count === 0 ? Effect.andThen(Effect.yieldNow, decode) : decode)),
+    ),
+  ),
+);
+
+/**
  * The public body of `POST /products/batch`: any number of products, each with at least one variant.
  * There is no product-level price and no version field. OntOS cuts a large request into jobs itself.
  */
-export const SymmyProductsBatchRequestSchema = Schema.Struct({
-  products: Schema.NonEmptyArray(SymmyProductSchema).check(
-    Schema.makeFilter(
-      (products) => distinctIdentifiers(products) || 'The products of a request need distinct identifiers',
+const batchOf = <Product extends typeof SymmyProductSchema | typeof SymmyProductInTurnSchema>(product: Product) =>
+  Schema.Struct({
+    products: Schema.NonEmptyArray(product).check(
+      Schema.makeFilter(
+        (products) => distinctIdentifiers(products) || 'The products of a request need distinct identifiers',
+      ),
     ),
-  ),
-});
+  });
+export const SymmyProductsBatchRequestSchema = batchOf(SymmyProductSchema);
 export type SymmyProductsBatchRequest = typeof SymmyProductsBatchRequestSchema.Type;
+/** The same body as the route reads it: a whole catalogue is seconds of work, and every shop page passes the Shell. */
+export const SymmyProductsBatchPayloadSchema = batchOf(SymmyProductInTurnSchema);

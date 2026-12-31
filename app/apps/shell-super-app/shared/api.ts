@@ -32,7 +32,7 @@ import { SymmyGroupCustomersRoutePayloadSchema } from '../api/symmy/group-custom
 import { SymmyPriceListsBatchRequestSchema } from '../api/symmy/price-lists-batch-upsert-request-contract.ts';
 import { SymmyPriceListPricesBatchRequestSchema } from '../api/symmy/price-lists-prices-batch-request-contract.ts';
 import { SymmyPriceListsResponseSchema } from '../api/symmy/price-lists-public-contract.ts';
-import { SymmyProductsBatchRequestSchema } from '../api/symmy/products-batch-request-contract.ts';
+import { SymmyProductsBatchPayloadSchema } from '../api/symmy/products-batch-request-contract.ts';
 import { SymmyProductsSuccessSchema } from '../api/symmy/products-public-contract.ts';
 import { SymmyRegionsSuccessSchema } from '../api/symmy/regions-public-contract.ts';
 import { SymmyStockBatchResponseSchema } from '../api/symmy/stock-batch-public-contract.ts';
@@ -134,7 +134,7 @@ const priceListsBatchUpsertEndpoint = HttpApiEndpoint.post(
 );
 const productsBatchEndpoint = HttpApiEndpoint.post('productsBatch', SYMMY_ROUTES.productsBatch.path, {
   ...symmySubmitOptions,
-  payload: SymmyProductsBatchRequestSchema,
+  payload: SymmyProductsBatchPayloadSchema,
 });
 
 const demoOrdersEndpoint = HttpApiEndpoint.get('demoOrders', '/api/symmy/v1/orders', {
