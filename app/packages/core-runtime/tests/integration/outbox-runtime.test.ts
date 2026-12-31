@@ -21,6 +21,7 @@ import {
   tenants,
 } from '../../src/db/schema.ts';
 import type { CoreDatabaseExecutor, CoreTransaction } from '../../src/db/types.ts';
+import { findPostgresFailure } from '../../src/database/postgres-failure.ts';
 import {
   ApplicationCompositionAuthorityError,
   lockApplicationCompositionAuthority,
@@ -1008,19 +1009,31 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
         expect(orderedMessages).toHaveLength(100);
         const blockedMessage = Option.getOrThrow(Option.fromNullishOr(orderedMessages[83]));
         const blockedWorker = Option.getOrThrow(Option.fromNullishOr(workers[4]));
+        // A committed delivery that another session has deleted and not committed. An insert of the same message and
+        // worker waits for that session, as the unique key requires. Deleting a delivery locks no message, unlike
+        // inserting one: its foreign key check holds KEY SHARE on the message, and the matcher's SKIP LOCKED would
+        // then leave that message out instead of meeting the conflict.
+        const [conflicting] = yield* database
+          .insert(outboxDeliveries)
+          .values({
+            consumerModuleKey: blockedWorker.descriptor.consumerModuleKey,
+            outboxMessageId: blockedMessage.messageId,
+            workerKey: blockedWorker.descriptor.workerKey,
+          })
+          .returning({ deliveryId: outboxDeliveries.outboxDeliveryId });
+        const { deliveryId: conflictingId } = Option.getOrThrow(Option.fromUndefinedOr(conflicting));
         const staged = yield* Deferred.make<null>();
         const release = yield* Deferred.make<null>();
-        const blocker = yield* adminDatabase
+        const blocker = yield* database
           .transaction((transaction) =>
             Effect.gen(function* holdSecondBatchConflict() {
-              yield* transaction.insert(outboxDeliveries).values({
-                consumerModuleKey: blockedWorker.descriptor.consumerModuleKey,
-                outboxMessageId: blockedMessage.messageId,
-                workerKey: blockedWorker.descriptor.workerKey,
-              });
+              const removed = yield* transaction
+                .delete(outboxDeliveries)
+                .where(eq(outboxDeliveries.outboxDeliveryId, conflictingId))
+                .returning({ deliveryId: outboxDeliveries.outboxDeliveryId });
               yield* Deferred.succeed(staged, null);
               yield* Deferred.await(release);
-              return yield* Effect.fail('roll back the staged conflicting delivery' as const);
+              return removed;
             }),
           )
           .pipe(Effect.exit, Effect.forkScoped);
@@ -1034,11 +1047,24 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
         yield* matcherClient`set statement_timeout = '2s'`;
         yield* matcherClient`set lock_timeout = '250ms'`;
         const matcherExecutor = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, matcherClient));
+        // The matcher's session can reserve every message, the one with the conflicting delivery included.
+        const reservable = yield* matcherExecutor.transaction((transaction) =>
+          transaction
+            .select({ messageId: outboxMessages.outboxMessageId })
+            .from(outboxMessages)
+            .where(eq(outboxMessages.tenantId, tenantId))
+            .for('update', { skipLocked: true }),
+        );
+        expect(reservable).toHaveLength(100);
         const repository = makeOutboxRepository(matcherExecutor, yield* SecureRandom.SecureRandom);
         const failed = yield* statementsOf(
           repository.matchUnmatched(claimFixture.revision, dateAt('2026-08-03T10:00:00Z')),
         );
         expect(Exit.isFailure(failed.exit)).toBe(true);
+        // 55P03 is the lock timeout; the statement timeout set beside it would answer 57014.
+        expect(Option.map(Exit.getCause(failed.exit), (cause) => findPostgresFailure(cause))).toEqual(
+          Option.some(Option.some({ code: '55P03' })),
+        );
         expect(
           failed.statements.filter((statement) => /\binsert\s+into\b[\s\S]*\boutbox_deliveries\b/iu.test(statement)),
         ).toHaveLength(2);
@@ -1046,7 +1072,8 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
           failed.statements.filter((statement) => /\bupdate\b[\s\S]*\boutbox_messages\b/iu.test(statement)),
         ).toHaveLength(0);
         yield* Deferred.succeed(release, null);
-        expect(Exit.isFailure(yield* Fiber.join(blocker))).toBe(true);
+        // The blocker commits its removal, so any delivery found below would be one the failed match left behind.
+        expect(yield* Fiber.join(blocker)).toStrictEqual(Exit.succeed([{ deliveryId: conflictingId }]));
         yield* matcherClient`set statement_timeout = 0`;
         yield* matcherClient`set lock_timeout = 0`;
 
