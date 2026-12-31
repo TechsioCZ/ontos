@@ -1,3 +1,4 @@
+import { BulkOwnerActionItemKeySchema } from '@app/shared-contracts/bulk-owner-action';
 import { NodeCrypto } from '@effect/platform-node';
 import { Layer, Effect, Predicate } from 'effect';
 import { assert, expect, it } from 'effect-rstest';
@@ -197,7 +198,7 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
         const createSingles = yield* measure(Effect.forEach(singleItems.items, createOne, { concurrency: 1 }));
         const singleOnboarding = onboardItems(singles, {
           items: createSingles.value.map((result, index) => ({
-            itemKey: singles[index]?.itemKey ?? '',
+            itemKey: BulkOwnerActionItemKeySchema.make(singles[index]?.itemKey ?? ''),
             outcome: 'COMPLETED' as const,
             result,
           })),

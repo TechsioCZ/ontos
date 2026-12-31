@@ -124,7 +124,7 @@ import type { CustomerProfileIcoResponseSchema } from '@app/commerce-customer-co
 import type { CustomerGroupDefinitionSourceResponse } from '@app/commerce-customer-context/api/customer-group-definition-source';
 import { executeCustomerProfileIcoWithAuthorization } from '@app/commerce-customer-context/api/customer-profile-ico/client';
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
-import { BULK_OWNER_ACTION_ITEM_LIMIT } from '@app/party-registry/domain/bulk-owner-action';
+import { BULK_OWNER_ACTION_ITEM_LIMIT } from '@app/shared-contracts/bulk-owner-action';
 import type { GatewayDelegationSubject } from '@app/shared-contracts/gateway-context-server';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
 import { SymmyCustomerDenialCodeSchema, SymmyEffectOutcomeSchema } from '@app/shared-contracts/symmy';

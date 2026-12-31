@@ -15,9 +15,9 @@ import { CreatePartyPayloadSchema } from '../../shared/actions/create-party.ts';
 import {
   BulkOwnerActionAuditEvidenceSchema,
   bulkOwnerActionAuditEvidence,
-} from '../../shared/domain/bulk-owner-action.ts';
+} from '@app/shared-contracts/bulk-owner-action';
 import { noCommercePortalCustomerPolicy } from '../access/commerce-portal-customer.ts';
-import { partyBulkItemEvidenceHash } from '../services/party-bulk-item-identity.ts';
+import { bulkOwnerActionItemEvidenceHash } from '@app/shared-contracts/bulk-owner-action-items';
 import { partyBulkItemsForTransaction } from '../services/party-bulk-items.service.ts';
 import type { RunPartyBulkItems } from '../services/party-bulk-items.service.ts';
 import {
@@ -88,7 +88,7 @@ const handleCreatePartiesBulk = Effect.fn('CreatePartiesBulkAction.handle')(func
       ),
   );
   yield* context.recordAuditEvidence(
-    bulkOwnerActionAuditEvidence(answers, partyBulkItemEvidenceHash(answers, evidence)),
+    bulkOwnerActionAuditEvidence(answers, bulkOwnerActionItemEvidenceHash(answers, evidence)),
   );
   return { items: answers };
 });
