@@ -1,8 +1,7 @@
 import type { Browser } from '@e2e-dev/web';
 import { test } from '@e2e-dev/web';
 import { expect, secrets } from 'e2e';
-import { CATALOG } from '../lib/data.ts';
-import { n1Url, shopUrl, staffUrl } from '../lib/env.ts';
+import { n1Url, staffUrl } from '../lib/env.ts';
 
 const READY_TIMEOUT_MS = 70_000;
 const warmBudget = Number(process.env.ONTOS_E2E_WARM_BUDGET_MS ?? '1000');
@@ -49,8 +48,6 @@ async function publicJourney(browser: Browser, label: string, url: string, headi
     await browser.goto(url, { waitUntil: 'domcontentloaded', timeout: READY_TIMEOUT_MS });
     await expect(browser.locator(heading).first()).toBeVisible({ timeout: READY_TIMEOUT_MS });
     await expect(browser.locator(content).first()).toBeVisible({ timeout: READY_TIMEOUT_MS });
-    if (label.startsWith('akros-'))
-      await expect(browser.locator('form[data-sf-hydrated]').first()).toBeVisible({ timeout: READY_TIMEOUT_MS });
     console.log(
       JSON.stringify({
         kind: 'ontos-navigation',
@@ -74,36 +71,6 @@ async function publicJourney(browser: Browser, label: string, url: string, headi
     throw new Error(`Public route ${label} did not reach its usable-content marker.`);
   }
 }
-
-test('AKROS home showcases named products', { tags: ['performance-public'] }, async ({ browser }) => {
-  await publicJourney(
-    browser,
-    'akros-home',
-    new URL('/cs', shopUrl()).href,
-    'main h1#home-carousel-title',
-    '[aria-labelledby="featured-title"] article h3 a',
-  );
-});
-
-test('AKROS category renders product cards', { tags: ['performance-public'] }, async ({ browser }) => {
-  await publicJourney(
-    browser,
-    'akros-category',
-    new URL(`/cs/kategorie/${CATALOG.category.slug}`, shopUrl()).href,
-    'h1#category-title',
-    '[data-testid="category-product-list"] article h3 a',
-  );
-});
-
-test('AKROS product renders its variant table', { tags: ['performance-public'] }, async ({ browser }) => {
-  await publicJourney(
-    browser,
-    'akros-product-detail',
-    new URL(`/cs/produkt/${CATALOG.product.slug}`, shopUrl()).href,
-    'h1#product-title',
-    `table[aria-rowcount] tr[aria-rowindex]:has(> td[aria-label="${CATALOG.product.variantCode}"])`,
-  );
-});
 
 test('N1 home showcases products', { tags: ['performance-public'] }, async ({ browser }) => {
   await publicJourney(browser, 'n1-home', n1Url(), 'main h1', 'main h3 a');

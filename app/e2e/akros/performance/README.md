@@ -2,7 +2,8 @@
 
 Uses the existing locked e2e-inc framework, deterministic locators and one desktop
 worker. This suite is opt-in and not included in the existing regression glob.
-The public set does not sign in, modify data, submit orders or call a model.
+The public set covers the N1 home; it does not sign in, modify data, submit orders or call a model.
+AKROS shop pages are timed by the regression suite itself, see "Page times" in [../README.md](../README.md#page-times).
 
 ```sh
 cd app/e2e/akros
