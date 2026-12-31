@@ -1,4 +1,7 @@
-import type { OperationalScope, ReadHandlerContext } from '@app/core-runtime';
+import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
+import { NodeCrypto } from '@effect/platform-node';
+import { FetchHttpClient, HttpClient } from 'effect/http';
+import type { OperationalScope } from '@app/core-runtime';
 import {
   ReadHandlerUnavailable,
   ReadPermissionDenied,
@@ -15,19 +18,17 @@ import {
   MarketAffectedUseAssessmentResponseSchema,
   MarketAffectedUseSourceEvidenceSchema,
 } from '@app/customer-market-retirement-contracts';
-import { DateTime, Effect, Match, Schema } from 'effect';
+import { DateTime, Effect, Layer, Match, Schema } from 'effect';
 import { assert, expect, it } from 'effect-rstest';
 
 import { reserveMarketRetirementAction } from '../../src/actions/reserve-market-retirement.action.ts';
 import {
-  handleMarketAffectedUseAssessment,
+  MarketReferenceOwnerDeploymentStateAuthorityService,
+  prepareMarketReferenceOwners,
   makeMarketAffectedUseAssessmentServices,
   marketAffectedUseAssessmentRead,
 } from '../../src/api/market-affected-use-assessment.read.ts';
-import type {
-  MarketAffectedUseAssessmentServices,
-  MarketReferenceOwnerDeploymentStateAuthority,
-} from '../../src/api/market-affected-use-assessment.read.ts';
+import type { MarketReferenceOwnerDeploymentStateAuthority } from '../../src/api/market-affected-use-assessment.read.ts';
 import {
   MarketRetirementReservationConflictError,
   marketAffectedUseAssessmentRepositoryForInvoker,
@@ -174,14 +175,6 @@ const scope = {
   tenantId,
 } satisfies OperationalScope & { readonly legalEntityId: string };
 
-const context = (
-  services: MarketAffectedUseAssessmentServices,
-): ReadHandlerContext<MarketAffectedUseAssessmentServices> => ({
-  readKey: 'commerce.customer-context.api.market-affected-use-assessment',
-  scope,
-  services,
-});
-
 const invokerReturning = (...results: readonly object[]): MarketRetirementScopedRoutineInvoker => ({
   invoke: (routine) =>
     Effect.forEach(results, (result) => Schema.decodeUnknownEffect(routine.resultSchema)(result), {
@@ -218,6 +211,45 @@ const assessmentServices = (
   makeMarketAffectedUseAssessmentServices(repository.assess, (input) =>
     deploymentState.proveReferenceOwnerStates(input, scope),
   );
+
+// Exercise the real fiber-local fetch without a live endpoint. The transaction guard refuses even data URLs.
+const fetchOwnerProof = (client: HttpClient.HttpClient) => client.get('data:text/plain,owner').pipe(Effect.orDie);
+
+it.layer(Layer.merge(NodeCrypto.layer, FetchHttpClient.layer))((suite) =>
+  suite.effect('fetches owner evidence outside the governed assessment transaction', () =>
+    Effect.gen(function* guardedAssessment() {
+      const client = yield* HttpClient.HttpClient;
+      const result = yield* Schema.encodeEffect(MarketAffectedUseAssessmentResponseSchema)(localAssessment);
+      const harness = yield* makeReadTestHarness({
+        access: 'allowed',
+        executeOwnerQuery: () => Effect.succeed([{ result }]),
+        operationTime: DateTime.toDateUtc(DateTime.makeUnsafe(evaluatedAt)),
+        ownerAuthorizationDecision: 'allowed',
+        ownerRegistration: commerceCustomerContextRegistration,
+        scope,
+      });
+      const response = yield* harness.runtime
+        .runRead({
+          input: request,
+          principal: scope,
+          registration: marketAffectedUseAssessmentRead,
+          transport: { correlationId: scope.correlationId },
+        })
+        .pipe(
+          Effect.provideService(MarketReferenceOwnerDeploymentStateAuthorityService, {
+            proveReferenceOwnerStates: () =>
+              fetchOwnerProof(client).pipe(
+                Effect.as({ liveOwnerUses: [{ count: 1, moduleId: 'commerce.cart' }], sourceEvidence: [] }),
+              ),
+          }),
+        );
+      expect(response).toMatchObject({
+        outcome: 'REJECTED',
+        reason: 'Market retirement is blocked by live owner use: commerce.cart (1)',
+      });
+    }),
+  ),
+);
 
 it.effect('publishes the Market affected-use provider through the owner module contract', () =>
   Effect.gen(function* publishedProvider() {
@@ -350,19 +382,22 @@ it.effect('preserves typed rejected, unavailable, and stale owner outcomes witho
 it.effect('rejects a cross-tenant affected-use read before owner persistence runs', () =>
   Effect.gen(function* rejectsCrossTenantRead() {
     let calls = 0;
-    const failure = yield* handleMarketAffectedUseAssessment(
+    const failure = yield* prepareMarketReferenceOwners(
       {
         ...request,
         marketRef: { ...marketRef, tenantId: '88888888-8888-4888-8888-888888888888' },
         tenantId: '88888888-8888-4888-8888-888888888888',
       },
-      context({
-        assess: () => {
+      { scope },
+    ).pipe(
+      Effect.provideService(MarketReferenceOwnerDeploymentStateAuthorityService, {
+        proveReferenceOwnerStates: () => {
           calls += 1;
-          return Effect.succeed(localAssessment);
+          return Effect.succeed({ liveOwnerUses: [], sourceEvidence: [] });
         },
       }),
-    ).pipe(Effect.flip);
+      Effect.flip,
+    );
 
     expect(Schema.is(ReadPermissionDenied)(failure)).toBe(true);
     expect(calls).toBe(0);
@@ -600,6 +635,10 @@ it.effect('binds a reservation to exact Market revision, assessment evidence, an
   }),
 );
 
+const withOwnerProof = Effect.provideService(MarketReferenceOwnerDeploymentStateAuthorityService, {
+  proveReferenceOwnerStates: () => Effect.succeed({ liveOwnerUses: [], sourceEvidence: [] }),
+});
+
 it.effect('maps reassessment failures to governed Action conflict and unavailable codes', () =>
   Effect.gen(function* mapsGovernedFailureCodes() {
     const scenarios = [
@@ -650,7 +689,7 @@ it.effect('maps reassessment failures to governed Action conflict and unavailabl
             idempotencyKey: `market-retirement-reassessment-${index}`,
           },
         })
-        .pipe(Effect.flip);
+        .pipe(withOwnerProof, Effect.flip);
 
       expect(failure).toMatchObject({ code: scenario.code, retryable: scenario.retryable });
       expect(harness.snapshot().committed).toHaveLength(0);
@@ -658,100 +697,117 @@ it.effect('maps reassessment failures to governed Action conflict and unavailabl
   }),
 );
 
-it.effect('runs RESERVE, COMMIT, and RELEASE through the governed owner Action runtime', () =>
-  Effect.gen(function* governedReservationLifecycle() {
-    const reservationToken = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-    const governedReservePayload = {
-      assessmentDigest: digest,
-      evaluatedAt,
-      marketRef,
-      marketRevision: 7,
-      operation: 'RESERVE' as const,
-      reason: 'Retire unused Czech Market',
-      sourceEvidence: [sourceEvidence('commerce.customer-context.market-bootstrap-policy')],
-      tenantId,
-    };
-    const finishPayloads: readonly ReserveMarketRetirementPayload[] = [
-      {
+it.layer(FetchHttpClient.layer)((suite) =>
+  suite.effect('runs RESERVE, COMMIT, and RELEASE through the governed owner Action runtime', () =>
+    Effect.gen(function* governedReservationLifecycle() {
+      const client = yield* HttpClient.HttpClient;
+      const reservationToken = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      const governedReservePayload = {
+        assessmentDigest: digest,
+        evaluatedAt,
         marketRef,
         marketRevision: 7,
-        operation: 'COMMIT',
-        reason: 'Market retirement committed',
-        reservationToken,
-        reservationVersion: 1,
+        operation: 'RESERVE' as const,
+        reason: 'Retire unused Czech Market',
+        sourceEvidence: [sourceEvidence('commerce.customer-context.market-bootstrap-policy')],
         tenantId,
-      },
-      {
-        marketRef,
-        marketRevision: 7,
-        operation: 'RELEASE',
-        reason: 'Market retirement released',
-        reservationToken,
-        reservationVersion: 1,
-        tenantId,
-      },
-    ];
-    const calls: {
-      readonly attribution: { readonly actionInvocationId: string; readonly actorPrincipalId: string };
-      readonly operation: ReserveMarketRetirementPayload['operation'];
-    }[] = [];
-    const service: MarketRetirementReservationService = {
-      execute: (payload, attribution) => {
-        calls.push({ attribution, operation: payload.operation });
-        const lifecycle = Match.value(payload.operation).pipe(
-          Match.when('RESERVE', () => 'RESERVED' as const),
-          Match.when('COMMIT', () => 'COMMITTED' as const),
-          Match.when('RELEASE', () => 'RELEASED' as const),
-          Match.exhaustive,
-        );
-        return Effect.succeed({
-          assessmentDigest: digest,
-          lifecycle,
+      };
+      const finishPayloads: readonly ReserveMarketRetirementPayload[] = [
+        {
           marketRef,
           marketRevision: 7,
+          operation: 'COMMIT',
+          reason: 'Market retirement committed',
           reservationToken,
           reservationVersion: 1,
           tenantId,
-        });
-      },
-    };
-    const harness = yield* makeActionTestHarness({
-      access: 'allowed',
-      ownerRegistration: commerceCustomerContextRegistration,
-      services: [bindActionTestServices(reserveMarketRetirementAction, service)],
-    });
-    const actionPrincipal = {
-      authBindingId: scope.authBindingId,
-      authContextRef: scope.authContextRef,
-      authMethod: scope.authMethod,
-      legalEntityId,
-      principalId,
-      tenantId,
-    } as const;
-    const payloads = [governedReservePayload, ...finishPayloads];
-    const results = yield* Effect.forEach(
-      payloads,
-      (payload, index) =>
-        harness.runtime.runAction({
-          payload,
-          principal: actionPrincipal,
-          registration: reserveMarketRetirementAction,
-          transport: {
-            correlationId: `market-retirement-${payload.operation.toLowerCase()}`,
-            idempotencyKey: `market-retirement-${index + 1}`,
-          },
+        },
+        {
+          marketRef,
+          marketRevision: 7,
+          operation: 'RELEASE',
+          reason: 'Market retirement released',
+          reservationToken,
+          reservationVersion: 1,
+          tenantId,
+        },
+      ];
+      const calls: {
+        readonly attribution: { readonly actionInvocationId: string; readonly actorPrincipalId: string };
+        readonly operation: ReserveMarketRetirementPayload['operation'];
+      }[] = [];
+      const service: MarketRetirementReservationService = {
+        execute: (payload, attribution) => {
+          calls.push({ attribution, operation: payload.operation });
+          const lifecycle = Match.value(payload.operation).pipe(
+            Match.when('RESERVE', () => 'RESERVED' as const),
+            Match.when('COMMIT', () => 'COMMITTED' as const),
+            Match.when('RELEASE', () => 'RELEASED' as const),
+            Match.exhaustive,
+          );
+          return Effect.succeed({
+            assessmentDigest: digest,
+            lifecycle,
+            marketRef,
+            marketRevision: 7,
+            reservationToken,
+            reservationVersion: 1,
+            tenantId,
+          });
+        },
+      };
+      const harness = yield* makeActionTestHarness({
+        access: 'allowed',
+        ownerRegistration: commerceCustomerContextRegistration,
+        services: [bindActionTestServices(reserveMarketRetirementAction, service)],
+      });
+      const actionPrincipal = {
+        authBindingId: scope.authBindingId,
+        authContextRef: scope.authContextRef,
+        authMethod: scope.authMethod,
+        legalEntityId,
+        principalId,
+        tenantId,
+      } as const;
+      let proofs = 0;
+      const payloads = [governedReservePayload, ...finishPayloads];
+      const results = yield* Effect.forEach(
+        payloads,
+        (payload, index) =>
+          harness.runtime.runAction({
+            payload,
+            principal: actionPrincipal,
+            registration: reserveMarketRetirementAction,
+            transport: {
+              correlationId: `market-retirement-${payload.operation.toLowerCase()}`,
+              idempotencyKey: `market-retirement-${index + 1}`,
+            },
+          }),
+        { concurrency: 1 },
+      ).pipe(
+        Effect.provideService(MarketReferenceOwnerDeploymentStateAuthorityService, {
+          proveReferenceOwnerStates: () =>
+            fetchOwnerProof(client).pipe(
+              Effect.map(() => {
+                proofs += 1;
+                return { liveOwnerUses: [], sourceEvidence: [] };
+              }),
+            ),
         }),
-      { concurrency: 1 },
-    );
+      );
 
-    expect(results.map(({ lifecycle }) => lifecycle)).toEqual(['RESERVED', 'COMMITTED', 'RELEASED']);
-    expect(calls.map(({ operation }) => operation)).toEqual(['RESERVE', 'COMMIT', 'RELEASE']);
-    expect(calls.every(({ attribution }) => attribution.actorPrincipalId === principalId)).toBe(true);
-    expect(
-      calls.every(({ attribution }) => Schema.is(Schema.String.check(Schema.isUUID()))(attribution.actionInvocationId)),
-    ).toBe(true);
-    expect(harness.snapshot().committed).toHaveLength(3);
-  }),
+      expect(proofs).toBe(1);
+      expect(results.map(({ lifecycle }) => lifecycle)).toEqual(['RESERVED', 'COMMITTED', 'RELEASED']);
+      expect(calls.map(({ operation }) => operation)).toEqual(['RESERVE', 'COMMIT', 'RELEASE']);
+      expect(calls.every(({ attribution }) => attribution.actorPrincipalId === principalId)).toBe(true);
+      expect(
+        calls.every(({ attribution }) =>
+          Schema.is(Schema.String.check(Schema.isUUID()))(attribution.actionInvocationId),
+        ),
+      ).toBe(true);
+      expect(harness.snapshot().committed).toHaveLength(3);
+    }),
+  ),
 );
 
 it.effect('rejects a cross-Tenant reservation before invoking owner persistence', () =>
