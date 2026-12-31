@@ -52,6 +52,7 @@ import {
   ConfigProvider,
   Context,
   DateTime,
+  Duration,
   Effect,
   Fiber,
   Layer,
@@ -755,7 +756,7 @@ const merchandiseTaxRootsScenario = Effect.scoped(
       yield* through(
         executeRecordStockMovementWithAuthorization(
           {
-            command: { _tag: 'RecordStockMovement', delta: 10, productId, reason: 'RECEIPT' },
+            command: { _tag: 'RecordStockMovement', delta: 100, productId, reason: 'RECEIPT' },
             expectedRevision: created.revision,
           },
           yield* assertion(company.staff, company, 'merchandise'),
@@ -1024,6 +1025,77 @@ const merchandiseTaxRootsScenario = Effect.scoped(
         Order.String,
       ),
     ).toEqual(importCodes.map((code) => `Import ${code}`));
+
+    // Groups of ERP products beside orders: every product and every order is saved once, a lost answer is given again,
+    // and an order waits no longer than one group holds the company.
+    const importGroup = Effect.fn('MerchandiseTaxRoots.importGroup')(function* importGroup(
+      codes: readonly string[],
+      idempotencyKey: string,
+    ) {
+      const payload = yield* Schema.decodeUnknownEffect(ImportSourceCatalogPayloadSchema)({
+        command: {
+          _tag: 'UpsertSourceProducts',
+          products: codes.map((code) => ({
+            _tag: 'UpsertSourceProduct',
+            catalogProductId: `catalog-${code}`,
+            erpCode: code,
+            lifecycle: 'ACTIVE',
+            name: `Group ${code}`,
+            sourceRecordId: `product:erpId:${code}`,
+            variants: [
+              { catalogVariantId: `variant-${code}`, priceNetMinor: 10_000, sku: `${code}-V`, stockOnHand: 7 },
+            ],
+          })),
+        },
+        expectedRevision: 0,
+        sourceRequestDigest: 'b'.repeat(64),
+      });
+      const imported = yield* through(
+        executeImportSourceCatalogWithAuthorization(
+          payload,
+          yield* assertion(seller.importer, seller, 'merchandise'),
+          yield* correlation,
+          { ...merchandiseOptions, idempotencyKey },
+        ),
+      );
+      return 'proposalId' in imported ? yield* Effect.die('An import never proposes') : imported;
+    });
+    const groups = yield* Effect.forEach(
+      ['G1', 'G2'],
+      (name) => uuid.pipe(Effect.map((key) => ({ codes: Arr.makeBy(4, (index) => `${name}-${String(index)}`), key }))),
+      { concurrency: 1 },
+    );
+    const [saved, besideGroups] = yield* Effect.all(
+      [
+        Effect.forEach(groups, ({ codes, key }) => importGroup(codes, key), { concurrency: 2 }),
+        Effect.forEach(
+          Arr.range(1, 6),
+          () => place(seller, [{ expectedUnitPriceMinor: 10_000, productId: coffee, quantity: 1 }]).pipe(Effect.timed),
+          { concurrency: 2 },
+        ),
+      ],
+      { concurrency: 2 },
+    );
+    for (const { sourceUpserts } of saved) {
+      expect(sourceUpserts?.map(({ outcome }) => outcome)).toEqual(['CREATED', 'CREATED', 'CREATED', 'CREATED']);
+    }
+    expect(besideGroups.map(([, { outcome }]) => outcome)).toEqual(besideGroups.map(() => 'PLACED'));
+    const beforeReplay = yield* records(seller, { ordersLimit: 0, summary: true });
+    expect(beforeReplay.products.filter(({ name }) => name.startsWith('Group'))).toHaveLength(8);
+    expect(yield* Effect.forEach(groups, ({ codes, key }) => importGroup(codes, key), { concurrency: 1 })).toEqual(
+      saved,
+    );
+    expect((yield* records(seller, { ordersLimit: 0, summary: true })).revision).toBe(beforeReplay.revision);
+    // What four products cost one after another and in one group, from the call to its answer.
+    const [oneByOne] = yield* Effect.forEach(['S-0', 'S-1', 'S-2', 'S-3'], importProduct, { concurrency: 1 }).pipe(
+      Effect.timed,
+    );
+    const [grouped] = yield* importGroup(['T-0', 'T-1', 'T-2', 'T-3'], yield* uuid).pipe(Effect.timed);
+    yield* Effect.logInfo('SOURCE_UPSERT_GROUP', {
+      groupMs: Duration.toMillis(grouped),
+      oneByOneMs: Duration.toMillis(oneByOne),
+      orderWaitMs: besideGroups.map(([duration]) => Duration.toMillis(duration)),
+    });
 
     // Without Tax installed nothing can be sold: products save, the order is refused with a clear reason.
     const loose = yield* createProduct(taxless, 'BEZ-DANI', 'cz.vat.standard', 10_000);

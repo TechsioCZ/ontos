@@ -13,6 +13,7 @@ import { ActiveApplicationCompositionConfigLive } from '@app/core-runtime/module
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
 import {
+  ActionAuthorizationPreflightDatabaseLive,
   defineDatabaseIdentityEnrollment,
   makeDatabaseIdentityEnrollmentLive,
   makeActionRuntimeLive,
@@ -55,6 +56,7 @@ import {
 } from '../src/actions/manage-quotation.action.ts';
 import { currentPricingDecisionEvaluationFactoryLive } from '../src/services/current-pricing-decision-evaluation.service.ts';
 import { ExternalPriceInputBoundaryFactoryLive } from '../src/services/external-price-input-boundary.service.ts';
+import { PriceItemSavepointsLive } from '../src/services/price-item-savepoints.service.ts';
 import { pricingCommitmentConfirmationVerificationFactoryLive } from '../src/services/commitment-confirmation-verification.service.ts';
 import { pricingQuotationRevalidationFactoryLive } from '../src/services/quotation-revalidation.service.ts';
 import { pricingQuotationBackedConfirmationIssuanceFactoryLive } from '../src/services/quotation-backed-confirmation-issuance.service.ts';
@@ -96,6 +98,7 @@ import { currentPricingDecisionReadApiLive } from './current-pricing-decision-re
 import { currentSupportedCurrenciesReadApiLive } from './current-supported-currencies-read-server.ts';
 import { defineCommercialFeeActionApiLive } from './define-commercial-fee-action-server.ts';
 import { definePriceActionApiLive } from './define-price-action-server.ts';
+import { definePricesBulkActionApiLive } from './define-prices-bulk-action-server.ts';
 import { exactPriceResolutionReadApiLive } from './exact-price-resolution-read-server.ts';
 import { grantExternalPriceSourceAuthorityActionApiLive } from './grant-external-price-source-authority-action-server.ts';
 import { manageCommitmentConfirmationActionApiLive } from './manage-commitment-confirmation-action-server.ts';
@@ -236,6 +239,13 @@ const pricingCommitmentConfirmationCurrentAuthorityLive = Layer.effect(
     };
   }),
 );
+/** The savepoints of a bulk Action's Prices, on the Core pool its Action runtime holds the transaction on. */
+const priceItemSavepointsLive = PriceItemSavepointsLive.pipe(
+  Layer.provide(ActionAuthorizationPreflightDatabaseLive),
+  Layer.provide(corePersistenceLive),
+  Layer.provide(databaseIdentitiesLive),
+  Layer.provide(DatabaseConfigLive),
+);
 /** Production Action composition with server-owned owner-client credential issuers. */
 export const productionActionRuntimeLive = pricingActionRuntimeLive.pipe(
   Layer.provideMerge(pricingCommitmentConfirmationProductionLive),
@@ -249,6 +259,7 @@ export const productionActionRuntimeLive = pricingActionRuntimeLive.pipe(
   ),
   Layer.provideMerge(pricingCommitmentConfirmationCurrentAuthorityLive.pipe(Layer.provide(nodeCryptoLayer))),
   Layer.provideMerge(ExternalPriceInputBoundaryFactoryLive),
+  Layer.provideMerge(priceItemSavepointsLive),
   Layer.provideMerge(manageQuotationFreshCurrentAuthorityLive),
   Layer.provideMerge(pricingFinalizationCustomerContextGatewayIssuerLive),
   Layer.provideMerge(currentPricingDecisionEvaluationFactoryLive),
@@ -326,6 +337,7 @@ export const governedReadApiHandlersLive = Layer.mergeAll(
   currentSupportedCurrenciesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   defineCommercialFeeActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   definePriceActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  definePricesBulkActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   exactPriceResolutionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   grantExternalPriceSourceAuthorityActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   manageCommitmentConfirmationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),

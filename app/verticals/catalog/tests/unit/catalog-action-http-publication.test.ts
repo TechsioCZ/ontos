@@ -17,6 +17,7 @@ import { correctProductAction } from '../../src/actions/correct-product.action.t
 import { createProductAction } from '../../src/actions/create-product.action.ts';
 import { createVariantAction } from '../../src/actions/create-variant.action.ts';
 import { updateProductAction } from '../../src/actions/update-product.action.ts';
+import { catalogBulkCommands } from '../support/catalog-bulk-commands.ts';
 
 const actionPublications = [
   { action: confirmGtinAction, apiKey: 'confirm-gtin-action', recoveryKey: 'confirm-gtin-recovery' },
@@ -36,15 +37,25 @@ const actionPublications = [
   { action: updateProductAction, apiKey: 'update-product-action', recoveryKey: 'update-product-recovery' },
 ];
 
+/** Core's saved reply stands in for a recovery Read only where the PostgreSQL replay proof runs for the Action. */
+const provenReplays: ReadonlySet<string> = new Set(catalogBulkCommands.map(({ actionKey }) => actionKey));
+
 describe('Catalog Action HTTP publication', () => {
   const runtimeActions = getVerticalRuntimeActions(catalogRegistration);
 
-  it('pairs each registered Action with exactly one published recovery Read', () => {
+  it('pairs each registered Action with one published recovery Read or a proven replay', () => {
     const { actions, api } = catalogManifest.publicSurface;
     const manifestKeys = actions.map(({ descriptor }) => descriptor.actionKey);
     expect(manifestKeys.length).toBeGreaterThan(0);
     expect(new Set(runtimeActions.map(({ descriptor }) => descriptor.actionKey))).toEqual(new Set(manifestKeys));
 
+    expect([...provenReplays].toSorted()).toEqual([
+      'commerce.catalog.assign-skus-bulk',
+      'commerce.catalog.create-products-bulk',
+      'commerce.catalog.set-product-localized-facts-bulk',
+      'commerce.catalog.set-variant-localized-facts-bulk',
+    ]);
+    expect(manifestKeys).toEqual(expect.arrayContaining([...provenReplays]));
     const expectedReads = new Set<string>();
     for (const { descriptor } of actions) {
       const { actionKey, schemaVersion } = descriptor;
@@ -52,6 +63,9 @@ describe('Catalog Action HTTP publication', () => {
       const version = Number(schemaVersion);
       expect(Number.isSafeInteger(version), actionKey).toBe(true);
       expect(version, actionKey).toBeGreaterThan(0);
+      if (provenReplays.has(actionKey)) {
+        continue;
+      }
       const name = `${actionKey.slice('commerce.catalog.'.length)}-recovery`;
       expect(api[name], name).toBeDefined();
       expectedReads.add(name);

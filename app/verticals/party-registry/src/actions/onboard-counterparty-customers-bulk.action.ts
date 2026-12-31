@@ -16,8 +16,8 @@ import type { OnboardCounterpartyCustomersBulkPayload } from '../../shared/actio
 import {
   BulkOwnerActionAuditEvidenceSchema,
   bulkOwnerActionAuditEvidence,
-} from '../../shared/domain/bulk-owner-action.ts';
-import { partyBulkItemEvidenceHash } from '../services/party-bulk-item-identity.ts';
+} from '@app/shared-contracts/bulk-owner-action';
+import { bulkOwnerActionItemEvidenceHash } from '@app/shared-contracts/bulk-owner-action-items';
 import { partyBulkItemsForTransaction } from '../services/party-bulk-items.service.ts';
 import type { RunPartyBulkItems } from '../services/party-bulk-items.service.ts';
 import { preparePartySourceDecisions } from '../services/party-client-source-evidence.service.ts';
@@ -108,7 +108,7 @@ const handleOnboardCounterpartyCustomersBulk = Effect.fn('OnboardCounterpartyCus
         }),
     );
     yield* context.recordAuditEvidence(
-      bulkOwnerActionAuditEvidence(answers, partyBulkItemEvidenceHash(answers, evidence)),
+      bulkOwnerActionAuditEvidence(answers, bulkOwnerActionItemEvidenceHash(answers, evidence)),
     );
     return { items: answers };
   },

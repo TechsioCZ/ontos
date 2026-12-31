@@ -30,11 +30,13 @@ export class OwnerGatewayConnectionError extends Schema.TaggedError<OwnerGateway
 type CatalogSelectionReadInput = Parameters<typeof executeSelectionEvidenceWithAuthorization>[0];
 export const CatalogSelectionOperationRequirementSchema = Schema.Literals([
   'commerce.pricing.requirement.define-price-catalog',
+  'commerce.pricing.requirement.define-prices-bulk-catalog',
   'commerce.pricing.requirement.manage-product-prices-bulk-catalog',
 ]);
 export type CatalogSelectionOperationRequirement = typeof CatalogSelectionOperationRequirementSchema.Type;
 export const CurrentMarketOperationRequirementSchema = Schema.Literals([
   'commerce.pricing.requirement.define-price-market',
+  'commerce.pricing.requirement.define-prices-bulk-market',
   'commerce.pricing.requirement.manage-product-prices-bulk-market',
 ]);
 export type CurrentMarketOperationRequirement = typeof CurrentMarketOperationRequirementSchema.Type;

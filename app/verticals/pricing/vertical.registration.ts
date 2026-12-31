@@ -19,6 +19,7 @@ import { currentPricingDecisionRead } from './src/api/current-pricing-decision.r
 import { currentSupportedCurrenciesRead } from './src/api/current-supported-currencies.read.ts';
 import { defineCommercialFeeAction } from './src/actions/define-commercial-fee.action.ts';
 import { definePriceAction } from './src/actions/define-price.action.ts';
+import { definePricesBulkAction } from './src/actions/define-prices-bulk.action.ts';
 import { exactPriceResolutionRead } from './src/api/exact-price-resolution.read.ts';
 import { grantExternalPriceSourceAuthorityAction } from './src/actions/grant-external-price-source-authority.action.ts';
 import { manageCommitmentConfirmationAction } from './src/actions/manage-commitment-confirmation.action.ts';
@@ -53,6 +54,7 @@ export const pricingRegistration = defineVerticalRuntimeRegistration({
     compensateCurrencySupportRecoveryAction,
     defineCommercialFeeAction,
     definePriceAction,
+    definePricesBulkAction,
     grantExternalPriceSourceAuthorityAction,
     manageCommitmentConfirmationAction,
     manageContractualDiscountAction,

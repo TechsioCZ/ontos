@@ -1,19 +1,22 @@
 // The prepared DefinePrice against the migrated schema, as the runtime role under row-level security: what it reads before
 // the company lock in a read-only savepoint, and what it confirms and writes under it in the same transaction.
-import { TrustedPrincipalContextSchema, trustedNow } from '@app/core-runtime';
+import { ActionAuthorizationPreflightDatabaseLive, TrustedPrincipalContextSchema, trustedNow } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
 import { withTrustedClock } from '@app/core-runtime/testing/reads';
+import { BulkOwnerActionItemKeySchema } from '@app/shared-contracts/bulk-owner-action';
 import { NodeCrypto } from '@effect/platform-node';
 import { sql } from 'drizzle-orm';
-import { DateTime, Effect, Layer, Result, Schema } from 'effect';
+import { DateTime, Duration, Effect, Layer, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import { expect, it } from 'effect-rstest';
+import { assert, expect, it } from 'effect-rstest';
 
 import {
   isPreparedFactsChanged,
   readOnlySavepoint,
 } from '../../../../packages/core-runtime/src/actions/prepared-facts-changed.ts';
+import { CoreDatabase } from '../../../../packages/core-runtime/src/db/client.ts';
+import { DatabaseIdentityEnrollmentContext } from '../../../../packages/core-runtime/src/db/database-identities.ts';
 import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
 import { installOperationalScope } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
 import {
@@ -23,9 +26,15 @@ import {
 import type { TestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { DefinePricePayloadSchema } from '../../shared/actions/define-price.ts';
 import { applyPriceDefinition, definePriceServicesOnOwners } from '../../src/actions/define-price.action.ts';
+import {
+  DefinePricesBulkPayloadSchema,
+  definePricesBulkServicesOnOwners,
+  handleDefinePricesBulk,
+} from '../../src/actions/define-prices-bulk.action.ts';
 import { applyManageExternalPriceSourcePolicy } from '../../src/actions/manage-external-price-source-policy.action.ts';
 import { externalPriceSourceAuthorityForScope } from '../../src/persistence/external-price-source-authority-persistence.ts';
 import { ExternalPriceInputBoundaryFactoryLive } from '../../src/services/external-price-input-boundary.service.ts';
+import { PriceItemSavepointsLive } from '../../src/services/price-item-savepoints.service.ts';
 import { agreeingPriceOwners } from '../support/agreeing-price-owners.fixture.ts';
 import { deletePriceSourceRows } from '../support/price-source-rows.ts';
 import { policyTerms, priceKey, sourceAssertionFor } from '../support/standing-price-source-policy.fixture.ts';
@@ -38,6 +47,14 @@ const effectiveFrom = '2026-11-10T00:00:00.000Z';
 const observedAt = '2026-11-20T00:00:00.000Z';
 const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 const encodeCurrencies = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
+
+/** What a Price tells Core beside its rows, which is not what this file is about. */
+const silentCollector = {
+  addDomainEvent: () => Effect.die('A Price publishes no event'),
+  addOutboxMessage: () => Effect.die('A Price publishes no message'),
+  recordAuditEvidence: () => Effect.void,
+  recordDataAccess: () => Effect.void,
+};
 
 const cleanup = Effect.fn('DefinePriceTenantLockPostgres.cleanup')(function* cleanup(
   admin: PricingTestDatabase,
@@ -199,6 +216,102 @@ const world = Effect.gen(function* priceWorld() {
       }).pipe(withTrustedClock(transaction)),
     );
   });
+  /** The Prices of new Variants, as items of a bulk call; `owner` is the Tenant that has all of what they name. */
+  const newPrices = Effect.fn('DefinePriceTenantLockPostgres.newPrices')(function* newPrices(
+    count: number,
+    owner = tenantId,
+  ) {
+    return yield* Effect.forEach(
+      Array.from({ length: count }, (_, index) => index),
+      Effect.fnUntraced(function* newPrice(index) {
+        const key = priceKey({ ...ids, tenantId: owner }, { productId: yield* nextId, variantId: yield* nextId });
+        return {
+          itemKey: BulkOwnerActionItemKeySchema.make(`price-${index}`),
+          payload: yield* Schema.decodeUnknownEffect(DefinePricePayloadSchema)({
+            effectiveFrom,
+            identityKey: key,
+            monetaryAmount: { amount: '199.90', currencyCode: 'CZK' },
+            priceRef: {
+              moduleId: 'commerce.pricing',
+              resourceId: yield* nextId,
+              resourceType: 'commerce.pricing.price',
+              tenantId: owner,
+            },
+            reason: 'Import the ERP Price.',
+            sourceAssertion: sourceAssertionFor(key, { effectiveAt: effectiveFrom, sourceAssertionId: yield* nextId }),
+          }),
+        };
+      }),
+      { concurrency: 1 },
+    );
+  });
+  const savepoints = yield* PriceItemSavepointsLive.pipe(
+    Layer.provide(ActionAuthorizationPreflightDatabaseLive),
+    Layer.provide(Layer.succeed(CoreDatabase, { executor: runtime })),
+    Layer.provide(Layer.succeed(DatabaseIdentityEnrollmentContext, defineDatabaseIdentityEnrollment([]))),
+    Layer.build,
+  );
+  /** One bulk Action transaction, with how long its part under the company lock took. */
+  const defineBulk = Effect.fn('DefinePriceTenantLockPostgres.defineBulk')(function* defineBulk<Failure>(
+    items: Effect.Success<ReturnType<typeof newPrices>>,
+    meanwhile: Effect.Effect<void, Failure, SecureRandom.SecureRandom> = Effect.void,
+  ) {
+    const payload = yield* Schema.decodeUnknownEffect(DefinePricesBulkPayloadSchema)({ items });
+    const actionInvocationId = yield* nextId;
+    const [first] = payload.items;
+    const { assessCommercialContext } = agreeingPriceOwners(
+      first?.payload.identityKey ?? priceKey(ids, { productId: tenantId, variantId: tenantId }),
+      observedAt,
+    );
+    const factory = definePricesBulkServicesOnOwners(
+      { context: { compositionRevision: REVISION, scope }, payload },
+      {
+        assessCatalogSelection: (selection) =>
+          agreeingPriceOwners(
+            {
+              ...priceKey(ids, {
+                productId: selection.productRef.resourceId,
+                variantId: selection.variantRef.resourceId,
+              }),
+              catalogSelection: selection,
+            },
+            observedAt,
+          ).assessCatalogSelection(selection),
+        assessCommercialContext,
+      },
+    );
+    /** The part of the call that runs under the company lock. */
+    const underLock = Effect.fnUntraced(function* underLock(
+      owner: Effect.Success<ReturnType<typeof scoped>>,
+      confirmed: Effect.Success<ReturnType<typeof factory.beforeTenantLock>>,
+    ) {
+      const prepared = yield* confirmed(owner, scope, REVISION).pipe(Effect.result);
+      const moved = Result.isFailure(prepared) && isPreparedFactsChanged(prepared.failure);
+      const services = moved ? yield* factory(owner, scope, REVISION) : yield* Effect.fromResult(prepared);
+      const { items: answers } = yield* handleDefinePricesBulk(payload, {
+        ...silentCollector,
+        actionInvocationId,
+        compositionRevision: REVISION,
+        scope,
+        services,
+      });
+      return { answers, moved };
+    });
+    return yield* runtime
+      .transaction((transaction) =>
+        Effect.gen(function* bulkTransaction() {
+          const owner = yield* scoped(transaction);
+          const confirmed = yield* readOnlySavepoint(
+            transaction,
+            factory.beforeTenantLock({ scope: owner.scope, select: owner.select }, scope, REVISION),
+          );
+          yield* meanwhile.pipe(Effect.orDie);
+          const [held, ended] = yield* Effect.timed(underLock(owner, confirmed));
+          return { ...ended, heldMs: Duration.toMillis(held) };
+        }).pipe(withTrustedClock(transaction)),
+      )
+      .pipe(Effect.provideContext(savepoints));
+  });
   const storedPrices = admin
     .execute<{ readonly count: number }>(
       sql`select count(*)::integer as count from pricing.prices where tenant_id = ${tenantId}::uuid`,
@@ -209,7 +322,7 @@ const world = Effect.gen(function* priceWorld() {
   const withdrawPolicy = admin
     .execute(sql`delete from pricing.external_price_source_policies where tenant_id = ${tenantId}::uuid`)
     .pipe(Effect.asVoid);
-  return { define, storedPrices, supportCurrencies, withdrawPolicy };
+  return { define, defineBulk, newPrices, storedPrices, supportCurrencies, withdrawPolicy };
 });
 
 it.layer(Layer.merge(NodeCrypto.layer, ExternalPriceInputBoundaryFactoryLive), { excludeTestServices: true })(
@@ -255,6 +368,64 @@ it.layer(Layer.merge(NodeCrypto.layer, ExternalPriceInputBoundaryFactoryLive), {
             moved: false,
             outcome: { outcome: 'PRICE_SOURCE_ASSERTION_UNRESOLVED_HELD', reason: 'SOURCE_AUTHORITY_UNRESOLVED' },
           });
+          expect(yield* storedPrices).toBe(0);
+        }),
+      ),
+    );
+
+    suite.effect('one call writes its Prices once and holds the company for less than a second', () =>
+      Effect.scoped(
+        Effect.gen(function* bulkPrices() {
+          const { defineBulk, newPrices, storedPrices } = yield* world;
+          const eight = yield* newPrices(8);
+          const created = yield* defineBulk(eight);
+          expect(created.moved).toBe(false);
+          expect(created.answers).toMatchObject(
+            eight.map(({ itemKey }) => ({ itemKey, outcome: 'COMPLETED', result: { change: 'CREATED' } })),
+          );
+          expect(yield* storedPrices).toBe(8);
+          const sixteen = yield* defineBulk(yield* newPrices(16));
+          expect(yield* storedPrices).toBe(24);
+          yield* Effect.logInfo('Time a bulk Price call holds the company', {
+            eightMs: created.heldMs,
+            sixteenMs: sixteen.heldMs,
+          });
+          expect(created.heldMs).toBeLessThan(1000);
+          // The same Prices in another call: the owner knows each and writes none again.
+          const again = yield* defineBulk(eight);
+          expect(again.answers).toMatchObject(eight.map(() => ({ result: { change: 'REUSED' } })));
+          expect(yield* storedPrices).toBe(24);
+        }),
+      ),
+    );
+
+    suite.effect('a Price of another Tenant is refused alone', () =>
+      Effect.scoped(
+        Effect.gen(function* partialBulk() {
+          const { defineBulk, newPrices, storedPrices } = yield* world;
+          const [first, last] = yield* newPrices(2);
+          const [foreign] = yield* newPrices(1, yield* nextId);
+          assert.isDefined(first);
+          assert.isDefined(last);
+          assert.isDefined(foreign);
+          const itemKey = BulkOwnerActionItemKeySchema.make('price-of-another-tenant');
+          const { answers } = yield* defineBulk([first, { ...foreign, itemKey }, last]);
+          expect(answers.map(({ outcome }) => outcome)).toEqual(['COMPLETED', 'REFUSED', 'COMPLETED']);
+          expect(yield* storedPrices).toBe(2);
+        }),
+      ),
+    );
+
+    suite.effect('a bulk call meets a schedule and an authority that ended meanwhile as a single one does', () =>
+      Effect.scoped(
+        Effect.gen(function* movedBulk() {
+          const { defineBulk, newPrices, storedPrices, supportCurrencies, withdrawPolicy } = yield* world;
+          const held = { outcome: 'COMPLETED', result: { outcome: 'PRICE_SOURCE_ASSERTION_UNRESOLVED_HELD' } };
+          const moved = yield* defineBulk(yield* newPrices(2), supportCurrencies(2, ['EUR']));
+          expect(moved).toMatchObject({ answers: [held, held], moved: true });
+          yield* supportCurrencies(3, ['CZK']);
+          const ended = yield* defineBulk(yield* newPrices(2), withdrawPolicy);
+          expect(ended).toMatchObject({ answers: [held, held], moved: false });
           expect(yield* storedPrices).toBe(0);
         }),
       ),

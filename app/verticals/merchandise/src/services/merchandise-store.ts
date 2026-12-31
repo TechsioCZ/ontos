@@ -2462,6 +2462,42 @@ export const encodeChange = Effect.fn('MerchandiseStore.encodeChange')(function*
 export type EncodedChange = Effect.Success<ReturnType<typeof encodeChange>>;
 
 /**
+ * {@link encodeChange} for one more step of a change whose earlier steps are encoded: only the products this step
+ * touched are encoded. Rows keep the order of the steps that touched them last, never that of the stored products: a
+ * SKU is unique row by row, so the product that gave one up is written before the product that took it.
+ */
+export const encodeNextChange = Effect.fn('MerchandiseStore.encodeNextChange')(function* encodeNextChange(
+  scope: StoreScope,
+  working: WorkingSet,
+  previous: { readonly encoded?: EncodedChange; readonly state: MerchandiseState },
+  after: MerchandiseState,
+  rates: SellableVatRates,
+  held: HeldRates,
+) {
+  const changes = yield* stockChangesOf(working, after);
+  const { changedProducts, newMovements, stockAfter } = changes;
+  const known = previous.encoded;
+  const addedMovements = newMovements.slice(known?.movementRows.length ?? 0);
+  const touched = new Set<string>([
+    ...changedEntities(previous.state.products, after.products).map(({ id }) => id),
+    ...addedMovements.map(({ productId }) => productId),
+  ]);
+  const added = yield* query(
+    Effect.forEach(
+      changedProducts.filter(({ id }) => touched.has(id)),
+      (product) => productRowsOf(scope, product, stockAfter(product.id), rates, held),
+      { concurrency: 1 },
+    ),
+    'Changed products do not encode',
+  );
+  return {
+    changes,
+    movementRows: [...(known?.movementRows ?? []), ...addedMovements.map((movement) => movementRowOf(scope, movement))],
+    rewritten: [...(known?.rewritten ?? []).filter(({ row }) => !touched.has(row.id)), ...added],
+  } satisfies EncodedChange;
+});
+
+/**
  * Writes exactly what changed between the working set and the command's result: new movements, rewritten
  * products (row + variants + tiers) or only their stock columns, changed orders and categories, the AI slice, and
  * the head revision (by `advance`, the changed rows of an import, else by one). Reducers keep unchanged entities by

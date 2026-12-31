@@ -1,37 +1,14 @@
-import { TrustedPrincipalContextSchema, defineDatabaseIdentityEnrollment } from '@app/core-runtime';
-import type { ActionRegistration, DomainEventContractMap } from '@app/core-runtime';
+import { defineDatabaseIdentityEnrollment } from '@app/core-runtime';
 import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/product';
 import { ProductCategoryRefSchema } from '@app/catalog-selection-contracts/resources/product-category';
 import { VariantRefSchema } from '@app/catalog-selection-contracts/resources/variant';
-import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { NodeCrypto } from '@effect/platform-node';
 import { and, eq, sql } from 'drizzle-orm';
 import { Layer, Effect, Option, Result, Schema } from 'effect';
-import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 import { randomUUID } from 'node:crypto';
 
-import { sealSelectedWorkloadDecision } from '../../../../packages/core-runtime/src/access/enforcement/workload-admission.ts';
-import { makeActionRepository } from '../../../../packages/core-runtime/src/actions/repository.ts';
-import { makeActionRuntime } from '../../../../packages/core-runtime/src/actions/runtime.ts';
 import { installOperationalScope } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
-import {
-  coreRelations,
-  principalAuthBindings,
-  principals,
-  tenants,
-} from '../../../../packages/core-runtime/src/db/schema.ts';
-import type { BoundAccessGate } from '../../../../packages/core-runtime/src/operations/access-gate.ts';
-import { makeScriptedBoundAccessGate } from '../../../../packages/core-runtime/src/testing/access-gate.ts';
-import { testOperationalScopeResolver } from '../../../../packages/core-runtime/tests/fixtures/operational-scope.ts';
-import {
-  allowTenantPermissions,
-  openActionRuntimeOptions,
-} from '../../../../packages/core-runtime/tests/support/action-runtime-options.ts';
-import {
-  makeTestDatabaseFromClient,
-  testDatabaseClients,
-} from '../../../../packages/core-runtime/tests/support/database.ts';
 import { confirmGtinAction } from '../../src/actions/confirm-gtin.action.ts';
 import { confirmVariantCombinationAction } from '../../src/actions/confirm-variant-combination.action.ts';
 import { correctProductAction } from '../../src/actions/correct-product.action.ts';
@@ -55,16 +32,13 @@ import { setProductUnitTargetDivisibilityAction } from '../../src/actions/set-pr
 import { setVariantLocalizedFactsAction } from '../../src/actions/set-variant-localized-facts.action.ts';
 import { updateProductAction } from '../../src/actions/update-product.action.ts';
 import {
-  catalogRelations,
   catalogSourceFactHeads,
   productCategories,
   productLocalizedFacts,
   products,
 } from '../../src/database/schema.ts';
-import { CartOpenSelectionPopulationService } from '../../shared/domain/cart-open-selection-population-service.ts';
 import { productImportStateReadsForScope } from '../../src/persistence/product-import-state-reads.ts';
-import { catalogRegistration } from '../../vertical.registration.ts';
-import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
+import { importWorkload } from '../support/import-workload.fixture.ts';
 import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const reason = 'ERP product import';
@@ -78,110 +52,6 @@ const refused = <Value, Failure, Requirements>(effect: Effect.Effect<Value, Fail
  * against the real tables: a held draft is taken to ACTIVE with the revisions the import state returns and without
  * `sourceProduct`, retired records come back, and stale or impossible statements change nothing.
  */
-/** The Action runtime of the import workload on a Tenant of its own, against the real tables. */
-const importWorkload = Effect.fnUntraced(function* importWorkload() {
-  const tenantId = randomUUID();
-  const principalId = randomUUID();
-  const { admin: adminClient, runtime: runtimeClient } = yield* testDatabaseClients;
-  const admin = yield* makeTestDatabaseFromClient(adminClient, catalogRelations);
-  const core = yield* makeTestDatabaseFromClient(adminClient, coreRelations);
-  const executor = yield* makeTestDatabaseFromClient(runtimeClient, coreRelations);
-  yield* core
-    .insert(tenants)
-    .values({ defaultLocale: 'cs', name: 'Import', slug: `import-${tenantId}`, status: 'active', tenantId });
-  const enroll = Effect.fnUntraced(function* enrollPrincipal(displayName: string, enrolledId: string) {
-    yield* core
-      .insert(principals)
-      .values({ displayName, kind: 'integration', principalId: enrolledId, status: 'active', tenantId });
-    const authBindingId = randomUUID();
-    yield* core.insert(principalAuthBindings).values({
-      authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-      principalAuthBindingId: authBindingId,
-      principalId: enrolledId,
-      provider: 'better_auth',
-      providerSubjectId: authBindingId,
-      status: 'active',
-      subjectType: 'api_key',
-      tenantId,
-    });
-    return yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
-      authBindingId,
-      authContextRef: `better-auth-api-key:${enrolledId}`,
-      authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-      authMethod: 'api_key',
-      principalId: enrolledId,
-      tenantId,
-    });
-  });
-  // The integration principal. Its workload branch is what the gate below seals on each decision.
-  const principal = yield* enroll('Symmy', principalId);
-  const scripted = makeScriptedBoundAccessGate('allowed').bound;
-  // The live gate seals the Action's registered import workload on an allowed decision.
-  const accessDecision: BoundAccessGate = {
-    ...scripted,
-    decide: (input, transaction, operationAt) =>
-      scripted
-        .decide(input, transaction, operationAt)
-        .pipe(
-          Effect.map((answer) =>
-            sealSelectedWorkloadDecision(answer, { carrier: input.carrier, scope: input.scope }, [
-              'commerce.catalog.symmy-product-import',
-              'commerce.catalog.symmy-variant-localized-facts',
-            ]),
-          ),
-        ),
-  };
-  const runtime = makeActionRuntime(
-    { executor },
-    makeActionRepository(yield* SecureRandom.SecureRandom),
-    { checkActionPermission: () => Effect.succeed('allowed' as const) },
-    testOperationalScopeResolver,
-    {
-      ...openActionRuntimeOptions,
-      accessDecision,
-      contextAccess: allowTenantPermissions,
-      // The scripted gate has no authority rows to pin.
-      lockAccessExecutionFence: () => Effect.void,
-      ownerRegistration: catalogRegistration,
-    },
-  );
-  const run = <
-    Payload extends Schema.ConstraintDecoder<unknown>,
-    Value extends Schema.ConstraintDecoder<unknown>,
-    DomainError extends Schema.ConstraintDecoder<{ readonly _tag: string }>,
-    Events extends DomainEventContractMap,
-    Owner extends string,
-    Services,
-    Requirements,
-  >(
-    registration: ActionRegistration<Payload, Value, DomainError, Events, Owner, Services, Requirements>,
-    payload: typeof Schema.Json.Type,
-    actor = principal,
-  ) =>
-    runtime
-      .runAction({
-        payload,
-        principal: actor,
-        registration,
-        transport: { correlationId: randomUUID(), idempotencyKey: randomUUID() },
-      })
-      .pipe(
-        withUnrecordedStaffWrites,
-        // What the deployment's Cart bridge attests: no open selection holds any of these Variants.
-        Effect.provideService(CartOpenSelectionPopulationService, {
-          read: () =>
-            Effect.succeed({
-              complete: true as const,
-              observedAt: '2026-01-01T00:00:00.000Z',
-              revisionToken: 'cart:none',
-              selections: [],
-              tenantId,
-            }),
-        }),
-      );
-  return { admin, enroll, executor, principal, run, tenantId };
-});
-
 /** What the import reads of a Product before each write it fences. */
 const importStateReader = (
   { executor, principal }: Pick<Effect.Success<ReturnType<typeof importWorkload>>, 'executor' | 'principal'>,
@@ -618,7 +488,7 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
             run(
               setProductLocalizedFactsAction,
               { evidenceRefs, expectedRevision, facts: { name }, locale: 'cs-CZ', productRef, reason },
-              actor,
+              { actor },
             );
           const held = productTextOf(workload, productRef.resourceId);
 
@@ -680,7 +550,7 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
             run(
               setVariantLocalizedFactsAction,
               { evidenceRefs, expectedRevision, facts: { name }, locale: 'cs-CZ', productRef, reason, variantRef },
-              actor,
+              { actor },
             );
           expect(yield* variantText('Red', current(10, variantSource))).toEqual({ changed: true, revision: 1 });
           expect(yield* variantText('Blue', current(20, variantSource))).toEqual({ changed: true, revision: 2 });
@@ -694,7 +564,7 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
             run(
               updateProductAction,
               { expectedRevision: current(order), productRef, reason, targetLifecycle },
-              actor,
+              { actor },
             ).pipe(
               Effect.map(({ changed, product: { lifecycle: state, revision } }) => ({ changed, revision, state })),
             );
@@ -714,7 +584,7 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
               productRef,
               reason,
             },
-            staff,
+            { actor: staff },
           );
           expect(yield* refused(lifecycle('RETIRED', 20, foreign))).toBe(true);
           expect(yield* lifecycle('RETIRED', 20)).toEqual({ changed: true, revision: 3, state: 'RETIRED' });

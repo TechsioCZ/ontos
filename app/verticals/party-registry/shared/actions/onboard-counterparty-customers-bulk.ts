@@ -4,7 +4,7 @@ import {
   BULK_OWNER_ACTION_ITEM_LIMIT,
   BulkOwnerActionItemKeySchema,
   BulkOwnerActionUnavailableSchema,
-} from '../domain/bulk-owner-action.ts';
+} from '@app/shared-contracts/bulk-owner-action';
 import {
   CounterpartyEvidenceInsufficient,
   CounterpartyNotFound,

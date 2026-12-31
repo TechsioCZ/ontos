@@ -92,6 +92,7 @@ export type PricingWholeEvaluationRequirements =
 
 type CatalogRequirement =
   | 'commerce.pricing.requirement.define-price-catalog'
+  | 'commerce.pricing.requirement.define-prices-bulk-catalog'
   | 'commerce.pricing.requirement.manage-product-prices-bulk-catalog'
   | 'commerce.pricing.requirement.define-commercial-fee-catalog'
   | 'commerce.pricing.requirement.revise-commercial-fee-catalog'
@@ -116,6 +117,7 @@ export const requirePricingCatalogOperation = (key: CatalogRequirement) =>
 export const requirePricingCommercialContextOperation = (
   key:
     | 'commerce.pricing.requirement.define-price-market'
+    | 'commerce.pricing.requirement.define-prices-bulk-market'
     | 'commerce.pricing.requirement.manage-product-prices-bulk-market',
 ) =>
   requireModuleOperation(key).pipe(

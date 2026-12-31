@@ -1,17 +1,36 @@
 // What defining a Price costs while it holds the company, and what it decides there. Real Drizzle SQL against a scripted
 // connection; the PostgreSQL suites prove the routines themselves.
-import { TrustedClock, TrustedPrincipalContextSchema, defineDatabaseIdentityEnrollment } from '@app/core-runtime';
+import {
+  ActionAuthorizationPreflightDatabaseLive,
+  TrustedClock,
+  TrustedPrincipalContextSchema,
+  defineDatabaseIdentityEnrollment,
+  getActionAccessAmountResolver,
+} from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
+import { BulkOwnerActionItemKeySchema } from '@app/shared-contracts/bulk-owner-action';
 import { NodeCrypto } from '@effect/platform-node';
 import { DateTime, Effect, Layer, Option, Result, Schema } from 'effect';
+import { SqlError, UnknownError } from 'effect/sql/SqlError';
 import { expect, it } from 'effect-rstest';
 
+import { CoreDatabase } from '../../../../packages/core-runtime/src/db/client.ts';
+import { DatabaseIdentityEnrollmentContext } from '../../../../packages/core-runtime/src/db/database-identities.ts';
 import { makeTestDatabase } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { DefinePricePayloadSchema } from '../../shared/actions/define-price.ts';
 import { applyPriceDefinition, definePriceServicesOnOwners } from '../../src/actions/define-price.action.ts';
 import type { DefinePriceTrustedContext } from '../../src/actions/define-price.action.ts';
+import {
+  DefinePricesBulkPayloadSchema,
+  definePricesBulkAction,
+  definePricesBulkServicesOnOwners,
+  handleDefinePricesBulk,
+} from '../../src/actions/define-prices-bulk.action.ts';
 import { ExternalPriceInputBoundaryFactoryLive } from '../../src/services/external-price-input-boundary.service.ts';
+import type { DefinePricesBulkServices } from '../../src/actions/define-prices-bulk.action.ts';
+import { PricePersistenceUnavailable } from '../../src/services/price-persistence.service.ts';
+import { PriceItemSavepointsLive } from '../../src/services/price-item-savepoints.service.ts';
 import { agreeingPriceOwners } from '../support/agreeing-price-owners.fixture.ts';
 import {
   policyTerms,
@@ -58,8 +77,17 @@ const owners = agreeingPriceOwners(key, observedAt);
 interface World {
   authority: 'ENDED' | 'IN_FORCE';
   currencies: readonly string[];
+  /** The Prices the store fails to write. */
+  failing: ReadonlySet<string>;
   scheduleRevisionId: string;
 }
+
+const inForce = (): World => ({
+  authority: 'IN_FORCE',
+  currencies: ['CZK'],
+  failing: new Set(),
+  scheduleRevisionId: id(20),
+});
 
 const support = (currencies: readonly string[]) => {
   const current = {
@@ -170,6 +198,52 @@ const ROUTINES = [
   'define_price_v3',
 ] as const;
 
+const decodeQuestions = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(Schema.Json)));
+/** The questions a statement asks as one JSON list, one answer row each. */
+const questionsOf = (params: readonly unknown[]) =>
+  params.flatMap((param) => Option.toArray(decodeQuestions(param))).flat();
+
+/** Pricing's tables as `current` has them. Every statement but the transaction's own ends up in `statements`. */
+const scriptedPricing = (current: World, statements: string[], authorityQuestions: string[]) =>
+  makeTestDatabase((statement, params) => {
+    if (/^(?:BEGIN|COMMIT|ROLLBACK$)/u.test(statement)) {
+      return Effect.succeed([]);
+    }
+    if (statement.startsWith('select current_user') || statement.includes('set_config')) {
+      return Effect.succeed([{ legal_entity_id: legalEntityId, role: 'ontos_runtime', tenant_id: tenantId }]);
+    }
+    const routine = ROUTINES.find((name) => statement.includes(name)) ?? statement;
+    return Effect.suspend((): Effect.Effect<readonly object[], SqlError> => {
+      statements.push(routine);
+      if (/savepoint/iu.test(routine)) {
+        return Effect.succeed([]);
+      }
+      if (routine === 'read_tenant_currency_support_v1') {
+        return Effect.succeed(questionsOf(params).map(() => [current.scheduleRevisionId, support(current.currencies)]));
+      }
+      if (routine === 'assess_external_price_source_authority_v1') {
+        authorityQuestions.push(encodeJson(params));
+        if (!statement.includes('currency_support_schedule_heads')) {
+          return Effect.succeed([{ payload: authorityAnswer(current) }]);
+        }
+        return Effect.succeed(
+          params.includes(current.scheduleRevisionId) ? questionsOf(params).map(() => [authorityAnswer(current)]) : [],
+        );
+      }
+      if (routine === 'catalog_page_currency_proof_v1') {
+        return Effect.succeed([currencyProof(current.currencies)]);
+      }
+      const command = decodeDefineParameters(params)[2].value;
+      const priceRef = encodeJson(command.priceRef);
+      return [...current.failing].some((priceId) => priceRef.includes(priceId))
+        ? Effect.fail(
+            new SqlError({ reason: new UnknownError({ cause: new Error('the Price could not be written') }) }),
+          )
+        : Effect.succeed([{ payload: createdFrom(command) }]);
+    });
+  });
+const atDatabaseTime = Effect.provideService(TrustedClock, Effect.succeed(DateTime.makeUnsafe(databaseNow)));
+
 /**
  * One attempt as Core runs it: the preparation, then the services and the handler's own work under the lock.
  * `meanwhile` commits between the two. Without `prepared` the same services do everything under the lock.
@@ -178,36 +252,13 @@ const attempt = Effect.fn('DefinePriceTenantLockTest.attempt')(function* attempt
   readonly meanwhile?: (world: World) => void;
   readonly payload?: typeof payload;
   readonly prepared: boolean;
+  readonly trustedAt?: string;
 }) {
   const requested = options.payload ?? payload;
-  const current: World = { authority: 'IN_FORCE', currencies: ['CZK'], scheduleRevisionId: id(20) };
+  const current = inForce();
   const statements: string[] = [];
   const authorityQuestions: string[] = [];
-  const database = yield* makeTestDatabase((statement, params) => {
-    if (/^(?:BEGIN|COMMIT|ROLLBACK)/u.test(statement)) {
-      return Effect.succeed([]);
-    }
-    if (statement.startsWith('select current_user') || statement.includes('set_config')) {
-      return Effect.succeed([{ legal_entity_id: legalEntityId, role: 'ontos_runtime', tenant_id: tenantId }]);
-    }
-    const routine = ROUTINES.find((name) => statement.includes(name)) ?? statement;
-    return Effect.sync((): readonly object[] => {
-      statements.push(routine);
-      if (routine === 'read_tenant_currency_support_v1') {
-        return [[current.scheduleRevisionId, support(current.currencies)]];
-      }
-      if (routine === 'assess_external_price_source_authority_v1') {
-        authorityQuestions.push(encodeJson(params));
-        if (!statement.includes('currency_support_schedule_heads')) {
-          return [{ payload: authorityAnswer(current) }];
-        }
-        return params.includes(current.scheduleRevisionId) ? [[authorityAnswer(current)]] : [];
-      }
-      return routine === 'catalog_page_currency_proof_v1'
-        ? [currencyProof(current.currencies)]
-        : [{ payload: createdFrom(decodeDefineParameters(params)[2].value) }];
-    });
-  });
+  const database = yield* scriptedPricing(current, statements, authorityQuestions);
   const factory = definePriceServicesOnOwners(
     { context: { compositionRevision: revision, scope }, payload: requested },
     owners,
@@ -218,7 +269,7 @@ const attempt = Effect.fn('DefinePriceTenantLockTest.attempt')(function* attempt
     legalEntityId,
     requestCorrelationId: scope.correlationId,
     tenantId,
-    trustedOperationAt: DateTime.toDateUtc(DateTime.makeUnsafe(observedAt)),
+    trustedOperationAt: DateTime.toDateUtc(DateTime.makeUnsafe(options.trustedAt ?? observedAt)),
   };
   return yield* database.transaction((raw) =>
     Effect.gen(function* invocation() {
@@ -233,9 +284,97 @@ const attempt = Effect.fn('DefinePriceTenantLockTest.attempt')(function* attempt
         Effect.result,
       );
       return { authorityQuestions, before, outcome, under: statements };
-    }).pipe(Effect.provideService(TrustedClock, Effect.succeed(DateTime.makeUnsafe(databaseNow)))),
+    }).pipe(atDatabaseTime),
   );
 });
+
+type Item = (typeof DefinePricesBulkPayloadSchema.Type)['items'][number];
+/** The Price of one Variant, under an id of its own. */
+const item = (index: number, overrides: { readonly amount?: string; readonly company?: string } = {}) => {
+  const { amount = '199.90', company = legalEntityId } = overrides;
+  const identityKey = priceKey(
+    { ...world, legalEntityId: company },
+    { productId: id(100 + index), variantId: id(200 + index) },
+  );
+  const asserted = sourceAssertionFor(identityKey, { effectiveAt: effectiveFrom, sourceAssertionId: id(300 + index) });
+  const monetaryAmount = { amount, currencyCode: identityKey.currencyCode };
+  return {
+    itemKey: BulkOwnerActionItemKeySchema.make(`price-${index}`),
+    payload: Schema.decodeSync(DefinePricePayloadSchema)({
+      ...payload,
+      identityKey,
+      monetaryAmount,
+      priceRef: { ...payload.priceRef, resourceId: id(400 + index) },
+      sourceAssertion: { ...asserted, originalAssertion: { ...asserted.originalAssertion, monetaryAmount } },
+    }),
+  };
+};
+const items = (count: number): readonly Item[] => Array.from({ length: count }, (_, index) => item(index));
+
+type AuditEvidence = Readonly<Record<string, Schema.Json>>;
+/** What the bulk handler is run with; `evidence` receives its audit record. */
+const bulkContext = (services: DefinePricesBulkServices, evidence: AuditEvidence[]) => ({
+  actionInvocationId: id(16),
+  addDomainEvent: () => Effect.die('A Price publishes no event'),
+  addOutboxMessage: () => Effect.die('A Price publishes no message'),
+  compositionRevision: revision,
+  recordAuditEvidence: (recorded: AuditEvidence) =>
+    Effect.sync(() => {
+      evidence.push(recorded);
+    }),
+  recordDataAccess: () => Effect.void,
+  scope,
+  services,
+});
+
+/** One bulk attempt as Core runs it, with the statements of its preparation and of the time it holds the company. */
+const attemptBulk = Effect.fn('DefinePriceTenantLockTest.attemptBulk')(function* attemptBulk(
+  prices: readonly Item[],
+  meanwhile: (world: World) => void = () => {},
+) {
+  const requested = yield* Schema.decodeUnknownEffect(DefinePricesBulkPayloadSchema)({ items: prices });
+  const current = inForce();
+  const statements: string[] = [];
+  const authorityQuestions: string[] = [];
+  const evidence: AuditEvidence[] = [];
+  const database = yield* scriptedPricing(current, statements, authorityQuestions);
+  const factory = definePricesBulkServicesOnOwners(
+    { context: { compositionRevision: revision, scope }, payload: requested },
+    {
+      assessCatalogSelection: (selection) =>
+        agreeingPriceOwners({ ...key, catalogSelection: selection }, observedAt).assessCatalogSelection(selection),
+      assessCommercialContext: owners.assessCommercialContext,
+    },
+  );
+  const savepoints = yield* PriceItemSavepointsLive.pipe(
+    Layer.provide(ActionAuthorizationPreflightDatabaseLive),
+    Layer.provide(Layer.succeed(CoreDatabase, { executor: database })),
+    Layer.provide(Layer.succeed(DatabaseIdentityEnrollmentContext, defineDatabaseIdentityEnrollment([]))),
+    Layer.build,
+  );
+  return yield* database
+    .transaction((raw) =>
+      Effect.gen(function* invocation() {
+        const transaction = yield* installOperationalScope(raw, scope, defineDatabaseIdentityEnrollment([]));
+        const locked = yield* factory.beforeTenantLock(
+          { scope: transaction.scope, select: transaction.select },
+          scope,
+          revision,
+        );
+        const before = statements.splice(0);
+        meanwhile(current);
+        const outcome = yield* locked(transaction, scope, revision).pipe(
+          Effect.flatMap((services) => handleDefinePricesBulk(requested, bulkContext(services, evidence))),
+          Effect.result,
+        );
+        return { authorityQuestions, before, evidence, outcome, under: statements };
+      }).pipe(atDatabaseTime),
+    )
+    .pipe(Effect.provideContext(savepoints));
+}, Effect.scoped);
+const isSavepoint = (statement: string) => /savepoint/iu.test(statement);
+const outcomesOf = ({ outcome }: Effect.Success<ReturnType<typeof attemptBulk>>) =>
+  Result.getOrThrow(outcome).items.map((answer) => answer.outcome);
 
 const layers = Layer.merge(NodeCrypto.layer, ExternalPriceInputBoundaryFactoryLive);
 
@@ -315,4 +454,115 @@ it.layer(layers, { excludeTestServices: true })('defining a Price under the comp
       }
     }),
   );
+});
+
+it.layer(layers, { excludeTestServices: true })('defining several Prices under the company lock', (suite) => {
+  suite.effect('confirms and decides all of them in one statement and then writes each once', () =>
+    Effect.gen(function* oneDecision() {
+      for (const count of [1, 8, 16]) {
+        const bulk = yield* attemptBulk(items(count));
+        expect(outcomesOf(bulk)).toEqual(Array.from({ length: count }, () => 'COMPLETED'));
+        expect(bulk.before).toEqual(['read_tenant_currency_support_v1']);
+        // Two statements a Price when each is sent alone; here one for all of them and one a Price.
+        expect(bulk.under.filter((statement) => !isSavepoint(statement))).toEqual([
+          'assess_external_price_source_authority_v1',
+          ...Array.from({ length: count }, () => 'define_price_v3'),
+        ]);
+        // One savepoint of the whole, opened and released, and one a Price.
+        expect(bulk.under.filter(isSavepoint)).toHaveLength(count + 2);
+        expect(bulk.authorityQuestions[0]).toContain(databaseNow);
+      }
+    }),
+  );
+
+  suite.effect('answers a Price as the single command does', () =>
+    Effect.gen(function* sameAnswer() {
+      const [only] = items(1);
+      const single = yield* attempt({
+        payload: only?.payload ?? payload,
+        prepared: true,
+        trustedAt: databaseNow,
+      });
+      const bulk = yield* attemptBulk(items(1));
+      const [answer] = Result.getOrThrow(bulk.outcome).items;
+      expect(answer).toEqual({
+        itemKey: 'price-0',
+        outcome: 'COMPLETED',
+        result: Result.getOrThrow(single.outcome),
+      });
+    }),
+  );
+
+  suite.effect('says so before it writes anything when the currency schedule moved before the lock', () =>
+    Effect.gen(function* movedSchedule() {
+      const { outcome, under } = yield* attemptBulk(items(3), (current) => {
+        current.currencies = ['EUR'];
+        current.scheduleRevisionId = id(21);
+      });
+      expect(Option.getOrThrow(Result.getFailure(outcome))).toMatchObject({
+        reason: 'What the Action prepared changed before it held the Tenant lock',
+      });
+      expect(under).toEqual(['assess_external_price_source_authority_v1']);
+    }),
+  );
+
+  suite.effect('decides every source authority under the lock: one that ended meanwhile admits no Price', () =>
+    Effect.gen(function* endedAuthority() {
+      const { outcome, under } = yield* attemptBulk(items(2), (current) => {
+        current.authority = 'ENDED';
+      });
+      expect(Result.getOrThrow(outcome).items).toMatchObject(
+        [0, 1].map((index) => ({
+          itemKey: `price-${index}`,
+          outcome: 'COMPLETED',
+          result: { outcome: 'PRICE_SOURCE_ASSERTION_UNRESOLVED_HELD', reason: 'SOURCE_AUTHORITY_UNRESOLVED' },
+        })),
+      );
+      expect(under).not.toContain('define_price_v3');
+    }),
+  );
+
+  suite.effect('ends each Price on its own: refused, rolled back and written side by side', () =>
+    Effect.gen(function* partialResult() {
+      const bulk = yield* attemptBulk([item(0), item(1, { company: id(99) }), item(2), item(3)], (current) => {
+        current.failing = new Set([id(402)]);
+      });
+      expect(outcomesOf(bulk)).toEqual(['COMPLETED', 'REFUSED', 'UNAVAILABLE', 'COMPLETED']);
+      expect(bulk.under.filter((statement) => statement === 'rollback to savepoint price_bulk_item')).toHaveLength(2);
+      expect(bulk.under.filter((statement) => statement === 'define_price_v3')).toHaveLength(3);
+      // Another company's Price is not even asked about.
+      expect(bulk.authorityQuestions).toHaveLength(1);
+      expect(bulk.authorityQuestions[0]).not.toContain(id(99));
+      expect(bulk.evidence).toEqual([
+        expect.objectContaining({ completed: 2, itemCount: 4, refused: 1, unavailable: 1 }),
+      ]);
+    }),
+  );
+
+  suite.effect('fails as a whole when no Price was settled, so that the call may be sent again', () =>
+    Effect.gen(function* nothingSettled() {
+      const { evidence, outcome } = yield* attemptBulk(items(2), (current) => {
+        current.failing = new Set([id(400), id(401)]);
+      });
+      expect(Schema.is(PricePersistenceUnavailable)(Option.getOrThrow(Result.getFailure(outcome)))).toBe(true);
+      expect(evidence).toEqual([]);
+    }),
+  );
+});
+
+it('takes the Prices of one currency and is authorized by the highest of them', () => {
+  const decode = Schema.decodeUnknownOption(DefinePricesBulkPayloadSchema);
+  const euro = item(1);
+  const { payload: euroPayload } = euro;
+  const inEuro = {
+    ...euro,
+    payload: { ...euroPayload, monetaryAmount: { ...euroPayload.monetaryAmount, currencyCode: 'EUR' } },
+  };
+  expect(Option.isNone(decode({ items: [item(0), inEuro] }))).toBe(true);
+  expect(Option.isNone(decode({ items: items(17) }))).toBe(true);
+  expect(Option.isNone(decode({ items: [item(0), item(0)] }))).toBe(true);
+  const accepted = Option.getOrThrow(
+    decode({ items: [item(0, { amount: '20.00' }), item(1, { amount: '900.00' }), item(2, { amount: '3.00' })] }),
+  );
+  expect(getActionAccessAmountResolver(definePricesBulkAction)?.(accepted, scope)).toMatchObject({ minor: 90_000 });
 });

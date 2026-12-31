@@ -1,11 +1,11 @@
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { Array as EffectArray, Effect, Result, Schema } from 'effect';
 
-import type { BulkOwnerActionAnswer } from '../../shared/domain/bulk-owner-action.ts';
+import type { BulkOwnerActionAnswer, BulkOwnerActionItemKey } from '@app/shared-contracts/bulk-owner-action';
 import { CounterpartyPersistenceUnavailable } from '../../shared/domain/counterparty-errors.ts';
 import { PartyPersistenceUnavailable } from '../../shared/domain/identity-contracts.ts';
 import type { PartyPersistenceUnavailableError } from '../../shared/domain/identity-contracts.ts';
-import { partyBulkItemInvocationId } from './party-bulk-item-identity.ts';
+import { bulkOwnerActionItemInvocationId } from '@app/shared-contracts/bulk-owner-action-items';
 import { withPreparedPartySourceDecisions } from './party-client-source-evidence.service.ts';
 import type { PreparedPartySourceDecisions } from './party-client-source-evidence.service.ts';
 import { withPartyBulkItem } from './party-client-source-privacy.service.ts';
@@ -23,7 +23,7 @@ export interface PartyBulkItemInput<Payload> {
 
 interface PartyBulkItemsInput<Payload, RefusalSchema extends Schema.Constraint> {
   readonly actionInvocationId: string;
-  readonly items: readonly { readonly itemKey: string; readonly payload: Payload }[];
+  readonly items: readonly { readonly itemKey: BulkOwnerActionItemKey; readonly payload: Payload }[];
   /** The failures that are the single command's final answers. */
   readonly refusals: RefusalSchema;
 }
@@ -43,7 +43,7 @@ const answerItem = Effect.fn('PartyBulkItems.answer')(function* answerItem<
   Failure,
   RefusalSchema extends Schema.Constraint,
 >(
-  itemKey: string,
+  itemKey: BulkOwnerActionItemKey,
   end: Result.Result<Value, Failure>,
   refusals: RefusalSchema,
 ): Effect.fn.Return<BulkOwnerActionAnswer<Value, RefusalSchema['Type']>, Failure> {
@@ -89,7 +89,7 @@ export const partyBulkItemsForTransaction = (
         const ended = yield* savepoints
           .attemptEach(input.items, ({ itemKey, payload }) =>
             attempt({
-              actionInvocationId: partyBulkItemInvocationId(input.actionInvocationId, itemKey),
+              actionInvocationId: bulkOwnerActionItemInvocationId(input.actionInvocationId, itemKey),
               itemKey,
               payload,
             }).pipe(

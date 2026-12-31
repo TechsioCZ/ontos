@@ -34,7 +34,20 @@ import type {
 } from '@app/core-runtime';
 import { makeReferenceGatewayCredentialSource } from '@app/gateway-principal-verifier/server';
 import { executeCounterpartyReadWithAuthorization } from '@app/party-registry/api/client';
-import { BigDecimal, Config, Console, Effect, DateTime, Equal, Match, Option, Predicate, Result, Schema } from 'effect';
+import {
+  BigDecimal,
+  Config,
+  Console,
+  Effect,
+  DateTime,
+  Equal,
+  Match,
+  Option,
+  pipe,
+  Predicate,
+  Result,
+  Schema,
+} from 'effect';
 import type { PrincipalRef } from '@app/core-runtime/permissions/principal-ref';
 
 import {
@@ -47,11 +60,13 @@ import {
   MerchandiseScopeMismatch,
   VersionedEditOrderCommandSchema,
   VersionedProductEditCommandSchema,
+  ApplyUpsertSourceProductCommandSchema,
   ImportNativeRowSchema,
   MerchandiseCommandSchema,
   MerchandiseNotFound,
 } from '../../shared/actions/apply-command.ts';
 import type {
+  GroupedSourceUpsertResult,
   ImportNativeRow,
   MerchandiseCommandPayload,
   MerchandiseCommand,
@@ -208,6 +223,7 @@ import { loadQuoteSnapshot } from './quote-snapshot.ts';
 import {
   EMPTY_CATALOG_HEAD,
   encodeChange,
+  encodeNextChange,
   loadHead,
   loadHeadVersion,
   loadWorkingSet,
@@ -2109,12 +2125,13 @@ const sourceHoldersOf = (products: readonly Product[], value: CommandOf<'UpsertS
 /**
  * Bases of the slugs a source upsert mints: all of them for a row it creates, only those of newly named languages for
  * a stored row (a stored slug never changes), none when another row holds its code or SKU (it is linked or refused).
+ * A row of `grouped` may give up its SKU before this product's turn, so it does not count as a holder.
  */
 const sourceMintedSlugPrefixes =
-  (value: CommandOf<'UpsertSourceProduct'>) =>
+  (value: CommandOf<'UpsertSourceProduct'>, grouped: ReadonlySet<string> = new Set()) =>
   (stored: readonly Product[]): readonly string[] => {
     const symmyId = sourceRootIdOf(value);
-    if (sourceHoldersOf(stored, value, symmyId).length > 0) {
+    if (sourceHoldersOf(stored, value, symmyId).some(({ id }) => !grouped.has(id))) {
       return [];
     }
     const existing = stored.find((entry) => entry.id === symmyId);
@@ -5493,7 +5510,7 @@ const commandChange = (
   if (Predicate.isTagged(command, 'SubmitStorefrontWithdrawal')) {
     return Effect.fail(conflict('A withdrawal statement runs only through persistence'));
   }
-  if (Predicate.isTagged(command, 'ImportNativeRows')) {
+  if (Predicate.isTagged(command, 'ImportNativeRows') || Predicate.isTagged(command, 'UpsertSourceProducts')) {
     return Effect.fail(conflict('Imported rows run only through persistence'));
   }
   if (Predicate.isTagged(command, 'UpdateNativeProduct')) {
@@ -5808,7 +5825,7 @@ const aiWorkingSetRequest = (command: AiCommand, slice: MerchandiseState['aiChan
 export const workingSetRequestOf = (
   command: Exclude<
     MerchandiseCommand,
-    AiCommand | MarketCommand | { readonly _tag: 'ImportNativeRows' | 'ResetDemoData' }
+    AiCommand | MarketCommand | { readonly _tag: 'ImportNativeRows' | 'ResetDemoData' | 'UpsertSourceProducts' }
   >,
   resourceId: string,
 ): WorkingSetRequest =>
@@ -5999,8 +6016,23 @@ const encodeNativeRow = Schema.encodeResult(Schema.fromJsonString(ImportNativeRo
 /** What JSON writes escaped and PostgreSQL refuses: a NUL character and half of a surrogate pair. */
 const UNSTORABLE_TEXT = /(?<!\\)(?:\\\\)*\\u(?:0000|d[89a-f][0-9a-f]{2})/u;
 /** Whether the database accepts the row's text. One it refuses would fail the rows read and saved together with it. */
-const isStorableRow = (row: ImportNativeRow) =>
-  Result.match(encodeNativeRow(row), { onFailure: () => false, onSuccess: (text) => !UNSTORABLE_TEXT.test(text) });
+const isStorable = Result.match({ onFailure: () => false, onSuccess: (text: string) => !UNSTORABLE_TEXT.test(text) });
+const isStorableRow = (row: ImportNativeRow) => isStorable(encodeNativeRow(row));
+
+const encodeSourceProduct = Schema.encodeResult(Schema.fromJsonString(ApplyUpsertSourceProductCommandSchema));
+
+/** The rows of the company a group of source products reads and may change, loaded once for all of them. */
+const sourceProductsWorkingSetOf = (values: readonly CommandOf<'UpsertSourceProduct'>[]): WorkingSetRequest => {
+  const grouped = new Set<string>(values.map(sourceRootIdOf));
+  return {
+    movements: true,
+    productIds: values.flatMap((value) => [...sourceProductIds(value)]),
+    productKeys: {
+      mintedSlugPrefixes: (stored) => values.flatMap((value) => sourceMintedSlugPrefixes(value, grouped)(stored)),
+      skus: values.flatMap((value) => [value.erpCode, ...value.variants.map(({ sku }) => sku)]),
+    },
+  };
+};
 
 /** How far an import got: `applied` is appended in place, one entry per saved row. */
 interface NativeRowsProgress {
@@ -6504,6 +6536,7 @@ const ownRevisionGuard = (command: Exclude<MerchandiseCommand, AiCommand>): bool
   Predicate.isTagged(command, 'SyncTaxRates') ||
   // An idempotent source upsert compares against the locked rows themselves; a replay writes nothing.
   Predicate.isTagged(command, 'UpsertSourceProduct') ||
+  Predicate.isTagged(command, 'UpsertSourceProducts') ||
   (Predicate.isTagged(command, 'ChangeProductImages') && !Predicate.isTagged(command.change, 'Set'));
 
 /** Staff page fields: the next offset when products remain, and whether the detail variant budget cut the page short. */
@@ -6541,8 +6574,13 @@ const storefrontPageFields = (
 const withWithdrawals = (response: RecordsResponse, withdrawals: RecordsResponse['withdrawals']): RecordsResponse =>
   withdrawals === undefined ? response : { ...response, withdrawals };
 
-/** The commands of a source import: many native rows, or one product of the ERP. */
-type SourceImport = CommandOf<'ImportNativeRows' | 'UpsertSourceProduct'>;
+/** The commands of a source import: many native rows, or one product or a small group of products of the ERP. */
+type SourceImport = CommandOf<'ImportNativeRows' | 'UpsertSourceProduct' | 'UpsertSourceProducts'>;
+export const isSourceImport = pipe(
+  Predicate.isTagged('ImportNativeRows'),
+  Predicate.or(Predicate.isTagged('UpsertSourceProduct')),
+  Predicate.or(Predicate.isTagged('UpsertSourceProducts')),
+);
 /** The command whose rates and revision guard an import runs under: its first row. */
 const firstImported = (command: SourceImport) =>
   Predicate.isTagged(command, 'ImportNativeRows') ? command.rows[0] : command;
@@ -6633,6 +6671,76 @@ const requireImportRevision = (command: SourceImport, head: CatalogHead, expecte
     ? Effect.fail(revisionConflict())
     : Effect.void;
 
+interface SourceGroupProgress {
+  readonly advance: number;
+  /** The rows of everything applied so far; absent while nothing changed. */
+  readonly encoded?: EncodedChange;
+  readonly entityIds: readonly EntityId[];
+  readonly state: MerchandiseState;
+  readonly upserts: readonly GroupedSourceUpsertResult[];
+}
+
+/**
+ * Applies a group's products one after another, each on the state the one before it left. A product that cannot be
+ * applied, or whose rows do not encode, leaves that state as it was and is answered as FAILED.
+ */
+const evolveSourceProducts = Effect.fn('Merchandise.evolveSourceProducts')(function* evolveSourceProducts(
+  store: StoreScope,
+  working: WorkingSet,
+  products: readonly CommandOf<'UpsertSourceProduct'>[],
+  input: Omit<MerchandiseCommandInput, 'now'>,
+) {
+  const start: SourceGroupProgress = {
+    advance: 0,
+    entityIds: [],
+    state: working.state,
+    upserts: [],
+  };
+  return yield* Effect.reduce(
+    products,
+    () => start,
+    Effect.fn('Merchandise.evolveGroupedSourceProduct')(function* evolveGroupedSourceProduct(progress, value, index) {
+      const { sourceRecordId } = value;
+      const failed = (message: string): SourceGroupProgress => ({
+        ...progress,
+        upserts: [...progress.upserts, { message, outcome: 'FAILED', sourceRecordId }],
+      });
+      if (!isStorable(encodeSourceProduct(value))) {
+        return failed('The product holds text the database does not store');
+      }
+      const applied = yield* Effect.gen(function* applyProduct() {
+        const change = yield* upsertSourceProduct(progress.state, value, {
+          ...input,
+          now: yield* DateTime.now,
+          // Its stock movements take their ids from it: unique within the group.
+          resourceId: nativeRowId(input.resourceId, index),
+        });
+        const { held, rates } = input.tax;
+        return change.state === progress.state
+          ? { change, changed: false, written: progress }
+          : {
+              change,
+              changed: true,
+              written: { encoded: yield* encodeNextChange(store, working, progress, change.state, rates, held) },
+            };
+      }).pipe(Effect.result);
+      if (Result.isFailure(applied)) {
+        yield* Console.warn(`[merchandise-source-upsert] ${sourceRecordId} failed: ${applied.failure.reason}`);
+        return failed(applied.failure.reason);
+      }
+      const { change, changed, written } = applied.success;
+      return {
+        ...progress,
+        ...written,
+        advance: progress.advance + (changed ? 1 : 0),
+        entityIds: changed ? [...new Set([...progress.entityIds, ...change.entityIds])] : progress.entityIds,
+        state: change.state,
+        upserts: [...progress.upserts, { ...change.sourceUpsert, sourceRecordId }],
+      };
+    }),
+  );
+});
+
 /**
  * What an import makes of the catalog `head` belongs to: it reads the rows the import names and changes nothing. A
  * native row that prices differently from the first (it enters a price while Tax is out) or whose text the database
@@ -6666,7 +6774,26 @@ const evolveImport = Effect.fn('Merchandise.evolveImport')(function* evolveImpor
       tax,
     });
     const { entityIds, sourceUpsert, state } = yield* upsertSourceProduct(working.state, command, input);
-    return { advance: 1, answer: { entityIds: [...entityIds], sourceUpsert }, next: state, now, working };
+    return {
+      advance: 1,
+      answer: { entityIds: [...entityIds], sourceUpsert },
+      next: state,
+      now,
+      working,
+    };
+  }
+  if (Predicate.isTagged(command, 'UpsertSourceProducts')) {
+    const { products } = command;
+    // Text the database refuses would fail the read its neighbours share.
+    const readable = products.filter((value) => isStorable(encodeSourceProduct(value)));
+    const working = yield* loadWorkingSet(reader, store, head, sourceProductsWorkingSetOf(readable)).pipe(
+      Effect.mapError(unavailable),
+    );
+    const now = yield* DateTime.now;
+    const { now: _now, ...input } = yield* commandInputOf({ legalEntityId, scope }, command, { now, resourceId, tax });
+    const evolved = yield* evolveSourceProducts(store, working, products, input);
+    const answer = { entityIds: [...evolved.entityIds], sourceUpserts: [...evolved.upserts] };
+    return { advance: evolved.advance, answer, encoded: evolved.encoded, next: evolved.state, now, working };
   }
   const { rows } = command;
   const end = rows.findIndex((row) => !pricesAlike(row) || !isStorableRow(row));
@@ -6738,10 +6865,7 @@ export const planSourceImport = Effect.fn('Merchandise.planSourceImport')(functi
   }: { readonly actionInvocationId: string; readonly payload: MerchandiseCommandPayload; readonly tax: PreparedTax },
 ) {
   const { legalEntityId } = scope;
-  if (
-    legalEntityId === undefined ||
-    !(Predicate.isTagged(command, 'ImportNativeRows') || Predicate.isTagged(command, 'UpsertSourceProduct'))
-  ) {
+  if (legalEntityId === undefined || !isSourceImport(command)) {
     return Option.none<SourceImportPlan>();
   }
   const store: StoreScope = { legalEntityId, tenantId: scope.tenantId };
@@ -6773,11 +6897,12 @@ export const planSourceImport = Effect.fn('Merchandise.planSourceImport')(functi
     const encoded =
       next === working.state
         ? undefined
-        : yield* encodeChange(store, working, next, tax.rates, tax.held).pipe(
+        : (evolved.encoded ??
+          (yield* encodeChange(store, working, next, tax.rates, tax.held).pipe(
             Effect.mapError((failure) =>
               Predicate.isTagged(failure, 'MerchandiseStoreFailure') ? unavailable(failure) : failure,
             ),
-          );
+          )));
     return { encoded, evolved, synced, tax, taxRates };
   }).pipe(Effect.result);
   // A read that failed ended this transaction: there is no catalog to confirm the failure on.
@@ -6996,13 +7121,13 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       const locked = yield* lockedHead(false);
       yield* requireImportRevision(command, locked, expectedRevision);
       const synced = yield* syncTax(locked, firstImported(command));
-      const { advance, answer, next, now, working } = yield* evolveImport(
+      const { advance, answer, encoded, next, now, working } = yield* evolveImport(
         transaction,
         { legalEntityId, scope, store },
         { command, resourceId },
         synced,
       );
-      const revision = yield* persist(working, next, now, synced.tax, synced.synced, advance);
+      const revision = yield* persist(working, next, now, synced.tax, synced.synced, advance, encoded);
       return { ...answer, revision };
     });
     /**
@@ -7242,7 +7367,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       if (Predicate.isTagged(command, 'RecordOrderErpImport') && Predicate.isTagged(command.result, 'DocumentFiled')) {
         return yield* applyErpDocument(command, command.result, resourceId);
       }
-      if (Predicate.isTagged(command, 'ImportNativeRows') || Predicate.isTagged(command, 'UpsertSourceProduct')) {
+      if (isSourceImport(command)) {
         return yield* applyImport(command, expectedRevision, resourceId);
       }
       if (Predicate.isTagged(command, 'PlaceStorefrontOrder') && command.dryRun === true) {

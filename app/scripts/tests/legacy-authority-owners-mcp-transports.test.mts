@@ -55,7 +55,7 @@ const sourceUpsert = {
   sourceRecordId: 'source-product',
   variants: [{ catalogVariantId: 'catalog-variant', sku: 'ERP-01' }],
 } satisfies (typeof ImportSourceCatalogPayloadSchema.Encoded)['command'];
-const sourceImportCommands = ['ChangeProductImages', 'ImportNativeRows', sourceUpsertTag];
+const sourceImportCommands = ['ChangeProductImages', 'ImportNativeRows', sourceUpsertTag, 'UpsertSourceProducts'];
 const isSourceImportCommand = Schema.is(
   Schema.Struct({
     _tag: Schema.Union(ImportSourceCatalogPayloadSchema.fields.command.members.map((member) => member.fields._tag)),

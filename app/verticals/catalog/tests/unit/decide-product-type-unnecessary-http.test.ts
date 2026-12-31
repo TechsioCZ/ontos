@@ -16,6 +16,7 @@ import { describe, expect, it } from 'effect-rstest';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 
 import { makeCatalogApiRuntime } from '../../api/index.ts';
+import { CatalogItemSavepoints } from '../../src/services/catalog-item-savepoints.service.ts';
 import { decideProductTypeUnnecessaryAction } from '../../src/actions/decide-product-type-unnecessary.action.ts';
 import { DecideProductTypeUnnecessaryPayloadSchema } from '../../shared/actions/decide-product-type-unnecessary.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
@@ -122,6 +123,7 @@ describe('Decide Product Type unnecessary HTTP Action', () => {
         Layer.mergeAll(
           Layer.succeedContext(ownerApprovals),
           Layer.succeed(ActionRuntime, actionRuntime),
+          Layer.succeed(CatalogItemSavepoints, { attemptEach: () => Effect.die('No bulk item expected') }),
           Layer.succeed(ActiveApplicationCompositionSource, { load: Effect.succeed(compositionDocument) }),
           ConfigProvider.layer(
             ConfigProvider.fromUnknown({

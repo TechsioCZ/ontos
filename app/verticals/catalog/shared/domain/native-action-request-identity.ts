@@ -1,11 +1,15 @@
 import { Effect, Schema } from 'effect';
 
 import { AssignSkuPayloadSchema } from '../actions/assign-sku.ts';
+import { AssignSkusBulkPayloadSchema } from '../actions/assign-skus-bulk.ts';
 import { BindInitialVariantSourcePayloadSchema } from '../actions/bind-initial-variant-source.ts';
 import { CorrectProductPayloadSchema } from '../actions/correct-product.ts';
 import { CreateProductPayloadSchema } from '../actions/create-product.ts';
+import { CreateProductsBulkPayloadSchema } from '../actions/create-products-bulk.ts';
 import { CreateVariantPayloadSchema } from '../actions/create-variant.ts';
+import { SetProductLocalizedFactsBulkPayloadSchema } from '../actions/set-product-localized-facts-bulk.ts';
 import { SetProductLocalizedFactsPayloadSchema } from '../actions/set-product-localized-facts.ts';
+import { SetVariantLocalizedFactsBulkPayloadSchema } from '../actions/set-variant-localized-facts-bulk.ts';
 import { SetVariantLocalizedFactsPayloadSchema } from '../actions/set-variant-localized-facts.ts';
 import { UpdateProductPayloadSchema } from '../actions/update-product.ts';
 
@@ -52,3 +56,25 @@ export const assignSkuRequestIdentity = (payload: Schema.Json) =>
 
 export const setVariantLocalizedFactsRequestIdentity = (payload: Schema.Json) =>
   requestIdentity(SetVariantLocalizedFactsPayloadSchema, payload, 'commerce.catalog.set-variant-localized-facts', '1');
+
+export const createProductsBulkRequestIdentity = (payload: Schema.Json) =>
+  requestIdentity(CreateProductsBulkPayloadSchema, payload, 'commerce.catalog.create-products-bulk', '1');
+
+export const assignSkusBulkRequestIdentity = (payload: Schema.Json) =>
+  requestIdentity(AssignSkusBulkPayloadSchema, payload, 'commerce.catalog.assign-skus-bulk', '1');
+
+export const setProductLocalizedFactsBulkRequestIdentity = (payload: Schema.Json) =>
+  requestIdentity(
+    SetProductLocalizedFactsBulkPayloadSchema,
+    payload,
+    'commerce.catalog.set-product-localized-facts-bulk',
+    '1',
+  );
+
+export const setVariantLocalizedFactsBulkRequestIdentity = (payload: Schema.Json) =>
+  requestIdentity(
+    SetVariantLocalizedFactsBulkPayloadSchema,
+    payload,
+    'commerce.catalog.set-variant-localized-facts-bulk',
+    '1',
+  );

@@ -8,7 +8,7 @@ import { mapAssignCatalogMediaActionProblem } from '../../api/assign-catalog-med
 import { mapReorderCatalogMediaActionProblem } from '../../api/reorder-catalog-media-action-problems.ts';
 import { mapRemoveCatalogMediaActionProblem } from '../../api/remove-catalog-media-action-problems.ts';
 import { LocalizedFactsConflict } from '../../src/actions/localized-facts-action-support.ts';
-import { LocalizedFactsNotFound } from '../../src/actions/localized-facts-not-found.ts';
+import { LocalizedFactsNotFound } from '../../shared/domain/localized-facts-not-found.ts';
 import { LocalizedFactsPersistenceUnavailable } from '../../src/persistence/localized-product-facts-persistence.ts';
 import { CatalogMediaConflict } from '../../src/actions/catalog-media-conflict.ts';
 import { CatalogMediaNotFound } from '../../src/actions/catalog-media-action-support.ts';
