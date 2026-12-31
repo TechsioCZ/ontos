@@ -151,9 +151,9 @@ import {
   runDiscoveryRunnerCycle,
   runDiscoveryUnservedCycle,
 } from './commerce-search-discovery-runner-cycle.mts';
+import { nativePorts } from './native-fixture-ports.mts';
 import {
   buildProductOwner,
-  nativePorts,
   publishedComposition,
   logOwnerDiagnostics,
   publishedOwnerContracts,

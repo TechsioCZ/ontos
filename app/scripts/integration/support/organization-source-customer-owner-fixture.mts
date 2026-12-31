@@ -68,11 +68,11 @@ import {
 } from './symmy-c14-customer-rules.mts';
 import { recordSymmyRetentionPolicies } from './symmy-route-data-fixture.mts';
 import { bindFixtureRoutes, validateFixtureRoute } from './symmy-c14-route-identities.mts';
+import { nativePorts } from './native-fixture-ports.mts';
 import {
   buildProductOwner,
   buildProductWorker,
   encodeProductComposition,
-  nativePorts,
   productComposition,
   startProductOwner,
   startProductWorker,

@@ -41,11 +41,11 @@ import {
   customerFixtureUuid as uuid,
   seedCustomerFixtureProviderPrincipal as seedPrincipal,
 } from './symmy-c14-customer-native-authority.mts';
+import { nativePorts } from './native-fixture-ports.mts';
 import {
   buildProductOwner,
   buildProductWorker,
   encodeProductComposition,
-  nativePorts,
   productComposition,
   startProductOwner,
   startProductWorker,

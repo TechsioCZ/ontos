@@ -7,7 +7,7 @@ import {
   StorefrontRetailAddressBookAddResponseSchema,
   StorefrontRetailAddressBookUpdateResponseSchema,
 } from '../../../../packages/commerce-storefront-api-contracts/src/retail-address-book.ts';
-import { nativePortList } from '../../../../scripts/integration/support/symmy-c14-product-runtime.mts';
+import { nativePortList } from '../../../../scripts/integration/support/native-fixture-ports.mts';
 import { makeExternalIdentityProviderDeployment } from '../../api/auth/external-identity-provider-deployment.ts';
 import { makeAuthDatabase } from '../../api/auth/db/client.ts';
 import { makeGatewayIssuerLayer } from '../../api/auth/gateway-issuer.ts';

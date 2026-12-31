@@ -74,7 +74,8 @@ import {
   startCompiledOwner,
 } from './content-acceptance-processes.spec.mts';
 import { StorefrontRelayRefused } from './content-acceptance-relay.spec.mts';
-import { c14AppRoot, nativePortList } from './symmy-c14-product-runtime.mts';
+import { nativePortList } from './native-fixture-ports.mts';
+import { c14AppRoot } from './symmy-c14-product-runtime.mts';
 
 const contentModule = 'commerce.content';
 const privacyModule = 'privacy.core';

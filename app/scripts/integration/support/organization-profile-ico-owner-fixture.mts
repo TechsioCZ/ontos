@@ -22,10 +22,10 @@ import {
   bindCustomerFixtureProviderKey,
   seedCustomerFixtureProviderPrincipal,
 } from './symmy-c14-customer-native-authority.mts';
+import { nativePorts } from './native-fixture-ports.mts';
 import {
   buildProductOwner,
   encodeProductComposition,
-  nativePorts,
   productComposition,
   startProductOwner,
   SymmyC14ProductFixtureUnavailable,
