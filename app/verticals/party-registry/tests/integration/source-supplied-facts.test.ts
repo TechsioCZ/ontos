@@ -4,7 +4,7 @@ import type { ApplyRegisterEnrichmentPayload } from '../../shared/actions/apply-
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { EffectLogger } from 'drizzle-orm/effect-core';
 import { DefaultServices, make } from 'drizzle-orm/effect-postgres';
 import { ConfigProvider, Effect, Layer, Match, Result, Schema } from 'effect';
@@ -23,13 +23,18 @@ import {
   parties,
   partyFactAssertions,
   partyOfficialIdentifiers,
+  partyRegisterEnrichment,
+  partyContactPoints,
   partyRelations,
 } from '../../src/db/schema.ts';
 import { PartyMatchDecisionResponseSchema } from '../../shared/apis/party-match-decision.ts';
 import { PartyCorrectionCommandSchema } from '../../shared/domain/correction-contracts.ts';
 import { correctPartyFactRecord } from '../../src/services/party-correction.service.ts';
 import { updatePartyIdentityRecord } from '../../src/services/party-identity-persistence.service.ts';
-import { addOfficialIdentifierRecord } from '../../src/services/party-official-identifier-persistence.service.ts';
+import {
+  addOfficialIdentifierRecord,
+  listOfficialIdentifierHistory,
+} from '../../src/services/party-official-identifier-persistence.service.ts';
 import { normalizeOfficialIdentifier } from '../../shared/domain/identifier-contracts.ts';
 import { readSourceProfileExport } from '../../src/services/source-profile-export.service.ts';
 import { PartyClientSourcePrivacy } from '../../src/services/party-client-source-evidence.service.ts';
@@ -149,6 +154,10 @@ interface PartyNames {
   readonly revision: number;
 }
 interface Harness {
+  readonly registerHistory: (partyId: string) => ReturnType<typeof listOfficialIdentifierHistory>;
+  readonly makeDue: (partyId: string) => Effect.Effect<void>;
+  readonly addresses: (partyId: string) => Effect.Effect<readonly { readonly line: string | null }[]>;
+
   readonly enrich: (command: ApplyRegisterEnrichmentPayload) => ReturnType<typeof applyRegisterEvidence>;
 
   /** The states of the tenant's duplicate cases that hold a candidate with this last name. */
@@ -524,6 +533,27 @@ const inRolledBackTransaction = <Failure>(
               Effect.flatMap((decision) => resolveDuplicateCandidateCreate(transaction, decision)),
             );
           yield* run({
+            registerHistory: (partyId) => listOfficialIdentifierHistory(transaction, tenantId, partyId),
+            addresses: (partyId) =>
+              transaction
+                .select({ line: partyContactPoints.addressLine1 })
+                .from(partyContactPoints)
+                .where(
+                  and(
+                    eq(partyContactPoints.tenantId, tenantId),
+                    eq(partyContactPoints.partyId, partyId),
+                    eq(partyContactPoints.contactPointType, 'ADDRESS'),
+                  ),
+                )
+                .pipe(Effect.orDie),
+            makeDue: (partyId) =>
+              transaction
+                .update(partyRegisterEnrichment)
+                .set({ nextAttempt: sql`now()` })
+                .where(
+                  and(eq(partyRegisterEnrichment.tenantId, tenantId), eq(partyRegisterEnrichment.partyId, partyId)),
+                )
+                .pipe(Effect.orDie, Effect.asVoid),
             enrich: (command) =>
               crypto.uuidV4().pipe(
                 Effect.orDie,
@@ -959,52 +989,129 @@ it.layer(services, { excludeTestServices: true })((suite) => {
       }),
     ),
   );
-  suite.effect('commits ARES facts only on the queued ABRA organization and checks revision, tenant and replay', () =>
-    inRolledBackTransaction('ORGANIZATION_BUSINESS_ALLOWED', ({ create, identifiers, enrich }) =>
-      Effect.gen(function* apply() {
+  suite.effect('never queues a source person and refuses a forged register result for that Party', () =>
+    inRolledBackTransaction('ALLOWED', ({ create, enrich, registerHistory }) =>
+      Effect.gen(function* personIsIneligible() {
         const created = yield* create(
-          yield* organization(abraSource, 'Registry test', 'a1', 'a1-1', [
-            { identifierType: 'ICO', value: '27082440' },
-          ]),
+          yield* person(abraSource, { lastName: 'Fixture' }, 'person-1', 'person-1-a', dic('CZ27082440')),
         );
         assert.isOk(created.outcome === 'CREATED');
-        const command = {
-          partyRef: created.partyRef,
-          register: 'ARES',
-          identifier: '27082440',
-          revision: 1,
-          attempts: 0,
-          result: { kind: 'ARES', evidence: yield* evidence('CZ27082440') },
-        } as const;
-        expect(yield* enrich({ ...command, revision: 2 }).pipe(Effect.flip)).toMatchObject({
-          code: 'register_enrichment_rejected',
-        });
-        expect(
-          yield* enrich({ ...command, partyRef: { ...created.partyRef, tenantId: legalEntityId } }).pipe(Effect.flip),
-        ).toMatchObject({ code: 'register_enrichment_rejected' });
-        expect(yield* enrich(command)).toEqual({ status: 'filled' });
-        expect(yield* identifiers(created.partyRef.resourceId)).toContain('CZ_DIC:CZ27082440');
-        expect(yield* enrich(command).pipe(Effect.flip)).toMatchObject({ code: 'register_enrichment_rejected' });
+        const history = yield* registerHistory(created.partyRef.resourceId);
+        expect(history.every((row) => row.registerStatus === undefined)).toBe(true);
         expect(
           yield* enrich({
-            ...command,
+            partyRef: created.partyRef,
             register: 'VIES',
             identifier: 'CZ27082440',
+            revision: 1,
+            attempts: 0,
             result: { kind: 'VIES', observation: { status: 'VALID', checkedAt: instant } },
-          }),
-        ).toEqual({ status: 'filled' });
-        const revised = yield* create(
-          yield* organization(abraSource, 'Registry test', 'a1', 'a1-2', [
-            { identifierType: 'ICO', value: '27082440' },
-            ...dic('CZ00000019'),
-          ]),
-        );
-        expect(revised).toMatchObject({ outcome: 'MATCHED_EXISTING', partyRef: created.partyRef });
-        expect((yield* identifiers(created.partyRef.resourceId)).toSorted()).toEqual([
-          'CZ_DIC:CZ00000019',
-          'ICO:27082440',
-        ]);
+          }).pipe(Effect.flip),
+        ).toMatchObject({ code: 'register_enrichment_rejected' });
       }),
+    ),
+  );
+  suite.effect(
+    'resumes pending observations after an outage, refuses early retries and stops after five attempts',
+    () =>
+      inRolledBackTransaction('ORGANIZATION_BUSINESS_ALLOWED', ({ create, enrich, makeDue, registerHistory }) =>
+        Effect.gen(function* retry() {
+          const created = yield* create(
+            yield* organization(abraSource, 'Retry fixture', 'retry', 'retry-1', [
+              { identifierType: 'ICO', value: '27082440' },
+              ...dic('CZ00000019'),
+            ]),
+          );
+          assert.isOk(created.outcome === 'CREATED');
+          const job = {
+            partyRef: created.partyRef,
+            register: 'ARES',
+            identifier: '27082440',
+            revision: 1,
+            attempts: 0,
+            result: { kind: 'UNAVAILABLE' },
+          } as const;
+          expect(yield* enrich(job)).toEqual({ status: 'pending' });
+          expect(yield* enrich({ ...job, attempts: 1 }).pipe(Effect.flip)).toMatchObject({
+            code: 'register_enrichment_rejected',
+          });
+          yield* makeDue(created.partyRef.resourceId);
+          expect(
+            yield* enrich({ ...job, attempts: 1, result: { kind: 'ARES', evidence: yield* evidence('CZ27082440') } }),
+          ).toEqual({ status: 'difference' });
+          const vies = { ...job, register: 'VIES', identifier: 'CZ00000019' } as const;
+          yield* Effect.forEach(
+            [0, 1, 2, 3, 4],
+            Effect.fn('Register.retry')(function* attempt(attempts) {
+              yield* makeDue(created.partyRef.resourceId);
+              expect(yield* enrich({ ...vies, attempts })).toEqual({ status: attempts === 4 ? 'failed' : 'pending' });
+            }),
+            { concurrency: 1, discard: true },
+          );
+          const history = yield* registerHistory(created.partyRef.resourceId);
+          expect(history.find((row) => row.identifierType === 'CZ_DIC')).toMatchObject({
+            normalizedValue: 'CZ00000019',
+            registerStatus: 'failed',
+          });
+          expect(yield* enrich({ ...vies, attempts: 5 }).pipe(Effect.flip)).toMatchObject({
+            code: 'register_enrichment_rejected',
+          });
+        }),
+      ),
+  );
+  suite.effect('commits ARES facts only on the queued ABRA organization and checks revision, tenant and replay', () =>
+    inRolledBackTransaction(
+      'ORGANIZATION_BUSINESS_ALLOWED',
+      ({ create, identifiers, enrich, addresses, registerHistory }) =>
+        Effect.gen(function* apply() {
+          const created = yield* create(
+            yield* organization(abraSource, 'Registry test', 'a1', 'a1-1', [
+              { identifierType: 'ICO', value: '27082440' },
+            ]),
+          );
+          assert.isOk(created.outcome === 'CREATED');
+          const command = {
+            partyRef: created.partyRef,
+            register: 'ARES',
+            identifier: '27082440',
+            revision: 1,
+            attempts: 0,
+            result: { kind: 'ARES', evidence: yield* evidence('CZ27082440') },
+          } as const;
+          expect(yield* enrich({ ...command, revision: 2 }).pipe(Effect.flip)).toMatchObject({
+            code: 'register_enrichment_rejected',
+          });
+          expect(
+            yield* enrich({ ...command, partyRef: { ...created.partyRef, tenantId: legalEntityId } }).pipe(Effect.flip),
+          ).toMatchObject({ code: 'register_enrichment_rejected' });
+          expect(yield* enrich(command)).toEqual({ status: 'filled' });
+          expect(yield* identifiers(created.partyRef.resourceId)).toContain('CZ_DIC:CZ27082440');
+          expect(yield* addresses(created.partyRef.resourceId)).toEqual([{ line: 'Test 2/1' }]);
+          expect(yield* enrich(command).pipe(Effect.flip)).toMatchObject({ code: 'register_enrichment_rejected' });
+          expect(
+            yield* enrich({
+              ...command,
+              register: 'VIES',
+              identifier: 'CZ27082440',
+              result: { kind: 'VIES', observation: { status: 'VALID', checkedAt: instant } },
+            }),
+          ).toEqual({ status: 'filled' });
+          const revised = yield* create(
+            yield* organization(abraSource, 'Registry test', 'a1', 'a1-2', [
+              { identifierType: 'ICO', value: '27082440' },
+              ...dic('CZ00000019'),
+            ]),
+          );
+          expect(revised).toMatchObject({ outcome: 'MATCHED_EXISTING', partyRef: created.partyRef });
+          expect(
+            (yield* registerHistory(created.partyRef.resourceId)).find((row) => row.identifierType === 'ICO')
+              ?.registerStatus,
+          ).toBe('difference');
+          expect((yield* identifiers(created.partyRef.resourceId)).toSorted()).toEqual([
+            'CZ_DIC:CZ00000019',
+            'ICO:27082440',
+          ]);
+        }),
     ),
   );
   suite.effect(

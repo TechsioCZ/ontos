@@ -86,8 +86,8 @@ export const applyRegisterEvidence = Effect.fn('PartyRegistry.applyRegisterEvide
     .where(and(eq(ids.tenantId, tenantId), eq(ids.partyId, partyId), eq(ids.isCurrent, true), eq(ids.state, 'ACTIVE')))
     .pipe(Effect.mapError(unavailable));
   const matching = current.filter((row) => row.identifierTypeKey === (register === 'ARES' ? 'ICO' : 'CZ_DIC'));
-  const [held] = matching;
-  if (held === undefined || matching.length !== 1 || held.normalizedValue !== identifier) {
+  const held = matching.find((row) => row.normalizedValue === identifier);
+  if (held === undefined) {
     return yield* rejected();
   }
   const attempts = job.attempts + 1;
@@ -103,6 +103,9 @@ export const applyRegisterEvidence = Effect.fn('PartyRegistry.applyRegisterEvide
       })
       .where(target)
       .pipe(Effect.mapError(unavailable), Effect.as({ status }));
+  if (register === 'ARES' && matching.length !== 1) {
+    return yield* finish('difference', now);
+  }
   if (registerUnavailable(result)) {
     const retry = registerRetry(attempts);
     return yield* finish(retry.status, now, retry.delaySeconds);
