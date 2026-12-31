@@ -28,11 +28,9 @@ export const emailEnvironment: Effect.Effect<EmailEnvironment, Effect.Error<type
   Effect.flatMap((provider) => emailSettings.parse(provider)),
 );
 
-export const emailTransport = Effect.gen(function* nodeEmailTransport(): Effect.fn.Return<
-  EmailTransportRuntime,
-  Config.ConfigError
-> {
-  const configuration = yield* deployment;
+const platformTransport = Effect.fn('EmailTransport.platform')(function* platformEmailTransport(
+  configuration: ConfigProvider.ConfigProvider,
+): Effect.fn.Return<EmailTransportRuntime, Config.ConfigError> {
   const [provider, testCapture] = yield* Effect.all(
     [
       configuredProvider.parse(configuration),
@@ -60,7 +58,6 @@ export const emailTransport = Effect.gen(function* nodeEmailTransport(): Effect.
     const cloudflareApi = yield* cloudflareEmailApiConfiguration.parse(configuration);
     const configured = isCloudflareEmailApiConfigured(cloudflareApi);
     return {
-      akrosSmtp: configured ? yield* akrosSmtpLayer(configuration, performance.timeOrigin) : undefined,
       kind: 'cloudflare-api',
       provider: configured
         ? { configured: true, label: 'Cloudflare Email Service API' }
@@ -80,3 +77,20 @@ export const emailTransport = Effect.gen(function* nodeEmailTransport(): Effect.
     testSinkLayer,
   };
 });
+
+/** Bind each route separately. Merging Layers for the same tag would silently replace one implementation. */
+export const nodeEmailTransport = Effect.fn('EmailTransport.node')(function* composeRoutes(
+  configuration: ConfigProvider.ConfigProvider,
+  processStartedAt: number,
+): Effect.fn.Return<EmailTransportRuntime, Config.ConfigError> {
+  const platform = yield* platformTransport(configuration);
+  if (!platform.provider.configured) {
+    return platform;
+  }
+  const storefrontLayer = yield* akrosSmtpLayer(configuration, processStartedAt);
+  return storefrontLayer === undefined ? platform : { ...platform, storefrontLayer };
+});
+
+export const emailTransport = deployment.pipe(
+  Effect.flatMap((configuration) => nodeEmailTransport(configuration, performance.timeOrigin)),
+);

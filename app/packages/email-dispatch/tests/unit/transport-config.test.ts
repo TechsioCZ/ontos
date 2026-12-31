@@ -1,12 +1,12 @@
 import { ConfigProvider, Deferred, Effect, Fiber, Layer, Context, Option, Redacted } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { emailEnvironment, emailTransport } from '../../src/transport.node.ts';
+import { emailEnvironment, emailTransport, nodeEmailTransport } from '../../src/transport.node.ts';
 import { recipientDelivery } from '../../src/transport-runtime.ts';
 
 import { Digest } from 'effect/crypto';
 import { EmailDeliveryService, EmailDeliveryUnavailable } from '@app/email-delivery/server';
 import { akrosSmtpLayer, approvedAkrosSmtp } from '../../src/akros-smtp.node.ts';
-import { storefrontTransport } from '../../src/dispatcher/dispatch.ts';
+import { deliveryRoute } from '../../src/dispatcher/dispatch.ts';
 
 const approved = '2027-01-03T23:00:00.000Z';
 const processStart = 1_799_017_200_000;
@@ -154,6 +154,7 @@ it.effect('bez platného souhlasu se ani nenačte heslo AKROS', () =>
     });
     expect(yield* akrosSmtpLayer(provider, processStart)).toBeUndefined();
     expect(reads).not.toContain('AKROS_SMTP_PASSWORD');
+    expect((yield* nodeEmailTransport(configured, processStart + 1)).storefrontLayer).toBeUndefined();
     for (const approval of ['', '2027-01-04', '2027-01-03T23:00:00.001Z', '2027-02-31T23:00:00.000Z']) {
       expect(approvedAkrosSmtp(approval, processStart)).toBe(false);
     }
@@ -167,20 +168,24 @@ it.layer(Digest.layerWebCrypto)((suite) => {
     Effect.gen(function* akrosRoute() {
       const source = ConfigProvider.fromUnknown({
         AKROS_SMTP_APPROVED_AT: approved,
+        CLOUDFLARE_EMAIL_ACCOUNT_ID: '384e8a94acf428ce447e7e73122d91d1',
+        CLOUDFLARE_EMAIL_API_TOKEN: 'cfut_test_fixture_token',
+        EMAIL_PROVIDER: 'cloudflare-api',
       });
-      const akrosSmtp = yield* akrosSmtpLayer(source, processStart);
-      const base = yield* emailTransport.pipe(Effect.provideService(ConfigProvider.ConfigProvider, configured));
-      const transport = { ...base, akrosSmtp };
+      const transport = yield* nodeEmailTransport(source, processStart);
+      expect(transport.kind).toBe('cloudflare-api');
+      expect(transport.storefrontLayer).toBeDefined();
+      expect((yield* nodeEmailTransport(source, processStart - 1)).storefrontLayer).toBeUndefined();
       const company = { legalEntityId: 'akros', tenantId: 'a' };
       const order = { ...company, source: 'akros-order' } as const;
       for (const other of [undefined, { ...company, tenantId: 'b' }, { ...company, legalEntityId: 'shop' }]) {
-        expect(storefrontTransport(transport, other, order)).toBe(transport);
+        expect(deliveryRoute(other, order)).toBe('platform');
       }
-      expect(storefrontTransport(transport, company, { ...company, source: 'person-invitation' })).toBe(transport);
-      const selected = storefrontTransport(transport, company, order);
-      expect(Option.isNone(recipientDelivery(selected, 'a@firma.cz', 'test@example.com'))).toBe(true);
-      const layer = Option.getOrThrow(recipientDelivery(selected, 'a@firma.cz', 'b@firma.cz'));
-      expect(selected.providerLayer).toBe(akrosSmtp);
+      expect(deliveryRoute(company, { ...company, source: 'person-invitation' })).toBe('platform');
+      const route = deliveryRoute(company, order);
+      expect(route).toBe('storefront');
+      expect(Option.isNone(recipientDelivery(transport, 'a@firma.cz', 'test@example.com', route))).toBe(true);
+      const layer = Option.getOrThrow(recipientDelivery(transport, 'a@firma.cz', 'b@firma.cz', route));
       const service = Context.get(yield* Layer.build(layer), EmailDeliveryService);
       const failure = yield* service
         .send({ subject: 'Test', text: Redacted.make('Test'), to: 'b@firma.cz' })
