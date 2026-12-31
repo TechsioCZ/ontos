@@ -255,6 +255,7 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'find_symmy_media_asset',
     'guard_route_enrollment_record',
     'guard_symmy_membership_route',
+    'is_unit_extension',
     'lock_membership_pin_authority',
     'lock_symmy_enrollment_snapshot',
     'lock_symmy_privacy_execution',
@@ -310,6 +311,7 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'erase_symmy_plan_payload',
     'guard_route_enrollment_record',
     'guard_symmy_membership_route',
+    'is_unit_extension',
     'lock_membership_pin_authority',
     'materialize_demo_group_membership_route',
     'publish_route_execution_gate',
@@ -328,6 +330,7 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'erase_symmy_effect_payload',
     'erase_symmy_plan_payload',
     'guard_route_enrollment_record',
+    'is_unit_extension',
     'pin_symmy_fixture_plan',
     'restore_symmy_job_plan',
     'settle_fenced_membership_orders',
@@ -526,7 +529,11 @@ const verification = Effect.gen(function* verifySymmySchema() {
       exists(select 1 from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
         where a.grantee = 0 and a.privilege_type = 'EXECUTE') as public_execute,
       has_function_privilege('ontos_runtime', p.oid, 'EXECUTE') as runtime_execute,
-      p.proconfig @> array['search_path=pg_catalog, symmy_integration, pg_temp']
+      case when p.proname = 'is_unit_extension' then
+          p.proconfig = array['search_path=pg_catalog, pg_temp']
+          and p.oid = to_regprocedure('symmy_integration.is_unit_extension(text,jsonb,jsonb)')
+          and p.prorettype = 'boolean'::regtype and p.provolatile = 'i' and p.proisstrict
+        else p.proconfig @> array['search_path=pg_catalog, symmy_integration, pg_temp'] end
         and (not p.prosecdef or p.proconfig @> array['row_security=on'])
         and (p.proname <> 'restore_symmy_job_plan' or p.provolatile = 's') as safe_settings
     from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid = p.pronamespace

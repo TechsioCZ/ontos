@@ -58,8 +58,8 @@ const ownerPrivilegesMismatch = (owner: OwnerInfrastructureRow): boolean => owne
 
 const ownerConstraintsMismatch = (owner: OwnerInfrastructureRow): boolean =>
   owner.journal_count !== 1 ||
-  // 39 owner-local references, the assertion-identity registry and its archive, and the two source receipt references.
-  owner.foreign_key_count !== 43 ||
+  // 39 owner-local references, the assertion-identity registry and its archive, two source receipts, and register enrichment.
+  owner.foreign_key_count !== 44 ||
   owner.external_foreign_key_count !== 0 ||
   owner.relationship_exclusion_count !== 1 ||
   owner.counterparty_role_exclusion_count !== 1 ||
