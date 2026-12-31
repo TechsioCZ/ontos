@@ -7,13 +7,14 @@ import type { OperationalScope } from '@app/core-runtime';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { Effect, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { loadModule, parseSync } from 'libpg-query';
+import { loadModule } from 'libpg-query';
 
 import { makeTestDatabase } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { MerchandiseCommandPayloadSchema } from '../../shared/actions/apply-command.ts';
 import { PLAYGROUND_COMPANY, PLAYGROUND_TENANT } from '../../shared/domain/playground-catalog-bootstrap.ts';
 import { MerchandisePersistenceUnavailable } from '../../shared/errors/merchandise-persistence-unavailable.ts';
 import { persistenceService } from '../../src/services/persistence.service.ts';
+import { unresolvedNames } from '../support/sql-names.ts';
 import { TEST_FETCHED_TAX } from '../support/tax-fixtures.ts';
 
 const MARKET_ID = randomUUID();
@@ -76,11 +77,13 @@ const quote = Effect.fn('QuoteSnapshotTest.quote')(function* quote(options: {
   readonly marketId?: string;
   readonly quantity?: number;
   readonly unitPrice: number;
+  readonly variantIds?: readonly string[];
 }) {
   yield* Effect.promise(() => loadModule());
   const company = options.company ?? { legalEntityId: randomUUID(), tenantId: randomUUID() };
   const statements: string[] = [];
-  const db = yield* makeTestDatabase((text) =>
+  const values: unknown[] = [];
+  const db = yield* makeTestDatabase((text, params) =>
     Effect.sync(() => {
       if (text.includes('set_config')) {
         return [{ legal_entity_id: company.legalEntityId, role: 'ontos_runtime', tenant_id: company.tenantId }];
@@ -88,8 +91,9 @@ const quote = Effect.fn('QuoteSnapshotTest.quote')(function* quote(options: {
       if (!text.includes('demo_merchandise')) {
         return [];
       }
-      parseSync(text);
+      expect(unresolvedNames(text)).toEqual([]);
       statements.push(text);
+      values.push(...params);
       return [
         [
           options.exceptions ?? [],
@@ -118,7 +122,12 @@ const quote = Effect.fn('QuoteSnapshotTest.quote')(function* quote(options: {
     _tag: 'PlaceStorefrontOrder',
     clientRequestId: 'quote-request',
     dryRun: true,
-    lines: [{ expectedUnitPriceMinor: options.unitPrice, productId: 'p2', quantity: options.quantity ?? 2 }],
+    lines: (options.variantIds ?? [undefined]).map((variantId) => ({
+      expectedUnitPriceMinor: options.unitPrice,
+      productId: 'p2',
+      quantity: options.quantity ?? 2,
+      ...(variantId !== undefined && { variantId }),
+    })),
     shippingMethod: 'OSOBNI_ODBER',
   } as const;
   const payload = yield* Schema.decodeEffect(MerchandiseCommandPayloadSchema)({
@@ -138,7 +147,7 @@ const quote = Effect.fn('QuoteSnapshotTest.quote')(function* quote(options: {
       ),
     )
     .pipe(Effect.result);
-  return { outcome, statements };
+  return { outcome, statements, values };
 });
 
 it.live('a quote is one read without a lock or a write, at the prices, stock and VAT it found', () =>
@@ -160,6 +169,17 @@ it.live('a quote is one read without a lock or a write, at the prices, stock and
         storefrontOrder: { issues: [{ availableQuantity: 5, code: 'INSUFFICIENT_STOCK' }], outcome: 'REJECTED' },
       },
     });
+  }),
+);
+
+it.live('a quote of 20 variants is the same one statement as a quote of one, and names the variants it needs', () =>
+  Effect.gen(function* manyLines() {
+    const variantIds = Array.from({ length: 20 }, (_, index) => `variant-${index}`);
+    for (const named of [variantIds.slice(0, 1), variantIds]) {
+      const { statements, values } = yield* quote({ unitPrice: 5000, variantIds: named });
+      expect(statements).toHaveLength(1);
+      expect(values).toEqual(expect.arrayContaining(named));
+    }
   }),
 );
 
@@ -199,5 +219,20 @@ it.live('a catalog that is not ready answers no quote', () =>
     }
     // A company that never wrote a head is quoted at revision 0, as its first write would find it.
     expect((yield* quote({ head: [], unitPrice: 5000 })).outcome).toMatchObject({ success: { revision: 0 } });
+  }),
+);
+
+it.live('the name check finds a table, an alias and a column that do not exist', () =>
+  Effect.gen(function* missingNames() {
+    yield* Effect.promise(() => loadModule());
+    const products = 'demo_merchandise.products';
+    // The quote's own fault: a raw statement that named only the alias.
+    expect(unresolvedNames('select min(first_variant.position) from first_variant')).toContain('table first_variant');
+    expect(unresolvedNames('select 1 from demo_merchandise.product')).toEqual(['table demo_merchandise.product']);
+    expect(unresolvedNames(`select other.id from ${products}`)).toEqual(['column other.id']);
+    expect(unresolvedNames(`select products.nothing from ${products}`)).toEqual(['column products.nothing']);
+    expect(
+      unresolvedNames(`select p.id from ${products} p where exists (select 1 from ${products} q where q.id = p.id)`),
+    ).toEqual([]);
   }),
 );
