@@ -133,6 +133,7 @@ export const STABLE_VARIABLES = {
     },
     optional: {
       AKROS_B2B_ORIGIN: origin,
+      /** @param {unknown} value @param {string} path */
       AKROS_WITHDRAWAL_COPY_TO: (value, path) => text(value, path, EMAIL_ADDRESS, 'an e-mail address'),
       ONTOS_PRIVACY_SOURCE_SYNC_PROCESSING_ENABLED: (value, path) => text(value, path, /^(?:true|false)$/u, 'true or false'),
     },
