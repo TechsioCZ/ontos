@@ -4,7 +4,7 @@ import {
   CartSnapshotSchema,
   SaveCustomerCartsPayloadSchema,
 } from "@app/merchandise-storefront-contracts/storefront-order";
-import { createOperation } from "@ontos/storefront-runtime";
+import { createOperation, isOperationError } from "@ontos/storefront-runtime";
 import type { Operation } from "@ontos/storefront-runtime";
 import { Option, Schema } from "effect";
 import {
@@ -53,6 +53,29 @@ const quoteActive = async (
   return await quoteCart(cart, deliveryId, t, { operation }, paymentMethodId);
 };
 
+/** The operation ended because the shopper left; an expired one still owes the page an answer. */
+const wasCancelled = ({ signal }: Operation) => {
+  const reason: unknown = signal.reason;
+  return signal.aborted && !(isOperationError(reason) && reason.kind !== "cancelled");
+};
+
+/** Settles with the verdict, or fails as soon as the operation ends: nothing the verdict waits for can outlast it. */
+const verdictWithin = async <A>(verdict: Promise<A>, { signal }: Operation) => {
+  const ended = Promise.withResolvers<never>();
+  const end = () => {
+    ended.reject(signal.reason);
+  };
+  signal.addEventListener("abort", end, { once: true });
+  if (signal.aborted) {
+    end();
+  }
+  try {
+    return await Promise.race([verdict, ended.promise]);
+  } finally {
+    signal.removeEventListener("abort", end);
+  }
+};
+
 /** The carts at once, then the verdict on the active one. The operation lives until the answer ends. */
 const withQuote = (
   snapshot: typeof CartSnapshotSchema.Type,
@@ -62,7 +85,9 @@ const withQuote = (
 ) => {
   const encoder = new TextEncoder();
   // Started here, inside the request whose session and market it reads.
-  const verdict = Promise.allSettled([quoteActive(snapshot, choices, t, operation)]);
+  const verdict = Promise.allSettled([
+    verdictWithin(quoteActive(snapshot, choices, t, operation), operation),
+  ]);
   const body = new ReadableStream<Uint8Array>({
     cancel: () => {
       operation.dispose();
@@ -71,13 +96,11 @@ const withQuote = (
       const line = (
         value: typeof snapshot | Awaited<ReturnType<typeof quoteCart>> | typeof FAILED_QUOTE,
       ) => {
-        if (!operation.signal.aborted) {
-          controller.enqueue(encoder.encode(`${JSON.stringify(value)}\n`));
-        }
+        controller.enqueue(encoder.encode(`${JSON.stringify(value)}\n`));
       };
       line(snapshot);
       const [quote] = await verdict;
-      if (operation.signal.aborted) {
+      if (wasCancelled(operation)) {
         return;
       }
       if (quote.status === "rejected") {
