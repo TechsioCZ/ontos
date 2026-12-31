@@ -482,8 +482,11 @@ export const makeOutboxRepository = (
               if (registration === undefined) {
                 return Option.none();
               }
-              if (candidate.status === 'processing') {
-                yield* transaction
+              // A lost lease has no handler outcome. Keep each claim in the audit, but charge only
+              // one retry slot until a handler actually settles it, even on the last allowed try.
+              const reclaim = candidate.status === 'processing';
+              if (reclaim) {
+                const abandoned = yield* transaction
                   .update(outboxAttempts)
                   .set({
                     errorMessage: 'Outbox Worker lease expired before completion',
@@ -491,9 +494,16 @@ export const makeOutboxRepository = (
                   })
                   .where(
                     and(eq(outboxAttempts.outboxDeliveryId, candidate.deliveryId), isNull(outboxAttempts.finishedAt)),
-                  );
+                  )
+                  .returning({ id: outboxAttempts.outboxAttemptId });
+                if (abandoned.length !== 1 || candidate.attemptsCount < 1) {
+                  return yield* new OutboxRepositoryInvariantError({
+                    reason: 'Expected one open attempt for the expired claim',
+                  });
+                }
               }
-              if (candidate.attemptsCount >= registration.descriptor.retryPolicy.maxAttempts) {
+              const attemptNumber = reclaim ? candidate.attemptsCount : candidate.attemptsCount + 1;
+              if (attemptNumber > registration.descriptor.retryPolicy.maxAttempts) {
                 yield* transaction
                   .update(outboxDeliveries)
                   .set({
@@ -511,7 +521,7 @@ export const makeOutboxRepository = (
               const [claimed] = yield* transaction
                 .update(outboxDeliveries)
                 .set({
-                  attemptsCount: sql`${outboxDeliveries.attemptsCount} + 1`,
+                  attemptsCount: attemptNumber,
                   claimedAt: now,
                   claimedBy: claimId,
                   claimExpiresAt,

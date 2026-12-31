@@ -1325,7 +1325,7 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
         expect(settled?.claimExpiresAt).toBeNull();
       }),
   );
-  suite.effect('finishes an abandoned final attempt before dead-lettering its expired delivery', () =>
+  suite.effect('resumes an abandoned final attempt across restarts without spending another retry', () =>
     Effect.gen(function* finishesAnAbandonedFinalAttempt() {
       const { adminDatabase, database, tenantId } = yield* tenantFixture;
       const {
@@ -1339,27 +1339,28 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
       const claim = Option.getOrThrow(
         yield* repository.claimNext([registration], 'runtime-a', started, compositionRevision),
       );
-      expect(claim).toBeDefined();
-      expect(
-        Option.getOrNull(
-          yield* repository.claimNext([registration], 'runtime-b', advanceDate(started, 1001), compositionRevision),
-        ),
-      ).toBeNull();
+      const resume = (owner: string, offset: number) =>
+        repository.claimNext([registration], owner, advanceDate(started, offset), compositionRevision);
+      const second = Option.getOrThrow(yield* resume('runtime-b', 1001));
+      const third = Option.getOrThrow(yield* resume('runtime-c', 2002));
+      expect([second.attemptNumber, third.attemptNumber]).toEqual([1, 1]);
+      expect(third.deliveryId).toBe(claim.deliveryId);
+      yield* repository.complete(third, advanceDate(started, 2003));
       const [delivery] = yield* database
         .select()
         .from(outboxDeliveries)
         .where(eq(outboxDeliveries.outboxDeliveryId, claim.deliveryId));
-      const attempt = Option.getOrThrow(
-        Option.fromNullishOr(
-          (yield* database
-            .select()
-            .from(outboxAttempts)
-            .where(eq(outboxAttempts.outboxDeliveryId, claim.deliveryId)))[0],
-        ),
-      );
-      expect(delivery?.status).toBe('dead');
-      expect(attempt?.errorMessage).toMatch(/\S/u);
-      expect(Option.isSome(Option.fromNullishOr(attempt?.finishedAt))).toBe(true);
+      expect(delivery).toMatchObject({ attemptsCount: 1, status: 'done' });
+      const attempts = yield* database
+        .select()
+        .from(outboxAttempts)
+        .where(eq(outboxAttempts.outboxDeliveryId, claim.deliveryId))
+        .orderBy(asc(outboxAttempts.startedAt));
+      expect(attempts).toHaveLength(3);
+      expect(attempts.every(({ finishedAt }) => finishedAt !== null)).toBe(true);
+      expect(attempts[0]?.errorMessage).toMatch(/lease expired/u);
+      expect(attempts[1]?.errorMessage).toMatch(/lease expired/u);
+      expect(attempts[2]?.errorMessage).toBeNull();
     }),
   );
   suite.effect('claims by due time, then tenant sequence, and an expired lease in its own place', () =>
@@ -1374,9 +1375,12 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
       );
       const dueAt = (index: number, instant: SQL, status: SQL = sql`'pending'`) =>
         adminDatabase.execute(
-          sql`update core.outbox_deliveries set available_at = ${instant}, status = ${status},
+          sql`with prepared as (update core.outbox_deliveries set available_at = ${instant}, status = ${status},
+              attempts_count = case when ${status} = 'processing' then 1 else 0 end,
               claim_expires_at = case when ${status} = 'processing' then ${instant} + interval '1 second' end
-            where outbox_message_id = ${messages[index]?.messageId}`,
+            where outbox_message_id = ${messages[index]?.messageId} returning outbox_delivery_id, status)
+            insert into core.outbox_attempts (outbox_delivery_id, started_at)
+            select outbox_delivery_id, ${instant} from prepared where status = 'processing'`,
           'objects',
         );
       const early = sql`timestamptz '2026-01-01 00:00:00.123456+00'`;
