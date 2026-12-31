@@ -174,6 +174,25 @@ describe('a released Symmy job keeps what its owner committed', () => {
     const fenced = releasedJobOwnerCalls([pinnedConfirm(null)], [ownerCall({ status: 'received', uncompleted: true })]);
     expect(Option.getOrUndefined(fenced)?.uncommitted).toEqual([invocationId]);
   });
+
+  it('takes nothing of a call sent alone under another authority than the one pinned', () => {
+    const authContextRef = 'job:worker:run:pinned';
+    for (const recorded of [invocationId, null]) {
+      const effectOfRun = { ...pinnedConfirm(recorded), authContextRef: Option.some(authContextRef) };
+      expect(Option.isSome(releasedJobOwnerCalls([effectOfRun], [ownerCall({ authContextRef })]))).toBe(true);
+      for (const other of ['job:worker:run:another', null]) {
+        expect(Option.isNone(releasedJobOwnerCalls([effectOfRun], [ownerCall({ authContextRef: other })]))).toBe(true);
+      }
+    }
+    const waiting = { ...pinnedConfirm(null), authContextRef: Option.some(authContextRef) };
+    const open = { status: 'received', uncompleted: true };
+    expect(Option.isSome(releasedJobOwnerCalls([waiting], [ownerCall({ ...open, authContextRef })]))).toBe(true);
+    expect(
+      Option.isNone(
+        releasedJobOwnerCalls([waiting], [ownerCall({ ...open, authContextRef: 'job:worker:run:another' })]),
+      ),
+    ).toBe(true);
+  });
 });
 
 describe('a dead customer import after Core rejected Party creation', () => {

@@ -319,15 +319,18 @@ const isDeniedByRefusal = ({ actionKey, dependsOn, effectKey }: SymmyReleasedJob
   (actionKey === 'party.registry.create-party' && effectKey === 'party-create' && dependsOn.length === 0);
 
 /**
- * Whether an invocation was made under the authority its effect pinned. A bulk call always pins one, and so did a worker
- * that died holding its claim after it sent: there nothing but the exact request tells whose answer this is.
+ * Whether an invocation was made under the authority its effect pinned. A pinned authority always decides. A bulk call
+ * always pins one, and so did a worker that died holding its claim after it sent: only an effect sent alone, whose
+ * worker let go of it, may have none, because an earlier release did not record it.
  */
 const underPinnedAuthority = (effect: SymmyReleasedJobEffect, invocation: SymmyReleasedJobInvocation) =>
-  (Option.isNone(effect.bulkCallKey) && effect.state !== 'attempting') ||
-  (Option.isSome(effect.authContextRef) &&
-    effect.authContextRef.value === Option.getOrNull(invocation.authContextRef) &&
-    Option.isSome(effect.executorPrincipalId) &&
-    Option.isSome(effect.requestHash));
+  Option.match(effect.authContextRef, {
+    onNone: () => Option.isNone(effect.bulkCallKey) && effect.state !== 'attempting',
+    onSome: (pinned) =>
+      Option.contains(invocation.authContextRef, pinned) &&
+      Option.isSome(effect.executorPrincipalId) &&
+      Option.isSome(effect.requestHash),
+  });
 
 /** Called only after matching the effect, its call key, executor and request hash in the same tenant. */
 const isTerminalRejection = (effect: SymmyReleasedJobEffect, invocation: SymmyReleasedJobInvocation) =>

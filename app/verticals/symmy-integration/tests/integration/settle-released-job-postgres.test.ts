@@ -408,6 +408,18 @@ it.layer(NodeServices.layer)((suite) => {
           { arrange: (dead) => committed(dead, { actionKey: SINGLE }), name: 'another Action' },
           { arrange: (dead) => committed(dead, { authContextRef: anotherRun() }), name: 'another authority' },
           {
+            arrange: Effect.fnUntraced(function* sentAlone(dead) {
+              yield* dead.pin(['first']);
+              yield* dead.invoke(admin, {
+                actionKey: SINGLE,
+                authContextRef: anotherRun(),
+                key: dead.idOf('first'),
+                reply: answered.created.result,
+              });
+            }),
+            name: 'a Price sent alone under another authority',
+          },
+          {
             arrange: (dead) =>
               committed(dead, {
                 answers: [
