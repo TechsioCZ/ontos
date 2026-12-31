@@ -103,19 +103,26 @@ const sendWithCloudflare = (
   if (failure !== undefined) {
     return Effect.fail(failure);
   }
+  const mailbox = /^[^\s<>@]+@[^\s<>@][^\s<>@.]*\.[^\s<>@]+$/u;
   // The receipt must name this exact mailbox, not a display name.
-  if (!/^[^\s<>@]+@[^\s<>@][^\s<>@.]*\.[^\s<>@]+$/u.test(message.to)) {
+  if (!mailbox.test(message.to)) {
     return Effect.fail(new EmailDeliveryInvalidMessage({ field: 'to', reason: 'invalid_format' }));
   }
+  const bcc = message.bcc?.trim();
+  if (bcc !== undefined && !mailbox.test(bcc)) {
+    return Effect.fail(new EmailDeliveryInvalidMessage({ field: 'bcc', reason: 'invalid_format' }));
+  }
+  const body = {
+    from: configuration.from.trim(),
+    html: message.html === undefined ? undefined : Redacted.value(message.html),
+    subject: message.subject,
+    text: Redacted.value(message.text),
+    to: message.to,
+  };
+  const content = bcc === undefined ? body : { ...body, bcc };
   const request = HttpClientRequest.post(cloudflareSendUrl(credentials.accountId), { acceptJson: true }).pipe(
     HttpClientRequest.setHeader('authorization', `Bearer ${Redacted.value(credentials.apiToken)}`),
-    HttpClientRequest.bodyJsonUnsafe({
-      from: configuration.from.trim(),
-      html: message.html === undefined ? undefined : Redacted.value(message.html),
-      subject: message.subject,
-      text: Redacted.value(message.text),
-      to: message.to,
-    }),
+    HttpClientRequest.bodyJsonUnsafe(content),
   );
   return client.execute(request).pipe(
     Effect.catchTag('HttpClientError', () =>

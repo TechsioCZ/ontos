@@ -80,6 +80,8 @@ export type DeliveryOutcome = typeof DeliveryOutcomeSchema.Encoded;
 
 /** Encoded message derived from persisted state. `dedupeKey` is the never-twice identity within `tenantId` + `legalEntityId`. */
 export const PlannedEmailSchema = Schema.Struct({
+  /** Optional hidden copy recipient of the same message (BCC), never replacing the primary recipient. */
+  bcc: Schema.String.pipe(Schema.RedactedFromValue, Schema.optionalKey),
   dedupeKey: Schema.String.pipe(Schema.brand('EmailDeliveryDedupeKey')),
   event: EmailDeliveryEventSchema,
   eventAt: Schema.DateTimeUtcFromString,

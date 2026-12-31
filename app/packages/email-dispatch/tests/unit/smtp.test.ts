@@ -172,6 +172,19 @@ describe('SMTP email delivery adapter', () => {
         expect(server.messages[0]).toContain('Content-Type: text/html; charset=utf-8');
       }),
     );
+    test.effect('accepts a hidden copy as an additional envelope recipient without exposing a Bcc header', () =>
+      Effect.gen(function* hiddenCopy() {
+        const server = yield* SmtpFixture;
+        const before = server.messages.length;
+        const transport = yield* EmailDeliveryService;
+        const receipt = yield* transport.send({ ...message, bcc: 'copy@example.test' });
+        expect(receipt.accepted).toBe(true);
+        expect(server.messages).toHaveLength(before + 1);
+        const accepted = server.messages.at(-1) ?? '';
+        expect(accepted).not.toContain('copy@example.test');
+        expect(accepted).not.toContain('\r\nBcc:');
+      }),
+    );
   });
 
   it.layer(smtpTestLayer('reject-rcpt'), { excludeTestServices: true })((test) => {

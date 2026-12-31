@@ -109,6 +109,12 @@ export const validateMessage = (
   if (addressFailure !== undefined) {
     return addressFailure;
   }
+  if (message.bcc !== undefined) {
+    const bccFailure = validateAddress('bcc', message.bcc);
+    if (bccFailure !== undefined) {
+      return bccFailure;
+    }
+  }
   const subjectFailure = validateHeader('subject', message.subject);
   if (subjectFailure !== undefined) {
     return subjectFailure;
