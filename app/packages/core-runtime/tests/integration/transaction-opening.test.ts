@@ -39,11 +39,13 @@ const oneSessionClient = Effect.gen(function* openOneSessionClient() {
 
 type OneSessionClient = Effect.Success<typeof oneSessionClient>['client'];
 
-/** Outside a transaction every statement starts its own, so its start is the statement's; nor is a scope left over. */
+/** Outside a transaction every statement starts its own, so `now()` moves between two; nor is a scope left over. */
 const expectCleanSession = Effect.fnUntraced(function* expectCleanSession(client: OneSessionClient) {
-  yield* client.unsafe('select 1');
+  const [before] = yield* client.unsafe<{ started: string }>('select now()::text as started');
+  yield* client.unsafe('select pg_sleep(0.002)');
   const rows = yield* client.unsafe(
-    `select now() = statement_timestamp() as outside, coalesce(current_setting('ontos.tenant_id', true), '') as tenant`,
+    `select now() > $1::timestamptz as outside, coalesce(current_setting('ontos.tenant_id', true), '') as tenant`,
+    [before?.started],
   );
   expect(rows).toEqual([{ outside: true, tenant: '' }]);
 });

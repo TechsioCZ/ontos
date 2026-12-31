@@ -92,8 +92,12 @@ it.layer(NodeCrypto.layer.pipe(Layer.provideMerge(NodeServices.layer)), { exclud
             admin.withTransaction(publish('b', ['email']).pipe(Effect.andThen(Effect.fail('rolled back')))),
           );
           expect(yield* paths).toEqual(first);
-          yield* admin.withTransaction(publish('c', ['email']));
-          expect(yield* paths).toEqual([['email'], ['email']]);
+          // A path an earlier release protected stays governed after a later one drops it.
+          yield* admin.withTransaction(publish('c', ['email', 'street']));
+          expect(yield* paths).toEqual([
+            ['email', 'phone', 'street'],
+            ['email', 'phone', 'street'],
+          ]);
         }).pipe(Effect.scoped),
     );
   },

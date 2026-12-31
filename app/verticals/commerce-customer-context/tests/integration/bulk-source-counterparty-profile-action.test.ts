@@ -154,8 +154,8 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('Bulk source Counterpa
       });
       // One Party set, one Privacy set, and Privacy's decision about each new Profile, which has no id before it exists.
       expect({ bulk: bulk.cost, singles: singles.cost }).toEqual({
-        bulk: { ownerCalls: 18, registerLocks: 1, statements: 53 },
-        singles: { ownerCalls: 64, registerLocks: 0, statements: 336 },
+        bulk: { ownerCalls: 18, registerLocks: 1, statements: 52 },
+        singles: { ownerCalls: 64, registerLocks: 0, statements: 320 },
       });
     }),
   );

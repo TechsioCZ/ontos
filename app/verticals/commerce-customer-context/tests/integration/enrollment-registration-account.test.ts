@@ -1,6 +1,5 @@
 import { ActionRuntime, ContextAccessLive, loadDatabaseConnectionPair } from '@app/core-runtime';
 import { GatewayAssertionRedemptionService } from '@app/core-runtime/auth/gateway-assertion-redemption';
-import { ResolveExternalSubjectResultSchema } from '@app/core-runtime/auth/external-identity-contracts';
 import { productionReadRuntimeLive } from '../../api/index.ts';
 import { CommerceAuthenticationNamespaceRegistryLive } from '../../api/portal-auth/authentication-namespace-registry.ts';
 import { GatewayPrincipalVerifierLive } from '@app/gateway-principal-verifier/server';
@@ -605,20 +604,23 @@ const immediatelyAdmitsVerifiedEnrollmentScenario = Effect.gen(function* immedia
     tenantId,
   }).pipe(Effect.provideContext(yield* Layer.build(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))));
   const gateway = yield* makeAcceptanceGatewayIssuer('http://gateway.enrollment-account.test', 'enrollment-account');
-  const resolvedSubjects: string[] = [];
+  const admittedSubjects: string[] = [];
   const core = Layer.succeed(ExternalIdentityClient, {
     activatePrincipalBinding: unusedAccountMutation,
     changePrincipalBindingStatus: unusedAccountMutation,
     issueExternalGatewayContext: (request) =>
-      issueAcceptanceGatewayAssertion(fixture.admin, gateway, 'commerce-customer-context', {
-        authBindingId,
-        authContextRef: request.authenticationRef,
-        authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
-        authMethod: 'session',
-        legalEntityId,
-        principalId,
-        tenantId,
-      }).pipe(
+      Effect.sync(() => admittedSubjects.push(request.providerSubjectId)).pipe(
+        Effect.andThen(
+          issueAcceptanceGatewayAssertion(fixture.admin, gateway, 'commerce-customer-context', {
+            authBindingId,
+            authContextRef: request.authenticationRef,
+            authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
+            authMethod: 'session',
+            legalEntityId,
+            principalId,
+            tenantId,
+          }),
+        ),
         Effect.flatMap((assertionToken) =>
           issuedFixtureExpiry(assertionToken).pipe(
             Effect.map((expiresAt) => ({
@@ -633,19 +635,7 @@ const immediatelyAdmitsVerifiedEnrollmentScenario = Effect.gen(function* immedia
       ),
     readPrincipalBinding: unusedAccountMutation,
     reservePrincipalBinding: unusedAccountMutation,
-    resolveExternalSubject: (request) =>
-      Effect.gen(function* resolveExternalSubject() {
-        resolvedSubjects.push(request.providerSubjectId);
-        return yield* Schema.decodeUnknownEffect(ResolveExternalSubjectResultSchema)({
-          authBindingId,
-          authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
-          bindingRevision: 1,
-          bindingStatus: 'active' as const,
-          outcome: 'RESOLVED' as const,
-          principalId,
-          tenantId,
-        }).pipe(Effect.orDie);
-      }),
+    resolveExternalSubject: () => Effect.die('The one signed gateway answer already names the account'),
   });
   const authority = commerceCustomerAuthorityLive.pipe(
     Layer.provide(
@@ -720,7 +710,7 @@ const immediatelyAdmitsVerifiedEnrollmentScenario = Effect.gen(function* immedia
   expect(response.status).toBe(200);
   const body = yield* Effect.promise(async () => await response.json());
   expect(body).toMatchObject({ account: { id: providerSubjectId, partyId, tenantId }, state: 'authenticated' });
-  expect(resolvedSubjects).toEqual([providerSubjectId]);
+  expect(admittedSubjects).toEqual([providerSubjectId]);
   return yield* Effect.void;
 });
 

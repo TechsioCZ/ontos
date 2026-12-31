@@ -1336,7 +1336,7 @@ const measureApprovalPath = Effect.fn('test.measureApprovalPath')(function* meas
   // The counts are written first, so a run that breaks a bound still leaves its numbers.
   // A scope installation checks the connected role in its own statement, so every route meets its original cost fence.
   expect([totalOf(queue, 'transactions'), totalOf(decide, 'transactions'), totalOf(approve, 'transactions')]).toEqual([
-    35, 40, 85,
+    34, 33, 71,
   ]);
   const installed = yield* inShell(
     Effect.gen(function* admittedCatalog() {
