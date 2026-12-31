@@ -206,7 +206,7 @@ import {
   OperationContextInvalid,
   OperationContextUnavailable,
 } from '../operations/errors.ts';
-import { trustedNowAt } from '../operations/transaction-time.ts';
+import { trustedNowFrom } from '../operations/transaction-time.ts';
 import type { ActionPolicy, ActionPolicyEvaluatorInput, ActionPreparationPolicyEvaluator } from './policy.ts';
 import { PolicyDenied } from './policy.ts';
 import type {
@@ -3906,8 +3906,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
               recordDataAccess: collector.recordDataAccess,
               scope,
               services,
-              // The opening's own post-wait instant: a second statement would name an earlier one, the transaction's start.
-              trustedNow: trustedNowAt(operationAt),
+              trustedNow: trustedNowFrom(drizzleTransaction),
             };
             const handlerContext = Object.freeze(
               accessDecision === undefined

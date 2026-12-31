@@ -5,7 +5,6 @@ import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
-import { trustVerifiedGatewayPrincipalContext } from '../../src/auth/system-principal-context-provenance.ts';
 import { defineOntosModuleManifest } from '../../src/modules/manifest.ts';
 import { defineTenantModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
 import { defineVerticalRuntimeRegistration } from '../../src/modules/runtime-registration.ts';
@@ -14,8 +13,6 @@ import { defineRead } from '../../src/reads/definition.ts';
 import type { ReadLoadContext } from '../../src/reads/context.ts';
 import { makeModuleContractFixture } from '../../src/testing/module-contract.ts';
 import { makeReadTestHarness } from '../../src/testing/reads.ts';
-
-const loadFormRevision = 'a'.repeat(64);
 
 // A read here has one step, its handler, written bare or as `{ load: handler }`. A staged read adds
 // `prepare` and `finish` to the same plain object; nothing else may sit on it.
@@ -140,64 +137,47 @@ it.layer(NodeCrypto.layer)('the { load } form through the read runtime', (suite)
     }),
   );
 
-  // Without a release the owner step and the owner transaction each ask for the time; a release admission already named it.
-  for (const { asked, principal, release } of [
-    { asked: 2, principal: loadFormScope, release: {} },
-    {
-      asked: 0,
-      principal: trustVerifiedGatewayPrincipalContext(loadFormScope, loadFormRevision),
-      release: { compositionRevision: loadFormRevision },
-    },
-  ]) {
-    suite.effect(
-      `names the earlier of the database and the application clock as the trusted now, in ${asked} statements of its own`,
-      () =>
-        Effect.gen(function* twoClocks() {
-          const stored = DateTime.makeUnsafe('2026-11-18T12:00:00.000Z');
-          const registration = defineRead(
-            loadFormDescriptor('test.read-load.clock'),
-            {
-              load: (_input, { prepared }: ReadLoadContext<{ readonly suffix: string }, DateTime.Utc>) =>
-                Effect.succeed({ evidence: { resultCount: 1 }, result: [DateTime.formatIso(prepared)] }),
-              prepare: (_input, context) => requireTrustedNow(context),
-            },
-            loadFormServices,
-          );
-          const harness = yield* makeReadTestHarness({
-            access: 'allowed',
-            executeOwnerQuery: () => Effect.die('The read runs no owner SQL'),
-            operationTime: DateTime.toDateUtc(stored),
-            ...release,
-            ownerAuthorizationDecision: 'allowed',
-            ownerRegistration: defineVerticalRuntimeRegistration({
-              actions: [],
-              manifest: defineOntosModuleManifest({
-                ...loadFormOwner,
-                publicSurface: { ...loadFormOwner.publicSurface, actions: [], api: {}, components: {} },
-              }),
-              outboxWorkers: [],
-              reads: [registration],
-            }),
-            scope: principal,
-          });
-          const nowWith = Effect.fn('ReadLoadForm.nowWith')(function* nowWith(applicationAhead: number) {
-            const local = stored.pipe(DateTime.add({ milliseconds: applicationAhead }));
-            yield* local.pipe(DateTime.toEpochMillis, TestClock.setTime);
-            return yield* harness.runtime.runRead({
-              input: { name: 'clock' },
-              principal,
-              registration,
-              transport: { correlationId: loadFormScope.correlationId },
-            });
-          });
-          expect(yield* nowWith(-20)).toEqual(['2026-11-18T11:59:59.980Z']);
-          expect(yield* nowWith(20)).toEqual(['2026-11-18T12:00:00.000Z']);
-          expect(yield* nowWith(5000)).toEqual(['2026-11-18T12:00:00.000Z']);
-          const clockReads = harness
-            .snapshot()
-            .statements.filter((statement) => statement === 'select transaction_timestamp() as operation_at');
-          expect(clockReads).toHaveLength(3 * asked);
+  suite.effect('names the earlier of the database and the application clock as the trusted now', () =>
+    Effect.gen(function* twoClocks() {
+      const stored = DateTime.makeUnsafe('2026-11-18T12:00:00.000Z');
+      const registration = defineRead(
+        loadFormDescriptor('test.read-load.clock'),
+        {
+          load: (_input, { prepared }: ReadLoadContext<{ readonly suffix: string }, DateTime.Utc>) =>
+            Effect.succeed({ evidence: { resultCount: 1 }, result: [DateTime.formatIso(prepared)] }),
+          prepare: (_input, context) => requireTrustedNow(context),
+        },
+        loadFormServices,
+      );
+      const harness = yield* makeReadTestHarness({
+        access: 'allowed',
+        executeOwnerQuery: () => Effect.die('The read runs no owner SQL'),
+        operationTime: DateTime.toDateUtc(stored),
+        ownerAuthorizationDecision: 'allowed',
+        ownerRegistration: defineVerticalRuntimeRegistration({
+          actions: [],
+          manifest: defineOntosModuleManifest({
+            ...loadFormOwner,
+            publicSurface: { ...loadFormOwner.publicSurface, actions: [], api: {}, components: {} },
+          }),
+          outboxWorkers: [],
+          reads: [registration],
         }),
-    );
-  }
+        scope: loadFormScope,
+      });
+      const nowWith = Effect.fn('ReadLoadForm.nowWith')(function* nowWith(applicationAhead: number) {
+        const local = stored.pipe(DateTime.add({ milliseconds: applicationAhead }));
+        yield* local.pipe(DateTime.toEpochMillis, TestClock.setTime);
+        return yield* harness.runtime.runRead({
+          input: { name: 'clock' },
+          principal: loadFormScope,
+          registration,
+          transport: { correlationId: loadFormScope.correlationId },
+        });
+      });
+      expect(yield* nowWith(-20)).toEqual(['2026-11-18T11:59:59.980Z']);
+      expect(yield* nowWith(20)).toEqual(['2026-11-18T12:00:00.000Z']);
+      expect(yield* nowWith(5000)).toEqual(['2026-11-18T12:00:00.000Z']);
+    }),
+  );
 });

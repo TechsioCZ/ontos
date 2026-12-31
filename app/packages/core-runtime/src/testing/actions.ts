@@ -137,11 +137,11 @@ const GUARDED_PUBLICATION_LOCK_SQL =
   "select current_setting('transaction_isolation') as isolation, case when current_setting('transaction_isolation') = $1 then pg_advisory_xact_lock_shared(hashtextextended('ontos.application-composition-authority', 0)) end as publication_lock";
 const COMPOSITION_AUTHORITY_SQL = new Map<string, readonly never[] | null>([
   [
-    'select "phase", "revision", null, "valid_until" > clock_timestamp(), statement_timestamp()::text from "core"."application_composition_authority" where "core"."application_composition_authority"."authority_key" = $1',
+    'select "phase", "revision", null, "valid_until" > clock_timestamp() from "core"."application_composition_authority" where "core"."application_composition_authority"."authority_key" = $1',
     null,
   ],
   [
-    'select "phase", "revision", "subscriptions_json", "valid_until" > clock_timestamp(), statement_timestamp()::text from "core"."application_composition_authority" where "core"."application_composition_authority"."authority_key" = $1',
+    'select "phase", "revision", "subscriptions_json", "valid_until" > clock_timestamp() from "core"."application_composition_authority" where "core"."application_composition_authority"."authority_key" = $1',
     [],
   ],
 ]);

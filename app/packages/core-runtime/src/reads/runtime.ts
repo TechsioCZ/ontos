@@ -105,7 +105,7 @@ import {
   lockApplicationCompositionReadScope,
   precheckApplicationCompositionAdmission,
 } from '../modules/application-composition-authority.ts';
-import { trustedNowAt, trustedNowFrom, trustedTransactionTime } from '../operations/transaction-time.ts';
+import { trustedNowFrom, trustedTransactionTime } from '../operations/transaction-time.ts';
 import type { ModuleEntrypointGatewayService } from '../modules/module-entrypoint-gateway.ts';
 import { ModuleEntrypointGateway } from '../modules/module-entrypoint-gateway.ts';
 import type { OperationalScope, OperationalScopeResolverService } from '../operations/context.ts';
@@ -1349,11 +1349,10 @@ export const bindRunFormShellSystemReadAccess = (
  * Refuses a replaced, draining or expired release before any owner prepare or authorization network work. It is one
  * committed read, as strong here as a fence transaction with nothing else in it: that one would release its lock before
  * this work began. Every later SQL phase takes the fence itself, the evidence after remote finish included.
- * Answers the database's instant of that read, the trusted now of the owner steps; none without a release.
  */
 const admitReadRelease = (executor: Pick<CoreDbExecutor, 'select'>, revision: string | undefined) =>
   revision === undefined
-    ? Effect.succeedNone
+    ? Effect.void
     : precheckApplicationCompositionAdmission(executor, revision, 'read').pipe(
         Effect.mapError((cause) =>
           preserveFailureCause(
@@ -2213,7 +2212,6 @@ const readRuntimeFromDependencies = <
 
     const executeTrustedRead = Effect.fn('ReadRuntime.executeTrustedRead')(function* executeTrustedReadEffect(
       executor: CoreDbExecutor,
-      releaseAdmittedAt: Option.Option<DateTime.Utc>,
     ) {
       const scope = yield* scopeResolver.resolve(
         withOptionalProperty(
@@ -2487,10 +2485,7 @@ const readRuntimeFromDependencies = <
                     readKey: descriptor.readKey,
                     scope,
                     transaction: ownerTransaction,
-                    trustedNow: Option.match(releaseAdmittedAt, {
-                      onNone: () => trustedNowFrom(executor),
-                      onSome: trustedNowAt,
-                    }),
+                    trustedNow: trustedNowFrom(executor),
                   },
                   'compositionRevision',
                   admittedCompositionRevision,
@@ -2791,7 +2786,7 @@ const readRuntimeFromDependencies = <
     return yield* storefrontSearchReadAdmissions.lead(
       admissionKey,
       admitReadRelease(database.executor, compositionRevision).pipe(
-        Effect.flatMap((admittedAt) => withReadAdmission(executeTrustedRead(database.executor, admittedAt))),
+        Effect.andThen(withReadAdmission(executeTrustedRead(database.executor))),
       ),
     );
   }, withoutModuleOperationExecution);

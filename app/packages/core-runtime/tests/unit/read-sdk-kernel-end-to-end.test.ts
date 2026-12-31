@@ -259,7 +259,7 @@ const failureOf = <A, E>(exit: Exit.Exit<A, E>): E | undefined =>
 
 /** Every transaction the kernel opened: the owner check, each module transaction, the evidence. */
 const timedTransactions = (statements: readonly string[]) =>
-  statements.filter((statement) => /statement_timestamp\(\) as operation_at/iu.test(statement)).length;
+  statements.filter((statement) => /statement_timestamp\(\)/iu.test(statement)).length;
 
 it.layer(NodeCrypto.layer)('a { run } read on the SDK kernel', (suite) => {
   suite.effect('calls another module, then reads its own data in one transaction', () =>

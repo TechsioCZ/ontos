@@ -45,10 +45,6 @@ export interface TrustedNowContext {
   readonly trustedNow?: Effect.Effect<DateTime.Utc, OperationContextUnavailable>;
 }
 
-/** {@link trustedNowFrom} for an instant the database already named in this execution: it costs no statement. */
-export const trustedNowAt = (stored: DateTime.Utc) =>
-  DateTime.now.pipe(Effect.map((local) => DateTime.min(stored, local)));
-
 /**
  * The present instant that has come on both clocks: the earlier of the database's and the application's. An owner routine
  * refuses an instant ahead of the database clock, and another owner's service one ahead of its own, so the application
@@ -57,7 +53,9 @@ export const trustedNowAt = (stored: DateTime.Utc) =>
 export const trustedNowFrom = (
   database: Pick<CoreDbExecutor, 'execute'>,
 ): NonNullable<TrustedNowContext['trustedNow']> =>
-  Effect.suspend(() => trustedTransactionTime(database)).pipe(Effect.flatMap(trustedNowAt));
+  Effect.suspend(() => trustedTransactionTime(database)).pipe(
+    Effect.zipWith(DateTime.now, (stored, local) => DateTime.min(stored, local)),
+  );
 
 /** The owner step's trusted now; a context Core did not build has none and fails closed. */
 export const requireTrustedNow = (context: TrustedNowContext) =>
