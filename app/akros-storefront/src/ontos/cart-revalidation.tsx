@@ -177,12 +177,16 @@ interface QuoteSubscription extends QuoteScope, QuoteSink {
 const readQuote = async (scope: QuotedScope, signal: AbortSignal): Promise<Quote | null> => {
   const opening = openingQuoteFor(scope.cart, scope);
   if (opening !== null) {
-    const quote = await opening.answer;
-    if (!signal.aborted) {
-      closeOpeningQuote();
-    }
-    if (quote !== null) {
-      return quote === "failed" ? null : quote;
+    try {
+      const quote = await opening.answer;
+      if (quote !== null) {
+        return quote === "failed" ? null : quote;
+      }
+    } finally {
+      // Taken, whatever it was: a retry after a broken answer asks the owner itself.
+      if (!signal.aborted) {
+        closeOpeningQuote();
+      }
     }
   }
   const response = await fetch("/api/ontos/cart", {
