@@ -215,34 +215,40 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
       ),
     );
 
-    suite.effect(`${actionKey} holds the Tenant for its 1, 4 or 16 items and then lets a waiting write through`, () =>
-      Effect.scoped(
-        Effect.gen(function* holdsTheTenant() {
-          const { admin, beforeLastWrite, kept, run, targetsFor, tenantId } = yield* bulkFixture();
-          const labels = EffectArray.makeBy(21, (index) => `CARD-${index}`);
-          const targets = yield* targetsFor(labels);
-          const items = EffectArray.zip(labels, targets).map(([label, target]) => ({
-            itemKey: `effect:${label}`,
-            payload: payload(target, label),
-          }));
-          const gate = sql.raw(`${GATE}, hashtext('${tenantId}')`);
-          yield* beforeLastWrite(command, `perform pg_advisory_xact_lock_shared(${GATE}, hashtext('${tenantId}'));`);
-          const atGate = sql`l.locktype = 'advisory' and not l.granted and l.classid = ${GATE}::int::oid
-            and l.objid::bigint = (hashtext(${tenantId})::bigint & 4294967295)`;
-          const until = (seen: ReturnType<typeof sql>) =>
-            admin
-              .execute<{ seen: boolean }>(sql`select ${seen} as seen`, 'objects')
-              .pipe(
-                Effect.repeat({ schedule: Schedule.spaced('5 millis'), until: ([row]) => row?.seen === true }),
-                Effect.timeout('10 seconds'),
-              );
+    for (const count of [1, 4, 16]) {
+      suite.effect(`${actionKey} holds the Tenant until ${count} items are written, then lets a waiting write in`, () =>
+        Effect.scoped(
+          Effect.gen(function* holdsTheTenant() {
+            const { admin, beforeLastWrite, kept, run, targetsFor, tenantHoldsMs, tenantId } = yield* bulkFixture();
+            const itemsFor = Effect.fnUntraced(function* itemsFor(name: string) {
+              const labels = EffectArray.makeBy(count, (index) => `${name}-${index}`);
+              const targets = yield* targetsFor(labels);
+              return EffectArray.zip(labels, targets).map(([label, target]) => ({
+                itemKey: `effect:${label}`,
+                payload: payload(target, label),
+              }));
+            });
+            const completed = EffectArray.replicate('COMPLETED', count);
 
-          const measured: { readonly items: number; readonly waitedMs: number }[] = [];
-          for (const [from, count] of [
-            [0, 1],
-            [1, 4],
-            [5, 16],
-          ] as const) {
+            // Alone, without a gate or anybody waiting: the whole hold, with the first item and the commit.
+            const alone = yield* itemsFor('ALONE');
+            tenantHoldsMs.length = 0;
+            expect(outcomes(yield* send(run, alone, randomUUID()))).toEqual(completed);
+            const holds = [...tenantHoldsMs];
+            expect(holds).toHaveLength(1);
+
+            const contended = yield* itemsFor('CONTENDED');
+            const gate = sql.raw(`${GATE}, hashtext('${tenantId}')`);
+            yield* beforeLastWrite(command, `perform pg_advisory_xact_lock_shared(${GATE}, hashtext('${tenantId}'));`);
+            const atGate = sql`l.locktype = 'advisory' and not l.granted and l.classid = ${GATE}::int::oid
+              and l.objid::bigint = (hashtext(${tenantId})::bigint & 4294967295)`;
+            const until = (seen: ReturnType<typeof sql>) =>
+              admin
+                .execute<{ seen: boolean }>(sql`select ${seen} as seen`, 'objects')
+                .pipe(
+                  Effect.repeat({ schedule: Schedule.spaced('5 millis'), until: ([row]) => row?.seen === true }),
+                  Effect.timeout('5 seconds'),
+                );
             const before = yield* kept;
             const closed = yield* Deferred.make<true>();
             const open = yield* Deferred.make<true>();
@@ -255,7 +261,7 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
               .pipe(Effect.forkScoped);
             yield* Deferred.await(closed);
             // The first item stops at the gate, so the call certainly holds the Tenant when the other write asks for it.
-            const call = yield* send(run, items.slice(from, from + count), randomUUID()).pipe(Effect.forkScoped);
+            const call = yield* send(run, contended, randomUUID()).pipe(Effect.forkScoped);
             yield* until(sql`exists (select 1 from pg_locks l where ${atGate})`);
             const waiting = yield* admin
               .transaction((transaction) =>
@@ -271,19 +277,23 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
               join pg_locks l on l.pid = any(pg_blocking_pids(w.pid)) where ${atGate})`);
             const opened = yield* Clock.currentTimeMillis;
             yield* Deferred.succeed(open, true);
-            const waitedMs = (yield* Fiber.join(waiting)) - opened;
-            expect(outcomes(yield* Fiber.join(call))).toEqual(EffectArray.replicate('COMPLETED', count));
+            const waitedAfterGateMs = (yield* Fiber.join(waiting)) - opened;
+            expect(outcomes(yield* Fiber.join(call))).toEqual(completed);
             yield* Fiber.join(holder);
             const table = `catalog.${lastWrite.table}`;
             expect(gained(before, yield* kept)[table]).toBe((perItem[table] ?? 0) * count);
-            measured.push({ items: count, waitedMs });
-          }
-          yield* Effect.logInfo(`CATALOG_BULK_TENANT_HOLD ${actionKey}`, measured);
-          // A longer hold would end the next import write of the Tenant as unavailable.
-          expect(measured.every(({ waitedMs }) => waitedMs < BULK_IMPORT_WAIT_MS)).toBe(true);
-        }),
-      ),
-    );
+
+            yield* Effect.logInfo(`CATALOG_BULK_TENANT_HOLD ${actionKey}`, {
+              holdMs: holds[0],
+              items: count,
+              waitedAfterGateMs,
+            });
+            // A longer hold would end the next import write of the Tenant as unavailable.
+            expect(holds.every((holdMs) => holdMs < BULK_IMPORT_WAIT_MS)).toBe(true);
+          }),
+        ),
+      );
+    }
   }
 
   suite.effect('a bulk creation keeps each result under the id its source record names', () =>

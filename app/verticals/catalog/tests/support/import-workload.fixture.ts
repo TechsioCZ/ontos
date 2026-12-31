@@ -7,7 +7,7 @@ import {
 } from '@app/core-runtime';
 import type { ActionRegistration, DomainEventContractMap } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { Context, Layer, Effect, Schema } from 'effect';
+import { Clock, Context, Layer, Effect, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { randomUUID } from 'node:crypto';
 
@@ -19,8 +19,13 @@ import {
   coreRelations,
   principalAuthBindings,
   principals,
+  tenantModuleStates,
   tenants,
 } from '../../../../packages/core-runtime/src/db/schema.ts';
+import { makeModuleEntrypointGateway } from '../../../../packages/core-runtime/src/modules/module-entrypoint-gateway.ts';
+import { makeModuleStateGate } from '../../../../packages/core-runtime/src/modules/module-state-gate.ts';
+import type { ModuleStateGateService } from '../../../../packages/core-runtime/src/modules/module-state-gate.ts';
+import { makeTenantModuleStateService } from '../../../../packages/core-runtime/src/modules/tenant-module-state-service.ts';
 import type { BoundAccessGate } from '../../../../packages/core-runtime/src/operations/access-gate.ts';
 import { makeScriptedBoundAccessGate } from '../../../../packages/core-runtime/src/testing/access-gate.ts';
 import { testOperationalScopeResolver } from '../../../../packages/core-runtime/tests/fixtures/operational-scope.ts';
@@ -38,6 +43,7 @@ import {
   CatalogItemSavepoints,
   CatalogItemSavepointsLive,
 } from '../../src/services/catalog-item-savepoints.service.ts';
+import { catalogManifest } from '../../vertical.manifest.ts';
 import { catalogRegistration } from '../../vertical.registration.ts';
 import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 
@@ -59,6 +65,15 @@ export const importWorkload = Effect.fnUntraced(function* importWorkload() {
   yield* core
     .insert(tenants)
     .values({ defaultLocale: 'cs', name: 'Import', slug: `import-${tenantId}`, status: 'active', tenantId });
+  // The Catalog runs for this Tenant, with every module it cannot run without.
+  const { module, requirements } = catalogManifest;
+  yield* core.insert(tenantModuleStates).values(
+    [module.id, ...(requirements?.intrinsic ?? []).map((required) => required.moduleId)].map((moduleKey) => ({
+      moduleKey,
+      state: 'active' as const,
+      tenantId,
+    })),
+  );
   const enroll = Effect.fnUntraced(function* enrollPrincipal(displayName: string, enrolledId: string) {
     yield* core
       .insert(principals)
@@ -102,6 +117,19 @@ export const importWorkload = Effect.fnUntraced(function* importWorkload() {
           ),
         ),
   };
+  /** How long each committed write had the Tenant row to itself, from asking for the free row to the commit. */
+  const tenantHoldsMs: number[] = [];
+  const stateGate = makeModuleStateGate(makeTenantModuleStateService({ executor }));
+  const moduleStateGate: ModuleStateGateService = {
+    ...stateGate,
+    recheckWrite: Effect.fnUntraced(function* recheckMeasured(...input) {
+      const askedAt = yield* Clock.currentTimeMillis;
+      yield* stateGate.recheckWrite(...input);
+      yield* runtimeClient.afterCommit(
+        Clock.currentTimeMillis.pipe(Effect.map((committedAt) => tenantHoldsMs.push(committedAt - askedAt))),
+      );
+    }),
+  };
   const runtime = makeActionRuntime(
     { executor },
     makeActionRepository(yield* SecureRandom.SecureRandom),
@@ -113,6 +141,8 @@ export const importWorkload = Effect.fnUntraced(function* importWorkload() {
       contextAccess: allowTenantPermissions,
       // The scripted gate has no authority rows to pin.
       lockAccessExecutionFence: () => Effect.void,
+      moduleEntrypointGateway: makeModuleEntrypointGateway(moduleStateGate),
+      moduleStateGate,
       ownerRegistration: catalogRegistration,
     },
   );
@@ -163,7 +193,7 @@ export const importWorkload = Effect.fnUntraced(function* importWorkload() {
             }),
         }),
       );
-  return { admin, enroll, executor, principal, run, tenantId };
+  return { admin, enroll, executor, principal, run, tenantHoldsMs, tenantId };
 });
 
 export type ImportWorkload = Effect.Success<ReturnType<typeof importWorkload>>;
