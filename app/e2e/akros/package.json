@@ -17,7 +17,8 @@
     "run:parity": "e2e run --config parity.config.ts",
     "run:acceptance": "e2e run --config scenarios.config.ts",
     "acceptance": "node acceptance/cli.mjs",
-    "test:acceptance": "node --test acceptance/*.test.mjs"
+    "test:acceptance": "node --test acceptance/*.test.mjs",
+    "test:page-times": "node --test page-times/*.test.ts"
   },
   "devDependencies": {
     "@e2e-dev/core": "0.26.1",

@@ -26,6 +26,34 @@ npm run typecheck
 The HTML report is written to `.e2e/report.html` (screenshots of failed attempts are in `.e2e/results/`). No video, no
 trace.
 
+## Page times
+
+`page-times/pages.e2e.ts` runs first and records when a customer sees what they opened the page for: the price on a
+product, the prices in a category, search results, the confirmed total in the cart, the orders in the account, a checkout
+ready to fill in. It covers guests, the B2C customer and (tag `akros-next`) the B2B buyer. The table is
+`.e2e/results/page-times.html`, uploaded with the report, and is repeated in the log and on the page of the GitHub run.
+
+- **What is timed.** From the start of the navigation until the content is on screen and stays there for half a second.
+  A placeholder, a hidden streamed part or a price that disappears again does not stop the clock (`page-times/clock.ts`).
+- **First and repeat visit.** The first has an empty browser cache, also for a signed-in customer; the repeat opens the
+  same address again in the same browser. Desktop and mobile are separate rows and take turns in opening a page first.
+- **Requests.** Those that went to the network until the content was there and the document had loaded.
+- **Rule.** Three visits per row; the middle one must be at most 2.00 s. One slow visit is marked in yellow and does not
+  fail the suite, two do. `*` marks visits that opened the page before the other layout: the first of them after a release
+  meets a cold server.
+- **Two results.** `… every page shows what the customer came for` is functional. `… PAGE TIME …` (tag `page-time`) is
+  only about time. Both fail the run, and the summary counts them apart. An unmeasured page never passes.
+- **Import running.** The shop does not tell, so whoever starts the suite sets `AKROS_IMPORT_RUNNING` to `yes` or `no`;
+  otherwise the table says `unknown`.
+- **Data.** Only times and counts are stored. Signed-in pages open in browsers outside the runner, so no screenshot or
+  trace can show them. The checkout is opened, never sent; its goods are in a draft that is removed again.
+
+```sh
+npx e2e run page-times/pages.e2e.ts --grep '^Guest'            # guests only, no credentials
+AKROS_PAGE_TIME_ROUNDS=1 npx e2e run page-times/pages.e2e.ts   # one visit each: a quick look, not the rule
+npm run test:page-times                                        # the clock and the rule themselves, on local pages
+```
+
 ## Acceptance, not just regression
 
 The acceptance probes are opt-in. Use `npm run run:acceptance -- scenarios/paging.e2e.ts --target desktop,mobile`
@@ -122,6 +150,8 @@ earlier results remain in `ledger.sqlite`. Joint approvals come last and are inv
 | `AKROS_STAFF_EMAIL`                               | `eshop@akros.demo`        | edits AKROS articles                                       |
 | `AKROS_STAFF_PASSWORD`                            | required                  | demo password shared by e-shop and dispatch staff          |
 | `AKROS_CUSTOMER_EMAIL`, `AKROS_CUSTOMER_PASSWORD` | required                  | a customer whose e-mail is already verified (sign-in test) |
+| `AKROS_IMPORT_RUNNING`                            | `unknown`                 | `yes` or `no`: whether a Symmy import runs during the run  |
+| `AKROS_PAGE_TIME_ROUNDS`                          | `3`                       | visits per row of the page time table, an odd number       |
 
 A missing required variable fails the test that needs it, naming the variable (never its value). Credentials come only
 from the environment.

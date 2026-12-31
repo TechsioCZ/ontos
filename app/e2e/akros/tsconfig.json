@@ -34,6 +34,7 @@
   "include": [
     "e2e.config.ts",
     "lib",
+    "page-times",
     "tests",
     "scenarios",
     "scenarios.config.ts",

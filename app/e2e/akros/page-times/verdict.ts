@@ -1,0 +1,122 @@
+import type { Layout } from '../lib/layouts.ts';
+import type { PageKind, Visit } from './clock.ts';
+
+/** The owner's goal for every page. It is the limit itself, not a value with a margin for the test. */
+export const LIMIT_MS = 2_000;
+
+export const AUDIENCES = {
+  guest: { label: 'Guest', pages: ['home', 'category', 'product', 'search', 'cart', 'checkout'] },
+  customer: {
+    label: 'Signed in (B2C)',
+    pages: ['home', 'category', 'product', 'search', 'orders', 'account', 'cart', 'checkout'],
+  },
+  company: {
+    label: 'Signed in (B2B)',
+    pages: ['home', 'category', 'product', 'search', 'orders', 'account', 'cart', 'checkout'],
+  },
+} as const satisfies Record<string, { label: string; pages: readonly PageKind[] }>;
+export type Audience = keyof typeof AUDIENCES;
+
+export const PAGE_LABELS: Record<PageKind, string> = {
+  home: 'Home: prices of the featured products',
+  category: 'Category: prices',
+  product: 'Product: price',
+  search: 'Search: results with prices',
+  cart: 'Cart: confirmed total',
+  checkout: 'Checkout: ready to fill in',
+  orders: 'Account: orders',
+  account: 'Account: overview',
+};
+
+export interface Sample extends Visit {
+  audience: Audience;
+  page: PageKind;
+  layout: Layout;
+  visit: 'first' | 'repeat';
+  round: number;
+  /** This layout opened the page before the other one in this round. */
+  openedFirst: boolean;
+}
+
+export type ImportState = 'yes' | 'no' | 'unknown';
+
+/** Whether a Symmy import runs. The shop does not say, so only the runner of the suite can. */
+export function importState(value: string | undefined): ImportState {
+  if (value === undefined || value === '') return 'unknown';
+  if (value === 'yes' || value === 'no' || value === 'unknown') return value;
+  throw new Error('AKROS_IMPORT_RUNNING must be yes, no or unknown');
+}
+
+/** An odd number of rounds, so that the middle value is one that was measured. */
+export function roundsOf(value: string | undefined): number {
+  const rounds = Number(value ?? '3');
+  if (!Number.isSafeInteger(rounds) || rounds < 1 || rounds % 2 === 0)
+    throw new Error('AKROS_PAGE_TIME_ROUNDS must be an odd whole number');
+  return rounds;
+}
+
+export interface Row {
+  audience: Audience;
+  page: PageKind;
+  layout: Layout;
+  visit: Sample['visit'];
+  samples: Sample[];
+  /** The middle value; content that never appeared counts as slower than any time. Null when that is the middle. */
+  medianMs: number | null;
+  firstByteMs: number | null;
+  requests: number;
+  /** `slow`: the middle value is above the limit. `outlier`: it is not, but a single visit was. */
+  verdict: 'ok' | 'outlier' | 'slow' | 'missing';
+}
+
+const middle = (values: readonly (number | null)[]): number | null => {
+  const sorted = values.map((value) => value ?? Infinity).toSorted((a, b) => a - b);
+  const value = sorted[Math.floor(sorted.length / 2)];
+  return value === undefined || value === Infinity ? null : value;
+};
+
+const isOver = (ms: number | null) => ms === null || ms > LIMIT_MS;
+
+/** One row for each page, layout and visit that the audience should have, measured or not. */
+export function rowsOf(audience: Audience, samples: readonly Sample[]): Row[] {
+  return AUDIENCES[audience].pages.flatMap((page) =>
+    (['desktop', 'mobile'] as const).flatMap((layout) =>
+      (['first', 'repeat'] as const).map((visit): Row => {
+        const own = samples.filter(
+          (sample) =>
+            sample.audience === audience && sample.page === page && sample.layout === layout && sample.visit === visit,
+        );
+        const medianMs = middle(own.map(({ shownMs }) => shownMs));
+        let verdict: Row['verdict'] = 'ok';
+        if (own.length === 0) verdict = 'missing';
+        else if (isOver(medianMs)) verdict = 'slow';
+        else if (own.some(({ shownMs }) => isOver(shownMs))) verdict = 'outlier';
+        return {
+          audience,
+          page,
+          layout,
+          visit,
+          samples: own,
+          medianMs,
+          firstByteMs: middle(own.map(({ firstByteMs }) => firstByteMs)),
+          requests: middle(own.map(({ requests }) => requests)) ?? 0,
+          verdict,
+        };
+      }),
+    ),
+  );
+}
+
+export const seconds = (ms: number | null) => (ms === null ? 'not shown' : `${(ms / 1000).toFixed(2)} s`);
+
+const nameOf = (row: Row) => `${PAGE_LABELS[row.page]}, ${row.layout}, ${row.visit} visit`;
+
+/** Pages where a customer never saw the content: a functional failure, whatever the time. */
+export const notShown = (rows: readonly Row[]): string[] =>
+  rows.filter((row) => row.samples.some(({ shownMs }) => shownMs === null)).map(nameOf);
+
+/** Pages that break the time rule, with their middle value. A page nobody measured has not kept the limit either. */
+export const tooSlow = (rows: readonly Row[]): string[] =>
+  rows
+    .filter(({ verdict }) => verdict === 'slow' || verdict === 'missing')
+    .map((row) => `${nameOf(row)}: ${row.verdict === 'missing' ? 'not measured' : seconds(row.medianMs)}`);

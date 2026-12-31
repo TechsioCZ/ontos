@@ -1,19 +1,9 @@
 import { CATALOG, CZ_MARKET } from '../lib/data.ts';
 import { expect, test } from '../lib/fixtures.ts';
+import { addMinimumGoods } from '../lib/minimum-goods.ts';
 import { netFirstTotals } from '../lib/money.ts';
-import type { Shop } from '../lib/shop.ts';
 
 const CODE = CATALOG.product.variantCode;
-
-async function addMinimumGoods(shop: Shop) {
-  await shop.openProduct(CATALOG.product.slug);
-  const { netUnitMinor, orderableMax } = await shop.readVariant(CODE);
-  expect(netUnitMinor).toBeGreaterThan(0);
-  const quantity = Math.ceil(CZ_MARKET.minimumGoodsNetMinor / netUnitMinor);
-  expect(orderableMax, 'orderable quantity for the minimum').toBeGreaterThanOrEqual(quantity);
-  await shop.addPieces(CODE, quantity);
-  return { netUnitMinor, quantity, vatRate: CZ_MARKET.vatRate };
-}
 
 test(
   'guest checkout shows the correct recap without submitting an order',
