@@ -184,6 +184,13 @@ afterEach(async () => {
   }
 });
 
+const namedProduct = (id: string, name: string, more: Partial<FixtureProduct> = {}) => ({
+  id,
+  name,
+  sku: id,
+  ...more,
+});
+
 describe("the owner's search, answered from memory", () => {
   it("reads the paged catalogue and the tree once, then asks no owner for any word", async () => {
     await fillSuggestionIndexes();
@@ -227,6 +234,93 @@ describe("the owner's search, answered from memory", () => {
   ])("opens the variants %s names", async (query, expected) => {
     const { items } = await search(query);
     expect(items[0]).toMatchObject(expected);
+  });
+
+  describe("standards", () => {
+    beforeEach(() => {
+      pageSize = 50;
+      products = [
+        // The live case: in name order first, and only its variants carry the standards.
+        namedProduct("cerny", "Nerez - Černý design", {
+          variants: ["DIN 933", "DIN-933", "ISO 4017", "ČSN 02 1101", "EN 14399"].map(
+            (name, index) => ({ id: `c${index}`, name, sku: `C-${index}` }),
+          ),
+        }),
+        namedProduct("z1", "Šroub DIN 933Z1/A2"),
+        namedProduct("delsi", "Šroub DIN 9331"),
+        namedProduct("csn", "Šroub ČSN 02 1101"),
+        namedProduct("din", "Šroub DIN 933/A2"),
+        namedProduct("en", "Šroub EN 14399-4"),
+        namedProduct("iso", "Šroub DIN EN ISO 4017"),
+        namedProduct("kod", "Klíč", {
+          sku: "DIN-77-8",
+          text: "8591234567890",
+          variants: [
+            { id: "k1", name: "Klíč malý", sku: "EN-5 X", text: "8590000000017" },
+            { id: "k2", name: "Klíč velký", sku: "K-ISO-5", text: "8590000000024" },
+          ],
+        }),
+      ];
+    });
+
+    it.each([
+      [
+        "din",
+        ["DIN 933", "din 933", "din933", "DIN-933", "din - 933", "šroub din933", "din933 a2"],
+      ],
+      [
+        "iso",
+        ["ISO 4017", "iso4017", "iso-4017", "DIN EN ISO 4017", "din-en-iso-4017", "eniso4017"],
+      ],
+      ["csn", ["ČSN 02 1101", "csn 021101", "čsn021101", "ČSN-02-1101"]],
+      ["en", ["EN 14399", "en14399", "en-14399"]],
+    ])("puts the product named after %s first in every spelling", async (first, queries) => {
+      for (const query of queries) {
+        // oxlint-disable-next-line no-await-in-loop -- One word after the other.
+        const [hit] = await ids(query);
+        expect([query, hit]).toEqual([query, first]);
+      }
+    });
+
+    it("gives every spelling the same hits, a longer number after the exact one", async () => {
+      const expected = ["din", "z1", "delsi", "cerny"];
+      expect(await ids("DIN 933")).toEqual(expected);
+      expect(await ids("din933")).toEqual(expected);
+      expect(await ids("din-933")).toEqual(expected);
+    });
+
+    it("orders the results page the same way", async () => {
+      const { searchSuggestions } = await import("@/ontos/suggestion-index");
+      const { createOperation } = await import("@ontos/storefront-runtime");
+      const { storefrontRuntime } = await import("@/ontos/runtime");
+      const operation = storefrontRuntime.runSync(createOperation());
+      const { marketId } = catalogMarket;
+      try {
+        const scope = { channel: "B2C", locale: "cs", marketId } as const;
+        const { page } = await searchSuggestions(scope, "din-933", 24, operation);
+        expect(page.products.map(({ id }) => id)).toEqual(["din", "z1", "delsi", "cerny"]);
+      } finally {
+        operation.dispose();
+      }
+    });
+
+    it.each([
+      ["DIN-77-8", undefined],
+      ["8591234567890", undefined],
+      ["EN-5 X", "EN-5 X"],
+      ["K-ISO-5", "K-ISO-5"],
+      ["8590000000024", "K-ISO-5"],
+    ])("still finds the code %s", async (code, variantSku) => {
+      const { items, total } = await search(code);
+      expect(total).toBe(1);
+      expect(items[0].productId).toBe("kod");
+      expect(items[0].variantSku).toBe(variantSku);
+    });
+
+    it.each(["DIN 933", "din933", "din-933"])("names the category for %s", async (query) => {
+      const { categories: found } = await search(query);
+      expect(found.map(({ id }) => id)).toEqual(["c2"]);
+    });
   });
 
   it("counts every hit and shows six, with the categories of the tree", async () => {

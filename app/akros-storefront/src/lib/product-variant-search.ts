@@ -10,12 +10,27 @@ export const normalizeCatalogSearchTerm = (value: string) =>
 const formatCatalogParametersForSearch = (parameters: CatalogParameter[]) =>
   parameters.map(({ label, unit, value }) => `${label} ${value} ${unit}`).join(" ");
 
-const technicalText = (value: string) =>
-  normalizeCatalogSearchTerm(value)
-    .replaceAll(/(?<digit>\d)\s*[x×]\s*(?=\d)/gu, "$<digit>x")
-    .replaceAll(/\b(?<standard>din|iso|csn)\s+(?=\d)/gu, "$<standard>");
+const STANDARD_CHAIN =
+  /(?<![a-z0-9])(?:din|iso|csn|en)(?:[\s\-–]*(?:din|iso|csn|en))*[\s\-–]*(?=\d|$)/gu;
+/** A Czech standard's class and number: „ČSN 02 1101“. */
+const CZECH_NUMBER = /(?<![a-z0-9])(?<start>csn\d{2})[\s\-–]+(?=\d{4}(?!\d))/gu;
 
-/** The words of a query folded as the owner folds its stored search texts (`storefrontSearchWords` in merchandise). */
+/**
+ * One spelling for a standard in an already folded text, however it was typed: „din 933“, „din-933“ and „din933“ are
+ * `din933`, „din-en-iso 4017“ and „dineniso4017“ are `din en iso4017`.
+ */
+export const foldStandards = (folded: string) =>
+  folded
+    .replaceAll(STANDARD_CHAIN, (chain) => (chain.match(/din|iso|csn|en/gu) ?? []).join(" "))
+    .replaceAll(CZECH_NUMBER, "$<start>");
+
+/** The fold of names, SKUs and queries: no case, no diacritics, one spelling of dimensions and standards. */
+export const technicalText = (value: string) =>
+  foldStandards(
+    normalizeCatalogSearchTerm(value).replaceAll(/(?<digit>\d)\s*[x×]\s*(?=\d)/gu, "$<digit>x"),
+  );
+
+/** The words of a query, folded like the texts they are looked up in. */
 export const catalogSearchWords = (query: string) =>
   technicalText(query).split(/\s+/u).filter(Boolean);
 

@@ -6,7 +6,12 @@ import type { Operation } from "@ontos/storefront-runtime";
 import { Schema } from "effect";
 import { constVoid } from "effect/Function";
 import { getBrandId } from "@/brand/market-policy";
-import { catalogSearchWords, normalizeCatalogSearchTerm } from "@/lib/product-variant-search";
+import {
+  catalogSearchWords,
+  foldStandards,
+  normalizeCatalogSearchTerm,
+  technicalText,
+} from "@/lib/product-variant-search";
 import { publishedTitles } from "./articles";
 import type { PublishedTitle } from "./articles";
 import { createCatalog } from "./catalog-model";
@@ -90,6 +95,21 @@ const readRecords = async (
     { operation },
   );
 
+/** The owner folds „din 933“ in its stored texts, but no hyphen, no EN and nothing in the keys that rank the hits. */
+const withFoldedTexts = (entry: IndexedProduct): IndexedProduct => ({
+  ...entry,
+  nameKey: technicalText(entry.nameKey),
+  skuKey: technicalText(entry.skuKey),
+  text: foldStandards(entry.text),
+  variants: entry.variants.map(([id, name, sku, text, ...offer]) => [
+    id,
+    name,
+    sku,
+    foldStandards(text),
+    ...offer,
+  ]),
+});
+
 type Products = Pick<Catalogue, "market" | "products" | "revision">;
 const WALKS = 3;
 /**
@@ -112,7 +132,7 @@ const walkProducts = async (scope: SuggestionScope, operation: Operation) => {
       ),
     );
     for (const entry of page.suggestions) {
-      held.set(entry.product.id, entry);
+      held.set(entry.product.id, withFoldedTexts(entry));
     }
     const next = page.productsNextOffset;
     if (next === undefined) {
@@ -522,13 +542,15 @@ const offerOf = (variant: StorefrontSuggestionVariant, currency: string) => {
 /** `attributeStorefrontSearch` of merchandise: which variants of a hit the query names. */
 const searchMatchOf = (
   { text, variants }: IndexedProduct,
-  needle: string,
+  literal: string,
   words: readonly string[],
   currency: string,
 ) => {
   const remaining = words.filter((word) => !text.includes(word));
   const productMatches = remaining.length === 0;
-  const exact = variants.filter((variant) => normalizeCatalogSearchTerm(skuOf(variant)) === needle);
+  const exact = variants.filter(
+    (variant) => normalizeCatalogSearchTerm(skuOf(variant)) === literal,
+  );
   const partial = productMatches
     ? []
     : variants.filter((variant) => holdsAll(textOf(variant), remaining));
@@ -545,19 +567,32 @@ const searchMatchOf = (
   };
 };
 
-/** The relevance of `storefrontProducts` in merchandise: the name or SKU itself, a part of it, its words, other text. */
+/** The standards a query names, each matching only its whole number: `din933` is neither `din9331` nor `din933z1`. */
+const standardsOf = (words: readonly string[]) =>
+  words.flatMap((word) => {
+    const [standard] = /^(?:din|iso|csn|en)\d[a-z0-9]*/u.exec(word) ?? [];
+    return standard === undefined ? [] : [new RegExp(`(?<![a-z0-9])${standard}(?![a-z0-9])`, "u")];
+  });
+
+/**
+ * The relevance of `storefrontProducts` in merchandise: the name or SKU itself, a part of it, its words, other text.
+ * Products named after the very standards of the query go before all others but the name or SKU itself.
+ */
 const rankOf = (
   { nameKey, skuKey }: IndexedProduct,
   needle: string,
   words: readonly string[],
+  standards: readonly RegExp[],
 ): number => {
   if (nameKey === needle || skuKey === needle) {
     return 0;
   }
+  const keys = `${nameKey} ${skuKey}`;
+  const base = standards.every((standard) => standard.test(keys)) ? 0 : 3;
   if (nameKey.includes(needle) || skuKey.includes(needle)) {
-    return 1;
+    return base + 1;
   }
-  return holdsAll(`${nameKey} ${skuKey}`, words) ? 2 : 3;
+  return base + (holdsAll(keys, words) ? 2 : 3);
 };
 
 const isHit = ({ text, variants }: IndexedProduct, words: readonly string[]) => {
@@ -572,13 +607,15 @@ const searchCatalogue = (
   pageSize: number,
   requested: number,
 ): ProductPage => {
-  const needle = normalizeCatalogSearchTerm(query);
+  const literal = normalizeCatalogSearchTerm(query);
+  const needle = technicalText(query);
   const words = catalogSearchWords(query);
+  const standards = standardsOf(words);
   const hits = words.length === 0 ? [] : products.filter((product) => isHit(product, words));
   const page = Math.min(requested, Math.max(1, Math.ceil(hits.length / pageSize)));
   const shown = hits
     .map((product) => ({
-      order: rankOf(product, needle, words) * 2 + (product.hasPhoto ? 0 : 1),
+      order: rankOf(product, needle, words, standards) * 2 + (product.hasPhoto ? 0 : 1),
       product,
     }))
     .toSorted((left, right) => left.order - right.order)
@@ -591,7 +628,7 @@ const searchCatalogue = (
       products: shown.map(({ product }) => ({
         ...product.product,
         currency: market.currency,
-        searchMatch: searchMatchOf(product, needle, words, market.currency),
+        searchMatch: searchMatchOf(product, literal, words, market.currency),
       })),
       revision,
       total: hits.length,
