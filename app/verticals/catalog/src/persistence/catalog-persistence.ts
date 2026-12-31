@@ -1,5 +1,5 @@
 import type { ActionRuntime, OperationalScope, ReadServiceFactory } from '@app/core-runtime';
-import { findPostgresFailure } from '@app/core-runtime';
+import { findPostgresFailure, trustedNow } from '@app/core-runtime';
 import { DateTime, Effect, Match, Option, Predicate, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
@@ -772,7 +772,7 @@ export const catalogPersistenceForScope = (
     }
     const revision = existing.revision + 1;
     const effectiveAt = input.effectiveAt;
-    const now = DateTime.toDateUtc(yield* DateTime.now);
+    const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.mapError(unavailable)));
     const [updated] = yield* transaction
       .update(products)
       .set({
@@ -989,7 +989,7 @@ export const catalogPersistenceForScope = (
       }
       const retired = yield* retire({
         actionInvocationId: input.actionInvocationId,
-        effectiveAt: DateTime.toDateUtc(yield* DateTime.now),
+        effectiveAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.mapError(unavailable))),
         expectedRevision,
         principalId: input.principalId,
         productId: input.productId,
@@ -1035,7 +1035,7 @@ export const catalogPersistenceForScope = (
       return { _tag: 'updated' as const, changed: false, product: yield* found };
     }
     const revision = existing.revision + 1;
-    const now = DateTime.toDateUtc(yield* DateTime.now);
+    const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.mapError(unavailable)));
     const [updated] = yield* transaction
       .update(products)
       .set({
@@ -1116,7 +1116,7 @@ export const catalogPersistenceForScope = (
         return { _tag: 'not_found' as const };
       }
       const revision = existing.revision + 1;
-      const now = DateTime.toDateUtc(yield* DateTime.now);
+      const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.mapError(unavailable)));
       const [updated] = yield* transaction
         .update(products)
         .set({
@@ -1232,7 +1232,7 @@ export const catalogPersistenceForScope = (
       };
     }
     const revision = existing.revision + 1;
-    const now = DateTime.toDateUtc(yield* DateTime.now);
+    const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.mapError(unavailable)));
     const [updated] = yield* transaction
       .update(products)
       .set({

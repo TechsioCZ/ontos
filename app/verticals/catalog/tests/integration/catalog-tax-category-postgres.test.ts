@@ -4,7 +4,7 @@ import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/pro
 import { VariantRefSchema } from '@app/catalog-selection-contracts/resources/variant';
 import { NodeCrypto } from '@effect/platform-node';
 import { eq } from 'drizzle-orm';
-import { DateTime, Effect, Match, Schema } from 'effect';
+import { Layer, DateTime, Effect, Match, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { randomUUID } from 'node:crypto';
 
@@ -27,6 +27,7 @@ import { productSupplementaryFactsPersistenceForScope } from '../../src/persiste
 import { readVariantItemCondition } from '../../src/persistence/variant-text-attribute.ts';
 import { readCatalogTaxCategory } from '../../src/persistence/catalog-tax-category-read.ts';
 import { declareTaxCategory, seedTaxedProduct, setTaxCategory } from '../support/tax-category.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const SubjectSchema = Schema.Struct({ productRef: ProductRefSchema, variantRef: VariantRefSchema });
 
@@ -258,7 +259,7 @@ const taxCategoryScenario = Effect.gen(function* taxCategory() {
   expect(yield* read).toEqual({ outcome: 'AMBIGUOUS' });
 });
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   /*
    * The tax category D27 and the Storefront edge read (#1722, #1730), against the real Catalog tables under the runtime
    * role: the value the Attribute Definition of meaning `TAX_CATEGORY` holds for a Variant, and what the Catalog states

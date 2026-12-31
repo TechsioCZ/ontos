@@ -8,6 +8,7 @@ import type { CatalogSourceFactValue } from '../../shared/actions/catalog-source
 import type { CatalogLocalOverride } from '../../src/domain/catalog-source-resolution.ts';
 import { CatalogSourceResolutionUnavailable } from '../../src/persistence/catalog-source-resolution-ports.ts';
 import type { catalogSourceResolutionReadStoreForScope } from '../../src/persistence/catalog-source-resolution-read-store.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const input = Schema.decodeUnknownSync(CatalogSourceResolutionRequestSchema)({
@@ -75,7 +76,7 @@ describe('Catalog source resolution Product identity', () => {
         value: 'Retained name',
       });
       expect(fixture.counts()).toEqual({ ownerReads: 1, sourceReads: 2 });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   it.effect('returns typed unavailable when owner lookup cannot establish identity', () =>
     Effect.gen(function* testUnavailable() {

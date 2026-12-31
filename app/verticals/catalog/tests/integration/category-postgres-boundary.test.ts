@@ -17,6 +17,7 @@ import {
 import type { CatalogTransaction } from '../../src/database/types.ts';
 import { categoryPersistenceForScope } from '../../src/persistence/category-persistence.ts';
 import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 // Category rows are intentionally delete-protected. Allocate a fresh isolated Tenant namespace
 // for every run and leave immutable evidence in the disposable integration database.
@@ -198,5 +199,5 @@ it.live('serializes category moves and retirement against assignments while enfo
       );
       expect(Option.exists(findPostgresFailure(foreignInsertError), ({ code }) => code === '23503')).toBe(true);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );

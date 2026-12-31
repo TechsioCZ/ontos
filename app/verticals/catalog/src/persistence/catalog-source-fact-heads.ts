@@ -1,4 +1,5 @@
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { and, eq } from 'drizzle-orm';
 import { DateTime, Effect, Option } from 'effect';
 
@@ -109,7 +110,7 @@ export const decideSourceFact = Effect.fn('CatalogSourceFactHeads.decide')(funct
   }
   const order = BigInt(expected.order);
   const record = Effect.fn('CatalogSourceFactHeads.record')(function* record(factRevision: number) {
-    const updatedAt = DateTime.toDate(yield* DateTime.now);
+    const updatedAt = DateTime.toDate(yield* trustedNow.pipe(Effect.orDie));
     yield* transaction
       .insert(catalogSourceFactHeads)
       .values({ ...key, fact: target.fact, factRevision, sourceOrder: order, updatedAt })

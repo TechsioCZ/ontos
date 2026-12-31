@@ -12,6 +12,7 @@ import {
   VariantCurrentBasisUnavailable,
 } from '../../src/persistence/variant-persistence.ts';
 import { VariantUseChangeConflict } from '../../shared/domain/variant-use-change.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '00000000-0000-4000-8000-000000000001';
 const productId = '00000000-0000-4000-8000-000000000002';
@@ -160,7 +161,7 @@ describe('Variant persistence', () => {
         [variantId, null],
         [secondVariantId, null],
       ]);
-    }).pipe(withUnrecordedStaffWrites),
+    }).pipe(withUnrecordedStaffWrites, withStandInDatabaseClock),
   );
 
   it.effect('creates a draft with an immutable initial revision, never an invented Current combination', () =>
@@ -201,7 +202,7 @@ describe('Variant persistence', () => {
           }),
         ],
       ]);
-    }).pipe(withUnrecordedStaffWrites),
+    }).pipe(withUnrecordedStaffWrites, withStandInDatabaseClock),
   );
 
   it.effect('rejects a new exact form under a current Product-wide manufacturer assertion without writing', () =>
@@ -224,7 +225,7 @@ describe('Variant persistence', () => {
           Match.orElse(() => false),
         ),
       ).toBe(true);
-    }).pipe(withUnrecordedStaffWrites),
+    }).pipe(withUnrecordedStaffWrites, withStandInDatabaseClock),
   );
 
   it.effect('records an evidenced correction after the original data error is named', () =>
@@ -281,7 +282,7 @@ describe('Variant persistence', () => {
           variantId,
         }),
       ]);
-    }).pipe(withUnrecordedStaffWrites),
+    }).pipe(withUnrecordedStaffWrites, withStandInDatabaseClock),
   );
 
   it.effect('rejects a correction whose original-error reference is absent from its evidence', () =>
@@ -429,7 +430,7 @@ describe('Variant persistence', () => {
             variantId,
           }),
         ]);
-      }).pipe(withUnrecordedStaffWrites),
+      }).pipe(withUnrecordedStaffWrites, withStandInDatabaseClock),
     );
 
     suite.effect('writes the proven Current combination identity when reactivating', () =>
@@ -444,7 +445,7 @@ describe('Variant persistence', () => {
         const service = variantPersistenceForScope(transaction, scope, provenAssessment);
         yield* service.reactivate({ ...evidence, expectedRevision: 2, variantRef });
         expect(written).toMatchObject({ combinationAxisRevision: 1, combinationKey, lifecycleState: 'ACTIVE' });
-      }).pipe(withUnrecordedStaffWrites),
+      }).pipe(withUnrecordedStaffWrites, withStandInDatabaseClock),
     );
 
     suite.effect('maps a partial-unique-index violation during reactivation to identity_conflict', () =>
@@ -459,7 +460,7 @@ describe('Variant persistence', () => {
             Match.orElse(() => false),
           ),
         ).toBe(true);
-      }).pipe(withUnrecordedStaffWrites),
+      }).pipe(withUnrecordedStaffWrites, withStandInDatabaseClock),
     );
 
     suite.effect('maps a reactivation allowed-value violation to invalid_change without writing', () =>
@@ -592,7 +593,7 @@ describe('Variant persistence', () => {
           variantId,
         }),
       ]);
-    }).pipe(withUnrecordedStaffWrites),
+    }).pipe(withUnrecordedStaffWrites, withStandInDatabaseClock),
   );
 
   it.effect('rejects cross-tenant draft creation before querying or writing', () =>

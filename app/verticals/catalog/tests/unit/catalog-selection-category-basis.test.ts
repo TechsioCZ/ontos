@@ -22,6 +22,7 @@ import {
 } from '../../src/database/schema.ts';
 import { catalogSelectionCurrentBasisForScope } from '../../src/persistence/catalog-selection-current-basis.ts';
 import { categoryAssignmentRows } from '../support/category-assignment-rows.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const productId = '22222222-2222-4222-8222-222222222222';
@@ -187,7 +188,7 @@ it.layer(NodeCrypto.layer)('Catalog Selection category basis', (suite) => {
           selection,
         }).status,
       ).toBe('VALID');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('treats an absent Category classification as incomplete for Assortment', () =>
@@ -207,7 +208,7 @@ it.layer(NodeCrypto.layer)('Catalog Selection category basis', (suite) => {
           selection,
         }).status,
       ).toBe('INDETERMINATE');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('does not read or carry Category facts for purchase acceptance', () =>
@@ -221,7 +222,7 @@ it.layer(NodeCrypto.layer)('Catalog Selection category basis', (suite) => {
       }
       expect(result.dependentFactsComplete).toBe(true);
       expect(result.basis.some(({ role }) => role === 'CATEGORY')).toBe(false);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('does not present evidence issued at t0 as valid at t1', () =>
@@ -248,6 +249,6 @@ it.layer(NodeCrypto.layer)('Catalog Selection category basis', (suite) => {
       });
       expect(reused.status).toBe('INDETERMINATE');
       expect(reused.assessedAt).toBe(later);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

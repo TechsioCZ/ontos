@@ -52,6 +52,7 @@ import { axisFreeCombinationKey } from '../../src/persistence/variant-current-ba
 import { catalogRegistration } from '../../vertical.registration.ts';
 import { requireExecutionResult } from '../support/action-execution-result.ts';
 import { createCatalogDeniedAccess } from '../support/live-access-authority.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const nativeServices = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -545,7 +546,7 @@ const productPagePostgresScenario = Effect.gen(function* productPagePostgres() {
   expect(yield* tenantA.status({})).toBe(403);
 });
 
-it.layer(nativeServices, { excludeTestServices: true })((cases) => {
+it.layer(Layer.merge(nativeServices, standInDatabaseClock), { excludeTestServices: true })((cases) => {
   cases.effect(
     'pages the sellable Catalog of one Tenant by localized name with Categories, SKU, lifecycle and access',
     () => productPagePostgresScenario,

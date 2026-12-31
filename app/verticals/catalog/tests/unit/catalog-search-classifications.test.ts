@@ -20,6 +20,7 @@ import type {
   CategoryPublication,
   CategoryPublicationSource,
 } from '../../src/persistence/catalog-search-classifications.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const uuid = (suffix: number) => `abcdef00-0000-4000-8000-${suffix.toString(16).padStart(12, '0')}`;
 const tenantId = uuid(1);
@@ -453,7 +454,7 @@ describe('Catalog D24 batch and D26 discovery classification share one fact set'
         direct: [expectedRef(first), expectedRef(second)],
       });
       expect(owner.get(emptyProduct)).toEqual({ ancestors: [], direct: [] });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('never turns a missing fence into a proven empty classification', () =>
@@ -463,7 +464,7 @@ describe('Catalog D24 batch and D26 discovery classification share one fact set'
       expect(observed.products.map(({ status }) => status)).toEqual(['UNAVAILABLE', 'UNAVAILABLE']);
       const refused = yield* Effect.flip(assembleDiscoveryClassifications(page, [], d26Closure));
       expect(refused.reason).toBe('MISSING_FENCE');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 

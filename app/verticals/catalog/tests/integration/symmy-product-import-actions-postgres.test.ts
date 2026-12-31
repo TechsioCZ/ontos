@@ -6,7 +6,7 @@ import { VariantRefSchema } from '@app/catalog-selection-contracts/resources/var
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { NodeCrypto } from '@effect/platform-node';
 import { and, eq, sql } from 'drizzle-orm';
-import { Effect, Option, Result, Schema } from 'effect';
+import { Layer, Effect, Option, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 import { randomUUID } from 'node:crypto';
@@ -65,6 +65,7 @@ import { CartOpenSelectionPopulationService } from '../../shared/domain/cart-ope
 import { productImportStateReadsForScope } from '../../src/persistence/product-import-state-reads.ts';
 import { catalogRegistration } from '../../vertical.registration.ts';
 import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const reason = 'ERP product import';
 const evidenceRefs = ['fixture:erp'] as const;
@@ -207,7 +208,7 @@ const importStateReader = (
   return { readState, variantStateOf };
 };
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect('takes a held draft to ACTIVE and brings retired records back with the revisions Catalog returns', () =>
     Effect.scoped(
       Effect.gen(function* sourceImport() {

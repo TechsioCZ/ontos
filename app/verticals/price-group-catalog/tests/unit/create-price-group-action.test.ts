@@ -25,6 +25,7 @@ import {
   PriceGroupSemanticIdentityConflict,
 } from '../../shared/domain/price-group-errors.ts';
 import type { PriceGroupDefinitionRevision } from '../../shared/domain/price-group.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const compositionRevision = 'b'.repeat(64);
@@ -230,7 +231,7 @@ describe('Create Price Group Action', () => {
           CreatePriceGroupPricingPriceGroupContainmentProjectionRequestedOutboxPayloadSchema,
         )(projectionRequest),
       ).toEqual(projectionRequest);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('preserves typed persistence failures without collecting success evidence', () =>
@@ -259,7 +260,7 @@ describe('Create Price Group Action', () => {
 
       expect(actual).toBe(failure);
       expect(collector.snapshot()).toMatchObject({ dataAccessEvents: [], domainEvents: [], outboxMessages: [] });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it('maps owner failures to stable HTTP problem categories', () => {

@@ -66,6 +66,7 @@ import {
 } from '../../src/api/guest-product-classification.read.ts';
 import { readDiscoveryImpacted, verifyDiscoveryCover } from '../../src/persistence/discovery-cover.ts';
 import { discoveryClassificationsForScope } from '../../src/persistence/discovery-classifications.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const uuid = (prefix: string, suffix: number) => `${prefix}-0000-4000-8000-${suffix.toString(16).padStart(12, '0')}`;
 const tenantId = uuid('a1111111', 1);
@@ -269,7 +270,7 @@ const answer = (
     (executor) => {
       const run = () =>
         discoveryClassificationsForScope(executor).pipe(Effect.flatMap((binding) => binding.answer(request)));
-      return expectNoStatements ? withoutStatements(script, run) : run();
+      return expectNoStatements ? withoutStatements(script, run) : run().pipe(withStandInDatabaseClock);
     },
     scope,
   ).pipe(
@@ -441,6 +442,7 @@ const transactionFor =
           compositionRevision,
         ).pipe(
           Effect.flatMap((services) => work(services, { operationAt: DateTime.makeUnsafe(instant), sequence: 1 })),
+          withStandInDatabaseClock,
         ),
       scope,
     ).pipe(Effect.mapError((failure) => transactionFailure(failure)));
@@ -481,7 +483,7 @@ const currentnessOf = (expectedBasis: typeof basis, script: ReturnType<typeof fi
       catalogSearchCurrentnessForScope(sealed, executorScope).pipe(
         Effect.flatMap((binding) => binding.verify({ expectedBasis })),
       );
-    return expectNoStatements ? withoutStatements(script, run) : run();
+    return expectNoStatements ? withoutStatements(script, run) : run().pipe(withStandInDatabaseClock);
   });
 
 describe('discovery read descriptors', () => {
@@ -933,7 +935,9 @@ describe('discovery-classifications binding', () => {
       const coverScript = fixture(coverVerdict);
       const coverDirect = fixture(coverVerdict);
       const bound = yield* answer(cover, coverScript);
-      const direct = yield* scoped(coverDirect, (executor) => verifyDiscoveryCover(executor, cover));
+      const direct = yield* scoped(coverDirect, (executor) =>
+        verifyDiscoveryCover(executor, cover).pipe(withStandInDatabaseClock),
+      );
       expect(coverScript.owned).toEqual(coverDirect.owned);
       expect(coverScript.owned[0]?.sql).toContain('"catalog"."products"');
       expect(coverScript.owned[0]?.params).toContainEqual([inactiveProduct, emptyProduct]);
@@ -950,7 +954,9 @@ describe('discovery-classifications binding', () => {
       const impactScript = fixture(impactedVerdict);
       const impactDirect = fixture(impactedVerdict);
       const changed = yield* answer(impacted, impactScript);
-      const directChanged = yield* scoped(impactDirect, (executor) => readDiscoveryImpacted(executor, impacted));
+      const directChanged = yield* scoped(impactDirect, (executor) =>
+        readDiscoveryImpacted(executor, impacted).pipe(withStandInDatabaseClock),
+      );
       expect([changed, directChanged]).toEqual([
         { _tag: 'IMPACTED', productRefs: [ref(emptyProduct)] },
         { _tag: 'IMPACTED', productRefs: [ref(emptyProduct)] },
@@ -1078,7 +1084,7 @@ it.effect('reads fresh build and Guest fences without reading any Products, incl
         expectGuestFenceOnly(guest);
       }),
     { discard: true },
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.effect('does not substitute zero or a foreign tenant’s fence for missing or invalid evidence', () =>
@@ -1143,5 +1149,5 @@ it.effect(
           expectGuestFenceOnly(guest);
         }),
       { discard: true },
-    ),
+    ).pipe(withStandInDatabaseClock),
 );

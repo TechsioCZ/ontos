@@ -39,6 +39,7 @@ import {
   customerPaymentTermAffectedUseAuthority,
   customerPaymentTermAffectedUseAuthorityFromEnvironment,
 } from '../../src/integrations/customer-payment-term-affected-use.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const persistenceId = Schema.decodeUnknownSync(
@@ -397,7 +398,7 @@ it.effect('short-circuits invalid persistence identifiers before owner storage',
     expect(Schema.is(ReadHandlerNotFound)(historyFailure)).toBe(true);
     expect(current.referenceOutcomes[0]?.kind).toBe('MISSING');
     expect(storageCalls).toBe(0);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('keeps correction and reconciliation replays silent', () =>
@@ -908,7 +909,7 @@ it.effect('current read separates effective and observed time and preserves inco
     expect(result.referenceOutcomes[1]?.kind).toBe('BROKEN');
     expect(result.truncated).toBe(false);
     expect(Option.isSome(DateTime.make(result.observedAt))).toBe(true);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('preserves equivalent alias semantics under the canonical Current lifecycle', () =>
@@ -978,7 +979,7 @@ it.effect('preserves equivalent alias semantics under the canonical Current life
       requestedPaymentTermRef: aliasRef,
     });
     expect(result.referenceOutcomes[1]?.kind).toBe('INCOMPATIBLE');
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('preserves an exact historical canonical definition under its Current lifecycle', () =>
@@ -1032,7 +1033,7 @@ it.effect('preserves an exact historical canonical definition under its Current 
         requestedPaymentTermRef: ref,
       },
     ]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('preserves exact alias semantics without bypassing canonical retirement', () =>
@@ -1085,7 +1086,7 @@ it.effect('preserves exact alias semantics without bypassing canonical retiremen
       kind: 'RETIRED',
       requestedPaymentTermRef: aliasRef,
     });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('does not bypass canonical or exact alias activation', () =>
@@ -1143,7 +1144,7 @@ it.effect('does not bypass canonical or exact alias activation', () =>
 
     expect(result.referenceOutcomes[0]?.kind).toBe('BROKEN');
     expect(result.referenceOutcomes[1]?.kind).toBe('BROKEN');
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('current read exposes truncation instead of silently capping the catalog', () =>
@@ -1158,7 +1159,7 @@ it.effect('current read exposes truncation instead of silently capping the catal
 
     expect(result.current).toHaveLength(1);
     expect(result.truncated).toBe(true);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('history keeps exact revision lifecycle separate from the published lifecycle ledger', () =>
@@ -1202,7 +1203,7 @@ it.effect('history keeps exact revision lifecycle separate from the published li
     expect(result.revisions[0]?.lifecycle).toEqual(active.lifecycle);
     expect(result.aliases).toHaveLength(1);
     expect(result.lifecycle).toEqual(lifecycle);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('Current returns a proven equivalent requested alias without requiring a revision hint', () =>
@@ -1231,5 +1232,5 @@ it.effect('Current returns a proven equivalent requested alias without requiring
     expect(result.referenceOutcomes).toEqual([
       { definition: aliasDefinition, kind: 'USABLE', requestedPaymentTermRef: aliasRef },
     ]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

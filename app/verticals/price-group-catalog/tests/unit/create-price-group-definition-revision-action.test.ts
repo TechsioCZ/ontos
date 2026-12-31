@@ -15,6 +15,7 @@ import {
   handleCreatePriceGroupDefinitionRevision,
 } from '../../src/actions/create-price-group-definition-revision.action.ts';
 import type { PriceGroupCatalogPersistence } from '../../src/persistence/price-group-catalog-persistence.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const compositionRevision = 'b'.repeat(64);
@@ -153,7 +154,7 @@ it.effect('persists expected-current evidence and emits the revision event with 
         },
       },
     ]);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it('requires SAME_MEANING to name the exact expected predecessor and rejects caller-owned fingerprints', () => {
@@ -201,7 +202,7 @@ it.effect('preserves a stale expected-current conflict as a typed domain failure
     );
     expect(observedFailure).toEqual(failure);
     expect(collector.snapshot()).toMatchObject({ dataAccessEvents: [], domainEvents: [], outboxMessages: [] });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it('maps material meaning changes to the declared conflict response', () => {

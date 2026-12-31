@@ -1,4 +1,4 @@
-import { Effect, Schema } from 'effect';
+import { Layer, Effect, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { assert, expect, it } from 'effect-rstest';
 import {
@@ -9,8 +9,9 @@ import { RetireVariantResultSchema } from '../../shared/actions/retire-variant.t
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
 import { requireExecutionResult } from '../support/action-execution-result.ts';
 import { makeRetiredSiblingFixture, retiredSiblingTestServices } from '../support/retired-sibling-receiver.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
-it.layer(retiredSiblingTestServices, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(retiredSiblingTestServices, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'keeps healthy V2 Current after actual V1 retirement with retained direct attributes',
     () =>

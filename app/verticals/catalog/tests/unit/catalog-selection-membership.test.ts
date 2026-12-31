@@ -5,6 +5,7 @@ import { expect, it } from 'effect-rstest';
 
 import { productVariants, products } from '../../src/database/schema.ts';
 import { catalogSelectionMembershipForScope } from '../../src/persistence/catalog-selection-membership.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const productId = '22222222-2222-4222-8222-222222222222';
@@ -74,7 +75,7 @@ it.layer(NodeCrypto.layer)('Catalog Selection membership', (suite) => {
         expect(result.membership.productRef).toEqual(productRef);
         expect(result.membership.source).toBe('CATALOG_OWNER_CURRENT_READ');
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('rejects a Variant belonging to another Product', () =>

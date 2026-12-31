@@ -1,4 +1,5 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { codeHolderTargets, writeSellableStaffEntries } from '../services/catalog-sellable-staff-index.service.ts';
 import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, or } from 'drizzle-orm';
 import { DateTime, Effect, Match, Schema } from 'effect';
@@ -611,7 +612,7 @@ export const skuPersistenceForScope = (transaction: ScopedTransaction, scope: Op
       if (definition.optionState !== 'ACTIVE') {
         return { _tag: 'INVALID_CURRENT', reason: 'PACKAGE_OPTION_NOT_ACTIVE' } as const;
       }
-      const now = DateTime.toDateUtc(yield* DateTime.now);
+      const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.mapError(unavailable)));
       const [contents, [role], [product], [variant]] = yield* Effect.all(
         [
           transaction
@@ -825,7 +826,7 @@ export const skuPersistenceForScope = (transaction: ScopedTransaction, scope: Op
         ? ({ _tag: 'applied', revision: priorInvocation.revision } as const)
         : ({ _tag: 'conflict' } as const);
     }
-    const now = DateTime.toDateUtc(yield* DateTime.now);
+    const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.mapError(unavailable)));
     // The unique keys refuse a code that is already reserved and a target that already holds a current code; a code
     // another transaction is reserving is waited for.
     const [inserted] = yield* transaction
@@ -917,7 +918,7 @@ export const skuPersistenceForScope = (transaction: ScopedTransaction, scope: Op
       return { _tag: 'conflict' } as const;
     }
     const state = targetCurrent === undefined ? 'CURRENT' : 'HISTORICAL';
-    const now = DateTime.toDateUtc(yield* DateTime.now);
+    const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.mapError(unavailable)));
     const [updated] = yield* transaction
       .update(commercialSkuReservations)
       .set({
@@ -1007,7 +1008,7 @@ export const skuPersistenceForScope = (transaction: ScopedTransaction, scope: Op
     if (!sameTarget(old, input.target) || old.state !== 'CURRENT') {
       return { _tag: 'conflict' } as const;
     }
-    const now = DateTime.toDateUtc(yield* DateTime.now);
+    const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.mapError(unavailable)));
     // Reserve the new code before changing the old one. A concurrent claimant
     // loses at the tenant-wide PK, leaving this transaction without partial changes.
     const [newReservation] = yield* transaction

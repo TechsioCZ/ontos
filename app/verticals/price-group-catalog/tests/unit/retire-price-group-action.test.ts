@@ -23,6 +23,7 @@ import type {
   PriceGroupCatalogPersistence,
   RetirePriceGroupInput,
 } from '../../src/persistence/price-group-catalog-persistence.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const compositionRevision = 'b'.repeat(64);
@@ -164,7 +165,7 @@ it.effect('persists a scheduled terminal transition and records separate trusted
     expect(
       yield* Schema.decodeUnknownEffect(RetirePriceGroupPricingPriceGroupRetirementAcceptedOutboxPayloadSchema)(result),
     ).toEqual(result);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 const execute = () => {
@@ -190,7 +191,7 @@ it.effect('returns equivalent evidence for an owner-confirmed equivalent retry',
   Effect.gen(function* equivalentRetry() {
     yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(trustedOperationAt)));
     expect(yield* execute()).toEqual(yield* execute());
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('preserves stale, lifecycle, and currentness failures without success evidence', () =>
@@ -236,7 +237,7 @@ it.effect('preserves stale, lifecycle, and currentness failures without success 
       ).toBe(failure);
       expect(collector.snapshot()).toMatchObject({ dataAccessEvents: [], domainEvents: [], outboxMessages: [] });
     }
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('rejects a backdated retirement instant before persistence with a typed conflict', () =>
@@ -282,7 +283,7 @@ it.effect('rejects a backdated retirement instant before persistence with a type
       code: 'price_group_retirement_effective_time_conflict',
       status: 409,
     });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it('maps stale, lifecycle, currentness, idempotency, and persistence failures to stable HTTP problems', () => {

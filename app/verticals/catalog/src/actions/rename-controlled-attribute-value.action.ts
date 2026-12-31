@@ -3,7 +3,7 @@
 // @ontos-action-slug rename-controlled-attribute-value
 import type { ActionHandlerContext } from '@app/core-runtime';
 import { captureCatalogActionResult } from '../persistence/catalog-action-result-snapshot.ts';
-import { ActionTransactionError, defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { ActionTransactionError, defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { DateTime, Effect, Schema } from 'effect';
 
 import {
@@ -39,7 +39,7 @@ const handleRenameControlledAttributeValue = Effect.fn('RenameControlledAttribut
     const result = yield* context.services.renameControlledValue({
       actionInvocationId: context.actionInvocationId,
       controlledValueRef: payload.controlledValueRef,
-      effectiveAt: yield* DateTime.nowAsDate,
+      effectiveAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)),
       evidence: payload.evidence,
       evidenceRefs: [payload.evidence],
       expectedRevision: payload.expectedRevision,

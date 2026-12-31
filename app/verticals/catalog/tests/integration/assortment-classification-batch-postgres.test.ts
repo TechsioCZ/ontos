@@ -24,6 +24,7 @@ import {
   observeOrVerifyAssortmentProductClassificationBatchV1,
 } from '../../src/persistence/assortment-product-classification-batch-v1.ts';
 import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const FIXTURE_DATABASE_IDENTITY_ENROLLMENT = defineDatabaseIdentityEnrollment([]);
 
@@ -177,7 +178,7 @@ it.live('proves per-Product category chains under one Tenant fence and detects l
       yield* assign(root, uncategorised);
       expect(yield* verify(afterRetirement)).toEqual({ operation: 'VERIFY_CURRENT', status: 'STALE' });
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('never blocks a Category write and discards a read that a write cut across', () =>
@@ -284,5 +285,5 @@ it.live('never blocks a Category write and discards a read that a write cut acro
         revision: { assignments: 1, hierarchy: 2 },
       });
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );

@@ -1,4 +1,5 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { and, desc, eq } from 'drizzle-orm';
 import { DateTime, Effect, Schema } from 'effect';
 
@@ -263,7 +264,7 @@ export const productTypeAssignmentPersistenceForScope = (
         return yield* stale('Cart selection impact basis changed during assignment review');
       }
 
-      const updatedAt = yield* DateTime.nowAsDate;
+      const updatedAt = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
       const [updatedProduct] = yield* transaction
         .update(products)
         .set({ currentRevision: nextProductRevision, updatedAt })

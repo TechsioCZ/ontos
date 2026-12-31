@@ -2,7 +2,7 @@
 // @ontos-action-owner commerce.catalog
 // @ontos-action-slug change-local-override
 import type { ActionHandlerContext } from '@app/core-runtime';
-import { ActionTransactionError, defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { ActionTransactionError, defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { DateTime, Effect, Schema } from 'effect';
 
 import {
@@ -48,7 +48,7 @@ const handleChangeLocalOverride = Effect.fn('ChangeLocalOverrideAction.handle')(
       reason: 'The Local Override scope must belong to the trusted Tenant',
     });
   }
-  const at = yield* DateTime.nowAsDate;
+  const at = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
   const result = yield* context.services
     .localOverrideAt({
       actionInvocationId: context.actionInvocationId,

@@ -4,7 +4,7 @@ import { NodeCrypto } from '@effect/platform-node';
 import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 import { and, eq, sql } from 'drizzle-orm';
-import { Effect, Match, Schema } from 'effect';
+import { Layer, Effect, Match, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { randomUUID } from 'node:crypto';
 
@@ -32,6 +32,7 @@ import { axisFreeCombinationKey } from '../../src/persistence/variant-current-ba
 import { SkuPersistenceUnavailable, skuPersistenceForScope } from '../../src/persistence/sku-persistence.ts';
 import type { SkuChangeOutcome, SkuLookupOutcome } from '../../src/persistence/sku-persistence.ts';
 import type { SkuTarget } from '../../shared/domain/commercial-code.ts';
+import { standInDatabaseClock, withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 // These rows are append-only evidence. Each run uses fresh tenant IDs in the disposable integration DB.
 const tenantA = randomUUID();
@@ -237,7 +238,7 @@ const confirmedReplacementScenario = Effect.gen(function* confirmedReplacement()
   );
 });
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'requires an evidenced same-route handover before a new ERP record can reuse a single-item SKU',
     () => confirmedReplacementScenario,
@@ -668,7 +669,7 @@ it.live('enforces tenant-wide normalized Current and historical SKU reservations
       );
       expectTagged(yield* lookup(tenantA, 'new-01'), 'ambiguous');
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('assigns, keeps and replaces the SKU a source route sends for a draft Variant it created', () =>
@@ -795,5 +796,5 @@ it.live('assigns, keeps and replaces the SKU a source route sends for a draft Va
           ),
       ).toHaveLength(2);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );

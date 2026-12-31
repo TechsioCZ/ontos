@@ -9,6 +9,7 @@ import {
   packageOptionPersistenceForScope,
   PackageOptionPersistenceUnavailable,
 } from '../../src/persistence/package-option-persistence.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const principalId = '22222222-2222-4222-8222-222222222222';
@@ -163,7 +164,7 @@ it.layer(NodeCrypto.layer)('Package Option persistence', (suite) => {
           }),
         ],
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('keeps scheduled content out of the Current role until its effective time', () =>
@@ -197,7 +198,7 @@ it.layer(NodeCrypto.layer)('Package Option persistence', (suite) => {
       ).toBe(1);
       expect(observed).toEqual([1, 1]);
       expect(writes[1]).toEqual([packageOptionRoleRevisions, expect.objectContaining({ contentRevision: 1 })]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('blocks Option activation until the due successor is explicitly promoted', () =>
@@ -239,7 +240,7 @@ it.layer(NodeCrypto.layer)('Package Option persistence', (suite) => {
       ).toBe(2);
       expect(observed).toEqual([]);
       expect(writes).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('fails closed on a broken content chain before role evidence or writes', () =>
@@ -286,7 +287,7 @@ it.layer(NodeCrypto.layer)('Package Option persistence', (suite) => {
         ),
       ).toBe(2);
       expect(writes).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('rejects quantity-only evidence and open-selection impact without changing the role', () =>
@@ -319,7 +320,7 @@ it.layer(NodeCrypto.layer)('Package Option persistence', (suite) => {
         ),
       ).toBe(true);
       expect(writes).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('retirement appends history and never substitutes loose quantity', () =>
@@ -343,7 +344,7 @@ it.layer(NodeCrypto.layer)('Package Option persistence', (suite) => {
         packageOptionRoleRevisions,
         expect.objectContaining({ evidenceRefs: finding.evidenceRefs, revision: 2, state: 'RETIRED' }),
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('reactivation appends a new role revision after fresh validation', () =>
@@ -374,7 +375,7 @@ it.layer(NodeCrypto.layer)('Package Option persistence', (suite) => {
         packageOptionRoleRevisions,
         expect.objectContaining({ revision: 3, state: 'ACTIVE' }),
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('rejects a stale role revision before consulting external evidence', () =>
@@ -398,6 +399,6 @@ it.layer(NodeCrypto.layer)('Package Option persistence', (suite) => {
       );
       expect(staleOutcome).toMatchObject({ actualContentRevision: 1, actualOptionRevision: 0 });
       expect(writes).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

@@ -119,6 +119,7 @@ import {
   productVariants,
   products,
 } from '../../src/database/schema.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const nativeServices = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -1539,7 +1540,7 @@ const independentCreatePostgresScenario = Effect.gen(function* independentCreate
   });
 });
 
-it.layer(nativeServices, { excludeTestServices: true })((cases) => {
+it.layer(Layer.merge(nativeServices, standInDatabaseClock), { excludeTestServices: true })((cases) => {
   cases.effect(
     'commits ordinary create without invented reason and preserves strict successor, history and retry boundaries',
     () => independentCreatePostgresScenario,

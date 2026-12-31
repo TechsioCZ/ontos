@@ -2,7 +2,7 @@
 // @ontos-action-owner pricing.price-group-catalog
 // @ontos-action-slug create-price-group-definition-revision
 import type { ActionHandlerContext } from '@app/core-runtime';
-import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { DateTime, Effect, Schema } from 'effect';
 import {
   CreatePriceGroupDefinitionRevisionPayloadSchema,
@@ -54,7 +54,7 @@ export const handleCreatePriceGroupDefinitionRevision = Effect.fn('CreatePriceGr
     payload: CreatePriceGroupDefinitionRevisionPayload,
     context: ActionHandlerContext<typeof domainEvents, Services>,
   ) {
-    const trustedEffectiveAt = yield* DateTime.nowAsDate;
+    const trustedEffectiveAt = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
     const input = {
       actingPrincipalId: context.scope.principalId,
       actionInvocationId: context.actionInvocationId,

@@ -14,6 +14,7 @@ import { SetCompositionRevisionSchema } from '../../shared/domain/set-compositio
 import { readSetCompositionCurrent, setCompositionCurrentRead } from '../../src/api/set-composition-current.read.ts';
 import { readSetCompositionHistory, setCompositionHistoryRead } from '../../src/api/set-composition-history.read.ts';
 import { SetCompositionPersistenceUnavailable } from '../../src/persistence/set-composition-persistence.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const foreignTenantId = '99999999-9999-4999-8999-999999999999';
@@ -96,7 +97,7 @@ describe('governed Set composition reads', () => {
       expect(history.result.effectiveFrom).toBe('2026-09-17T00:00:00.000Z');
       expect(() => Schema.encodeSync(SetCompositionCurrentResponseSchema)(current.result)).not.toThrow();
       expect(() => Schema.encodeSync(SetCompositionHistoryResponseSchema)(history.result)).not.toThrow();
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('makes foreign and missing revisions indistinguishable without calling storage for foreign Tenant', () =>
@@ -131,7 +132,7 @@ describe('governed Set composition reads', () => {
       const failure = yield* readSetCompositionCurrent(currentRequest, tenantId, source).pipe(Effect.flip);
       expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
       expect(JSON.stringify(failure)).not.toContain('private database detail');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 

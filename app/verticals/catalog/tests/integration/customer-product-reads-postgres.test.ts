@@ -51,6 +51,7 @@ import { variantPersistenceForScope } from '../../src/persistence/variant-persis
 import { catalogRegistration } from '../../vertical.registration.ts';
 import { createCatalogDeniedAccess } from '../support/live-access-authority.ts';
 import { produceCatalogSelection, retiredSiblingTestServices } from '../support/retired-sibling-receiver.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 const emptyContext = Context.makeUnsafe<unknown>(new Map());
@@ -431,7 +432,7 @@ const customerProductReadsPostgresScenario = Effect.gen(function* customerProduc
   ]);
 });
 
-it.layer(retiredSiblingTestServices, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(retiredSiblingTestServices, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'serves only Catalog-ready ACTIVE Products and their recorded ACTIVE Variants to the customer reads',
     () => customerProductReadsPostgresScenario,

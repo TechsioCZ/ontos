@@ -1,4 +1,5 @@
 import type { ReadServiceFactory } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { and, asc, eq } from 'drizzle-orm';
 import { DateTime, Effect } from 'effect';
 
@@ -169,7 +170,7 @@ export const readAttributeUnitConversions = Effect.fn('Catalog.readAttributeUnit
   if (target === undefined || !uncovered.some((symbol) => own.has(symbol))) {
     return fromStandard;
   }
-  const current = yield* readCurrentUnitRevisions(transaction, tenantId, DateTime.toDateUtc(yield* DateTime.now));
+  const current = yield* readCurrentUnitRevisions(transaction, tenantId, DateTime.toDateUtc(yield* trustedNow));
   const units = consistentUnitIndex(current, bound, standard);
   if (units.get(target.unitId)?.dimension !== measuredQuantity) {
     return fromStandard;

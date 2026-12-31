@@ -30,6 +30,7 @@ import {
   AttributePersistenceNotFound,
 } from '../../src/persistence/attribute-persistence.ts';
 import type { AttributePersistence } from '../../src/persistence/attribute-persistence.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const definitionRef = {
@@ -226,7 +227,7 @@ describe('Catalog attribute governance Actions', () => {
         };
         const result = yield* handleCreateControlledAttributeValue(payload, context);
         expect(result.controlledValueRef.resourceId).toBe(controlledValueRef.resourceId);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   });
 

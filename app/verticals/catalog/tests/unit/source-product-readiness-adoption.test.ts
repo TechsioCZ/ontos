@@ -55,6 +55,7 @@ import {
 } from '../../src/persistence/variant-persistence.ts';
 import { localizedOutcome } from '../../src/actions/localized-facts-action-support.ts';
 import { sourceProductIntentFixture } from '../support/source-product-intent.fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const principalId = '22222222-2222-4222-8222-222222222222';
@@ -430,7 +431,7 @@ describe('exact source Product readiness adoption', () => {
           ),
         ).toBe(true);
         expect(unitFixture.writes.length).toBeGreaterThan(0);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   });
 

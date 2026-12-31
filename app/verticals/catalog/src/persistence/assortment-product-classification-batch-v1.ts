@@ -1,4 +1,5 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { and, eq, inArray } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
@@ -134,6 +135,8 @@ const classifyProducts = (
   return { products: productIds.map(classify), proven };
 };
 
+const readFailed = (cause: unknown) => categoryPersistenceUnavailable('Classification batch read failed', cause);
+
 const observe = Effect.fn('AssortmentProductClassificationBatchV1.observe')(function* observe(
   productIds: readonly ProductId[],
   effectiveAt: DateTime.Utc,
@@ -142,7 +145,7 @@ const observe = Effect.fn('AssortmentProductClassificationBatchV1.observe')(func
 ): Effect.fn.Return<AssortmentClassificationBatchObservationV1, CategoryPersistenceUnavailable> {
   const snapshot = yield* source.read(productIds);
   const { products: classified, proven } = classifyProducts(productIds, tenantId, snapshot);
-  const observedAt = yield* DateTime.now;
+  const observedAt = yield* trustedNow.pipe(Effect.mapError(readFailed));
   const classification = Option.match(proven ? snapshot.fence : Option.none<ClassificationRevision>(), {
     onNone: () => ({ state: 'UNPROVEN' as const }),
     onSome: (revision) => ({
@@ -219,8 +222,6 @@ export const observeOrVerifyAssortmentProductClassificationBatchV1 = Effect.fn(
 const sameFence = Option.makeEquivalence<ClassificationRevision>(
   (left, right) => left.assignments === right.assignments && left.hierarchy === right.hierarchy,
 );
-
-const readFailed = (cause: unknown) => categoryPersistenceUnavailable('Classification batch read failed', cause);
 
 export const assortmentProductClassificationBatchV1SourceForScope = (
   transaction: ScopedTransaction,

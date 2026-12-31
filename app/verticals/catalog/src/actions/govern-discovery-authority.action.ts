@@ -2,8 +2,9 @@
 // @ontos-action-owner commerce.catalog
 // @ontos-action-slug govern-discovery-authority
 import type { ActionHandlerContext } from '@app/core-runtime';
-import { ActionTransactionError, defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
-import { DateTime, Effect, Schema } from 'effect';
+import { ActionTransactionError, defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
+import type { DateTime } from 'effect';
+import { Effect, Schema } from 'effect';
 
 import {
   GovernDiscoveryAuthorityPayloadSchema,
@@ -43,7 +44,18 @@ const handleGovernDiscoveryAuthority = Effect.fn('GovernDiscoveryAuthorityAction
   payload: GovernDiscoveryAuthorityPayload,
   context: ActionHandlerContext<Readonly<Record<string, never>>, GovernDiscoveryAuthorityServices>,
 ) {
-  const evaluatedAt = yield* DateTime.now;
+  const evaluatedAt = yield* trustedNow.pipe(
+    Effect.mapError((cause) =>
+      Object.defineProperty(
+        new CatalogPersistenceUnavailable({
+          code: 'catalog_persistence_unavailable',
+          reason: 'Discovery authority has no trusted time',
+        }),
+        'cause',
+        { configurable: true, value: cause },
+      ),
+    ),
+  );
   return yield* context.services.forInvocation(context.actionInvocationId, evaluatedAt).apply(payload);
 });
 

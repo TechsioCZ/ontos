@@ -1,4 +1,5 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { and, eq, isNull } from 'drizzle-orm';
 import { DateTime, Effect, Schema } from 'effect';
 
@@ -202,7 +203,7 @@ export const catalogMediaPersistenceForScope = (
     input: Evidence,
   ) {
     const revision = set.currentRevision + 1;
-    const updatedAt = DateTime.toDateUtc(yield* DateTime.now);
+    const updatedAt = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
     yield* transaction
       .update(catalogMediaAssignmentSets)
       .set({ currentRevision: revision, updatedAt })
@@ -223,7 +224,7 @@ export const catalogMediaPersistenceForScope = (
     revision: number,
     input: Evidence,
   ) {
-    const updatedAt = DateTime.toDateUtc(yield* DateTime.now);
+    const updatedAt = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
     const [updated] = yield* transaction
       .update(catalogMediaAssignments)
       .set({ currentRevision: row.currentRevision + 1, position, state, updatedAt })

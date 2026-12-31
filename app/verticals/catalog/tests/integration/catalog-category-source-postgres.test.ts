@@ -2,7 +2,7 @@ import { TrustedPrincipalContextSchema, defineDatabaseIdentityEnrollment } from 
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
 import { eq } from 'drizzle-orm';
-import { Effect, Schema } from 'effect';
+import { Layer, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { randomUUID } from 'node:crypto';
 
@@ -20,6 +20,7 @@ import { readCatalogPublicationSource } from '../../src/persistence/catalog-publ
 import { categoryPersistenceForScope } from '../../src/persistence/category-persistence.ts';
 import type { CategoryPersistence } from '../../src/persistence/category-persistence.ts';
 import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const source = (recordId: string) =>
   Schema.decodeUnknownSync(CatalogSourceCorrelationSchema)({
@@ -188,7 +189,7 @@ const categorySourceScenario = Effect.gen(function* categorySource() {
  * revised and moved on the returned revisions, read back by record id, assigned to a Product and hidden from
  * customers with everything below it.
  */
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'keeps a source category tree under its record ids and hides a hidden subtree from customers',
     () => categorySourceScenario,

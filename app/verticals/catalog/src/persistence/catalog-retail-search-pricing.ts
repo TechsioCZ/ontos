@@ -12,6 +12,7 @@ import {
 import type { CatalogSearchPricingRequest } from '@app/catalog-selection-contracts/catalog-search-pricing';
 import { catalogSearchSelectionsMatchRequest } from '@app/catalog-selection-contracts/catalog-search-selections';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 import { readCatalogSearchPricing, readCatalogSearchSelections } from './catalog-search-selections.ts';
@@ -46,8 +47,11 @@ export const readCatalogRetailSearchPricingWith = Effect.fn('Catalog.readRetailS
   }
   const { amount, expectedBasis, productRefs } = parsed.value;
   const input = { expectedBasis, productRefs };
-  const start = yield* DateTime.now;
-  if (!catalogRetailBasisCurrent(start, expectedBasis.nextBoundary)) {
+  const start = yield* trustedNow.pipe(Effect.option);
+  if (Option.isNone(start)) {
+    return yield* withheld('start', 'unavailable');
+  }
+  if (!catalogRetailBasisCurrent(start.value, expectedBasis.nextBoundary)) {
     return yield* withheld('start', 'stale');
   }
   const diagnostic: SearchSelectionDiagnostic = {};
@@ -65,17 +69,26 @@ export const readCatalogRetailSearchPricingWith = Effect.fn('Catalog.readRetailS
   ) {
     return { kind: 'too_many' };
   }
-  const dispatch = yield* DateTime.now;
-  if (DateTime.isLessThan(dispatch, start) || !catalogRetailBasisCurrent(dispatch, expectedBasis.nextBoundary)) {
+  const dispatch = yield* trustedNow.pipe(Effect.option);
+  if (Option.isNone(dispatch)) {
+    return yield* withheld('dispatch', 'unavailable');
+  }
+  if (
+    DateTime.isLessThan(dispatch.value, start.value) ||
+    !catalogRetailBasisCurrent(dispatch.value, expectedBasis.nextBoundary)
+  ) {
     return yield* withheld('dispatch', 'stale');
   }
   const pricing = yield* owners.pricing(input, amount, diagnostic);
   if (pricing.kind !== 'verified' || !catalogSearchPricingMatchesRequest(parsed.value, pricing, selections.products)) {
     return yield* withheld('pricing', pricing.kind === 'verified' ? 'mismatch' : (diagnostic.reason ?? pricing.kind));
   }
-  const release = yield* DateTime.now;
+  const release = yield* trustedNow.pipe(Effect.option);
+  if (Option.isNone(release)) {
+    return yield* withheld('release', 'unavailable');
+  }
   const paired = { kind: 'verified', pricing, selections } as const;
-  return DateTime.isLessThan(release, dispatch) || !catalogRetailSearchPricingCurrent(paired, release)
+  return DateTime.isLessThan(release.value, dispatch.value) || !catalogRetailSearchPricingCurrent(paired, release.value)
     ? yield* withheld('release', 'stale')
     : paired;
 });

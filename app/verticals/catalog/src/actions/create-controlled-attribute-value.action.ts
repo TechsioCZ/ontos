@@ -3,7 +3,7 @@
 // @ontos-action-slug create-controlled-attribute-value
 import type { ActionHandlerContext } from '@app/core-runtime';
 import { captureCatalogActionResult } from '../persistence/catalog-action-result-snapshot.ts';
-import { ActionTransactionError, defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { ActionTransactionError, defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { DateTime, Effect, Schema } from 'effect';
 
 import {
@@ -43,7 +43,7 @@ export const handleCreateControlledAttributeValue = Effect.fn('CreateControlledA
       actionInvocationId: context.actionInvocationId,
       attributeDefinitionRef: payload.attributeDefinitionRef,
       color: payload.color,
-      effectiveAt: yield* DateTime.nowAsDate,
+      effectiveAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)),
       evidenceRefs: payload.color === undefined ? [] : [payload.color.distinctionEvidence.source],
       meaning: payload.meaning,
       name: payload.label,

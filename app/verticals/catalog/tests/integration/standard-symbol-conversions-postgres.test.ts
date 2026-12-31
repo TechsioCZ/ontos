@@ -8,7 +8,7 @@ import type { CatalogSearchBasis } from '@app/catalog-selection-contracts/catalo
 import { getTableConfig } from 'drizzle-orm/pg-core';
 import { eq, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
-import { DateTime, Effect, Schema } from 'effect';
+import { Layer, DateTime, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -44,6 +44,7 @@ import {
 } from '../../src/persistence/catalog-search-value-facts.ts';
 import type { CatalogSearchValueRows } from '../../src/persistence/catalog-search-value-facts.ts';
 import { readDiscoveryPublicProfile } from '../../src/persistence/discovery-field-authority.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 // The whole migration that records Catalog's standard symbol facts, statement by statement.
 const migration = readMigrationStatements(
@@ -705,7 +706,7 @@ const standardFactorsScenario = Effect.gen(function* standardFactors() {
   expect(yield* Effect.flip(write(a.attribute.unbound, 1, 'in'))).toMatchObject({ conflict: 'INVALID_VALUE' });
 });
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'records the two standard facts and changes no existing Tenant row or Search value',
     () => existingTenantsUnchangedScenario,

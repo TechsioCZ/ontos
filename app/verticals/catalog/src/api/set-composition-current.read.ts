@@ -5,6 +5,7 @@ import {
   ReadHandlerUnavailable,
   defineRead,
   defineTenantModuleEntrypoint,
+  trustedNow,
 } from '@app/core-runtime';
 import { DateTime, Effect, Option } from 'effect';
 import {
@@ -32,7 +33,7 @@ export const readSetCompositionCurrent = Effect.fn('SetCompositionCurrentRead.re
     if (input.resourceRef.tenantId !== trustedTenantId) {
       return yield* missing();
     }
-    const at = DateTime.toDateUtc(yield* DateTime.now);
+    const at = DateTime.toDateUtc(yield* trustedNow);
     const stored = yield* services.readCurrent({ at, compositionId: input.resourceRef.resourceId }).pipe(
       Effect.mapError((cause) => {
         const failure = new ReadHandlerUnavailable({

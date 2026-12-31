@@ -4,7 +4,7 @@ import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/pro
 import { VariantRefSchema } from '@app/catalog-selection-contracts/resources/variant';
 import { NodeCrypto } from '@effect/platform-node';
 import { eq } from 'drizzle-orm';
-import { DateTime, Effect, Option, Schema } from 'effect';
+import { Layer, DateTime, Effect, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { randomUUID } from 'node:crypto';
 
@@ -36,6 +36,7 @@ import { productUnitTargetBasisForScope } from '../../src/persistence/product-un
 import { axisFreeCombinationKey } from '../../src/persistence/variant-current-basis.ts';
 import { catalogCodeReadsForScope } from '../../src/persistence/variant-code-reads.ts';
 import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 interface ExpectedUnit {
   expectedCurrentRevision?: number;
@@ -399,7 +400,7 @@ const reimportScenario = Effect.gen(function* reimport() {
   });
 });
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   /*
    * A source re-import against the real Catalog tables under the runtime role: it reads what Catalog holds, writes with
    * the returned revisions, and a stale revision is refused.

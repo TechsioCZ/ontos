@@ -9,6 +9,7 @@ import {
   TrustedPrincipalContextSchema,
   defineAction,
   defineTenantModuleEntrypoint,
+  trustedNow,
 } from '@app/core-runtime';
 import { SetProductTypePayloadSchema, SetProductTypeResultSchema } from '../../shared/actions/set-product-type.ts';
 import type { SetProductTypePayload } from '../../shared/actions/set-product-type.ts';
@@ -161,7 +162,7 @@ const prepareSetProductTypeServices: ActionServicePreflight<
       reason: 'A complete Current Cart selection basis is required',
     });
   }
-  const preparedAt = yield* DateTime.now;
+  const preparedAt = yield* trustedNow.pipe(Effect.orDie);
   const population = yield* readCartOpenSelectionPopulation(source, context.scope.tenantId).pipe(
     Effect.mapError((cause) =>
       Object.defineProperty(
@@ -217,7 +218,7 @@ const prepareSetProductTypeServices: ActionServicePreflight<
         read: Effect.fn('SetProductTypeAction.readPreparedPopulation')(function* readPreparedPopulation(input: {
           readonly tenantId: string;
         }) {
-          const now = yield* DateTime.now;
+          const now = yield* trustedNow.pipe(Effect.orDie);
           if (
             input.tenantId !== scope.tenantId ||
             DateTime.toEpochMillis(now) < DateTime.toEpochMillis(preparedAt) ||

@@ -1,7 +1,7 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { eq, sql } from 'drizzle-orm';
-import { Effect, Match, Schema } from 'effect';
+import { Layer, Effect, Match, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { randomUUID } from 'node:crypto';
 
@@ -37,6 +37,7 @@ import {
 import type { CatalogTransaction } from '../../src/database/types.ts';
 import { setCompositionBasisForScope } from '../../src/actions/set-composition-action-support.ts';
 import { setCompositionPersistenceForScope } from '../../src/persistence/set-composition-persistence.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 // Immutable rows remain in the disposable database; every execution uses new Tenant identities.
 const tenantId = randomUUID();
@@ -515,7 +516,7 @@ const setCompositionPostgresScenario = Effect.gen(function* setCompositionPostgr
   expect(configuredRows[1]?.configuration).toBeNull();
 });
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'publishes only a proven flat fixed Set with one shelf and two brackets',
     () => setCompositionPostgresScenario,

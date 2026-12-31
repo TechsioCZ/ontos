@@ -44,6 +44,7 @@ import {
   VariantCurrentBasisUnavailable,
   variantPersistenceForScope,
 } from '../../src/persistence/variant-persistence.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const productId = '22222222-2222-4222-8222-222222222222';
@@ -746,7 +747,7 @@ describe('Variant combination confirmation (#440)', () => {
         expect(outcome.variant.lifecycle).toBe('ACTIVE');
       }
       expect(writes).toContainEqual({ insert: expect.anything(), values: expect.anything() });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('reports a duplicate without writing when another Current Variant holds the combination', () =>
@@ -874,7 +875,7 @@ describe('Variant combination confirmation (#440)', () => {
       const secondPersistence = variantPersistenceForScope(transactionWith(second.rows), scope);
       const secondOutcome = yield* secondPersistence.confirm(confirmInput());
       expect(Schema.is(DuplicateVariantCombinationSchema)(secondOutcome)).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('treats an already-Current identical combination as an idempotent confirmation', () =>

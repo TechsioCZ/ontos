@@ -17,6 +17,7 @@ import {
   catalogSelectionEvidenceFromCurrentReader,
   catalogSelectionEvidenceForScope,
 } from '../../src/persistence/catalog-selection-evidence-service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const foreignTenantId = '99999999-9999-4999-8999-999999999999';
@@ -199,7 +200,7 @@ describe('Catalog Selection evidence assembly service', () => {
             expect(result.validity).toBeUndefined();
           }
           expect(yield* Ref.get(reads)).toBe(2);
-        }),
+        }).pipe(withStandInDatabaseClock),
       );
     });
   }
@@ -606,7 +607,7 @@ describe('Catalog Selection evidence assembly service', () => {
         const service = catalogSelectionEvidenceForScope(untouchedTransaction, scope);
         const result = yield* service.assess({ purpose: 'PURCHASE_ACCEPTANCE', selection: foreignSelection });
         expect(result.evidence).toMatchObject({ status: 'INDETERMINATE' });
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   });
 });

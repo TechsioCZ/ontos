@@ -1,4 +1,5 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { and, eq } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -133,8 +134,8 @@ export const catalogPriceSourceSelectionForScope = (transaction: ScopedTransacti
     assess: Effect.fn('CatalogPriceSourceSelection.assess')(function* assess(
       selection: CatalogSelection,
     ): Effect.fn.Return<CatalogSelectionEvidenceServiceResult, never, SecureRandom.SecureRandom> {
-      const assessedAt = DateTime.formatIso(yield* DateTime.now);
       return yield* Effect.gen(function* readCurrentRows() {
+        const assessedAt = DateTime.formatIso(yield* trustedNow.pipe(Effect.mapError(unavailable)));
         const [product] = yield* transaction
           .select({ lifecycleState: products.lifecycleState, revision: products.currentRevision })
           .from(products)

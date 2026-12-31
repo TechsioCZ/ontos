@@ -27,6 +27,7 @@ import type {
   PriceGroupCurrentDefinitionSnapshot,
 } from '../../src/persistence/price-group-catalog-persistence.ts';
 import { priceGroupCatalogPersistenceFromRoutineInvoker } from '../../src/persistence/price-group-catalog-persistence.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const requiredContract = { contractId: 'commerce.customer-price-group-assignment.v1', version: 1 };
 const at = (instant: string) => new Date(instant);
@@ -168,7 +169,7 @@ it.live('B3 rejects a pre-retirement fence rather than translating it into the f
       expect(current.catalogRevision).toBe(retirement.acceptedCatalogRevision);
       expect(current.definition.definitionRevisionId).toBe(initial.definitionRevisionId);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('B3 accepts the exact fresh read token after scheduled retirement and replays the revision unchanged', () =>
@@ -203,7 +204,7 @@ it.live('B3 accepts the exact fresh read token after scheduled retirement and re
       expect(before).toMatchObject({ kind: 'USABLE' });
       expect(boundary).toMatchObject({ kind: 'RETIRED' });
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live('B4 reads the exact accepted future revision after retirement removes it from the Current schedule', () =>
@@ -253,7 +254,7 @@ it.live('B4 reads the exact accepted future revision after retirement removes it
       );
       expect(original.definition).toEqual(initial);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
 
 it.live(
@@ -279,5 +280,5 @@ it.live(
           expect(outcome.failure).toMatchObject({ reason: 'UNVERIFIABLE_CURRENTNESS' });
         }
       }),
-    ),
+    ).pipe(withStandInDatabaseClock),
 );

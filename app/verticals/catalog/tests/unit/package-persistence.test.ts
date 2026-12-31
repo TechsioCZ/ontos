@@ -14,6 +14,7 @@ import {
   PackagePersistenceUnavailable,
   resolveEffectiveRevision,
 } from '../../src/persistence/package-persistence.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const principalId = '22222222-2222-4222-8222-222222222222';
@@ -387,11 +388,11 @@ describe('Package persistence', () => {
             expect.objectContaining({ changeKind: 'physical_change', priorErrorExplanation: null, revision: 2 }),
           ],
         ]);
-      }).pipe(withUnrecordedStaffWrites),
+      }).pipe(withUnrecordedStaffWrites, withStandInDatabaseClock),
     );
 
     suite.effect('persists a correction explanation in a new row without changing the historical revision', () =>
-      correctedScenario.pipe(withUnrecordedStaffWrites),
+      correctedScenario.pipe(withUnrecordedStaffWrites, withStandInDatabaseClock),
     );
 
     suite.effect('rejects a conflicting pending schedule without overwriting Current or history', () =>

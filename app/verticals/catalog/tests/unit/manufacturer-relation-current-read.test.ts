@@ -30,6 +30,7 @@ import type { ManufacturerRelationCurrentRequest } from '../../shared/apis/manuf
 import { manufacturerRelationRevisions, manufacturerRelations, products } from '../../src/database/schema.ts';
 import { manufacturerCurrentReadsForScope } from '../../src/persistence/manufacturer-current-reads.ts';
 import { catalogRuntimeManifest } from '../../vertical.runtime-declaration.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const productId = '33333333-3333-4333-8333-333333333333';
@@ -195,7 +196,7 @@ describe('Manufacturer Current relation read', () => {
         'begin',
         'end',
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('resolves a Party target through Party Registry with its owner revision and alias', () =>
@@ -216,7 +217,7 @@ describe('Manufacturer Current relation read', () => {
         'begin',
         'end',
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('keeps the managed Legal Entity lifecycle the owner answers', () =>
@@ -229,7 +230,7 @@ describe('Manufacturer Current relation read', () => {
         const answer = yield* harness({ legalEntity: legalEntityAnswer(status), rows: [rowsFor(head)] }).run();
         expect(answer.result.owner).toMatchObject({ kind: 'LEGAL_ENTITY', state });
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('keeps owner absence, denial, and unavailability distinct', () =>
@@ -250,7 +251,7 @@ describe('Manufacturer Current relation read', () => {
           expect(fixture.steps().filter((step) => step === 'begin')).toHaveLength(2);
         }
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('is unavailable, not the owner refusal, when the relation revision changed meanwhile', () =>
@@ -265,7 +266,7 @@ describe('Manufacturer Current relation read', () => {
         const failure = yield* Effect.flip(fixture.run());
         expect(Predicate.isTagged(failure, 'ReadHandlerUnavailable')).toBe(true);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects a contradictory owner answer as unavailable', () =>
@@ -275,7 +276,7 @@ describe('Manufacturer Current relation read', () => {
       });
       const failure = yield* Effect.flip(harness({ legalEntity: other, rows: [rowsFor(head)] }).run());
       expect(Predicate.isTagged(failure, 'ReadHandlerUnavailable')).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('is unavailable when the relation revision changed while the owner answered', () =>
@@ -285,7 +286,7 @@ describe('Manufacturer Current relation read', () => {
       const fixture = harness({ rows: [rowsFor(head), later] });
       const failure = yield* Effect.flip(fixture.run());
       expect(Predicate.isTagged(failure, 'ReadHandlerUnavailable')).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('is unavailable when the relation ended while the owner answered', () =>
@@ -294,7 +295,7 @@ describe('Manufacturer Current relation read', () => {
       removed.set(manufacturerRelations, []);
       const failure = yield* Effect.flip(harness({ rows: [rowsFor(head), removed] }).run());
       expect(Predicate.isTagged(failure, 'ReadHandlerUnavailable')).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('makes no call for an absent relation, a conflict, or a foreign subject', () =>
@@ -317,7 +318,7 @@ describe('Manufacturer Current relation read', () => {
       );
       expect(Predicate.isTagged(foreignFailure, 'ReadHandlerNotFound')).toBe(true);
       expect(foreign.steps()).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -398,7 +399,7 @@ describe('Manufacturer Current relation caller identity', () => {
             subject: { _tag: 'Assertion', scope: principal },
           },
         ]);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   }
 });

@@ -1,4 +1,5 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { and, eq, inArray, or } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
@@ -201,7 +202,7 @@ export const manufacturerPersistenceForScope = (
       )
       .for('update')
       .pipe(Effect.mapError(unavailable));
-    return hasConflict(rows, except, DateTime.toDateUtc(yield* DateTime.now));
+    return hasConflict(rows, except, DateTime.toDateUtc(yield* trustedNow.pipe(Effect.mapError(unavailable))));
   });
   const resolve = (target: ManufacturerTarget) =>
     resolver.resolve(target, { requestId: scope.correlationId, tenantId }).pipe(
@@ -316,7 +317,7 @@ export const manufacturerPersistenceForScope = (
           reason: payload.reason,
           targetId: canonical.value.targetId,
           targetKind: canonical.value.targetKind,
-          updatedAt: DateTime.toDateUtc(yield* DateTime.now),
+          updatedAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)),
         })
         .where(
           and(
@@ -361,7 +362,7 @@ export const manufacturerPersistenceForScope = (
           disposition: 'RETRACTED',
           evidenceRefs: [...payload.evidenceRefs],
           reason: payload.reason,
-          updatedAt: DateTime.toDateUtc(yield* DateTime.now),
+          updatedAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)),
         })
         .where(
           and(

@@ -12,7 +12,7 @@ import type {
   ActionServicePreparationContext,
   ActionServicePreflight,
 } from '@app/core-runtime';
-import { ActionTransactionError, defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { ActionTransactionError, defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { DateTime, Effect, Schema, Option } from 'effect';
 
 import {
@@ -52,7 +52,7 @@ export const handleReviseAttributeDefinition = Effect.fn('ReviseAttributeDefinit
     const result = yield* context.services.reviseDefinitionRules({
       actionInvocationId: context.actionInvocationId,
       attributeDefinitionRef: payload.attributeDefinitionRef,
-      effectiveAt: yield* DateTime.nowAsDate,
+      effectiveAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)),
       evidence: payload.evidence,
       evidenceRefs: [payload.evidence],
       expectedRevision: payload.expectedRevision,

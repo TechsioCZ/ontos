@@ -5,6 +5,7 @@ import { describe, expect, it } from 'effect-rstest';
 import { SetProductUnitTargetDivisibilityPayloadSchema } from '../../shared/actions/set-product-unit-target-divisibility.ts';
 import { packageContentRevisions, packageDefinitions, productVariants, products } from '../../src/database/schema.ts';
 import { productUnitTargetBasisForScope } from '../../src/persistence/product-unit-target-basis.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const productId = '22222222-2222-4222-8222-222222222222';
@@ -104,7 +105,7 @@ describe('Product Unit Package target basis', () => {
         // The Product is locked before its Variant, as every other write of the two rows locks them.
         expect(reads).toEqual([packageDefinitions, packageContentRevisions, products, productVariants]);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('marks a pending revision expectation stale instead of using it early', () =>
@@ -112,7 +113,7 @@ describe('Product Unit Package target basis', () => {
       const { reads, service } = basis([first, future]);
       expect(yield* service.verify(payload(2).target, payload(2).expectedSources)).toBe('stale');
       expect(reads).toEqual([packageDefinitions, packageContentRevisions]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('fails closed for a missing owner revision or retired effective content', () =>
@@ -125,6 +126,6 @@ describe('Product Unit Package target basis', () => {
         const { service } = basis(revisions);
         expect(yield* service.verify(payload(1).target, payload(1).expectedSources)).toBe('invalid');
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

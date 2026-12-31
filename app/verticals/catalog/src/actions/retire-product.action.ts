@@ -2,7 +2,7 @@
 // @ontos-action-owner commerce.catalog
 // @ontos-action-slug retire-product
 import type { ActionHandlerContext } from '@app/core-runtime';
-import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { DateTime, Effect, Match, Schema } from 'effect';
 
 import { RetireProductPayloadSchema, RetireProductResultSchema } from '../../shared/actions/retire-product.ts';
@@ -20,6 +20,7 @@ import {
   recordProductEvent,
 } from './product-action-support.ts';
 import type { CatalogPersistence } from '../persistence/catalog-persistence.ts';
+import { CatalogPersistenceUnavailable } from '../persistence/errors.ts';
 import { captureCatalogActionResult } from '../persistence/catalog-action-result-snapshot.ts';
 import { createRetireProductCommerceCatalogProductLifecycleChangedV1OutboxMessage } from './retire-product-commerce-catalog-product-lifecycle-changed-v1.outbox-message.ts';
 
@@ -49,7 +50,20 @@ export const handleRetireProduct = Effect.fn('RetireProductAction.execute')(func
   }
   const effectiveAt =
     payload.effectiveAt === undefined
-      ? DateTime.toDateUtc(yield* DateTime.now)
+      ? DateTime.toDateUtc(
+          yield* trustedNow.pipe(
+            Effect.mapError((cause) =>
+              Object.defineProperty(
+                new CatalogPersistenceUnavailable({
+                  code: 'catalog_persistence_unavailable',
+                  reason: 'Product retirement has no trusted time',
+                }),
+                'cause',
+                { configurable: true, value: cause },
+              ),
+            ),
+          ),
+        )
       : DateTime.toDateUtc(DateTime.makeUnsafe(payload.effectiveAt));
   const outcome = yield* context.services.retire({
     actionInvocationId: context.actionInvocationId,

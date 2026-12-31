@@ -1,4 +1,5 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { and, asc, eq } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
@@ -161,7 +162,7 @@ export const sizeUsagePersistenceForScope = (
     } else {
       yield* transaction
         .update(productSizeUsageSets)
-        .set({ currentRevision: revision, updatedAt: DateTime.toDateUtc(yield* DateTime.now) })
+        .set({ currentRevision: revision, updatedAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)) })
         .where(and(eq(productSizeUsageSets.tenantId, tenantId), eq(productSizeUsageSets.productId, productId)))
         .pipe(Effect.mapError(unavailable));
       yield* transaction

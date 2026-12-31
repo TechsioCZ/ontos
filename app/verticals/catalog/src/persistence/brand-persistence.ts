@@ -1,4 +1,5 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { brandStaffUnit, writeCatalogRecordStaffEntry } from '../services/catalog-record-staff-index.service.ts';
 import { and, eq } from 'drizzle-orm';
@@ -245,7 +246,7 @@ export const brandPersistenceForScope = (transaction: ScopedTransaction, scope: 
         currentRevision: row.currentRevision + 1,
         lifecycleState,
         name,
-        updatedAt: DateTime.toDateUtc(yield* DateTime.now),
+        updatedAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)),
       })
       .where(
         and(
@@ -321,7 +322,7 @@ export const brandPersistenceForScope = (transaction: ScopedTransaction, scope: 
                 claimKind,
                 currentRevision: revision,
                 evidenceRef,
-                updatedAt: DateTime.toDateUtc(yield* DateTime.now),
+                updatedAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)),
               })
               .where(
                 and(

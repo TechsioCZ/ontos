@@ -3,7 +3,7 @@ import type {
   CatalogPublicationSelection,
   CatalogPublicationSourceResponse,
 } from '@app/catalog-selection-contracts/catalog-publication-source';
-import { DateTime, Effect, Match, Option, Predicate, Schema } from 'effect';
+import { Layer, DateTime, Effect, Match, Option, Predicate, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { catalogMediaPersistenceForScope } from '../../src/persistence/catalog-media-persistence.ts';
@@ -34,6 +34,7 @@ import {
   publicationSourceUuid as uuid,
 } from '../support/publication-source-native.ts';
 import { produceCatalogSelection } from '../support/retired-sibling-receiver.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 type Answer<Kind extends CatalogPublicationSourceResponse['kind']> = Extract<
   CatalogPublicationSourceResponse,
@@ -733,7 +734,7 @@ const unfinishedRecordsScenario = Effect.gen(function* unfinishedRecords() {
   expect(ofProduct(yield* listAll(), unitless).entries.map(({ quantity }) => quantity.amount)).toEqual(['3', '3']);
 });
 
-it.layer(publicationSourceServices, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(publicationSourceServices, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect('lists, describes and follows the sellable selections of real Catalog owner records', () =>
     publicationSourceAcceptanceScenario.pipe(Effect.scoped, Effect.timeout('180 seconds')),
   );

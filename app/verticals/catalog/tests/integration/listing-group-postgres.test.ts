@@ -26,6 +26,7 @@ import {
 } from '../../src/database/schema.ts';
 import { listingPersistenceForScope } from '../../src/persistence/listing-group-persistence.ts';
 import { listingReadsForScope } from '../../src/persistence/listing-group-reads.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 it.live('protects exact selections with RLS and unique ownership, omits drafts and releases retired memberships', () =>
   Effect.scoped(
@@ -169,5 +170,5 @@ it.live('protects exact selections with RLS and unique ownership, omits drafts a
       });
       expect((yield* read(byId)).groups).toEqual([]);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );

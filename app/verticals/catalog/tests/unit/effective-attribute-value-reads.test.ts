@@ -22,6 +22,7 @@ import {
 import { loadCatalogValueRows } from '../../src/persistence/catalog-selection-rows-load.ts';
 import { wholeRow } from '../../src/persistence/catalog-rows.ts';
 import { effectiveAttributeValueReadsForScope } from '../../src/persistence/effective-attribute-value-reads.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const productId = '33333333-3333-4333-8333-333333333333';
@@ -415,7 +416,7 @@ describe('private effective attribute value reads', () => {
           () => 'loaded',
         ),
       ).toEqual(['fresh']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('attests measurement axes with either or both bounds absent but rejects reversed bounds', () =>
@@ -464,7 +465,7 @@ describe('private effective attribute value reads', () => {
         const basis = yield* reads.readProductTypeValidity([productId]);
         expect(basis.complete).toBe(true);
         expect(basis.entries).toMatchObject([{ confirmsRequiredFact: false, valid: true }]);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   }
 
@@ -512,7 +513,7 @@ describe('private effective attribute value reads', () => {
         status: 'CURRENT',
         values: [{ kind: 'TEXT', text: 'steel' }],
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects inheritance when Current Definition drifts from its immutable revision', () =>
@@ -537,7 +538,7 @@ describe('private effective attribute value reads', () => {
         values: [{ kind: 'TEXT', text: 'aluminium' }],
         variantRevision: 2,
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects an override when Current Definition drifts from its immutable revision', () =>
@@ -556,7 +557,7 @@ describe('private effective attribute value reads', () => {
       const reads = yield* serviceWith([productSet], { [productSetId]: 'steel' }, { malformedValueSnapshot: true })
         .service;
       expect((yield* reads.resolveVariant(input)).status).toBe('INVALID_AUTHORITY');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects a Variant override that differs from its immutable snapshot', () =>
@@ -570,7 +571,7 @@ describe('private effective attribute value reads', () => {
         { malformedValueSnapshotSetId: variantSetId },
       ).service;
       expect((yield* reads.resolveVariant(input)).status).toBe('INVALID_AUTHORITY');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('accepts a valid saved value from an older Definition revision', () =>
@@ -587,7 +588,7 @@ describe('private effective attribute value reads', () => {
         status: 'CURRENT',
         values: [{ kind: 'TEXT', text: 'steel' }],
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('ignores a sibling Variant set while resolving the requested Variant', () =>
@@ -603,7 +604,7 @@ describe('private effective attribute value reads', () => {
         status: 'CURRENT',
         values: [{ kind: 'TEXT', text: 'steel' }],
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('requires the exact current Product-local applicability declaration', () =>
@@ -616,7 +617,7 @@ describe('private effective attribute value reads', () => {
         const reads = yield* serviceWith([productSet], { [productSetId]: 'steel' }, options).service;
         expect((yield* reads.resolveVariant(input)).status).toBe('INVALID_AUTHORITY');
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects a Product row that does not identify the requested Product', () =>
@@ -645,7 +646,7 @@ describe('private effective attribute value reads', () => {
             expect(basis.complete).toBe(true);
             expect(basis.entries).toMatchObject([{ confirmsRequiredFact: true, valid: true }]);
             expect(basis.entries[0]?.sourceRevisionToken).toContain('dddddddd-dddd-4ddd-8ddd-dddddddddddd@2');
-          }),
+          }).pipe(withStandInDatabaseClock),
       );
     }
   }
@@ -670,7 +671,7 @@ describe('private effective attribute value reads', () => {
         );
         const inventoryReads = yield* serviceWith([productSet], {}, options).service;
         expect((yield* inventoryReads.readProductTypeValidity([productId])).complete).toBe(false);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   }
 
@@ -685,7 +686,7 @@ describe('private effective attribute value reads', () => {
         values: [{ kind: 'TEXT', text: 'stainless steel' }],
         variantRevision: 3,
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('returns absence after removal when the Product has no value', () =>
@@ -693,7 +694,7 @@ describe('private effective attribute value reads', () => {
       const removed = { ...variantSet, currentRevision: 3, currentState: 'REMOVED' as const };
       const reads = yield* serviceWith([removed], {}).service;
       expect(yield* reads.resolveVariant(input)).toMatchObject({ status: 'CURRENT', values: [], variantRevision: 3 });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects a removed set that still carries value items', () =>
@@ -701,7 +702,7 @@ describe('private effective attribute value reads', () => {
       const removed = { ...variantSet, currentRevision: 3, currentState: 'REMOVED' as const };
       const reads = yield* serviceWith([removed], { [variantSetId]: 'stale value' }).service;
       expect((yield* reads.resolveVariant(input)).status).toBe('INVALID_AUTHORITY');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects ambiguous sets and mismatched revision or item ownership', () =>
@@ -714,6 +715,6 @@ describe('private effective attribute value reads', () => {
         const reads = yield* fixture.service;
         expect((yield* reads.resolveVariant(input)).status).toBe('INVALID_AUTHORITY');
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

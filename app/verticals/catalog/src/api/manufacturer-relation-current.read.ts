@@ -5,6 +5,7 @@ import {
   ReadPermissionDenied,
   defineRead,
   defineTenantModuleEntrypoint,
+  trustedNow,
 } from '@app/core-runtime';
 import { declaredCall } from '@app/core-runtime/sdk';
 import { coreOperations } from '@app/core-runtime/sdk/core';
@@ -87,7 +88,7 @@ export const runManufacturerRelationCurrent = Effect.fn('ManufacturerRelationCur
   if (input.subject.tenantId !== scope.tenantId) {
     return yield* notFound();
   }
-  const at = DateTime.formatIso(yield* DateTime.now);
+  const at = DateTime.formatIso(yield* trustedNow);
   const outcome = yield* context
     .transaction((services) => services.current(input.subject, at))
     .pipe(Effect.catchTags(persistenceUnavailable));

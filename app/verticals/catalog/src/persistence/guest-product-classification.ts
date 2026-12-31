@@ -1,4 +1,5 @@
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import type { CatalogSearchBasis } from '@app/catalog-selection-contracts/catalog-search-basis';
 import type { GuestFenceProductIdsSchema } from '@app/catalog-selection-contracts/guest-search-fence';
 import {
@@ -7,7 +8,7 @@ import {
   guestSearchFenceVerdict,
 } from '@app/catalog-selection-contracts/guest-search-fence';
 import { sql } from 'drizzle-orm';
-import { DateTime, Effect, Option } from 'effect';
+import { Effect, Option } from 'effect';
 
 import { assortmentProductClassificationV1SourceForScope } from './assortment-product-classification-v1.ts';
 import { DiscoveryClassificationUnavailable } from './catalog-search-classifications.ts';
@@ -44,7 +45,7 @@ export const observeGuestClassificationFence = Effect.fn('Catalog.observeGuestCl
     if (row === undefined || rows.length !== 1 || executor.scope.tenantId !== expectedBasis.tenantId) {
       return yield* invalidSnapshot();
     }
-    const now = yield* DateTime.now;
+    const now = yield* trustedNow.pipe(Effect.mapError(invalidSnapshot));
     const verdict = decodeGuestSearchFenceRow(row.fence).pipe(
       Option.flatMap((fence) => guestSearchFenceVerdict(fence, expectedBasis, now)),
     );

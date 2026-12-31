@@ -16,6 +16,7 @@ import {
 import { loadVariantQuantityRows } from '../../src/persistence/catalog-selection-rows-load.ts';
 import { catalogQuantityPreparationForScope } from '../../src/persistence/catalog-quantity-preparation.ts';
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const productId = '22222222-2222-4222-8222-222222222222';
@@ -171,7 +172,7 @@ describe('Catalog quantity preparation', () => {
       expect(yield* observe(8, false)).toMatchObject({ sources: { unitRuleRevision: 8 }, status: 'PREPARED' });
       expect(yield* observe(8, true)).toMatchObject({ status: 'INDETERMINATE' });
       expect(statements).toBe(3);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects a fractional package count before rounding', () =>
@@ -183,7 +184,7 @@ describe('Catalog quantity preparation', () => {
         selection: packageSelection(4),
       });
       expect(result.status).toBe('INVALID');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('switches content exactly at the scheduled instant without moving the definition pin', () =>
@@ -216,7 +217,7 @@ describe('Catalog quantity preparation', () => {
         sources: { packageDefinition: { revision: 5 } },
         status: 'PREPARED',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('does not prepare a scheduled future Package Content revision', () =>
@@ -265,7 +266,7 @@ describe('Catalog quantity preparation', () => {
         });
         expect(replay.status).toBe(status);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('returns stale when a candidate pins an older Unit rule', () =>

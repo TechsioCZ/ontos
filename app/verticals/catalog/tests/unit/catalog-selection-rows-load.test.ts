@@ -64,6 +64,7 @@ import {
   selectionStockMeaningSourceForScope,
 } from '../../src/persistence/selection-stock-meaning.ts';
 import { allowedValueKeyHash } from '../../src/persistence/variant-axis-persistence.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const uuid = (kind: number, n: number) => `${kind}0000000-0000-4000-8000-${n.toString().padStart(12, '0')}`;
 const tenantId = uuid(1, 1);
@@ -664,7 +665,7 @@ it.effect.each(cases)(
       expect(encoded(roster.result)).toBe(encoded(expected.result));
       const together = yield* togetherHandoffs(stored, wanted);
       expect(encoded(together.result)).toBe(encoded(expected.result));
-    }),
+    }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('reads one handoff in eight statements and a whole roster in little more', () =>
@@ -685,7 +686,7 @@ it.effect('reads one handoff in eight statements and a whole roster in little mo
         Array.from({ length: 30 }, () => first),
       )).statements,
     ).toBe(8);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect(
@@ -725,7 +726,7 @@ it.effect(
       expect(lastLock).toBeGreaterThan(-1);
       expect(observations).toHaveLength(2);
       expect(observations.every((index) => index > lastLock)).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
 );
 
 const statementsOf = (asked: readonly { readonly statements: number }[]) =>
@@ -800,7 +801,7 @@ it.effect('answers a mixed set of Pricing questions as each question alone, in f
     expect(quantitySet.statements).toBeLessThan(statementsOf(quantitiesAlone));
     // Three passes of a set, against two or three for every question.
     expect(equivalenceSet.statements).toBeLessThan(statementsOf(equivalencesAlone) / 2);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 const stockMeanings = (stored: Stored, asked: typeof selections) =>
@@ -821,7 +822,7 @@ it.effect('states a stock meaning in nine statements, from two independent asses
     const all = yield* stockMeanings(ready, selections);
     expect(all.result.map(({ outcome }) => outcome)).toEqual(selections.map(() => 'STATED'));
     expect(all.statements).toBe(7 + 2 * selections.length);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect.each(cases)(
@@ -834,5 +835,5 @@ it.effect.each(cases)(
         concurrency: 1,
       });
       expect(encoded(together.result)).toBe(encoded(alone.flatMap(({ result }) => result)));
-    }),
+    }).pipe(withStandInDatabaseClock),
 );

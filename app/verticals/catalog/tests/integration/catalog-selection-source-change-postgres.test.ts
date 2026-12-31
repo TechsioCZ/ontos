@@ -1,7 +1,7 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { eq, sql } from 'drizzle-orm';
-import { Effect, Schema } from 'effect';
+import { Layer, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { randomUUID } from 'node:crypto';
 
@@ -33,6 +33,7 @@ import {
 import type { CatalogTransaction } from '../../src/database/types.ts';
 import { catalogSelectionCurrentBasisForScope } from '../../src/persistence/catalog-selection-current-basis.ts';
 import { catalogSelectionEvidenceForScope } from '../../src/persistence/catalog-selection-evidence-service.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = randomUUID();
 const principalId = randomUUID();
@@ -338,7 +339,7 @@ const catalogSelectionSourceChangeScenario = Effect.gen(function* catalogSelecti
   expect(rowsAfterRetry).toEqual(rowsBeforeRetry);
 });
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     're-assesses a changed deciding source for the same Selection identity without reusing stale evidence',
     () => catalogSelectionSourceChangeScenario,

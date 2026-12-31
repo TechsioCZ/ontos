@@ -5,6 +5,7 @@ import {
   ReadHandlerUnavailable,
   defineRead,
   defineTenantModuleEntrypoint,
+  trustedNow,
 } from '@app/core-runtime';
 import { DateTime, Effect, Schema } from 'effect';
 import type {
@@ -151,7 +152,7 @@ export const readPriceGroupDefinition = Effect.fn('PriceGroupDefinitionRead.read
         : { ...response, scheduledRetirement: snapshot.scheduledRetirement };
     }
 
-    const observedAt = DateTime.formatIso(yield* DateTime.now);
+    const observedAt = DateTime.formatIso(yield* trustedNow.pipe(Effect.mapError(unavailable)));
     const snapshot = yield* services
       .readCurrentDefinition(input.priceGroupRef, DateTime.toDateUtc(DateTime.makeUnsafe(input.trustedOperationAt)))
       .pipe(Effect.mapError(mapOwnerFailure));

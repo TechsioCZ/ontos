@@ -1,5 +1,5 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
-import { findPostgresFailure } from '@app/core-runtime';
+import { findPostgresFailure, trustedNow } from '@app/core-runtime';
 import { and, eq } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
@@ -262,7 +262,7 @@ export const productRelationshipPersistenceForScope = (
         .set({
           ...fields(input.relationship),
           currentRevision: row.currentRevision + 1,
-          updatedAt: DateTime.toDateUtc(yield* DateTime.now),
+          updatedAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)),
         })
         .where(
           and(
@@ -320,7 +320,7 @@ export const productRelationshipPersistenceForScope = (
         .set({
           currentRevision: row.currentRevision + 1,
           effectiveTo: DateTime.toDateUtc(DateTime.makeUnsafe(input.effectiveTo)),
-          updatedAt: DateTime.toDateUtc(yield* DateTime.now),
+          updatedAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)),
         })
         .where(
           and(

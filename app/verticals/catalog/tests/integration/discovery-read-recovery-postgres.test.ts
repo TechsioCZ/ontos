@@ -45,6 +45,7 @@ import { discoveryClassificationsRead } from '../../src/api/discovery-classifica
 import { guestProductClassificationRead } from '../../src/api/guest-product-classification.read.ts';
 import { catalogRegistration } from '../../vertical.registration.ts';
 import { deriveActualCatalogCompositionSnapshot } from '../support/actual-catalog-composition.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const services = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -421,7 +422,7 @@ const governedRecoveryScenario = Effect.gen(function* governedRecovery() {
   expect(evidenceFailure).toBeInstanceOf(ReadEvidencePersistenceError);
 });
 
-it.layer(services, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'rolls back Catalog statement failures before committing the governed allowed-read evidence',
     () => governedRecoveryScenario,

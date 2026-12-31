@@ -12,6 +12,7 @@ import { catalogRelations, products, productTypeUntypedDecisions } from '../../s
 import type { CatalogTransaction } from '../../src/database/types.ts';
 import { productTypeUntypedDecisionPersistenceForScope } from '../../src/persistence/product-type-untyped-decision-persistence.ts';
 import { DecideProductTypeUnnecessaryPayloadSchema } from '../../shared/actions/decide-product-type-unnecessary.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 // Append-only evidence belongs to fresh Tenant namespaces in the disposable integration database.
 const tenantId = randomUUID();
@@ -136,5 +137,5 @@ it.live('appends and isolates explicit Product Type absence decisions in Postgre
         yield* withTenant(foreignTenantId, (transaction) => transaction.select().from(productTypeUntypedDecisions)),
       ).toEqual([]);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );

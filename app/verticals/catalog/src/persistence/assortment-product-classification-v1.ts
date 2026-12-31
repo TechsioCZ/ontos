@@ -1,4 +1,5 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { and, eq } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
@@ -124,7 +125,11 @@ export const observeOrVerifyAssortmentProductClassificationV1: (
         request.productRef.resourceId,
         tenantId,
         result.value,
-        yield* DateTime.now,
+        yield* trustedNow.pipe(
+          Effect.mapError((cause) =>
+            categoryPersistenceUnavailable('Classification has no trusted observation time', cause),
+          ),
+        ),
         request.effectiveAt,
       ),
       operation: 'OBSERVE',
@@ -158,7 +163,11 @@ export const observeOrVerifyAssortmentProductClassificationV1: (
     request.observation.productRef.resourceId,
     tenantId,
     current.value,
-    yield* DateTime.now,
+    yield* trustedNow.pipe(
+      Effect.mapError((cause) =>
+        categoryPersistenceUnavailable('Classification has no trusted observation time', cause),
+      ),
+    ),
     request.observation.effectiveAt,
   );
   return sameObservation(request.observation, observation)

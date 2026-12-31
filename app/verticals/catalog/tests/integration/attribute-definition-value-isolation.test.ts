@@ -1,7 +1,7 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { and, eq, sql } from 'drizzle-orm';
-import { Effect, Schema } from 'effect';
+import { Layer, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { randomUUID } from 'node:crypto';
 
@@ -26,6 +26,7 @@ import {
 } from '../../src/database/schema.ts';
 import type { CatalogTransaction } from '../../src/database/types.ts';
 import { attributeValuesPersistenceForScope } from '../../src/persistence/attribute-values-persistence.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const reference = <ResourceType extends 'attribute-definition' | 'product'>(
   resourceType: ResourceType,
@@ -258,7 +259,7 @@ const attributeValueIsolationScenario = Effect.gen(function* attributeValueIsola
 });
 
 // Append-only revisions remain in the disposable integration database; fresh IDs isolate every run.
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'keeps two Products using one material definition independent in Current and history',
     () => attributeValueIsolationScenario,

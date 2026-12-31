@@ -3,7 +3,7 @@
 // @ontos-action-slug create-attribute-definition
 import type { ActionHandlerContext } from '@app/core-runtime';
 import { captureCatalogActionResult } from '../persistence/catalog-action-result-snapshot.ts';
-import { ActionTransactionError, defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { ActionTransactionError, defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { DateTime, Effect, Schema } from 'effect';
 
 import {
@@ -53,7 +53,7 @@ const handleCreateAttributeDefinition = Effect.fn('CreateAttributeDefinitionActi
       allowsNotApplicable: payload.specialStates.includes('NOT_APPLICABLE'),
       allowsUnknown: payload.specialStates.includes('UNKNOWN'),
       applicableLevels: payload.levels,
-      effectiveAt: yield* DateTime.nowAsDate,
+      effectiveAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)),
       evidenceRefs: [],
       meaning: payload.meaning,
       multiplicity: payload.multiplicity,

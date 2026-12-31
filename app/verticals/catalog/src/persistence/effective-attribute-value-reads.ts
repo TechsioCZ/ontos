@@ -1,4 +1,5 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -709,7 +710,7 @@ export const effectiveAttributeValueReadsForScope = (
       const basis = Schema.decodeUnknownOption(ProductTypeCurrentBasisSchema)({
         currentRevision: productType.currentRevision,
         effectiveFrom,
-        evaluatedAt: DateTime.formatIso(yield* DateTime.now),
+        evaluatedAt: DateTime.formatIso(yield* trustedNow.pipe(Effect.mapError(unavailable))),
         productTypeRef: typeRef,
         revision: revision.revision,
         revisionId: revision.productTypeRevisionId,

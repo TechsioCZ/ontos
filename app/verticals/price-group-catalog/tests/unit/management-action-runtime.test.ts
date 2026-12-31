@@ -56,6 +56,7 @@ import { createPriceGroupAction } from '../../src/actions/create-price-group.act
 import { retirePriceGroupAction } from '../../src/actions/retire-price-group.action.ts';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
 import type { PriceGroupCatalogPersistence } from '../../src/persistence/price-group-catalog-persistence.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const principalId = '22222222-2222-4222-8222-222222222222';
@@ -338,6 +339,9 @@ const makeHarness = Effect.fn(function* makeHarness(options: HarnessOptions = {}
           },
         ]);
       }
+      if (sql === 'select clock_timestamp() as operation_at') {
+        return Effect.succeed([{ operation_at: new Date('2026-11-30T00:00:00.000Z') }]);
+      }
       if (sql === 'commit' && options.commitIndeterminate === true) {
         return Effect.fail(new SqlError({ reason: new ConnectionError({ cause: { code: '08007' } }) }));
       }
@@ -550,7 +554,7 @@ describe('Price Group management Actions through the Core runtime', () => {
       yield* legalEntity.runCreate(legalPrincipal);
       expect(legalEntity.counts()).toMatchObject({ handlerResolutionCount: 1, serviceResolutionCount: 1 });
       expect(legalEntity.successfulFlushes).toHaveLength(1);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('keeps definite denial and indeterminate authorization ahead of owner service resolution', () =>
@@ -580,7 +584,7 @@ describe('Price Group management Actions through the Core runtime', () => {
       });
       expect(harness.flushAttempts).toEqual([]);
       expect(harness.successfulFlushes).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('executes each management Action once across equivalent retries', () =>
@@ -614,7 +618,7 @@ describe('Price Group management Actions through the Core runtime', () => {
         domainEvents: [{ eventType: 'pricing.price-group-catalog.price-group-retirement-accepted.v1' }],
         outboxMessages: [{ message: { topic: 'pricing.price-group.retirement-accepted' } }],
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects changed intent under each committed idempotency identity', () =>
@@ -651,7 +655,7 @@ describe('Price Group management Actions through the Core runtime', () => {
       ).toBe(true);
       expect(retirement.counts()).toMatchObject({ handlerResolutionCount: 1, serviceResolutionCount: 1 });
       expect(retirement.successfulFlushes).toHaveLength(1);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('serializes concurrent exact retries to one business execution', () =>
@@ -673,7 +677,7 @@ describe('Price Group management Actions through the Core runtime', () => {
       expect(harness.successfulFlushes).toHaveLength(1);
       expect(harness.successfulFlushes[0]?.evidence.domainEvents).toHaveLength(1);
       expect(harness.successfulFlushes[0]?.evidence.outboxMessages).toHaveLength(1);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('returns the invocation identity when a completed transaction loses commit acknowledgement', () =>
@@ -696,7 +700,7 @@ describe('Price Group management Actions through the Core runtime', () => {
       }
       expect(resolution.invocationId).toBe(invocationId);
       expect(harness.counts().serviceResolutionCount).toBe(1);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('preserves racing revision and retirement conflicts without success evidence', () =>
@@ -712,7 +716,7 @@ describe('Price Group management Actions through the Core runtime', () => {
       expect(Predicate.isTagged(retirementFailure, 'PriceGroupExpectedCurrentConflict')).toBe(true);
       expect(retirement.flushAttempts).toEqual([]);
       expect(retirement.counts()).toMatchObject({ rollbackCount: 1, serviceResolutionCount: 1 });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rolls back collected audit, event, and outbox evidence when the atomic success flush fails', () =>
@@ -732,6 +736,6 @@ describe('Price Group management Actions through the Core runtime', () => {
       });
       expect(harness.successfulFlushes).toEqual([]);
       expect(harness.counts()).toMatchObject({ commitCount: 0, rollbackCount: 1 });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

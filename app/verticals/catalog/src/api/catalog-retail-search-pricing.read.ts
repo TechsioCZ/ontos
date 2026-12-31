@@ -5,12 +5,13 @@ import {
   defineRead,
   defineTenantModuleEntrypoint,
   readVerifiedGatewayActor,
+  trustedNow,
 } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { readScopedAdmittedWorkload } from '@app/core-runtime/access/enforcement';
 import { readAnswer } from '@app/core-runtime/sdk/read';
 import type { NoAccessQuestions, NoReadCalls, ReadRunContext } from '@app/core-runtime/sdk/read';
-import { Data, DateTime, Effect } from 'effect';
+import { Data, Effect } from 'effect';
 import {
   CatalogRetailSearchPricingRequestSchema,
   catalogRetailSearchPricingCurrent,
@@ -106,7 +107,7 @@ export const runCatalogRetailSearchPricing = Effect.fn('CatalogRetailSearchPrici
   if (result.kind === 'too_many') {
     return readAnswer(result, { resultCount: 0 });
   }
-  if (result.kind !== 'verified' || !catalogRetailSearchPricingCurrent(result, yield* DateTime.now)) {
+  if (result.kind !== 'verified' || !catalogRetailSearchPricingCurrent(result, yield* trustedNow)) {
     return readAnswer(unavailable, { resultCount: 0 });
   }
   return readAnswer(result, { resultCount: result.pricing.handoffs.length });

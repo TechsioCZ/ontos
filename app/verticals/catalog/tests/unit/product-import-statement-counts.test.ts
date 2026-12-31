@@ -37,6 +37,7 @@ import {
   recordStatements,
 } from '../support/import-statement-ledger.ts';
 import type { LedgerRow, LedgerStatement } from '../support/import-statement-ledger.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /* oxlint-disable sonarjs/no-undefined-assignment -- The persistence inputs model an absent optional field explicitly. expires: 2027-03-31. */
 
@@ -364,7 +365,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, UnrecordedStaffWritersLive))(
         expect(lockedRowsOf(page.statements)).toEqual([...ASSESSMENT, ...ASSESSMENT]);
         const single = yield* readPage(1);
         expect(single.statements).toHaveLength(page.statements.length);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('gives each Product of a page the readiness of its own selection', () =>
@@ -394,7 +395,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, UnrecordedStaffWritersLive))(
           before: { locks: [...ASSESSMENT_BEFORE, ...ASSESSMENT_BEFORE], statements: 32 },
         });
         expect(repeated.value).toMatchObject({ changed: false, product: { revision: 1 } });
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('takes the Tenant row of the Categories only to write, and after everything it can read first', () =>
@@ -425,7 +426,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, UnrecordedStaffWritersLive))(
         const first = yield* assignCategory({ assigned: false, revisions: false });
         expect(addedRevision(first.value)).toBe(1);
         expect(lockedRowsOf(first.statements)).toEqual([TENANT_ROW, TENANT_ROW]);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('reads the localized facts of a Product once', () =>
@@ -444,7 +445,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, UnrecordedStaffWritersLive))(
           before: { locks: ['products update', 'product_localized_facts update'], statements: 8 },
         });
         expect(value).toEqual({ kind: 'CHANGED', revision: 2 });
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('leaves the uniqueness of a SKU to its unique keys', () =>
@@ -460,7 +461,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, UnrecordedStaffWritersLive))(
           before: { locks: ['commercial_sku_reservations update', 'product_variants update'], statements: 14 },
         });
         expect(appliedSkuRevision(value)).toBe(1);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect(
@@ -488,7 +489,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, UnrecordedStaffWritersLive))(
           );
           expect(lockedRowsOf(statements)).toEqual(['product_variants update', 'commercial_sku_reservations update']);
           expect(appliedSkuRevision(value)).toBe(1);
-        }),
+        }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('locks a Product before its Variant for a GTIN, as the confirmation of a Variant does', () =>
@@ -606,7 +607,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, UnrecordedStaffWritersLive))(
         // The names of the staff entry are read by the key that leads with the Product.
         const names = facts.statements.findLast(({ table }) => table === 'variant_localized_facts');
         expect(names?.params).toContain(productIdOf(1));
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   },
 );

@@ -9,6 +9,7 @@ import { DateTime, Effect, Logger, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 import { readCatalogRetailSearchPricingWith as read } from '../../src/persistence/catalog-retail-search-pricing.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const wire = makeCatalogSearchPricingWire({
   amount: '2',
@@ -42,7 +43,7 @@ it.layer(NodeCrypto.layer)((suite) => {
       });
       expect(calls).toEqual([{ expectedBasis, productRefs: request.productRefs }, request]);
       expect(result).toEqual({ kind: 'verified', pricing: response, selections: roster });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   // A roster past one priced batch is answered as too many by the real selections reader: catalog-search-selections.
@@ -120,7 +121,7 @@ it.layer(NodeCrypto.layer)((suite) => {
           selections: () => Effect.succeed(selections(roster)),
         }),
       ).toEqual(unavailable);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -146,6 +147,6 @@ it.layer(NodeCrypto.layer)((suite) => {
         ['Catalog retail search pricing withheld', { reason: 'incomplete', stage: 'selections' }],
         ['Catalog retail search pricing withheld', { reason: 'unavailable', stage: 'pricing' }],
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

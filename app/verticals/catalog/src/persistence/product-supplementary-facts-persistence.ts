@@ -1,4 +1,5 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { and, eq } from 'drizzle-orm';
 import { DateTime, Effect, Schema } from 'effect';
 
@@ -100,7 +101,7 @@ export const productSupplementaryFactsPersistenceForScope = (
         .values({ currentRevision: revision, productId, tenantId, ...values })
         .pipe(Effect.mapError(unavailable));
     } else {
-      const updatedAt = DateTime.toDate(yield* DateTime.now);
+      const updatedAt = DateTime.toDate(yield* trustedNow.pipe(Effect.orDie));
       yield* transaction
         .update(productSupplementaryFacts)
         .set({ currentRevision: revision, updatedAt, ...values })

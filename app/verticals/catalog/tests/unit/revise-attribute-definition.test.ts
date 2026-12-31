@@ -13,6 +13,7 @@ import {
 } from '../../src/actions/revise-attribute-definition.action.ts';
 import type { AttributePersistence } from '../../src/persistence/attribute-persistence.ts';
 import { CatalogPersistenceUnavailable } from '../../src/persistence/errors.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const definitionRef = {
@@ -103,7 +104,7 @@ describe('revise Attribute Definition Action', () => {
           }),
         );
         expect(yield* handleReviseAttributeDefinition(payload, context)).toMatchObject({ changed: false, revision: 2 });
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   });
 

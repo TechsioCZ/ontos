@@ -1,5 +1,6 @@
 import type { CatalogDefinitionOrigin } from '@app/catalog-selection-contracts/catalog-publication-source';
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { and, eq } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
@@ -500,7 +501,10 @@ export const setCompositionPersistenceForScope = (
       } else {
         const updated = yield* transaction
           .update(setCompositions)
-          .set({ currentRevision: revision.reference.revision, updatedAt: DateTime.toDateUtc(yield* DateTime.now) })
+          .set({
+            currentRevision: revision.reference.revision,
+            updatedAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)),
+          })
           .where(
             and(
               eq(setCompositions.tenantId, tenantId),

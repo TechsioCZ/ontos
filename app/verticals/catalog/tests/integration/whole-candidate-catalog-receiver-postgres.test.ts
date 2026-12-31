@@ -58,6 +58,7 @@ import {
   WholeCandidateCatalogResponseSchema,
   wholeCandidateCatalogActionKeys,
 } from '../support/whole-candidate-catalog-receiver.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const version = 'ontos.catalog.whole-candidate.fixture.v1' as const;
 const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
@@ -732,7 +733,7 @@ const runCatalogReceiver = (mode: 'strict-whole-candidate' | 'target-agreement')
     expect(yield* child.exitCode).toBe(0);
   }).pipe(Effect.scoped);
 
-it.layer(services, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'receives real Catalog READY, equivalence, compatibility and media with one native Core identity',
     () => runCatalogReceiver('strict-whole-candidate'),

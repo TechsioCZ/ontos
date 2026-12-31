@@ -10,6 +10,7 @@ import {
   products,
 } from '../../src/database/schema.ts';
 import { catalogMediaPersistenceForScope } from '../../src/persistence/catalog-media-persistence.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '00000000-0000-4000-8000-000000000001';
 const productId = '00000000-0000-4000-8000-000000000002';
@@ -263,7 +264,7 @@ describe('Catalog media persistence flow', () => {
         [firstId, 2, 2, 'ACTIVE'],
       ]);
       expect(state.assignmentUpdateIds).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('inserts before existing items, compacts removal, and leaves unchanged item histories untouched', () =>
@@ -324,7 +325,7 @@ describe('Catalog media persistence flow', () => {
       });
       expect(state.assignmentRevisions.filter((row) => row.assignmentId === firstId)).toHaveLength(1);
       expect(state.assignmentUpdateIds).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects a foreign-Tenant subject before any persistence query', () =>
@@ -409,6 +410,6 @@ describe('Catalog media persistence flow', () => {
         expect(state.assignmentRevisions.some((row) => row.assignmentId === secondId && row.state === 'REMOVED')).toBe(
           true,
         );
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 });

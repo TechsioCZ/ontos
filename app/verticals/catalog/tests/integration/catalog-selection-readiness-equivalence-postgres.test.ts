@@ -35,6 +35,7 @@ import { catalogRegistration } from '../../vertical.registration.ts';
 import recorded from '../fixtures/catalog-selection-equivalence.expected.json' with { type: 'json' };
 import { createCatalogDeniedAccess } from '../support/live-access-authority.ts';
 import { produceCatalogSelection, retiredSiblingTestServices } from '../support/retired-sibling-receiver.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 type Produced = Effect.Success<ReturnType<typeof produceCatalogSelection>>;
 
@@ -556,7 +557,7 @@ const pageOf = Effect.fn('CatalogEquivalence.page')(function* pageOf(
   );
 });
 
-it.layer(retiredSiblingTestServices, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(retiredSiblingTestServices, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'assesses varied stored facts as the one-row-at-a-time assessment did',
     () =>

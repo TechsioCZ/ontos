@@ -26,6 +26,7 @@ import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { catalogRegistration } from '../../vertical.registration.ts';
 import { createCatalogDeniedAccess } from '../support/live-access-authority.ts';
 import { produceCatalogSelection, retiredSiblingTestServices } from '../support/retired-sibling-receiver.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 type Produced = Effect.Success<ReturnType<typeof produceCatalogSelection>>;
 
@@ -144,7 +145,7 @@ const locksOfSeveralSelectionsScenario = Effect.gen(function* locksOfSeveralSele
   expect(yield* locksOf(true)).toStrictEqual(oneAfterAnother);
 });
 
-it.layer(retiredSiblingTestServices, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(retiredSiblingTestServices, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'locks for several selections of one call what each of them locks when assessed alone',
     () => locksOfSeveralSelectionsScenario,

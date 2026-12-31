@@ -1,4 +1,4 @@
-import { findPostgresFailure } from '@app/core-runtime';
+import { findPostgresFailure, trustedNow } from '@app/core-runtime';
 import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { writeSellableStaffEntries } from '../services/catalog-sellable-staff-index.service.ts';
 import type { ActionRuntime, OperationalScope, ReadServiceFactory } from '@app/core-runtime';
@@ -379,7 +379,7 @@ export const variantPersistenceForScope = (
       .where(and(eq(manufacturerRelations.tenantId, tenantId), eq(manufacturerRelations.productId, parent.productId)))
       .for('update')
       .pipe(Effect.mapError(unavailable));
-    const now = DateTime.toDateUtc(yield* DateTime.now);
+    const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.mapError(unavailable)));
     if (
       productManufacturerRelations.some(
         (relation) =>
@@ -463,7 +463,10 @@ export const variantPersistenceForScope = (
     // parent, or identity. Material value writes remain in their value-owner Actions.
     const [updated] = yield* transaction
       .update(productVariants)
-      .set({ currentRevision: row.currentRevision + 1, updatedAt: DateTime.toDateUtc(yield* DateTime.now) })
+      .set({
+        currentRevision: row.currentRevision + 1,
+        updatedAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)),
+      })
       .where(
         and(
           eq(productVariants.tenantId, tenantId),
@@ -503,7 +506,7 @@ export const variantPersistenceForScope = (
         combinationKey: null,
         currentRevision: row.currentRevision + 1,
         lifecycleState: 'RETIRED',
-        updatedAt: DateTime.toDateUtc(yield* DateTime.now),
+        updatedAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)),
       })
       .where(
         and(
@@ -577,7 +580,7 @@ export const variantPersistenceForScope = (
           combinationKey: assessment.combinationKey,
           currentRevision: row.currentRevision + 1,
           lifecycleState: 'ACTIVE',
-          updatedAt: DateTime.toDateUtc(yield* DateTime.now),
+          updatedAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)),
         })
         .where(
           and(
@@ -721,7 +724,7 @@ export const variantPersistenceForScope = (
         combinationKey,
         currentRevision: row.currentRevision + 1,
         lifecycleState: 'ACTIVE',
-        updatedAt: DateTime.toDateUtc(yield* DateTime.now),
+        updatedAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)),
       })
       .where(
         and(

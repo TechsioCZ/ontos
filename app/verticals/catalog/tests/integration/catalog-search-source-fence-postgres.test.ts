@@ -21,6 +21,7 @@ import {
 } from '../../src/persistence/catalog-search-member-facts.ts';
 import type { CatalogSearchMemberRows } from '../../src/persistence/catalog-search-member-facts.ts';
 import { recordedVariantCombinationKey } from '../../src/persistence/variant-axis-persistence.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const services = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -233,7 +234,7 @@ const reviseSku = (
 const expectedSkuImpacts = (epoch: string, products: readonly string[]) =>
   products.toSorted().map((product) => ({ epoch, family: 'SKU', impact_kind: 'PRODUCT', product_id: product }));
 
-it.layer(services, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'starts every Tenant on an EMPTY epoch table at the constant incarnation, draws a random one at the first commit, rotates and rolls back',
     () =>

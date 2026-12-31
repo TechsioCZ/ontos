@@ -1,4 +1,5 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { and, eq } from 'drizzle-orm';
 import { DateTime, Effect, Match, Schema } from 'effect';
@@ -337,7 +338,7 @@ export const categoryPersistenceForScope = (
     yield* query(
       transaction
         .update(productCategoryHierarchyRevisions)
-        .set({ ...next, updatedAt: DateTime.toDateUtc(yield* DateTime.now) })
+        .set({ ...next, updatedAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)) })
         .where(eq(productCategoryHierarchyRevisions.tenantId, tenantId)),
     );
     return next;
@@ -476,7 +477,7 @@ export const categoryPersistenceForScope = (
             hidden,
             name: input.name,
             position,
-            updatedAt: DateTime.toDateUtc(yield* DateTime.now),
+            updatedAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)),
           })
           .where(and(eq(productCategories.tenantId, tenantId), eq(productCategories.categoryId, input.categoryId)))
           .returning(),
@@ -566,7 +567,7 @@ export const categoryPersistenceForScope = (
           .set({
             currentRevision: current.currentRevision + 1,
             parentCategoryId: input.parentCategoryId ?? null,
-            updatedAt: DateTime.toDateUtc(yield* DateTime.now),
+            updatedAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)),
           })
           .where(and(eq(productCategories.tenantId, tenantId), eq(productCategories.categoryId, input.categoryId)))
           .returning(),
@@ -638,7 +639,7 @@ export const categoryPersistenceForScope = (
           .set({
             currentRevision: current.currentRevision + 1,
             lifecycleState: 'RETIRED',
-            updatedAt: DateTime.toDateUtc(yield* DateTime.now),
+            updatedAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)),
           })
           .where(and(eq(productCategories.tenantId, tenantId), eq(productCategories.categoryId, input.categoryId)))
           .returning(),
@@ -695,7 +696,7 @@ export const categoryPersistenceForScope = (
         .set({
           currentRevision: current.currentRevision + 1,
           lifecycleState: 'ACTIVE',
-          updatedAt: DateTime.toDateUtc(yield* DateTime.now),
+          updatedAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)),
         })
         .where(and(eq(productCategories.tenantId, tenantId), eq(productCategories.categoryId, input.categoryId)))
         .returning(),

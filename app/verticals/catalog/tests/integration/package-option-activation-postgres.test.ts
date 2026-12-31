@@ -26,6 +26,7 @@ import { catalogRegistration } from '../../vertical.registration.ts';
 import { createCatalogDeniedAccess } from '../support/live-access-authority.ts';
 import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 import { produceCatalogSelection, retiredSiblingTestServices } from '../support/retired-sibling-receiver.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 const emptyContext = Context.makeUnsafe<unknown>(new Map());
@@ -304,7 +305,7 @@ const packageOptionActivationScenario = Effect.gen(function* packageOptionActiva
   expect(yield* governed(retireOption)).toMatchObject({ optionRevision: 2, state: 'RETIRED' });
 });
 
-it.layer(retiredSiblingTestServices, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(retiredSiblingTestServices, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'makes a pack of five usable through the governed Actions, only on stated role evidence and assessed selections',
     () => packageOptionActivationScenario.pipe(Effect.provideContext(emptyContext)),

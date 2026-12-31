@@ -5,6 +5,7 @@ import {
   ReadHandlerUnavailable,
   defineRead,
   defineTenantModuleEntrypoint,
+  trustedNow,
 } from '@app/core-runtime';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import {
@@ -62,7 +63,7 @@ export const readPaymentTermHistory = Effect.fn('PaymentTermHistoryRead.read')(f
     return yield* notFound();
   }
   const directAlias = history.aliases.find((alias) => alias.aliasRef.resourceId === input.paymentTermRef.resourceId);
-  const observedAt = DateTime.formatIso(yield* DateTime.now);
+  const observedAt = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
   return {
     aliases: history.aliases,
     canonicalPaymentTermRef: directAlias?.canonicalRef ?? input.paymentTermRef,

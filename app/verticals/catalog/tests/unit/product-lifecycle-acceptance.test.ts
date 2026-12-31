@@ -33,6 +33,7 @@ import { catalogSelectionCurrentBasisForScope } from '../../src/persistence/cata
 import type { CatalogPersistence, ProductSelectionEvidenceReader } from '../../src/persistence/catalog-persistence.ts';
 import type { CreateProductPayload } from '../../shared/actions/create-product.ts';
 import { sourceProductIntentFixture } from '../support/source-product-intent.fixture.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-unsafe-dictionary-type, sonarjs/no-nested-functions -- The Drizzle transaction fake records heterogeneous Catalog writes and implements only the exercised query chains. expires: 2027-03-31. */
 
@@ -442,7 +443,7 @@ describe('Product lifecycle acceptance (#414)', () => {
           revision: 2,
         });
         expect(state.lifecycleEvents[0]).toMatchObject({ event: 'ACTIVATED' });
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('refuses activation when a current Catalog name is missing, without writing history', () =>
@@ -524,7 +525,7 @@ describe('Product lifecycle acceptance (#414)', () => {
         );
         expect(repeatedOutcome).not.toBeNull();
         expect(state.revisions).toHaveLength(1);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('the importing source retires its Product by an update, once; nobody else retires by an update', () =>
@@ -583,7 +584,7 @@ describe('Product lifecycle acceptance (#414)', () => {
         expect(Predicate.isTagged(yield* retireBy(3), 'lifecycle_conflict')).toBe(true);
         expect(state.revisions).toHaveLength(1);
         expect(state.lifecycleEvents).toHaveLength(1);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   });
 
@@ -617,7 +618,7 @@ describe('Product lifecycle acceptance (#414)', () => {
           ['PRODUCT', 4],
           ['VARIANT', 7],
         ]);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   });
 
@@ -655,7 +656,7 @@ describe('Product lifecycle acceptance (#414)', () => {
         expect(state.product['retiredReason']).toBeNull();
         expect(state.revisions[0]).toMatchObject({ changeKind: 'LIFECYCLE', lifecycleState: 'ACTIVE', revision: 4 });
         expect(state.lifecycleEvents[0]).toMatchObject({ event: 'ACTIVATED' });
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('reactivation fails closed without exact-selection evidence', () =>
@@ -683,7 +684,7 @@ describe('Product lifecycle acceptance (#414)', () => {
         expect(state.product['lifecycleState']).toBe('RETIRED');
         expect(state.revisions).toHaveLength(0);
         expect(state.lifecycleEvents).toHaveLength(0);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('the Reactivate Product Action succeeds through transaction-bound exact-selection evidence', () =>
@@ -704,7 +705,7 @@ describe('Product lifecycle acceptance (#414)', () => {
         expect(state.product['lifecycleState']).toBe('ACTIVE');
         expect(state.revisions).toHaveLength(1);
         expect(state.lifecycleEvents).toHaveLength(1);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('reactivation refuses a Product whose Variant was retired instead of resurrecting it', () =>
@@ -824,7 +825,7 @@ describe('Product lifecycle acceptance (#414)', () => {
           notRetired,
         ).pipe(Effect.flip);
         expect(Schema.is(ProductLifecycleConflict)(lifecycleError)).toBe(true);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   });
 });

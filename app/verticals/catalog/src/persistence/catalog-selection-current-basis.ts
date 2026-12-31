@@ -1,5 +1,6 @@
 import { pricingLeaseEnd } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
@@ -1039,7 +1040,7 @@ export const catalogSelectionCurrentBasisForScope = (
   }) {
     const { purpose, selection } = input;
     // Loaded rows date from when they were asked for, never from the later evaluation of them.
-    const now = catalogRows.observedAt ?? (yield* DateTime.now);
+    const now = catalogRows.observedAt ?? (yield* trustedNow.pipe(Effect.mapError(unavailable)));
     const assessedAt = DateTime.formatIso(now);
     const basis: CatalogSelectionCurrentFacts['basis'][number][] = [];
     const result = (status: 'INDETERMINATE' | 'INVALID', reason: string): CatalogSelectionCurrentFacts => ({

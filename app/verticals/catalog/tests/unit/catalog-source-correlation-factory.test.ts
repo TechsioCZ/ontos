@@ -24,6 +24,7 @@ import {
   catalogSourceProductPageForScope,
 } from '../../src/persistence/catalog-source-correlation.ts';
 import { catalogProductCreateFingerprint } from '../../src/persistence/catalog-source-product-intent.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const principalId = '22222222-2222-4222-8222-222222222222';
@@ -391,9 +392,8 @@ const testScenario = Effect.gen(function* test() {
 });
 
 it.layer(Layer.mergeAll(NodeCrypto.layer, UnrecordedStaffWritersLive))((suite) => {
-  suite.effect(
-    'keeps the source create immutable while Czech localized facts change and exact writes replay',
-    () => testScenario,
+  suite.effect('keeps the source create immutable while Czech localized facts change and exact writes replay', () =>
+    testScenario.pipe(withStandInDatabaseClock),
   );
 });
 

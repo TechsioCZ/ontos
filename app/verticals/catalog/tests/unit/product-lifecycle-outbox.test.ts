@@ -13,6 +13,7 @@ import { OutboxPayloadSchema } from '../../shared/outbox/commerce-catalog-produc
 import { handleRetireProduct, retireProductAction } from '../../src/actions/retire-product.action.ts';
 import { handleUpdateProduct, updateProductAction } from '../../src/actions/update-product.action.ts';
 import type { CatalogPersistence } from '../../src/persistence/catalog-persistence.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const productRef = {
@@ -168,7 +169,7 @@ describe('Product lifecycle committed event and outbox', () => {
           revision: 3,
           tenantId,
         });
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('links the retirement of an importing source, sent as an update, to its transition', () =>

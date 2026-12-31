@@ -55,6 +55,7 @@ import {
   hasClosedScheduledConfigurationBasis,
   catalogSelectionCurrentBasisForScope,
 } from '../../src/persistence/catalog-selection-current-basis.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const productId = '22222222-2222-4222-8222-222222222222';
@@ -609,7 +610,7 @@ describe('Catalog Selection Current basis', () => {
           expect(result.basis).toEqual([]);
           expect(result.basis.some(({ source }) => source.revisionId === revisionId)).toBe(false);
         }
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('rejects a selected non-Unit reference before projecting its matching ID', () =>
@@ -666,7 +667,7 @@ describe('Catalog Selection Current basis', () => {
           const result = yield* reader.read({ purpose: 'PURCHASE_ACCEPTANCE', selection: bad });
           expect(result).toMatchObject({ basis: [], status: 'INVALID' });
         }
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('never queries a foreign tenant selection', () =>
@@ -687,7 +688,7 @@ describe('Catalog Selection Current basis', () => {
         });
         expect(result.status).toBe('INDETERMINATE');
         expect(result.basis).toEqual([]);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('retains exact owner revisions but does not invent indirect proof', () =>
@@ -715,7 +716,7 @@ describe('Catalog Selection Current basis', () => {
         expect(result.source).toBe('CATALOG_OWNER_CURRENT_READ');
         expect(result.purpose).toBe('PURCHASE_ACCEPTANCE');
         expect(Number.isNaN(Date.parse(result.assessedAt))).toBe(false);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('rejects a bare Set selection and fails closed when Set ownership cannot be read', () =>
@@ -725,14 +726,13 @@ describe('Catalog Selection Current basis', () => {
         expect(knownSet.basis.map(({ role }) => role)).toEqual(['PRODUCT', 'VARIANT']);
         const unavailable = yield* readBareSet(null);
         expect(unavailable.status).toBe('INDETERMINATE');
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   });
 
   it.layer(NodeCrypto.layer)((suite) => {
-    suite.effect(
-      'observes an indirect Product Type revision change without a Variant edit',
-      () => indirectTypeChangeScenario,
+    suite.effect('observes an indirect Product Type revision change without a Variant edit', () =>
+      indirectTypeChangeScenario.pipe(withStandInDatabaseClock),
     );
   });
 
@@ -797,7 +797,7 @@ describe('Catalog Selection Current basis', () => {
           assessCatalogSelection({ assessedAt: current.assessedAt, current, purpose: 'PURCHASE_ACCEPTANCE', selection })
             .status,
         ).toBe('VALID');
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('rejects a Variant owned by a different Product without membership proof', () =>
@@ -817,7 +817,7 @@ describe('Catalog Selection Current basis', () => {
         const result = yield* reader.read({ purpose: 'PURCHASE_ACCEPTANCE', selection });
         expect(result.status).toBe('INVALID');
         expect(result.basis.map(({ role }) => role)).toEqual(['PRODUCT']);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('does not promote a missing Configuration or Set revision to Current', () =>
@@ -870,7 +870,7 @@ describe('Catalog Selection Current basis', () => {
         const setResult = yield* reader.read({ purpose: 'PURCHASE_ACCEPTANCE', selection: setSelection });
         expect(setResult.status).toBe('INDETERMINATE');
         expect(setResult.basis.map(({ role }) => role)).toEqual(['PRODUCT', 'VARIANT']);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('rejects a caller-invented Configuration or Set revision ID before emitting owner basis', () =>
@@ -932,7 +932,7 @@ describe('Catalog Selection Current basis', () => {
           expect(result.basis.map(({ role }) => role)).toEqual(['PRODUCT', 'VARIANT']);
           expect(result.basis.some(({ source }) => source.revisionId === forgedId)).toBe(false);
         }
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('rejects a stale Set revision only after the owner resolves its Current revision', () =>
@@ -1034,7 +1034,7 @@ describe('Catalog Selection Current basis', () => {
         });
         expect(currentButNested).toMatchObject({ status: 'INVALID' });
         expect(currentButNested.basis.some(({ role }) => role === 'SET_COMPOSITION')).toBe(false);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   });
 });
@@ -1395,7 +1395,9 @@ const componentChangesScenario = Effect.gen(function* componentChanges() {
 });
 
 it.layer(NodeCrypto.layer)((suite) => {
-  suite.effect('reassesses an unchanged Set selection against component Current facts', () => componentChangesScenario);
+  suite.effect('reassesses an unchanged Set selection against component Current facts', () =>
+    componentChangesScenario.pipe(withStandInDatabaseClock),
+  );
 });
 
 it.layer(NodeCrypto.layer)((suite) => {
@@ -1926,6 +1928,6 @@ it.layer(NodeCrypto.layer)((suite) => {
       expect(
         sourceChanged.basis.find(({ role }) => role === 'VARIANT_AXIS')?.axisAllowances?.[0]?.allowanceRevision,
       ).toBe(5);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

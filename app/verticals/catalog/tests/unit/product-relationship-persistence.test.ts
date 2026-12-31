@@ -4,6 +4,7 @@ import { describe, expect, it } from 'effect-rstest';
 
 import { productRelationshipRevisions, productRelationships, products } from '../../src/database/schema.ts';
 import { productRelationshipPersistenceForScope } from '../../src/persistence/product-relationship-persistence.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '00000000-0000-4000-8000-000000000001';
 const sourceId = '00000000-0000-4000-8000-000000000002';
@@ -217,7 +218,7 @@ describe('Product relationship persistence', () => {
           expect.objectContaining({ changeKind: 'CORRECTED', reason: 'Corrected explanation', revision: 2 }),
         ],
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('ends Current by setting the exclusive end and appending history', () =>
@@ -262,6 +263,6 @@ describe('Product relationship persistence', () => {
           }),
         ],
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

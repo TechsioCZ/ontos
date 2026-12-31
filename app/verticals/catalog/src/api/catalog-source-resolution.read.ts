@@ -5,6 +5,7 @@ import {
   ReadHandlerUnavailable,
   defineRead,
   defineTenantModuleEntrypoint,
+  trustedNow,
 } from '@app/core-runtime';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
@@ -86,7 +87,7 @@ export const readCatalogSourceResolution = Effect.fn('CatalogSourceResolutionRea
         return yield* notFound();
       }
     }
-    const at = yield* DateTime.nowAsDate;
+    const at = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
     const [acceptedBases, overrides] = yield* Effect.all(
       [services.readAcceptedBases(input.scope), services.readOverrides(input.scope)],
       { concurrency: 2 },

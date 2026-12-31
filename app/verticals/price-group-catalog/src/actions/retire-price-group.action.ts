@@ -2,7 +2,7 @@
 // @ontos-action-owner pricing.price-group-catalog
 // @ontos-action-slug retire-price-group
 import type { ActionHandlerContext } from '@app/core-runtime';
-import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { DateTime, Effect, Schema } from 'effect';
 
 import {
@@ -45,7 +45,7 @@ export const handleRetirePriceGroup = Effect.fn('RetirePriceGroupAction.handle')
   context: ActionHandlerContext<typeof domainEvents, Services>,
 ) {
   const effectiveAt = toDate(payload.effectiveAt);
-  const trustedEffectiveAt = yield* DateTime.nowAsDate;
+  const trustedEffectiveAt = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
   if (effectiveAt.getTime() < trustedEffectiveAt.getTime()) {
     return yield* new PriceGroupRetirementEffectiveTimeConflict({
       code: 'price_group_retirement_effective_time_conflict',

@@ -1,4 +1,5 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { and, eq } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
@@ -113,6 +114,19 @@ const sameObservation = (
     !('declaredScopeRef' in current.completeness.scope) ||
     observed.completeness.scope.declaredScopeRef === current.completeness.scope.declaredScopeRef);
 
+const observedNow = trustedNow.pipe(
+  Effect.mapError((cause) =>
+    Object.defineProperty(
+      new SetCompositionPersistenceUnavailable({
+        code: 'set_composition_persistence_unavailable',
+        reason: 'Set Composition has no trusted observation time',
+      }),
+      'cause',
+      { configurable: true, value: cause },
+    ),
+  ),
+);
+
 export const observeOrVerifyAssortmentSetCompositionV1: (
   request: AssortmentSetCompositionV1OperationRequest,
   tenantId: string,
@@ -146,7 +160,7 @@ export const observeOrVerifyAssortmentSetCompositionV1: (
       return yield* new AssortmentSetCompositionV1NotFound({ code: 'assortment_set_composition_not_found' });
     }
     return {
-      observation: observationFor(current.value, yield* DateTime.now, request.effectiveAt),
+      observation: observationFor(current.value, yield* observedNow, request.effectiveAt),
       operation: 'OBSERVE',
     } as const;
   }
@@ -196,7 +210,7 @@ export const observeOrVerifyAssortmentSetCompositionV1: (
       status: 'STALE',
     } as const;
   }
-  const latestObservation = observationFor(latest.current.value, yield* DateTime.now, request.observation.effectiveAt);
+  const latestObservation = observationFor(latest.current.value, yield* observedNow, request.observation.effectiveAt);
   return sameObservation(request.observation, latestObservation)
     ? { observation: latestObservation, operation: 'VERIFY_CURRENT', status: 'CURRENT' }
     : {

@@ -136,6 +136,7 @@ import {
 } from '../../src/persistence/variant-axis-persistence.ts';
 import { variantPersistenceForScope } from '../../src/persistence/variant-persistence.ts';
 import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 class ProductAxisReceiverFailure extends Schema.TaggedError<ProductAxisReceiverFailure>()(
   'ProductAxisReceiverFailure',
@@ -1296,7 +1297,7 @@ const discoveryHeadGuardsScenario = Effect.gen(function* discoveryHeadGuards() {
   expect(yield* ledger()).toEqual(advanced);
 });
 
-it.layer(nativeServices, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(nativeServices, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'keeps effective R1 through public future R2 publication and preserves exact history, CAS and recovery',
     () =>

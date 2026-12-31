@@ -1,4 +1,5 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { and, desc, eq, or } from 'drizzle-orm';
 import { DateTime, Effect, Equal, Match, Option, Schema, Struct } from 'effect';
@@ -365,7 +366,7 @@ export const localizedProductFactsPersistenceForScope = (transaction: ScopedTran
         .values({ tenantId, productId, locale: input.locale, currentRevision: revision, ...value })
         .pipe(Effect.mapError(unavailable));
     } else {
-      const updatedAt = DateTime.toDate(yield* DateTime.now);
+      const updatedAt = DateTime.toDate(yield* trustedNow.pipe(Effect.orDie));
       yield* transaction
         .update(productLocalizedFacts)
         .set({ currentRevision: revision, updatedAt, ...value })
@@ -493,7 +494,7 @@ export const localizedProductFactsPersistenceForScope = (transaction: ScopedTran
         .values({ tenantId, productId, variantId, locale: input.locale, currentRevision: revision, ...value })
         .pipe(Effect.mapError(unavailable));
     } else {
-      const updatedAt = DateTime.toDate(yield* DateTime.now);
+      const updatedAt = DateTime.toDate(yield* trustedNow.pipe(Effect.orDie));
       yield* transaction
         .update(variantLocalizedFacts)
         .set({ currentRevision: revision, updatedAt, ...value })

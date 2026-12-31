@@ -2,7 +2,7 @@
 // @ontos-action-owner commerce.catalog
 // @ontos-action-slug import-source-assertion
 import type { ActionHandlerContext } from '@app/core-runtime';
-import { ActionTransactionError, defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { ActionTransactionError, defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { DateTime, Effect, Schema } from 'effect';
 
 import {
@@ -56,7 +56,7 @@ const handleImportSourceAssertion = Effect.fn('ImportSourceAssertionAction.handl
         reason: 'Every source assertion must belong to the trusted Tenant',
       });
     }
-    const at = yield* DateTime.nowAsDate;
+    const at = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
     const result = yield* context.services
       .importAcceptanceAt({
         actionInvocationId: context.actionInvocationId,

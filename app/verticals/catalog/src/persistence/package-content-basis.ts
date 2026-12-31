@@ -1,4 +1,5 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { and, eq } from 'drizzle-orm';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
@@ -120,7 +121,7 @@ const currentSetComposition = Effect.fn('PackageContentBasis.currentSetCompositi
       )
       .for('update')
       .limit(1);
-    const now = DateTime.toDateUtc(yield* DateTime.now);
+    const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.mapError(unavailable)));
     if (
       issued === undefined ||
       issued.lifecycleState !== 'ACTIVE' ||

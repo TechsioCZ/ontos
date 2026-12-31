@@ -1,9 +1,10 @@
-import { Effect } from 'effect';
+import { Layer, Effect } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 import type { HistoricalSelectionReference } from '@app/catalog-selection-contracts/catalog-historical-selection';
 import type { CatalogSelection } from '@app/catalog-selection-contracts/catalog-selection';
 import { makeRetiredSiblingFixture, retiredSiblingTestServices } from '../support/retired-sibling-receiver.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const referenceOf = (selection: CatalogSelection): HistoricalSelectionReference => {
   const base = {
@@ -23,7 +24,7 @@ const referenceOf = (selection: CatalogSelection): HistoricalSelectionReference 
       };
 };
 
-it.layer(retiredSiblingTestServices, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(retiredSiblingTestServices, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'states whether a recorded Selection is still the Selection of something sellable, on the real Catalog rows',
     () =>

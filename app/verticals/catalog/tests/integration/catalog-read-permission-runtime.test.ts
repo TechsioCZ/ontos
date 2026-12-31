@@ -27,6 +27,7 @@ import { quantityPreparationRead } from '../../src/api/quantity-preparation.read
 import { catalogPersistenceForScope } from '../../src/persistence/catalog-persistence.ts';
 import { VariantRefSchema } from '@app/catalog-selection-contracts/resources/variant';
 import { catalogRegistration } from '../../vertical.registration.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 type NativeReadTestContext = Effect.Success<ReturnType<typeof makeNativeReadTestContext>>;
 type NativeReadInputs = ReturnType<typeof nativeInputs>;
@@ -387,7 +388,7 @@ const catalogDocumentCurrentCompanyScenario = Effect.gen(function* catalogDocume
   }).pipe(Effect.provideContext(yield* Layer.build(fixture.layer)));
 });
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((cases) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((cases) => {
   cases.effect(
     'decides all four Catalog governed reads at the one access gate, allowing only a granted scope-wide capability',
     () =>

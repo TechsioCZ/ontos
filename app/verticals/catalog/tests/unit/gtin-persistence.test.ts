@@ -13,6 +13,7 @@ import {
 import type { products } from '../../src/database/schema.ts';
 import { gtinPersistenceForScope } from '../../src/persistence/gtin-persistence.ts';
 import type { GtinPersistenceOutcome } from '../../src/persistence/gtin-persistence.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const principalId = '22222222-2222-4222-8222-222222222222';
@@ -223,7 +224,7 @@ describe('GTIN exact-target persistence', () => {
       expect(writes).toEqual([]);
       const outcome = yield* service.confirm({ ...input, expectedRevision: 2 });
       expect('revision' in outcome && outcome.revision).toBe(3);
-    }).pipe(withUnrecordedStaffWrites),
+    }).pipe(withUnrecordedStaffWrites, withStandInDatabaseClock),
   );
 
   it.effect('keeps confirmation a first assignment, even when the retained target is identical', () =>
@@ -268,7 +269,7 @@ describe('GTIN exact-target persistence', () => {
           }),
         ],
       ]);
-    }).pipe(withUnrecordedStaffWrites),
+    }).pipe(withUnrecordedStaffWrites, withStandInDatabaseClock),
   );
 
   it.effect('rejects correction without matching prior evidence or exact previous target', () =>
@@ -369,7 +370,7 @@ describe('GTIN exact-target persistence', () => {
         [commercialGtinAssignments, expect.objectContaining({ packageDefinitionId: null, state: 'RETIRED' })],
         [commercialGtinAssignmentRevisions, expect.objectContaining({ revision: 2, state: 'RETIRED' })],
       ]);
-    }).pipe(withUnrecordedStaffWrites),
+    }).pipe(withUnrecordedStaffWrites, withStandInDatabaseClock),
   );
 
   it.effect('never corrects a retired GTIN into a new attribution', () =>

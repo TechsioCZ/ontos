@@ -100,6 +100,7 @@ import { localizedFactsReadsForScope } from '../../src/persistence/localized-fac
 import { skuPersistenceForScope } from '../../src/persistence/sku-persistence.ts';
 import { allowedValueKeyHash, recordedVariantCombinationKey } from '../../src/persistence/variant-axis-persistence.ts';
 import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 // Runtime-role PostgreSQL proof of the Catalog build reader: every owner read runs on the scoped
 // executor of `ontos_runtime`; fixtures are written by the administrator of an isolated, schema-only
@@ -2948,7 +2949,7 @@ const readEveryFamily = Effect.fn('CatalogSearchSourcePostgres.readEveryFamily')
   ]);
 });
 
-it.layer(services, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'Guest catch-up drops only the Category authority subtree and refuses ambiguous or time-changing suffixes',
     () =>

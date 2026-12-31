@@ -1,4 +1,5 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { productTypeStaffUnit, writeCatalogRecordStaffEntry } from '../services/catalog-record-staff-index.service.ts';
 import { DateTime, Effect, Option, Schema } from 'effect';
@@ -200,7 +201,7 @@ export const productTypeRevisePersistenceForScope = (
       if (Option.isNone(effectiveAt)) {
         return { _tag: 'stale_basis', reason: 'The Product Type effective instant is invalid' };
       }
-      const recordedAt = yield* DateTime.now;
+      const recordedAt = yield* trustedNow.pipe(Effect.mapError(unavailable));
       if (DateTime.toEpochMillis(effectiveAt.value) > DateTime.toEpochMillis(recordedAt)) {
         return {
           _tag: 'stale_basis',

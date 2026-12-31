@@ -16,6 +16,7 @@ import {
 import { pricingPriceGroupReadPermission } from '../../shared/permissions/pricing-price-group-read.ts';
 import { priceGroupDefinitionRead, readPriceGroupDefinition } from '../../src/api/price-group-definition.read.ts';
 import type { PriceGroupCatalogPersistence } from '../../src/persistence/price-group-catalog-persistence.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const otherTenantId = '22222222-2222-4222-8222-222222222222';
@@ -119,7 +120,7 @@ describe('Price Group Definition governed Read', () => {
         selection: 'CURRENT',
       });
       expect(Object.keys(result)).toEqual(['currentEvidence', 'definition', 'identity', 'observedAt', 'selection']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('reads one exact historical revision without Current evidence', () =>
@@ -258,7 +259,7 @@ describe('Price Group Definition governed Read', () => {
       expect('kind' in beforeRetirement).toBe(false);
       expect('kind' in atRetirement).toBe(false);
       expect('compatibilityEvidence' in atRetirement).toBe(false);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('projects exact historical lifecycle before and at a scheduled retirement boundary', () =>
@@ -357,7 +358,7 @@ describe('Price Group Definition governed Read', () => {
         candidateDefinitionRevisionIds: [definitionRevisionId],
         reason: 'UNVERIFIABLE_CURRENTNESS',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('maps authoritative absence to ReadHandlerNotFound', () =>
@@ -379,7 +380,7 @@ describe('Price Group Definition governed Read', () => {
       );
 
       expect(Schema.is(ReadHandlerNotFound)(failure)).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects a cross-tenant reference before owner persistence', () =>
@@ -429,7 +430,7 @@ describe('Price Group Definition governed Read', () => {
       if (Schema.is(PriceGroupCurrentnessFailure)(failure)) {
         expect(failure.reason).toBe('UNVERIFIABLE_CURRENTNESS');
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('fails closed when the authoritative identity does not match the selected definition', () =>
@@ -449,7 +450,7 @@ describe('Price Group Definition governed Read', () => {
       );
 
       expect(Schema.is(PriceGroupCurrentnessFailure)(failure)).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('preserves Currentness and owner outage as declared domain failures', () =>
@@ -482,7 +483,7 @@ describe('Price Group Definition governed Read', () => {
 
       expect(currentnessFailure).toBe(currentness);
       expect(unavailableFailure).toBe(unavailable);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it('declares optional legal-entity scope and decides the read through its v2 declaration alone', () => {

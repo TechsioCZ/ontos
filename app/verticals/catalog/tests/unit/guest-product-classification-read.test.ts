@@ -14,6 +14,7 @@ import {
 } from '../../src/api/guest-product-classification.read.ts';
 import { DiscoveryClassificationUnavailable } from '../../src/persistence/catalog-search-classifications.ts';
 import type { GuestProductClassificationBinding } from '../../src/persistence/guest-product-classification.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const principalId = '22222222-2222-4222-8222-222222222222';
@@ -172,7 +173,7 @@ describe('Guest Product classification', () => {
         operation: 'VERIFY_CURRENT',
         status: 'UNAVAILABLE',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('answers the fence and the verdict on the exact presented basis, unavailable without a fence', () =>

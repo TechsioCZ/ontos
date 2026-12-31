@@ -1,4 +1,5 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { writeSellableStaffEntries } from '../services/catalog-sellable-staff-index.service.ts';
 import { and, eq } from 'drizzle-orm';
@@ -79,7 +80,7 @@ export const readEffectiveContentRevision = Effect.fn('PackagePersistence.effect
           eq(packageContentRevisions.packageDefinitionId, packageDefinitionId),
         ),
       );
-    const effective = resolveEffectiveRevision(revisions, yield* DateTime.nowAsDate);
+    const effective = resolveEffectiveRevision(revisions, DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)));
     return 'revision' in effective ? effective.revision : undefined;
   },
 );
@@ -403,7 +404,7 @@ export const packagePersistenceForScope = (
     if (!(yield* verify(content, id))) {
       return { _tag: 'invalid', reason: 'Package content basis is invalid' };
     }
-    const now = yield* DateTime.now;
+    const now = yield* trustedNow.pipe(Effect.mapError(unavailable));
     if (DateTime.toEpochMillis(DateTime.makeUnsafe(content.effectiveAt)) > DateTime.toEpochMillis(now)) {
       // Definition row is locked above. Keep its effective Current pointer stable; a second
       // schedule sees the immutable next revision and fails instead of overwriting it.
@@ -422,7 +423,7 @@ export const packagePersistenceForScope = (
     }
     const [updated] = yield* transaction
       .update(packageDefinitions)
-      .set({ currentRevision: row.currentRevision + 1, updatedAt: DateTime.toDateUtc(yield* DateTime.now) })
+      .set({ currentRevision: row.currentRevision + 1, updatedAt: DateTime.toDateUtc(now) })
       .where(
         and(
           eq(packageDefinitions.tenantId, tenantId),
@@ -481,7 +482,7 @@ export const packagePersistenceForScope = (
     if (pending !== undefined) {
       return { _tag: 'invalid', reason: 'Cannot retire while a successor content revision is scheduled' };
     }
-    const retiredAt = DateTime.toDateUtc(yield* DateTime.now);
+    const retiredAt = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.mapError(unavailable)));
     if (retiredAt.getTime() <= prior.effectiveAt.getTime()) {
       return { _tag: 'invalid', reason: 'Cannot retire before the latest authored content becomes effective' };
     }
@@ -490,7 +491,7 @@ export const packagePersistenceForScope = (
       .set({
         currentRevision: row.currentRevision + 1,
         lifecycleState: 'RETIRED',
-        updatedAt: DateTime.toDateUtc(yield* DateTime.now),
+        updatedAt: retiredAt,
       })
       .where(
         and(

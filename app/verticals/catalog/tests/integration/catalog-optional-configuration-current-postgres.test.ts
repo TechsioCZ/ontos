@@ -55,6 +55,7 @@ import { productUnitPersistenceForScope } from '../../src/persistence/product-un
 import { productUnitTargetBasisForScope } from '../../src/persistence/product-unit-target-basis.ts';
 import { variantAxisPersistenceForScope } from '../../src/persistence/variant-axis-persistence.ts';
 import { variantPersistenceForScope } from '../../src/persistence/variant-persistence.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const nativeServices = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -653,7 +654,7 @@ const optionalConfigurationNativeScenario = Effect.gen(function* optionalConfigu
   });
 });
 
-it.layer(nativeServices, { excludeTestServices: true })((cases) => {
+it.layer(Layer.merge(nativeServices, standInDatabaseClock), { excludeTestServices: true })((cases) => {
   cases.effect(
     'accepts an omitted optional Configuration choice from genuine current owner revisions',
     () => optionalConfigurationNativeScenario,

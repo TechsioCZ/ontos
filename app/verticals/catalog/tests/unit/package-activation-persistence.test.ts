@@ -11,6 +11,7 @@ import {
   packageActivationPersistenceForScope,
   PackageActivationUnavailable,
 } from '../../src/persistence/package-activation-persistence.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const principalId = '22222222-2222-4222-8222-222222222222';
@@ -185,7 +186,7 @@ it.layer(NodeCrypto.layer)('Package successor promotion persistence', (suite) =>
         ),
       ).toEqual([0, 2]);
       expect(writes).toEqual([[packageDefinitions, expect.objectContaining({ currentRevision: 2 })]]);
-    }).pipe(withUnrecordedStaffWrites),
+    }).pipe(withUnrecordedStaffWrites, withStandInDatabaseClock),
   );
 
   suite.effect('requires fresh Option role proof before promoting an active selectable package', () =>
@@ -248,7 +249,7 @@ it.layer(NodeCrypto.layer)('Package successor promotion persistence', (suite) =>
         packageOptionRoleRevisions,
         expect.objectContaining({ contentRevision: 2, revision: 2, state: 'ACTIVE' }),
       ]);
-    }).pipe(withUnrecordedStaffWrites),
+    }).pipe(withUnrecordedStaffWrites, withStandInDatabaseClock),
   );
 
   suite.effect('fails closed on ambiguous successor schedules and on a lost pointer CAS', () =>
@@ -286,7 +287,7 @@ it.layer(NodeCrypto.layer)('Package successor promotion persistence', (suite) =>
         ),
       ).toBe(true);
       expect(writes).toEqual([]);
-    }).pipe(withUnrecordedStaffWrites),
+    }).pipe(withUnrecordedStaffWrites, withStandInDatabaseClock),
   );
 });
 it.layer(NodeCrypto.layer)('Package Definition activation persistence', (suite) => {
@@ -334,7 +335,7 @@ it.layer(NodeCrypto.layer)('Package Definition activation persistence', (suite) 
         ],
       ]);
       expect(writes[0]).not.toEqual(expect.objectContaining({ optionState: 'ACTIVE' }));
-    }).pipe(withUnrecordedStaffWrites),
+    }).pipe(withUnrecordedStaffWrites, withStandInDatabaseClock),
   );
 
   suite.effect('rejects stale, retired-parent, and unsafe-selection states without writes', () =>
@@ -360,7 +361,7 @@ it.layer(NodeCrypto.layer)('Package Definition activation persistence', (suite) 
         ),
       ).toBe(true);
       expect(writes).toEqual([]);
-    }).pipe(withUnrecordedStaffWrites),
+    }).pipe(withUnrecordedStaffWrites, withStandInDatabaseClock),
   );
 
   suite.effect('refuses a pinned lower revision that is not active', () =>
@@ -386,7 +387,7 @@ it.layer(NodeCrypto.layer)('Package Definition activation persistence', (suite) 
         ),
       ).toBe(true);
       expect(writes).toEqual([]);
-    }).pipe(withUnrecordedStaffWrites),
+    }).pipe(withUnrecordedStaffWrites, withStandInDatabaseClock),
   );
 
   suite.effect('does not activate a future successor or overwrite its immutable revision slot', () =>
@@ -419,7 +420,7 @@ it.layer(NodeCrypto.layer)('Package Definition activation persistence', (suite) 
       ).toBe(true);
       expect(verifiedAmounts).toEqual([]);
       expect(writes).toEqual([]);
-    }).pipe(withUnrecordedStaffWrites),
+    }).pipe(withUnrecordedStaffWrites, withStandInDatabaseClock),
   );
 
   suite.effect('reports a newly effective successor as stale without activating old content', () =>
@@ -444,6 +445,6 @@ it.layer(NodeCrypto.layer)('Package Definition activation persistence', (suite) 
         ),
       ).toBe(2);
       expect(writes).toEqual([]);
-    }).pipe(withUnrecordedStaffWrites),
+    }).pipe(withUnrecordedStaffWrites, withStandInDatabaseClock),
   );
 });

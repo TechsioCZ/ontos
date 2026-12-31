@@ -1,4 +1,5 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { writeSellableStaffEntries } from '../services/catalog-sellable-staff-index.service.ts';
 import { and, eq } from 'drizzle-orm';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
@@ -311,7 +312,7 @@ export const packageActivationPersistenceForScope = (
     if (contentBasis === undefined || selectionImpact === undefined) {
       return yield* unavailable();
     }
-    const now = DateTime.toDateUtc(yield* DateTime.now);
+    const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.mapError(unavailable)));
     const revisions = yield* transaction
       .select()
       .from(packageContentRevisions)
@@ -484,7 +485,7 @@ export const packageActivationPersistenceForScope = (
     if (contentBasis === undefined || promotionImpact === undefined) {
       return yield* unavailable();
     }
-    const now = DateTime.toDateUtc(yield* DateTime.now);
+    const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.mapError(unavailable)));
     const revisions = yield* transaction
       .select()
       .from(packageContentRevisions)

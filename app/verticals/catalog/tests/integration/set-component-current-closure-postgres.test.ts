@@ -1,4 +1,4 @@
-import { Effect, Schema } from 'effect';
+import { Layer, Effect, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { assert, expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
@@ -13,9 +13,10 @@ import {
   makeSetComponentFixture,
   setComponentTestServices,
 } from '../support/set-component-current-closure-receiver.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 for (const configuration of ['OMITTED', 'SELECTED'] as const) {
-  it.layer(setComponentTestServices, { excludeTestServices: true })((suite) => {
+  it.layer(Layer.merge(setComponentTestServices, standInDatabaseClock), { excludeTestServices: true })((suite) => {
     suite.effect(
       `accepts ${configuration} optional component measurements sharing one Unit through public Set evidence`,
       () =>
@@ -45,7 +46,7 @@ for (const configuration of ['OMITTED', 'SELECTED'] as const) {
   });
 }
 
-it.layer(setComponentTestServices, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(setComponentTestServices, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'propagates actual component allowance invalidity through pinned Set without changing outer history',
     () =>

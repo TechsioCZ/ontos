@@ -31,6 +31,7 @@ import { catalogRegistration } from '../../vertical.registration.ts';
 import { produceAxisProduct } from '../support/customer-axis-product.fixture.ts';
 import { createCatalogDeniedAccess } from '../support/live-access-authority.ts';
 import { retiredSiblingTestServices } from '../support/retired-sibling-receiver.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 const reason = 'Observed sample disclosure decided for customers';
@@ -334,7 +335,7 @@ const retirementStage = Effect.fn('CustomerProductAxes.retirement')(function* re
   expect(unbound.variants.map(({ variantId }) => variantId)).toEqual(remaining);
 });
 
-it.layer(retiredSiblingTestServices, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(retiredSiblingTestServices, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'discloses only the granted, effective and bound Variant Axis values of the listed Variants, in value order',
     () =>

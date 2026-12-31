@@ -20,6 +20,7 @@ import { observeOrVerifyAssortmentProductClassificationV1 } from '../../src/pers
 import type { AssortmentSetCompositionV1Source } from '../../src/persistence/assortment-set-composition-v1.ts';
 import { observeOrVerifyAssortmentSetCompositionV1 } from '../../src/persistence/assortment-set-composition-v1.ts';
 import { SetCompositionPersistenceUnavailable } from '../../src/persistence/set-composition-persistence.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const id = (tail: string) => `00000000-0000-4000-8000-${tail.padStart(12, '0')}`;
@@ -200,7 +201,7 @@ it.effect('proves an exact Set component revision and returns STALE after compos
       unavailableSource,
     );
     expect(unavailable).toMatchObject({ operation: 'VERIFY_CURRENT', status: 'UNAVAILABLE' });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.effect('proves an empty classification set and detects a later matching assignment', () =>
@@ -276,7 +277,7 @@ it.effect('proves an empty classification set and detects a later matching assig
       unavailableSource,
     );
     expect(unavailable).toMatchObject({ operation: 'VERIFY_CURRENT', status: 'UNAVAILABLE' });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it('requires the published single-payload request envelope for each discriminated owner operation', () => {

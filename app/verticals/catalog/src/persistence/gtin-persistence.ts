@@ -1,4 +1,5 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { codeHolderTargets, writeSellableStaffEntries } from '../services/catalog-sellable-staff-index.service.ts';
 import { and, eq } from 'drizzle-orm';
@@ -282,7 +283,7 @@ export const gtinPersistenceForScope = (transaction: ScopedTransaction, scope: O
           packageDefinitionId: target.packageDefinitionId,
           productId: target.productId,
           state,
-          updatedAt: DateTime.toDateUtc(yield* DateTime.now),
+          updatedAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)),
           variantId: target.variantId,
         })
         .where(

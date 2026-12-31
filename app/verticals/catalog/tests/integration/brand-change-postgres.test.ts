@@ -13,6 +13,7 @@ import type { CatalogTransaction } from '../../src/database/types.ts';
 import { brandPersistenceForScope } from '../../src/persistence/brand-persistence.ts';
 import type { BrandMutationOutcome } from '../../src/persistence/brand-persistence.ts';
 import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 // Brand rows are delete-protected: every run uses a fresh Tenant in the disposable integration database.
 const tenantId = randomUUID();
@@ -72,5 +73,5 @@ it.live('renames, retires and reactivates a Brand through the identity trigger',
       ).pipe(withUnrecordedStaffWrites);
       expect([created, renamed, retired, reactivated].map(appliedRevision)).toEqual([1, 2, 3, 4]);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );

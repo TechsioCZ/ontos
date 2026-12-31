@@ -20,6 +20,7 @@ import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { catalogRegistration } from '../../vertical.registration.ts';
 import { createCatalogDeniedAccess } from '../support/live-access-authority.ts';
 import { produceCatalogSelection, retiredSiblingTestServices } from '../support/retired-sibling-receiver.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /** Catalog-ready Products made by the real owner producers, and an administrator of the same isolated database. */
 const catalogWith = Effect.fn('CustomerProductSummaries.catalogWith')(function* catalogWith(count: number) {
@@ -133,7 +134,7 @@ const summariesReachScenario = Effect.gen(function* summariesReach() {
   });
 });
 
-it.layer(retiredSiblingTestServices, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(retiredSiblingTestServices, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'examines the Products of one call as far as calls of five of them would',
     () => summariesReachScenario,

@@ -15,6 +15,7 @@ import {
   setCompositions,
 } from '../../src/database/schema.ts';
 import type { packageContentRevisions } from '../../src/database/schema.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const scope = {
@@ -233,6 +234,6 @@ it.layer(NodeCrypto.layer)('Package Content Current basis', (suite) => {
         );
         expect(yield* basis.verify({ content: setContent, definitionId: packageId, tenantId })).toBe(false);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

@@ -12,6 +12,7 @@ import {
 import { categoryPersistenceForScope } from '../../src/persistence/category-persistence.ts';
 import { productCategoryStaffIndexUnit } from '../../src/search/product-category.staff-index.ts';
 import { recordingStaffWriters, withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '00000000-0000-4000-8000-000000000001';
 const categoryA = '00000000-0000-4000-8000-000000000002';
@@ -158,7 +159,7 @@ describe('Category persistence transaction boundary', () => {
           previousParentCategoryId: null,
         }),
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('stores the exact old and new category names on rename', () =>
@@ -215,7 +216,7 @@ describe('Category persistence transaction boundary', () => {
           previousName: 'Old',
         }),
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects a tenant mismatch before touching the transaction', () =>

@@ -1,7 +1,7 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { and, eq, sql } from 'drizzle-orm';
-import { Effect, Option, Schema } from 'effect';
+import { Layer, Effect, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { randomUUID } from 'node:crypto';
 
@@ -36,6 +36,7 @@ import {
 import type { CatalogTransaction } from '../../src/database/types.ts';
 import { catalogSelectionCurrentBasisForScope } from '../../src/persistence/catalog-selection-current-basis.ts';
 import { setCompositionPersistenceForScope } from '../../src/persistence/set-composition-persistence.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = randomUUID();
 const principalId = randomUUID();
@@ -465,7 +466,7 @@ const catalogSelectionAcceptanceScenario = Effect.gen(function* catalogSelection
   expect(Option.isSome(current) && current.value.revision.reference.revision).toBe(2);
 });
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'issues Current Catalog Selection evidence for distinct Variants, changed packages, and Set history',
     () => catalogSelectionAcceptanceScenario,
@@ -618,7 +619,7 @@ const confirmedUntypedSelectionAcceptanceScenario = Effect.gen(function* confirm
   expect(drifted.basis.some(({ role }) => role === 'PRODUCT_TYPE_UNTYPED_DECISION')).toBe(false);
 });
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'issues VALID selection evidence from an exact confirmed-untyped decision and invalidates source drift',
     () => confirmedUntypedSelectionAcceptanceScenario,

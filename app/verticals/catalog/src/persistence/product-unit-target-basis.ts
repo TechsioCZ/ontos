@@ -1,4 +1,5 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { and, eq } from 'drizzle-orm';
 import { DateTime, Effect } from 'effect';
 
@@ -97,7 +98,7 @@ export const productUnitTargetBasisForScope = (transaction: ScopedTransaction, s
         packageRow,
         expectedSources.packageDefinition.revision,
         scope.tenantId,
-        DateTime.toDateUtc(yield* DateTime.now),
+        DateTime.toDateUtc(yield* trustedNow.pipe(Effect.mapError(unavailable))),
       );
       if (status !== 'valid') {
         return status;

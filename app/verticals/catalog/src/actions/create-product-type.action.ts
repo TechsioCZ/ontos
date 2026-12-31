@@ -3,7 +3,7 @@
 // @ontos-action-slug create-product-type
 import type { ActionHandlerContext } from '@app/core-runtime';
 import { DateTime, Effect, Schema } from 'effect';
-import { ActionTransactionError, defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { ActionTransactionError, defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 
 import {
   CreateProductTypePayloadSchema,
@@ -35,7 +35,7 @@ const handleCreateProductType = Effect.fn('CreateProductTypeAction.handle')(func
 ) {
   const result = yield* context.services.create({
     actionInvocationId: context.actionInvocationId,
-    effectiveAt: yield* DateTime.nowAsDate,
+    effectiveAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)),
     name: payload.name,
     principalId: context.scope.principalId,
     reason: payload.reason,

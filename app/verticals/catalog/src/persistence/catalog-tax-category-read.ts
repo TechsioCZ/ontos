@@ -1,4 +1,5 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import type {
   CatalogTaxCategoryRequest,
   CatalogTaxCategoryQuestion,
@@ -210,7 +211,7 @@ export const readCatalogTaxCategory = Effect.fn('CatalogTaxCategory.read')(funct
   { items }: CatalogTaxCategoryRequest,
 ) {
   const { tenantId } = scope;
-  const now = yield* DateTime.now;
+  const now = yield* trustedNow;
   const observedAt = DateTime.formatIso(now);
   const answers = new Map<CatalogTaxCategoryQuestion, CatalogTaxCategoryAnswer>();
   const packs = items.flatMap(({ packageDefinitionId }) =>

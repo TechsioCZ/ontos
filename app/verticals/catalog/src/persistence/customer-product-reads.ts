@@ -1,4 +1,5 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import {
   CustomerAttributeValueIdSchema,
   CustomerContentRevisionIdSchema,
@@ -838,7 +839,7 @@ export const customerProductReadsForScope = (
       if (axisIds.length === 0) {
         return new Map();
       }
-      const at = yield* DateTime.now;
+      const at = yield* trustedNow.pipe(Effect.mapError(unavailable));
       const instant = DateTime.formatIso(at);
       // A Unit revision stays in force until a later revision of that Unit has started.
       const later = sql`not exists (select 1 from ${configurationUnitRevisions} later
@@ -1003,7 +1004,7 @@ export const customerProductReadsForScope = (
       )
       .orderBy(asc(packageDefinitions.packageDefinitionId), asc(packageContentRevisions.revision))
       .pipe(Effect.mapError(unavailable));
-    const at = yield* DateTime.nowAsDate;
+    const at = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
     const listed = [...Map.groupBy(rows, (row) => row.packageDefinitionId).values()].flatMap((revisions) => {
       const effective = resolveEffectiveRevision(revisions, at);
       const content =

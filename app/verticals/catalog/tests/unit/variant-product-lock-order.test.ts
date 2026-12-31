@@ -14,6 +14,7 @@ import {
   lockedRowsOf,
   recordStatements,
 } from '../support/import-statement-ledger.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const productId = '00000001-0000-4000-8000-000000000001';
 const variantId = '00000002-0000-4000-8000-000000000001';
@@ -82,7 +83,7 @@ describe('the one order in which Catalog writes lock a Product and its Variant',
         );
         expect(value).toMatchObject({ revision: 1 });
         expect(parentLocks(lockedRowsOf(statements))).toEqual(PRODUCT_THEN_VARIANT);
-      }).pipe(Effect.provideContext(unrecordedStaffContext)),
+      }).pipe(Effect.provideContext(unrecordedStaffContext), withStandInDatabaseClock),
     );
   });
 

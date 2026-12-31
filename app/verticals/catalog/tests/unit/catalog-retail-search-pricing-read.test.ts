@@ -15,6 +15,7 @@ import { DateTime, Effect, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 import { runCatalogRetailSearchPricing as run } from '../../src/api/catalog-retail-search-pricing.read.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const id = (n: number) => `11111111-1111-4111-8111-00000000000${n}`;
 const tenantId = id(1);
@@ -121,7 +122,7 @@ it.layer(NodeCrypto.layer)((suite) => {
       });
       expect(result.result).toEqual(verified);
       expect(result.evidence.resultCount).toBe(wire.response.handoffs.length);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('denies direct, worker, user, foreign and incomplete scopes before opening a transaction', () =>
@@ -182,7 +183,7 @@ it.layer(NodeCrypto.layer)((suite) => {
           ),
       });
       expect(result).toMatchObject({ evidence: { resultCount: 0 }, result: { kind: 'unavailable' } });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -216,5 +217,7 @@ const expiredBasisScenario = Effect.gen(function* expiredBasis() {
 });
 
 it.layer(NodeCrypto.layer)((suite) => {
-  suite.effect('withholds an empty roster if its Catalog basis expires during commit', () => expiredBasisScenario);
+  suite.effect('withholds an empty roster if its Catalog basis expires during commit', () =>
+    expiredBasisScenario.pipe(withStandInDatabaseClock),
+  );
 });

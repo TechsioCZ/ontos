@@ -40,6 +40,7 @@ import type { CatalogSearchSelectionsRequest } from '../../src/persistence/catal
 import { catalogSelectionEvidenceFromCurrentReader } from '../../src/persistence/catalog-selection-evidence-service.ts';
 import { CatalogPersistenceUnavailable } from '../../src/persistence/errors.ts';
 import { catalogSearchMemberPopulation } from '../support/catalog-search-member-population.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const uuid = (n: number) => `f0000000-0000-4000-8000-${n.toString(16).padStart(12, '0')}`;
 const tenantId = uuid(1);
@@ -478,7 +479,7 @@ for (const [name, input] of [
       const { owned, result } = yield* read({ input });
       expect(result).toStrictEqual({ kind: 'incomplete' });
       expect(owned).toHaveLength(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 }
 
@@ -509,7 +510,7 @@ for (const [name, script] of [
       const { reads, result } = yield* read(script);
       expect(result).toStrictEqual({ kind: 'incomplete' });
       expect(reads).toHaveLength(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 }
 
@@ -533,7 +534,7 @@ for (const [name, script] of [
       const { reads, result } = yield* read(script);
       expect(reads.length).toBeGreaterThan(0);
       expect(result).toStrictEqual({ kind: 'incomplete' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 }
 
@@ -542,7 +543,7 @@ for (const fail of ['STORAGE', 'OWNER'] as const) {
     Effect.gen(function* outage() {
       const { result } = yield* read({ fail });
       expect(result).toStrictEqual({ kind: 'unavailable' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 }
 
@@ -697,7 +698,7 @@ it.effect('pairs two independently released empty rosters only at the same Produ
       releases: 2,
       result: { kind: 'unavailable' },
     });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 /** The retail search pricing read over the real selections reader and this fixture's owner; no price may be read. */
@@ -739,7 +740,7 @@ it.effect('reports one closed reason per withheld Retail roster', () =>
         { reason, stage: 'selections' },
       ]),
     );
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.layer(NodeCrypto.layer)((suite) => {
@@ -775,6 +776,6 @@ it.layer(NodeCrypto.layer)((suite) => {
       expect(answer).toStrictEqual({ kind: 'too_many' });
       // One roster read: one head read, one release, and the owner's two reads of each of the 31 selections.
       expect([oversized.headReads(), oversized.releases.length, oversized.reads.length]).toStrictEqual([1, 1, 62]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

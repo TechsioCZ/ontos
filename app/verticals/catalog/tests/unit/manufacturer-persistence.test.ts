@@ -15,6 +15,7 @@ import { ManufacturerTargetForbidden } from '../../src/persistence/manufacturer-
 import { ManufacturerTargetInvalid } from '../../src/persistence/manufacturer-target-invalid.ts';
 import { manufacturerRelationRevisions, manufacturerRelations, products } from '../../src/database/schema.ts';
 import type { productVariants } from '../../src/database/schema.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const principalId = '22222222-2222-4222-8222-222222222222';
@@ -170,7 +171,7 @@ describe('Manufacturer persistence owner verification', () => {
         { table: manufacturerRelations, targetId: 'canonical-maker-id' },
         { table: manufacturerRelationRevisions, targetId: 'canonical-maker-id' },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('stores an active managed Legal Entity only with injected owner proof', () =>
@@ -229,7 +230,7 @@ describe('Manufacturer persistence owner verification', () => {
           targetKind: 'LEGAL_ENTITY',
         },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects suspended managed Legal Entity before database access', () =>

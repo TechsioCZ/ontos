@@ -50,6 +50,7 @@ import { variantPersistenceForScope } from '../../src/persistence/variant-persis
 import { packageDefinitionStaffIndexUnit } from '../../src/search/package-definition.staff-index.ts';
 import { variantStaffIndexUnit } from '../../src/search/variant.staff-index.ts';
 import { catalogManifest } from '../../vertical.manifest.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * The Variant and Package Definition units of the OntOS Search staff corpus on real PostgreSQL. Every change below runs
@@ -431,5 +432,5 @@ it.live('Variant and Package Definition changes write their staff entries in the
       );
       expect(hitIds(yield* search('KVX-2025-001'))).toStrictEqual([]);
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );

@@ -14,6 +14,7 @@ import {
   ProductTypeAssignmentRejected,
   productTypeAssignmentPersistenceForScope,
 } from '../../src/persistence/product-type-assignment-persistence.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const productId = '22222222-2222-4222-8222-222222222222';
@@ -220,7 +221,7 @@ describe('Product Type assignment persistence', () => {
           }),
         ],
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects a stale caller basis without database reads or writes', () =>

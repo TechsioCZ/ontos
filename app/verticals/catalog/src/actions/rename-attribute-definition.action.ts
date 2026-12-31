@@ -3,7 +3,7 @@
 // @ontos-action-slug rename-attribute-definition
 import type { ActionHandlerContext } from '@app/core-runtime';
 import { captureCatalogActionResult } from '../persistence/catalog-action-result-snapshot.ts';
-import { ActionTransactionError, defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { ActionTransactionError, defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { DateTime, Effect, Schema } from 'effect';
 
 import {
@@ -39,7 +39,7 @@ const handleRenameAttributeDefinition = Effect.fn('RenameAttributeDefinitionActi
     const result = yield* context.services.renameDefinition({
       actionInvocationId: context.actionInvocationId,
       attributeDefinitionRef: payload.attributeDefinitionRef,
-      effectiveAt: yield* DateTime.nowAsDate,
+      effectiveAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)),
       evidence: payload.evidence,
       evidenceRefs: [payload.evidence],
       expectedRevision: payload.expectedRevision,

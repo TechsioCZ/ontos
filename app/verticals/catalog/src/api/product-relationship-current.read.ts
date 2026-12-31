@@ -5,6 +5,7 @@ import {
   ReadHandlerUnavailable,
   defineRead,
   defineTenantModuleEntrypoint,
+  trustedNow,
 } from '@app/core-runtime';
 import { DateTime, Effect } from 'effect';
 import {
@@ -51,7 +52,7 @@ export const readProductRelationshipCurrent = Effect.fn('ProductRelationshipCurr
         reason: 'The endpoint is outside the trusted Tenant',
       });
     }
-    const effectiveAt = at ?? DateTime.formatIso(yield* DateTime.now);
+    const effectiveAt = at ?? DateTime.formatIso(yield* trustedNow.pipe(Effect.mapError(unavailable)));
     const rows = yield* (
       input.direction === 'forward'
         ? services.forward(input.endpoint, effectiveAt)

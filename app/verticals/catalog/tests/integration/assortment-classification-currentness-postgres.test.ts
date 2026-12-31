@@ -18,6 +18,7 @@ import {
   observeOrVerifyAssortmentProductClassificationV1,
 } from '../../src/persistence/assortment-product-classification-v1.ts';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const FIXTURE_DATABASE_IDENTITY_ENROLLMENT = defineDatabaseIdentityEnrollment([]);
 
@@ -115,5 +116,5 @@ it.live('invalidates an empty Product classification proof when a category assig
       );
       expect(after).toMatchObject({ operation: 'VERIFY_CURRENT', status: 'STALE' });
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );
