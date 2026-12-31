@@ -2,7 +2,8 @@
 /**
  * Boot step: settles every Symmy job whose execution delivery went dead with steps still unfinished, so that no job
  * stays `running` forever. Such a delivery never runs again; before this release a step sent without a confirmed
- * answer stayed open after the delivery's last attempt (the worker now settles it unavailable on that attempt).
+ * answer stayed open after the delivery's last attempt. The worker now settles it unavailable on that attempt, unless it
+ * was sent in a bulk call Core holds or cannot be asked about: then the owner's saved reply settles it here.
  *
  * For each such job, in its own transaction as the native administrator: the dead delivery is released
  * (`core.outbox_delivery_resolutions`, the operator's own record) and the job settled exactly as the operator command

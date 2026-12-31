@@ -10,28 +10,22 @@ import type { SymmyCatalogPricingInventoryReceipt } from '../../shared/domain/sy
 import type { SymmyOwnerStatus } from './symmy-bulk-owner-calls.ts';
 
 type CreateAnswer = CreateProductsBulkResult['items'][number];
-type CreatedProduct = Extract<CreateAnswer, { readonly outcome: 'COMPLETED' }>['result'];
+export type SymmyBulkCreatedProduct = Extract<CreateAnswer, { readonly outcome: 'COMPLETED' }>['result'];
 type ReadinessAnswer = PrepareSourceProductsBulkResult['items'][number];
 type ReadinessResult = Extract<ReadinessAnswer, { readonly outcome: 'COMPLETED' }>['result'];
 
 /** What one item of a bulk Catalog or Inventory call ended as, read as its single command would be read. */
 export type SymmyCatalogInventoryBulkAnswer =
   | {
-      readonly completed: true;
+      readonly completed: boolean;
       readonly itemKey: string;
       readonly receipt: Option.Option<SymmyCatalogPricingInventoryReceipt>;
-      readonly settledAs: SymmyOwnerStatus;
-      readonly status: 'settled';
-    }
-  | {
-      readonly completed: false;
-      readonly itemKey: string;
-      readonly refusalCode: string;
+      readonly refusalCode?: string;
       readonly settledAs: SymmyOwnerStatus;
       readonly status: 'settled';
     }
   /** A creation settles by whose it is: the invocation of the call and the plan of the job decide that. */
-  | { readonly created: CreatedProduct; readonly itemKey: string; readonly status: 'created' }
+  | { readonly created: SymmyBulkCreatedProduct; readonly itemKey: string; readonly status: 'created' }
   /** The owner rolled the item back for a reason that may pass. */
   | { readonly itemKey: string; readonly status: 'unavailable' };
 
@@ -40,7 +34,14 @@ const refused = (
   itemKey: string,
   settledAs: SymmyOwnerStatus,
   refusalCode: string,
-): SymmyCatalogInventoryBulkAnswer => ({ completed: false, itemKey, refusalCode, settledAs, status: 'settled' });
+): SymmyCatalogInventoryBulkAnswer => ({
+  completed: false,
+  itemKey,
+  receipt: Option.none(),
+  refusalCode,
+  settledAs,
+  status: 'settled',
+});
 const changed = (
   itemKey: string,
   didChange: boolean,

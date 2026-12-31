@@ -104,7 +104,7 @@ import { executeRevisePriceWithAuthorization } from '@app/pricing-contracts/revi
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
 import type { GatewayDelegationSubject } from '@app/shared-contracts/gateway-context-server';
 import { bulkOwnerActionItemInvocationId } from '@app/shared-contracts/bulk-owner-action-items';
-import { Context, Effect, Exit, Layer, Match, Option, Predicate, Schema, Semaphore, Stream, Struct } from 'effect';
+import { Context, Effect, Exit, Layer, Match, Option, Predicate, Ref, Schema, Semaphore, Stream, Struct } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import {
@@ -118,8 +118,13 @@ import type {
 import { symmyOwnerOperationRequirementKey } from '../../shared/domain/symmy-owner-operation-requirements.ts';
 import { SymmyPinnedEffectSchema } from '../../shared/domain/symmy-job-execution.ts';
 import { decodeSymmyGtinCandidate } from '../../shared/domain/symmy-gtin-candidate.ts';
-import type { SymmyExecutionOutcome, SymmyPinnedEffect } from '../../shared/domain/symmy-job-execution.ts';
 import type {
+  SymmyExecutionOutcome,
+  SymmyOwnerReceipt,
+  SymmyPinnedEffect,
+} from '../../shared/domain/symmy-job-execution.ts';
+import type {
+  SymmyBulkCallRecovery,
   SymmyEffectAdapter,
   SymmyEffectAdapterInput,
   SymmyOriginalEffectRecovery,
@@ -130,6 +135,10 @@ import {
   symmyJobWorkerUnavailable,
 } from './symmy-job-worker-error.ts';
 import { readOriginalOwnerAttempt } from './symmy-owner-request-recovery.ts';
+import { symmyBulkOwnerOperationOf } from '../../shared/domain/symmy-bulk-owner-operations.ts';
+import type { SymmyBulkOwnerOperation } from '../../shared/domain/symmy-bulk-owner-operations.ts';
+import { symmyBulkRecoveryOf } from './symmy-bulk-owner-adapter.ts';
+import type { SymmyBulkOwnerCommand } from './symmy-bulk-owner-adapter.ts';
 
 const committedEvidence = Schema.Struct({ invocationId: ProductActionInvocationIdSchema });
 const problemStatus = Schema.Struct({ status: Schema.Int });
@@ -3746,10 +3755,116 @@ const existingTargetOutcome = Effect.fn('SymmyOwnerAdapters.existingTargetOutcom
   return unchangedLocalizedText(input, intent, item) ? safeOutcome(input, 'accepted_no_change') : undefined;
 });
 
+/** The receipt a completed readiness step leaves for the later ones; no other command of a bulk call leaves one here. */
+const readinessReceiptTags = new Map<SymmyBulkOwnerOperation['intentTag'], SymmyCatalogPricingInventoryReceipt['_tag']>(
+  [
+    ['CatalogReadinessAxes', 'ReadinessAxes'],
+    ['CatalogReadinessConfirm', 'ReadinessVariant'],
+    ['CatalogUpdateProduct', 'ReadinessProduct'],
+  ],
+);
+const isCatalogReceipt = Schema.is(SymmyCatalogPricingInventoryReceiptSchema);
+
+/** An answer that lacks the receipt of its command, or carries another, settles nothing and leaves the call open. */
+const settleBulkAnswer =
+  ({ intentTag }: SymmyBulkOwnerOperation): SymmyBulkOwnerCommand['settle'] =>
+  (effect, { completed, receipt, settledAs }) => {
+    const expected = completed ? readinessReceiptTags.get(intentTag) : undefined;
+    const stated = Option.getOrUndefined(receipt);
+    const settled = {
+      outcome: { effectId: effect.ref.effectId, owner: effect.ref.operation.moduleId, status: settledAs },
+    };
+    if (stated === undefined) {
+      return expected === undefined
+        ? Effect.succeed({ ...settled, receipt: Option.none() })
+        : Effect.fail(symmyJobWorkerUnavailable());
+    }
+    return isCatalogReceipt(stated) && Predicate.isTagged(stated, expected ?? '')
+      ? Effect.succeed({ ...settled, receipt: Option.some(stated) })
+      : Effect.fail(symmyJobWorkerUnavailable());
+  };
+
+/** Settling an answer of a committed call reads no other invocation and records nothing through its command. */
+const unexpectedInSettlement = () => Effect.fail(symmyJobWorkerInvalid());
+/**
+ * A Product one item of a committed call created or found, settled as a single creation is. Catalog wrote the item under
+ * an id of its own, so that id, and not the invocation the items share, tells a new Product from an earlier one. The
+ * text an earlier creation gave a draft is kept with the receipt, because no saved reply is read for one item later.
+ */
+const settleBulkCreation = (
+  contract: AdapterContract,
+  { crypto }: AdapterRuntime,
+): NonNullable<SymmyBulkOwnerCommand['settleCreated']> =>
+  Effect.fn('SymmyOwnerAdapters.settleBulkCreation')(function* settleCreation(
+    effect,
+    created,
+    { acceptedPlan, context, itemInvocationId },
+  ) {
+    const intent = yield* strictIntentOf(effect);
+    if (!Predicate.isTagged(intent, 'CatalogCreateProduct')) {
+      return yield* symmyJobWorkerInvalid();
+    }
+    const captured = yield* Ref.make(Option.none<SymmyOwnerReceipt>());
+    const input: SymmyEffectAdapterInput = {
+      acceptedPlan,
+      canExecuteNewEffects: false,
+      context,
+      dependencies: [],
+      effect,
+      readOriginalActionInvocation: unexpectedInSettlement,
+      recordInvocationId: unexpectedInSettlement,
+      recordOwnerReceipt: (receipt) => Ref.set(captured, Option.some(receipt)),
+      recordOwnerRequest: unexpectedInSettlement,
+      recordResolvedEffect: unexpectedInSettlement,
+    };
+    const original = yield* captureCreatedProduct(
+      input,
+      intent.payload,
+      created,
+      contract,
+      crypto,
+      itemInvocationId,
+      false,
+    );
+    if (Option.isNone(original)) {
+      return { outcome: safeOutcome(input, 'unresolved'), receipt: Option.none() };
+    }
+    const receipt = yield* Ref.get(captured).pipe(
+      Effect.flatMap(Effect.fromOption),
+      Effect.flatMap(Schema.decodeUnknownEffect(SymmyCatalogPricingInventoryReceiptSchema.members[0])),
+      Effect.mapError(symmyJobWorkerUnavailable),
+    );
+    const resumesDraft = receipt.productRevision !== undefined && original.value !== itemInvocationId;
+    return {
+      outcome: createdSourceOutcome(input, itemInvocationId, original.value),
+      receipt: Option.some(
+        resumesDraft ? { ...receipt, creation: Struct.pick(created.product, ['name', 'description']) } : receipt,
+      ),
+    };
+  });
+
+/** The bulk calls of a contract whose owner has a bulk form: an effect found in one is ended by it. */
+const bulkRecoveryOf = (contract: AdapterContract, runtime: AdapterRuntime): Option.Option<SymmyBulkCallRecovery> =>
+  Option.fromUndefinedOr(symmyBulkOwnerOperationOf(contract.entrypointKey)).pipe(
+    Option.map((bulk) => {
+      const command = { bulk, settle: settleBulkAnswer(bulk) };
+      return symmyBulkRecoveryOf(
+        runtime.crypto,
+        bulk.intentTag === 'CatalogCreateProduct'
+          ? { ...command, settleCreated: settleBulkCreation(contract, runtime) }
+          : command,
+      );
+    }),
+  );
+
 const makeAdapter = (contract: AdapterContract, runtime: AdapterRuntime): SymmyEffectAdapter => {
   const { crypto } = runtime;
   const acceptsIntent = acceptsResolvedIntent(contract);
   return {
+    ...Option.match(bulkRecoveryOf(contract, runtime), {
+      onNone: () => ({}),
+      onSome: (bulkRecovery) => ({ bulkRecovery }),
+    }),
     execute: Effect.fn('SymmyOwnerAdapters.execute')(function* execute(originalInput) {
       const requested = yield* strictIntentOf(originalInput.effect);
       const invalidCandidate = yield* preflightDependentGtin(originalInput, requested);

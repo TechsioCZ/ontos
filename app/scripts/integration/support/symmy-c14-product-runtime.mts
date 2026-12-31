@@ -530,20 +530,27 @@ const workerChild = `${c14AppRoot}/scripts/integration/support/symmy-c14-product
 
 export const buildProductWorker = Effect.fn('SymmyC14ProductFixture.buildWorker')(function* buildWorker(
   contract: OntosModuleDeploymentContract,
+  /** A module bundled in place of the owner's worker host, for a proof that substitutes part of its composition. */
+  hostModule?: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   // The child imports the Symmy host name; the alias below binds it to the contract owner's own host.
   const directory = `${c14AppRoot}/verticals/${contract.deployment.appId}`;
   const cache = `${directory}/node_modules/.cache/INTERNAL_C14_PRODUCT`;
-  const workerHost = workspace.resolve(`@app/${contract.deployment.appId}/outbox-worker-host`);
-  const [entry, teardown] = yield* Effect.all(
-    [fs.readFileString(workerChild), fs.readFileString(`${c14AppRoot}/scripts/outbox-worker-host-proof-teardown.mts`)],
-    { concurrency: 2 },
+  const workerHost = hostModule ?? workspace.resolve(`@app/${contract.deployment.appId}/outbox-worker-host`);
+  const [entry, teardown, substitute] = yield* Effect.all(
+    [
+      fs.readFileString(workerChild),
+      fs.readFileString(`${c14AppRoot}/scripts/outbox-worker-host-proof-teardown.mts`),
+      hostModule === undefined ? Effect.succeed('') : fs.readFileString(hostModule),
+    ],
+    { concurrency: 3 },
   );
   const identity = createHash('sha256')
     .update(entry)
     .update(teardown)
+    .update(substitute)
     .update(contract.deployment.buildMarker)
     .digest('hex')
     .slice(0, 32);
