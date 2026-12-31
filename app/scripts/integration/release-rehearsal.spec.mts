@@ -5,7 +5,17 @@ import { nativeHttpScenario } from './support/native-http-platform.mts';
 
 // Native Node, not an Rstest bundle: every workspace import in the running installation must resolve in OLD.
 it.layer(nativeHttpScenario, { excludeTestServices: true })((suite) => {
-  for (const scenario of ['planned', 'worker-crash', 'closed', 'draining', 'promoted', 'failed-start', 'rollback']) {
+  for (const scenario of [
+    'planned',
+    'worker-crash',
+    'closed',
+    'draining',
+    'promoted',
+    'failed-start',
+    'rollback',
+    'rollback-new',
+    'worker-crash-drain',
+  ]) {
     suite.effect(
       `installed release: ${scenario}`,
       () =>
@@ -17,6 +27,7 @@ it.layer(nativeHttpScenario, { excludeTestServices: true })((suite) => {
             {
               cwd,
               env: {
+                REHEARSAL_MODE: scenario === 'worker-crash-drain' ? 'drain' : 'demo',
                 REHEARSAL_SCENARIO: scenario,
                 ULTRAMODERN_SOURCE_REVISION: '0dd46a5e35ca703b350ca09550a8eb9df6c94112',
               },

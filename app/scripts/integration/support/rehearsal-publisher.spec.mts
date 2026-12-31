@@ -1,3 +1,4 @@
+import { OntosModuleDeploymentContractSchema } from '@app/core-runtime/modules/manifest';
 import { HttpServer, HttpServerResponse } from 'effect/http';
 import { NodeHttpServer, NodeRuntime } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
@@ -13,6 +14,7 @@ import { nativeHttpScenario } from './native-http-platform.mts';
 import { buildProductWorker, encodeProductComposition, productComposition } from './symmy-c14-product-runtime.mts';
 
 const run = Effect.gen(function* publisher() {
+  const mode = yield* Config.schema(Schema.Literals(['demo', 'drain']), 'REHEARSAL_MODE');
   const dir = yield* Config.String('REHEARSAL_STEP');
   const fs = yield* FileSystem.FileSystem;
   const admin = yield* PgClient.make({ url: yield* Config.Redacted('DATABASE_ADMIN_URL') });
@@ -25,6 +27,10 @@ const run = Effect.gen(function* publisher() {
   )(yield* fs.readFileString(`${dir}/backends`));
   if (!(yield* fs.exists(`${dir}/snapshot`))) {
     const { contracts, snapshot } = yield* productComposition(backends);
+    yield* fs.writeFileString(
+      `${dir}/contracts`,
+      yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Array(OntosModuleDeploymentContractSchema)))(contracts),
+    );
     const contract = contracts.find(({ deployment }) => deployment.appId === 'symmy-integration');
     if (!contract) {
       return yield* Effect.die('Missing Symmy contract');
@@ -55,7 +61,7 @@ const run = Effect.gen(function* publisher() {
     ? { ...snapshot, composition: { ...snapshot.composition, revision: '0'.repeat(64) } }
     : snapshot;
   yield* writeAndHold(pointer, candidate, (journal) =>
-    publishApplicationCompositionAuthoritySnapshot(candidate, journal, Effect.void),
+    publishApplicationCompositionAuthoritySnapshot(candidate, journal, Effect.void, mode),
   );
   const encoded = yield* pointer.load;
   if (Option.isNone(encoded)) {

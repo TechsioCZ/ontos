@@ -46,6 +46,8 @@ export REHEARSAL_OLD=$REHEARSAL_ROOT
   DATABASE_LOGIN_ROLE_POLICY=initialize-local pnpm db:bootstrap-runtime-role
   pnpm db:migrate
 )
+fixture=packages/core-runtime/src/testing/isolated-native-database.ts
+cp "$fixture" "$REHEARSAL_OLD/$fixture"
 cp scripts/integration/support/rehearsal-*.mts "$REHEARSAL_OLD/scripts/integration/support/"
 export ULTRAMODERN_SOURCE_REVISION=$REHEARSAL_REVISION
 if [[ ! -e $contract ]]; then

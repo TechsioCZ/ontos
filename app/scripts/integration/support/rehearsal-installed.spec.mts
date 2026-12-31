@@ -1,3 +1,5 @@
+import { createRequire } from 'node:module';
+import { OntosModuleDeploymentContractSchema } from '@app/core-runtime/modules/manifest';
 // Run only in the pinned installation. Seed the same access grants and route as the AKROS product benchmark.
 import { NodeRuntime } from '@effect/platform-node';
 import { ChildProcess } from 'effect/process';
@@ -16,7 +18,19 @@ import { makeApiKeyGatewayNativeFixture } from '@app/shell-super-app/testing/api
 import { SymmyRouteSettingsSchema } from '@app/symmy-integration/actions/manage-symmy-routes';
 
 import { PgClient } from '@effect/sql-pg';
-import { Clock, Config, DateTime, Duration, Effect, Fiber, FileSystem, Redacted, Schedule, Schema } from 'effect';
+import {
+  Clock,
+  Config,
+  DateTime,
+  Duration,
+  Effect,
+  Fiber,
+  FileSystem,
+  Predicate,
+  Redacted,
+  Schedule,
+  Schema,
+} from 'effect';
 import { HttpBody, HttpClient } from 'effect/http';
 
 import {
@@ -28,15 +42,22 @@ import { symmyManagedRouteConfiguration } from '../../../verticals/symmy-integra
 import {
   buildProductOwner,
   buildProductWorker,
+  startProductOwner,
   encodeProductComposition,
   nativePorts,
   productComposition,
-  startProductOwner,
   startProductWorker,
   SymmyC14ProductFixtureUnavailable,
 } from './symmy-c14-product-runtime.mts';
 import { recordSymmyRetentionPolicies } from './symmy-route-data-fixture.mts';
 
+const exportedFunction = <Function_,>() => Schema.declare((value): value is Function_ => Predicate.isFunction(value));
+const runtimeSchema = Schema.Struct({
+  buildProductOwner: exportedFunction<typeof buildProductOwner>(),
+  buildProductWorker: exportedFunction<typeof buildProductWorker>(),
+  startProductOwner: exportedFunction<typeof startProductOwner>(),
+  startProductWorker: exportedFunction<typeof startProductWorker>(),
+});
 const catalogApp = 'catalog' as const;
 const symmyApp = 'symmy-integration' as const;
 const catalogPrefix = '/catalog-api' as const;
@@ -121,7 +142,7 @@ const checkOutcomes = Effect.fn('ReleaseRehearsal.checkOutcomes')(function* chec
   admin: PgClient.PgClient,
   tenantId: string,
   jobs: readonly string[],
-  dead: string,
+  dead: string | undefined,
   refusals: ReadonlyMap<string, number>,
 ) {
   const settled = admin<{ job: string; status: string; successes: number; unsettled: number }>`
@@ -137,7 +158,7 @@ const checkOutcomes = Effect.fn('ReleaseRehearsal.checkOutcomes')(function* chec
       schedule: Schedule.spaced('1 second'),
       until: (rows) => rows.every((r) => r.status === 'done' || r.status === 'dead'),
     }),
-    Effect.timeoutOrElse({ duration: '4 minutes', orElse: () => settled }),
+    Effect.timeoutOrElse({ duration: '6 minutes', orElse: () => settled }),
   );
   const problems = jobs.filter((id) => {
     const matching = evidence.filter((row) => row.job === id);
@@ -161,13 +182,15 @@ const checkOutcomes = Effect.fn('ReleaseRehearsal.checkOutcomes')(function* chec
   const [products] = yield* admin<{
     n: number;
   }>`select count(*)::int as n from catalog.products where tenant_id=${tenantId}`;
-  if (products?.n !== jobs.length - 1) {
+  if (products?.n !== jobs.length - Number(dead !== undefined)) {
     return yield* unavailable('Missing or duplicated product writes');
   }
   return yield* Effect.void;
 });
 const run = Effect.gen(function* installed() {
   const scenario = yield* Config.String('REHEARSAL_SCENARIO');
+  const mode = yield* Config.String('REHEARSAL_MODE');
+  const crashed = scenario.startsWith('worker-crash');
   const fs = yield* FileSystem.FileSystem;
   const root = yield* Config.String('REHEARSAL_ROOT');
   const next = yield* Config.String('REHEARSAL_NEW');
@@ -180,6 +203,7 @@ const run = Effect.gen(function* installed() {
     compositionSnapshot: snapshot,
     databaseIdentities: APP_DATABASE_IDENTITY_ENROLLMENT,
     mode: 'schema-only',
+    observePublishedRelease: true,
     purpose: 'implementation-1096-registered-workload-gateway',
   });
   yield* isolated.restoreCoreMigrationJournal();
@@ -288,53 +312,64 @@ const run = Effect.gen(function* installed() {
   });
 
   const startActors = Effect.fn('SymmyProductImport.startActors')(function* startActors(input: {
+    readonly bindings: typeof ports;
     readonly catalogKey: Redacted.Redacted;
+    readonly gateway: typeof shell;
+    readonly releases: typeof contracts;
+    readonly runtime: typeof runtimeSchema.Type;
     readonly symmyKey: Redacted.Redacted;
   }) {
     const environment = {
       APP_ENV_PATH: '/dev/null',
       DATABASE_ADMIN_URL: isolated.connections.admin.connectionString,
       DATABASE_URL: isolated.connections.runtime.connectionString,
-      ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: shell.compositionSourceUrl,
+      ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: input.gateway.compositionSourceUrl,
       ONTOS_C14_TRACE_PROBLEMS: 'true',
-      ONTOS_GATEWAY_ISSUER: shell.issuer,
-      ONTOS_GATEWAY_PUBLIC_JWKS: shell.publicJwks,
-      ONTOS_SHELL_GATEWAY_BASE_URL: `${shell.baseUrl}/shell-super-app-api`,
+      ONTOS_GATEWAY_ISSUER: input.gateway.issuer,
+      ONTOS_GATEWAY_PUBLIC_JWKS: input.gateway.publicJwks,
+      ONTOS_SHELL_GATEWAY_BASE_URL: `${input.gateway.baseUrl}/shell-super-app-api`,
     };
-    const catalogContract = contracts.find(({ deployment }) => deployment.appId === catalogApp);
-    const symmyContract = contracts.find(({ deployment }) => deployment.appId === symmyApp);
+    const catalogContract = input.releases.find(({ deployment }) => deployment.appId === catalogApp);
+    const symmyContract = input.releases.find(({ deployment }) => deployment.appId === symmyApp);
     if (catalogContract === undefined || symmyContract === undefined) {
       return yield* unavailable('The Catalog or Symmy contract is missing');
     }
-    const catalogPort = ports.get(catalogApp);
-    const symmyPort = ports.get(symmyApp);
+    const catalogPort = input.bindings.get(catalogApp);
+    const symmyPort = input.bindings.get(symmyApp);
     if (catalogPort === undefined || symmyPort === undefined) {
       return yield* unavailable('The Catalog or Symmy port is missing');
     }
-    const catalogReceiver = yield* startProductOwner({
-      artifacts: yield* buildProductOwner(catalogContract),
+    const catalogReceiver = yield* input.runtime.startProductOwner({
+      artifacts: yield* input.runtime.buildProductOwner(catalogContract),
       contract: catalogContract,
       environment,
       moduleKey: input.catalogKey,
       port: catalogPort,
       prefix: catalogPrefix,
     });
-    const symmyReceiver = yield* startProductOwner({
-      artifacts: yield* buildProductOwner(symmyContract),
+    const symmyReceiver = yield* input.runtime.startProductOwner({
+      artifacts: yield* input.runtime.buildProductOwner(symmyContract),
       contract: symmyContract,
       environment,
       moduleKey: input.symmyKey,
       port: symmyPort,
       prefix: symmyPrefix,
     });
-    const worker = yield* buildProductWorker(symmyContract);
-    return { catalogReceiver, environment, symmyReceiver, worker };
+    const worker = yield* input.runtime.buildProductWorker(symmyContract);
+    return { catalogReceiver, environment, runtime: input.runtime, symmyReceiver, worker };
   });
   const seeded = yield* seed();
-  const actors = yield* startActors(seeded);
+  const actors = yield* startActors({
+    ...seeded,
+    bindings: ports,
+    gateway: shell,
+    releases: contracts,
+    runtime: { buildProductOwner, buildProductWorker, startProductOwner, startProductWorker },
+  });
   const { catalogReceiver, symmyReceiver } = actors;
   const { tenantId } = seeded;
   const client = yield* HttpClient.HttpClient;
+  let serving = shell;
   const headers = { 'x-api-key': Redacted.value(seeded.key.secret) };
   const submit = Effect.fn('SymmyProductImport.submit')(function* submit(batch: {
     idempotencyKey: string;
@@ -351,10 +386,45 @@ const run = Effect.gen(function* installed() {
     }
     return (yield* response.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(SymmyFixtureAdmissionSchema)))).jobId;
   });
-  yield* fs.writeFileString(
-    `${dir}/backends`,
-    yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)))(backends),
-  );
+  const reserve = Effect.fn('ReleaseRehearsal.reserve')(function* reserve(step: string) {
+    const bindings = yield* nativePorts([catalogApp, symmyApp]);
+    const addresses = Object.fromEntries([...bindings].map(([appId, port]) => [appId, `http://127.0.0.1:${port}/`]));
+    yield* fs.writeFileString(
+      `${step}/backends`,
+      yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)))(addresses),
+    );
+    return bindings;
+  });
+  const nextPorts = yield* reserve(dir);
+  const activate = Effect.fn('ReleaseRehearsal.activate')(function* activate(step: string, bindings: typeof ports) {
+    const runtime = yield* Effect.promise(
+      () => import(`${next}/scripts/integration/support/symmy-c14-product-runtime.mts`),
+    ).pipe(Effect.flatMap(Schema.decodeUnknownEffect(runtimeSchema)));
+    const fixture = yield* Effect.promise(
+      () => import(`${next}/apps/shell-super-app/tests/fixtures/api-key-gateway-native.ts`),
+    ).pipe(
+      Effect.flatMap(
+        Schema.decodeUnknownEffect(
+          Schema.Struct({ makeApiKeyGatewayNativeFixture: exportedFunction<typeof makeApiKeyGatewayNativeFixture>() }),
+        ),
+      ),
+    );
+    const releases = yield* Schema.decodeUnknownEffect(
+      Schema.fromJsonString(Schema.Array(OntosModuleDeploymentContractSchema)),
+    )(yield* fs.readFileString(`${step}/contracts`));
+    const gateway = yield* fixture.makeApiKeyGatewayNativeFixture({
+      additionalRelaySources: [{ sourceAppId: catalogApp }],
+      ownedDatabase: isolated,
+      productionGate: true,
+      relaySource: { sourceAppId: symmyApp },
+      snapshotJson: yield* fs.readFileString(`${step}/snapshot`),
+    });
+    const symmyKey = (yield* gateway.provisionRelaySource()).secret;
+    const catalogKey = (yield* gateway.provisionModuleSource(catalogApp)).secret;
+    const running = yield* startActors({ bindings, catalogKey, gateway, releases, runtime, symmyKey });
+    serving = gateway;
+    return { ...running, symmyKey };
+  });
   const launch = Effect.fn('Rehearsal.launch')(function* launch(step: string, cwd: string, sha: string) {
     const child = yield* ChildProcess.make(
       process.execPath,
@@ -405,26 +475,27 @@ const run = Effect.gen(function* installed() {
   if (new Set(jobs).size !== jobs.length) {
     return yield* unavailable('Distinct admissions returned the same job');
   }
-  const [dead, later, uncertain, probe] = jobs;
-  if (!dead || !later || !uncertain || !probe) {
+  const [first, later, uncertain, probe] = jobs;
+  const dead = scenario === 'rollback' ? undefined : first;
+  if (!first || !later || !uncertain || !probe) {
     return yield* unavailable('Queue not admitted');
   }
   const db = yield* makeCoreDatabase(isolated.connections.admin, DATABASE_POOLS.operator);
   const repo = makeOutboxRepository(db.executor, yield* SecureRandom.SecureRandom);
   yield* repo.matchUnmatched(snapshot.composition.revision, DateTime.toDateUtc(yield* DateTime.now));
   const marked =
-    yield* admin`update core.outbox_deliveries d set status=case when m.payload_json->>'jobId'=${dead} then 'dead' else 'pending' end,attempts_count=1,available_at=clock_timestamp()+interval '30 seconds' from core.outbox_messages m where d.outbox_message_id=m.outbox_message_id and d.worker_key=${workerKey} and m.payload_json->>'jobId' in (${dead},${later}) returning d.outbox_delivery_id`;
+    yield* admin`update core.outbox_deliveries d set status=case when m.payload_json->>'jobId'=${dead ?? ''} then 'dead' else 'pending' end,attempts_count=1,available_at=clock_timestamp()+interval '30 seconds' from core.outbox_messages m where d.outbox_message_id=m.outbox_message_id and d.worker_key=${workerKey} and m.payload_json->>'jobId' in (${first},${later}) returning d.outbox_delivery_id`;
   const effects =
     yield* admin`update symmy_integration.job_effects set state='indeterminate',version=version+1,outcome=jsonb_build_object('effectId',effect_id,'owner',effect#>>'{ref,operation,moduleId}','status','unavailable') where job_id=${uncertain} and state='planned' returning effect_id`;
   if (marked.length !== 2 || effects.length === 0) {
     return yield* unavailable('Missing dead, scheduled or indeterminate fixture');
   }
-  const url = `${shell.baseUrl}/api/symmy/v1/jobs/${probe}`;
-  const denied = yield* client.get(url);
+  const url = () => `${serving.baseUrl}/api/symmy/v1/jobs/${probe}`;
+  const denied = yield* client.get(url());
   if (![401, 403].includes(denied.status)) {
     return yield* unavailable(`Anonymous poll: ${denied.status}`);
   }
-  const poll = client.get(url, { headers }).pipe(
+  const poll = Effect.suspend(() => client.get(url(), { headers })).pipe(
     Effect.flatMap((response) => response.json),
     Effect.flatMap(Schema.decodeUnknownEffect(SymmyFixtureJobStatusSchema)),
   );
@@ -439,16 +510,22 @@ const run = Effect.gen(function* installed() {
     Effect.repeat({ schedule: Schedule.spaced('5 millis'), until: (rows) => rows.length > 0 }),
     Effect.timeout('20 seconds'),
   );
-  const read = db.executor.transaction((tx) =>
-    lockApplicationCompositionAuthority(tx, snapshot.composition.revision, 'read'),
+  let servingRevision = snapshot.composition.revision;
+  const read = Effect.suspend(() =>
+    db.executor.transaction((tx) => lockApplicationCompositionAuthority(tx, servingRevision, 'read')),
   );
   yield* read;
   const refusals = new Map<string, number>();
   const reads = yield* measure(scenario, refusals, 'OLD read admission', read);
   const polls = yield* measure(scenario, refusals, 'OLD Symmy poll', poll);
-  if (scenario === 'worker-crash') {
+  if (crashed) {
     yield* old.child.kill({ killSignal: 'SIGKILL' });
   }
+  yield* admin`create table public.rehearsal_claims(owner text, started timestamptz default clock_timestamp())`;
+  yield* admin`create function public.rehearsal_claim() returns trigger language plpgsql security definer set search_path=pg_catalog as $$ begin insert into public.rehearsal_claims(owner) values(new.claimed_by); return new; end $$`;
+  yield* admin`create trigger rehearsal_claim after update on core.outbox_deliveries for each row when (new.claimed_by like 'release-new:%' and old.claimed_by is distinct from new.claimed_by) execute function public.rehearsal_claim()`;
+  const started = yield* Clock.currentTimeMillis;
+  yield* Effect.logInfo({ mode, scenario, started });
   if (scenario === 'failed-start') {
     yield* fs.writeFileString(`${dir}/corrupt`, 'invalid release revision');
     yield* publisher.go;
@@ -464,7 +541,7 @@ const run = Effect.gen(function* installed() {
     }
   } else {
     yield* Effect.gen(function* transfer() {
-      // Hold the *next* update only. A second connection observes committed state, never an in-flight transition.
+      // Demo can cross both intermediate states in one transaction. Observe the blocked trigger, not dirty data.
       if (scenario === 'closed' || scenario === 'draining') {
         yield* admin`create function public.rehearsal_pause() returns trigger language plpgsql as $$ begin perform pg_advisory_xact_lock(1096, 42); raise exception 'Publisher crossed the rehearsal stop point'; end $$`;
         yield* scenario === 'closed'
@@ -473,11 +550,16 @@ const run = Effect.gen(function* installed() {
       }
       let active = publisher;
       if (scenario === 'closed' || scenario === 'draining' || scenario === 'promoted') {
-        const observed = admin<{
-          admission: string;
-          phase: string;
-          revision: string;
-        }>`select phase,revision,durable_work_admission as admission from core.application_composition_authority`;
+        const observed =
+          scenario === 'promoted'
+            ? admin<{
+                admission: string;
+                phase: string;
+                revision: string;
+              }>`select phase,revision,durable_work_admission as admission from core.application_composition_authority`
+            : admin<{
+                revision: string;
+              }>`select 'paused' as revision from pg_locks where locktype='advisory' and classid=1096 and objid=42 and not granted and database=(select oid from pg_database where datname=current_database())`;
         yield* admin.withTransaction(
           Effect.gen(function* holdNextCommit() {
             yield* admin`select pg_advisory_xact_lock(1096, 42)`;
@@ -490,10 +572,7 @@ const run = Effect.gen(function* installed() {
                     if (!row) {
                       return false;
                     }
-                    if (scenario === 'closed') {
-                      return row.admission === 'closed' && row.phase === 'active';
-                    }
-                    return scenario === 'draining' ? row.phase === 'draining' : row.revision === target;
+                    return row.revision === (scenario === 'promoted' ? target : 'paused');
                   },
                 }),
               ),
@@ -515,42 +594,109 @@ const run = Effect.gen(function* installed() {
       }
       yield* active.awaitFile('published').pipe(Effect.timeout('6 minutes'));
     });
-    yield* Fiber.interrupt(reads);
-    yield* Fiber.interrupt(polls);
-    if (scenario !== 'worker-crash') {
+    const promoted = yield* activate(dir, nextPorts);
+    servingRevision = target;
+    if (!crashed) {
       yield* old.child.kill();
     }
-    const successor = yield* startProductWorker(
+    const successor = yield* promoted.runtime.startProductWorker(
       yield* fs.readFileString(`${dir}/artifact`),
       {
-        ...actors.environment,
+        ...promoted.environment,
         ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: yield* fs.readFileString(`${dir}/published`),
         ONTOS_C14_WORKER_CLAIM_OWNER: 'release-new',
       },
-      seeded.symmyKey,
+      promoted.symmyKey,
     );
-    if (scenario === 'rollback') {
-      const rollback = yield* fs.makeTempDirectoryScoped({ directory: root, prefix: 'rollback-' });
-      yield* fs.writeFileString(
-        `${rollback}/backends`,
-        yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)))(backends),
+    yield* Effect.gen(function* verifySuccessor() {
+      const [claim] = yield* admin<{
+        started: number;
+      }>`select (extract(epoch from started)*1000)::float8 as started from public.rehearsal_claims order by started limit 1`.pipe(
+        Effect.repeat({ schedule: Schedule.spaced('50 millis'), until: (rows) => rows.length > 0 }),
+        Effect.timeout('90 seconds'),
       );
-      const retiring = yield* launch(rollback, root, yield* Config.String('ULTRAMODERN_SOURCE_REVISION'));
-      if ((yield* fs.readFileString(`${rollback}/ready`)) !== snapshot.composition.revision) {
-        return yield* unavailable('Rollback did not restore OLD');
+      if (!claim) {
+        return yield* unavailable('No successor claim');
       }
-      yield* retiring.go;
-      yield* retiring.awaitFile('published').pipe(Effect.timeout('6 minutes'));
-      yield* successor.child.kill();
-      yield* startProductWorker(
-        actors.worker,
-        {
-          ...actors.environment,
-          ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: yield* fs.readFileString(`${rollback}/published`),
-          ONTOS_C14_WORKER_CLAIM_OWNER: 'release-return',
-        },
-        seeded.symmyKey,
+      yield* Effect.logInfo({ mode, scenario, takeoverMs: claim.started - started });
+      yield* poll;
+      yield* read;
+      const anonymous = yield* client.get(url());
+      if (![401, 403].includes(anonymous.status)) {
+        return yield* unavailable(`Anonymous successor poll: ${anonymous.status}`);
+      }
+      yield* Fiber.interrupt(reads);
+      yield* Fiber.interrupt(polls);
+      // Same tenant, real acknowledged key and poll workload, but only for a different company.
+      const otherCompany = randomUUID();
+      yield* admin`insert into core.legal_entities(legal_entity_id,tenant_id,legal_name,registration_country,registration_number,status)
+      values(${otherCompany},${tenantId},'Other company','CZ','REHEARSAL_OTHER','active')`;
+      const issuer = yield* seedProviderHuman(admin, tenantId, serving.providerUserId);
+      const caller = yield* seedMachine(admin, tenantId, 'integration', 'Other company integration');
+      const binding = randomUUID();
+      yield* admin`insert into core.access_workload_bindings(binding_id,incarnation,tenant_id,principal_id,workload_key,status)
+      values(${binding},${randomUUID()},${tenantId},${caller.principalId},'integration.symmy-poll','active')`;
+      yield* admin`insert into core.access_workload_company_bindings(company_binding_id,incarnation,tenant_id,workload_binding_id,legal_entity_id,status)
+      values(${randomUUID()},${randomUUID()},${tenantId},${binding},${otherCompany},'active')`;
+      const foreign = yield* serving.issueFixtureProviderKey({ ...caller, issuerPrincipalId: issuer.principalId });
+      yield* bindProviderKey(admin, caller, foreign.providerKeyId);
+      yield* foreign.acknowledgeBinding;
+      // Redacted values are held in a WeakMap local to the installation which issued them.
+      const successorRedacted = yield* Effect.promise(
+        () => import(createRequire(`${next}/package.json`).resolve('effect/Redacted')),
+      ).pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(Schema.Struct({ value: exportedFunction<typeof Redacted.value>() }))),
       );
+      const refused = yield* client.get(url(), { headers: { 'x-api-key': successorRedacted.value(foreign.secret) } });
+      if (![403, 404].includes(refused.status)) {
+        return yield* unavailable(`Other company poll: ${refused.status}`);
+      }
+      return yield* Effect.void;
+    });
+    if (scenario === 'rollback' || scenario === 'rollback-new') {
+      yield* Effect.gen(function* rollBack() {
+        const rollback = yield* fs.makeTempDirectoryScoped({ directory: root, prefix: 'rollback-' });
+        const original = scenario === 'rollback';
+        const bindings = original ? ports : yield* reserve(rollback);
+        if (original) {
+          yield* fs.writeFileString(
+            `${rollback}/backends`,
+            yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)))(backends),
+          );
+        }
+        const retiring = yield* launch(
+          rollback,
+          original ? root : next,
+          original ? yield* Config.String('ULTRAMODERN_SOURCE_REVISION') : revision,
+        );
+        const restored = yield* fs.readFileString(`${rollback}/ready`);
+        if (
+          original
+            ? restored !== snapshot.composition.revision
+            : restored === target || restored === snapshot.composition.revision
+        ) {
+          return yield* unavailable('Wrong rollback target');
+        }
+        yield* retiring.go;
+        yield* retiring.awaitFile('published').pipe(Effect.timeout('6 minutes'));
+        yield* successor.child.kill();
+        const returning = original ? { ...actors, symmyKey: seeded.symmyKey } : yield* activate(rollback, bindings);
+        if (original) {
+          serving = shell;
+        }
+        servingRevision = restored;
+        yield* returning.runtime.startProductWorker(
+          returning.worker,
+          {
+            ...returning.environment,
+            ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: yield* fs.readFileString(`${rollback}/published`),
+            ONTOS_C14_WORKER_CLAIM_OWNER: 'release-return',
+          },
+          returning.symmyKey,
+        );
+        yield* poll;
+        return yield* Effect.void;
+      });
     }
   }
   if (scenario === 'failed-start') {

@@ -148,6 +148,7 @@ type IsolatedNativeDatabaseInput = (
   | {
       readonly compositionSnapshot: ActiveApplicationCompositionSnapshot;
       readonly mode: typeof schemaOnly;
+      readonly observePublishedRelease?: boolean;
       readonly purpose:
         | 'stabilization-1196-product-create'
         | 'implementation-1126-group-definition'
@@ -862,6 +863,7 @@ export const makeIsolatedNativeDatabaseFixture = Effect.fn('IsolatedNativeDataba
       function* runCompositionOperation<Result, Failure>(
         operation: (transaction: CoreTransaction, revision: string) => Effect.Effect<Result, Failure>,
         replacement = false,
+        followPublication = false,
       ) {
         const revision = managedInitialRevision;
         if (
@@ -901,12 +903,12 @@ export const makeIsolatedNativeDatabaseFixture = Effect.fn('IsolatedNativeDataba
                   })
                   .from(applicationCompositionAuthority)
                   .where(eq(applicationCompositionAuthority.authorityKey, 'active'));
-                if (authority?.revision !== revision || !authority.unexpired) {
+                if (authority?.unexpired !== true || (!followPublication && authority.revision !== revision)) {
                   return yield* unavailable(
                     'Composition controls cannot target a source database or foreign/expired revision',
                   );
                 }
-                return yield* operation(transaction, revision);
+                return yield* operation(transaction, authority.revision);
               },
             ),
           )
@@ -1288,7 +1290,15 @@ export const makeIsolatedNativeDatabaseFixture = Effect.fn('IsolatedNativeDataba
     const composition = Object.freeze({
       closeAdmission: () => runCompositionOperation(closeApplicationCompositionDurableAdmission),
       drain: () => runCompositionOperation(drainApplicationCompositionAuthority),
-      observe: () => runCompositionOperation(observeComposition),
+      // Only observation follows the real publisher. Mutation controls remain pinned to the initial revision.
+      observe: () =>
+        runCompositionOperation(
+          observeComposition,
+          false,
+          input.mode === schemaOnly &&
+            input.purpose === 'implementation-1096-registered-workload-gateway' &&
+            input.observePublishedRelease === true,
+        ),
       observeRetainedOriginal,
       publishReplacement,
       renewObservation,
