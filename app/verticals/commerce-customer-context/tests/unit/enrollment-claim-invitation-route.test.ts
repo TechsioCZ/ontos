@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { Effect, Redacted, Schema } from 'effect';
+import { DateTime, Effect, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -179,6 +179,7 @@ for (const control of [
       let writes = 0;
       const store: CommerceEnrollmentOwnerAttemptStore = {
         claimTransition: () => Effect.die('An accepted claim must not be claimed or dispatched again'),
+        databaseNow: () => Effect.succeed(DateTime.makeUnsafe(0)),
         read: () => Effect.succeed(attempt),
         readOwnerOperation: () => Effect.succeed(operation),
         reconcileOutcome: () =>

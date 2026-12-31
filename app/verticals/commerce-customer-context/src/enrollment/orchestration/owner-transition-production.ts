@@ -101,6 +101,8 @@ const attemptServiceForScope = (
 
   const claimTransition: CommerceEnrollmentAttemptService['claimTransition'] = (input) =>
     run(scope, (transaction) => attemptFor(transaction).claimTransition(input));
+  const databaseNow: CommerceEnrollmentAttemptService['databaseNow'] = () =>
+    run(scope, (transaction) => attemptFor(transaction).databaseNow());
   const read: CommerceEnrollmentAttemptService['read'] = (input) =>
     run(scope, (transaction) => attemptFor(transaction).read(input));
   const readOwnerOperation: CommerceEnrollmentAttemptService['readOwnerOperation'] = (input) =>
@@ -116,6 +118,7 @@ const attemptServiceForScope = (
 
   return Object.freeze({
     claimTransition,
+    databaseNow,
     read,
     readOwnerOperation,
     reconcileOutcome,

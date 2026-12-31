@@ -158,6 +158,7 @@ export interface CommerceEnrollmentOwnerEffect {
  */
 export interface CommerceEnrollmentOwnerAttemptStore {
   readonly claimTransition: CommerceEnrollmentAttemptService['claimTransition'];
+  readonly databaseNow: CommerceEnrollmentAttemptService['databaseNow'];
   readonly read: CommerceEnrollmentAttemptService['read'];
   readonly readOwnerOperation: CommerceEnrollmentAttemptService['readOwnerOperation'];
   readonly reconcileOutcome: (
@@ -190,6 +191,8 @@ export const commerceEnrollmentOwnerAttemptStoreForFreshService = (
   ): Effect.Effect<Result, CommerceEnrollmentAttemptError> => factory.make().pipe(Effect.flatMap(operation));
   const claimTransition: CommerceEnrollmentOwnerAttemptStore['claimTransition'] = (input) =>
     runWithFreshService((service) => service.claimTransition(input));
+  const databaseNow: CommerceEnrollmentOwnerAttemptStore['databaseNow'] = () =>
+    runWithFreshService((service) => service.databaseNow());
   const read: CommerceEnrollmentOwnerAttemptStore['read'] = (input) =>
     runWithFreshService((service) => service.read(input));
   const readOwnerOperation: CommerceEnrollmentOwnerAttemptStore['readOwnerOperation'] = (input) =>
@@ -198,7 +201,14 @@ export const commerceEnrollmentOwnerAttemptStoreForFreshService = (
     factory.make(resolution).pipe(Effect.flatMap((service) => service.reconcileOutcome(input)));
   const recordOutcome: CommerceEnrollmentOwnerAttemptStore['recordOutcome'] = (input) =>
     runWithFreshService((service) => service.recordOutcome(input));
-  return Object.freeze({ claimTransition, read, readOwnerOperation, reconcileOutcome, recordOutcome });
+  return Object.freeze({
+    claimTransition,
+    databaseNow,
+    read,
+    readOwnerOperation,
+    reconcileOutcome,
+    recordOutcome,
+  });
 };
 
 const DEFAULT_LEASE_DURATION_MS = 30_000;
@@ -481,17 +491,26 @@ const recordReconciliationOutcome = (
           Effect.mapError((cause) => indeterminate(requested, 'The owner reconciliation could not be recorded', cause)),
         );
 
-const leaseIsActive = (lease: EnrollmentOwnerOperationSnapshot['lease']): Effect.Effect<boolean> =>
-  lease === undefined
+/** Whether a lease the database issued still runs, asked of that database and never of the clock of this process. */
+export const enrollmentLeaseIsActive = (
+  { databaseNow }: Pick<CommerceEnrollmentOwnerAttemptStore, 'databaseNow'>,
+  ...leases: readonly EnrollmentOwnerOperationSnapshot['lease'][]
+): Effect.Effect<boolean, CommerceEnrollmentAttemptError> =>
+  leases.includes(undefined)
     ? Effect.succeed(false)
-    : DateTime.now.pipe(Effect.map((now) => DateTime.isLessThan(now, lease.leaseExpiresAt)));
+    : databaseNow().pipe(
+        Effect.map((now) =>
+          leases.every((lease) => lease !== undefined && DateTime.isLessThan(now, lease.leaseExpiresAt)),
+        ),
+      );
 
 const claimIsDispatchable = Effect.fn('CommerceEnrollmentOwnerTransitionDriver.claimIsDispatchable')(
   function* claimIsDispatchableEffect(
+    store: CommerceEnrollmentOwnerAttemptStore,
     input: CommerceEnrollmentOwnerTransition,
     claim: AttemptClaimedResult,
     workerId: EnrollmentKey,
-  ): Effect.fn.Return<boolean> {
+  ): Effect.fn.Return<boolean, CommerceEnrollmentAttemptError> {
     if (
       claim.outcome !== 'CLAIMED' ||
       claim.operation.status !== 'IN_PROGRESS' ||
@@ -507,11 +526,7 @@ const claimIsDispatchable = Effect.fn('CommerceEnrollmentOwnerTransitionDriver.c
     ) {
       return false;
     }
-    const [operationLeaseActive, attemptLeaseActive] = yield* Effect.all(
-      [leaseIsActive(claim.operation.lease), leaseIsActive(claim.attempt.lease)],
-      { concurrency: 2 },
-    );
-    return operationLeaseActive && attemptLeaseActive;
+    return yield* enrollmentLeaseIsActive(store, claim.operation.lease, claim.attempt.lease);
   },
 );
 
@@ -554,7 +569,7 @@ export const commerceEnrollmentOwnerTransitionDriverFor = (
     if (claim.operation.status !== 'IN_PROGRESS') {
       return yield* indeterminate(input, 'The durable claim returned an unexpected owner status');
     }
-    if (!(yield* claimIsDispatchable(input, claim, workerId))) {
+    if (!(yield* claimIsDispatchable(options.attempt, input, claim, workerId))) {
       return yield* indeterminate(
         input,
         'The durable owner claim is missing the exact active worker lease required before dispatch',
@@ -614,7 +629,7 @@ export const commerceEnrollmentOwnerTransitionDriverFor = (
     // to perform that fence, then refresh both rows before any owner read.
     let fenced = false;
     if (operation.status === 'IN_PROGRESS') {
-      if (yield* leaseIsActive(operation.lease)) {
+      if (yield* enrollmentLeaseIsActive(options.attempt, operation.lease)) {
         return yield* new CommerceEnrollmentAttemptUnavailable({
           attemptId: requested.portalEnrollmentAttemptId,
           code: 'attempt_unavailable',

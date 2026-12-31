@@ -146,7 +146,8 @@ it.effect('opens a fresh transaction runner call for every production Attempt ph
     yield* store.readOwnerOperation(readOperationInput).pipe(Effect.flip);
     yield* store.recordOutcome(recordInput).pipe(Effect.flip);
     yield* store.reconcileOutcome(reconcileInput, resolution).pipe(Effect.flip);
-    expect(transactions).toBe(5);
+    yield* store.databaseNow().pipe(Effect.flip);
+    expect(transactions).toBe(6);
   }),
 );
 

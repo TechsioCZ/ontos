@@ -1,4 +1,4 @@
-import { loadDatabaseConnectionPair, scopedRoutineInvokerFromTransaction } from '@app/core-runtime';
+import { loadDatabaseConnectionPair, scopedRoutineInvokerFromTransaction, withTrustedClock } from '@app/core-runtime';
 import { eq, sql } from 'drizzle-orm';
 import { Context, Effect, Layer, Schema } from 'effect';
 
@@ -87,7 +87,10 @@ const acceptanceTransactionRun =
             sql`select set_config('ontos.tenant_id', ${scope.tenantId}, true), set_config('ontos.legal_entity_id', ${scope.legalEntityId ?? ''}, true)`,
             'objects',
           )
-          .pipe(Effect.flatMap(() => operation(scopedRoutineInvokerFromTransaction(executorFor(transaction), scope)))),
+          .pipe(
+            Effect.flatMap(() => operation(scopedRoutineInvokerFromTransaction(executorFor(transaction), scope))),
+            withTrustedClock(transaction),
+          ),
       )
       .pipe(
         Effect.mapError((failure) =>

@@ -176,6 +176,7 @@ const makeOperation = (
 
 const unusedAttemptService = (): CommerceEnrollmentAttemptService => ({
   claimTransition: () => Effect.die('unused claimTransition'),
+  databaseNow: () => Effect.die('unused databaseNow'),
   read: () => Effect.die('unused read'),
   readOwnerOperation: () => Effect.die('unused readOwnerOperation'),
   reconcileOutcome: () => Effect.die('unused reconcileOutcome'),

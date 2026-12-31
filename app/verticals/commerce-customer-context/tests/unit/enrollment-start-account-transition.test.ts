@@ -327,6 +327,9 @@ it('the shared storefront creator does not prove which customer owns an Attempt'
   expect(enrollmentSubjectOwnsAttempt(attempt(), subject)).toBe(false);
 });
 
+/** The database that issued the leases; the clock of the process never decides one. */
+const databaseClock = { databaseNow: () => Effect.succeed(DateTime.makeUnsafe('2026-09-17T10:00:00.000Z')) };
+
 it.effect('manual recovery keeps the original native Attempt identity and leaves every terminal state alone', () =>
   Effect.gen(function* manualRecovery() {
     const calls: string[] = [];
@@ -339,6 +342,7 @@ it.effect('manual recovery keeps the original native Attempt identity and leaves
     };
     const resumed = yield* commercePortalAuthEnrollmentResumeOnRead(
       continuation,
+      databaseClock,
       attempt({
         lease: { leaseExpiresAt: DateTime.makeUnsafe(0), leaseToken, workerId },
         state: 'RECONCILIATION_REQUIRED',
@@ -351,12 +355,15 @@ it.effect('manual recovery keeps the original native Attempt identity and leaves
         Option.isNone(
           yield* commercePortalAuthEnrollmentResumeOnRead(
             continuation,
+            databaseClock,
             attempt({ lease: { leaseExpiresAt: DateTime.makeUnsafe(0), leaseToken, workerId }, state }),
           ),
         ),
       ).toBe(true);
     }
-    expect(Option.isNone(yield* commercePortalAuthEnrollmentResumeOnRead(continuation, attempt()))).toBe(true);
+    expect(Option.isNone(yield* commercePortalAuthEnrollmentResumeOnRead(continuation, databaseClock, attempt()))).toBe(
+      true,
+    );
     expect(calls).toEqual([attemptId]);
   }),
 );
@@ -377,6 +384,7 @@ it.effect('HTTP resume selects verification yielding on the native continuation,
     };
     yield* commercePortalAuthEnrollmentResumeOnRead(
       continuation,
+      databaseClock,
       attempt({
         lease: { leaseExpiresAt: DateTime.makeUnsafe(0), leaseToken, workerId },
         state: 'VERIFICATION_REQUIRED',

@@ -8,7 +8,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
 
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
-import { DateTime, Effect, Option, Redacted, Ref, Schema } from 'effect';
+import { Effect, Option, Redacted, Ref, Schema } from 'effect';
 import { Base64Url } from 'effect/encoding';
 import type { HttpServerRequest } from 'effect/http';
 
@@ -30,6 +30,7 @@ import {
   CommerceEnrollmentOwnerTransactionRunner,
   commerceEnrollmentOwnerAttemptStoreForRun,
 } from '../../../src/enrollment/orchestration/owner-transition-production.ts';
+import { enrollmentLeaseIsActive } from '../../../src/enrollment/orchestration/owner-transition-driver.ts';
 import type { CommerceEnrollmentOwnerAttemptStore } from '../../../src/enrollment/orchestration/owner-transition-driver.ts';
 import { retailSelfEnrollmentEvidenceReference } from '../../../src/enrollment/journeys/retail-self-enrollment-contracts.ts';
 import type { CommerceEnrollmentOwnerTransactionRun } from '../../../src/enrollment/orchestration/owner-transition-production.ts';
@@ -281,12 +282,6 @@ const continueEnrollment = Effect.fn('CommercePortalAuthEnrollmentHttp.continue'
     .pipe(Effect.mapError(commercePortalAuthEnrollmentUnavailableProblem));
 });
 
-/** An Attempt lease that has not expired is a live worker; only a lapsed one may be resumed. */
-const attemptLeaseIsLive = (lease: EnrollmentAttemptSnapshot['lease']): Effect.Effect<boolean> =>
-  lease === undefined
-    ? Effect.succeed(false)
-    : DateTime.now.pipe(Effect.map((now) => DateTime.isLessThan(now, lease.leaseExpiresAt)));
-
 /**
  * Resume a nonterminal journey after a prior request halted or was interrupted.
  *
@@ -298,11 +293,12 @@ const attemptLeaseIsLive = (lease: EnrollmentAttemptSnapshot['lease']): Effect.E
  */
 export const commercePortalAuthEnrollmentResumeOnRead = (
   continuation: typeof CommerceEnrollmentContinuation.Service,
+  store: Pick<CommerceEnrollmentOwnerAttemptStore, 'databaseNow'>,
   attempt: EnrollmentAttemptSnapshot,
 ): Effect.Effect<Option.Option<CommerceEnrollmentContinuationResult>, CommerceEnrollmentAttemptError> =>
   isEnrollmentAttemptTerminal(attempt.state)
     ? Effect.succeedNone
-    : attemptLeaseIsLive(attempt.lease).pipe(
+    : enrollmentLeaseIsActive(store, attempt.lease).pipe(
         Effect.flatMap((live) =>
           live
             ? Effect.succeedNone
@@ -1426,7 +1422,10 @@ export const currentEnrollmentForRequest = Effect.fn('CommercePortalAuthEnrollme
       const continuation = yield* CommerceEnrollmentContinuation;
       // Explicit recovery is independent of background discovery's exhausted budget. It does not
       // reset that budget, any lease, or the original owner invocation/idempotency key.
-      yield* advanceEnrollmentWithinRequest(commercePortalAuthEnrollmentResumeOnRead(continuation, attempt), id.value);
+      yield* advanceEnrollmentWithinRequest(
+        commercePortalAuthEnrollmentResumeOnRead(continuation, store, attempt),
+        id.value,
+      );
       const current = yield* store
         .read({ portalEnrollmentAttemptId: id.value, tenantId })
         .pipe(Effect.mapError(commercePortalAuthEnrollmentUnavailableProblem));

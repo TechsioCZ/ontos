@@ -1,4 +1,6 @@
+import { trustedNow } from '@app/core-runtime';
 import { Effect, Schema } from 'effect';
+import type { DateTime } from 'effect';
 
 import {
   ClaimEnrollmentTransitionInputSchema,
@@ -35,7 +37,7 @@ import type {
   AttemptTerminateResult,
   CommerceEnrollmentAttemptPersistence,
 } from './attempt-persistence.ts';
-import { CommerceEnrollmentAttemptRejected } from './errors.ts';
+import { CommerceEnrollmentAttemptRejected, CommerceEnrollmentAttemptUnavailable } from './errors.ts';
 import type { CommerceEnrollmentAttemptError } from './errors.ts';
 
 // oxlint-disable-next-line effect-native/require-context-service-for-service-interface -- This owner capability is installed through the scoped transaction factory and intentionally has no ambient Context identity; expires: 2027-03-31.
@@ -43,6 +45,8 @@ export interface CommerceEnrollmentAttemptService {
   readonly claimTransition: (
     input: ClaimEnrollmentTransitionInput,
   ) => Effect.Effect<AttemptClaimResult, CommerceEnrollmentAttemptError>;
+  /** The clock of the database that issued every lease: the only one that may say whether a lease still runs. */
+  readonly databaseNow: () => Effect.Effect<DateTime.Utc, CommerceEnrollmentAttemptError>;
   readonly read: (
     input: ReadEnrollmentAttemptInput,
   ) => Effect.Effect<EnrollmentAttemptSnapshot, CommerceEnrollmentAttemptError>;
@@ -317,6 +321,17 @@ const recordOutcomeForInput = (
       ),
     );
 
+const databaseClockUnavailable = (cause: unknown): CommerceEnrollmentAttemptError =>
+  Object.defineProperty(
+    new CommerceEnrollmentAttemptUnavailable({
+      code: 'attempt_unavailable',
+      reason: 'The database that issued the owner lease did not say what time it is',
+      retryable: true,
+    }),
+    'cause',
+    { configurable: false, enumerable: false, value: cause },
+  );
+
 /**
  * Business façade over the owner routine capability.  The façade performs the cheap protocol
  * checks before entering a routine; the routine repeats all identity, revision and lease checks
@@ -352,6 +367,7 @@ export const commerceEnrollmentAttemptServiceForPersistence = (
           ),
       ),
     ),
+  databaseNow: () => trustedNow.pipe(Effect.mapError(databaseClockUnavailable)),
   read: (input) =>
     decodeOrReject(ReadEnrollmentAttemptInputSchema, input).pipe(
       Effect.flatMap((decodedInput) => persistence.read(decodedInput)),

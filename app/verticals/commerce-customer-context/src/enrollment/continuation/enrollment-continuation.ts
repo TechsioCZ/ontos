@@ -47,6 +47,7 @@ import {
 import {
   CommerceEnrollmentOwnerTransitionSchema,
   commerceEnrollmentOwnerTransitionDriverFor,
+  enrollmentLeaseIsActive,
 } from '../orchestration/owner-transition-driver.ts';
 import type {
   CommerceEnrollmentOwnerAttemptStore,
@@ -199,11 +200,6 @@ const failureHalt = (
       : 'OWNER_REJECTED',
     transition,
   );
-
-const leaseIsActive = (lease: EnrollmentOwnerOperationSnapshot['lease']): Effect.Effect<boolean> =>
-  lease === undefined
-    ? Effect.succeed(false)
-    : DateTime.now.pipe(Effect.map((now) => DateTime.isLessThan(now, lease.leaseExpiresAt)));
 
 /**
  * The owner invocation identity is derived, never minted: a re-run after a crash presents the
@@ -425,7 +421,7 @@ const runTransition = Effect.fn('CommerceEnrollmentContinuation.runTransition')(
     if (status === 'IN_PROGRESS') {
       // Only the lease holder may finish a running dispatch; once the lease lapses the transition is
       // settled by reading the owner — the driver's reconcile phase fences the stale row first.
-      return (yield* leaseIsActive(operation.value.lease))
+      return (yield* enrollmentLeaseIsActive(input.store, operation.value.lease))
         ? halted('IN_FLIGHT', input.transition)
         : yield* reconcileStep(input, operation.value);
     }

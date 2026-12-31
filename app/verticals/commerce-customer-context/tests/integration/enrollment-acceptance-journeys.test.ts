@@ -757,6 +757,7 @@ it.live('a read resumes a halted Attempt once its lease has lapsed, and never be
       // touch it: resuming here would race a worker that may still answer.
       const leased = yield* commercePortalAuthEnrollmentResumeOnRead(
         harness.continuation,
+        fixture.ownerStore,
         yield* fixture.ownerStore.read(identity),
       );
       expect(Option.isNone(leased)).toBe(true);
@@ -766,6 +767,7 @@ it.live('a read resumes a halted Attempt once its lease has lapsed, and never be
       yield* expireEnrollmentAcceptanceLeases(fixture, portalEnrollmentAttemptId);
       const resumed = yield* commercePortalAuthEnrollmentResumeOnRead(
         harness.continuation,
+        fixture.ownerStore,
         yield* fixture.ownerStore.read(identity),
       );
 
@@ -779,6 +781,7 @@ it.live('a read resumes a halted Attempt once its lease has lapsed, and never be
       // A settled Attempt has nothing to resume, so a later read dispatches and reconciles nothing.
       const settled = yield* commercePortalAuthEnrollmentResumeOnRead(
         harness.continuation,
+        fixture.ownerStore,
         yield* fixture.ownerStore.read(identity),
       );
       expect(Option.isNone(settled)).toBe(true);

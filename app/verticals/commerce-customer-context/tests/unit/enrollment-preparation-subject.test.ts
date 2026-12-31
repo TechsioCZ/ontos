@@ -121,6 +121,7 @@ const storeFor = (
   operation?: ReturnType<typeof partyOperationFor>,
 ): CommerceEnrollmentOwnerAttemptStore => ({
   claimTransition: () => Effect.die('The resolver must never claim a transition'),
+  databaseNow: () => Effect.die('The resolver judges no lease'),
   read: () => Effect.succeed(attempt),
   readOwnerOperation: (input) => {
     if (input.ownerModuleKey === 'commerce.portal-auth') {

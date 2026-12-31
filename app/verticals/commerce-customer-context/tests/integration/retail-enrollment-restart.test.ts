@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { loadDatabaseConnectionPair, scopedRoutineInvokerFromTransaction } from '@app/core-runtime';
+import { loadDatabaseConnectionPair, scopedRoutineInvokerFromTransaction, withTrustedClock } from '@app/core-runtime';
 import { sql } from 'drizzle-orm';
 import { Effect, Option, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -598,7 +598,7 @@ const restartTransaction =
         yield* restartCase({ compositionRevision, creatorId, execute, legalEntityId, mask, tenantId });
       }
       return yield* Effect.fail(rollback);
-    });
+    }).pipe(withTrustedClock(transaction));
   };
 
 const restartAcceptance = () =>

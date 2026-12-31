@@ -1,4 +1,5 @@
 import { DateTime, Deferred, Effect, Fiber, Option, Redacted, Schema } from 'effect';
+import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
 import type { AttemptClaimResult, AttemptRecordResult } from '../../src/enrollment/attempts/attempt-persistence.ts';
@@ -80,8 +81,10 @@ const requestDigest = 'a'.repeat(64);
 const compositionRevision = 'c'.repeat(64);
 const laterCompositionRevision = 'd'.repeat(64);
 const at = DateTime.makeUnsafe('2026-09-17T10:00:00.000Z');
-const activeUntil = DateTime.makeUnsafe('2099-09-17T10:00:00.000Z');
-const expiredAt = DateTime.makeUnsafe('1960-09-17T10:00:00.000Z');
+/** What the database that issued the leases says now; the clock of the test stands elsewhere on purpose. */
+const databaseNow = DateTime.makeUnsafe('2026-09-17T10:00:10.000Z');
+const activeUntil = DateTime.makeUnsafe('2026-09-17T10:00:30.000Z');
+const expiredAt = DateTime.makeUnsafe('2026-09-17T10:00:09.000Z');
 
 const transition: CommerceEnrollmentOwnerTransition = Schema.decodeSync(CommerceEnrollmentOwnerTransitionSchema)({
   actorPrincipalId,
@@ -174,6 +177,7 @@ const makeAttemptStore = (
   const claimTransition = (_input: ClaimEnrollmentTransitionInput) => Effect.succeed(claim);
   return {
     claimTransition,
+    databaseNow: () => Effect.succeed(databaseNow),
     read,
     readOwnerOperation,
     reconcileOutcome,
@@ -627,6 +631,7 @@ it.effect('builds a fresh Attempt service for every persisted owner phase', () =
     let builds = 0;
     const service: CommerceEnrollmentAttemptService = {
       claimTransition: () => Effect.succeed(claimResult()),
+      databaseNow: () => Effect.succeed(databaseNow),
       read: () => Effect.succeed(attempt()),
       readOwnerOperation: () => Effect.succeed(operation()),
       reconcileOutcome: () => Effect.succeed(recordResult),
@@ -650,7 +655,8 @@ it.effect('builds a fresh Attempt service for every persisted owner phase', () =
     yield* store.readOwnerOperation(readOperationInput);
     yield* store.recordOutcome(recordInput);
     yield* store.reconcileOutcome(reconcileInput, reconciliationResolution);
-    expect(builds).toBe(5);
+    expect(yield* store.databaseNow()).toBe(databaseNow);
+    expect(builds).toBe(6);
   }),
 );
 
@@ -1076,4 +1082,33 @@ it.effect('binds Core reserve and activate payloads to the original revision and
       ownerInvocationId,
     ]);
   }),
+);
+
+it.effect.each([-300_000, 300_000])(
+  'dispatches a fresh claim and leaves a live lease alone with the application clock %i ms off the database',
+  (offset) =>
+    Effect.gen(function* databaseDecidesLeases() {
+      yield* TestClock.setTime(DateTime.toEpochMillis(databaseNow) + offset);
+      let dispatches = 0;
+      const owner = successfulOwner(() => {
+        dispatches += 1;
+      });
+      const driverOver = (store: CommerceEnrollmentOwnerAttemptStore) =>
+        commerceEnrollmentOwnerTransitionDriverFor({ attempt: store, owner, workerId: () => workerId });
+      expect((yield* driverOver(makeAttemptStore()).execute(transition)).outcome).toBe('RECORDED');
+      expect(dispatches).toBe(1);
+
+      const lapsed = { leaseExpiresAt: expiredAt, leaseToken, workerId };
+      const lapsedClaim = claimResult({ attempt: attempt({ lease: lapsed }), operation: operation({ lease: lapsed }) });
+      yield* Effect.flip(driverOver(makeAttemptStore(lapsedClaim)).execute(transition));
+      expect(dispatches).toBe(1);
+
+      const live = driverOver(
+        makeAttemptStore(claimResult(), {
+          claimTransition: () => Effect.die('A live lease must not be fenced'),
+          read: () => Effect.succeed(attempt({ revision: transition.expectedRevision })),
+        }),
+      );
+      expect(yield* Effect.flip(live.reconcile(transition))).toBeInstanceOf(CommerceEnrollmentAttemptUnavailable);
+    }),
 );
