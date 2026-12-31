@@ -259,13 +259,13 @@ const runStep = (step, env, tools = {}, plan) => {
     }
     const runner = join(directory, 'runner');
     mkdirSync(runner);
-    if (tools.zcli) symlinkSync(new URL('../', import.meta.url), join(directory, 'ops'));
+    if (Object.hasOwn(tools, 'zcli')) symlinkSync(new URL('../', import.meta.url), join(directory, 'ops'));
     if (plan) {
       mkdirSync(join(runner, 'zerops-delivery'));
       writeFileSync(join(runner, 'zerops-delivery', 'plan.json'), JSON.stringify(plan));
     }
     const result = spawnSync('bash', ['-eo', 'pipefail', '-c', step.run], {
-      timeout: tools.zcli ? 10000 : undefined,
+      timeout: Object.hasOwn(tools, 'zcli') ? 10000 : undefined,
       cwd: directory,
       encoding: 'utf8',
       env: {
