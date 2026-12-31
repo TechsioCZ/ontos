@@ -190,26 +190,10 @@ const rolledBack = Effect.fn('PriceFeeInvocationClaims.rolledBack')(function* ro
   yield* transaction.execute(sql`savepoint pricing_proof`, 'objects');
   const value = yield* run;
   yield* transaction.execute(sql`rollback to savepoint pricing_proof`, 'objects');
+  // Rolling back keeps the savepoint, and an outer one of the same name stays hidden behind it until it is released.
+  yield* transaction.execute(sql`release savepoint pricing_proof`, 'objects');
   return value;
 });
-
-/** Runs `proof` for this Tenant and company and leaves nothing behind. */
-const inCompany = <Value, Failure>(proof: (transaction: PricingTransaction) => Effect.Effect<Value, Failure>) =>
-  Effect.scoped(
-    Effect.gen(function* companyProof() {
-      const { admin: client } = yield* testDatabaseClients;
-      const admin = yield* makeTestDatabaseFromClient(client, coreRelations);
-      return yield* admin.transaction((transaction: PricingTransaction) =>
-        transaction
-          .execute(
-            sql`select set_config('ontos.tenant_id', ${tenantId}, true),
-                       set_config('ontos.legal_entity_id', ${legalEntityId}, true)`,
-            'objects',
-          )
-          .pipe(Effect.andThen(rolledBack(transaction, proof(transaction)))),
-      );
-    }),
-  );
 
 const ownedRows = (table: string) =>
   sql`(select count(*) from pricing.${sql.identifier(table)} where tenant_id = ${tenantId}::uuid)`;
@@ -226,6 +210,35 @@ const owned = (transaction: PricingTransaction) =>
           'feeSets', ${ownedRows('fee_set_revisions')},
           'priceRevisions', ${ownedRows('price_revisions')},
           'sources', ${ownedRows('price_source_assertions')})::text as value`,
+  );
+
+/** Runs `proof` for this Tenant and company and leaves nothing behind. */
+const inCompany = <Value, Failure>(proof: (transaction: PricingTransaction) => Effect.Effect<Value, Failure>) =>
+  Effect.scoped(
+    Effect.gen(function* companyProof() {
+      const { admin: client } = yield* testDatabaseClients;
+      const admin = yield* makeTestDatabaseFromClient(client, coreRelations);
+      return yield* admin.transaction((transaction: PricingTransaction) =>
+        Effect.gen(function* undoneProof() {
+          yield* transaction.execute(
+            sql`select set_config('ontos.tenant_id', ${tenantId}, true),
+                       set_config('ontos.legal_entity_id', ${legalEntityId}, true)`,
+            'objects',
+          );
+          const value = yield* rolledBack(transaction, proof(transaction));
+          // What a proof leaves is committed, and answers the commands of the next one from its receipts.
+          expect(yield* owned(transaction)).toEqual({
+            candidateSets: 0,
+            deliveries: 0,
+            feeRevisions: 0,
+            feeSets: 0,
+            priceRevisions: 0,
+            sources: 0,
+          });
+          return value;
+        }),
+      );
+    }),
   );
 
 /** The claim and the receipt of one invocation, whichever company holds them. */
