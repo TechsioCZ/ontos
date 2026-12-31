@@ -6,6 +6,8 @@ import {
   makeDatabaseIdentityEnrollmentLive,
 } from '@app/core-runtime';
 import type { ActionRegistration, DomainEventContractMap } from '@app/core-runtime';
+import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import type { CoreSearchStaffEntryWriteInput } from '@app/core-runtime/search/foundation/contracts';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { Clock, Context, Layer, Effect, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -45,7 +47,7 @@ import {
 } from '../../src/services/catalog-item-savepoints.service.ts';
 import { catalogManifest } from '../../vertical.manifest.ts';
 import { catalogRegistration } from '../../vertical.registration.ts';
-import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
+import { recordingStaffWriters } from '../support/recording-staff-writers.ts';
 
 interface RunOptions {
   readonly actor?: typeof TrustedPrincipalContextSchema.Type | undefined;
@@ -157,6 +159,8 @@ export const importWorkload = Effect.fnUntraced(function* importWorkload() {
     ),
     CatalogItemSavepoints,
   );
+  /** Every staff search entry a call of this workload wrote, also one PostgreSQL took back. */
+  const staffWrites: CoreSearchStaffEntryWriteInput[] = [];
   const run = <
     Payload extends Schema.ConstraintDecoder<unknown>,
     Value extends Schema.ConstraintDecoder<unknown>,
@@ -179,7 +183,7 @@ export const importWorkload = Effect.fnUntraced(function* importWorkload() {
         transport: { correlationId: randomUUID(), idempotencyKey },
       })
       .pipe(
-        withUnrecordedStaffWrites,
+        Effect.provideService(CoreSearchStaffWriters, recordingStaffWriters(staffWrites)),
         Effect.provideService(CatalogItemSavepoints, savepoints),
         // What the deployment's Cart bridge attests: no open selection holds any of these Variants.
         Effect.provideService(CartOpenSelectionPopulationService, {
@@ -193,7 +197,7 @@ export const importWorkload = Effect.fnUntraced(function* importWorkload() {
             }),
         }),
       );
-  return { admin, enroll, executor, principal, run, tenantHoldsMs, tenantId };
+  return { admin, enroll, executor, principal, run, staffWrites, tenantHoldsMs, tenantId };
 });
 
 export type ImportWorkload = Effect.Success<ReturnType<typeof importWorkload>>;

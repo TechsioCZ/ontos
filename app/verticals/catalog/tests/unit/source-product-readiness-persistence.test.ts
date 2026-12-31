@@ -434,6 +434,39 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
     }).pipe(withStandInDatabaseClock),
   );
 
+  suite.effect('names a draft staff only described, and keeps both of their descriptions', () =>
+    Effect.gen(function* keepsDescriptions() {
+      const held: LedgerRow = {
+        current_revision: 1,
+        description: 'D',
+        locale: 'cs-CZ',
+        name: null,
+        product_id: productIdOf(1),
+        short_description: 'S',
+        state: 'SET',
+        tenant_id: tenantId,
+        updated_at: LEDGER_INSTANT,
+      };
+      const tables = { ...(yield* draftsOf(1)), product_localized_facts: [held] };
+      const command = commandOf(1);
+      const { staff, statements, value } = yield* recorded(tables, (transaction) =>
+        Effect.gen(function* completeAsCalled() {
+          const readiness = sourceProductReadinessPersistenceForScope(transaction, ledgerScope);
+          expect((yield* readiness.completeUntouched([itemOf(1)])).size).toBe(0);
+          const steps = yield* handlersOn(transaction, invocationOf(1), publications());
+          const completed = yield* completeSourceProductByStep(command, readiness.readHeldText(command), steps);
+          return { completed, text: yield* readiness.readHeldText(command) };
+        }),
+      );
+      expect(value.completed.named).toEqual({ changed: true, revision: 2 });
+      expect(value.text).toEqual({ description: 'D', name: 'Vrut', revision: 2, shortDescription: 'S' });
+      expect(insertedRows(statements)['product_localized_fact_revisions']).toMatchObject([
+        { description: '"D"', name: '"Vrut"', revision: '2', short_description: '"S"' },
+      ]);
+      expect(staff).toHaveLength(1);
+    }).pipe(withStandInDatabaseClock),
+  );
+
   suite.effect('sends as many statements for sixteen drafts as for one, and locks them in the order of their ids', () =>
     Effect.gen(function* fixedStatements() {
       const one = yield* completeIn(yield* draftsOf(1), [itemOf(1)]);
@@ -564,33 +597,35 @@ const recordingSteps = Effect.fnUntraced(function* recordingSteps() {
 });
 
 it.layer(NodeCrypto.layer)((suite) => {
-  suite.effect(
-    'names each later step by what the earlier ones answered, and keeps a description it did not write',
-    () =>
-      Effect.gen(function* feedsRevisions() {
-        const { asked, readiness, steps } = yield* recordingSteps();
-        const command = commandOf(1);
-        const held = { description: 'Text of staff', revision: readiness.named.revision };
-        expect(yield* completeSourceProductByStep(command, Effect.succeed(held), steps)).toEqual(readiness);
-        expect(asked.map(({ step }) => step)).toEqual(['axes', 'confirm', 'name', 'activate', 'measure', 'untype']);
-        const payloadOf = (index: number) => readJson(asked[index]?.payload);
-        expect(payloadOf(1)).toMatchObject({ expectedAxisRevision: 1, expectedVariantRevision: 1 });
-        expect(payloadOf(2)).toMatchObject({
-          expectedRevision: 1,
-          facts: { description: 'Text of staff', name: 'Vrut' },
-        });
-        expect(payloadOf(3)).toMatchObject({ expectedRevision: 1, targetLifecycle: 'ACTIVE' });
-        expect(payloadOf(4)).toMatchObject({
-          expectedSources: { product: { revision: 2 }, variant: { revision: 2 } },
-        });
-        expect(payloadOf(5)).toMatchObject({
-          expectedAxisRevision: 1,
-          expectedDecisionRevision: 0,
-          expectedProductRevision: 2,
-          expectedVariantRevisionTokens: [`${variantIdOf(1)}:2`],
-        });
-        expect(asked.every(({ payload }) => payload.includes('"sourceProduct"'))).toBe(true);
-      }),
+  suite.effect('names each later step by what the earlier ones answered, and keeps the texts it did not write', () =>
+    Effect.gen(function* feedsRevisions() {
+      const { asked, readiness, steps } = yield* recordingSteps();
+      const command = commandOf(1);
+      const held = {
+        description: 'Text of staff',
+        revision: readiness.named.revision,
+        shortDescription: 'Short text of staff',
+      };
+      expect(yield* completeSourceProductByStep(command, Effect.succeed(held), steps)).toEqual(readiness);
+      expect(asked.map(({ step }) => step)).toEqual(['axes', 'confirm', 'name', 'activate', 'measure', 'untype']);
+      const payloadOf = (index: number) => readJson(asked[index]?.payload);
+      expect(payloadOf(1)).toMatchObject({ expectedAxisRevision: 1, expectedVariantRevision: 1 });
+      expect(payloadOf(2)).toMatchObject({
+        expectedRevision: 1,
+        facts: { description: 'Text of staff', name: 'Vrut', shortDescription: 'Short text of staff' },
+      });
+      expect(payloadOf(3)).toMatchObject({ expectedRevision: 1, targetLifecycle: 'ACTIVE' });
+      expect(payloadOf(4)).toMatchObject({
+        expectedSources: { product: { revision: 2 }, variant: { revision: 2 } },
+      });
+      expect(payloadOf(5)).toMatchObject({
+        expectedAxisRevision: 1,
+        expectedDecisionRevision: 0,
+        expectedProductRevision: 2,
+        expectedVariantRevisionTokens: [`${variantIdOf(1)}:2`],
+      });
+      expect(asked.every(({ payload }) => payload.includes('"sourceProduct"'))).toBe(true);
+    }),
   );
 
   suite.effect('leaves whatever name the Product holds, and stops at the first refusal', () =>

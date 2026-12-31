@@ -35,7 +35,7 @@ const withoutReads = (rows: readonly string[]) => rows.filter((row) => !row.star
 const naming = (rows: readonly string[], label: string) => rows.filter((row) => row.includes(`-${label}`));
 
 const completionFixture = Effect.fnUntraced(function* completionFixture() {
-  const { admin, principal, run, tenantId } = yield* importWorkload();
+  const { admin, principal, run, staffWrites, tenantId } = yield* importWorkload();
   const unitRef = {
     moduleId: 'commerce.catalog' as const,
     resourceId: randomUUID(),
@@ -148,12 +148,8 @@ const completionFixture = Effect.fnUntraced(function* completionFixture() {
         and c.table_name <> 'catalog_result_snapshots' order by c.table_name`,
     'objects',
   );
-  /**
-   * Everything the Tenant holds and publishes. Ids known by their meaning are named, all others, times and digests are
-   * masked. A saved result and the record of a call are left out: one call has one where six have six.
-   */
-  const held = (targets: readonly Draft[]) => {
-    const names = new Map([
+  const namesOf = (targets: readonly Draft[]) =>
+    new Map([
       [tenantId, 'TENANT'],
       [principal.principalId, 'PRINCIPAL'],
       [unitRef.resourceId, 'UNIT'],
@@ -162,6 +158,12 @@ const completionFixture = Effect.fnUntraced(function* completionFixture() {
         [command.variantRef.resourceId, `VARIANT-${label}`] as const,
       ]),
     ]);
+  /**
+   * Everything the Tenant holds and publishes. Ids known by their meaning are named, all others, times and digests are
+   * masked. A saved result and the record of a call are left out: one call has one where six have six.
+   */
+  const held = (targets: readonly Draft[]) => {
+    const names = namesOf(targets);
     return admin
       .execute<{ held: string; name: string }>(
         sql
@@ -187,7 +189,10 @@ const completionFixture = Effect.fnUntraced(function* completionFixture() {
       )
       .pipe(Effect.map((rows) => rows.map(({ held: row, name }) => `${name} ${masked(row, names)}`).toSorted()));
   };
-  return { admin, complete, draft, held, run, runSteps, tenantId };
+  /** The staff search entries of the calls so far. */
+  const staffEntries = (targets: readonly Draft[]) =>
+    staffWrites.map((entry) => masked(JSON.stringify(entry), namesOf(targets))).toSorted();
+  return { admin, complete, draft, held, run, runSteps, staffEntries, tenantId };
 });
 const outcomes = ({ items }: { readonly items: readonly { readonly outcome: string }[] }) =>
   items.map(({ outcome }) => outcome);
@@ -214,6 +219,10 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
         );
         const after = yield* whole.held(together);
         expect(after).toEqual(yield* stepwise.held(byStep));
+        const entries = whole.staffEntries(together);
+        // At least one of each creation and one of each name.
+        expect(entries.length).toBeGreaterThanOrEqual(6);
+        expect(entries).toEqual(stepwise.staffEntries(byStep));
 
         // The same request again answers the same and writes nothing; a new one finds every Product done.
         expect(yield* whole.complete(together, key)).toEqual(reply);
@@ -227,6 +236,7 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
           })),
         );
         expect(yield* whole.held(together)).toEqual(after);
+        expect(whole.staffEntries(together)).toEqual(entries);
       }),
     ),
   );
@@ -255,6 +265,7 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
       Effect.gen(function* keepsName() {
         const { admin, complete, draft, run, tenantId } = yield* completionFixture();
         const named = yield* draft('NAMED');
+        const described = yield* draft('DESCRIBED');
         yield* run(setProductLocalizedFactsAction, {
           ...evidence,
           expectedRevision: 0,
@@ -262,14 +273,35 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
           locale: 'cs-CZ',
           productRef: named.command.productRef,
         });
-        expect(outcomes(yield* complete([named]))).toEqual(['COMPLETED']);
+        yield* run(setProductLocalizedFactsAction, {
+          ...evidence,
+          expectedRevision: 0,
+          facts: { description: 'D', shortDescription: 'S' },
+          locale: 'cs-CZ',
+          productRef: described.command.productRef,
+        });
+        expect(outcomes(yield* complete([named, described]))).toEqual(['COMPLETED', 'COMPLETED']);
+        const texts = [
+          { description: 'D', name: 'Karta DESCRIBED', revision: 2, short: 'S' },
+          { description: 'Přeložený popis', name: 'Přeložený název', revision: 1, short: null },
+        ];
         expect(
           yield* admin.execute(
-            sql`select name, description, current_revision as revision from catalog.product_localized_facts
-              where tenant_id = ${tenantId}::uuid`,
+            sql`select name, description, short_description as short, current_revision as revision
+              from catalog.product_localized_facts where tenant_id = ${tenantId}::uuid order by revision desc`,
             'objects',
           ),
-        ).toEqual([{ description: 'Přeložený popis', name: 'Přeložený název', revision: 1 }]);
+        ).toEqual(texts);
+        // The history keeps the text of staff, and then the same text with the name.
+        expect(
+          yield* admin.execute(
+            sql`select name, description, short_description as short, revision
+              from catalog.product_localized_fact_revisions
+              where tenant_id = ${tenantId}::uuid and product_id = ${described.command.productRef.resourceId}::uuid
+              order by revision`,
+            'objects',
+          ),
+        ).toEqual([{ description: 'D', name: null, revision: 1, short: 'S' }, texts[0]]);
       }),
     ),
   );
@@ -313,6 +345,63 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
           { outcome: 'COMPLETED' },
         ]);
         expect(yield* refusedRows).toEqual(before);
+      }),
+    ),
+  );
+
+  suite.effect('refuses a Product to another source, whether it is half prepared, active or retired', () =>
+    Effect.scoped(
+      Effect.gen(function* refusesOthers() {
+        const { complete, draft, held, run, runSteps } = yield* completionFixture();
+        const partial = yield* draft('PARTIAL');
+        const active = yield* draft('ACTIVE');
+        const retired = yield* draft('RETIRED');
+        yield* runSteps(partial, 1);
+        yield* runSteps(active);
+        yield* run(retireProductAction, {
+          effectiveAt: '2026-01-01T00:00:00.000Z',
+          expectedRevision: 1,
+          productRef: retired.command.productRef,
+          reason: 'Discontinued',
+        });
+        const targets = [partial, active, retired];
+        const before = yield* held(targets);
+        const { items } = yield* complete(
+          targets.map((target) => ({
+            ...target,
+            command: {
+              ...target.command,
+              sourceProduct: {
+                ...target.command.sourceProduct,
+                sourceCorrelation: { ...target.command.sourceProduct.sourceCorrelation, issuerId: 'other-issuer' },
+              },
+            },
+          })),
+        );
+        expect(items).toMatchObject([
+          { outcome: 'REFUSED', refusal: { code: 'variant_axis_write_conflict', kind: 'CONFLICT' } },
+          { outcome: 'REFUSED', refusal: { code: 'product_revision_conflict', kind: 'CONFLICT' } },
+          { outcome: 'REFUSED', refusal: { code: 'product_revision_conflict', kind: 'CONFLICT' } },
+        ]);
+        expect(yield* held(targets)).toEqual(before);
+      }),
+    ),
+  );
+
+  suite.effect('writes a Product two items name once, and answers the second that nothing changed', () =>
+    Effect.scoped(
+      Effect.gen(function* writesOnce() {
+        const once = yield* completionFixture();
+        const single = yield* once.draft('A');
+        yield* once.complete([single]);
+        const twice = yield* completionFixture();
+        const target = yield* twice.draft('A');
+        const { items } = yield* twice.complete([target, { ...target, label: 'A-AGAIN' }]);
+        expect(items).toMatchObject([
+          { itemKey: 'effect:A', outcome: 'COMPLETED', result: { changed: true, productRevision: 2 } },
+          { itemKey: 'effect:A-AGAIN', outcome: 'COMPLETED', result: { changed: false, productRevision: 2 } },
+        ]);
+        expect(yield* twice.held([target])).toEqual(yield* once.held([single]));
       }),
     ),
   );

@@ -6,7 +6,7 @@ import { withStaffWriterOf } from '@app/core-runtime/search/foundation/staff-fir
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
-import { DateTime, Effect, Option, Schema } from 'effect';
+import { DateTime, Effect, Option, Schema, Struct } from 'effect';
 import { encode as encodeHex } from 'effect/encoding/Hex';
 
 import type { ConfirmVariantCombinationPayload } from '../../shared/actions/confirm-variant-combination.ts';
@@ -98,6 +98,7 @@ export interface HeldProductText {
   readonly description?: string;
   readonly name?: string;
   readonly revision: SourceProductReadiness['named']['revision'];
+  readonly shortDescription?: string;
 }
 
 /** The six single commands, each as its own Action runs it on the transaction of the call. */
@@ -128,7 +129,8 @@ const namePayload = (
 ): SetProductLocalizedFactsPayload => ({
   evidenceRefs,
   expectedRevision: held.revision,
-  facts: held.description === undefined ? { name } : { description: held.description, name },
+  // The command writes the whole text of the locale: what it does not state is erased.
+  facts: { ...Struct.omit(held, ['name', 'revision']), name },
   locale,
   productRef,
   reason,
@@ -286,6 +288,7 @@ export interface SourceProductReadinessPersistence {
   ) => Effect.Effect<HeldProductText, CatalogPersistenceUnavailable>;
 }
 
+type HeldProductTextBuilder = { -readonly [Key in keyof HeldProductText]: HeldProductText[Key] };
 const unavailable = (cause?: unknown) =>
   Object.defineProperty(
     new CatalogPersistenceUnavailable({
@@ -378,9 +381,17 @@ export const sourceProductReadinessPersistenceForScope = (
     if (row === undefined || row.state !== 'SET') {
       return { revision: row?.currentRevision ?? 0 } satisfies HeldProductText;
     }
-    const text =
-      row.name === null ? { revision: row.currentRevision } : { name: row.name, revision: row.currentRevision };
-    return (row.description === null ? text : { ...text, description: row.description }) satisfies HeldProductText;
+    const text: HeldProductTextBuilder = { revision: row.currentRevision };
+    if (row.description !== null) {
+      text.description = row.description;
+    }
+    if (row.name !== null) {
+      text.name = row.name;
+    }
+    if (row.shortDescription !== null) {
+      text.shortDescription = row.shortDescription;
+    }
+    return text;
   });
 
   /** Whether the row records exactly the creation the source states, by the rule of `catalogSourceProductIntentMatches`. */
