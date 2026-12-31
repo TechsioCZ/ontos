@@ -43,25 +43,84 @@ import type { MerchandiseFixture } from './support/merchandise-database.ts';
 const MARKET_ID = Schema.decodeUnknownSync(MarketIdSchema)(randomUUID());
 const now = DateTime.makeUnsafe('2026-11-01T10:00:00.000Z');
 const actor = Schema.decodeUnknownSync(PrincipalRefSchema)({ principalId: randomUUID(), tenantId: randomUUID() });
+const plain = {
+  active: true,
+  category: 'Šrouby',
+  createdAt: at,
+  currentPriceMinor: 40,
+  lowStockThreshold: 0,
+  priceHistory: [],
+  taxClassificationCode: 'cz.vat.standard',
+  unit: 'ks',
+  updatedAt: at,
+} as const;
+/** A quote reads only the variants its lines name; these stand after two informational ones. */
+const sized = {
+  ...plain,
+  id: 'sized',
+  name: 'DIN 933',
+  sku: 'DIN933',
+  variants: [
+    { attributes: '', name: 'Tabulka rozměrů' },
+    { attributes: '', name: 'Pevnost' },
+    ...Array.from({ length: 12 }, (_, size) => ({
+      active: size !== 7,
+      attributes: '',
+      id: `size-${size}`,
+      name: `M8 × ${size}`,
+      priceMinor: 100 + size,
+      priceTiers: [
+        { minimumQuantity: 1, priceExcludingVatMinor: 100 + size, priceMinor: 121 + size },
+        { minimumQuantity: 50, priceExcludingVatMinor: 80 + size, priceMinor: 97 + size },
+      ],
+      sku: `DIN933-${size}`,
+    })),
+  ],
+};
+/** Variants that only inform: the product sells as one unit. */
+const informational = {
+  ...plain,
+  id: 'informational',
+  name: 'Klíč',
+  sku: 'KLIC',
+  variants: [
+    { attributes: '', name: 'Chrom' },
+    { attributes: '', name: 'Nikl' },
+    { attributes: '', name: 'Mosaz' },
+  ],
+};
 const state = decodeState({
   ...catalogInput,
   movements: [
     ...catalogInput.movements,
     { at, delta: 2.5, id: 'receipt-p2', note: 'Naskladnění', productId: 'p2', reason: 'RECEIPT', reference: 'DL-1' },
     { at, delta: 200, id: 'receipt-p3', productId: 'p3', reason: 'RECEIPT' },
+    ...[0, 5, 11].map((size) => ({
+      at,
+      delta: 100,
+      id: `receipt-sized-${size}`,
+      productId: 'sized',
+      reason: 'RECEIPT' as const,
+      variantId: `size-${size}`,
+    })),
+    { at, delta: 9, id: 'receipt-informational', productId: 'informational', reason: 'RECEIPT' },
   ],
-  products: catalogInput.products.map((product) =>
-    product.id === 'p3'
-      ? {
-          ...product,
-          currentPriceMinor: 100,
-          priceTiers: [
-            { minimumQuantity: 1, priceExcludingVatMinor: 100, priceMinor: 121 },
-            { minimumQuantity: 50, priceExcludingVatMinor: 90, priceMinor: 109 },
-          ],
-        }
-      : product,
-  ),
+  products: [
+    ...catalogInput.products.map((product) =>
+      product.id === 'p3'
+        ? {
+            ...product,
+            currentPriceMinor: 100,
+            priceTiers: [
+              { minimumQuantity: 1, priceExcludingVatMinor: 100, priceMinor: 121 },
+              { minimumQuantity: 50, priceExcludingVatMinor: 90, priceMinor: 109 },
+            ],
+          }
+        : product,
+    ),
+    sized,
+    informational,
+  ],
 });
 
 type Lines = readonly {
@@ -77,6 +136,12 @@ const bolt = (quantity: number, price = 100) => ({
   variantId: 'v1',
 });
 const washer = (quantity: number, price = 50) => ({ expectedUnitPriceMinor: price, productId: 'p2', quantity });
+const size = (variantId: string | undefined, quantity: number, price: number) => ({
+  expectedUnitPriceMinor: price,
+  productId: 'sized',
+  quantity,
+  ...(variantId !== undefined && { variantId }),
+});
 const nut = (quantity: number, price: number) => ({ expectedUnitPriceMinor: price, productId: 'p3', quantity });
 
 const checkout = (lines: Lines, options: { readonly dryRun: boolean; readonly inMarket?: boolean }) => {
@@ -215,6 +280,15 @@ const quoteDuringImport = Effect.fn('QuoteSnapshotTest.quoteDuringImport')(funct
     { input: quoted([bolt(2), washer(2.5), nut(50, 90)]), outcome: 'VALID' },
     { input: quoted([bolt(2, 50), nut(50, 45)], true), outcome: 'VALID' },
     { input: quoted([bolt(6), washer(3)]), outcome: 'REJECTED' },
+    { input: quoted([size('size-11', 50, 91), size('size-5', 2, 105), size('size-0', 1, 100)]), outcome: 'VALID' },
+    { input: quoted([size('size-11', 51, 111)]), outcome: 'REJECTED' },
+    // No variant named, an unknown one, an inactive one and one without stock.
+    { input: quoted([size(undefined, 1, 100), size('gone', 1, 100)]), outcome: 'REJECTED' },
+    { input: quoted([size('size-7', 1, 107), size('size-3', 1, 103)]), outcome: 'REJECTED' },
+    {
+      input: quoted([{ expectedUnitPriceMinor: 40, productId: 'informational', quantity: 2 }]),
+      outcome: 'VALID',
+    },
     { input: quoted([bolt(1, 99), { ...washer(1), productId: 'missing' }]), outcome: 'REJECTED' },
   ];
   const expected = yield* Effect.forEach(cases, ({ input }) => lockedAnswer(fixture, input), { concurrency: 1 });
