@@ -3,10 +3,23 @@ import { readFileSync } from 'node:fs';
 
 import { NodeServices } from '@effect/platform-node';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
-import { Clock, ConfigProvider, Deferred, Duration, Effect, Fiber, Option, Predicate, Ref, Schema } from 'effect';
+import {
+  Clock,
+  ConfigProvider,
+  Deferred,
+  Duration,
+  Effect,
+  Fiber,
+  FileSystem,
+  Option,
+  Predicate,
+  Ref,
+  Schema,
+} from 'effect';
 import { HttpClient, HttpClientResponse, HttpServerRequest } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
+import { build } from 'esbuild';
 import { parseDocument } from 'yaml';
 
 import {
@@ -36,7 +49,7 @@ import { makeHostRefusalLog } from '../zerops/host-refusal-log.mts';
 import { balanceProcesses, httpProcessesFor, unitProcessPlan } from '../zerops/http-processes.mts';
 import { makeSupersedeDrain } from '../zerops/supersede-drain.mts';
 import type { ReleaseIntent, Topology } from '../zerops/hosted-units.mts';
-import { asciiSource, ownerEntrySource } from '../zerops/owner-entry.mts';
+import { asciiSource, ownerEntrySource, sharedCommonJsViews } from '../zerops/owner-entry.mts';
 
 const CONTAINER_COMPILE_CACHE = '/var/cache/container';
 
@@ -1037,6 +1050,53 @@ describe('asciiSource', () => {
 
   it('refuses raw template text it cannot keep', () => {
     expect(asciiSource('const file = String.raw`C:/šroub`;')).toBeUndefined();
+  });
+});
+
+describe('sharedCommonJsViews', () => {
+  const files = new Map([
+    [
+      'barrel.mjs',
+      "export const early = 'early'; export * from './late.cjs'; export let count = 0; export const add = () => { count += 1; };",
+    ],
+    ['late.cjs', "exports.seenEarly = require('./barrel.mjs'); exports.late = 'late';"],
+    ['first.cjs', "module.exports = require('./barrel.mjs');"],
+    ['second.cjs', "module.exports = require('./barrel.mjs');"],
+    [
+      'entry.cjs',
+      `const first = require('./first.cjs'); const second = require('./second.cjs'); first.add();
+       module.exports = [first === second, first.seenEarly === first, first.count, Object.keys(first).toSorted().join()];`,
+    ],
+  ]);
+  /** What esbuild makes of CommonJS files that require one ES module, as a unit without `"type": "module"` compiles to. */
+  const bundled = Effect.gen(function* bundleFixture() {
+    const fs = yield* FileSystem.FileSystem;
+    const directory = yield* fs.makeTempDirectoryScoped();
+    for (const [name, contents] of files) {
+      yield* fs.writeFileString(`${directory}/${name}`, contents);
+    }
+    const { outputFiles } = yield* Effect.promise(() =>
+      build({ bundle: true, entryPoints: [`${directory}/entry.cjs`], format: 'esm', platform: 'node', write: false }),
+    );
+    return outputFiles.map(({ text }) => text).join('');
+  });
+
+  it.layer(NodeServices.layer)((test) => {
+    test.effect('gives every CommonJS importer of a module the same live and complete view', () =>
+      Effect.gen(function* oneView() {
+        const source = yield* bundled;
+        const names = 'add,count,early,late,seenEarly';
+        expect((yield* evaluate(source)).default).toEqual([false, false, 1, names]);
+        const shared = Option.getOrThrow(Option.fromUndefinedOr(sharedCommonJsViews(source)));
+        expect((yield* evaluate(shared)).default).toEqual([true, true, 1, names]);
+        expect(sharedCommonJsViews(shared)).toBe(shared);
+      }),
+    );
+  });
+
+  it('keeps a bundle without such importers and refuses a helper it does not know', () => {
+    expect(sharedCommonJsViews('export const unit = 1;\n')).toBe('export const unit = 1;\n');
+    expect(sharedCommonJsViews('var __toCommonJS = (from) => copyEverything(from);\n')).toBeUndefined();
   });
 });
 
