@@ -7120,8 +7120,17 @@ it.layer(NodeCrypto.layer)('Products completed at once', (suite) => {
         { completed: false, outcome: { status: 'conflict' }, receipt: Option.none() },
         { status: 'unavailable' },
       ]);
-      const other = yield* recoverCalls(command, [completedAnswer(true, { ...productRef, resourceId: variantId })]);
-      expect(Result.isFailure(yield* Effect.result(other.send([command])))).toBe(true);
+      // Another Product, or the same id in another Tenant, whether the owner says it changed or not.
+      for (const other of [
+        { ...productRef, resourceId: variantId },
+        { ...productRef, tenantId: executorId },
+      ]) {
+        for (const changed of [true, false]) {
+          const wrong = yield* recoverCalls(command, [completedAnswer(changed, other)]);
+          expect(Result.isFailure(yield* Effect.result(wrong.send([command])))).toBe(true);
+          expect(wrong.sent).toHaveLength(1);
+        }
+      }
     }),
   );
 

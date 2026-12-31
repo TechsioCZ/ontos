@@ -179,6 +179,17 @@ const { plan: pinnedPlan } = factsOf({
   states: ['planned'],
 });
 
+/** That plan with another Catalog operation, and still no intent. */
+const pinnedAs = (entrypointKey: string) => {
+  const operation = { entrypointKey, moduleId: 'commerce.catalog', schemaVersion: '1' };
+  return {
+    items: pinnedPlan.items.map((item) => ({
+      ...item,
+      effects: item.effects.map((planned) => ({ ...planned, ref: { ...planned.ref, operation } })),
+    })),
+  };
+};
+
 /** The columns every job of these tests shares, as the statement predicates name them. */
 const sharedColumns = { route_id: routeId, route_key: 'customersBatch', tenant_id: tenantId };
 /** Whether the row meets every equality the statement itself states, so a predicate it drops is not made up for here. */
@@ -256,6 +267,8 @@ interface TableState {
   /** The request a saved admission already holds the caller's key for, when there is one. */
   readonly holder?: { readonly body: string | null; readonly key: string | null; readonly parts: number | null };
   readonly jobs?: readonly JobRow[];
+  /** The plan the database pins, when it is another than the route's own. */
+  readonly pinned?: Schema.Json;
   /** The route as stored; by default one that enrolls no plan. */
   readonly route?: Omit<typeof routeRow, 'fixturePlan' | 'legalEntityId' | 'lifecyclePolicy'> & {
     readonly fixturePlan: typeof plannedRouteRow.fixturePlan | null;
@@ -264,7 +277,7 @@ interface TableState {
   };
 }
 // The scripted client reads rows by position, so each answer lists its values in the select order of the store.
-const makeTable = ({ holder, jobs = [], route = routeRow }: TableState = {}) => {
+const makeTable = ({ holder, jobs = [], pinned, route = routeRow }: TableState = {}) => {
   let current = route;
   const table = [...jobs];
   let company = '';
@@ -298,7 +311,7 @@ const makeTable = ({ holder, jobs = [], route = routeRow }: TableState = {}) => 
         return [{ jobId: row.job_id, phase: 'admitted', plan: null }];
       },
       'named-job': () => selected().map(({ job_id }) => ({ jobId: job_id })),
-      pin: () => [{ plan: pinnedPlan }],
+      pin: () => [{ plan: pinned ?? pinnedPlan }],
       policy: () => [],
       poll: () =>
         selected().map((row) => ({
@@ -602,6 +615,33 @@ it.layer(staffWritersBoundary)('an admission prepared before the Tenant lock', (
       expect(under).toEqual(['route-lock', 'admissions', 'accepted', 'route', 'request-key', 'insert', 'effects']);
     }),
   );
+
+  // The pinned plan states no intent, which is refused for a reason of its own: only its operation tells what it is.
+  for (const [entrypointKey, stored] of [
+    ['commerce.catalog.complete-source-products-bulk', 0],
+    ['commerce.catalog.govern-variant-axes', 1],
+  ] as const) {
+    suite.effect(`stores ${stored} new jobs of ${entrypointKey}, planned before the lock or under it`, () =>
+      Effect.gen(function* storesNoCompletion() {
+        const state = { pinned: pinnedAs(entrypointKey), route: plannedRouteRow };
+        const direct = makeTable(state);
+        const prepared = makeTable(state);
+        const underLock = yield* Effect.result(direct.run((store) => store.admit(request)));
+        const { outcome } = yield* prepared.runPrepared(request, admit);
+        for (const answer of [underLock, outcome]) {
+          expect(Result.isFailure(answer) ? answer.failure : answer.success).toMatchObject(
+            stored === 0 ? { code: 'route_denied', refusal: 'request_outside_route' } : { inserted: true },
+          );
+        }
+        for (const jobs of [direct, prepared]) {
+          expect(jobs.count('pin')).toBe(1);
+          expect(jobs.count('insert')).toBe(stored);
+          expect(jobs.count('effects')).toBe(stored);
+          expect(jobs.table).toHaveLength(stored);
+        }
+      }),
+    );
+  }
 
   suite.effect('plans again under the lock when its route changed in between, and writes nothing on the old one', () =>
     Effect.gen(function* routeChanged() {

@@ -5,6 +5,7 @@ import { PrepareSourceProductsBulkResultSchema } from '@app/catalog/actions/prep
 import { SetProductLocalizedFactsBulkResultSchema } from '@app/catalog/actions/set-product-localized-facts-bulk';
 import { SetVariantLocalizedFactsBulkResultSchema } from '@app/catalog/actions/set-variant-localized-facts-bulk';
 import { ProvisionSourceStockItemsBulkResultSchema } from '@app/inventory/actions/provision-source-stock-items-bulk';
+import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/product';
 import { bulkOwnerActionItemInvocationId } from '@app/shared-contracts/bulk-owner-action-items';
 import { Match, Option, Schema } from 'effect';
 
@@ -80,6 +81,37 @@ const preparedProduct = (answer: Schema.Json, step: SymmyReadinessStep) =>
     Option.flatMap(settled),
   );
 
+type ProductRef = typeof ProductRefSchema.Type;
+const sameProduct = (left: ProductRef, right: ProductRef) =>
+  left.tenantId === right.tenantId &&
+  left.moduleId === right.moduleId &&
+  left.resourceType === right.resourceType &&
+  left.resourceId === right.resourceId;
+/** The resolved completion an effect was pinned with: the Product its command and its target name, and whose job it is. */
+const SentCompletionSchema = Schema.Struct({
+  command: Schema.Literal('CatalogReadinessComplete'),
+  product: ProductRefSchema,
+  target: ProductRefSchema,
+  tenantId: ProductRefSchema.fields.tenantId,
+});
+/**
+ * The answer of a Product completed at once, as the worker takes it: only for a pinned command whose Product is its own
+ * target in the Tenant of the job, and when completed only of that Product.
+ */
+const completedProduct = (answer: Schema.Json, sentCommand: Option.Option<Schema.Json>) =>
+  Option.all({
+    item: completionItem(answer),
+    sent: sentCommand.pipe(Option.flatMap(Schema.decodeUnknownOption(SentCompletionSchema))),
+  }).pipe(
+    Option.filter(
+      ({ item, sent: { product, target, tenantId } }) =>
+        target.tenantId === tenantId &&
+        sameProduct(product, target) &&
+        (item.outcome !== 'COMPLETED' || sameProduct(item.result.productRef, target)),
+    ),
+    Option.flatMap(({ item }) => settled(completedProductAnswer(item))),
+  );
+
 /**
  * What the committed answer to one item of a bulk Catalog or Inventory call proves, read as the job worker reads it.
  * None is an answer that does not state it. The worker takes a code without `changed` as assigned; a settlement has
@@ -89,6 +121,7 @@ export const symmyProvenAnswer = (
   { intentTag }: SymmyBulkOwnerOperation,
   answer: Schema.Json,
   callInvocationId: string,
+  sentCommand: Option.Option<Schema.Json>,
 ): Option.Option<SymmyProvenAnswer> =>
   Match.value(intentTag).pipe(
     Match.when('CatalogCreateProduct', () => createdProduct(answer, callInvocationId)),
@@ -109,9 +142,7 @@ export const symmyProvenAnswer = (
     Match.when('CatalogUpdateProduct', () => preparedProduct(answer, 'ACTIVATE')),
     Match.when('CatalogReadinessUnit', () => preparedProduct(answer, 'UNIT')),
     Match.when('CatalogReadinessUntyped', () => preparedProduct(answer, 'UNTYPED')),
-    Match.when('CatalogReadinessComplete', () =>
-      completionItem(answer).pipe(Option.flatMap((item) => settled(completedProductAnswer(item)))),
-    ),
+    Match.when('CatalogReadinessComplete', () => completedProduct(answer, sentCommand)),
     Match.when('InventoryProvision', () =>
       stockItem(answer).pipe(Option.flatMap((item) => settled(provisionedStockItemAnswer(item)))),
     ),
