@@ -13,7 +13,20 @@ import { createHash } from 'node:crypto';
 import { applicationCompositionContentRevision, DATABASE_POOLS } from '@app/core-runtime';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { eq, sql } from 'drizzle-orm';
-import { Context, Clock, DateTime, Deferred, Duration, Effect, Layer, Option, Ref, Schedule, Schema } from 'effect';
+import {
+  Context,
+  Clock,
+  DateTime,
+  Deferred,
+  Duration,
+  Effect,
+  Fiber,
+  Layer,
+  Option,
+  Ref,
+  Schedule,
+  Schema,
+} from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -348,6 +361,7 @@ const drainView = Effect.fn('carryOverDrainView')(function* drainView(
     coreSystemConsumers: sets.liveCoreSystemConsumers,
     idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
     liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+    quarantineSubscriptions: sets.quarantineSubscriptions,
     retiringRevision: sets.retiringRevision,
     workerKeyDenial: sets.workerKeyDenial,
   });
@@ -522,6 +536,43 @@ it.layer(services, { excludeTestServices: true })('a tenant-module delivery back
         .set({ attemptsCount: 0, availableAt: sql`clock_timestamp() - interval '1 hour'` })
         .where(eq(outboxDeliveries.outboxDeliveryId, queued.outboxDeliveryId));
       expect(yield* drainView(f, next.snapshot)).toMatchObject({ blockers: 0, outcome: 'carry-over' });
+    }),
+  );
+
+  suite.effect('publishes while an old handler never returns and the successor resumes once', () =>
+    Effect.gen(function* interruptHungClaim() {
+      const f = yield* fixture;
+      const entered = yield* Deferred.make<true>();
+      const stopped = yield* Deferred.make<true>();
+      const hung = Deferred.succeed(entered, true).pipe(
+        Effect.andThen(Effect.never),
+        Effect.onInterrupt(() => Deferred.succeed(stopped, true)),
+      );
+      const old = yield* releaseWith(`${FIXTURE_NAME}-old`, [workerFor({ handle: hung })], 3600);
+      const next = yield* releaseWith(NEXT_BUILD, [workerFor({ handle: succeeds })], 7200);
+      const due = () =>
+        f.admin.executor
+          .update(outboxDeliveries)
+          .set({ availableAt: sql`clock_timestamp() - interval '1 second'` })
+          .where(eq(outboxDeliveries.outboxMessageId, f.messageId));
+      yield* due();
+      const running = yield* runHostCycle(f.runtime, { ...old, snapshot: f.retiring.snapshot }).pipe(
+        Effect.exit,
+        Effect.forkChild,
+      );
+      yield* Deferred.await(entered).pipe(Effect.timeout('5 seconds'));
+      yield* publishApplicationCompositionAuthoritySnapshot(next.snapshot, Effect.void, Effect.void).pipe(
+        Effect.provideContext(f.context),
+        Effect.timeout('20 seconds'),
+      );
+      yield* Deferred.await(stopped).pipe(Effect.timeout('5 seconds'));
+      yield* Fiber.join(running);
+      expect(yield* f.delivery).toMatchObject({ attemptRows: 2, attemptsCount: 1, claimedBy: null, status: 'pending' });
+      yield* runHostCycle(f.runtime, next);
+      expect(yield* f.delivery).toMatchObject({ attemptRows: 2, status: 'pending' });
+      yield* due();
+      yield* runHostCycle(f.runtime, next);
+      expect(yield* f.delivery).toMatchObject({ attemptRows: 3, attemptsCount: 2, status: 'done' });
     }),
   );
 

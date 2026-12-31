@@ -1,4 +1,9 @@
-import { eq, sql } from 'drizzle-orm';
+import {
+  PLANNED_STOP,
+  PROVIDER_EFFECT_WORKERS,
+  UNKNOWN_OUTCOME,
+} from '../packages/core-runtime/src/outbox/interruption.ts';
+import { eq, inArray, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import {
   Cause,
@@ -593,6 +598,45 @@ const interruptDemoImports = Effect.fn('ApplicationCompositionAuthority.interrup
   },
 );
 
+// The publication fence excludes new claims and owner writes. Give running handlers the same ten
+// seconds as an interrupted import, then invalidate their tokens. Keep the old lease plus stop margin
+// before a successor may run: an older host may not observe revocation until its process stops.
+const interruptTransferableWork = Effect.fn('ApplicationCompositionAuthority.interruptTransferableWork')(
+  function* interruptTransferableWork(transaction: CoreTransaction, transferable: SQL) {
+    const external = inArray(outboxDeliveries.workerKey, PROVIDER_EFFECT_WORKERS);
+    const revoked = yield* transaction
+      .update(outboxDeliveries)
+      .set({
+        attemptsCount: sql`case when ${external} then ${outboxDeliveries.attemptsCount} else ${outboxDeliveries.attemptsCount} - 1 end`,
+        availableAt: sql`greatest(clock_timestamp(), ${outboxDeliveries.claimExpiresAt}) + ${INTERRUPTED_HANDLER_STOP}`,
+        claimedAt: null,
+        claimedBy: null,
+        claimExpiresAt: null,
+        status: sql`case when ${external} then 'dead' else 'pending' end`,
+        updatedAt: sql`clock_timestamp()`,
+      })
+      .where(sql`${outboxDeliveries.status} = 'processing' and ${outboxDeliveries.consumerModuleKey} <> 'integration.symmy'
+      and ${outboxDeliveries.claimedAt} + ${INTERRUPTED_HANDLER_STOP} <= clock_timestamp()
+      and ${outboxDeliveries.attemptsCount} > 0 and ${transferable}`)
+      .returning({ id: outboxDeliveries.outboxDeliveryId, workerKey: outboxDeliveries.workerKey });
+    for (const { id, workerKey } of revoked) {
+      const uncertain = PROVIDER_EFFECT_WORKERS.includes(workerKey);
+      const closed = yield* transaction
+        .update(outboxAttempts)
+        .set({ errorMessage: uncertain ? UNKNOWN_OUTCOME : PLANNED_STOP, finishedAt: sql`clock_timestamp()` })
+        .where(sql`${outboxAttempts.outboxDeliveryId} = ${id} and ${outboxAttempts.finishedAt} is null`)
+        .returning({ id: outboxAttempts.outboxAttemptId });
+      if (closed.length !== 1) {
+        return yield* unavailable('Expected one active attempt per interrupted worker');
+      }
+      if (uncertain) {
+        yield* Effect.logWarning('Outbox provider outcome unknown; reconcile before redrive', { workerKey });
+      }
+    }
+    return yield* Effect.void;
+  },
+);
+
 const DEAD_DELIVERY_REPORT_LIMIT = 20;
 
 /**
@@ -714,6 +758,7 @@ export const undrainableCheckInput = (
   coreSystemConsumers: check.running ? check.sets.coreSystemConsumers : check.sets.liveCoreSystemConsumers,
   idleCarriedOverWorkerKeys: check.sets.idleCarriedOverWorkerKeys,
   liveCoreSystemConsumers: check.sets.liveCoreSystemConsumers,
+  quarantineSubscriptions: check.sets.quarantineSubscriptions,
   remainingMs: remainingInDrainWindow(window, check.nowMs),
   retiringRevision: check.sets.retiringRevision,
   workerKeyDenial: check.sets.workerKeyDenial,
@@ -1173,7 +1218,7 @@ const withWorkHandover = Effect.fn('ApplicationCompositionAuthority.withWorkHand
       .select({ id: outboxDeliveries.outboxDeliveryId })
       .from(outboxDeliveries)
       .where(
-        sql`${transferable} and ${selected}
+        sql`${outboxDeliveries.status} = 'pending' and ${transferable} and ${selected}
         and (${outboxDeliveries.attemptsCount} > 0 or not exists (select 1 from ${outboxDeliveryResolutions}
           where ${outboxDeliveryResolutions.outboxDeliveryId} = ${outboxDeliveries.outboxDeliveryId}))`,
       )
@@ -1184,8 +1229,19 @@ const withWorkHandover = Effect.fn('ApplicationCompositionAuthority.withWorkHand
       Effect.mapError((cause) => unavailable('Could not reserve pending deliveries for handover', cause)),
     );
   };
+  const refundable = eligibleForCarryOverWhenPending(keys, true);
+  const graceEndsAt = (yield* Clock.currentTimeMillis) + 10_000;
   const handover: WorkHandover = {
-    interruptImports,
+    interruptImports: (transaction) =>
+      interruptImports(transaction).pipe(
+        Effect.andThen(
+          Effect.gen(function* stopAfterGrace() {
+            if (refundable !== undefined && (yield* Clock.currentTimeMillis) >= graceEndsAt) {
+              yield* interruptTransferableWork(transaction, refundable);
+            }
+          }),
+        ),
+      ),
     reserveCompletionWork: reserve(sql`exists (select 1 from ${outboxMessages}
       where ${outboxMessages.outboxMessageId} = ${outboxDeliveries.outboxMessageId}
         and ${outboxMessages.completionConsumerModuleKey} = ${outboxDeliveries.consumerModuleKey})`),

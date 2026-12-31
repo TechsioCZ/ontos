@@ -64,6 +64,7 @@ const oneDelivery = Effect.fnUntraced(function* oneDelivery(
         : [false, current],
     ).pipe(Effect.flatMap((owned) => (owned ? Effect.void : Effect.fail(claimLost()))));
   const repository: OutboxRepositoryService = {
+    checkClaim: () => Effect.void,
     claimNext: (_registrations, claimOwner, now) =>
       Ref.modify(delivery, (current): [Option.Option<OutboxClaim>, Delivery] => {
         const due =
@@ -162,9 +163,8 @@ it.effect('never renews a worker that declares no bound: its stalled handler los
     expect(renewals).toEqual([]);
     expect((yield* Ref.get(delivery)).attempts).toBe(2);
 
-    // The late handler is not stopped, and what it did settles nothing: the delivery is no longer its own.
-    expect(running.pollUnsafe()).toBeUndefined();
-    yield* Deferred.succeed(woken, null);
+    // The old handler was interrupted at expiry. It cannot settle the replacement claim.
+    expect(running.pollUnsafe()).toBeDefined();
     expect(Schema.is(OutboxClaimLostError)(yield* running.pipe(Fiber.join, Effect.flip))).toBe(true);
     expect(settlements).toEqual(['complete']);
   }),

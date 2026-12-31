@@ -622,6 +622,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
         coreSystemConsumers: sets.liveCoreSystemConsumers,
         idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
         liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+        quarantineSubscriptions: sets.quarantineSubscriptions,
         retiringRevision: sets.retiringRevision,
         workerKeyDenial: sets.workerKeyDenial,
       });
@@ -645,6 +646,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
           coreSystemConsumers: sets.liveCoreSystemConsumers,
           idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
           liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+          quarantineSubscriptions: sets.quarantineSubscriptions,
           retiringRevision: sets.retiringRevision,
           workerKeyDenial: sets.workerKeyDenial,
         }),
@@ -662,6 +664,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
         coreSystemConsumers: sets.liveCoreSystemConsumers,
         idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
         liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+        quarantineSubscriptions: sets.quarantineSubscriptions,
         retiringRevision: sets.retiringRevision,
         workerKeyDenial: sets.workerKeyDenial,
       });
@@ -679,6 +682,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
           coreSystemConsumers: sets.liveCoreSystemConsumers,
           idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
           liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+          quarantineSubscriptions: sets.quarantineSubscriptions,
           retiringRevision: sets.retiringRevision,
           workerKeyDenial: sets.workerKeyDenial,
         }),
@@ -698,6 +702,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
         coreSystemConsumers: sets.liveCoreSystemConsumers,
         idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
         liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+        quarantineSubscriptions: sets.quarantineSubscriptions,
         retiringRevision: sets.retiringRevision,
         workerKeyDenial: sets.workerKeyDenial,
       });
@@ -856,6 +861,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
         coreSystemConsumers: sets.liveCoreSystemConsumers,
         idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
         liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+        quarantineSubscriptions: sets.quarantineSubscriptions,
         retiringRevision: sets.retiringRevision,
         workerKeyDenial: sets.workerKeyDenial,
       });
@@ -880,6 +886,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
         coreSystemConsumers: sets.liveCoreSystemConsumers,
         idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
         liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+        quarantineSubscriptions: sets.quarantineSubscriptions,
         retiringRevision: sets.retiringRevision,
         workerKeyDenial: sets.workerKeyDenial,
       });
@@ -950,28 +957,24 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
     }),
   );
 
-  suite.effect('stops a running drain at once when a delivery it waits for dies', () =>
-    Effect.gen(function* stopsOnDeadDelivery() {
+  suite.effect('publishes over dead work without redriving it', () =>
+    Effect.gen(function* preservesQuarantine() {
       const f = yield* fixture();
-      yield* holdLifecycleDelivery(f);
-      yield* f.admin.executor.update(applicationCompositionAuthority).set({ validUntil: MINUTE_BOUND_LEASE });
-      // The retiring host settles its claim as dead while the drain waits for it: no one will ever finish it.
-      const { elapsedMs, reason } = yield* publishChangingWorkMidDrain(
-        f,
-        f.admin.executor
-          .update(outboxDeliveries)
-          .set({ attemptsCount: 3, claimedAt: null, claimedBy: null, claimExpiresAt: null, status: 'dead' })
-          .where(eq(outboxDeliveries.workerKey, corePrincipalLifecycleSubscription.workerKey))
-          .pipe(Effect.asVoid),
+      yield* f.admin.executor
+        .update(outboxDeliveries)
+        .set({ attemptsCount: 3, status: 'dead' })
+        .where(eq(outboxDeliveries.workerKey, corePrincipalLifecycleSubscription.workerKey));
+      const next = yield* snapshotFor(`${FIXTURE_NAME}-new`, 7200);
+      yield* publishApplicationCompositionAuthoritySnapshot(next, Effect.void, Effect.void).pipe(
+        Effect.provideContext(f.context),
       );
-      expect(reason.startsWith(STOPPED_DRAIN)).toBe(true);
-      expect(reason).toContain(corePrincipalLifecycleSubscription.workerKey);
-      expect(reason).toContain(RETURNED_TO_ACTIVE);
-      expect(reason).not.toContain(LEASE_EXHAUSTED);
-      // The drain's own bound is a minute away; the next poll (every 3 s) stops it.
-      expect(elapsedMs).toBeLessThan(20_000);
-      yield* expectReturnedToActive(f);
-      return yield* Effect.void;
+      expect(yield* f.runtime.select().from(outboxDeliveries)).toContainEqual(
+        expect.objectContaining({
+          attemptsCount: 3,
+          status: 'dead',
+          workerKey: corePrincipalLifecycleSubscription.workerKey,
+        }),
+      );
     }),
   );
 
@@ -1135,6 +1138,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
           coreSystemConsumers: sets.liveCoreSystemConsumers,
           idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
           liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+          quarantineSubscriptions: sets.quarantineSubscriptions,
           retiringRevision: sets.retiringRevision,
           workerKeyDenial: sets.workerKeyDenial,
         });

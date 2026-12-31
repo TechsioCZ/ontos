@@ -3,6 +3,11 @@
 The live role reversal is complete and API-verified: **OntOS - STABLE** is project `t1ljmn3DRDafgi8AuPvhdQ` at `https://ontos-stage.web-revolution.cz`; preserve its current runtime. **OntOS - DEV** is project `TMULOfPyTFWAKabzFcvANQ` at `https://ontos.web-revolution.cz`.
 See [Environment roles](ENVIRONMENT-ROLES.md) for the delivery decision and activation checks. This directory, `sales-stable` secrets and release tags retain legacy names; they do not identify the preserved stable project.
 
+## Startup and interrupted work
+
+Keep access proof, schema compatibility and publication on the readiness path. Run optional, idempotent fixture work after readiness, retry failures in the background and stop retries on supersession.
+A worker must recover from durable state after a lost lease, even on its last retry. Before repeating an external effect, prove its outcome with the owner or reuse the same provider-guaranteed idempotency key; never infer non-delivery from a timeout.
+
 ## Preserved STABLE: upgrade the storefront owner map before the next app release
 
 Use the verified, complete private JSON owner map for `stage-edge` (not DEV's bootstrap file).
@@ -58,12 +63,11 @@ such a login, because it would create an account with a published password.
 
 ## Preserved STABLE: Finance ledger cutover
 
-Before the first install of `billing-rows`, the database login step checks unresolved won-opportunity invoice
-work across all tenants. If a delivery has reached 99 of 100 attempts, stop and resolve its cause while the old
-writer still serves. Do not release unfinished work or force a pending retry during the install. This check is a
-snapshot; the host still checks for dead deliveries before migration and again at publication.
+[STABLE delivery 52837186829](https://github.com/TechsioCZ/ontos/actions/runs/52837186829) verified
+`2fa5a2143953` on 30 December 2026. That release includes `20261226010521_billing-rows` and runs the
+Finance migrator before readiness. The pre-cutover invoice retry check no longer applies.
 
-Once `finance_billing.ledger_revisions` exists, **recover forward only**. The migration verifies every reconstructed
+**Recover forward only.** The migration verifies every reconstructed
 ledger before commit and leaves `finance_states` as a read-only copy. The old release can no longer write invoices;
 its reads are frozen until publication. If publication stalls, repair the refusal and finish the new release. Never
 restore write grants on the copy or run the historical VAT rollback rehearsal against it.

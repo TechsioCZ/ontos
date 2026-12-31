@@ -76,6 +76,7 @@ for (const mutateCallerInput of [false, true]) {
         };
         const pending = [selected];
         const repository: OutboxRepositoryService = {
+          checkClaim: () => Effect.void,
           claimNext: (_registrations, _claimOwner, _now, revision) =>
             Effect.sync(() => {
               claimRevisions.push(revision);

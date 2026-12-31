@@ -40,7 +40,7 @@ import type { OutboxConsumerKey } from './consumer-eligibility.ts';
  * (`core.carry_over_outbox_completion_debt`), so no release ever holds debt it cannot settle.
  *
  * What never carries over, because the retiring release owns it: a claimed or processing delivery (in flight: it
- * drains), a dead one (only an operator moves it), an unmatched message (only the retiring authority's subscriptions
+ * drains), a dead one whose completion owners change, an unmatched message (only the retiring authority's subscriptions
  * decide its deliveries), completion debt of another revision or under a subscription the next release changes, and a
  * delivery with no live consumer (its module is not background-eligible in its tenant, or its tenant is not active):
  * nobody would run it in the next release either, so the pre-flight still refuses it by name.
@@ -94,11 +94,6 @@ export interface CompletionSubscription {
 export interface ReleaseCarryOverKeys {
   /** Core-system keys with an identical descriptor: their untouched work carries over, due or not. */
   readonly carriedOverWorkerKeys: readonly string[];
-  /**
-   * The subscriptions whose completion debt crosses with their deliveries: every worker key the retiring authority
-   * approved for that producer, topic and consumer is an idle-carried-over key, and the next release approves exactly
-   * those keys for it (an added or removed worker would change what settles the debt).
-   */
   readonly completionCarryingSubscriptions: readonly CompletionSubscription[];
   /**
    * Keys with an identical descriptor, identical proven delivery terms and a versioned topic: their tried or
@@ -107,6 +102,12 @@ export interface ReleaseCarryOverKeys {
   readonly idleCarriedOverWorkerKeys: readonly string[];
   /** Core-system consumers of the next release, for the live-consumer term (see `backgroundEligibleConsumer`). */
   readonly liveCoreSystemConsumers: readonly OutboxConsumerKey[];
+  /**
+   * The subscriptions whose completion debt crosses with their deliveries: every worker key the retiring authority
+   * approved for that producer, topic and consumer is an idle-carried-over key, and the next release approves exactly
+   * those keys for it (an added or removed worker would change what settles the debt).
+   */
+  readonly quarantineSubscriptions: readonly CompletionSubscription[];
   /** The revision handing over: the one the authority row names as these keys are read (`null`: no authority). */
   readonly retiringRevision: string | null;
   /**
@@ -142,12 +143,12 @@ const completionDebtCarries = (keys: ReleaseCarryOverKeys) =>
 
 /** Whether resetting a claim to pending would produce transferable work. This does not release a
  * claim: the drain itself always requires the delivery to already be pending and unclaimed. */
-export const eligibleForCarryOverWhenPending = (keys: ReleaseCarryOverKeys): SQL | undefined => {
+export const eligibleForCarryOverWhenPending = (keys: ReleaseCarryOverKeys, refundClaim = false): SQL | undefined => {
   const untouched =
     keys.carriedOverWorkerKeys.length === 0
       ? undefined
       : sql`(
-        ${outboxDeliveries.attemptsCount} = 0
+        ${outboxDeliveries.attemptsCount} = ${refundClaim ? 1 : 0}
         and ${outboxDeliveries.workerKey} in (${keyList(keys.carriedOverWorkerKeys)})
         and exists (
           select 1 from ${outboxMessages}
@@ -221,9 +222,14 @@ export const eligibleForCarryOverWhenPending = (keys: ReleaseCarryOverKeys): SQL
  */
 export const carriesOverToNextRelease = (keys: ReleaseCarryOverKeys): SQL | undefined => {
   const eligible = eligibleForCarryOverWhenPending(keys);
+  const parked = sql`(${outboxDeliveries.status} = 'dead' and exists (
+    select 1 from ${outboxMessages} where ${outboxMessages.outboxMessageId} = ${outboxDeliveries.outboxMessageId}
+      and (${outboxMessages.completionOriginalRevision} is null
+        or ${outboxMessages.completionConsumerModuleKey} <> ${outboxDeliveries.consumerModuleKey}
+        or ${completionDebtCarries({ ...keys, completionCarryingSubscriptions: keys.quarantineSubscriptions })})))`;
   return eligible === undefined
-    ? undefined
-    : sql`(${outboxDeliveries.status} = 'pending' and ${outboxDeliveries.claimedBy} is null and ${eligible})`;
+    ? parked
+    : sql`(${parked} or (${outboxDeliveries.status} = 'pending' and ${outboxDeliveries.claimedBy} is null and ${eligible}))`;
 };
 
 /**
@@ -234,7 +240,7 @@ export const carriesOverToNextRelease = (keys: ReleaseCarryOverKeys): SQL | unde
  */
 export const carriedOverCompletionDebt = (keys: ReleaseCarryOverKeys): SQL | undefined => {
   const carriesOver = carriesOverToNextRelease(keys);
-  if (carriesOver === undefined || keys.completionCarryingSubscriptions.length === 0) {
+  if (carriesOver === undefined || keys.quarantineSubscriptions.length === 0) {
     return undefined;
   }
   const completionDelivery = sql`${outboxDeliveries.outboxMessageId} = ${outboxMessages.outboxMessageId}
@@ -248,7 +254,7 @@ export const carriedOverCompletionDebt = (keys: ReleaseCarryOverKeys): SQL | und
       and ${outboxMessages.completionOriginalRevision} = ${applicationCompositionDurableWork.originalRevision}
       and ${outboxMessages.producerModuleKey} = ${applicationCompositionDurableWork.ownerModuleKey}
       and ${applicationCompositionDurableWork.workId} = 'outbox:' || ${outboxMessages.outboxMessageId}::text || ':' || ${outboxMessages.completionConsumerModuleKey}
-      and ${completionDebtCarries(keys)}
+      and ${completionDebtCarries({ ...keys, completionCarryingSubscriptions: keys.quarantineSubscriptions })}
       and exists (select 1 from ${outboxDeliveries} where ${completionDelivery} and ${carriesOver})
       and not exists (
         select 1 from ${outboxDeliveries}

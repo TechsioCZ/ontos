@@ -17,6 +17,7 @@ import {
   validateOutboxWorkerSubscriptions,
 } from './definition.ts';
 import {
+  OutboxClaimLostError,
   OutboxHandlerExecutionError,
   OutboxPayloadDecodeError,
   OutboxWorkerDeferred,
@@ -24,7 +25,7 @@ import {
 } from './errors.ts';
 import { observeJob } from '../observability/runtime-jobs.ts';
 import type { PersistenceFailure } from '../database/persistence-failure.ts';
-import type { OutboxClaimLostError } from './errors.ts';
+import { OutboxStopping, PLANNED_STOP, PROVIDER_EFFECT_WORKERS, UNKNOWN_OUTCOME } from './interruption.ts';
 import { withRenewedClaim } from './claim-renewal.ts';
 import { OUTBOX_DEFERRED_ATTEMPT_MESSAGE } from './outbox-worker-deferred.ts';
 import { OutboxRepository } from './repository.ts';
@@ -399,7 +400,23 @@ const processClaim = Effect.fnUntraced(function* processClaim<Registration exten
   );
   const handlerExit =
     maxClaimDurationMs === undefined
-      ? yield* Effect.exit(handling)
+      ? yield* Effect.exit(handling).pipe(
+          // Short handlers cost no additional query. Longer handlers observe a publication's revocation
+          // without extending their lease, and stop at expiry even if the database is unreachable.
+          Effect.raceFirst(
+            Effect.sleep('2 seconds').pipe(Effect.andThen(repository.checkClaim(claim)), Effect.forever),
+          ),
+          Effect.timeoutOrElse({
+            duration: Math.max(0, claimedAtMs + leaseDurationMs - (yield* Clock.currentTimeMillis)),
+            orElse: () =>
+              Effect.fail(
+                new OutboxClaimLostError({
+                  code: 'outbox_claim_lost',
+                  reason: 'Outbox Worker exceeded its claim lease',
+                }),
+              ),
+          }),
+        )
       : yield* withRenewedClaim(handling, {
           annotations: claimAnnotations(claim, 'claim_renewal_unconfirmed'),
           claimedAtMs,
@@ -469,6 +486,10 @@ const processNextOutboxDelivery = Effect.fn('makeOutboxRuntime.processNextDelive
     execution: OutboxCycleExecution<Registration>,
     state: OutboxCycleProgress,
   ) {
+    const stopping = yield* OutboxStopping;
+    if (yield* stopping) {
+      return { ...state, stopped: true };
+    }
     // Read the claim clock per delivery. Reusing one cycle-start timestamp wrote leases that had already
     // expired by the time the claim reached the handler, so a second runtime could reclaim and execute the
     // same delivery concurrently.
@@ -482,7 +503,26 @@ const processNextOutboxDelivery = Effect.fn('makeOutboxRuntime.processNextDelive
     }
     const claim = claimOption.value;
     const delivery = yield* observeJob(
-      processClaim(repository, execution, state, claim, claimedAtMs),
+      processClaim(repository, execution, state, claim, claimedAtMs).pipe(
+        Effect.onInterrupt(() =>
+          Effect.gen(function* returnInterruptedClaim() {
+            if (
+              execution.registrationsByKey.get(claim.workerKey)?.descriptor.maxClaimDurationMs !== undefined &&
+              !(yield* stopping)
+            ) {
+              return;
+            }
+            const now = execution.clockOverride ?? (yield* DateTime.nowAsDate);
+            const uncertain = PROVIDER_EFFECT_WORKERS.includes(claim.workerKey);
+            yield* repository
+              .fail(claim, uncertain ? UNKNOWN_OUTCOME : PLANNED_STOP, now, uncertain ? undefined : now, uncertain)
+              .pipe(
+                Effect.catchTag('OutboxClaimLostError', () => Effect.void),
+                Effect.catchTag('PersistenceFailure', () => logUnexpectedPersistence(claim)),
+              );
+          }),
+        ),
+      ),
       'outbox-delivery',
       {
         attempt: claim.attemptNumber,

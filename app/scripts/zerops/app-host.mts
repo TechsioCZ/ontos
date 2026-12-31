@@ -251,7 +251,6 @@ const CUSTOMER_DISCOVERY_REASONS: ReadonlyMap<string, string> = new Map([
 const CUSTOMER_DISCOVERY_FAILED = 'Unable to resolve the existing AKROS customer source writers';
 const STAGE_BOOTSTRAP_FAILED = 'stage Symmy demo bootstrap failed; demo authorities unverified';
 const OUTBOX_INVENTORY_FAILED = 'Unable to read the dead Outbox inventory before migrations';
-const DEAD_OUTBOX_BLOCKED = 'Dead Outbox deliveries block migrations; inspect with pnpm outbox:dead-delivery';
 const RELEASE_ACCESS_REFUSED = 'release access verification refused this release';
 const HOST_SUPERSEDED = 'this host was superseded and never writes the authority again';
 
@@ -280,7 +279,6 @@ const PUBLICATION_RETRY_WINDOW = Duration.minutes(9);
 const SAFE_HOST_STOP_REASONS: ReadonlySet<string> = new Set([
   ...CUSTOMER_DISCOVERY_REASONS.values(),
   OUTBOX_INVENTORY_FAILED,
-  DEAD_OUTBOX_BLOCKED,
   CUSTOMER_DISCOVERY_FAILED,
   'ONTOS_OWNER_SECRETS_JSON must be an owner record of string secrets',
   'Unable to verify the Core bootstrap catalog before owner migrations',
@@ -955,7 +953,35 @@ export const seedTenantThemes = Effect.gen(function* seedTenantThemes() {
   );
   return true;
 }).pipe(
-  Effect.catchCause(() => Console.error('[app-host] TENANT THEMES FAILED; publishing anyway').pipe(Effect.as(false))),
+  Effect.catchCause(() =>
+    Console.error('[app-host] TENANT THEMES FAILED; retrying in one minute').pipe(Effect.as(false)),
+  ),
+);
+
+/** Failed release gates stay fatal. Fixture retries belong to this serving host, not its successor. */
+export const serveWithFixtures = <A, E, R, F>(
+  serve: Effect.Effect<A, E, R>,
+  fixtures: Effect.Effect<void, never, F>,
+  superseded: Deferred.Deferred<true>,
+) => serve.pipe(Effect.tap(() => fixtures.pipe(Effect.raceFirst(Deferred.await(superseded)), Effect.forkChild)));
+
+/** Only idempotent demo fixtures belong here. Never retry a retired release's configuration. */
+const reconcileDemoFixtures = Effect.all(
+  [
+    bootstrapStageSymmyDemo.pipe(
+      timedBootStage('host.symmy-demo-bootstrap'),
+      Effect.as(true),
+      Effect.catchTag('AppHostError', () =>
+        Console.error('[app-host] stage Symmy demo bootstrap failed; retrying in one minute').pipe(Effect.as(false)),
+      ),
+      Effect.repeat({ schedule: Schedule.spaced('1 minute'), until: (succeeded) => succeeded }),
+    ),
+    seedTenantThemes.pipe(
+      timedBootStageJudged('host.tenant-themes', (seeded: boolean) => seeded),
+      Effect.repeat({ schedule: Schedule.spaced('1 minute'), until: (seeded) => seeded }),
+    ),
+  ],
+  { concurrency: 2, discard: true },
 );
 
 /**
@@ -2932,26 +2958,16 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
       return catalog.exists;
     });
     // The detailed reason includes delivery identifiers; expose the gate's classification and its summary (counts,
-    // Tenant ids, an error class). An unreadable inventory may be transient and fails the boot; dead deliveries wait
-    // for an operator, so the boot holds and checks again in place.
-    yield* withOutboxDeadStartupGate(
-      startupDeadOutboxInventory(
-        coreSchemaExists,
-        listDeadOutboxDeliveries(database.executor, { limit: 10 }),
-        demoCutover ? settleStartupDemoImports : undefined,
-      ),
-      Effect.void,
-    ).pipe(
-      Effect.tapError(({ inventoryUnavailable, summary }) =>
-        inventoryUnavailable ? Console.error(`[app-host] dead Outbox gate: ${summary}`) : Effect.void,
-      ),
-      Effect.mapError((problem) =>
-        problem.inventoryUnavailable
-          ? failure(OUTBOX_INVENTORY_FAILED)
-          : new AppHostBootRefused({ detail: problem.summary, reason: DEAD_OUTBOX_BLOCKED }),
-      ),
+    // Tenant ids, an error class). An unreadable inventory may be transient and fails the boot; dead deliveries remain quarantined.
+    const deadInventory = startupDeadOutboxInventory(
+      coreSchemaExists,
+      listDeadOutboxDeliveries(database.executor, { limit: 10 }),
+      demoCutover ? settleStartupDemoImports : undefined,
+    );
+    yield* withOutboxDeadStartupGate(deadInventory, Effect.void).pipe(
+      Effect.tapError(({ summary }) => Console.error(`[app-host] dead Outbox gate: ${summary}`)),
+      Effect.mapError(() => failure(OUTBOX_INVENTORY_FAILED)),
       timedBootStage('host.dead-outbox-gate'),
-      untilBootAccepted,
     );
     const releaseSnapshot = yield* observeBootOwners(
       units,
@@ -3023,20 +3039,12 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
         );
       }
     });
-    // Symmy needs registrations, not the human projection or Shell keys. Its system and external workload
-    // bindings are not platform-internal credential holders. Keep the fixture commands in dependency order,
-    // overlap them with access verification, and join all branches before the authority changes.
-    yield* Effect.all(
-      [
-        authorize,
-        bootstrapStageSymmyDemo.pipe(
-          timedBootStage('host.symmy-demo-bootstrap'),
-          Effect.catch(() => Console.error('[app-host] stage Symmy demo bootstrap failed; publishing anyway')),
-        ),
-        seedTenantThemes.pipe(timedBootStageJudged('host.tenant-themes', (seeded: boolean) => seeded)),
-      ],
-      { concurrency: 3, discard: true },
-    );
+    yield* authorize;
+    // The old host may have exhausted an import during migrations. Do not defer its audited
+    // settlement until after publication.
+    if (demoCutover) {
+      yield* deadInventory.pipe(Effect.mapError(() => failure(OUTBOX_INVENTORY_FAILED)));
+    }
     // A refusal before the drain started leaves the running release serving with nothing changed, so this boot tries
     // the same publication again in place, from a fresh observation, until the retiring release's work can drain.
     // Exiting instead re-ran the whole two-minute boot (migrator and access catalog check against the live
@@ -3083,8 +3091,11 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
     );
     // The old host needs this container in service DNS to relay. Do not delay readiness after the listener opens;
     // hostControlResponse still checks the committed, currently admitted snapshot on every probe.
-    yield* openPublicPort.pipe(timedBootStage('host.open-public-port'));
-    yield* Ref.set(ready, true);
+    yield* serveWithFixtures(
+      openPublicPort.pipe(timedBootStage('host.open-public-port'), Effect.andThen(Ref.set(ready, true))),
+      reconcileDemoFixtures,
+      drain.superseded,
+    );
     const servingAt = yield* Clock.monotonicTimeNanos;
     yield* Console.log(
       bootTimingLine('host.start-to-serving', Duration.toMillis(Duration.nanos(servingAt - hostStarted)), 'ok'),

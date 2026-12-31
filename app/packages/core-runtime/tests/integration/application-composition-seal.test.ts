@@ -318,7 +318,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('application compositi
       yield* adminDatabase
         .insert(outboxDeliveries)
         .values({ consumerModuleKey: 'seal.consumer', outboxMessageId: messageId, workerKey: 'seal.consumer.worker' });
-      for (const status of ['pending', 'processing', 'dead'] as const) {
+      for (const status of ['pending', 'processing'] as const) {
         yield* adminDatabase
           .update(outboxDeliveries)
           .set({ status })
@@ -576,7 +576,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('application compositi
         outboxMessageId: messageId,
         workerKey: 'seal.consumer.worker',
       });
-      for (const status of ['pending', 'processing', 'dead'] as const) {
+      for (const status of ['pending', 'processing'] as const) {
         yield* adminDatabase
           .update(outboxDeliveries)
           .set({ status })
