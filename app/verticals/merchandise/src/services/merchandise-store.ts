@@ -10,7 +10,7 @@ import type { ReadServiceFactory } from '@app/core-runtime';
 import { and, asc, desc, eq, exists, getColumns, inArray, isNotNull, isNull, notInArray, or, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
-import { Clock, Data, DateTime, Effect, Option, Predicate, Ref, Result, Schema, SchemaIssue } from 'effect';
+import { Clock, Data, DateTime, Effect, Equal, Option, Predicate, Ref, Result, Schema, SchemaIssue } from 'effect';
 import { MerchandiseLifecycleConflict } from '../../shared/actions/apply-command.ts';
 import { StoredOrderSchema } from '../../shared/apis/records.ts';
 import type { MerchandiseState, StoredOrder } from '../../shared/apis/records.ts';
@@ -327,6 +327,7 @@ export const productRowsOf = Effect.fn('MerchandiseStore.productRowsOf')(functio
   const rate = productRateOf(product, rates, held);
   const encoded = yield* encodeProduct(product);
   const { priceTiers: _tiers, variants: encodedVariants, ...document } = encoded;
+  const vatRate = rollbackVatRateOf(product, rates, held);
   const row: ProductRow = {
     ...scope,
     ...derivedColumns(product, stock, rates, held),
@@ -337,7 +338,7 @@ export const productRowsOf = Effect.fn('MerchandiseStore.productRowsOf')(functio
     categoryPathIds: [...(product.categoryPathIds ?? [])],
     createdAt: date(product.createdAt),
     currentPriceMinor: product.currentPriceMinor,
-    document: { ...document, vatRate: rollbackVatRateOf(product, rates, held) },
+    document: { ...document, vatRate },
     featuredPosition: product.featuredPosition === undefined ? null : Option.getOrNull(product.featuredPosition),
     hasPhoto: hasPhoto(product),
     id: product.id,
@@ -380,7 +381,9 @@ export const productRowsOf = Effect.fn('MerchandiseStore.productRowsOf')(functio
       tierRowsOf(scope, product.id, position, variant.priceTiers),
     ),
   ];
-  return { row, tiers, variants };
+  /** What of the document a new source stock changes. */
+  const stockDocument = { symmyStock: document.symmyStock, updatedAt: document.updatedAt, vatRate };
+  return { row, stockDocument, tiers, variants };
 });
 
 type StoredProduct = Pick<typeof products.$inferSelect, 'document' | 'grossPriceMinor' | 'id' | 'stockOnHand'>;
@@ -2044,6 +2047,24 @@ const changedEntities = <T extends { readonly id: string }>(before: readonly T[]
   return after.filter((entity) => previous.get(entity.id) !== entity);
 };
 
+/**
+ * Whether an import changed nothing of a stored product but the stock its source states. Its other fields, variants and
+ * price tiers then stay as they are stored. A variant without a stored row has none to keep its stock in: its product is
+ * rewritten whole, which gives it one.
+ */
+const onlySourceStockChanged = (before: Product | undefined, after: Product, stored: StockLevels | undefined) => {
+  if (before === undefined || stored === undefined || after.symmyStock === undefined) {
+    return false;
+  }
+  const { symmyStock: stockBefore, updatedAt: _before, ...restBefore } = before;
+  const { symmyStock: stockAfter, updatedAt: _after, ...restAfter } = after;
+  return (
+    stockBefore !== stockAfter &&
+    Equal.equals(restBefore, restAfter) &&
+    (after.variants ?? []).every(({ id }) => id === undefined || stored.variants.has(id))
+  );
+};
+
 /** A rewritten product takes every column of its new row; its key, place and generated text stay the database's. */
 const {
   id: _productId,
@@ -2087,8 +2108,17 @@ const stockChangesOf = Effect.fn('MerchandiseStore.stockChangesOf')(function* st
     stock.get(productId) ?? working.stock.get(productId) ?? emptyStock;
   const changedProducts = changedEntities(before.products, after.products);
   const changedIds = new Set(changedProducts.map((product) => product.id));
+  const storedProducts = new Map(before.products.map((product) => [product.id, product] as const));
+  /** The products an import only restocked: their stock is written into the rows they have. */
+  const restocked = new Set<string>(
+    changedProducts.flatMap((product) =>
+      onlySourceStockChanged(storedProducts.get(product.id), product, working.stock.get(product.id))
+        ? [product.id]
+        : [],
+    ),
+  );
   const stockOnly = after.products.filter((product) => !changedIds.has(product.id) && stock.has(product.id));
-  return { changedProducts, newMovements, stock, stockAfter, stockOnly };
+  return { changedProducts, newMovements, restocked, stock, stockAfter, stockOnly };
 });
 type StockChanges = Effect.Success<ReturnType<typeof stockChangesOf>>;
 
@@ -2158,10 +2188,47 @@ const persistRewrittenProducts = Effect.fn('MerchandiseStore.persistRewrittenPro
   },
 );
 
+/** The product rows of an import that only restocked them: their stock columns and the stock their document states. */
+const persistRestockedProducts = Effect.fn('MerchandiseStore.persistRestockedProducts')(function* persistRestocked(
+  db: MerchandiseDb,
+  scope: StoreScope,
+  restocked: readonly ProductRows[],
+) {
+  yield* writeBatches(restocked, 1000, (batch) => {
+    const rows = sql.join(
+      batch.map(
+        ({ row, stockDocument }) => sql`(${row.id}::text, ${row.availability}::text, ${row.grossPriceMinor}::bigint,
+          ${row.lowStock}::boolean, ${row.stockOnHand}::double precision, ${row.stockValueMinor}::bigint,
+          ${sql.param(row.updatedAt, products.updatedAt)}::timestamptz, ${sql.param(stockDocument, products.document)}::jsonb)`,
+      ),
+      sql`, `,
+    );
+    return query(
+      db
+        .update(products)
+        .set({
+          availability: sql`next.availability`,
+          document: sql`${products.document} || next.document`,
+          grossPriceMinor: sql`next.gross_price_minor`,
+          lowStock: sql`next.low_stock`,
+          stockOnHand: sql`next.stock_on_hand`,
+          stockValueMinor: sql`next.stock_value_minor`,
+          updatedAt: sql`next.updated_at`,
+        })
+        .from(
+          sql`(values ${rows}) as next(id, availability, gross_price_minor, low_stock, stock_on_hand, stock_value_minor,
+            updated_at, document)`,
+        )
+        .where(and(whereScope(products, scope), sql`${products.id} = next.id`)),
+      'Product stock could not be written',
+    );
+  });
+});
+
 const persistStockUpdates = Effect.fn('MerchandiseStore.persistStockUpdates')(function* persistStockColumns(
   db: MerchandiseDb,
   scope: StoreScope,
-  { stock: changes, stockAfter, stockOnly }: StockChanges,
+  { restocked, stock: changes, stockAfter, stockOnly }: StockChanges,
   rates: SellableVatRates,
   held: HeldRates,
 ) {
@@ -2172,11 +2239,11 @@ const persistStockUpdates = Effect.fn('MerchandiseStore.persistStockUpdates')(fu
         ${next.lowStock}::boolean, ${next.stockOnHand}::double precision, ${next.stockValueMinor}::bigint)`;
     }),
   );
-  const variantRows = stockOnly.flatMap((product) =>
-    [...(changes.get(product.id)?.touchedVariants ?? [])].map(
+  const variantRows = [...stockOnly.map(({ id }): string => id), ...restocked].flatMap((productId) =>
+    [...(changes.get(productId)?.touchedVariants ?? [])].map(
       (variantId) =>
-        sql`(${product.id}::text, ${variantId}::text,
-          ${stockAfter(product.id).variants.get(variantId) ?? 0}::double precision)`,
+        sql`(${productId}::text, ${variantId}::text,
+          ${stockAfter(productId).variants.get(variantId) ?? 0}::double precision)`,
     ),
   );
   yield* writeBatches(productRows, 1000, (batch) => {
@@ -2540,7 +2607,14 @@ export const persistChange = Effect.fn('MerchandiseStore.persistChange')(functio
   yield* writeBatches(movementRows, 2500, (batch) =>
     query(db.insert(stockMovements).values([...batch]), 'Stock movements could not be written'),
   );
-  yield* persistRewrittenProducts(db, scope, rewritten, before.products);
+  const isRestocked = ({ row }: ProductRows) => changes.restocked.has(row.id);
+  yield* persistRewrittenProducts(
+    db,
+    scope,
+    rewritten.filter((rows) => !isRestocked(rows)),
+    before.products,
+  );
+  yield* persistRestockedProducts(db, scope, rewritten.filter(isRestocked));
   yield* persistStockUpdates(db, scope, changes, rates, held);
   const changedOrders = yield* query(
     Effect.forEach(changedEntities(before.orders, after.orders), (order) => orderRowOf(scope, order), {

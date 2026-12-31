@@ -221,6 +221,164 @@ const stepOf = (text: string) => {
   const table = /"demo_merchandise"\."(?<table>\w+)"/u.exec(text)?.groups?.['table'] ?? 'other';
   return `${text.split(' ')[0]?.toLowerCase() ?? ''} ${table}`;
 };
+/** What one import of `input` writes over the stored `state`: its statements by step, and their parameters. */
+const rewrite = Effect.fn('WriteStatementsTest.rewrite')(function* rewrite(
+  state: MerchandiseState,
+  input: typeof MerchandiseCommandSchema.Encoded,
+  unstoredVariant?: string,
+) {
+  yield* Effect.promise(() => loadModule());
+  const written = new Map<string, unknown[]>();
+  const steps: string[] = [];
+  const db = yield* makeTestDatabase((text, params) =>
+    Effect.sync(() => {
+      parseSync(text);
+      const step = stepOf(text);
+      steps.push(step);
+      written.set(step, [...(written.get(step) ?? []), ...params]);
+      return [];
+    }),
+  );
+  const stock = new Map(
+    state.products.map(({ id }) => {
+      const { total, variants } = stockLevelsOf(state.movements, id);
+      return [id, { total, variants: new Map([...variants].filter(([variantId]) => variantId !== unstoredVariant)) }];
+    }),
+  );
+  const after = (yield* apply(state, input, 'restocked')).state;
+  yield* persistChange(db, scope, { revision: 7, state, stock }, after, now, TEST_RATES, {});
+  const catalogSteps = steps.filter((step) => /products|product_variants|price_tiers|stock_movements/u.test(step));
+  return { after, catalogSteps, written };
+});
+const tieredVariant = (index: number, stockOnHand: number, priceNetMinor = 10_000 + index) => ({
+  catalogVariantId: `variant-${String(index)}`,
+  priceNetMinor,
+  priceTiers: [{ minimumQuantity: 2, priceNetMinor: 9000 }],
+  sku: `ERP-V-${String(index)}`,
+  stockOnHand,
+});
+const tiered = (stockOf: (index: number) => number, priceOf?: (index: number) => number) => ({
+  ...source,
+  variants: Array.from({ length: SOURCE_UPSERT_GROUP_LIMIT.variants }, (_, index) =>
+    tieredVariant(index, stockOf(index), priceOf?.(index)),
+  ),
+});
+const observed = (observedAt: string) => ({
+  ...source,
+  variants: [0, 1].map((index) => ({ ...tieredVariant(index, 7), stockObservations: { main: observedAt } })),
+});
+const inStock = () => 7;
+const moreStock = () => 909;
+const RESTOCKED = ['insert stock_movements', 'update products', 'update product_variants'];
+const REWRITTEN = [
+  'insert stock_movements',
+  'delete price_tiers',
+  'delete product_variants',
+  'insert products',
+  'insert product_variants',
+  'insert price_tiers',
+];
+
+it.live('an import of nothing but stock writes only the stock of the variants it changed', () =>
+  Effect.gen(function* sourceStockOnly() {
+    const { state } = yield* apply(empty, tiered(inStock), 'first');
+    const restocked = tiered((index) => (index < 2 ? 9 : 7));
+    const { after, catalogSteps, written } = yield* rewrite(state, restocked);
+    expect(catalogSteps).toEqual(RESTOCKED);
+    // Each changed variant with its own balance, and no other one.
+    expect(
+      written.get('update product_variants')?.filter((value) => String(value).startsWith('symmy-variant')),
+    ).toEqual(['symmy-variant-0', 'symmy-variant-1']);
+    expect(written.get('update product_variants')?.filter((value) => value === 9)).toHaveLength(2);
+    expect(written.get('insert stock_movements')?.filter((value) => /^restocked:\d+$/u.test(String(value)))).toEqual([
+      'restocked:0',
+      'restocked:1',
+    ]);
+    const [product] = after.products;
+    assert.ok(product);
+    const { row } = yield* productRowsOf(scope, product, stockLevelsOf(after.movements, product.id), TEST_RATES, {});
+    // The document keeps all it has and takes what the import stated.
+    const patch = written.get('update products')?.find((value) => String(value).includes('symmyStock'));
+    const document = JSON.parse(String(patch));
+    expect(Object.keys(document).toSorted()).toEqual(['symmyStock', 'updatedAt', 'vatRate']);
+    expect(row.document).toMatchObject(document);
+    expect(written.get('update products')).toEqual(
+      expect.arrayContaining([product.id, row.availability, row.stockOnHand, row.stockValueMinor]),
+    );
+    expect((yield* apply(after, restocked, 'replayed')).state).toBe(after);
+  }),
+);
+
+it.live('an import that only confirms the stock at a later time touches no variant', () =>
+  Effect.gen(function* confirmedStock() {
+    const { state } = yield* apply(empty, observed('2026-11-20T08:00:00Z'), 'first');
+    const { catalogSteps } = yield* rewrite(state, observed('2026-11-20T09:00:00Z'));
+    expect(catalogSteps).toEqual(['update products']);
+  }),
+);
+
+it.live('an import of stock with any other change rewrites the product whole', () =>
+  Effect.gen(function* mixedChange() {
+    const { state } = yield* apply(empty, tiered(inStock), 'first');
+    const restocked = tiered(moreStock);
+    for (const input of [
+      tiered(moreStock, (index) => (index === 0 ? 20_000 : 10_000 + index)),
+      { ...restocked, name: 'Jiný šroub' },
+      {
+        ...restocked,
+        variants: restocked.variants.map((variant) => ({
+          ...variant,
+          priceTiers: [{ minimumQuantity: 5, priceNetMinor: 8000 }],
+        })),
+      },
+    ]) {
+      const { catalogSteps, written } = yield* rewrite(state, input);
+      expect(catalogSteps).toEqual(REWRITTEN);
+      expect(written.get('insert product_variants')?.filter((value) => value === 909)).toHaveLength(
+        SOURCE_UPSERT_GROUP_LIMIT.variants,
+      );
+    }
+    // A variant kept in its product's document has no row to take the stock: the rewrite gives it one.
+    expect((yield* rewrite(state, restocked, 'symmy-variant-1')).catalogSteps).toEqual(REWRITTEN);
+  }),
+);
+
+it.live('a featured product takes new stock like any other', () =>
+  Effect.gen(function* featuredProduct() {
+    const { state } = yield* apply(empty, tiered(inStock), 'first');
+    const featured = {
+      ...state,
+      products: state.products.map((product) => ({ ...product, featuredPosition: Option.some(2) })),
+    };
+    expect((yield* rewrite(featured, tiered(moreStock))).catalogSteps).toEqual(RESTOCKED);
+  }),
+);
+
+it.live('one import can restock a product and rewrite another', () =>
+  Effect.gen(function* restockedBesideRepriced() {
+    let state = empty;
+    for (const code of ['A', 'B']) {
+      ({ state } = yield* apply(state, erpProduct(code), code));
+    }
+    const restocked = {
+      ...erpProduct('A'),
+      variants: erpProduct('A').variants.map((variant) => ({ ...variant, stockOnHand: 9 })),
+    };
+    const repriced = {
+      ...erpProduct('B'),
+      variants: erpProduct('B').variants.map((variant) => ({ ...variant, priceNetMinor: 20_000 })),
+    };
+    const { state: next } = yield* apply(state, restocked, 'restocked');
+    const after = (yield* apply(next, repriced, 'repriced')).state;
+    const stock = new Map(state.products.map(({ id }) => [id, stockLevelsOf(state.movements, id)] as const));
+    const { db, statements } = yield* recording();
+    yield* persistChange(db, scope, { revision: 7, state, stock }, after, now, TEST_RATES, {});
+    const steps = statements.map(stepOf);
+    expect(steps.filter((step) => step === 'insert products')).toHaveLength(1);
+    expect(steps.filter((step) => step === 'update products')).toHaveLength(1);
+  }),
+);
+
 const writes = (steps: readonly string[]) => steps.filter((step) => !step.startsWith('select '));
 const unused = () => Effect.die('A source import records nothing of its own');
 /** A source import of the company that stores `stored`, with or without the plan its Action makes before the lock. */

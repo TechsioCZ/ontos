@@ -3,7 +3,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { PrincipalRefSchema } from '@app/core-runtime/permissions/principal-ref';
-import { asc } from 'drizzle-orm';
+import { and, asc, eq, sql } from 'drizzle-orm';
 import { Array as Arr, DateTime, Effect, Exit, Match, Order, Predicate, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
@@ -43,6 +43,7 @@ import {
   loadHead,
   loadWorkingSet,
   persistChange,
+  productRowsOf,
   readSnapshot,
   replaceSnapshot,
   whereScope,
@@ -990,6 +991,91 @@ const tieredInput = {
       : product,
   ),
 };
+
+/** An ERP product of two tiered variants: the stock of the first one and its price. */
+const restockable = (stockOnHand: number, observedAt: string, priceNetMinor = 1000) => ({
+  ...stockReport('R', 'R'),
+  variants: ['A', 'B'].map((code) => ({
+    catalogVariantId: `variant-${code}`,
+    priceNetMinor: code === 'A' ? priceNetMinor : 1000,
+    priceTiers: [{ minimumQuantity: 10, priceNetMinor: 900 }],
+    sku: `R-${code}`,
+    stockObservations: { main: observedAt },
+    stockOnHand: code === 'A' ? stockOnHand : 3,
+  })),
+});
+
+it.live(
+  'an import of nothing but stock keeps every other column, variant row and tier; one with a price does not',
+  () =>
+    withMerchandise(decodeState(richInput), (fixture) =>
+      Effect.gen(function* restockedRows() {
+        const { db, scope } = fixture;
+        const id = 'symmy-catalog-R';
+        const created = yield* runCommand(fixture, restockable(3, '2026-10-21T01:00:00Z'));
+        expect(created.change.sourceUpsert).toMatchObject({ outcome: 'CREATED', productId: id });
+        /** The transactions that wrote the product's variants and tiers last. */
+        const writers = Effect.gen(function* rowWriters() {
+          const variants = yield* db
+            .select({ writer: sql<string>`xmin::text` })
+            .from(productVariants)
+            .where(and(whereScope(productVariants, scope), eq(productVariants.productId, id)))
+            .orderBy(asc(productVariants.position));
+          const tiers = yield* db
+            .select({ writer: sql<string>`xmin::text` })
+            .from(priceTiers)
+            .where(and(whereScope(priceTiers, scope), eq(priceTiers.productId, id)))
+            .orderBy(asc(priceTiers.variantPosition), asc(priceTiers.position));
+          return { tiers, variants };
+        });
+        const before = yield* rowsOf(fixture);
+        const writtenBefore = yield* writers;
+        const restocked = yield* runCommand(fixture, restockable(5, '2026-10-21T02:00:00Z'), 'restocked');
+        const after = yield* rowsOf(fixture);
+        const writtenAfter = yield* writers;
+
+        expect(writtenBefore.tiers.length).toBeGreaterThanOrEqual(2);
+        expect(after.tiers).toEqual(before.tiers);
+        expect(writtenAfter.tiers).toEqual(writtenBefore.tiers);
+        expect(after.variants).toEqual(
+          before.variants.map((row) => (row.variantId === 'symmy-variant-A' ? { ...row, stockOnHand: 5 } : row)),
+        );
+        expect(writtenAfter.variants[0]).not.toEqual(writtenBefore.variants[0]);
+        expect(writtenAfter.variants[1]).toEqual(writtenBefore.variants[1]);
+        expect(after.movements.slice(before.movements.length)).toMatchObject([
+          { delta: 2, id: 'restocked:0', productId: id, variantId: 'symmy-variant-A' },
+        ]);
+        // The row is the one a whole rewrite would have written, with its place in the catalog.
+        const product = yield* requiredFixtureValue(restocked.change.state.products.find((each) => each.id === id));
+        const levels = new Map([
+          ['symmy-variant-A', 5],
+          ['symmy-variant-B', 3],
+        ]);
+        const { row } = yield* productRowsOf(scope, product, { total: 8, variants: levels }, TEST_RATES, {});
+        expect(productRow(after, id)).toMatchObject({ ...row, ordinal: productRow(before, id)?.ordinal });
+        expect(after.products.filter((each) => each.id !== id)).toEqual(
+          before.products.filter((each) => each.id !== id),
+        );
+
+        // The same report again, and one read earlier, write nothing.
+        yield* runCommand(fixture, restockable(5, '2026-10-21T02:00:00Z'));
+        yield* runCommand(fixture, restockable(9, '2026-10-21T01:30:00Z'));
+        expect(yield* rowsOf(fixture)).toEqual(after);
+
+        yield* runCommand(fixture, restockable(6, '2026-10-21T03:00:00Z', 2000));
+        const repriced = yield* rowsOf(fixture);
+        expect(repriced.variants.find(({ variantId }) => variantId === 'symmy-variant-A')).toMatchObject({
+          priceMinor: 2000,
+          stockOnHand: 6,
+        });
+        expect(repriced.variants.find(({ variantId }) => variantId === 'symmy-variant-B')).toEqual(
+          after.variants.find(({ variantId }) => variantId === 'symmy-variant-B'),
+        );
+        expect((yield* writers).variants[1]).not.toEqual(writtenAfter.variants[1]);
+        expect(productRow(repriced, id)?.stockOnHand).toBe(9);
+      }),
+    ),
+);
 
 it.live('ChangePrice rewrites only the repriced product with its tiers, keeping its stock and catalog position', () =>
   withMerchandise(decodeState(tieredInput), (fixture) =>
