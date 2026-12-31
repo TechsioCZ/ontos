@@ -379,7 +379,7 @@ const reviewedCoreDatabaseGuardDependencies = new Map([
  * the exact reviewed source too. Unlike the guard modules its own code is still proved like any other Core module.
  */
 const reviewedCorePoolConfigurationModule = poolConfigurationModule;
-const reviewedCorePoolConfigurationDigest = 'c02f96bd1a2c63db2f77e89e11e41431e88cd667c3f6d855e403157170351d3b';
+const reviewedCorePoolConfigurationDigest = '51f8dbc1e1c5cb92e2d1505e64e55aeaad9cd70d4adfdb9263f95bef977e47af';
 const reviewedCoreDatabaseModules = new Map([
   ...reviewedCoreDatabaseGuardModules,
   [reviewedCorePoolConfigurationModule, reviewedCorePoolConfigurationDigest],
