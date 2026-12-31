@@ -21,6 +21,7 @@ import { FetchHttpClient } from 'effect/http';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 
 import { makeInventoryApiRuntime } from '../../api/index.ts';
+import { StockItemSavepoints } from '../../src/services/stock-item-savepoints.service.ts';
 import { EndExternalStockCorrelationPayloadSchema } from '../../shared/actions/end-external-stock-correlation.ts';
 import { EstablishExternalStockCorrelationPayloadSchema } from '../../shared/actions/establish-external-stock-correlation.ts';
 import { ImportSourceAssertionPayloadSchema } from '../../shared/actions/import-source-assertion.ts';
@@ -222,6 +223,7 @@ const makeRegisteredInventory = Effect.fn('InventoryRequestHeadersTest.make')(fu
     Layer.mergeAll(
       actions.layer,
       Layer.succeedContext(ownerApprovals),
+      Layer.succeed(StockItemSavepoints, { attemptEach: () => Effect.die('Unexpected bulk item') }),
       Layer.succeed(ActiveApplicationCompositionSource, { load: Effect.succeed(compositionDocument) }),
       ConfigProvider.layer(
         ConfigProvider.fromUnknown({

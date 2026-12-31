@@ -10,6 +10,7 @@ import { expect, it } from 'effect-rstest';
 
 import { ProvisionSourceStockItemActionInvalidProblemSchema } from '../../shared/apis/provision-source-stock-item-action.ts';
 import { makeInventoryApiRuntime } from '../../api/index.ts';
+import { StockItemSavepoints } from '../../src/services/stock-item-savepoints.service.ts';
 
 const unused = () => Effect.die('An invalid request must not invoke an owner service');
 
@@ -24,6 +25,7 @@ it.effect('assembles every declared Inventory HTTP group before serving readines
           runAction: unused,
         }),
         Layer.succeed(OwnerActionApprovals, { approve: unused, inspect: unused }),
+        Layer.succeed(StockItemSavepoints, { attemptEach: unused }),
       ),
       Layer.succeed(GatewayAssertionRedemptionService, { consume: unused }),
     );

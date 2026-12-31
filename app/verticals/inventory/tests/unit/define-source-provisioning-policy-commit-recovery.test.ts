@@ -23,6 +23,7 @@ import { expect, it } from 'effect-rstest';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 
 import { makeInventoryApiRuntime } from '../../api/index.ts';
+import { StockItemSavepoints } from '../../src/services/stock-item-savepoints.service.ts';
 import {
   DefineSourceProvisioningPolicyActionApi,
   SourceProvisioningPolicyCommitOpenSchema,
@@ -133,6 +134,7 @@ const checkCommitRecovery = () =>
           approve: () => Effect.die('Commit resolution must not approve an Action'),
           inspect: () => Effect.die('Commit resolution must not inspect an approval'),
         }),
+        Layer.succeed(StockItemSavepoints, { attemptEach: () => Effect.die('Commit resolution must not run an item') }),
         Layer.succeed(ActiveApplicationCompositionSource, { load: Effect.succeed(compositionDocument) }),
         ConfigProvider.layer(
           ConfigProvider.fromUnknown({

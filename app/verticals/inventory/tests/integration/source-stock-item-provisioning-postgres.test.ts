@@ -11,10 +11,13 @@ import { InventorySourceAssertionProposalSchema } from '../../shared/domain/inve
 import { generateKeyPairSync, sign } from 'node:crypto';
 
 import {
+  ActionAuthorizationPreflightDatabaseLive,
+  defineDatabaseIdentityEnrollment,
   findPostgresFailure,
   GatewayAssertionRedemptionService,
   GatewayAssertionReplayError,
   makeActiveApplicationCompositionService,
+  makeDatabaseIdentityEnrollmentLive,
 } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeActiveApplicationCompositionLayer } from '@app/core-runtime/modules/active-application-composition';
@@ -48,6 +51,7 @@ import { ActionPrincipalVerifierLive } from '../../api/auth/action-principal.ts'
 import { createStockLocationActionApiLive } from '../../api/create-stock-location-action-server.ts';
 import { defineSourceProvisioningPolicyActionApiLive } from '../../api/define-source-provisioning-policy-action-server.ts';
 import { provisionSourceStockItemActionApiLive } from '../../api/provision-source-stock-item-action-server.ts';
+import { provisionSourceStockItemsBulkActionApiLive } from '../../api/provision-source-stock-items-bulk-action-server.ts';
 import { selectInventoryBackendActionApiLive } from '../../api/select-inventory-backend-action-server.ts';
 import { sourceStockItemProvisioningReceiptReadApiLive } from '../../api/source-stock-item-provisioning-receipt-read-server.ts';
 import { sourceStockPositionResolutionReadApiLive } from '../../api/source-stock-position-resolution-read-server.ts';
@@ -60,6 +64,10 @@ import {
   DefineSourceProvisioningPolicyResultSchema,
 } from '../../shared/actions/define-source-provisioning-policy.ts';
 import { ProvisionSourceStockItemResultSchema } from '../../shared/actions/provision-source-stock-item.ts';
+import {
+  ProvisionSourceStockItemsBulkPayloadSchema,
+  ProvisionSourceStockItemsBulkResultSchema,
+} from '../../shared/actions/provision-source-stock-items-bulk.ts';
 import { SelectInventoryBackendPayloadSchema } from '../../shared/actions/select-inventory-backend.ts';
 import { inventoryApi } from '../../shared/api.ts';
 import {
@@ -78,6 +86,7 @@ import {
   SourceStockPositionResolutionResponseSchema,
 } from '../../shared/apis/source-stock-position-resolution.ts';
 import { ExternalStockKeySchema } from '../../shared/domain/external-stock-correlation.ts';
+import { StockItemSavepointsLive } from '../../src/services/stock-item-savepoints.service.ts';
 import { ExternalStockCorrelationLifecycle } from '../../src/services/external-stock-correlation-lifecycle.service.ts';
 import { SourceStockItemProvisioningReceiptResponseSchema } from '../../shared/apis/source-stock-item-provisioning-receipt.ts';
 import {
@@ -93,10 +102,12 @@ import {
   provisionSourceStockItemAction,
   sourceProvisioningPorts,
 } from '../../src/actions/provision-source-stock-item.action.ts';
+import { provisionSourceStockItemsBulkAction } from '../../src/actions/provision-source-stock-items-bulk.action.ts';
 import { selectInventoryBackendAction } from '../../src/actions/select-inventory-backend.action.ts';
 import { executeCreateStockLocationWithAuthorization } from '../../src/api/create-stock-location-action-client.ts';
 import { executeDefineSourceProvisioningPolicyWithAuthorization } from '../../src/api/define-source-provisioning-policy-action-client.ts';
 import { executeProvisionSourceStockItemWithAuthorization } from '../../src/api/provision-source-stock-item-action-client.ts';
+import { executeProvisionSourceStockItemsBulkWithAuthorization } from '../../src/api/provision-source-stock-items-bulk-action-client.ts';
 import { executeSelectInventoryBackendWithAuthorization } from '../../src/api/select-inventory-backend-action-client.ts';
 import { executeSourceStockItemProvisioningReceiptWithAuthorization } from '../../src/api/source-stock-item-provisioning-receipt-client.ts';
 import { executeSourceStockPositionResolutionWithAuthorization } from '../../src/api/source-stock-position-resolution-client.ts';
@@ -144,6 +155,7 @@ const sourceStockItemProvisioningScenario = Effect.gen(function* sourceStockItem
         createStockLocationAction.descriptor.actionKey,
         defineSourceProvisioningPolicyAction.descriptor.actionKey,
         provisionSourceStockItemAction.descriptor.actionKey,
+        provisionSourceStockItemsBulkAction.descriptor.actionKey,
       ],
       adminConnectionString: Redacted.make(connections.admin.connectionString),
       allowedAudiences: ['inventory'],
@@ -158,7 +170,12 @@ const sourceStockItemProvisioningScenario = Effect.gen(function* sourceStockItem
     (value) => value.close().pipe(Effect.orDie),
   );
   const ownerRuntime = yield* Layer.build(
-    fixture.layer.pipe(Layer.provide(importSourceAssertionOwnerAuthorizationOverlayLive)),
+    // The production composition: the savepoints run on the database the Action runtime holds its transaction on.
+    StockItemSavepointsLive.pipe(
+      Layer.provide(ActionAuthorizationPreflightDatabaseLive),
+      Layer.provide(makeDatabaseIdentityEnrollmentLive(defineDatabaseIdentityEnrollment([]))),
+      Layer.provideMerge(fixture.layer.pipe(Layer.provide(importSourceAssertionOwnerAuthorizationOverlayLive))),
+    ),
   );
   const { tenantId } = fixture;
 
@@ -209,6 +226,7 @@ const sourceStockItemProvisioningScenario = Effect.gen(function* sourceStockItem
     .add(inventoryApi.groups.createStockLocationAction)
     .add(inventoryApi.groups.defineSourceProvisioningPolicyAction)
     .add(inventoryApi.groups.provisionSourceStockItemAction)
+    .add(inventoryApi.groups.provisionSourceStockItemsBulkAction)
     .add(inventoryApi.groups.sourceStockItemProvisioningReceipt)
     .add(inventoryApi.groups.sourceStockPositionResolution);
   const handlers = Layer.mergeAll(
@@ -216,6 +234,7 @@ const sourceStockItemProvisioningScenario = Effect.gen(function* sourceStockItem
     createStockLocationActionApiLive,
     defineSourceProvisioningPolicyActionApiLive,
     provisionSourceStockItemActionApiLive,
+    provisionSourceStockItemsBulkActionApiLive,
     sourceStockItemProvisioningReceiptReadApiLive,
     sourceStockPositionResolutionReadApiLive,
   ).pipe(
@@ -674,6 +693,61 @@ const sourceStockItemProvisioningScenario = Effect.gen(function* sourceStockItem
   expect(yield* observe()).toEqual(baseline);
   const committedRetry = yield* provision(newSku, retryKey);
   expect(committedRetry.stockItem.disposition).toBe('ESTABLISHED');
+
+  // One bulk call: the refused item had written its Item and Positions, and takes neither neighbour with it.
+  const beforeBulk = yield* observe();
+  const newVariant = Effect.fn('SourceProvisioningTest.newVariant')(function* newVariant(itemKey: string) {
+    const variantId = yield* nextId;
+    return {
+      itemKey: `effect:${itemKey}`,
+      payload: {
+        ...newSku,
+        catalogSelection: {
+          ...newSku.catalogSelection,
+          variantRef: { ...newSku.catalogSelection.variantRef, resourceId: variantId },
+        },
+        exactSelectionMeaning: { id: `catalog-variant:${variantId}`, kind: 'PRODUCT_VARIANT' },
+        itemKey,
+      },
+    };
+  });
+  const bulkInput = yield* Schema.decodeUnknownEffect(ProvisionSourceStockItemsBulkPayloadSchema)({
+    items: [
+      yield* newVariant('SKU-BULK-1'),
+      { itemKey: 'effect:conflict', payload: conflictingMeaning },
+      yield* newVariant('SKU-BULK-2'),
+    ],
+  });
+  const bulkKey = yield* nextId;
+  const provisionBulk = Effect.fn('SourceProvisioningTest.provisionBulk')(function* provisionBulk() {
+    return yield* run(
+      requireExecutionResult(
+        ProvisionSourceStockItemsBulkResultSchema,
+        executeProvisionSourceStockItemsBulkWithAuthorization(bulkInput, yield* authorization(), yield* nextId, {
+          ...(yield* options()),
+          idempotencyKey: bulkKey,
+        }),
+      ),
+    );
+  });
+  const bulk = yield* provisionBulk();
+  expect(bulk.items.map(({ itemKey, outcome }) => [itemKey, outcome])).toEqual([
+    ['effect:SKU-BULK-1', 'COMPLETED'],
+    ['effect:conflict', 'REFUSED'],
+    ['effect:SKU-BULK-2', 'COMPLETED'],
+  ]);
+  expect(bulk.items[1]).toMatchObject({
+    refusal: { conflictRef: first.itemCorrelation.ref, reason: 'ITEM_CORRELATION_CONFLICT' },
+  });
+  const afterBulk = yield* observe();
+  expect(afterBulk.items).toHaveLength(beforeBulk.items.length + 2);
+  expect(afterBulk.bindings).toHaveLength(beforeBulk.bindings.length + 2);
+  expect(afterBulk.correlations).toHaveLength(beforeBulk.correlations.length + 2);
+  expect(afterBulk.positions).toHaveLength(beforeBulk.positions.length + 2 * locations.length);
+  expect(afterBulk.receipts).toHaveLength(beforeBulk.receipts.length + 2);
+  // A caller that lost the reply asks again with its key and learns the same end of every item, without a write.
+  expect(yield* provisionBulk()).toEqual(bulk);
+  expect(yield* observe()).toEqual(afterBulk);
 
   const beforeDivergentRace = yield* observe();
   const otherMeaning = yield* Schema.decodeUnknownEffect(ProvisionSourceStockItemPayloadSchema)({

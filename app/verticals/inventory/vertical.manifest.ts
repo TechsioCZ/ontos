@@ -73,7 +73,9 @@ import { InventorySourceImportReceiptApi } from './shared/apis/inventory-source-
 import { inventorySourceImportReceiptRead } from './src/api/inventory-source-import-receipt.read.ts';
 import { inventoryStaffSearchRegistrations } from './src/staff-search.registrations.ts';
 import { provisionSourceStockItemAction } from './src/actions/provision-source-stock-item.action.ts';
+import { provisionSourceStockItemsBulkAction } from './src/actions/provision-source-stock-items-bulk.action.ts';
 import { ProvisionSourceStockItemActionApi } from './shared/apis/provision-source-stock-item-action.ts';
+import { ProvisionSourceStockItemsBulkActionApi } from './shared/apis/provision-source-stock-items-bulk-action.ts';
 import { recordOpeningCountAction } from './src/actions/record-opening-count.action.ts';
 import { recoverInventoryEffectAction } from './src/actions/recover-inventory-effect.action.ts';
 import { registerStockItemAction } from './src/actions/register-stock-item.action.ts';
@@ -188,6 +190,7 @@ export const inventoryManifest: OntosModuleManifestInput = defineOntosModuleMani
       grantStaffStockSourceAuthorityAction,
       importSourceAssertionAction,
       provisionSourceStockItemAction,
+      provisionSourceStockItemsBulkAction,
       recordOpeningCountAction,
       recoverInventoryEffectAction,
       registerStockItemAction,
@@ -214,6 +217,7 @@ export const inventoryManifest: OntosModuleManifestInput = defineOntosModuleMani
       'inventory-source-import-receipt': InventorySourceImportReceiptApi,
       'owner-action-approvals': OwnerActionApprovalApi,
       'provision-source-stock-item-action': ProvisionSourceStockItemActionApi,
+      'provision-source-stock-items-bulk-action': ProvisionSourceStockItemsBulkActionApi,
       'reservation-confirmation-verification': ReservationConfirmationVerificationApi,
       'source-stock-item-provisioning-receipt': SourceStockItemProvisioningReceiptApi,
       'source-stock-position-resolution': SourceStockPositionResolutionApi,
@@ -286,6 +290,11 @@ export const inventoryManifest: OntosModuleManifestInput = defineOntosModuleMani
         apiKey: 'provision-source-stock-item-action',
         operationKey: 'provisionSourceStockItemAction.execute',
         registration: provisionSourceStockItemAction,
+      },
+      {
+        apiKey: 'provision-source-stock-items-bulk-action',
+        operationKey: 'provisionSourceStockItemsBulkAction.execute',
+        registration: provisionSourceStockItemsBulkAction,
       },
       {
         apiKey: 'source-stock-item-provisioning-receipt',

@@ -17500,6 +17500,35 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.inventory.source-stock-item.provision-bulk",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "source-evidence",
+              "level": "manage"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.inventory.provision-source-stock-items-bulk",
+            "moduleKey": "commerce.inventory",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.inventory.source-stock-position-resolution.read",
             "kind": "read",
             "modes": [

@@ -13,12 +13,15 @@ import { inventoryRegistration } from '../vertical.registration.ts';
 import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import { stockLocationStaffIndexUnit } from '../src/search/stock-location.staff-index.ts';
 import { InventoryStaffFirstBuildLive } from '../src/services/inventory-staff-index.service.ts';
+import { StockItemSavepointsLive } from '../src/services/stock-item-savepoints.service.ts';
+import type { StockItemSavepoints } from '../src/services/stock-item-savepoints.service.ts';
 import { inventoryStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
 import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import {
   defineDatabaseIdentityEnrollment,
   makeDatabaseIdentityEnrollmentLive,
+  ActionAuthorizationPreflightDatabaseLive,
   makeActionRuntimeLive,
   ContextAccessLive,
   CoreDatabasePool,
@@ -92,6 +95,7 @@ import { inventoryReservationDetailReadApiLive } from './inventory-reservation-d
 import { inventorySourceConflictDetailReadApiLive } from './inventory-source-conflict-detail-read-server.ts';
 import { inventorySourceImportReceiptReadApiLive } from './inventory-source-import-receipt-read-server.ts';
 import { provisionSourceStockItemActionApiLive } from './provision-source-stock-item-action-server.ts';
+import { provisionSourceStockItemsBulkActionApiLive } from './provision-source-stock-items-bulk-action-server.ts';
 import { recordOpeningCountActionApiLive } from './record-opening-count-action-server.ts';
 import { recoverInventoryEffectActionApiLive } from './recover-inventory-effect-action-server.ts';
 import { registerStockItemActionApiLive } from './register-stock-item-action-server.ts';
@@ -233,6 +237,15 @@ const inventoryActionRuntimeLive = makeActionRuntimeLive(ultramodernDeliveryUnit
   Layer.provide(nodeCryptoLayer),
 );
 
+/** The savepoints of a bulk Action's ERP items, on the Core pool its Action runtime holds the transaction on. */
+const stockItemSavepointsLive = StockItemSavepointsLive.pipe(
+  Layer.provide(ActionAuthorizationPreflightDatabaseLive),
+  Layer.provide(corePersistenceLive),
+  Layer.provide(databaseIdentitiesLive),
+  Layer.provide(DatabaseConfigLive),
+);
+const productionActionRuntimeLive = inventoryActionRuntimeLive.pipe(Layer.provideMerge(stockItemSavepointsLive));
+
 const productionGatewayAssertionRedemptionLive = GovernedGatewayAssertionRedemptionLive.pipe(
   Layer.provide(
     GatewayAssertionRedemptionDatabaseLive.pipe(Layer.provide(PgClient.layerFrom(gatewayAssertionRedemptionPgClient))),
@@ -257,7 +270,10 @@ const inventoryStaffFirstBuildLive = InventoryStaffFirstBuildLive.pipe(
 
 type InventoryApiRuntimeArguments = readonly [
   readRuntime: Layer.Layer<ReadRuntime, Layer.Error<typeof inventoryReadRuntimeLive>>,
-  actionRuntime: Layer.Layer<ActionRuntime | OwnerActionApprovals, Layer.Error<typeof inventoryActionRuntimeLive>>,
+  actionRuntime: Layer.Layer<
+    ActionRuntime | OwnerActionApprovals | StockItemSavepoints,
+    Layer.Error<typeof productionActionRuntimeLive>
+  >,
   gatewayAssertionRedemption: Layer.Layer<
     GatewayAssertionRedemptionService,
     Layer.Error<typeof productionGatewayAssertionRedemptionLive>
@@ -317,6 +333,7 @@ export const makeInventoryApiRuntime = (
     inventorySourceConflictDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     inventorySourceImportReceiptReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     provisionSourceStockItemActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    provisionSourceStockItemsBulkActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     recordOpeningCountActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     recoverInventoryEffectActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     registerStockItemActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
@@ -364,7 +381,7 @@ export const makeInventoryApiRuntime = (
 const apiRuntime: EffectBffDefinition<typeof inventoryApi> & EffectBffRuntime<typeof inventoryApi> =
   makeInventoryApiRuntime(
     inventoryReadRuntimeLive,
-    inventoryActionRuntimeLive,
+    productionActionRuntimeLive,
     productionGatewayAssertionRedemptionLive,
     inventoryStaffFirstBuildLive,
   );

@@ -32,6 +32,7 @@ import {
 import type {
   ProvisionSourceStockItemPayload,
   SourceProvisioningPolicy,
+  SourceStockItemProvisioning,
 } from '../../shared/domain/source-provisioning.ts';
 import {
   ProvisionSourceStockItemPayloadSchema,
@@ -67,29 +68,51 @@ export const ProvisionSourceStockItemAuditEvidenceSchema = Schema.Struct({
   provisioning: SourceStockItemProvisioningSchema,
 });
 
-export const handleProvisionSourceStockItem = Effect.fn('ProvisionSourceStockItemAction.handle')(function* handle(
-  payload: ProvisionSourceStockItemPayload,
-  context: ActionHandlerContext<typeof domainEvents, SourceStockItemProvisioningPorts>,
+/** One ERP item of the trusted Tenant, whether it was asked for alone or in a bulk call. */
+export const provisionTenantStockItem = Effect.fn('ProvisionSourceStockItemAction.provision')(function* provision(
+  ports: SourceStockItemProvisioningPorts,
+  request: {
+    readonly actionInvocationId: string;
+    readonly payload: ProvisionSourceStockItemPayload;
+    readonly tenantId: string;
+  },
 ) {
-  if (payload.policyRef.tenantId !== context.scope.tenantId) {
+  const { payload, tenantId } = request;
+  if (payload.policyRef.tenantId !== tenantId) {
     return yield* new SourceStockItemProvisioningRejected({
       code: 'source_stock_item_provisioning_rejected',
       reason: 'TENANT_SCOPE_MISMATCH',
     });
   }
   const actionInvocationId = yield* Schema.decodeEffect(SourceStockItemProvisioningInvocationIdSchema)(
-    context.actionInvocationId,
+    request.actionInvocationId,
   ).pipe(Effect.orDie);
-  const provisioning = yield* provisionSourceStockItem(context.services, { actionInvocationId, input: payload });
-  yield* context.recordDataAccess({
-    accessKind: 'read',
-    queryHash: `source-stock-item:provision:${payload.policyRef.resourceId}:${payload.itemKey}`,
-    resultCount: provisioning.positions.length,
-    servingModuleKey: MODULE_KEY,
-    targetModuleKey: MODULE_KEY,
-    targetResourceId: provisioning.stockItem.ref.resourceId,
-    targetResourceType: provisioning.stockItem.ref.resourceType,
+  return yield* provisionSourceStockItem(ports, { actionInvocationId, input: payload });
+});
+
+export const provisioningDataAccess = (
+  payload: ProvisionSourceStockItemPayload,
+  { positions, stockItem }: SourceStockItemProvisioning,
+) => ({
+  accessKind: 'read' as const,
+  queryHash: `source-stock-item:provision:${payload.policyRef.resourceId}:${payload.itemKey}`,
+  resultCount: positions.length,
+  servingModuleKey: MODULE_KEY,
+  targetModuleKey: MODULE_KEY,
+  targetResourceId: stockItem.ref.resourceId,
+  targetResourceType: stockItem.ref.resourceType,
+});
+
+export const handleProvisionSourceStockItem = Effect.fn('ProvisionSourceStockItemAction.handle')(function* handle(
+  payload: ProvisionSourceStockItemPayload,
+  context: ActionHandlerContext<typeof domainEvents, SourceStockItemProvisioningPorts>,
+) {
+  const provisioning = yield* provisionTenantStockItem(context.services, {
+    actionInvocationId: context.actionInvocationId,
+    payload,
+    tenantId: context.scope.tenantId,
   });
+  yield* context.recordDataAccess(provisioningDataAccess(payload, provisioning));
   yield* context.recordAuditEvidence({
     exactSelectionMeaning: payload.exactSelectionMeaning,
     operation: 'PROVISIONED',
@@ -153,21 +176,24 @@ const portsOnPreparedFacts = (
     : { ...ports.stockItems, findByExactSelectionMeaning: () => Effect.succeedNone },
 });
 
+/** The ports of one ERP item on what was read for it before the Tenant lock. */
+export type PreparedProvisioningPorts = (ports: SourceStockItemProvisioningPorts) => SourceStockItemProvisioningPorts;
+
 /**
  * Reads before the Tenant lock what the ERP item is provisioned under. None of it can differ under the lock: the policy
  * never changes, the invocation alone writes its receipt, and an Item registered for the meaning since is met, and
  * adopted, by the registration's own insert. Anything already there is decided under the lock as a whole.
  */
-export const prepareSourceProvisioningServices = (
-  payload: ProvisionSourceStockItemPayload,
-  { actionInvocationId }: Pick<ActionServicePreparationContext, 'actionInvocationId'>,
-): Effect.Effect<ActionServiceFactory<SourceStockItemProvisioningPorts>> => {
-  const beforeTenantLock: ActionTenantLockPreparation<SourceStockItemProvisioningPorts> = Effect.fn(
-    'ProvisionSourceStockItemAction.prepareBeforeTenantLock',
-  )(function* prepareBeforeTenantLock(reader, scope) {
+export const prepareProvisioningPorts = Effect.fn('ProvisionSourceStockItemAction.prepareProvisioningPorts')(
+  function* prepareProvisioningPorts(
+    reader: Parameters<ActionTenantLockPreparation<SourceStockItemProvisioningPorts>>[0],
+    scope: Parameters<ActionTenantLockPreparation<SourceStockItemProvisioningPorts>>[1],
+    request: { readonly actionInvocationId: string; readonly payload: ProvisionSourceStockItemPayload },
+  ): Effect.fn.Return<PreparedProvisioningPorts, OperationContextUnavailable> {
+    const { payload } = request;
     const read = Effect.gen(function* readProvisioningFacts() {
       const invocationId = yield* Schema.decodeEffect(SourceStockItemProvisioningInvocationIdSchema)(
-        actionInvocationId,
+        request.actionInvocationId,
       ).pipe(Effect.orDie);
       return yield* Effect.all(
         {
@@ -179,14 +205,25 @@ export const prepareSourceProvisioningServices = (
       );
     });
     const { item, policy, receipt } = yield* read.pipe(Effect.mapError(provisioningFactsUnavailable));
-    if (Option.isNone(policy) || Option.isSome(receipt)) {
-      return sourceProvisioningPorts;
-    }
-    return (...input) =>
-      sourceProvisioningPorts(...input).pipe(
-        Effect.map((ports) => portsOnPreparedFacts(ports, { itemRegistered: Option.isSome(item), policy })),
-      );
-  });
+    return (ports) =>
+      Option.isNone(policy) || Option.isSome(receipt)
+        ? ports
+        : portsOnPreparedFacts(ports, { itemRegistered: Option.isSome(item), policy });
+  },
+);
+
+export const prepareSourceProvisioningServices = (
+  payload: ProvisionSourceStockItemPayload,
+  { actionInvocationId }: Pick<ActionServicePreparationContext, 'actionInvocationId'>,
+): Effect.Effect<ActionServiceFactory<SourceStockItemProvisioningPorts>> => {
+  const beforeTenantLock: ActionTenantLockPreparation<SourceStockItemProvisioningPorts> = (reader, scope) =>
+    prepareProvisioningPorts(reader, scope, { actionInvocationId, payload }).pipe(
+      Effect.map(
+        (prepared) =>
+          (...input) =>
+            sourceProvisioningPorts(...input).pipe(Effect.map(prepared)),
+      ),
+    );
   return Effect.succeed(
     Object.assign((...input: Parameters<typeof sourceProvisioningPorts>) => sourceProvisioningPorts(...input), {
       beforeTenantLock,

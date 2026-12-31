@@ -16,6 +16,7 @@
     "./api/import-source-assertion-action-client": "./src/api/import-source-assertion-action-client.ts",
     "./api/grant-staff-stock-source-authority-action-client": "./src/api/grant-staff-stock-source-authority-action-client.ts",
     "./api/grant-staff-stock-source-authority": "./shared/actions/grant-staff-stock-source-authority.ts",
+    "./actions/provision-source-stock-items-bulk": "./shared/actions/provision-source-stock-items-bulk.ts",
     "./api/provision-source-stock-item-action": "./shared/apis/provision-source-stock-item-action.ts",
     "./api/source-stock-item-provisioning-receipt": "./shared/apis/source-stock-item-provisioning-receipt.ts",
     "./api/source-stock-position-resolution": "./shared/apis/source-stock-position-resolution.ts",

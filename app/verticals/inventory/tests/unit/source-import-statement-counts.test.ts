@@ -1,4 +1,5 @@
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
+import { BulkOwnerActionItemKeySchema } from '@app/shared-contracts/bulk-owner-action';
 import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { NodeCrypto } from '@effect/platform-node';
 import { DateTime, Effect, Layer, Match, Option, Schema } from 'effect';
@@ -14,11 +15,16 @@ import {
   provisionSourceStockItemAction,
 } from '../../src/actions/provision-source-stock-item.action.ts';
 import {
+  handleProvisionSourceStockItemsBulk,
+  prepareSourceProvisioningBulkServices,
+} from '../../src/actions/provision-source-stock-items-bulk.action.ts';
+import {
   sourceStockPositionResolutionHandler,
   sourceStockPositionResolutionRead,
 } from '../../src/api/source-stock-position-resolution.read.ts';
 import { importSourceAssertionOwnerAuthorizationOverlay } from '../../src/persistence/import-source-assertion-owner-authorization.ts';
 import { provisionSourceStockItem } from '../../src/services/source-provisioning.service.ts';
+import { StockItemSavepoints } from '../../src/services/stock-item-savepoints.service.ts';
 import { ledgerScope, lockedRowsOf, recordStatements } from '../support/statement-ledger.ts';
 import type { LedgerRow, LedgerStatement, LedgerTables } from '../support/statement-ledger.ts';
 import {
@@ -75,6 +81,41 @@ const provisionPrepared = Effect.fn('SourceImportStatementCounts.provisionPrepar
   return { before: statements.slice(0, 3), under: statements.slice(3), value };
 });
 
+const unexpected = () => Effect.die('A bulk provisioning emits no event');
+const itemByItem: StockItemSavepoints['Service']['attemptEach'] = (items, attempt) =>
+  Effect.forEach(items, (item) => Effect.result(attempt(item)), { concurrency: 1 });
+const provisionBulkPrepared = Effect.fn('SourceImportStatementCounts.provisionBulkPrepared')(
+  function* provisionBulkPrepared(count: number) {
+    const items = Array.from({ length: count }, (_, index) => ({
+      itemKey: BulkOwnerActionItemKeySchema.make(`effect-${index + 1}`),
+      payload: provisionInputOf(index + 1, 2),
+    }));
+    const actionInvocationId = provisioningInvocationOf(1);
+    const factory = yield* prepareSourceProvisioningBulkServices({ items }, { actionInvocationId });
+    const prepare = Option.getOrThrow(Option.fromUndefinedOr(factory.beforeTenantLock));
+    const attempt = Effect.fnUntraced(function* attempt(transaction: ScopedTransactionExecutor) {
+      const reader = { scope: transaction.scope, select: transaction.select };
+      const locked = yield* prepare(reader, ledgerScope, compositionRevision);
+      return yield* handleProvisionSourceStockItemsBulk(
+        { items },
+        {
+          actionInvocationId,
+          addDomainEvent: unexpected,
+          addOutboxMessage: unexpected,
+          compositionRevision,
+          recordAuditEvidence: () => Effect.void,
+          recordDataAccess: () => Effect.void,
+          scope: ledgerScope,
+          services: yield* locked(transaction, ledgerScope, compositionRevision),
+        },
+      );
+    });
+    return yield* recordStatements(inventoryTables({ items: 0, locations: 2 }), attempt).pipe(
+      Effect.provideService(StockItemSavepoints, { attemptEach: itemByItem }),
+    );
+  },
+);
+
 const kindsOf = (statements: readonly LedgerStatement[]) => ({
   inserts: statements.filter(({ kind }) => kind === 'insert').length,
   selects: statements.filter(({ kind }) => kind === 'select').length,
@@ -118,6 +159,22 @@ it.layer(layers, { excludeTestServices: true })('source stock item provisioning'
         expect(lockedRowsOf(before)).toEqual([]);
         expect(kindsOf(under)).toEqual({ inserts: 5, selects: 6, total: 11, updates: 0 });
         expect(under[0]).toMatchObject({ lock: 'key share', table: 'backend_configurations' });
+      }).pipe(withStandInDatabaseClock),
+  );
+
+  suite.effect(
+    'provisions the items of a bulk call each with the statements of a single one under the Tenant lock',
+    () =>
+      Effect.gen(function* preparedBulk() {
+        const { statements, value } = yield* provisionBulkPrepared(3);
+        expect(value.items.map(({ itemKey, outcome }) => [itemKey, outcome])).toEqual([
+          ['effect-1', 'COMPLETED'],
+          ['effect-2', 'COMPLETED'],
+          ['effect-3', 'COMPLETED'],
+        ]);
+        // Each item keeps a receipt of its own: three are read before the lock and eleven statements follow under it.
+        expect(lockedRowsOf(statements.slice(0, 9))).toEqual([]);
+        expect(kindsOf(statements.slice(9))).toEqual({ inserts: 15, selects: 18, total: 33, updates: 0 });
       }).pipe(withStandInDatabaseClock),
   );
 

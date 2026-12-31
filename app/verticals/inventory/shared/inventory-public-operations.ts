@@ -691,6 +691,30 @@ export const inventoryPublicActionContracts = [
     ],
     scopeSubject: 'Exact Catalog meaning + ERP item key under one backend provisioning policy',
   },
+  {
+    authority:
+      'Inventory composes its own Stock Item, Stock Position, correlation and binding lifecycles under the backend policy.',
+    boundaries: ['ONE_CONFIGURATION_ONE_BACKEND', 'OWNER_CONTRACT_ONLY', 'EXACT_BINDING', 'EXACT_QUANTITY_AND_UNIT'],
+    businessIntent: 'Provision several committed ERP items in one call, each as its single command would.',
+    idempotency: {
+      identity: 'The key of the call, and within it the stable key of each item.',
+      recovery: 'A lost response is read back by sending the same call under its key; it writes nothing twice.',
+      retry: 'Send an item answered UNAVAILABLE again in a later call; COMPLETED and REFUSED are final.',
+    },
+    inputPrecision: 'One to sixteen provisioning commands, each complete in itself and under a key of its own.',
+    key: 'commerce.inventory.provision-source-stock-items-bulk',
+    kind: 'ACTION',
+    outcomes: {
+      sourceSchemaName: 'ProvisionSourceStockItemsBulkResultSchema',
+      vocabulary: ['COMPLETED', 'REFUSED', 'UNAVAILABLE'],
+    },
+    owner: INVENTORY_OWNER,
+    safeCallerNextSteps: [
+      'Read the answer of every item by its key; one refused item does not undo the others.',
+      'Resolve a typed conflict through the owning lifecycle Action before provisioning that item again.',
+    ],
+    scopeSubject: 'Exact Catalog meaning + ERP item key of each item under its backend provisioning policy',
+  },
 ] as const satisfies readonly InventoryPublicOperationDescriptor[];
 
 export const inventoryGovernedReadContracts = [

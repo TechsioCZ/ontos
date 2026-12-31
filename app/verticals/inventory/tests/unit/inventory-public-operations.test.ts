@@ -40,6 +40,7 @@ const expectedActionKeys = [
   'commerce.inventory.recover-inventory-effect',
   'commerce.inventory.define-source-provisioning-policy',
   'commerce.inventory.provision-source-stock-item',
+  'commerce.inventory.provision-source-stock-items-bulk',
 ] as const;
 
 const expectedReadSchemas = {
