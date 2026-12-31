@@ -7,10 +7,17 @@
  */
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { eq, sql } from 'drizzle-orm';
-import { DateTime, Deferred, Effect, Exit, Fiber, Layer, Option } from 'effect';
+import { DateTime, Deferred, Effect, Exit, Fiber, Layer, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
+import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
+import { queueSourceWrite } from '../../src/actions/source-write-queue.ts';
+import {
+  RegisteredGatewayWorkloadSchema,
+  preserveSystemPrincipalContextTrust,
+  trustVerifiedGatewayPrincipalContext,
+} from '../../src/auth/system-principal-context-provenance.ts';
 import { DATABASE_POOLS, makeCoreDatabase } from '../../src/db/client.ts';
 import { actionInvocations, auditEvents, coreRelations, domainEvents, tenants } from '../../src/db/schema.ts';
 import type { CoreTransaction } from '../../src/db/types.ts';
@@ -98,6 +105,40 @@ const fixture = Effect.gen(function* eventOrderFixture() {
     return Option.getOrThrow(Option.fromUndefinedOr(row)).sequence;
   });
 
+  const principalId = yield* crypto.uuidV4();
+  const incarnation = yield* crypto.uuidV4();
+  const runReference = yield* crypto.uuidV4();
+  const delivery = trustVerifiedGatewayPrincipalContext(
+    yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+      authContextRef: `job:source-import:run:${runReference}`,
+      authMethod: 'system',
+      principalId,
+      tenantId,
+    }),
+    'a'.repeat(64),
+    undefined,
+    undefined,
+    yield* Schema.decodeUnknownEffect(RegisteredGatewayWorkloadSchema)({
+      admissionInvocationId: runReference,
+      bindingIncarnation: incarnation,
+      declarationKey: `${PRODUCER}.change`,
+      entrypointKey: `${PRODUCER}.change`,
+      jobKey: 'source-import',
+      legalEntityScope: 'optional',
+      originalOwnerBindingIncarnation: incarnation,
+      originalPrincipalId: principalId,
+      originalWorkloadBindingIncarnation: incarnation,
+      originalWorkloadKey: 'integration.source-admit',
+      runReference,
+      schemaVersion: '1',
+      sourceAppId: 'source-app',
+      sourceBuildMarker: 'source-build',
+      sourceMode: 'admission',
+      workloadKey: 'producer.source-write',
+    }),
+  );
+  const sourceScope = preserveSystemPrincipalContextTrust(delivery, { ...delivery, correlationId: 'source-import' });
+
   /** Each writes one event and answers its sequence number. */
   const writers = {
     /** An owner Action: the write lock of recheckWrite, its evidence, then its event. */
@@ -121,6 +162,14 @@ const fixture = Effect.gen(function* eventOrderFixture() {
       lockTenant(transaction, 'no key update').pipe(
         Effect.andThen(audit(transaction)),
         Effect.andThen(lockTenant(transaction, 'update')),
+        Effect.andThen(event(transaction)),
+      ),
+    /** An owner Action an import runs: its turn among the imports, then all an owner Action does. */
+    sourceAction: (transaction: CoreTransaction) =>
+      queueSourceWrite(transaction, sourceScope).pipe(
+        Effect.orDie,
+        Effect.andThen(lockTenant(transaction, 'no key update')),
+        Effect.andThen(audit(transaction)),
         Effect.andThen(event(transaction)),
       ),
     /** The pre-trigger Worker completion. */
@@ -241,6 +290,47 @@ it.layer(nativeServices, { excludeTestServices: true })('domain event order lock
         const lifecycleSequence = yield* lifecycle.commit;
         expect(lifecycleSequence < (yield* completion.commit)).toBe(true);
       }),
+  );
+
+  suite.effect('a customer write waits for one import write, however many imports came before it', () =>
+    Effect.gen(function* customerAmongImports() {
+      const { awaitBlocked, hold, writers } = yield* fixture;
+      const running = yield* hold(writers.sourceAction);
+      yield* running.written;
+      const second = yield* hold(writers.sourceAction);
+      yield* awaitBlocked(running.pid, second.pid);
+      const third = yield* hold(writers.sourceAction);
+      yield* awaitBlocked(running.pid, third.pid);
+      const customer = yield* hold(writers.action);
+      yield* awaitBlocked(running.pid, customer.pid);
+      const runningSequence = yield* running.commit;
+      // Next is the customer, who came last; the import whose turn it is waits for the row behind the customer.
+      yield* customer.written;
+      yield* awaitBlocked(customer.pid, second.pid);
+      const customerSequence = yield* customer.commit;
+      yield* second.written;
+      const secondSequence = yield* second.commit;
+      yield* third.written;
+      const thirdSequence = yield* third.commit;
+      expect([customerSequence, secondSequence, thirdSequence].map((sequence) => sequence - runningSequence)).toEqual([
+        1n,
+        2n,
+        3n,
+      ]);
+    }),
+  );
+
+  suite.effect('imports and customers that write at once all commit', () =>
+    Effect.gen(function* mixedImportsAndCustomers() {
+      const { database, writers } = yield* fixture;
+      const work = Array.from({ length: SESSIONS * 20 }, (_value, index) =>
+        index % 4 === 0 ? writers.action : writers.sourceAction,
+      );
+      const sequences = yield* Effect.forEach(work, (writer) => database.transaction(writer), {
+        concurrency: SESSIONS,
+      });
+      expect(new Set(sequences).size).toBe(work.length);
+    }),
   );
 
   suite.effect('an insert that references the Tenant commits beside an uncommitted event', () =>

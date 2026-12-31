@@ -1,5 +1,6 @@
 import { observeOperation } from './operation-telemetry.ts';
 import { lockRegisteredSourceExecutionFence } from '../access/workloads/source-execution-fence.ts';
+import { queueSourceWrite } from './source-write-queue.ts';
 import { bindScopedWorkloadAdmission } from '../access/enforcement/workload-admission.ts';
 import {
   isGenuineCoreAction,
@@ -3310,6 +3311,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
               );
               const { entrypoint } = input.registration.descriptor;
               if (entrypoint.scope === 'tenant') {
+                yield* queueSourceWrite(transaction, scope);
                 yield* moduleStateGate
                   .recheckWrite(
                     transaction,
@@ -3656,6 +3658,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
               ...actionEntrypoint,
               scope: 'tenant' as const,
             }) satisfies TenantModuleEntrypoint<'action', 'write', Owner>;
+            yield* queueSourceWrite(transaction, scope);
             yield* moduleStateGate.recheckWrite(
               transaction,
               scope.tenantId,

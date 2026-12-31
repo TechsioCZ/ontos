@@ -145,6 +145,11 @@ const COMPOSITION_AUTHORITY_SQL = new Map<string, readonly never[] | null>([
     [],
   ],
 ]);
+/** The turn a source write waits for before it locks its Tenant's row (`queueSourceWrite`). */
+const SOURCE_WRITE_QUEUE_SQL = 'select pg_advisory_xact_lock(hashtextextended($1, 0))';
+const SOURCE_EXECUTION_FENCE_SQL = 'select trust.lock_source_execution_fence($1::uuid, $2::uuid) as allowed';
+/** What a source write alone asks before its owner effects, each matched by its exact text. */
+const SOURCE_WRITE_STATEMENTS: ReadonlySet<string> = new Set([SOURCE_EXECUTION_FENCE_SQL, SOURCE_WRITE_QUEUE_SQL]);
 const COMPOSITION_FENCE_STATEMENTS = new Set([GUARDED_PUBLICATION_LOCK_SQL, ...COMPOSITION_AUTHORITY_SQL.keys()]);
 const compositionFenceRows = (statement: string, revision: string): readonly object[] =>
   statement === GUARDED_PUBLICATION_LOCK_SQL
@@ -217,6 +222,23 @@ interface ActionTestConnectionScope {
   role: string;
   tenantId: string;
 }
+
+/** The scripted database admits the source receipts a test names; one connection never waits for its turn. */
+const sourceWriteRows = (
+  scope: ActionTestConnectionScope,
+  statement: string,
+  admitted: readonly { readonly invocationId: string; readonly tenantId: string }[],
+  [tenantId, invocationId]: readonly string[],
+): readonly object[] =>
+  statement === SOURCE_WRITE_QUEUE_SQL
+    ? []
+    : [
+        {
+          allowed:
+            tenantId === scope.tenantId &&
+            admitted.some((row) => row.tenantId === tenantId && row.invocationId === invocationId),
+        },
+      ];
 
 class ActionTestServiceBindingValue implements ActionTestServiceBinding {
   readonly [actionTestServiceBinding] = true;
@@ -619,21 +641,9 @@ const actionTestHarness = Effect.fn('ActionTestHarness.make')(
         );
       } else if (SCOPE_STATEMENTS.has(statement)) {
         return yield* scopeStatementRows(scope, statement, transactionTime, values);
-      } else if (statement === 'select trust.lock_source_execution_fence($1::uuid, $2::uuid) as allowed') {
-        const [tenantId, invocationId] = yield* Schema.decodeUnknownEffect(
-          Schema.Tuple([Schema.String, Schema.String]),
-        )(values);
-        return {
-          rows: [
-            {
-              allowed:
-                tenantId === scope.tenantId &&
-                (options.sourceExecutionInvocations ?? []).some(
-                  (row) => row.tenantId === tenantId && row.invocationId === invocationId,
-                ),
-            },
-          ],
-        };
+      } else if (SOURCE_WRITE_STATEMENTS.has(statement)) {
+        const parameters = yield* Schema.decodeUnknownEffect(Schema.Array(Schema.String))(values);
+        return { rows: sourceWriteRows(scope, statement, options.sourceExecutionInvocations ?? [], parameters) };
       } else if (statement === 'select transaction_timestamp() as operation_at') {
         return {
           rows: [{ operation_at: transactionTime() }],

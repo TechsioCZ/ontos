@@ -543,6 +543,10 @@ const makeHarness = Effect.fn(function* makeHarness(options: HarnessOptions = {}
       rolledBackTransactionCount += 1;
       return [];
     }
+    if (text === 'select pg_advisory_xact_lock(hashtextextended($1, 0))') {
+      transactionSteps.push(`source_write_queued:${String(values[0])}`);
+      return [];
+    }
     if (text.includes('pg_advisory_xact_lock_shared')) {
       // The guarded fence only acquires its lock under READ COMMITTED; the CASE never takes it in an
       // unsupported isolation, so an unsuitable transaction counts no lock and never holds one. The
@@ -638,6 +642,7 @@ const makeHarness = Effect.fn(function* makeHarness(options: HarnessOptions = {}
     },
     recheckWrite: () => {
       moduleStateRecheckCount += 1;
+      transactionSteps.push('tenant_row_locked');
       if (options.lockedModuleState === 'denied') {
         return Effect.fail(
           new ModuleStateDeniedError({
@@ -1987,6 +1992,41 @@ it.effect(
   }),
 );
 
+/** What a write transaction did after it locked its invocation. */
+const afterInvocation = (steps: readonly string[]) => steps.slice(steps.lastIndexOf('invocation_locked') + 1);
+
+/** The verified principal of a source's delivery that may run `owner`'s fixture Action now. */
+const sourcePrincipal = Effect.fn('ActionRuntimeTest.sourcePrincipal')(function* sourcePrincipal(owner: string) {
+  const recovery = registeredGatewayRecoveryPrincipal({
+    declarationKey: `${owner}.write`,
+    entrypointKey: `${owner}.reserve-locked`,
+    principalId: principal.principalId,
+    requestHash: 'a'.repeat(64),
+    tenantId: principal.tenantId,
+    workloadKey: `${owner}.source-write`,
+  });
+  const { recovery: _historicalRecovery, ...fresh } = yield* Schema.decodeUnknownEffect(
+    RegisteredGatewayWorkloadSchema,
+  )(readVerifiedGatewayWorkload(recovery));
+  return trustVerifiedGatewayPrincipalContext(
+    yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+      authContextRef: recovery.authContextRef,
+      authMethod: 'system',
+      principalId: principal.principalId,
+      tenantId: principal.tenantId,
+    }),
+    approvedCompositionRevision,
+    undefined,
+    undefined,
+    yield* Schema.decodeUnknownEffect(RegisteredGatewayWorkloadSchema)({
+      ...fresh,
+      originalOwnerBindingIncarnation: '60000000-0000-4000-8000-000000000006',
+      originalWorkloadBindingIncarnation: '60000000-0000-4000-8000-000000000005',
+      originalWorkloadKey: 'integration.source-admit',
+    }),
+  );
+});
+
 it.effect(
   'distinguishes unavailable early checks and rolls back a denied locked recheck',
   Effect.fn(function* testProgram9() {
@@ -2057,6 +2097,26 @@ it.effect(
       transactionCount: 1,
       transitionCount: 0,
     });
+    // A person's write locks the Tenant row at once; the write of a source takes its turn among the sources first.
+    expect(afterInvocation(locked.transactionSteps)).toEqual(['tenant_row_locked', 'rollback']);
+    const source = yield* sourcePrincipal('inventory.stock');
+    const queued = yield* makeHarness({
+      lockedModuleState: 'denied',
+      resolvedScope: preserveSystemPrincipalContextTrust(source, { ...source, correlationId: 'source-turn' }),
+    });
+    yield* Effect.flip(
+      queued.runtime.runAction({
+        payload: undefined,
+        principal: source,
+        registration: action,
+        transport: transport('source-turn'),
+      }),
+    );
+    expect(afterInvocation(queued.transactionSteps)).toEqual([
+      `source_write_queued:core.source-write:${principal.tenantId}`,
+      'tenant_row_locked',
+      'rollback',
+    ]);
   }),
 );
 
