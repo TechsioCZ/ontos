@@ -3,7 +3,7 @@ import { DateTime, Effect, Redacted, Schema } from 'effect';
 
 import type { PlannedEmail } from './contract.ts';
 import type { DeliveryScope } from './scope.ts';
-import { escapeHtml } from './templates.ts';
+import { emailButton, emailLayout, paragraphs } from '../email-layout.ts';
 
 const InvitationIdSchema = Schema.String.check(Schema.isUUID()).pipe(Schema.brand('PersonInvitationId'));
 const LegalEntityIdSchema = Schema.String.check(Schema.isUUID()).pipe(Schema.brand('LegalEntityId'));
@@ -52,18 +52,23 @@ export const planPersonInvitationEmail = (invitation: PersonInvitationEmailInput
   const link = new URL('/cs/set-password', appUrl);
   link.searchParams.set('token', Redacted.value(invitation.token));
   const subject = `Pozvánka do OntOS – ${invitation.legalName}`;
-  const text =
-    `Dobrý den, ${invitation.displayName},\n\nadministrátor společnosti ${invitation.legalName} vás pozval do OntOS.\n` +
-    `Pro nastavení vlastního hesla otevřete tento jednorázový odkaz:\n${link.href}\n\n` +
+  const greeting = `Dobrý den, ${invitation.displayName},\n\nadministrátor společnosti ${invitation.legalName} vás pozval do OntOS.`;
+  const instructions =
     `Platnost pozvánky končí ${DateTime.format(invitation.expiresAt, { dateStyle: 'medium', locale: 'cs-CZ', timeStyle: 'short', timeZone: 'Europe/Prague' })} (Praha).\n` +
     'Pozvánka sama nepřiděluje žádná oprávnění. Přístup nastavuje administrátor.\n' +
     'Pokud jste pozvánku neočekávali, můžete tento e-mail ignorovat.\n';
+  const text = `${greeting}\nPro nastavení vlastního hesla otevřete tento jednorázový odkaz:\n${link.href}\n\n${instructions}`;
   return {
     dedupeKey: `person-invitation:${invitation.invitationId}`,
     event: 'PERSON_INVITED',
     eventAt: DateTime.formatIso(invitation.createdAt),
     eventLabel: 'Pozvánka do OntOS',
-    html: `<!doctype html><html lang="cs"><meta charset="utf-8"><title>${escapeHtml(subject)}</title><body><p>${escapeHtml(text).replaceAll('\n', '<br>')}</p><p><a href="${escapeHtml(link.href)}">Nastavit heslo</a></p></body></html>`,
+    html: emailLayout({
+      bodyHtml: `${paragraphs(greeting)}${emailButton('OntOS', 'Nastavit heslo', link.href)}
+        <div style="margin-top:20px;font-size:14px;line-height:21px">${paragraphs(instructions)}</div>`,
+      heading: 'Pozvánka do OntOS',
+      theme: 'OntOS',
+    }),
     legalEntityId: invitation.legalEntityId,
     recipient: invitation.email,
     source: 'person-invitation',

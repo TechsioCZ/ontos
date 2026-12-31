@@ -1,10 +1,11 @@
+import { performance } from 'node:perf_hooks';
 import { isCloudflareEmailApiConfigured, makeCloudflareEmailDelivery } from '@app/email-delivery/cloudflare';
-import { EmailDeliveryService } from '@app/email-delivery/server';
-import { Config, ConfigProvider, Context, Effect, Layer, Option } from 'effect';
-import { FetchHttpClient } from 'effect/http';
+import { Config, ConfigProvider, Context, Effect, Option } from 'effect';
 
+import { akrosSmtpLayer } from './akros-smtp.node.ts';
 import { testCaptureConfiguration } from './dispatcher/recipients.ts';
-import { SmtpEmailDeliveryLive, smtpConfiguration } from './smtp.ts';
+import { SmtpEmailDeliveryLive, smtpConfiguration, smtpTimeout } from './smtp.ts';
+import { httpDeliveryLayer, resendTransport } from './http-transport.ts';
 import { configuredProvider, emailSettings } from './transport-runtime.ts';
 import type { EmailEnvironment, EmailTransportRuntime } from './transport-runtime.ts';
 
@@ -27,20 +28,17 @@ export const emailEnvironment: Effect.Effect<EmailEnvironment, Effect.Error<type
   Effect.flatMap((provider) => emailSettings.parse(provider)),
 );
 
-export const emailTransport = Effect.gen(function* nodeEmailTransport(): Effect.fn.Return<
-  EmailTransportRuntime,
-  Config.ConfigError
-> {
-  const configuration = yield* deployment;
-  const [smtp, cloudflareApi, provider, testCapture] = yield* Effect.all(
+const platformTransport = Effect.fn('EmailTransport.platform')(function* platformEmailTransport(
+  configuration: ConfigProvider.ConfigProvider,
+): Effect.fn.Return<EmailTransportRuntime, Config.ConfigError> {
+  const [provider, testCapture] = yield* Effect.all(
     [
-      smtpConfiguration.parse(configuration),
-      cloudflareEmailApiConfiguration.parse(configuration),
       configuredProvider.parse(configuration),
       testCaptureConfiguration.pipe(Effect.provideContext(Context.make(ConfigProvider.ConfigProvider, configuration))),
     ],
     { concurrency: 1 },
   );
+  const timeoutMs = yield* smtpTimeout.parse(configuration);
   const testSinkLayer = testCapture.pipe(
     Option.map(
       (sink) => (from: string) =>
@@ -49,28 +47,26 @@ export const emailTransport = Effect.gen(function* nodeEmailTransport(): Effect.
           host: sink.host,
           port: sink.port,
           secure: false,
-          timeoutMs: smtp.timeoutMs ?? 10_000,
+          timeoutMs,
         }),
     ),
   );
+  if (provider === 'resend') {
+    return yield* resendTransport(configuration, testSinkLayer);
+  }
   if (provider === 'cloudflare-api') {
+    const cloudflareApi = yield* cloudflareEmailApiConfiguration.parse(configuration);
     const configured = isCloudflareEmailApiConfigured(cloudflareApi);
     return {
       kind: 'cloudflare-api',
       provider: configured
         ? { configured: true, label: 'Cloudflare Email Service API' }
         : { configured: false, label: null },
-      providerLayer: (from: string) =>
-        FetchHttpClient.layer.pipe(
-          Layer.build,
-          Effect.flatMap((context) =>
-            makeCloudflareEmailDelivery({ ...cloudflareApi, from }).pipe(Effect.provideContext(context)),
-          ),
-          Layer.effect(EmailDeliveryService),
-        ),
+      providerLayer: (from: string) => httpDeliveryLayer(makeCloudflareEmailDelivery({ ...cloudflareApi, from })),
       testSinkLayer,
     };
   }
+  const smtp = yield* smtpConfiguration.parse(configuration);
   const configured = provider !== 'none' && smtp.host.trim() !== '';
   return {
     kind: 'smtp',
@@ -81,3 +77,20 @@ export const emailTransport = Effect.gen(function* nodeEmailTransport(): Effect.
     testSinkLayer,
   };
 });
+
+/** Bind each route separately. Merging Layers for the same tag would silently replace one implementation. */
+export const nodeEmailTransport = Effect.fn('EmailTransport.node')(function* composeRoutes(
+  configuration: ConfigProvider.ConfigProvider,
+  processStartedAt: number,
+): Effect.fn.Return<EmailTransportRuntime, Config.ConfigError> {
+  const platform = yield* platformTransport(configuration);
+  if (!platform.provider.configured) {
+    return platform;
+  }
+  const storefrontLayer = yield* akrosSmtpLayer(configuration, processStartedAt);
+  return storefrontLayer === undefined ? platform : { ...platform, storefrontLayer };
+});
+
+export const emailTransport = deployment.pipe(
+  Effect.flatMap((configuration) => nodeEmailTransport(configuration, performance.timeOrigin)),
+);

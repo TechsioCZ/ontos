@@ -206,6 +206,7 @@ export const listDeliveries = Effect.fn('EmailLedger.listDeliveries')(function* 
         case when sent_at is null then null else to_char(sent_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') end as "sentAt"
       from demo_email.deliveries
       where source = ${query.source}
+        and error_tag is distinct from 'disabled_by_storefront'
         and ((subject_id <> '' and subject_id in ${sql.in(ids)})
           or (subject_number <> '' and subject_number in ${sql.in(numbers)}))
         and tenant_id = ${scope.tenantId}::uuid and legal_entity_id = ${scope.legalEntityId}::uuid

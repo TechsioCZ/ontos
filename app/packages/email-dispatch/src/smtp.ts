@@ -291,6 +291,11 @@ export const SmtpEnvironmentSchema = Schema.Struct({
 });
 export type SmtpEnvironment = typeof SmtpEnvironmentSchema.Encoded;
 
+export const smtpTimeout = Config.schema(
+  Schema.Trim.pipe(Schema.decodeTo(Schema.FiniteFromString), Schema.decodeTo(smtpTimeoutMsSchema)),
+  'SMTP_TIMEOUT_MS',
+).pipe(Config.withDefault(10_000));
+
 export const smtpConfiguration = Config.all({
   from: Config.String('SMTP_FROM').pipe(Config.withDefault('OntOS <oznameni@ontos.demo>')),
   host: Config.String('SMTP_HOST').pipe(Config.withDefault('127.0.0.1')),
@@ -301,10 +306,7 @@ export const smtpConfiguration = Config.all({
     Config.withDefault('false'),
     Config.map((value) => value === 'true'),
   ),
-  timeoutMs: Config.schema(
-    Schema.Trim.pipe(Schema.decodeTo(Schema.FiniteFromString), Schema.decodeTo(smtpTimeoutMsSchema)),
-    'SMTP_TIMEOUT_MS',
-  ).pipe(Config.withDefault(10_000)),
+  timeoutMs: smtpTimeout,
   user: Config.String('SMTP_USER').pipe(Config.option),
 }).pipe(
   Config.map((values): SmtpConfiguration => {

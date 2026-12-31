@@ -1,3 +1,4 @@
+import { OrderEmailsSchema } from '@app/shared-contracts/order-email-policy';
 import {
   AkrosOnlinePaymentSchema,
   AkrosParcelSettingsSchema,
@@ -583,6 +584,7 @@ const ConfigureFeedCommandSchema = Schema.TaggedStruct('ConfigureFeed', {
 const ApplyConfigureStorefrontCatalogCommandSchema = Schema.TaggedStruct('ConfigureStorefrontCatalog', {
   mainSourceProductsOnly: Schema.Boolean,
   onlinePaymentByShipping: Schema.optionalKey(AkrosOnlinePaymentSchema),
+  orderEmails: Schema.optionalKey(OrderEmailsSchema),
   parcelTariffs: Schema.optionalKey(AkrosParcelSettingsSchema),
   storefrontAppId: StorefrontAppIdSchema,
   warehouseDisplay: Schema.optionalKey(WarehouseDisplaySchema),

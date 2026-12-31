@@ -1,3 +1,4 @@
+import { EmailContactPointInputSchema } from '../../../../../shared/domain/contact-point.ts';
 import type {
   AddressPurposeAssignment,
   ContactPointInput,
@@ -474,4 +475,20 @@ export const contactFieldsInvalid = (type: CustomerContactRow['type'], value: Cu
   }
   const text = (value['value'] ?? '').trim();
   return text === '' || (type === 'EMAIL' && !EMAIL_PATTERN.test(text));
+};
+
+/** Jen kontrola výběru na této stránce, nikoli rozhodnutí o přístupu k účtu. */
+export const uniqueActiveEmailCount = (items: readonly Pick<CustomerListItem, 'email' | 'status'>[]): number => {
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    const email = item.email?.trim().toLowerCase();
+    if (
+      item.status === 'ACTIVE' &&
+      email !== undefined &&
+      Schema.is(EmailContactPointInputSchema.fields.value)(email)
+    ) {
+      counts.set(email, (counts.get(email) ?? 0) + 1);
+    }
+  }
+  return [...counts.values()].filter((count) => count === 1).length;
 };

@@ -130,6 +130,30 @@ afterEach(() => {
   toaster.remove();
 });
 
+it.live('saves only the selected shop’s order emails, including an explicit empty choice', () =>
+  Effect.gen(function* saveOrderEmails() {
+    yield* Layer.build(network);
+    const catalog = yield* Schema.decodeUnknownEffect(StorefrontCatalogSettingsSchema)({
+      'akros-b2b': { mainSourceProductsOnly: false, orderEmails: ['CONFIRMED'] },
+    });
+    yield* mount(true, 'akros-storefront', catalog);
+    const created = Option.getOrThrow(Option.fromNullOr(tariff('order-email-akros-storefront-ORDER_CREATED')));
+    expect(created.checked).toBe(true);
+    expect(tariff('order-email-akros-storefront-CONFIRMED')?.checked).toBe(false);
+    expect(tariff('order-email-akros-storefront-SHIPPED')).toBeNull();
+    yield* acted(() => created.click());
+    yield* clickSave();
+    yield* networkIdle;
+    yield* waitUntil(saved);
+    expect(commands[0]?.command).toMatchObject({ orderEmails: [], storefrontAppId: 'akros-storefront' });
+    unmountAll();
+    yield* mount(false, 'akros-b2b', catalog);
+    expect(tariff('order-email-akros-b2b-CONFIRMED')?.checked).toBe(true);
+    expect(tariff('order-email-akros-b2b-ORDER_CREATED')?.checked).toBe(false);
+    expect(tariff('order-email-akros-b2b-CONFIRMED')?.disabled).toBe(true);
+  }),
+);
+
 it.live('lists only main products by default on AKROS and SroubShop and on no other e-shop', () =>
   Effect.gen(function* defaults() {
     yield* Layer.build(network);

@@ -10,6 +10,14 @@
         "title": "Customer"
       },
       "customers": {
+        "activation": {
+          "preview": "Zobrazit aktivační e-mail",
+          "title": "Aktivace účtu AKROS",
+          "notice": "Pouze náhled. Tlačítko v e-mailu není aktivní a zákazníkům se nic neodešle.",
+          "summary": "Vybráno: {{total}} · Aktivní s jedinečným e-mailem ve výběru: {{unique}} · Ke kontrole: {{excluded}}",
+          "subject": "Předmět: {{subject}}",
+          "resize": "Změnit šířku náhledu"
+        },
         "bulk": {
           "edit": "Bulk edit",
           "exportCsv": "Export CSV",

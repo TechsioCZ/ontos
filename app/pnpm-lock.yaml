@@ -5104,6 +5104,9 @@ importers:
       '@app/core-runtime':
         specifier: workspace:*
         version: link:../../packages/core-runtime
+      '@app/email-dispatch':
+        specifier: workspace:*
+        version: link:../../packages/email-dispatch
       '@app/gateway-principal-verifier':
         specifier: workspace:*
         version: link:../../packages/gateway-principal-verifier

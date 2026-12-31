@@ -5,6 +5,8 @@
   "description": "The demo's committed-state email dispatcher, its runtime-selected Cloudflare/SMTP transports and delivery receipts, over @app/email-delivery's provider-neutral seam.",
   "type": "module",
   "exports": {
+    "./akros-activation": "./src/akros-activation.ts",
+    "./testing/email-samples": "./tests/support/email-samples.ts",
     "./smtp": "./src/smtp.ts",
     "./transport": "./src/transport.ts",
     "./dispatcher": "./src/dispatcher/dispatch.ts",

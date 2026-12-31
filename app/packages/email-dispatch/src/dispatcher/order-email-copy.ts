@@ -66,6 +66,7 @@ export interface OrderEmailCopy {
   readonly productName: string;
   readonly quantity: string;
   readonly reason: string;
+  readonly received: string;
   readonly regards: string;
   readonly shipping: string;
   readonly shippingMethods: Readonly<Record<AkrosOrderShippingMethod, string>>;
@@ -94,8 +95,7 @@ const cs: OrderEmailCopy = {
   delivery: 'Nakupující – doručovací adresa',
   deliveryAddress: 'Doručovací adresa',
   demoNote:
-    'Ukázkové prostředí OntOS (DEMO): tento e-mail byl skutečně odeslán přes SMTP, ale zboží se nevychystává, ' +
-    'nepředává dopravci ani nedoručuje a nic se neplatí.',
+    'Ukázkové prostředí OntOS (DEMO): zboží se nevychystává, nepředává dopravci ani nedoručuje a nic se neplatí.',
   dic: 'DIČ',
   document: {
     download: 'Stáhnout PDF',
@@ -160,6 +160,7 @@ const cs: OrderEmailCopy = {
   productName: 'Název',
   quantity: 'Množství',
   reason: 'Důvod:',
+  received: 'Přijali jsme vaši objednávku',
   regards: 'S pozdravem',
   shipping: 'Doprava',
   shippingMethods: {
@@ -211,8 +212,7 @@ const sk: OrderEmailCopy = {
   delivery: 'Nakupujúci – dodacia adresa',
   deliveryAddress: 'Doručovacia adresa',
   demoNote:
-    'Ukážkové prostredie OntOS (DEMO): tento e-mail bol skutočne odoslaný cez SMTP, ale tovar sa nevychystáva, ' +
-    'neodovzdáva dopravcovi ani nedoručuje a nič sa neplatí.',
+    'Ukážkové prostredie OntOS (DEMO): tovar sa nevychystáva, neodovzdáva dopravcovi ani nedoručuje a nič sa neplatí.',
   dic: 'DIČ',
   document: {
     download: 'Stiahnuť PDF',
@@ -277,6 +277,7 @@ const sk: OrderEmailCopy = {
   productName: 'Názov',
   quantity: 'Množstvo',
   reason: 'Dôvod:',
+  received: 'Prijali sme vašu objednávku',
   regards: 'S pozdravom',
   shipping: 'Doprava',
   shippingMethods: {
@@ -328,8 +329,7 @@ const en: OrderEmailCopy = {
   delivery: 'Customer – delivery address',
   deliveryAddress: 'Delivery address',
   demoNote:
-    'OntOS demo environment (DEMO): this e-mail was really sent over SMTP, but no goods are picked, handed to a ' +
-    'carrier or delivered, and nothing is charged.',
+    'OntOS demo environment (DEMO): no goods are picked, handed to a carrier or delivered, and nothing is charged.',
   dic: 'VAT ID',
   document: {
     download: 'Download PDF',
@@ -396,6 +396,7 @@ const en: OrderEmailCopy = {
   productName: 'Name',
   quantity: 'Quantity',
   reason: 'Reason:',
+  received: 'We have received your order',
   regards: 'Kind regards',
   shipping: 'Shipping',
   shippingMethods: {

@@ -1,9 +1,9 @@
-import { Context, Effect, Layer, Option, Redacted } from 'effect';
+import { Effect, Layer, Option, Redacted } from 'effect';
 import { Digest } from 'effect/crypto';
 import { EmailDeliveryService } from '@app/email-delivery/server';
 import { emailEnvironment, emailTransport } from '../transport.ts';
 import { recipientDelivery } from '../transport-runtime.ts';
-import type { EmailEnvironment, EmailTransportRuntime } from '../transport-runtime.ts';
+import type { DeliveryRoute, EmailEnvironment, EmailTransportRuntime } from '../transport-runtime.ts';
 import type { DeliveryOutcome, EmailDeliverySource, PlannedEmail } from './contract.ts';
 import { AKROS_LEGAL_ENTITY_ID } from './contract.ts';
 import {
@@ -32,6 +32,7 @@ import { planPersonInvitationEmail, readPersonInvitations } from './person-invit
 import type { PendingDelivery, StorefrontCompany } from './sources.ts';
 import {
   activateStorefrontOrders,
+  orderEmailEnabled,
   parseDeliveryId,
   readAgendaRecipients,
   readAkrosOrders,
@@ -60,32 +61,46 @@ export const deliveryIdempotencyKey = Effect.fn('EmailDispatch.deliveryIdempoten
   return `ontos-delivery-v1:${fingerprint}`;
 });
 
-/**
- * Called only after a ledger claim. A test recipient with no test sink configured, or an invalid address, settles
- * visibly as SKIPPED without touching any transport.
- */
+/** The mail program depends on one service; a caller supplies exactly one implementation per submission. */
+const sendPlannedEmail = Effect.fn('EmailDispatch.sendPlannedEmail')(function* sendPlannedEmailEffect(
+  planned: OutgoingEmail,
+) {
+  const service = yield* EmailDeliveryService;
+  const email = {
+    html: Redacted.make(planned.html),
+    idempotencyKey: yield* deliveryIdempotencyKey(planned),
+    subject: planned.subject,
+    text: Redacted.make(planned.text),
+    to: planned.recipient,
+  };
+  return yield* service.send(planned.bcc === undefined ? email : { ...email, bcc: planned.bcc });
+});
+
+/** Only customer messages for the storefront resolved from the database, never staff mail or another shop. */
+export const deliveryRoute = (
+  storefront: DeliveryScope | undefined,
+  email: DeliveryScope & { readonly source: EmailDeliverySource },
+): DeliveryRoute =>
+  storefront?.tenantId === email.tenantId &&
+  storefront.legalEntityId === email.legalEntityId &&
+  (email.source === 'akros-order' || email.source === 'storefront-withdrawal' || email.source === 'b2b-request')
+    ? 'storefront'
+    : 'platform';
+
+/** A test recipient without a sink or an invalid address settles as SKIPPED before building any provider. */
 export const submitEmail = Effect.fn('EmailDispatch.submitEmail')(function* submitPlannedEmail(
   planned: OutgoingEmail,
   transport: EmailTransportRuntime,
+  storefront?: DeliveryScope,
 ) {
-  const delivery = recipientDelivery(transport, planned.from, planned.recipient);
+  const delivery = recipientDelivery(transport, planned.from, planned.recipient, deliveryRoute(storefront, planned));
   if (Option.isNone(delivery)) {
     const skipped: DeliveryOutcome = { errorTag: 'undeliverable_recipient', status: 'SKIPPED' };
     return skipped;
   }
   const context = yield* Layer.build(delivery.value);
-  const service = Context.get(context, EmailDeliveryService);
-  return yield* deliveryIdempotencyKey(planned).pipe(
-    Effect.flatMap((idempotencyKey) => {
-      const email = {
-        html: Redacted.make(planned.html),
-        idempotencyKey,
-        subject: planned.subject,
-        text: Redacted.make(planned.text),
-        to: planned.recipient,
-      };
-      return service.send(planned.bcc === undefined ? email : { ...email, bcc: planned.bcc });
-    }),
+  return yield* sendPlannedEmail(planned).pipe(
+    Effect.provideContext(context),
     Effect.match({
       onFailure: deliveryOutcomeOf,
       onSuccess: (receipt): DeliveryOutcome => ({ messageId: receipt.id, status: 'SENT' }),
@@ -344,16 +359,33 @@ const sumCounts = (counts: readonly DispatchCounts[]): DispatchCounts => {
   return { processed, skipped };
 };
 
+// Settle disabled messages in the claim transaction so they neither block the next page nor replay on enable.
+const claimForDelivery = Effect.fn('EmailDispatch.claimForDelivery')(function* claimForDelivery(email: OutgoingEmail) {
+  if (!(yield* claim(email))) {
+    return 'unclaimed' as const;
+  }
+  if (email.source === 'akros-order' && !(yield* orderEmailEnabled(email, email.subjectId, email.event))) {
+    yield* finish(email, { errorTag: 'disabled_by_storefront', status: 'SKIPPED' });
+    return 'disabled' as const;
+  }
+  return 'ready' as const;
+});
+
 const dispatchClaimedEmail = Effect.fn('EmailDispatch.dispatchClaimedEmail')(function* sendClaimedEmail(
   scope: DeliveryScope,
   email: OutgoingEmail,
   transport: EmailTransportRuntime,
+  storefront: DeliveryScope | undefined,
 ) {
   // Each claim commits before submission. An interrupted attempt leaves at most one ambiguous SENDING row.
-  if (!(yield* inDeliveryScope(scope, claim(email)))) {
+  const decision = yield* inDeliveryScope(scope, claimForDelivery(email));
+  if (decision === 'disabled') {
+    return { processed: 1, skipped: 1 };
+  }
+  if (decision === 'unclaimed') {
     return { processed: 0, skipped: 0 };
   }
-  const outcome = yield* submitEmail(email, transport);
+  const outcome = yield* submitEmail(email, transport, storefront);
   yield* inDeliveryScope(scope, finish(email, outcome));
   return { processed: 1, skipped: outcome.status === 'SKIPPED' ? 1 : 0 };
 });
@@ -369,9 +401,13 @@ const dispatchScope = Effect.fn('EmailDispatch.dispatchScope')(function* process
     work.scope,
     recoverInterrupted.pipe(Effect.andThen(planScope(work, enabledSince, storefronts, transport, environment))),
   );
-  const counts = yield* Effect.forEach(planned.emails, (email) => dispatchClaimedEmail(work.scope, email, transport), {
-    concurrency: 1,
-  });
+  const counts = yield* Effect.forEach(
+    planned.emails,
+    (email) => dispatchClaimedEmail(work.scope, email, transport, storefronts.akros),
+    {
+      concurrency: 1,
+    },
+  );
   return sumCounts([{ processed: planned.skipped + planned.held, skipped: planned.skipped }, ...counts]);
 });
 

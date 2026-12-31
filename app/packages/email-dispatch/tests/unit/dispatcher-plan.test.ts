@@ -116,6 +116,8 @@ describe('AKROS order e-mail', () => {
     expect(created?.text).toContain('314,40 Kč');
     expect(created?.html).toContain('https://akros.example.test');
     expect(created?.html).not.toContain('ŠroubShop');
+    expect(created?.html).toContain('src="https://www.akros.cz/data/upload/images/assets/logo-1.png"');
+    expect(created?.html).not.toContain('SMTP');
   });
 });
 
@@ -164,7 +166,7 @@ describe('AKROS order created confirmation e-mail', () => {
   test('shows the supplier, both parties, order details, item columns, note and totals', () => {
     const email = created();
     expect(email?.subject).toContain(confirmationOrder.number);
-    expect(email?.html).toContain('https://akros.example.test/akros/logo-akros.png');
+    expect(email?.html).toContain('https://www.akros.cz/data/upload/images/assets/logo-1.png');
     for (const detail of [
       'Přehled objednávky',
       'Dodavatel',
@@ -519,6 +521,9 @@ describe('reminders in the name of the issuing company', () => {
     const planned = planRentReminderEmail(obchodni, enabledSince);
     expect(planned?.legalEntityId).toBe(obchodni.legalEntityId);
     expect(planned?.html.includes('Nájempark')).toBe(false);
+    const unrelated = planRentReminderEmail({ ...obchodni, legalName: 'AKROS' }, enabledSince);
+    expect(unrelated?.html).not.toContain('www.akros.cz');
+    expect(unrelated?.html).not.toContain('mailto:akros@akros.cz');
     expect(planned?.subject).toContain(obchodni.legalName);
   });
 

@@ -1,3 +1,4 @@
+import { emailButton, emailLayout, paragraphs } from '../email-layout.ts';
 import { DateTime, Match } from 'effect';
 import type {
   AgendaRecipientInput,
@@ -20,7 +21,6 @@ import {
   agendaNotificationEmail,
   akrosOrderDocumentEmail,
   akrosOrderEmail,
-  escapeHtml,
   orderDocumentUrl,
   orderEventLabel,
   rentReminderEmail,
@@ -374,12 +374,13 @@ export const planStorefrontInquiryEmail = (
   }
   const recipient = options.recipient.trim();
   const inquiry = task.storefrontInquiry;
+  const taskUrl = `${options.appUrl.replace(/(?<!\/)\/+$/u, '')}/cs/ukoly`;
   const labels = {
     COMPLAINT: 'Podnět k reklamaci (zatím ne reklamace)',
     CONTACT: 'Kontaktní dotaz',
     PRODUCT_QUESTION: 'Dotaz na produkt',
   };
-  const text = [
+  const details = [
     task.title,
     `Kontakt: ${inquiry.name} <${inquiry.email}>`,
     `Druh: ${labels[inquiry.kind]}`,
@@ -388,16 +389,19 @@ export const planStorefrontInquiryEmail = (
       : []),
     '',
     inquiry.message,
-    '',
-    `Úkol v OntOS: ${options.appUrl.replace(/(?<!\/)\/+$/u, '')}/cs/ukoly`,
   ].join('\n');
+  const text = `${details}\n\nÚkol v OntOS: ${taskUrl}`;
 
   const email: PlannedEmail = {
     dedupeKey: `storefront-inquiry:${task.ref.resourceId}`,
     event: 'INQUIRY_RECEIVED',
     eventAt: task.createdAt,
     eventLabel: 'Nový dotaz z e-shopu',
-    html: `<pre>${escapeHtml(text)}</pre>`,
+    html: emailLayout({
+      bodyHtml: paragraphs(details) + emailButton('OntOS', 'Otevřít úkol v OntOS', taskUrl),
+      heading: inquiry.subject,
+      theme: 'OntOS',
+    }),
     legalEntityId: options.legalEntityId,
     recipient,
     source: 'storefront-inquiry',

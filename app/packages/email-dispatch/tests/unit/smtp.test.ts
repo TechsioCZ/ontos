@@ -1,6 +1,8 @@
 import { NodeSocketServer } from '@effect/platform-node';
 import { ConfigProvider, Context, Effect, Exit, Layer, Option, Redacted, Result, Schema, Scope } from 'effect';
 import { Digest } from 'effect/crypto';
+import { FetchHttpClient } from 'effect/http';
+import { submitEmail } from '../../src/dispatcher/dispatch.ts';
 import { NetAddress } from 'effect/net';
 import { Socket } from 'effect/socket';
 import { describe, expect, it } from 'effect-rstest';
@@ -292,6 +294,94 @@ describe('SMTP email delivery adapter', () => {
       );
     });
   }
+
+  it.layer(smtpTestLayer('accept'), { excludeTestServices: true })((test) => {
+    test.effect(
+      'souběžné zásilky používají jednu službu, ale vlastní SMTP, Cloudflare a Resend bez přeposílání kopií',
+      () =>
+        Effect.gen(function* parallelDelivery() {
+          const smtp = yield* SmtpFixture;
+          const cloudflare = yield* emailTransport.pipe(
+            Effect.provideService(
+              ConfigProvider.ConfigProvider,
+              ConfigProvider.fromUnknown({
+                CLOUDFLARE_EMAIL_ACCOUNT_ID: '384e8a94acf428ce447e7e73122d91d1',
+                CLOUDFLARE_EMAIL_API_TOKEN: 'cfut_test_fixture_token',
+                EMAIL_PROVIDER: 'cloudflare-api',
+              }),
+            ),
+          );
+          const resend = yield* emailTransport.pipe(
+            Effect.provideService(
+              ConfigProvider.ConfigProvider,
+              ConfigProvider.fromUnknown({
+                EMAIL_PROVIDER: 'resend',
+                RESEND_API_KEY: 're_fixture',
+                RESEND_FROM_EMAIL: 'resend@firma.cz',
+              }),
+            ),
+          );
+          const transport = {
+            ...cloudflare,
+            storefrontLayer: () => SmtpEmailDeliveryLive({ from: 'shop@firma.cz', host: '127.0.0.1', port: smtp.port }),
+          };
+          const requests: Request[] = [];
+          const gateway: typeof globalThis.fetch = (input, init) => {
+            const request = new Request(input, init);
+            requests.push(request);
+            return Promise.resolve(
+              Response.json(
+                new URL(request.url).hostname === 'api.cloudflare.com'
+                  ? {
+                      result: { delivered: [], message_id: 'cf', permanent_bounces: [], queued: ['cloud@firma.cz'] },
+                      success: true,
+                    }
+                  : { id: 'resend' },
+              ),
+            );
+          };
+          const shop = { legalEntityId: 'store', tenantId: 'company' };
+          const order = {
+            ...shop,
+            dedupeKey: 'akros-order:1:ORDER_CREATED',
+            event: 'ORDER_CREATED',
+            eventAt: '2027-01-05T00:00:00.000Z',
+            eventLabel: 'Objednávka',
+            from: 'platform@firma.cz',
+            html: '<p>Objednávka</p>',
+            recipient: 'order@firma.cz',
+            source: 'akros-order',
+            subject: 'Objednávka',
+            subjectId: '1',
+            subjectNumber: '1',
+            text: 'Objednávka',
+          } as const;
+          const [store, platform, other] = yield* Effect.all(
+            [
+              submitEmail(order, transport, shop),
+              submitEmail({ ...order, legalEntityId: 'different', recipient: 'cloud@firma.cz' }, transport, shop),
+              submitEmail({ ...order, recipient: 'resend@odberatel.cz', tenantId: 'different' }, resend, shop),
+            ],
+            { concurrency: 3 },
+          ).pipe(Effect.provideService(FetchHttpClient.Fetch, gateway));
+          expect(store.status).toBe('SENT');
+          expect(platform).toEqual({ messageId: 'cf', status: 'SENT' });
+          expect(other).toEqual({ messageId: 'resend', status: 'SENT' });
+          expect(smtp.messages).toHaveLength(1);
+          expect(smtp.messages[0]).toContain('From: shop@firma.cz');
+          expect(smtp.messages[0]).toContain('To: order@firma.cz');
+          expect(requests).toHaveLength(2);
+          for (const request of requests) {
+            const body = yield* Effect.promise(() => request.json());
+            expect(body).toMatchObject(
+              new URL(request.url).hostname === 'api.cloudflare.com'
+                ? { from: 'platform@firma.cz', to: 'cloud@firma.cz' }
+                : { from: 'resend@firma.cz', to: ['resend@odberatel.cz'] },
+            );
+          }
+        }),
+    );
+  });
 
   it.layer(smtpTestLayer('accept'), { excludeTestServices: true })((test) => {
     test.effect('the selected test capture never inherits production TLS or credentials', () =>

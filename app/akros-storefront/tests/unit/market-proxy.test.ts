@@ -104,6 +104,12 @@ describe("market routing proxy", () => {
       rstest.stubEnv("STOREFRONT_BRAND", "akros");
     });
 
+    it("serves the public mail logo without a market redirect or a customer session", async () => {
+      const image = await run("/data/upload/images/assets/logo-1.png");
+      expect(rewrite(image)).toBe(`${origin}/akros/logo-akros.png`);
+      expect(await relayedCalls(network.requests)).toHaveLength(0);
+    });
+
     it("serves the Czech pages without asking which markets there are", async () => {
       expect(rewrite(await run("/cs"))).toBe(`${origin}/`);
       const page = await run("/cs/kosik/shrnuti");

@@ -3,6 +3,7 @@ import { ConfigProvider, Effect, Option, Schema } from 'effect';
 import type { Config } from 'effect';
 
 import { CloudflareEmailBindingSchema, CloudflareEmailDeliveryLive } from './cloudflare.ts';
+import { resendTransport } from './http-transport.ts';
 import { configuredProvider, emailSettings } from './transport-runtime.ts';
 import type { EmailTransportRuntime } from './transport-runtime.ts';
 
@@ -18,6 +19,9 @@ export const emailTransport = Effect.gen(function* workerEmailTransport(): Effec
     { environment: emailSettings.parse(configuration), provider: configuredProvider.parse(configuration) },
     { concurrency: 1 },
   );
+  if (provider === 'resend') {
+    return yield* resendTransport(configuration, Option.none());
+  }
   const configured =
     provider !== 'none' &&
     Schema.is(CloudflareEmailBindingSchema)(env.EMAIL) &&

@@ -66,14 +66,18 @@ export const emailSettings = Config.all({
   SMTP_FROM: optionalString('SMTP_FROM'),
 });
 
+export const DeliveryRouteSchema = Schema.Literals(['platform', 'storefront']);
+export type DeliveryRoute = typeof DeliveryRouteSchema.Type;
 export type EmailDeliveryLayer = Layer.Layer<EmailDeliveryService, never, Digest.Digest>;
 
 /** A Layer per configured submission; its resources belong to the dispatching request. */
 export interface EmailTransportRuntime {
-  readonly kind: 'cloudflare' | 'cloudflare-api' | 'smtp';
+  readonly kind: 'cloudflare' | 'cloudflare-api' | 'resend' | 'smtp';
   readonly provider: EmailProviderView;
   /** The deployment's real provider. Only `recipientDelivery` chooses it. */
   readonly providerLayer: (from: string) => EmailDeliveryLayer;
+  /** A separate implementation of the same service for a company storefront; not a second destination. */
+  readonly storefrontLayer?: (from: string) => EmailDeliveryLayer;
   /** The environment's explicitly configured test sink (`EMAIL_TEST_SMTP_HOST`/`PORT`); none on a Worker. */
   readonly testSinkLayer: Option.Option<(from: string) => EmailDeliveryLayer>;
 }
@@ -87,9 +91,16 @@ export const recipientDelivery = (
   transport: EmailTransportRuntime,
   from: string,
   recipient: string,
+  route: DeliveryRoute = 'platform',
 ): Option.Option<EmailDeliveryLayer> =>
   Match.value(recipientKind(recipient)).pipe(
-    Match.when('real', () => Option.some(transport.providerLayer(from))),
+    Match.when('real', () => {
+      const layer =
+        route === 'storefront' && transport.storefrontLayer !== undefined
+          ? transport.storefrontLayer
+          : transport.providerLayer;
+      return Option.some(layer(from));
+    }),
     Match.when('test', () => transport.testSinkLayer.pipe(Option.map((sink) => sink(from)))),
     Match.when('invalid', () => Option.none()),
     Match.exhaustive,
@@ -99,7 +110,7 @@ export const configuredProvider = Config.String('EMAIL_PROVIDER').pipe(
   Config.withDefault('smtp'),
   Config.map((value) => value.trim().toLowerCase()),
   Config.mapEffect((value) =>
-    Schema.decodeUnknownEffect(Schema.Literals(['smtp', 'cloudflare', 'cloudflare-api', 'none']))(value).pipe(
+    Schema.decodeUnknownEffect(Schema.Literals(['smtp', 'cloudflare', 'cloudflare-api', 'resend', 'none']))(value).pipe(
       Effect.mapError((issue) => new Config.ConfigError(issue)),
     ),
   ),

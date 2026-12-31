@@ -142,6 +142,44 @@ describe('one person in two companies', () => {
   });
 
   it.layer(Digest.layerWebCrypto)((suite) => {
+    suite.effect('Resend předává zprávu přes stejnou službu, s vlastním odesílatelem a bez druhého pokusu', () =>
+      Effect.gen(function* resendSelection() {
+        const transport = yield* emailTransport.pipe(
+          Effect.provideService(
+            ConfigProvider.ConfigProvider,
+            ConfigProvider.fromUnknown({
+              EMAIL_PROVIDER: 'resend',
+              RESEND_API_KEY: 're_fixture',
+              RESEND_FROM_EMAIL: 'AKROS <test@firma.cz>',
+            }),
+          ),
+        );
+        expect(transport.provider).toEqual({ configured: true, label: 'Resend' });
+        const requests: Request[] = [];
+        const gateway: typeof globalThis.fetch = (input, init) => {
+          requests.push(new Request(input, init));
+          return Promise.resolve(Response.json({ id: 'zkouska' }));
+        };
+        const planned = agendaEmail({ legalEntityId: entityA, tenantId: tenantA });
+        const outcome = yield* submitEmail(planned, transport).pipe(
+          Effect.provideService(FetchHttpClient.Fetch, gateway),
+        );
+        expect(outcome).toEqual({ messageId: 'zkouska', status: 'SENT' });
+        expect(requests.map((request) => request.url)).toEqual(['https://api.resend.com/emails']);
+        const [request] = requests;
+        if (request === undefined) {
+          expect.unreachable('Chybí požadavek na Resend');
+        }
+        expect(yield* Effect.promise(() => request.json())).toMatchObject({ from: 'AKROS <test@firma.cz>' });
+        const missing = yield* emailTransport.pipe(
+          Effect.provideService(
+            ConfigProvider.ConfigProvider,
+            ConfigProvider.fromUnknown({ EMAIL_PROVIDER: 'resend', SMTP_HOST: 'mail.firma.cz' }),
+          ),
+        );
+        expect(missing.provider.configured).toBe(false);
+      }),
+    );
     suite.effect('records an ambiguous Cloudflare answer as UNKNOWN, never RETRY', () =>
       Effect.gen(function* lostAnswer() {
         const transport = yield* emailTransport.pipe(

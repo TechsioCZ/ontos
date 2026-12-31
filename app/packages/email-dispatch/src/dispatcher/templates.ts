@@ -1,3 +1,4 @@
+import { emailButton, emailLayout, escapeHtml, paragraphs as emailParagraphs } from '../email-layout.ts';
 import {
   amountRuleOf,
   grossUnitPriceMinor,
@@ -35,14 +36,6 @@ export interface RenderedEmail {
   readonly text: string;
 }
 
-export const escapeHtml = (value: string): string =>
-  value
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
-
 /** Orders without a market are denominated in CZK. */
 export const formatOrderMoney = (order: AkrosOrderInput, numberLocale: string) => {
   const currency = order.market?.currency ?? 'CZK';
@@ -74,21 +67,6 @@ export const formatOrderMoney = (order: AkrosOrderInput, numberLocale: string) =
 /** The lines' grosses as the order shows them: the lines, the shipping tariff and the fee add up to the order's total. */
 export const lineGrossesMinor = (order: AkrosOrderInput): readonly number[] =>
   orderLineGrossesMinor({ lines: order.lines, pricesIncludeVat: order.pricesIncludeVat, shipping: order.shipping });
-
-const layout = (
-  language: string,
-  brand: string,
-  color: string,
-  title: string,
-  bodyHtml: string,
-  footerHtml: string,
-): string =>
-  `<!doctype html><html lang="${language}"><head><meta charset="utf-8"><title>${escapeHtml(title)}</title></head>` +
-  `<body style="margin:0;background:#f4f4f5;font-family:Arial,Helvetica,sans-serif;color:#18181b">` +
-  `<div style="max-width:600px;margin:0 auto;background:#ffffff;padding:24px">` +
-  `<div style="font-size:22px;font-weight:bold;color:${color};margin-bottom:16px">${escapeHtml(brand)}</div>` +
-  `<h1 style="font-size:18px;margin:0 0 16px">${escapeHtml(title)}</h1>${bodyHtml}` +
-  `<hr style="border:none;border-top:1px solid #e4e4e7;margin:24px 0"><div style="font-size:12px;color:#52525b">${footerHtml}</div></div></body></html>`;
 
 /** Personal pickup: the SHIPPED transition means „ready for pickup“, never „handed to a carrier“. */
 export const isPickupOrder = (order: AkrosOrderInput): boolean => order.shipping?.method === 'OSOBNI_ODBER';
@@ -177,6 +155,12 @@ const orderRecap = (
   return { recap, total: `${grossLabel}: `, totalAmount: money(order.totalMinor) };
 };
 
+const header = (label: string, align: 'left' | 'right') =>
+  `<th style="text-align:${align};padding:8px 3px;color:#585858;background:#f2f3f4;font-size:13px">${escapeHtml(label)}</th>`;
+
+const orderFooter = (copy: OrderEmailCopy, brand: string, storefrontUrl: string) =>
+  `<p style="margin:10px 0"><a style="color:inherit" href="${escapeHtml(storefrontUrl)}">${escapeHtml(copy.shop(brand))}</a></p>` +
+  `<p style="margin:0;font-size:12px;line-height:18px">${escapeHtml(copy.demoNote)}</p>`;
 const AKROS_SUPPLIER = {
   address: 'Chřibská 207/41, 182 00 Praha 8 – Ďáblice',
   dic: 'CZ00536792',
@@ -218,16 +202,6 @@ const detailSection = (title: string, contentHtml: string): string =>
   contentHtml === ''
     ? ''
     : `<div style="margin:0 0 16px;border:1px solid #e4e4e7;border-radius:6px;overflow:hidden"><div style="padding:9px 14px;background:#f4f4f5;border-bottom:1px solid #e4e4e7;font-size:13px;font-weight:bold;color:#18181b">${escapeHtml(title)}</div><div style="padding:12px 14px">${contentHtml}</div></div>`;
-
-const tableCell = (content: string, align: 'left' | 'right', nowrap: boolean): string => {
-  const whitespace = nowrap ? ';white-space:nowrap' : '';
-  return `<td style="padding:8px 6px;border-bottom:1px solid #f4f4f5;font-size:12px;color:#18181b;vertical-align:top;text-align:${align}${whitespace}">${content}</td>`;
-};
-
-const tableHeader = (label: string, align: 'left' | 'right', nowrap: boolean): string => {
-  const whitespace = nowrap ? ';white-space:nowrap' : '';
-  return `<th style="padding:8px 6px;background:#fafafa;border-bottom:1px solid #e4e4e7;font-size:11px;font-weight:bold;color:#52525b;text-align:${align}${whitespace}">${escapeHtml(label)}</th>`;
-};
 
 interface OrderConfirmationLine {
   readonly code: string;
@@ -578,23 +552,19 @@ const orderInfoHtmlOf = (
     : `${rows}<p style="margin:10px 0 0;font-size:12px;line-height:1.5;color:#52525b">${escapeHtml(charges.advanceNote)}</p>`;
 };
 
-const itemsHtmlOf = (lines: readonly OrderConfirmationLine[], copy: OrderEmailCopy): string => {
-  const headers = [
-    tableHeader(copy.productCode, 'left', false),
-    tableHeader(copy.productName, 'left', false),
-    tableHeader(copy.quantity, 'right', true),
-    tableHeader(copy.unitPrice, 'right', true),
-    tableHeader(copy.lineNet, 'right', true),
-    tableHeader(copy.lineGross, 'right', true),
-  ].join('');
-  const rows = lines
-    .map(
-      (line) =>
-        `<tr>${tableCell(escapeHtml(line.code), 'left', true)}${tableCell(escapeHtml(line.name), 'left', false)}${tableCell(escapeHtml(line.quantity), 'right', true)}${tableCell(escapeHtml(line.unitGross), 'right', true)}${tableCell(escapeHtml(line.net), 'right', true)}${tableCell(escapeHtml(line.gross), 'right', true)}</tr>`,
+const itemsHtmlOf = (lines: readonly OrderConfirmationLine[], copy: OrderEmailCopy): string =>
+  lines
+    .map((line) =>
+      detailRows([
+        [copy.productName, `<strong>${escapeHtml(line.name)}</strong>`],
+        [copy.productCode, escapeHtml(line.code)],
+        [copy.quantity, escapeHtml(line.quantity)],
+        [copy.unitPrice, escapeHtml(line.unitGross)],
+        [copy.lineNet, escapeHtml(line.net)],
+        [copy.lineGross, escapeHtml(line.gross)],
+      ]),
     )
-    .join('');
-  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse"><thead><tr>${headers}</tr></thead><tbody>${rows}</tbody></table>`;
-};
+    .join('<hr style="border:0;border-top:1px solid #e4e4e7;margin:12px 0">');
 
 const summaryHtmlOf = (copy: OrderEmailCopy, summary: ReturnType<typeof confirmationSummary>): string =>
   `<div style="margin:0 0 16px;border:1px solid #e4e4e7;border-radius:6px;background:#fafafa;padding:14px 16px"><div style="margin:0 0 8px;font-size:13px;font-weight:bold;color:#18181b">${escapeHtml(copy.summary)}</div><div style="font-size:13px;line-height:1.7;color:#18181b"><div>${escapeHtml(summary.netLabel)}: ${escapeHtml(summary.netAmount)}</div><div>${escapeHtml(copy.vat)}: ${escapeHtml(summary.vatAmount)}</div><div style="margin-top:8px;padding-top:8px;border-top:1px solid #e4e4e7;font-size:15px;font-weight:bold">${escapeHtml(summary.grossLabel)}: <strong>${escapeHtml(summary.grossAmount)}</strong></div></div></div>`;
@@ -604,7 +574,7 @@ const noteHtmlOf = (note: string, copy: OrderEmailCopy): string =>
     ? ''
     : `<div style="margin:0 0 16px;border:1px solid #e4e4e7;border-radius:6px;overflow:hidden"><div style="padding:9px 14px;background:#f4f4f5;border-bottom:1px solid #e4e4e7;font-size:13px;font-weight:bold;color:#18181b">${escapeHtml(copy.orderNote)}</div><div style="padding:12px 14px;font-size:13px;line-height:1.5;color:#18181b;word-break:break-word">${escapeHtml(note).replaceAll('\n', '<br>')}</div></div>`;
 
-const confirmationHtml = (context: ConfirmationContext, subject: string): string => {
+const confirmationHtml = (context: ConfirmationContext): string => {
   const {
     billingAddress,
     charges,
@@ -619,10 +589,25 @@ const confirmationHtml = (context: ConfirmationContext, subject: string): string
     summary,
   } = context;
   const { language, storefrontName, storefrontUrl } = options;
-  const baseUrl = storefrontUrl.endsWith('/') ? storefrontUrl.slice(0, -1) : storefrontUrl;
-  const logoUrl = `${baseUrl}/akros/logo-akros.png`;
-  const note = order.note?.trim() ?? '';
-  return `<!doctype html><html lang="${escapeHtml(language)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(subject)}</title></head><body style="margin:0;padding:0;background:#f4f4f5;font-family:Arial,Helvetica,sans-serif;color:#18181b"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#f4f4f5;padding:24px 12px"><tr><td align="center"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:640px;background:#ffffff;border:1px solid #e4e4e7;border-radius:8px;overflow:hidden"><tr><td style="height:4px;background:#e5a900;font-size:0;line-height:0">&nbsp;</td></tr><tr><td style="padding:20px 28px;border-bottom:1px solid #e4e4e7"><img src="${escapeHtml(logoUrl)}" width="150" height="24" alt="${escapeHtml(storefrontName)}" style="display:block;border:0;outline:none;text-decoration:none"></td></tr><tr><td style="padding:24px 28px"><p style="margin:0 0 12px;font-size:14px;line-height:1.5">${escapeHtml(copy.greeting)}</p><p style="margin:0 0 20px;font-size:14px;line-height:1.5">${escapeHtml(lead)}</p><h1 style="margin:0 0 18px;padding:0 0 10px;border-bottom:3px solid #e5a900;font-size:19px;line-height:1.3;font-weight:bold;color:#18181b">${escapeHtml(copy.orderOverview)} <span style="font-size:14px;font-weight:normal;color:#52525b">${escapeHtml(copy.orderNumberLabel)}</span> ${escapeHtml(order.number)}</h1>${detailSection(copy.supplier, supplierHtmlOf(copy))}${detailSection(copy.billing, billingHtmlOf(order, copy, billingAddress))}${detailSection(copy.delivery, deliveryHtmlOf(order, copy, recipientName, recipientPhone))}${detailSection(copy.orderInfo, orderInfoHtmlOf(copy, shippingName, charges))}${detailSection(copy.items, itemsHtmlOf(lines, copy))}${summaryHtmlOf(copy, summary)}${noteHtmlOf(note, copy)}<p style="margin:20px 0 0;font-size:14px;line-height:1.5">${escapeHtml(copy.regards)}<br>${escapeHtml(copy.team(storefrontName))}</p></td></tr><tr><td style="padding:16px 28px;background:#fafafa;border-top:1px solid #e4e4e7;font-size:11px;line-height:1.5;color:#52525b"><p style="margin:0 0 6px">${escapeHtml(copy.demoNote)}</p><p style="margin:0">${escapeHtml(copy.shop(storefrontName))}: <a href="${escapeHtml(storefrontUrl)}" style="${linkStyle}">${escapeHtml(storefrontUrl)}</a></p></td></tr></table></td></tr></table></body></html>`;
+  return emailLayout({
+    bodyHtml: [
+      emailParagraphs(`${copy.greeting}\n\n${lead}`),
+      `<h2 style="font-size:18px">${escapeHtml(copy.orderOverview)} ${escapeHtml(copy.orderNumberLabel)} ${escapeHtml(order.number)}</h2>`,
+      detailSection(copy.supplier, supplierHtmlOf(copy)),
+      detailSection(copy.billing, billingHtmlOf(order, copy, billingAddress)),
+      detailSection(copy.delivery, deliveryHtmlOf(order, copy, recipientName, recipientPhone)),
+      detailSection(copy.orderInfo, orderInfoHtmlOf(copy, shippingName, charges)),
+      detailSection(copy.items, itemsHtmlOf(lines, copy)),
+      summaryHtmlOf(copy, summary),
+      noteHtmlOf(order.note?.trim() ?? '', copy),
+      emailParagraphs(`${copy.regards}\n${copy.team(storefrontName)}`),
+    ].join(''),
+    footerHtml: orderFooter(copy, storefrontName, storefrontUrl),
+    heading: copy.received,
+    language,
+    preheader: lead,
+    theme: storefrontName,
+  });
 };
 
 const renderAkrosOrderConfirmation = (
@@ -652,7 +637,7 @@ const renderAkrosOrderConfirmation = (
     shippingName,
     summary: confirmationSummary(order, copy, charges, money),
   };
-  return { html: confirmationHtml(context, subject), subject, text: confirmationText(context) };
+  return { html: confirmationHtml(context), subject, text: confirmationText(context) };
 };
 
 /** One storefront order e-mail to the shopper, wholly in `language` (the order's Market language). */
@@ -738,9 +723,9 @@ export const akrosOrderEmail = (
   const rows = lines
     .map(
       (l) =>
-        `<tr><td style="padding:8px 0;border-bottom:1px solid #f4f4f5">${escapeHtml(l.name)}</td>` +
-        `<td style="padding:8px 0;border-bottom:1px solid #f4f4f5;text-align:right">${escapeHtml(l.quantity)}</td>` +
-        `<td style="padding:8px 0;border-bottom:1px solid #f4f4f5;text-align:right">${escapeHtml(l.price)}</td></tr>`,
+        `<tr><td style="padding:12px 3px;border-bottom:1px solid #e4e4e7">${escapeHtml(l.name)}</td>` +
+        `<td style="padding:12px 3px;border-bottom:1px solid #e4e4e7;text-align:right">${escapeHtml(l.quantity)}</td>` +
+        `<td style="padding:12px 3px;border-bottom:1px solid #e4e4e7;text-align:right">${escapeHtml(l.price)}</td></tr>`,
     )
     .join('');
   const deliveryAddress =
@@ -748,25 +733,27 @@ export const akrosOrderEmail = (
       ? ''
       : `<h2 style="font-size:15px;margin:24px 0 8px">${escapeHtml(copy.deliveryAddress)}</h2>` +
         `<p>${escapeHtml(address.street)}<br>${escapeHtml(address.postalCode)} ${escapeHtml(address.city)}</p>`;
-  const header = (label: string, align: 'left' | 'right') =>
-    `<th style="text-align:${align};padding:6px 0;border-bottom:1px solid #e4e4e7">${escapeHtml(label)}</th>`;
   const body =
     `<p>${escapeHtml(copy.greeting)}</p>` +
     `<p>${escapeHtml(lead)}</p>` +
-    `<p>${escapeHtml(copy.currentStatus)}: <strong>${escapeHtml(status)}</strong></p>` +
     `<h2 style="font-size:15px;margin:24px 0 8px">${escapeHtml(copy.summary)}</h2>` +
     `<table style="width:100%;border-collapse:collapse;font-size:14px">` +
     `<thead><tr>${header(copy.item, 'left')}${header(copy.quantity, 'right')}${header(copy.price, 'right')}</tr></thead>` +
     `<tbody>${rows}</tbody></table>` +
-    `<p style="margin:12px 0 0">${recap.map(escapeHtml).join('<br>')}<br>` +
+    `<p style="font-size:14px;line-height:22px;margin:12px 0">${recap.map(escapeHtml).join('<br>')}</p>` +
+    `<p style="font-size:18px;border-top:2px solid #1d1d1b;padding-top:12px;margin:0 0 20px;">` +
     `${escapeHtml(total)}<strong>${escapeHtml(totalAmount)}</strong></p>${deliveryAddress}` +
     `<p>${escapeHtml(copy.regards)}<br>${escapeHtml(copy.team(brand))}</p>`;
-  const footer =
-    `<p style="margin:0 0 8px">${escapeHtml(copy.demoNote)}</p>` +
-    `<p style="margin:0">${escapeHtml(copy.shop(brand))}: <a href="${escapeHtml(storefrontUrl)}">${escapeHtml(storefrontUrl)}</a></p>`;
 
   return {
-    html: layout(options.language, brand, brand === 'AKROS' ? '#e5a900' : '#c8102e', subject, body, footer),
+    html: emailLayout({
+      bodyHtml: body,
+      footerHtml: orderFooter(copy, brand, storefrontUrl),
+      heading: event === 'ORDER_CREATED' ? copy.received : status,
+      language: options.language,
+      preheader: lead,
+      theme: brand,
+    }),
     subject,
     text,
   };
@@ -812,14 +799,21 @@ export const akrosOrderDocumentEmail = (
   ].join('\n\n');
   const body =
     `<p>${escapeHtml(copy.greeting)}</p>` +
-    `<p>${escapeHtml(lead)}</p>` +
-    `<p><a href="${escapeHtml(downloadUrl)}" style="font-weight:bold">${escapeHtml(copy.document.download)}: ${escapeHtml(name)}</a></p>` +
-    `<p>${escapeHtml(copy.regards)}<br>${escapeHtml(copy.team(brand))}</p>`;
-  const footer =
-    `<p style="margin:0 0 8px">${escapeHtml(copy.demoNote)}</p>` +
-    `<p style="margin:0">${escapeHtml(copy.shop(brand))}: <a href="${escapeHtml(storefrontUrl)}">${escapeHtml(storefrontUrl)}</a></p>`;
+    `<p>${escapeHtml(lead)}</p>${emailButton(
+      brand,
+      copy.document.download,
+      downloadUrl,
+    )}<p>${escapeHtml(copy.regards)}<br>${escapeHtml(copy.team(brand))}</p>`;
+
   return {
-    html: layout(options.language, brand, brand === 'AKROS' ? '#e5a900' : '#c8102e', subject, body, footer),
+    html: emailLayout({
+      bodyHtml: body,
+      footerHtml: orderFooter(copy, brand, storefrontUrl),
+      heading: name,
+      language: options.language,
+      preheader: lead,
+      theme: brand,
+    }),
     subject,
     text,
   };
@@ -852,7 +846,11 @@ export const storefrontWithdrawalEmail = (withdrawal: StorefrontWithdrawalInput)
     })
     .join('');
   return {
-    html: layout('cs', 'AKROS', '#e5a900', subject, paragraphs, ''),
+    html: emailLayout({
+      bodyHtml: `<p><strong>Objednávka č. ${escapeHtml(withdrawal.orderNumber)}</strong></p>${paragraphs}`,
+      heading: 'Přijali jsme odstoupení od smlouvy',
+      theme: 'AKROS',
+    }),
     subject,
     text,
   };
@@ -870,14 +868,20 @@ export const rentReminderEmail = (input: RentReminderInput): RenderedEmail => {
     invoiceNumber === null || invoiceNumber === ''
       ? `${company} – upomínka k neuhrazené faktuře`
       : `${company} – upomínka k faktuře ${invoiceNumber}`;
-  const footerText = `Ukázkové prostředí OntOS (DEMO): e-mail odeslán přes SMTP z finančního modulu OntOS jménem společnosti ${company}.`;
+  const footerText = `Ukázkové prostředí OntOS (DEMO): e-mail z finančního modulu OntOS jménem společnosti ${company}.`;
   const text = `${input.reminder.text}\n\n—\n${footerText}`;
-  const paragraphs = input.reminder.text
-    .split(/\n{2,}/u)
-    .map((paragraph) => `<p style="margin:0 0 12px">${escapeHtml(paragraph).replaceAll('\n', '<br>')}</p>`)
-    .join('');
-  const color = input.legalEntityId === SIAMPARK_LEGAL_ENTITY_ID ? '#0f766e' : '#1e3a8a';
-  return { html: layout('cs', company, color, subject, paragraphs, escapeHtml(footerText)), subject, text };
+  const theme = input.legalEntityId === SIAMPARK_LEGAL_ENTITY_ID ? 'agenda' : 'OntOS';
+  return {
+    html: emailLayout({
+      bodyHtml: emailParagraphs(input.reminder.text),
+      company,
+      footerHtml: escapeHtml(footerText),
+      heading: 'Upomínka k úhradě',
+      theme,
+    }),
+    subject,
+    text,
+  };
 };
 
 /** Same wording as the in-app notification centre (facility-operations locales agenda.json „inbox.category“). */
@@ -924,7 +928,7 @@ export const agendaNotificationEmail = (input: {
       `Otevřít: ${linkOf(item)}`,
     ].join('\n');
   const footerText =
-    `Ukázkové prostředí OntOS (DEMO): e-mail odeslán přes SMTP z agendy OntOS (${company}), protože máte v nastavení ` +
+    `Ukázkové prostředí OntOS (DEMO): e-mail z agendy OntOS (${company}), protože máte v nastavení ` +
     'upozornění zapnuté posílání e-mailem. Změnit to můžete v Moje agenda → Nastavení upozornění.';
   const agendaUrl = `${input.appUrl}/cs/provoz/agenda`;
   const introduction = count === 1 ? 'v agendě máte nové upozornění:' : `v agendě máte ${count} ${plural}:`;
@@ -948,7 +952,16 @@ export const agendaNotificationEmail = (input: {
     .join('');
   const body =
     `<p>Dobrý den,</p><p>${escapeHtml(introduction)}</p>` +
-    `<ul style="padding-left:20px">${rows}</ul>` +
-    `<p><a href="${escapeHtml(agendaUrl)}">Otevřít Moje agenda</a></p>`;
-  return { html: layout('cs', company, '#0f766e', subject, body, escapeHtml(footerText)), subject, text };
+    `<ul style="padding-left:20px">${rows}</ul>${emailButton('agenda', 'Otevřít agendu', agendaUrl)}`;
+  return {
+    html: emailLayout({
+      bodyHtml: body,
+      company,
+      footerHtml: escapeHtml(footerText),
+      heading: 'Upozornění z agendy',
+      theme: 'agenda',
+    }),
+    subject,
+    text,
+  };
 };

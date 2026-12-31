@@ -3,7 +3,7 @@ import { DateTime, Effect, Schema } from 'effect';
 
 import type { PlannedEmail } from './contract.ts';
 import type { DeliveryScope } from './scope.ts';
-import { escapeHtml } from './templates.ts';
+import { emailLayout, paragraphs } from '../email-layout.ts';
 
 const B2B_TITLE_PREFIX = 'Žádost o B2B účet: ';
 const B2B_REJECTION_PREFIX = 'B2B účet zamítnut:';
@@ -96,10 +96,11 @@ export const planB2bRejectionEmail = (
     'S pozdravem,',
     options.storefrontName,
   ].join('\n');
-  const html =
-    `<!doctype html><html lang="cs"><meta charset="utf-8"><title>${escapeHtml(subject)}</title>` +
-    `<body style="font-family:Arial,Helvetica,sans-serif;color:#18181b;line-height:1.5">` +
-    `<p>${escapeHtml(text).replaceAll('\n', '<br>')}</p></body></html>`;
+  const html = emailLayout({
+    bodyHtml: paragraphs(text),
+    heading: 'Žádost o B2B účet byla zamítnuta',
+    theme: options.storefrontName,
+  });
   return {
     dedupeKey: `b2b-request:${request.taskId}`,
     event: 'B2B_REQUEST_REJECTED',
