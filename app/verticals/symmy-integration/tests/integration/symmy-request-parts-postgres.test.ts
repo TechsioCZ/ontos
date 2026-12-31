@@ -913,7 +913,9 @@ it.layer(NodeServices.layer)((suite) => {
         expect(repeated.attempt.id).toBe('request-5');
         // The same content sent again is a write of its own too: only the last one that was kept is answered.
         yield* record(first, { ...answer, outcome: 'COPIED', sentIds: [newer.sentId] });
-        const [untouched] = productsDue(yield* read(first));
+        const [untouched, ...others] = productsDue(yield* read(first));
+        expect(others).toEqual([]);
+        expect(untouched).toMatchObject({ catalogProductId, kind: 'CHANGED' });
         expect(untouched?.copyIds.toSorted()).toEqual(dueIds);
         // A late word of a write still waiting changes nothing either: not what a newer run failed with, nor its success.
         const waits = { catalogProductId, codes: [], copyIds: [], outcome: 'FAILED' as const, sentIds: [older.sentId] };
