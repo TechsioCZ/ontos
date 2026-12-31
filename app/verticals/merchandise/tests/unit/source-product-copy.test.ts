@@ -185,19 +185,6 @@ it.effect('does not create a new product or stock movement without an accepted p
   }),
 );
 
-it.effect('takes an existing source row off sale when the ERP price is not sellable, and back on with a price', () =>
-  Effect.gen(function* unsellablePrice() {
-    const created = yield* apply(empty, source, 'priced');
-    expect(created.state.products[0]?.published).toBe(true);
-    const imprecise = { ...source, variants: [{ ...source.variants[0], priceNetMinor: null }] };
-    const offSale = yield* apply(created.state, imprecise, 'imprecise', changedTime);
-    expect(offSale.sourceUpsert?.outcome).toBe('UPDATED');
-    expect(offSale.state.products[0]?.published).toBe(false);
-    const repriced = yield* apply(offSale.state, source, 'repriced', newerTime);
-    expect(repriced.state.products[0]?.published).toBe(true);
-  }),
-);
-
 it.effect('treats either sign of a zero variant price as an unchanged source value', () =>
   Effect.gen(function* replayZeroPrice() {
     const zeroVariant = {
@@ -469,7 +456,11 @@ it.effect('continues a confirmed ERP item in place without replenishing an inter
       changedTime,
     );
     const changed = yield* apply(ordered.state, confirmedReplacement, 'new-erp-identity', newerTime);
-    expect(changed.sourceUpsert).toEqual({ outcome: 'UPDATED', productId: before.id });
+    expect(changed.sourceUpsert).toEqual({
+      outcome: 'UPDATED',
+      productId: before.id,
+      stockTaken: ['replacement-variant'],
+    });
     expect(changed.state.orders).toBe(ordered.state.orders);
     expect(changed.state.movements.map(({ delta }) => delta)).toEqual([7, -2]);
     expect(changed.state.products).toHaveLength(1);

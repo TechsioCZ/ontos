@@ -1702,23 +1702,87 @@ it.effect('admits a stock request that repeats a row key one unit after another'
   }),
 );
 
+const internalRoute = {
+  allowedOwnerOperations: [
+    {
+      entrypointKey: 'commerce.catalog.api.catalog-source-product-page',
+      moduleId: 'commerce.catalog',
+      schemaVersion: '1',
+    },
+  ],
+  issuerId: 'internal-issuer',
+  legalEntityId: '80000000-0000-4000-8000-000000000001',
+  mappingVersion: 'internal-map-v1',
+  routeId: '70000000-0000-4000-8000-000000000001',
+  routeRevision: 'internal-route-v1',
+  sourceEntityKind: 'PRODUCT',
+  sourceMappingVersion: 'internal-map-v1',
+  sourceNamespace: 'internal-products',
+  sourceRouteId: '70000000-0000-4000-8000-000000000001',
+  sourceRouteRevision: 'internal-route-v1',
+  tenantId: '60000000-0000-4000-8000-000000000001',
+};
+
+/** Whether the work was started inside the named step of a request. Detached work keeps the span it came from. */
+const startedIn = (step: 'SymmyIngress.admitUnits' | 'SymmyIngress.applyInUnits') => {
+  const inStep = (span: Tracer.AnySpan): boolean =>
+    Match.value(span).pipe(
+      Match.tag('Span', ({ name, parent }) => name === step || Option.exists(parent, inStep)),
+      Match.tag('ExternalSpan', () => false),
+      Match.exhaustive,
+    );
+  return inStep;
+};
+
 it.effect('copies the stock of an accepted unit to the shop although a later unit fails the request', () =>
   Effect.gen(function* copiesAcceptedStock() {
-    const copyStarted = yield* Deferred.make<true>();
-    const { post } = yield* unitServer(
-      // The second unit fails only once the copy of the first one started.
+    /** The trace of the request each copy was started by, and the same as they start. */
+    const copies: string[] = [];
+    const started = yield* Queue.unbounded<string>();
+    const failSecond = yield* Deferred.make<true>();
+    const { dispatched, post } = yield* unitServer(
       (index) =>
         index === 1
-          ? Deferred.await(copyStarted).pipe(Effect.andThen(Effect.fail(symmyUnavailableProblem)))
+          ? Deferred.await(failSecond).pipe(Effect.andThen(Effect.fail(symmyUnavailableProblem)))
           : Effect.void,
       ({ routeKey }) =>
-        (routeKey === 'productsBatch' ? Deferred.succeed(copyStarted, true) : Effect.void).pipe(
-          Effect.andThen(Effect.fail(symmyUnavailableProblem)),
-        ),
+        Effect.gen(function* answerRoute() {
+          const span = yield* Effect.currentSpan;
+          // The authentication of every request selects this route too, to catch up on interrupted copies.
+          if (routeKey === 'productsBatch' && startedIn('SymmyIngress.applyInUnits')(span)) {
+            copies.push(span.traceId);
+            yield* Queue.offer(started, span.traceId);
+          }
+          // No import into the shop is enrolled, so a copy ends with its selection.
+          return {
+            apiBaseUrl: host,
+            assertion: Redacted.make('scoped-assertion'),
+            compositionRevision: revision,
+            route: yield* Schema.decodeUnknownEffect(SymmyRouteContextResponseSchema)(internalRoute),
+          };
+        }).pipe(Effect.orDie),
     );
     const stock = Array.from({ length: 200 }, (_, index) => stockRow(`item-${index}`));
-    expect((yield* post(SYMMY_ROUTES.inventoryStockBatch.path, { stock })).status).toBe(503);
-    expect(yield* Deferred.isDone(copyStarted)).toBe(true);
+    // The wait for a copy ends in real time, well within the limit of a test.
+    const nextCopy = Queue.take(started).pipe(Effect.timeoutOption('1 second'), TestClock.withLive);
+    const sent = yield* post(SYMMY_ROUTES.inventoryStockBatch.path, { stock }).pipe(Effect.forkScoped);
+    // The second unit fails only after this wait, so a copy that waits for every unit cannot start in it.
+    const first = yield* nextCopy;
+    yield* Deferred.succeed(failSecond, true);
+    const response = yield* Fiber.join(sent);
+    expect(Option.isSome(first), 'the copy of the accepted stock started before the other unit failed').toBe(true);
+    expect(response.status).toBe(503);
+    expect(yield* Effect.promise(() => response.json())).toEqual(symmyUnavailableProblem);
+    expect(dispatched.map(unitIndexOf).toSorted((left, right) => left - right)).toEqual([0, 1]);
+
+    // One copy of the unit that was applied and none of the unit that failed, also none that started late: the copy of
+    // a request sent after it has started by now.
+    const later = { stock: [stockRow('item-200')] };
+    expect((yield* post(SYMMY_ROUTES.inventoryStockBatch.path, later, otherIdempotencyKey)).status).toBe(200);
+    const second = yield* nextCopy;
+    expect(Option.isSome(second), 'the copy of the later request started').toBe(true);
+    expect(copies).toEqual([...Option.toArray(first), ...Option.toArray(second)]);
+    expect(new Set(copies).size).toBe(2);
   }),
 );
 
@@ -1804,27 +1868,6 @@ it.effect('refuses internal plans, fixtures and bodies the owner cannot store on
   }),
 );
 
-const internalRoute = {
-  allowedOwnerOperations: [
-    {
-      entrypointKey: 'commerce.catalog.api.catalog-source-product-page',
-      moduleId: 'commerce.catalog',
-      schemaVersion: '1',
-    },
-  ],
-  issuerId: 'internal-issuer',
-  legalEntityId: '80000000-0000-4000-8000-000000000001',
-  mappingVersion: 'internal-map-v1',
-  routeId: '70000000-0000-4000-8000-000000000001',
-  routeRevision: 'internal-route-v1',
-  sourceEntityKind: 'PRODUCT',
-  sourceMappingVersion: 'internal-map-v1',
-  sourceNamespace: 'internal-products',
-  sourceRouteId: '70000000-0000-4000-8000-000000000001',
-  sourceRouteRevision: 'internal-route-v1',
-  tenantId: '60000000-0000-4000-8000-000000000001',
-};
-
 const encodeIntentProducts = Schema.encodeSync(Schema.fromJsonString(SymmyProductRowsSchema));
 it.effect('sends no admission for the units of a repeated request that have a job, whatever their number', () =>
   Effect.gen(function* repeatsMissingUnits() {
@@ -1893,14 +1936,6 @@ it.effect('sends no admission for the units of a repeated request that have a jo
   }),
 );
 
-/** Whether the work was started where the units of a request are admitted. Detached work keeps the span it came from. */
-const startedByUnit = (span: Tracer.AnySpan): boolean =>
-  Match.value(span).pipe(
-    Match.tag('Span', ({ name, parent }) => name === 'SymmyIngress.admitUnits' || Option.exists(parent, startedByUnit)),
-    Match.tag('ExternalSpan', () => false),
-    Match.exhaustive,
-  );
-
 it.effect('starts the shop copy of an admitted products unit although another unit fails the request', () =>
   Effect.gen(function* copiesAdmittedProducts() {
     let accepted: readonly number[] = [];
@@ -1922,7 +1957,11 @@ it.effect('starts the shop copy of an admitted products unit although another un
           const span = yield* Effect.currentSpan;
           // Every verified request also selects the products route to catch up on interrupted copies, whatever becomes
           // of its units. That selection comes from its authentication and is no copy of a unit.
-          if (replayRequest === undefined && routeKey === 'productsBatch' && startedByUnit(span)) {
+          if (
+            replayRequest === undefined &&
+            routeKey === 'productsBatch' &&
+            startedIn('SymmyIngress.admitUnits')(span)
+          ) {
             copies.push(span.traceId);
             yield* Queue.offer(started, span.traceId);
           }

@@ -334,6 +334,17 @@ export const measuredImports = Effect.fnUntraced(function* measuredImports() {
               },
       }),
       marks,
+      /** The variants whose stock each answered product is proved to hold. */
+      stockTaken: Result.match(answer, {
+        onFailure: () => [],
+        onSuccess: (result) =>
+          Predicate.hasProperty(result, 'proposalId')
+            ? []
+            : [
+                ...(result.sourceUpsert === undefined ? [] : [result.sourceUpsert]),
+                ...(result.sourceUpserts ?? []),
+              ].map((upsert) => ('stockTaken' in upsert ? upsert.stockTaken : undefined)),
+      }),
       work,
     };
   });

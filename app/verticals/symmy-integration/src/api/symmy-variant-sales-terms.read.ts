@@ -32,7 +32,7 @@ const denied = () =>
     reason: 'This variant sales terms read is not authorized.',
   });
 
-/** The ERP sales terms kept per Catalog Variant, read by the Symmy integration's copy into the shop. */
+/** The ERP sales terms the caller's imports stated in its company per Catalog Variant, read by the Symmy integration's copy into the shop. */
 const handleSymmyVariantSalesTerms = Effect.fn('SymmyVariantSalesTerms.handle')(function* readSalesTerms(
   input: SymmyVariantSalesTermsRequest,
   context: ReadHandlerContext<Services>,
@@ -68,7 +68,7 @@ export const symmyVariantSalesTermsRead = defineRead(
       policyKey: 'integration.symmy.api.symmy-variant-sales-terms.evidence.v1',
     },
     inputSchema: SymmyVariantSalesTermsRequestSchema,
-    legalEntityScope: 'optional',
+    legalEntityScope: 'required',
     owningModuleKey: 'integration.symmy',
     policies: [],
     readKey: 'integration.symmy.api.symmy-variant-sales-terms',

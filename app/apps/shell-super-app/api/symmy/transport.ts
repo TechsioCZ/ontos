@@ -94,10 +94,8 @@ import { mapSymmyStockBatchRequest, SymmyStockBatchResponseSchema } from './stoc
 import {
   copySymmyJobOnCompleted,
   copySymmyProductsOnCommit,
-  copySymmyStockToMerchandise,
+  copySymmyStockOnAccepted,
   renewSymmyCopyCredentials,
-  scheduleSymmyMerchandiseCopy,
-  symmyProductBatchCodes,
 } from './merchandise-copy.ts';
 import type { SymmyStockBatchRequest } from './stock-batch-request-contract.ts';
 import { mapSymmyPriceListsBatchRequest } from './price-lists-batch-upsert-public-contract.ts';
@@ -772,8 +770,6 @@ const handleProductsRead = handle(SymmyProductsSuccessSchema, (ingress, input: F
       Effect.map((body) =>
         input.request.fields === undefined ? body : selectSymmyProductFields(body, input.request.fields),
       ),
-      // A products read also refreshes the merchandise copy of every Symmy product ("Produkty", shop catalogue).
-      Effect.tap(() => scheduleSymmyMerchandiseCopy(input.admission)),
     ),
 );
 const validateRegionsBody = Schema.decodeUnknownEffect(Schema.toType(SymmyRegionsResponseSchema));
@@ -796,14 +792,15 @@ const handleRegionsRead = handle(SymmyRegionsSuccessSchema, (ingress, input: Fix
 );
 /** The price lists read answers only the public body. Anything but a price list projection is unavailable. */
 const handlePriceListsRead = handle(SymmyPriceListsResponseSchema, (ingress, input: FixtureInput<FixtureRead>) =>
-  ingress.dispatch.read(input).pipe(
-    Effect.flatMap((result) =>
-      'projection' in result && result.projection === 'price_lists'
-        ? Effect.succeed(mapSymmyPriceListsProjection(result))
-        : Effect.fail(symmyUnavailableProblem),
+  ingress.dispatch
+    .read(input)
+    .pipe(
+      Effect.flatMap((result) =>
+        'projection' in result && result.projection === 'price_lists'
+          ? Effect.succeed(mapSymmyPriceListsProjection(result))
+          : Effect.fail(symmyUnavailableProblem),
+      ),
     ),
-    Effect.tap(() => scheduleSymmyMerchandiseCopy(input.admission)),
-  ),
 );
 /** How many units of one request are admitted at once: inside the admission owner's request pool. */
 const UNIT_ADMISSION_CONCURRENCY = 6;
@@ -1108,18 +1105,17 @@ const applyInUnits = Effect.fn('SymmyIngress.applyInUnits')(function* applyInUni
   rows: EffectArray.NonEmptyReadonlyArray<Row>,
   rowKey: (row: Row) => string,
   unitOf: (rows: EffectArray.NonEmptyReadonlyArray<Row>, part: AppliedPart) => FixtureApply,
-  /** Runs for the rows an owner was asked to apply, as soon as they are, also when another unit fails the request. */
-  answeredRows: (rows: EffectArray.NonEmptyReadonlyArray<Row>) => Effect.Effect<void> = () => Effect.void,
+  /** Runs as soon as an owner was asked to apply rows of a unit, also when another unit fails the request. */
+  onAnswered: Effect.Effect<void> = Effect.void,
 ) {
   const apply = (unitRows: EffectArray.NonEmptyReadonlyArray<Row>, part: AppliedPart) =>
-    ingress.dispatch.apply({ admission: input.admission, request: unitOf(unitRows, part) }).pipe(
-      Effect.tap((items) => {
-        const applied = EffectArray.zip(items, unitRows).flatMap(([item, row]) =>
-          isSymmyRefusedRow(item) || isSymmyUnresolvedRow(item) ? [] : [row],
-        );
-        return EffectArray.isReadonlyArrayNonEmpty(applied) ? answeredRows(applied) : Effect.void;
-      }),
-    );
+    ingress.dispatch
+      .apply({ admission: input.admission, request: unitOf(unitRows, part) })
+      .pipe(
+        Effect.tap((items) =>
+          items.every((item) => isSymmyRefusedRow(item) || isSymmyUnresolvedRow(item)) ? Effect.void : onAnswered,
+        ),
+      );
   const cut = yield* cutIntoUnits(body, requestKey, rows, symmySinglePlanItem, (unitRows, part) => ({
     part,
     unitRows,
@@ -1182,14 +1178,9 @@ const handleStockApply = handle(SymmyStockBatchResponseSchema, (ingress, input: 
         input.request.stock,
         symmyStockScopeKey,
         (stock, part) => ({ ...part, route: 'inventoryStockBatch', stock }),
-        // Accepted stock reaches "Produkty" and the shop at once: the products of its items are copied with
-        // Inventory's current on-hand. Each unit copies its own, so stock Inventory took is copied even when a later
-        // unit fails the request.
-        (stock) =>
-          copySymmyStockToMerchandise(
-            input.admission,
-            stock.map((row) => String(row.itemKey)),
-          ),
+        // Accepted stock reaches "Produkty" and the shop at once: the items were recorded for their copy when they were
+        // admitted. Each unit asks for it, so stock Inventory took is copied even when a later unit fails the request.
+        copySymmyStockOnAccepted(input.admission),
       )
   ).pipe(
     Effect.flatMap((items) =>
@@ -1235,12 +1226,9 @@ const admitUnits = Effect.fn('SymmyIngress.admitUnits')(function* admitUnits(
     units,
     (request) =>
       admit(request).pipe(
-        // A products job: its products are copied the moment their owners commit the job's effects, polled or
-        // not. Each unit is watched as the job it is, with the products it carries.
-        Effect.tap((jobId) =>
-          request.route === 'productsBatch'
-            ? copySymmyProductsOnCommit(input.admission, String(jobId), symmyProductBatchCodes(request.products))
-            : Effect.void,
+        // A products job: its products are copied the moment their owners commit the job's effects, polled or not.
+        Effect.tap(() =>
+          request.route === 'productsBatch' ? copySymmyProductsOnCommit(input.admission) : Effect.void,
         ),
       ),
     concurrency,
@@ -1331,9 +1319,7 @@ const handlePoll = handle(SymmyFixtureJobStatusSchema, (ingress, input: FixtureI
     // A poll carries current credentials: a copy that failed on stale ones picks up again with them.
     Effect.tap(() => renewSymmyCopyCredentials(input.admission)),
     Effect.tap((state) =>
-      state.phase === 'completed' && input.request.cursor === undefined
-        ? copySymmyJobOnCompleted(input.request.id)
-        : Effect.void,
+      state.phase === 'completed' && input.request.cursor === undefined ? copySymmyJobOnCompleted : Effect.void,
     ),
     Effect.map((state) => {
       const jobId = input.request.id;

@@ -231,6 +231,8 @@ const runImport = Effect.fn('WriteStatementsTest.runImport')(function* runImport
     readonly expectedRevision?: number;
     readonly planned: boolean;
     readonly rowVersionUnderLock?: string;
+    /** The stored rows of the source prices the shop took, in the order of their columns. */
+    readonly taken?: readonly (readonly unknown[])[];
     /** The VAT rates the head row stores; none by default, so the import stores Tax's answer. */
     readonly taxRates?: CompanyTaxRates;
   },
@@ -242,6 +244,7 @@ const runImport = Effect.fn('WriteStatementsTest.runImport')(function* runImport
   let changedNothingShown = false;
   const movementParams: unknown[] = [];
   const productParams: unknown[] = [];
+  const takenParams: unknown[] = [];
   let rowVersion = '100';
   const storedProducts = stored === undefined ? [] : [stored].flat();
   const productRow = yield* Effect.forEach(
@@ -270,6 +273,9 @@ const runImport = Effect.fn('WriteStatementsTest.runImport')(function* runImport
         ? [[rowVersion]]
         : [[null, null, [], 7, {}, taxRates, ...(text.includes('xmin') ? [rowVersion] : [])]];
     }
+    if (text.startsWith('select') && text.includes('from "demo_merchandise"."source_price_observations"')) {
+      return options.taken ?? [];
+    }
     if (text.includes('from "demo_merchandise"."products"') && text.includes('"document"')) {
       return text.includes('jsonb_each') ? [] : productRow;
     }
@@ -296,6 +302,9 @@ const runImport = Effect.fn('WriteStatementsTest.runImport')(function* runImport
       }
       if (text.startsWith('insert into "demo_merchandise"."products"')) {
         productParams.push(...params);
+      }
+      if (text.startsWith('insert into "demo_merchandise"."source_price_observations"')) {
+        takenParams.push(...params);
       }
       return answers(text);
     }),
@@ -341,6 +350,7 @@ const runImport = Effect.fn('WriteStatementsTest.runImport')(function* runImport
         movementParams,
         outcome,
         productParams,
+        takenParams,
         under: statements.map(stepOf),
       };
     }),
@@ -352,11 +362,11 @@ it.live('a planned source import reads nothing under the company lock but the ve
     const [stored] = (yield* apply(empty, source, 'first')).state.products;
     const repriced = { ...source, variants: [{ ...source.variants[0], priceNetMinor: 20_000 }] };
     for (const [product, command, statementsUnderLock] of [
-      [undefined, source, [9, 6]],
-      [stored, repriced, [11, 6]],
+      [undefined, source, [10, 6]],
+      [stored, repriced, [12, 6]],
       [undefined, { _tag: 'ImportNativeRows', rows: [native('A'), native('B')] }, [7, 5]],
       // Four ERP products cost the company's lock as many statements as one.
-      [undefined, groupOf(source, erpProduct('B'), erpProduct('C'), erpProduct('D')), [9, 6]],
+      [undefined, groupOf(source, erpProduct('B'), erpProduct('C'), erpProduct('D')), [10, 6]],
     ] as const) {
       const direct = yield* runImport(product, command, { planned: false });
       const planned = yield* runImport(product, command, { planned: true });
@@ -469,6 +479,83 @@ it.live(
     }),
 );
 
+const PRICE_ID = '11111111-1111-4111-8111-111111111111';
+/** The ERP product of `code` at a price Pricing named at `observedAt`. */
+const pricedAt = (code: string, observedAt: string, priceNetMinor: number, revision: number) => {
+  const product = erpProduct(code);
+  return {
+    ...product,
+    variants: product.variants.map((variant) => ({
+      ...variant,
+      priceNetMinor,
+      priceSource: { observedAt, priceId: PRICE_ID, priceKey: 'CZ|B2C|CZK|unit|1', revision },
+    })),
+  };
+};
+const takenAt = (code: string, observedAt: string, priceMinor: number, revision: number) => [
+  scope.tenantId,
+  scope.legalEntityId,
+  `variant-${code}`,
+  observedAt,
+  PRICE_ID,
+  'CZ|B2C|CZK|unit|1',
+  String(priceMinor),
+  false,
+  revision,
+  null,
+];
+const [earlier, later] = ['2026-12-31T05:00:00.000Z', '2026-12-31T06:00:00.000Z'];
+
+it.live('a copy that read Pricing earlier changes no price, alone or in a group, planned or not', () =>
+  Effect.gen(function* olderPrice() {
+    const [stored] = (yield* apply(empty, pricedAt('A', later, 20_000, 2), 'first')).state.products;
+    const older = pricedAt('A', earlier, 10_000, 1);
+    const taken = [takenAt('A', later, 20_000, 2)];
+    for (const planned of [true, false]) {
+      const alone = yield* runImport(stored, older, { planned, taken });
+      expect(Result.getOrThrow(alone.outcome)).toMatchObject({ sourceUpsert: { outcome: 'UNCHANGED' } });
+      expect(alone.takenParams).toEqual([]);
+      const grouped = yield* runImport(stored, groupOf(older, erpProduct('B')), { planned, taken });
+      expect(Result.getOrThrow(grouped.outcome)).toMatchObject({
+        sourceUpserts: [{ outcome: 'UNCHANGED' }, { outcome: 'CREATED' }],
+      });
+      expect(grouped.takenParams).toEqual([]);
+    }
+  }),
+);
+
+it.live('a price taken without a change of the product makes every older plan void', () =>
+  Effect.gen(function* takenAlone() {
+    const [stored] = (yield* apply(empty, pricedAt('A', earlier, 20_000, 1), 'first')).state.products;
+    const taken = [takenAt('A', earlier, 20_000, 1)];
+    const same = pricedAt('A', later, 20_000, 2);
+    for (const planned of [true, false]) {
+      for (const command of [same, groupOf(same)]) {
+        const { outcome, takenParams, under } = yield* runImport(stored, command, { planned, taken });
+        expect(Result.isSuccess(outcome)).toBe(true);
+        expect(takenParams).toEqual(expect.arrayContaining(['variant-A', 2]));
+        // The head row gets a version of its own right before the record. The first one is the fixture's tax rates.
+        expect(writes(under).slice(-2)).toEqual(['update catalog_heads', 'insert source_price_observations']);
+      }
+    }
+  }),
+);
+
+it.live('a group records what its saved products took and nothing of the one that failed', () =>
+  Effect.gen(function* takenOfGroup() {
+    const failing = { ...pricedAt('BAD', later, 10_000, 1), name: 'nul\u0000' };
+    const group = groupOf(pricedAt('A', later, 10_000, 1), failing, pricedAt('B', later, 10_000, 1));
+    for (const planned of [true, false]) {
+      const { outcome, takenParams, under } = yield* runImport(undefined, group, { planned });
+      expect(Result.getOrThrow(outcome)).toMatchObject({
+        sourceUpserts: [{ outcome: 'CREATED' }, { outcome: 'FAILED' }, { outcome: 'CREATED' }],
+      });
+      expect(takenParams.filter((value) => String(value).startsWith('variant-'))).toEqual(['variant-A', 'variant-B']);
+      expect(under.filter((step) => step === 'insert source_price_observations')).toHaveLength(1);
+    }
+  }),
+);
+
 const acceptsGroup = (entries: readonly object[]) =>
   Result.isSuccess(
     Schema.decodeUnknownResult(MerchandiseCommandSchema)({ _tag: 'UpsertSourceProducts', products: entries }),
@@ -520,7 +607,7 @@ it.live('a grouped product keeps every variant it was sent with: an unpriced one
       planned: true,
     });
     expect(Result.getOrThrow(outcome)).toMatchObject({
-      sourceUpserts: [{ outcome: 'CREATED' }, { outcome: 'CREATED' }],
+      sourceUpserts: [{ outcome: 'CREATED' }, { outcome: 'CREATED', stockTaken: ['multi-a', 'multi-b'] }],
     });
     expect(movementParams).toEqual(
       expect.arrayContaining(['import-1:0', 'symmy-multi-a', 'import-1:1', 'symmy-multi-b']),

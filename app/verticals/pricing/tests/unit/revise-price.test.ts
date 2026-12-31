@@ -28,6 +28,8 @@ import {
 } from '../../src/services/price-source-provenance.service.ts';
 import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
+type RevisePriceContext = Parameters<typeof handleRevisePrice>[1];
+
 const tenantId = '22222222-2222-4222-8222-222222222222';
 const legalEntityId = '33333333-3333-4333-8333-333333333333';
 const instant = (value: string) => DateTime.toDateUtc(DateTime.makeUnsafe(value));
@@ -682,10 +684,14 @@ describe('Revise Price Action', () => {
   it.effect('commits the Action challenge before a distinct later Action redeems it', () =>
     Effect.gen(function* redeemAcrossActionCalls() {
       let auditCount = 0;
+      const announced: unknown[] = [];
       const context = (actionInvocationId: string, revise: PricePersistence['revise']) => ({
         actionInvocationId,
-        addDomainEvent: () => Effect.die('not used'),
-        addOutboxMessage: () => Effect.die('not used'),
+        addDomainEvent: () => Effect.succeed(Object.create(null)),
+        addOutboxMessage: (...[, message]: Parameters<RevisePriceContext['addOutboxMessage']>) =>
+          Effect.sync(() => {
+            announced.push(message.payloadJson);
+          }),
         compositionRevision: 'a'.repeat(64),
         recordAuditEvidence: () => {
           auditCount += 1;
@@ -704,6 +710,8 @@ describe('Revise Price Action', () => {
         ),
       );
       expect(challenge).toBeDefined();
+      // Nothing changed yet, so nothing is announced.
+      expect(announced).toEqual([]);
 
       yield* DateTime.makeUnsafe('2026-09-27T12:05:00.000Z').pipe(DateTime.toEpochMillis, TestClock.setTime);
       const redeemed = yield* handleRevisePrice(
@@ -714,6 +722,16 @@ describe('Revise Price Action', () => {
         }),
       );
       expect(redeemed).toMatchObject({ outcome: 'PRICE_REVISION_CREATED' });
+      expect(announced).toEqual([
+        {
+          _tag: 'PRODUCT',
+          currentAt: ['2026-09-27T12:05:00.000Z'],
+          prices: 1,
+          productRef: scheduledRevision.definition.identityKey.catalogSelection.productRef,
+          sellingLegalEntityId: legalEntityId,
+          tenantId,
+        },
+      ]);
       expect(auditCount).toBe(2);
     }).pipe(withStandInDatabaseClock),
   );

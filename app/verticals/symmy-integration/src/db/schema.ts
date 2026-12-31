@@ -55,8 +55,10 @@ export const SYMMY_INTEGRATION_TABLES = [
   'route_enrollment_records',
   'route_price_read_sources',
   'route_retention_policies',
+  'shop_copies',
   'sync_admission_attempts',
   'sync_admissions',
+  'variant_company_terms',
   'variant_sales_terms',
 ] as const;
 
@@ -322,6 +324,31 @@ export const symmyRoutePriceReadSources = symmyIntegrationSchema.table.withRLS(
  * merged term by term: a term a later admission states replaces the kept one (`null` included), a term it leaves out
  * stays. Written with the admission of the products job that states them, and read by the Shell's copy into the shop,
  * which owns the order rules these terms set. `jobId` is the admission that last stated any of them.
+ */
+export const symmyVariantCompanyTerms = symmyIntegrationSchema.table.withRLS(
+  'variant_company_terms',
+  {
+    jobId: uuid('job_id').notNull(),
+    legalEntityId: uuid('legal_entity_id').notNull(),
+    principalId: uuid('principal_id').notNull(),
+    tenantId: uuid('tenant_id').notNull(),
+    terms: jsonb('terms').$type<SymmyKeptVariantSalesTerms>().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+    variantId: uuid('variant_id').notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.tenantId, table.legalEntityId, table.principalId, table.variantId],
+      name: 'symmy_variant_company_terms_pk',
+    }),
+    check('symmy_variant_company_terms_terms_ck', sql`jsonb_typeof(${table.terms}) = 'object'`),
+    ...tenantRlsPolicies('symmy_variant_company_terms_tenant', table.tenantId),
+  ],
+);
+
+/**
+ * The same without the company and the integration. Only the release before `variant_company_terms` writes it; a trigger
+ * brings what it still writes over. The table goes once that release no longer runs.
  */
 export const symmyVariantSalesTerms = symmyIntegrationSchema.table.withRLS(
   'variant_sales_terms',
@@ -599,6 +626,109 @@ export const symmyJobEffects = symmyIntegrationSchema.table.withRLS(
 );
 
 /**
+ * What the shop does not hold yet. A trigger writes one row in the transaction that settles an accepted effect of a
+ * products import, and the row stays until a copy that read the owners after it reached the shop: an error, a restart or
+ * a newer import cannot lose it. The plan of the job names the product, and `catalogProductId` once a copy read it in
+ * Catalog; `codes` alone name one Catalog did not hold. A row without any of them asks for a copy of every product.
+ * Two integrations of one company hold different products: each reads, copies and settles only its own rows, which
+ * `principalId` names.
+ */
+export const symmyShopCopies = symmyIntegrationSchema.table.withRLS(
+  'shop_copies',
+  {
+    /** The stock import that asked Inventory for the item, and when it last did: the shop waits for its answer. */
+    admissionId: uuid('admission_id'),
+    askedAt: timestamp('asked_at', { withTimezone: true }),
+    /** The stock step that asked Inventory: one row a step in each company whose shop shows the stock. */
+    askedEffectId: uuid('asked_effect_id'),
+    /**
+     * The one request of a product the shop has not answered for, kept from before it is sent: while the product says the
+     * same it is sent as the same request, with the times Pricing said its prices then. Each time it is kept the row gets
+     * a new id, by which its answer is known.
+     */
+    attemptDigest: text('attempt_digest'),
+    attemptId: text('attempt_id'),
+    attemptObservedAt: jsonb('attempt_observed_at').$type<Readonly<Record<string, string>>>(),
+    /** The Catalog product, as a change in Pricing and every copy that read it name it. */
+    catalogProductId: uuid('catalog_product_id'),
+    /** No change waits for it: the product is only checked, behind every change and little at a time. */
+    checkOnly: boolean('check_only').default(false).notNull(),
+    codes: text('codes').array(),
+    copyId: uuid('copy_id').defaultRandom().primaryKey(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .default(sql`clock_timestamp()`)
+      .notNull(),
+    /** The import step the row stands for, from before its owner is asked: one row a step, whatever becomes of it. */
+    effectId: uuid('effect_id'),
+    itemId: uuid('item_id'),
+    jobId: uuid('job_id'),
+    legalEntityId: uuid('legal_entity_id').notNull(),
+    /** How many variant prices the row stands for. */
+    prices: integer('prices').default(0).notNull(),
+    /** The integration whose products route copies the row. */
+    principalId: uuid('principal_id').notNull(),
+    reason: text('reason'),
+    retryAt: timestamp('retry_at', { withTimezone: true })
+      .default(sql`clock_timestamp()`)
+      .notNull(),
+    /**
+     * `sent` is no copy that is due: it only keeps the request of a product while the shop has not answered it.
+     * Left without a word, the product is due by it again at `retry_at`. `answered` is what stays of it for a day: a run that read the owners before `created_at` knows less than that request said.
+     */
+    state: text('state', { enum: ['due', 'failed', 'differs', 'sent', 'answered'] })
+      .default('due')
+      .notNull(),
+    tenantId: uuid('tenant_id').notNull(),
+    tries: integer('tries').default(0).notNull(),
+  },
+  (table) => [
+    index('symmy_shop_copies_due_ix').on(
+      table.tenantId,
+      table.legalEntityId,
+      table.principalId,
+      table.state,
+      table.retryAt,
+    ),
+    index('symmy_shop_copies_product_ix')
+      .on(table.tenantId, table.catalogProductId)
+      .where(sql`${table.catalogProductId} is not null`),
+    uniqueIndex('symmy_shop_copies_sent_uq')
+      .on(table.tenantId, table.legalEntityId, table.principalId, table.catalogProductId)
+      .where(sql`${table.state} in ('sent', 'answered')`),
+    index('symmy_shop_copies_job_ix').on(table.tenantId, table.jobId),
+    uniqueIndex('symmy_shop_copies_effect_uq')
+      .on(table.tenantId, table.effectId)
+      .where(sql`${table.effectId} is not null`),
+    uniqueIndex('symmy_shop_copies_stock_uq')
+      .on(table.tenantId, table.askedEffectId, table.legalEntityId)
+      .where(sql`${table.askedEffectId} is not null`),
+    foreignKey({
+      columns: [table.tenantId, table.jobId],
+      foreignColumns: [symmyImportJobs.tenantId, symmyImportJobs.jobId],
+      name: 'symmy_shop_copies_job_fk',
+    }).onDelete('cascade'),
+    check('symmy_shop_copies_state_ck', sql`${table.state} in ('due', 'failed', 'differs', 'sent', 'answered')`),
+    check('symmy_shop_copies_source_ck', sql`(${table.jobId} is null) = (${table.itemId} is null)`),
+    check('symmy_shop_copies_product_ck', sql`${table.catalogProductId} is null or ${table.jobId} is null`),
+    check(
+      'symmy_shop_copies_attempt_ck',
+      sql`(${table.state} = 'sent') = (${table.attemptId} is not null)
+        and (${table.state} = 'sent') = (${table.attemptDigest} is not null)
+        and (${table.state} = 'sent') = (${table.attemptObservedAt} is not null)
+        and (${table.state} not in ('sent', 'answered') or (${table.catalogProductId} is not null and ${table.codes} is null))`,
+    ),
+    check(
+      'symmy_shop_copies_stock_ck',
+      sql`(${table.admissionId} is null) = (${table.askedAt} is null)
+        and (${table.askedEffectId} is null) = (${table.askedAt} is null)
+        and (${table.askedAt} is null or (${table.codes} is not null and ${table.jobId} is null))`,
+    ),
+    check('symmy_shop_copies_counts_ck', sql`${table.prices} >= 0 and ${table.tries} >= 0`),
+    ...tenantRlsPolicies('symmy_shop_copies_tenant', table.tenantId),
+  ],
+);
+
+/**
  * The owner orders the memberships of one source manager per profile, whatever group they name, and refuses an older
  * order. The ERP states none, so this ledger issues the orders of the source namespaces reserved for ERP memberships,
  * and of no other: a membership a caller orders itself is never in it. One row is the order one ERP admission reserved
@@ -700,7 +830,9 @@ export const symmyIntegrationRelations = defineRelations({
   symmyRouteEnrollmentRecords,
   symmyRoutePriceReadSources,
   symmyRouteRetentionPolicies,
+  symmyShopCopies,
   symmySyncAdmissionAttempts,
   symmySyncAdmissions,
+  symmyVariantCompanyTerms,
   symmyVariantSalesTerms,
 });

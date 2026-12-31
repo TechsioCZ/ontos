@@ -19,6 +19,7 @@ import {
 import type { OutboxCycleError, OutboxCycleResult } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import {
+  OutboxWorkerLegalEntityScopeFanoutLive,
   OutboxWorkerTenantScopeLive,
   defineOutboxWorkerEntry,
   extractOutboxWorkerSubscriptions,
@@ -476,6 +477,7 @@ const nativeExecutionScenario = Effect.gen(function* nativeExecution() {
           Layer.provideMerge(SymmyJobNotificationStoreLive),
           Layer.provideMerge(privacyDispatchGatewayLive),
           Layer.provideMerge(OutboxWorkerTenantScopeLive),
+          Layer.provideMerge(OutboxWorkerLegalEntityScopeFanoutLive),
           Layer.provideMerge(options?.callback.transport ?? FetchHttpClient.layer),
           Layer.provideMerge(Layer.succeed(FetchHttpClient.RequestInit, { cache: 'no-store', redirect: 'manual' })),
           Layer.provideMerge(NodeCrypto.layer),

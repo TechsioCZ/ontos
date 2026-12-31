@@ -101,6 +101,7 @@ import { admitSymmyJobActionApiLive } from './admit-symmy-job-action-server.ts';
 import { admitSymmySyncActionApiLive } from './admit-symmy-sync-action-server.ts';
 import { executeSymmyRetentionActionApiLive } from './execute-symmy-retention-action-server.ts';
 import { manageSymmyRoutesActionApiLive } from './manage-symmy-routes-action-server.ts';
+import { recordSymmyCopiesActionApiLive } from './record-symmy-copies-action-server.ts';
 import { symmyCompanyRoutesReadApiLive } from './symmy-company-routes-read-server.ts';
 import { symmyCompanyStockSourceReadApiLive } from './symmy-company-stock-source-read-server.ts';
 import { symmyCopyRecoveryReadApiLive } from './symmy-copy-recovery-read-server.ts';
@@ -372,6 +373,7 @@ const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   admitSymmySyncActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   executeSymmyRetentionActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   manageSymmyRoutesActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  recordSymmyCopiesActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   symmyCompanyRoutesReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   symmyCompanyStockSourceReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   symmyCopyRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),

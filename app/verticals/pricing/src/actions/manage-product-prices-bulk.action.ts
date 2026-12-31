@@ -16,6 +16,12 @@ import type {
   ManageProductPricesBulkResult,
 } from '../../shared/actions/manage-product-prices-bulk.ts';
 import {
+  announceBasePrices,
+  announcedInstants,
+  basePriceEvents as domainEvents,
+  revisionChangesAt,
+} from './announce-base-prices.ts';
+import {
   ProductPriceBulkRejected,
   productPriceBulkServiceForScope,
   prepareProductPriceBulkServices,
@@ -37,7 +43,6 @@ export type {
 export { ProductPriceBulkRejected } from '../services/product-price-bulk.service.ts';
 
 const MODULE_KEY = 'commerce.pricing' as const;
-const domainEvents = {} as const;
 
 const auditEvidenceSchema = Schema.Struct({
   applied: Schema.Finite,
@@ -67,6 +72,26 @@ const validateTrustedScope = (
   return mismatched
     ? trustedScopeMismatch('Every exact Price operation must match the trusted Tenant and Selling Legal Entity')
     : undefined;
+};
+
+/** When the changed prices of the product become Current. A revision does not say its Price Group: it is announced. */
+const changedAt = (
+  { targetIntents }: ManageProductPricesBulkPayload,
+  { outcomes }: ManageProductPricesBulkResult,
+  now: Date,
+): readonly string[] => {
+  const applied = new Set(outcomes.flatMap(({ intentId, outcome }) => (outcome === 'APPLIED' ? [intentId] : [])));
+  return targetIntents.flatMap(({ intentId, operation }) => {
+    if (!applied.has(intentId)) {
+      return [];
+    }
+    if (operation.kind === 'REVISE_PRICE') {
+      return revisionChangesAt(operation.payload, now);
+    }
+    return operation.payload.identityKey.priceGroupSelector.kind === 'NO_GROUP'
+      ? [operation.payload.effectiveFrom]
+      : [];
+  });
 };
 
 const countOutcome = (result: ManageProductPricesBulkResult, outcome: string): number =>
@@ -100,6 +125,19 @@ export const handleManageProductPricesBulk: (
     targetIntents: payload.targetIntents,
     trusted,
   });
+  const [first, ...others] = yield* announcedInstants(context, [
+    ...new Set(changedAt(payload, result, trusted.trustedOperationAt)),
+  ]);
+  if (first !== undefined) {
+    yield* announceBasePrices(context, {
+      _tag: 'PRODUCT',
+      currentAt: [first, ...others],
+      prices: countOutcome(result, 'APPLIED'),
+      productRef: payload.snapshot.productRef,
+      sellingLegalEntityId: context.scope.legalEntityId,
+      tenantId: context.scope.tenantId,
+    });
+  }
   yield* context.recordAuditEvidence({
     applied: countOutcome(result, 'APPLIED'),
     conflicts: countOutcome(result, 'CONFLICT'),

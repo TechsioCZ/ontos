@@ -32,6 +32,8 @@ import {
 import type { ExternalPriceInputBoundaryService } from '../services/external-price-input-boundary.service.ts';
 import { ExternalPriceInputBoundaryFactory } from '../services/external-price-input-boundary.service.ts';
 
+import { announceBasePrice, basePriceEvents as domainEvents, revisionChangesAt } from './announce-base-prices.ts';
+
 export { RevisePricePayloadSchema, RevisePriceResultSchema } from '../../shared/actions/revise-price.ts';
 export type { RevisePricePayload, RevisePriceResult } from '../../shared/actions/revise-price.ts';
 
@@ -90,7 +92,6 @@ export class RevisePriceSourceDependencyUnavailable extends Schema.TaggedError<R
   },
 ) {}
 
-const domainEvents = {} as const;
 const MODULE_KEY = 'commerce.pricing' as const;
 const RESOURCE_TYPE = 'commerce.pricing.price' as const;
 const RETIREMENT_PROVENANCE_FAILURE = 'Pricing Price retirement provenance could not be verified';
@@ -418,6 +419,7 @@ export const handleRevisePrice = Effect.fn('RevisePriceAction.handle')(function*
   payload: RevisePricePayload,
   context: ActionHandlerContext<typeof domainEvents, RevisePriceActionServices>,
 ) {
+  const trustedOperationAt = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
   const result = yield* applyPriceRevision(
     payload,
     {
@@ -426,10 +428,15 @@ export const handleRevisePrice = Effect.fn('RevisePriceAction.handle')(function*
       legalEntityId: context.scope.legalEntityId,
       requestCorrelationId: context.scope.correlationId,
       tenantId: context.scope.tenantId,
-      trustedOperationAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)),
+      trustedOperationAt,
     },
     context.services,
   ).pipe(
+    Effect.tap(({ outcome, revision }) =>
+      outcome === 'PRICE_REVISION_CREATED'
+        ? announceBasePrice(context, revision.definition.identityKey, revisionChangesAt(payload, trustedOperationAt))
+        : Effect.void,
+    ),
     Effect.catchTag('RevisePriceAcknowledgementRequired', (warning) =>
       warning.pipe(commitActionThenReject, Effect.succeed),
     ),

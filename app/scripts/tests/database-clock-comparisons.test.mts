@@ -122,7 +122,10 @@ const REVIEWED = {
   'the end of the proposal, checked for expiry only': ['commerce_customer_context.create_purchase_proposal_revision'],
   'the instant of the assessment above, sent back': ['commerce_customer_context.reserve_market_retirement'],
   "the issuer computes the end from this database's own clock": ['trust.register_gateway_scope_grant'],
-  'the later of the two times is used, neither is refused': ['price_group_catalog.retire_price_group'],
+  'the later of the two times is used, neither is refused': [
+    'price_group_catalog.retire_price_group',
+    'symmy_integration.record_symmy_price_change',
+  ],
   'the provider names its time; the clock stamps the row': ['communications.ingest_provider_observation'],
   'the stored end of the quotation, checked for expiry only': ['commerce_order.guard_finalization_intent_transition'],
   'the supplier names when the term takes effect': ['payment_term_catalog.accept_source_statement'],

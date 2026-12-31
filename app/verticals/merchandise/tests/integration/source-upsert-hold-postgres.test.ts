@@ -281,9 +281,11 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, Reactivity.layer, unusedServices), { e
           concurrency: 2,
         });
         expect(both.map(({ answer }) => answer)).toEqual([saved, saved]);
+        const stockTaken = [['variant-A-0'], undefined, ['variant-B-0']];
+        expect(both.map((each) => each.stockTaken)).toEqual([stockTaken, stockTaken]);
         const after = yield* stored;
         expect(after).toHaveLength(5);
-        expect((yield* run(group, { idempotencyKey })).answer).toEqual(saved);
+        expect(yield* run(group, { idempotencyKey })).toMatchObject({ answer: saved, stockTaken });
         expect(yield* stored).toEqual(after);
         expect((yield* run({ ...group, products: [erpProduct('C', 1)] }, { idempotencyKey })).answer).toEqual({
           failure: 'ActionRequestHashConflict',

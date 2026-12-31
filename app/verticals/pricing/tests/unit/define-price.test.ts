@@ -2,6 +2,7 @@ import { CatalogSelectionOwnerAssessmentResultSchema } from '@app/catalog/domain
 import type { CatalogSelectionOwnerAssessmentResult } from '@app/catalog/domain/catalog-selection-owner-contract';
 import { PriceSourceProvenanceSchema } from '@app/pricing-contracts/domain/price-source-provenance';
 import { DateTime, Effect, Result, Schema } from 'effect';
+import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
@@ -9,6 +10,7 @@ import {
   DefinePriceRejected,
   applyPriceDefinition,
   defineSupersedingSameSource,
+  handleDefinePrice,
   observeDefinePriceOwners,
 } from '../../src/actions/define-price.action.ts';
 import type { DefinePriceActionServices } from '../../src/actions/define-price.action.ts';
@@ -21,6 +23,7 @@ import {
   preparePriceSourceEvidence,
   priceSourceFactFingerprint,
 } from '../../src/services/price-source-provenance.service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '22222222-2222-4222-8222-222222222222';
 const legalEntityId = '33333333-3333-4333-8333-333333333333';
@@ -273,6 +276,51 @@ describe('Define Price Action', () => {
       expect(created).toEqual({ change: 'CREATED', outcome: 'PRICE_SOURCE_ASSERTION_CANONICAL_ACCEPTED', provenance });
       expect(reused).toEqual({ change: 'REUSED', outcome: 'PRICE_SOURCE_ASSERTION_CANONICAL_ACCEPTED', provenance });
     }),
+  );
+
+  it.effect('announces a price it stored, and nothing when the price stood already', () =>
+    Effect.gen(function* announceDefinition() {
+      const announced: unknown[] = [];
+      const define = (outcome: 'CREATED' | 'REUSED') =>
+        handleDefinePrice(payload, {
+          actionInvocationId: trusted.actionInvocationId,
+          addDomainEvent: () => Effect.succeed(Object.create(null)),
+          addOutboxMessage: (_event, message) =>
+            Effect.sync(() => {
+              announced.push(message.payloadJson);
+            }),
+          compositionRevision: 'a'.repeat(64),
+          recordAuditEvidence: () => Effect.void,
+          recordDataAccess: () => Effect.void,
+          scope: {
+            authBindingId: '88888888-8888-4888-8888-888888888888',
+            authContextRef: 'session:define-price-unit',
+            authMethod: 'session',
+            correlationId: 'define-price-unit',
+            legalEntityId,
+            principalId: trusted.actingPrincipalId,
+            tenantId,
+          },
+          services: {
+            ...servicesFor(() => Effect.succeed(persistenceSuccess(outcome))),
+            recordRefusal: () => Effect.void,
+          },
+        });
+      yield* TestClock.setTime(trusted.trustedOperationAt.getTime());
+      yield* define('REUSED');
+      expect(announced).toEqual([]);
+      yield* define('CREATED');
+      expect(announced).toEqual([
+        {
+          _tag: 'PRODUCT',
+          currentAt: [payload.effectiveFrom],
+          prices: 1,
+          productRef: payload.identityKey.catalogSelection.productRef,
+          sellingLegalEntityId: legalEntityId,
+          tenantId,
+        },
+      ]);
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('adopts the original canonical Price on a new request only with matching owner source evidence', () =>

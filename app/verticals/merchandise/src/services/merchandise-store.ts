@@ -1311,6 +1311,7 @@ export const storeMissingGrossPrices = Effect.fn('MerchandiseStore.storeMissingG
   },
 );
 
+const HEAD_NOT_WRITTEN = 'Merchandise head could not be written';
 /** Advances the (locked) head revision of a write that saves no catalog rows (synced rates, a market); returns it. */
 export const advanceHeadRevision = Effect.fn('MerchandiseStore.advanceHeadRevision')(function* advanceHeadRevision(
   db: MerchandiseDb,
@@ -1324,10 +1325,23 @@ export const advanceHeadRevision = Effect.fn('MerchandiseStore.advanceHeadRevisi
       .set({ revision: revision + 1, updatedAt: date(now) })
       .where(and(whereScope(catalogHeads, scope), eq(catalogHeads.revision, revision)))
       .returning({ revision: catalogHeads.revision }),
-    'Merchandise head could not be written',
+    HEAD_NOT_WRITTEN,
   );
   return heads.length === 1 ? revision + 1 : undefined;
 });
+
+/**
+ * Gives the locked head row a new version and keeps its revision: something a planned import read changed, but nothing
+ * any catalog answer shows.
+ */
+export const renewHeadVersion = (db: MerchandiseDb, scope: StoreScope) =>
+  query(
+    db
+      .update(catalogHeads)
+      .set({ revision: sql`${catalogHeads.revision}` })
+      .where(whereScope(catalogHeads, scope)),
+    HEAD_NOT_WRITTEN,
+  );
 
 const HEAD_NOT_READ = 'Merchandise head could not be read';
 
@@ -1498,8 +1512,8 @@ export const loadHeadVersion = Effect.fn('MerchandiseStore.loadHeadVersion')(fun
 
 /**
  * Locks the head until commit and tells whether it is still the row `rowVersion` names. Every write of a product, a
- * variant, a price tier, a category, a stock movement or an order holds this row and writes it, so an unchanged head
- * means that nothing read from them since then changed either.
+ * variant, a price tier, a category, a stock movement, an order or a taken source price holds this row and writes it, so
+ * an unchanged head means that nothing read from them since then changed either.
  */
 export const lockUnchangedHead = Effect.fn('MerchandiseStore.lockUnchangedHead')(function* lockUnchangedHead(
   db: MerchandiseDb,
@@ -2568,7 +2582,7 @@ export const persistChange = Effect.fn('MerchandiseStore.persistChange')(functio
       .set(sliceChanged ? { ...catalogUpdate, aiChanges: slice ?? null } : catalogUpdate)
       .where(and(whereScope(catalogHeads, scope), eq(catalogHeads.revision, working.revision)))
       .returning({ revision: catalogHeads.revision }),
-    'Merchandise head could not be written',
+    HEAD_NOT_WRITTEN,
   );
   return heads.length === 1 ? revision : undefined;
 });

@@ -15,7 +15,12 @@ export type SymmyVariantSalesTermsRequest = typeof SymmyVariantSalesTermsRequest
 /** The terms kept for each asked Variant that has any; a Variant the ERP stated none for is absent. */
 export const SymmyVariantSalesTermsResponseSchema = Schema.Struct({
   items: Schema.Array(
-    Schema.Struct({ salesTerms: SymmyKeptVariantSalesTermsSchema, variantId: ProductVariantIdSchema }),
+    Schema.Struct({
+      salesTerms: SymmyKeptVariantSalesTermsSchema,
+      /** When a products job last stated any of them, on the database's clock: it orders two copies of the same terms. */
+      statedAt: Schema.DateTimeUtcFromString,
+      variantId: ProductVariantIdSchema,
+    }),
   ),
 });
 export type SymmyVariantSalesTermsResponse = typeof SymmyVariantSalesTermsResponseSchema.Type;

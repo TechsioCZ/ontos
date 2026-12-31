@@ -845,6 +845,7 @@ it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
         'verticals/symmy-integration/src/persistence/symmy-job-store.ts',
         'verticals/symmy-integration/src/persistence/symmy-job-execution-store.ts',
         'verticals/symmy-integration/src/persistence/symmy-route-settings-store.ts',
+        'verticals/symmy-integration/src/persistence/symmy-shop-copies.ts',
       ];
       for (const relative of actualFiles) {
         const source = yield* Effect.promise(() =>

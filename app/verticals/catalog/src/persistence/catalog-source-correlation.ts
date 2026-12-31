@@ -426,6 +426,7 @@ const sourceProductsMatching = (
     eq(catalogSourceCorrelations.routeScope, input.routeScope),
     eq(catalogSourceCorrelations.recordNamespace, input.recordNamespace),
     eq(catalogSourceCorrelations.entityKind, 'PRODUCT'),
+    input.productIds === undefined ? undefined : inArray(catalogSourceCorrelations.productId, [...input.productIds]),
     // Use the source correlation primary key for both kinds. The outer query pages complete parents, even if
     // several of their variants matched. Both sides are qualified: another issuer's key must not select a parent.
     input.sourceRecordIds === undefined

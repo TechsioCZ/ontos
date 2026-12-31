@@ -150,7 +150,11 @@ const fixtureContract = makeModuleContractFixture({
   buildMarker: 'native-route-build',
   moduleId: symmyModuleId,
 });
-const admissionKeys = ['integration.symmy.admit-symmy-job', 'integration.symmy.admit-symmy-sync'];
+const admissionKeys = [
+  'integration.symmy.admit-symmy-job',
+  'integration.symmy.admit-symmy-sync',
+  'integration.symmy.record-symmy-copies',
+];
 const readKeys = [
   'integration.symmy.api.symmy-sync-admission',
   'integration.symmy.api.symmy-route-context',
@@ -195,7 +199,7 @@ const symmyContract = {
           role: 'api',
         }),
         operationKey: `read${index}.execute`,
-        schemaVersion: '1',
+        schemaVersion: entrypointKey === 'integration.symmy.api.symmy-copy-recovery' ? '2' : '1',
       })),
     },
   },
@@ -2201,7 +2205,8 @@ it.effect('signs only exact admission Actions and the approved v1 sync lookup fo
       legalEntityId,
       mappingVersion: response.mappingVersion,
       operations: [
-        ...admissionKeys.map((entrypointKey) => ({ entrypointKey, schemaVersion: '1' })),
+        { entrypointKey: 'integration.symmy.admit-symmy-job', schemaVersion: '1' },
+        { entrypointKey: 'integration.symmy.admit-symmy-sync', schemaVersion: '1' },
         { entrypointKey: 'integration.symmy.api.symmy-sync-admission', schemaVersion: '1' },
       ],
       principalId: principal.principalId,
@@ -2249,9 +2254,10 @@ it.effect('signs only exact admission Actions and the approved v1 sync lookup fo
           makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
         ),
       );
-    const recovery = { entrypointKey: 'integration.symmy.api.symmy-copy-recovery', schemaVersion: '1' };
+    const recovery = { entrypointKey: 'integration.symmy.api.symmy-copy-recovery', schemaVersion: '2' };
+    const record = { entrypointKey: 'integration.symmy.record-symmy-copies', schemaVersion: '1' };
     expect(readVerifiedGatewayRouteScope(redeemed)).toMatchObject({
-      operations: expect.arrayContaining([recovery]),
+      operations: expect.arrayContaining([recovery, record]),
       routeKey: 'productsBatch',
     });
     for (const routeKey of [
@@ -2278,9 +2284,11 @@ it.effect('signs only exact admission Actions and the approved v1 sync lookup fo
         return yield* issueSymmyRouteScopeAssertion(proof, receiver);
       }).pipe(Effect.result, Effect.provideContext(current.context));
       if (Result.isSuccess(other)) {
-        expect(decodeJwt(other.success.token)['routeScope']).not.toMatchObject({
-          operations: expect.arrayContaining([recovery]),
-        });
+        for (const operation of [recovery, record]) {
+          expect(decodeJwt(other.success.token)['routeScope']).not.toMatchObject({
+            operations: expect.arrayContaining([operation]),
+          });
+        }
       } else {
         expect(other.failure.code).toBe('forbidden');
       }

@@ -578,7 +578,7 @@ export const productPage = Effect.fn('MerchandiseQueries.productPage')(function*
       if (input.variants) {
         record = toProductRecord(product, stock, pricedRates, held);
       } else {
-        const { symmyStock: _stock, variants: _variants, ...rest } = product;
+        const { offSaleBy: _by, priceHold: _hold, symmyStock: _stock, variants: _variants, ...rest } = product;
         record = {
           ...rest,
           lowStock: row.lowStock,

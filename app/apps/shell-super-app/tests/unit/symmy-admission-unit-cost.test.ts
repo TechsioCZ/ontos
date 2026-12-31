@@ -222,7 +222,7 @@ const associationPage = ({ limit, offset }: OwnerRequest) =>
   });
 
 /** The products Catalog holds of the route's source, each with one Variant. */
-const SHOP_PRODUCTS = 3;
+const SHOP_PRODUCTS = 9;
 const catalogProducts = ({ offset = 0 }: OwnerRequest) => {
   const at = '2026-11-20T10:00:00.000Z';
   const source = { issuerId: 'erp', mappingRevision: 'v1', recordNamespace: 'erp', routeScope: routeId };
@@ -326,7 +326,11 @@ const answerOwner = (state: WorldState, name: string, request: OwnerRequest): Re
     Match.when('customer-profile-source', () => Response.json({ _tag: 'ABSENT' })),
     Match.when('import-source-catalog', () => {
       state.onShopWrite();
-      return Response.json({ entityIds: ['native'], revision: 1 });
+      return Response.json({
+        entityIds: ['native'],
+        revision: 1,
+        sourceUpsert: { outcome: 'UPDATED', productId: 'native' },
+      });
     }),
     Match.when('price-group-source-associations', () => associationPage(request)),
     Match.when('price-schedule', () => problem('PriceScheduleNotFoundProblem', 404)),
@@ -967,19 +971,26 @@ it.effect(
     Effect.gen(function* retiredDuringCopy() {
       const copyIn = Effect.fn('SymmyUnitCostTest.copy')(function* copyIn(world: World) {
         const admission = yield* world.admit('productsBatch');
-        const result = yield* copySymmyProductsToMerchandise(admission);
-        const from = world.calls.findIndex(({ operation: name }) => name === 'import-source-catalog') - 1;
-        return { result, writing: world.calls.slice(from).map(({ operation: name, routeKey }) => routeKey ?? name) };
+        const result = yield* copySymmyProductsToMerchandise(
+          admission,
+          new Set(EffectArray.makeBy(SHOP_PRODUCTS, (index) => `P-${index}`)),
+        );
+        const count = (matches: (call: (typeof world.calls)[number]) => boolean) => world.calls.filter(matches).length;
+        return {
+          proofs: count(({ routeKey }) => routeKey === 'productsBatch'),
+          result,
+          writes: count(({ operation: name }) => name === 'import-source-catalog'),
+        };
       });
       const run = (world: World) =>
         copyIn(world).pipe(
           Effect.provideService(SymmyCopyProcess, makeSymmyCopyProcess()),
           Effect.provideContext(world.context),
         );
-      const proofAndWrite = ['productsBatch', 'import-source-catalog'];
       const enrolled = yield* run(yield* makeWorld());
-      expect(enrolled.result).toMatchObject({ outcomes: { APPLIED: SHOP_PRODUCTS } });
-      expect(enrolled.writing).toEqual(EffectArray.makeBy(SHOP_PRODUCTS, () => proofAndWrite).flat());
+      expect(enrolled.result).toMatchObject({ outcomes: { UPDATED: SHOP_PRODUCTS } });
+      expect(enrolled.writes).toBe(SHOP_PRODUCTS);
+      expect(enrolled.proofs).toBeGreaterThanOrEqual(SHOP_PRODUCTS);
       // The operator acts right after the first write, with the clock standing still: every proof is still young.
       const retire = [
         (state: WorldState) => state.retiredRoutes.add('productsBatch'),
@@ -990,9 +1001,11 @@ it.effect(
         world.state.onShopWrite = () => {
           act(world.state);
         };
-        const { result, writing } = yield* run(world);
-        expect(result).toMatchObject({ outcomes: { APPLIED: 1, FAILED: SHOP_PRODUCTS - 1 } });
-        expect(writing).toEqual([...proofAndWrite, 'productsBatch', 'productsBatch']);
+        const { proofs, result, writes } = yield* run(world);
+        // Only the writes proved before the retirement, at most the four in flight, reach the shop.
+        expect(writes).toBeLessThanOrEqual(4);
+        expect(result).toMatchObject({ outcomes: { FAILED: SHOP_PRODUCTS - writes, UPDATED: writes } });
+        expect(proofs).toBeGreaterThanOrEqual(SHOP_PRODUCTS);
       }
     }),
   LOGGING_TEST_MS,

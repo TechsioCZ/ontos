@@ -614,6 +614,17 @@ const SourceOrderQuantitySchema = Schema.Finite.check(
   ),
 );
 
+/** Which price of Pricing a source price is. */
+const SourcePriceIdSchema = Schema.String.check(Schema.isUUID()).pipe(
+  Schema.brand('MerchandiseSourcePriceId'),
+  Schema.decodeTo(Schema.String),
+);
+/** Market, channel, currency, unit and quantity of a Pricing price, in one text. */
+const SourcePriceKeySchema = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1000)).pipe(
+  Schema.brand('MerchandiseSourcePriceKey'),
+  Schema.decodeTo(Schema.String),
+);
+
 /**
  * Mirrors one product of the ERP connector Symmy (main Catalog/Pricing/Inventory) as an ordinary product row with
  * server-owned provenance. The first Catalog product determines shop identity, a replay changes nothing, and a
@@ -678,6 +689,25 @@ export const ApplyUpsertSourceProductCommandSchema = Schema.TaggedStruct('Upsert
        * the ERP has no breaks (what it set goes); a list replaces them; left out, the stored tiers stay.
        */
       priceNetMinor: MinorAmountSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded, Schema.optionalKey),
+      /**
+       * Pricing proved that the variant had a price under the shop's own price key and that it was removed or ran out:
+       * a row that still stores one goes off sale until a price arrives. A variant without any price under that key is
+       * no removal, whatever the row stores.
+       */
+      priceRemoved: Schema.optionalKey(Schema.Literal(true)),
+      /**
+       * The Pricing price `priceNetMinor` or `priceRemoved` is of: its id, the key it stands under, the revision that is
+       * Current (of an ended one its last, the retirement), and when Pricing said so on the database's clock. What was said before the price the shop
+       * took last is left out, and a removal counts only for that very price.
+       */
+      priceSource: Schema.optionalKey(
+        Schema.Struct({
+          observedAt: Schema.DateTimeUtcFromString,
+          priceId: SourcePriceIdSchema,
+          priceKey: SourcePriceKeySchema,
+          revision: Schema.Int.check(Schema.isGreaterThan(0)),
+        }),
+      ),
       priceTiers: Schema.Struct({ minimumQuantity: SourceOrderQuantitySchema, priceNetMinor: MinorAmountSchema }).pipe(
         Schema.Array,
         Schema.optionalKey,
@@ -694,6 +724,8 @@ export const ApplyUpsertSourceProductCommandSchema = Schema.TaggedStruct('Upsert
             ) || 'Source stock must have at most six decimal places',
         ),
       ).pipe(Schema.OptionFromNullOr, Schema.toEncoded, Schema.optionalKey),
+      /** When the ERP last stated the terms and quantity breaks above: older ones than the shop took last are left out. */
+      termsStatedAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
       unit: Schema.optionalKey(Schema.String),
     }),
   ).check(Schema.isMinLength(1), Schema.isMaxLength(1000)),
@@ -727,8 +759,28 @@ export const ApplyUpsertSourceProductsCommandSchema = Schema.TaggedStruct('Upser
     ),
   ),
 });
+/**
+ * A figure of the command the shop did not take, so its answer is no proof that the shop holds what the command states:
+ * - `OLDER`: said before what the shop took or heard last of the variant; what it holds is newer;
+ * - `UNDATED`: without its time, although the shop already took or heard something dated of the variant;
+ * - `NOT_STORED`: no row of the shop stores the stated price, because the product was not created (it has no price above
+ *   zero) or its shop product lacks the variant.
+ */
+export const SourceNotAppliedSchema = Schema.Struct({
+  catalogVariantId: CatalogVariantIdReferenceSchema,
+  figure: Schema.Literals(['PRICE', 'TERMS']),
+  reason: Schema.Literals(['OLDER', 'UNDATED', 'NOT_STORED']),
+});
+export type SourceNotApplied = typeof SourceNotAppliedSchema.Type;
 export const SourceUpsertResultSchema = Schema.Struct({
+  /** Absent when the shop took, or already held, every price and term the command states. */
+  notApplied: SourceNotAppliedSchema.pipe(Schema.NonEmptyArray, Schema.optionalKey),
   outcome: Schema.Literals(['CREATED', 'UPDATED', 'UNCHANGED', 'REFUSED']),
+  /**
+   * How many variants keep a price although Pricing said one of theirs ended: the shop does not know that the price it
+   * stores is that one, so it took nothing off sale.
+   */
+  priceEndsUnknown: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
   productId: ProductIdReferenceSchema,
   reason: Schema.optionalKey(
     Schema.Literals([
@@ -739,6 +791,12 @@ export const SourceUpsertResultSchema = Schema.Struct({
       'UNLINKED_BY_STAFF',
     ]),
   ),
+  /**
+   * The Catalog variants whose stated `stockOnHand` the shop took now or held already, also when a later shop order kept
+   * it from moving the stock. A stated figure of a variant not listed is not known to be held, and without the field none
+   * is: an answer saved before it existed proves nothing.
+   */
+  stockTaken: CatalogVariantIdReferenceSchema.pipe(Schema.NonEmptyArray, Schema.optionalKey),
 });
 export type SourceUpsertResult = typeof SourceUpsertResultSchema.Type;
 /** What a group did to one of its products, named by its source record. */

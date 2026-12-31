@@ -213,6 +213,41 @@ export const priceTiers = merchandiseSchema.table.withRLS(
   ],
 );
 
+/**
+ * What the shop last took as the source price and sales terms of a Catalog variant: which price of Pricing, under which
+ * key, of which revision, and when Pricing said so. Two copies can run at once, and the one that read earlier can write
+ * later: what it says is then left out. A price ends in the shop only when this very one ended.
+ */
+export const sourcePriceObservations = merchandiseSchema.table.withRLS(
+  'source_price_observations',
+  {
+    ...scopeColumns,
+    catalogVariantId: text('catalog_variant_id').notNull(),
+    /**
+     * When Pricing said the last thing the shop knows of the price: it took one, or heard that one ended which it could
+     * not tie to the price it stores. Alone, no price was taken yet. What was said before it is left out.
+     */
+    observedAt: timestamp('observed_at', { withTimezone: true }),
+    priceId: uuid('price_id'),
+    priceKey: text('price_key'),
+    priceMinor: minor('price_minor'),
+    /** Pricing said that it ended; the row is off sale and still stores it. */
+    removed: boolean('removed').default(false).notNull(),
+    revision: integer('revision'),
+    /** When the ERP stated the terms and quantity prices, as the integration recorded them. */
+    termsStatedAt: timestamp('terms_stated_at', { withTimezone: true }),
+  },
+  (table) => [
+    primaryKey({ columns: [table.tenantId, table.legalEntityId, table.catalogVariantId] }),
+    check(
+      'demo_merchandise_source_price_whole_ck',
+      sql`num_nonnulls(${table.priceId}, ${table.priceKey}, ${table.priceMinor}, ${table.revision}) in (0, 4)
+        and (${table.priceId} is null or ${table.observedAt} is not null)`,
+    ),
+    ...tenantLegalEntityRlsPolicies('demo_merchandise_source_price_scope', table.tenantId, table.legalEntityId),
+  ],
+);
+
 export const categories = merchandiseSchema.table.withRLS(
   'categories',
   {

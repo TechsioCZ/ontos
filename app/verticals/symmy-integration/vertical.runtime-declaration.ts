@@ -17,6 +17,7 @@ import { admitSymmyJobAction } from './src/actions/admit-symmy-job.action.ts';
 import { admitSymmySyncAction } from './src/actions/admit-symmy-sync.action.ts';
 import { executeSymmyRetentionAction } from './src/actions/execute-symmy-retention.action.ts';
 import { manageSymmyRoutesAction } from './src/actions/manage-symmy-routes.action.ts';
+import { recordSymmyCopiesAction } from './src/actions/record-symmy-copies.action.ts';
 import { SymmyCompanyRoutesApi } from './shared/apis/symmy-company-routes.ts';
 import { symmyCompanyRoutesRead } from './src/api/symmy-company-routes.read.ts';
 import { SymmyCompanyStockSourceApi } from './shared/apis/symmy-company-stock-source.ts';
@@ -44,6 +45,7 @@ import { symmyVariantSalesTermsRead } from './src/api/symmy-variant-sales-terms.
 // </generated-module-manifest-imports>
 // <generated-module-registration-imports>
 import { executeSymmyJobWorker } from './src/workers/execute-symmy-job.worker.ts';
+import { markChangedPricesWorker } from './src/workers/mark-changed-prices.worker.ts';
 import { symmyJobPrivacyDispatchWorker } from './src/workers/symmy-job-privacy-dispatch.worker.ts';
 // </generated-module-registration-imports>
 
@@ -252,6 +254,7 @@ export const symmyIntegrationRuntimeManifest: VerticalRuntimeRegistrationInput['
       admitSymmySyncAction,
       executeSymmyRetentionAction,
       manageSymmyRoutesAction,
+      recordSymmyCopiesAction,
       // </generated-module-manifest-actions>
     ],
     api: {
@@ -489,6 +492,7 @@ export const symmyIntegrationRuntimeDeclaration: VerticalRuntimeRegistrationInpu
   outboxWorkers: [
     // <generated-module-registration-workers>
     executeSymmyJobWorker,
+    markChangedPricesWorker,
     symmyJobPrivacyDispatchWorker,
     // </generated-module-registration-workers>
   ],

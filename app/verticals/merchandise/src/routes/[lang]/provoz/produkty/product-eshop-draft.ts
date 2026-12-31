@@ -100,7 +100,10 @@ export const eshopCommandsOf = (
     value.stockTracked !== confirmed.stockTracked ||
     value.sourceBaseProduct !== confirmed.sourceBaseProduct;
   if (settingsChanged) {
-    const settings = { published: value.published, stockTracked: value.stockTracked } satisfies ProductPatch;
+    // Only a changed visibility is sent: a row off sale for want of a price keeps what staff last chose for it.
+    const tracked = { stockTracked: value.stockTracked } satisfies ProductPatch;
+    const settings: ProductPatch =
+      value.published === confirmed.published ? tracked : { ...tracked, published: value.published };
     const slugged: ProductPatch = value.slug.trim() === '' ? settings : { ...settings, slug: value.slug.trim() };
     const named: ProductPatch = translationsChanged ? { ...slugged, localized: localizedNamesOf(value) } : slugged;
     const patch: ProductPatch =

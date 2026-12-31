@@ -178,6 +178,7 @@ it.effect(
       const rows = admitted.products;
       assert.isDefined(rows);
       // 2. The admission keeps the tiers per Catalog Variant (symmy_integration.variant_sales_terms).
+      const statedAt = DateTime.makeUnsafe('2026-12-31T05:00:00.000Z');
       const kept = yield* symmyProductVariantSalesTerms({ digest, prices: symmyTestPriceContext, rows, tenantId });
       const [term] = kept;
       assert.isDefined(term);
@@ -265,20 +266,26 @@ it.effect(
           const asked = Schema.decodeUnknownSync(SymmyVariantSalesTermsRequestSchema)(await call.json());
           return Response.json(
             Schema.encodeSync(SymmyVariantSalesTermsResponseSchema)({
-              items: kept.filter((entry) => asked.variantIds.some((id) => id === entry.variantId)),
+              items: kept.flatMap((entry) =>
+                asked.variantIds.some((id) => id === entry.variantId) ? [{ ...entry, statedAt }] : [],
+              ),
             }),
           );
         }
         if (path.endsWith('/merchandise/actions/import-source-catalog')) {
           writes.push(await call.json());
-          return Response.json({ entityIds: ['native'], revision: 1 });
+          return Response.json({
+            entityIds: ['native'],
+            revision: 1,
+            sourceUpsert: { outcome: 'UPDATED', productId: 'native' },
+          });
         }
         return Response.json({ detail: `Unexpected full-path request ${path}` }, { status: 500 });
       };
-      const copied = yield* copySymmyProductsToMerchandise(admission).pipe(
+      const copied = yield* copySymmyProductsToMerchandise(admission, new Set([sku])).pipe(
         Effect.provideService(FetchHttpClient.Fetch, fakeFetch),
       );
-      expect(copied).toEqual({ outcomes: { APPLIED: 1, CREATED: 0, REFUSED: 0, UNCHANGED: 0, UPDATED: 0 } });
+      expect(copied).toEqual({ outcomes: { CREATED: 0, REFUSED: 0, UNCHANGED: 0, UPDATED: 1 } });
       expect(writes).toHaveLength(1);
       const command = yield* Schema.encodeEffect(ApplyUpsertSourceProductCommandSchema)(
         (yield* Schema.decodeUnknownEffect(UpsertWriteSchema)(writes[0])).command,
@@ -291,6 +298,7 @@ it.effect(
             { minimumQuantity: 500, priceNetMinor: 20 },
           ],
           sku,
+          termsStatedAt: DateTime.formatIso(statedAt),
         },
       ]);
       const written = yield* apply(before, command, 'copy');

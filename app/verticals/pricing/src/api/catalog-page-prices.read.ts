@@ -32,6 +32,7 @@ import type {
 import type { PriceGroupRef } from '@app/price-group-catalog-contracts/resources/price-group';
 import { commercePriceGroupResolutionPortFromEnvironment } from '../integrations/commerce-price-group-resolution.ts';
 import { catalogPageReadsForScope } from '../persistence/catalog-page-reads.ts';
+import { endedPricesForScope } from '../persistence/ended-prices.ts';
 import { staffPriceListsForScope } from '../persistence/staff-price-lists.ts';
 import { loadCurrentCurrencySupport } from '../persistence/currency-support-persistence.ts';
 import {
@@ -61,6 +62,7 @@ const catalogPagePricesEntrypoint = defineTenantModuleEntrypoint({
 });
 
 interface CatalogPagePricesReadServices extends CatalogPagePricesOwnerReads {
+  readonly endedPrices: ReturnType<typeof endedPricesForScope>;
   readonly legalEntityId: string;
   readonly lookupExact: ExactPriceResolutionDependencies['lookupExact'];
   readonly staffLists: ReturnType<typeof staffPriceListsForScope>;
@@ -107,6 +109,7 @@ const catalogPagePricesServiceForScope: ReadServiceFactory<CatalogPagePricesRead
   const loadCurrencySupport = oncePerPage(sameCurrencySupportRequest, loadCurrentCurrencySupport(transaction));
   const { lookupExact, readCurrentQuantityTierSet } = catalogPageReadsForScope(transaction);
   return Effect.succeed({
+    endedPrices: endedPricesForScope(transaction, scope.tenantId, legalEntityId),
     legalEntityId,
     loadCurrencySupport,
     lookupExact,
@@ -154,7 +157,7 @@ const prepareCustomerVariants = Effect.fn('CatalogPagePricesRead.prepareCustomer
 });
 
 /** A guest is priced exactly as before; a signed-in customer's assignment is read from Commerce before the transaction. */
-const prepareCatalogPagePrices = Effect.fn('CatalogPagePricesRead.prepare')(function* prepare(
+export const prepareCatalogPagePrices = Effect.fn('CatalogPagePricesRead.prepare')(function* prepare(
   input: CatalogPagePricesRequest,
   context: ReadPrepareContext,
 ) {
@@ -329,9 +332,9 @@ export const readStaffGroupCatalogPagePrices = Effect.fn('CatalogPagePricesRead.
 });
 
 /** In the Read's transaction: every prepared variant through the one scoped exact Price resolution. */
-const loadCatalogPagePrices = Effect.fn('CatalogPagePricesRead.load')(function* load(
+export const loadCatalogPagePrices = Effect.fn('CatalogPagePricesRead.load')(function* load(
   input: CatalogPagePricesRequest,
-  context: ReadLoadContext<CatalogPagePricesReadServices, CatalogPagePricesPrepared>,
+  context: Pick<ReadLoadContext<CatalogPagePricesReadServices, CatalogPagePricesPrepared>, 'prepared' | 'services'>,
 ) {
   const { legalEntityId, tenantId } = context.services;
   const priceGroupRef = input.compareGroups?.[0] ?? context.prepared.priceGroupRef;
@@ -362,7 +365,12 @@ const loadCatalogPagePrices = Effect.fn('CatalogPagePricesRead.load')(function* 
     };
   }
   const result = yield* priceGroupRef === undefined
-    ? readCatalogPagePrices(trusted, context.services, context.prepared.variants)
+    ? readCatalogPagePrices(
+        trusted,
+        context.services,
+        context.prepared.variants,
+        input.baseStates === undefined ? undefined : context.services.endedPrices,
+      )
     : readStaffGroupCatalogPagePrices(input, priceGroupRef, trusted, context.services);
   return {
     evidence: {
