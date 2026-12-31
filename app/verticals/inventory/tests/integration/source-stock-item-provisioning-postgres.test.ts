@@ -82,6 +82,10 @@ import {
   ProvisionSourceStockItemActionCommitIndeterminateProblemSchema,
 } from '../../shared/apis/provision-source-stock-item-action.ts';
 import {
+  ProvisionSourceStockItemsBulkActionConflictProblemSchema,
+  ProvisionSourceStockItemsBulkActionUnavailableProblemSchema,
+} from '../../shared/apis/provision-source-stock-items-bulk-action.ts';
+import {
   SourceStockPositionResolutionRequestSchema,
   SourceStockPositionResolutionResponseSchema,
 } from '../../shared/apis/source-stock-position-resolution.ts';
@@ -694,6 +698,13 @@ const sourceStockItemProvisioningScenario = Effect.gen(function* sourceStockItem
   const committedRetry = yield* provision(newSku, retryKey);
   expect(committedRetry.stockItem.disposition).toBe('ESTABLISHED');
 
+  const admin = yield* Layer.build(
+    PgClient.layer({ url: Redacted.make(connections.admin.connectionString) }).pipe(
+      Layer.provideMerge(Reactivity.layer),
+    ),
+  );
+  const sql = Context.get(admin, PgClient.PgClient);
+
   // One bulk call: the refused item had written its Item and Positions, and takes neither neighbour with it.
   const beforeBulk = yield* observe();
   const newVariant = Effect.fn('SourceProvisioningTest.newVariant')(function* newVariant(itemKey: string) {
@@ -719,13 +730,16 @@ const sourceStockItemProvisioningScenario = Effect.gen(function* sourceStockItem
     ],
   });
   const bulkKey = yield* nextId;
-  const provisionBulk = Effect.fn('SourceProvisioningTest.provisionBulk')(function* provisionBulk() {
+  const provisionBulk = Effect.fn('SourceProvisioningTest.provisionBulk')(function* provisionBulk(
+    candidate = bulkInput,
+    key = bulkKey,
+  ) {
     return yield* run(
       requireExecutionResult(
         ProvisionSourceStockItemsBulkResultSchema,
-        executeProvisionSourceStockItemsBulkWithAuthorization(bulkInput, yield* authorization(), yield* nextId, {
+        executeProvisionSourceStockItemsBulkWithAuthorization(candidate, yield* authorization(), yield* nextId, {
           ...(yield* options()),
-          idempotencyKey: bulkKey,
+          idempotencyKey: key,
         }),
       ),
     );
@@ -748,6 +762,104 @@ const sourceStockItemProvisioningScenario = Effect.gen(function* sourceStockItem
   // A caller that lost the reply asks again with its key and learns the same end of every item, without a write.
   expect(yield* provisionBulk()).toEqual(bulk);
   expect(yield* observe()).toEqual(afterBulk);
+  // The key stands for exactly that request: other items under it, or the same ones in another order, are a conflict.
+  const decodeBulk = Schema.decodeUnknownEffect(ProvisionSourceStockItemsBulkPayloadSchema);
+  const changedBulk = yield* decodeBulk({ items: [bulkInput.items[0], yield* newVariant('SKU-BULK-CHANGED')] });
+  for (const other of [{ items: EffectArray.reverse(bulkInput.items) }, changedBulk]) {
+    const conflict = yield* provisionBulk(other).pipe(Effect.flip);
+    assert(Schema.is(ProvisionSourceStockItemsBulkActionConflictProblemSchema)(conflict));
+    expect(conflict.code).toBe('action_request_hash_conflict');
+    expect(yield* observe()).toEqual(afterBulk);
+  }
+
+  // PostgreSQL fails an item after its writes: it alone is rolled back and UNAVAILABLE, and a new call settles it.
+  yield* sql`create function inventory.test_receipt_outage() returns trigger language plpgsql as $$
+    begin
+      if new.input_json->>'itemKey' like 'SKU-DOWN-%' then
+        raise exception 'the storage of a test is gone' using errcode = '58030';
+      end if;
+      return new;
+    end $$`;
+  yield* sql`create trigger test_receipt_outage before insert on inventory.source_stock_item_provisionings
+    for each row execute function inventory.test_receipt_outage()`;
+  const downItem = yield* newVariant('SKU-DOWN-1');
+  const partlyDown = yield* decodeBulk({
+    items: [yield* newVariant('SKU-UP-1'), downItem, yield* newVariant('SKU-UP-2')],
+  });
+  const partKey = yield* nextId;
+  const part = yield* provisionBulk(partlyDown, partKey);
+  expect(part.items.map(({ outcome }) => outcome)).toEqual(['COMPLETED', 'UNAVAILABLE', 'COMPLETED']);
+  const afterPart = yield* observe();
+  expect(afterPart.items).toHaveLength(afterBulk.items.length + 2);
+  expect(afterPart.bindings).toHaveLength(afterBulk.bindings.length + 2);
+  expect(afterPart.correlations).toHaveLength(afterBulk.correlations.length + 2);
+  expect(afterPart.positions).toHaveLength(afterBulk.positions.length + 2 * locations.length);
+  expect(afterPart.receipts).toHaveLength(afterBulk.receipts.length + 2);
+  // A call that settles no item commits nothing, so its own key stays free for the same request.
+  const allDown = yield* decodeBulk({ items: [downItem, yield* newVariant('SKU-DOWN-2')] });
+  const downKey = yield* nextId;
+  const outage = yield* provisionBulk(allDown, downKey).pipe(Effect.flip);
+  assert(Schema.is(ProvisionSourceStockItemsBulkActionUnavailableProblemSchema)(outage));
+  expect(yield* observe()).toEqual(afterPart);
+  yield* sql`drop trigger test_receipt_outage on inventory.source_stock_item_provisionings`;
+  yield* sql`drop function inventory.test_receipt_outage()`;
+  // The saved answer of the first call never changes: only a call of its own settles the item it left.
+  expect(yield* provisionBulk(partlyDown, partKey)).toEqual(part);
+  expect(yield* observe()).toEqual(afterPart);
+  const settled = yield* provisionBulk(allDown, downKey);
+  expect(settled.items.map(({ outcome }) => outcome)).toEqual(['COMPLETED', 'COMPLETED']);
+
+  // An item of another Tenant is refused by itself, whatever Tenant its neighbour has.
+  const beforeMixed = yield* observe();
+  const foreignItem = yield* newVariant('SKU-FOREIGN');
+  const foreignTenantId = yield* nextId;
+  const mixed = yield* provisionBulk(
+    yield* decodeBulk({
+      items: [
+        {
+          ...foreignItem,
+          payload: {
+            ...foreignItem.payload,
+            catalogSelection: {
+              productRef: { ...foreignItem.payload.catalogSelection.productRef, tenantId: foreignTenantId },
+              variantRef: { ...foreignItem.payload.catalogSelection.variantRef, tenantId: foreignTenantId },
+            },
+            policyRef: { ...newSku.policyRef, tenantId: foreignTenantId },
+          },
+        },
+        yield* newVariant('SKU-OWN'),
+      ],
+    }),
+    yield* nextId,
+  );
+  expect(mixed.items).toMatchObject([
+    { outcome: 'REFUSED', refusal: { reason: 'TENANT_SCOPE_MISMATCH' } },
+    { outcome: 'COMPLETED' },
+  ]);
+  const afterMixed = yield* observe();
+  expect(afterMixed.items).toHaveLength(beforeMixed.items.length + 1);
+  expect(afterMixed.receipts).toHaveLength(beforeMixed.receipts.length + 1);
+
+  // A bulk call and the single command meet on one new ERP item: one of them establishes it and the other adopts it.
+  for (const round of [1, 2, 3]) {
+    const beforeMeeting = yield* observe();
+    const met = yield* newVariant(`SKU-MET-${round}`);
+    const meeting = yield* decodeBulk({ items: [yield* newVariant(`SKU-MET-${round}-OTHER`), met] });
+    const alone = yield* Schema.decodeUnknownEffect(ProvisionSourceStockItemPayloadSchema)(met.payload);
+    const [together, single] = yield* Effect.all([provisionBulk(meeting, yield* nextId), provision(alone)], {
+      concurrency: 2,
+    });
+    const [, metAnswer] = together.items;
+    assert(metAnswer?.outcome === 'COMPLETED');
+    expect(metAnswer.result.stockItem.ref).toEqual(single.stockItem.ref);
+    expect(
+      EffectArray.sort([metAnswer.result.stockItem.disposition, single.stockItem.disposition], Order.String),
+    ).toEqual(['ADOPTED', 'ESTABLISHED']);
+    const afterMeeting = yield* observe();
+    expect(afterMeeting.items).toHaveLength(beforeMeeting.items.length + 2);
+    expect(afterMeeting.positions).toHaveLength(beforeMeeting.positions.length + 2 * locations.length);
+    expect(afterMeeting.receipts).toHaveLength(beforeMeeting.receipts.length + 3);
+  }
 
   const beforeDivergentRace = yield* observe();
   const otherMeaning = yield* Schema.decodeUnknownEffect(ProvisionSourceStockItemPayloadSchema)({
@@ -1166,12 +1278,6 @@ const sourceStockItemProvisioningScenario = Effect.gen(function* sourceStockItem
     expect(history[2].get(current.positionRef.resourceId)?.quantity).toEqual({ amount: '12.5', unitRef: metre });
   }
   // Inventory names why a provisioned item has no usable Position at a location it may hold stock at.
-  const admin = yield* Layer.build(
-    PgClient.layer({ url: Redacted.make(connections.admin.connectionString) }).pipe(
-      Layer.provideMerge(Reactivity.layer),
-    ),
-  );
-  const sql = Context.get(admin, PgClient.PgClient);
   const unresolvedReason = Effect.fn('SourceProvisioningTest.unresolvedReason')(function* unresolvedReason() {
     const answer = yield* resolve('WH-OUTLET');
     assert(Schema.is(SourceStockPositionResolutionResponseSchema.members[1])(answer));

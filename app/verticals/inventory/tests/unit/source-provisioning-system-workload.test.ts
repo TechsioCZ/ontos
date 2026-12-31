@@ -5,6 +5,7 @@ import { Schema } from 'effect';
 
 import { declaresSystemWorkload } from '../../../../packages/core-runtime/src/access/workloads/system-workload-enrollment.ts';
 import { provisionSourceStockItemAction } from '../../src/actions/provision-source-stock-item.action.ts';
+import { provisionSourceStockItemsBulkAction } from '../../src/actions/provision-source-stock-items-bulk.action.ts';
 import { sourceStockItemProvisioningReceiptRead } from '../../src/api/source-stock-item-provisioning-receipt.read.ts';
 import { inventoryManifest } from '../../vertical.manifest.ts';
 import { inventorySourceProvisionSystemWorkload } from '../../src/source-provision-system-workload.ts';
@@ -46,4 +47,19 @@ it('keeps provisioning and its receipt tenant-only under the exact enrolled work
     'commerce.inventory.source-read',
   ]);
   expect(sourceStockItemProvisioningReceiptRead.descriptor.legalEntityScope).toBe('forbidden');
+});
+
+it('admits the bulk provisioning to exactly the workload, scope, modes and placement of the single one', () => {
+  const single = provisionSourceStockItemAction.descriptor;
+  const bulk = provisionSourceStockItemsBulkAction.descriptor;
+  expect(bulk.accessWorkload?.workloads).toEqual(single.accessWorkload?.workloads);
+  expect(bulk.legalEntityScope).toBe(single.legalEntityScope);
+  expect(bulk.auditProfile).toBe(single.auditProfile);
+  expect(bulk.idempotency).toBe(single.idempotency);
+  const { key, meaningVersion: _meaning, ...access } = bulk.accessDeclaration ?? {};
+  const { key: singleKey, meaningVersion: _singleMeaning, ...singleAccess } = single.accessDeclaration ?? {};
+  expect(access).toEqual(singleAccess);
+  // A capability of its own: a role that holds the single one is not widened by the bulk one.
+  expect(key).toBe('commerce.inventory.source-stock-item.provision-bulk');
+  expect(key).not.toBe(singleKey);
 });

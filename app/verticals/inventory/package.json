@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "exports": {
+    "./source-request-identity": "./shared/source-request-identity.ts",
     "./actions/define-source-provisioning-policy": "./shared/actions/define-source-provisioning-policy.ts",
     "./actions/record-opening-count": "./shared/actions/record-opening-count.ts",
     "./api": "./shared/api.ts",

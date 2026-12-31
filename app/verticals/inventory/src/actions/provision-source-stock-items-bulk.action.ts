@@ -7,7 +7,7 @@ import type {
   ActionServicePreparationContext,
   ActionTenantLockPreparation,
 } from '@app/core-runtime';
-import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, findPostgresFailure } from '@app/core-runtime';
 import {
   BulkOwnerActionAuditEvidenceSchema,
   bulkOwnerActionAuditEvidence,
@@ -17,7 +17,7 @@ import {
   bulkOwnerActionItemEvidenceHash,
   bulkOwnerActionItemInvocationId,
 } from '@app/shared-contracts/bulk-owner-action-items';
-import { Array as EffectArray, Effect, Result, Schema } from 'effect';
+import { Array as EffectArray, Effect, Option, Result, Schema } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 
 import {
@@ -82,6 +82,22 @@ const answerOf = (
     : { itemKey, outcome: 'UNAVAILABLE' };
 };
 
+const isSqlState = (code: string) => /^[0-9A-Z]{5}$/u.test(code);
+/**
+ * Names the item no answer could be given to and PostgreSQL's code for it, when it has one. The failure's own message
+ * and cause stay out: a driver error carries the statement and its parameters, which are the payload.
+ */
+const logUnavailableItem = (itemKey: BulkOwnerActionItemKey, failure: SourceProvisioningUnavailable) =>
+  Effect.logWarning('An item of a bulk Inventory command was rolled back').pipe(
+    Effect.annotateLogs({
+      itemKey,
+      sqlState: Option.match(
+        findPostgresFailure(failure, ({ code }) => isSqlState(code)),
+        { onNone: () => 'NONE', onSome: ({ code }) => code },
+      ),
+    }),
+  );
+
 export const handleProvisionSourceStockItemsBulk = Effect.fn('ProvisionSourceStockItemsBulkAction.handle')(
   function* handle(
     { items }: ProvisionSourceStockItemsBulkPayload,
@@ -95,6 +111,12 @@ export const handleProvisionSourceStockItemsBulk = Effect.fn('ProvisionSourceSto
       }),
     );
     const answers = EffectArray.zipWith(items, ended, ({ itemKey }, end) => answerOf(itemKey, end));
+    yield* Effect.forEach(
+      EffectArray.zip(items, ended),
+      ([{ itemKey }, end]) =>
+        Result.isFailure(end) && !isRejected(end.failure) ? logUnavailableItem(itemKey, end.failure) : Effect.void,
+      { concurrency: 1, discard: true },
+    );
     const [first] = ended;
     if (
       first !== undefined &&
