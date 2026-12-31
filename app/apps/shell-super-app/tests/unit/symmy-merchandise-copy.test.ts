@@ -799,36 +799,48 @@ it.effect('does no owner work when the route is not enrolled for the import', ()
   }),
 );
 
-const checkCoalescing = Effect.fn('test.SymmyCopy.coalescing')(function* checkCoalescing(refuseFirst: boolean) {
-  const current = fixture(true, refuseFirst);
-  const program = Effect.gen(function* notifications() {
+it.effect('requires a new read after an hour and never schedules a delayed full sweep', () => {
+  const current = fixture();
+  return Effect.gen(function* gateSweeps() {
     yield* scheduleSymmyMerchandiseCopy(current.admission('first'));
-    yield* Effect.promise(() => current.entered.promise);
-    yield* scheduleSymmyMerchandiseCopy(current.admission('middle'));
-    yield* scheduleSymmyMerchandiseCopy(current.admission('latest'));
-    current.release();
-    yield* TestClock.adjust('59 seconds');
+    yield* TestClock.adjust('1 hour');
+    expect(current.pages()).toBe(0);
+    yield* scheduleSymmyMerchandiseCopy(current.admission('eligible'));
+    yield* TestClock.adjust('1 second');
     expect(current.pages()).toBe(1);
+    yield* scheduleSymmyMerchandiseCopy(current.admission('early'));
+    yield* TestClock.adjust('1 hour');
+    expect(current.pages()).toBe(1);
+    yield* scheduleSymmyMerchandiseCopy(current.admission('next'));
     yield* TestClock.adjust('1 second');
     expect(current.pages()).toBe(2);
-    expect(current.identifiers.has('first')).toBe(true);
-    expect(current.identifiers.has('middle')).toBe(false);
-    expect(current.identifiers.has('latest')).toBe(true);
   }).pipe(
-    Effect.ensuring(
-      Effect.gen(function* drainFixtureQueue() {
-        current.release();
-        yield* TestClock.adjust('60 seconds');
-      }),
-    ),
+    Effect.provideService(SymmyCopyProcess, makeSymmyCopyProcess()),
+    Effect.provideService(FetchHttpClient.Fetch, current.fakeFetch),
   );
-  yield* program.pipe(Effect.provideService(FetchHttpClient.Fetch, current.fakeFetch));
 });
 
-it.effect('coalesces notifications received during a full copy into the latest pending admission', () =>
-  checkCoalescing(false),
-);
-it.effect('runs the pending admission even after the current owner read fails', () => checkCoalescing(true));
+it.effect('drops reads during a sweep and keeps the hourly limit after owner failure', () => {
+  const current = fixture(true, true);
+  return Effect.gen(function* failedSweep() {
+    yield* scheduleSymmyMerchandiseCopy(current.admission('first'));
+    yield* TestClock.adjust('1 hour');
+    yield* scheduleSymmyMerchandiseCopy(current.admission('refused'));
+    yield* Effect.promise(() => current.entered.promise);
+    yield* scheduleSymmyMerchandiseCopy(current.admission('during'));
+    current.release();
+    yield* TestClock.adjust('1 minute');
+    yield* scheduleSymmyMerchandiseCopy(current.admission('early'));
+    yield* TestClock.adjust('59 minutes');
+    expect(current.pages()).toBe(1);
+    yield* scheduleSymmyMerchandiseCopy(current.admission('retry'));
+    yield* TestClock.adjust('1 second');
+    expect(current.pages()).toBe(2);
+  }).pipe(
+    Effect.provideService(SymmyCopyProcess, makeSymmyCopyProcess()),
+    Effect.provideService(FetchHttpClient.Fetch, current.fakeFetch),
+  );
+});
 
 it.effect('fails closed before sending owner requests when runtime identifiers are unavailable', () =>
   Effect.gen(function* requireRuntimeIdentifiers() {
