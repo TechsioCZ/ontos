@@ -384,6 +384,15 @@ const unitPrices = async () =>
     }),
   );
 
+// The owner's own totals for 1 × 100 net: at the ending rate of 21 % and at the starting one of 12 %.
+const totalAt = (totalVatMinor: number): QuoteOwnerFixture => ({
+  storefrontOrder: {
+    ...ownerAnswer.storefrontOrder,
+    totalMinor: 100 + totalVatMinor,
+    totalVatMinor,
+  },
+});
+
 describe("the verdict on a cart whose products were read before", () => {
   beforeEach(async () => {
     await quoteInRequest(cart(1, 121));
@@ -450,6 +459,28 @@ describe("the verdict on a cart whose products were read before", () => {
     catalog = { products: [{ ...product({}), vatRate: 12 }], revision: 3 };
     await quoteInRequest(cart(1, 121));
     expect(actionSent).toHaveLength(2);
+  });
+
+  it("is asked for again when a VAT rate starts after it and before the product read", async () => {
+    ownerAnswer = totalAt(21);
+    const asked = Promise.withResolvers<boolean>();
+    verdictAsked = asked;
+    const startRate = async () => {
+      await asked.promise;
+      catalog = { products: [{ ...product({}), vatRate: 12 }], revision: 3 };
+      ownerAnswer = totalAt(12);
+    };
+    const [quote] = await Promise.all([quoteInRequest(cart(1, 121)), startRate()]);
+    expect(actionSent).toHaveLength(2);
+    expect(quote.totals).toMatchObject({ totalMinor: 112, totalVatMinor: 12 });
+  });
+
+  it("carries the newer total when a VAT rate starts after the product read and before it", async () => {
+    // The products still name the ending rate; the owner computes at the starting one, as the order will.
+    ownerAnswer = totalAt(12);
+    const quote = await quoteInRequest(cart(1, 121));
+    expect(actionSent).toHaveLength(1);
+    expect(quote.totals).toMatchObject({ totalMinor: 112, totalVatMinor: 12 });
   });
 
   it("is asked for again when only a shipping price changed, which the products do not name", async () => {
