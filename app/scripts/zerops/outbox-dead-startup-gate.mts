@@ -22,38 +22,11 @@ export const deadOutboxSummary = (dead: readonly Pick<DeadOutboxDelivery, 'tenan
   return `${String(dead.length)} dead Outbox deliver${dead.length === 1 ? 'y' : 'ies'} listed in Tenant${tenants.length === 1 ? '' : 's'} ${tenants.join(', ')}`;
 };
 
-/** Only a missing Core catalog means first install. On the opted-in demo, the existing owner settlement must
- * run before a dead import can hold the boot. Always use a fresh, unfiltered inventory for the final verdict:
- * a refused settlement, an unrelated worker or a row beyond the initial limit must still be reported. */
-export const startupDeadOutboxInventory = <
-  CatalogError,
-  CatalogRequirements,
-  ListError,
-  ListRequirements,
-  SettlementError = never,
-  SettlementRequirements = never,
->(
+/** Only a missing Core catalog means first install. Settlement is not a startup prerequisite. */
+export const startupDeadOutboxInventory = <CatalogError, CatalogRequirements, ListError, ListRequirements>(
   coreSchemaExists: Effect.Effect<boolean, CatalogError, CatalogRequirements>,
   list: Effect.Effect<readonly DeadOutboxDelivery[], ListError, ListRequirements>,
-  settleDemoImports?: Effect.Effect<void, SettlementError, SettlementRequirements>,
-) =>
-  Effect.gen(function* readStartupInventory() {
-    if (!(yield* coreSchemaExists)) {
-      return [];
-    }
-    const dead = yield* list;
-    if (
-      settleDemoImports !== undefined &&
-      dead.some(
-        ({ consumerModuleKey, workerKey }) =>
-          consumerModuleKey === 'integration.symmy' && workerKey === 'integration.symmy.execute-symmy-job',
-      )
-    ) {
-      yield* settleDemoImports;
-      return yield* list;
-    }
-    return dead;
-  });
+) => coreSchemaExists.pipe(Effect.flatMap((exists) => (exists ? list : Effect.succeed([]))));
 
 /** Fail before owner DDL or authority mutation. Never resolves, ignores, or redrives existing work. */
 export const withOutboxDeadStartupGate = <Value, StartupError, Requirements, ListError, ListRequirements>(

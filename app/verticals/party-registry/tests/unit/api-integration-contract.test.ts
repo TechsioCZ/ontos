@@ -7,6 +7,7 @@ import type { OperationContext, partyRegistryOperationContexts } from '../../sha
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 
 const apiNames = [
+  'applyRegisterEnrichmentAction',
   'aresLookup',
   'contactPointCounterpartyLink',
   'contactPointOriginalEmail',

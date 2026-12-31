@@ -1,9 +1,5 @@
-import {
-  PLANNED_STOP,
-  PROVIDER_EFFECT_WORKERS,
-  UNKNOWN_OUTCOME,
-} from '../packages/core-runtime/src/outbox/interruption.ts';
-import { eq, inArray, sql } from 'drizzle-orm';
+import { PLANNED_STOP } from '../packages/core-runtime/src/outbox/interruption.ts';
+import { eq, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import {
   Cause,
@@ -603,34 +599,29 @@ const interruptDemoImports = Effect.fn('ApplicationCompositionAuthority.interrup
 // before a successor may run: an older host may not observe revocation until its process stops.
 const interruptTransferableWork = Effect.fn('ApplicationCompositionAuthority.interruptTransferableWork')(
   function* interruptTransferableWork(transaction: CoreTransaction, transferable: SQL) {
-    const external = inArray(outboxDeliveries.workerKey, PROVIDER_EFFECT_WORKERS);
     const revoked = yield* transaction
       .update(outboxDeliveries)
       .set({
-        attemptsCount: sql`case when ${external} then ${outboxDeliveries.attemptsCount} else ${outboxDeliveries.attemptsCount} - 1 end`,
+        attemptsCount: sql`${outboxDeliveries.attemptsCount} - 1`,
         availableAt: sql`greatest(clock_timestamp(), ${outboxDeliveries.claimExpiresAt}) + ${INTERRUPTED_HANDLER_STOP}`,
         claimedAt: null,
         claimedBy: null,
         claimExpiresAt: null,
-        status: sql`case when ${external} then 'dead' else 'pending' end`,
+        status: 'pending',
         updatedAt: sql`clock_timestamp()`,
       })
       .where(sql`${outboxDeliveries.status} = 'processing' and ${outboxDeliveries.consumerModuleKey} <> 'integration.symmy'
       and ${outboxDeliveries.claimedAt} + ${INTERRUPTED_HANDLER_STOP} <= clock_timestamp()
       and ${outboxDeliveries.attemptsCount} > 0 and ${transferable}`)
-      .returning({ id: outboxDeliveries.outboxDeliveryId, workerKey: outboxDeliveries.workerKey });
-    for (const { id, workerKey } of revoked) {
-      const uncertain = PROVIDER_EFFECT_WORKERS.includes(workerKey);
+      .returning({ id: outboxDeliveries.outboxDeliveryId });
+    for (const { id } of revoked) {
       const closed = yield* transaction
         .update(outboxAttempts)
-        .set({ errorMessage: uncertain ? UNKNOWN_OUTCOME : PLANNED_STOP, finishedAt: sql`clock_timestamp()` })
+        .set({ errorMessage: PLANNED_STOP, finishedAt: sql`clock_timestamp()` })
         .where(sql`${outboxAttempts.outboxDeliveryId} = ${id} and ${outboxAttempts.finishedAt} is null`)
         .returning({ id: outboxAttempts.outboxAttemptId });
       if (closed.length !== 1) {
         return yield* unavailable('Expected one active attempt per interrupted worker');
-      }
-      if (uncertain) {
-        yield* Effect.logWarning('Outbox provider outcome unknown; reconcile before redrive', { workerKey });
       }
     }
     return yield* Effect.void;

@@ -249,7 +249,6 @@ const CUSTOMER_DISCOVERY_REASONS: ReadonlyMap<string, string> = new Map([
 ]);
 
 const CUSTOMER_DISCOVERY_FAILED = 'Unable to resolve the existing AKROS customer source writers';
-const STAGE_BOOTSTRAP_FAILED = 'stage Symmy demo bootstrap failed; demo authorities unverified';
 const OUTBOX_INVENTORY_FAILED = 'Unable to read the dead Outbox inventory before migrations';
 const RELEASE_ACCESS_REFUSED = 'release access verification refused this release';
 const HOST_SUPERSEDED = 'this host was superseded and never writes the authority again';
@@ -282,7 +281,6 @@ const SAFE_HOST_STOP_REASONS: ReadonlySet<string> = new Set([
   CUSTOMER_DISCOVERY_FAILED,
   'ONTOS_OWNER_SECRETS_JSON must be an owner record of string secrets',
   'Unable to verify the Core bootstrap catalog before owner migrations',
-  STAGE_BOOTSTRAP_FAILED,
   'The Shell is not hosted',
   'the module credential provisioning output is malformed',
   'module credential provisioning exceeded its time budget',
@@ -753,8 +751,6 @@ export const finiteProcessEnvironment = (
  */
 export const FINITE_CHILD_FORCE_KILL_AFTER = Duration.minutes(2);
 
-type FiniteChildFailure = { readonly category: 'exit'; readonly exitCode: number } | { readonly category: 'spawn' };
-
 /** Runs one finite child to a successful exit. */
 const runChild = (
   name: string,
@@ -764,8 +760,7 @@ const runChild = (
   env: ChildEnvironment,
   /** `false`: the child sees exactly `env` and nothing of the supervisor's own environment. */
   extendEnv = true,
-  output: 'inherit' | 'ignore' = 'inherit',
-  onFailure: (result: FiniteChildFailure) => Effect.Effect<void> = () => Effect.void,
+  forceKillAfter = FINITE_CHILD_FORCE_KILL_AFTER,
 ) =>
   Effect.scoped(
     Effect.gen(function* runFiniteChild() {
@@ -773,22 +768,19 @@ const runChild = (
         cwd,
         env: { ...finiteProcessEnvironment(env, yield* containerCompileCache), ...withoutTelemetryEnvironment },
         extendEnv,
-        forceKillAfter: FINITE_CHILD_FORCE_KILL_AFTER,
-        stderr: output,
-        stdout: output,
+        forceKillAfter,
+        stderr: 'inherit',
+        stdout: 'inherit',
       });
       const code = yield* handle.exitCode;
       if (code !== 0) {
-        yield* onFailure({ category: 'exit', exitCode: Number(code) });
         return yield* failure(`${name} exited with code ${String(code)}`);
       }
       return yield* Effect.void;
     }),
   ).pipe(
     observeRuntimeJob('supervisor-child', name),
-    Effect.catchTag('PlatformError', () =>
-      onFailure({ category: 'spawn' }).pipe(Effect.andThen(Effect.fail(failure(`${name} could not run`)))),
-    ),
+    Effect.catchTag('PlatformError', () => Effect.fail(failure(`${name} could not run`))),
   );
 
 /** Demo fixture supervisor commands, in dependency order; none runs inside an owner process. */
@@ -812,92 +804,71 @@ const SYMMY_DEMO_CUSTOMER_SETTINGS = [
   'ONTOS_PRIVACY_SOURCE_PROCESSING_CONTEXTS',
 ] as const;
 
-/**
- * Reapply the demo's canonical source policies, customer authority and exchange authority on every boot of the
- * deployment that opted into the demo fixtures; a fresh deployment's database has none of their records.
- */
-const runSymmyBootstraps = (phase: 'preflight' | 'release') =>
-  Effect.gen(function* bootstrapStageSymmyDemo() {
-    const enabled = yield* demoFixturesEnabled.pipe(
-      Effect.tapError(() => Console.error('[app-host] stage Symmy demo-fixtures bootstrap failed category=config')),
-    );
-    if (
-      !enabled ||
-      (yield* Config.String('ULTRAMODERN_DEPLOYMENT_ENVIRONMENT').pipe(Config.withDefault(''))) !== 'stage'
-    ) {
-      return yield* Effect.void;
-    }
-    const admin = yield* Config.Redacted('DATABASE_ADMIN_URL').pipe(
-      Effect.tapError(() => Console.error('[app-host] stage Symmy source-policies bootstrap failed category=config')),
-    );
-    const settings = {
-      DATABASE_ADMIN_URL: Redacted.value(admin),
+type SymmyStep = (typeof STAGE_SYMMY_DEMO_BOOTSTRAPS)[number];
+const runSymmyStep = ({ args, kind, script }: SymmyStep) =>
+  Effect.gen(function* symmySettings() {
+    const selected: ChildEnvironment = {
+      DATABASE_ADMIN_URL: Redacted.value(yield* Config.Redacted('DATABASE_ADMIN_URL')),
       ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'stage',
     };
-    // Every bootstrap runs on every boot even when an earlier one failed, so one failing authority (customers) never
-    // leaves another (products, prices, stock, orders) unprovisioned. The stage fails at the end naming each failure.
-    const failed: string[] = [];
-    for (const { args, kind, script } of STAGE_SYMMY_DEMO_BOOTSTRAPS) {
-      if (phase === 'preflight' && kind !== DEAD_JOB_SETTLEMENT) {
-        continue;
-      }
-      const outcome = yield* Effect.gen(function* bootstrapSettings() {
-        const selected: ChildEnvironment = { ...settings };
-        if (
-          kind === CUSTOMER_AUTHORITY ||
-          kind === 'inventory-authority' ||
-          kind === 'source-policies' ||
-          kind === DEAD_JOB_SETTLEMENT
-        ) {
-          selected['DATABASE_URL'] = Redacted.value(yield* Config.Redacted('DATABASE_URL'));
+    if (
+      kind === CUSTOMER_AUTHORITY ||
+      kind === 'inventory-authority' ||
+      kind === 'source-policies' ||
+      kind === DEAD_JOB_SETTLEMENT
+    ) {
+      selected['DATABASE_URL'] = Redacted.value(yield* Config.Redacted('DATABASE_URL'));
+    }
+    if (kind === CUSTOMER_AUTHORITY) {
+      for (const key of SYMMY_DEMO_CUSTOMER_SETTINGS) {
+        const value = yield* Config.option(Config.String(key));
+        if (Option.isSome(value)) {
+          selected[key] = value.value;
         }
-        if (kind === CUSTOMER_AUTHORITY) {
-          for (const key of SYMMY_DEMO_CUSTOMER_SETTINGS) {
-            const value = yield* Config.option(Config.String(key));
-            if (Option.isSome(value)) {
-              selected[key] = value.value;
-            }
-          }
-        }
-        return selected;
-      }).pipe(
-        Effect.tapError(() => Console.error(`[app-host] stage Symmy ${kind} bootstrap failed category=config`)),
-        Effect.flatMap((childSettings) =>
-          runChild(
-            'stage-symmy-demo-bootstrap',
-            process.execPath,
-            [script, ...args],
-            workspaceRoot,
-            childSettings,
-            false,
-            'inherit',
-            (result) =>
-              Console.error(
-                `[app-host] stage Symmy ${kind} bootstrap failed category=${result.category}${
-                  result.category === 'exit' ? ` exitCode=${String(result.exitCode)}` : ''
-                }`,
-              ),
-          ).pipe(timedBootStage(`host.symmy-demo.${kind}`)),
-        ),
-        Effect.result,
-      );
-      if (Result.isFailure(outcome)) {
-        failed.push(kind);
       }
     }
-    if (failed.length > 0) {
-      yield* Console.error(`[app-host] stage Symmy demo bootstraps failed: ${failed.join(', ')}`);
-      return yield* failure(STAGE_BOOTSTRAP_FAILED);
-    }
-    return yield* Console.log(`[app-host] stage Symmy demo ${phase} complete`);
+    return selected;
   }).pipe(
-    Effect.mapError(() => failure(STAGE_BOOTSTRAP_FAILED)),
-    Effect.tapError(({ reason }) => Console.error(`[app-host] ${reason}`)),
+    Effect.mapError(() => failure('missing configuration')),
+    Effect.flatMap((settings) =>
+      runChild(
+        'stage-symmy-demo-bootstrap',
+        process.execPath,
+        [script, ...args],
+        workspaceRoot,
+        settings,
+        false,
+        Duration.seconds(1),
+      ),
+    ),
+    // On STABLE one step took up to 16.6 s while an import ran (31 December 2026).
+    Effect.timeoutOrElse({ duration: '60 seconds', orElse: () => Effect.fail(failure('timed out')) }),
+    timedBootStage(`host.symmy-demo.${kind}`),
   );
 
-// Repeat settlement at release time: the serving worker can exhaust another job during migrations.
-export const bootstrapStageSymmyDemo = runSymmyBootstraps('release');
-export const settleStartupDemoImports = runSymmyBootstraps('preflight');
+const fixtureOf = (step: SymmyStep) => ({ kind: step.kind, run: runSymmyStep(step) });
+
+/** Complete one ordered permission pass before publication. Only failures owe another attempt. */
+export const bootstrapStageSymmyDemo = Effect.gen(function* enrollSymmy() {
+  const failed: SymmyStep[] = [];
+  if (
+    !(yield* demoFixturesEnabled) ||
+    (yield* Config.String('ULTRAMODERN_DEPLOYMENT_ENVIRONMENT').pipe(Config.withDefault(''))) !== 'stage'
+  ) {
+    return failed;
+  }
+  for (const step of STAGE_SYMMY_DEMO_BOOTSTRAPS) {
+    if (step.kind === DEAD_JOB_SETTLEMENT) {
+      continue;
+    }
+    const result = yield* Effect.result(runSymmyStep(step));
+    if (Result.isFailure(result)) {
+      yield* Console.error(`[app-host] stage Symmy ${step.kind} failed: ${result.failure.reason}`);
+      failed.push(step);
+    }
+  }
+  return failed;
+});
 
 /** The settings the ERP editor grants step reads (`scripts/demo/erp-editor-grants.mts`). */
 const ERP_EDITOR_GRANTS_SETTINGS = [
@@ -935,27 +906,21 @@ export const reconcileErpEditorGrants = Effect.gen(function* reconcileErpEditorG
   ),
 );
 
-/**
- * On every boot of every deployment, each active tenant without a theme of its own is given its demo theme through
- * Core's theme store and the kit's brand validator (`scripts/demo/seed-tenant-themes.mts`); a tenant with a theme
- * attached, or with its demo theme saved but detached, is left as it is. It reads only `DATABASE_URL` and never holds
- * the boot: it answers whether it succeeded, so its boot timing line says `failed` when it did not.
- */
-export const seedTenantThemes = Effect.gen(function* seedTenantThemes() {
-  const url = yield* Config.Redacted('DATABASE_URL');
-  yield* runChild(
-    'tenant-themes',
-    process.execPath,
-    ['scripts/demo/seed-tenant-themes.mts'],
-    workspaceRoot,
-    { DATABASE_URL: Redacted.value(url) },
-    false,
-  );
-  return true;
-}).pipe(
-  Effect.catchCause(() =>
-    Console.error('[app-host] TENANT THEMES FAILED; retrying in one minute').pipe(Effect.as(false)),
+const seedTenantThemes = Config.Redacted('DATABASE_URL').pipe(
+  Effect.mapError(() => failure('missing configuration')),
+  Effect.flatMap((url) =>
+    runChild(
+      'tenant-themes',
+      process.execPath,
+      ['scripts/demo/seed-tenant-themes.mts'],
+      workspaceRoot,
+      { DATABASE_URL: Redacted.value(url) },
+      false,
+      Duration.seconds(1),
+    ),
   ),
+  Effect.timeoutOrElse({ duration: '15 seconds', orElse: () => Effect.fail(failure('timed out')) }),
+  timedBootStage('host.tenant-themes'),
 );
 
 /** Failed release gates stay fatal. Fixture retries belong to this serving host, not its successor. */
@@ -965,24 +930,45 @@ export const serveWithFixtures = <A, E, R, F>(
   superseded: Deferred.Deferred<true>,
 ) => serve.pipe(Effect.tap(() => fixtures.pipe(Effect.raceFirst(Deferred.await(superseded)), Effect.forkChild)));
 
-/** Only idempotent demo fixtures belong here. Never retry a retired release's configuration. */
-const reconcileDemoFixtures = Effect.all(
-  [
-    bootstrapStageSymmyDemo.pipe(
-      timedBootStage('host.symmy-demo-bootstrap'),
-      Effect.as(true),
-      Effect.catchTag('AppHostError', () =>
-        Console.error('[app-host] stage Symmy demo bootstrap failed; retrying in one minute').pipe(Effect.as(false)),
-      ),
-      Effect.repeat({ schedule: Schedule.spaced('1 minute'), until: (succeeded) => succeeded }),
-    ),
-    seedTenantThemes.pipe(
-      timedBootStageJudged('host.tenant-themes', (seeded: boolean) => seeded),
-      Effect.repeat({ schedule: Schedule.spaced('1 minute'), until: (seeded) => seeded }),
-    ),
-  ],
-  { concurrency: 2, discard: true },
-);
+interface Fixture<R> {
+  readonly kind: string;
+  readonly run: Effect.Effect<void, AppHostError, R>;
+}
+
+/** One child at a time. Never spawn a retry on a stale watch reading. */
+export const reconcileFixtures = <R, F, E>(
+  initial: readonly Fixture<R>[],
+  failed: readonly Fixture<R>[],
+  current: Effect.Effect<boolean, E, F>,
+) =>
+  Effect.gen(function* retryFixtures() {
+    let pending = initial;
+    for (const minutes of [0, 1, 2, 5, 10, 15]) {
+      if (minutes > 0) {
+        yield* Effect.sleep(Duration.minutes(minutes));
+      }
+      const retry = minutes === 0 ? [...failed] : [];
+      for (const step of pending) {
+        const authority = yield* Effect.result(current);
+        if (Result.isSuccess(authority) && !authority.success) {
+          return;
+        }
+        const outcome = Result.isFailure(authority)
+          ? Result.fail(failure('authority unavailable'))
+          : yield* Effect.result(step.run);
+        if (Result.isFailure(outcome)) {
+          yield* Console.error(
+            `[app-host] ${step.kind} ${minutes === 15 ? 'stopped after six attempts' : 'failed'}: ${outcome.failure.reason}`,
+          );
+          retry.push(step);
+        }
+      }
+      if (retry.length === 0) {
+        return;
+      }
+      pending = retry;
+    }
+  });
 
 /**
  * The platform's internal workload registration (`release-internal-workloads.mts`), started with its own settings
@@ -2962,7 +2948,6 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
     const deadInventory = startupDeadOutboxInventory(
       coreSchemaExists,
       listDeadOutboxDeliveries(database.executor, { limit: 10 }),
-      demoCutover ? settleStartupDemoImports : undefined,
     );
     yield* withOutboxDeadStartupGate(deadInventory, Effect.void).pipe(
       Effect.tapError(({ summary }) => Console.error(`[app-host] dead Outbox gate: ${summary}`)),
@@ -3040,11 +3025,9 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
       }
     });
     yield* authorize;
-    // The old host may have exhausted an import during migrations. Do not defer its audited
-    // settlement until after publication.
-    if (demoCutover) {
-      yield* deadInventory.pipe(Effect.mapError(() => failure(OUTBOX_INVENTORY_FAILED)));
-    }
+    const failedPermissions = yield* bootstrapStageSymmyDemo.pipe(
+      Effect.mapError(() => failure('invalid demo fixture settings')),
+    );
     // A refusal before the drain started leaves the running release serving with nothing changed, so this boot tries
     // the same publication again in place, from a fresh observation, until the retiring release's work can drain.
     // Exiting instead re-ran the whole two-minute boot (migrator and access catalog check against the live
@@ -3091,9 +3074,15 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
     );
     // The old host needs this container in service DNS to relay. Do not delay readiness after the listener opens;
     // hostControlResponse still checks the committed, currently admitted snapshot on every probe.
+    const current = readAuthority.pipe(Effect.map(([row]) => row?.revision === revision && row.phase === 'active'));
+    const settlement = STAGE_SYMMY_DEMO_BOOTSTRAPS.filter(({ kind }) => demoCutover && kind === DEAD_JOB_SETTLEMENT);
     yield* serveWithFixtures(
       openPublicPort.pipe(timedBootStage('host.open-public-port'), Effect.andThen(Ref.set(ready, true))),
-      reconcileDemoFixtures,
+      reconcileFixtures(
+        [...settlement.map(fixtureOf), { kind: 'tenant-themes', run: seedTenantThemes }],
+        failedPermissions.map(fixtureOf),
+        current,
+      ),
       drain.superseded,
     );
     const servingAt = yield* Clock.monotonicTimeNanos;

@@ -93,6 +93,7 @@ const input = Schema.decodeUnknownSync(AdmitSymmySyncPayloadSchema)({
       positionRef: inventoryRef('stock-position', 100 + index),
       stockItemRef: inventoryRef('stock-item', 200 + index),
       stockLocationRef,
+      unitRef,
     },
   })),
 });
