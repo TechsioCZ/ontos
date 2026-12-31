@@ -3347,10 +3347,30 @@ const sellableVariantOf = (
   };
 };
 
+/**
+ * The derived records (availability, stock) an order's lines are sold from: each product's once, from its own
+ * movements, however many lines name it. A product of hundreds of variants costs as much per derivation as the rest
+ * of the order.
+ */
+const orderedRecordsOf = ({ movements }: MerchandiseState, { held, rates }: CommandTax) => {
+  const byProduct = Map.groupBy(movements, (movement) => movement.productId);
+  const records = new Map<string, ProductRecord>();
+  return (product: Product): ProductRecord => {
+    const derived = records.get(product.id);
+    if (derived !== undefined) {
+      return derived;
+    }
+    const record = toProductRecord(product, stockLevelsOf(byProduct.get(product.id) ?? [], product.id), rates, held);
+    records.set(product.id, record);
+    return record;
+  };
+};
+type OrderedRecords = ReturnType<typeof orderedRecordsOf>;
+
 /** Resolves the sellable unit (product or variant) of one storefront line, or the issue blocking it. */
 const sellableUnitOf = (
   products: readonly Product[],
-  movements: readonly StockMovement[],
+  recordOf: OrderedRecords,
   line: CommandOf<'PlaceStorefrontOrder'>['lines'][number],
   input: MerchandiseCommandInput,
 ):
@@ -3366,7 +3386,7 @@ const sellableUnitOf = (
     return { issue: { ...ids, code: 'PRICE_UNAVAILABLE', message: `${product.name}: ${taxed.message}` } };
   }
   const { tax } = taxed;
-  const record = toProductRecord(product, stockLevelsOf(movements, product.id), input.tax.rates, input.tax.held);
+  const record = recordOf(product);
   const variants = record.variantRecords ?? [];
   if (variants.length > 0 || line.variantId !== undefined) {
     return sellableVariantOf(product, tax, variants, line, input.akrosStorefront === true);
@@ -3601,9 +3621,10 @@ const checkedStorefrontUnit = (
   requested: { readonly bars: Map<string, number>; readonly metres: Map<string, number> },
   market: OrderMarket | undefined,
   input: MerchandiseCommandInput,
-  dryRun: boolean,
+  options: { readonly dryRun: boolean; readonly recordOf: OrderedRecords },
 ): SellableUnit & AcceptedCut => {
-  const sellable = sellableUnitOf(state.products, state.movements, line, input);
+  const { dryRun, recordOf } = options;
+  const sellable = sellableUnitOf(state.products, recordOf, line, input);
   if ('issue' in sellable) {
     return sellable;
   }
@@ -4791,6 +4812,7 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
   const measurements: AkrosShipment['lines'][number][] = [];
   const requested = { bars: new Map<string, number>(), metres: new Map<string, number>() };
   const debits: (OrderStockStep & WholeBarLedger)[] = [];
+  const unitOptions = { dryRun: value.dryRun === true, recordOf: orderedRecordsOf(state, input.tax) };
   yield* Effect.forEach(
     value.lines,
     Effect.fn('Merchandise.storefrontLine')(function* storefrontLine(line: StorefrontLineRequest) {
@@ -4798,7 +4820,7 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
         issues.push(notOfferedIssue(state, line));
         return;
       }
-      const resolved = checkedStorefrontUnit(state, line, requested, market, input, value.dryRun === true);
+      const resolved = checkedStorefrontUnit(state, line, requested, market, input, unitOptions);
       if ('issue' in resolved) {
         issues.push(resolved.issue);
         return;
@@ -6798,8 +6820,8 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         market,
         state,
       } = yield* loadQuoteSnapshot(transaction, store, {
+        lines: command.lines,
         marketId: command.marketId,
-        productIds: command.lines.map((line) => line.productId),
       }).pipe(Effect.mapError(unavailable));
       if (stored === undefined && isPlaygroundCatalog(store)) {
         return yield* unavailable();

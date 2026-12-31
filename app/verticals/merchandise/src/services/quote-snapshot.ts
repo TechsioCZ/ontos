@@ -2,8 +2,9 @@
 // nothing, so it takes no company write lock: one statement is one PostgreSQL snapshot, and prices, stock, VAT and
 // market come from one committed state even while an import or another order holds the company. The order placed
 // afterwards takes the lock and proves everything again.
-import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, lt, or, sql } from 'drizzle-orm';
 import type { GetColumnData, SQL } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import type { AnyPgColumn, AnyPgTable } from 'drizzle-orm/pg-core';
 import { DateTime, Effect, Option } from 'effect';
 import type { MarketId } from '@app/merchandise-storefront-contracts/market-offers';
@@ -71,15 +72,41 @@ const jsonRows = <const Selected extends Columns>(
     from ${table} where ${where})`;
 };
 
+type QuotedLines = readonly { readonly productId: string; readonly variantId?: string | undefined }[];
+
 const SNAPSHOT_UNREADABLE = 'Quote snapshot could not be read';
 
-/** The committed state a quote of `productIds` in `marketId` is priced from; undefined head: none was ever written. */
+/**
+ * The variants of `ids` a quote of these lines needs, instead of all of a product's hundreds: those the lines name,
+ * and the few that tell a product with variants from one without. Positions run from 0, so the first two say whether
+ * a product has exactly one variant (its parcel weight then stands for it); the first with an id and the first priced
+ * one say that a line has to name a variant, and which.
+ */
+const quotedVariants = (scope: StoreScope, lines: QuotedLines, ids: readonly string[]) => {
+  const named = [...new Set(lines.flatMap(({ variantId }) => variantId ?? []))];
+  const first = alias(productVariants, 'first_variant');
+  const firstPosition = (where: SQL | undefined) => sql`(select min(${first.position}) from ${first}
+    where ${and(whereScope(first, scope), eq(first.productId, productVariants.productId), where)})`;
+  return and(
+    whereScope(productVariants, scope),
+    inArray(productVariants.productId, ids),
+    or(
+      lt(productVariants.position, 2),
+      inArray(productVariants.variantId, named),
+      eq(productVariants.position, firstPosition(isNotNull(first.variantId))),
+      eq(productVariants.position, firstPosition(and(isNotNull(first.variantId), isNotNull(first.priceMinor)))),
+    ),
+  );
+};
+
+/** The committed state a quote of `lines` in `marketId` is priced from; undefined head: none was ever written. */
 export const loadQuoteSnapshot = Effect.fn('QuoteSnapshot.loadQuoteSnapshot')(function* loadQuoteSnapshot(
   db: MerchandiseDb,
   scope: StoreScope,
-  request: { readonly marketId?: MarketId | undefined; readonly productIds: readonly string[] },
+  request: { readonly lines: QuotedLines; readonly marketId?: MarketId | undefined },
 ) {
-  const ids = [...new Set(request.productIds)];
+  const ids = [...new Set(request.lines.map(({ productId }) => productId))];
+  const variants = quotedVariants(scope, request.lines, ids);
   const { marketId } = request;
   const inMarket = (column: AnyPgColumn) => (marketId === undefined ? sql`false` : eq(column, marketId));
   const [stored] = yield* query(
@@ -117,13 +144,17 @@ export const loadQuoteSnapshot = Effect.fn('QuoteSnapshot.loadQuoteSnapshot')(fu
         tiers: jsonRows(
           priceTiers,
           tierColumns,
-          and(whereScope(priceTiers, scope), inArray(priceTiers.productId, ids)),
+          and(
+            whereScope(priceTiers, scope),
+            inArray(priceTiers.productId, ids),
+            or(
+              eq(priceTiers.variantPosition, -1),
+              sql`(${priceTiers.productId}, ${priceTiers.variantPosition}) in
+                (select ${productVariants.productId}, ${productVariants.position} from ${productVariants} where ${variants})`,
+            ),
+          ),
         ),
-        variants: jsonRows(
-          productVariants,
-          variantColumns,
-          and(whereScope(productVariants, scope), inArray(productVariants.productId, ids)),
-        ),
+        variants: jsonRows(productVariants, variantColumns, variants),
       })
       .from(sql`(values (1)) as quote_snapshot(value)`),
     SNAPSHOT_UNREADABLE,
