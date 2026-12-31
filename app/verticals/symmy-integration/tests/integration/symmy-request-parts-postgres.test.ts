@@ -666,6 +666,68 @@ it.layer(NodeServices.layer)((suite) => {
     { timeout: 120_000 },
   );
 
+  suite.effect('copies a product without the record of a price step that ended with no proof of its price', () =>
+    Effect.gen(function* verifyUnprovenPrice() {
+      const item = planItem('product-0');
+      const priceStep = {
+        entrypointKey: 'commerce.pricing.define-price',
+        moduleId: 'commerce.pricing',
+        schemaVersion: '1',
+      };
+      const { admin, admit, run, scope, tenantId } = yield* makeFixture([
+        {
+          ...item,
+          effects: [
+            { effectKey: 'price', operation: priceStep },
+            { effectKey: 'other', operation },
+          ],
+          source: { ...item.source, sourceRecordId: 'product:erpId:P-0' },
+        },
+      ]);
+      const caller = { ...scope, legalEntityId: crypto.randomUUID() };
+      const { jobId } = yield* admit('unproven', 0, 1);
+      yield* admin
+        .update(symmyImportJobs)
+        .set({ legalEntityId: caller.legalEntityId })
+        .where(eq(symmyImportJobs.jobId, jobId));
+      const step = (effectKey: string) =>
+        and(eq(symmyJobEffects.jobId, jobId), eq(symmyJobEffects.effectKey, effectKey));
+      const end = (effectKey: string, status: string) =>
+        admin
+          .update(symmyJobEffects)
+          .set({ claimToken: null, leaseUntil: null, outcome: outcomeSql(status), state: 'settled' })
+          .where(step(effectKey));
+      const rows = admin.select().from(symmyShopCopies).where(eq(symmyShopCopies.tenantId, tenantId));
+      const read = run((store) => store.recover(), caller).pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(SymmyCopyRecoveryResponseSchema)),
+        Effect.map(productsDue),
+      );
+      // The call is sent, and its record waits for the end of its lease.
+      yield* admin
+        .update(symmyJobEffects)
+        .set({ claimToken: crypto.randomUUID(), leaseUntil: sql`now() + interval '2 minutes'`, state: 'attempting' })
+        .where(step('price'));
+      const [asked, ...others] = yield* rows;
+      expect(others).toEqual([]);
+      assert.isDefined(asked);
+      // Its worker gives up on an answer; the price can still be committed. The product is due by its other step alone.
+      yield* end('price', 'unavailable');
+      yield* end('other', 'accepted_change');
+      const due = yield* read;
+      expect(due).toMatchObject([{ codes: ['P-0'], copyIds: [expect.any(String)], kind: 'CHANGED' }]);
+      expect(due[0]?.copyIds).not.toContain(asked.copyId);
+      yield* run((store) => recordNow(store, copiedOf(due)), caller);
+      expect(yield* rows).toEqual([asked]);
+      expect(yield* read).toEqual([]);
+      // When the lease is over the product is copied once more.
+      yield* admin
+        .update(symmyShopCopies)
+        .set({ retryAt: sql`now() - interval '1 second'` })
+        .where(eq(symmyShopCopies.copyId, asked.copyId));
+      expect(yield* read).toMatchObject([{ codes: ['P-0'], copyIds: [asked.copyId], kind: 'CHANGED' }]);
+    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+  );
+
   suite.effect('records a price step for its copy before Pricing is asked, due when its lease is over', () =>
     Effect.gen(function* verifyPriceStep() {
       const item = planItem('product-0');

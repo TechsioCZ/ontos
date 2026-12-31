@@ -64,6 +64,11 @@ const LONGEST_IMPORT = sql`interval '26 hours'`;
  */
 const UNFINISHED_AGAIN = sql`case when asked_at > clock_timestamp() - interval '10 minutes'
   then interval '15 seconds' else interval '5 minutes' end`;
+/**
+ * What the owner accepted is committed: its record goes with the copy of its product also when it was put off. Any other
+ * record that is not due yet stays: an open call, or one that ended without an answer, may still commit.
+ */
+const IS_ACCEPTED = sql`e.outcome->>'status' in ('accepted_change', 'accepted_no_change', 'duplicate')`;
 /** The most stock records one read asks Inventory's answers of. */
 const DUE_STOCK = 100;
 
@@ -215,7 +220,8 @@ export const readDueShopCopies = (
         cross join lateral jsonb_array_elements(j.execution_plan->'items') item
         where item->>'itemKey' ~ '^product-[0-9]+(-|$)'
       ), products as (
-        select array_agg(distinct c.copy_id) filter (where c.retry_at <= clock_timestamp()) as copy_ids,
+        select array_agg(distinct c.copy_id) filter (where c.retry_at <= clock_timestamp() or (e.effect_id = c.effect_id
+            and e.state = 'settled' and ${IS_ACCEPTED})) as copy_ids,
           array_agg(distinct r.copy_id) filter (where r.copy_id is not null) as ready_ids,
           bool_or(e.state <> 'settled') and min(c.created_at) > clock_timestamp() - ${LONGEST_IMPORT}
             and not bool_or(e.state = 'blocked' or (e.outcome is null and (e.state = 'indeterminate'
