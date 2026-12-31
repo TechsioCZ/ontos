@@ -427,6 +427,18 @@ it.layer(NodeServices.layer)((suite) => {
               dead.invoke(admin, { actionKey: BULK, key: crypto.randomUUID(), reply: null }).pipe(Effect.asVoid),
             name: 'a committed call the Prices have left',
           },
+          ...(['held', 'invalid', 'refused'] as const).map((later) => ({
+            arrange: Effect.fnUntraced(function* judgedAgain(dead: Job) {
+              yield* earlierCall(dead, dead.reply(pair));
+              yield* committed(dead, {
+                answers: [
+                  ['first', 'reused'],
+                  ['second', later],
+                ],
+              });
+            }),
+            name: `an expired call that wrote a Price a second one answered as ${later}`,
+          })),
           {
             // Core answers with a saved reply for some days only; the reply itself stays stored.
             arrange: (dead) => earlierCall(dead, dead.reply(pair)),

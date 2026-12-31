@@ -424,39 +424,59 @@ export const releasedJobOwnerCalls = (
 export const SymmyCommittedBulkAnswerSchema = Schema.Struct({
   effectId: Schema.OptionFromNullOr(Schema.String.pipe(Schema.brand('SymmyBulkItemKey'))),
   outcome: Schema.OptionFromNullOr(Schema.String),
+  /** The outcome the owner's result of the item names, when it names one. */
+  resultOutcome: Schema.OptionFromNullOr(Schema.String),
 });
 export type SymmyCommittedBulkAnswer = typeof SymmyCommittedBulkAnswerSchema.Type;
-/** The answers after which the owner holds nothing of the effect. */
+/** The item answers and the results after which the owner holds nothing of the effect. */
 const wroteNothing = new Set(['REFUSED', 'UNAVAILABLE']);
+const resultWroteNothing = new Set(['PRICE_SOURCE_ASSERTION_KNOWN_INVALID', 'PRICE_SOURCE_ASSERTION_UNRESOLVED_HELD']);
+const saysNothingWritten = ({ outcome, resultOutcome }: SymmyCommittedBulkAnswer) =>
+  Option.exists(outcome, (stated) => wroteNothing.has(stated)) ||
+  (Option.contains(outcome, 'COMPLETED') && Option.exists(resultOutcome, (stated) => resultWroteNothing.has(stated)));
 
 /**
- * Whether an owner may have written one of these effects in a call their rows do not name. An effect leaves a committed
- * bulk call when Core no longer answers with its saved reply, which is after some days even while the reply is still
- * stored, and it may have been sent again since. The first call then stands as committed: an effect it completed must not
- * be taken for one the owner never wrote, and a call whose reply cannot be read may have completed any of them.
+ * Whether an owner may have written an effect this settlement would report as not accepted. An older worker takes the
+ * effects out of a committed bulk call once Core no longer answers with its saved reply, which is after some days even
+ * while the reply is still stored, and sends them again. The first call stands as committed whatever the later one says:
+ * an owner judges a resend by what holds then, so a Price it wrote can come back as held, invalid or refused. A call
+ * whose reply cannot be read may have written any of them.
  */
 export const mayBeWrittenElsewhere = (
-  effectIds: ReadonlySet<string>,
+  unfinished: readonly SymmyReleasedJobEffect[],
+  reconciled: ReleasedJobOwnerCalls['reconciled'],
   answers: readonly SymmyCommittedBulkAnswer[],
-): boolean =>
-  effectIds.size > 0 &&
-  answers.some(({ effectId, outcome }) =>
-    Option.match(effectId, {
-      onNone: () => true,
-      onSome: (id) => effectIds.has(id) && !Option.exists(outcome, (stated) => wroteNothing.has(stated)),
-    }),
+): boolean => {
+  const notAccepted = new Set(
+    unfinished.flatMap(({ actionKey, effectId }) =>
+      symmyBulkOwnerOperationOf(actionKey) === undefined || accepted.has(reconciled.get(effectId)?.status ?? '')
+        ? []
+        : [String(effectId)],
+    ),
   );
+  return (
+    notAccepted.size > 0 &&
+    answers.some((answer) =>
+      Option.match(answer.effectId, {
+        onNone: () => true,
+        onSome: (id) => notAccepted.has(id) && !saysNothingWritten(answer),
+      }),
+    )
+  );
+};
 
 /**
- * Refuses the settlement when a committed bulk call of the released delivery may have written an effect this settlement
- * would withdraw. A call names the delivery it was sent for, whatever the rows of its effects name now.
+ * Refuses the settlement when a committed bulk call of the released delivery may have written an effect it would report
+ * as not accepted. A call names the delivery it was sent for, whatever the rows of its effects name now. Core has no
+ * index of that name: the unique index of the keys narrows the read to the bulk Actions of the Tenant.
  */
 const refuseForgottenCalls = Effect.fn('SymmyAdministration.refuseForgottenCalls')(function* refuseForgottenCalls(
   transaction: SymmyAdministrationTransaction,
   input: Settlement,
-  withdrawn: readonly SymmyReleasedJobEffect[],
+  unfinished: readonly SymmyReleasedJobEffect[],
+  reconciled: ReleasedJobOwnerCalls['reconciled'],
 ) {
-  const sentInBulk = withdrawn.flatMap(({ actionKey, effectId }) => {
+  const sentInBulk = unfinished.flatMap(({ actionKey, effectId }) => {
     const bulk = symmyBulkOwnerOperationOf(actionKey);
     return bulk === undefined ? [] : [{ actionKey: bulk.actionKey, effectId }];
   });
@@ -464,11 +484,12 @@ const refuseForgottenCalls = Effect.fn('SymmyAdministration.refuseForgottenCalls
     return yield* Effect.void;
   }
   const actionKeys = [...new Set(sentInBulk.map(({ actionKey }) => actionKey))];
-  const effectIds = new Set<string>(sentInBulk.map(({ effectId }) => effectId));
+  const effectIds = sentInBulk.map(({ effectId }) => effectId);
   const answers = yield* transaction
     .execute(
       sql`
-      select item->>'itemKey' as "effectId", item->>'outcome' as outcome
+      select item->>'itemKey' as "effectId", item->>'outcome' as outcome,
+        item#>>'{result,outcome}' as "resultOutcome"
       from core.outbox_deliveries d
       join core.action_invocations i on i.tenant_id=${input.tenantId}::uuid
         and i.auth_context_ref='job:'||d.worker_key||':run:'||d.outbox_delivery_id::text
@@ -478,14 +499,16 @@ const refuseForgottenCalls = Effect.fn('SymmyAdministration.refuseForgottenCalls
       where d.outbox_message_id=${input.outboxMessageId}::uuid
         and d.worker_key='integration.symmy.execute-symmy-job'
         and i.action_key = any(${`{${actionKeys.join(',')}}`}::text[])
-        and i.status='succeeded'
-        and (item->>'itemKey' is null or item->>'itemKey' = any(${`{${[...effectIds].join(',')}}`}::text[]))
+        and i.idempotency_key is not null and i.status='succeeded'
+        and (item->>'itemKey' is null or item->>'itemKey' = any(${`{${effectIds.join(',')}}`}::text[]))
     `,
       'objects',
     )
     .pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(SymmyCommittedBulkAnswerSchema))));
-  return mayBeWrittenElsewhere(effectIds, answers)
-    ? yield* refused('An owner committed a call of this job that its effects no longer name; reconcile what it wrote')
+  return mayBeWrittenElsewhere(unfinished, reconciled, answers)
+    ? yield* refused(
+        'An owner committed a call of this job that may have written an effect left unaccepted; reconcile what it wrote',
+      )
     : yield* Effect.void;
 });
 
@@ -564,11 +587,7 @@ export const settleReleasedSymmyJob = Effect.fn('SymmyAdministration.settleRelea
     );
   }
   const { reconciled, rejectedInvocationIds, uncommitted } = ownerCalls;
-  yield* refuseForgottenCalls(
-    transaction,
-    input,
-    unfinished.filter(({ effectId }) => !reconciled.has(effectId)),
-  );
+  yield* refuseForgottenCalls(transaction, input, unfinished, reconciled);
   // A reconciled effect counts as the dependency its owner's answer makes it.
   const settlement = releasedJobSettlement(
     effects.map((effect) => {

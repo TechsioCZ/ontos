@@ -1333,13 +1333,10 @@ const sendCall = Effect.fn('SymmyJobWorker.sendCall')(function* sendOpenedCall(
     Effect.flatMap(Effect.fromOption),
     Effect.mapError(symmyJobWorkerUnavailable),
   );
-  // Without a saved reply nothing tells what became of each effect. Each leaves the committed call and is sent in a new
-  // one: the owners answer a source record they already applied as applied, under whatever key it comes.
-  const answers = new Map<string, SymmyBulkOwnerAnswer>(
-    reply.status === 'reply_lost'
-      ? call.effectIds.map((effectId) => [effectId, { effectId, status: 'unavailable' }])
-      : reply.answers.map((answer) => [answer.effectId, answer]),
-  );
+  // An effect leaves a committed call only when that call's own reply says it was rolled back. While Core gives no reply
+  // the effects stay pinned: sent again under another key, one the owner wrote could be answered as held or refused by
+  // what changed since, and be reported as never written.
+  const answers = new Map<string, SymmyBulkOwnerAnswer>(reply.answers.map((answer) => [answer.effectId, answer]));
   const answered = members.flatMap((member): readonly AnsweredMember[] => {
     const answer = answers.get(member.saved.effect.ref.effectId);
     return answer === undefined ? [] : [{ ...member, answer }];

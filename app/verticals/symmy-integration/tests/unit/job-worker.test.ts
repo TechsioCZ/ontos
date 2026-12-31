@@ -2810,9 +2810,9 @@ describe('Symmy bulk owner calls', () => {
         if (delivery === 'reply_lost') {
           return yield* symmyJobWorkerUnavailable(lost);
         }
-        return Option.match(answers, {
-          onNone: (): SymmyBulkOwnerReply => ({ status: 'reply_lost' }),
-          onSome: (value): SymmyBulkOwnerReply => ({ answers: value, status: 'answered' }),
+        return yield* Option.match(answers, {
+          onNone: () => Effect.fail(symmyJobWorkerUnavailable(undecidable)),
+          onSome: (value) => Effect.succeed<SymmyBulkOwnerReply>({ answers: value, status: 'answered' }),
         });
       });
     const bulkFor = (actionKey: string): SymmyBulkEffectAdapter => ({
@@ -3082,28 +3082,42 @@ describe('Symmy bulk owner calls', () => {
     }),
   );
 
-  it.effect('sends effects in a new call when Core holds no reply of their committed one', () =>
-    Effect.gen(function* forgottenReply() {
-      const fixture = harness();
-      fixture.replaceJob(customersJob(group(3)));
-      const owner = bulkOwner(fixture);
-      owner.lostAs(undecidable);
-      owner.deliver('reply_lost');
-      const worker = yield* owner.worker;
-      yield* Effect.exit(worker.execute({ jobId }, context));
-      owner.forgetReplies();
-      const delivery = yield* Effect.forkChild(worker.execute({ jobId }, context));
-      yield* TestClock.adjust('2 seconds');
-      yield* Fiber.join(delivery);
-      const [first, resent, fresh] = owner.calls;
-      expect(owner.calls).toHaveLength(3);
-      expect(resent).toEqual(first);
-      expect(fresh?.effectIds).toEqual(first?.effectIds);
-      expect(fresh?.key).not.toBe(first?.key);
-      expect(owner.writes.size).toBe(3);
-      expect(allAccepted(fixture)).toBe(true);
-    }),
-  );
+  for (const later of ['completed', 'refused'] as const) {
+    it.effect(`keeps effects in a committed call without a reply, though the owner would now answer ${later}`, () =>
+      Effect.gen(function* forgottenReply() {
+        const fixture = harness();
+        fixture.replaceJob(customersJob(group(3)));
+        const owner = bulkOwner(fixture);
+        owner.lostAs(undecidable);
+        owner.deliver('reply_lost');
+        yield* Effect.exit((yield* owner.worker).execute({ jobId }, context));
+        owner.forgetReplies();
+        owner.item(() => later);
+        const states: (readonly string[])[] = [];
+        for (const [worker, attempt] of [
+          [owner.worker, context],
+          [owner.recoveryWorker, context],
+          [owner.recoveryWorker, lastContext],
+        ] as const) {
+          const delivery = yield* Effect.forkChild(Effect.exit((yield* worker).execute({ jobId }, attempt)));
+          yield* TestClock.adjust('1 minute');
+          yield* Fiber.join(delivery);
+          states.push(fixture.job().effects.map(({ state }) => state));
+        }
+        // Until the last attempt the job stays open; then each step ends unconfirmed, and never as one not written.
+        expect(states).toEqual(['indeterminate', 'indeterminate', 'settled'].map((state) => [state, state, state]));
+        // Every resend is the committed request itself, so the owner runs nothing again and no effect loses its call.
+        expect(new Set(owner.calls.map(({ key }) => key)).size).toBe(1);
+        expect(fixture.executed).toEqual([]);
+        expect([...owner.ran.values()]).toEqual([1, 1, 1]);
+        const [sent] = owner.calls;
+        for (const { outcome, ownerCall } of fixture.job().effects) {
+          expect(Option.getOrUndefined(outcome)?.status).toBe('unavailable');
+          expect(Option.getOrUndefined(ownerCall ?? Option.none())?.idempotencyKey).toBe(sent?.key);
+        }
+      }),
+    );
+  }
 
   it.effect('ends what the owner never answered as unavailable on the last attempt, and nothing as applied', () =>
     Effect.gen(function* lastAttempt() {
@@ -3221,30 +3235,22 @@ describe('Symmy bulk owner calls', () => {
     }),
   );
 
-  it.effect('sends alone what the owner rolled back in a recovered call, and what Core no longer answers for', () =>
+  it.effect('sends alone what the owner rolled back in a recovered call', () =>
     Effect.gen(function* leavesTheCall() {
-      for (const { alone, forgotten } of [
-        { alone: [2], forgotten: false },
-        { alone: [0, 1, 2], forgotten: true },
-      ]) {
-        const fixture = harness();
-        fixture.replaceJob(customersJob(group(3)));
-        fixture.recover(() => Effect.succeed({ status: 'not_committed' }));
-        const owner = bulkOwner(fixture);
-        owner.lostAs(undecidable);
-        owner.deliver('reply_lost');
-        owner.item((id) => (id === customerId(2) ? 'unavailable' : 'completed'));
-        yield* Effect.exit((yield* owner.worker).execute({ jobId }, context));
-        if (forgotten) {
-          owner.forgetReplies();
-        }
-        const delivery = yield* Effect.forkChild((yield* owner.recoveryWorker).execute({ jobId }, context));
-        yield* TestClock.adjust('2 seconds');
-        yield* Fiber.join(delivery);
-        expect(owner.calls).toHaveLength(2);
-        expect(fixture.executed.map(({ ref }) => ref.effectId).toSorted()).toEqual(alone.map(customerId));
-        expect(allAccepted(fixture)).toBe(true);
-      }
+      const fixture = harness();
+      fixture.replaceJob(customersJob(group(3)));
+      fixture.recover(() => Effect.succeed({ status: 'not_committed' }));
+      const owner = bulkOwner(fixture);
+      owner.lostAs(undecidable);
+      owner.deliver('reply_lost');
+      owner.item((id) => (id === customerId(2) ? 'unavailable' : 'completed'));
+      yield* Effect.exit((yield* owner.worker).execute({ jobId }, context));
+      const delivery = yield* Effect.forkChild((yield* owner.recoveryWorker).execute({ jobId }, context));
+      yield* TestClock.adjust('2 seconds');
+      yield* Fiber.join(delivery);
+      expect(owner.calls).toHaveLength(2);
+      expect(fixture.executed.map(({ ref }) => ref.effectId)).toEqual([customerId(2)]);
+      expect(allAccepted(fixture)).toBe(true);
     }),
   );
 

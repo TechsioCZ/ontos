@@ -393,24 +393,62 @@ describe('a released job whose Prices Pricing answered', () => {
 
 describe('a released job whose effects left a committed bulk call', () => {
   const answers = Schema.decodeUnknownSync(Schema.Array(SymmyCommittedBulkAnswerSchema));
-  const withdrawn = new Set([id(1), id(2)]);
-  const answer = (outcome: string | null, effectId: string | null = id(1)) => ({ effectId, outcome });
+  const price = (index: number) =>
+    Schema.decodeUnknownSync(SymmyReleasedJobEffectSchema)({
+      ...Schema.encodeSync(SymmyReleasedJobEffectSchema)(pinnedConfirm(null)),
+      actionKey: 'commerce.pricing.define-price',
+      effectId: id(index),
+      effectKey: 'price-define',
+    });
+  const prices = [price(1), price(2)];
+  const answer = (outcome: string | null, effectId: string | null = id(1), resultOutcome: string | null = null) => ({
+    effectId,
+    outcome,
+    resultOutcome,
+  });
+  const created = answer('COMPLETED', id(1), 'PRICE_SOURCE_ASSERTION_CANONICAL_ACCEPTED');
+  const reconciledAs = (status: 'accepted_change' | 'accepted_no_change' | 'invalid' | 'unresolved') =>
+    new Map([[id(1), { invocationId, status }]]);
+  const none = new Map<string, never>();
 
   it('never withdraws an effect such a call completed, or may have', () => {
-    for (const answered of [answer('COMPLETED'), answer('SOMETHING_ELSE'), answer(null), answer(null, null)]) {
+    for (const answered of [created, answer('SOMETHING_ELSE'), answer('COMPLETED'), answer(null), answer(null, null)]) {
       expect(
-        mayBeWrittenElsewhere(withdrawn, answers([answer('REFUSED', id(2)), answered])),
+        mayBeWrittenElsewhere(prices, none, answers([answer('REFUSED', id(2)), answered])),
         answered.outcome ?? 'none',
       ).toBe(true);
     }
   });
 
-  it('withdraws one the call refused or rolled back, whatever it wrote of settled effects', () => {
+  it('never reports a written Price as held, invalid or refused by the call it was sent in again', () => {
+    const again = [
+      {
+        answered: answer('COMPLETED', id(1), 'PRICE_SOURCE_ASSERTION_UNRESOLVED_HELD'),
+        ends: reconciledAs('unresolved'),
+      },
+      { answered: answer('COMPLETED', id(1), 'PRICE_SOURCE_ASSERTION_KNOWN_INVALID'), ends: reconciledAs('invalid') },
+      { answered: answer('REFUSED'), ends: none },
+    ];
+    for (const { answered, ends } of again) {
+      expect(
+        mayBeWrittenElsewhere(prices, ends, answers([created, answered])),
+        answered.resultOutcome ?? 'refused',
+      ).toBe(true);
+      // Alone, that answer is the end of a Price nobody wrote.
+      expect(mayBeWrittenElsewhere(prices, ends, answers([answered]))).toBe(false);
+    }
+  });
+
+  it('keeps a Price the later call accepted, and withdraws one no call wrote', () => {
+    for (const status of ['accepted_change', 'accepted_no_change'] as const) {
+      expect(mayBeWrittenElsewhere([price(1)], reconciledAs(status), answers([created]))).toBe(false);
+    }
     const settledElsewhere = answer('COMPLETED', id(3));
     expect(
-      mayBeWrittenElsewhere(withdrawn, answers([answer('REFUSED'), answer('UNAVAILABLE', id(2)), settledElsewhere])),
+      mayBeWrittenElsewhere(prices, none, answers([answer('REFUSED'), answer('UNAVAILABLE', id(2)), settledElsewhere])),
     ).toBe(false);
-    expect(mayBeWrittenElsewhere(withdrawn, [])).toBe(false);
-    expect(mayBeWrittenElsewhere(new Set(), answers([answer(null, null)]))).toBe(false);
+    expect(mayBeWrittenElsewhere(prices, none, [])).toBe(false);
+    // Nothing of an Action without a bulk form was ever in such a call.
+    expect(mayBeWrittenElsewhere([pinnedConfirm(null)], none, answers([answer(null, null)]))).toBe(false);
   });
 });

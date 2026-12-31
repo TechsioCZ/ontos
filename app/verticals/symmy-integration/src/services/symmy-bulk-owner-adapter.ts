@@ -35,19 +35,15 @@ export interface SymmyBulkOwnerCommand {
 }
 
 const isBulkCallRefused = Schema.is(Schema.Struct({ status: Schema.Literals([401, 403]) }));
-const isReplyLost = Schema.is(Schema.Struct({ code: Schema.Literal('action_already_committed') }));
 /**
  * How a bulk call failed as a whole. A refusal of the call itself denies its effects, as the same refusal denies a
- * single call. Every other failure, a conflict over the key included, says nothing of the effects and stays open.
+ * single call. Every other failure says nothing of the effects and stays open, a conflict over the key included and a
+ * committed call whose saved reply Core no longer answers with.
  */
-const bulkCallFailure = (cause: unknown): Effect.Effect<SymmyBulkOwnerReply, SymmyJobWorkerError> => {
-  if (isReplyLost(cause)) {
-    return Effect.succeed({ status: 'reply_lost' });
-  }
-  return isBulkCallRefused(cause) || ownerRefused(cause)
+const bulkCallFailure = (cause: unknown): Effect.Effect<SymmyBulkOwnerReply, SymmyJobWorkerError> =>
+  isBulkCallRefused(cause) || ownerRefused(cause)
     ? Effect.succeed({ status: 'refused' })
     : Effect.fail(symmyJobWorkerUnavailable(cause));
-};
 
 /** One owner answer as the settled effect the single call would have ended as. */
 const bulkAnswerOf = Effect.fn('SymmyBulkOwnerAdapter.answer')(function* bulkAnswerOf(
