@@ -11,7 +11,7 @@ import { FavoriteButton } from "@/features/favorites/favorite-button";
 import { useDictionary, useMarket, useMoney } from "@/ontos/market-context";
 import { formatPrice } from "@/lib/format";
 import { describeCatalogPrice, displayedAmounts } from "@/lib/product-price";
-import { productStockTone, stockStatusLabel } from "@/lib/product-stock";
+import { itemStockLabel, productStockTone, stockStatusLabel } from "@/lib/product-stock";
 import type { CartItemSnapshot } from "@/features/cart/cart-state";
 import type { CatalogProductSummary } from "@/ontos/catalog-types";
 
@@ -87,6 +87,29 @@ const ProductTags = ({ cs, product }: { cs: Dictionary; product: ProductGridItem
 const isBackorderCard = (channel: ReturnType<typeof useMarket>, product: ProductGridItem) =>
   channel?.brand === "akros" &&
   (product.stock.status === "out-of-stock" || product.stock.status === "below-package");
+
+const productCardStockLabel = (
+  cs: Dictionary,
+  channel: ReturnType<typeof useMarket>,
+  product: ProductGridItem,
+) => {
+  if (product.stock.kind !== "quantity") {
+    return cs.product.stockStatus[product.stock.status];
+  }
+  if (channel?.brand === "akros" && channel.business === true) {
+    return itemStockLabel(
+      cs,
+      {
+        availabilityUnknown: product.availabilityUnknown,
+        belowPackage: product.stock.belowPackage,
+        stockCount: product.stock.stockCount,
+        unit: product.stock.unit,
+      },
+      channel,
+    );
+  }
+  return stockStatusLabel(cs, product.stock.status, product.stock.belowPackage, product.stock.unit);
+};
 
 const ProductPriceContent = ({
   cs,
@@ -289,14 +312,7 @@ export const ProductGrid = ({
                     className="sf-catalog-product-card__stock m-0 uppercase"
                     status={productStockTone(product.stock.status)}
                   >
-                    {product.stock.kind === "quantity"
-                      ? stockStatusLabel(
-                          cs,
-                          product.stock.status,
-                          product.stock.belowPackage,
-                          product.stock.unit,
-                        )
-                      : cs.product.stockStatus[product.stock.status]}
+                    {productCardStockLabel(cs, channel, product)}
                   </ProductCard.Stock>
                 )}
                 {product.hasVariants && product.priceIsFrom && (

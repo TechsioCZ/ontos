@@ -42,7 +42,7 @@ export const POST = async (request: Request) => {
         headers: noStore,
       });
     }
-    const [channel, { locale, marketId }] = await Promise.all([
+    const [channel, { formatLocale, locale, marketId }] = await Promise.all([
       requestChannel(),
       getActiveMarketEntry(marketReadsFor(lifetime)),
     ]);
@@ -79,7 +79,14 @@ export const POST = async (request: Request) => {
       // The navigation tree is matched here so the browser never needs it.
       categories: matchCategories(model.getCategories(), model.getCategoryTrail, term),
       items: shown.map((product) => {
-        const item = toRemoteSuggestion(product, term, t, matches.get(product.id), akrosChannel);
+        const item = toRemoteSuggestion(
+          product,
+          term,
+          t,
+          matches.get(product.id),
+          akrosChannel,
+          formatLocale,
+        );
         return withheld.has(product.id)
           ? withheldPrice(item, pricesAsked ? "unavailable" : "pending")
           : item;

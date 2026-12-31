@@ -34,7 +34,11 @@ it("uses the selected offer's net amount on B2B and gross on B2C without changin
   const match = matches.get(product.id);
   const business = toRemoteSuggestion(products[0], offer.sku, cs, match, "B2B");
   const retail = toRemoteSuggestion(products[0], offer.sku, cs, match, "B2C");
-  expect(business).toMatchObject({ priceExcludesVat: true, priceMinor: 10_000 });
+  expect(business).toMatchObject({
+    priceExcludesVat: true,
+    priceMinor: 10_000,
+    stockLabel: "Skladem 37 ks",
+  });
   expect(retail).toMatchObject({
     path: "/produkt/din-933?variantIds=v1#product-variants",
     priceMinor: 12_100,
