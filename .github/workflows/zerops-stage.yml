@@ -177,7 +177,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update --quiet
-          sudo apt-get install --yes --no-install-recommends wireguard-tools systemd-resolved iputils-ping
+          sudo apt-get install --yes --no-install-recommends wireguard-tools systemd-resolved iputils-ping netcat-openbsd
           sudo systemctl start systemd-resolved
           npm install --global --prefix "$RUNNER_TEMP/zcli" @zerops/zcli@1.1.3
 
@@ -370,27 +370,7 @@ jobs:
         if: steps.head.outputs.current == 'true' && steps.plan.outputs.app == 'true'
         env:
           ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
-        run: |
-          set -euo pipefail
-          cli_path="$(node -e 'process.stdout.write(require(process.argv[1]).getBinaryPath())' "$RUNNER_TEMP/zcli/lib/node_modules/@zerops/zcli/lib/resolve.js")"
-          [[ -x "$cli_path" ]]
-          state_directory="$(mktemp --directory "$RUNNER_TEMP/ontos-zerops-vpn.XXXXXX")"
-          chmod 700 "$state_directory"
-          printf 'state-directory=%s\ncli-path=%s\n' "$state_directory" "$cli_path" >>"$GITHUB_OUTPUT"
-          export ZEROPS_CLI_DATA_FILE_PATH="$state_directory/cli.data"
-          export ZEROPS_WG_CONFIG_FILE_PATH="$state_directory/zerops.conf"
-          export ZEROPS_CLI_YAML_FILE_PATH="$state_directory/.zcli.yml"
-          export ZEROPS_CLI_LOG_FILE_PATH=/dev/null
-          sudo --preserve-env=ZEROPS_TOKEN,ZEROPS_CLI_DATA_FILE_PATH,ZEROPS_WG_CONFIG_FILE_PATH,ZEROPS_CLI_YAML_FILE_PATH,ZEROPS_CLI_LOG_FILE_PATH \
-            "$cli_path" vpn up --project-id "$ZEROPS_PROJECT_ID" --mtu 1350
-          # `vpn up` returns before the runner resolves the project's internal names; a step that connects at once then
-          # fails with "could not translate host name". The step ends only when db18 resolves.
-          for _ in $(seq 1 60); do
-            if getent hosts db18 >/dev/null; then exit 0; fi
-            sleep 0.5
-          done
-          echo '::error::the STABLE project VPN is up, but db18 did not resolve within 30 s' >&2
-          exit 1
+        run: bash ops/zerops-stable/stage-vpn.sh join
 
       # App startup reconciles existing logins only. The script first waits until db18 answers through the VPN.
       - name: Ensure the STABLE release's explicit database logins
@@ -406,25 +386,7 @@ jobs:
           ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
           VPN_STATE_DIRECTORY: ${{ steps.vpn.outputs.state-directory }}
           VPN_CLI_PATH: ${{ steps.vpn.outputs.cli-path }}
-        run: |
-          set -uo pipefail
-          [[ "$VPN_STATE_DIRECTORY" == "$RUNNER_TEMP"/ontos-zerops-vpn.* && -d "$VPN_STATE_DIRECTORY" && -x "$VPN_CLI_PATH" ]] || exit 1
-          export ZEROPS_CLI_DATA_FILE_PATH="$VPN_STATE_DIRECTORY/cli.data"
-          export ZEROPS_WG_CONFIG_FILE_PATH="$VPN_STATE_DIRECTORY/zerops.conf"
-          export ZEROPS_CLI_YAML_FILE_PATH="$VPN_STATE_DIRECTORY/.zcli.yml"
-          export ZEROPS_CLI_LOG_FILE_PATH=/dev/null
-          preserve=ZEROPS_TOKEN,ZEROPS_CLI_DATA_FILE_PATH,ZEROPS_WG_CONFIG_FILE_PATH,ZEROPS_CLI_YAML_FILE_PATH,ZEROPS_CLI_LOG_FILE_PATH
-          cleanup_status=0
-          sudo --preserve-env="$preserve" "$VPN_CLI_PATH" vpn clear --project-id "$ZEROPS_PROJECT_ID" || cleanup_status=$?
-          if sudo ip link show dev zerops >/dev/null 2>&1; then
-            sudo --preserve-env="$preserve" "$VPN_CLI_PATH" vpn down || cleanup_status=$?
-          fi
-          if sudo ip link show dev zerops >/dev/null 2>&1; then
-            echo 'The runner-owned Zerops VPN interface is still present.' >&2
-            cleanup_status=1
-          fi
-          sudo rm --recursive --force -- "$VPN_STATE_DIRECTORY" || cleanup_status=$?
-          exit "$cleanup_status"
+        run: bash ops/zerops-stable/stage-vpn.sh clear
 
       # These release tags are immutable. Read them beside the app rollout, but finish collection successfully
       # before the first catalog write. Only the serving build may record history and publish.
@@ -491,27 +453,7 @@ jobs:
         if: steps.head.outputs.current == 'true' && steps.plan.outputs.app == 'true'
         env:
           ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
-        run: |
-          set -euo pipefail
-          cli_path="$(node -e 'process.stdout.write(require(process.argv[1]).getBinaryPath())' "$RUNNER_TEMP/zcli/lib/node_modules/@zerops/zcli/lib/resolve.js")"
-          [[ -x "$cli_path" ]]
-          state_directory="$(mktemp --directory "$RUNNER_TEMP/ontos-zerops-vpn.XXXXXX")"
-          chmod 700 "$state_directory"
-          printf 'state-directory=%s\ncli-path=%s\n' "$state_directory" "$cli_path" >>"$GITHUB_OUTPUT"
-          export ZEROPS_CLI_DATA_FILE_PATH="$state_directory/cli.data"
-          export ZEROPS_WG_CONFIG_FILE_PATH="$state_directory/zerops.conf"
-          export ZEROPS_CLI_YAML_FILE_PATH="$state_directory/.zcli.yml"
-          export ZEROPS_CLI_LOG_FILE_PATH=/dev/null
-          sudo --preserve-env=ZEROPS_TOKEN,ZEROPS_CLI_DATA_FILE_PATH,ZEROPS_WG_CONFIG_FILE_PATH,ZEROPS_CLI_YAML_FILE_PATH,ZEROPS_CLI_LOG_FILE_PATH \
-            "$cli_path" vpn up --project-id "$ZEROPS_PROJECT_ID" --mtu 1350
-          # `vpn up` returns before the runner resolves the project's internal names; a step that connects at once then
-          # fails with "could not translate host name". The step ends only when db18 resolves.
-          for _ in $(seq 1 60); do
-            if getent hosts db18 >/dev/null; then exit 0; fi
-            sleep 0.5
-          done
-          echo '::error::the STABLE project VPN is up, but db18 did not resolve within 30 s' >&2
-          exit 1
+        run: bash ops/zerops-stable/stage-vpn.sh join
 
       - name: Record earlier field paths and publish the access catalog
         if: steps.head.outputs.current == 'true' && steps.plan.outputs.app == 'true'
@@ -580,25 +522,7 @@ jobs:
           ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
           VPN_STATE_DIRECTORY: ${{ steps.portal-vpn.outputs.state-directory }}
           VPN_CLI_PATH: ${{ steps.portal-vpn.outputs.cli-path }}
-        run: |
-          set -uo pipefail
-          [[ "$VPN_STATE_DIRECTORY" == "$RUNNER_TEMP"/ontos-zerops-vpn.* && -d "$VPN_STATE_DIRECTORY" && -x "$VPN_CLI_PATH" ]] || exit 1
-          export ZEROPS_CLI_DATA_FILE_PATH="$VPN_STATE_DIRECTORY/cli.data"
-          export ZEROPS_WG_CONFIG_FILE_PATH="$VPN_STATE_DIRECTORY/zerops.conf"
-          export ZEROPS_CLI_YAML_FILE_PATH="$VPN_STATE_DIRECTORY/.zcli.yml"
-          export ZEROPS_CLI_LOG_FILE_PATH=/dev/null
-          preserve=ZEROPS_TOKEN,ZEROPS_CLI_DATA_FILE_PATH,ZEROPS_WG_CONFIG_FILE_PATH,ZEROPS_CLI_YAML_FILE_PATH,ZEROPS_CLI_LOG_FILE_PATH
-          cleanup_status=0
-          sudo --preserve-env="$preserve" "$VPN_CLI_PATH" vpn clear --project-id "$ZEROPS_PROJECT_ID" || cleanup_status=$?
-          if sudo ip link show dev zerops >/dev/null 2>&1; then
-            sudo --preserve-env="$preserve" "$VPN_CLI_PATH" vpn down || cleanup_status=$?
-          fi
-          if sudo ip link show dev zerops >/dev/null 2>&1; then
-            echo 'The runner-owned Zerops VPN interface is still present.' >&2
-            cleanup_status=1
-          fi
-          sudo rm --recursive --force -- "$VPN_STATE_DIRECTORY" || cleanup_status=$?
-          exit "$cleanup_status"
+        run: bash ops/zerops-stable/stage-vpn.sh clear
 
       - name: Verify the B2C markets response for each STABLE storefront
         if: steps.head.outputs.current == 'true' && steps.plan.outputs.app == 'true'
@@ -713,7 +637,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update --quiet
-          sudo apt-get install --yes --no-install-recommends wireguard-tools systemd-resolved iputils-ping
+          sudo apt-get install --yes --no-install-recommends wireguard-tools systemd-resolved iputils-ping netcat-openbsd
           sudo systemctl start systemd-resolved
           npm install --global --prefix "$RUNNER_TEMP/zcli" @zerops/zcli@1.1.3
 
@@ -727,27 +651,7 @@ jobs:
         id: vpn
         env:
           ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
-        run: |
-          set -euo pipefail
-          cli_path="$(node -e 'process.stdout.write(require(process.argv[1]).getBinaryPath())' "$RUNNER_TEMP/zcli/lib/node_modules/@zerops/zcli/lib/resolve.js")"
-          [[ -x "$cli_path" ]]
-          state_directory="$(mktemp --directory "$RUNNER_TEMP/ontos-zerops-vpn.XXXXXX")"
-          chmod 700 "$state_directory"
-          printf 'state-directory=%s\ncli-path=%s\n' "$state_directory" "$cli_path" >>"$GITHUB_OUTPUT"
-          export ZEROPS_CLI_DATA_FILE_PATH="$state_directory/cli.data"
-          export ZEROPS_WG_CONFIG_FILE_PATH="$state_directory/zerops.conf"
-          export ZEROPS_CLI_YAML_FILE_PATH="$state_directory/.zcli.yml"
-          export ZEROPS_CLI_LOG_FILE_PATH=/dev/null
-          sudo --preserve-env=ZEROPS_TOKEN,ZEROPS_CLI_DATA_FILE_PATH,ZEROPS_WG_CONFIG_FILE_PATH,ZEROPS_CLI_YAML_FILE_PATH,ZEROPS_CLI_LOG_FILE_PATH \
-            "$cli_path" vpn up --project-id "$ZEROPS_PROJECT_ID" --mtu 1350
-          # `vpn up` returns before the runner resolves the project's internal names; a step that connects at once then
-          # fails with "could not translate host name". The step ends only when db18 resolves.
-          for _ in $(seq 1 60); do
-            if getent hosts db18 >/dev/null; then exit 0; fi
-            sleep 0.5
-          done
-          echo '::error::the STABLE project VPN is up, but db18 did not resolve within 30 s' >&2
-          exit 1
+        run: bash ops/zerops-stable/stage-vpn.sh join
 
       # Values travel as single arguments (`--name=value`, so a value cannot pass for an option) and reach the app
       # container only inside the script on ssh's stdin, each single-quoted.
@@ -771,25 +675,7 @@ jobs:
           ZEROPS_TOKEN: ${{ secrets.ZEROPS_TOKEN }}
           VPN_STATE_DIRECTORY: ${{ steps.vpn.outputs.state-directory }}
           VPN_CLI_PATH: ${{ steps.vpn.outputs.cli-path }}
-        run: |
-          set -uo pipefail
-          [[ "$VPN_STATE_DIRECTORY" == "$RUNNER_TEMP"/ontos-zerops-vpn.* && -d "$VPN_STATE_DIRECTORY" && -x "$VPN_CLI_PATH" ]] || exit 1
-          export ZEROPS_CLI_DATA_FILE_PATH="$VPN_STATE_DIRECTORY/cli.data"
-          export ZEROPS_WG_CONFIG_FILE_PATH="$VPN_STATE_DIRECTORY/zerops.conf"
-          export ZEROPS_CLI_YAML_FILE_PATH="$VPN_STATE_DIRECTORY/.zcli.yml"
-          export ZEROPS_CLI_LOG_FILE_PATH=/dev/null
-          preserve=ZEROPS_TOKEN,ZEROPS_CLI_DATA_FILE_PATH,ZEROPS_WG_CONFIG_FILE_PATH,ZEROPS_CLI_YAML_FILE_PATH,ZEROPS_CLI_LOG_FILE_PATH
-          cleanup_status=0
-          sudo --preserve-env="$preserve" "$VPN_CLI_PATH" vpn clear --project-id "$ZEROPS_PROJECT_ID" || cleanup_status=$?
-          if sudo ip link show dev zerops >/dev/null 2>&1; then
-            sudo --preserve-env="$preserve" "$VPN_CLI_PATH" vpn down || cleanup_status=$?
-          fi
-          if sudo ip link show dev zerops >/dev/null 2>&1; then
-            echo 'The runner-owned Zerops VPN interface is still present.' >&2
-            cleanup_status=1
-          fi
-          sudo rm --recursive --force -- "$VPN_STATE_DIRECTORY" || cleanup_status=$?
-          exit "$cleanup_status"
+        run: bash ops/zerops-stable/stage-vpn.sh clear
 
   # After a delivery that finished, the AKROS regression suite (app/e2e/akros) runs against the released STABLE, from the
   # released commit, so the next build cannot break a shopper flow unseen. Checkout stops at recap: ABRA is production.
