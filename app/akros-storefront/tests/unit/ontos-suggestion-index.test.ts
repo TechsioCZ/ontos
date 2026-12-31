@@ -593,13 +593,35 @@ describe("the owner's announcements", () => {
     expect(reads("suggestions")).toHaveLength(2);
   });
 
-  it("of a market offer are read although the revision stands, saved carts no more than once in two minutes", async () => {
+  it("leave the owner its pause after a slow read ends, and cost one more read after it", async () => {
+    const walked: { readonly endedAt: number; readonly startedAt: number }[] = [];
+    afterPage = () => {
+      const startedAt = Date.now();
+      // The owner needs a minute for its page, and an edit is saved meanwhile.
+      rstest.setSystemTime(startedAt + 60_000);
+      walked.push({ endedAt: startedAt + 60_000, startedAt });
+      if (walked.length === 1) {
+        edit("druha");
+      }
+    };
+    edit("prvni");
+    await pass(3000);
+    expect(walked).toHaveLength(1);
+    await pass(40_000);
+    expect(walked).toHaveLength(2);
+    expect(walked[1].startedAt - walked[0].endedAt).toBeGreaterThanOrEqual(15_000);
+    expect(await ids("vrut")).toEqual(["druha"]);
+    await pass(60_000);
+    expect(walked).toHaveLength(2);
+  });
+
+  it("of a market offer are read although the revision stands, but no more than once in two minutes", async () => {
     edit("nabidka", false);
     await pass(3000);
     expect(await ids("vrut")).toEqual(["nabidka"]);
-    for (let cart = 0; cart < 50; cart += 1) {
+    for (let write = 0; write < 50; write += 1) {
       announce();
-      // oxlint-disable-next-line no-await-in-loop -- Fifty saved carts within 50 seconds.
+      // oxlint-disable-next-line no-await-in-loop -- Fifty writes within 50 seconds that change nothing here.
       await pass(1000);
     }
     expect(reads("suggestions")).toHaveLength(1);

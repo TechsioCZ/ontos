@@ -347,6 +347,11 @@ export interface ActionDescriptor<
    * target resources must never replace or derive it.
    */
   readonly actionKey: string;
+  /**
+   * Whether this exact payload changes data somebody else may be shown. A committed Action announces a live change
+   * (`liveChangeNotification`) unless this answers false, e.g. for a quote that stores nothing.
+   */
+  readonly announcesLiveChange?: (payload: PayloadSchema['Type']) => boolean;
   readonly auditEvidenceSchema?: Schema.ConstraintDecoder<unknown>;
   readonly auditProfile: ActionAuditProfile;
   /** Declares one exact business permission resolved from decoded input and trusted scope. */
@@ -1520,6 +1525,27 @@ export const getActionReducesAuthorityResolver = <
     HandlerRequirements
   >,
 ): ActionReducesAuthorityResolver<PayloadSchema['Type']> | undefined => registration.descriptor.accessReducesAuthority;
+
+export const actionAnnouncesLiveChange = <
+  PayloadSchema extends Schema.ConstraintDecoder<unknown>,
+  ResultSchema extends Schema.ConstraintDecoder<unknown>,
+  DomainErrorSchema extends Schema.ConstraintDecoder<{ readonly _tag: string }>,
+  DomainEvents extends DomainEventContractMap,
+  Owner extends string,
+  Services,
+  HandlerRequirements,
+>(
+  registration: ActionRegistration<
+    PayloadSchema,
+    ResultSchema,
+    DomainErrorSchema,
+    DomainEvents,
+    Owner,
+    Services,
+    HandlerRequirements
+  >,
+  payload: PayloadSchema['Type'],
+): boolean => registration.descriptor.announcesLiveChange?.(payload) ?? true;
 
 export const decodeActionResult = <ResultSchema extends Schema.ConstraintDecoder<unknown>, Result>(
   schema: ResultSchema,

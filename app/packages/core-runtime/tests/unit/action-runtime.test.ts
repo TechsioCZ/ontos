@@ -7031,6 +7031,7 @@ it.layer(NodeCrypto.layer)('Action saved reply persistence', (suite) => {
           actionInvocationId: 'invocation-1',
           actionKey: 'shell.counter.change',
           allowedPolicies: [],
+          announcesLiveChange: true,
           auditProfile: 'standard',
           committedReply: { encoded: { total: 4 }, kind: 'result' },
           evidence: { auditEvidence: {}, dataAccessEvents: [], domainEvents: [], outboxMessages: [] },
@@ -7046,6 +7047,52 @@ it.layer(NodeCrypto.layer)('Action saved reply persistence', (suite) => {
       expect(updates[0]?.sql).toContain('"committed_reply_json" =');
       expect(updates[0]?.sql).toContain('"status" =');
       expect(updates[0]?.values).toContain('{"encoded":{"total":4},"kind":"result"}');
+    }),
+  );
+
+  suite.effect('announces a live change unless the Action says that its payload changes nothing shown', () =>
+    Effect.gen(function* liveChange() {
+      const silentFor3 = defineAction(
+        { ...registration().descriptor, announcesLiveChange: ({ amount }) => amount !== 3 },
+        () => Effect.succeed({ total: 1 }),
+        () => Effect.succeed({}),
+      );
+      const harness = yield* makeHarness();
+      yield* harness.runtime.runAction({
+        payload: { amount: 3 },
+        principal,
+        registration: silentFor3,
+        transport: transport('silent'),
+      });
+      const other = yield* makeHarness();
+      yield* other.runtime.runAction({
+        payload: { amount: 4 },
+        principal,
+        registration: silentFor3,
+        transport: transport('announced'),
+      });
+      const undeclared = yield* makeHarness();
+      yield* undeclared.runtime.runAction({
+        payload: { amount: 3 },
+        principal,
+        registration: registration(),
+        transport: transport('undeclared'),
+      });
+      const flushed = [...harness.flushed, ...other.flushed, ...undeclared.flushed];
+      expect(flushed.map(({ announcesLiveChange }) => announcesLiveChange)).toEqual([false, true, true]);
+
+      const repository = makeActionRepository(yield* SecureRandom.SecureRandom);
+      const announced: boolean[] = [];
+      for (const input of flushed) {
+        const statements: string[] = [];
+        const executor = yield* makeTestDatabase((statement) => {
+          statements.push(statement);
+          return Effect.succeed(statement.startsWith('update') ? [{ actionInvocationId: 'invocation-1' }] : []);
+        });
+        yield* executor.transaction((transaction) => repository.flushSuccess(transaction, input));
+        announced.push(statements.some((statement) => statement.includes('pg_notify')));
+      }
+      expect(announced).toEqual([false, true, true]);
     }),
   );
 
