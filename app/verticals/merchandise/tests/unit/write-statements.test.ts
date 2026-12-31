@@ -7,7 +7,11 @@ import { DateTime, Effect, Option, Predicate, Result, Schema } from 'effect';
 import { loadModule, parseSync } from 'libpg-query';
 import { expect, it } from 'effect-rstest';
 import { makeTestDatabase } from '../../../../packages/core-runtime/tests/support/database.ts';
-import { MerchandiseCommandPayloadSchema, MerchandiseCommandSchema } from '../../shared/actions/apply-command.ts';
+import {
+  MerchandiseCommandPayloadSchema,
+  MerchandiseCommandSchema,
+  SOURCE_UPSERT_GROUP_LIMIT,
+} from '../../shared/actions/apply-command.ts';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
 import type { Product } from '@app/merchandise-storefront-contracts/merchandise-model';
 import {
@@ -71,6 +75,19 @@ const source = {
   sourceUpdatedAt: '2026-11-20T10:00:00Z',
   variants: [{ catalogVariantId: 'variant-1', priceNetMinor: 10_000, sku: 'ERP-V1', stockOnHand: 7 }],
 } as const satisfies typeof MerchandiseCommandSchema.Encoded;
+const erpProduct = (code: string) => ({
+  ...source,
+  catalogProductId: `catalog-${code}`,
+  erpCode: code,
+  sourceRecordId: `product:erpId:${code}`,
+  variants: [{ ...source.variants[0], catalogVariantId: `variant-${code}`, sku: `${code}-V` }],
+});
+type ErpProduct = Extract<typeof MerchandiseCommandSchema.Encoded, { readonly _tag: 'UpsertSourceProduct' }>;
+const groupOf = (first: ErpProduct, ...rest: readonly ErpProduct[]) =>
+  ({
+    _tag: 'UpsertSourceProducts',
+    products: [first, ...rest],
+  }) as const satisfies typeof MerchandiseCommandSchema.Encoded;
 const native = (sku: string) =>
   ({
     _tag: 'CreateProduct',
@@ -209,6 +226,7 @@ const runImport = Effect.fn('WriteStatementsTest.runImport')(function* runImport
 ) {
   yield* Effect.promise(() => loadModule());
   const statements: string[] = [];
+  const movementParams: unknown[] = [];
   let rowVersion = '100';
   const productRow =
     stored === undefined
@@ -249,9 +267,12 @@ const runImport = Effect.fn('WriteStatementsTest.runImport')(function* runImport
     command: input,
     expectedRevision: options.expectedRevision ?? 7,
   });
-  const db = yield* makeTestDatabase((text) =>
+  const db = yield* makeTestDatabase((text, params) =>
     Effect.sync(() => {
       statements.push(text);
+      if (text.startsWith('insert into "demo_merchandise"."stock_movements"')) {
+        movementParams.push(...params);
+      }
       return answers(text);
     }),
   );
@@ -277,7 +298,7 @@ const runImport = Effect.fn('WriteStatementsTest.runImport')(function* runImport
         scope: operation,
       });
       const outcome = yield* persistence.apply(payload.command, payload.expectedRevision, 'import').pipe(Effect.result);
-      return { before, confirmed, outcome, under: statements.map(stepOf) };
+      return { before, confirmed, movementParams, outcome, under: statements.map(stepOf) };
     }),
   );
 });
@@ -290,6 +311,8 @@ it.live('a planned source import reads nothing under the company lock but the ve
       [undefined, source, [9, 6]],
       [stored, repriced, [11, 6]],
       [undefined, { _tag: 'ImportNativeRows', rows: [native('A'), native('B')] }, [7, 5]],
+      // Four ERP products cost the company's lock as many statements as one.
+      [undefined, groupOf(source, erpProduct('B'), erpProduct('C'), erpProduct('D')), [9, 6]],
     ] as const) {
       const direct = yield* runImport(product, command, { planned: false });
       const planned = yield* runImport(product, command, { planned: true });
@@ -326,5 +349,85 @@ it.live('a refusal found before the lock is answered after the catalog it was fo
       code: 'merchandise_revision_conflict',
     });
     expect(under).toEqual(['select catalog_heads']);
+  }),
+);
+
+it.live(
+  'a group answers each product, saves its neighbours when one fails, and writes nothing for an unchanged one',
+  () =>
+    Effect.gen(function* groupedProducts() {
+      const [stored] = (yield* apply(empty, source, 'first')).state.products;
+      const unstorable = { ...erpProduct('BAD'), name: 'nul\u0000' };
+      const group = groupOf(source, erpProduct('B'), unstorable, erpProduct('C'));
+      const answers = [
+        { outcome: 'UNCHANGED', productId: 'symmy-catalog-1', sourceRecordId: 'product:erpId:ERP-1' },
+        { outcome: 'CREATED', productId: 'symmy-catalog-B', sourceRecordId: 'product:erpId:B' },
+        { outcome: 'FAILED', sourceRecordId: 'product:erpId:BAD' },
+        { outcome: 'CREATED', productId: 'symmy-catalog-C', sourceRecordId: 'product:erpId:C' },
+      ];
+      // Planned, never planned, and planned on a catalog another write moved: the same answer.
+      for (const options of [{ planned: true }, { planned: false }, { planned: true, rowVersionUnderLock: '101' }]) {
+        const { movementParams, outcome } = yield* runImport(stored, group, options);
+        expect(Result.getOrThrow(outcome)).toMatchObject({
+          entityIds: ['symmy-catalog-B', 'symmy-catalog-C'],
+          revision: 9,
+          sourceUpserts: answers,
+        });
+        // Each product's stock movement has an id of its own.
+        expect(movementParams).toEqual(expect.arrayContaining(['import-1:0', 'import-3:0']));
+      }
+
+      const nothing = yield* runImport(stored, groupOf(source, unstorable), { planned: true });
+      expect(Result.getOrThrow(nothing.outcome)).toMatchObject({
+        entityIds: [],
+        sourceUpserts: [{ outcome: 'UNCHANGED' }, { outcome: 'FAILED' }],
+      });
+      // The fixture's first rates from Tax are all that is stored.
+      expect(new Set(writes(nothing.under))).toEqual(new Set(['update catalog_heads']));
+    }),
+);
+
+const acceptsGroup = (entries: readonly object[]) =>
+  Result.isSuccess(
+    Schema.decodeUnknownResult(MerchandiseCommandSchema)({ _tag: 'UpsertSourceProducts', products: entries }),
+  );
+
+it('a group is small and names each product once', () => {
+  const products = ['A', 'B', 'C', 'D', 'E'].map(erpProduct);
+  const variants = (code: string, count: number) => ({
+    ...erpProduct(code),
+    variants: Array.from({ length: count }, (_, index) => ({
+      catalogVariantId: `${code}-${index}`,
+      sku: `${code}-${index}`,
+    })),
+  });
+  expect(acceptsGroup(products.slice(0, SOURCE_UPSERT_GROUP_LIMIT.products))).toBe(true);
+  expect(acceptsGroup(products)).toBe(false);
+  expect(acceptsGroup([])).toBe(false);
+  expect(acceptsGroup([variants('A', 60), variants('B', 40)])).toBe(true);
+  expect(acceptsGroup([variants('A', 60), variants('B', 41)])).toBe(false);
+  expect(acceptsGroup([erpProduct('A'), erpProduct('A')])).toBe(false);
+  expect(acceptsGroup([erpProduct('A'), { ...erpProduct('B'), sourceRecordId: 'product:erpId:A' }])).toBe(false);
+});
+
+it.live('a grouped product keeps every variant it was sent with: an unpriced one still brings its stock', () =>
+  Effect.gen(function* wholeVariantSet() {
+    const several = {
+      ...erpProduct('MULTI'),
+      variants: [
+        { catalogVariantId: 'multi-a', priceNetMinor: 10_000, sku: 'MULTI-A', stockOnHand: 20 },
+        { catalogVariantId: 'multi-b', sku: 'MULTI-B', stockOnHand: 20 },
+      ],
+    };
+    const { movementParams, outcome } = yield* runImport(undefined, groupOf(erpProduct('B'), several), {
+      planned: true,
+    });
+    expect(Result.getOrThrow(outcome)).toMatchObject({
+      sourceUpserts: [{ outcome: 'CREATED' }, { outcome: 'CREATED' }],
+    });
+    expect(movementParams).toEqual(
+      expect.arrayContaining(['import-1:0', 'symmy-multi-a', 'import-1:1', 'symmy-multi-b']),
+    );
+    expect(movementParams.filter((value) => Number(value) === 20)).toHaveLength(2);
   }),
 );

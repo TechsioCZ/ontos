@@ -5,6 +5,7 @@ import {
   ApplyCommandResultSchema,
   ApplyImportNativeRowsCommandSchema,
   ApplyUpsertSourceProductCommandSchema,
+  ApplyUpsertSourceProductsCommandSchema,
   ChangeProductImagesPayloadSchema,
   MerchandiseCommandPayloadSchema,
 } from './apply-command.ts';
@@ -19,6 +20,8 @@ export const ImportSourceCatalogPayloadSchema = Schema.Struct({
     ApplyImportNativeRowsCommandSchema,
     /** Symmy products: one idempotent upsert per accepted import (product, price-only, stock-only) and the backfill. */
     ApplyUpsertSourceProductCommandSchema,
+    /** The same upsert for a small group of products in one transaction, answered product by product. */
+    ApplyUpsertSourceProductsCommandSchema,
     Schema.TaggedStruct('ChangeProductImages', {
       change: Schema.TaggedStruct('Upload', { image: MediaImageUploadSchema }),
       id: ChangeProductImagesPayloadSchema.fields.command.fields.id,
@@ -44,7 +47,11 @@ export const ImportSourceCatalogResultSchema = Schema.Struct({
   rows: ImportedNativeRowSchema.pipe(Schema.Array, Schema.optionalKey),
 });
 export { QUANTITY_DECIMAL_PLACES } from '@app/merchandise-storefront-contracts/order-quantity';
-export { ImportNativeRowSchema } from './apply-command.ts';
+export {
+  ApplyUpsertSourceProductCommandSchema,
+  ImportNativeRowSchema,
+  SOURCE_UPSERT_GROUP_LIMIT,
+} from './apply-command.ts';
 export type { ImportNativeRow } from './apply-command.ts';
 export { ImportImageUrlSchema } from '../domain/import-image-url.ts';
 export { MediaImageReferenceSchema, isMediaImageReference } from '@app/merchandise-storefront-contracts/product-images';

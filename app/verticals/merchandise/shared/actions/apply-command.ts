@@ -698,6 +698,28 @@ export const ApplyUpsertSourceProductCommandSchema = Schema.TaggedStruct('Upsert
     }),
   ).check(Schema.isMinLength(1), Schema.isMaxLength(1000)),
 });
+/** One group is one transaction and one turn of the company, which every other write of the company waits for. */
+export const SOURCE_UPSERT_GROUP_LIMIT = { products: 4, variants: 100 } as const;
+/**
+ * Several `UpsertSourceProduct` in one transaction, one after another, each on what the one before it left. A product
+ * that cannot be applied changes nothing and is answered as FAILED; the others are saved (result `sourceUpserts`).
+ */
+export const ApplyUpsertSourceProductsCommandSchema = Schema.TaggedStruct('UpsertSourceProducts', {
+  products: Schema.NonEmptyArray(ApplyUpsertSourceProductCommandSchema).check(
+    Schema.isMaxLength(SOURCE_UPSERT_GROUP_LIMIT.products),
+    Schema.makeFilter(
+      (products) =>
+        products.reduce((count, { variants }) => count + variants.length, 0) <= SOURCE_UPSERT_GROUP_LIMIT.variants ||
+        `A group holds at most ${String(SOURCE_UPSERT_GROUP_LIMIT.variants)} variants`,
+    ),
+    Schema.makeFilter(
+      (products) =>
+        (new Set(products.map(({ catalogProductId }) => catalogProductId)).size === products.length &&
+          new Set(products.map(({ sourceRecordId }) => sourceRecordId)).size === products.length) ||
+        'A group names each product once',
+    ),
+  ),
+});
 export const SourceUpsertResultSchema = Schema.Struct({
   outcome: Schema.Literals(['CREATED', 'UPDATED', 'UNCHANGED', 'REFUSED']),
   productId: ProductIdReferenceSchema,
@@ -712,12 +734,27 @@ export const SourceUpsertResultSchema = Schema.Struct({
   ),
 });
 export type SourceUpsertResult = typeof SourceUpsertResultSchema.Type;
+/** What a group did to one of its products, named by its source record. */
+export const GroupedSourceUpsertResultSchema = Schema.Union([
+  Schema.Struct({
+    ...SourceUpsertResultSchema.fields,
+    sourceRecordId: ApplyUpsertSourceProductCommandSchema.fields.sourceRecordId,
+  }),
+  Schema.Struct({
+    /** Why nothing of this product was saved. */
+    message: Schema.String,
+    outcome: Schema.Literal('FAILED'),
+    sourceRecordId: ApplyUpsertSourceProductCommandSchema.fields.sourceRecordId,
+  }),
+]);
+export type GroupedSourceUpsertResult = typeof GroupedSourceUpsertResultSchema.Type;
 
 export const MerchandiseCommandSchema = Schema.Union([
   UpdateNativeProductCommandSchema,
   ConfigureFeedCommandSchema,
   ApplyConfigureStorefrontCatalogCommandSchema,
   ApplyUpsertSourceProductCommandSchema,
+  ApplyUpsertSourceProductsCommandSchema,
   ApplyImportNativeRowsCommandSchema,
   ApplyCreateProductCommandSchema,
   /** Edits one storefront category; appends a history entry. A renamed category also renames its products' `category`. */
@@ -795,6 +832,8 @@ export const ApplyCommandResultSchema = Schema.Struct({
   storefrontWithdrawal: Schema.optionalKey(StorefrontWithdrawalResultSchema),
   /** UpsertSourceProduct: what the import did to the product row. */
   sourceUpsert: Schema.optionalKey(SourceUpsertResultSchema),
+  /** UpsertSourceProducts: what the import did to each product, in request order. */
+  sourceUpserts: GroupedSourceUpsertResultSchema.pipe(Schema.Array, Schema.optionalKey),
   /** UpdateProduct, ChangePrice, ChangeProductImages: the product's `updatedAt` after it, which its next edit names. */
   updatedAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
 });

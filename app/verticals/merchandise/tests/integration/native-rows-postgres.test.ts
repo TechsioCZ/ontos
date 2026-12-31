@@ -70,6 +70,20 @@ const category = (id: string, parentId: string | null, slug = id): Row => ({
   slug,
 });
 
+/** An ERP product of one variant, sold under `sku`. */
+const erpProductOf = (code: string, sku: string, sourceUpdatedAt = '2026-11-20T10:00:00Z') => ({
+  _tag: 'UpsertSourceProduct' as const,
+  catalogProductId: `catalog-${code}`,
+  erpCode: code,
+  lifecycle: 'ACTIVE' as const,
+  // One name for all: each product still gets an address of its own.
+  name: 'Matice',
+  sourceRecordId: `product:erpId:${code}`,
+  sourceUpdatedAt,
+  variants: [{ catalogVariantId: `variant-${code}`, priceNetMinor: 10_000, sku, stockOnHand: 7 }],
+});
+type ErpProduct = ReturnType<typeof erpProductOf>;
+
 const importFixture = Effect.gen(function* importFixture() {
   const connections = yield* loadDatabaseConnectionPair();
   const runtime = yield* makeCoreDatabase(connections.runtime, DATABASE_POOLS.ownerRequest);
@@ -417,6 +431,49 @@ it.layer(services, { excludeTestServices: true })('native catalog rows on Postgr
       );
       expect(variantsOf(changed, 'A')).toEqual(variantsOf(created, 'A'));
       expect(changed.variants).toHaveLength(4);
+    }).pipe(Effect.scoped),
+  );
+
+  suite.effect('saves a group of ERP products in one transaction and keeps a failed one apart', () =>
+    Effect.gen(function* erpGroup() {
+      const { importRows, runImport, stored } = yield* importFixture;
+      yield* importRows([create('A')], 0);
+      const group = <Failure, Requirements>(
+        entries: readonly [ErpProduct, ...ErpProduct[]],
+        meanwhile: Effect.Effect<unknown, Failure, Requirements>,
+      ) => runImport({ _tag: 'UpsertSourceProducts', products: entries }, 0, meanwhile);
+
+      const bad = { ...erpProductOf('BAD', 'BAD-V'), name: 'nul\u0000' };
+      const created = yield* group([erpProductOf('B', 'B-V'), bad, erpProductOf('C', 'C-V')], Effect.void);
+      expect(created).toMatchObject({
+        planned: true,
+        result: {
+          revision: 3,
+          sourceUpserts: [{ outcome: 'CREATED' }, { outcome: 'FAILED' }, { outcome: 'CREATED' }],
+        },
+      });
+      const afterCreate = yield* stored;
+      expect(afterCreate.products.map(({ sku }) => sku)).toEqual(['A', 'B-V', 'C-V']);
+
+      // The same products again write nothing.
+      expect(yield* group([erpProductOf('B', 'B-V'), erpProductOf('C', 'C-V')], Effect.void)).toMatchObject({
+        result: { entityIds: [], revision: 3, sourceUpserts: [{ outcome: 'UNCHANGED' }, { outcome: 'UNCHANGED' }] },
+      });
+      expect(yield* stored).toEqual(afterCreate);
+
+      // B gives its SKU up and D takes it in the same group, on a catalog another import moved under the plan.
+      const later = '2026-11-21T10:00:00Z';
+      const moved = yield* group(
+        [erpProductOf('B', 'B-NEW', later), erpProductOf('D', 'B-V')],
+        importRows([create('E')], 3),
+      );
+      expect(moved).toMatchObject({
+        planned: false,
+        result: { revision: 6, sourceUpserts: [{ outcome: 'UPDATED' }, { outcome: 'CREATED' }] },
+      });
+      expect(new Set((yield* stored).products.map(({ sku }) => sku))).toEqual(
+        new Set(['A', 'B-NEW', 'C-V', 'B-V', 'E']),
+      );
     }).pipe(Effect.scoped),
   );
 });
