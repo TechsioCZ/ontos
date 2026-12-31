@@ -251,7 +251,6 @@ const CUSTOMER_DISCOVERY_REASONS: ReadonlyMap<string, string> = new Map([
 const CUSTOMER_DISCOVERY_FAILED = 'Unable to resolve the existing AKROS customer source writers';
 const STAGE_BOOTSTRAP_FAILED = 'stage Symmy demo bootstrap failed; demo authorities unverified';
 const OUTBOX_INVENTORY_FAILED = 'Unable to read the dead Outbox inventory before migrations';
-const DEAD_OUTBOX_BLOCKED = 'Dead Outbox deliveries block migrations; inspect with pnpm outbox:dead-delivery';
 const RELEASE_ACCESS_REFUSED = 'release access verification refused this release';
 const HOST_SUPERSEDED = 'this host was superseded and never writes the authority again';
 
@@ -280,7 +279,6 @@ const PUBLICATION_RETRY_WINDOW = Duration.minutes(9);
 const SAFE_HOST_STOP_REASONS: ReadonlySet<string> = new Set([
   ...CUSTOMER_DISCOVERY_REASONS.values(),
   OUTBOX_INVENTORY_FAILED,
-  DEAD_OUTBOX_BLOCKED,
   CUSTOMER_DISCOVERY_FAILED,
   'ONTOS_OWNER_SECRETS_JSON must be an owner record of string secrets',
   'Unable to verify the Core bootstrap catalog before owner migrations',
@@ -2953,24 +2951,16 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
       return catalog.exists;
     });
     // The detailed reason includes delivery identifiers; expose the gate's classification and its summary (counts,
-    // Tenant ids, an error class). An unreadable inventory may be transient and fails the boot; dead deliveries wait
-    // for an operator, so the boot holds and checks again in place.
+    // Tenant ids, an error class). An unreadable inventory may be transient and fails the boot; dead deliveries remain quarantined.
     const deadInventory = startupDeadOutboxInventory(
       coreSchemaExists,
       listDeadOutboxDeliveries(database.executor, { limit: 10 }),
       demoCutover ? settleStartupDemoImports : undefined,
     );
     yield* withOutboxDeadStartupGate(deadInventory, Effect.void).pipe(
-      Effect.tapError(({ inventoryUnavailable, summary }) =>
-        inventoryUnavailable ? Console.error(`[app-host] dead Outbox gate: ${summary}`) : Effect.void,
-      ),
-      Effect.mapError((problem) =>
-        problem.inventoryUnavailable
-          ? failure(OUTBOX_INVENTORY_FAILED)
-          : new AppHostBootRefused({ detail: problem.summary, reason: DEAD_OUTBOX_BLOCKED }),
-      ),
+      Effect.tapError(({ summary }) => Console.error(`[app-host] dead Outbox gate: ${summary}`)),
+      Effect.mapError(() => failure(OUTBOX_INVENTORY_FAILED)),
       timedBootStage('host.dead-outbox-gate'),
-      untilBootAccepted,
     );
     const releaseSnapshot = yield* observeBootOwners(
       units,
@@ -3044,7 +3034,7 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
     });
     yield* authorize;
     // The old host may have exhausted an import during migrations. Do not defer its audited
-    // settlement until after publication: a dead delivery would prevent that publication.
+    // settlement until after publication.
     if (demoCutover) {
       yield* deadInventory.pipe(Effect.mapError(() => failure(OUTBOX_INVENTORY_FAILED)));
     }

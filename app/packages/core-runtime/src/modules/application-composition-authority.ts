@@ -594,6 +594,17 @@ export const releaseCarryOverKeys = (
     denials.get(retiring.subscription.workerKey) === undefined ? [retiring.subscription.workerKey] : [],
   );
   const nextBySubscription = workerKeysBySubscription(successor);
+  // Quarantine transfers no execution rights. Keep the same set of workers responsible for settlement.
+  const quarantineSubscriptions = [...workerKeysBySubscription(approved).entries()].flatMap(
+    ([key, { subscription, workerKeys }]) => {
+      const own = nextBySubscription.get(key)?.workerKeys;
+      return own !== undefined &&
+        own.size === workerKeys.size &&
+        [...workerKeys].every((workerKey) => own.has(workerKey))
+        ? [subscription]
+        : [];
+    },
+  );
   const completionCarryingSubscriptions = [...workerKeysBySubscription(approved).entries()].flatMap(
     ([key, { subscription, workerKeys }]) => {
       const own = nextBySubscription.get(key)?.workerKeys;
@@ -610,6 +621,7 @@ export const releaseCarryOverKeys = (
     ),
     completionCarryingSubscriptions,
     idleCarriedOverWorkerKeys,
+    quarantineSubscriptions,
     workerKeyDenial: (workerKey) => {
       if (retiringUndecodable !== undefined) {
         return `retiring authority subscriptions do not decode: ${retiringUndecodable}`;

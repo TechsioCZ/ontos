@@ -348,6 +348,7 @@ const drainView = Effect.fn('carryOverDrainView')(function* drainView(
     coreSystemConsumers: sets.liveCoreSystemConsumers,
     idleCarriedOverWorkerKeys: sets.idleCarriedOverWorkerKeys,
     liveCoreSystemConsumers: sets.liveCoreSystemConsumers,
+    quarantineSubscriptions: sets.quarantineSubscriptions,
     retiringRevision: sets.retiringRevision,
     workerKeyDenial: sets.workerKeyDenial,
   });

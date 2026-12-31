@@ -24,7 +24,8 @@ import type { OutboxConsumerKey } from './consumer-eligibility.ts';
  *   proven-identical descriptor; it crosses the boundary and the next release's host runs it.
  * - `block`: neither, so the drain would wait for it and never get it.
  */
-export const DrainWorkOutcomeSchema = Schema.Literals(['drain', 'carry-over', 'block']);
+const CARRY_OVER = 'carry-over';
+export const DrainWorkOutcomeSchema = Schema.Literals(['drain', CARRY_OVER, 'block']);
 export type DrainWorkOutcome = typeof DrainWorkOutcomeSchema.Type;
 
 export interface DrainWorkRow {
@@ -134,13 +135,16 @@ export interface DrainWorkVerdict {
 }
 
 export const classifyDrainWork = (row: DrainWorkRow): DrainWorkVerdict => {
+  if (row.carriesOver && row.status === 'dead') {
+    return { outcome: CARRY_OVER, why: 'quarantined; check outcome before explicit operator action' };
+  }
   if (row.carriesOver) {
     const firstAttempt =
       row.trackedRevision === null
         ? 'unclaimed first attempt under a proven-identical descriptor; the next release runs it'
         : 'unclaimed first attempt with transferable completion debt under identical delivery terms';
     return {
-      outcome: 'carry-over',
+      outcome: CARRY_OVER,
       why:
         row.attemptsCount === 0 && !row.waiting
           ? firstAttempt

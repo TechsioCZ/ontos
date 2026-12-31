@@ -714,6 +714,7 @@ export const undrainableCheckInput = (
   coreSystemConsumers: check.running ? check.sets.coreSystemConsumers : check.sets.liveCoreSystemConsumers,
   idleCarriedOverWorkerKeys: check.sets.idleCarriedOverWorkerKeys,
   liveCoreSystemConsumers: check.sets.liveCoreSystemConsumers,
+  quarantineSubscriptions: check.sets.quarantineSubscriptions,
   remainingMs: remainingInDrainWindow(window, check.nowMs),
   retiringRevision: check.sets.retiringRevision,
   workerKeyDenial: check.sets.workerKeyDenial,
