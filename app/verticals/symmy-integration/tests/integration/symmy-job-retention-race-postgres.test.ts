@@ -12,9 +12,9 @@ import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { eq, sql } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Deferred, Duration, Effect, Fiber, Layer, Option, Redacted, Schedule, Schema } from 'effect';
+import { Deferred, Duration, Effect, Fiber, Layer, Redacted, Schedule, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
-import { expect, it } from 'effect-rstest';
+import { assert, expect, it } from 'effect-rstest';
 import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
 import {
   SymmyJobRetentionPolicySchema,
@@ -40,10 +40,11 @@ import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 const FIXTURE_DATABASE_IDENTITY_ENROLLMENT = defineDatabaseIdentityEnrollment([]);
 
 const pidSchema = Schema.Tuple([Schema.Struct({ pid: Schema.Int })]);
-const makeFixture = Effect.fn('RetentionRaceFixture.make')(function* nativeRaceFixture(operation: {
-  readonly entrypointKey: string;
-  readonly moduleId: string;
-}) {
+const makeFixture = Effect.fn('RetentionRaceFixture.make')(function* nativeRaceFixture(
+  operation: { readonly entrypointKey: string; readonly moduleId: string },
+  /** The company the route, and so its job, is for; none by default. */
+  company?: string,
+) {
   const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
   const admin = yield* PgClient.makeClient({ url: Redacted.make(connections.admin.connectionString) });
   const first = yield* PgClient.makeClient({ url: Redacted.make(connections.runtime.connectionString) });
@@ -60,7 +61,7 @@ const makeFixture = Effect.fn('RetentionRaceFixture.make')(function* nativeRaceF
   const tenantId = crypto.randomUUID();
   const principalId = crypto.randomUUID();
   const routeId = crypto.randomUUID();
-  const scope: OperationalScope = {
+  const tenantScope: OperationalScope = {
     ...(yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
       authBindingId: crypto.randomUUID(),
       authContextRef: 'better-auth-api-key:internal-retention-race',
@@ -71,11 +72,13 @@ const makeFixture = Effect.fn('RetentionRaceFixture.make')(function* nativeRaceF
     audience: 'symmy-integration',
     correlationId: 'internal-retention-race',
   };
+  const scope: OperationalScope = company === undefined ? tenantScope : { ...tenantScope, legalEntityId: company };
   yield* Effect.addFinalizer(() =>
     Effect.gen(function* cleanup() {
       yield* adminDb.delete(symmyJobRetentionTombstones).where(eq(symmyJobRetentionTombstones.tenantId, tenantId));
       yield* adminDb.delete(symmyJobNotifications).where(eq(symmyJobNotifications.tenantId, tenantId));
       yield* adminDb.delete(symmyJobEffects).where(eq(symmyJobEffects.tenantId, tenantId));
+      yield* adminDb.delete(symmyShopCopies).where(eq(symmyShopCopies.tenantId, tenantId));
       yield* adminDb.delete(symmyImportJobs).where(eq(symmyImportJobs.tenantId, tenantId));
       yield* adminDb.delete(symmyRouteRetentionPolicies).where(eq(symmyRouteRetentionPolicies.tenantId, tenantId));
       yield* adminDb.delete(symmyJobRoutes).where(eq(symmyJobRoutes.tenantId, tenantId));
@@ -104,6 +107,7 @@ const makeFixture = Effect.fn('RetentionRaceFixture.make')(function* nativeRaceF
     active: true,
     fixtureIds: ['internal-race'],
     fixturePlan: plan,
+    legalEntityId: company ?? null,
     lifecyclePolicy: { policyId: 'race-retention', revision: 'v1' },
     mappingVersion: 'v1',
     principalId,
@@ -128,12 +132,12 @@ const makeFixture = Effect.fn('RetentionRaceFixture.make')(function* nativeRaceF
     effects,
   );
   const policy = yield* Schema.decodeUnknownEffect(SymmyJobRetentionPolicySchema)({
-    governanceLegalEntityId: crypto.randomUUID(),
+    governanceLegalEntityId: company ?? crypto.randomUUID(),
     policyId: 'race-retention',
     retentionMs: 1,
     revision: 'v1',
     routeId,
-    targetLegalEntityId: null,
+    targetLegalEntityId: company ?? null,
     tenantId,
   });
   const governanceScope = { ...scope, legalEntityId: policy.governanceLegalEntityId };
@@ -186,74 +190,117 @@ const awaitNativeLockWait = (state: Effect.Success<typeof fixture>, blockerPid: 
     TestClock.withLive,
   );
 
+/** The result of the wait, or at once the failure of the session it waits for. One that ended early never gets there. */
+const whileRunning = <A, E, B, F>(session: Fiber.Fiber<B, F>, wait: Effect.Effect<A, E>) =>
+  Effect.raceFirst(
+    wait,
+    Fiber.join(session).pipe(Effect.andThen(Effect.die('The session ended before it was seen waiting'))),
+  );
+
 /**
  * A claim holds its effect, the purge of the same job waits for it, and the claim then writes the record of the shop
- * copy, whose foreign key locks the job the purge holds.
+ * copy, whose foreign key locks the job the purge holds. A third session holds the effect until both wait in that order.
  */
 const claimDuringPurgeScenario = Effect.fn('RetentionRace.claimDuringPurge')(function* claimDuringPurge(
   claimed: 'alone' | 'together',
 ) {
-  const state = yield* makeFixture({ entrypointKey: 'commerce.pricing.define-price', moduleId: 'commerce.pricing' });
-  const company = state.purgeInput.policy.governanceLegalEntityId;
-  yield* state.adminDb
-    .update(symmyImportJobs)
-    .set({ legalEntityId: company })
-    .where(eq(symmyImportJobs.jobId, state.jobId));
-  const effectLocked = yield* Deferred.make<number>();
-  const purgeWaits = yield* Deferred.make<boolean>();
+  const company = crypto.randomUUID();
+  const state = yield* makeFixture(
+    { entrypointKey: 'commerce.pricing.define-price', moduleId: 'commerce.pricing' },
+    company,
+  );
+  const { tenantId } = state.scope;
+  const claimStarted = yield* Deferred.make<number>();
   const purgeStarted = yield* Deferred.make<number>();
   const token = crypto.randomUUID();
-  const claimFiber = yield* Effect.forkChild(
-    state.firstDb.transaction((tx) =>
-      Effect.gen(function* claimTransaction() {
-        const executor = yield* installOperationalScope(tx, state.scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT);
-        const [pid] = yield* Schema.decodeUnknownEffect(pidSchema)(
-          yield* state.first<{ pid: number }>`select pg_backend_pid() as pid`,
-        );
-        yield* state.first`select 1 from symmy_integration.job_effects
-          where tenant_id = ${state.scope.tenantId} and effect_id = ${state.effectId} for update`;
-        yield* Deferred.succeed(effectLocked, pid.pid);
-        yield* Deferred.await(purgeWaits);
-        yield* claimed === 'alone'
-          ? symmyJobExecutionStore(executor).claim(state.jobId, state.effectId, token)
-          : state.first`select * from symmy_integration.claim_symmy_owner_call(${state.scope.tenantId}::uuid,
-              ${state.jobId}::uuid, array[${state.effectId}]::uuid[], ${token}::uuid, 2)`;
-      }),
-    ),
+  const claim = state.firstDb.transaction((tx) =>
+    Effect.gen(function* claimTransaction() {
+      const executor = yield* installOperationalScope(tx, state.scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT);
+      const [{ pid }] = yield* Schema.decodeUnknownEffect(pidSchema)(
+        yield* state.first<{ pid: number }>`select pg_backend_pid() as pid`,
+      );
+      yield* Deferred.succeed(claimStarted, pid);
+      const store = symmyJobExecutionStore(executor);
+      if (claimed === 'alone') {
+        return (yield* store.claim(state.jobId, state.effectId, token)).mode;
+      }
+      return (yield* store.claimCall(state.jobId, [state.effectId], token)).get(state.effectId)?.mode;
+    }),
   );
-  const claimPid = yield* Deferred.await(effectLocked);
-  const purgeFiber = yield* Effect.forkChild(
-    state.secondDb.transaction((tx) =>
-      Effect.gen(function* purgeTransaction() {
-        const executor = yield* installOperationalScope(
-          tx,
-          state.governanceScope,
-          FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
-        );
-        const [pid] = yield* Schema.decodeUnknownEffect(pidSchema)(
-          yield* state.second<{ pid: number }>`select pg_backend_pid() as pid`,
-        );
-        yield* Deferred.succeed(purgeStarted, pid.pid);
-        return yield* symmyJobRetentionStore(executor).purge({
-          ...state.purgeInput,
-          policy: { ...state.purgeInput.policy, targetLegalEntityId: Option.some(company) },
-        });
-      }),
-    ),
+  const purge = state.secondDb.transaction((tx) =>
+    Effect.gen(function* purgeTransaction() {
+      const executor = yield* installOperationalScope(tx, state.governanceScope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT);
+      const [{ pid }] = yield* Schema.decodeUnknownEffect(pidSchema)(
+        yield* state.second<{ pid: number }>`select pg_backend_pid() as pid`,
+      );
+      yield* Deferred.succeed(purgeStarted, pid);
+      return yield* symmyJobRetentionStore(executor).purge(state.purgeInput);
+    }),
   );
-  const purgePid = yield* Deferred.await(purgeStarted);
-  const blocked = yield* awaitNativeLockWait(state, claimPid, purgePid).pipe(
-    Effect.ensuring(Deferred.succeed(purgeWaits, true)),
+  // Both sessions end with the test, before its rows are deleted: a failure first gives up the lock of the holder.
+  const testScope = yield* Effect.scope;
+  const [claiming, purging] = yield* state.adminDb.transaction((holder) =>
+    Effect.gen(function* holdEffect() {
+      yield* holder.execute(sql`select set_config('ontos.tenant_id', ${tenantId}, true)`);
+      const [{ pid: holderPid }] = yield* Schema.decodeUnknownEffect(pidSchema)(
+        yield* state.admin<{ pid: number }>`select pg_backend_pid() as pid from symmy_integration.job_effects
+          where tenant_id = ${tenantId} and effect_id = ${state.effectId} for update`,
+      );
+      const claimSession = yield* claim.pipe(Effect.forkIn(testScope));
+      const claimPid = yield* whileRunning(claimSession, Deferred.await(claimStarted));
+      expect(yield* whileRunning(claimSession, awaitNativeLockWait(state, holderPid, claimPid))).toBe(true);
+      const purgeSession = yield* purge.pipe(Effect.forkIn(testScope));
+      const purgePid = yield* whileRunning(purgeSession, Deferred.await(purgeStarted));
+      // The purge has the job by now: it stands behind the claim for the effect.
+      expect(yield* whileRunning(purgeSession, awaitNativeLockWait(state, claimPid, purgePid))).toBe(true);
+      return [claimSession, purgeSession] as const;
+    }),
   );
-  expect(blocked).toBe(true);
   // Neither is cancelled: the record is written while the purge waits, which then finds the claim and keeps the job.
-  yield* Fiber.join(claimFiber);
-  expect(yield* Fiber.join(purgeFiber)).toBe('BLOCKED');
+  const [mode, purged] = yield* Effect.all([Fiber.join(claiming), Fiber.join(purging)], { concurrency: 2 }).pipe(
+    Effect.timeout(nativeLockWaitDeadline),
+    TestClock.withLive,
+  );
+  expect(mode).toBe('execute');
+  expect(purged).toBe('BLOCKED');
+  const [effect, ...otherEffects] = yield* state.adminDb
+    .select({
+      claimToken: symmyJobEffects.claimToken,
+      leaseUntil: symmyJobEffects.leaseUntil,
+      state: symmyJobEffects.state,
+      version: symmyJobEffects.version,
+    })
+    .from(symmyJobEffects)
+    .where(eq(symmyJobEffects.tenantId, tenantId));
+  expect(otherEffects).toEqual([]);
+  assert.isDefined(effect);
+  expect(effect).toMatchObject({ claimToken: token, leaseUntil: expect.any(Date), state: 'attempting' });
+  // The trigger of the claim wrote it: it names the very effect and waits for the lease of this claim.
   const records = yield* state.adminDb
-    .select({ jobId: symmyShopCopies.jobId })
+    .select({
+      effectId: symmyShopCopies.effectId,
+      jobId: symmyShopCopies.jobId,
+      legalEntityId: symmyShopCopies.legalEntityId,
+      retryAt: symmyShopCopies.retryAt,
+    })
     .from(symmyShopCopies)
-    .where(eq(symmyShopCopies.tenantId, state.scope.tenantId));
-  expect(records).toEqual([{ jobId: state.jobId }]);
+    .where(eq(symmyShopCopies.tenantId, tenantId));
+  expect(records).toEqual([
+    { effectId: state.effectId, jobId: state.jobId, legalEntityId: company, retryAt: effect.leaseUntil },
+  ]);
+  // The claim alone kept the job: once its step ended, the very same purge erases it.
+  const settled = yield* state.firstDb.transaction((tx) =>
+    Effect.gen(function* settleClaim() {
+      const executor = yield* installOperationalScope(tx, state.scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT);
+      return yield* symmyJobExecutionStore(executor).settle(state.jobId, state.effectId, token, effect.version, {
+        effectId: state.effectId,
+        owner: 'commerce.pricing',
+        status: 'denied',
+      });
+    }),
+  );
+  expect(settled).toBe(true);
+  expect(yield* purge).toBe('PURGED');
 });
 
 const createdTextScenario = Effect.gen(function* createdText() {
