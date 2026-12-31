@@ -6,6 +6,7 @@ import { copyMediaDigest } from './akros-playground-copy.mts';
 import { checkPhotoExport, importProductMedia, linkCategory } from './import-akros-media.mts';
 import type { SeedClient } from './seed-client.mts';
 
+const recordsPath = '/reads/records';
 const id = 'screw';
 const base = 'https://www.akros.cz/data/product/';
 const filename = '10799700.jpg';
@@ -44,45 +45,57 @@ it.layer(Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer))((suite) => {
       );
       expect(yield* importProductMedia(client, directory, id, false)).toBe(1);
       expect(yield* Effect.flip(importProductMedia(client, directory, id, true))).toBeDefined();
-      expect(client.call.mock.calls.map((row) => row[1])).toEqual(['/reads/records', '/reads/records']);
+      expect(client.call.mock.calls.map((row) => row[1])).toEqual([recordsPath, recordsPath]);
     }).pipe(Effect.scoped),
   );
-  suite.effect(
-    'one upload serves equal gallery and variant bytes, preserves order and prices, and a repeat only reads',
-    () =>
-      Effect.gen(function* upload() {
-        const { directory, stored } = yield* fixture;
-        const retained = '/shop/existing.png';
-        const variant = { id: 'one', priceMinor: 120, sku: 'screw-1' };
-        const before = {
-          ...product,
-          images: [url, retained],
-          imageSrc: url,
-          variants: [{ ...variant, imageSrc: `${base}other.png` }],
-        };
-        const after = { ...uploaded, images: [ref, retained], variants: [{ ...variant, imageSrc: ref }] };
-        const client = clientWith(
-          { products: [before] },
-          { image: ref },
-          { updatedAt: version },
-          { revision: 5 },
-          { products: [after] },
-          stored,
-          { products: [after] },
-        );
-        expect(yield* importProductMedia(client, directory, id, true)).toBe(2);
-        expect(yield* importProductMedia(client, directory, id, true)).toBe(0);
-        expect(client.call.mock.calls.filter((row) => row[5] === true).map((row) => row[3])).toMatchObject([
-          {
-            command: {
-              change: { _tag: 'Stage', image: { full: { contentBase64: stored.contentBase64 } } },
-              expectedUpdatedAt: product.updatedAt,
-            },
-          },
-          { command: { change: { _tag: 'Set', images: after.images }, expectedUpdatedAt: product.updatedAt } },
-          { command: { _tag: 'UpdateProduct', expectedUpdatedAt: version, patch: { variants: after.variants } } },
-        ]);
-      }).pipe(Effect.scoped),
+  suite.effect('only links matching library assets, preserves order and prices, and never writes bytes', () =>
+    Effect.gen(function* upload() {
+      const { directory, stored } = yield* fixture;
+      const retained = '/shop/existing.png';
+      const variant = { id: 'one', priceMinor: 120, sku: 'screw-1' };
+      const before = {
+        ...product,
+        images: [url, retained],
+        imageSrc: url,
+        photoLibrary: [url, ref],
+        variants: [{ ...variant, imageSrc: `${base}other.png` }],
+      };
+      const after = { ...uploaded, images: [ref, retained], variants: [{ ...variant, imageSrc: ref }] };
+      const client = clientWith(
+        { products: [before] },
+        stored,
+        { updatedAt: version },
+        { revision: 5 },
+        { products: [after] },
+        stored,
+        { products: [after] },
+      );
+      expect(yield* importProductMedia(client, directory, id, true)).toBe(2);
+      expect(yield* importProductMedia(client, directory, id, true)).toBe(0);
+      expect(client.call.mock.calls.filter((row) => row[5] === true).map((row) => row[3])).toMatchObject([
+        { command: { change: { _tag: 'Set', images: after.images }, expectedUpdatedAt: product.updatedAt } },
+        { command: { _tag: 'UpdateProduct', expectedUpdatedAt: version, patch: { variants: after.variants } } },
+      ]);
+    }).pipe(Effect.scoped),
+  );
+  suite.effect('a missing or corrupt library asset stops before any write, even on apply', () =>
+    Effect.gen(function* missing() {
+      const { directory, stored } = yield* fixture;
+      const source = { ...product, imageSrc: url };
+      const client = clientWith({ products: [source] });
+      expect(yield* Effect.flip(importProductMedia(client, directory, id, true))).toMatchObject({
+        reason: `Missing matching Core Media asset for ${id}`,
+      });
+      expect(client.call.mock.calls.map((row) => row[1])).toEqual([recordsPath]);
+      const corrupt = clientWith(
+        { products: [{ ...source, photoLibrary: [ref] }] },
+        { ...stored, contentBase64: 'changed' },
+      );
+      expect(yield* Effect.flip(importProductMedia(corrupt, directory, id, true))).toMatchObject({
+        reason: `Media mismatch for ${id}`,
+      });
+      expect(corrupt.call.mock.calls.map((row) => row[1])).toEqual([recordsPath, '/reads/media']);
+    }).pipe(Effect.scoped),
   );
   suite.effect('a stale imported primary never replaces a staff gallery; read-back verifies actual bytes', () =>
     Effect.gen(function* stale() {
@@ -135,7 +148,7 @@ it.layer(NodeServices.layer)((suite) => {
     Effect.gen(function* checkOriginals() {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const { directory } = yield* fixture;
+      const { directory, stored } = yield* fixture;
       yield* fs.makeDirectory(path.join(directory, 'product'));
       yield* fs.makeDirectory(path.join(directory, 'category'));
       yield* fs.rename(path.join(directory, filename), path.join(directory, 'product', filename));
@@ -150,6 +163,7 @@ it.layer(NodeServices.layer)((suite) => {
         invalid: ['category/26.jpg'],
         missing: ['product/missing.jpg'],
         product: 2,
+        validBytes: Buffer.from(stored.contentBase64, 'base64').length,
       });
       yield* fs.copyFile(path.join(directory, 'other.png'), path.join(directory, 'category', '26.jpg'));
       yield* fs.copyFile(path.join(directory, 'other.png'), path.join(directory, 'product', 'missing.jpg'));
@@ -158,6 +172,7 @@ it.layer(NodeServices.layer)((suite) => {
         invalid: [],
         missing: [],
         product: 2,
+        validBytes: 3 * Buffer.from(stored.contentBase64, 'base64').length,
       });
     }).pipe(Effect.scoped),
   );

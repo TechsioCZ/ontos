@@ -1,9 +1,9 @@
-// AKROS Merchandise (not ERP listings): import a reviewed batch from a local export, never a runtime mirror.
+// AKROS Merchandise: link existing Core Media photos by digest. Never send image bytes to catalog Actions.
 import { detectImageMimeType, MEDIA_IMAGE_LIMITS } from '@app/core-runtime/media/image-contract';
 import { CatalogCategoryIdSchema, ProductIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { isMediaImageReference, shownPhotosOf } from '@app/merchandise-storefront-contracts/product-images';
-import { Effect, FileSystem, Path, Schema } from 'effect';
-import { Base64 } from 'effect/encoding';
+import { Effect, FileSystem, Option, Path, Schema } from 'effect';
+import { createHash } from 'node:crypto';
 import {
   ChangeProductImagesPayloadSchema,
   ChangeProductImagesResultSchema,
@@ -81,9 +81,7 @@ const readPhoto = Effect.fn('AkrosMedia.photo')(function* photo(
   if (Math.min(height, width) < 1 || Math.max(height, width) > MEDIA_IMAGE_LIMITS.maxDimension) {
     return yield* fail(`Invalid dimensions for ${file}`);
   }
-  const contentBase64 = Base64.encode(bytes);
-  const hash = copyMediaDigest(contentBase64);
-  return { hash, image: { filename: `${hash}.${mime.slice(6)}`, full: { contentBase64, height, width } } };
+  return { byteSize: bytes.byteLength, hash: createHash('sha256').update(bytes).digest('hex') };
 });
 /** Offline only. Check both kinds of originals, including variant-only photos and dedicated category artwork. */
 export const checkPhotoExport = Effect.fn('AkrosMedia.checkExport')(function* check(
@@ -99,6 +97,7 @@ export const checkPhotoExport = Effect.fn('AkrosMedia.checkExport')(function* ch
   const category = new Set(
     (catalog.categories ?? []).map((row) => row.imageSrc).filter((src) => src.startsWith(oldOrigin)),
   );
+  let validBytes = 0;
   const invalid: string[] = [];
   const missing: string[] = [];
   for (const kind of ['product', 'category'] as const) {
@@ -110,12 +109,17 @@ export const checkPhotoExport = Effect.fn('AkrosMedia.checkExport')(function* ch
       }
       if (!(yield* fs.exists(path.join(directory, file)))) {
         missing.push(`${kind}/${file}`);
-      } else if (yield* Effect.isFailure(readPhoto(directory, src, kind))) {
+        continue;
+      }
+      const photo = yield* Effect.option(readPhoto(directory, src, kind));
+      if (Option.isNone(photo)) {
         invalid.push(`${kind}/${file}`);
+      } else {
+        validBytes += photo.value.byteSize;
       }
     }
   }
-  return { category: category.size, invalid, missing, product: product.size };
+  return { category: category.size, invalid, missing, product: product.size, validBytes };
 });
 
 const catalogWrite = (client: Client, command: typeof Catalog.Type.command, expectedRevision: number) =>
@@ -128,19 +132,18 @@ const catalogWrite = (client: Client, command: typeof Catalog.Type.command, expe
     true,
   );
 
-const changeGallery =
-  (client: Client, id: string) => (edit: typeof Gallery.Type.command.change, expectedUpdatedAt: string) =>
-    client.call(
-      'merchandise',
-      '/merchandise/actions/change-product-images',
-      Gallery,
-      {
-        command: { _tag: 'ChangeProductImages', change: edit, expectedUpdatedAt, id },
-        expectedRevision: 0,
-      },
-      Result,
-      true,
-    );
+const changeGallery = (client: Client, id: string) => (images: readonly string[], expectedUpdatedAt: string) =>
+  client.call(
+    'merchandise',
+    '/merchandise/actions/change-product-images',
+    Gallery,
+    {
+      command: { _tag: 'ChangeProductImages', change: { _tag: 'Set', images }, expectedUpdatedAt, id },
+      expectedRevision: 0,
+    },
+    Result,
+    true,
+  );
 
 const preparePhotos = Effect.fn('AkrosMedia.prepare')(function* prepare(
   client: Client,
@@ -149,28 +152,39 @@ const preparePhotos = Effect.fn('AkrosMedia.prepare')(function* prepare(
   apply: boolean,
 ) {
   const { id } = product;
-  const change = changeGallery(client, id);
+  // An ordered gallery supersedes the legacy primary field. Saving it also clears a stale primary.
+  const selected = (product.images?.length ?? 0) > 0 ? { ...product, imageSrc: '' } : product;
+  const hashes = new Map<string, string>();
+  for (const src of sourcesOf(selected)) {
+    hashes.set(src, (yield* readPhoto(directory, src, 'product')).hash);
+  }
   const byHash = new Map<string, string>();
   const replacements = new Map<string, string>();
   if (apply) {
-    for (const ref of copyUploadsOf(product)) {
+    // Stage would write a new bytea rendition. Only reuse assets already readable for this exact product.
+    const shown = new Set(copyUploadsOf(product));
+    const candidates = new Set([...shown, ...(product.photoLibrary ?? []).filter(isMediaImageReference)]);
+    const missing = new Set(hashes.values());
+    for (const ref of candidates) {
+      if (missing.size === 0 && !shown.has(ref)) {
+        break;
+      }
       const existing = yield* readCopyMedia(client, id, ref, 'full');
-      byHash.set(existing.contentSha256, ref);
+      if (copyMediaDigest(existing.contentBase64) !== existing.contentSha256) {
+        return yield* fail(`Media mismatch for ${id}`);
+      }
+      if (missing.has(existing.contentSha256) || shown.has(ref)) {
+        missing.delete(existing.contentSha256);
+        byHash.set(existing.contentSha256, ref);
+      }
     }
-  }
-  // An ordered gallery supersedes the legacy primary field. Saving it also clears a stale primary.
-  const selected = (product.images?.length ?? 0) > 0 ? { ...product, imageSrc: '' } : product;
-  for (const src of sourcesOf(selected)) {
-    const { hash, image } = yield* readPhoto(directory, src, 'product');
-    if (!apply) {
-      continue;
+    for (const [src, hash] of hashes) {
+      const ref = byHash.get(hash);
+      if (ref === undefined) {
+        return yield* fail(`Missing matching Core Media asset for ${id}`);
+      }
+      replacements.set(src, ref);
     }
-    const ref = byHash.get(hash) ?? (yield* change({ _tag: 'Stage', image }, product.updatedAt)).image;
-    if (ref === undefined || !isMediaImageReference(ref)) {
-      return yield* fail(`No asset for ${id}`);
-    }
-    byHash.set(hash, ref);
-    replacements.set(src, ref);
   }
   return { byHash, replacements };
 });
@@ -188,7 +202,7 @@ const savePhotos = Effect.fn('AkrosMedia.save')(function* save(
   const images = [...new Set((mainOnly ? [product.imageSrc] : current).map(replace))];
   let version = product.updatedAt;
   if (!sameCopyValue(images, current) || product.imageSrc?.startsWith(oldOrigin) === true) {
-    const saved = yield* change({ _tag: 'Set', images }, version);
+    const saved = yield* change(images, version);
     if (saved.updatedAt === undefined) {
       return yield* fail(`No gallery version for ${id}`);
     }
@@ -214,7 +228,7 @@ const savePhotos = Effect.fn('AkrosMedia.save')(function* save(
   return after;
 });
 
-/** No gallery removals while uploading. The owner's Set publishes the complete ordered replacement at once. */
+/** The owner's Set publishes the ordered references only after all matching assets are verified. */
 export const importProductMedia = Effect.fn('AkrosMedia.importProduct')(function* importProduct(
   client: Client,
   directory: string,

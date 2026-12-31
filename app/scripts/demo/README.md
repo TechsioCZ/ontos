@@ -635,7 +635,7 @@ composition, and any explicit lifecycle state other than inactive/active. A refu
 
 From `app`, check the original export against the checked-in AKROS catalog first. No sign-in or network is
 needed. It enumerates distinct missing and invalid files in `product/` and `category/`, including variant photos,
-and exits nonzero for an incomplete export. This checks source coverage, not the contents of the live shop.
+and exits nonzero for an incomplete export. `validBytes` sums valid files once per distinct export path for storage sizing, not live bucket usage.
 
 ```bash
 node scripts/demo/prepare-akros-catalog.mts check-export --directory /export
@@ -650,8 +650,12 @@ node scripts/demo/prepare-akros-catalog.mts photos --directory /export/product -
 ```
 
 Start with `{"products":["product-id"],"categories":[]}`. The default checks the selected sources without catalog
-writes. Add `--apply` only after review. Keep the write checkpoints. Uploads are staged before saving the gallery;
-variant edits use the resulting product version. Rerun after an interruption; successful products are skipped.
+writes. **This is a link-only operation, not an upload.** Do not use the database-backed Merchandise upload to
+populate the library. First ingest originals into S3-compatible storage through Core Media and make them available
+in the respective product libraries. This requires the Merchandise object-storage integration; configuring the
+Shell bucket alone is not sufficient. Add `--apply` only after review. For each product, the command verifies
+matching library bytes by SHA-256 before writing any references. Missing matches stop that product. Keep the
+write checkpoints; variant edits use the resulting product version. Reruns skip completed products.
 For categories, select a published product cover as in the staff picker, in a **second** batch:
 `{"products":[],"categories":[{"id":"26","previous":"https://www.akros.cz/data/category/26.jpg","productId":"product-id"}]}`.
 Use `previous: ""` for a missing image. Do not replace dedicated artwork with an unrelated cover. Review any
