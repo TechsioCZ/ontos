@@ -12,6 +12,7 @@ import type { SQL } from 'drizzle-orm';
 
 import {
   applicationCompositionDurableWork,
+  outboxAttempts,
   outboxDeliveries,
   outboxDeliveryResolutions,
   outboxMessages,
@@ -141,6 +142,18 @@ const completionDebtCarries = (keys: ReleaseCarryOverKeys) =>
         )})
       )`;
 
+// A refund restores the budget, not the history. Only a redrive with no subsequent
+// finished attempt still owes the operator its first run on the retiring release.
+const untriedRedrive = sql`exists (
+  select 1 from ${outboxDeliveryResolutions}
+  where ${outboxDeliveryResolutions.outboxDeliveryId} = ${outboxDeliveries.outboxDeliveryId}
+    and not exists (
+      select 1 from ${outboxAttempts}
+      where ${outboxAttempts.outboxDeliveryId} = ${outboxDeliveries.outboxDeliveryId}
+        and ${outboxAttempts.finishedAt} > ${outboxDeliveryResolutions.recordedAt}
+    )
+)`;
+
 /** Whether resetting a claim to pending would produce transferable work. This does not release a
  * claim: the drain itself always requires the delivery to already be pending and unclaimed. */
 export const eligibleForCarryOverWhenPending = (keys: ReleaseCarryOverKeys, refundClaim = false): SQL | undefined => {
@@ -171,10 +184,7 @@ export const eligibleForCarryOverWhenPending = (keys: ReleaseCarryOverKeys, refu
             and (${outboxMessages.completionOriginalRevision} is null or ${completionDebtCarries(keys)})
             and (
               ${outboxDeliveries.attemptsCount} > 0 or ${outboxDeliveries.availableAt} > clock_timestamp()
-              or not exists (
-                select 1 from ${outboxDeliveryResolutions}
-                where ${outboxDeliveryResolutions.outboxDeliveryId} = ${outboxDeliveries.outboxDeliveryId}
-              )
+              or not ${untriedRedrive}
             )
             and (${backgroundEligibleConsumer(keys.liveCoreSystemConsumers)})
             and (${activeMessageTenant})
@@ -213,7 +223,7 @@ export const eligibleForCarryOverWhenPending = (keys: ReleaseCarryOverKeys, refu
  *   while a sealed authority admits no worker: a row that carried over at the seal still carries over when the
  *   migration ends. A queue of first attempts crosses too: an import writes Party search projections faster than
  *   their worker runs them beside it, and a release that had to work that queue off first never published while
- *   the import ran (STABLE, 25 December 2026). Only an operator redrive still drains locally: the operator chose
+ *   the import ran (STABLE, 25 December 2026). Only an untried operator redrive still drains locally: the operator chose
  *   the retiring release to run it.
  *
  * Every condition is load-bearing: a claim means a host of the retiring release is running it; an unmatched message
@@ -282,9 +292,6 @@ export const carryOverRowDenial = (keys: ReleaseCarryOverKeys) => sql<string | n
       then 'consumer ' || ${outboxDeliveries.consumerModuleKey} || ' is not background-eligible for tenant ' || ${outboxMessages.tenantId}::text
     when not (${activeMessageTenant}) then 'tenant ' || ${outboxMessages.tenantId}::text || ' is not active'
     when ${outboxDeliveries.attemptsCount} = 0 and ${outboxDeliveries.availableAt} <= clock_timestamp()
-      and exists (
-        select 1 from ${outboxDeliveryResolutions}
-        where ${outboxDeliveryResolutions.outboxDeliveryId} = ${outboxDeliveries.outboxDeliveryId}
-      )
+      and ${untriedRedrive}
       then 'an operator redrove it on the retiring release, so that release runs it'
     else null end`;

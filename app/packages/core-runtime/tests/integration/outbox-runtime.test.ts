@@ -1416,6 +1416,17 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
               subscriptions: [worker.descriptor],
             }),
           ).toMatchObject({ claimed: 1, dead: 0, failed: 0 });
+          const [waiting] = yield* database
+            .select()
+            .from(outboxDeliveries)
+            .where(eq(outboxDeliveries.outboxMessageId, message.messageId));
+          expect(waiting?.availableAt.getTime()).toBe(
+            (waiting?.updatedAt.getTime() ?? 0) + worker.descriptor.leaseDurationMs + 10_000,
+          );
+          yield* adminDatabase
+            .update(outboxDeliveries)
+            .set({ availableAt: sql`clock_timestamp() - interval '1 second'` })
+            .where(eq(outboxDeliveries.outboxMessageId, message.messageId));
         }
         const [row] = yield* database
           .select()

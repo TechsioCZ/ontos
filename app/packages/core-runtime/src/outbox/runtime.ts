@@ -339,6 +339,10 @@ const failOutboxDelivery = Effect.fn('OutboxRuntime.failDelivery')(function* fai
 
 const dateAt = (epochMs: number): Date => DateTime.toDateUtc(DateTime.makeUnsafe(epochMs));
 
+// A renewable handler can leave an owner effect leased even when its own finalizers finished.
+const continuationAt = (now: Date, leaseDurationMs: number) =>
+  dateAt(DateTime.toEpochMillis(DateTime.makeUnsafe(now)) + leaseDurationMs + 10_000);
+
 const processClaim = Effect.fnUntraced(function* processClaim<Registration extends AnyOutboxWorkerRegistration>(
   repository: OutboxRepositoryPort,
   execution: OutboxCycleExecution<Registration>,
@@ -425,6 +429,10 @@ const processClaim = Effect.fnUntraced(function* processClaim<Registration exten
           ),
         );
   if (handlerExit === null) {
+    yield* Effect.annotateLogs(
+      Effect.logWarning('Outbox claim reached its duration bound; check repeated continuations for stalled work'),
+      claimAnnotations(claim, 'claim_duration_reached'),
+    );
     const now = execution.clockOverride ?? (yield* DateTime.nowAsDate);
     return yield* failOutboxDelivery(
       repository,
@@ -433,7 +441,7 @@ const processClaim = Effect.fnUntraced(function* processClaim<Registration exten
       claimedState,
       'Worker reached claim duration; continuing',
       'deferred',
-      now,
+      continuationAt(now, leaseDurationMs),
     );
   }
   if (Exit.isFailure(handlerExit)) {
@@ -511,14 +519,14 @@ const processNextOutboxDelivery = Effect.fn('makeOutboxRuntime.processNextDelive
       processClaim(repository, execution, state, claim, claimedAtMs).pipe(
         Effect.onInterrupt(() =>
           Effect.gen(function* returnInterruptedClaim() {
-            if (
-              execution.registrationsByKey.get(claim.workerKey)?.descriptor.maxClaimDurationMs !== undefined &&
-              !(yield* stopping)
-            ) {
+            const descriptor = execution.registrationsByKey.get(claim.workerKey)?.descriptor;
+            if (descriptor?.maxClaimDurationMs !== undefined && !(yield* stopping)) {
               return;
             }
             const now = execution.clockOverride ?? (yield* DateTime.nowAsDate);
-            yield* repository.fail(claim, PLANNED_STOP, now, now).pipe(
+            const due =
+              descriptor?.maxClaimDurationMs === undefined ? now : continuationAt(now, descriptor.leaseDurationMs);
+            yield* repository.fail(claim, PLANNED_STOP, now, due).pipe(
               Effect.catchTag('OutboxClaimLostError', () => Effect.void),
               Effect.catchTag('PersistenceFailure', () => logUnexpectedPersistence(claim)),
             );
