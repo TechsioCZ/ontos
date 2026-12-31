@@ -238,11 +238,15 @@ const recordNow = (store: JobStore, copies: RecordSymmyCopiesPayload['copies']) 
 const productOf = (index: number) =>
   ProductUuidSchema.make(`00000000-0000-4000-8000-${String(index).padStart(12, '0')}`);
 type Database = Effect.Success<ReturnType<typeof openDatabase>>;
-/** Waits until so many sessions wait for the one that asks. */
+/**
+ * Waits until so many sessions wait for the one that asks. It asks inside its own transaction, so it reads the locks:
+ * `pg_stat_activity` stays as that transaction first saw it and would never show a session opened later.
+ */
 const blockedSessions = (holder: Pick<Database, 'execute'>, count: number) =>
   holder
     .execute<{ readonly waiting: number }>(
-      sql`select count(*)::integer as waiting from pg_stat_activity where pg_backend_pid() = any(pg_blocking_pids(pid))`,
+      sql`select count(distinct pid)::integer as waiting from pg_locks
+        where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))`,
     )
     .pipe(
       Effect.repeat({ schedule: Schedule.spaced('20 millis'), until: ([row]) => row?.waiting === count }),
@@ -1140,15 +1144,17 @@ it.layer(NodeServices.layer)((suite) => {
           ('00000000-0000-4000-8000-' || lpad((n + 10)::text, 12, '0'))::uuid, 'answered',
           now() - interval '3 days', now() - interval '2 days' + n * interval '1 second'
         from generate_series(1, 800) n`);
+      // The runs end with the test, not with the holder: a failure first gives up the holder's locks, then stops them.
+      const testScope = yield* Effect.scope;
       // Both runs come to a stop at a write a third session holds, with whatever they locked before it. Each then keeps
       // a write that lies in the share the other one forgets.
       const runs = yield* admin.transaction((holder) =>
         Effect.gen(function* holdBoth() {
           yield* holder.execute(sql`select 1 from symmy_integration.shop_copies where tenant_id = ${tenantId}::uuid
             and catalog_product_id in (${firstHeld}::uuid, ${secondHeld}::uuid) for update`);
-          const first = yield* Effect.forkDetach(keep([firstHeld, later], 'first'));
+          const first = yield* keep([firstHeld, later], 'first').pipe(Effect.forkIn(testScope));
           yield* blockedSessions(holder, 1);
-          const second = yield* Effect.forkDetach(keep([secondHeld, oldest], 'second'));
+          const second = yield* keep([secondHeld, oldest], 'second').pipe(Effect.forkIn(testScope));
           yield* blockedSessions(holder, 2);
           return [first, second] as const;
         }),
