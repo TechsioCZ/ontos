@@ -328,7 +328,13 @@ const guestResolutionDatabase = Effect.fn('GuestPartyTest.database')(function* g
   storedParties: readonly GuestPartyFixture[],
 ) {
   const reads: string[] = [];
-  const lookups: { readonly ids: readonly string[]; readonly table: string; readonly tenantId: string }[] = [];
+  const lookups: {
+    readonly ids: readonly string[];
+    readonly idsAreOneArrayParameter: boolean;
+    readonly parameterCount: number;
+    readonly table: string;
+    readonly tenantId: string;
+  }[] = [];
   const database = yield* makeTestDatabase((text, params) =>
     Effect.sync(() => {
       const table = /from "party"\."(?<table>\w+)"/u.exec(text)?.groups?.['table'] ?? text;
@@ -336,8 +342,15 @@ const guestResolutionDatabase = Effect.fn('GuestPartyTest.database')(function* g
       if (table !== 'party_aliases' && table !== 'parties') {
         return [...(rowsFor.get(table) ?? [])];
       }
-      const [queryTenantId, ...ids] = params.map(String);
-      lookups.push({ ids, table, tenantId: String(queryTenantId) });
+      const [queryTenantId, idsParameter] = params;
+      const ids = Array.isArray(idsParameter) ? idsParameter.map(String) : params.slice(1).map(String);
+      lookups.push({
+        ids,
+        idsAreOneArrayParameter: Array.isArray(idsParameter),
+        parameterCount: params.length,
+        table,
+        tenantId: String(queryTenantId),
+      });
       return table === 'party_aliases'
         ? aliases.filter((row) => row.tenantId === queryTenantId && ids.includes(row.aliasPartyId))
         : storedParties
@@ -375,6 +388,10 @@ it.effect('resolves every guest Party through one batch alias query instead of o
     expect(harness.reads.filter((table) => table === 'party_aliases')).toHaveLength(1);
     expect(harness.reads.filter((table) => table === 'parties')).toHaveLength(2);
     expect(harness.reads).toHaveLength(8);
+    for (const lookup of harness.lookups) {
+      expect(lookup.parameterCount).toBe(2);
+      expect(lookup.idsAreOneArrayParameter).toBe(true);
+    }
   }),
 );
 
@@ -427,6 +444,8 @@ it.effect('resolves Guest alias chains, duplicate evidence IDs and tenant-scoped
     expect(aliasLookups.length).toBeGreaterThan(1);
     expect(aliasLookups[0]?.ids).toEqual([canonicalId, middleId, aliasId]);
     for (const lookup of harness.lookups) {
+      expect(lookup.parameterCount).toBe(2);
+      expect(lookup.idsAreOneArrayParameter).toBe(true);
       expect(lookup.tenantId).toBe(tenantId);
       expect(lookup.ids).toEqual([...new Set(lookup.ids)].toSorted());
     }
@@ -472,6 +491,8 @@ it.effect('fails closed for missing, cyclic and cross-tenant Guest Party aliases
       expect(failure).toMatchObject({ cause: { _tag: cause }, code: 'party_persistence_unavailable' });
       expect(harness.lookups.length).toBeGreaterThan(0);
       for (const lookup of harness.lookups) {
+        expect(lookup.parameterCount).toBe(2);
+        expect(lookup.idsAreOneArrayParameter).toBe(true);
         expect(lookup.tenantId).toBe(tenantId);
         expect(lookup.ids).toEqual([...new Set(lookup.ids)].toSorted());
       }

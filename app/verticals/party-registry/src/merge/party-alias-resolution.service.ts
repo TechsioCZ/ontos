@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { Context, Effect, Option } from 'effect';
 
 import type { PartyAliasResolutionError } from '../../shared/domain/merge-alias-resolution.ts';
@@ -298,7 +298,7 @@ export const resolvePartyAliases = (transaction: AliasTransaction, tenantId: str
       transaction
         .select({ partyId: parties.partyId })
         .from(parties)
-        .where(and(eq(parties.tenantId, lookupTenantId), inArray(parties.partyId, [...ids])))
+        .where(and(eq(parties.tenantId, lookupTenantId), sql`${parties.partyId} = any(${sql.param([...ids])}::uuid[])`))
         .pipe(
           Effect.mapError(unavailable),
           Effect.map((rows) => new Set(rows.map((row) => row.partyId))),
@@ -311,7 +311,12 @@ export const resolvePartyAliases = (transaction: AliasTransaction, tenantId: str
           tenantId: partyAliases.tenantId,
         })
         .from(partyAliases)
-        .where(and(eq(partyAliases.tenantId, lookupTenantId), inArray(partyAliases.aliasPartyId, [...ids])))
+        .where(
+          and(
+            eq(partyAliases.tenantId, lookupTenantId),
+            sql`${partyAliases.aliasPartyId} = any(${sql.param([...ids])}::uuid[])`,
+          ),
+        )
         .pipe(Effect.mapError(unavailable)),
   })(tenantId, partyIds);
 

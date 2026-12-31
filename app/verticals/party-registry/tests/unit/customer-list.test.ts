@@ -494,6 +494,32 @@ it.effect('finds an imported customer by current IČO through its stored alias, 
   }).pipe(withStandInDatabaseClock),
 );
 
+it.effect('binds alias fan-out and company-filter IDs as one array parameter per set-based lookup', () =>
+  Effect.gen(function* testCompanyAliasParameters() {
+    const [firstPartyId, secondPartyId, firstAliasId] = [canonicalPartyId, partyRowOf(3).partyId, aliasPartyId];
+    const { conditions, transaction } = harness([
+      [{ partyId: firstPartyId }, { partyId: secondPartyId }],
+      [{ partyId: firstAliasId }],
+      [],
+      [],
+    ]);
+
+    const page = yield* listCustomerRecords(
+      transaction,
+      { legalEntityId, tenantId },
+      { companyId: '27082440', limit: 1, stats: false, status: 'ACTIVE' },
+      identityAliases,
+    );
+
+    expect(page).toEqual({ items: [], total: 0 });
+    expect(sqlOf(conditionAt(conditions, 1)).params).toEqual([tenantId, [firstPartyId, secondPartyId]]);
+    expect(sqlOf(conditionAt(conditions, 2)).params).toEqual([tenantId, [firstAliasId]]);
+    const pageQuery = sqlOf(conditionAt(conditions, 3));
+    expect(pageQuery.params.at(-1)).toEqual([firstPartyId, secondPartyId, firstAliasId]);
+    expect(pageQuery.params).toHaveLength(5);
+  }).pipe(withStandInDatabaseClock),
+);
+
 const accessOf = (predicate: ListAccessPredicate) => predicate;
 
 const readAccessCondition = (listAccess: ListAccessPredicate) =>

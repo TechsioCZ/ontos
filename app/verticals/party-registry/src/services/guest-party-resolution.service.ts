@@ -434,7 +434,12 @@ export const resolveGuestPartyEvidence = Effect.fn('GuestPartyResolutionService.
               partyType: parties.currentType,
             })
             .from(parties)
-            .where(and(eq(parties.tenantId, input.legalEntityRef.tenantId), inArray(parties.partyId, uniquePartyIds)))
+            .where(
+              and(
+                eq(parties.tenantId, input.legalEntityRef.tenantId),
+                sql`${parties.partyId} = any(${sql.param(uniquePartyIds)}::uuid[])`,
+              ),
+            )
             .pipe(Effect.mapError(unavailable));
 
     return classifyGuestPartyResolution({

@@ -489,7 +489,12 @@ const companyParties = Effect.fn('CustomerListPersistenceService.companyParties'
       : transaction
           .select({ partyId: partyAliases.aliasPartyId })
           .from(partyAliases)
-          .where(and(eq(partyAliases.tenantId, tenantId), inArray(partyAliases.canonicalPartyId, frontier)))
+          .where(
+            and(
+              eq(partyAliases.tenantId, tenantId),
+              sql`${partyAliases.canonicalPartyId} = any(${sql.param(frontier)}::uuid[])`,
+            ),
+          )
           .pipe(
             Effect.mapError(unavailable),
             Effect.flatMap((aliases) => {
@@ -529,7 +534,7 @@ const customerListFilterWhere = (input: CustomerListFilterInput): SQL | undefine
     }
   }
   if (input.matching !== undefined) {
-    conditions.push(inArray(counterparties.partyId, [...input.matching]));
+    conditions.push(sql`${counterparties.partyId} = any(${sql.param([...input.matching])}::uuid[])`);
   }
   return and(...conditions);
 };
