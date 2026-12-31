@@ -8,6 +8,8 @@ import {
   CartCollectionSchema,
   PlaceStorefrontOrderPayloadSchema,
 } from "@app/merchandise-storefront-contracts/storefront-order";
+import { setTimeout as sleep } from "node:timers/promises";
+import { OperationError } from "@ontos/storefront-runtime";
 import { Schema } from "effect";
 import { combineCarts, createGuestCart } from "@/features/cart/cart-collection";
 import type { CartState } from "@/features/cart/cart-state";
@@ -433,16 +435,22 @@ describe("the verdict on a cart whose products were read before", () => {
   });
 });
 
-/** The lines of the answer. */
-const readCarts = async (choices?: Parameters<typeof encodeChoices>[0]) => {
+const cartsContext = (choices?: Parameters<typeof encodeChoices>[0], signal?: AbortSignal) => {
   const context = nextRequest(`${network.origin}/api/ontos/carts`, {
     headers: {
       "x-akros-market-locale": "cs",
       ...(choices !== undefined && { [OPENING_QUOTE_HEADER]: encodeChoices(choices) }),
     },
+    ...(signal !== undefined && { signal }),
   });
   context.request.headers.set("cookie", "commerce-portal.session_token=fixture-only");
   context.request.headers.set("host", new URL(network.origin).host);
+  return context;
+};
+
+/** The lines of the answer. */
+const readCarts = async (choices?: Parameters<typeof encodeChoices>[0]) => {
+  const context = cartsContext(choices);
   try {
     return await context.run(async () => {
       const response = await cartsRoute(context.request);
@@ -452,6 +460,35 @@ const readCarts = async (choices?: Parameters<typeof encodeChoices>[0]) => {
       return text.trimEnd().split("\n");
     });
   } finally {
+    await context.close();
+    await network.idle();
+  }
+};
+
+/** Opens the page's request, ends its operation once the carts arrived and answers what followed them. */
+const endAfterCarts = async (kind: "cancelled" | "deadline") => {
+  const held = Promise.withResolvers<boolean>();
+  verdictAsked = held;
+  const ending = new AbortController();
+  const context = cartsContext({}, ending.signal);
+  try {
+    return await context.run(async () => {
+      const { body } = await cartsRoute(context.request);
+      assert.ok(body !== null);
+      const reader = body.getReader();
+      await reader.read();
+      ending.abort(new OperationError(kind));
+      const read = async () => {
+        const { done, value } = await reader.read();
+        return done ? "closed" : new TextDecoder().decode(value);
+      };
+      const second = await Promise.race([read(), sleep(300, "silent")]);
+      return second === "silent"
+        ? [second]
+        : [second, await Promise.race([read(), sleep(300, "silent")])];
+    });
+  } finally {
+    held.resolve(false);
     await context.close();
     await network.idle();
   }
@@ -492,6 +529,16 @@ describe("the one request of a cart page", () => {
     savedCarts = { customerAccountId: "customer", marketId: testMarket.marketId, revision: 0 };
     expect(await readCarts({})).toHaveLength(1);
     expect(actionSent).toHaveLength(0);
+  });
+
+  it("names a verdict that outlasted the request's time and ends the answer", async () => {
+    const [verdict = "", end] = await endAfterCarts("deadline");
+    expect(JSON.parse(verdict)).toEqual(FAILED_QUOTE);
+    expect(end).toBe("closed");
+  });
+
+  it("says nothing more to a shopper who left", async () => {
+    expect(await endAfterCarts("cancelled")).toEqual(["silent"]);
   });
 
   it("names a verdict that could not be reached instead of a total", async () => {
