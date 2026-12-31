@@ -926,7 +926,11 @@ interface Company {
 interface CopyProcessState {
   readonly companies: Map<string, Company>;
   following: boolean;
-  readonly full: { pending: SymmyIngressAdmission | null; running: boolean };
+  readonly full: {
+    readonly pending: Map<string, SymmyIngressAdmission>;
+    readonly reconcileAfter: Map<string, number>;
+    running: boolean;
+  };
   /** `wake` is opened when a product is queued or a company's credentials are renewed. */
   readonly targeted: { running: boolean; readonly wake: Latch.Latch };
   /** When the newest targeted copy of each Catalog product began reading its figures (epoch ms). */
@@ -936,7 +940,7 @@ export const makeSymmyCopyProcess = (): Ref.Ref<CopyProcessState> =>
   Ref.makeUnsafe<CopyProcessState>({
     companies: new Map(),
     following: false,
-    full: { pending: null, running: false },
+    full: { pending: new Map(), reconcileAfter: new Map(), running: false },
     targeted: { running: false, wake: Latch.makeUnsafe() },
     targetedFiguresAt: new Map(),
   });
@@ -1390,12 +1394,13 @@ export const renewSymmyCopyCredentials = (admission: SymmyIngressAdmission): Eff
 const COOL_DOWN = '60 seconds';
 const drain: Effect.Effect<void> = Effect.gen(function* drainFullCopies() {
   const { full } = yield* copyProcessState;
-  const next = full.pending;
-  full.pending = null;
-  if (next === null) {
+  const pending = full.pending.entries().next();
+  if (pending.done === true) {
     full.running = false;
     return;
   }
+  const [key, next] = pending.value;
+  full.pending.delete(key);
   const fiber = yield* Effect.forkChild(copySymmyProductsToMerchandise(next));
   const result = yield* Fiber.await(fiber);
   yield* Exit.match(result, {
@@ -1424,14 +1429,35 @@ const drain: Effect.Effect<void> = Effect.gen(function* drainFullCopies() {
  */
 export const scheduleSymmyMerchandiseCopy = Effect.fn('SymmyMerchandiseCopy.scheduleFull')(function* scheduleFullCopy(
   admission: SymmyIngressAdmission,
+  key?: string,
 ) {
   const { full } = yield* copyProcessState;
-  full.pending = admission;
+  full.pending.set(key ?? 'read', admission);
   if (full.running) {
     return;
   }
   full.running = true;
   yield* Effect.forkDetach(drain);
+});
+
+/**
+ * A new Shell has neither the previous process's watch list nor its credentials. Reconcile from
+ * the owners on the first verified request, even if the connector only writes or polls. A later
+ * pass covers jobs still running during that first scan. Keep only the deadline between passes;
+ * neither an API key nor a route proof is persisted. Each copy proves its own calls afresh.
+ */
+export const reconcileSymmyShop = Effect.fn('SymmyMerchandiseCopy.reconcile')(function* reconcileShop(
+  admission: SymmyIngressAdmission,
+  principal: { readonly principalId: string; readonly tenantId: string },
+) {
+  const { full } = yield* copyProcessState;
+  const key = `${principal.tenantId}|${principal.principalId}`;
+  const now = yield* Clock.currentTimeMillis;
+  if (now < (full.reconcileAfter.get(key) ?? 0)) {
+    return;
+  }
+  full.reconcileAfter.set(key, now + 15 * 60_000);
+  yield* scheduleSymmyMerchandiseCopy(admission, key);
 });
 
 /**

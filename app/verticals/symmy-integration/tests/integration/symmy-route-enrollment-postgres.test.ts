@@ -611,6 +611,38 @@ const codesOf = <A, E, R>(attempt: Effect.Effect<A, E, R>) =>
   refusals(attempt).pipe(Effect.map((found) => found.map(({ code }) => code)));
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))((suite) => {
+  suite.effect('an additive stock dictionary preserves the product gate, not a stop or issuer change', () =>
+    Effect.gen(function* extendUnits() {
+      const { admin, request, run, tenantId } = yield* makeFixture();
+      const routeId = crypto.randomUUID();
+      yield* run({ request: request('productsBatch', { routeId }) });
+      const gate = admin`select active, epoch::text as epoch, revision from core.source_execution_gates
+        where tenant_id=${tenantId} and gate_id=${routeId}`.pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(GateSchema)),
+        Effect.map(([row]) => row),
+      );
+      yield* admin`update symmy_integration.job_routes set fixture_plan=fixture_plan ||
+        jsonb_build_object('inventoryBackendId','original','inventorySource',jsonb_build_object(
+          'unitRef',jsonb_build_object('resourceId','default'), 'policyRef',jsonb_build_object('tenantId',${tenantId}::text),
+          'issuer',jsonb_build_object('backendId','original')))
+        where tenant_id=${tenantId} and route_id=${routeId}`;
+      const before = yield* gate;
+      const extend = admin`update symmy_integration.job_routes set fixture_plan=jsonb_set(fixture_plan,
+        '{inventorySource,additionalUnits}', '[{"code":"m"}]'::jsonb)
+        where tenant_id=${tenantId} and route_id=${routeId}`;
+      yield* extend;
+      yield* extend;
+      expect(yield* gate).toEqual(before);
+      yield* admin`update symmy_integration.job_routes set fixture_plan=jsonb_set(jsonb_set(fixture_plan,
+        '{inventorySource,issuer,backendId}', '"another"'::jsonb), '{inventoryBackendId}', '"another"'::jsonb) where tenant_id=${tenantId} and route_id=${routeId}`;
+      const changed = yield* gate;
+      expect(changed.epoch).not.toBe(before.epoch);
+      yield* admin`update symmy_integration.job_routes set active=false where tenant_id=${tenantId} and route_id=${routeId}`;
+      const stopped = yield* gate;
+      expect(stopped.active).toBe(false);
+      expect(stopped.epoch).not.toBe(changed.epoch);
+    }),
+  );
   suite.effect(
     'enrolls, replays, replaces and deactivates a route at its change token, recording who did each and why',
     () =>

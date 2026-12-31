@@ -2161,6 +2161,8 @@ it.layer(provisionServices, { excludeTestServices: true })((suite) => {
           tenantId,
         };
         const fixturePlan = yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
+          inventoryBackendId: source.issuer.backendId,
+          inventorySource: source,
           items: [
             {
               effects: [
@@ -2223,6 +2225,20 @@ it.layer(provisionServices, { excludeTestServices: true })((suite) => {
         const parentClaim = yield* scoped((_admission, execution) =>
           execution.claim(job.jobId, parent.ref.effectId, parentToken),
         );
+        // A release between claim and settlement must not repin the running job or split its request key.
+        const units = [{ code: 'm', divisible: true, unitRef: { ...source.unitRef, resourceId: crypto.randomUUID() } }];
+        yield* admin.execute(sql`update symmy_integration.job_routes set fixture_plan=jsonb_set(fixture_plan,
+          '{inventorySource,additionalUnits}', ${JSON.stringify(units)}::jsonb) where route_id=${routeId}::uuid`);
+        const replay = yield* scoped((admission) =>
+          admission.admit({
+            fixtureId: 'provisioning-resolution',
+            idempotencyKey: 'provisioning-resolution',
+            routeKey: 'productsBatch',
+          }),
+        );
+        expect(replay).toMatchObject({ inserted: false, jobId: job.jobId });
+        const resumed = Option.getOrThrow(yield* scoped((_admission, execution) => execution.load(job.jobId)));
+        expect(resumed.plan).toEqual(job.plan);
         yield* scoped((_admission, execution) =>
           execution.settle(
             job.jobId,

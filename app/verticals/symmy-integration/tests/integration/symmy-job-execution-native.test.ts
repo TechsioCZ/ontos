@@ -31,7 +31,20 @@ import type { SymmyOwnerEffectRef } from '@app/shared-contracts/symmy';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { assert, expect, it } from 'effect-rstest';
-import { Clock, Context, DateTime, Deferred, Effect, Exit, Layer, Option, Redacted, Schema, Stream } from 'effect';
+import {
+  Clock,
+  Context,
+  DateTime,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Option,
+  Redacted,
+  Schema,
+  Stream,
+} from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { ChildProcess } from 'effect/process';
 import { Reactivity } from 'effect/reactivity';
@@ -328,6 +341,8 @@ const nativeExecutionScenario = Effect.gen(function* nativeExecution() {
   expect((yield* isolated.composition.observe()).pendingDurableWork).toHaveLength(1);
 
   const calls: { readonly mode: 'execute' | 'recover'; readonly ref: SymmyOwnerEffectRef }[] = [];
+  const ownerCommitted = yield* Deferred.make<string>();
+  let stopAfterCommit = false;
   let recoveryUnavailable = false;
   let loseBeforeCommit = false;
   // Faults affect only the internal fixture transport. The Action transaction has already committed
@@ -367,6 +382,10 @@ const nativeExecutionScenario = Effect.gen(function* nativeExecution() {
                   }),
               ),
             );
+          if (stopAfterCommit && effect.effectKey === 'lost-response') {
+            yield* Deferred.succeed(ownerCommitted, effect.ref.effectId);
+            return yield* Effect.never;
+          }
           return loseResponse && effect.effectKey === 'lost-response'
             ? {
                 effectId: effect.ref.effectId,
@@ -461,13 +480,13 @@ const nativeExecutionScenario = Effect.gen(function* nativeExecution() {
         const completed = yield* Deferred.make<OutboxCycleResult, OutboxCycleError>();
         cycleNumber += 1;
         const claimOwner = `symmy-native-${cycleNumber}`;
-        const now =
-          options?.now ??
-          DateTime.toDateUtc(
-            DateTime.makeUnsafe(
-              (yield* Clock.currentTimeMillis) + (options === undefined ? cycleNumber * 3_600_000 : 1000),
-            ),
-          );
+        // Advance from the same clock that stamps database leases, without sleeping between worker processes.
+        const offset = options === undefined ? cycleNumber * 3_600_000 : 1000;
+        const [tick] = yield* admin<{
+          readonly instant: Date;
+        }>`select clock_timestamp() + ${offset}::integer * interval '1 millisecond' as instant`;
+        assert.isDefined(tick);
+        const now = options?.now ?? tick.instant;
         const entry = defineOutboxWorkerEntry({
           claimOwnerPrefix: claimOwner,
           expectedDeployment: ultramodernApiMarker,
@@ -637,6 +656,32 @@ const nativeExecutionScenario = Effect.gen(function* nativeExecution() {
   }>`select count(*)::integer as count from symmy_integration.native_effect_receipts`;
   expect(afterReactivation?.count).toBe(6);
   expect((yield* isolated.composition.observe()).pendingDurableWork).toEqual([]);
+
+  // Stop the actual worker after the owner commits, before an answer or markIndeterminate.
+  const interrupted = yield* admit('native-execution-stop');
+  stopAfterCommit = true;
+  const stopped = yield* Effect.forkChild(deliver(false));
+  const committedId = yield* Deferred.await(ownerCommitted);
+  yield* Fiber.interrupt(stopped);
+  stopAfterCommit = false;
+  // deliver advances the scheduler clock; the effect lease uses PostgreSQL's clock instead.
+  yield* admin`update symmy_integration.job_effects set lease_until=clock_timestamp()-interval '1 second'
+    where job_id=${interrupted.jobId} and state='attempting'`;
+  const beforeRestart = calls.length;
+  // A sibling may have entered the adapter but not committed. Only an absent receipt admits another execution.
+  const receipts = yield* admin<{
+    readonly id: string;
+  }>`select effect_id::text as id from symmy_integration.native_effect_receipts`;
+  const committedIds = new Set(receipts.map(({ id }) => id));
+  expect(committedIds.has(committedId)).toBe(true);
+  expect(yield* deliver(false)).toMatchObject({ claimed: 1, succeeded: 1 });
+  expect(yield* poll(interrupted.jobId)).toMatchObject({ phase: 'completed_all' });
+  const resumed = calls.slice(beforeRestart);
+  expect(resumed.some(({ mode, ref }) => mode === 'recover' && ref.effectId === committedId)).toBe(true);
+  expect(resumed.some(({ mode, ref }) => mode === 'execute' && committedIds.has(ref.effectId))).toBe(false);
+  const [afterRestart] = yield* admin<{ readonly count: number }>`select count(*)::integer as count
+    from symmy_integration.native_effect_receipts`;
+  expect(afterRestart?.count).toBe(8);
 
   const notificationPin = { notificationRequested: true, policyId: 'native-callback', revision: 'v1' };
   const [callbackRoute] = yield* admin<{ readonly routeId: string }>`

@@ -1029,6 +1029,14 @@ const replaceDemoSourceRoute = (transaction: CoreTransaction, prepared: Prepared
     if (!route.active && !legacyStock) {
       return yield* fail('An inactive route not retired by the legacy stock migration is never reactivated');
     }
+    const configurationJson = yield* encodeRouteConfiguration(configuration);
+    const [{ extension }] = yield* transaction
+      .execute(
+        sql`select active and coalesce(symmy_integration.is_unit_extension(route_key, fixture_plan, ${configurationJson}::jsonb), false) as extension
+        from symmy_integration.job_routes where tenant_id=${tenantId}::uuid and route_id=${route.route_id}::uuid`,
+        'objects',
+      )
+      .pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Tuple([Schema.Struct({ extension: Schema.Boolean })]))));
     // Same outstanding-work fence as native enrollment; row locks stop concurrent admissions.
     const outstanding = yield* transaction.execute(
       sql`
@@ -1043,12 +1051,11 @@ const replaceDemoSourceRoute = (transaction: CoreTransaction, prepared: Prepared
       limit 1`,
       'objects',
     );
-    if (outstanding.length > 0) {
+    if (!extension && outstanding.length > 0) {
       return yield* fail(
-        'Source route replacement has outstanding jobs/admissions; resolve them through the owner first',
+        'Incompatible source route change with outstanding jobs/admissions: only adding stock units without changing issuer, scope or operations preserves execution authority',
       );
     }
-    const configurationJson = yield* encodeRouteConfiguration(configuration);
     const updated = yield* transaction
       .execute(
         sql`update symmy_integration.job_routes
@@ -1074,14 +1081,18 @@ const replaceDemoSourceRoute = (transaction: CoreTransaction, prepared: Prepared
     if (!changed.active || !isDeepStrictEqual(changed.fixture_plan, encoded)) {
       return yield* fail('The stored source route did not match its source-policy enrollment');
     }
+    const enrollmentReason =
+      route.route_key === 'productsBatch'
+        ? 'Stage-approved AKROS AXIS_FREE_UNTYPED Catalog readiness, class prices and Inventory source policy enrollment'
+        : 'Stage-approved AKROS stock and price-list source defaults';
     yield* transaction.execute(sql`insert into symmy_integration.route_enrollment_records
       (change, change_token, legal_entity_id, previous_change_token, previous_revision,
         reason, route_id, route_key, route_revision, stated_operator_ref, tenant_id)
       values ('replace', ${changed.change_token}, ${Option.getOrNull(route.legal_entity_id)}::uuid, ${route.change_token},
         ${route.route_revision}, ${
-          route.route_key === 'productsBatch'
-            ? 'Stage-approved AKROS AXIS_FREE_UNTYPED Catalog readiness, class prices and Inventory source policy enrollment'
-            : 'Stage-approved AKROS stock and price-list source defaults'
+          extension
+            ? 'Compatible AKROS stock unit extension; existing admissions retain pinned plans and execution epoch'
+            : enrollmentReason
         },
         ${route.route_id}::uuid, ${route.route_key}, ${route.route_revision},
         'ontos:stage:akros-symmy:source-policies:v1', ${tenantId}::uuid)`);
