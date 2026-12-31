@@ -1,5 +1,5 @@
 import { attestNativeOutboxClaim, prepareNativeOutboxClaimAdmission } from './worker-runtime-binding.ts';
-import { and, asc, desc, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 import type { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
 import type { SQL } from 'drizzle-orm';
 import { Context, DateTime, Effect, Layer, Option, Schema } from 'effect';
@@ -67,6 +67,9 @@ export interface OutboxClaim {
   readonly topic: string;
   readonly workerKey: string;
 }
+const LOST_CLAIM = 'Outbox Worker lease expired before completion';
+const LOST_CLAIM_LIMIT = 5;
+
 const OutboxFailureStatusSchema = Schema.Literals(['dead', 'pending']);
 export type OutboxFailureStatus = typeof OutboxFailureStatusSchema.Type;
 export interface OutboxRepositoryService {
@@ -485,11 +488,25 @@ export const makeOutboxRepository = (
               // A lost lease has no handler outcome. Keep each claim in the audit, but charge only
               // one retry slot until a handler actually settles it, even on the last allowed try.
               const reclaim = candidate.status === 'processing';
+              let crashLoop = false;
               if (reclaim) {
+                // Only inspect the bounded audit tail on expiry. Any settled attempt breaks the streak.
+                const prior = yield* transaction
+                  .select({ reason: outboxAttempts.errorMessage })
+                  .from(outboxAttempts)
+                  .where(
+                    and(
+                      eq(outboxAttempts.outboxDeliveryId, candidate.deliveryId),
+                      isNotNull(outboxAttempts.finishedAt),
+                    ),
+                  )
+                  .orderBy(desc(outboxAttempts.startedAt), desc(outboxAttempts.finishedAt))
+                  .limit(LOST_CLAIM_LIMIT - 1);
+                crashLoop = prior.length === LOST_CLAIM_LIMIT - 1 && prior.every(({ reason }) => reason === LOST_CLAIM);
                 const abandoned = yield* transaction
                   .update(outboxAttempts)
                   .set({
-                    errorMessage: 'Outbox Worker lease expired before completion',
+                    errorMessage: crashLoop ? 'Five consecutive lost claims; check outcome before redrive' : LOST_CLAIM,
                     finishedAt: now,
                   })
                   .where(
@@ -503,7 +520,7 @@ export const makeOutboxRepository = (
                 }
               }
               const attemptNumber = reclaim ? candidate.attemptsCount : candidate.attemptsCount + 1;
-              if (attemptNumber > registration.descriptor.retryPolicy.maxAttempts) {
+              if (crashLoop || attemptNumber > registration.descriptor.retryPolicy.maxAttempts) {
                 yield* transaction
                   .update(outboxDeliveries)
                   .set({

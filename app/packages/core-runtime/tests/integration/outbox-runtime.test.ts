@@ -1363,6 +1363,30 @@ it.layer(nativeServices, { excludeTestServices: true })('outbox runtime', (suite
       expect(attempts[2]?.errorMessage).toBeNull();
     }),
   );
+  suite.effect('quarantines five consecutive lost claims without spending five retries', () =>
+    Effect.gen(function* stopsCrashLoop() {
+      const { adminDatabase, database, tenantId } = yield* tenantFixture;
+      const { compositionRevision, now, registration, repository } = yield* matchedWorker(
+        adminDatabase,
+        database,
+        tenantId,
+        'consumer.fixture.crash-loop',
+        { maxAttempts: 1 },
+      );
+      const take = (n: number) =>
+        repository.claimNext([registration], `runtime-${String(n)}`, advanceDate(now, n * 1001), compositionRevision);
+      const first = Option.getOrThrow(yield* take(0));
+      for (const n of [1, 2, 3, 4]) {
+        expect(Option.getOrThrow(yield* take(n)).attemptNumber).toBe(1);
+      }
+      expect(Option.isNone(yield* take(5))).toBe(true);
+      const [row] = yield* database
+        .select()
+        .from(outboxDeliveries)
+        .where(eq(outboxDeliveries.outboxDeliveryId, first.deliveryId));
+      expect(row).toMatchObject({ attemptsCount: 1, claimedBy: null, status: 'dead' });
+    }),
+  );
   suite.effect('claims by due time, then tenant sequence, and an expired lease in its own place', () =>
     Effect.gen(function* claimsInOrder() {
       const { adminDatabase, database, tenantId } = yield* tenantFixture;
