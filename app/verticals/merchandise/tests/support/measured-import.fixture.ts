@@ -7,7 +7,7 @@ import { CORE_SEARCH_STAFF_NO_EPOCH, CoreSearchStaffWriters } from '@app/core-ru
 import { makeCoreSearchStaffWriters } from '@app/core-runtime/search/structured/persistence-write';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { eq, sql } from 'drizzle-orm';
-import { Clock, Effect, Predicate, Result, Schema } from 'effect';
+import { Clock, Context, Effect, Predicate, Result, Schema, Tracer } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import { sealSelectedWorkloadDecision } from '../../../../packages/core-runtime/src/access/enforcement/workload-admission.ts';
@@ -56,17 +56,40 @@ import { TEST_TAX_BOOK } from './tax-fixtures.ts';
 const MODULE = 'demo.merchandise';
 const registrations = projectOntosStaffSearchRegistrations(merchandiseManifest) ?? [];
 
-/** When one import passed each step (epoch ms). */
-interface Marks {
-  committed: number;
-  /** How often the work was done under the company row: once when the catalog moved under the plan, else never. */
-  directs: number;
-  locked: number;
-  planned: number;
-  planning: number;
-  queued: number;
-  rowAsked: number;
-}
+/** The steps of one import, in the order it passes them. */
+const STEPS = [
+  'placeAsked',
+  'placeTaken',
+  'turnAsked',
+  'planning',
+  'planned',
+  'rowAsked',
+  'locked',
+  'committed',
+  'placeLeft',
+] as const;
+type Step = (typeof STEPS)[number];
+const PassedStepsSchema = Schema.Record(Schema.Literals(STEPS), Schema.Int);
+/** When an import passed each step (epoch ms); a step it never passed is missing. */
+type Marks = Partial<Record<Step, number>>;
+
+const stamp = (marks: Marks, step: Step) =>
+  Clock.currentTimeMillis.pipe(
+    Effect.map((at) => Object.assign(marks, { [step]: at })),
+    Effect.asVoid,
+  );
+/** The marks of the import a fiber runs, for the places every import of the pool shares. */
+const CurrentMarks = Context.Reference<Marks>('@app/merchandise/tests/MeasuredImportMarks', {
+  defaultValue: () => ({}),
+});
+
+/** The time of every step. Dies on a step that is missing or out of order: its times mean nothing. */
+const passedInOrder = Effect.fnUntraced(function* passedInOrder(marks: Marks) {
+  const passed = yield* Schema.decodeUnknownEffect(PassedStepsSchema)(marks).pipe(Effect.orDie);
+  return STEPS.every((step, index) => passed[step] >= passed[STEPS[index - 1] ?? step])
+    ? passed
+    : yield* Effect.die(new Error('An import passed its steps out of order', { cause: passed }));
+});
 
 /**
  * The catalog import Action of one company on the production runtime, import queue and module state gate, against the
@@ -76,9 +99,19 @@ export const measuredImports = Effect.fnUntraced(function* measuredImports() {
   const crypto = yield* SecureRandom.SecureRandom;
   const connections = yield* loadDatabaseConnectionPair();
   const adminClient = yield* makeTestPgClient(connections.admin.connectionString);
-  // One pool has one set of places for imports, as in a deployment.
+  // One pool has one set of places for imports, as in a deployment. An import waits here before its transaction.
+  const places = openBulkImportPlaces();
   const runtimeClient = Object.assign(yield* makeTestPgClient(connections.runtime.connectionString), {
-    bulkImportPlaces: openBulkImportPlaces(),
+    bulkImportPlaces: {
+      take: Effect.fnUntraced(function* takeMeasured(tenant: string) {
+        const marks = yield* CurrentMarks;
+        yield* stamp(marks, 'placeAsked');
+        yield* places.take(tenant);
+        yield* stamp(marks, 'placeTaken');
+        // Runs right before the place is given back.
+        yield* Effect.addFinalizer(() => stamp(marks, 'placeLeft'));
+      }),
+    },
   });
   const admin = yield* makeTestDatabaseFromClient(adminClient, coreRelations);
   const executor = yield* makeTestDatabaseFromClient(runtimeClient, coreRelations);
@@ -172,17 +205,37 @@ export const measuredImports = Effect.fnUntraced(function* measuredImports() {
     .where(whereScope(catalogHeads, store));
   const stateGate = makeModuleStateGate(makeTenantModuleStateService({ executor }));
 
-  /** Runs one import; `movesPlan` commits a write of the catalog between its plan and the company row. */
+  /**
+   * Runs one import. `movesPlan` commits a write of the catalog between its plan and the company row. `whileHeld` runs
+   * once the import has the row, with the id of its database session: that import is stopped there and is not measured.
+   */
   const run = Effect.fn('MeasuredImports.run')(function* run(
     command: (typeof ImportSourceCatalogPayloadSchema.Encoded)['command'],
-    { idempotencyKey, movesPlan = false }: { readonly idempotencyKey?: string; readonly movesPlan?: boolean } = {},
+    {
+      idempotencyKey,
+      movesPlan = false,
+      whileHeld,
+    }: {
+      readonly idempotencyKey?: string;
+      readonly movesPlan?: boolean;
+      readonly whileHeld?: (importPid: number) => Effect.Effect<void>;
+    } = {},
   ) {
-    const marks: Marks = { committed: 0, directs: 0, locked: 0, planned: 0, planning: 0, queued: 0, rowAsked: 0 };
-    const mark = (step: Exclude<keyof Marks, 'directs'>) =>
-      Clock.currentTimeMillis.pipe(
-        Effect.map((at) => Object.assign(marks, { [step]: at })),
-        Effect.asVoid,
-      );
+    const marks: Marks = {};
+    const mark = (step: Step) => stamp(marks, step);
+    /** How often the import had a plan to confirm under the row, and worked out its change before and under the row. */
+    const work = { plansConfirmed: 0, workedOutBeforeRow: 0, workedOutUnderRow: 0 };
+    const tracer = Tracer.make({
+      span: (options) => {
+        if (options.name === 'MerchandiseStore.lockUnchangedHead') {
+          work.plansConfirmed += 1;
+        }
+        if (options.name === 'Merchandise.evolveImport') {
+          work[marks.locked === undefined ? 'workedOutBeforeRow' : 'workedOutUnderRow'] += 1;
+        }
+        return Tracer.nativeTracer.span(options);
+      },
+    });
     const clock = yield* Clock.Clock;
     const afterPlan = mark('planned').pipe(Effect.andThen(movesPlan ? moveCatalog.pipe(Effect.orDie) : Effect.void));
     // The registered Action as it is, with a mark at each step of its preparation.
@@ -197,16 +250,10 @@ export const measuredImports = Effect.fnUntraced(function* measuredImports() {
           if (beforeTenantLock === undefined) {
             return yield* Effect.die('An import plans before the company row');
           }
-          return Object.assign(
-            (...input: Parameters<typeof factory>) => {
-              marks.directs += 1;
-              return factory(...input);
-            },
-            {
-              beforeTenantLock: (...input: Parameters<typeof beforeTenantLock>) =>
-                mark('planning').pipe(Effect.andThen(beforeTenantLock(...input)), Effect.tap(afterPlan)),
-            },
-          );
+          return Object.assign((...input: Parameters<typeof factory>) => factory(...input), {
+            beforeTenantLock: (...input: Parameters<typeof beforeTenantLock>) =>
+              mark('planning').pipe(Effect.andThen(beforeTenantLock(...input)), Effect.tap(afterPlan)),
+          });
         }),
       },
     );
@@ -225,6 +272,12 @@ export const measuredImports = Effect.fnUntraced(function* measuredImports() {
         yield* mark('locked');
         yield* runtimeClient.afterCommit(mark('committed'));
         yield* stateGate.recheckWrite(...input);
+        if (whileHeld !== undefined) {
+          const [session] = yield* transaction
+            .execute<{ readonly pid: number }>(sql`select pg_backend_pid() as pid`, 'objects')
+            .pipe(Effect.orDie);
+          yield* whileHeld(session?.pid ?? 0);
+        }
       }),
     };
     const answer = yield* makeActionRuntime(
@@ -242,7 +295,7 @@ export const measuredImports = Effect.fnUntraced(function* measuredImports() {
         moduleStateGate,
         onStage: (stage) => {
           if (stage === 'invocation_locked') {
-            marks.queued = clock.currentTimeMillisUnsafe();
+            marks.turnAsked = clock.currentTimeMillisUnsafe();
           }
         },
         ownerRegistration: makeTestOperationOwner({ actions: [registration], moduleId: MODULE }).ownerRegistration,
@@ -262,6 +315,8 @@ export const measuredImports = Effect.fnUntraced(function* measuredImports() {
       .pipe(
         Effect.provideService(CoreSearchStaffWriters, staffWriters),
         Effect.provideService(TaxRateSource, { read: () => Effect.succeed(TEST_TAX_BOOK) }),
+        Effect.provideService(CurrentMarks, marks),
+        Effect.withTracer(tracer),
         Effect.result,
       );
     return {
@@ -278,21 +333,32 @@ export const measuredImports = Effect.fnUntraced(function* measuredImports() {
                 ].map(({ outcome }) => outcome),
               },
       }),
-      directs: marks.directs,
-      holdMs: marks.committed - marks.locked,
-      planMs: marks.planned - marks.planning,
-      queueWaitMs: marks.planning - marks.queued,
-      rowWaitMs: marks.locked - marks.rowAsked,
+      marks,
+      work,
     };
   });
-  /** A company whose catalog and VAT rates stand, so that every import plans; the last one proves it. */
-  const warm = Effect.fn('MeasuredImports.warm')(function* warm(
-    commands: readonly Parameters<typeof run>[0][],
-    probe: Parameters<typeof run>[0],
-  ) {
-    yield* Effect.forEach(commands, (command) => run(command), { concurrency: 1, discard: true });
-    // Its plan is refused only when there is one.
-    return (yield* run(probe, { movesPlan: true })).directs === 1;
+  /** Runs one import that must commit: how long it waited at each place, planned and held the company row. */
+  const measure = Effect.fn('MeasuredImports.measure')(function* measure(...input: Parameters<typeof run>) {
+    const { answer, marks, work } = yield* run(...input);
+    if ('failure' in answer) {
+      return yield* Effect.die(new Error(`A measured import failed: ${answer.failure}`));
+    }
+    const at = yield* passedInOrder(marks);
+    return {
+      /** For its turn inside the transaction, where imports of another pool or process wait. */
+      advisoryWaitMs: at.planning - at.turnAsked,
+      at,
+      holdMs: at.committed - at.locked,
+      outcomes: answer.outcomes,
+      /** For the company's place in this pool, before the transaction. */
+      placeWaitMs: at.placeTaken - at.placeAsked,
+      planMs: at.planned - at.planning,
+      rowWaitMs: at.locked - at.rowAsked,
+      work,
+    };
   });
-  return { admin, run, store, warm };
+  /** Imports the first products of the company, so that its catalog and VAT rates stand and later imports can plan. */
+  const warm = (commands: readonly Parameters<typeof run>[0][]) =>
+    Effect.forEach(commands, (command) => run(command), { concurrency: 1, discard: true });
+  return { admin, measure, run, store, warm };
 });
