@@ -1464,6 +1464,30 @@ it.effect(
 );
 
 it.effect(
+  'starts the catch-up again with the next request when the owner stayed busy after the restart',
+  () => {
+    const owners = ownersOf(ownedProducts(1), 20);
+    let busy = true;
+    owners.hooks.refusesRead = (name) => busy && name === 'symmy-copy-recovery';
+    owners.hooks.recovery = () => ({
+      items: [{ codes: ['P-0000'], id: JOB, index: 0, route: 'productsBatch', settledAt: at }],
+    });
+    return shellProcess(owners, () =>
+      Effect.gen(function* busyAfterRestart() {
+        yield* recoverSymmyCopies(owners.admission);
+        yield* advance(60_000).pipe(Effect.repeat({ times: 10 }));
+        expect(owners.writes).toEqual([]);
+        busy = false;
+        yield* recoverSymmyCopies(owners.admission);
+        yield* seconds(10);
+        expect(codesOf(owners.writes)).toEqual(['P-0000']);
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);
+
+it.effect(
   'still copies the products of a job that waited 25 hours in the queue, and gives up aloud after 26',
   () => {
     const owners = ownersOf(ownedProducts(2), 8);

@@ -1752,6 +1752,9 @@ export const recoverSymmyCopies = (admission: SymmyIngressAdmission): Effect.Eff
       company,
       { admission, context: yield* Effect.context() },
       process.startedAt ?? (yield* Clock.currentTimeMillis),
+    ).pipe(
+      // The next verified request starts it again: an owner that is busy after a restart must not end the catch-up.
+      Effect.onError(() => Effect.sync(() => process.recovered.delete(company.key))),
     );
   }).pipe(Effect.onExit(logCopyExit('interrupted copies not recovered')), Effect.forkDetach, Effect.asVoid);
 
