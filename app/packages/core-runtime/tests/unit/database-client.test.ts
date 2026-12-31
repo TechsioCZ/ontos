@@ -23,7 +23,7 @@ import { expect, it } from 'effect-rstest';
 import { bulkImportPlacesOf } from '../../src/db/bulk-import-places.ts';
 import { guardedPgClientLayer, makeCoreDatabase } from '../../src/db/client.ts';
 import { DatabasePoolRegistryLive, DatabasePools, openDatabaseClient } from '../../src/db/database-client.ts';
-import { DATABASE_POOLS, PRIVATE_LOGIN_CONNECTIONS, configureDatabasePool } from '../../src/db/pool-configuration.ts';
+import { DATABASE_POOLS, configureDatabasePool, privateLoginConnections } from '../../src/db/pool-configuration.ts';
 import type { DatabasePoolSettings } from '../../src/db/pool-configuration.ts';
 import {
   IoInsideDatabaseTransaction,
@@ -464,8 +464,9 @@ it.effect('gives any login but the shared runtime one a small pool of its own, w
   Effect.gen(function* privateLogin() {
     expect(yield* sizeOf('ontos_runtime', DATABASE_POOLS.ownerRequest)).toBe(20);
     // One size for every named pool of the login, so they still share one native pool.
-    expect(yield* sizeOf('party_registry_runtime', DATABASE_POOLS.ownerRequest)).toBe(PRIVATE_LOGIN_CONNECTIONS);
-    expect(yield* sizeOf('party_registry_runtime', DATABASE_POOLS.assertionRedemption)).toBe(PRIVATE_LOGIN_CONNECTIONS);
+    expect(yield* sizeOf('party_registry_runtime', DATABASE_POOLS.ownerRequest)).toBe(5);
+    expect(yield* sizeOf('party_registry_runtime', DATABASE_POOLS.assertionRedemption)).toBe(5);
+    expect([20, 10, 6, 3, 1].map(privateLoginConnections)).toEqual([5, 5, 3, 3, 1]);
   }).pipe(sharedPoolsWith({ ONTOS_DATABASE_POOL_MAX_CONNECTIONS: '20' })),
 );
 

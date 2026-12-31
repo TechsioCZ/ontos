@@ -9,6 +9,8 @@ import os from 'node:os';
 import { Effect, FileSystem, Option } from 'effect';
 
 import { BULK_IMPORT_CONNECTIONS } from '../../packages/core-runtime/src/db/bulk-import-places.ts';
+import { DATABASE_POOLS, privateLoginConnections } from '../../packages/core-runtime/src/db/pool-configuration.ts';
+import type { DatabaseConnectionTopology } from '../../packages/core-runtime/src/db/pool-configuration.ts';
 
 import { SHELL_ID } from './hosted-units.mts';
 import type { HostedUnit } from './hosted-units.mts';
@@ -181,15 +183,15 @@ export const unitProcessPlan = (
 
 /**
  * The connections one process may hold under the shared runtime login; every other login has its own small pool
- * (`PRIVATE_LOGIN_CONNECTIONS`). STABLE's PostgreSQL has 4 GiB, for which Zerops documents 200 connections, and two
- * releases overlap at every deployment: `zerops-http-processes.test.mts` counts both beside SpiceDB and the operators.
+ * (`privateLoginConnections`). Two releases overlap at every deployment, and both must fit the server
+ * (`overlappingReleases`).
  *
  * - The import's copy: at most `BULK_IMPORT_CONNECTIONS` import writes hold a connection of a pool, and each may need
  *   one for a read in another unit of its process and one for a call of its own. Pages of staff share the rest.
- * - Storefront search held at most 4 at once in 25 hours of STABLE (2026-12-31), the Outbox Worker 12, the Shell all of
- *   its 20.
+ * - Storefront search, half the cap, held at most 4 at once in 25 hours of STABLE (2026-12-31), the Outbox Worker 12,
+ *   the Shell all of its 20.
  */
-const POOL_CAPS = { importCopy: 3 * BULK_IMPORT_CONNECTIONS, outbox: 12, search: 10 };
+const POOL_CAPS = { importCopy: 3 * BULK_IMPORT_CONNECTIONS, outbox: 12 };
 
 /** The pool cap of a process, from the container's cap; never above it, never below one connection. */
 export const processPoolCap = (
@@ -197,18 +199,60 @@ export const processPoolCap = (
   process: Pick<UnitProcess, 'replica' | 'role'> | 'outbox',
   ownerProcesses: number,
 ): number => {
-  const share = Math.max(1, Math.floor(containerCap / ownerProcesses));
+  const half = Math.max(1, Math.floor(containerCap / 2));
   if (process === 'outbox') {
     return Math.min(containerCap, POOL_CAPS.outbox);
   }
   if (process.role === 'search') {
-    return Math.min(containerCap, POOL_CAPS.search);
+    return half;
   }
-  if (process.role === 'shell') {
+  if (process.role === 'shell' || ownerProcesses === 1) {
     return containerCap;
   }
-  return ownerProcesses > 1 && process.replica === IMPORT_COPY ? Math.min(share, POOL_CAPS.importCopy) : share;
+  return process.replica === IMPORT_COPY ? Math.min(half, POOL_CAPS.importCopy) : half;
 };
+
+/** The units with a login of their own beside the shared runtime one: the Shell's gateway issuer and two owners. */
+const PRIVATE_LOGIN_UNITS: ReadonlySet<string> = new Set([SHELL_ID, 'assortment', 'party-registry']);
+/** SpiceDB's datastore pools, 8 to read and 4 to write (scripts/run-zerops-spicedb.sh). */
+const SPICEDB_CONNECTIONS = 12;
+
+const poolOf = (name: string, maxConnections: number) => ({ ...DATABASE_POOLS.ownerRequest, maxConnections, name });
+
+/** One process of both releases: its runtime pool, and one for each login of its own. */
+const inBothReleases = (name: string, cap: number, privateLogins: number) => ({
+  containers: 2,
+  name,
+  pools: [
+    poolOf('runtime', cap),
+    ...Array.from({ length: privateLogins }, () => poolOf('private', privateLoginConnections(cap))),
+  ],
+});
+
+/** What the serving release, the one that replaces it and SpiceDB may open at once, from this release's own caps. */
+export const overlappingReleases = (
+  plan: readonly UnitProcess[],
+  containerCap: number,
+  ownerProcesses: number,
+  reservedConnections: number,
+): DatabaseConnectionTopology => ({
+  auxiliaryConnections: SPICEDB_CONNECTIONS,
+  hosts: [
+    ...plan.map((hosted) =>
+      inBothReleases(
+        `${hosted.role}-${String(hosted.replica)}`,
+        processPoolCap(containerCap, hosted, ownerProcesses),
+        hosted.units.filter(({ id }) => PRIVATE_LOGIN_UNITS.has(id)).length,
+      ),
+    ),
+    // With the login of the Party worker.
+    inBothReleases('outbox', processPoolCap(containerCap, 'outbox', ownerProcesses), 1),
+    // Each release's host, and one command it runs.
+    { containers: 2, name: 'host', pools: [DATABASE_POOLS.operator, DATABASE_POOLS.operator] },
+  ],
+  name: 'two overlapping releases',
+  reservedConnections,
+});
 
 /** The cores this container may use: its CPU affinity, bounded by its cgroup quota when it has one. */
 export const readContainerCores = Effect.gen(function* readContainerCores() {

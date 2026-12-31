@@ -373,3 +373,34 @@ it.live('defines sixteen Prices at once, and orders sixteen amounts of one key b
     }),
   ),
 );
+
+it.live("reads a Price the import's copy of Pricing wrote at once from the shop's copy", () =>
+  Effect.scoped(
+    Effect.gen(function* priceAcrossCopies() {
+      const { runtime: imports } = yield* withTenant;
+      // The other copy is another process: a pool of its own, which has read the Price before it changes.
+      const shop = yield* makeTestDatabaseFromClient((yield* testDatabaseClients).runtime, coreRelations);
+      const created = yield* define(imports, { call: 1, variant: 1 });
+      expect(created.value.outcome).toBe('CREATED');
+      const { priceRef } = command({ call: 1, variant: 1 });
+      const read = measured(shop, importTables, (transaction) =>
+        pricePersistenceForScope(transaction, scope).pipe(Effect.flatMap((prices) => prices.readCurrent(priceRef))),
+      ).pipe(
+        Effect.map(({ value }) =>
+          value.outcome === 'PRICE_DEFINITION_CURRENT'
+            ? Number(value.definition.revision.monetaryAmount.amount)
+            : value.outcome,
+        ),
+      );
+      expect(yield* read).toBe(10.5);
+      const changed = yield* define(imports, {
+        amount: '12.500000000',
+        call: 2,
+        effectiveFrom: '2026-06-01T00:00:00.000Z',
+        variant: 1,
+      });
+      expect(changed.value.outcome).toBe('CREATED');
+      expect(yield* read).toBe(12.5);
+    }),
+  ),
+);

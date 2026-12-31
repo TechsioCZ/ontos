@@ -33,6 +33,12 @@ test('stable disables demo fixture bootstraps and admits its own N1 origin witho
   assert.equal(app.run.envVariables.ULTRAMODERN_DEPLOYMENT_ENVIRONMENT, 'stage');
   assert.equal(app.build.envVariables.ONTOS_INTERNAL_SYMMY_INGRESS, '1');
 });
+test("DEV's smaller database gets a lower connection cap than the canonical one", () => {
+  const capOf = (config) =>
+    setupsOf(materializeStableZerops(canonicalText, config).combined).app.run.envVariables.ONTOS_DATABASE_POOL_MAX_CONNECTIONS;
+  assert.equal(capOf(example()), canonical.app.run.envVariables.ONTOS_DATABASE_POOL_MAX_CONNECTIONS);
+  assert.equal(capOf({ ...example(), projectId: 'TMULOfPyTFWAKabzFcvANQ' }), '6');
+});
 const withCanonical = (change) => {
   const document = parse(canonicalText);
   change(Object.fromEntries(document.zerops.map((setup) => [setup.setup, setup])), document);

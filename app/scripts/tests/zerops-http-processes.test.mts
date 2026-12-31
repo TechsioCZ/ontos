@@ -3,7 +3,7 @@ import { ConfigProvider, Effect, FileSystem, Option } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { BULK_IMPORT_WORKLOADS } from '../../packages/core-runtime/src/actions/bulk-import-queue.ts';
-import { DATABASE_POOLS, PRIVATE_LOGIN_CONNECTIONS } from '../../packages/core-runtime/src/db/pool-configuration.ts';
+import { requiredDatabaseConnections } from '../../packages/core-runtime/src/db/pool-configuration.ts';
 import { runsBackgroundWork } from '../../packages/core-runtime/src/runtime/background-work.ts';
 import { assortmentRegisteredWorkloadCalls } from '../../verticals/assortment/src/registered-workload-calls.ts';
 import { availabilityRegisteredWorkloadCalls } from '../../verticals/availability/src/registered-workload-calls.ts';
@@ -26,6 +26,7 @@ import {
   ownerPortsOf,
   processPort,
   parseCgroupCpuMax,
+  overlappingReleases,
   processPoolCap,
 } from '../zerops/http-processes.mts';
 import { loopbackPortOf, outboxCallRoute, routingUnitCalls, unitCallRoute } from '../zerops/unit-call-routing.mts';
@@ -392,31 +393,28 @@ it('gives a process no more connections than its work needs, and at least one', 
   expect(capsOf(1, 2)).toEqual([1, 1, 1, 1, 1]);
 });
 
-/** The logins beside the shared runtime one, by what opens a pool of theirs in its process. */
-const PRIVATE_LOGINS: ReadonlySet<string> = new Set(['assortment', 'party-registry', 'shell-super-app']);
+/** The container's connection cap a file sets. */
+const capIn = (text: string) =>
+  Number(/ONTOS_DATABASE_POOL_MAX_CONNECTIONS(?::| =) '(?<cap>\d+)'/u.exec(text)?.groups?.['cap']);
 
 it.layer(NodeServices.layer)((suite) => {
-  suite.effect('two overlapping releases fit into the connections of the database STABLE has', () =>
+  suite.effect('two overlapping releases fit into the connections STABLE and DEV have', () =>
     Effect.gen(function* releasesFit() {
       const units = yield* readHostedUnits;
       const fs = yield* FileSystem.FileSystem;
-      const zerops = yield* fs.readFileString(`${workspaceRoot}/zerops.yaml`);
-      const cap = Number(/ONTOS_DATABASE_POOL_MAX_CONNECTIONS: '(?<cap>\d+)'/u.exec(zerops)?.groups?.['cap']);
-      for (const cores of [1, 4]) {
+      const stable = capIn(yield* fs.readFileString(`${workspaceRoot}/zerops.yaml`));
+      const dev = capIn(yield* fs.readFileString(`${workspaceRoot}/../ops/zerops-stable/materialize.mjs`));
+      const opened = (cap: number, cores: number) => {
         const counts = httpProcessesFor(cores);
-        const hosted = unitProcessPlan(units, counts).map((process) => {
-          const logins = process.units.filter(({ id }) => PRIVATE_LOGINS.has(id)).length;
-          return processPoolCap(cap, process, counts.owners) + logins * PRIVATE_LOGIN_CONNECTIONS;
-        });
-        // The Outbox Worker beside them, with the login of the Party worker.
-        const outbox = processPoolCap(cap, 'outbox', counts.owners) + PRIVATE_LOGIN_CONNECTIONS;
-        const release = hosted.reduce((total, connections) => total + connections, outbox);
-        // Each release's host reads the authority on an operator pool while one of its commands runs on another.
-        const operators = 2 * DATABASE_POOLS.operator.maxConnections;
-        const spiceDb = 30;
-        const superuserReserved = 3;
-        expect(2 * (release + operators) + spiceDb + superuserReserved).toBeLessThanOrEqual(200);
-      }
+        return requiredDatabaseConnections(overlappingReleases(unitProcessPlan(units, counts), cap, counts.owners, 3));
+      };
+      // 19 of STABLE's 200 stay free for backups, monitoring and an operator.
+      expect(opened(stable, 4)).toBe(181);
+      expect(opened(stable, 1)).toBeLessThanOrEqual(200);
+      expect(opened(dev, 4)).toBeLessThanOrEqual(100);
+      expect(yield* fs.readFileString(`${workspaceRoot}/scripts/run-zerops-spicedb.sh`)).toMatch(
+        /read-max-open=8 [^]*write-max-open=4 /u,
+      );
     }),
   );
 });

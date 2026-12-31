@@ -238,7 +238,7 @@ const REJECTED_URL_PARAMETERS = [
  * pool: `ONTOS_DATABASE_POOL_MAX_CONNECTIONS` caps its connections and `ONTOS_DATABASE_POOL_IDLE_TIMEOUT_MILLIS`
  * closes idle ones soon. `ONTOS_DATABASE_POOL_SHARED=true` lets every owner in the process draw from one pool per
  * configuration (`openDatabaseClient`), so a process holds at most the cap under the shared runtime role and
- * `PRIVATE_LOGIN_CONNECTIONS` under any other, however many owners it serves, keeping two overlapping releases inside
+ * `privateLoginConnections` under any other, however many owners it serves, keeping two overlapping releases inside
  * the server's connection slots.
  *
  * `ONTOS_DATABASE_POOL_MIN_CONNECTIONS` (default 0) keeps that many connections of the process-shared runtime-role
@@ -254,11 +254,13 @@ const DatabasePoolBudgetConfig = Config.all({
 });
 
 /**
- * The size of a process-shared pool of any login but the shared runtime one. Such a login serves one owner or one task of
- * a process, never the process's whole traffic: in 25 hours of STABLE (2026-12-31) the gateway issuer held at most 2
- * connections, Assortment 1 and Party Registry 5 for a moment. Party Registry has two copies there, each with a pool.
+ * The size of a process-shared pool of any login but the shared runtime one, from the process budget: half of it, 3 to 5.
+ * Such a login serves one owner or one task of a process, never the process's whole traffic. In 25 hours of STABLE
+ * (2026-12-31) the gateway issuer held at most 2 connections, Assortment 1, and Party Registry 5 for imports, staff and
+ * registering customers together. Two bulk imports may hold a connection each while they read through a third.
  */
-export const PRIVATE_LOGIN_CONNECTIONS = 4;
+export const privateLoginConnections = (processBudget: number): number =>
+  Math.min(processBudget, Math.max(3, Math.min(5, Math.ceil(processBudget / 2))));
 
 /** The native pool settings, and whether owners in this process share the pool these settings describe. */
 export interface DatabasePoolConfiguration extends Pick<
@@ -340,7 +342,7 @@ export const configureDatabasePool = Effect.fn('PoolConfiguration.configureDatab
     // client of one login and deadline policy in the process meets in one native pool, whatever named pool it asked for.
     const sharedRuntimeLogin = decodeURIComponent(url.username) === SHARED_RUNTIME_IDENTITY.role;
     const processBudget = budget.maxConnections.pipe(
-      Option.map((limit) => (sharedRuntimeLogin ? limit : Math.min(limit, PRIVATE_LOGIN_CONNECTIONS))),
+      Option.map((limit) => (sharedRuntimeLogin ? limit : privateLoginConnections(limit))),
     );
     const maxConnections = budget.processShared
       ? Option.getOrElse(processBudget, () => pool.maxConnections)

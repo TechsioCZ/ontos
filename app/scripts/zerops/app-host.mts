@@ -1,5 +1,10 @@
 #!/usr/bin/env node
-import { CoreDatabasePool, DATABASE_POOLS } from '../../packages/core-runtime/src/db/pool-configuration.ts';
+import {
+  CoreDatabasePool,
+  DATABASE_POOLS,
+  verifyDatabaseConnectionCapacity,
+} from '../../packages/core-runtime/src/db/pool-configuration.ts';
+import type { DatabaseConnectionTopology } from '../../packages/core-runtime/src/db/pool-configuration.ts';
 import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../../database/identity-enrollment.ts';
 import { findPostgresFailure } from '../../packages/core-runtime/src/database/postgres-failure.ts';
 import { DatabaseIdentityEnrollmentContext } from '../../packages/core-runtime/src/db/database-identities.ts';
@@ -29,6 +34,7 @@ import {
   processPort,
   readContainerCores,
   servedCopy,
+  overlappingReleases,
   processPoolCap,
   unitProcessPlan,
 } from './http-processes.mts';
@@ -254,6 +260,7 @@ const CUSTOMER_DISCOVERY_REASONS: ReadonlyMap<string, string> = new Map([
 
 const CUSTOMER_DISCOVERY_FAILED = 'Unable to resolve the existing AKROS customer source writers';
 const OUTBOX_INVENTORY_FAILED = 'Unable to read the dead Outbox inventory before migrations';
+const CONNECTIONS_UNREADABLE = "Unable to read the database's connection limit before migrations";
 const RELEASE_ACCESS_REFUSED = 'release access verification refused this release';
 const HOST_SUPERSEDED = 'this host was superseded and never writes the authority again';
 
@@ -282,6 +289,7 @@ const PUBLICATION_RETRY_WINDOW = Duration.minutes(9);
 const SAFE_HOST_STOP_REASONS: ReadonlySet<string> = new Set([
   ...CUSTOMER_DISCOVERY_REASONS.values(),
   OUTBOX_INVENTORY_FAILED,
+  CONNECTIONS_UNREADABLE,
   CUSTOMER_DISCOVERY_FAILED,
   'ONTOS_OWNER_SECRETS_JSON must be an owner record of string secrets',
   'Unable to verify the Core bootstrap catalog before owner migrations',
@@ -2511,6 +2519,43 @@ export const demoFixtureCustomerSource = Effect.fn(function* demoFixtureCustomer
   return { demoFixturesEnabled: enabled, environment: enabled ? (yield* discoverCustomers).environment : {} };
 });
 
+const ConnectionLimitsSchema = Schema.Tuple([Schema.Struct({ configured: Schema.Int, reserved: Schema.Int })]);
+
+/**
+ * Refuses a release beside which the serving one would not fit into the database's connections, before anything is
+ * written. A restarted container opened its connections before and may be the one that serves: it only says so.
+ */
+export const connectionCapacityGate = Effect.fn('AppHost.connectionCapacityGate')(function* connectionCapacityGate<
+  Failure,
+  Requirements,
+>(
+  settings: Effect.Effect<readonly object[], Failure, Requirements>,
+  topologyWith: (reserved: number) => DatabaseConnectionTopology,
+  restarted: boolean,
+) {
+  const [{ configured, reserved }] = yield* settings.pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(ConnectionLimitsSchema)),
+    Effect.mapError(() => failure(CONNECTIONS_UNREADABLE)),
+  );
+  yield* verifyDatabaseConnectionCapacity(topologyWith(reserved), configured).pipe(
+    Effect.tap(({ required }) =>
+      Console.log(
+        `[app-host] database connections: two overlapping releases may open ${String(required)} of ${String(configured)}, ${String(configured - required)} stay free`,
+      ),
+    ),
+    Effect.catchTag('DatabaseConnectionCapacityError', ({ reason }) =>
+      restarted
+        ? Console.error(`[app-host] WARN ${reason}`)
+        : Effect.fail(
+            new AppHostBootRefused({
+              detail: `${reason}. Lower ONTOS_DATABASE_POOL_MAX_CONNECTIONS or raise the limit of the database`,
+              reason: 'the database has too few connections for two overlapping releases',
+            }),
+          ),
+    ),
+  );
+});
+
 export const runAppHost = Effect.fn(function* hostProgram<R>(
   discoverCustomers: Effect.Effect<Effect.Success<typeof readSymmyDemoCustomerEnvironment>, AppHostError, R>,
 ) {
@@ -2955,6 +3000,23 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
   });
 
   const startup = Effect.gen(function* startupSequence() {
+    yield* connectionCapacityGate(
+      database.executor.execute(
+        sql`select current_setting('max_connections')::int as "configured",
+                   current_setting('superuser_reserved_connections')::int
+                     + coalesce(current_setting('reserved_connections', true), '0')::int as "reserved"`,
+        'objects',
+      ),
+      (reserved) =>
+        overlappingReleases(
+          plan,
+          // Without a cap of the container a shared pool is as large as the largest pool that asks for it.
+          Option.getOrElse(containerPoolCap, () => DATABASE_POOLS.shellRuntime.maxConnections),
+          httpProcesses.owners,
+          reserved,
+        ),
+      Option.exists(boot, ({ restart }) => restart),
+    ).pipe(timedBootStage('host.connection-capacity'), untilBootAccepted);
     // Inspect all Tenants and workers before DDL or any authority fence. Failure leaves the old release admitted.
     const coreSchemaExists = Effect.gen(function* inspectCoreBootstrap() {
       const rows = yield* database.executor.execute<{ exists: boolean }>(

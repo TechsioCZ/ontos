@@ -782,6 +782,44 @@ it.layer(nativeServices, { excludeTestServices: true })('bulk import queue', (su
   );
 
   suite.effect(
+    "a takeover moves the import from its copy of an owner to the next release's, and the shop's copy writes on",
+    () =>
+      Effect.gen(function* copiesTakeOver() {
+        const { admit, awaitWaiting, deliveryOf, letLeasePass, start, started, work, writesOf } = yield* jobFixture;
+        // Two processes of the old release serve one owner: the import's copy, and the shop's.
+        const [imports, shop, nextImports] = [0, 1, 2] as const;
+        const customer = (label: string) => start(ORDER, label, undefined, { process: shop });
+        yield* admit('import');
+        const running = yield* work('import', imports);
+        yield* running.reached;
+        const before = yield* customer('before');
+        yield* awaitWaiting(1);
+
+        yield* running.stop;
+        yield* before.reached;
+        yield* before.release;
+        expect(Exit.isSuccess(yield* before.done)).toBe(true);
+        expect(yield* deliveryOf('import')).toMatchObject({ attemptsCount: 0, claimedBy: null, status: 'pending' });
+
+        yield* letLeasePass('import');
+        const continued = yield* work('import', nextImports);
+        yield* continued.reached;
+        // The old release still answers a customer while the next one imports.
+        const during = yield* customer('during');
+        yield* awaitWaiting(1);
+        yield* continued.release;
+        expect(yield* continued.done).toMatchObject({ claimed: 1, dead: 0, failed: 0, succeeded: 1 });
+        yield* during.reached;
+        yield* during.release;
+        expect(Exit.isSuccess(yield* during.done)).toBe(true);
+        expect(started).toEqual(['import', 'before', 'import', 'during']);
+        expect(yield* writesOf(['import'])).toEqual([{ key: 'job-import', status: 'succeeded' }]);
+        expect(yield* deliveryOf('import')).toMatchObject({ attemptsCount: 1, claimedBy: null, status: 'done' });
+      }),
+    90_000,
+  );
+
+  suite.effect(
     'an import that waited 15 seconds stays due, and a takeover during its next wait costs it nothing more',
     () =>
       Effect.gen(function* limitThenTakeover() {

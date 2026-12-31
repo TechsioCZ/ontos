@@ -39,6 +39,7 @@ import {
   moduleCredentialCallersOf,
   observeBootOwners,
   routeRequest,
+  connectionCapacityGate,
   reconcileFixtures,
   serveWithFixtures,
   waitForReplicas,
@@ -1020,6 +1021,31 @@ describe('moduleCredentialCallersOf', () => {
     expect(moduleCredentialCallersOf([SHELL_ID])).toEqual([]);
   });
 });
+
+const twoReleases = (reserved: number) => ({
+  auxiliaryConnections: 12,
+  hosts: [],
+  name: 'two overlapping releases',
+  reservedConnections: 90 + reserved,
+});
+
+it.effect('refuses a release the database has too few connections for, with the numbers, before anything else', () =>
+  Effect.gen(function* refusesShortDatabase() {
+    const gate = (configured: number, restarted = false) =>
+      connectionCapacityGate(Effect.succeed([{ configured, reserved: 3 }]), twoReleases, restarted);
+    const refused = yield* Effect.flip(gate(100));
+    expect(refused).toBeInstanceOf(AppHostBootRefused);
+    expect(Predicate.isTagged(refused, 'AppHostBootRefused') ? refused.detail : '').toMatch(
+      /max_connections is 100, .* may open 105/u,
+    );
+    expect(Exit.isSuccess(yield* Effect.exit(gate(105)))).toBe(true);
+    // The serving release's own restart goes on.
+    expect(Exit.isSuccess(yield* Effect.exit(gate(100, true)))).toBe(true);
+    expect(yield* Effect.flip(connectionCapacityGate(Effect.succeed([]), twoReleases, false))).toBeInstanceOf(
+      AppHostError,
+    );
+  }),
+);
 
 const DEAD_OUTBOX_REFUSAL = new AppHostBootRefused({
   detail: '1 dead Outbox delivery listed in Tenant 3f3bacd0-8dc8-4228-820a-5b245f15c8c0',

@@ -125,7 +125,10 @@ const stableSetup = (setups, config, setup) => {
   const env = copy.run.envVariables;
   for (const key of variableKeys(setup)) delete env[key];
   Object.assign(env, config.variables[setup]);
-  const b2b = config.projectId === 'TMULOfPyTFWAKabzFcvANQ' ? 'https://ontos-akros-b2b.web-revolution.cz' : config.variables.app.AKROS_B2B_ORIGIN;
+  const dev = config.projectId === 'TMULOfPyTFWAKabzFcvANQ';
+  // DEV's 2 GiB of PostgreSQL has 100 connections, and two overlapping releases must fit (the app host refuses otherwise).
+  if (dev && setup === 'app') env.ONTOS_DATABASE_POOL_MAX_CONNECTIONS = '6';
+  const b2b = dev ? 'https://ontos-akros-b2b.web-revolution.cz' : config.variables.app.AKROS_B2B_ORIGIN;
   if (b2b && Object.values(config.origins).includes(b2b)) fail('B2B needs a dedicated hostname');
   if (b2b && setup === 'app') env.AKROS_B2B_ORIGIN = b2b;
   if (b2b && setup === 'storefront') {

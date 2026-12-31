@@ -243,10 +243,10 @@ zerops:
         ONTOS_APP_HOST_BOOT_MARKER: /tmp/ontos-app-host-first-boot
         # The most connections a process holds under the shared runtime login. The app host lowers it for the owner
         # processes, storefront search and the Outbox Worker (processPoolCap in scripts/zerops/http-processes.mts), and
-        # any other login gets 4 a process (packages/core-runtime/src/db/pool-configuration.ts). One release opens at
-        # most 78 (scripts/tests/zerops-http-processes.test.mts). STABLE's db18 is fixed at 4 GiB, for which Zerops
-        # documents 200 max_connections: a serving and a candidate release (156), SpiceDB's 30, the operators and the
-        # reserved ones stay inside. DEV's db18 (2 to 4 GiB) has only 100 at its floor.
+        # any other login gets 3 to 5 a process (packages/core-runtime/src/db/pool-configuration.ts). Before the
+        # migrations the host reads the server's max_connections and refuses the release when the serving one beside it
+        # would not fit. STABLE's db18 is fixed at 4 GiB, for which Zerops documents 200; two releases, SpiceDB and the
+        # reserved ones take 181. DEV's (2 to 4 GiB) has 100 at its floor, so ops/zerops-stable/materialize.mjs sets 6.
         ONTOS_DATABASE_POOL_IDLE_TIMEOUT_MILLIS: '60000'
         ONTOS_DATABASE_POOL_MAX_CONNECTIONS: '20'
         ONTOS_DATABASE_POOL_MIN_CONNECTIONS: '2'
