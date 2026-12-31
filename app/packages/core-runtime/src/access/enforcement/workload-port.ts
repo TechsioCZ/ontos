@@ -59,10 +59,13 @@ export interface AccessWorkloadBindings {
    * between two reads can never pair a stale key with a current company. `transaction` is a transaction the caller
    * already owns (O75): a workload decided inside an owner Action's transaction reads from that transaction. A
    * caller with no transaction leaves it out and the read opens one of its own in the request's scope.
+   * `scopeInstalled` says the statements just before this one installed `query.scope` in `transaction`, so the read
+   * does not install the same scope again; it reads the same rows under the same row-level security.
    */
   readonly readWorkloadAuthority: (
     query: WorkloadBindingQuery,
     transaction?: CoreTransaction,
+    scopeInstalled?: boolean,
   ) => Effect.Effect<WorkloadAuthority, AccessDecisionUnavailable>;
 }
 

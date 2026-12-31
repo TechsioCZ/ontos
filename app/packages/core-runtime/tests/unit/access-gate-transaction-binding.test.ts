@@ -1,13 +1,18 @@
 import { NodeCrypto } from '@effect/platform-node';
-import { Cause, Context, Effect, Exit, Fiber, Layer, Option, Schema } from 'effect';
+import { Cause, Context, Effect, Exit, Fiber, Layer, Option, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
+import { ConnectionError, SqlError } from 'effect/sql/SqlError';
 
 import type { AccessDecisionLogEntry } from '../../src/access/enforcement/decision-log.ts';
 import { AccessDecisionLog, makeDrizzleAccessDecisionLog } from '../../src/access/enforcement/decision-log.ts';
 import { AccessPrincipalKindSource, makeDrizzleAccessPrincipalKinds } from '../../src/access/enforcement/actor.ts';
 import { capabilityPolicyOf } from '../../src/access/enforcement/capability.ts';
+import { makeAccessAuthorityCurrentness } from '../../src/access/enforcement/currentness.ts';
+import type { AccessDecision } from '../../src/access/decision/contract.ts';
+import { accessDecisionUnavailable } from '../../src/access/decision/errors.ts';
+import type { AccessDecisionUnavailable } from '../../src/access/decision/errors.ts';
 import { AccessDecisionGate } from '../../src/access/enforcement/contract.ts';
 import type { AccessDecisionPorts, GateInput } from '../../src/access/enforcement/contract.ts';
 import {
@@ -25,10 +30,16 @@ import {
   makeTenantIntentLoader,
 } from '../../src/access/intent/tenant-intent-loader.ts';
 import { makeDrizzleAccessWorkloadBindings } from '../../src/access/workloads/bindings.ts';
-import { AccessScopeIdSchema } from '../../src/access/ids.ts';
+import { AccessScopeIdSchema, LegalEntityIdSchema, PrincipalIdSchema } from '../../src/access/ids.ts';
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
-import { decodeAccessDeclarationOrThrow } from '../../src/authorization/access-declaration.ts';
+import { decodeAccessActor, decodeAccessDeclarationOrThrow } from '../../src/authorization/access-declaration.ts';
+import { WorkloadKeySchema } from '../../src/authorization/access-key-syntax.ts';
+import {
+  preserveSystemPrincipalContextTrust,
+  trustVerifiedGatewayPrincipalContext,
+} from '../../src/auth/system-principal-context-provenance.ts';
 import { CoreDatabase } from '../../src/db/client.ts';
+import type { CoreTransaction } from '../../src/db/types.ts';
 import { DatabaseIdentityEnrollmentContext } from '../../src/db/database-identities.ts';
 import {
   IoInsideDatabaseTransaction,
@@ -316,6 +327,291 @@ for (const change of ['revision', 'revocation', 'expiry'] as const) {
     }),
   );
 }
+
+const importWorkload = WorkloadKeySchema.make('finance.invoice-import');
+const company = LegalEntityIdSchema.make('00000000-0000-4000-8000-000000000021');
+const CALLING_MODULE = '00000000-0000-4000-8000-000000000090';
+const workloadSubjectActor = Result.getOrThrow(
+  decodeAccessActor(
+    {
+      callers: ['commerce-order'],
+      reason: 'The order module acts for the registered import',
+      subject: 'identity',
+      subjectWorkloads: [importWorkload],
+    },
+    ACTION_OWNER,
+  ),
+);
+
+interface WorkloadRecheckOptions {
+  /** The workload is the subject of a verified module call instead of the caller itself. */
+  readonly delegated?: boolean;
+  readonly legalEntityId?: typeof company;
+}
+
+/** The registered integration's own scope, or the scope a verified calling module acts for it in. */
+const workloadScopeOf = ({ delegated, legalEntityId }: WorkloadRecheckOptions): OperationalScope => {
+  const own: OperationalScope = Object.freeze(legalEntityId === undefined ? scope : { ...scope, legalEntityId });
+  if (delegated !== true) {
+    return own;
+  }
+  const calledBy = { appId: 'commerce-order', buildMarker: 'commerce-order-build', principalId: CALLING_MODULE };
+  const { correlationId, ...principal } = own;
+  const trusted = trustVerifiedGatewayPrincipalContext(principal, 'a'.repeat(64), undefined, calledBy);
+  return preserveSystemPrincipalContextTrust(trusted, Object.freeze({ ...trusted, correlationId }));
+};
+
+/** A prepared question of a registered integration over the shipped fence, kind and registry readers. */
+const workloadRecheck = Effect.fnUntraced(function* workloadRecheckFixture(options: WorkloadRecheckOptions = {}) {
+  const { legalEntityId } = options;
+  const statements: string[] = [];
+  let registered = true;
+  let refusedTable: string | null = null;
+  const executor = yield* makeTestDatabase((statement) => {
+    statements.push(statement);
+    if (refusedTable !== null && statement.includes(`from "core"."${refusedTable}"`)) {
+      return Effect.fail(new SqlError({ reason: new ConnectionError({ cause: new Error('read refused') }) }));
+    }
+    if (statement.includes(SCOPE_INSTALL)) {
+      return Effect.succeed([
+        { legal_entity_id: legalEntityId ?? '', role: 'ontos_runtime', tenant_id: scope.tenantId },
+      ]);
+    }
+    if (statement.includes('"access_workload_bindings"')) {
+      const companyId = legalEntityId ?? null;
+      return Effect.succeed(
+        registered ? [{ legalEntityId: companyId, ownedCompanyId: companyId, workloadKey: importWorkload }] : [],
+      );
+    }
+    if (statement.includes('lock_access_scope_fence')) {
+      return Effect.succeed([{ state: 'Ready' }]);
+    }
+    if (statement.includes('"access_scope_fences"')) {
+      const tenantFence = { revision: 7, scope_id: decisionEntry.scopeId, state: 'Ready' };
+      return Effect.succeed(
+        legalEntityId === undefined ? [tenantFence] : [tenantFence, { ...tenantFence, scope_id: legalEntityId }],
+      );
+    }
+    if (statement.includes('"access_scopes"')) {
+      return Effect.succeed([{ scope_id: decisionEntry.scopeId }]);
+    }
+    return Effect.succeed(statement.includes('"principals"') ? [{ kind: 'integration' }] : []);
+  });
+  const database = { enrollment: FIXTURE_DATABASE_IDENTITY_ENROLLMENT, executor };
+  const authority = makeAuthority({ cells: [] });
+  const ports: AccessEnforcementPorts = {
+    candidates: { listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) },
+    check: { checkBulk: () => Effect.die('A workload never asks the engine') },
+    currentness: makeAccessAuthorityCurrentness(database),
+    decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
+    intent: { authorityFor: () => authority.port, joined: () => ({ authorityFor: () => authority.port }) },
+    principalKinds: makeDrizzleAccessPrincipalKinds(database),
+    workloadBindings: makeDrizzleAccessWorkloadBindings(database),
+  };
+  const gate = makeAccessDecisionService({
+    ...ports,
+    authorityFor: ports.intent.authorityFor,
+    legalEntities: ports.candidates,
+  });
+  const bound = bindAccessGate(gate, ports);
+  const question: GateInput = {
+    carrier: {
+      accessActor: workloadSubjectActor,
+      accessDeclaration: declaration,
+      accessWorkload: { reason: 'Import the invoices of one source', workloads: [importWorkload] },
+    },
+    legalEntityScope: legalEntityId === undefined ? 'forbidden' : 'required',
+    now,
+    scope: workloadScopeOf(options),
+  };
+  const prepared = yield* bound.prepare?.(question) ?? Effect.die('The Action binding must prepare');
+  /** The statements one decision adds to a transaction the owner already holds. */
+  const inOwner = <E>(decide: (transaction: CoreTransaction) => Effect.Effect<AccessDecision, E>) =>
+    executor.transaction((transaction) =>
+      Effect.gen(function* decideInOwner() {
+        const before = statements.length;
+        const { outcome, reasons } = yield* decide(transaction);
+        return { answer: { outcome, reasons }, statements: statements.slice(before) };
+      }),
+    );
+  return {
+    decide: inOwner((transaction) => bound.decide(question, transaction)),
+    prepared,
+    recheck: inOwner((transaction) => prepared.recheck(now, transaction)),
+    refuseReadsOf: (table: string) => {
+      refusedTable = table;
+    },
+    revoke: () => {
+      registered = false;
+    },
+  };
+});
+
+interface WorkloadRecheckCase extends WorkloadRecheckOptions {
+  readonly fenceStatements: number;
+  readonly name: string;
+}
+const workloadRecheckCases: readonly WorkloadRecheckCase[] = [
+  { fenceStatements: 3, name: 'tenant' },
+  { fenceStatements: 5, legalEntityId: company, name: 'company' },
+  { delegated: true, fenceStatements: 3, name: 'delegated tenant' },
+  { delegated: true, fenceStatements: 5, legalEntityId: company, name: 'delegated company' },
+];
+for (const { fenceStatements, name, ...options } of workloadRecheckCases) {
+  it.effect(`a ${name} workload recheck installs its scope once and reads its authority fresh every time`, () =>
+    Effect.gen(function* workloadRecheckStatements() {
+      const fixture = yield* workloadRecheck(options);
+      expect(fixture.prepared.decision.outcome).toBe('ALLOWED');
+
+      // The plain joined decision installs the same scope for each of its two reads; the answer is the same.
+      const joined = yield* fixture.decide;
+      expect(joined.statements.filter((statement) => statement.includes(SCOPE_INSTALL))).toHaveLength(2);
+
+      for (const outcome of ['ALLOWED', 'ALLOWED', 'DENIED'] as const) {
+        if (outcome === 'DENIED') {
+          fixture.revoke();
+        }
+        const { answer, statements } = yield* fixture.recheck;
+        expect(answer.outcome).toBe(outcome);
+        expect(answer).toEqual((yield* fixture.decide).answer);
+        // The fence and its revision first, then one install, the kind and the registry, in this order.
+        expect(statements).toHaveLength(fenceStatements + 3);
+        expect(statements.slice(0, fenceStatements).some((statement) => statement.includes(SCOPE_INSTALL))).toBe(false);
+        expect(statements[fenceStatements - 1]).toContain('"access_scope_fences"');
+        expect(statements[fenceStatements]).toContain(SCOPE_INSTALL);
+        expect(statements[fenceStatements + 1]).toContain('"principals"');
+        expect(statements[fenceStatements + 2]).toContain('"access_workload_bindings"');
+      }
+    }),
+  );
+}
+
+for (const delegated of [false, true]) {
+  const caller = delegated ? 'delegated' : 'direct';
+  it.effect(`a ${caller} workload recheck whose kind cannot be read is unavailable and never asks the registry`, () =>
+    Effect.gen(function* refusedKindRead() {
+      const fixture = yield* workloadRecheck({ delegated });
+      fixture.refuseReadsOf('principals');
+      const { answer, statements } = yield* fixture.recheck;
+      expect(answer.outcome).toBe('UNAVAILABLE');
+      expect(statements.at(-1)).toContain('"principals"');
+      expect(statements.some((statement) => statement.includes('"access_workload_bindings"'))).toBe(false);
+    }),
+  );
+
+  it.effect(`a ${caller} workload recheck whose registry cannot be read is unavailable, never admitted`, () =>
+    Effect.gen(function* refusedRegistryRead() {
+      const fixture = yield* workloadRecheck({ delegated });
+      fixture.refuseReadsOf('access_workload_bindings');
+      const { answer, statements } = yield* fixture.recheck;
+      expect(answer.outcome).toBe('UNAVAILABLE');
+      expect(statements.at(-1)).toContain('"access_workload_bindings"');
+    }),
+  );
+}
+
+const unreadablePrincipal = PrincipalIdSchema.make('00000000-0000-4000-8000-000000000066');
+
+/** Asks the ports of one prepared recheck in the test's own order; answers what each registry read was told. */
+const registryInstalls = Effect.fnUntraced(function* registryInstallsFixture(
+  ask: (ports: AccessDecisionPorts) => Effect.Effect<unknown, AccessDecisionUnavailable>,
+) {
+  const told: (boolean | undefined)[] = [];
+  const executor = yield* makeTestDatabase(scripted([]));
+  const authority = makeAuthority({ cells: [] });
+  const ports: AccessEnforcementPorts = {
+    candidates: { listCandidateIds: () => Effect.succeed({ legalEntityIds: [] }) },
+    check: { checkBulk: () => Effect.succeed([]) },
+    currentness: { read: () => Effect.succeed([{ revision: 7, scopeId: decisionEntry.scopeId }]) },
+    decisionLog: { record: () => Effect.void, recordAll: () => Effect.void },
+    intent: { authorityFor: () => authority.port, joined: () => ({ authorityFor: () => authority.port }) },
+    principalKinds: {
+      readKind: (query) =>
+        query.principalId === unreadablePrincipal
+          ? Effect.fail(accessDecisionUnavailable('This principal cannot be read'))
+          : Effect.succeed(Option.some('integration' as const)),
+    },
+    privacyDispatchLiveness: { read: () => Effect.succeed(true) },
+    workloadBindings: {
+      readWorkloadAuthority: (_query, _transaction, scopeInstalled) => {
+        told.push(scopeInstalled);
+        return Effect.succeed({ activeCompanyIds: new Set(), workloadKeys: new Set() });
+      },
+    },
+  };
+  const gate = makeAccessDecisionService({
+    ...ports,
+    authorityFor: ports.intent.authorityFor,
+    legalEntities: ports.candidates,
+  });
+  const refused = yield* gate.decide(gateInput);
+  const bound = bindAccessGate(
+    {
+      ...gate,
+      decide: () => Effect.succeed(refused),
+      rebind: (rebound) => ({ ...gate, decide: () => Effect.exit(ask(rebound)).pipe(Effect.as(refused)) }),
+    },
+    ports,
+  );
+  const prepared = yield* bound.prepare?.(gateInput) ?? Effect.die('The Action binding must prepare');
+  told.length = 0;
+  yield* executor.transaction((transaction) => prepared.recheck(now, transaction));
+  return told;
+});
+
+const own = { principalId: person, scope, tenantId: tenant };
+// Equal values, another object: only the scope the kind read itself carried counts.
+const other = { ...own, scope: Object.freeze({ ...scope }) };
+const registryOf = (ports: AccessDecisionPorts, query: typeof own) =>
+  ports.workloadBindings?.readWorkloadAuthority(query) ?? Effect.die('The registry is bound');
+
+it.effect('a recheck reuses an installed scope for the very next registry read of that scope only', () =>
+  Effect.gen(function* markerLife() {
+    const kindThen = (
+      between: (ports: AccessDecisionPorts) => Effect.Effect<unknown, AccessDecisionUnavailable>,
+      query = own,
+    ) =>
+      registryInstalls((ports) =>
+        ports.principalKinds
+          .readKind(own)
+          .pipe(
+            Effect.andThen(Effect.exit(Effect.suspend(() => between(ports)))),
+            Effect.andThen(registryOf(ports, query)),
+          ),
+      );
+    expect(yield* kindThen(() => Effect.void)).toEqual([true]);
+
+    // Never without a kind read, for another scope, or a second time.
+    expect(yield* registryInstalls((ports) => registryOf(ports, own))).toEqual([false]);
+    expect(yield* kindThen(() => Effect.void, other)).toEqual([false]);
+    expect(yield* kindThen((ports) => registryOf(ports, own))).toEqual([true, false]);
+
+    // Never after any other port was asked, or after a later kind read that failed or read another scope.
+    expect(
+      yield* kindThen((ports) => ports.principalKinds.readKind({ ...other, principalId: unreadablePrincipal })),
+    ).toEqual([false]);
+    expect(yield* kindThen((ports) => ports.principalKinds.readKind(other))).toEqual([false]);
+    expect(yield* kindThen((ports) => ports.legalEntities.listCandidateIds(scope))).toEqual([false]);
+    expect(yield* kindThen((ports) => ports.decisionLog.record(decisionEntry))).toEqual([false]);
+    expect(yield* kindThen((ports) => ports.decisionLog.recordAll([decisionEntry]))).toEqual([false]);
+    expect(
+      yield* kindThen((ports) =>
+        ports
+          .authorityFor(scope)
+          .readTeamIds({ holder: principalHolder(), scopeId: decisionEntry.scopeId, tenantId: tenant }),
+      ),
+    ).toEqual([false]);
+
+    // A kind read that failed installs nothing the registry may rely on.
+    expect(
+      yield* registryInstalls((ports) =>
+        Effect.exit(ports.principalKinds.readKind({ ...own, principalId: unreadablePrincipal })).pipe(
+          Effect.andThen(registryOf(ports, own)),
+        ),
+      ),
+    ).toEqual([false]);
+  }),
+);
 
 it.effect('a bound decision reads the request authority until a transaction is named, then the joined one', () =>
   Effect.gen(function* explicitJoin() {

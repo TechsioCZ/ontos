@@ -214,7 +214,11 @@ const WorkloadAuthorityQuestion = admissionQuestion<
 
 export const makeDrizzleAccessWorkloadBindings = (database: AccessWorkloadBindingDatabase): AccessWorkloadBindings => ({
   readWorkloadAuthority: Effect.fn('AccessWorkloadBindings.readWorkloadAuthority')(
-    function* readWorkloadAuthorityEffect(query: WorkloadBindingQuery, transaction?: CoreTransaction) {
+    function* readWorkloadAuthorityEffect(
+      query: WorkloadBindingQuery,
+      transaction?: CoreTransaction,
+      scopeInstalled = false,
+    ) {
       // A verified gateway workload (a system workload acting for a source integration) holds exactly the one binding
       // its assertion names; a historical delivery or an incomplete original admits nothing (source execution fence).
       const workload = readVerifiedGatewayWorkload(query.scope);
@@ -234,8 +238,12 @@ export const makeDrizzleAccessWorkloadBindings = (database: AccessWorkloadBindin
       }
       const read = (opened: CoreTransaction) =>
         // The registry forces tenant row security on `ontos_runtime`, so the request's own scope is
-        // installed before the read: a principal id from another tenant answers nothing (O66).
-        unlessAdmissionInstalled(installOperationalScope(opened, query.scope, database.enrollment)).pipe(
+        // installed before the read: a principal id from another tenant answers nothing (O66). A caller that installed
+        // this very scope in this transaction a statement ago says so.
+        (scopeInstalled
+          ? Effect.void
+          : unlessAdmissionInstalled(installOperationalScope(opened, query.scope, database.enrollment))
+        ).pipe(
           Effect.andThen(() =>
             opened
               .select({

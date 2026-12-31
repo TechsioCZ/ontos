@@ -551,8 +551,9 @@ it.layer(NodeCrypto.layer)('The fixed SQL cost of one protected company Action',
       const owner = all.slice(ownerAt);
       // Before, the scope resolution and the gate each read the caller's kind and bindings in transactions of their own,
       // the owner transaction took both fences twice, and a Policy's audit row and the notification were statements of
-      // their own: 41 and 24. The lookup by idempotency key ahead of the insert was one more admission statement (26).
-      expect([admission.length, owner.length]).toEqual([25, 18]);
+      // their own: 41 and 24. The lookup by idempotency key ahead of the insert was one more admission statement (26), and
+      // the registry read installed the scope the kind read had just installed once more in the owner transaction (18).
+      expect([admission.length, owner.length]).toEqual([25, 17]);
       expect(reading(admission, 'principals')).toBe(0);
       expect(reading(admission, 'access_workload_bindings')).toBe(1);
       // The owner transaction decides on what it reads itself, after it holds the tenant's and the company's fence.
@@ -562,6 +563,15 @@ it.layer(NodeCrypto.layer)('The fixed SQL cost of one protected company Action',
       expect(locks).toHaveLength(2);
       const decided = owner.findIndex((statement) => statement.includes('from "core"."principals"'));
       expect(locks.every((index) => index < decided)).toBe(true);
+      // The owner transaction installs its scope when it opens and once for the decision, whose two reads follow it.
+      const installs = statements
+        .slice(ownerAt)
+        .flatMap(({ params, sql }, index) => (sql.includes('set_config') ? [{ index, params }] : []));
+      expect(installs).toEqual([
+        { index: 3, params: [tenantId, company] },
+        { index: decided - 1, params: [tenantId, company] },
+      ]);
+      expect(owner[decided + 1]).toContain('from "core"."access_workload_bindings"');
     }),
   );
 

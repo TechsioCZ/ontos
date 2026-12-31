@@ -246,6 +246,75 @@ export const joinAccessEnforcementPorts = (
   );
 };
 
+/**
+ * The joined ports of ONE prepared question's re-check, which holds the caller's transaction and usually the Tenant
+ * lock. A workload's re-check reads its kind and then its registrations: the kind read installs the question's scope in
+ * the transaction, so the registry read straight after it does not install the same scope again. Both rows are still
+ * read fresh. The scope counts as installed for that one next read only and for the very same scope object. Asking any
+ * other port ends it first, a kind read that then fails included: that read may already have installed another scope.
+ */
+const joinPreparedQuestion = (ports: AccessEnforcementPorts, transaction: CoreTransaction): AccessEnforcementPorts => {
+  const joined = joinAccessEnforcementPorts(ports, transaction);
+  const { workloadBindings } = ports;
+  if (workloadBindings === undefined) {
+    return joined;
+  }
+  let installed: OperationalScope | null = null;
+  const endingInstall = <A, E>(read: () => Effect.Effect<A, E>): Effect.Effect<A, E> =>
+    Effect.suspend(() => {
+      installed = null;
+      return read();
+    });
+  const { privacyDispatchLiveness } = joined;
+  const others = {
+    ...joined,
+    candidates: Object.freeze({
+      listCandidateIds: (scope: OperationalScope) => endingInstall(() => joined.candidates.listCandidateIds(scope)),
+    }),
+    decisionLog: Object.freeze({
+      record: (entry: AccessDecisionLogEntry) => endingInstall(() => joined.decisionLog.record(entry)),
+      recordAll: (entries: readonly AccessDecisionLogEntry[]) =>
+        endingInstall(() => joined.decisionLog.recordAll(entries)),
+    }),
+    intent: Object.freeze({
+      authorityFor: (scope: OperationalScope) => {
+        installed = null;
+        return joined.intent.authorityFor(scope);
+      },
+    }),
+  };
+  return Object.freeze({
+    ...withOptional(
+      others,
+      'privacyDispatchLiveness',
+      privacyDispatchLiveness === undefined
+        ? undefined
+        : Object.freeze({
+            read: (scope: OperationalScope, dispatch: Parameters<PrivacyDispatchLiveness['read']>[1]) =>
+              endingInstall(() => privacyDispatchLiveness.read(scope, dispatch)),
+          }),
+    ),
+    principalKinds: Object.freeze({
+      readKind: (query: PrincipalKindQuery) =>
+        endingInstall(() => joined.principalKinds.readKind(query)).pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              installed = query.scope;
+            }),
+          ),
+        ),
+    }),
+    workloadBindings: Object.freeze({
+      readWorkloadAuthority: (query: WorkloadBindingQuery) =>
+        Effect.suspend(() => {
+          const scopeInstalled = installed === query.scope;
+          installed = null;
+          return workloadBindings.readWorkloadAuthority(query, transaction, scopeInstalled);
+        }),
+    }),
+  });
+};
+
 const contextOf = (ports: AccessEnforcementPorts) => {
   const base = Context.make(AccessIntent, ports.intent).pipe(
     Context.add(AccessDecisionLog, ports.decisionLog),
@@ -373,7 +442,7 @@ export const bindAccessGate = (gate: UnboundAccessGate, ports: AccessEnforcement
         if (!sameAuthorityRevision(before, current)) {
           return yield* authorityTakenByAccessWriter();
         }
-        const joined = joinAccessEnforcementPorts({ ...ports, check: evidence.replay }, transaction);
+        const joined = joinPreparedQuestion({ ...ports, check: evidence.replay }, transaction);
         const rebound = gate.rebind?.(decisionPortsOf(joined));
         if (rebound === undefined) {
           return yield* accessDecisionUnavailable('The prepared gate lost its transaction-bound intent');
