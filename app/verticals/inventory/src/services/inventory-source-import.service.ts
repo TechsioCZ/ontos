@@ -6,7 +6,6 @@ import { CatalogToStockBindingLifecycleEvidenceSchema } from '../../shared/domai
 import type { SecureRandom } from 'effect/crypto';
 import { provisionSourceStockItem } from './source-provisioning.service.ts';
 import type { SourceUnitCorrectionPorts } from '../actions/provision-source-stock-item.action.ts';
-import { StockPositionRefSchema } from '../../shared/resources/stock-position.ts';
 import { SourceStockItemProvisioningInvocationIdSchema } from '../../shared/domain/source-provisioning.ts';
 import { endStockPosition, recordOnHandEvidence } from '../../shared/domain/stock-position.ts';
 import {
@@ -19,7 +18,7 @@ import {
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { and, eq } from 'drizzle-orm';
 import type { Effect as EffectType, Option as OptionType } from 'effect';
-import { DateTime, Effect, Match, Option, Schema } from 'effect';
+import { DateTime, Effect, Match, Option, Result, Schema } from 'effect';
 
 import type {
   ImportSourceAssertionPayload,
@@ -498,14 +497,14 @@ export const inventorySourceImportService = (
       binding.stockItemRef.resourceId !== currentId ||
       binding.bindingRef.resourceId !== card.provisioning.binding.ref.resourceId
     ) {
-      return 'ITEM_UNIT_MISMATCH' as const;
+      return Result.fail('ITEM_UNIT_MISMATCH' as const);
     }
     yield* positions.lockItemAndLocations({
       stockItemRef: previous,
       stockLocationRefs: policy.locations.map((l) => l.stockLocationRef),
     });
     if ((yield* blockedSourceItems(transaction, scope.tenantId, [currentId])).has(currentId)) {
-      return 'STOCK_UNIT_CHANGE_BLOCKED' as const;
+      return Result.fail('STOCK_UNIT_CHANGE_BLOCKED' as const);
     }
     const items = owned.correction.stockItems;
     const item = yield* items.findById(scope.tenantId, currentId);
@@ -522,7 +521,7 @@ export const inventorySourceImportService = (
         DateTime.makeUnsafe(link.effectivePeriod.from).epochMilliseconds ||
       DateTime.makeUnsafe(businessObservedAt).epochMilliseconds > DateTime.makeUnsafe(now).epochMilliseconds
     ) {
-      return 'ITEM_UNIT_MISMATCH' as const;
+      return Result.fail('ITEM_UNIT_MISMATCH' as const);
     }
     const previousPositions = yield* positions.findForItems({
       customerConfigurationId: policy.customerConfigurationId,
@@ -557,7 +556,7 @@ export const inventorySourceImportService = (
     if (next === undefined) {
       return yield* unavailable();
     }
-    return next.positionRef;
+    return Result.succeed({ created: true, positionRef: next.positionRef });
   });
   const correctUnit = Effect.fn('InventorySourceImport.correctUnit')(function* correctUnit(
     proposal: InventorySourceAssertionProposal,
@@ -567,12 +566,12 @@ export const inventorySourceImportService = (
     const policies = sourceProvisioningPolicyPersistenceForScope(transaction, scope);
     const found = yield* policies.findByQualification(itemExternalKey);
     if (Option.isNone(found)) {
-      return 'ITEM_UNIT_MISMATCH' as const;
+      return Result.fail('ITEM_UNIT_MISMATCH' as const);
     }
     const policy = found.value;
     const enrollment = correctionEnrollment(policy, proposal);
     if (enrollment === null) {
-      return 'ITEM_UNIT_MISMATCH' as const;
+      return Result.fail('ITEM_UNIT_MISMATCH' as const);
     }
     const { location, selected } = enrollment;
     const key = itemExternalKey.externalValue;
@@ -589,11 +588,11 @@ export const inventorySourceImportService = (
       old.value.onHand.ownerConfigurationRef.resourceId !== policy.ownerConfigurationRef.resourceId ||
       card.input.expectedPolicy.unitRef.resourceId !== selected.unitRef.resourceId
     ) {
-      return 'ITEM_UNIT_MISMATCH' as const;
+      return Result.fail('ITEM_UNIT_MISMATCH' as const);
     }
     const target = card.provisioning.positions.find((p) => p.locationKey === location.locationKey);
     if (target === undefined) {
-      return 'ITEM_UNIT_MISMATCH' as const;
+      return Result.fail('ITEM_UNIT_MISMATCH' as const);
     }
     const ports = owned.correction;
     const previous = old.value.scope.stockItemRef;
@@ -607,12 +606,12 @@ export const inventorySourceImportService = (
         prior.value.exactSelectionMeaning.id !== card.input.exactSelectionMeaning.id ||
         currentId === previous.resourceId
       ) {
-        return 'ITEM_UNIT_MISMATCH' as const;
+        return Result.fail('ITEM_UNIT_MISMATCH' as const);
       }
-      return target.positionRef;
+      return Result.succeed({ created: false, positionRef: target.positionRef });
     }
     if (currentId !== previous.resourceId || target.positionRef.resourceId !== positionRef.resourceId) {
-      return 'ITEM_UNIT_MISMATCH' as const;
+      return Result.fail('ITEM_UNIT_MISMATCH' as const);
     }
     const original = yield* ports.receipts.established(card.input);
     if (
@@ -620,7 +619,7 @@ export const inventorySourceImportService = (
       original.value.provisioning.stockItem.ref.resourceId !== currentId ||
       original.value.input.expectedPolicy.unitRef.resourceId !== policy.unitRef.resourceId
     ) {
-      return 'ITEM_UNIT_MISMATCH' as const;
+      return Result.fail('ITEM_UNIT_MISMATCH' as const);
     }
     return yield* replaceItem(card, policy, proposal, invocation);
   }, Effect.mapError(unavailable));
@@ -638,10 +637,10 @@ export const inventorySourceImportService = (
         return { items: [replay.value.outcome], summary: summarize([replay.value.outcome]) };
       }
       const target = yield* correctUnit(proposal, input.actionInvocationId);
-      if (!Schema.is(StockPositionRefSchema)(target)) {
+      if (Result.isFailure(target)) {
         const outcome: InventorySourceImportOutcome = {
           assertionId: proposal.assertionId,
-          reason: target,
+          reason: target.failure,
           status: 'REJECTED',
         };
         return { items: [outcome], summary: summarize([outcome]) };
@@ -650,10 +649,14 @@ export const inventorySourceImportService = (
         ...input,
         payload: {
           authorizationTargetRef: input.payload.authorizationTargetRef,
-          items: [{ ...proposal, positionRef: target }],
+          items: [{ ...proposal, positionRef: target.success.positionRef }],
         },
       });
-      if (result.summary.accepted !== 1 && result.summary.duplicates !== 1 && result.summary.stale !== 1) {
+      // Only a concurrent follower may be stale or duplicate. Never commit an empty replacement.
+      if (
+        result.summary.accepted !== 1 &&
+        (target.success.created || (result.summary.duplicates !== 1 && result.summary.stale !== 1))
+      ) {
         return yield* unavailable();
       }
       return result;

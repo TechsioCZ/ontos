@@ -1,3 +1,7 @@
+import { getReadServiceFactory } from '../../../../packages/core-runtime/src/reads/definition.ts';
+import { CatalogVariantOnHandPageRequestSchema } from '../../shared/apis/catalog-variant-on-hand-page.ts';
+import { readCatalogVariantOnHandPage } from '../../src/services/catalog-variant-on-hand-page.service.ts';
+import { catalogVariantOnHandPageRead } from '../../src/api/catalog-variant-on-hand-page.read.ts';
 import { findStockItemsByIds } from '../../src/persistence/stock-item-repository.ts';
 import { readLatestSourceAssertions } from '../../src/persistence/source-on-hand-evidence-repository.ts';
 import { inventorySourceImportService } from '../../src/services/inventory-source-import.service.ts';
@@ -912,7 +916,10 @@ const sourceStockItemProvisioningScenario = Effect.gen(function* sourceStockItem
       amount: string,
       unit: typeof metre,
       revision: string,
+      destination: { readonly namespace?: string; readonly outlet?: typeof positionRef } = {},
     ) {
+      const namespace = destination.namespace ?? key.namespace;
+      const target = destination.outlet ?? positionRef;
       const proposal = yield* Schema.decodeUnknownEffect(InventorySourceAssertionProposalSchema)({
         assertionId: yield* nextId,
         businessObservedAt: at,
@@ -920,18 +927,24 @@ const sourceStockItemProvisioningScenario = Effect.gen(function* sourceStockItem
         customerConfigurationId,
         factMeaning: 'ABSOLUTE_PHYSICAL_ON_HAND',
         issuer,
-        itemExternalKey: { ...key, externalValue: card.itemKey, identifierKind: 'ITEM' },
-        locationExternalKey: { ...key, externalValue: 'WH-MAIN', identifierKind: 'LOCATION' },
+        itemExternalKey: { ...key, externalValue: card.itemKey, identifierKind: 'ITEM', namespace },
+        locationExternalKey: {
+          ...key,
+          externalValue: destination.outlet === undefined ? 'WH-MAIN' : 'WH-OUTLET',
+          identifierKind: 'LOCATION',
+          namespace,
+        },
         orderingEvidence: { _tag: 'SOURCE_REVISION', revision },
         ownerEvidenceRef: `test:${revision}`,
-        positionRef,
+        positionRef: target,
         quantity: { amount, unitRef: unit },
         receivedAt: at,
         sourceReference: `erp:${revision}`,
       });
       const actionInvocationId = InventorySourceImportActionInvocationIdSchema.make(yield* nextId);
-      const base = { authorizationTargetRef: positionRef, items: [proposal] };
-      const payload = unit === unitRef ? base : { ...base, correctSourceUnit: true as const };
+      const base = { authorizationTargetRef: target, items: [proposal] };
+      const payload =
+        unit === unitRef || destination.outlet !== undefined ? base : { ...base, correctSourceUnit: true as const };
       return fixture
         .prepareOwner((tx, scope) =>
           sourceProvisioningPorts(tx, scope, composition.composition.revision).pipe(
@@ -956,6 +969,10 @@ const sourceStockItemProvisioningScenario = Effect.gen(function* sourceStockItem
     const updated = { ...card, expectedPolicy: { ...card.expectedPolicy, unitRef: metre } };
     expect((yield* provision(updated)).stockItem.ref).toEqual(old.stockItem.ref);
     expect(yield* resolve('WH-MAIN', card.itemKey)).toMatchObject({ pendingUnitRef: metre, positionRef, unitRef });
+    const foreign = yield* observation('12.5', metre, '2', { namespace: 'another-source' });
+    expect((yield* foreign).summary.rejected).toBe(1);
+    const unenrolled = yield* observation('12.5', { ...metre, resourceId: yield* nextId }, '2');
+    expect((yield* unenrolled).summary.rejected).toBe(1);
     const opening = yield* observation('12.5', metre, '2');
     if (initial === '1') {
       const obligationId = yield* nextId;
@@ -1027,6 +1044,28 @@ const sourceStockItemProvisioningScenario = Effect.gen(function* sourceStockItem
     assert(Schema.is(SourceStockPositionResolutionResponseSchema.members[0])(current));
     expect(current.unitRef).toEqual(metre);
     expect(current.stockItemRef).not.toEqual(old.stockItem.ref);
+    const otherLocation = yield* resolve('WH-OUTLET', card.itemKey);
+    assert(Schema.is(SourceStockPositionResolutionResponseSchema.members[0])(otherLocation));
+    const emptyOutlet = yield* observation('0', metre, '4', { outlet: otherLocation.positionRef });
+    expect((yield* emptyOutlet).summary.accepted).toBe(1);
+    const request = yield* Schema.decodeUnknownEffect(CatalogVariantOnHandPageRequestSchema)({
+      customerConfigurationId,
+      variantRefs: [card.catalogSelection.variantRef],
+    });
+    const page = yield* fixture
+      .prepareOwner((tx, scope) =>
+        getReadServiceFactory(catalogVariantOnHandPageRead)(tx, scope, composition.composition.revision).pipe(
+          Effect.flatMap((services) => readCatalogVariantOnHandPage(request, services, scope)),
+        ),
+      )
+      .pipe(Effect.provideContext(ownerRuntime));
+    expect(page.items).toMatchObject([
+      {
+        outcome: 'ON_HAND',
+        stockItem: { stockItemRef: current.stockItemRef },
+        total: { amount: '12.5', unitRef: metre },
+      },
+    ]);
     const history = yield* fixture
       .prepareOwner((tx, scope) => {
         const positions = stockPositionPersistenceForScope(tx, scope);
