@@ -5,6 +5,7 @@
 import { PricingCurrencyCodeSchema } from '@app/pricing-contracts/domain/currency-support';
 import { grossUnitPriceMinor } from '@app/shared-contracts/order-line-amounts';
 import { Option, Schema } from 'effect';
+import { memoize } from 'effect/Function';
 
 /** Opaque reference to a `commerce.market-catalog.market` resource of the same tenant. Never joined here. */
 export const MarketIdSchema = Schema.String.check(Schema.isUUID()).pipe(Schema.brand('MerchandiseMarketId'));
@@ -132,9 +133,22 @@ export const isOfferedInMarket = (mode: MarketOfferMode, exception: Option.Optio
 export const isMarketException = (mode: MarketOfferMode, offered: boolean): boolean =>
   offered !== offeredByDefault(mode);
 
+const moneyLocale = Object.freeze({ language: 'cs-CZ' });
+const minorDigitsIn = ({ language }: typeof moneyLocale, currency: MarketCurrency) =>
+  currencyDigits(new Intl.NumberFormat(language, { currency, style: 'currency' }));
+
+/**
+ * The minor-unit digits of every currency `Intl` knows, asked once, at the first conversion: a formatter takes tens of
+ * microseconds to build, and one catalogue page converts tens of thousands of prices.
+ */
+const knownMinorDigits = memoize(
+  (locale: typeof moneyLocale): ReadonlyMap<MarketCurrency, number> =>
+    new Map(Intl.supportedValuesOf('currency').map((currency) => [currency, minorDigitsIn(locale, currency)] as const)),
+);
+
 /** Convert the major-unit rate to target minor units per CZK haléř. */
 const rateParts = ({ currency, exchangeRate: rate }: MarketPricing) => {
-  const digits = currencyDigits(new Intl.NumberFormat('cs-CZ', { currency, style: 'currency' }));
+  const digits = knownMinorDigits(moneyLocale).get(currency) ?? minorDigitsIn(moneyLocale, currency);
   const [whole = '0', fraction = ''] = rate.split('.');
   return {
     denominator: 10n ** BigInt(fraction.length + 2),
