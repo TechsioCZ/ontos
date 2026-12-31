@@ -1,4 +1,5 @@
 import type { AssignSkusBulkResult } from '@app/catalog/actions/assign-skus-bulk';
+import type { CompleteSourceProductsBulkResult } from '@app/catalog/actions/complete-source-products-bulk';
 import type { CreateProductsBulkResult } from '@app/catalog/actions/create-products-bulk';
 import type { PrepareSourceProductsBulkResult } from '@app/catalog/actions/prepare-source-products-bulk';
 import type { SetProductLocalizedFactsBulkResult } from '@app/catalog/actions/set-product-localized-facts-bulk';
@@ -143,6 +144,31 @@ const preparedAnswer = (itemKey: string, prepared: ReadinessResult): SymmyCatalo
       UNTYPED: ({ result }) => changed(itemKey, result.changed),
     }),
   );
+const refusedReadiness = ({
+  itemKey,
+  refusal: { code, kind },
+}: Extract<ReadinessAnswer, { readonly outcome: 'REFUSED' }>) =>
+  refused(
+    itemKey,
+    Match.value(kind).pipe(
+      Match.when('CONFLICT', () => 'conflict' as const),
+      Match.when('INELIGIBLE', () => 'invalid' as const),
+      Match.when('NOT_FOUND', () => 'unresolved' as const),
+      Match.exhaustive,
+    ),
+    code,
+  );
+/** A Product completed at once keeps the owner's whole answer; its refusal is that of the step that would have refused. */
+export const completedProductAnswer = (
+  item: CompleteSourceProductsBulkResult['items'][number],
+): SymmyCatalogInventoryBulkAnswer => {
+  if (item.outcome === 'UNAVAILABLE') {
+    return unavailable(item.itemKey);
+  }
+  return item.outcome === 'REFUSED'
+    ? refusedReadiness(item)
+    : changed(item.itemKey, item.result.changed, Option.some({ _tag: 'ReadinessCompleted', ...item.result }));
+};
 /**
  * One Action carries every readiness step, and its answer names the step. Only the step that was sent is answered by it:
  * the answer of another one is none, whether or not it leaves a receipt.
@@ -155,14 +181,7 @@ export const readinessStepAnswer = (
     return Option.some(unavailable(item.itemKey));
   }
   if (item.outcome === 'REFUSED') {
-    const { code, kind } = item.refusal;
-    const settledAs = Match.value(kind).pipe(
-      Match.when('CONFLICT', () => 'conflict' as const),
-      Match.when('INELIGIBLE', () => 'invalid' as const),
-      Match.when('NOT_FOUND', () => 'unresolved' as const),
-      Match.exhaustive,
-    );
-    return Option.some(refused(item.itemKey, settledAs, code));
+    return Option.some(refusedReadiness(item));
   }
   return item.result.step === step ? Option.some(preparedAnswer(item.itemKey, item.result)) : Option.none();
 };

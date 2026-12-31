@@ -64,6 +64,12 @@ export const SymmyRouteContextResponseSchema = Schema.Struct({
   routeId: SymmyLifecycleRouteIdSchema,
   routeRevision: SymmyRouteContextSchema.fields.routeRevision,
   selector: SymmyFixtureExecutionPlanSchema.fields.selector,
+  /**
+   * Only for a `replayRequest` whose key this caller has used on this route: how many parts the request saved under it
+   * was cut into, one for a request that was not cut. It tells the cut alone. A refused part counts, and the saved
+   * request may be of another body, so it never says that anything was accepted.
+   */
+  savedParts: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
   sourceEntityKind: Schema.optionalKey(SymmySourceRecordRefSchema.fields.entityKind),
   sourceMappingVersion: SymmyRouteContextSchema.fields.mappingVersion,
   sourceNamespace: SymmyRouteContextSchema.fields.sourceNamespace,

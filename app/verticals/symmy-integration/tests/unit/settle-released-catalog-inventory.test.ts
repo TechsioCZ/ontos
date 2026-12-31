@@ -11,6 +11,8 @@ import {
   SymmyReleasedJobInvocationSchema,
 } from '../../src/administration/settle-released-job.ts';
 import {
+  completedProductRef,
+  completionAnswer,
   createdAnswer,
   createdBy,
   createdVariants,
@@ -39,10 +41,22 @@ const CONFIRM = 'commerce.catalog.confirm-variant-combination';
 const ACTIVATE = 'commerce.catalog.update-product';
 const UNIT = 'commerce.catalog.set-product-unit-target-divisibility';
 const UNTYPED = 'commerce.catalog.decide-product-type-unnecessary';
+const COMPLETE = 'commerce.catalog.complete-source-products-bulk';
 const STOCK = 'commerce.inventory.provision-source-stock-item';
 
+/** The resolved completion the ledger pinned, as the settlement reads it. */
+const sentCompletion = {
+  command: 'CatalogReadinessComplete',
+  product: completedProductRef,
+  target: completedProductRef,
+  tenantId: completedProductRef.tenantId,
+};
 /** An effect a worker sent in the call and died holding; its claim has run out. */
-const effect = (actionKey: string, index = 1) =>
+const effect = (
+  actionKey: string,
+  index = 1,
+  sentCommand: Schema.Json = actionKey === COMPLETE ? sentCompletion : null,
+) =>
   Schema.decodeUnknownSync(SymmyReleasedJobEffectSchema)({
     actionKey,
     authContextRef: authority,
@@ -56,6 +70,7 @@ const effect = (actionKey: string, index = 1) =>
     noReceipt: true,
     ownerInvocationId: null,
     requestHash,
+    sentCommand,
     state: 'attempting',
     status: null,
     unclaimed: false,
@@ -98,6 +113,9 @@ const endOf = (actionKey: string, answer: Answer) =>
     })),
     Option.getOrNull,
   );
+/** Whether the settlement takes the answer for a completion pinned with this command. */
+const endsWith = (sentCommand: Schema.Json, answer: Answer) =>
+  Option.isSome(releasedJobOwnerCalls([effect(COMPLETE, 1, sentCommand)], [invocation(COMPLETE, answer)]));
 /** An earlier committed call of the same delivery that carried the effect. */
 const committed = (outcome: string) =>
   Schema.decodeUnknownSync(Schema.Array(SymmyCommittedBulkAnswerSchema))([
@@ -151,6 +169,39 @@ describe('a released job whose Catalog and Inventory calls committed without a r
       expect(endOf(actionKey, { outcome: 'COMPLETED', result: { result: {}, step } })).toBeNull();
       expect(endOf(actionKey, { outcome: 'COMPLETED', result: { changed: true } })).toBeNull();
       expect(endOf(actionKey, readinessRefused)).toEqual(refusedAs('conflict'));
+    }
+  });
+
+  it('reads a Product completed at once from its own answer, and from no single step', () => {
+    expect(endOf(COMPLETE, completionAnswer(true))).toEqual(wrote('accepted_change'));
+    expect(endOf(COMPLETE, completionAnswer(false))).toEqual(wrote('accepted_no_change'));
+    expect(endOf(COMPLETE, readinessRefused)).toEqual(refusedAs('conflict'));
+    for (const answer of [readinessAnswer('ACTIVATE', true), skuAnswer({ changed: true })]) {
+      expect(endOf(COMPLETE, answer), JSON.stringify(answer)).toBeNull();
+    }
+    // Nor does its answer end a step.
+    expect(endOf(ACTIVATE, completionAnswer(true))).toBeNull();
+  });
+
+  it('takes the answer of a completed Product only for the Product its pinned command names', () => {
+    const other = { ...completedProductRef, resourceId: id(78) };
+    const foreign = { ...completedProductRef, tenantId: id(79) };
+    for (const changed of [true, false]) {
+      expect(endsWith(sentCompletion, completionAnswer(changed))).toBe(true);
+      expect(endsWith(sentCompletion, completionAnswer(changed, other))).toBe(false);
+      expect(endsWith(sentCompletion, completionAnswer(changed, foreign))).toBe(false);
+    }
+    // A command that is missing, is another one or does not name its own target in this Tenant proves nothing.
+    for (const [name, sentCommand, answered] of [
+      ['missing', null, completedProductRef],
+      ['another command', { ...sentCompletion, command: 'CatalogUpdateProduct' }, completedProductRef],
+      ['no target', { ...sentCompletion, target: null }, completedProductRef],
+      ['another target', { ...sentCompletion, target: other }, completedProductRef],
+      ['another product', { ...sentCompletion, product: other }, completedProductRef],
+      ['another Tenant', { ...sentCompletion, product: foreign, target: foreign }, foreign],
+    ] as const) {
+      expect(endsWith(sentCommand, completionAnswer(true, answered)), name).toBe(false);
+      expect(endsWith(sentCommand, readinessRefused), name).toBe(false);
     }
   });
 
@@ -214,6 +265,8 @@ describe('a released job whose Catalog and Inventory calls committed without a r
       [CREATE, creationRefused],
       [AXES, readinessAnswer('AXES', true)],
       [AXES, readinessRefused],
+      [COMPLETE, completionAnswer(true)],
+      [COMPLETE, readinessRefused],
       [STOCK, stockAnswer(['stockItem'])],
       [STOCK, stockRefused],
     ] as const) {
@@ -223,7 +276,8 @@ describe('a released job whose Catalog and Inventory calls committed without a r
         { authContextRef: null },
         { principalId: callId },
         { requestHash: '8'.repeat(64) },
-        { actionKey },
+        // Its single command, which a Product completed at once does not have.
+        { actionKey: actionKey === COMPLETE ? ACTIVATE : actionKey },
         { idempotencyKey: id(1) },
         { uncompleted: true },
         { bulkAnswer: null },

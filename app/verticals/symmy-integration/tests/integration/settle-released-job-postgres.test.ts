@@ -17,6 +17,8 @@ import { SymmyProvisionCancellationError } from '../../src/administration/cancel
 import { settleReleasedSymmyJob } from '../../src/administration/settle-released-job.ts';
 import { symmyIntegrationRelations } from '../../src/db/schema.ts';
 import {
+  completedProductRef,
+  completionAnswer,
   createdAnswer,
   createdBy,
   createdVariants,
@@ -688,6 +690,78 @@ it.layer(NodeServices.layer)((suite) => {
         );
         expect(duplicate?.original).toBe('accepted_change');
         expect(yield* facts).toMatchObject({ audits: 1, fence: 'cancelled', invocations: before.invocations });
+      }),
+    ),
+  );
+
+  suite.effect('settles a completed Product only by an answer of the Product its pinned command names', () =>
+    provided(
+      Effect.gen(function* completedProducts() {
+        const { admin, job, tenantId } = yield* makeWorld();
+        const sentFor = { ...completedProductRef, tenantId };
+        const other = { ...sentFor, resourceId: crypto.randomUUID() };
+        const foreign = { ...sentFor, tenantId: crypto.randomUUID() };
+        const commandOf = (product: typeof sentFor, target: typeof sentFor | null = product) => ({
+          intent: { _tag: 'CatalogReadinessComplete', payload: { productRef: product } },
+          ref: { originalTarget: target },
+        });
+        const operation = {
+          entrypointKey: 'commerce.catalog.complete-source-products-bulk',
+          moduleId: 'commerce.catalog',
+          schemaVersion: '1',
+        };
+        const cases = [
+          {
+            answer: completionAnswer(true, sentFor),
+            name: 'completed',
+            sent: commandOf(sentFor),
+            status: 'accepted_change',
+          },
+          {
+            answer: completionAnswer(false, sentFor),
+            name: 'active',
+            sent: commandOf(sentFor),
+            status: 'accepted_no_change',
+          },
+          { answer: readinessRefused, name: 'refused', sent: commandOf(sentFor), status: 'conflict' },
+          { answer: completionAnswer(true, other), name: 'another Product', sent: commandOf(sentFor) },
+          { answer: completionAnswer(true, foreign), name: 'the Product of another Tenant', sent: commandOf(sentFor) },
+          { answer: completionAnswer(true, foreign), name: 'a command of another Tenant', sent: commandOf(foreign) },
+          { answer: completionAnswer(true, sentFor), name: 'another target', sent: commandOf(sentFor, other) },
+          { answer: completionAnswer(true, sentFor), name: 'no target', sent: commandOf(sentFor, null) },
+          { answer: completionAnswer(true, sentFor), name: 'no command', sent: null },
+          { answer: readinessRefused, name: 'a refusal without a command', sent: null },
+        ];
+        for (const { answer, name, sent, status } of cases) {
+          // No plan may state a completion yet, so the stored effect is made one here.
+          const dead = yield* job(['product'], new Map([['product', 'commerce.catalog.update-product']]));
+          const effectId = dead.idOf('product');
+          yield* admin.execute(sql`update symmy_integration.job_effects
+            set effect=jsonb_set(effect,'{ref,operation}',${encodeJson(operation)}::jsonb),
+              resolved_effect=${sent === null ? null : encodeJson(sent)}::jsonb
+            where tenant_id=${tenantId}::uuid and effect_id=${effectId}::uuid`);
+          const key = crypto.randomUUID();
+          yield* dead.pin(['product'], key);
+          const invocationId = yield* dead.invoke(admin, {
+            actionKey: operation.entrypointKey,
+            key,
+            reply: { items: [{ itemKey: effectId, ...answer }] },
+          });
+          yield* runOut(admin, [effectId]);
+          const effects = yield* dead.effects;
+          const facts = yield* dead.facts;
+          if (status === undefined) {
+            expect(yield* Effect.flip(dead.settle), name).toBeInstanceOf(SymmyProvisionCancellationError);
+            expect(yield* dead.effects, name).toEqual(effects);
+            expect(yield* dead.facts, name).toEqual(facts);
+          } else {
+            yield* dead.settle;
+            expect(endsOf(yield* dead.effects).get('product'), name).toEqual({
+              invocationId: accepted.has(status) ? invocationId : null,
+              status,
+            });
+          }
+        }
       }),
     ),
   );

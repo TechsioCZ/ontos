@@ -2901,6 +2901,7 @@ describe('Symmy bulk owner calls', () => {
     readonly bulkActionKey: string | undefined;
     readonly bulkItemLimit?: number | undefined;
     readonly operation: SymmyEffectAdapter['operation'];
+    readonly settleUnsent?: NonNullable<SymmyBulkEffectAdapter['settleUnsent']>;
   }
   /**
    * An owner of source records behind Core. Core saves the reply of a committed call and answers it for the same key;
@@ -2984,6 +2985,7 @@ describe('Symmy bulk owner calls', () => {
           onSome: (value) => Effect.succeed<SymmyBulkOwnerReply>({ answers: value, status: 'answered' }),
         });
       });
+    const unsentOf = ({ settleUnsent }: OwnedOperation) => (settleUnsent === undefined ? {} : { settleUnsent });
     const bulkFor = (actionKey: string, itemLimit: number = BULK_OWNER_ACTION_ITEM_LIMIT): SymmyBulkEffectAdapter => ({
       actionKey,
       call: (claimed) => {
@@ -3042,7 +3044,10 @@ describe('Symmy bulk owner calls', () => {
           const adapter = { ...fixture.adapter, operation: each.operation };
           return each.bulkActionKey === undefined
             ? adapter
-            : { ...adapter, bulk: bulkFor(each.bulkActionKey, each.bulkItemLimit) };
+            : {
+                ...adapter,
+                bulk: { ...bulkFor(each.bulkActionKey, each.bulkItemLimit), ...unsentOf(each) },
+              };
         }),
       ),
       writes,
@@ -3077,6 +3082,56 @@ describe('Symmy bulk owner calls', () => {
         }),
       ),
     30_000,
+  );
+
+  it.effect('ends what needs no call before the call, which carries the others alone', () =>
+    Effect.gen(function* endsUnsent() {
+      const fixture = harness();
+      fixture.replaceJob(customersJob(group(4)));
+      const unsent = new Map([
+        [customerId(1), 'accepted_no_change' as const],
+        [customerId(2), 'conflict' as const],
+      ]);
+      const owner = bulkOwner(fixture, [
+        {
+          bulkActionKey,
+          operation,
+          settleUnsent: ({ effect: { ref } }) =>
+            Effect.succeed(
+              Option.fromUndefinedOr(unsent.get(ref.effectId)).pipe(
+                Option.map((status) => ({ effectId: ref.effectId, owner: ref.operation.moduleId, status })),
+              ),
+            ),
+        },
+      ]);
+      yield* (yield* owner.worker).execute({ jobId }, context);
+      expect(owner.calls.map(({ effectIds }) => effectIds)).toEqual([[customerId(0), customerId(3)]]);
+      expect([0, 1, 2, 3].map((index) => statusOf(fixture, index))).toEqual([
+        'accepted_change',
+        'accepted_no_change',
+        'conflict',
+        'accepted_change',
+      ]);
+      const ended = fixture.job().effects.filter(({ effect: { ref } }) => unsent.has(ref.effectId));
+      expect(ended.every(({ ownerCall }) => Option.isNone(ownerCall ?? Option.none()))).toBe(true);
+
+      // A job whose every effect needs no call makes none.
+      const settled = harness();
+      settled.replaceJob(customersJob([customer(1)]));
+      const idle = bulkOwner(settled, [
+        {
+          bulkActionKey,
+          operation,
+          settleUnsent: ({ effect: { ref } }) =>
+            Effect.succeed(
+              Option.some({ effectId: ref.effectId, owner: ref.operation.moduleId, status: 'accepted_no_change' }),
+            ),
+        },
+      ]);
+      yield* (yield* idle.worker).execute({ jobId }, context);
+      expect(idle.calls).toEqual([]);
+      expect(statusOf(settled, 1)).toBe('accepted_no_change');
+    }),
   );
 
   it.effect('keeps staggered readiness steps separate when both use the same bulk Action', () =>

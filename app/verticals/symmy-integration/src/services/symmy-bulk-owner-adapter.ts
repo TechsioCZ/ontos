@@ -171,10 +171,15 @@ export const symmyBulkRecoveryOf = (
 /** The bulk form of an owner operation: one pinned, recoverable call whose effects each keep their own end. */
 export const symmyBulkAdapterOf = (
   crypto: SecureRandom.SecureRandom['Service'],
-  { resolve, ...command }: SymmyBulkOwnerCommand & Pick<SymmyBulkEffectAdapter, 'resolve'>,
+  {
+    resolve,
+    settleUnsent,
+    ...command
+  }: SymmyBulkOwnerCommand & Pick<SymmyBulkEffectAdapter, 'resolve' | 'settleUnsent'>,
 ): SymmyBulkEffectAdapter => ({
   ...symmyBulkRecoveryOf(crypto, command),
   call: (claimed) => symmyBulkOwnerCall(command.bulk, claimed).pipe(Effect.mapError(symmyJobWorkerUnavailable)),
   itemLimit: BULK_OWNER_ACTION_ITEM_LIMIT,
   resolve,
+  ...(settleUnsent && { settleUnsent }),
 });

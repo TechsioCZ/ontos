@@ -4,6 +4,7 @@ import {
 } from '@app/commerce-customer-context/domain/native-action-request-identity';
 import {
   assignSkusBulkRequestIdentity,
+  completeSourceProductsBulkRequestIdentity,
   createProductsBulkRequestIdentity,
   prepareSourceProductsBulkRequestIdentity,
   setProductLocalizedFactsBulkRequestIdentity,
@@ -50,6 +51,7 @@ const commandOf = (intent: typeof BulkIntentSchema.Type): Option.Option<Resolved
       'PriceDefine',
       'CatalogAssignVariantSku',
       'CatalogCreateProduct',
+      'CatalogReadinessComplete',
       'CatalogSetProductLocalizedFacts',
       'CatalogSetVariantLocalizedFacts',
       'InventoryProvision',
@@ -111,6 +113,7 @@ export const symmyBulkOwnerRequestHash = (
       'CatalogUpdateProduct',
       () => prepareSourceProductsBulkRequestIdentity(payload),
     ),
+    Match.when('CatalogReadinessComplete', () => completeSourceProductsBulkRequestIdentity(payload)),
     Match.when('InventoryProvision', () => provisionSourceStockItemsBulkRequestIdentity(payload)),
     Match.exhaustive,
     Effect.map((identity) => computeActionRequestHash({ ...identity, principal })),

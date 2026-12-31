@@ -44,6 +44,8 @@ export const SymmyReleasedJobEffectSchema = Schema.Struct({
   noReceipt: Schema.Boolean,
   ownerInvocationId: Schema.OptionFromNullOr(InvocationIdSchema),
   requestHash: Schema.OptionFromNullOr(Schema.String),
+  /** What the ledger stored of the resolved command the effect was sent as; none when it never resolved one. */
+  sentCommand: Schema.OptionFromNullOr(Schema.Json),
   state: Schema.String,
   status: Schema.OptionFromNullOr(Schema.String),
   unclaimed: Schema.Boolean,
@@ -186,6 +188,9 @@ const lockUnfinishedEffects = Effect.fn('SymmyAdministration.lockUnfinishedEffec
         e.owner_receipt is null as "noReceipt", e.owner_call->>'idempotencyKey' as "bulkCallKey", e.owner_invocation_id::text as "ownerInvocationId",
         e.effect#>>'{ref,operation,entrypointKey}' as "actionKey",
         e.owner_executor_principal_id::text as "executorPrincipalId", e.owner_request_hash as "requestHash",
+        case when e.resolved_effect is not null then jsonb_build_object('command',e.resolved_effect#>>'{intent,_tag}',
+          'product',e.resolved_effect#>'{intent,payload,productRef}','target',e.resolved_effect#>'{ref,originalTarget}',
+          'tenantId',e.tenant_id::text) end as "sentCommand",
         coalesce((select jsonb_agg(case when jsonb_typeof(dependency)='string'
             then jsonb_build_object('effectKey',dependency#>>'{}','itemKey',null) else dependency end)
           from jsonb_array_elements(coalesce(e.effect->'dependsOn','[]'::jsonb)) dependency), '[]'::jsonb) as "dependsOn"
@@ -284,7 +289,7 @@ const priceChangeStatus = new Map<string, CommittedStatus>([
 
 /** What the answer of a bulk Catalog or Inventory call proves of the effect; no other call has such an answer. */
 const provenInBulk = (
-  { actionKey, bulkCallKey, effectId }: SymmyReleasedJobEffect,
+  { actionKey, bulkCallKey, effectId, sentCommand }: SymmyReleasedJobEffect,
   { actionInvocationId, bulkAnswer }: SymmyReleasedJobInvocation,
 ): Option.Option<SymmyProvenAnswer> => {
   const bulk = symmyBulkOwnerOperationOf(actionKey);
@@ -292,7 +297,7 @@ const provenInBulk = (
     ? Option.none()
     : bulkAnswer.pipe(
         Option.filter(Schema.is(Schema.Struct({ itemKey: Schema.Literal(effectId) }))),
-        Option.flatMap((answer) => symmyProvenAnswer(bulk, answer, actionInvocationId)),
+        Option.flatMap((answer) => symmyProvenAnswer(bulk, answer, actionInvocationId, sentCommand)),
       );
 };
 const answersByItem = ({ actionKey, bulkCallKey }: SymmyReleasedJobEffect) =>

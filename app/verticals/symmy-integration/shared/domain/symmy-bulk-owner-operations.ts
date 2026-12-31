@@ -1,3 +1,5 @@
+import { symmyProductCompletionOperation } from './symmy-source-product-completion.ts';
+
 const catalog = 'commerce.catalog';
 /** The one Action that carries every readiness step but the name. */
 const readiness = {
@@ -105,6 +107,14 @@ export const symmyBulkOwnerOperations = [
     intentTag: 'CatalogReadinessUntyped',
     moduleId: catalog,
     singleActionKey: 'commerce.catalog.decide-product-type-unnecessary',
+  },
+  // It has no single form: its one Action is the operation itself, also for a single Product.
+  {
+    actionKey: symmyProductCompletionOperation.entrypointKey,
+    declarationKey: 'commerce.catalog.source-product.complete-bulk',
+    intentTag: 'CatalogReadinessComplete',
+    moduleId: catalog,
+    singleActionKey: symmyProductCompletionOperation.entrypointKey,
   },
   {
     actionKey: 'commerce.inventory.provision-source-stock-items-bulk',

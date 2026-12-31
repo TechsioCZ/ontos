@@ -430,6 +430,12 @@ export const projectSymmyExecutionJob: (
 );
 
 /**
+ * How many parts of a finished request one page of its results holds, and the most a callback carries the items of. A
+ * tuning value of OntOS: a part is up to 128 plan items, some fifty kilobytes of results.
+ */
+export const SYMMY_REQUEST_PAGE_PARTS = 16;
+
+/**
  * The one phase of a request OntOS cut into several jobs. It is still open while a part is missing or not yet
  * finished. Once every part ended the request reads as one job holding all their effects would: an unknown outcome
  * outranks a blocked part, and a blocked part any completion.

@@ -1,10 +1,12 @@
 import { AssignSkusBulkPayloadSchema } from '@app/catalog/actions/assign-skus-bulk';
+import { CompleteSourceProductsBulkPayloadSchema } from '@app/catalog/actions/complete-source-products-bulk';
 import { CreateProductsBulkPayloadSchema } from '@app/catalog/actions/create-products-bulk';
 import { PrepareSourceProductsBulkPayloadSchema } from '@app/catalog/actions/prepare-source-products-bulk';
 import { SetProductLocalizedFactsBulkPayloadSchema } from '@app/catalog/actions/set-product-localized-facts-bulk';
 import { SetVariantLocalizedFactsBulkPayloadSchema } from '@app/catalog/actions/set-variant-localized-facts-bulk';
 import {
   executeAssignSkusBulkWithAuthorization,
+  executeCompleteSourceProductsBulkWithAuthorization,
   executeCreateProductsBulkWithAuthorization,
   executePrepareSourceProductsBulkWithAuthorization,
   executeSetProductLocalizedFactsBulkWithAuthorization,
@@ -38,6 +40,7 @@ import type { SymmyCatalogPricingInventoryReceipt } from '../../shared/domain/sy
 import type { SymmyPartyCommerceOwnerReceiptSchema } from '../../shared/domain/symmy-party-commerce-intents.ts';
 import {
   assignedSkuAnswer,
+  completedProductAnswer,
   createdProductAnswer,
   localizedFactsAnswer,
   provisionedStockItemAnswer,
@@ -387,6 +390,19 @@ const sendPrepareProducts = Effect.fn('SymmyBulkOwnerCalls.prepareProducts')(fun
   );
   return Option.isSome(answers) ? answers : yield* symmyJobWorkerUnavailable();
 });
+const sendCompleteProducts = Effect.fn('SymmyBulkOwnerCalls.completeProducts')(function* completeProducts(
+  items: readonly SymmyBulkOwnerItem[],
+  { authorization, requestCorrelation, ...options }: SymmyBulkOwnerTransport,
+) {
+  const payload = yield* Schema.decodeUnknownEffect(CompleteSourceProductsBulkPayloadSchema)({ items });
+  const reply = yield* executeCompleteSourceProductsBulkWithAuthorization(
+    payload,
+    Redacted.value(authorization),
+    requestCorrelation,
+    options,
+  );
+  return 'items' in reply ? Option.some(reply.items.map(completedProductAnswer)) : Option.none();
+});
 const sendProvisionStockItems = Effect.fn('SymmyBulkOwnerCalls.provisionStockItems')(function* provisionStockItems(
   items: readonly SymmyBulkOwnerItem[],
   { authorization, requestCorrelation, ...options }: SymmyBulkOwnerTransport,
@@ -428,6 +444,7 @@ export const sendSymmyBulkOwnerCall = (
       'CatalogUpdateProduct',
       () => sendPrepareProducts(items, transport),
     ),
+    Match.when('CatalogReadinessComplete', () => sendCompleteProducts(items, transport)),
     Match.when('InventoryProvision', () => sendProvisionStockItems(items, transport)),
     Match.exhaustive,
   );

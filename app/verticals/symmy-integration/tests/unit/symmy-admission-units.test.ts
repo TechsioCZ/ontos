@@ -10,7 +10,6 @@ import {
   symmyAdmissionUnits,
   symmyCustomerPlanItems,
   symmyProductPlanItems,
-  symmyRequestPageParts,
   symmySinglePlanItem,
 } from '../../shared/domain/symmy-admission-units.ts';
 import { SymmyCustomerRowsSchema } from '../../shared/domain/symmy-customer-batch.ts';
@@ -99,7 +98,7 @@ describe('Symmy admission units', () => {
     expect(symmyAdmissionUnits(customers, symmyCustomerPlanItems).map((unit) => unit.length)).toEqual([16, 16, 8]);
   });
 
-  it('admits 150 products of a base price and three group prices as one unit', () => {
+  it('admits 150 products of a base price and three group prices as eight units', () => {
     const products = Schema.decodeUnknownSync(SymmyProductRowsSchema)(
       Array.from({ length: 171 }, (_, index) => ({
         identifier: { type: 'erpId', value: `P-${String(index)}` },
@@ -126,14 +125,10 @@ describe('Symmy admission units', () => {
         ? []
         : symmyAdmissionUnits([first, ...rest], symmyProductPlanItems, unitItems).map((unit) => unit.length);
     };
+    expect(unitsOf(products.slice(0, 150))).toEqual([21, 21, 21, 21, 21, 21, 21, 3]);
+    // The larger cut, which a request saved in it is still repeated in.
     expect(unitsOf(products.slice(0, 150), SYMMY_PRODUCT_UNIT_ITEMS)).toEqual([150]);
     expect(unitsOf(products, SYMMY_PRODUCT_UNIT_ITEMS)).toEqual([170, 1]);
-    // The cut products once had, which their saved requests still repeat in.
-    expect(unitsOf(products.slice(0, 150))).toEqual([21, 21, 21, 21, 21, 21, 21, 3]);
-  });
-
-  it('puts fewer of the larger product parts on a page of the job read', () => {
-    expect([symmyRequestPageParts('productsBatch'), symmyRequestPageParts('customersBatch')]).toEqual([4, 16]);
   });
 
   it('names each unit of each cut apart, under keys the admission accepts', () => {

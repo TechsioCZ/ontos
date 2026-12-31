@@ -24,7 +24,6 @@ import {
 import { SecureRandom } from 'effect/crypto';
 import type { HttpClient, FetchHttpClient } from 'effect/http';
 
-import { symmyRequestPageParts } from '../../shared/domain/symmy-admission-units.ts';
 import {
   SymmyExecutionEffectStateSchema,
   SymmyOwnerCallSchema,
@@ -68,6 +67,7 @@ import type { SymmyJobNotificationStore } from './symmy-job-notification-store.t
 import {
   projectSymmyExecutionJob,
   projectSymmyRequest,
+  SYMMY_REQUEST_PAGE_PARTS,
   symmyRequestPhase,
 } from '../persistence/symmy-job-execution-store.ts';
 import type {
@@ -1141,23 +1141,31 @@ const claimCall = Effect.fn('SymmyJobWorker.claimCall')(function* claimMembers(
   };
 });
 
-/** The command one effect of a new call is sent as. An effect that may be out alone never joins a call. */
+/** What becomes of one effect of a new call: the command it is sent as, or an end that needs no call. */
+type ResolvedMember =
+  | { readonly member: SendingMember; readonly status: 'sending' }
+  | { readonly member: CallMember; readonly outcome: SymmyExecutionOutcome; readonly status: 'unsent' };
+/** An effect that may be out alone never joins a call. */
 const resolveMember = Effect.fn('SymmyJobWorker.resolveMember')(function* resolveMember(
   bulk: SymmyBulkEffectAdapter,
   member: CallMember,
   principal: SymmyEffectAdapterInput['principal'],
-) {
+): Effect.fn.Return<ResolvedMember, SymmyJobWorkerError> {
   const { authority } = member.attempt;
   if (!authority.canExecuteNewEffects || Option.exists(authority.stored, hasOwnerRequest)) {
     return yield* symmyJobWorkerUnavailable();
   }
   const input = yield* makeAdapterInput(member.attempt, authority, principal);
+  const unsent = bulk.settleUnsent === undefined ? Option.none() : yield* bulk.settleUnsent(input);
+  if (Option.isSome(unsent)) {
+    return { member, outcome: unsent.value, status: 'unsent' };
+  }
   // The resolved command is stored with the pins of the call instead.
   const sent = yield* bulk.resolve({ ...input, recordResolvedEffect: () => Effect.void });
-  return { ...member, sent };
+  return { member: { ...member, sent }, status: 'sending' };
 });
 
-/** A new call of the effects that resolve. One that does not ends alone, before anything is sent. */
+/** A new call of the effects that resolve to a command. Every other one ends alone, before anything is sent. */
 const openCall = Effect.fn('SymmyJobWorker.openCall')(function* openNewCall(
   bulk: SymmyBulkEffectAdapter,
   held: readonly CallMember[],
@@ -1169,12 +1177,23 @@ const openCall = Effect.fn('SymmyJobWorker.openCall')(function* openNewCall(
       Effect.result(resolveMember(bulk, member, principal)).pipe(Effect.map((result) => ({ member, result }))),
     { concurrency: READY_EFFECT_CONCURRENCY },
   );
-  const members = resolved.flatMap(({ result }) => (Result.isSuccess(result) ? [result.success] : []));
+  const members = resolved.flatMap(({ result }) =>
+    Result.isSuccess(result) && result.success.status === 'sending' ? [result.success.member] : [],
+  );
   const claimed = members.map(({ attempt: { version }, saved }) => ({ effectId: saved.effect.ref.effectId, version }));
   const call = claimed.length === 0 ? Option.none() : Option.some(yield* bulk.call(claimed));
   const ended = yield* Effect.forEach(
-    resolved.flatMap(({ member, result }) => (Result.isFailure(result) ? [{ failure: result.failure, member }] : [])),
-    ({ failure, member }) => endMember(member, Effect.fail(failure)),
+    resolved.flatMap(
+      ({ member, result }): (readonly [CallMember, Effect.Effect<AnsweredEffect, SymmyJobWorkerError>])[] => {
+        if (Result.isFailure(result)) {
+          return [[member, Effect.fail(result.failure)]];
+        }
+        return result.success.status === 'unsent'
+          ? [[member, Effect.succeed({ outcome: result.success.outcome, settled: false })]]
+          : [];
+      },
+    ),
+    ([member, answered]) => endMember(member, answered),
     { concurrency: READY_EFFECT_CONCURRENCY },
   );
   return {
@@ -1536,11 +1555,9 @@ interface CountedParts {
 const reportParts = Effect.fn('SymmyJobWorker.reportParts')(function* reportParts(
   context: OutboxWorkerHandlerContext,
   partJobIds: Extract<SymmyJobRequest, { readonly state: 'SETTLED' }>['partJobIds'],
-  routeKey: string,
 ) {
-  const pageParts = symmyRequestPageParts(routeKey);
   const [handle] = partJobIds;
-  if (partJobIds.length <= pageParts) {
+  if (partJobIds.length <= SYMMY_REQUEST_PAGE_PARTS) {
     const parts = yield* readParts(context, partJobIds);
     const { items, jobId, phase } = projectSymmyRequest(handle, parts);
     return {
@@ -1549,7 +1566,7 @@ const reportParts = Effect.fn('SymmyJobWorker.reportParts')(function* reportPart
     };
   }
   const { itemCounts, origin, phases } = yield* Effect.reduce(
-    EffectArray.chunksOf(partJobIds, pageParts),
+    EffectArray.chunksOf(partJobIds, SYMMY_REQUEST_PAGE_PARTS),
     (): CountedParts => ({ itemCounts: noSymmyItemsCounted, origin: Option.none(), phases: [] }),
     (counted, page) =>
       readParts(context, page).pipe(
@@ -1577,27 +1594,8 @@ const requestCompletion = Effect.fn('SymmyJobWorker.requestCompletion')(function
   settled: Option.Option<SymmyExecutionJob>,
 ) {
   const persistence = yield* SymmyJobExecutionPersistence;
-  const request = yield* inScope(
-    context,
-    Effect.fnUntraced(function* readCompletion(scope) {
-      const store = persistence.storeFor(scope.routineInvoker, scope.tenantId);
-      const state = yield* store.readRequest(jobId);
-      if (state.state !== 'SETTLED') {
-        return state;
-      }
-      // A refused part can finish the request too. It has no execution plan, but its ledger still names the route.
-      const known = Option.getOrUndefined(settled)?.routeKey;
-      const routeKey =
-        known ??
-        (yield* store
-          .readStaffFacts(jobId)
-          .pipe(
-            Effect.map(Option.flatMap((facts) => facts.routeKey)),
-            Effect.flatMap(Effect.fromOption),
-            Effect.mapError(symmyJobWorkerUnavailable),
-          ));
-      return { ...state, routeKey };
-    }),
+  const request = yield* inScope(context, (scope) =>
+    persistence.storeFor(scope.routineInvoker, scope.tenantId).readRequest(jobId),
   );
   if (request.state === 'SINGLE') {
     const job = yield* Effect.fromOption(settled).pipe(Effect.mapError(symmyJobWorkerInvalid));
@@ -1612,7 +1610,7 @@ const requestCompletion = Effect.fn('SymmyJobWorker.requestCompletion')(function
   if (request.state !== 'SETTLED') {
     return request;
   }
-  const { job, origin } = yield* reportParts(context, request.partJobIds, request.routeKey);
+  const { job, origin } = yield* reportParts(context, request.partJobIds);
   return {
     job,
     // A request holds a part that was admitted: one refused whole is answered so, and recorded nowhere.
