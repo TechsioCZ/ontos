@@ -81,6 +81,24 @@ const endpoint = args.find((arg) => arg.startsWith('repos/')) ?? '';
 const filter = args.at(-1) ?? '';
 const all = args.join(' ');
 if (args[0] === 'api') {
+  if (endpoint.includes('/environments/stage-edge/deployment-branch-policies')) {
+    console.log(JSON.stringify({branch_policies: [{type: 'branch', name: env.ALLOWED ?? 'candidate/test'},
+      {type: 'tag', name: 'candidate/test'}]}));
+    process.exit(0);
+  }
+  if (endpoint.endsWith('/workflows/zerops-stage.yml')) {
+    console.log(env.STATE ?? 'disabled_manually');
+    process.exit(0);
+  }
+  if (endpoint.includes('/workflows/zerops-stage.yml/runs')) {
+    const runs = fs.existsSync('sent') ? env.AFTER_RUNS ?? env.RUNS : env.RUNS;
+    console.log(JSON.stringify({workflow_runs: JSON.parse(runs ?? '[]')}));
+    process.exit(0);
+  }
+  if (endpoint.includes('/jobs?per_page=1') && filter === '.total_count') {
+    console.log(env.OTHER_JOBS ?? '0');
+    process.exit(0);
+  }
   if (endpoint.includes('/branches/candidate/test')) {
     console.log(read('rebased', env.SHA));
     process.exit(0);
@@ -126,6 +144,7 @@ if (args[0] === 'workflow' && args[1] === 'run') {
     console.error(env.DISPATCH_ERROR);
     process.exit(1);
   }
+  fs.writeFileSync('sent', '1');
   console.log('https://example.org/actions/runs/2');
   process.exit(0);
 }
@@ -181,7 +200,7 @@ test('resume checks full proof and dispatches the candidate even after trunk adv
   );
   assert.ok(!result.calls.some(([tool, action]) => tool === 'git' && action === 'push'));
   const requests = result.calls.filter(([tool, action]) => tool === 'gh' && action === 'api');
-  assert.ok(requests.every(([, , endpoint]) => !endpoint.includes('/workflows/') && !endpoint.includes('/contents/')));
+  assert.ok(requests.every(([, , endpoint]) => !endpoint.includes('/workflows/ultramodern') && !endpoint.includes('/contents/')));
   const workflows = result.calls.filter(([tool, command]) => tool === 'gh' && command === 'workflow');
   const dispatches = workflows.filter((args) => args[2] === 'run');
   assert.equal(dispatches.length, 1);
@@ -299,3 +318,40 @@ for (const options of [{ JOBS: '0' }, { RELEASE_HEAD: 'c'.repeat(40) }, { VERDIC
     );
   });
 }
+
+const stalled = [52840567675, 52845681857].map(id => ({id, status: 'queued', created_at: '2026-12-30T00:00:00Z'}));
+const running = JSON.stringify([{id: 42, status: 'in_progress'}]);
+const actions = result => result.calls.filter(([, command]) => command === 'workflow').map(call => call[2]);
+
+test('stage-edge rejects a tag-only match before landing or proof', t => {
+  const result = release(t, { ALLOWED: 'candidate/other' });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /candidate\/test.*stage-edge/);
+  assert.ok(!result.calls.some(([tool]) => tool === 'commit-proof' || tool === 'git'));
+  assert.deepEqual(actions(result), []);
+});
+
+for (const options of [{ RUNS: running }, { RUNS: JSON.stringify(stalled), OTHER_JOBS: '1' },
+  { RUNS: JSON.stringify([{id: 43, status: 'pending', created_at: new Date().toISOString().split('.')[0] + 'Z'}]) }]) {
+  test(`active delivery blocks workflow changes: ${options.RUNS}`, t => {
+    const result = release(t, options);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /actions\/runs\//);
+    assert.deepEqual(actions(result), []);
+  });
+}
+
+test('both permanent jobless queues are ignored', t => {
+  const result = release(t, { RUNS: JSON.stringify(stalled) });
+  assert.equal(result.status, 0, result.stderr);
+  for (const {id} of stalled) assert.ok(result.calls.some(call => call.join(' ').includes(`/runs/${id}/jobs`)));
+  assert.deepEqual(actions(result), ['enable', 'run', 'disable']);
+});
+
+test('a second driver finishing while another runs leaves stage enabled', t => {
+  for (const STATE of ['active', 'disabled_manually']) {
+    const result = release(t, { STATE, AFTER_RUNS: running });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(actions(result), STATE === 'active' ? ['run'] : ['enable', 'run']);
+  }
+});
