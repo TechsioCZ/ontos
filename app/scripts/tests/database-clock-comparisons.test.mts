@@ -76,6 +76,10 @@ const REVIEWED = {
     'commerce_customer_context.register_invitation_claim_proof',
     'commerce_customer_context.stage_invitation_claim_proof_delivery',
   ],
+  'the clock judges only the stored lease of the effect; the caller sends no time': [
+    'symmy_integration.answer_symmy_owner_call',
+    'symmy_integration.pin_symmy_owner_call',
+  ],
   'the clock judges only the stored lease of the runner': [
     'commerce_search.commerce_search_record_group_catch_up',
     'commerce_search.commerce_search_seal_lane',
