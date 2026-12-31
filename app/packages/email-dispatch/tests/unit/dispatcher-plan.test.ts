@@ -1,4 +1,4 @@
-import { Effect, Option } from 'effect';
+import { Effect, Option, Schema } from 'effect';
 import { describe, expect, it as test } from 'effect-rstest';
 import type {
   AgendaRecipientInput,
@@ -6,7 +6,7 @@ import type {
   RentReminderInput,
   StorefrontWithdrawalInput,
 } from '../../src/dispatcher/contract.ts';
-import { StorefrontWithdrawalInputSchema } from '../../src/dispatcher/contract.ts';
+import { AkrosOrderInputSchema, StorefrontWithdrawalInputSchema } from '../../src/dispatcher/contract.ts';
 import {
   deliveryOutcomeOf,
   orderEmailEvents,
@@ -116,6 +116,148 @@ describe('AKROS order e-mail', () => {
     expect(created?.text).toContain('314,40 Kč');
     expect(created?.html).toContain('https://akros.example.test');
     expect(created?.html).not.toContain('ŠroubShop');
+  });
+});
+
+describe('AKROS order created confirmation e-mail', () => {
+  const confirmationOrder: AkrosOrderInput = {
+    billingAddress: { city: 'Brno', country: 'CZ', postalCode: '602 00', street: 'Masarykova 1' },
+    billingCompany: { dic: 'CZ12345678', ico: '12345678', name: 'Firma s.r.o.' },
+    channel: 'STOREFRONT',
+    contact: { email: 'buyer@firma.cz', name: 'Jan Novák', phone: '777 123 456' },
+    createdAt: '2026-12-10T08:00:00.000Z',
+    deliveryAddress: { city: 'Praha 8', country: 'CZ', postalCode: '182 00', street: 'Chřibská 207/41' },
+    deliveryRecipient: { firstName: 'Petr', lastName: 'Světlý', phone: '777 654 321' },
+    id: orderId,
+    lines: [
+      {
+        productName: 'Šroub M6',
+        quantity: 10,
+        sku: 'SKU-1',
+        unit: 'ks',
+        unitPriceMinor: 1000,
+        variantName: 'nerez A2',
+        vatRate: 21,
+      },
+    ],
+    market: { currency: 'CZK', marketCode: 'AKROS-CZ', marketId: 'market' },
+    note: 'Prosím doručit po 12. hodině.',
+    number: 'OBJ-2026-0200',
+    payment: { method: 'BANK_TRANSFER_ADVANCE', priceMinor: 0, status: 'UNPAID' },
+    pricesIncludeVat: false,
+    shipping: { method: 'PPL', priceMinor: 12_100, vatRate: 21 },
+    status: 'NEW',
+    totalMinor: 24_200,
+    totalVatMinor: 4200,
+    updatedAt: '2026-12-10T08:00:00.000Z',
+  };
+  const confirmationOptions = {
+    enabledSince: '2026-12-01T00:00:00.000Z',
+    language: 'cs' as const,
+    legalEntityId: 'c0c78a3e-6e2a-57e0-9d0d-86253499fee7',
+    storefrontName: 'AKROS' as const,
+    storefrontUrl: 'https://akros.example.test',
+    tenantId: 'bceaa540-13eb-5508-9ac0-9ed7e40a2ee9',
+  };
+  const created = (order: AkrosOrderInput = confirmationOrder) => planAkrosOrderEmails(order, confirmationOptions)[0];
+
+  test('shows the supplier, both parties, order details, item columns, note and totals', () => {
+    const email = created();
+    expect(email?.subject).toContain(confirmationOrder.number);
+    expect(email?.html).toContain('https://akros.example.test/akros/logo-akros.png');
+    for (const detail of [
+      'Přehled objednávky',
+      'Dodavatel',
+      'AKROS, s.r.o.',
+      '00536792',
+      'CZ00536792',
+      'akros@akros.cz',
+      '737 591 849',
+      'Nakupující – fakturační adresa',
+      'Jan Novák',
+      'Firma s.r.o.',
+      '12345678',
+      'CZ12345678',
+      'buyer@firma.cz',
+      '777 123 456',
+      'Nakupující – doručovací adresa',
+      'Petr Světlý',
+      '777 654 321',
+      'Bližší informace o objednávce',
+      'Bankovní převod',
+      'PPL – doručení na adresu: 121,00 Kč vč. DPH',
+      'Položky objednávky',
+      'Kód produktu',
+      'Cena za kus vč. DPH',
+      'Cena bez DPH',
+      'Cena s DPH',
+      'SKU-1',
+      'Šroub M6 – nerez A2',
+      '12,10 Kč',
+      '100,00 Kč',
+      '121,00 Kč',
+      'Shrnutí objednávky',
+      '200,00 Kč',
+      '42,00 Kč',
+      '242,00 Kč',
+      'Poznámka k objednávce',
+      'Prosím doručit po 12. hodině.',
+      'Tým e-shopu AKROS',
+    ]) {
+      expect(email?.html).toContain(detail);
+      expect(email?.text).toContain(detail);
+    }
+    expect(email?.text).toContain('Platba: Bankovní převod');
+    expect(email?.text).toContain('Adresa: Masarykova 1, 602 00 Brno, CZ');
+    expect(email?.html).toContain('Masarykova 1<br>602 00 Brno<br>CZ');
+    expect(email?.text).toContain('Adresa: Chřibská 207/41, 182 00 Praha 8, CZ');
+    expect(email?.html).toContain('Chřibská 207/41<br>182 00 Praha 8<br>CZ');
+    expect(email?.text).toContain('AKROS, s.r.o.\nChřibská 207/41, 182 00 Praha 8 – Ďáblice');
+    expect(email?.html).not.toContain('ŠroubShop');
+    expect(email?.html).not.toContain('AKROS b2c');
+  });
+
+  test('decodes a persisted order with its billing company, addresses, recipient and note', () => {
+    const decoded = Schema.decodeUnknownSync(Schema.toEncoded(AkrosOrderInputSchema))(confirmationOrder);
+    expect(decoded.billingCompany).toEqual(confirmationOrder.billingCompany);
+    expect(decoded.billingAddress).toEqual(confirmationOrder.billingAddress);
+    expect(decoded.deliveryRecipient).toEqual(confirmationOrder.deliveryRecipient);
+    expect(decoded.note).toBe(confirmationOrder.note);
+    expect(created(decoded)?.html).toContain('Firma s.r.o.');
+  });
+
+  test('keeps the advance-payment note and omits empty sections for an order without the newer fields', () => {
+    const email = created();
+    expect(email?.text).toContain('Pokyny k platbě vám obchodník pošle po ověření ceny a dostupnosti zboží.');
+    expect(email?.html).toContain('Pokyny k platbě vám obchodník pošle po ověření ceny a dostupnosti zboží.');
+
+    const legacy: AkrosOrderInput = {
+      channel: 'STOREFRONT',
+      contact: { email: 'pavel@zakaznik.example', name: '<b>Pavel</b>' },
+      createdAt: '2026-12-10T08:00:00.000Z',
+      deliveryAddress: { city: 'Praha 10', country: 'CZ', postalCode: '102 00', street: 'Průmyslová 1420' },
+      id: orderId,
+      lines: [{ productName: 'Šroub & matice', quantity: 1, sku: 'A<1>', unitPriceMinor: 100, vatRate: 21 }],
+      note: '<script>alert(1)</script>\nDruhý řádek',
+      number: 'OBJ-2026-0201',
+      pricesIncludeVat: false,
+      status: 'NEW',
+      totalMinor: 121,
+      totalVatMinor: 21,
+      updatedAt: '2026-12-10T08:00:00.000Z',
+    };
+    const plain = created(legacy);
+    expect(plain?.html).toContain('&lt;b&gt;Pavel&lt;/b&gt;');
+    expect(plain?.html).not.toContain('<b>Pavel</b>');
+    expect(plain?.html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;<br>Druhý řádek');
+    expect(plain?.html).not.toContain('<script>');
+    expect(plain?.html).toContain('Šroub &amp; matice');
+    expect(plain?.html).toContain('A&lt;1&gt;');
+    expect(plain?.html).toContain('Nakupující – fakturační adresa');
+    expect(plain?.text).toContain('Adresa: Průmyslová 1420, 102 00 Praha 10, CZ');
+    expect(plain?.text).not.toContain('Společnost');
+    expect(plain?.text).not.toContain('Bližší informace o objednávce');
+    expect(plain?.html).not.toContain('Bližší informace o objednávce');
   });
 });
 
