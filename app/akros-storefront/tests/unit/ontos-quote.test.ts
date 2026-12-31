@@ -135,6 +135,8 @@ let priceGroupId: string | null = null;
 let returnedMarketId: string | null = null;
 /** Set: the full product read answers once the customer's prices were asked for (true), or gives up (false). */
 let pricesAsked: PromiseWithResolvers<boolean> | null = null;
+/** Set: the full product read answers once the owner was asked for its verdict (true), or gives up (false). */
+let verdictAsked: PromiseWithResolvers<boolean> | null = null;
 /** The customer's carts as merchandise keeps them. */
 let savedCarts: typeof CartSnapshotSchema.Encoded | null = null;
 /** The Catalog variants of each price question, in order. */
@@ -164,6 +166,7 @@ beforeAll(async () => {
           method: "POST",
         }),
       );
+      verdictAsked?.resolve(true);
       return Response.json(ownerAnswer);
     }
     if (owner.readName === undefined) {
@@ -199,6 +202,7 @@ beforeAll(async () => {
       assert.deepEqual(query.productIds, expectedIds.products);
       assert.deepEqual(query.variantIds, expectedIds.variants);
       await pricesAsked?.promise;
+      await verdictAsked?.promise;
     }
     return Response.json(
       {
@@ -264,6 +268,7 @@ beforeEach(async () => {
   priceGroupId = null;
   returnedMarketId = null;
   pricesAsked = null;
+  verdictAsked = null;
   priceQuestions.length = 0;
   catalog = { products: [product({})], revision: 3 };
   ownerAnswer = {
@@ -330,7 +335,7 @@ describe("prices of a cart whose products were read before", () => {
     expect(await asked.promise).toBe(true);
     expect(quote.canCheckout).toBe(true);
     expect(priceQuestions).toEqual([[variantId]]);
-    expect(await actionSent[0]?.json()).toMatchObject({
+    expect(await actionSent.at(-1)?.json()).toMatchObject({
       command: { lines: [{ customerGroupPrice: { catalogVariantId: variantId, priceGroupId } }] },
     });
   });
@@ -340,7 +345,7 @@ describe("prices of a cart whose products were read before", () => {
     catalog.products = linkedTo(relinked);
     await quoteInRequest(cart(1, 121));
     expect(priceQuestions).toEqual([[variantId], [relinked]]);
-    expect(await actionSent[0]?.json()).toMatchObject({
+    expect(await actionSent.at(-1)?.json()).toMatchObject({
       command: { lines: [{ customerGroupPrice: { catalogVariantId: relinked } }] },
     });
   });
@@ -349,8 +354,82 @@ describe("prices of a cart whose products were read before", () => {
     priceGroupId = null;
     await quoteInRequest(cart(1, 121));
     expect(priceQuestions).toEqual([]);
-    const sent = await actionSent[0]?.json();
+    const sent = await actionSent.at(-1)?.json();
     expect(sent.command.lines[0]).not.toHaveProperty("customerGroupPrice");
+  });
+});
+
+const unitPrices = async () =>
+  await Promise.all(
+    actionSent.map(async (sent) => {
+      const { command } = await sent.json();
+      return command.lines[0].expectedUnitPriceMinor;
+    }),
+  );
+
+describe("the verdict on a cart whose products were read before", () => {
+  beforeEach(async () => {
+    await quoteInRequest(cart(1, 121));
+    actionSent.length = 0;
+  });
+
+  it("is asked for beside the fresh products of an unchanged cart, once", async () => {
+    const asked = Promise.withResolvers<boolean>();
+    verdictAsked = asked;
+    // The product read waits for the question to the owner: one after the other, it gives up.
+    const giveUp = setTimeout(() => {
+      asked.resolve(false);
+    }, 1000);
+    const quote = await quoteInRequest(cart(1, 121));
+    clearTimeout(giveUp);
+    expect(await asked.promise).toBe(true);
+    expect(quote).toMatchObject({ canCheckout: true, totals: { totalMinor: 54_500 } });
+    expect(actionSent).toHaveLength(1);
+  });
+
+  it("is never taken when the fresh products say another price", async () => {
+    catalog.products = [
+      product({
+        grossPriceMinor: 109,
+        priceMinor: 90,
+        priceTiers: [{ minimumQuantity: 1, priceExcludingVatMinor: 90, priceMinor: 109 }],
+      }),
+    ];
+    const quote = await quoteInRequest(cart(1, 121));
+    expect(quote).toMatchObject({ canCheckout: false, priceChanged: true, totals: null });
+  });
+
+  it("is asked for again when the fresh products charge the quantity at another price", async () => {
+    catalog.products = [
+      product({
+        priceTiers: [
+          { minimumQuantity: 1, priceExcludingVatMinor: 100, priceMinor: 121 },
+          { minimumQuantity: 100, priceExcludingVatMinor: 90, priceMinor: 109 },
+        ],
+      }),
+    ];
+    const quote = await quoteInRequest(cart(100, 121));
+    expect(quote.canCheckout).toBe(true);
+    expect(await unitPrices()).toEqual([95, 90]);
+  });
+
+  it("waits for the customer's price on a line that had one", async () => {
+    const held = cart(1, 121);
+    await quoteInRequest({
+      ...held,
+      lines: held.lines.map((line) => ({ ...line, yourPrice: true })),
+    });
+    expect(actionSent).toHaveLength(1);
+  });
+
+  it("is not asked for early about a cart the known products refuse", async () => {
+    const held = cart(1, 121);
+    // No published price: the shopper has to accept the current one first.
+    await quoteInRequest({
+      ...held,
+      lines: held.lines.map((line) => ({ ...line, priceExcludingVatMinor: 101 })),
+    });
+    expect(actionSent).toHaveLength(0);
   });
 });
 

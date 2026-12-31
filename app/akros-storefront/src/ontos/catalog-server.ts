@@ -323,10 +323,63 @@ export const readChargedCartProducts = async (lines: CartSelection, options: Ope
       askEarlyPrices(lines, operation),
     ]);
     const { currency } = marketOfferOf(page, entry.marketId);
+    // The next check of this cart may start from these public products (`knownCartProducts`).
+    await sharedProducts(`products:${key}`, CATALOG_TTL_MS, async () => page, {
+      generation: page.revision,
+      renewable: false,
+    });
     return {
       marketId: entry.marketId,
       money: { currency, locale: entry.formatLocale },
       snapshot: await withCustomerPrices(page, operation, true, early),
+    };
+  });
+
+/** The product with the variant of every one of its lines: another cart's read names only that cart's variants. */
+const holdsUnits = ({ detail, id }: CatalogProduct, lines: CartSelection) => {
+  const variants = new Set(detail.variants.map((variant) => variant.id));
+  return lines.every(
+    ({ productId, variantId = "" }) =>
+      productId === id && (variantId === "" || variants.has(variantId)),
+  );
+};
+
+/**
+ * The cart's public products as this process last read them for a product page or a check, or null when one is missing.
+ * Never an answer to the shopper: it may be minutes old and has no customer price.
+ */
+export const knownCartProducts = async (lines: CartSelection, options: OperationOptions) =>
+  await catalogWork(options, async (operation) => {
+    const entry = await getActiveMarketEntry(marketReadsFor(operation));
+    const prefix = `${await requestChannel()}:products:`;
+    const suffix = productKey(entry, {}, "full").slice(1);
+    const reads: Promise<ProductPage>[] = [];
+    for (const [key, { done, value }] of entries.products) {
+      if (done && key.startsWith(prefix) && key.endsWith(suffix)) {
+        reads.push(value);
+      }
+    }
+    const pages = await Promise.all(reads);
+    const newestFirst = pages.toSorted((left, right) => right.revision - left.revision);
+    const [newest] = newestFirst;
+    if (newest === undefined) {
+      return null;
+    }
+    const known = newestFirst.flatMap((page) => page.products);
+    const products = new Map<string, CatalogProduct>();
+    for (const { productId } of lines) {
+      const own = lines.filter((line) => line.productId === productId);
+      const product = known.find((candidate) => holdsUnits(candidate, own));
+      if (product === undefined) {
+        return null;
+      }
+      products.set(productId, product);
+    }
+    const { currency } = marketOfferOf(newest, entry.marketId);
+    return {
+      marketId: entry.marketId,
+      money: { currency, locale: entry.formatLocale },
+      snapshot: { ...newest, products: [...products.values()] },
     };
   });
 
