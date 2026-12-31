@@ -16,6 +16,11 @@
     "commerce.catalog.symmy-variant-localized-facts-recovery",
     "commerce.catalog.symmy-variant-sku",
     "commerce.catalog.symmy-variant-sku-recovery",
+    "commerce.channel-publication.owner-reads",
+    "commerce.channel-publication.refresh-scheduler",
+    "commerce.channel-publication.revision-builder",
+    "commerce.channel-publication.signal-intake",
+    "commerce.channel-publication.withdrawal-worker",
     "commerce.customer-context.communications-invitation-assessment",
     "commerce.customer-context.communications-invitation-release",
     "commerce.customer-context.communications-protected-release",
@@ -28,11 +33,6 @@
     "commerce.customer-context.source-profile-proof",
     "commerce.customer-context.source-read",
     "commerce.customer-context.source-write",
-    "commerce.channel-publication.owner-reads",
-    "commerce.channel-publication.refresh-scheduler",
-    "commerce.channel-publication.revision-builder",
-    "commerce.channel-publication.signal-intake",
-    "commerce.channel-publication.withdrawal-worker",
     "commerce.inventory.source-provision",
     "commerce.inventory.source-read",
     "commerce.inventory.source-write",
@@ -1419,8 +1419,8 @@
           },
           "actor": {
             "callers": [
-              "commerce-storefront-api",
-              "channel-publication"
+              "channel-publication",
+              "commerce-storefront-api"
             ],
             "subject": "rights",
             "subjectWorkloads": [
@@ -1471,6 +1471,78 @@
     },
     {
       "descriptors": [
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.cart.cart-change-commit.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "cart-change-commit",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.cart.api.cart-change-commit",
+            "moduleKey": "commerce.cart",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-storefront-api"
+            ],
+            "subject": "rights",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.cart.cart-choice.change",
+            "kind": "action",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "cart-choice",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.cart.change-cart-choice",
+            "moduleKey": "commerce.cart",
+            "role": "action",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-storefront-api"
+            ],
+            "subject": "rights",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
+          }
+        },
         {
           "accessDeclaration": {
             "meaningVersion": "scope.required",
@@ -1648,78 +1720,6 @@
         {
           "accessDeclaration": {
             "meaningVersion": "scope.required",
-            "key": "commerce.cart.cart-change-commit.read",
-            "kind": "read",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "cart-change-commit",
-              "level": "basic"
-            },
-            "risk": "sensitive",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "read",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.cart.api.cart-change-commit",
-            "moduleKey": "commerce.cart",
-            "role": "api",
-            "scope": "tenant"
-          },
-          "actor": {
-            "callers": [
-              "commerce-storefront-api"
-            ],
-            "subject": "rights",
-            "subjectWorkloads": [
-              "commerce.storefront-client"
-            ]
-          }
-        },
-        {
-          "accessDeclaration": {
-            "meaningVersion": "scope.required",
-            "key": "commerce.cart.cart-choice.change",
-            "kind": "action",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "cart-choice",
-              "level": "basic"
-            },
-            "risk": "routine",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.cart.change-cart-choice",
-            "moduleKey": "commerce.cart",
-            "role": "action",
-            "scope": "tenant"
-          },
-          "actor": {
-            "callers": [
-              "commerce-storefront-api"
-            ],
-            "subject": "rights",
-            "subjectWorkloads": [
-              "commerce.storefront-client"
-            ]
-          }
-        },
-        {
-          "accessDeclaration": {
-            "meaningVersion": "scope.required",
             "key": "commerce.cart.cart-item.add",
             "kind": "action",
             "modes": [
@@ -1847,6 +1847,78 @@
               "kind": "protected"
             },
             "entrypointKey": "commerce.cart.confirm-cart-price-terms",
+            "moduleKey": "commerce.cart",
+            "role": "action",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-storefront-api"
+            ],
+            "subject": "rights",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.cart.checkout-entry.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "checkout-entry",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.cart.api.checkout-entry",
+            "moduleKey": "commerce.cart",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-storefront-api"
+            ],
+            "subject": "rights",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.cart.checkout.run",
+            "kind": "action",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "checkout",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.cart.checkout",
             "moduleKey": "commerce.cart",
             "role": "action",
             "scope": "tenant"
@@ -2130,78 +2202,6 @@
               "kind": "protected"
             },
             "entrypointKey": "commerce.cart.transfer-guest-cart",
-            "moduleKey": "commerce.cart",
-            "role": "action",
-            "scope": "tenant"
-          },
-          "actor": {
-            "callers": [
-              "commerce-storefront-api"
-            ],
-            "subject": "rights",
-            "subjectWorkloads": [
-              "commerce.storefront-client"
-            ]
-          }
-        },
-        {
-          "accessDeclaration": {
-            "meaningVersion": "scope.required",
-            "key": "commerce.cart.checkout-entry.read",
-            "kind": "read",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "checkout-entry",
-              "level": "basic"
-            },
-            "risk": "sensitive",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "read",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.cart.api.checkout-entry",
-            "moduleKey": "commerce.cart",
-            "role": "api",
-            "scope": "tenant"
-          },
-          "actor": {
-            "callers": [
-              "commerce-storefront-api"
-            ],
-            "subject": "rights",
-            "subjectWorkloads": [
-              "commerce.storefront-client"
-            ]
-          }
-        },
-        {
-          "accessDeclaration": {
-            "meaningVersion": "scope.required",
-            "key": "commerce.cart.checkout.run",
-            "kind": "action",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "checkout",
-              "level": "basic"
-            },
-            "risk": "routine",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.cart.checkout",
             "moduleKey": "commerce.cart",
             "role": "action",
             "scope": "tenant"
@@ -3727,8 +3727,8 @@
           },
           "actor": {
             "callers": [
-              "commerce-storefront-api",
               "channel-publication",
+              "commerce-storefront-api",
               "tax"
             ],
             "subject": "rights",
@@ -3736,6 +3736,110 @@
               "commerce.channel-publication.owner-reads",
               "commerce.storefront-client"
             ]
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "commerce.catalog.change-local-override-recovery.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "catalog-source",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.catalog.api.change-local-override-recovery",
+            "moduleKey": "commerce.catalog",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "commerce.catalog.change-product-manufacturer-recovery.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "product",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.catalog.api.change-product-manufacturer-recovery",
+            "moduleKey": "commerce.catalog",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "commerce.catalog.change-product-relationship-recovery.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "product-relationship",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.catalog.api.change-product-relationship-recovery",
+            "moduleKey": "commerce.catalog",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "commerce.catalog.change-variant-recovery.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "variant",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.catalog.api.change-variant-recovery",
+            "moduleKey": "commerce.catalog",
+            "role": "api",
+            "scope": "tenant"
           }
         },
         {
@@ -5029,110 +5133,6 @@
             "subjectWorkloads": [
               "commerce.storefront-client"
             ]
-          }
-        },
-        {
-          "accessDeclaration": {
-            "key": "commerce.catalog.change-local-override-recovery.read",
-            "kind": "read",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "catalog-source",
-              "level": "basic"
-            },
-            "risk": "routine",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "read",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.catalog.api.change-local-override-recovery",
-            "moduleKey": "commerce.catalog",
-            "role": "api",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "key": "commerce.catalog.change-product-manufacturer-recovery.read",
-            "kind": "read",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "product",
-              "level": "basic"
-            },
-            "risk": "routine",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "read",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.catalog.api.change-product-manufacturer-recovery",
-            "moduleKey": "commerce.catalog",
-            "role": "api",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "key": "commerce.catalog.change-product-relationship-recovery.read",
-            "kind": "read",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "product-relationship",
-              "level": "basic"
-            },
-            "risk": "routine",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "read",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.catalog.api.change-product-relationship-recovery",
-            "moduleKey": "commerce.catalog",
-            "role": "api",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "key": "commerce.catalog.change-variant-recovery.read",
-            "kind": "read",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "variant",
-              "level": "basic"
-            },
-            "risk": "routine",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "read",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.catalog.api.change-variant-recovery",
-            "moduleKey": "commerce.catalog",
-            "role": "api",
-            "scope": "tenant"
           }
         },
         {
@@ -6693,34 +6693,6 @@
         },
         {
           "accessDeclaration": {
-            "key": "commerce.catalog.product-relationship.create",
-            "kind": "action",
-            "modes": [
-              "run",
-              "propose",
-              "approve"
-            ],
-            "placement": {
-              "group": "product-relationship",
-              "level": "basic"
-            },
-            "risk": "routine",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.catalog.create-product-relationship",
-            "moduleKey": "commerce.catalog",
-            "role": "action",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
             "key": "commerce.catalog.product-relationship.change",
             "kind": "action",
             "modes": [
@@ -6742,6 +6714,34 @@
               "kind": "protected"
             },
             "entrypointKey": "commerce.catalog.change-product-relationship",
+            "moduleKey": "commerce.catalog",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "commerce.catalog.product-relationship.create",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "product-relationship",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.catalog.create-product-relationship",
             "moduleKey": "commerce.catalog",
             "role": "action",
             "scope": "tenant"
@@ -9440,34 +9440,6 @@
         },
         {
           "accessDeclaration": {
-            "key": "commerce.catalog.variant.create",
-            "kind": "action",
-            "modes": [
-              "run",
-              "propose",
-              "approve"
-            ],
-            "placement": {
-              "group": "variant",
-              "level": "basic"
-            },
-            "risk": "routine",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.catalog.create-variant",
-            "moduleKey": "commerce.catalog",
-            "role": "action",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
             "key": "commerce.catalog.variant.change",
             "kind": "action",
             "modes": [
@@ -9489,6 +9461,34 @@
               "kind": "protected"
             },
             "entrypointKey": "commerce.catalog.change-variant",
+            "moduleKey": "commerce.catalog",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "commerce.catalog.variant.create",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "variant",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.catalog.create-variant",
             "moduleKey": "commerce.catalog",
             "role": "action",
             "scope": "tenant"
@@ -9578,6 +9578,525 @@
         }
       ],
       "moduleId": "commerce.catalog",
+      "searchAliasesRecorded": true
+    },
+    {
+      "descriptors": [
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.channel-publication.category-mapping.set",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "category-mapping",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.channel-publication.set-category-mapping",
+            "moduleKey": "commerce.channel-publication",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.channel-publication.configuration.update",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "configuration",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.channel-publication.update-configuration",
+            "moduleKey": "commerce.channel-publication",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.channel-publication.exclusion.change",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "exclusion",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.channel-publication.change-exclusion",
+            "moduleKey": "commerce.channel-publication",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.channel-publication.feed.activate",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "feed",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.channel-publication.activate-feed",
+            "moduleKey": "commerce.channel-publication",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.channel-publication.feed.deactivate",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "feed",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.channel-publication.deactivate-feed",
+            "moduleKey": "commerce.channel-publication",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.channel-publication.item-explanation.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "item-explanation",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.channel-publication.api.item-explanation",
+            "moduleKey": "commerce.channel-publication",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.channel-publication.list-targets.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "list-targets",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.channel-publication.api.list-targets",
+            "moduleKey": "commerce.channel-publication",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.channel-publication.manual-refresh.request",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "manual-refresh",
+              "level": "extended"
+            },
+            "risk": "routine",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.channel-publication.request-manual-refresh",
+            "moduleKey": "commerce.channel-publication",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.channel-publication.offer-override.set",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "offer-override",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.channel-publication.set-offer-override",
+            "moduleKey": "commerce.channel-publication",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.channel-publication.operation-outcome.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "operation-outcome",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.channel-publication.api.operation-outcome",
+            "moduleKey": "commerce.channel-publication",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.channel-publication.problem-groups.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "problem-groups",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.channel-publication.api.problem-groups",
+            "moduleKey": "commerce.channel-publication",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.channel-publication.refresh-interval.set",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "refresh-interval",
+              "level": "extended"
+            },
+            "risk": "routine",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.channel-publication.set-refresh-interval",
+            "moduleKey": "commerce.channel-publication",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.channel-publication.registration-release.attest",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "registration-release",
+              "level": "extended"
+            },
+            "risk": "critical",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.channel-publication.attest-registration-release",
+            "moduleKey": "commerce.channel-publication",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.channel-publication.status-summary.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "status-summary",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.channel-publication.api.status-summary",
+            "moduleKey": "commerce.channel-publication",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.channel-publication.target-detail.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "target-detail",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.channel-publication.api.target-detail",
+            "moduleKey": "commerce.channel-publication",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.channel-publication.target.create",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "target",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.channel-publication.create-target",
+            "moduleKey": "commerce.channel-publication",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.channel-publication.target.recover",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "target",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": [
+              "all"
+            ]
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.channel-publication.recover-target",
+            "moduleKey": "commerce.channel-publication",
+            "role": "action",
+            "scope": "tenant"
+          }
+        }
+      ],
+      "moduleId": "commerce.channel-publication",
       "searchAliasesRecorded": true
     },
     {
@@ -10919,32 +11438,6 @@
         },
         {
           "accessDeclaration": {
-            "key": "commerce.customer-context.counterparty-commerce-access.grant",
-            "kind": "admin",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "counterparty-access",
-              "level": "manage"
-            },
-            "risk": "critical",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.customer-context.grant-counterparty-commerce-access",
-            "moduleKey": "commerce.customer-context",
-            "role": "action",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
             "key": "commerce.customer-context.counterparty-commerce-access.check",
             "kind": "read",
             "modes": [
@@ -10966,6 +11459,32 @@
             "entrypointKey": "commerce.customer-context.api.counterparty-commerce-access-check",
             "moduleKey": "commerce.customer-context",
             "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "commerce.customer-context.counterparty-commerce-access.grant",
+            "kind": "admin",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "counterparty-access",
+              "level": "manage"
+            },
+            "risk": "critical",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.customer-context.grant-counterparty-commerce-access",
+            "moduleKey": "commerce.customer-context",
+            "role": "action",
             "scope": "tenant"
           }
         },
@@ -11504,6 +12023,32 @@
         },
         {
           "accessDeclaration": {
+            "key": "commerce.customer-context.customer-change-commit.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "portal-access",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.customer-context.api.customer-change-commit",
+            "moduleKey": "commerce.customer-context",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.customer-context.customer-group-definition-source.read",
             "kind": "read",
             "modes": [
@@ -11931,32 +12476,6 @@
             "entrypointKey": "commerce.customer-context.update-customer-group",
             "moduleKey": "commerce.customer-context",
             "role": "action",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "key": "commerce.customer-context.customer-change-commit.read",
-            "kind": "read",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "portal-access",
-              "level": "basic"
-            },
-            "risk": "sensitive",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "read",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.customer-context.api.customer-change-commit",
-            "moduleKey": "commerce.customer-context",
-            "role": "api",
             "scope": "tenant"
           }
         },
@@ -15985,6 +16504,42 @@
         {
           "accessDeclaration": {
             "meaningVersion": "scope.required",
+            "key": "commerce.delivery.delivery-checkout.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "delivery-checkout",
+              "level": "basic"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.delivery.api.delivery-checkout",
+            "moduleKey": "commerce.delivery",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-storefront-api"
+            ],
+            "subject": "rights",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
             "key": "commerce.delivery.delivery-configuration.read",
             "kind": "read",
             "modes": [
@@ -16034,42 +16589,6 @@
             "moduleKey": "commerce.delivery",
             "role": "api",
             "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "meaningVersion": "scope.required",
-            "key": "commerce.delivery.delivery-checkout.read",
-            "kind": "read",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "delivery-checkout",
-              "level": "basic"
-            },
-            "risk": "sensitive",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "read",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.delivery.api.delivery-checkout",
-            "moduleKey": "commerce.delivery",
-            "role": "api",
-            "scope": "tenant"
-          },
-          "actor": {
-            "callers": [
-              "commerce-storefront-api"
-            ],
-            "subject": "rights",
-            "subjectWorkloads": [
-              "commerce.storefront-client"
-            ]
           }
         },
         {
@@ -16211,525 +16730,6 @@
         }
       ],
       "moduleId": "commerce.delivery",
-      "searchAliasesRecorded": true
-    },
-    {
-      "descriptors": [
-        {
-          "accessDeclaration": {
-            "meaningVersion": "scope.forbidden",
-            "key": "commerce.channel-publication.category-mapping.set",
-            "kind": "action",
-            "modes": [
-              "run",
-              "propose",
-              "approve"
-            ],
-            "placement": {
-              "group": "category-mapping",
-              "level": "extended"
-            },
-            "risk": "sensitive",
-            "selectors": [
-              "all"
-            ]
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.channel-publication.set-category-mapping",
-            "moduleKey": "commerce.channel-publication",
-            "role": "action",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "meaningVersion": "scope.forbidden",
-            "key": "commerce.channel-publication.configuration.update",
-            "kind": "action",
-            "modes": [
-              "run",
-              "propose",
-              "approve"
-            ],
-            "placement": {
-              "group": "configuration",
-              "level": "extended"
-            },
-            "risk": "sensitive",
-            "selectors": [
-              "all"
-            ]
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.channel-publication.update-configuration",
-            "moduleKey": "commerce.channel-publication",
-            "role": "action",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "meaningVersion": "scope.forbidden",
-            "key": "commerce.channel-publication.exclusion.change",
-            "kind": "action",
-            "modes": [
-              "run",
-              "propose",
-              "approve"
-            ],
-            "placement": {
-              "group": "exclusion",
-              "level": "extended"
-            },
-            "risk": "sensitive",
-            "selectors": [
-              "all"
-            ]
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.channel-publication.change-exclusion",
-            "moduleKey": "commerce.channel-publication",
-            "role": "action",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "meaningVersion": "scope.forbidden",
-            "key": "commerce.channel-publication.feed.activate",
-            "kind": "action",
-            "modes": [
-              "run",
-              "propose",
-              "approve"
-            ],
-            "placement": {
-              "group": "feed",
-              "level": "extended"
-            },
-            "risk": "sensitive",
-            "selectors": [
-              "all"
-            ]
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.channel-publication.activate-feed",
-            "moduleKey": "commerce.channel-publication",
-            "role": "action",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "meaningVersion": "scope.forbidden",
-            "key": "commerce.channel-publication.feed.deactivate",
-            "kind": "action",
-            "modes": [
-              "run",
-              "propose",
-              "approve"
-            ],
-            "placement": {
-              "group": "feed",
-              "level": "extended"
-            },
-            "risk": "sensitive",
-            "selectors": [
-              "all"
-            ]
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.channel-publication.deactivate-feed",
-            "moduleKey": "commerce.channel-publication",
-            "role": "action",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "meaningVersion": "scope.forbidden",
-            "key": "commerce.channel-publication.item-explanation.read",
-            "kind": "read",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "item-explanation",
-              "level": "basic"
-            },
-            "risk": "routine",
-            "selectors": [
-              "all"
-            ]
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "read",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.channel-publication.api.item-explanation",
-            "moduleKey": "commerce.channel-publication",
-            "role": "api",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "meaningVersion": "scope.forbidden",
-            "key": "commerce.channel-publication.list-targets.read",
-            "kind": "read",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "list-targets",
-              "level": "basic"
-            },
-            "risk": "routine",
-            "selectors": [
-              "all"
-            ]
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "read",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.channel-publication.api.list-targets",
-            "moduleKey": "commerce.channel-publication",
-            "role": "api",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "meaningVersion": "scope.forbidden",
-            "key": "commerce.channel-publication.manual-refresh.request",
-            "kind": "action",
-            "modes": [
-              "run",
-              "propose",
-              "approve"
-            ],
-            "placement": {
-              "group": "manual-refresh",
-              "level": "extended"
-            },
-            "risk": "routine",
-            "selectors": [
-              "all"
-            ]
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.channel-publication.request-manual-refresh",
-            "moduleKey": "commerce.channel-publication",
-            "role": "action",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "meaningVersion": "scope.forbidden",
-            "key": "commerce.channel-publication.offer-override.set",
-            "kind": "action",
-            "modes": [
-              "run",
-              "propose",
-              "approve"
-            ],
-            "placement": {
-              "group": "offer-override",
-              "level": "extended"
-            },
-            "risk": "sensitive",
-            "selectors": [
-              "all"
-            ]
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.channel-publication.set-offer-override",
-            "moduleKey": "commerce.channel-publication",
-            "role": "action",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "meaningVersion": "scope.forbidden",
-            "key": "commerce.channel-publication.operation-outcome.read",
-            "kind": "read",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "operation-outcome",
-              "level": "basic"
-            },
-            "risk": "routine",
-            "selectors": [
-              "all"
-            ]
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "read",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.channel-publication.api.operation-outcome",
-            "moduleKey": "commerce.channel-publication",
-            "role": "api",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "meaningVersion": "scope.forbidden",
-            "key": "commerce.channel-publication.problem-groups.read",
-            "kind": "read",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "problem-groups",
-              "level": "basic"
-            },
-            "risk": "routine",
-            "selectors": [
-              "all"
-            ]
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "read",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.channel-publication.api.problem-groups",
-            "moduleKey": "commerce.channel-publication",
-            "role": "api",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "meaningVersion": "scope.forbidden",
-            "key": "commerce.channel-publication.refresh-interval.set",
-            "kind": "action",
-            "modes": [
-              "run",
-              "propose",
-              "approve"
-            ],
-            "placement": {
-              "group": "refresh-interval",
-              "level": "extended"
-            },
-            "risk": "routine",
-            "selectors": [
-              "all"
-            ]
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.channel-publication.set-refresh-interval",
-            "moduleKey": "commerce.channel-publication",
-            "role": "action",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "meaningVersion": "scope.forbidden",
-            "key": "commerce.channel-publication.registration-release.attest",
-            "kind": "action",
-            "modes": [
-              "run",
-              "propose",
-              "approve"
-            ],
-            "placement": {
-              "group": "registration-release",
-              "level": "extended"
-            },
-            "risk": "critical",
-            "selectors": [
-              "all"
-            ]
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.channel-publication.attest-registration-release",
-            "moduleKey": "commerce.channel-publication",
-            "role": "action",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "meaningVersion": "scope.forbidden",
-            "key": "commerce.channel-publication.status-summary.read",
-            "kind": "read",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "status-summary",
-              "level": "basic"
-            },
-            "risk": "routine",
-            "selectors": [
-              "all"
-            ]
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "read",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.channel-publication.api.status-summary",
-            "moduleKey": "commerce.channel-publication",
-            "role": "api",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "meaningVersion": "scope.forbidden",
-            "key": "commerce.channel-publication.target-detail.read",
-            "kind": "read",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "target-detail",
-              "level": "basic"
-            },
-            "risk": "routine",
-            "selectors": [
-              "all"
-            ]
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "read",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.channel-publication.api.target-detail",
-            "moduleKey": "commerce.channel-publication",
-            "role": "api",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "meaningVersion": "scope.forbidden",
-            "key": "commerce.channel-publication.target.create",
-            "kind": "action",
-            "modes": [
-              "run",
-              "propose",
-              "approve"
-            ],
-            "placement": {
-              "group": "target",
-              "level": "extended"
-            },
-            "risk": "sensitive",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.channel-publication.create-target",
-            "moduleKey": "commerce.channel-publication",
-            "role": "action",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "meaningVersion": "scope.forbidden",
-            "key": "commerce.channel-publication.target.recover",
-            "kind": "action",
-            "modes": [
-              "run",
-              "propose",
-              "approve"
-            ],
-            "placement": {
-              "group": "target",
-              "level": "extended"
-            },
-            "risk": "sensitive",
-            "selectors": [
-              "all"
-            ]
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.channel-publication.recover-target",
-            "moduleKey": "commerce.channel-publication",
-            "role": "action",
-            "scope": "tenant"
-          }
-        }
-      ],
-      "moduleId": "commerce.channel-publication",
       "searchAliasesRecorded": true
     },
     {
@@ -17849,6 +17849,34 @@
         },
         {
           "accessDeclaration": {
+            "key": "commerce.inventory.stock-sharing-eligibility.change",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "stock-sharing",
+              "level": "manage"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.inventory.change-stock-sharing-eligibility",
+            "moduleKey": "commerce.inventory",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.inventory.stock-sharing-eligibility.end",
             "kind": "action",
             "modes": [
@@ -17898,34 +17926,6 @@
               "kind": "protected"
             },
             "entrypointKey": "commerce.inventory.establish-stock-sharing-eligibility",
-            "moduleKey": "commerce.inventory",
-            "role": "action",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
-            "key": "commerce.inventory.stock-sharing-eligibility.change",
-            "kind": "action",
-            "modes": [
-              "run",
-              "propose",
-              "approve"
-            ],
-            "placement": {
-              "group": "stock-sharing",
-              "level": "manage"
-            },
-            "risk": "sensitive",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "commerce.inventory.change-stock-sharing-eligibility",
             "moduleKey": "commerce.inventory",
             "role": "action",
             "scope": "tenant"
@@ -18534,8 +18534,8 @@
             "callers": [
               "assortment",
               "availability",
-              "commerce-customer-context",
-              "channel-publication"
+              "channel-publication",
+              "commerce-customer-context"
             ],
             "subject": "rights",
             "subjectWorkloads": [
@@ -20488,8 +20488,8 @@
           },
           "actor": {
             "callers": [
-              "commerce-storefront-api",
-              "channel-publication"
+              "channel-publication",
+              "commerce-storefront-api"
             ],
             "subject": "rights",
             "subjectWorkloads": [
@@ -22248,11 +22248,11 @@
             "callers": [
               "assortment",
               "availability",
+              "channel-publication",
               "commerce-customer-context",
               "commerce-market-catalog",
               "commerce-storefront-api",
               "content",
-              "channel-publication",
               "inventory"
             ],
             "subject": "identity",
@@ -22821,8 +22821,8 @@
           },
           "actor": {
             "callers": [
-              "commerce-storefront-api",
-              "channel-publication"
+              "channel-publication",
+              "commerce-storefront-api"
             ],
             "subject": "rights",
             "subjectWorkloads": [
@@ -24547,32 +24547,6 @@
         },
         {
           "accessDeclaration": {
-            "key": "core.identity.principal.create-non-human",
-            "kind": "admin",
-            "modes": [
-              "run"
-            ],
-            "placement": {
-              "group": "identity",
-              "level": "manage"
-            },
-            "risk": "critical",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "core.identity.create-non-human-principal",
-            "moduleKey": "core.identity",
-            "role": "action",
-            "scope": "system"
-          }
-        },
-        {
-          "accessDeclaration": {
             "key": "core.identity.principal.change-status",
             "kind": "admin",
             "modes": [
@@ -24592,6 +24566,32 @@
               "kind": "protected"
             },
             "entrypointKey": "core.identity.change-principal-status",
+            "moduleKey": "core.identity",
+            "role": "action",
+            "scope": "system"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "core.identity.principal.create-non-human",
+            "kind": "admin",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "identity",
+              "level": "manage"
+            },
+            "risk": "critical",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "core.identity.create-non-human-principal",
             "moduleKey": "core.identity",
             "role": "action",
             "scope": "system"
@@ -26498,34 +26498,6 @@
         },
         {
           "accessDeclaration": {
-            "key": "demo.merchandise.order-erp-import.record",
-            "kind": "action",
-            "modes": [
-              "run",
-              "propose",
-              "approve"
-            ],
-            "placement": {
-              "group": "order-erp-import",
-              "level": "extended"
-            },
-            "risk": "sensitive",
-            "selectors": []
-          },
-          "accessFieldGroups": [],
-          "entrypoint": {
-            "access": "write",
-            "authorization": {
-              "kind": "protected"
-            },
-            "entrypointKey": "demo.merchandise.record-order-erp-import",
-            "moduleKey": "demo.merchandise",
-            "role": "action",
-            "scope": "tenant"
-          }
-        },
-        {
-          "accessDeclaration": {
             "key": "demo.merchandise.order-changes.propose",
             "kind": "action",
             "modes": [
@@ -26575,6 +26547,34 @@
               "kind": "protected"
             },
             "entrypointKey": "demo.merchandise.review-order-changes",
+            "moduleKey": "demo.merchandise",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "demo.merchandise.order-erp-import.record",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "order-erp-import",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "demo.merchandise.record-order-erp-import",
             "moduleKey": "demo.merchandise",
             "role": "action",
             "scope": "tenant"
