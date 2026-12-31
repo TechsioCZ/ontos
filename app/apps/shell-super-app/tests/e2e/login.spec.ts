@@ -509,6 +509,8 @@ test('contains a Contacts render-phase failure and rechecks revoked access acros
         expect(await narrowedSearch.json()).toMatchObject({ results: [] });
         await expect(page.browser.locator('header[aria-label]')).toBeVisible();
         await expect(sidebar).toBeVisible();
+        // Everything above already holds for the server's HTML of the reloaded document, where a click does nothing yet.
+        await waitForInteractiveAccountMenu(page);
         const tenant = contextSwitch(page);
         await expect(tenant).toContainText(authentication.tenants.first.name);
         await tenant.click();
