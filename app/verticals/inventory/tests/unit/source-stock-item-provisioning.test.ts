@@ -799,7 +799,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('Inventory source stoc
         policy.locations.map(() => metre),
       );
       expect(yield* state.provision('1', input)).toEqual(result);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('adopts a Stock Item an operator registered by hand in the policy Unit', () =>

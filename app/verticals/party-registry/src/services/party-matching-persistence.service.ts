@@ -1656,7 +1656,7 @@ const refreshAbraIdentifiers = Effect.fn('PartyMatching.refreshAbraIdentifiers')
     );
     const ended = yield* transaction
       .update(partyOfficialIdentifiers)
-      .set({ state: 'SUPERSEDED', isCurrent: false, validTo: yield* DateTime.nowAsDate })
+      .set({ state: 'SUPERSEDED', isCurrent: false, validTo: yield* identityNow })
       .where(
         and(
           eq(partyOfficialIdentifiers.tenantId, tenantId),
