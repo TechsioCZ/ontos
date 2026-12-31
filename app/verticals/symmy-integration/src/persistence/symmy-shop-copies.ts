@@ -1,7 +1,7 @@
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
 import { and, arrayOverlaps, eq, inArray, isNotNull, isNull, lte, ne, or, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
-import { DateTime, Effect } from 'effect';
+import { DateTime, Effect, Option } from 'effect';
 import { END_UNKNOWN_REASON, IMPRECISE_REASON, UNPRICED_REASON } from '../../shared/apis/symmy-copy-recovery.ts';
 import type { RecordSymmyCopiesPayload, SymmyCopyAttempt } from '../../shared/actions/record-symmy-copies.ts';
 import { symmyShopCopies } from '../db/schema.ts';
@@ -20,6 +20,9 @@ const inScope = ({ legalEntityId, principalId, tenantId }: ShopCopyScope) =>
     eq(symmyShopCopies.legalEntityId, legalEntityId),
     eq(symmyShopCopies.principalId, principalId),
   );
+/** The same for the statements written as text. */
+const ownedBy = ({ legalEntityId, principalId, tenantId }: ShopCopyScope) =>
+  sql`tenant_id = ${tenantId} and legal_entity_id = ${legalEntityId} and principal_id = ${principalId}`;
 /** The records of the products: by their Catalog id, and by a source code those that hold no id. */
 const naming = (copies: readonly Pick<Copy, 'catalogProductId' | 'codes'>[]) => {
   const codes = copies.flatMap((copy) => copy.codes);
@@ -51,13 +54,103 @@ const EVERY_PRODUCT_AGAIN = sql`interval '1 day'`;
 
 /** An executor works on a job for at most 24.6 hours: a step open for longer than this is not waited for. */
 const LONGEST_IMPORT = sql`interval '26 hours'`;
-/** An unfinished product is looked at again after this. Its last accepted step makes it due at once. */
-const UNFINISHED_AGAIN = sql`interval '5 minutes'`;
+/**
+ * An unfinished product is looked at again after this. Its last accepted step makes it due at once. Nothing tells when
+ * Inventory answered a stock import, so stock asked for a moment ago is looked at sooner.
+ */
+const UNFINISHED_AGAIN = sql`case when asked_at > clock_timestamp() - interval '10 minutes'
+  then interval '15 seconds' else interval '5 minutes' end`;
+/** The most stock records one read asks Inventory's answers of. */
+const DUE_STOCK = 100;
 
 /** What a change in Pricing or an import made due, or a copy that failed. The rest is only checked. */
 const isChange = sql`(not check_only and num_nonnulls(job_id, catalog_product_id, codes) > 0)`;
 /** The standing record of the next copy of every product, which survives every restart. */
 const isEveryProduct = sql`(job_id is null and catalog_product_id is null and codes is null and state <> 'differs')`;
+
+/** What names the one call that asked Inventory for an item. */
+interface StockCall {
+  readonly actionKey: string;
+  readonly authContextRef: string;
+  readonly idempotencyKey: string;
+  readonly originalPrincipalId: string;
+  readonly requestHash: string;
+}
+
+/** Inventory is done with a call of one of these: it changed the stock, or it never will by this call. */
+const ANSWERED: ReadonlySet<string> = new Set(['failed', 'rejected', 'replayed', 'succeeded']);
+
+/**
+ * The oldest due stock, by whether Inventory answered for it. A stock import is recorded when it is admitted, before
+ * Inventory is asked; copied before the answer, its record would go with the old stock. Without an answer it waits as
+ * long as a call can last, and is then copied as Inventory has it. An import sent again records its stock again.
+ */
+export const readDueStock = Effect.fn('SymmyShopCopies.dueStock')(function* dueStock<Failure>(
+  transaction: ScopedTransactionExecutor,
+  scope: ShopCopyScope,
+  readCall: (call: StockCall) => Effect.Effect<Option.Option<{ readonly status: string }>, Failure>,
+) {
+  const rows = yield* transaction.select({
+    actionKey: sql<string | null>`stock.action_key`,
+    authContextRef: sql<string | null>`stock.auth_context_ref`,
+    copyId: sql<string>`stock.copy_id`,
+    effectId: sql<string>`stock.effect_id`,
+    overdue: sql<boolean>`stock.overdue`,
+    principalId: sql<string | null>`stock.principal_id`,
+    requestHash: sql<string | null>`stock.request_hash`,
+  }).from(sql`(
+      with waiting as materialized (
+        select copy_id, effect_id, admission_id, created_at, retry_at,
+          asked_at <= clock_timestamp() - ${LONGEST_IMPORT} as overdue
+        from symmy_integration.shop_copies
+        where ${ownedBy(scope)}
+          and asked_at is not null and state = 'due' and retry_at <= clock_timestamp()
+        order by retry_at, copy_id limit ${DUE_STOCK}
+      ), asked as (
+        select a.admission_id, effect
+        from (select distinct admission_id from waiting) w
+        join symmy_integration.sync_admissions a
+          on a.tenant_id = ${scope.tenantId} and a.admission_id = w.admission_id
+        cross join lateral jsonb_array_elements(a.execution_plan->'items') item
+        cross join lateral jsonb_array_elements(item->'effects') effect
+      )
+      select waiting.copy_id, waiting.effect_id, waiting.overdue,
+        effect#>>'{ref,operation,entrypointKey}' as action_key, effect->>'authContextRef' as auth_context_ref,
+        effect->>'executorPrincipalId' as principal_id, effect->>'requestHash' as request_hash
+      from waiting left join asked on asked.admission_id = waiting.admission_id
+        and effect#>>'{ref,effectId}' = waiting.effect_id::text
+    ) stock`);
+  const confirmed: string[] = [];
+  const unanswered: string[] = [];
+  yield* Effect.forEach(
+    rows,
+    Effect.fnUntraced(function* judge({
+      actionKey,
+      authContextRef,
+      copyId,
+      effectId,
+      overdue,
+      principalId,
+      requestHash,
+    }) {
+      // An item without a call of its own never reached Inventory: there is no answer to wait for.
+      if (overdue || actionKey === null || authContextRef === null || principalId === null || requestHash === null) {
+        confirmed.push(copyId);
+        return;
+      }
+      const call = yield* readCall({
+        actionKey,
+        authContextRef,
+        idempotencyKey: effectId,
+        originalPrincipalId: principalId,
+        requestHash,
+      });
+      (Option.isSome(call) && ANSWERED.has(call.value.status) ? confirmed : unanswered).push(copyId);
+    }),
+    { concurrency: 1, discard: true },
+  );
+  return { confirmed, unanswered };
+});
 
 /**
  * The products to copy now. A read is bounded however much is due: it takes the newest and the oldest changes by turns,
@@ -69,22 +162,27 @@ const isEveryProduct = sql`(job_id is null and catalog_product_id is null and co
  * code. The copy of every product is due by its own record; a company without one was never copied whole, so the lack of the record makes the copy
  * due now.
  */
-export const readDueShopCopies = (transaction: ScopedTransactionExecutor, scope: ShopCopyScope) => {
-  const owned = sql`tenant_id = ${scope.tenantId} and legal_entity_id = ${scope.legalEntityId}
-    and principal_id = ${scope.principalId}`;
+export const readDueShopCopies = (
+  transaction: ScopedTransactionExecutor,
+  scope: ShopCopyScope,
+  /** The records of the stock Inventory answered for; any other stock is not copied yet. */
+  confirmedStock: readonly string[],
+) => {
+  const owned = ownedBy(scope);
   return transaction.select({
     attempt: sql<SymmyCopyAttempt | null>`page.attempt`,
     catalogProductId: sql<string | null>`page.catalog_product_id`,
     codes: sql<readonly string[]>`page.codes`,
     copyIds: sql<readonly string[]>`page.copy_ids`,
-    kind: sql<'CHANGED' | 'EVERY_PRODUCT' | 'UNCHANGED' | 'UNFINISHED'>`page.kind`,
+    kind: sql<'CHANGED' | 'EVERY_PRODUCT' | 'STOCK' | 'UNCHANGED' | 'UNFINISHED'>`page.kind`,
   }).from(sql`(
       with due as (
         select copy_id, job_id, item_id, catalog_product_id, codes, retry_at,
-          ${isChange} as changed, ${isEveryProduct} as every_product
+          asked_at is not null as stock, ${isChange} as changed, ${isEveryProduct} as every_product
         from symmy_integration.shop_copies
         where ${owned}
           and state in ('due', 'failed') and retry_at <= clock_timestamp()
+          and (asked_at is null or copy_id = any(${`{${confirmedStock.join(',')}}`}::uuid[]))
       ), ready as materialized (
         (select * from due where changed order by retry_at desc, copy_id limit ${HALF_OF_CHANGES})
         union
@@ -133,7 +231,8 @@ export const readDueShopCopies = (transaction: ScopedTransactionExecutor, scope:
           case when bool_or(changed) then 'CHANGED' else 'UNCHANGED' end
         from ready where catalog_product_id is not null group by catalog_product_id
         union all
-        select array_agg(copy_id), codes, null, min(retry_at), case when bool_or(changed) then 'CHANGED' else 'UNCHANGED' end
+        select array_agg(copy_id), codes, null, min(retry_at), case when bool_and(stock) then 'STOCK'
+          when bool_or(changed) then 'CHANGED' else 'UNCHANGED' end
         from ready where codes is not null and catalog_product_id is null group by codes
         union all
         select coalesce(array_agg(copy_id), '{}'), '{}'::text[], null, clock_timestamp(), 'EVERY_PRODUCT'
@@ -160,7 +259,7 @@ export const readDueShopCopies = (transaction: ScopedTransactionExecutor, scope:
         from found
       ) answered
       where turn <= ${DUE_PRODUCTS / 2}
-      order by array_position(array['UNFINISHED', 'CHANGED', 'EVERY_PRODUCT', 'UNCHANGED'], kind), turn, retry_at
+      order by array_position(array['UNFINISHED', 'CHANGED', 'STOCK', 'EVERY_PRODUCT', 'UNCHANGED'], kind), turn, retry_at
     ) page`);
 };
 

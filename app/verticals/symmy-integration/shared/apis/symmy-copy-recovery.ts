@@ -15,14 +15,7 @@ export const END_UNKNOWN_REASON = 'PRICE_END_UNKNOWN';
 
 const CodesSchema = Schema.Array(Schema.String);
 const CountSchema = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
-const stockKey = Schema.Struct({ id: Schema.String.check(Schema.isUUID()), index: Schema.Int });
-export const SymmyCopyRecoveryRequestSchema = Schema.Struct({
-  /**
-   * Also the stock imports accepted since 30 minutes before this process started, a page at a time: the process it
-   * replaces can accept some after that start, and what it holds in memory goes with it.
-   */
-  stock: Schema.optionalKey(Schema.Struct({ after: Schema.optionalKey(stockKey), startedAt: Schema.Int })),
-});
+export const SymmyCopyRecoveryRequestSchema = Schema.Struct({});
 export type SymmyCopyRecoveryRequest = typeof SymmyCopyRecoveryRequestSchema.Type;
 export const SymmyCopyRecoveryResponseSchema = Schema.Struct({
   /**
@@ -38,12 +31,13 @@ export const SymmyCopyRecoveryResponseSchema = Schema.Struct({
       codes: CodesSchema,
       copyIds: Schema.Array(SymmyShopCopyIdSchema),
       /**
-       * UNCHANGED is only checked and can wait. EVERY_PRODUCT asks to record every product of the company. UNFINISHED
-       * names all records whose products their import still works on: they are put off, so that others come up.
+       * STOCK is a change of the stock alone. UNCHANGED is only checked and can wait. EVERY_PRODUCT asks to record every
+       * product of the company. UNFINISHED names records whose import still works on the product, or whose stock
+       * Inventory has not answered for: they are put off, so that others come up.
        */
-      kind: Schema.Literals(['CHANGED', 'EVERY_PRODUCT', 'UNCHANGED', 'UNFINISHED']),
+      kind: Schema.Literals(['CHANGED', 'EVERY_PRODUCT', 'STOCK', 'UNCHANGED', 'UNFINISHED']),
     }),
-  ).check(Schema.isMaxLength(200)),
+  ).check(Schema.isMaxLength(300)),
   /** Whether the shop holds the prices the owners hold, counted over what is not copied yet: all 0 when it does. */
   prices: Schema.Struct({
     /** Refused by the shop, which keeps another price or none. */
@@ -63,9 +57,6 @@ export const SymmyCopyRecoveryResponseSchema = Schema.Struct({
     /** Of the differing: Pricing never held a price under the company's price key, so its configuration is to check. */
     unpriced: CountSchema,
   }),
-  stock: Schema.Array(Schema.Struct({ ...stockKey.fields, codes: Schema.NonEmptyArray(Schema.String) })).check(
-    Schema.isMaxLength(200),
-  ),
 });
 export type SymmyCopyRecoveryResponse = typeof SymmyCopyRecoveryResponseSchema.Type;
 

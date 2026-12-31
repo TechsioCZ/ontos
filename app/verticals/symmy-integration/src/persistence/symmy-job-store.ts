@@ -1,9 +1,6 @@
 import type { RecordSymmyCopiesPayload } from '../../shared/actions/record-symmy-copies.ts';
-import type {
-  SymmyCopyRecoveryRequest,
-  SymmyCopyRecoveryResponseSchema,
-} from '../../shared/apis/symmy-copy-recovery.ts';
-import { readDueShopCopies, readShopPriceCounts, recordShopCopies } from './symmy-shop-copies.ts';
+import type { SymmyCopyRecoveryResponseSchema } from '../../shared/apis/symmy-copy-recovery.ts';
+import { readDueShopCopies, readDueStock, readShopPriceCounts, recordShopCopies } from './symmy-shop-copies.ts';
 import {
   currentCustomerSourceMatches,
   SymmyAdmissionRefusalSchema,
@@ -2463,9 +2460,7 @@ interface SymmyJobStore {
   /** Records what copies into the shop left; see `RecordSymmyCopiesPayloadSchema`. */
   readonly recordCopies: (copies: RecordSymmyCopiesPayload['copies']) => Effect.Effect<void, SymmyJobStoreError>;
   /** What the shop does not hold yet of the scope's company. */
-  readonly recover: (
-    input: SymmyCopyRecoveryRequest,
-  ) => Effect.Effect<typeof SymmyCopyRecoveryResponseSchema.Encoded, SymmyJobStoreError>;
+  readonly recover: () => Effect.Effect<typeof SymmyCopyRecoveryResponseSchema.Encoded, SymmyJobStoreError>;
   readonly routeContext: (input: {
     readonly code?: string;
     readonly replayIdempotencyKey?: string;
@@ -3160,38 +3155,36 @@ export const symmyJobStoreFactory = (
       const company = yield* copyScope(transaction, scope);
       yield* recordShopCopies(transaction, company, copies).pipe(Effect.mapError(unavailable));
     }),
-    recover: Effect.fn('SymmyJobStore.recover')(function* recover({ stock }: SymmyCopyRecoveryRequest) {
+    recover: Effect.fn('SymmyJobStore.recover')(function* recover() {
       const company = yield* copyScope(transaction, scope);
-      const { legalEntityId, tenantId } = company;
-      const { due, prices } = yield* Effect.all(
-        { due: readDueShopCopies(transaction, company), prices: readShopPriceCounts(transaction, company) },
-        { concurrency: 1 },
-      ).pipe(Effect.mapError(unavailable));
-      if (stock === undefined) {
-        return { due, prices, stock: [] };
-      }
-      const start = sql`to_timestamp(${stock.startedAt}::double precision / 1000)`;
-      const cursor =
-        stock.after === undefined ? sql`true` : sql`(id, position) > (${stock.after.id}::uuid, ${stock.after.index})`;
-      const items = yield* transaction
-        .select({
-          codes: sql<readonly [string]>`page.codes`,
-          id: sql<string>`page.id`,
-          index: sql<number>`page.position`,
-        })
-        .from(sql`(
-          select * from (
-            select a.admission_id as id, (n-1)::integer as position,
-              array[item#>>'{effects,0,intent,payload,items,0,itemExternalKey,externalValue}'] as codes
-            from symmy_integration.sync_admissions a
-            cross join lateral jsonb_array_elements(a.execution_plan->'items') with ordinality as i(item,n)
-            where a.tenant_id = ${tenantId} and a.legal_entity_id = ${legalEntityId}
-              and a.principal_id = ${scope.principalId} and a.route_key = 'inventoryStockBatch'
-              and a.admitted_at >= ${start} - interval '30 minutes'
-          ) copies where ${cursor} and codes[1] is not null order by id, position limit 200
-        ) page`)
-        .pipe(Effect.mapError(unavailable));
-      return { due, prices, stock: items };
+      return yield* Effect.gen(function* readCopies() {
+        const { confirmed, unanswered } = yield* readDueStock(transaction, company, (call) =>
+          readScopedOriginalActionInvocation(transaction, call).pipe(Effect.mapError(unavailable)),
+        );
+        const { due, prices } = yield* Effect.all(
+          {
+            due: readDueShopCopies(transaction, company, confirmed),
+            prices: readShopPriceCounts(transaction, company),
+          },
+          { concurrency: 1 },
+        );
+        return {
+          due:
+            unanswered.length === 0
+              ? due
+              : [
+                  {
+                    attempt: null,
+                    catalogProductId: null,
+                    codes: [],
+                    copyIds: unanswered,
+                    kind: 'UNFINISHED' as const,
+                  },
+                  ...due,
+                ],
+          prices,
+        };
+      }).pipe(Effect.mapError(unavailable));
     }),
     routeContext: Effect.fn('SymmyJobStore.routeContext')(function* routeContext(input: {
       readonly code?: string;

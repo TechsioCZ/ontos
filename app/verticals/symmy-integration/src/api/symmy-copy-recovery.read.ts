@@ -31,7 +31,7 @@ const denied = () =>
   new ReadPermissionDenied({ code: 'read_permission_denied', reason: 'This integration job read is not authorized.' });
 
 const handleSymmyCopyRecovery = Effect.fn('SymmyCopyRecovery.handle')(function* readSymmyCopyRecovery(
-  input: SymmyCopyRecoveryRequest,
+  _input: SymmyCopyRecoveryRequest,
   context: ReadHandlerContext<Services>,
 ) {
   if (context.scope.authMethod !== 'api_key') {
@@ -67,11 +67,11 @@ const handleSymmyCopyRecovery = Effect.fn('SymmyCopyRecovery.handle')(function* 
   ) {
     return yield* denied();
   }
-  const recovery = yield* context.services.recover(input).pipe(Effect.catchTag('SymmyJobStoreError', unavailable));
+  const recovery = yield* context.services.recover().pipe(Effect.catchTag('SymmyJobStoreError', unavailable));
   const result = yield* Schema.decodeUnknownEffect(SymmyCopyRecoveryResponseSchema)(recovery).pipe(
     Effect.catchTag('SchemaError', unavailable),
   );
-  return { evidence: { resultCount: result.due.length + result.stock.length }, result };
+  return { evidence: { resultCount: result.due.length }, result };
 });
 
 export const symmyCopyRecoveryRead = defineRead(

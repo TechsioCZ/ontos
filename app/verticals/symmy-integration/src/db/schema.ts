@@ -610,6 +610,9 @@ export const symmyJobEffects = symmyIntegrationSchema.table.withRLS(
 export const symmyShopCopies = symmyIntegrationSchema.table.withRLS(
   'shop_copies',
   {
+    /** The stock import that asked Inventory for the item, and when it last did: the shop waits for its answer. */
+    admissionId: uuid('admission_id'),
+    askedAt: timestamp('asked_at', { withTimezone: true }),
     /** The request Merchandise took without saying what became of it: the same command is sent as the same request. */
     attemptDigest: text('attempt_digest'),
     attemptId: text('attempt_id'),
@@ -670,6 +673,11 @@ export const symmyShopCopies = symmyIntegrationSchema.table.withRLS(
     check(
       'symmy_shop_copies_attempt_ck',
       sql`(${table.attemptId} is null) = (${table.attemptDigest} is null) and (${table.attemptId} is null or ${table.state} = 'failed')`,
+    ),
+    check(
+      'symmy_shop_copies_stock_ck',
+      sql`(${table.admissionId} is null) = (${table.askedAt} is null)
+        and (${table.askedAt} is null or (${table.effectId} is not null and ${table.codes} is not null and ${table.jobId} is null))`,
     ),
     check('symmy_shop_copies_counts_ck', sql`${table.prices} >= 0 and ${table.tries} >= 0`),
     ...tenantRlsPolicies('symmy_shop_copies_tenant', table.tenantId),

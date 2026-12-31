@@ -93,7 +93,7 @@ import { mapSymmyStockBatchRequest, SymmyStockBatchResponseSchema } from './stoc
 import {
   copySymmyJobOnCompleted,
   copySymmyProductsOnCommit,
-  copySymmyStockToMerchandise,
+  copySymmyStockOnAccepted,
   renewSymmyCopyCredentials,
 } from './merchandise-copy.ts';
 import type { SymmyStockBatchRequest } from './stock-batch-request-contract.ts';
@@ -1094,18 +1094,17 @@ const applyInUnits = Effect.fn('SymmyIngress.applyInUnits')(function* applyInUni
   rows: EffectArray.NonEmptyReadonlyArray<Row>,
   rowKey: (row: Row) => string,
   unitOf: (rows: EffectArray.NonEmptyReadonlyArray<Row>, part: AppliedPart) => FixtureApply,
-  /** Runs for the rows an owner was asked to apply, as soon as they are, also when another unit fails the request. */
-  answeredRows: (rows: EffectArray.NonEmptyReadonlyArray<Row>) => Effect.Effect<void> = () => Effect.void,
+  /** Runs as soon as an owner was asked to apply rows of a unit, also when another unit fails the request. */
+  onAnswered: Effect.Effect<void> = Effect.void,
 ) {
   const apply = (unitRows: EffectArray.NonEmptyReadonlyArray<Row>, part: AppliedPart) =>
-    ingress.dispatch.apply({ admission: input.admission, request: unitOf(unitRows, part) }).pipe(
-      Effect.tap((items) => {
-        const applied = EffectArray.zip(items, unitRows).flatMap(([item, row]) =>
-          isSymmyRefusedRow(item) || isSymmyUnresolvedRow(item) ? [] : [row],
-        );
-        return EffectArray.isReadonlyArrayNonEmpty(applied) ? answeredRows(applied) : Effect.void;
-      }),
-    );
+    ingress.dispatch
+      .apply({ admission: input.admission, request: unitOf(unitRows, part) })
+      .pipe(
+        Effect.tap((items) =>
+          items.every((item) => isSymmyRefusedRow(item) || isSymmyUnresolvedRow(item)) ? Effect.void : onAnswered,
+        ),
+      );
   const cut = yield* cutIntoUnits(body, requestKey, rows, symmySinglePlanItem, (unitRows, part) => ({
     part,
     unitRows,
@@ -1168,14 +1167,9 @@ const handleStockApply = handle(SymmyStockBatchResponseSchema, (ingress, input: 
         input.request.stock,
         symmyStockScopeKey,
         (stock, part) => ({ ...part, route: 'inventoryStockBatch', stock }),
-        // Accepted stock reaches "Produkty" and the shop at once: the products of its items are copied with
-        // Inventory's current on-hand. Each unit copies its own, so stock Inventory took is copied even when a later
-        // unit fails the request.
-        (stock) =>
-          copySymmyStockToMerchandise(
-            input.admission,
-            stock.map((row) => String(row.itemKey)),
-          ),
+        // Accepted stock reaches "Produkty" and the shop at once: the items were recorded for their copy when they were
+        // admitted. Each unit asks for it, so stock Inventory took is copied even when a later unit fails the request.
+        copySymmyStockOnAccepted(input.admission),
       )
   ).pipe(
     Effect.flatMap((items) =>

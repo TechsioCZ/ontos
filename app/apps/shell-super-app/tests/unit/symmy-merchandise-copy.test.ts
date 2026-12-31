@@ -1,12 +1,6 @@
 import { createHash } from 'node:crypto';
 
-import {
-  END_UNKNOWN_REASON,
-  IMPRECISE_REASON,
-  SymmyCopyRecoveryRequestSchema,
-  UNPRICED_REASON,
-} from '@app/symmy-integration/api/symmy-copy-recovery';
-import type { SymmyCopyRecoveryResponseSchema } from '@app/symmy-integration/api/symmy-copy-recovery';
+import { END_UNKNOWN_REASON, IMPRECISE_REASON, UNPRICED_REASON } from '@app/symmy-integration/api/symmy-copy-recovery';
 import {
   CatalogSourceProductPageRequestSchema,
   CatalogSourceProductPageResponseSchema,
@@ -33,7 +27,7 @@ import type { LiveChangeSink } from '../../api/live-changes/listener.ts';
 import {
   copySymmyProductsOnCommit,
   copySymmyProductsToMerchandise,
-  copySymmyStockToMerchandise,
+  copySymmyStockOnAccepted,
   makeSymmyCopyProcess,
   recoverSymmyCopies,
   renewSymmyCopyCredentials,
@@ -861,9 +855,6 @@ interface OwnerHooks {
   /** Whether the owner refuses a read (the last segment of its path) or the write of a product. */
   refusesRead: (name: string) => boolean;
   refusesWrite: (code: string) => boolean;
-  stockAccepted: (
-    request: NonNullable<typeof SymmyCopyRecoveryRequestSchema.Type.stock>,
-  ) => (typeof SymmyCopyRecoveryResponseSchema.Encoded)['stock'];
   /** Sees each variant the shop takes. */
   wrote: (variant: (typeof ApplyUpsertSourceProductCommandSchema.Type)['variants'][number]) => void;
 }
@@ -880,8 +871,10 @@ interface LedgerRow {
   readonly reason?: string | undefined;
   readonly retryAt: number;
   readonly state: 'differs' | 'due' | 'failed';
+  /** Only its stock changed. */
+  readonly stock: boolean;
   readonly tries: number;
-  /** Its import still works on the product. */
+  /** Its import still works on the product, or Inventory has not answered for the stock. */
   readonly unfinished: boolean;
   readonly variants: number;
 }
@@ -902,6 +895,7 @@ const ledgerOf = () => {
         listed: false,
         retryAt: 0,
         state: 'due',
+        stock: false,
         tries: 0,
         unfinished: false,
         variants: 1,
@@ -926,11 +920,22 @@ const ledgerOf = () => {
     rows.reduce((sum, row) => sum + (row.state === state && row.listed === listed ? row.variants : 0), 0);
   const differingFor = (wanted: string) =>
     rows.reduce((sum, { reason, variants }) => sum + (reason === wanted ? variants : 0), 0);
-  const kindOf = ({ listed }: LedgerRow) => (listed ? ('UNCHANGED' as const) : ('CHANGED' as const));
+  const kindOf = ({ listed, stock }: LedgerRow) => {
+    if (stock) {
+      return 'STOCK' as const;
+    }
+    return listed ? ('UNCHANGED' as const) : ('CHANGED' as const);
+  };
   return {
     counts: () => ({ differing: count('differs'), due: count('due'), failed: count('failed') }),
     /** An import changed the product: its record is written with the change. */
     due: (...codes: readonly string[]) => add({ codes }),
+    /** A stock import was admitted: each item has its record; `answered` once Inventory took it. */
+    stock: (codes: readonly string[], answered = true) => {
+      for (const code of codes) {
+        add({ codes: [code], stock: true, unfinished: !answered, variants: 0 });
+      }
+    },
     /** An import accepted the first step of the product and still works on it. */
     begun: (...codes: readonly string[]) => add({ codes, unfinished: true }),
     /** The last step of the product settled: its record is due at once, under a new id. */
@@ -970,7 +975,7 @@ const ledgerOf = () => {
           ...(open.length === 0
             ? []
             : [{ attempt: null, catalogProductId: null, codes: [], copyIds: open, kind: 'UNFINISHED' as const }]),
-          ...due.filter(({ kind }) => kind === 'CHANGED'),
+          ...due.filter(({ kind }) => kind === 'CHANGED' || kind === 'STOCK'),
           ...every,
           ...due.filter(({ kind }) => kind === 'UNCHANGED'),
         ].slice(0, 100),
@@ -1039,6 +1044,8 @@ const ledgerOf = () => {
       ),
     ),
     unchecked: () => count('due', true),
+    /** The codes of every record still kept. */
+    waiting: () => rows.map(({ codes }) => codes),
   };
 };
 
@@ -1102,7 +1109,6 @@ const ownersOf = (
     refusal: () => Response.json({ detail: 'Refused by the test' }, { status: 503 }),
     refusesRead: () => false,
     refusesWrite: () => false,
-    stockAccepted: () => [],
     wrote: () => {},
   };
   const ledger = ledgerOf();
@@ -1267,8 +1273,7 @@ const ownersOf = (
       };
     }
     if (pathname.endsWith('/reads/symmy-copy-recovery')) {
-      const { stock } = Schema.decodeUnknownSync(SymmyCopyRecoveryRequestSchema)(body);
-      return { ...ledger.read(), stock: stock === undefined ? [] : hooks.stockAccepted(stock) };
+      return ledger.read();
     }
     if (pathname.endsWith('/actions/record-symmy-copies')) {
       return ledger.record(Schema.decodeUnknownSync(RecordSymmyCopiesPayloadSchema)(body));
@@ -1968,46 +1973,68 @@ it.effect('records at listing when each product first changes its price, long be
 });
 
 it.effect(
-  'queues the stock accepted before a restart again, page by page, and starts over when the owner stayed busy',
+  'keeps accepted stock through two restarts, each long after it was accepted, until the shop took it',
   () => {
-    const owners = ownersOf(ownedProducts(203));
-    const id = uuidOf(8, 1);
-    owners.hooks.stockAccepted = ({ after }) => {
-      if (after === undefined) {
-        return ownedProducts(200).map(({ code }, index) => ({ codes: [code], id, index }));
-      }
-      expect(after.index).toBe(199);
-      return [{ codes: ['P-0200'], id: uuidOf(8, 2), index: 0 }];
-    };
-    let busy = true;
-    owners.hooks.refusesRead = (name) => busy && name === 'symmy-copy-recovery';
-    return shellProcess(owners, () =>
-      Effect.gen(function* restart() {
-        yield* recoverSymmyCopies(owners.admission);
-        yield* advance(60_000).pipe(Effect.repeat({ times: 10 }));
-        expect(owners.writes).toEqual([]);
-        busy = false;
-        yield* recoverSymmyCopies(owners.admission);
-        yield* recoverSymmyCopies(owners.admission);
-        yield* seconds(10);
-        expect(codesOf(owners.writes).toSorted()).toEqual(codesOf(ownedProducts(201)));
-      }),
-    );
+    const products = ownedProducts(3);
+    const owners = ownersOf(products);
+    let refuses = true;
+    owners.hooks.refusesWrite = () => refuses;
+    const [first] = products;
+    assert.isOk(first);
+    first.stock = '9';
+    return Effect.gen(function* restartTwice() {
+      owners.ledger.stock(['P-0000']);
+      yield* shellProcess(owners, () =>
+        copySymmyStockOnAccepted(owners.admission).pipe(
+          Effect.andThen(advance(60_000).pipe(Effect.repeat({ times: 40 }))),
+        ),
+      );
+      // The next process finds it 40 minutes later, and does not reach the shop either.
+      yield* shellProcess(owners, () =>
+        recoverSymmyCopies(owners.admission).pipe(Effect.andThen(advance(60_000).pipe(Effect.repeat({ times: 40 })))),
+      );
+      expect(owners.writes).toEqual([]);
+      yield* advance(60_000).pipe(Effect.repeat({ times: 90 }));
+      refuses = false;
+      yield* shellProcess(owners, () => recoverSymmyCopies(owners.admission).pipe(Effect.andThen(seconds(60))));
+      expect(owners.writes).toEqual([{ code: 'P-0000', price: 1000, sku: 'SKU-0000', stock: 9 }]);
+      // Once taken it is not copied again.
+      yield* shellProcess(owners, () => recoverSymmyCopies(owners.admission).pipe(Effect.andThen(seconds(600))));
+      expect(owners.writes).toHaveLength(1);
+    });
   },
   LONG_TEST_MS,
 );
 
+it.effect('leaves stock Inventory has not answered for, and says nothing of an item the shop does not sell', () => {
+  const owners = ownersOf(ownedProducts(2));
+  return shellProcess(owners, () =>
+    Effect.gen(function* unansweredStock() {
+      owners.ledger.stock(['P-0000'], false);
+      owners.ledger.stock(['P-0001', 'UNKNOWN']);
+      yield* copySymmyStockOnAccepted(owners.admission);
+      yield* seconds(60);
+      expect(codesOf(owners.writes)).toEqual(['P-0001']);
+      expect(owners.ledger.waiting()).toEqual([['P-0000']]);
+    }),
+  );
+});
+
 it.effect(
-  'copies stock while the records of what is due cannot be read',
+  'copies nothing while the records of what is due cannot be read, and all of it afterwards',
   () => {
     const owners = ownersOf(ownedProducts(1));
     owners.hooks.refusesRead = (name) => name === 'symmy-copy-recovery';
     return shellProcess(owners, ({ errors }) =>
       Effect.gen(function* copyWithoutRecords() {
-        yield* copySymmyStockToMerchandise(owners.admission, ['P-0000-V1']);
-        yield* until(() => owners.writes.length === 1);
+        owners.ledger.stock(['P-0000-V1']);
+        yield* copySymmyStockOnAccepted(owners.admission);
+        yield* seconds(30);
+        expect(owners.writes).toEqual([]);
+        expect(errors.some((line) => line.includes('could not be read 1 times in a row'))).toBe(true);
+        owners.hooks.refusesRead = () => false;
+        yield* seconds(30);
         expect(codesOf(owners.writes)).toEqual(['P-0000']);
-        expect(errors.at(-1)).toContain('could not be read 1 times in a row');
       }),
     );
   },
@@ -2034,17 +2061,17 @@ it.effect(
     };
     return shellProcess(owners, () =>
       Effect.gen(function* copyLargeStock() {
-        yield* copySymmyStockToMerchandise(
-          owners.admission,
-          products.map(({ code }) => `${code}-V1`),
-        );
+        owners.ledger.stock(products.map(({ code }) => `${code}-V1`));
+        yield* copySymmyStockOnAccepted(owners.admission);
         yield* until(() => owners.writes.length >= 150);
         // An item named again after its run is copied again, behind everything that waited before it.
         const [first] = products;
         assert.isOk(first);
         first.stock = '9';
-        yield* copySymmyStockToMerchandise(owners.admission, ['P-0000-V1']);
-        yield* until(() => owners.writes.length === 2001);
+        owners.ledger.stock(['P-0000-V1']);
+        yield* copySymmyStockOnAccepted(owners.admission);
+        yield* until(() => owners.writes.length === 2000);
+        yield* seconds(6);
         // Before: one run read all 2,000 products and their figures, 81 reads, before it wrote the first one.
         expect(readsBeforeFirstWrite).toBe(5);
         expect(owners.catalogReads).toEqual([
@@ -2069,17 +2096,19 @@ it.effect(
       Effect.gen(function* copyLateStock() {
         const released = yield* Deferred.make<true>();
         owners.hooks.asked = (audience) => (audience === 'inventory' ? Deferred.await(released) : Effect.void);
-        yield* copySymmyStockToMerchandise(owners.admission, ['P-0001-V1']);
+        owners.ledger.stock(['P-0001-V1']);
+        yield* copySymmyStockOnAccepted(owners.admission);
         yield* until(() => owners.called('catalog-page-prices') === 1);
         for (const product of products) {
           product.stock = '8';
         }
-        yield* copySymmyStockToMerchandise(owners.admission, ['P-0001-V1', 'P-0002-V1']);
+        owners.ledger.stock(['P-0001-V1', 'P-0002-V1']);
+        yield* copySymmyStockOnAccepted(owners.admission);
         yield* settle;
         // The run under way is not started over: a company that imports all the time gets each run to its end.
         expect(owners.catalogReads).toEqual([{ named: 6, products: 1 }]);
         yield* Deferred.succeed(released, true);
-        yield* until(() => owners.writes.length === 3);
+        yield* seconds(6);
         expect(owners.catalogReads).toEqual([
           { named: 6, products: 1 },
           { named: 12, products: 2 },
@@ -2109,12 +2138,11 @@ it.effect(
       Effect.gen(function* copyTwoCompanies() {
         const released = yield* Deferred.make<true>();
         large.hooks.asked = () => Deferred.await(released);
-        yield* copySymmyStockToMerchandise(
-          large.admission,
-          products.map(({ code }) => code),
-        );
+        large.ledger.stock(products.map(({ code }) => code));
+        yield* copySymmyStockOnAccepted(large.admission);
         yield* settle;
-        yield* copySymmyStockToMerchandise(small.admission, ['P-0001']).pipe(
+        small.ledger.stock(['P-0001']);
+        yield* copySymmyStockOnAccepted(small.admission).pipe(
           Effect.provideService(FetchHttpClient.Fetch, small.fakeFetch),
         );
         yield* settle;
@@ -2141,18 +2169,15 @@ it.effect(
     const owners = ownersOf(ownedProducts(300), 17);
     return shellProcess(owners, ({ errors }) =>
       Effect.gen(function* renewCredentials() {
-        yield* copySymmyStockToMerchandise(refusing(owners), codes);
+        owners.ledger.stock(codes);
+        yield* copySymmyStockOnAccepted(refusing(owners));
         yield* until(() => errors.length > 0);
-        expect(errors.at(-1)).toContain(
-          'failed 1 times in a row, what is due stays recorded and 300 stock items queued',
-        );
+        expect(errors.at(-1)).toContain('could not be read 1 times in a row');
         // One try after 5, 10, 20, 40, 80 and 160 seconds, not one per queued product.
         yield* seconds(320);
-        expect(errors.at(-1)).toContain(
-          'failed 7 times in a row, what is due stays recorded and 300 stock items queued',
-        );
+        expect(errors.at(-1)).toContain('could not be read 7 times in a row');
         expect(owners.writes).toEqual([]);
-        yield* copySymmyStockToMerchandise(owners.admission, ['P-0000']);
+        yield* copySymmyStockOnAccepted(owners.admission);
         yield* until(() => owners.writes.length === 300);
         expect(codesOf(owners.writes).toSorted()).toEqual(codes);
       }),
@@ -2167,7 +2192,8 @@ it.effect(
     const owners = ownersOf(ownedProducts(2), 18);
     return shellProcess(owners, ({ errors }) =>
       Effect.gen(function* renewByRead() {
-        yield* copySymmyStockToMerchandise(refusing(owners), ['P-0000', 'P-0001']);
+        owners.ledger.stock(['P-0000', 'P-0001']);
+        yield* copySymmyStockOnAccepted(refusing(owners));
         yield* until(() => errors.length > 0);
         yield* renewSymmyCopyCredentials(owners.admission);
         yield* until(() => owners.writes.length === 2);
@@ -2204,12 +2230,14 @@ it.effect(
       );
     return shellProcess(owners, ({ errors }) =>
       Effect.gen(function* retryRefusedPair() {
-        yield* copySymmyStockToMerchandise(owners.admission, ['P-0000', 'P-0001']);
+        owners.ledger.stock(['P-0000', 'P-0001']);
+        yield* copySymmyStockOnAccepted(owners.admission);
         yield* seconds(200);
         expect(errors.some((line) => line.includes('in a row'))).toBe(false);
         // The refused products are between two of their tries; another product of the company does not wait for them.
-        yield* copySymmyStockToMerchandise(owners.admission, ['P-0002']);
-        yield* settle;
+        owners.ledger.stock(['P-0002']);
+        yield* copySymmyStockOnAccepted(owners.admission);
+        yield* seconds(6);
         expect(codesOf(owners.writes)).toEqual(['P-0002']);
         // Two hours later each was tried about once an hour, and neither was given up.
         yield* advance(60_000).pipe(Effect.repeat({ times: 120 }));
@@ -2232,7 +2260,8 @@ it.effect('keeps a price due while Merchandise answers without saying what it di
   owners.hooks.refusal = () => Response.json({ entityIds: [], revision: 1 });
   return shellProcess(owners, () =>
     Effect.gen(function* silentAnswer() {
-      yield* copySymmyStockToMerchandise(owners.admission, ['P-0000']);
+      owners.ledger.stock(['P-0000']);
+      yield* copySymmyStockOnAccepted(owners.admission);
       yield* seconds(200);
       expect(owners.called('import-source-catalog')).toBeGreaterThan(1);
       silent = false;
@@ -2250,7 +2279,8 @@ it.effect(
     owners.hooks.refusesWrite = () => true;
     return shellProcess(owners, () =>
       Effect.gen(function* outliveOutage() {
-        yield* copySymmyStockToMerchandise(owners.admission, codes);
+        owners.ledger.stock(codes);
+        yield* copySymmyStockOnAccepted(owners.admission);
         yield* seconds(1200);
         owners.hooks.refusesWrite = () => false;
         owners.hooks.refusesRead = (name) => name === 'catalog-variant-on-hand-page';
@@ -2373,7 +2403,8 @@ it.effect(
     owners.hooks.refusesWrite = () => refuses;
     return shellProcess(owners, () =>
       Effect.gen(function* longCode() {
-        yield* copySymmyStockToMerchandise(owners.admission, [code]);
+        owners.ledger.stock([code]);
+        yield* copySymmyStockOnAccepted(owners.admission);
         yield* seconds(20);
         expect(owners.called('import-source-catalog')).toBeGreaterThan(0);
         expect(owners.ledger.counts().failed).toBeGreaterThan(0);

@@ -1,8 +1,5 @@
 import { END_UNKNOWN_REASON, IMPRECISE_REASON, UNPRICED_REASON } from '@app/symmy-integration/api/symmy-copy-recovery';
-import type {
-  SymmyCopyRecoveryRequest,
-  SymmyCopyRecoveryResponse,
-} from '@app/symmy-integration/api/symmy-copy-recovery';
+import type { SymmyCopyRecoveryResponse } from '@app/symmy-integration/api/symmy-copy-recovery';
 import { executeSymmyCopyRecoveryWithAuthorization } from '@app/symmy-integration/api/symmy-copy-recovery/client';
 import type { RecordSymmyCopiesPayloadSchema } from '@app/symmy-integration/api/record-symmy-copies-action';
 import { executeRecordSymmyCopiesWithAuthorization } from '@app/symmy-integration/api/record-symmy-copies-action/client';
@@ -1020,7 +1017,7 @@ interface Ledger {
 /**
  * What the copies of one products route hold: one integration in one company. Two integrations of a company hold
  * different products, so neither reads, copies or settles the other's. It stays for as long as the process runs.
- * Only stock waits in memory: every product import is recorded by the integration.
+ * What is due is recorded by the integration, none of it waits here.
  */
 interface Company {
   /** The newest request that named products of the company. */
@@ -1031,8 +1028,6 @@ interface Company {
   readonly key: string;
   readonly ledger: Ledger;
   readonly legalEntityId: string;
-  /** The stock items waiting for their copy, each once: every code that names one stays in the same run. */
-  readonly queue: Map<string, ReadonlySet<string>>;
   retryAt: number;
   readonly routeId: string;
   readonly tenantId: string;
@@ -1042,8 +1037,7 @@ interface CopyProcessState {
   readonly companies: Map<string, Company>;
   following: boolean;
   readonly recovered: Set<string>;
-  startedAt?: number;
-  /** `wake` is opened when a product is queued, an owner committed or a company's credentials are renewed. */
+  /** `wake` is opened when an import was accepted, an owner committed or a company's credentials are renewed. */
   readonly targeted: { running: boolean; readonly wake: Latch.Latch };
 }
 export const makeSymmyCopyProcess = (): Ref.Ref<CopyProcessState> =>
@@ -1363,8 +1357,7 @@ export const copySymmyProductsToMerchandise = (admission: SymmyIngressAdmission,
  * Targeted copies: only the products a Symmy import names, once their owners hold them. The integration records each
  * product with the change itself and answers which are due; a run asks for them first, reads the owners after that, and
  * then records what it left of each. So a change accepted during a run keeps its own record and is copied after it, and
- * a run that ends in an error or a restart leaves its records as they were: they are never given up. Stock is queued in
- * memory when its import answers; stock that did not reach the shop is recorded as well.
+ * a run that ends in an error or a restart leaves its records as they were: they are never given up.
  *
  * One run at a time per process, each over at most RUN_CODES codes of stock and as many of products, the companies in
  * turn. A run is proved with the company's newest request, whose key is verified again on every owner call. A run that
@@ -1389,19 +1382,8 @@ const DUE_PAGE = 100;
 /** The most copies one call records. */
 const RECORDS = 200;
 
-/** Queues stock items for the company's next runs; one already waiting keeps its place. */
-const queueStock = (company: Company, items: readonly (readonly string[])[]) => {
-  for (const item of items) {
-    const codes = withDigests(item);
-    const [key] = codes;
-    if (key !== undefined) {
-      company.queue.set(key, new Set([...(company.queue.get(key) ?? []), ...codes]));
-    }
-  }
-};
-
 /** When the company's next run is due (epoch ms). */
-const nextRunAt = ({ ledger, queue, retryAt }: Company) => Math.max(queue.size > 0 ? 0 : ledger.lookAt, retryAt);
+const nextRunAt = ({ ledger, retryAt }: Company) => Math.max(ledger.lookAt, retryAt);
 
 /** The first products whose codes fit one run together: whole products, at least one. */
 const fitting = <Product>(products: Iterable<Product>, codesOf: (product: Product) => number): readonly Product[] => {
@@ -1445,9 +1427,9 @@ const ledgerCall = Effect.fn('SymmyMerchandiseCopy.ledgerCall')(function* ledger
 });
 
 const readLedger = Effect.fn('SymmyMerchandiseCopy.readLedger')(
-  function* readLedger(admission: SymmyIngressAdmission, company: Company, input: SymmyCopyRecoveryRequest) {
+  function* readLedger(admission: SymmyIngressAdmission, company: Company) {
     const { credential, options, requestId } = yield* ledgerCall(admission, company);
-    return yield* executeSymmyCopyRecoveryWithAuthorization(input, credential, requestId, options);
+    return yield* executeSymmyCopyRecoveryWithAuthorization({}, credential, requestId, options);
   },
   asSymmyBackgroundRun,
   Effect.timeout(LEDGER_WAIT),
@@ -1534,20 +1516,21 @@ const notePrices = Effect.fn('SymmyMerchandiseCopy.prices')(function* notePrices
 });
 
 type DueProduct = SymmyCopyRecoveryResponse['due'][number];
+const isChanged = ({ kind }: DueProduct) => kind === 'CHANGED' || kind === 'STOCK';
 interface Due {
   readonly due: readonly DueProduct[];
   /** The records of products their import still works on, to be put off. */
   readonly unfinished: readonly CopyRecord[];
 }
 const NOTHING_DUE: Due = { due: [], unfinished: [] };
-/** The products due now. Never fails: while the records cannot be read, queued stock is still copied. */
+/** The products due now. Never fails: while the records cannot be read, nothing is copied and all of it stays due. */
 const readDue = Effect.fn('SymmyMerchandiseCopy.readDue')(function* readDue(company: Company, now: number) {
   const { credentials, ledger } = company;
   if (ledger.lookAt > now) {
     return NOTHING_DUE;
   }
   ledger.readAt = now;
-  const exit = yield* readLedger(credentials.admission, company, {}).pipe(Effect.exit);
+  const exit = yield* readLedger(credentials.admission, company).pipe(Effect.exit);
   if (Exit.isFailure(exit)) {
     ledger.unread += 1;
     ledger.lookAt = now + retryPause(ledger.unread);
@@ -1564,9 +1547,7 @@ const readDue = Effect.fn('SymmyMerchandiseCopy.readDue')(function* readDue(comp
     kind === 'UNFINISHED' ? [{ codes: [], copyIds, outcome: 'UNFINISHED' }] : [],
   );
   ledger.unread = 0;
-  ledger.lookAt =
-    now +
-    (due.some(({ kind }) => kind === 'CHANGED') || ledger.changedAt > now - SETTLE_MS ? BUSY_LOOK_MS : IDLE_LOOK_MS);
+  ledger.lookAt = now + (due.some(isChanged) || ledger.changedAt > now - SETTLE_MS ? BUSY_LOOK_MS : IDLE_LOOK_MS);
   yield* notePrices(company, prices, now);
   return { due, unfinished };
 });
@@ -1595,7 +1576,7 @@ const recordsOf = (
   }
   const answered = new Map<ProductCopy, CopyRecord['copyIds']>();
   const unknown: CopyRecord[] = [];
-  for (const { catalogProductId, codes, copyIds } of due) {
+  for (const { catalogProductId, codes, copyIds, kind } of due) {
     if (catalogProductId === null ? codes.some((code) => waitingCodes.has(code)) : waitingIds.has(catalogProductId)) {
       continue;
     }
@@ -1608,7 +1589,7 @@ const recordsOf = (
     if (worst === undefined) {
       const missing = { codes, copyIds, outcome: 'DIFFERS', reason: 'NOT_IN_CATALOG', variants: 0 } as const;
       const known = catalogProductId === null ? missing : { ...missing, catalogProductId };
-      unknown.push(codes.length > 0 ? known : { codes, copyIds, outcome: 'COPIED' });
+      unknown.push(codes.length > 0 && kind !== 'STOCK' ? known : { codes, copyIds, outcome: 'COPIED' });
     } else {
       answered.set(worst, [...(answered.get(worst) ?? []), ...copyIds]);
     }
@@ -1727,22 +1708,18 @@ const recordEveryProduct = Effect.fn('SymmyMerchandiseCopy.recordEveryProduct')(
   return false;
 });
 
-/** Copies the due products and queued stock, records what that left of them and answers whether an owner is busy. */
+/** Copies the due products, records what that left of them and answers whether an owner is busy. */
 const copyAndRecord = Effect.fn('SymmyMerchandiseCopy.copyAndRecord')(function* copyAndRecord(
   admission: SymmyIngressAdmission,
   company: Company,
   due: readonly DueProduct[],
-  stock: readonly ReadonlySet<string>[],
   checks: boolean,
 ) {
   const only = {
     attempts: due.flatMap(({ attempt, catalogProductId, codes }) =>
       attempt === null ? [] : [{ attempt, catalogProductId, codes }],
     ),
-    codes: new Set([
-      ...stock.flatMap((codes) => [...codes]),
-      ...due.flatMap(({ catalogProductId, codes }) => (catalogProductId === null ? codes : [])),
-    ]),
+    codes: new Set(due.flatMap(({ catalogProductId, codes }) => (catalogProductId === null ? codes : []))),
     productIds: new Set(due.flatMap(({ catalogProductId }) => (catalogProductId === null ? [] : [catalogProductId]))),
   };
   const run = yield* copyProducts(admission, only, checks);
@@ -1769,11 +1746,10 @@ const copyAndRecord = Effect.fn('SymmyMerchandiseCopy.copyAndRecord')(function* 
   return run.busy;
 });
 
-/** One run: what changed and the queued stock first; else a page of a copy of every product, or its next checks. */
+/** One run: what changed first; else a page of a copy of every product, or its next checks. */
 const runDue = Effect.fn('SymmyMerchandiseCopy.runDue')(function* runDue(
   company: Company,
   { admission }: Credentials,
-  stock: readonly ReadonlySet<string>[],
   now: number,
 ) {
   const { ledger } = company;
@@ -1783,54 +1759,51 @@ const runDue = Effect.fn('SymmyMerchandiseCopy.runDue')(function* runDue(
     yield* recordCopies(admission, company, unfinished);
     ledger.lookAt = Math.min(ledger.lookAt, now + BUSY_LOOK_MS);
   }
-  const changed = due.filter(({ kind }) => kind === 'CHANGED');
-  const named = fitting(changed, ({ catalogProductId, codes }) =>
-    catalogProductId === null ? Math.max(1, codes.length) : 1,
-  );
-  if (changed.length === DUE_PAGE || named.length < changed.length) {
+  // Stock has its own part of a run, so neither it nor the products wait for all of the other.
+  const parts = (['CHANGED', 'STOCK'] as const).map((part) => {
+    const page = due.filter(({ kind }) => kind === part);
+    const named = fitting(page, ({ catalogProductId, codes }) =>
+      catalogProductId === null ? Math.max(1, codes.length) : 1,
+    );
+    return { more: page.length === DUE_PAGE, named, page };
+  });
+  const named = parts.flatMap((part) => part.named);
+  if (parts.some((part) => part.more || part.named.length < part.page.length)) {
     // More is due already: it is copied right after this run.
     ledger.lookAt = 0;
   }
-  const waiting = due.length > changed.length;
+  const waiting = !due.every(isChanged);
   if (waiting) {
     ledger.lookAt = Math.min(ledger.lookAt, Math.max(ledger.checkAt, now + BUSY_LOOK_MS));
   }
-  if (named.length > 0 || stock.length > 0) {
-    yield* copyAndRecord(admission, company, named, stock, false);
+  if (named.length > 0) {
+    yield* copyAndRecord(admission, company, named, false);
   }
   // While an import keeps changing products the checks still get a turn, once a minute.
-  if (waiting && ledger.checkAt <= (named.length > 0 || stock.length > 0 ? now - CHECK_REST_MS.busy : now)) {
+  if (waiting && ledger.checkAt <= (named.length > 0 ? now - CHECK_REST_MS.busy : now)) {
     const requests = due.filter(({ kind }) => kind === 'EVERY_PRODUCT');
     yield* thenRest(
       company,
       requests.length > 0
         ? recordEveryProduct(admission, company, requests)
-        : copyAndRecord(admission, company, due.slice(0, CHECKED_PRODUCTS), [], true),
+        : copyAndRecord(
+            admission,
+            company,
+            due.filter(({ kind }) => kind === 'UNCHANGED').slice(0, CHECKED_PRODUCTS),
+            true,
+          ),
     );
   }
 });
 
-/** One run of the company. Never fails: what did not reach the shop stays recorded, and its stock queued. */
+/** One run of the company. Never fails: what did not reach the shop stays recorded. */
 const copyDue = Effect.fn('SymmyMerchandiseCopy.copyDue')(function* copyDueProducts(company: Company, now: number) {
   const { credentials } = company;
-  const taken = fitting(company.queue, ([, codes]) => codes.size);
-  for (const [key] of taken) {
-    company.queue.delete(key);
-  }
-  const exit = yield* runDue(
-    company,
-    credentials,
-    taken.map(([, codes]) => codes),
-    now,
-  ).pipe(Effect.provideContext(credentials.context), Effect.exit);
+  const exit = yield* runDue(company, credentials, now).pipe(Effect.provideContext(credentials.context), Effect.exit);
   if (Exit.isSuccess(exit)) {
     company.failures = 0;
     return;
   }
-  queueStock(
-    company,
-    taken.map(([, codes]) => [...codes]),
-  );
   // Credentials that arrived meanwhile are tried at once.
   if (company.credentials === credentials) {
     company.failures += 1;
@@ -1838,14 +1811,14 @@ const copyDue = Effect.fn('SymmyMerchandiseCopy.copyDue')(function* copyDueProdu
   }
   yield* Console.error(
     `${LOG} targeted copy of ${company.key} failed ${String(company.failures)} times in a row, ` +
-      `what is due stays recorded and ${String(company.queue.size)} stock items queued: ${describe(exit.cause)}`,
+      `what is due stays recorded: ${describe(exit.cause)}`,
   );
 });
 
 /** The next run, or the wait for the one due next; false when no company copies into the shop. */
 const copyNext = Effect.fn('SymmyMerchandiseCopy.next')(function* copyNextCompany() {
   const { companies, targeted } = yield* copyProcessState;
-  // Closed before the queues are read: a product queued after that opens it again.
+  // Closed before the companies are read: an import accepted after that opens it again.
   yield* targeted.wake.close;
   const now = yield* Clock.currentTimeMillis;
   let next: { readonly at: number; readonly company: Company } | undefined;
@@ -1953,7 +1926,6 @@ const companyOf = Effect.fn('SymmyMerchandiseCopy.company')(function* companyOfR
       unread: 0,
     },
     legalEntityId,
-    queue: new Map(),
     retryAt: 0,
     routeId,
     tenantId,
@@ -1981,40 +1953,9 @@ const noteChange = ({ ledger }: Company, now: number) => {
   ledger.lookAt = Math.min(ledger.lookAt, Math.max(now + SETTLE_MS, ledger.readAt + BUSY_LOOK_MS));
 };
 
-/** Queues the stock imports accepted shortly before this process started, page by page. */
-const recoverStock = Effect.fn('SymmyMerchandiseCopy.recoverStock')(function* recoverStock(
-  company: Company,
-  admission: SymmyIngressAdmission,
-  startedAt: number,
-) {
-  let input: NonNullable<SymmyCopyRecoveryRequest['stock']> = { startedAt };
-  let more = true;
-  yield* Effect.whileLoop({
-    body: Effect.fnUntraced(function* recoverPage() {
-      const { stock } = yield* readLedger(admission, company, { stock: input }).pipe(
-        Effect.tapError(() => Console.error(`${LOG} recovery page unavailable`)),
-        Effect.retry({ schedule: Schedule.exponential('1 second'), times: 7 }),
-      );
-      queueStock(
-        company,
-        stock.map(({ codes }) => codes),
-      );
-      yield* startTargeted;
-      return stock.length === 200 ? stock.at(-1) : undefined;
-    }),
-    step: (last: SymmyCopyRecoveryResponse['stock'][number] | undefined) => {
-      more = last !== undefined;
-      if (last !== undefined) {
-        input = { after: { id: last.id, index: last.index }, startedAt };
-      }
-    },
-    while: () => more,
-  });
-});
-
 /**
- * With the first verified request after a start, whatever it asks for, the company's due products are copied and the
- * stock accepted shortly before the start is queued again.
+ * With the first verified request after a start, whatever it asks for, what the company's records
+ * hold due is copied, however long ago it was accepted.
  */
 export const recoverSymmyCopies = (admission: SymmyIngressAdmission): Effect.Effect<void> =>
   Effect.gen(function* recoverOnce() {
@@ -2029,10 +1970,6 @@ export const recoverSymmyCopies = (admission: SymmyIngressAdmission): Effect.Eff
     }
     process.recovered.add(company.key);
     yield* startTargeted;
-    yield* recoverStock(company, admission, process.startedAt ?? (yield* Clock.currentTimeMillis)).pipe(
-      // The next verified request starts it again: an owner that is busy after a restart must not end the catch-up.
-      Effect.onError(() => Effect.sync(() => process.recovered.delete(company.key))),
-    );
   }).pipe(Effect.onExit(logCopyExit('interrupted copies not recovered')), Effect.forkDetach, Effect.asVoid);
 
 const OWNER_MODULES: ReadonlySet<string> = new Set([CATALOG_MODULE_ID, 'commerce.inventory', 'commerce.pricing']);
@@ -2069,7 +2006,6 @@ export const SymmyMerchandiseCopyLive = Layer.effectDiscard(
   Effect.gen(function* followOwnerCommits() {
     const hub = yield* LiveChangeHub;
     const process = yield* copyProcessState;
-    process.startedAt ??= yield* Clock.currentTimeMillis;
     // One follower per process: another Shell runtime of the process (the root route handler) adds none, so a commit
     // wakes the copies once.
     const first = yield* Effect.acquireRelease(
@@ -2108,25 +2044,19 @@ export const copySymmyProductsOnCommit = (admission: SymmyIngressAdmission): Eff
 /** After a job poll found a products job completed: what it changed is copied now. Never fails and never waits. */
 export const copySymmyJobOnCompleted: Effect.Effect<void> = lookSoon();
 
-/** After an accepted stock import: the products of its items are queued at once. Never fails and never waits. */
-export const copySymmyStockToMerchandise = (
-  admission: SymmyIngressAdmission,
-  itemKeys: readonly string[],
-): Effect.Effect<void> =>
+/**
+ * After an accepted stock import: the company's records, which hold its items since it was admitted, are asked for at
+ * once. Never fails and never waits.
+ */
+export const copySymmyStockOnAccepted = (admission: SymmyIngressAdmission): Effect.Effect<void> =>
   Effect.gen(function* copyStock() {
-    if (itemKeys.length === 0) {
-      return;
-    }
     const company = yield* companyOf(admission);
     if (Option.isSome(company)) {
-      queueStock(
-        company.value,
-        itemKeys.map((itemKey) => [itemKey]),
-      );
+      noteChange(company.value, yield* Clock.currentTimeMillis);
       yield* startTargeted;
     }
   }).pipe(
-    Effect.onExit(logCopyExit(`stock of ${String(itemKeys.length)} items was not queued, left to the next import`)),
+    Effect.onExit(logCopyExit('accepted stock waits for the next look at the records')),
     Effect.forkDetach,
     Effect.asVoid,
   );
