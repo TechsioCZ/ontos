@@ -133,6 +133,8 @@ it.live('one statement tells that no price lacks its gross', () =>
     const quiet = yield* recording(() => [[false, false]]);
     expect(yield* missingGrossPricesExist(quiet.db, scope, TEST_RATES, { held: 10 })).toBe(false);
     expect(quiet.statements).toHaveLength(1);
+    // Asked under the company lock by every write: no list of all the company's variants or products.
+    expect(quiet.statements[0]).not.toMatch(/ in \(select/iu);
 
     const missing = yield* recording(() => [[false, true]]);
     expect(yield* missingGrossPricesExist(missing.db, scope, TEST_RATES)).toBe(true);

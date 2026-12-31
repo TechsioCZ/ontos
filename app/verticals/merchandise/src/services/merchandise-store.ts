@@ -980,46 +980,38 @@ const grossOfNet = (net: AnyPgColumn, rate: number) => sql<number>`${net} + (${n
 
 /**
  * The groups a missing gross is entered in, each with the rate it is entered at: a held product at its held rate, any
- * other product at the rate its classification sells at now (one with no usable rate is in no group).
+ * other product at the rate its classification sells at now (one with no usable rate is in no group). `priced` is a
+ * condition on the product's own row.
  */
-const pricedGroups = (db: MerchandiseDb, scope: StoreScope, rates: SellableVatRates, held: HeldRates) => {
+const pricedGroups = (rates: SellableVatRates, held: HeldRates) => {
   const heldIds = Object.keys(held);
   // A hold applies only to a reduced product (`heldRateOf`).
   const notHeldIn = (code: CzVatClassificationCode) =>
     heldIds.length === 0 || code !== CZ_VAT_REDUCED ? sql`true` : notInArray(products.id, heldIds);
   const byClassification = czVatClassificationCodes.flatMap((code) => {
     const rate = rates[code];
-    const notHeld = notHeldIn(code);
-    return rate === undefined
-      ? []
-      : [
-          {
-            ids: db
-              .select({ id: products.id })
-              .from(products)
-              .where(and(whereScope(products, scope), eq(products.taxClassificationCode, code), notHeld)),
-            rate,
-          },
-        ];
+    return rate === undefined ? [] : [{ priced: and(eq(products.taxClassificationCode, code), notHeldIn(code)), rate }];
   });
   const byHeldRate = [...new Set(Object.values(held))].map((rate) => ({
-    ids: db
-      .select({ id: products.id })
-      .from(products)
-      .where(
-        and(
-          whereScope(products, scope),
-          eq(products.taxClassificationCode, CZ_VAT_REDUCED),
-          inArray(
-            products.id,
-            heldIds.filter((id) => held[id] === rate),
-          ),
-        ),
+    priced: and(
+      eq(products.taxClassificationCode, CZ_VAT_REDUCED),
+      inArray(
+        products.id,
+        heldIds.filter((id) => held[id] === rate),
       ),
+    ),
     rate,
   }));
   return [...byClassification, ...byHeldRate];
 };
+/** Whether a variant's own product matches `which`: read by its key, only for a variant that is a candidate. */
+const productOfVariant = (db: MerchandiseDb, scope: StoreScope, which: SQL | undefined) =>
+  exists(
+    db
+      .select({ id: products.id })
+      .from(products)
+      .where(and(whereScope(products, scope), eq(products.id, productVariants.productId), which)),
+  );
 
 /** Whether `document` still carries an inline tier array (an older document); never NULL, so `not` stays exact. */
 const inlineTiersIn = (document: AnyPgColumn) =>
@@ -1052,26 +1044,29 @@ const variantGrossUnstored = and(
 );
 /** An untiered variant price stored without its gross: its gross is its net plus VAT. */
 const variantGrossMissing = and(variantGrossUnstored, sql`not ${variantTiered}`);
+/**
+ * Whether the product has real variants, asked for each candidate by its key. A list of the company's real variants
+ * would be read whole (19,000 at AKROS) as soon as one product keeps no gross, by every write under the company lock.
+ */
+const hasRealVariant = sql`exists (select 1 from ${productVariants}
+    where ${productVariants.tenantId} = ${products.tenantId}
+      and ${productVariants.legalEntityId} = ${products.legalEntityId}
+      and ${productVariants.productId} = ${products.id}
+      and ${productVariants.variantId} is not null)`;
 /** A product without real variants stored without its gross. */
-const productWithoutVariantsGrossMissing = (realVariants: RealVariants) =>
-  and(productGrossMissing, notInArray(products.id, realVariants));
+const productWithoutVariantsGrossMissing = and(productGrossMissing, sql`not ${hasRealVariant}`);
 /** An untiered product without real variants, stored without its gross: its gross is its net plus VAT. */
-const plainProductGrossMissing = (realVariants: RealVariants) =>
-  and(productWithoutVariantsGrossMissing(realVariants), sql`not ${productTiered}`);
+const plainProductGrossMissing = and(productWithoutVariantsGrossMissing, sql`not ${productTiered}`);
 /** A product with real variants stored without its gross while one of its variants has one. */
-const variantProductGrossMissing = (realVariants: RealVariants) =>
-  and(productGrossMissing, inArray(products.id, realVariants), sql`${lowestVariantGross(anyVariant)} is not null`);
-/** The real variants of the company's products. */
-const realVariantsIn = (db: MerchandiseDb, scope: StoreScope) =>
-  db
-    .select({ productId: productVariants.productId })
-    .from(productVariants)
-    .where(and(whereScope(productVariants, scope), isNotNull(productVariants.variantId)));
-type RealVariants = ReturnType<typeof realVariantsIn>;
+const variantProductGrossMissing = and(
+  productGrossMissing,
+  hasRealVariant,
+  sql`${lowestVariantGross(anyVariant)} is not null`,
+);
 
 /** The tiered prices stored without a gross: products without real variants, and variants. */
-const tieredProductGrossMissing = (scope: StoreScope, realVariants: RealVariants) =>
-  and(whereScope(products, scope), productWithoutVariantsGrossMissing(realVariants), productTiered);
+const tieredProductGrossMissing = (scope: StoreScope) =>
+  and(whereScope(products, scope), productWithoutVariantsGrossMissing, productTiered);
 const tieredVariantGrossMissing = (scope: StoreScope) =>
   and(whereScope(productVariants, scope), variantGrossUnstored, variantTiered);
 
@@ -1115,11 +1110,10 @@ const tieredGrossFills = Effect.fn('MerchandiseStore.tieredGrossFills')(function
   rates: SellableVatRates,
   held: HeldRates,
 ) {
-  const realVariants = realVariantsIn(db, scope);
   const [productIds, variantSlots] = yield* Effect.all(
     [
       query(
-        db.select({ id: products.id }).from(products).where(tieredProductGrossMissing(scope, realVariants)),
+        db.select({ id: products.id }).from(products).where(tieredProductGrossMissing(scope)),
         'Tiered prices without a gross could not be read',
       ),
       query(
@@ -1195,8 +1189,10 @@ export const missingGrossPricesExist = Effect.fn('MerchandiseStore.missingGrossP
     rates: SellableVatRates,
     held: HeldRates = {},
   ) {
-    const realVariants = realVariantsIn(db, scope);
-    const untiered = pricedGroups(db, scope, rates, held).flatMap(({ ids }) => [
+    const groups = pricedGroups(rates, held).map(({ priced }) => priced);
+    // No classification has a rate and nothing is held: no untiered price can be entered now.
+    const priced = or(sql`false`, ...groups);
+    const untiered = [
       exists(
         db
           .select({ id: products.id })
@@ -1204,8 +1200,9 @@ export const missingGrossPricesExist = Effect.fn('MerchandiseStore.missingGrossP
           .where(
             and(
               whereScope(products, scope),
-              inArray(products.id, ids),
-              or(plainProductGrossMissing(realVariants), variantProductGrossMissing(realVariants)),
+              productGrossMissing,
+              priced,
+              or(plainProductGrossMissing, variantProductGrossMissing),
             ),
           ),
       ),
@@ -1213,18 +1210,17 @@ export const missingGrossPricesExist = Effect.fn('MerchandiseStore.missingGrossP
         db
           .select({ id: productVariants.productId })
           .from(productVariants)
-          .where(and(whereScope(productVariants, scope), inArray(productVariants.productId, ids), variantGrossMissing)),
+          .where(and(whereScope(productVariants, scope), variantGrossMissing, productOfVariant(db, scope, priced))),
       ),
-    ]);
+    ];
     const tiered = [
-      exists(db.select({ id: products.id }).from(products).where(tieredProductGrossMissing(scope, realVariants))),
+      exists(db.select({ id: products.id }).from(products).where(tieredProductGrossMissing(scope))),
       exists(
         db.select({ id: productVariants.productId }).from(productVariants).where(tieredVariantGrossMissing(scope)),
       ),
     ];
     const anyTiered = or(...tiered);
-    // No classification has a rate and nothing is held: no untiered price can be entered now.
-    const anyUntiered = or(sql`false`, ...untiered);
+    const anyUntiered = or(...untiered);
     const [found] = yield* query(
       db
         .select({
@@ -1256,12 +1252,11 @@ export const storeMissingGrossPrices = Effect.fn('MerchandiseStore.storeMissingG
     rates: SellableVatRates,
     held: HeldRates = {},
   ) {
-    const realVariants = realVariantsIn(db, scope);
     // Tiered prices first, so a product with variants below can take its variants' lowest gross from them.
     const tiered = yield* storeTieredGrossFills(db, scope, yield* tieredGrossFills(db, scope, rates, held));
     const filled = yield* Effect.forEach(
-      pricedGroups(db, scope, rates, held),
-      ({ ids, rate }) =>
+      pricedGroups(rates, held),
+      ({ priced, rate }) =>
         Effect.all(
           [
             query(
@@ -1269,7 +1264,7 @@ export const storeMissingGrossPrices = Effect.fn('MerchandiseStore.storeMissingG
                 .update(productVariants)
                 .set({ grossPriceMinor: grossOfNet(productVariants.priceMinor, rate) })
                 .where(
-                  and(whereScope(productVariants, scope), inArray(productVariants.productId, ids), variantGrossMissing),
+                  and(whereScope(productVariants, scope), productOfVariant(db, scope, priced), variantGrossMissing),
                 )
                 .returning({ id: productVariants.productId }),
               VARIANT_GROSS_NOT_STORED,
@@ -1278,9 +1273,7 @@ export const storeMissingGrossPrices = Effect.fn('MerchandiseStore.storeMissingG
               db
                 .update(products)
                 .set({ grossPriceMinor: grossOfNet(products.currentPriceMinor, rate) })
-                .where(
-                  and(whereScope(products, scope), inArray(products.id, ids), plainProductGrossMissing(realVariants)),
-                )
+                .where(and(whereScope(products, scope), priced, plainProductGrossMissing))
                 .returning({ id: products.id }),
               PRODUCT_GROSS_NOT_STORED,
             ),
@@ -1290,9 +1283,7 @@ export const storeMissingGrossPrices = Effect.fn('MerchandiseStore.storeMissingG
                 .set({
                   grossPriceMinor: sql`coalesce(${lowestVariantGross(activeVariant)}, ${lowestVariantGross(anyVariant)})`,
                 })
-                .where(
-                  and(whereScope(products, scope), inArray(products.id, ids), variantProductGrossMissing(realVariants)),
-                )
+                .where(and(whereScope(products, scope), priced, variantProductGrossMissing))
                 .returning({ id: products.id }),
               PRODUCT_GROSS_NOT_STORED,
             ),

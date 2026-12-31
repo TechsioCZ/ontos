@@ -145,7 +145,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
           yield* clearVariant('missing');
           yield* clearVariant('document-only');
           yield* clearVariant('held-missing');
-          for (const id of ['plain', 'held']) {
+          for (const id of ['plain', 'held', 'variants']) {
             yield* admin
               .update(products)
               .set({ grossPriceMinor: null })
@@ -162,7 +162,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
 
           expect(yield* missingGrossPricesExist(admin, company, TEST_RATES, held)).toBe(true);
           const filled = yield* storeMissingGrossPrices(admin, company, TEST_RATES, held);
-          expect(filled).toBe(4);
+          expect(filled).toBe(5);
           expect(yield* missingGrossPricesExist(admin, company, TEST_RATES, held)).toBe(false);
           // Entered at the classification's rate now (21 %) …
           expect(yield* variantGross('missing')).toBe(grossUnitPriceMinor(200, 21));
@@ -170,6 +170,8 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
           // … a held product at its held 10 %, its variant too, never at today's 12 %.
           expect(yield* productGross('held')).toBe(grossUnitPriceMinor(49_000, 10));
           expect(yield* variantGross('held-missing')).toBe(grossUnitPriceMinor(1000, 10));
+          // A product with variants takes the lowest gross its variants have, one just entered included.
+          expect(yield* productGross('variants')).toBe(grossUnitPriceMinor(200, 21));
           // A stored gross, however unrelated to its net, stays; one only the document carries is left to the document.
           expect(yield* variantGross('unrelated')).toBe(1_001_743);
           expect(yield* variantGross('document-only')).toBeNull();
