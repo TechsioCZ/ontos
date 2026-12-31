@@ -673,7 +673,7 @@ export const symmyShopCopies = symmyIntegrationSchema.table.withRLS(
       .notNull(),
     /**
      * `sent` is no copy that is due: it only keeps the request of a product while the shop has not answered it.
-     * `answered` is what stays of it: a run that read the owners before `created_at` knows less than that request said.
+     * Left without a word, the product is due by it again at `retry_at`. `answered` is what stays of it for a day: a run that read the owners before `created_at` knows less than that request said.
      */
     state: text('state', { enum: ['due', 'failed', 'differs', 'sent', 'answered'] })
       .default('due')

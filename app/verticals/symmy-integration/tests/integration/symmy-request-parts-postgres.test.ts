@@ -37,7 +37,7 @@ import {
 } from '../../src/persistence/symmy-job-execution-store.ts';
 import { recordSymmyPriceChange } from '../../src/persistence/symmy-price-changes.ts';
 import { SymmyJobCursorRefused } from '../../src/persistence/symmy-job-cursor-refused.ts';
-import { symmyJobStoreFactory } from '../../src/persistence/symmy-job-store.ts';
+import { SymmyJobStoreError, symmyJobStoreFactory } from '../../src/persistence/symmy-job-store.ts';
 import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const makeScope = (tenantId: string, principalId: string): OperationalScope => ({
@@ -231,11 +231,9 @@ const backfillOf = Effect.fn('RequestPartsFixture.backfillOf')(function* backfil
   return statement;
 });
 
-/** The records of a run that read the owners later than anything a test did before, unless it says when. */
-const copiesOf = (
-  copies: RecordSymmyCopiesPayload['copies'],
-  readAt = DateTime.makeUnsafe('2100-01-01T00:00:00.000Z'),
-): RecordSymmyCopiesPayload => ({ copies, readAt });
+/** Records what a run left that read the owners just before, by the database's clock as every run. */
+const recordNow = (store: JobStore, copies: RecordSymmyCopiesPayload['copies']) =>
+  store.recover().pipe(Effect.flatMap(({ readAt }) => store.recordCopies({ copies, readAt })));
 const onlySent = ([write]: readonly SymmySentCopy[]) => {
   assert.isDefined(write);
   return write;
@@ -325,7 +323,7 @@ it.layer(NodeServices.layer)((suite) => {
             Effect.flatMap(Schema.decodeUnknownEffect(SymmyCopyRecoveryResponseSchema)),
           );
         const record = (...copies: RecordSymmyCopiesPayload['copies']) =>
-          run((store) => store.recordCopies(copiesOf(copies)), caller);
+          run((store) => recordNow(store, copies), caller);
         const rows = admin
           .select()
           .from(symmyShopCopies)
@@ -520,7 +518,7 @@ it.layer(NodeServices.layer)((suite) => {
         Effect.map(({ due }) => due.filter(({ kind }) => kind !== 'EVERY_PRODUCT')),
       );
       const record = (...copies: RecordSymmyCopiesPayload['copies']) =>
-        run((store) => store.recordCopies(copiesOf(copies)), caller);
+        run((store) => recordNow(store, copies), caller);
       const rows = admin.select().from(symmyShopCopies).where(eq(symmyShopCopies.tenantId, tenantId));
 
       yield* settle(open, 0);
@@ -628,7 +626,7 @@ it.layer(NodeServices.layer)((suite) => {
               ? []
               : [{ codes, copyIds, outcome: kind === 'UNFINISHED' ? ('UNFINISHED' as const) : ('COPIED' as const) }],
           );
-          yield* run((store) => store.recordCopies(copiesOf(copies)), caller);
+          yield* run((store) => recordNow(store, copies), caller);
           const [, next] = yield* read;
           return next.due;
         });
@@ -681,7 +679,7 @@ it.layer(NodeServices.layer)((suite) => {
         Effect.map(({ due }) => due.filter(({ kind }) => kind === 'CHANGED')),
       );
       const record = (copies: RecordSymmyCopiesPayload['copies']) =>
-        run((store) => store.recordCopies(copiesOf(copies)), { ...scope, legalEntityId });
+        run((store) => recordNow(store, copies), { ...scope, legalEntityId });
       const copied = (due: Due) =>
         record(due.map(({ codes, copyIds }) => ({ codes, copyIds, outcome: 'COPIED' as const })));
       const leaseOver = admin
@@ -806,7 +804,7 @@ it.layer(NodeServices.layer)((suite) => {
             Effect.flatMap(Schema.decodeUnknownEffect(SymmyCopyRecoveryResponseSchema)),
           );
         const record = (caller: OperationalScope, ...copies: RecordSymmyCopiesPayload['copies']) =>
-          run((store) => store.recordCopies(copiesOf(copies)), caller);
+          run((store) => recordNow(store, copies), caller);
         const dueAgain = admin
           .update(symmyShopCopies)
           .set({ retryAt: sql`now() - interval '1 second'` })
@@ -922,18 +920,16 @@ it.layer(NodeServices.layer)((suite) => {
           Effect.flatMap(Schema.decodeUnknownEffect(SymmyCopyRecoveryResponseSchema)),
           Effect.map(({ readAt }) => readAt),
         );
-        const send = (id: string, digest: string, readAt: DateTime.Utc) => {
+        const send = (id: string, digest: string, readAt: number) => {
           const write = { ...product, attempt: { digest, id, observedAt: {} }, outcome: 'SENT' as const };
-          return run((store) => store.recordCopies(copiesOf([write], readAt)), caller);
+          return run((store) => store.recordCopies({ copies: [write], readAt }), caller);
         };
         const [old, current] = ['a'.repeat(64), 'b'.repeat(64)];
         const stale = yield* readNow;
-        yield* Effect.sleep('20 millis').pipe(TestClock.withLive);
         const newer = onlySent(yield* send('newer', current, yield* readNow));
         expect(newer.attempt.id).toBe('newer');
         // The delayed run gets nothing to send, and the write that waits stays the one to repeat.
         expect(yield* send('delayed', old, stale)).toEqual([]);
-        yield* Effect.sleep('20 millis').pipe(TestClock.withLive);
         const again = onlySent(yield* send('again', current, yield* readNow));
         expect(again.attempt.id).toBe('newer');
         // Nor once the shop has answered it, and what the delayed run says without a write does not count either.
@@ -944,19 +940,108 @@ it.layer(NodeServices.layer)((suite) => {
           outcome: 'COPIED' as const,
           sentIds: [sentId] as const,
         };
-        yield* run((store) => store.recordCopies(copiesOf([answered], stale)), caller);
+        yield* run((store) => store.recordCopies({ copies: [answered], readAt: stale }), caller);
         expect(yield* send('delayed', old, stale)).toEqual([]);
         const unreadable = { ...product, outcome: 'FAILED' as const, reason: 'UNREADABLE', variants: 1 };
-        yield* run((store) => store.recordCopies(copiesOf([unreadable], stale)), caller);
+        yield* run((store) => store.recordCopies({ copies: [unreadable], readAt: stale }), caller);
         const states = yield* admin
           .select({ state: symmyShopCopies.state })
           .from(symmyShopCopies)
           .where(eq(symmyShopCopies.tenantId, tenantId));
         expect(states).toEqual([{ state: 'answered' }]);
+        // An answered write is forgotten after a day, and no run is let in with a read that old, before or after that.
+        const age = (days: number) =>
+          admin
+            .update(symmyShopCopies)
+            .set({
+              createdAt: sql`now() - ${days}::integer * interval '1 day'`,
+              retryAt: sql`now() - ${days - 1}::integer * interval '1 day'`,
+            })
+            .where(eq(symmyShopCopies.tenantId, tenantId));
+        const twoDaysAgo = stale - 2 * 86_400_000_000;
+        yield* age(1);
+        expect(yield* send('expired', old, twoDaysAgo).pipe(Effect.flip)).toBeInstanceOf(SymmyJobStoreError);
+        yield* age(2);
+        const other = { ...product, catalogProductId: ProductUuidSchema.make(crypto.randomUUID()) };
+        const sweep = { ...other, attempt: { digest: current, id: 'other', observedAt: {} }, outcome: 'SENT' as const };
+        yield* run((store) => recordNow(store, [sweep]), caller);
+        const rows = admin
+          .select({ catalogProductId: symmyShopCopies.catalogProductId, state: symmyShopCopies.state })
+          .from(symmyShopCopies)
+          .where(eq(symmyShopCopies.tenantId, tenantId));
+        const swept = [{ catalogProductId: other.catalogProductId, state: 'sent' }];
+        expect(yield* rows).toEqual(swept);
+        expect(yield* send('expired', old, twoDaysAgo).pipe(Effect.flip)).toBeInstanceOf(SymmyJobStoreError);
+        expect(yield* rows).toEqual(swept);
         // A run that reads the owners after that sends what it found.
-        yield* Effect.sleep('20 millis').pipe(TestClock.withLive);
         expect(onlySent(yield* send('back', old, yield* readNow)).attempt.id).toBe('back');
       }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+  );
+
+  suite.effect('keeps a product due by its write alone, after a crash or when another run took its due record', () =>
+    Effect.gen(function* verifyWriteRetries() {
+      const { admin, run, scope, tenantId } = yield* makeFixture([planItem('product-0')]);
+      const caller = { ...scope, legalEntityId: crypto.randomUUID() };
+      const catalogProductId = ProductUuidSchema.make(crypto.randomUUID());
+      const record = (...copies: RecordSymmyCopiesPayload['copies']) =>
+        run((store) => recordNow(store, copies), caller);
+      const read = run((store) => store.recover(), caller).pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(SymmyCopyRecoveryResponseSchema)),
+        Effect.map(productsDue),
+      );
+      const send = record({
+        attempt: { digest: 'a'.repeat(64), id: 'first', observedAt: {} },
+        catalogProductId,
+        codes: [],
+        copyIds: [],
+        outcome: 'SENT',
+      }).pipe(Effect.map(onlySent));
+      const later = admin
+        .update(symmyShopCopies)
+        .set({ retryAt: sql`now() - interval '1 second'` })
+        .where(and(eq(symmyShopCopies.tenantId, tenantId), ne(symmyShopCopies.state, 'differs')));
+      // Two runs read one due record. The first found the product unusable and took the record with it.
+      yield* admin.insert(symmyShopCopies).values({
+        codes: ['P-0'],
+        legalEntityId: caller.legalEntityId,
+        principalId: scope.principalId,
+        tenantId,
+      });
+      const [due] = yield* read;
+      assert.isDefined(due);
+      const said = { catalogProductId, codes: ['P-0'], copyIds: due.copyIds };
+      yield* record({ ...said, outcome: 'DIFFERS', reason: 'MISSING_VARIANT_SKU', variants: 1 });
+      expect(yield* read).toEqual([]);
+      // The second one keeps its write and stops: after a while the write asks for the product, and is the one to send.
+      yield* send;
+      expect(yield* read).toEqual([]);
+      yield* later;
+      expect(yield* read).toEqual([{ catalogProductId, codes: [], copyIds: [], kind: 'UNCHANGED' }]);
+      // This time it fails in passing: the product is due by a record of its own, without the code of the one that is gone.
+      const { attempt, sentId } = yield* send;
+      expect(attempt.id).toBe('first');
+      yield* record({ ...said, outcome: 'FAILED', reason: 'NOT_WRITTEN', sentIds: [sentId], variants: 1 });
+      expect(yield* read).toEqual([]);
+      yield* later;
+      const [failed, ...others] = yield* read;
+      expect(others).toEqual([]);
+      expect(failed).toMatchObject({ catalogProductId, codes: [], copyIds: [expect.any(String)] });
+      // The write that succeeds ends all of it.
+      const last = yield* send;
+      yield* record({
+        catalogProductId,
+        codes: [],
+        copyIds: failed?.copyIds ?? [],
+        endsWrite: true,
+        outcome: 'COPIED',
+        sentIds: [last.sentId],
+      });
+      const states = yield* admin
+        .select({ state: symmyShopCopies.state })
+        .from(symmyShopCopies)
+        .where(eq(symmyShopCopies.tenantId, tenantId));
+      expect(states).toEqual([{ state: 'answered' }]);
+    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
   );
 
   suite.effect(
@@ -966,7 +1051,7 @@ it.layer(NodeServices.layer)((suite) => {
         const { admin, run, scope, tenantId } = yield* makeFixture([planItem('product-0')]);
         const caller = { ...scope, legalEntityId: crypto.randomUUID() };
         const record = (...copies: RecordSymmyCopiesPayload['copies']) =>
-          run((store) => store.recordCopies(copiesOf(copies)), caller);
+          run((store) => recordNow(store, copies), caller);
         const long = 'x'.repeat(300);
         const [longOne, left, right] = [1, 2, 3].map(() => ProductUuidSchema.make(crypto.randomUUID()));
         assert.isDefined(longOne);
@@ -1014,16 +1099,14 @@ it.layer(NodeServices.layer)((suite) => {
         .where(eq(symmyJobEffects.tenantId, tenantId));
       yield* run(
         (store) =>
-          store.recordCopies(
-            copiesOf([
-              { codes: [], copyIds: [], outcome: 'LISTED' },
-              missing,
-              { catalogProductId: known, codes: ['P-0'], copyIds: [], outcome: 'FAILED', variants: 1 },
-            ]),
-          ),
+          recordNow(store, [
+            { codes: [], copyIds: [], outcome: 'LISTED' },
+            missing,
+            { catalogProductId: known, codes: ['P-0'], copyIds: [], outcome: 'FAILED', variants: 1 },
+          ]),
         caller,
       );
-      yield* run((store) => store.recordCopies(copiesOf([missing])), otherCompany);
+      yield* run((store) => recordNow(store, [missing]), otherCompany);
       const knownRecords = admin
         .select({
           codes: symmyShopCopies.codes,
@@ -1067,8 +1150,7 @@ it.layer(NodeServices.layer)((suite) => {
         copyIds: [before.copyId, priced.copyId].map((id) => SymmyShopCopyIdSchema.make(id)),
       };
       yield* run(
-        (store) =>
-          store.recordCopies(copiesOf([{ ...delayed, outcome: 'DIFFERS', reason: 'NOT_IN_CATALOG', variants: 0 }])),
+        (store) => recordNow(store, [{ ...delayed, outcome: 'DIFFERS', reason: 'NOT_IN_CATALOG', variants: 0 }]),
         caller,
       );
       expect(yield* withCodes).toEqual([elsewhere]);
@@ -1097,7 +1179,7 @@ it.layer(NodeServices.layer)((suite) => {
           fixtureId: 'ERASED',
         })
         .where(eq(symmyImportJobs.jobId, kept ?? ''));
-      yield* run((store) => store.recordCopies(copiesOf([{ codes: [], copyIds: listing, outcome: 'LISTED' }])), caller);
+      yield* run((store) => recordNow(store, [{ codes: [], copyIds: listing, outcome: 'LISTED' }]), caller);
       const once = yield* run((store) => store.recover(), caller).pipe(
         Effect.flatMap(Schema.decodeUnknownEffect(SymmyCopyRecoveryResponseSchema)),
       );
@@ -1240,7 +1322,7 @@ it.layer(NodeServices.layer)((suite) => {
             Effect.map(productsDue),
           );
         const record = (...copies: RecordSymmyCopiesPayload['copies']) =>
-          run((store) => store.recordCopies(copiesOf(copies)), caller);
+          run((store) => recordNow(store, copies), caller);
         const dueAgain = admin
           .update(symmyShopCopies)
           .set({ retryAt: sql`now() - interval '1 second'` })

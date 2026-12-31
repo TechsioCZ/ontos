@@ -1767,7 +1767,8 @@ const recordsOf = (
     if (worst === undefined) {
       const missing = { codes, copyIds, outcome: 'DIFFERS', reason: 'NOT_IN_CATALOG', variants: 0 } as const;
       const known = catalogProductId === null ? missing : { ...missing, catalogProductId };
-      unknown.push(codes.length > 0 ? known : { codes, copyIds, outcome: 'COPIED' });
+      // With no record of its own, only a write that waits asked for it, and it cannot be sent again.
+      unknown.push(codes.length > 0 || copyIds.length === 0 ? known : { codes, copyIds, outcome: 'COPIED' });
     } else if (kind === 'STOCK' && worst.outcome === 'FAILED') {
       stock.set(worst, [...(stock.get(worst) ?? []), ...copyIds]);
     } else if (kind === 'STOCK') {
@@ -2133,7 +2134,7 @@ const companyOf = Effect.fn('SymmyMerchandiseCopy.company')(function* companyOfR
     failures: 0,
     key,
     ledger: {
-      asOf: DateTime.makeUnsafe(0),
+      asOf: 0,
       changedAt: 0,
       checkAt: 0,
       counted: '',

@@ -900,6 +900,8 @@ const ledgerOf = () => {
   const sent = new Map<string, SymmySentCopy>();
   /** When the last write of each product was kept, counted in calls: answered or not. */
   const keptAt = new Map<string, number>();
+  /** When a write nothing else asks for makes its product due by itself, and how often it did in a row. */
+  const sentRetry = new Map<string, { readonly at: number; readonly tries: number }>();
   let calls = 0;
   let ids = 0;
   /** When a copy of every product is due, in the integration's own record; null: the company never had one. */
@@ -974,17 +976,22 @@ const ledgerOf = () => {
     };
     sent.set(catalogProductId, write);
     keptAt.set(catalogProductId, calls);
+    const tries = write.attempt === standing ? (sentRetry.get(catalogProductId)?.tries ?? 0) : 0;
+    sentRetry.set(catalogProductId, { at: now + 5 * 60_000, tries });
     return write;
   };
   const stands = ({ sentIds }: LedgerCopy) =>
     (sentIds ?? []).every((sentId) => [...sent.values()].some((write) => write.sentId === sentId));
   /** A copied, differing or failed product: one record in place of those the run read. */
-  const leave = (copy: LedgerCopy) => {
-    const { codes, copyIds, differences, outcome, reason, variants = 0 } = copy;
-    const state = outcome === 'FAILED' ? 'failed' : 'differs';
-    if (outcome !== 'COPIED' && !copyIds.every((id) => rows.some((row) => row.copyId === id))) {
+  const leave = (given: LedgerCopy) => {
+    const whole = given.copyIds.every((id) => rows.some((row) => row.copyId === id));
+    if (!whole && given.outcome !== 'COPIED' && given.sentIds === undefined) {
       return;
     }
+    // A write that stands is believed without the records it was read from, but not the codes it read there.
+    const copy = whole || given.outcome === 'COPIED' ? given : { ...given, codes: [], copyIds: [] };
+    const { codes, copyIds, differences, outcome, reason, variants = 0 } = copy;
+    const state = outcome === 'FAILED' ? 'failed' : 'differs';
     const replaced = rows.filter(
       (row) => copyIds.some((id) => id === row.copyId) || (row.state === state && names(row, copy)),
     );
@@ -1005,6 +1012,28 @@ const ledgerOf = () => {
       });
     }
   };
+  /** An answered write goes; one that waits asks for its product again after a growing pause. */
+  const endOrPause = ({ catalogProductId, endsWrite, outcome }: LedgerCopy) => {
+    if (catalogProductId === undefined || !['COPIED', 'DIFFERS', 'FAILED', 'KEPT'].includes(outcome)) {
+      return;
+    }
+    if (endsWrite === true) {
+      sent.delete(catalogProductId);
+    } else if (outcome !== 'COPIED' && sent.has(catalogProductId)) {
+      const tries = (sentRetry.get(catalogProductId)?.tries ?? 0) + 1;
+      sentRetry.set(catalogProductId, { at: now + 5 * 60_000 + 5000 * 2 ** Math.min(tries, 10), tries });
+    }
+  };
+  /** The products only a write asks for that the shop has not answered. */
+  const leftAlone = () =>
+    [...sent.keys()].filter(
+      (id) =>
+        (sentRetry.get(id)?.at ?? 0) <= now &&
+        !rows.some(
+          (row) =>
+            row.catalogProductId === id && (row.state === 'failed' || (row.state === 'due' && row.retryAt <= now)),
+        ),
+    );
   const note = (copy: LedgerCopy) => {
     const { catalogProductId = null, codes, copyIds, outcome, variants = 0 } = copy;
     if (outcome === 'LISTED') {
@@ -1044,6 +1073,10 @@ const ledgerOf = () => {
       ids += 1;
       everyId = uuidOf(8, ids);
     },
+    /** Every record is gone, as when another run settled it; the writes stand. */
+    forget: () => {
+      rows = [];
+    },
     lists: () => lists,
     names: () => rows.map(({ catalogProductId, codes }) => ({ catalogProductId, codes })),
     now: () => now,
@@ -1051,7 +1084,7 @@ const ledgerOf = () => {
     priced: (catalogProductId: string, listed = false) => add({ catalogProductId, codes: [], listed }),
     read: () => {
       calls += 1;
-      const readAt = DateTime.formatIso(DateTime.makeUnsafe(calls));
+      const readAt = calls;
       // As the integration reads them: the oldest records first, a bounded number of them.
       const ready = rows
         .filter(({ retryAt, state }) => state !== 'differs' && retryAt <= now)
@@ -1066,6 +1099,12 @@ const ledgerOf = () => {
           copyIds: [row.copyId],
           kind: kindOf(row),
         }));
+      const alone = leftAlone().map((catalogProductId) => ({
+        catalogProductId,
+        codes: [],
+        copyIds: [],
+        kind: 'UNCHANGED' as const,
+      }));
       const every =
         everyAt === null || everyAt <= now
           ? [{ catalogProductId: null, codes: [], copyIds: [everyId], kind: 'EVERY_PRODUCT' as const }]
@@ -1077,6 +1116,7 @@ const ledgerOf = () => {
             : [{ catalogProductId: null, codes: [], copyIds: open, kind: 'UNFINISHED' as const }]),
           ...due.filter(({ kind }) => kind === 'CHANGED' || kind === 'STOCK'),
           ...every,
+          ...alone,
           ...due.filter(({ kind }) => kind === 'UNCHANGED'),
         ].slice(0, 100),
         prices: {
@@ -1099,7 +1139,7 @@ const ledgerOf = () => {
       calls += 1;
       /** Whether another run sent the product after this one read the owners. */
       const isOutrun = ({ attempt, catalogProductId = '' }: LedgerCopy) =>
-        (keptAt.get(catalogProductId) ?? 0) > DateTime.toEpochMillis(readAt) &&
+        (keptAt.get(catalogProductId) ?? 0) > readAt &&
         (attempt === undefined || sent.get(catalogProductId)?.attempt.digest !== attempt.digest);
       const counts = (copy: LedgerCopy) => {
         const isUnsent = copy.sentIds === undefined && ['DIFFERS', 'FAILED', 'SENT'].includes(copy.outcome);
@@ -1115,9 +1155,7 @@ const ledgerOf = () => {
         if (counts(copy)) {
           writes.push(...(copy.outcome === 'SENT' ? [send(copy)] : []));
           note(copy);
-          if (copy.endsWrite === true && copy.catalogProductId !== undefined) {
-            sent.delete(copy.catalogProductId);
-          }
+          endOrPause(copy);
         }
       }
       return { recorded: copies.length, sent: writes };
@@ -2567,6 +2605,80 @@ it.effect(
   LONG_TEST_MS,
 );
 
+it.effect(
+  'copies a product again after a passing failure, though a run that read it before took its due record away',
+  () => {
+    const products = ownedProducts(1);
+    const [only] = products;
+    assert.isOk(only);
+    only.sku = 'x'.repeat(65);
+    const owners = ownersOf(products);
+    const late = Latch.makeUnsafe();
+    let asked = 0;
+    // The first Shell reads a SKU too long and is held before it says so; the second one reads it corrected and is to keep its
+    // write when the first one's word arrives and takes the record both of them read.
+    owners.hooks.asked = (audience) => {
+      asked += audience === 'symmy-integration' ? 1 : 0;
+      if (audience !== 'symmy-integration' || (asked !== 3 && asked !== 6)) {
+        return Effect.void;
+      }
+      return asked === 3
+        ? late.await
+        : late.open.pipe(Effect.andThen(until(() => owners.ledger.counts().differing > 0)));
+    };
+    let fails = true;
+    owners.hooks.refusesWrite = () => fails;
+    owners.ledger.due('P-0000');
+    const secondShell = shellProcess(owners, () =>
+      recoverSymmyCopies(owners.admission).pipe(
+        Effect.andThen(until(() => owners.ledger.counts().failed > 0)),
+        Effect.asVoid,
+      ),
+    );
+    return shellProcess(owners, () =>
+      Effect.gen(function* takenRecord() {
+        yield* recoverSymmyCopies(owners.admission);
+        yield* until(() => asked === 3);
+        only.sku = 'SKU-0000';
+        yield* secondShell;
+        expect(owners.keys).toHaveLength(1);
+        expect(owners.writes).toEqual([]);
+        expect(owners.ledger.counts()).toEqual({ differing: 1, due: 0, failed: 1 });
+        fails = false;
+        yield* minutes(2);
+        expect(codesOf(owners.writes)).toEqual(['P-0000']);
+        expect(new Set(owners.keys).size).toBe(1);
+        expect(owners.ledger.counts()).toEqual({ differing: 0, due: 0, failed: 0 });
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);
+
+it.effect(
+  'sends a write again by itself when the run that kept it ended and nothing else asks for the product',
+  () => {
+    const owners = ownersOf(ownedProducts(1));
+    owners.hooks.parks = () => true;
+    owners.hooks.refusesRead = (name) => name === 'record-symmy-copies' && owners.parked.size > 0;
+    owners.ledger.due('P-0000');
+    return Effect.gen(function* endedAfterReservation() {
+      yield* shellProcess(owners, () => recoverSymmyCopies(owners.admission).pipe(Effect.andThen(seconds(3))));
+      expect(owners.parked.size).toBe(1);
+      owners.ledger.forget();
+      owners.parked.clear();
+      owners.hooks.parks = () => false;
+      owners.hooks.refusesRead = () => false;
+      yield* shellProcess(owners, () => recoverSymmyCopies(owners.admission).pipe(Effect.andThen(minutes(6))));
+      expect(codesOf(owners.writes)).toEqual(['P-0000']);
+      expect(new Set(owners.keys).size).toBe(1);
+      yield* shellProcess(owners, () => recoverSymmyCopies(owners.admission).pipe(Effect.andThen(minutes(61))));
+      expect(owners.writes).toHaveLength(1);
+    });
+  },
+  LONG_TEST_MS,
+);
+
 for (const newer of ['waits for approval', 'reached the shop'] as const) {
   it.effect(
     `sends nothing read before another Shell sent the product, whose write ${newer}`,
@@ -2577,10 +2689,10 @@ for (const newer of ['waits for approval', 'reached the shop'] as const) {
       const owners = ownersOf(products);
       const late = Latch.makeUnsafe();
       let asked = 0;
-      // The first Shell asks the integration what is due, reads the owners, and is held before it keeps its write.
+      // The first Shell asks the integration what is due and for the sales terms, and is held before it keeps its write.
       owners.hooks.asked = (audience) => {
         asked += audience === 'symmy-integration' ? 1 : 0;
-        return audience === 'symmy-integration' && asked === 2 ? late.await : Effect.void;
+        return audience === 'symmy-integration' && asked === 3 ? late.await : Effect.void;
       };
       owners.ledger.due('P-0000');
       const secondShell = shellProcess(owners, () =>
@@ -2589,7 +2701,7 @@ for (const newer of ['waits for approval', 'reached the shop'] as const) {
       return shellProcess(owners, () =>
         Effect.gen(function* heldReservation() {
           yield* recoverSymmyCopies(owners.admission);
-          yield* until(() => asked === 2);
+          yield* until(() => asked === 3);
           only.price = '11';
           owners.hooks.parks = () => newer === 'waits for approval';
           yield* secondShell;

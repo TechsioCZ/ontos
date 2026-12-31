@@ -4,7 +4,7 @@ import { moduleOperation } from '@app/core-runtime/sdk';
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
-import { SymmyShopCopyIdSchema } from '../actions/record-symmy-copies.ts';
+import { SymmyCopyReadAtSchema, SymmyShopCopyIdSchema } from '../actions/record-symmy-copies.ts';
 
 /** Why a product differs when Pricing never held a price of it under the company's price key. */
 export const UNPRICED_REASON = 'NO_PRICE';
@@ -27,6 +27,7 @@ export const SymmyCopyRecoveryResponseSchema = Schema.Struct({
       /** The Catalog product, when it is known: it names the product alone. Else its source codes name it. */
       catalogProductId: ProductUuidSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
       codes: CodesSchema,
+      /** None when only a write the shop has not answered asks for the product: it is to be sent again. */
       copyIds: Schema.Array(SymmyShopCopyIdSchema),
       /**
        * STOCK is a change of the stock alone. UNCHANGED is only checked and can wait. EVERY_PRODUCT asks to record every
@@ -59,7 +60,7 @@ export const SymmyCopyRecoveryResponseSchema = Schema.Struct({
     unpriced: CountSchema,
   }),
   /** When this was read, on the database's clock: what a run reads of the owners after it is newer than that. */
-  readAt: Schema.DateTimeUtcFromString,
+  readAt: SymmyCopyReadAtSchema,
 });
 export type SymmyCopyRecoveryResponse = typeof SymmyCopyRecoveryResponseSchema.Type;
 

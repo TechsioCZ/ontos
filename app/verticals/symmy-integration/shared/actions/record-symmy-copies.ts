@@ -6,6 +6,12 @@ export const SymmyShopCopyIdSchema = Schema.String.check(Schema.isUUID()).pipe(S
 const CopyCodeSchema = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2000));
 
 /**
+ * An instant of the database's clock in whole microseconds since 1970, as exact as the database keeps its own: a write
+ * kept right after a read is told from one before it.
+ */
+export const SymmyCopyReadAtSchema = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+
+/**
  * A write the shop has not answered for: what it says, the id it was sent under, and when Pricing said each price it
  * carries. The digest leaves those times out, since every read has new ones; with them the very same request is sent.
  */
@@ -79,8 +85,11 @@ export const RecordSymmyCopiesPayloadSchema = Schema.Struct({
       variants: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
     }),
   ).check(Schema.isMinLength(1), Schema.isMaxLength(200)),
-  /** The `readAt` of the due records the run began with: it read the owners after that. */
-  readAt: Schema.DateTimeUtcFromString,
+  /**
+   * The `readAt` of the due records the run began with: it read the owners after that. A run whose read is too old to be
+   * compared with the writes kept since is refused whole, and begins again.
+   */
+  readAt: SymmyCopyReadAtSchema,
 });
 export type RecordSymmyCopiesPayload = typeof RecordSymmyCopiesPayloadSchema.Type;
 

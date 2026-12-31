@@ -1,7 +1,7 @@
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
 import { and, arrayOverlaps, eq, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
-import { DateTime, Effect, Option, Schema } from 'effect';
+import { Cause, DateTime, Effect, Option, Schema } from 'effect';
 import { END_UNKNOWN_REASON, IMPRECISE_REASON, UNPRICED_REASON } from '../../shared/apis/symmy-copy-recovery.ts';
 import { SymmySentCopySchema } from '../../shared/actions/record-symmy-copies.ts';
 import type { RecordSymmyCopiesPayload } from '../../shared/actions/record-symmy-copies.ts';
@@ -68,6 +68,16 @@ const DUE_STOCK = 100;
 const isChange = sql`(not check_only and num_nonnulls(job_id, catalog_product_id, codes) > 0)`;
 /** The standing record of the next copy of every product, which survives every restart. */
 const isEveryProduct = sql`(job_id is null and catalog_product_id is null and codes is null and state <> 'differs')`;
+
+/**
+ * A write nothing else asks for: a run ended after it was kept, or another one settled what it was kept for. It comes
+ * after what changed, since a record that knows only a code can still ask for the product, and first of what is checked.
+ */
+const isLeftAlone = (scope: ShopCopyScope) => sql`not exists (
+  select from symmy_integration.shop_copies other
+  where other.tenant_id = ${scope.tenantId} and other.legal_entity_id = ${scope.legalEntityId}
+    and other.principal_id = ${scope.principalId} and other.catalog_product_id = shop_copies.catalog_product_id
+    and (other.state = 'failed' or (other.state = 'due' and other.retry_at <= clock_timestamp())))`;
 
 /** What names the one call that asked Inventory for an item. */
 interface StockCall {
@@ -178,17 +188,17 @@ export const readDueShopCopies = (
   }).from(sql`(
       with due as (
         select copy_id, job_id, item_id, catalog_product_id, codes, retry_at,
-          asked_at is not null as stock, ${isChange} as changed, ${isEveryProduct} as every_product
+          asked_at is not null as stock, (state <> 'sent' and ${isChange}) as changed, ${isEveryProduct} as every_product, state = 'sent' as sent
         from symmy_integration.shop_copies
         where ${owned}
-          and state in ('due', 'failed') and retry_at <= clock_timestamp()
+          and (state in ('due', 'failed') or (state = 'sent' and ${isLeftAlone(scope)})) and retry_at <= clock_timestamp()
           and (asked_at is null or copy_id = any(${`{${confirmedStock.join(',')}}`}::uuid[]))
       ), ready as materialized (
         (select * from due where changed order by retry_at desc, copy_id limit ${HALF_OF_CHANGES})
         union
         (select * from due where changed order by retry_at, copy_id limit ${HALF_OF_CHANGES})
         union
-        (select * from due where not changed order by every_product desc, retry_at, copy_id limit ${DUE_CHECKS})
+        (select * from due where not changed order by every_product desc, sent desc, retry_at, copy_id limit ${DUE_CHECKS})
       ), planned as (
         select j.job_id, (item->>'itemId')::uuid as item_id, split_part(item->>'itemKey', '-', 2)::integer as position
         from (
@@ -227,7 +237,7 @@ export const readDueShopCopies = (
         select array_agg(ready_id), '{}'::text[], null, min(retry_at), 'UNFINISHED'
         from products cross join lateral unnest(ready_ids) ready_id where unfinished having count(*) > 0
         union all
-        select array_agg(copy_id), coalesce(max(codes), '{}'), catalog_product_id, min(retry_at),
+        select coalesce(array_agg(copy_id) filter (where not sent), '{}'), coalesce(max(codes), '{}'), catalog_product_id, min(retry_at),
           case when bool_or(changed) then 'CHANGED' else 'UNCHANGED' end
         from ready where catalog_product_id is not null group by catalog_product_id
         union all
@@ -258,12 +268,16 @@ export const readDueShopCopies = (
     ) page`);
 };
 
-/** When the due records are read. Cut to the millisecond, so it is never later than what is read after it. */
+/** An instant as the runs name it; a double holds every one of them exactly. */
+const microseconds = (instant: SQL | typeof symmyShopCopies.createdAt) => sql`extract(epoch from ${instant}) * 1000000`;
+const NOW = microseconds(sql`clock_timestamp()`);
+/** When the due records are read. */
 export const readClock = Effect.fn('SymmyShopCopies.clock')(function* clock(transaction: ScopedTransactionExecutor) {
-  const [row] = yield* transaction.select({
-    readAt: sql<string>`present.read_at`,
-  }).from(sql`(select to_char(date_trunc('milliseconds', clock_timestamp()) at time zone 'utc',
-    'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as read_at) present`);
+  const [row] = yield* transaction
+    .select({
+      readAt: sql<number>`present.read_at`,
+    })
+    .from(sql`(select (${NOW})::double precision as read_at) present`);
   return row === undefined ? yield* Effect.die('the database named no time') : row.readAt;
 });
 
@@ -301,7 +315,7 @@ export const readShopPriceCounts = Effect.fn('SymmyShopCopies.counts')(function*
       unpriced: differingFor(UNPRICED_REASON),
     })
     .from(symmyShopCopies)
-    .where(inScope(scope));
+    .where(and(inScope(scope), inArray(symmyShopCopies.state, ['due', 'failed', 'differs'])));
   return (
     row ?? {
       differing: 0,
@@ -385,9 +399,10 @@ const recordKept = Effect.fn('SymmyShopCopies.recordKept')(function* recordKept(
 });
 
 /**
- * The reports of products that did not reach the shop whose due records are all still there, locked in one order before
- * anything is replaced. When one is gone, another run settled it, or it was erased or asked for anew: what stands now is
- * newer than the report, whose codes can be of the record that is gone. What is left of its records stays due.
+ * The reports of products that did not reach the shop, their due records locked in one order before anything is replaced.
+ * When a record is gone, another run settled it, or it was erased or asked for anew: what stands now is newer than what
+ * the report was read from, whose codes can be of the record that is gone. What is left of the records stays due, and
+ * only the word of a write that stands is taken, without the codes: the product is not lost with its record.
  */
 const stillDue = Effect.fn('SymmyShopCopies.stillDue')(function* stillDue(
   transaction: ScopedTransactionExecutor,
@@ -406,7 +421,12 @@ const stillDue = Effect.fn('SymmyShopCopies.stillDue')(function* stillDue(
     .orderBy(symmyShopCopies.copyId)
     .for('update');
   const left = new Set<string>(rows.map(({ copyId }) => copyId));
-  return reports.filter((copy) => copy.copyIds.every((copyId) => left.has(copyId)));
+  return reports.flatMap((copy): Copy[] => {
+    if (copy.copyIds.every((copyId) => left.has(copyId))) {
+      return [copy];
+    }
+    return copy.sentIds === undefined ? [] : [{ ...copy, codes: [], copyIds: [] }];
+  });
 });
 
 /** Records the products a copy of every product found, except those that wait for a copy already. */
@@ -495,16 +515,32 @@ const recordListed = Effect.fn('SymmyShopCopies.recordListed')(function* recordL
   if (standing.length === 0) {
     yield* transaction.insert(symmyShopCopies).values({ ...scope, retryAt: again });
   }
-  // No run is a day old: nothing it could still send is held off by these.
-  yield* transaction
-    .delete(symmyShopCopies)
-    .where(
-      and(
-        inScope(scope),
-        eq(symmyShopCopies.state, 'answered'),
-        lte(symmyShopCopies.createdAt, sql`clock_timestamp() - ${EVERY_PRODUCT_AGAIN}`),
-      ),
-    );
+});
+
+/** How long an answered write is remembered, and how old a run's read may be at most: always less. */
+const ANSWERED_FOR = sql`interval '1 day'`;
+const OLDEST_READ = microseconds(sql`(clock_timestamp() - interval '12 hours')`);
+/** The most forgotten at once: more than one call keeps, so they never pile up. */
+const FORGOTTEN = 400;
+/** A run answers for its writes long before this; after it the write itself makes the product due. */
+const UNANSWERED_FOR = sql`interval '5 minutes'`;
+
+/**
+ * Refuses a run whose read is so old that an answered write it could be compared with may be forgotten. It is asked last,
+ * after every wait for a lock, and undoes the whole record.
+ */
+const refuseOldRead = Effect.fn('SymmyShopCopies.refuseOldRead')(function* refuseOldRead(
+  transaction: ScopedTransactionExecutor,
+  readAt: number,
+) {
+  const [row] = yield* transaction.select({ usable: sql<boolean>`present.usable` }).from(
+    sql`(select ${readAt}::bigint between ${OLDEST_READ}
+      and ${NOW} as usable) present`,
+  );
+  if (row?.usable !== true) {
+    return yield* new Cause.IllegalArgumentError('The run read what is due too long ago');
+  }
+  return yield* Effect.void;
 });
 
 /**
@@ -528,7 +564,26 @@ const recordSent = Effect.fn('SymmyShopCopies.recordSent')(function* recordSent(
   if (wanted.size === 0) {
     return [];
   }
+  yield* transaction.delete(symmyShopCopies).where(
+    inArray(
+      symmyShopCopies.copyId,
+      transaction
+        .select({ copyId: symmyShopCopies.copyId })
+        .from(symmyShopCopies)
+        .where(
+          and(
+            inScope(scope),
+            eq(symmyShopCopies.state, 'answered'),
+            lte(symmyShopCopies.retryAt, sql`clock_timestamp()`),
+          ),
+        )
+        .orderBy(symmyShopCopies.retryAt)
+        .limit(FORGOTTEN)
+        .for('update', { skipLocked: true }),
+    ),
+  );
   const same = sql`${symmyShopCopies.attemptDigest} = excluded.attempt_digest`;
+  const unansweredAt = sql`clock_timestamp() + ${UNANSWERED_FOR}`;
   const rows = yield* transaction
     .insert(symmyShopCopies)
     .values(
@@ -541,6 +596,7 @@ const recordSent = Effect.fn('SymmyShopCopies.recordSent')(function* recordSent(
           attemptId: attempt.id,
           attemptObservedAt: attempt.observedAt,
           catalogProductId,
+          retryAt: unansweredAt,
           state: 'sent' as const,
         })),
     )
@@ -551,9 +607,11 @@ const recordSent = Effect.fn('SymmyShopCopies.recordSent')(function* recordSent(
         attemptObservedAt: sql`case when ${same} then ${symmyShopCopies.attemptObservedAt} else excluded.attempt_observed_at end`,
         copyId: sql`gen_random_uuid()`,
         createdAt: sql`clock_timestamp()`,
+        retryAt: unansweredAt,
         state: 'sent',
+        tries: sql`case when ${same} then ${symmyShopCopies.tries} else 0 end`,
       },
-      setWhere: sql`${same} or ${symmyShopCopies.createdAt} <= ${DateTime.formatIso(readAt)}::timestamptz`,
+      setWhere: sql`${same} or ${microseconds(symmyShopCopies.createdAt)} <= ${readAt}::bigint`,
       target: [
         symmyShopCopies.tenantId,
         symmyShopCopies.legalEntityId,
@@ -600,7 +658,7 @@ const stillStanding = Effect.fn('SymmyShopCopies.stillStanding')(function* still
   const rows = yield* transaction
     .select({
       catalogProductId: symmyShopCopies.catalogProductId,
-      newer: sql<boolean>`${symmyShopCopies.createdAt} > ${DateTime.formatIso(readAt)}::timestamptz`,
+      newer: sql<boolean>`${microseconds(symmyShopCopies.createdAt)} > ${readAt}::bigint`,
       sentId: symmyShopCopies.copyId,
       state: symmyShopCopies.state,
     })
@@ -625,6 +683,13 @@ const stillStanding = Effect.fn('SymmyShopCopies.stillStanding')(function* still
       : (copy.sentIds ?? []).every((sentId) => standing.has(sentId)),
   );
 });
+
+/** Due again after a pause that grows with each time in a row, at most an hour. */
+const laterEachTime = {
+  retryAt: sql`clock_timestamp()
+    + least(3600, 5 * power(2, least(${symmyShopCopies.tries} + 1, 10))) * interval '1 second'`,
+  tries: sql`${symmyShopCopies.tries} + 1`,
+};
 
 /**
  * Records what a run left of each product. A copied product loses only the records the run read before it asked the
@@ -654,11 +719,7 @@ export const recordShopCopies = Effect.fn('SymmyShopCopies.record')(function* re
   if (kept.length > 0) {
     yield* transaction
       .update(symmyShopCopies)
-      .set({
-        retryAt: sql`clock_timestamp()
-          + least(3600, 5 * power(2, least(${symmyShopCopies.tries} + 1, 10))) * interval '1 second'`,
-        tries: sql`${symmyShopCopies.tries} + 1`,
-      })
+      .set(laterEachTime)
       .where(and(inScope(scope), inArray(symmyShopCopies.copyId, kept)));
   }
   const unfinished = copies.flatMap((copy) => (copy.outcome === 'UNFINISHED' ? copy.copyIds : []));
@@ -685,12 +746,35 @@ export const recordShopCopies = Effect.fn('SymmyShopCopies.record')(function* re
   if (copies.some(({ outcome }) => outcome === 'LISTED')) {
     yield* recordListed(transaction, scope);
   }
+  // A write that still waits, or that the product cannot repeat now, comes up by itself only after the records of its
+  // product and its stock had their turn: those answer for both.
+  const waiting = copies.flatMap(({ catalogProductId, endsWrite, outcome }) =>
+    endsWrite !== true && catalogProductId !== undefined && ['DIFFERS', 'FAILED', 'KEPT'].includes(outcome)
+      ? [catalogProductId]
+      : [],
+  );
+  if (waiting.length > 0) {
+    yield* transaction
+      .update(symmyShopCopies)
+      .set({ ...laterEachTime, retryAt: sql`${laterEachTime.retryAt} + ${UNANSWERED_FOR}` })
+      .where(
+        and(inScope(scope), eq(symmyShopCopies.state, 'sent'), inArray(symmyShopCopies.catalogProductId, waiting)),
+      );
+  }
   const ended = copies.flatMap(({ endsWrite, sentIds }) => (endsWrite === true ? (sentIds ?? []) : []));
   if (ended.length > 0) {
     yield* transaction
       .update(symmyShopCopies)
-      .set({ attemptDigest: null, attemptId: null, attemptObservedAt: null, state: 'answered' })
+      .set({
+        attemptDigest: null,
+        attemptId: null,
+        attemptObservedAt: null,
+        retryAt: sql`clock_timestamp() + ${ANSWERED_FOR}`,
+        state: 'answered',
+      })
       .where(and(inScope(scope), eq(symmyShopCopies.state, 'sent'), inArray(symmyShopCopies.copyId, ended)));
   }
-  return yield* recordSent(transaction, scope, { copies, readAt: payload.readAt });
+  const sent = yield* recordSent(transaction, scope, { copies, readAt: payload.readAt });
+  yield* refuseOldRead(transaction, payload.readAt);
+  return sent;
 });
