@@ -71,7 +71,7 @@ export type EmailDeliveryLayer = Layer.Layer<EmailDeliveryService, never, Digest
 /** A Layer per configured submission; its resources belong to the dispatching request. */
 export interface EmailTransportRuntime {
   readonly akrosSmtp?: (() => EmailDeliveryLayer) | undefined;
-  readonly kind: 'cloudflare' | 'cloudflare-api' | 'smtp';
+  readonly kind: 'cloudflare' | 'cloudflare-api' | 'resend' | 'smtp';
   readonly provider: EmailProviderView;
   /** The deployment's real provider. Only `recipientDelivery` chooses it. */
   readonly providerLayer: (from: string) => EmailDeliveryLayer;
@@ -100,7 +100,7 @@ export const configuredProvider = Config.String('EMAIL_PROVIDER').pipe(
   Config.withDefault('smtp'),
   Config.map((value) => value.trim().toLowerCase()),
   Config.mapEffect((value) =>
-    Schema.decodeUnknownEffect(Schema.Literals(['smtp', 'cloudflare', 'cloudflare-api', 'none']))(value).pipe(
+    Schema.decodeUnknownEffect(Schema.Literals(['smtp', 'cloudflare', 'cloudflare-api', 'resend', 'none']))(value).pipe(
       Effect.mapError((issue) => new Config.ConfigError(issue)),
     ),
   ),

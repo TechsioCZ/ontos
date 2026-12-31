@@ -46,6 +46,7 @@ import { partyRegistryI18nResources } from '../../../../i18n/resources.ts';
 import type { CustomerListItem } from '../../../../api/customers-client.ts';
 import { browserAtomRuntime, browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { UltramodernRouteHead } from '../../../ultramodern-route-head';
+import { CustomerActivationPreview } from './customer-activation-preview.tsx';
 import { CustomerBulkEditDialog } from './customer-bulk-edit-dialog.tsx';
 import { CustomerCreateDialog } from './customer-create-dialog.tsx';
 import { CustomerDetailDialog } from './customer-detail-dialog.tsx';
@@ -261,20 +262,36 @@ const CustomerFilterRow = ({ onSearchChange, onStatusChange, state }: CustomerFi
 };
 
 interface CustomerBulkBarProps {
+  readonly data: CustomersSnapshot | undefined;
   readonly onClear: () => void;
   /** Absent without customer write: the only bulk edit left is tags, which the Štítky button already offers. */
   readonly onEdit: (() => void) | undefined;
   readonly onExport: () => void;
   readonly onTags: () => void;
-  readonly selectedCount: number;
+  readonly selectedItems: readonly CustomerListItem[];
   /** False without tagging write, so a read-only role never opens a tag panel the owner would refuse. */
   readonly tagsWritable: boolean;
 }
 
-const CustomerBulkBar = ({ onClear, onEdit, onExport, onTags, selectedCount, tagsWritable }: CustomerBulkBarProps) => {
+const CustomerBulkBar = ({
+  data,
+  onClear,
+  onEdit,
+  onExport,
+  onTags,
+  selectedItems,
+  tagsWritable,
+}: CustomerBulkBarProps) => {
   const { t } = useModernI18n();
   return (
-    <BulkActionBar onClear={onClear} selectedCount={selectedCount}>
+    <BulkActionBar onClear={onClear} selectedCount={selectedItems.length}>
+      {onEdit !== undefined && data?.activationPreviewOrigin !== undefined && (
+        <CustomerActivationPreview
+          items={selectedItems}
+          origin={data.activationPreviewOrigin}
+          sentAt={data.nowMillis}
+        />
+      )}
       {tagsWritable && (
         <Button
           appearance="outline"
@@ -692,11 +709,12 @@ const CustomersContent = ({ context, search: initialSearch }: CustomersContentPr
         <CustomerFilterRow onSearchChange={changeSearch} onStatusChange={changeStatus} state={listState} />
 
         <CustomerBulkBar
+          data={data}
           onClear={() => setSelection({})}
           onEdit={writesRefused ? undefined : () => setEditOpen(true)}
           onExport={exportSelected}
           onTags={() => setTagOpen(true)}
-          selectedCount={selectedItems.length}
+          selectedItems={selectedItems}
           tagsWritable={tagsWritable}
         />
 

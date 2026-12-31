@@ -6,7 +6,9 @@ import {
   defineTenantModuleEntrypoint,
 } from '@app/core-runtime';
 import type { ReadHandlerContext } from '@app/core-runtime';
-import { Effect } from 'effect';
+import { Config, Effect, Option } from 'effect';
+import { AkrosStorefrontOriginSchema } from '@app/email-dispatch/akros-activation';
+import { SourceSyncProcessingPolicySchema } from '@app/privacy-contracts/domain/source-sync-processing-policy';
 
 import {
   CUSTOMER_LIST_DEFAULT_LIMIT,
@@ -44,6 +46,15 @@ const customerListUnavailable = (cause: CounterpartyPersistenceUnavailable) =>
     { configurable: true, value: cause },
   );
 
+/** Jen náhled pro firmu s importem AKROS. Oprávnění k rozesílce ani důkaz totožnosti z toho neplyne. */
+const previewOrigin = (scope: ReadHandlerContext<CustomerListServices>['scope']) => {
+  const akros = SourceSyncProcessingPolicySchema.fields;
+  if (scope.tenantId !== akros.tenantId.literal || scope.legalEntityId !== akros.legalEntityId.literal) {
+    return Effect.succeedNone;
+  }
+  return Config.schema(AkrosStorefrontOriginSchema, 'AKROS_CUSTOMER_ORDER_EMAIL_STOREFRONT_URL').pipe(Effect.option);
+};
+
 export const customerListRead = defineRead(
   {
     accessActor: {
@@ -79,10 +90,12 @@ export const customerListRead = defineRead(
     context.services.list(input, context.listAccess).pipe(
       Effect.mapError(customerListUnavailable),
       // The owner compiled `context.listAccess` into SQL before stats, totals and pagination (D16, O25).
-      Effect.map((page) => ({
-        evidence: { resultCount: page.items.length },
-        result: page,
-      })),
+      Effect.flatMap((page) =>
+        Effect.map(previewOrigin(context.scope), (origin) => ({
+          evidence: { resultCount: page.items.length },
+          result: Option.isSome(origin) ? { ...page, activationPreviewOrigin: origin.value } : page,
+        })),
+      ),
     ),
   Effect.fn('CustomerListRead.services')(function* makeCustomerListServices(transaction, scope) {
     const { legalEntityId } = scope;

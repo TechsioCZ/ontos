@@ -1,7 +1,7 @@
 // The company owns the sender identity; deployment settings may override its address.
 import { Config, ConfigProvider, Effect, Option, Schema } from 'effect';
 
-import type { EmailEnvironment } from '../transport-runtime.ts';
+import type { EmailEnvironment, EmailTransportRuntime } from '../transport-runtime.ts';
 import type { AgendaRecipientInput, PlannedEmail } from './contract.ts';
 import { AKROS_LEGAL_ENTITY_ID, OBCHODNI_FIRMA_LEGAL_ENTITY_ID, SIAMPARK_LEGAL_ENTITY_ID } from './contract.ts';
 import { companyDisplayName } from './templates.ts';
@@ -60,7 +60,7 @@ export const senderFor = Effect.fn('EmailSender.senderFor')(function* companySen
   planned: Pick<PlannedEmail, 'legalEntityId'>,
   legalName: string | null,
   environment: EmailEnvironment,
-  transport: 'cloudflare' | 'cloudflare-api' | 'smtp' = 'smtp',
+  transport: EmailTransportRuntime['kind'] = 'smtp',
 ) {
   const known =
     planned.legalEntityId === environment.ONTOS_AKROS_STOREFRONT_LEGAL_ENTITY_ID
@@ -87,7 +87,7 @@ export const senderFor = Effect.fn('EmailSender.senderFor')(function* companySen
 export const agendaSenderFor = Effect.fn('EmailSender.agendaSenderFor')(function* agendaSender(
   person: Pick<AgendaRecipientInput, 'legalEntityId' | 'legalName'>,
   environment: EmailEnvironment,
-  transport: 'cloudflare' | 'cloudflare-api' | 'smtp' = 'smtp',
+  transport: EmailTransportRuntime['kind'] = 'smtp',
 ) {
   const provider = ConfigProvider.fromUnknown(environment);
   if (transport === 'cloudflare') {

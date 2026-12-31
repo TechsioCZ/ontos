@@ -1,12 +1,11 @@
 import { performance } from 'node:perf_hooks';
 import { isCloudflareEmailApiConfigured, makeCloudflareEmailDelivery } from '@app/email-delivery/cloudflare';
-import { EmailDeliveryService } from '@app/email-delivery/server';
-import { Config, ConfigProvider, Context, Effect, Layer, Option } from 'effect';
-import { FetchHttpClient } from 'effect/http';
+import { Config, ConfigProvider, Context, Effect, Option } from 'effect';
 
 import { akrosSmtpLayer } from './akros-smtp.node.ts';
 import { testCaptureConfiguration } from './dispatcher/recipients.ts';
 import { SmtpEmailDeliveryLive, smtpConfiguration, smtpTimeout } from './smtp.ts';
+import { httpDeliveryLayer, resendTransport } from './http-transport.ts';
 import { configuredProvider, emailSettings } from './transport-runtime.ts';
 import type { EmailEnvironment, EmailTransportRuntime } from './transport-runtime.ts';
 
@@ -54,6 +53,9 @@ export const emailTransport = Effect.gen(function* nodeEmailTransport(): Effect.
         }),
     ),
   );
+  if (provider === 'resend') {
+    return yield* resendTransport(configuration, testSinkLayer);
+  }
   if (provider === 'cloudflare-api') {
     const cloudflareApi = yield* cloudflareEmailApiConfiguration.parse(configuration);
     const configured = isCloudflareEmailApiConfigured(cloudflareApi);
@@ -63,14 +65,7 @@ export const emailTransport = Effect.gen(function* nodeEmailTransport(): Effect.
       provider: configured
         ? { configured: true, label: 'Cloudflare Email Service API' }
         : { configured: false, label: null },
-      providerLayer: (from: string) =>
-        FetchHttpClient.layer.pipe(
-          Layer.build,
-          Effect.flatMap((context) =>
-            makeCloudflareEmailDelivery({ ...cloudflareApi, from }).pipe(Effect.provideContext(context)),
-          ),
-          Layer.effect(EmailDeliveryService),
-        ),
+      providerLayer: (from: string) => httpDeliveryLayer(makeCloudflareEmailDelivery({ ...cloudflareApi, from })),
       testSinkLayer,
     };
   }

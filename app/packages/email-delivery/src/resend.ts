@@ -258,7 +258,7 @@ const sendWithResend = (
   return submitWith(httpClient, configuration, request);
 };
 
-const parseConfig = Effect.fn('ResendEmailDeliveryConfig.parse')(function* parseConfigEffect(
+export const readResendEmailDeliveryConfig = Effect.fn('ResendEmailDeliveryConfig.parse')(function* parseConfigEffect(
   provider: ConfigProvider.ConfigProvider,
 ): Effect.fn.Return<ResendEmailDeliveryConfigValue, ResendEmailDeliveryConfigurationError> {
   const source = yield* configSource
@@ -284,10 +284,10 @@ const parseConfig = Effect.fn('ResendEmailDeliveryConfig.parse')(function* parse
 export const parseResendEmailDeliveryConfig = (
   environment: ResendEmailDeliveryEnvironment,
 ): Effect.Effect<ResendEmailDeliveryConfigValue, ResendEmailDeliveryConfigurationError> =>
-  parseConfig(ConfigProvider.fromEnvRecord(environment));
+  readResendEmailDeliveryConfig(ConfigProvider.fromEnvRecord(environment));
 
 export const ResendEmailDeliveryConfigLive = ConfigProvider.fromEnv().pipe(
-  parseConfig,
+  readResendEmailDeliveryConfig,
   Layer.effect(ResendEmailDeliveryConfig),
 );
 

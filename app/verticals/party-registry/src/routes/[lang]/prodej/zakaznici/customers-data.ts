@@ -100,6 +100,7 @@ import type { CustomerListState } from '../../../../services/customer-list-state
 type DuplicateCandidateCaseRef = typeof DuplicateCandidateCaseRefSchema.Type;
 
 export interface CustomersSnapshot {
+  readonly activationPreviewOrigin?: string | undefined;
   readonly items: readonly CustomerListItem[];
   readonly nowMillis: number;
   /** Current segment per party id. None when the best-effort segment lookup failed, so the column is left out. */
@@ -131,6 +132,7 @@ const loadCustomerPage = (query: string) => {
       Effect.map(segmentsOf(page.items), (segments): CustomersSnapshot => {
         const nowMillis = DateTime.toEpochMillis(now);
         return {
+          activationPreviewOrigin: page.activationPreviewOrigin,
           items: page.items,
           nowMillis,
           segments,
