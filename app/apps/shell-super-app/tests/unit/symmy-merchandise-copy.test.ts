@@ -2978,3 +2978,137 @@ it.effect(
   },
   LONG_TEST_MS,
 );
+
+it.effect(
+  'asks a shop that answers nobody with a few writes a try, and brings it everything once it answers again',
+  () => {
+    const products = ownedProducts(100);
+    const owners = ownersOf(products);
+    owners.hooks.refusesWrite = () => true;
+    return shellProcess(owners, () =>
+      Effect.gen(function* outage() {
+        for (const { code } of products) {
+          owners.ledger.due(code);
+        }
+        yield* copySymmyProductsOnCommit(owners.admission);
+        yield* minutes(20);
+        const tries = owners.called('external-price-source-scopes');
+        expect(tries).toBeGreaterThan(5);
+        // Before: a hundred writes a try. Three more were under way when the fourth of the first try ended.
+        expect(owners.called('import-source-catalog')).toBeLessThanOrEqual(4 * tries + 3);
+        // After the first try only what the next writes need is read.
+        expect(owners.catalogReads.slice(1).every((read) => read.products <= 4)).toBe(true);
+        // Nothing was said of any product: all of them stay due as they were.
+        expect(owners.ledger.counts()).toEqual({ differing: 0, due: 100, failed: 0 });
+        owners.hooks.refusesWrite = () => false;
+        yield* seconds(310);
+        expect(codesOf(owners.writes).toSorted()).toEqual(codesOf(products));
+        expect(owners.ledger.counts()).toEqual({ differing: 0, due: 0, failed: 0 });
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);
+
+it.effect(
+  'ends a run when the shop stops answering in it: what it took is settled, the rest waits without a failure',
+  () => {
+    const products = ownedProducts(100);
+    const owners = ownersOf(products);
+    let down = false;
+    owners.hooks.refusesWrite = () => {
+      down ||= owners.writes.length === 10;
+      return down;
+    };
+    return shellProcess(owners, ({ errors }) =>
+      Effect.gen(function* lostShop() {
+        for (const { code } of products) {
+          owners.ledger.due(code);
+        }
+        yield* copySymmyProductsOnCommit(owners.admission);
+        yield* until(() => errors.some((line) => line.includes('in a row')));
+        expect(owners.writes).toHaveLength(10);
+        const failed = owners.called('import-source-catalog') - 10;
+        // The writes under way beside the fourth one end too.
+        expect(failed).toBeGreaterThanOrEqual(4);
+        expect(failed).toBeLessThan(8);
+        expect(owners.ledger.counts()).toEqual({ differing: 0, due: 90 - failed, failed });
+        owners.hooks.refusesWrite = () => false;
+        yield* minutes(1);
+        expect(codesOf(owners.writes).toSorted()).toEqual(codesOf(products));
+        expect(owners.ledger.counts()).toEqual({ differing: 0, due: 0, failed: 0 });
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);
+
+it.effect(
+  'is not held up by the oldest products when the shop never answers for them',
+  () => {
+    const products = ownedProducts(100);
+    const owners = ownersOf(products);
+    const silent = new Set(codesOf(products.slice(0, 6)));
+    owners.hooks.refusesWrite = (code) => silent.has(code);
+    return shellProcess(owners, () =>
+      Effect.gen(function* silentProducts() {
+        for (const { code } of products) {
+          owners.ledger.due(code);
+        }
+        yield* copySymmyProductsOnCommit(owners.admission);
+        yield* minutes(1);
+        expect(codesOf(owners.writes).toSorted()).toEqual(codesOf(products.slice(6)));
+        owners.hooks.refusesWrite = () => false;
+        yield* minutes(10);
+        expect(codesOf(owners.writes).toSorted()).toEqual(codesOf(products));
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);
+
+it.effect(
+  'writes a product once when its import, its stock and Pricing each made it due',
+  () => {
+    const products = ownedProducts(60);
+    const owners = ownersOf(products);
+    return shellProcess(owners, () =>
+      Effect.gen(function* dueThreeTimes() {
+        for (const [index, { code }] of products.slice(0, 30).entries()) {
+          owners.ledger.due(code, `${code}-V1`);
+          owners.ledger.stock([`${code}-V1`]);
+          owners.ledger.priced(owners.productIdOf(index));
+        }
+        yield* copySymmyProductsOnCommit(owners.admission);
+        yield* seconds(30);
+        expect(codesOf(owners.writes).toSorted()).toEqual(codesOf(products.slice(0, 30)));
+        expect(owners.ledger.records()).toEqual([]);
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);
+
+it.effect(
+  'takes a whole copy of a changed product for its check, and none the shop left something out of',
+  () => {
+    const products = ownedProducts(2);
+    const owners = ownersOf(products);
+    owners.hooks.leavesOut = (code) =>
+      code === 'P-0001' ? [{ catalogVariantId: uuidOf(4, 1), figure: 'PRICE', reason: 'NOT_STORED' }] : [];
+    return shellProcess(owners, () =>
+      Effect.gen(function* changedAndChecked() {
+        for (const [index, { code }] of products.entries()) {
+          owners.ledger.due(code);
+          owners.ledger.priced(owners.productIdOf(index), true);
+        }
+        yield* copySymmyProductsOnCommit(owners.admission);
+        yield* minutes(3);
+        expect(codesOf(owners.writes).toSorted()).toEqual(['P-0000', 'P-0001', 'P-0001']);
+        expect(owners.ledger.counts()).toEqual({ differing: 1, due: 0, failed: 0 });
+        expect(owners.ledger.unchecked()).toBe(0);
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);
