@@ -9,7 +9,7 @@ import { PublicationTargetIdSchema, PublicationTenantIdSchema } from '../domain/
 import { withLifecyclePersistenceFailure } from '../lifecycle/persistence-failure.ts';
 import type { LifecycleTransaction } from '../lifecycle/transaction.ts';
 import { contained } from './contained.ts';
-import { refreshFactsOf } from './facts.ts';
+import { refreshFactsOfMany } from './facts.ts';
 import { OwnerAdmission } from './owner-admission.ts';
 import { DUE_AGE_WARNING_MS, SCHEDULER_TICK_MS, SIGNAL_CHECK_MS, dueSlotOf } from './policy.ts';
 import { inTenantLogContext } from './request-identity-seam.ts';
@@ -43,23 +43,6 @@ interface Deployment {
   readonly buildMarker: string;
 }
 
-/** The target's due occasion now, if it has one. */
-const dueOf = (transaction: LifecycleTransaction, now: number) =>
-  Effect.fn('RefreshScheduler.dueOf')(function* dueOfTarget(target: typeof publicationTargets.$inferSelect) {
-    const { facts } = yield* refreshFactsOf(transaction, target);
-    const slot = dueSlotOf(facts, now);
-    if (slot === undefined) {
-      return Option.none();
-    }
-    return Option.some({
-      overdue: facts.nextDueAt !== undefined && now - facts.nextDueAt > DUE_AGE_WARNING_MS,
-      sellingLegalEntityId: target.sellingLegalEntityId ?? undefined,
-      since: facts.nextDueAt ?? 0,
-      slot: slot.slot,
-      targetId: target.id,
-    });
-  });
-
 /** The active targets of the Tenant that are due now, the longest overdue first, and how many are long overdue. */
 export const dueTargetsOf = Effect.fn('RefreshScheduler.due')(function* dueTargetsOf(
   transaction: LifecycleTransaction,
@@ -73,11 +56,25 @@ export const dueTargetsOf = Effect.fn('RefreshScheduler.due')(function* dueTarge
     .orderBy(publicationTargets.id)
     .pipe(withLifecyclePersistenceFailure);
   const now = DateTime.toEpochMillis(yield* trustedNow.pipe(Effect.orDie));
-  const found = yield* Effect.forEach(targets, dueOf(transaction, now), { concurrency: 1 });
-  const due = found.flatMap(Option.toArray);
+  const stored = yield* refreshFactsOfMany(transaction, targets);
+  const found = stored.flatMap(({ facts, target }) => {
+    const slot = dueSlotOf(facts, now);
+    if (slot === undefined) {
+      return [];
+    }
+    return [
+      {
+        overdue: facts.nextDueAt !== undefined && now - facts.nextDueAt > DUE_AGE_WARNING_MS,
+        sellingLegalEntityId: target.sellingLegalEntityId ?? undefined,
+        since: facts.nextDueAt ?? 0,
+        slot: slot.slot,
+        targetId: target.id,
+      },
+    ];
+  });
   return {
-    due: due.toSorted((left, right) => left.since - right.since),
-    overdue: due.filter(({ overdue }) => overdue).length,
+    due: found.toSorted((left, right) => left.since - right.since),
+    overdue: found.filter(({ overdue }) => overdue).length,
   };
 });
 
