@@ -58,6 +58,7 @@ import {
   ProductVariantSchema,
   StorefrontVariantPreviewSchema,
   VariantIdSchema,
+  isRealVariant,
   VariantSummarySchema,
   mainSourceProductsOnlyFor,
   StorefrontCatalogSettingsSchema,
@@ -91,7 +92,7 @@ import {
 import type { MerchandiseDb, StoreScope, StoredDocument } from './merchandise-store.ts';
 import { CompanyTaxRatesSchema, heldRateOf, heldRatesOf, sellableRatesOf } from './tax-rates.ts';
 import type { CompanyTaxRates, HeldProductRates, SellableVatRates } from './tax-rates.ts';
-import { toProductRecord } from './stock-levels.ts';
+import { productRateOf, toProductRecord, toVariantRecord } from './stock-levels.ts';
 import { czkBoundsForMarket } from '@app/merchandise-storefront-contracts/market-offers';
 import {
   FormerSlugsSchema,
@@ -332,7 +333,7 @@ const LEAF_NOT_SELLABLE_REASON = 'A selected search variant is no longer sellabl
  * every position as soon as the statement ends. Keep the existing Czech attribution in the owner, but project only
  * its searchable fields and compact offer inputs (never histories or whole variant documents) for this page.
  * A product with *any* normalized rows no longer uses the old inline leaves, even when none is active.
- * With `texts` each leaf also carries the folded text the search filter compares.
+ * With `texts` each leaf carries the folded text the search filter compares instead of the fields it is folded from.
  */
 export const searchRowsSql = (scope: StoreScope, texts = false) => sql<unknown>`case when exists (
   select 1 from ${productVariants} existing where existing.tenant_id = ${scope.tenantId}::uuid
@@ -340,10 +341,14 @@ export const searchRowsSql = (scope: StoreScope, texts = false) => sql<unknown>`
 ) then (
   select coalesce(json_agg(json_build_object(
     'id', v.variant_id, 'name', v.name, 'sku', v.sku, 'stockOnHand', v.stock_on_hand,
-    ${texts ? sql`'text', ${variantTextSql},` : sql.empty()}
-    'attributes', coalesce(v.document->>'attributes', ''), 'description', coalesce(v.document->>'description', ''),
+    ${
+      texts
+        ? sql`'text', ${variantTextSql}`
+        : sql`'attributes', coalesce(v.document->>'attributes', ''),
+    'description', coalesce(v.document->>'description', ''),
+    'parameters', coalesce(v.document->'parameters', '[]'::jsonb)`
+    },
     'localized', coalesce(v.document->'localized', '{}'::jsonb),
-    'parameters', coalesce(v.document->'parameters', '[]'::jsonb),
     'offer', jsonb_strip_nulls(jsonb_build_object(
       'priceMinor', v.price_minor, 'unit', v.document->'unit', 'sourceUnit', v.document->'sourceUnit',
       'imageSrc', v.document->'imageSrc', 'minimumQuantity', v.document->'minimumQuantity',
@@ -363,11 +368,15 @@ export const searchRowsSql = (scope: StoreScope, texts = false) => sql<unknown>`
 ) else (
   select coalesce(json_agg(json_build_object(
     'id', legacy.value->'id', 'name', legacy.value->'name', 'sku', legacy.value->'sku', 'stockOnHand', null,
-    ${texts ? sql`'text', ${inlineTextSql},` : sql.empty()}
-    'attributes', coalesce(legacy.value->>'attributes', ''), 'description', coalesce(legacy.value->>'description', ''),
-    'localized', coalesce(legacy.value->'localized', '{}'::jsonb),
+    ${
+      texts
+        ? sql`'text', ${inlineTextSql}`
+        : sql`'attributes', coalesce(legacy.value->>'attributes', ''),
+    'description', coalesce(legacy.value->>'description', ''),
     'parameters', case when jsonb_typeof(legacy.value->'parameters') = 'array'
-      then legacy.value->'parameters' else '[]'::jsonb end,
+      then legacy.value->'parameters' else '[]'::jsonb end`
+    },
+    'localized', coalesce(legacy.value->'localized', '{}'::jsonb),
     'offer', jsonb_strip_nulls(jsonb_build_object(
       'grossPriceMinor', legacy.value->'grossPriceMinor', 'imageSrc', legacy.value->'imageSrc',
       'minimumQuantity', legacy.value->'minimumQuantity', 'orderQuantityMode', legacy.value->'orderQuantityMode',
@@ -1051,7 +1060,7 @@ const storefrontSearchFilter = (scope: StoreScope, words: readonly string[]) => 
     )))`;
 };
 
-export const SearchVariantRowSchema = Schema.Struct({
+const SearchVariantRowSchema = Schema.Struct({
   attributes: Schema.String,
   description: Schema.String,
   id: VariantIdSchema,
@@ -1084,46 +1093,37 @@ const searchPlanOf = (product: ProductRecord, rows: readonly SearchVariantRow[],
 };
 type SearchPlan = ReturnType<typeof searchPlanOf>;
 
-/** One active leaf of a search page as the owner prices and stocks it, with the VAT rate its prices include. */
-export const searchLeafOf = Effect.fn('MerchandiseQueries.searchLeafOf')(function* searchLeafOf(
-  scope: StoreScope,
+type SellableVariant = Parameters<typeof toVariantRecord>[1];
+
+/**
+ * Active leaves of one product as the owner prices and stocks them, in the given order, with the VAT rate their prices
+ * include. The product is resolved once for all of them: a page of suggestions holds thousands of leaves.
+ */
+export const pricedLeavesOf = Effect.fnUntraced(function* pricedLeavesOf(
   product: ProductRecord,
-  row: SearchVariantRow,
+  leaves: readonly { readonly stockOnHand: Option.Option<number>; readonly variant: SellableVariant }[],
   rates: SellableVatRates,
   held: HeldProductRates,
 ) {
-  const { id, name, sku, stockOnHand } = row;
-  const leafInput = {
-    ...row.offer,
-    active: true,
-    attributes: '',
-    id,
-    name,
-  };
-  const variant = yield* Schema.decodeUnknownEffect(ProductVariantSchema)(
-    Option.isSome(sku) ? { ...leafInput, sku: sku.value } : leafInput,
-  ).pipe(Effect.tapError(storedDocumentUndecodable(scope, SEARCH_ROWS)), Effect.mapError(storedRowsFailure));
   const { taxClassificationCode } = product;
   if (taxClassificationCode === undefined) {
     return yield* new MerchandiseStoreFailure({ reason: 'A selected search product has no VAT classification' });
   }
-  const record = toProductRecord(
-    { ...product, taxClassificationCode, variants: [variant] },
-    {
-      total: product.stockOnHand,
-      // No normalized variant row exists for a historical inline leaf, so the owner hydrator has no stock entry for
-      // it either; let `toProductRecord` derive the same value instead of fabricating a number here.
-      variants: Option.isSome(stockOnHand) ? new Map([[id, stockOnHand.value]]) : new Map<string, number>(),
-    },
-    rates,
-    held,
-  );
-  const leaf = record.variantRecords?.[0];
-  const { vatRate } = withStorefrontVat(record, rates, held);
-  if (leaf?.id !== id || !leaf.active || vatRate === undefined) {
+  const owner = { ...product, taxClassificationCode };
+  const vatRate = productRateOf(owner, rates, held);
+  if (vatRate === undefined) {
     return yield* new MerchandiseStoreFailure({ reason: LEAF_NOT_SELLABLE_REASON });
   }
-  return { leaf, vatRate };
+  // A historical inline leaf has no normalized variant row, so no stock of its own: it counts as none.
+  const records = leaves.map(({ stockOnHand, variant }) =>
+    toVariantRecord(
+      owner,
+      variant,
+      Option.getOrElse(stockOnHand, () => 0),
+      vatRate,
+    ),
+  );
+  return { records, vatRate };
 });
 
 const searchMatchOf = Effect.fn('MerchandiseQueries.searchMatchOf')(function* searchMatchOf(
@@ -1139,9 +1139,18 @@ const searchMatchOf = Effect.fn('MerchandiseQueries.searchMatchOf')(function* se
   if (plan.selected === undefined) {
     return { kind: plan.kind === 'product' ? 'product' : 'unattributed' };
   }
-  const { leaf, vatRate } = yield* searchLeafOf(scope, plan.product, plan.selected, rates, held);
-  const { grossPriceMinor } = leaf;
-  if (grossPriceMinor === undefined) {
+  const { id, name, offer: stored, sku, stockOnHand } = plan.selected;
+  const leafInput = { ...stored, active: true, attributes: '', id, name };
+  const variant = yield* Schema.decodeUnknownEffect(ProductVariantSchema)(
+    Option.isSome(sku) ? { ...leafInput, sku: sku.value } : leafInput,
+  ).pipe(Effect.tapError(storedDocumentUndecodable(scope, SEARCH_ROWS)), Effect.mapError(storedRowsFailure));
+  if (!isRealVariant(variant)) {
+    return yield* new MerchandiseStoreFailure({ reason: LEAF_NOT_SELLABLE_REASON });
+  }
+  const { records, vatRate } = yield* pricedLeavesOf(plan.product, [{ stockOnHand, variant }], rates, held);
+  const [leaf] = records;
+  const grossPriceMinor = leaf?.grossPriceMinor;
+  if (leaf === undefined || grossPriceMinor === undefined) {
     return yield* new MerchandiseStoreFailure({ reason: LEAF_NOT_SELLABLE_REASON });
   }
   const offer = searchVariantOffer({ ...leaf, grossPriceMinor }, pricing, vatRate);

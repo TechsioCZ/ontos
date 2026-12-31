@@ -1,13 +1,19 @@
 // The storefront's header-search memory: every product a listing shows, with its active priced variants, in one
 // statement per page. Visibility, tax, prices, stock and texts are those of the storefront search itself.
 import { asc, sql } from 'drizzle-orm';
-import { Effect, Schema, Struct } from 'effect';
+import { Array as EffectArray, Effect, Option, Schema, Struct } from 'effect';
 import type {
   StorefrontCatalogQuery,
   StorefrontSuggestion,
   StorefrontSuggestionVariant,
 } from '@app/merchandise-storefront-contracts/storefront-records';
-import type { ProductRecord } from '@app/merchandise-storefront-contracts/merchandise-model';
+import {
+  MinorAmountSchema,
+  ProductVariantSchema,
+  VariantIdSchema,
+} from '@app/merchandise-storefront-contracts/merchandise-model';
+import type { ProductRecord, VariantRecord } from '@app/merchandise-storefront-contracts/merchandise-model';
+import { LocalizedVariantNamesSchema } from '@app/merchandise-storefront-contracts/localized-names';
 
 import { products } from '../database/schema.ts';
 import { searchVariantOffer } from './market-pricing.ts';
@@ -17,11 +23,10 @@ import {
   CATALOG_NOT_INITIALIZED_REASON,
   decodeSearchRows,
   nextCatalogOffset,
+  pricedLeavesOf,
   productPage,
   rowsWithinVariantBudget,
-  searchLeafOf,
   searchRowsSql,
-  SearchVariantRowSchema,
   storefrontListedProducts,
   storefrontProductOf,
   withinVariantBound,
@@ -37,6 +42,32 @@ import { storefrontKindOf } from './product-storefront.ts';
 const PAGE_PRODUCTS = 500;
 const PAGE_VARIANTS = 8000;
 
+/** A leaf as `searchRowsSql` answers it with its text: its offer is a variant's own, so it is decoded once, as one. */
+const SuggestionVariantRowSchema = Schema.Struct({
+  id: VariantIdSchema,
+  localized: LocalizedVariantNamesSchema,
+  name: ProductVariantSchema.fields.name,
+  offer: Schema.Struct({
+    ...Struct.pick(ProductVariantSchema.fields, [
+      'grossPriceMinor',
+      'imageSrc',
+      'minimumQuantity',
+      'orderQuantityMode',
+      'originalPriceMinor',
+      'packageQuantity',
+      'priceTiers',
+      'sourceOrderMultiple',
+      'sourceUnit',
+      'unit',
+    ]),
+    priceMinor: MinorAmountSchema,
+  }),
+  sku: Schema.OptionFromNullOr(ProductVariantSchema.fields.sku.schema),
+  /** Historical inline leaves have no normalized stock row. */
+  stockOnHand: Schema.OptionFromNullOr(Schema.Number),
+  text: Schema.String,
+});
+
 const SuggestionRowsSchema = Schema.Struct({
   hasPhoto: Schema.Boolean,
   // oxlint-disable-next-line effect-native/no-unbranded-identifier-schema -- A folded search text, not an identifier.
@@ -44,9 +75,9 @@ const SuggestionRowsSchema = Schema.Struct({
   // oxlint-disable-next-line effect-native/no-unbranded-identifier-schema -- A folded search text, not an identifier.
   skuKey: Schema.String,
   text: Schema.String,
-  variants: Schema.Array(Schema.Struct({ ...SearchVariantRowSchema.fields, text: Schema.String })),
+  variants: Schema.Array(SuggestionVariantRowSchema),
 });
-type SuggestionVariantRow = (typeof SuggestionRowsSchema.Type)['variants'][number];
+type SuggestionVariantRow = typeof SuggestionVariantRowSchema.Type;
 
 const suggestionRowsSql = (scope: StoreScope) => sql<unknown>`json_build_object(
   'hasPhoto', ${products.hasPhoto}, 'nameKey', ${products.nameKey}, 'skuKey', ${products.skuKey},
@@ -84,22 +115,24 @@ const suggestionProductOf = (card: ProductRecord): StorefrontSuggestion['product
   return (card.variantSummary?.count ?? 0) > 0 ? Struct.omit(shown, ['priceTiers']) : shown;
 };
 
-type Page = Effect.Success<ReturnType<typeof productPage>>;
 type Pricing = CatalogMarketScope['pricing'];
 
-const suggestionVariantOf = Effect.fnUntraced(function* suggestionVariantOf(
-  scope: StoreScope,
-  record: ProductRecord,
+const sellableVariantOf = ({ id, name, offer, sku }: SuggestionVariantRow) => {
+  const variant = { ...offer, active: true, attributes: '', id, name };
+  return Option.isSome(sku) ? { ...variant, sku: sku.value } : variant;
+};
+
+const suggestionVariantOf = (
   row: SuggestionVariantRow,
-  page: Page,
+  leaf: VariantRecord,
+  vatRate: number,
   pricing: Pricing,
   productImage: string | undefined,
-) {
-  const { leaf, vatRate } = yield* searchLeafOf(scope, record, row, page.rates, page.held);
+): StorefrontSuggestionVariant => {
   // A variant whose tiers give its first order no price is listed without one; it must not hide the catalogue.
   const offer = searchVariantOffer({ ...leaf, grossPriceMinor: leaf.grossPriceMinor ?? 0 }, pricing, vatRate);
   const { imageSrc } = offer;
-  const variant: StorefrontSuggestionVariant = [
+  return [
     offer.id,
     offer.name,
     offer.sku,
@@ -116,8 +149,7 @@ const suggestionVariantOf = Effect.fnUntraced(function* suggestionVariantOf(
     imageSrc === undefined || imageSrc === productImage ? null : imageSrc,
     Object.keys(row.localized).length === 0 ? null : row.localized,
   ];
-  return variant;
-});
+};
 
 /**
  * One page of the suggestions of `query.storefrontAppId` in its market, in name order from `query.offset`: exactly the
@@ -146,11 +178,14 @@ export const storefrontSuggestions = Effect.fn('MerchandiseQueries.storefrontSug
     if (page.head === null) {
       return yield* new MerchandiseStoreFailure({ reason: CATALOG_NOT_INITIALIZED_REASON });
     }
+    // One product at a time, then every other request of this process has its turn: a page is seconds of work, and each
+    // statement of a neighbour's read otherwise waits for a long stretch of it.
     const evidence = yield* Effect.forEach(
       page.searchRows,
       (_rows, index) =>
         decodeSearchRows(scope, SuggestionRowsSchema, page, index).pipe(
           Effect.tap(({ variants }) => withinVariantBound(variants)),
+          Effect.tap(Effect.yieldNow),
         ),
       { concurrency: 1 },
     );
@@ -162,15 +197,23 @@ export const storefrontSuggestions = Effect.fn('MerchandiseQueries.storefrontSug
     const suggestions = yield* Effect.forEach(
       evidence.slice(0, shown),
       Effect.fnUntraced(function* suggestionOf(rows, index) {
+        yield* Effect.yieldNow;
         const record = page.products[index];
         if (record === undefined) {
           return yield* new MerchandiseStoreFailure({ reason: 'Stored rows do not decode' });
         }
         const product = suggestionProductOf(storefrontProductOf(record, page, 'card', market.pricing));
-        const variants = yield* Effect.forEach(
-          rows.variants,
-          (row) => suggestionVariantOf(scope, record, row, page, market.pricing, product.gallery?.[0]),
-          { concurrency: 1 },
+        if (rows.variants.length === 0) {
+          return { ...rows, product, variants: [] } satisfies StorefrontSuggestion;
+        }
+        const { records, vatRate } = yield* pricedLeavesOf(
+          record,
+          rows.variants.map((row) => ({ stockOnHand: row.stockOnHand, variant: sellableVariantOf(row) })),
+          page.rates,
+          page.held,
+        );
+        const variants = EffectArray.zipWith(rows.variants, records, (row, leaf) =>
+          suggestionVariantOf(row, leaf, vatRate, market.pricing, product.gallery?.[0]),
         );
         const suggestion: StorefrontSuggestion = { ...rows, product, variants };
         return suggestion;

@@ -135,13 +135,14 @@ const availabilityRank = {
 
 export const realVariantsOf = (product: Product) => (product.variants ?? []).filter(isRealVariant);
 
-const toVariantRecord = (
+/** One sellable variant as its product prices and stocks it, at the product's one rate ({@link productRateOf}). */
+export const toVariantRecord = (
   product: Product,
   variant: ProductVariant & { readonly id: VariantRecord['id']; readonly priceMinor: number },
-  stock: StockLevels,
+  stored: number,
   rate: number | undefined,
 ): VariantRecord => {
-  const stockOnHand = normalizeQuantity(stock.variants.get(variant.id) ?? 0);
+  const stockOnHand = normalizeQuantity(stored);
   const active = product.active && variant.active !== false;
   const grossPriceMinor = shownGrossOf(variant, variant.priceMinor, rate);
   // Staff edit the raw variants. Their ERP ownership flags are not fields of a derived variant record.
@@ -199,7 +200,9 @@ export const toProductRecord = (
 ): ProductRecord => {
   const stockOnHand = normalizeQuantity(stock.total);
   const rate = productRateOf(product, rates, held);
-  const variants = realVariantsOf(product).map((variant) => toVariantRecord(product, variant, stock, rate));
+  const variants = realVariantsOf(product).map((variant) =>
+    toVariantRecord(product, variant, stock.variants.get(variant.id) ?? 0, rate),
+  );
   if (variants.length === 0) {
     const grossPriceMinor = shownGrossOf(product, product.currentPriceMinor, rate);
     const record: ProductRecord = {

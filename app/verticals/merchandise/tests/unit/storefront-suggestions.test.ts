@@ -1,6 +1,6 @@
 // The header-search memory (`storefrontSuggestions`) over scripted rows: one statement per page, the compact shape of
 // each product and variant, and the page's variant budget.
-import { DateTime, Effect, Option, Schema } from 'effect';
+import { DateTime, Effect, Fiber, Option, Ref, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { ProductSchema, StorefrontAppIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { ProductRecord } from '@app/merchandise-storefront-contracts/merchandise-model';
@@ -36,13 +36,10 @@ interface LeafOffer {
 }
 
 const leaf = (id: string, fields: Leaf = {}, offer: LeafOffer = {}) => ({
-  attributes: '',
-  description: 'Popis varianty',
   id,
   localized: {},
   name: `M8 × ${id}`,
   offer: { priceMinor: 100, ...offer },
-  parameters: [],
   sku: `SKU-${id}`,
   stockOnHand: 5,
   text: `m8x${id}`,
@@ -137,6 +134,8 @@ it.live('answers a page in one statement, as compact cards and positional varian
     // The whole evidence of the product comes from its own row, its lent SKU included.
     expect(statements[0]).toContain("'text', (v.storefront_text");
     expect(statements[0]).toContain('"products"."sku" || \'-\' || v.variant_id');
+    // The folded text stands for the fields it is made of, so a page of thousands of variants does not carry them.
+    expect(statements[0]).not.toContain("'description', coalesce(v.document");
     expect([page.head.revision, page.total]).toEqual([7, 1]);
     expect(page.nextOffset).toBeUndefined();
     const [suggestion] = page.suggestions;
@@ -213,6 +212,29 @@ it.live('ends a page before the product that would exceed its variant budget and
       Array.from({ length: 8 }, (_, index) => `p${index}`),
     );
     expect(page.nextOffset).toBe(11);
+  }),
+);
+
+it.live('lets the other requests of the process run between the products of a page', () =>
+  Effect.gen(function* fairPage() {
+    const variants = Array.from({ length: 20 }, (_, index) => leaf(String(index)));
+    const rows = yield* Effect.forEach(
+      Array.from({ length: 50 }, (_, index) => `p${index}`),
+      (id) => pageRow(id, 50, variants),
+      { concurrency: 1 },
+    );
+    const turns = yield* Ref.make(0);
+    // A neighbour's read goes on by one step each time the page leaves the event loop.
+    const neighbour = yield* Effect.yieldNow.pipe(
+      Effect.andThen(Ref.update(turns, (count) => count + 1)),
+      Effect.forever,
+      Effect.forkChild,
+    );
+    const { page } = yield* read(rows);
+    const during = yield* Ref.get(turns);
+    yield* Fiber.interrupt(neighbour);
+    expect(page.suggestions).toHaveLength(50);
+    expect(during).toBeGreaterThanOrEqual(rows.length);
   }),
 );
 
