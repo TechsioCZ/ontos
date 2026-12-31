@@ -2,6 +2,7 @@ import { NodeCrypto } from '@effect/platform-node';
 import { Layer, Effect, Predicate } from 'effect';
 import { assert, expect, it } from 'effect-rstest';
 
+import { invocationRecordingCost } from '../../../../packages/core-runtime/tests/support/invocation-recording-cost.ts';
 import type { CreateCounterpartyPurchasingProfilesBulkPayloadSchema } from '../../shared/actions/create-counterparty-purchasing-profiles-bulk.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { createCounterpartyPurchasingProfileAction } from '../../src/actions/create-counterparty-purchasing-profile.action.ts';
@@ -82,7 +83,7 @@ const makeSuite = Effect.fn('BulkSourceCounterparty.suite')(function* makeSuite(
         cost: {
           ownerCalls: countOwnerCalls(events),
           registerLocks: events.filter((event) => event === REGISTER_LOCK).length,
-          statements: events.length - countOwnerCalls(events),
+          ...invocationRecordingCost(events.filter((event) => !ownerCalls.has(event))),
         },
         value,
       };
@@ -159,9 +160,22 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
         });
         // One Party set, one Privacy set, and Privacy's decision about each new Profile, which has no id before it exists.
         // Every item is dated by the database once; source-sync dates each Privacy decision too, a bulk call once for all.
+        // Each call records its invocation in one statement, and none looks its key up in another.
         expect({ bulk: bulk.cost, singles: singles.cost }).toEqual({
-          bulk: { ownerCalls: 18, registerLocks: 1, statements: 73 },
-          singles: { ownerCalls: 64, registerLocks: 0, statements: 416 },
+          bulk: {
+            invocationLookups: 0,
+            invocationRecordings: 1,
+            otherStatements: 71,
+            ownerCalls: 18,
+            registerLocks: 1,
+          },
+          singles: {
+            invocationLookups: 0,
+            invocationRecordings: 16,
+            otherStatements: 384,
+            ownerCalls: 64,
+            registerLocks: 0,
+          },
         });
       }),
     );

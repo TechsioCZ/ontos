@@ -3,6 +3,7 @@ import { NodeCrypto } from '@effect/platform-node';
 import { Layer, Effect, Predicate } from 'effect';
 import { assert, expect, it } from 'effect-rstest';
 
+import { invocationRecordingCost } from '../../../../packages/core-runtime/tests/support/invocation-recording-cost.ts';
 import type { CounterpartyCustomerOnboardPayloadSchema } from '../../shared/actions/counterparty-customer-onboard.ts';
 import type { OnboardCounterpartyCustomersBulkPayloadSchema } from '../../shared/actions/onboard-counterparty-customers-bulk.ts';
 import type {
@@ -118,7 +119,7 @@ const makeSuite = Effect.gen(function* makeSuite() {
           privacy: events.filter((event) => event === PRIVACY_QUESTION).length,
           privacyUnderLock: events.slice(locked === -1 ? events.length : locked).filter((e) => e === PRIVACY_QUESTION)
             .length,
-          statements: events.filter((event) => event !== PRIVACY_QUESTION).length,
+          ...invocationRecordingCost(events.filter((event) => event !== PRIVACY_QUESTION)),
         },
         value,
       };
@@ -221,17 +222,46 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
         });
         // Sixteen onboardings alone took the tenant's identity lock thirty-two times and waited for Privacy between them.
         // The statements include Core's bookkeeping, which a bulk call pays once; what is left per customer is the owner's.
+        // Each call records its invocation in one statement, and none looks its key up in another.
         expect({
           create: { bulk: createdBulk.cost, singles: createSingles.cost },
           onboard: { bulk: onboardedBulk.cost, singles: onboardSingles.cost },
         }).toEqual({
           create: {
-            bulk: { identityLocks: 1, privacy: 16, privacyUnderLock: 0, statements: 361 },
-            singles: { identityLocks: 16, privacy: 16, privacyUnderLock: 0, statements: 736 },
+            bulk: {
+              identityLocks: 1,
+              privacy: 16,
+              privacyUnderLock: 0,
+              invocationLookups: 0,
+              invocationRecordings: 1,
+              otherStatements: 359,
+            },
+            singles: {
+              identityLocks: 16,
+              privacy: 16,
+              privacyUnderLock: 0,
+              invocationLookups: 0,
+              invocationRecordings: 16,
+              otherStatements: 704,
+            },
           },
           onboard: {
-            bulk: { identityLocks: 1, privacy: 32, privacyUnderLock: 0, statements: 299 },
-            singles: { identityLocks: 32, privacy: 32, privacyUnderLock: 0, statements: 720 },
+            bulk: {
+              identityLocks: 1,
+              privacy: 32,
+              privacyUnderLock: 0,
+              invocationLookups: 0,
+              invocationRecordings: 1,
+              otherStatements: 297,
+            },
+            singles: {
+              identityLocks: 32,
+              privacy: 32,
+              privacyUnderLock: 0,
+              invocationLookups: 0,
+              invocationRecordings: 16,
+              otherStatements: 688,
+            },
           },
         });
       }),

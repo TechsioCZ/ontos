@@ -2,6 +2,7 @@ import { NodeCrypto } from '@effect/platform-node';
 import { Layer, Effect, Predicate } from 'effect';
 import { assert, expect, it } from 'effect-rstest';
 
+import { invocationRecordingCost } from '../../../../packages/core-runtime/tests/support/invocation-recording-cost.ts';
 import type { EnsureRetailCustomerProfilesBulkPayloadSchema } from '../../shared/actions/ensure-retail-customer-profiles-bulk.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { ensureRetailCustomerProfileAction } from '../../src/actions/ensure-retail-customer-profile.action.ts';
@@ -82,7 +83,7 @@ const makeSuite = Effect.fn('BulkSourceProfile.suite')(function* makeSuite(sourc
           ownerCalls: countOwnerCalls(events),
           ownerCallsUnderLock: locked === -1 ? 0 : countOwnerCalls(events.slice(locked)),
           registerLocks: events.filter((event) => event === REGISTER_LOCK).length,
-          statements: events.length - countOwnerCalls(events),
+          ...invocationRecordingCost(events.filter((event) => !ownerCalls.has(event))),
         },
         value,
       };
@@ -162,9 +163,24 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
           invocations: afterSingles.invocations + 1,
         });
         // The statements include Core's bookkeeping, which a bulk call pays once, and the database's time of every item.
+        // Each call records its invocation in one statement, and none looks its key up in another.
         expect({ bulk: bulk.cost, singles: singles.cost }).toEqual({
-          bulk: { ownerCalls: 2, ownerCallsUnderLock: 0, registerLocks: 1, statements: 72 },
-          singles: { ownerCalls: 32, ownerCallsUnderLock: 0, registerLocks: 0, statements: 400 },
+          bulk: {
+            invocationLookups: 0,
+            invocationRecordings: 1,
+            otherStatements: 70,
+            ownerCalls: 2,
+            ownerCallsUnderLock: 0,
+            registerLocks: 1,
+          },
+          singles: {
+            invocationLookups: 0,
+            invocationRecordings: 16,
+            otherStatements: 368,
+            ownerCalls: 32,
+            ownerCallsUnderLock: 0,
+            registerLocks: 0,
+          },
         });
       }),
     );
