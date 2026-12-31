@@ -291,6 +291,20 @@ const extraProduct = (index: number) => {
   };
 };
 
+const large = (index: number, count: number) => {
+  const product = extraProduct(index);
+  const [record] = product.variantRecords;
+  return {
+    ...product,
+    variantRecords: Array.from({ length: count }, (_, position) => ({
+      ...record,
+      id: `large-${index}-${position}`,
+      sku: `L${index}V${position}`,
+    })),
+    variantSummary: { ...product.variantSummary, count },
+  };
+};
+
 // Exercise the same public answer projection as the channel, with reduced product and market fixtures.
 const publicPage = Schema.decodeUnknownSync(
   Schema.Struct({
@@ -705,6 +719,28 @@ describe("feed route", () => {
     await readOffers("cs", "zbozi.xml");
     const offsets = catalogReads.flatMap((read) => (read.fields === "full" ? [read.offset] : []));
     expect(offsets).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+  });
+
+  it("writes few variants in one go, however large the products are, and each offer once", async () => {
+    const products = [large(0, 350), large(1, 40), standalone, large(2, 260)];
+    pageProducts = products;
+    pageLimit = () => products.length;
+    const [{ walkCatalog, WRITE_VARIANTS }, { inChannel }] = await Promise.all([
+      import("@/feeds/catalog-walk"),
+      import("@/ontos/channel"),
+    ]);
+    const written: string[][] = [];
+    const totals = await inChannel(
+      "B2C",
+      async () =>
+        await walkCatalog({ currency: "CZK", locale: "cs", marketId: market.marketId }, (items) => {
+          written.push(items.map(({ id }) => id));
+        }),
+    );
+    expect(Math.max(...written.map((ids) => ids.length))).toBeLessThanOrEqual(WRITE_VARIANTS);
+    expect(written.flat()).toHaveLength(651);
+    expect(new Set(written.flat()).size).toBe(651);
+    expect(totals).toEqual({ items: 651, products: 4, variants: 650 });
   });
 
   it("writes every offer once when a product leaves the catalogue during the walk", async () => {

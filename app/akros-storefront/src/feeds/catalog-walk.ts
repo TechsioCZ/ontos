@@ -55,8 +55,11 @@ export interface FeedItem {
 const CARD_PAGE_SIZE = 250;
 /** Products a walk asks for per owner read: the owner's maximum; its variant budget ends a page sooner. */
 const WALK_PAGE_SIZE = 250;
-/** Products written in one go; between them the process answers shoppers. */
-const WRITE_PRODUCTS = 10;
+/**
+ * Variants written in one go; between them the process answers shoppers. Counted in variants, not in products: ten large
+ * products hold over a thousand, and every search and page typed meanwhile waited until all of them were written.
+ */
+export const WRITE_VARIANTS = 100;
 
 export interface WalkTotals {
   /** Offers written to the feeds (a product with variants counts once per sellable variant). */
@@ -273,26 +276,43 @@ const unpublished = Schema.is(
 );
 const withVariants = Schema.is(Schema.Struct({ variantRecords: Schema.Array(Schema.Unknown) }));
 const withId = Schema.is(Schema.Struct({ id: Schema.String }));
+/** The products in pieces to write in one go; a large product is cut into parts of its variants. */
+const piecesOf = (rows: readonly unknown[]) => {
+  let piece: unknown[] = [];
+  let room = WRITE_VARIANTS;
+  const pieces = [piece];
+  for (const row of rows) {
+    if (room <= 0) {
+      piece = [];
+      pieces.push(piece);
+      room = WRITE_VARIANTS;
+    }
+    if (!withVariants(row) || row.variantRecords.length <= room) {
+      piece.push(row);
+      // A product without variants is written as one.
+      room -= withVariants(row) ? Math.max(1, row.variantRecords.length) : 1;
+    } else {
+      for (let from = 0; from < row.variantRecords.length; from += WRITE_VARIANTS) {
+        piece = [{ ...row, variantRecords: row.variantRecords.slice(from, from + WRITE_VARIANTS) }];
+        pieces.push(piece);
+      }
+      room = 0;
+    }
+  }
+  return pieces.filter((rowsOfPiece) => rowsOfPiece.length > 0);
+};
 const productIds = (page: Schema.JsonObject) => {
   const products: readonly unknown[] = Array.isArray(page.products) ? page.products : [];
   return products.flatMap((product) => (withId(product) ? [product.id] : []));
 };
-const hiddenVariants = (page: Schema.JsonObject) => {
-  const hidden = new Set<string>();
-  if (Array.isArray(page.products)) {
-    const products: readonly unknown[] = page.products;
-    for (const product of products) {
-      if (withVariants(product)) {
-        for (const variant of product.variantRecords) {
-          if (unpublished(variant)) {
-            hidden.add(variant.id);
-          }
-        }
-      }
-    }
-  }
-  return hidden;
-};
+const hiddenVariants = (products: readonly unknown[]) =>
+  new Set(
+    products.flatMap((product) =>
+      withVariants(product)
+        ? product.variantRecords.flatMap((variant) => (unpublished(variant) ? [variant.id] : []))
+        : [],
+    ),
+  );
 
 /** Times a walk starts again when products moved between its pages. */
 const WALKS = 3;
@@ -317,8 +337,8 @@ export const walkCatalog = async (
   const describe = saleDescription(locale);
   const trailOf = trailsOf(await readCategories(market));
 
-  const write = (page: Schema.JsonObject, rows: readonly Schema.Json[]) => {
-    const hidden = hiddenVariants({ products: rows });
+  const write = (page: Schema.JsonObject, rows: readonly unknown[]) => {
+    const hidden = hiddenVariants(rows);
     const fresh: FeedItem[] = [];
     for (const product of projectProducts(Struct.assign(page, { products: rows }), locale)
       .products) {
@@ -357,10 +377,11 @@ export const walkCatalog = async (
     if (next !== undefined && (next <= reached || next >= read.total)) {
       throw new Error("Invalid feed walk offset");
     }
+    const pieces = piecesOf(rows);
     let written = 0;
-    while (written < rows.length) {
-      write(page, rows.slice(written, written + WRITE_PRODUCTS));
-      written += WRITE_PRODUCTS;
+    while (written < pieces.length) {
+      write(page, pieces[written]);
+      written += 1;
       // oxlint-disable-next-line no-await-in-loop -- waiting for the next turn is the point
       await nextTurn();
     }
