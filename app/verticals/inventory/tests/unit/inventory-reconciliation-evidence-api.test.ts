@@ -29,6 +29,7 @@ import { makeReadRuntime } from '../../../../packages/core-runtime/src/reads/run
 import { makeTestDatabase } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { openModuleEntrypointGateway } from '../../../../packages/core-runtime/tests/support/open-module-entrypoint-gateway.ts';
 import { makeTestBoundAccessGate } from '../../../../packages/core-runtime/src/testing/access-gate.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const legalEntityId = '22222222-2222-4222-8222-222222222222';
@@ -373,7 +374,7 @@ it.effect(
         ).not.toThrow();
       }
       expect(lookupCalls).toEqual(['RESERVATION_OBLIGATION', 'EXTERNAL_CORRELATION']);
-    }),
+    }).pipe(withStandInDatabaseClock),
 );
 
 it('maps semantic evidence rejection to typed 422 and owner unavailability to sanitized typed 503', () => {

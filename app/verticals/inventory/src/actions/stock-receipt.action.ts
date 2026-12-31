@@ -2,7 +2,7 @@
 // @ontos-action-owner commerce.inventory
 // @ontos-action-slug stock-receipt
 import type { ActionHandlerContext } from '@app/core-runtime';
-import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { DateTime, Effect } from 'effect';
 
 import {
@@ -105,7 +105,7 @@ export const stockReceiptAction = defineAction(
         effects: physicalStockEffectPersistenceForScope(transaction, scope),
         ledger: makeInventoryEffectLedgerService(
           inventoryEffectLedgerPersistenceForScope(transaction, scope),
-          DateTime.now.pipe(Effect.map(DateTime.formatIso)),
+          trustedNow.pipe(Effect.orDie, Effect.map(DateTime.formatIso)),
         ),
         positions: stockPositionPersistenceForScope(transaction, scope),
       }),

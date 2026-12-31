@@ -13,6 +13,7 @@ import { InventoryTenantIdSchema } from '../../shared/resources/stock-item.ts';
 import { StockItemRepository } from '../../src/persistence/stock-item-repository.ts';
 import type { StockItemRepositoryService } from '../../src/persistence/stock-item-repository.ts';
 import { StockItemService, StockItemServiceLive } from '../../src/services/stock-item-service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = Schema.decodeUnknownSync(InventoryTenantIdSchema)('11111111-1111-4111-8111-111111111111');
 const unitRef = {
@@ -123,7 +124,7 @@ it.layer(NodeCrypto.layer)('Stock Item identity and lifecycle', (suite) => {
       const duplicate = yield* service.register(packageSelection('package-option:revision-1')).pipe(Effect.flip);
       expect(duplicate).toBeInstanceOf(StockItemRejected);
       expect(duplicate).toMatchObject({ reason: 'exact_selection_meaning_already_registered' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('requires a new Stock Item for a materially different exact Selection meaning', () =>
@@ -135,7 +136,7 @@ it.layer(NodeCrypto.layer)('Stock Item identity and lifecycle', (suite) => {
 
       expect(revisionOne.stockItemRef.resourceId).not.toBe(revisionTwo.stockItemRef.resourceId);
       expect(revisionOne.exactSelectionMeaning.id).toBe('package-option:revision-1');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('does not redefine Stock Item meaning during a binding correction', () =>
@@ -155,7 +156,7 @@ it.layer(NodeCrypto.layer)('Stock Item identity and lifecycle', (suite) => {
 
       expect(error).toMatchObject({ reason: 'exact_selection_meaning_mismatch' });
       expect(item.exactSelectionMeaning.id).toBe('selection:Sx');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('retirement blocks future Current use while preserving historical addressability', () =>
@@ -171,7 +172,7 @@ it.layer(NodeCrypto.layer)('Stock Item identity and lifecycle', (suite) => {
       expect(retired.lifecycle).toBe('RETIRED');
       expect(historical).toEqual(retired);
       expect(historical.exactSelectionMeaning).toEqual(item.exactSelectionMeaning);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('gives Set Variant and configured Selection meanings separate unique Stock Items', () =>
@@ -195,7 +196,7 @@ it.layer(NodeCrypto.layer)('Stock Item identity and lifecycle', (suite) => {
         const duplicate = yield* service.register(duplicateInput).pipe(Effect.flip);
         expect(duplicate).toMatchObject({ reason: 'exact_selection_meaning_already_registered' });
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('preserves the explicit Unit and rejects conversion or incompatible reuse', () =>
@@ -215,6 +216,6 @@ it.layer(NodeCrypto.layer)('Stock Item identity and lifecycle', (suite) => {
 
       expect(item.unitRef).toEqual(unitRef);
       expect(error).toMatchObject({ reason: 'stock_unit_mismatch' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

@@ -2,7 +2,7 @@
 // @ontos-action-owner commerce.inventory
 // @ontos-action-slug end-catalog-to-stock-binding
 import type { ActionHandlerContext } from '@app/core-runtime';
-import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { DateTime, Effect, Schema } from 'effect';
 
 import {
@@ -51,7 +51,7 @@ export const handleEndCatalogToStockBinding = Effect.fn('EndCatalogToStockBindin
 ) {
   const result = yield* makeCatalogToStockBindingLifecycle(context.services, {
     makeBindingId: () => payload.bindingRef.resourceId,
-    now: DateTime.now.pipe(Effect.map(DateTime.formatIso)),
+    now: trustedNow.pipe(Effect.orDie, Effect.map(DateTime.formatIso)),
   }).end(payload);
   const { binding } = result.historyEntry;
 

@@ -30,6 +30,7 @@ import {
 import { handleRegisterStockItem, registerStockItemAction } from '../../src/actions/register-stock-item.action.ts';
 import { stockItemRegistration } from '../../src/services/stock-item-service.ts';
 import { stockPositionEstablishment } from '../../src/services/stock-position-service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const compositionRevision = 'a'.repeat(64);
 const tenantId = '11111111-1111-4111-8111-111111111111';
@@ -300,7 +301,7 @@ it.layer(NodeCrypto.layer)('Inventory stock setup Actions', (suite) => {
       );
       expect(Schema.is(StockItemRejected)(foreignUnit)).toBe(true);
       expect(foreignUnit).toMatchObject({ reason: 'tenant_scope_mismatch' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('creates one ACTIVE Stock Location with an owner-assigned identity in the trusted Tenant', () =>
@@ -392,7 +393,7 @@ it.layer(NodeCrypto.layer)('Inventory stock setup Actions', (suite) => {
           ),
         );
         expect(again).toMatchObject({ positionRef: stockPosition.ref, reason: 'POSITION_SCOPE_ALREADY_CURRENT' });
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('refuses a Position whose owner is not the selected backend configuration and stores nothing', () =>
@@ -410,7 +411,7 @@ it.layer(NodeCrypto.layer)('Inventory stock setup Actions', (suite) => {
       expect(Schema.is(StockPositionRejected)(failure)).toBe(true);
       expect(failure).toMatchObject({ reason: 'OWNER_CONFIGURATION_MISMATCH' });
       expect((yield* Ref.get(positions)).size).toBe(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('refuses an owner configuration other than the one the Customer Configuration selects', () =>
@@ -431,7 +432,7 @@ it.layer(NodeCrypto.layer)('Inventory stock setup Actions', (suite) => {
       );
       expect(failure).toMatchObject({ reason: 'OWNER_CONFIGURATION_MISMATCH' });
       expect((yield* Ref.get(positions)).size).toBe(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('refuses a retired Stock Item or a non-ACTIVE Stock Location and stores no Position', () =>
@@ -502,7 +503,7 @@ it.layer(NodeCrypto.layer)('Inventory stock setup Actions', (suite) => {
         reason: 'exact_selection_meaning_already_registered',
         stockItemId: winnerId,
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('registers again when the Item a concurrent registration committed is retired before it is read', () =>
@@ -518,6 +519,6 @@ it.layer(NodeCrypto.layer)('Inventory stock setup Actions', (suite) => {
       const exhausted = yield* Effect.flip(registerRacing(losing));
       expect(exhausted).toMatchObject({ code: 'stock_item_persistence_unavailable' });
       expect(losing.inserts).toBe(3);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

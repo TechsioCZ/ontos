@@ -1,3 +1,4 @@
+import { trustedNow } from '@app/core-runtime';
 import { sourceProvisioningUnavailable } from '../persistence/source-provisioning-repository.ts';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import type { Effect as EffectType, Option as OptionType } from 'effect';
@@ -93,7 +94,7 @@ const sameValue = <Value>(left: Value, right: Value): boolean =>
   computeCanonicalValueHash(left) === computeCanonicalValueHash(right);
 
 const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
-const nowIso = DateTime.now.pipe(Effect.map(DateTime.formatIso));
+const nowIso = trustedNow.pipe(Effect.orDie, Effect.map(DateTime.formatIso));
 
 type Qualification = Pick<
   SourceProvisioningPolicy,

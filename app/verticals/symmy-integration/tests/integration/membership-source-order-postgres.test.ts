@@ -43,6 +43,7 @@ import {
 import { symmyJobExecutionStore } from '../../src/persistence/symmy-job-execution-store.ts';
 import { symmyJobStoreFactory } from '../../src/persistence/symmy-job-store.ts';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const FIXTURE_DATABASE_IDENTITY_ENROLLMENT = defineDatabaseIdentityEnrollment([]);
 
@@ -999,7 +1000,11 @@ it.layer(
 )((suite) => {
   suite.effect(
     'orders ERP memberships of one profile in its ledger alone, delivers them in order and never skips an earlier one',
-    () => membershipOrdersScenario.pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    () =>
+      membershipOrdersScenario.pipe(
+        Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+        withStandInDatabaseClock,
+      ),
     // The fresh database runs Commerce, the Symmy journal prefix, the upgrade and a no-op replay.
     120_000,
   );

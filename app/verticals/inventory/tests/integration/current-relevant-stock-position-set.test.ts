@@ -29,6 +29,7 @@ import { observeRelevantStockPositionSet } from '../../src/persistence/current-r
 import { evaluateRelevantStockPositionSet } from '../../src/services/current-relevant-stock-position-set.service.ts';
 import { observation, request, sharing } from '../support/current-relevant-stock-position-set.ts';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const FIXTURE_DATABASE_IDENTITY_ENROLLMENT = defineDatabaseIdentityEnrollment([]);
 
@@ -358,5 +359,5 @@ it.live('runtime-role atomic query includes a concurrent unknown Position insert
         expect(ended.positionRefs).toHaveLength(1);
       }
     }),
-  ),
+  ).pipe(withStandInDatabaseClock),
 );

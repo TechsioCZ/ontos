@@ -2,7 +2,7 @@
 // @ontos-action-owner commerce.inventory
 // @ontos-action-slug provision-source-stock-item
 import type { ActionHandlerContext, ActionServiceFactory } from '@app/core-runtime';
-import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import type { CatalogToStockBindingPersistence } from '../../shared/domain/catalog-to-stock-binding.ts';
 import type { StockItemRepositoryService } from '../persistence/stock-item-repository.ts';
 import { makeCatalogToStockBindingLifecycle } from '../../shared/domain/catalog-to-stock-binding.ts';
@@ -93,7 +93,7 @@ export const sourceProvisioningPorts: ActionServiceFactory<SourceUnitCorrectionP
       establishUnbound: ({ bindingId, candidate }) =>
         makeCatalogToStockBindingLifecycle(bindings, {
           makeBindingId: () => bindingId,
-          now: DateTime.now.pipe(Effect.map(DateTime.formatIso)),
+          now: trustedNow.pipe(Effect.orDie, Effect.map(DateTime.formatIso)),
         }).establishUnbound(candidate),
     },
     bindings,

@@ -36,6 +36,7 @@ import { symmyJobPrivacyExecutionStore } from '../../src/services/symmy-job-priv
 import type { SymmyJobPrivacyExecutionRecord } from '../../src/services/symmy-job-privacy-execution-store.ts';
 import { symmyJobRetentionStore } from '../../src/services/symmy-job-retention-store.ts';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const FIXTURE_DATABASE_IDENTITY_ENROLLMENT = defineDatabaseIdentityEnrollment([]);
 
@@ -265,7 +266,11 @@ const immutableReceiptsScenario = Effect.gen(function* immutableReceipts() {
 it.layer(NodeServices.layer)((suite) => {
   suite.effect(
     'keeps immutable exact-attempt receipts and refuses an unproved success, conflicting fingerprint and terminal downgrade',
-    () => immutableReceiptsScenario.pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    () =>
+      immutableReceiptsScenario.pipe(
+        Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+        withStandInDatabaseClock,
+      ),
   );
 
   suite.effect('isolates receipt lookup and recording by the actual Tenant and Governance company scope', () =>
@@ -327,7 +332,7 @@ it.layer(NodeServices.layer)((suite) => {
           ),
         ),
       ).toBe(false);
-    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make), withStandInDatabaseClock),
   );
 
   suite.effect(
@@ -401,7 +406,7 @@ it.layer(NodeServices.layer)((suite) => {
             .from(symmyJobPrivacyExecutions)
             .where(eq(symmyJobPrivacyExecutions.tenantId, state.scope.tenantId)),
         ).toHaveLength(1);
-      }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+      }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make), withStandInDatabaseClock),
   );
 });
 
@@ -473,6 +478,6 @@ it.layer(Layer.mergeAll(SymmyJobPrivacyLive, FetchHttpClient.layer, NodeCrypto.l
           .from(symmyJobPrivacyExecutions)
           .where(eq(symmyJobPrivacyExecutions.tenantId, tenantId)),
       ).toEqual([]);
-    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make), withStandInDatabaseClock),
   );
 });

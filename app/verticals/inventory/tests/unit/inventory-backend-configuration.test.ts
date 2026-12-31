@@ -23,6 +23,7 @@ import {
   selectInventoryBackendAction,
 } from '../../src/actions/select-inventory-backend.action.ts';
 import { inventoryBackendConfigurationCurrentRead } from '../../src/api/inventory-backend-configuration-current.read.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '0199ffff-ffff-7fff-bfff-ffffffffffff';
 const customerConfigurationId = 'customer-configuration-1';
@@ -140,7 +141,7 @@ describe('Inventory Backend configuration', () => {
         tenantId,
       });
       expect(replayed).toEqual({ configuration: created.configuration, outcome: 'EXACT_REPLAY' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects a target that does not match the current configuration before mutation', () =>
@@ -200,7 +201,7 @@ describe('Inventory Backend configuration', () => {
         fallbackApplied: false,
         reason: 'backend_change_requires_explicit_cutover',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('durably records external plus WMS authority conflict without changing the selected backend', () =>
@@ -264,7 +265,7 @@ describe('Inventory Backend configuration', () => {
         evidence: { attemptedSelection: wmsPayload.selection, selectedConfiguration: selected.configuration },
         status: 'OPEN',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('dispatches the exact external owner without inserting OntOS WMS', () =>

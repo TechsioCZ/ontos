@@ -1,4 +1,4 @@
-import { findPostgresFailure } from '@app/core-runtime';
+import { findPostgresFailure, trustedNow } from '@app/core-runtime';
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { and, asc, eq, gt, inArray } from 'drizzle-orm';
 import type { Effect as EffectType } from 'effect';
@@ -310,7 +310,7 @@ export const stockLocationPersistenceForScope = (
     }
     const [row] = yield* transaction
       .update(inventoryStockLocations)
-      .set({ ...rowValues(next), updatedAt: DateTime.toDateUtc(yield* DateTime.now) })
+      .set({ ...rowValues(next), updatedAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie)) })
       .where(
         and(
           eq(inventoryStockLocations.tenantId, scope.tenantId),

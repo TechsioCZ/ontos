@@ -1,4 +1,5 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import { and, eq } from 'drizzle-orm';
 import type { Effect as EffectType } from 'effect';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
@@ -213,7 +214,7 @@ export const stockCorrectionSourceEvidencePersistenceForScope = (
         )
         .pipe(Effect.mapError((cause) => unavailable(evidence.evidenceId, cause)));
     }
-    const now = DateTime.toDateUtc(yield* DateTime.now);
+    const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
     yield* transaction
       .insert(inventoryStockCorrectionSourceEvidenceCurrent)
       .values({

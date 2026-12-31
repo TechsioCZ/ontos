@@ -7,7 +7,7 @@ import {
   symmyRefusedItems,
 } from '@app/shared-contracts/symmy';
 import type { SymmyAdmissionRefusal, SymmyPartRefusal } from '@app/shared-contracts/symmy';
-import { defineScopedRoutine, registeredAdmissionAuthContextRef } from '@app/core-runtime';
+import { defineScopedRoutine, registeredAdmissionAuthContextRef, trustedNow } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { readVerifiedGatewayRouteScope } from '@app/core-runtime/auth/system-principal-context-provenance';
 import {
@@ -22,7 +22,7 @@ import {
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { and, asc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import type { SQLWrapper } from 'drizzle-orm';
-import { Array as EffectArray, DateTime, Duration, Effect, Match, Option, Result, Schema } from 'effect';
+import { Array as EffectArray, Duration, Effect, Match, Option, Result, Schema } from 'effect';
 import { Base64Url, Hex } from 'effect/encoding';
 import { symmyCustomerExportOriginalWorkload } from '../../shared/domain/symmy-route-workload-policy.ts';
 import {
@@ -812,6 +812,9 @@ const requireRecordProvenance = Effect.fn('SymmyJobStore.requireCustomerRecordPr
     { concurrency: 1, discard: true },
   );
 });
+/** When the ledger received the rows. Owners refuse an instant ahead of the database clock, so it comes from there. */
+const receivedNow = trustedNow.pipe(Effect.mapError(unavailable));
+
 const admissionPlanSource = Effect.fn('SymmyJobStore.admissionPlanSource')(function* admissionPlanSource(
   route: typeof symmyJobRoutes.$inferSelect,
   input: SymmyJobAdmissionRequest,
@@ -845,7 +848,7 @@ const admissionPlanSource = Effect.fn('SymmyJobStore.admissionPlanSource')(funct
       digest: hash,
       idempotencyKey: input.idempotencyKey,
       legalEntityId: scope.legalEntityId,
-      receivedAt: yield* DateTime.now,
+      receivedAt: yield* receivedNow,
       rows: input.customers,
       template,
       tenantId: scope.tenantId,
@@ -859,7 +862,7 @@ const admissionPlanSource = Effect.fn('SymmyJobStore.admissionPlanSource')(funct
           idempotencyKey: input.idempotencyKey,
           legalEntityId: scope.legalEntityId,
           priceGroups: input.priceGroupFacts,
-          receivedAt: yield* DateTime.now,
+          receivedAt: yield* receivedNow,
           route,
           rows: input.products,
           template,
@@ -874,7 +877,7 @@ const admissionPlanSource = Effect.fn('SymmyJobStore.admissionPlanSource')(funct
           digest: hash,
           idempotencyKey: input.idempotencyKey,
           legalEntityId: scope.legalEntityId,
-          receivedAt: yield* DateTime.now,
+          receivedAt: yield* receivedNow,
           reviseFacts: input.reviseFacts,
           template,
           tenantId: yield* requestTenant(scope),
@@ -887,7 +890,7 @@ const admissionPlanSource = Effect.fn('SymmyJobStore.admissionPlanSource')(funct
     digest: hash,
     idempotencyKey: input.idempotencyKey,
     legalEntityId: scope.legalEntityId,
-    receivedAt: yield* DateTime.now,
+    receivedAt: yield* receivedNow,
     route,
     rows: input.priceLists,
     template,
@@ -1792,7 +1795,7 @@ const syncPlanSource = Effect.fn('SymmyJobStore.syncPlanSource')(function* syncP
     digest: hash,
     facts: input.stockFacts,
     idempotencyKey: input.idempotencyKey,
-    receivedAt: yield* DateTime.now,
+    receivedAt: yield* receivedNow,
     rows: input.stock,
     template,
   });

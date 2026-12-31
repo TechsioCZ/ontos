@@ -80,6 +80,7 @@ import {
   runStockSharingLifecycleAcceptance,
 } from '../support/inventory-owner-acceptance-relations.ts';
 import { evaluateInventoryOwnerAcceptanceShortage } from '../support/inventory-owner-acceptance-shortage.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const legalEntityId = LegalEntityIdSchema.make('22222222-2222-4222-8222-222222222222');
@@ -598,7 +599,7 @@ describe('Inventory owner contract acceptance', () => {
       expect(occurrenceRetry.result.effect.request.reservation.requirements).toEqual(
         pending.result.effect.request.reservation.requirements,
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('keeps failed and indeterminate create effects as non-Reservation debt and consumer constraints', () =>
@@ -679,7 +680,7 @@ describe('Inventory owner contract acceptance', () => {
       expect(unknown.effectId).toBe(secondEffectId);
       expect(unknown.provesReusableOnHand).toBe(false);
       expect(unknown.reason).toBe('BACKEND_OUTCOME_UNKNOWN');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('keeps Confirmation expiry terminal while preserving a late-proven original in-time Protection', () =>
@@ -733,7 +734,7 @@ describe('Inventory owner contract acceptance', () => {
       expect(replay).toMatchObject({ confirmation: { health: { state: 'EXPIRED' } }, outcome: 'EXACT_REPLAY' });
       expect(memory.readCurrent()).not.toHaveProperty('renewedAt');
       expect(memory.readCurrent()).not.toHaveProperty('releasedAt');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -776,7 +777,7 @@ describe('Inventory owner contract acceptance', () => {
         expect(released.safeReleaseProof.protection.evidenceRef).toBe('protection-proof:absent:1');
         expect(released.safelyReusable).toBe(true);
         expect(release.backendCalls()).toBe(1);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('preserves shortage rank, affected Position scope, recovery rank, and unreleased fences', () =>
@@ -837,7 +838,7 @@ describe('Inventory owner contract acceptance', () => {
         outcome: 'RECONCILIATION_REQUIRED',
         reasonCode: 'MATERIAL_EFFECT_COVERAGE_MISSING',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('ends Stock Sharing Eligibility without rewriting the historical relation scope or subject', () =>

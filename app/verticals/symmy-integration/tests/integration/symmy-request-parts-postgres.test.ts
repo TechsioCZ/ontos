@@ -20,6 +20,7 @@ import {
 } from '../../src/persistence/symmy-job-execution-store.ts';
 import { SymmyJobCursorRefused } from '../../src/persistence/symmy-job-cursor-refused.ts';
 import { symmyJobStoreFactory } from '../../src/persistence/symmy-job-store.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const makeScope = (tenantId: string, principalId: string): OperationalScope => ({
   ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
@@ -226,11 +227,14 @@ it.layer(NodeServices.layer)((suite) => {
         for (const reused of [admit('request-a', 0, 2), admit('request-a', 0, 1), admit('request-b', 1, 2)]) {
           expect(yield* reused.pipe(Effect.flip)).toMatchObject({ code: 'idempotency_conflict' });
         }
-      }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+      }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make), withStandInDatabaseClock),
   );
 
   suite.effect('reads a finished request page by page, each item once and in order, for its own caller only', () =>
-    verifyPagesScenario.pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    verifyPagesScenario.pipe(
+      Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+      withStandInDatabaseClock,
+    ),
   );
 
   suite.effect('finds the status of a request above one page as its parts projected one by one have it', () =>
@@ -324,7 +328,7 @@ it.layer(NodeServices.layer)((suite) => {
           version: (versions?.sum ?? 0) + 1,
         });
       }
-    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make), withStandInDatabaseClock),
   );
 
   suite.effect('admits one job of any size: past 500 items, 32 effects of an item and one insert statement', () =>
@@ -339,6 +343,6 @@ it.layer(NodeServices.layer)((suite) => {
       const answer = Option.getOrThrow(yield* run((store) => store.poll(admitted.jobId)));
       expect(answer.items).toHaveLength(601);
       expect(answer.items[0]?.effects).toHaveLength(8300);
-    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make), withStandInDatabaseClock),
   );
 });

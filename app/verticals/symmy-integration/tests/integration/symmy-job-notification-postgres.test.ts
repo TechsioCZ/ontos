@@ -37,6 +37,7 @@ import { SymmyJobLifecycleStoreError } from '../../src/services/symmy-job-notifi
 import { makeSymmyJobNotificationService } from '../../src/services/symmy-job-notification.service.ts';
 import { symmyJobRetentionStore } from '../../src/services/symmy-job-retention-store.ts';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const FIXTURE_DATABASE_IDENTITY_ENROLLMENT = defineDatabaseIdentityEnrollment([]);
 
@@ -561,6 +562,10 @@ const verifyNativeLifecycleScenario = Effect.gen(function* verifyNativeLifecycle
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer))((suite) => {
   suite.effect(
     'retains callback delivery across restart and purges private payloads without deleting the replay tombstone',
-    () => verifyNativeLifecycleScenario.pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    () =>
+      verifyNativeLifecycleScenario.pipe(
+        Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+        withStandInDatabaseClock,
+      ),
   );
 });

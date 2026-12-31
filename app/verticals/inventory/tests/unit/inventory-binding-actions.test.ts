@@ -29,6 +29,7 @@ import type { CorrectCatalogToStockBindingServices } from '../../src/actions/cor
 import { endCatalogToStockBindingAction } from '../../src/actions/end-catalog-to-stock-binding.action.ts';
 import { establishCatalogToStockBindingAction } from '../../src/actions/establish-catalog-to-stock-binding.action.ts';
 import { buildInventoryOwnerAcceptanceBindingCorrectionLineage } from '../support/inventory-owner-acceptance-binding-correction.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const compositionRevision = 'a'.repeat(64);
 
@@ -378,7 +379,7 @@ describe('Catalog-to-Stock Binding Actions', () => {
               subjectRef: lineage.reservation.ref,
             },
           ]);
-        }),
+        }).pipe(withStandInDatabaseClock),
     );
   }
 });

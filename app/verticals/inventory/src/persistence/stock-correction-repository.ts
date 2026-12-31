@@ -1,4 +1,4 @@
-import { findPostgresFailure } from '@app/core-runtime';
+import { findPostgresFailure, trustedNow } from '@app/core-runtime';
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { and, asc, eq } from 'drizzle-orm';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
@@ -530,7 +530,7 @@ export const stockCorrectionPersistenceForScope = (
         };
       }
 
-      const now = DateTime.toDateUtc(yield* DateTime.now);
+      const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
       const [updatedPosition] = yield* transaction
         .update(inventoryStockPositions)
         .set({ ...evidenceValues(nextPosition.onHand), revision: nextPosition.revision, updatedAt: now })

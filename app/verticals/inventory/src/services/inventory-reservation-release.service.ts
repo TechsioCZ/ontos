@@ -1,3 +1,4 @@
+import { trustedNow } from '@app/core-runtime';
 import type { Effect as EffectType, Option as OptionType } from 'effect';
 import { Context, DateTime, Effect, Layer, Match, Option, Schema } from 'effect';
 
@@ -83,7 +84,8 @@ export interface InventoryReservationReleaseBackend {
 
 const unavailableBackend: InventoryReservationReleaseBackend = {
   release: (request) =>
-    DateTime.now.pipe(
+    trustedNow.pipe(
+      Effect.orDie,
       Effect.map((observedAt) => ({
         _tag: 'INDETERMINATE' as const,
         effectId: request.effectId,
@@ -104,7 +106,8 @@ export const InventoryReservationReleaseBackendUnavailableLive = Layer.succeed(
 
 const unavailableOrderTruth: ReservationReleaseOrderTruthPort = {
   read: () =>
-    DateTime.now.pipe(
+    trustedNow.pipe(
+      Effect.orDie,
       Effect.map((observedAt) => ({
         _tag: 'INDETERMINATE' as const,
         observedAt: DateTime.formatIso(observedAt),
@@ -119,7 +122,8 @@ export const ReservationReleaseOrderTruth = Context.Reference<ReservationRelease
 
 const unavailableProtectionTruth: ReservationReleaseProtectionTruthPort = {
   read: () =>
-    DateTime.now.pipe(
+    trustedNow.pipe(
+      Effect.orDie,
       Effect.map((observedAt) => ({
         _tag: 'INDETERMINATE' as const,
         observedAt: DateTime.formatIso(observedAt),

@@ -112,6 +112,7 @@ import {
   sourceImportCompositionFixture,
   sourceImportGatewayFixture,
 } from '../support/source-import-composition.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 const emptyContext = Context.makeUnsafe<unknown>(new Map());
@@ -797,7 +798,9 @@ const externalBackendStockSetupScenario = Effect.gen(function* externalBackendSt
  * source revision, issued by the selected external backend. The setup and receipt read use a staff token;
  * the import uses the fixture's signed source workload assertion.
  */
-it.layer(Layer.merge(NodeCrypto.layer, NodeServices.layer), { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(Layer.merge(NodeCrypto.layer, NodeServices.layer), standInDatabaseClock), {
+  excludeTestServices: true,
+})((suite) => {
   suite.effect(
     'operator Actions set up one external-backend Stock Position whose source stock import is accepted',
     () => externalBackendStockSetupScenario,

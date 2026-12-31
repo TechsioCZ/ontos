@@ -35,6 +35,7 @@ import {
 } from '../../src/persistence/symmy-job-store.ts';
 import { writeSymmyRetentionPolicy } from '../../src/persistence/symmy-route-settings-store.ts';
 import { stockOperation } from '../../src/persistence/symmy-stock-plan.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 const openDatabase = (connectionString: string) =>
@@ -418,7 +419,7 @@ it.layer(NodeServices.layer)((suite) => {
           ),
         jobs.pipe(Effect.map(({ length }) => length)),
       );
-    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make), withStandInDatabaseClock),
   );
 
   suite.effect('refuses a whole request when a part of it was saved for another body, before any other part is', () =>
@@ -431,7 +432,7 @@ it.layer(NodeServices.layer)((suite) => {
         expect(yield* send(unit).pipe(Effect.flip)).toMatchObject({ code: 'idempotency_conflict' });
       }
       expect(yield* jobs).toHaveLength(1);
-    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make), withStandInDatabaseClock),
   );
 
   suite.effect('never answers a part with a job admitted on its own under the key of that part', () =>
@@ -442,7 +443,7 @@ it.layer(NodeServices.layer)((suite) => {
       yield* send({ admission: { idempotencyKey: occupied.admission.idempotencyKey }, rows: occupied.rows });
       expect(yield* send(occupied).pipe(Effect.flip)).toMatchObject({ code: 'idempotency_conflict' });
       expect(yield* jobs).toHaveLength(1);
-    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make), withStandInDatabaseClock),
   );
 
   suite.effect('lets one of two bodies sent at once under one key win', () =>
@@ -462,7 +463,7 @@ it.layer(NodeServices.layer)((suite) => {
         expect((yield* jobs).length, name).toBe(before + 1);
       }
       return yield* Effect.void;
-    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make), withStandInDatabaseClock),
   );
 
   suite.effect('answers a request sent twice at once with its one job, and admits its other parts beside it', () =>
@@ -487,7 +488,7 @@ it.layer(NodeServices.layer)((suite) => {
       expect([parts.first.inserted, Result.getOrThrow(parts.late).inserted]).toEqual([true, true]);
       expect(yield* jobs).toHaveLength(4);
       return yield* Effect.void;
-    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make), withStandInDatabaseClock),
   );
 
   suite.effect(
@@ -539,10 +540,13 @@ it.layer(NodeServices.layer)((suite) => {
           ['invalid'],
         ]);
         return yield* Effect.void;
-      }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+      }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make), withStandInDatabaseClock),
   );
 
   suite.effect('keeps the key of a stock request to one body, whatever number of admissions the request is', () =>
-    synchronousKeysScenario.pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    synchronousKeysScenario.pipe(
+      Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+      withStandInDatabaseClock,
+    ),
   );
 });

@@ -2,7 +2,7 @@
 // @ontos-action-owner commerce.inventory
 // @ontos-action-slug release-inventory-reservation
 import type { ActionHandlerContext } from '@app/core-runtime';
-import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { DateTime, Effect, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
@@ -63,7 +63,7 @@ export const handleReleaseInventoryReservation = Effect.fn('ReleaseInventoryRese
   const decision = yield* context.services.request(payload, {
     actionInvocationId: sourceActionInvocationId,
     legalEntityId: trustedLegalEntityId,
-    requestedAt: DateTime.formatIso(yield* DateTime.now),
+    requestedAt: DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie)),
     tenantId: context.scope.tenantId,
   });
   yield* context.recordDataAccess({
@@ -129,7 +129,7 @@ export const releaseInventoryReservationAction = defineAction(
           effects: reservationReleaseEffectPersistenceForScope(transaction, scope),
           ledger: makeInventoryEffectLedgerService(
             inventoryEffectLedgerPersistenceForScope(transaction, scope),
-            DateTime.now.pipe(Effect.map(DateTime.formatIso)),
+            trustedNow.pipe(Effect.orDie, Effect.map(DateTime.formatIso)),
           ),
           makeMutationId: crypto
             .uuidV4()

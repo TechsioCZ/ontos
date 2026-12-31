@@ -117,6 +117,7 @@ import { importSourceAssertionOwnerAuthorizationOverlayLive } from '../../src/pe
 import { inventoryRegistration } from '../../vertical.registration.ts';
 import { requireExecutionResult } from '../support/action-execution-result.ts';
 import { sourceImportCompositionFixture } from '../support/source-import-composition.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 const emptyContext = Context.makeUnsafe<unknown>(new Map());
@@ -1199,7 +1200,9 @@ const sourceStockItemProvisioningScenario = Effect.gen(function* sourceStockItem
  * one Position per allowed location; the read finds the Position from the ERP keys; an unknown location is
  * refused. Every call runs under a staff token, not under a registered workload.
  */
-it.layer(Layer.merge(NodeCrypto.layer, NodeServices.layer), { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(Layer.merge(NodeCrypto.layer, NodeServices.layer), standInDatabaseClock), {
+  excludeTestServices: true,
+})((suite) => {
   suite.effect(
     'provisions one ERP item once, adopts it on every repeat, and resolves its Position by ERP keys',
     () => sourceStockItemProvisioningScenario,

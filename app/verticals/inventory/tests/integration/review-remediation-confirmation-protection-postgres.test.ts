@@ -170,6 +170,7 @@ import {
   ReservationConfirmationIssuanceExecution,
 } from '../../src/workers/execute-reservation-confirmation-issuance.worker.ts';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const FIXTURE_DATABASE_IDENTITY_ENROLLMENT = defineDatabaseIdentityEnrollment([]);
 
@@ -1397,7 +1398,9 @@ const recoverOriginalCreateThroughOwnerBoundaryScenario = Effect.gen(
   },
 );
 
-it.layer(Layer.merge(NodeCrypto.layer, NodeServices.layer), { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(Layer.merge(NodeCrypto.layer, NodeServices.layer), standInDatabaseClock), {
+  excludeTestServices: true,
+})((suite) => {
   suite.effect(
     'runs Reservation creation through Action and workers before a governed Confirmation read and Protection execution',
     () =>

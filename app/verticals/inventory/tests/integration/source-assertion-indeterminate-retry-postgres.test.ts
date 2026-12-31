@@ -84,6 +84,7 @@ import {
   importSourceAssertionOwnerAuthorizationOverlay,
   importSourceAssertionOwnerAuthorizationOverlayLive,
 } from '../../src/persistence/import-source-assertion-owner-authorization.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 const emptyContext = Context.makeUnsafe<unknown>(new Map());
@@ -731,7 +732,9 @@ const nativeIndeterminateRetryScenario = Effect.gen(function* nativeIndeterminat
   );
 });
 
-it.layer(Layer.merge(NodeCrypto.layer, NodeServices.layer), { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(Layer.merge(NodeCrypto.layer, NodeServices.layer), standInDatabaseClock), {
+  excludeTestServices: true,
+})((suite) => {
   suite.effect(
     'generated Import preserves committed uncertain Source Assertion through fresh invocation, batch, race and rollback',
     () => nativeIndeterminateRetryScenario,

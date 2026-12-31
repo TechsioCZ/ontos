@@ -26,6 +26,7 @@ import {
 import { createPartyOperation } from '../../src/persistence/symmy-customer-plan.ts';
 import { symmyJobStoreFactory } from '../../src/persistence/symmy-job-store.ts';
 import { writeSymmyRetentionPolicy } from '../../src/persistence/symmy-route-settings-store.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const identities = defineDatabaseIdentityEnrollment([]);
 
@@ -303,7 +304,7 @@ it.layer(NodeServices.layer)((suite) => {
         expect(yield* claimAll).toEqual([{ claims: LARGE_JOB_EFFECTS, mode: 'execute' }]);
         // Not even one block for each claim, where reading the plan is hundreds. Autovacuum may read a few of its own.
         expect((yield* planBlocksRead) - before).toBeLessThan(LARGE_JOB_EFFECTS);
-      }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+      }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make), withStandInDatabaseClock),
     60_000,
   );
 
@@ -349,10 +350,13 @@ it.layer(NodeServices.layer)((suite) => {
       ).pipe(Effect.flip);
       expect(Option.getOrUndefined(findPostgresFailure(refused))?.code).toBe('23514');
       return yield* Effect.void;
-    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make), withStandInDatabaseClock),
   );
 
   suite.effect('reserves the membership orders of 128 customers in the statements of one', () =>
-    membershipStatementsScenario.pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    membershipStatementsScenario.pipe(
+      Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+      withStandInDatabaseClock,
+    ),
   );
 });

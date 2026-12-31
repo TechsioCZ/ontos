@@ -22,6 +22,7 @@ import {
 import type { ReservationShortageImpactService } from '../../src/services/reservation-shortage-impact.service.ts';
 import type { InventoryEffectLedgerService } from '../../src/services/inventory-effect-ledger.service.ts';
 import { makeInMemoryInventoryEffectLedger } from '../support/inventory-effect-ledger.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const legalEntityId = '22222222-2222-4222-8222-222222222222';
@@ -211,7 +212,7 @@ describe('Inventory physical Stock Receipt and Issue', () => {
 
         expect(backendCalls).toBe(1);
         expect(evaluatedChanges).toEqual([effectId, effectId]);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('replays one exact Issue without repeating the backend physical effect', () =>
@@ -250,7 +251,7 @@ describe('Inventory physical Stock Receipt and Issue', () => {
 
       expect(backendCalls).toBe(1);
       expect(Schema.is(AppliedPhysicalStockEffectSchema)(records.get(effectId))).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('replays preserved original evidence without requalifying Current Position or backend', () =>
@@ -278,7 +279,7 @@ describe('Inventory physical Stock Receipt and Issue', () => {
       expect(replay.outcome).toBe('EXACT_REPLAY');
       expect(replay.effect.request).toEqual(first.effect.request);
       expect(currentQualificationReads).toBe(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it('rejects zero Receipt/Issue Quantity at the public schema', () => {
@@ -291,7 +292,7 @@ describe('Inventory physical Stock Receipt and Issue', () => {
       const { persistence } = memoryPersistence();
       expect((yield* requestEffect(persistence)).outcome).toBe('REQUESTED');
       expect((yield* requestEffect(persistence)).outcome).toBe('EXACT_REPLAY');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('preserves the same exact scope and owner evidence for a Receipt request', () =>
@@ -303,7 +304,7 @@ describe('Inventory physical Stock Receipt and Issue', () => {
       expect(result.effect.request.stockItemRef).toEqual(position.scope.stockItemRef);
       expect(result.effect.request.stockLocationRef).toEqual(position.scope.stockLocationRef);
       expect(result.effect.request.backendConfigurationRef.resourceId).toBe(configuration.configurationId);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects reuse of an effect identity for a different Quantity', () =>
@@ -334,7 +335,7 @@ describe('Inventory physical Stock Receipt and Issue', () => {
         ),
       );
       expect(failure.reason).toBe('EFFECT_ID_CONFLICT');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('records unverifiable backend evidence as indeterminate instead of fabricating success', () =>
@@ -366,7 +367,7 @@ describe('Inventory physical Stock Receipt and Issue', () => {
       );
       yield* Effect.exit(executor.execute(workerScope, requested.effect.request));
       expect(Schema.is(IndeterminatePhysicalStockEffectSchema)(records.get(effectId))).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('repairs the ledger from a durable indeterminate effect without repeating the backend', () =>
@@ -397,6 +398,6 @@ describe('Inventory physical Stock Receipt and Issue', () => {
       yield* Effect.exit(executor.execute(workerScope, requested.effect.request));
 
       expect(transitions).toBe(1);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

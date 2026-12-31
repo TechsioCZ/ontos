@@ -26,6 +26,7 @@ import {
   writeSymmyPriceReadSource,
   writeSymmyRetentionPolicy,
 } from '../../src/persistence/symmy-route-settings-store.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const enrollment = defineDatabaseIdentityEnrollment([]);
 const openDatabase = (connectionString: string) =>
@@ -166,6 +167,10 @@ const runtimeRouteDataScenario = Effect.gen(function* runtimeRouteData() {
 it.layer(NodeServices.layer)((suite) => {
   suite.effect(
     'lets a tenant scope write only its own routes and route data, and reads retention and price sources from data',
-    () => runtimeRouteDataScenario.pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    () =>
+      runtimeRouteDataScenario.pipe(
+        Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+        withStandInDatabaseClock,
+      ),
   );
 });

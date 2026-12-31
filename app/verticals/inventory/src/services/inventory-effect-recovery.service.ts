@@ -1,4 +1,5 @@
 /* oxlint-disable effect-native/no-dependency-parameters -- The owner factory binds durable ledger and authority ports once; expires: 2027-03-31. */
+import { trustedNow } from '@app/core-runtime';
 import type { Effect as EffectType, Option as OptionType } from 'effect';
 import { DateTime, Effect, Match, Option, PartitionedSemaphore, Result, Schema } from 'effect';
 
@@ -566,10 +567,20 @@ export const makeInventoryEffectRecoveryService = Effect.fn('InventoryEffectReco
     ) {
       const read = yield* dependencies.records.read(request.effectId).pipe(Effect.result);
       if (Result.isFailure(read)) {
-        return indeterminate(request, DateTime.formatIso(yield* DateTime.now), 'OWNER_UNAVAILABLE', null);
+        return indeterminate(
+          request,
+          DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie)),
+          'OWNER_UNAVAILABLE',
+          null,
+        );
       }
       if (Option.isNone(read.success)) {
-        return indeterminate(request, DateTime.formatIso(yield* DateTime.now), 'TEMPORARY_NOT_FOUND', null);
+        return indeterminate(
+          request,
+          DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie)),
+          'TEMPORARY_NOT_FOUND',
+          null,
+        );
       }
       const original = read.success.value;
       yield* validateOriginal(request, original);

@@ -4,6 +4,7 @@ import { DateTime, Effect, Layer } from 'effect';
 import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
 import type { OutboxRuntime } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import type { OutboxWorkerLegalEntityScope, OutboxWorkerLegalEntityScopeFanout } from '@app/core-runtime/outbox/worker';
 import {
   OutboxWorkerInfrastructureLive,
@@ -69,7 +70,7 @@ const physicalStockEffectsLive = Layer.effect(
           }),
           makeInventoryEffectLedgerService(
             inventoryEffectLedgerPersistenceForWorkerScope(scope),
-            DateTime.now.pipe(Effect.map(DateTime.formatIso)),
+            trustedNow.pipe(Effect.orDie, Effect.map(DateTime.formatIso)),
           ),
         ).execute(scope, request),
     };
@@ -104,7 +105,7 @@ const inventoryReservationCreateExecutionLive = Layer.effect(
           effects: reservationCreateEffectPersistenceForWorkerScope(scope),
           ledger: makeInventoryEffectLedgerService(
             inventoryEffectLedgerPersistenceForWorkerScope(scope),
-            DateTime.now.pipe(Effect.map(DateTime.formatIso)),
+            trustedNow.pipe(Effect.orDie, Effect.map(DateTime.formatIso)),
           ),
         }).execute(scope, request);
       },
@@ -136,7 +137,7 @@ const inventoryReservationReleaseExecutionLive = Layer.effect(
           effects: reservationReleaseEffectPersistenceForWorkerScope(scope),
           ledger: makeInventoryEffectLedgerService(
             inventoryEffectLedgerPersistenceForWorkerScope(scope),
-            DateTime.now.pipe(Effect.map(DateTime.formatIso)),
+            trustedNow.pipe(Effect.orDie, Effect.map(DateTime.formatIso)),
           ),
           orderTruth,
           protectionTruth,
@@ -188,7 +189,7 @@ const commitmentProtectionEstablishmentExecutionLive = Layer.effect(
       ledger: (scope) =>
         makeInventoryEffectLedgerService(
           inventoryEffectLedgerPersistenceForWorkerScope(scope),
-          DateTime.now.pipe(Effect.map(DateTime.formatIso)),
+          trustedNow.pipe(Effect.orDie, Effect.map(DateTime.formatIso)),
         ),
       recoveryAuthority,
     });

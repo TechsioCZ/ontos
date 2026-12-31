@@ -2,7 +2,7 @@
 // @ontos-action-owner commerce.inventory
 // @ontos-action-slug establish-commitment-protection
 import type { ActionHandlerContext } from '@app/core-runtime';
-import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { DateTime, Effect, Match, Schema } from 'effect';
 
 import {
@@ -142,9 +142,9 @@ export const establishCommitmentProtectionAction = defineAction(
         confirmations: reservationConfirmationPersistenceForScope(transaction, scope),
         ledger: makeInventoryEffectLedgerService(
           inventoryEffectLedgerPersistenceForScope(transaction, scope),
-          DateTime.now.pipe(Effect.map(DateTime.formatIso)),
+          trustedNow.pipe(Effect.orDie, Effect.map(DateTime.formatIso)),
         ),
-        now: DateTime.now.pipe(Effect.map(DateTime.formatIso)),
+        now: trustedNow.pipe(Effect.orDie, Effect.map(DateTime.formatIso)),
         protections: commitmentProtectionPersistenceForScope(transaction, scope),
       }),
     ),

@@ -12,6 +12,7 @@ import {
   inventoryStockLocationRevisions,
   inventoryStockLocations,
 } from '../../src/persistence/stock-location-table.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const otherTenantId = '99999999-9999-4999-8999-999999999999';
@@ -160,7 +161,7 @@ describe('Inventory Stock Location persistence', () => {
           expect.objectContaining({ revision: 2, snapshot: retired, stockLocationId: locationId, tenantId }),
         ],
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('returns the observed revision on an optimistic conflict without appending history', () =>
@@ -184,7 +185,7 @@ describe('Inventory Stock Location persistence', () => {
 
       expect(Schema.is(StockLocationPersistenceRejected)(failure)).toBe(true);
       expect(failure).toMatchObject({ actualRevision: 2, reason: 'REVISION_CONFLICT' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects a foreign-Tenant identity before touching the scoped transaction', () =>

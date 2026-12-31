@@ -1,3 +1,4 @@
+import { trustedNow } from '@app/core-runtime';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import type { RecordOpeningCountPayload } from '../../shared/actions/record-opening-count.ts';
 import {
@@ -149,7 +150,7 @@ export const recordOpeningCount = Effect.fn('Inventory.recordOpeningCount')(func
   if (!isInitial(position)) {
     return yield* conflict('POSITION_REVISION_CONFLICT');
   }
-  const now = yield* DateTime.now;
+  const now = yield* trustedNow.pipe(Effect.orDie);
   if (!isCurrentObservation(payload.observedAt, authorityConfiguration.selectedAt, now)) {
     return yield* reject('SOURCE_ASSERTION_NOT_CURRENT');
   }

@@ -9,6 +9,7 @@ import {
   inventoryStockCorrectionSourceEvidenceCoverage,
   inventoryStockCorrectionSourceEvidenceCurrent,
 } from '../../src/persistence/stock-correction-source-evidence-table.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const evidenceId = '22222222-2222-4222-8222-222222222222';
@@ -135,7 +136,7 @@ describe('Stock Correction source evidence persistence', () => {
         inventoryStockCorrectionSourceEvidenceCoverage,
         inventoryStockCorrectionSourceEvidenceCurrent,
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('resolves current evidence from only its opaque ID and rebuilds coverage from relational rows', () =>

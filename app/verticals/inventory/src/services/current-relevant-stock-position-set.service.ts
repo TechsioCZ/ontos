@@ -3,6 +3,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
 
 import type { OperationalScope } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import type {
   PricingPurchaseContextVerificationRequest,
   PricingPurchaseContextVerificationResponse,
@@ -28,6 +29,16 @@ import type { RelevantStockPositionSetObservation } from '../persistence/current
  * credential and call Commerce's published governed verification API, never trust payload proof.
  * The exact Commerce mode fails closed without a configured issuer; the broader candidate mode needs no Commerce inference.
  */
+const positionSetUnavailable = (cause: unknown) => {
+  const failure = new RelevantStockPositionSetUnavailable({
+    code: 'relevant_stock_position_set_unavailable',
+    reason: 'Inventory Position-set observation is unavailable',
+    retryable: true,
+  });
+  Object.defineProperty(failure, 'cause', { value: cause });
+  return failure;
+};
+
 export class PositionSetCommerceVerifier extends Context.Service<
   PositionSetCommerceVerifier,
   {
@@ -115,99 +126,88 @@ const nextSharingBoundary = (
  * sharing narrows it. One atomic owner snapshot plus revision/history and effective membership
  * fingerprint is revalidated at each use. Old proof alone never establishes Currentness.
  */
-export const evaluateRelevantStockPositionSet = Effect.fn('PositionSet.evaluate')(
-  function* evaluate(
-    input: RelevantStockPositionSetRequest,
-    observation: RelevantStockPositionSetObservation,
-    scope: OperationalScope,
-  ) {
-    const { observedAt: statementTime, ...materialObservation } = observation;
-    if (statementTime === undefined) {
-      return unproven('OWNER_SCOPE_UNVERIFIABLE');
-    }
-    const observedAt = DateTime.makeUnsafe(statementTime);
-    const requested = input.scope;
-    if (!ownerScopeProven(requested, observation, scope)) {
-      return unproven('OWNER_SCOPE_UNVERIFIABLE');
-    }
-    const commerce =
-      input.mode === 'EXACT_COMMERCE_SCOPE' ? input.commerceVerificationRequest?.purchasingContext : undefined;
-    const now = DateTime.toEpochMillis(observedAt);
-    const sharing = relevantSharingRows(observation, requested, scope, commerce);
-    const applicable = sharing.filter(
-      (row) =>
-        row.lifecycleState === 'CURRENT' &&
-        row.effectiveFrom.getTime() <= now &&
-        (row.effectiveTo === null || row.effectiveTo.getTime() > now),
-    );
-    const positions = observation.positions.filter(
-      (row) =>
-        row.lifecycleState === 'CURRENT' &&
-        row.stockItemId === requested.stockItemRef.resourceId &&
-        row.stockUnitResourceId === requested.unitRef.resourceId &&
-        row.customerConfigurationId === requested.customerConfigurationId &&
-        row.ownerConfigurationId === requested.ownerConfigurationRef.resourceId &&
-        observation.locations.some(
-          (location) => location.stockLocationId === row.stockLocationId && location.lifecycleState === 'ACTIVE',
-        ) &&
-        (commerce === undefined || applicable.some((relation) => relation.stockPositionId === row.stockPositionId)),
-    );
-    const predicateRef = `inventory-position-set:v1:${yield* fingerprint({ commerce, scope: requested, storefront: scope.trustedStorefrontId ?? null })}`;
-    const ownerRevision = `inventory-position-set:v1:${yield* fingerprint({ applicableSharingIds: applicable.map((row) => row.eligibilityId), observation: materialObservation, positionIds: positions.map((row) => row.stockPositionId) })}`;
-    const declaredScopeRef = `inventory-item-unit-backend-current-positions:v1:${yield* fingerprint(requested)}`;
-    const proofScope =
+export const evaluateRelevantStockPositionSet = Effect.fn('PositionSet.evaluate')(function* evaluate(
+  input: RelevantStockPositionSetRequest,
+  observation: RelevantStockPositionSetObservation,
+  scope: OperationalScope,
+) {
+  const { observedAt: statementTime, ...materialObservation } = observation;
+  if (statementTime === undefined) {
+    return unproven('OWNER_SCOPE_UNVERIFIABLE');
+  }
+  const observedAt = DateTime.makeUnsafe(statementTime);
+  const requested = input.scope;
+  if (!ownerScopeProven(requested, observation, scope)) {
+    return unproven('OWNER_SCOPE_UNVERIFIABLE');
+  }
+  const commerce =
+    input.mode === 'EXACT_COMMERCE_SCOPE' ? input.commerceVerificationRequest?.purchasingContext : undefined;
+  const now = DateTime.toEpochMillis(observedAt);
+  const sharing = relevantSharingRows(observation, requested, scope, commerce);
+  const applicable = sharing.filter(
+    (row) =>
+      row.lifecycleState === 'CURRENT' &&
+      row.effectiveFrom.getTime() <= now &&
+      (row.effectiveTo === null || row.effectiveTo.getTime() > now),
+  );
+  const positions = observation.positions.filter(
+    (row) =>
+      row.lifecycleState === 'CURRENT' &&
+      row.stockItemId === requested.stockItemRef.resourceId &&
+      row.stockUnitResourceId === requested.unitRef.resourceId &&
+      row.customerConfigurationId === requested.customerConfigurationId &&
+      row.ownerConfigurationId === requested.ownerConfigurationRef.resourceId &&
+      observation.locations.some(
+        (location) => location.stockLocationId === row.stockLocationId && location.lifecycleState === 'ACTIVE',
+      ) &&
+      (commerce === undefined || applicable.some((relation) => relation.stockPositionId === row.stockPositionId)),
+  );
+  const predicateRef = `inventory-position-set:v1:${yield* fingerprint({ commerce, scope: requested, storefront: scope.trustedStorefrontId ?? null })}`;
+  const ownerRevision = `inventory-position-set:v1:${yield* fingerprint({ applicableSharingIds: applicable.map((row) => row.eligibilityId), observation: materialObservation, positionIds: positions.map((row) => row.stockPositionId) })}`;
+  const declaredScopeRef = `inventory-item-unit-backend-current-positions:v1:${yield* fingerprint(requested)}`;
+  const proofScope =
+    commerce === undefined
+      ? { declaredScopeRef, kind: 'SAFELY_BROADER_SCOPE', predicateRef }
+      : { kind: 'EXACT_PREDICATE', predicateRef };
+  const previous = input.previousCompleteness;
+  let previousProof = 'NOT_REQUESTED';
+  if (previous !== undefined) {
+    const sameScope =
       commerce === undefined
-        ? { declaredScopeRef, kind: 'SAFELY_BROADER_SCOPE', predicateRef }
-        : { kind: 'EXACT_PREDICATE', predicateRef };
-    const previous = input.previousCompleteness;
-    let previousProof = 'NOT_REQUESTED';
-    if (previous !== undefined) {
-      const sameScope =
-        commerce === undefined
-          ? previous.scope.kind === 'SAFELY_BROADER_SCOPE' && previous.scope.declaredScopeRef === declaredScopeRef
-          : previous.scope.kind === 'EXACT_PREDICATE';
-      const usableTime =
-        DateTime.toEpochMillis(previous.observedAt) <= now &&
-        (previous.nextApplicabilityBoundary === undefined ||
-          DateTime.toEpochMillis(previous.nextApplicabilityBoundary) > now);
-      previousProof =
-        sameScope &&
-        previous.scope.predicateRef === predicateRef &&
-        previous.ownerRevision === ownerRevision &&
-        usableTime
-          ? 'CURRENT'
-          : 'INVALIDATED';
-    }
-    const completenessBase = { observedAt: DateTime.formatIso(observedAt), ownerRevision, scope: proofScope };
-    const next = nextSharingBoundary(sharing, now);
-    const completeness =
-      next === undefined
-        ? completenessBase
-        : { ...completenessBase, nextApplicabilityBoundary: DateTime.formatIso(DateTime.makeUnsafe(next)) };
-    return yield* Schema.decodeUnknownEffect(RelevantStockPositionSetResponseSchema)({
-      completeness,
-      outcome: 'COMPLETE',
-      positionRefs: positions.map((row) => ({
-        moduleId: 'commerce.inventory',
-        resourceId: row.stockPositionId,
-        resourceType: 'commerce.inventory.stock-position',
-        tenantId: scope.tenantId,
-      })),
-      previousProof,
-      sharingEligibility: commerce === undefined ? 'NOT_EVALUATED' : 'OWNER_VERIFIED',
-      verificationRule: 'OWNER_REVALIDATION_REQUIRED_AT_EACH_USE',
-    });
-  },
-  Effect.mapError((cause) => {
-    const failure = new RelevantStockPositionSetUnavailable({
-      code: 'relevant_stock_position_set_unavailable',
-      reason: 'Inventory Position-set observation is unavailable',
-      retryable: true,
-    });
-    Object.defineProperty(failure, 'cause', { value: cause });
-    return failure;
-  }),
-);
+        ? previous.scope.kind === 'SAFELY_BROADER_SCOPE' && previous.scope.declaredScopeRef === declaredScopeRef
+        : previous.scope.kind === 'EXACT_PREDICATE';
+    const usableTime =
+      DateTime.toEpochMillis(previous.observedAt) <= now &&
+      (previous.nextApplicabilityBoundary === undefined ||
+        DateTime.toEpochMillis(previous.nextApplicabilityBoundary) > now);
+    previousProof =
+      sameScope &&
+      previous.scope.predicateRef === predicateRef &&
+      previous.ownerRevision === ownerRevision &&
+      usableTime
+        ? 'CURRENT'
+        : 'INVALIDATED';
+  }
+  const completenessBase = { observedAt: DateTime.formatIso(observedAt), ownerRevision, scope: proofScope };
+  const next = nextSharingBoundary(sharing, now);
+  const completeness =
+    next === undefined
+      ? completenessBase
+      : { ...completenessBase, nextApplicabilityBoundary: DateTime.formatIso(DateTime.makeUnsafe(next)) };
+  return yield* Schema.decodeUnknownEffect(RelevantStockPositionSetResponseSchema)({
+    completeness,
+    outcome: 'COMPLETE',
+    positionRefs: positions.map((row) => ({
+      moduleId: 'commerce.inventory',
+      resourceId: row.stockPositionId,
+      resourceType: 'commerce.inventory.stock-position',
+      tenantId: scope.tenantId,
+    })),
+    previousProof,
+    sharingEligibility: commerce === undefined ? 'NOT_EVALUATED' : 'OWNER_VERIFIED',
+    verificationRule: 'OWNER_REVALIDATION_REQUIRED_AT_EACH_USE',
+  });
+}, Effect.mapError(positionSetUnavailable));
 
 type RelevantStockPositionSetResult = Effect.Success<ReturnType<typeof evaluateRelevantStockPositionSet>>;
 
@@ -255,7 +255,7 @@ export const prepareRelevantStockPositionSet = Effect.fn('CurrentRelevantStockPo
       result: unproven('COMMERCE_CONTEXT_UNVERIFIABLE'),
     } satisfies RelevantStockPositionSetPrepared;
   }
-  const observedAt = yield* DateTime.now;
+  const observedAt = yield* trustedNow.pipe(Effect.mapError(positionSetUnavailable));
   const ownerRequest = { ...request, operationTime: DateTime.formatIso(observedAt) };
   const response = yield* verifier.value.verify(ownerRequest, scope);
   if (

@@ -34,6 +34,7 @@ import { symmyJobExecutionStore } from '../../src/persistence/symmy-job-executio
 import { symmyJobStoreFactory } from '../../src/persistence/symmy-job-store.ts';
 import { symmyJobRetentionStore } from '../../src/services/symmy-job-retention-store.ts';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const FIXTURE_DATABASE_IDENTITY_ENROLLMENT = defineDatabaseIdentityEnrollment([]);
 
@@ -508,17 +509,25 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.la
           expect(JSON.stringify(rows)).toContain('ERASED.');
           expect(JSON.stringify(rows)).not.toContain('internal-record');
         }
-      }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+      }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make), withStandInDatabaseClock),
     );
   }
 
   suite.effect(
     'erases an admitted job that pins no owner effect, and blocks one whose plan pins effects it never wrote',
-    () => zeroEffectJobScenario.pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    () =>
+      zeroEffectJobScenario.pipe(
+        Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+        withStandInDatabaseClock,
+      ),
   );
 
   suite.effect(
     'binds the immutable target scope and explicit verified Privacy governance scope before consulting Privacy',
-    () => scopeBoundaryScenario.pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    () =>
+      scopeBoundaryScenario.pipe(
+        Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+        withStandInDatabaseClock,
+      ),
   );
 });

@@ -6,7 +6,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
 
 import type { ActionCollectorError, ActionHandlerContext, ActionRegistration } from '@app/core-runtime';
-import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import type { Effect as EffectType } from 'effect';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
@@ -283,7 +283,10 @@ export const recoverInventoryEffectAction: ActionRegistration<
       Effect.flatMap(({ authority, obligations }) =>
         makeInventoryEffectRecoveryService({
           authority,
-          ledger: makeInventoryEffectLedgerService(records, DateTime.now.pipe(Effect.map(DateTime.formatIso))),
+          ledger: makeInventoryEffectLedgerService(
+            records,
+            trustedNow.pipe(Effect.orDie, Effect.map(DateTime.formatIso)),
+          ),
           owners: makeInventoryEffectRecoveryOwnerPersistence({
             creates: reservationCreateEffectPersistenceForScope(transaction, scope),
             obligations,

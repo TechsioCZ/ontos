@@ -16,6 +16,7 @@ import {
   prepareRelevantStockPositionSet,
 } from '../../src/services/current-relevant-stock-position-set.service.ts';
 import { scope, request, observation, position, sharing } from '../support/current-relevant-stock-position-set.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /** The admitted read's owner steps: Commerce verification, the observation, then completeness evaluation. */
 const readPositionSet = (dependencies: {
@@ -314,7 +315,7 @@ describe('Inventory owner Position-set completeness', () => {
           expect(DateTime.toEpochMillis(result.completeness.observedAt)).toBe(observation.observedAt.getTime());
         }
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   it.effect('does not observe owner data without a server Commerce verifier', () =>
     Effect.gen(function* positionSetScenario9() {

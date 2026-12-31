@@ -12,6 +12,7 @@ import { admitSymmySyncAction } from '../../src/actions/admit-symmy-sync.action.
 import { symmyImportsServices } from '../../src/api/symmy-imports.read.ts';
 import { symmyJobStoreFactory } from '../../src/persistence/symmy-job-store.ts';
 import { stockOperation } from '../../src/persistence/symmy-stock-plan.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const id = (suffix: number) => `00000000-0000-4000-8000-${String(suffix).padStart(12, '0')}`;
 const tenantId = id(1);
@@ -338,7 +339,7 @@ describe('database work of the Symmy job store', () => {
         });
         expect(effect).not.toHaveProperty('originalInvocationId');
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('still recovers the original invocation of every effect on a replay', () =>
@@ -360,7 +361,7 @@ describe('database work of the Symmy job store', () => {
         expect(effect).toMatchObject({ originalInvocationId: id(3000), originalInvocationStatus: 'succeeded' });
       }
       return yield* Effect.void;
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -398,7 +399,7 @@ describe('database work of the Symmy job store', () => {
           plan.items.map(({ effects }) => effects.length),
         );
         return yield* Effect.void;
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('refuses an unresolved row it was not told of, and an admission without a resolved row', () =>
@@ -414,7 +415,7 @@ describe('database work of the Symmy job store', () => {
       for (const unresolvedRows of [[], [0, 0], [batchSize], [-1], rows]) {
         expect(isPayload({ ...input, unresolvedRows })).toBe(false);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('saves nothing when the receiver is not enrolled', () =>
@@ -423,7 +424,7 @@ describe('database work of the Symmy job store', () => {
       const failure = yield* database.run((store) => store.admitSync(input, admissionId)).pipe(Effect.flip);
       expect(failure).toMatchObject({ code: 'route_denied', refusal: 'request_outside_route' });
       expect(database.count('admission-insert')).toBe(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('accepts an already linked attempt only for the same admission', () =>
@@ -434,7 +435,7 @@ describe('database work of the Symmy job store', () => {
       const other = makeStore({ attemptLinkedTo: id(21) });
       const failure = yield* other.run((store) => store.admitSync(input, admissionId)).pipe(Effect.flip);
       expect(failure).toMatchObject({ code: 'unavailable' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('prepares no intake for a request key that already names a job', () =>

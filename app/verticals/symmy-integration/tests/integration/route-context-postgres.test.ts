@@ -17,6 +17,7 @@ import { encodeSymmySourceSelector } from '../../shared/domain/symmy-source-sele
 import { symmyImportJobs, symmyIntegrationRelations, symmyJobEffects, symmyJobRoutes } from '../../src/db/schema.ts';
 import { symmyJobStoreFactory } from '../../src/persistence/symmy-job-store.ts';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const FIXTURE_DATABASE_IDENTITY_ENROLLMENT = defineDatabaseIdentityEnrollment([]);
 
@@ -313,7 +314,11 @@ const qualifiedSelectorsScenario = Effect.gen(function* qualifiedSelectors() {
 it.layer(NodeServices.layer)((suite) => {
   suite.effect(
     'looks up qualified sources with UTF-16 hash parity and recovers only exact jobs after selector replacement',
-    () => qualifiedSelectorsScenario.pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    () =>
+      qualifiedSelectorsScenario.pipe(
+        Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+        withStandInDatabaseClock,
+      ),
     30_000,
   );
 });

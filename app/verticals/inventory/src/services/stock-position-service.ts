@@ -1,3 +1,4 @@
+import { trustedNow } from '@app/core-runtime';
 import type { Effect as EffectType } from 'effect';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -121,7 +122,7 @@ const assertSelectedOwner = (
 export const newStockPosition = Effect.fn('StockPositionService.newPosition')(function* newPosition(
   input: CreateStockPositionInput,
 ) {
-  const createdAt = DateTime.formatIso(yield* DateTime.now);
+  const createdAt = DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie));
   const crypto = yield* SecureRandom.SecureRandom;
   const positionId = yield* crypto.uuidV4();
   return yield* Schema.decodeEffect(StockPositionSchema)({

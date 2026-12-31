@@ -22,6 +22,7 @@ import {
 import { projectSymmyRequest, symmyJobExecutionStore } from '../../src/persistence/symmy-job-execution-store.ts';
 import { symmyJobStoreFactory } from '../../src/persistence/symmy-job-store.ts';
 import { symmyJobNotificationStore } from '../../src/services/symmy-job-notification-store.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const lifecyclePolicy = { notificationRequested: true, policyId: 'internal-callback', revision: 'v1' };
 const requestKey = 'internal-callback-key';
@@ -197,6 +198,6 @@ it.layer(NodeServices.layer)((suite) => {
         .where(eq(symmyJobNotifications.jobId, handle));
       expect(yield* requestOf(last)).toEqual({ state: 'NOTIFIED' });
       expect(yield* claim(handle)).toMatchObject({ mode: 'DELIVERED' });
-    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make), withStandInDatabaseClock),
   );
 });

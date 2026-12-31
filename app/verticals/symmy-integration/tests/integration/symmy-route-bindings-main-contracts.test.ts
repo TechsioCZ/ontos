@@ -23,6 +23,7 @@ import type {
   SymmyRouteAdmissionRead,
   SymmyRouteInventoryOperation,
 } from '../../src/ops/symmy-route-enrollment.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const appRoot = new URL('../../../../', import.meta.url).pathname;
 const decodeContracts = Schema.decodeUnknownEffect(
@@ -445,7 +446,7 @@ const enrollmentOnMain = Effect.gen(function* enrolledOnMain() {
 it.layer(NodeServices.layer)((suite) => {
   suite.effect(
     "enrolls the customers route for a PERSON and an ORGANIZATION with contacts, addresses and the company ICO, and the membership route, on main's contracts, and the customer groups route with its definition read, and the customers read with its export",
-    () => enrollmentOnMain,
+    () => enrollmentOnMain.pipe(withStandInDatabaseClock),
     60_000,
   );
 
@@ -475,7 +476,7 @@ it.layer(NodeServices.layer)((suite) => {
         expect(scopeDrift([{ ...first, read: { ...first.read, schemaVersion: '0' } }], published)).toEqual([
           `${first.routeKey} ${first.kind} read ${first.read.moduleId} ${first.read.entrypointKey}@0 is published by no Read of ${first.read.moduleId}`,
         ]);
-      }),
+      }).pipe(withStandInDatabaseClock),
     60_000,
   );
 });

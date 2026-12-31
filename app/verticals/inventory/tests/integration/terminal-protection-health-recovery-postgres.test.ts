@@ -119,6 +119,7 @@ import {
   buildInventoryOwnerAcceptanceBindingCorrectionLineage,
   inventoryOwnerAcceptanceBindingCorrectionFixture,
 } from '../support/inventory-owner-acceptance-binding-correction.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const nativeServices = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -681,7 +682,9 @@ const makeScenario = Effect.fn('TerminalProtectionHealth.makeScenario')(function
   };
 });
 
-it.layer(Layer.merge(nativeServices, UnrecordedStaffWritersLive), { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(Layer.merge(nativeServices, UnrecordedStaffWritersLive), standInDatabaseClock), {
+  excludeTestServices: true,
+})((suite) => {
   suite.effect(
     'governed terminal Recovery preserves historical success after real Binding Correction and later health revisions',
     () =>

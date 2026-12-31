@@ -1,3 +1,4 @@
+import { trustedNow } from '@app/core-runtime';
 import { Context, DateTime, Effect, Layer, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
@@ -56,7 +57,7 @@ export const stockItemRegistration = (
   return (input) =>
     Effect.all(
       {
-        createdAt: DateTime.now.pipe(Effect.map(DateTime.formatIso)),
+        createdAt: trustedNow.pipe(Effect.orDie, Effect.map(DateTime.formatIso)),
         stockItemId: nextStockItemId,
       },
       { concurrency: 2 },
@@ -147,7 +148,8 @@ const makeStockItemService = Effect.gen(function* makeStockItemService() {
             onSome: (item) =>
               item.lifecycle === 'RETIRED'
                 ? Effect.succeed(item)
-                : DateTime.now.pipe(
+                : trustedNow.pipe(
+                    Effect.orDie,
                     Effect.map(DateTime.formatIso),
                     Effect.flatMap((retiredAt: StockItemInstant) => repository.retire(item, retiredAt)),
                   ),

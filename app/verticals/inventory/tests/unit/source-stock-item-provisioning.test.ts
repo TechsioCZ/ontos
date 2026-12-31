@@ -69,6 +69,7 @@ import type {
   SourceProvisioningPolicyPorts,
   SourceStockItemProvisioningPorts,
 } from '../../src/services/source-provisioning.service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const configurationId = '22222222-2222-4222-8222-222222222222';
@@ -481,7 +482,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('Inventory source stoc
       expect(state.correlations.filter(({ externalKey }) => externalKey.identifierKind === 'ITEM')).toEqual(
         correlations,
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it('requires canonical policy references at provisioning and receipt recovery boundaries', () => {
@@ -663,7 +664,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('Inventory source stoc
       expect(state.receipts[0]?.input).toEqual(reversedLocationInput());
       expect(state.receipts).toHaveLength(1);
       expect(state.receipts[0]?.provisioning.stockItem.disposition).toBe('ESTABLISHED');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it('does not admit a bare policy reference', () => {
@@ -709,7 +710,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('Inventory source stoc
       const first = yield* state.provision('1', reordered);
       expect(yield* state.provision('1', reordered)).toEqual(first);
       expect(state.receipts).toHaveLength(1);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('does not recreate a revoked LOCATION correlation or provision through a different backend', () =>
@@ -726,7 +727,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('Inventory source stoc
       assert(isProvisioningRejected(rejected));
       expect(rejected.reason).toBe('BACKEND_CONFLICT');
       expect(wrongOwner.stockItems.size).toBe(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect(
@@ -763,7 +764,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('Inventory source stoc
         }
         expect(state.receipts).toHaveLength(1);
         expect(state.receipts[0]?.provisioning).toEqual(result);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('changes nothing on a repeat and returns the same refs, every part adopted', () =>
@@ -783,7 +784,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('Inventory source stoc
         invocation('1'),
         invocation('2'),
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('provisions an enrolled metre item and all its positions in metres, not pieces', () =>
@@ -810,7 +811,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('Inventory source stoc
 
       expect(result.stockItem).toEqual({ disposition: 'ADOPTED', ref: manual.stockItemRef });
       expect(result.positions.every(({ disposition }) => disposition === 'ESTABLISHED')).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('refuses a Stock Item of the meaning in another Unit', () =>
@@ -824,7 +825,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('Inventory source stoc
       expect(failure.reason).toBe('STOCK_UNIT_CONFLICT');
       expect(failure.conflictRef).toEqual(manual.stockItemRef);
       expect(state.positions.size).toBe(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('refuses a meaning id registered with another selection kind', () =>
@@ -838,7 +839,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('Inventory source stoc
 
       assert(isProvisioningRejected(failure));
       expect(failure.reason).toBe('EXACT_SELECTION_MEANING_CONFLICT');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('refuses an ERP item key that already correlates to another Stock Item', () =>
@@ -859,7 +860,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('Inventory source stoc
       assert(isProvisioningRejected(failure));
       expect(failure.reason).toBe('ITEM_CORRELATION_CONFLICT');
       expect(failure.conflictRef).toEqual(first.itemCorrelation.ref);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('refuses a meaning already bound to another Catalog selection', () =>
@@ -873,7 +874,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('Inventory source stoc
       assert(isProvisioningRejected(failure));
       expect(failure.reason).toBe('BINDING_CONFLICT');
       expect(failure.conflictRef).toEqual(first.binding.ref);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('refuses an unknown provisioning policy before touching any owner record', () =>
@@ -901,7 +902,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('Inventory source prov
       const correlation = state.correlations.find(({ externalKey }) => externalKey.externalValue === locationKey);
       assert(correlation !== undefined);
       expect(correlation.ownerEvidenceRef.length).toBeLessThanOrEqual(300);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('defines the policy once, correlates each location key, and replays identical content exactly', () =>
@@ -933,7 +934,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('Inventory source prov
       assert(isPolicyRejected(changed));
       expect(changed.reason).toBe('POLICY_ALREADY_DEFINED');
       expect(changed.conflictRef).toEqual(defined.policy.policyRef);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('refuses a backend that is not an external business system', () =>
@@ -943,7 +944,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('Inventory source prov
       const failure = yield* Effect.flip(state.define([warehouseLocation]));
       assert(isPolicyRejected(failure));
       expect(failure.reason).toBe('OWNER_CONFIGURATION_NOT_EXTERNAL');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('refuses an unknown Stock Location and a location key that names another Stock Location', () =>
@@ -965,7 +966,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('Inventory source prov
       );
       assert(isPolicyRejected(moved));
       expect(moved.reason).toBe('LOCATION_CORRELATION_CONFLICT');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -1107,13 +1108,14 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })(
   'Inventory source Stock Position resolution and provisioning receipt',
   (suite) => {
     it.layer(NodeCrypto.layer)((timed) => {
-      timed.effect(
-        'never combines LOCATION and ITEM authority from opposite sides of an effective boundary',
-        () => singleResolutionInstantScenario,
+      timed.effect('never combines LOCATION and ITEM authority from opposite sides of an effective boundary', () =>
+        singleResolutionInstantScenario.pipe(withStandInDatabaseClock),
       );
     });
 
-    suite.effect('resolves the exact provisioned Position and names every miss', () => resolvesScenario);
+    suite.effect('resolves the exact provisioned Position and names every miss', () =>
+      resolvesScenario.pipe(withStandInDatabaseClock),
+    );
 
     suite.effect('answers a receipt only for the exact original input', () =>
       Effect.gen(function* recovers() {
@@ -1143,7 +1145,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })(
         );
         assert(isIndeterminate(other.result));
         expect(other.result.retryCommand).toBe(true);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
 
     it('admits the provisioning workload without requiring staff, and keeps Inventory tenant-scoped', () => {

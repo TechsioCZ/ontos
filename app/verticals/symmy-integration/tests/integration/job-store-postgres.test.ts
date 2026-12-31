@@ -26,6 +26,7 @@ import {
 } from '../../src/db/schema.ts';
 import { SymmyJobStoreError, symmyJobStoreFactory } from '../../src/persistence/symmy-job-store.ts';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const FIXTURE_DATABASE_IDENTITY_ENROLLMENT = defineDatabaseIdentityEnrollment([]);
 
@@ -266,7 +267,7 @@ it.layer(NodeServices.layer)((suite) => {
           Effect.scoped,
         );
         expect(unscoped).toEqual([]);
-      }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+      }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make), withStandInDatabaseClock),
   );
 
   suite.effect('binds deferred organization names to the exact Party assertion pinned for public customers', () =>
@@ -401,6 +402,6 @@ it.layer(NodeServices.layer)((suite) => {
         expect(rejected).toMatchObject({ code: 'route_denied' });
       }
       return yield* Effect.void;
-    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make), withStandInDatabaseClock),
   );
 });

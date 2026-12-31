@@ -7,6 +7,7 @@ import {
   readVerifiedGatewayCompositionRevision,
   readVerifiedGatewayScopeAssertion,
   requireModuleOperation,
+  trustedNow,
 } from '@app/core-runtime';
 import type { ActionServicePreparationContext } from '@app/core-runtime';
 import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtime';
@@ -159,7 +160,7 @@ export const preparedStockSharingCommerceValidator = (
     const { actionInvocationId, at, catalog, registry } = observation;
     const { resourceId, tenantId } = selection.subject.sellingLegalEntityRef;
     const instant = DateTime.formatIso(at);
-    const now = yield* DateTime.now;
+    const now = yield* trustedNow.pipe(Effect.mapError(sharingUnavailable));
     const age = DateTime.toEpochMillis(now) - DateTime.toEpochMillis(at);
     const completeness = catalog.completenessEvidence;
     if (
@@ -251,7 +252,8 @@ export const observeStockSharingCommerceScope = Effect.fn('StockSharingCommerceS
       },
       { baseUrl: new URL(market.apiBaseUrl), compositionRevision },
     ).pipe(Effect.mapError(sharingUnavailable));
-    const at = yield* DateTime.now;
+    // Market refuses to observe an instant its own database has not reached.
+    const at = yield* trustedNow.pipe(Effect.mapError(sharingUnavailable));
     const catalog = yield* client.currentMarketCatalog
       .execute({ payload: { at } })
       .pipe(Effect.mapError(sharingUnavailable));

@@ -69,6 +69,7 @@ import { buildSymmyStockPlan, stockOperation } from '../../src/persistence/symmy
 import { encodeSymmyGtinCandidate } from '../../shared/domain/symmy-gtin-candidate.ts';
 import { SymmyCatalogPricingInventoryReceiptSchema } from '../../shared/domain/symmy-catalog-pricing-inventory-intents.ts';
 import { AdmitSymmyJobPayloadSchema, AdmitSymmyJobResultSchema } from '../../shared/domain/symmy-job-admission.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const FIXTURE_DATABASE_IDENTITY_ENROLLMENT = defineDatabaseIdentityEnrollment([]);
 
@@ -255,7 +256,9 @@ const withScopedStores = <A, E>(
     }),
   );
 
-it.layer(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer), { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer), standInDatabaseClock), {
+  excludeTestServices: true,
+})((suite) => {
   suite.effect('persists only the exact admitted GTIN on its declared settled Product and Variant receipts', () =>
     Effect.gen(function* nativeGtinResolution() {
       const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
@@ -858,7 +861,9 @@ const makeResolutionFixture = (correlationId: string) =>
     return { admin, admit, lifecyclePolicy, routeId, runtime, scope, scoped, tenantId };
   });
 
-it.layer(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer), { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer), standInDatabaseClock), {
+  excludeTestServices: true,
+})((suite) => {
   suite.effect('pins only the exact source-company name transition on its acknowledged Party dependency', () =>
     Effect.gen(function* nativeOrganizationNameResolution() {
       const { admin, admit, lifecyclePolicy, routeId, runtime, scope, scoped, tenantId } =
@@ -2111,7 +2116,12 @@ const deliverProvision = (
     );
   });
 
-const provisionServices = Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, FetchHttpClient.layer);
+const provisionServices = Layer.mergeAll(
+  NodeCrypto.layer,
+  NodeServices.layer,
+  FetchHttpClient.layer,
+  standInDatabaseClock,
+);
 it.layer(provisionServices, { excludeTestServices: true })((suite) => {
   for (const scenario of ['legacy', 'pieces', 'metre', 'unenrolled', 'resume']) {
     suite.effect(`pins only admitted Inventory units and resumes the exact target: ${scenario}`, () =>
@@ -2377,7 +2387,7 @@ it.layer(provisionServices, { excludeTestServices: true })((suite) => {
   }
 });
 
-it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeServices.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'prioritizes retained stock keys on configured routes while preserving conflict, retention and caller scope',
     () =>
@@ -2580,7 +2590,9 @@ it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
   );
 });
 
-it.layer(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer), { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer), standInDatabaseClock), {
+  excludeTestServices: true,
+})((suite) => {
   suite.effect(
     'recovers seeded committed stock history from an inactive legacy stockScope route without executing new work',
     () =>

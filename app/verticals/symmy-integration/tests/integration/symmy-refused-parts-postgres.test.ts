@@ -19,6 +19,7 @@ import { symmyImportJobs, symmyIntegrationRelations, symmyJobEffects, symmyJobRo
 import { symmyJobExecutionStore } from '../../src/persistence/symmy-job-execution-store.ts';
 import { SymmyRouteContextRequestSchema } from '../../shared/apis/symmy-route-context.ts';
 import { symmyJobStoreFactory } from '../../src/persistence/symmy-job-store.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const openDatabase = (connectionString: string) =>
   PgClient.makeClient({ url: Redacted.make(connectionString) }).pipe(
@@ -191,7 +192,7 @@ it.layer(NodeServices.layer)((suite) => {
       expect(text).toContain('privacy_use_refused');
       expect(text).not.toContain('private-1');
       expect(text).not.toContain('Nováková');
-    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make), withStandInDatabaseClock),
   );
 
   suite.effect('keeps a request whose first part is refused under one handle that answers for every part', () =>
@@ -210,7 +211,7 @@ it.layer(NodeServices.layer)((suite) => {
         'accepted_change',
         'accepted_change',
       ]);
-    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make), withStandInDatabaseClock),
   );
 
   suite.effect('finds a recorded refusal when the request is repeated, and records it once', () =>
@@ -238,7 +239,7 @@ it.layer(NodeServices.layer)((suite) => {
       }
       // A part that was admitted cannot be recorded as refused.
       expect(yield* refuse('repeated', 0, 2).pipe(Effect.flip)).toMatchObject({ code: 'idempotency_conflict' });
-    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make), withStandInDatabaseClock),
   );
 
   suite.effect(
@@ -309,7 +310,7 @@ it.layer(NodeServices.layer)((suite) => {
           code: 'route_denied',
           refusal: 'privacy_use_refused',
         });
-      }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+      }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make), withStandInDatabaseClock),
   );
 
   suite.effect('names the admitted parts of a repeated request in one read, and never a refused or another one', () =>
@@ -356,7 +357,7 @@ it.layer(NodeServices.layer)((suite) => {
       expect(left.jobId).toBe(right.jobId);
       expect([left.inserted, right.inserted].filter(Boolean)).toHaveLength(1);
       expect(yield* rows).toHaveLength(1);
-    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make), withStandInDatabaseClock),
   );
 
   suite.effect('keeps text, half a request part and a plan out of a refusal in the database itself', () =>
@@ -384,6 +385,6 @@ it.layer(NodeServices.layer)((suite) => {
       }
       expect(yield* change(refused.jobId, sql`refusal = '{"status":"invalid"}'`)).toBe('Success');
       expect(yield* change(admitted.jobId, sql`refusal = '{"status":"invalid"}', refused_items = 1`)).toBe('Failure');
-    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make), withStandInDatabaseClock),
   );
 });

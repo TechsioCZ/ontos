@@ -26,6 +26,7 @@ import {
 import type { StockCorrectionPersistence } from '../../src/services/stock-correction.service.ts';
 import { makeStockCorrectionService } from '../../src/services/stock-correction.service.ts';
 import type { ReservationShortageImpactService } from '../../src/services/reservation-shortage-impact.service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const legalEntityId = '22222222-2222-4222-8222-222222222222';
@@ -344,7 +345,7 @@ describe('Opening counts', () => {
       expect(yield* Ref.get(position)).toEqual(initialPosition);
       expect(yield* Ref.get(applyCount)).toBe(1);
       expect(yield* Ref.get(evidence)).toHaveLength(1);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   it.effect('records an explicit zero and replays the original correction without another append', () =>
     Effect.gen(function* replay() {
@@ -379,7 +380,7 @@ describe('Opening counts', () => {
           sourceReference: 'count:42',
         },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
   it.effect(
     'refuses external ownership, movements, invalid times, scope changes and noninitial stock before append',
@@ -403,7 +404,7 @@ describe('Opening counts', () => {
         yield* Ref.set(position, initialPosition);
         expect(yield* record(count, actor).pipe(Effect.flip)).toMatchObject({ reason: 'POSITION_REVISION_CONFLICT' });
         expect(yield* Ref.get(evidence)).toEqual([]);
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -426,7 +427,7 @@ describe('Stock Correction', () => {
       });
 
       expect(evaluatedChanges).toEqual([correctionId, correctionId]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('does not evaluate shortage impact for an unchanged authoritative Correction', () =>
@@ -467,7 +468,7 @@ describe('Stock Correction', () => {
         expect(applied.correction.materialChange).toBe('UNCHANGED');
       }
       expect(evaluatedChanges).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('establishes absolute Current ON_HAND and stores the signed delta only as explanation', () =>
@@ -489,7 +490,7 @@ describe('Stock Correction', () => {
         expect(result.correction.sourceOrderingEvidence).toEqual(assertion.orderingEvidence);
       }
       expect(result.position.revision).toBe(4);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('marks Current ON_HAND indeterminate when intervening material coverage is missing', () =>
@@ -509,7 +510,7 @@ describe('Stock Correction', () => {
         expect(result.correction.reasonCode).toBe('MATERIAL_EFFECT_COVERAGE_MISSING');
       }
       expect('correctedQuantity' in result.correction).toBe(false);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('does not establish a stale absolute value when evidence excludes an intervening Issue', () =>
@@ -527,7 +528,7 @@ describe('Stock Correction', () => {
       if (Schema.is(IndeterminateStockCorrectionSchema)(result.correction)) {
         expect(result.correction.reasonCode).toBe('MATERIAL_EFFECT_EXCLUDED_OR_PREDATED');
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('replays the exact Correction identity and conflicts on changed intent', () =>
@@ -551,7 +552,7 @@ describe('Stock Correction', () => {
         .pipe(Effect.flip);
       expect(Schema.is(StockCorrectionConflict)(failure)).toBe(true);
       expect(failure.reason).toBe('CORRECTION_ID_CONFLICT');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects an accepted external assertion after a newer owner revision is accepted', () =>
@@ -621,7 +622,7 @@ describe('Stock Correction', () => {
         expect(result.position.onHand.quantity.amount).toBe('7');
         expect(result.position.onHand.evidenceRef).toBe('ontos-wms:count:42');
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('fails closed on foreign Tenant, stale revision, wrong Unit, and unselected authority', () =>
@@ -696,7 +697,7 @@ describe('Stock Correction', () => {
         )
         .pipe(Effect.flip);
       expect(fresh.reason).toBe('OPEN_RECONCILIATION_MISMATCH');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it('does not accept caller-supplied authority, coverage, or WMS quantity', () => {

@@ -54,6 +54,7 @@ import type {
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const identityEnrollment = defineDatabaseIdentityEnrollment([]);
 
@@ -1149,7 +1150,9 @@ const holdEnrollmentLock =
       symmyRouteEnrollmentLockKey(request),
     ]);
 
-it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), standInDatabaseClock), {
+  excludeTestServices: true,
+})((suite) => {
   suite.effect(
     'serializes two first enrollments of one principal and route kind in two companies, and refuses the second',
     () =>
@@ -1512,7 +1515,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))((suite) => {
   );
 });
 
-it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), standInDatabaseClock), {
+  excludeTestServices: true,
+})((suite) => {
   suite.effect(
     'serializes two concurrent native GTIN CAS changes; the second is stale even though the feature now exists',
     () =>

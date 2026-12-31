@@ -13,6 +13,7 @@ import { symmyImportJobs, symmyIntegrationRelations, symmyJobEffects, symmyJobRo
 import { symmyJobExecutionStore } from '../../src/persistence/symmy-job-execution-store.ts';
 import { symmyJobStoreFactory } from '../../src/persistence/symmy-job-store.ts';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const FIXTURE_DATABASE_IDENTITY_ENROLLMENT = defineDatabaseIdentityEnrollment([]);
 
@@ -308,7 +309,7 @@ it.layer(NodeServices.layer)((suite) => {
         const retained = yield* scoped((transaction) => symmyJobExecutionStore(transaction).load(job.jobId));
         expect(Option.getOrUndefined(retained)?.routeKey).toBe('customersBatch');
         return yield* Effect.void;
-      }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+      }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make), withStandInDatabaseClock),
     30_000,
   );
 
@@ -503,7 +504,7 @@ it.layer(NodeServices.layer)((suite) => {
           { concurrency: 1 },
         );
         return yield* Effect.void;
-      }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+      }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make), withStandInDatabaseClock),
     30_000,
   );
 });

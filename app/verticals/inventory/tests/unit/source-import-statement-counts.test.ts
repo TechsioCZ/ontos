@@ -29,6 +29,7 @@ import {
   provisioningInvocationOf,
   qualification,
 } from '../support/source-import-ledger-world.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 /*
  * What a Symmy import costs Inventory, counted through the real Action and read factories. Every `before` number was
@@ -76,7 +77,7 @@ it.layer(layers, { excludeTestServices: true })('source stock item provisioning'
           'catalog_to_stock_bindings update',
           'stock_items update',
         ]);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   }
 
@@ -90,7 +91,7 @@ it.layer(layers, { excludeTestServices: true })('source stock item provisioning'
       expect(second?.sql).toContain('pg_advisory_xact_lock(hashtextextended(');
       expect(second?.params).toContainEqual(expect.stringMatching(/:AKROS-1$/u));
       expect(lockedRowsOf(statements)).not.toContain('backend_configurations update');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -153,7 +154,7 @@ describe('source stock position resolution', () => {
         'stock_positions',
       ]);
       expect(lockedRowsOf(batch.statements)).toEqual([]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.live('answers every row by itself, in request order, whatever the other rows miss', () =>
@@ -217,7 +218,7 @@ describe('source stock position resolution', () => {
       ]);
       expect(answers.resultCount).toBe(3);
       expect(answers.statements).toHaveLength(6);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });
 
@@ -308,7 +309,7 @@ it.layer(layers, { excludeTestServices: true })('stock observation import', (sui
           on_hand_amount: '7',
           on_hand_evidence_ref: second.ownerEvidenceRef,
         });
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   }
 
@@ -322,6 +323,6 @@ it.layer(layers, { excludeTestServices: true })('stock observation import', (sui
       expect(value.flatMap(({ statuses }) => statuses)).toEqual(['ACCEPTED', 'ACCEPTED', 'DUPLICATE']);
       // Before: the repeat wrote 5 over 7.
       expect(rowsOf('stock_positions')[0]).toMatchObject({ on_hand_amount: '7' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

@@ -5,7 +5,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
 
 import type { ActionHandlerContext, OperationalScope, ReadServiceFactory } from '@app/core-runtime';
-import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import { DateTime, Effect, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { Hex } from 'effect/encoding';
@@ -169,7 +169,7 @@ export const handleCorrectCatalogToStockBinding = Effect.fn('CorrectCatalogToSto
       ? context.services.replaceStockItemAndCorrect(previousBinding, payload.candidate, payload.evidence)
       : makeCatalogToStockBindingLifecycle(context.services.bindings, {
           makeBindingId: () => payload.bindingRef.resourceId,
-          now: DateTime.now.pipe(Effect.map(DateTime.formatIso)),
+          now: trustedNow.pipe(Effect.orDie, Effect.map(DateTime.formatIso)),
         }).correct({ candidate: payload.candidate, evidence: payload.evidence });
     const impact = yield* context.services.impacts.apply({
       correctedBinding: binding,
@@ -353,7 +353,7 @@ export const makeCorrectCatalogToStockBindingServices = Effect.fn('CorrectCatalo
             reason: 'REVISION_CONFLICT',
           });
         }
-        const now = yield* DateTime.now.pipe(Effect.map(DateTime.formatIso));
+        const now = yield* trustedNow.pipe(Effect.orDie, Effect.map(DateTime.formatIso));
         const stockItemId = yield* crypto.uuidV4();
         const replacement = yield* Schema.decodeEffect(StockItemSchema)({
           createdAt: now,

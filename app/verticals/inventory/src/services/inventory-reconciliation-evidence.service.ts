@@ -1,4 +1,5 @@
 /* oxlint-disable effect-native/no-dependency-parameters -- Core supplies only transaction-scoped owner ports after the governed Read gate; expires: 2027-03-31. */
+import { trustedNow } from '@app/core-runtime';
 import type { Effect as EffectType, Option as OptionType } from 'effect';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 
@@ -493,7 +494,8 @@ const readPrivacyOwnerCoverage = (
   dependencies: InventoryReconciliationEvidenceDependencies,
   request: PrivacyCoverageRequest,
 ) =>
-  DateTime.now.pipe(
+  trustedNow.pipe(
+    Effect.orDie,
     Effect.map(DateTime.formatIso),
     Effect.flatMap((observedAt) =>
       Effect.forEach(request.trustedLookups, (lookup) => readPrivacyLookup(dependencies, request, lookup), {

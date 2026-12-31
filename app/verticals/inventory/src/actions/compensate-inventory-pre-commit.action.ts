@@ -9,7 +9,7 @@ import { DateTime, Effect, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { Hex } from 'effect/encoding';
 
-import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import {
   CompensateInventoryPreCommitErrorSchema,
   CompensateInventoryPreCommitPayloadSchema,
@@ -83,7 +83,7 @@ export const handleCompensateInventoryPreCommit = Effect.fn('CompensateInventory
     const decision = yield* context.services.compensate(payload, {
       actionInvocationId,
       legalEntityId,
-      requestedAt: DateTime.formatIso(yield* DateTime.now),
+      requestedAt: DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie)),
       tenantId: context.scope.tenantId,
     });
     const createEffect =
@@ -167,7 +167,7 @@ export const compensateInventoryPreCommitAction = defineAction(
         const obligations = inventoryObligationPersistenceForScope(transaction, scope);
         const ledger = makeInventoryEffectLedgerService(
           inventoryEffectLedgerPersistenceForScope(transaction, scope),
-          DateTime.now.pipe(Effect.map(DateTime.formatIso)),
+          trustedNow.pipe(Effect.orDie, Effect.map(DateTime.formatIso)),
         );
         return makeInventoryPreCommitCompensationService({
           cleanup,

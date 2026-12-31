@@ -16,6 +16,7 @@ import { InventoryBackendConfigurationRefSchema } from '../../shared/resources/i
 import type { StockPositionPersistence } from '../../src/persistence/stock-position-repository.ts';
 import type { CurrentSuccessfulStockAllocationReader } from '../../src/services/stock-position-service.ts';
 import { makeStockPositionService } from '../../src/services/stock-position-service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const itemId = '33333333-3333-4333-8333-333333333333';
@@ -176,7 +177,7 @@ it.layer(NodeCrypto.layer)('Inventory Stock Position owner service', (suite) => 
         expect(view.reserved.quantity.amount).toBe('2.75');
       }
       expect(view).not.toHaveProperty('available');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('ends P1 before establishing distinct P2 for the same exact scope', () =>
@@ -219,7 +220,7 @@ it.layer(NodeCrypto.layer)('Inventory Stock Position owner service', (suite) => 
         reason: 'POSITION_NOT_CURRENT',
       });
       expect(second.scope).toEqual(first.scope);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('fails closed when ON_HAND names a backend configuration other than the selected owner', () =>
@@ -243,7 +244,7 @@ it.layer(NodeCrypto.layer)('Inventory Stock Position owner service', (suite) => 
         .pipe(Effect.flip);
 
       expect(failure).toMatchObject({ reason: 'OWNER_CONFIGURATION_MISMATCH' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('fails closed when the Customer Configuration has no selected Inventory Backend', () =>
@@ -259,7 +260,7 @@ it.layer(NodeCrypto.layer)('Inventory Stock Position owner service', (suite) => 
       const failure = yield* service.establish(input).pipe(Effect.flip);
 
       expect(failure).toMatchObject({ reason: 'OWNER_CONFIGURATION_MISMATCH' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('does not replace ON_HAND with evidence from an unselected backend configuration', () =>
@@ -282,6 +283,6 @@ it.layer(NodeCrypto.layer)('Inventory Stock Position owner service', (suite) => 
 
       expect(failure).toMatchObject({ reason: 'OWNER_CONFIGURATION_MISMATCH' });
       expect(Option.getOrThrow(retained)).toEqual(established);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

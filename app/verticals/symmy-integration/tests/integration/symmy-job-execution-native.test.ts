@@ -90,6 +90,7 @@ import {
   makeNativeExecutionSnapshot,
   nativeGovernedRuntimes,
 } from '../support/symmy-job-execution-native.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const appRoot = fileURLToPath(new URL('../../../../', import.meta.url));
 const workers = outboxWorkers;
@@ -770,7 +771,7 @@ const nativeExecutionScenario = Effect.gen(function* nativeExecution() {
   expect((yield* isolated.composition.observe()).pendingDurableWork).toEqual([]);
 });
 
-it.layer(services, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'executes verified durable work and recovers the exact original effect after a committed response is lost',
     () => nativeExecutionScenario,

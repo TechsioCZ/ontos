@@ -90,6 +90,7 @@ import {
   buildInventoryOwnerAcceptanceBindingCorrectionLineage,
   inventoryOwnerAcceptanceBindingCorrectionFixture,
 } from '../support/inventory-owner-acceptance-binding-correction.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const instant = '2026-09-25T13:00:00.000Z';
 const closed: ReservationReleaseOrderTruth = {
@@ -435,7 +436,7 @@ const makeScenario = Effect.fn('ClosedNoncommitRelease.makeScenario')(function* 
   return { calls, established, execute, fixture, observe, payload, protection, request, reservation, runtime };
 });
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'closed noncommit releases the original whole Reservation with truthful historical Protection, native routines and availability proof',
     () =>
@@ -611,7 +612,7 @@ const freshNativeServices = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeCrypto.layer),
 );
 
-it.layer(freshNativeServices, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(freshNativeServices, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'migrates the immutable full Inventory journal twice on a genuinely empty owned database and enforces Release proof',
     () =>

@@ -63,6 +63,7 @@ import {
   InventoryReservationCreateExecution,
 } from '../../src/workers/execute-inventory-reservation-create.worker.ts';
 import { makeInMemoryInventoryEffectLedger } from '../support/inventory-effect-ledger.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const compositionRevision = 'a'.repeat(64);
 
@@ -406,7 +407,7 @@ describe('Inventory Reservation create result', () => {
         expect(requirement?.allocations.every(({ stockItemRef }) => stockItemRef.resourceId === itemId)).toBe(true);
       }
       expect((yield* Ref.get(harness.effects.obligations)).size).toBe(1);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('requests one bulk binding fence before resolving caller-ordered demands', () =>
@@ -418,7 +419,7 @@ describe('Inventory Reservation create result', () => {
       );
 
       expect(yield* Ref.get(harness.bindingLockCalls)).toEqual([['PACKAGE_OPTION:catalog:package:meaning-1']]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('keeps equal-valued occurrences distinct and consumes the shared constrained pool once', () =>
@@ -441,7 +442,7 @@ describe('Inventory Reservation create result', () => {
             .map(({ quantity }) => quantity.amount),
         ).toEqual(['5', '1', '4']);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects known insufficient constrained stock before any backend effect', () =>
@@ -497,7 +498,7 @@ describe('Inventory Reservation create result', () => {
         .create(payload(undefined, { effectId: 'competing-effect-2' }), actionContext)
         .pipe(Effect.flip);
       expect(failure).toMatchObject({ reason: 'ATTEMPT_HAS_UNRESOLVED_EFFECT' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects duplicate partial-allocation identities as an invalid backend observation', () =>
@@ -528,7 +529,7 @@ describe('Inventory Reservation create result', () => {
 
       expect(failure).toMatchObject({ reason: 'INVALID_BACKEND_OBSERVATION' });
       expect((yield* Ref.get(harness.effects.obligations)).size).toBe(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('retries an indeterminate create only with the original effect identity', () =>
@@ -553,7 +554,7 @@ describe('Inventory Reservation create result', () => {
       expect(first.result.outcome).toBe('INDETERMINATE');
       expect(recovered.result.outcome).toBe('EXACT_REPLAY');
       expect((yield* Ref.get(harness.backendCalls)).map(({ effectId: id }) => id)).toEqual([effectId, effectId]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('returns exact replay without executing the backend twice after establishment', () =>
@@ -566,7 +567,7 @@ describe('Inventory Reservation create result', () => {
       expect(replay.result.outcome).toBe('EXACT_REPLAY');
       expect(replay.dispatchRequested).toBe(false);
       expect((yield* Ref.get(harness.backendCalls)).length).toBe(1);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('collapses concurrent business-equivalent intents across regenerated metadata and demand order', () =>
@@ -608,7 +609,7 @@ describe('Inventory Reservation create result', () => {
 
       expect(new Set(results.map(({ outcome }) => outcome))).toEqual(new Set(['CLAIMED', 'EXACT_REPLAY']));
       expect(results[0]?.record.intent).toEqual(results[1]?.record.intent);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('returns the immutable exact replay without re-resolving later Commerce configuration', () =>
@@ -636,7 +637,7 @@ describe('Inventory Reservation create result', () => {
       expect(replay.result.outcome).toBe('EXACT_REPLAY');
       expect(replay.dispatchRequested).toBe(false);
       expect(replay.result.effect.request).toEqual(staged.result.effect.request);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('returns one pending effect when identical creates miss the initial read and contend', () =>
@@ -730,7 +731,7 @@ describe('Inventory Reservation create result', () => {
 
       const conflict = yield* service.create(payload([resolved('occurrence-1', '9')]), actionContext).pipe(Effect.flip);
       expect(conflict).toMatchObject({ reason: 'EFFECT_ID_CONFLICT' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('keeps missing binding distinct from insufficient stock', () =>
@@ -817,7 +818,7 @@ describe('Inventory Reservation create result', () => {
         .create(payload(undefined, { effectId: 'competing-effect-after-resolution' }), actionContext)
         .pipe(Effect.flip);
       expect(competing).toMatchObject({ reason: 'ATTEMPT_ALREADY_RESOLVED' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('commits the pending intent and one linked self-outbox request before backend dispatch', () =>
@@ -862,7 +863,7 @@ describe('Inventory Reservation create result', () => {
         payloadJson: { request: result.effect.request },
         topic: 'commerce.inventory.inventory-reservation-create-requested.v1',
       });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('requests deterministic Confirmation issuance before publishing Reservation readiness', () =>
@@ -980,7 +981,7 @@ describe('Inventory Reservation create result', () => {
       expect(completions.map(({ topic }) => topic)).not.toContain(
         'commerce.inventory.reservation-guarantee-changed.v1',
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('redelivers the exact Confirmation identity without publishing readiness before proof durability', () =>
@@ -1110,6 +1111,6 @@ describe('Inventory Reservation create result', () => {
       expect(yield* Ref.get(attempts)).toBe(3);
       expect(staged.result.effect.request.effectId).toBe(effectId);
       expect(staged.result.effect.request.mutationId).toBe(mutationId);
-    }).pipe(Effect.provideContext(unrecordedStaffContext)),
+    }).pipe(Effect.provideContext(unrecordedStaffContext), withStandInDatabaseClock),
   );
 });

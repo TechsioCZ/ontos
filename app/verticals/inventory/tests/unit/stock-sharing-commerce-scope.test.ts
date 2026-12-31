@@ -13,6 +13,7 @@ import {
   preparedStockSharingCommerceValidator,
   stockSharingOwnerRequirements,
 } from '../../src/services/stock-sharing-commerce-scope.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const legalEntityId = '22222222-2222-4222-8222-222222222222';
@@ -173,7 +174,7 @@ it.effect(
       expect((yield* validator.validateCurrent(scope, wildcard.subject, wildcard.effectiveAt)).verification).toBe(
         'OWNER_VERIFIED_CURRENT',
       );
-    }),
+    }).pipe(withStandInDatabaseClock),
 );
 it.effect('refuses missing, stale, cross-request and misbound owner evidence and a changed local backend', () =>
   Effect.gen(function* refuse() {
@@ -203,5 +204,5 @@ it.effect('refuses missing, stale, cross-request and misbound owner evidence and
     expect(
       yield* Effect.flip(validator.validateCurrent(foreign.scope, selection.subject, selection.effectiveAt)),
     ).toMatchObject({ reason: 'POSITION_SCOPE_MISMATCH' });
-  }),
+  }).pipe(withStandInDatabaseClock),
 );

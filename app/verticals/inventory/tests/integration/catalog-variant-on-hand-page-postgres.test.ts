@@ -105,6 +105,7 @@ import {
   sourceImportCompositionFixture,
   sourceImportGatewayFixture,
 } from '../support/source-import-composition.fixture.ts';
+import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 const emptyContext = Context.makeUnsafe<unknown>(new Map());
@@ -130,7 +131,9 @@ const STOREFRONT_WORKLOAD = 'commerce.storefront-client';
  * Actions an operator and the Symmy stock route invoke, never inserted by the test. The page's outcomes run through
  * the generated HTTP transport; who may read it is decided by Core's production gate over the same database.
  */
-it.layer(Layer.merge(NodeCrypto.layer, NodeServices.layer), { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(Layer.merge(NodeCrypto.layer, NodeServices.layer), standInDatabaseClock), {
+  excludeTestServices: true,
+})((suite) => {
   suite.effect('a page of Catalog Variants shows the accepted ERP figures of its own Customer Configuration only', () =>
     Effect.gen(function* catalogVariantOnHandPage() {
       const composition = yield* sourceImportCompositionFixture;

@@ -1,3 +1,4 @@
+import { trustedNow } from '@app/core-runtime';
 import type { Effect as EffectType } from 'effect';
 import { Context, DateTime, Effect } from 'effect';
 
@@ -20,7 +21,8 @@ export const InventoryEffectRecoveryAuthorityPort = Context.Reference<InventoryE
   {
     defaultValue: () => ({
       recoverOriginal: (original) =>
-        DateTime.now.pipe(
+        trustedNow.pipe(
+          Effect.orDie,
           Effect.map((now) => ({
             _tag: 'INDETERMINATE' as const,
             effectId: original.effectId,
