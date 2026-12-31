@@ -814,6 +814,9 @@ importers:
       '@app/privacy':
         specifier: workspace:*
         version: link:../../verticals/privacy
+      '@app/privacy-contracts':
+        specifier: workspace:*
+        version: link:../../packages/privacy-contracts
       '@app/shared-contracts':
         specifier: workspace:*
         version: link:../../packages/shared-contracts
@@ -929,9 +932,6 @@ importers:
       '@app/gateway-principal-verifier':
         specifier: workspace:*
         version: link:../../packages/gateway-principal-verifier
-      '@app/privacy-contracts':
-        specifier: workspace:*
-        version: link:../../packages/privacy-contracts
       '@app/storefront-foundation':
         specifier: workspace:*
         version: link:../../packages/storefront-foundation
