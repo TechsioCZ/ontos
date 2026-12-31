@@ -16,10 +16,13 @@ const shared = {
 // localhost:3020. `pnpm test:operator` runs it; scripts/demo/README.md describes its preparation.
 const operatorTests = ['scripts/integration/siampark-demo-http.test.mts'];
 
-// Migration equivalence creates its own databases and fixture roles on a PostgreSQL 18 cluster its job owns and
+// These migration tests create their own databases and fixture roles on a PostgreSQL 18 cluster their job owns and
 // names (MIGRATION_EQUIVALENCE_TEST_DATABASE_URL). An integration lane's cluster holds the shared baseline and no
 // such endpoint, so the deployment bootstrap row runs this project on the cluster it migrates itself.
-const ownedClusterTests = ['scripts/integration/migration-equivalence.test.mts'];
+const ownedClusterTests = [
+  'scripts/integration/migration-equivalence.test.mts',
+  'scripts/integration/migration-lock.test.mts',
+];
 // Local throughput benchmarks take minutes to hours at their default scale; ordinary CI rows never collect them.
 const localBenchmarkTests = [
   'scripts/integration/symmy-customer-import-benchmark.test.mts',

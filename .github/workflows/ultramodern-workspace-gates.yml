@@ -1388,9 +1388,9 @@ jobs:
           SPICEDB_DATABASE_PASSWORD: spicedb
         run: mise exec -- sh scripts/prove-outbox-worker-host-artifact.sh "$RUNNER_TEMP/zerops-migrator-artifact"
 
-      # Migration equivalence creates its own databases and fixture roles on a disposable PostgreSQL 18 cluster that
-      # its job owns: this row's, which no other job or lane shares (the owned-cluster project of rstest.config.ts).
-      - name: Prove migration equivalence on the cluster this row migrated
+      # The migration tests create their own databases and fixture roles on a disposable PostgreSQL 18 cluster that
+      # their job owns: this row's, which no other job or lane shares (the owned-cluster project of rstest.config.ts).
+      - name: Prove migration equivalence and lock retries on the cluster this row migrated
         if: matrix.suite == 'bootstrap'
         working-directory: app
         env:
