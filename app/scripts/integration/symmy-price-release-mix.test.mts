@@ -44,6 +44,8 @@ const ListsSchema = Schema.Struct({
 });
 const isFinished = ({ status }: typeof StatusSchema.Type) => status.startsWith('completed_') || status === 'blocked';
 const failed = (message: string) => new SymmyC14ProductFixtureUnavailable({ message });
+/** What the scenario does next, so that a run that stands still says where. */
+const phase = (name: string) => Effect.logInfo({ event: 'symmy-price-release-mix', phase: name });
 
 interface PriceEffect {
   readonly effectId: string;
@@ -96,7 +98,19 @@ const releaseMixScenario = Effect.gen(function* releaseMix() {
       fixture.moduleKey.secret,
     );
   type Worker = Effect.Success<ReturnType<typeof start>>;
-  const stop = ({ child }: Worker) => child.kill().pipe(Effect.andThen(Effect.result(child.exitCode)));
+  /** A worker that ignores its stop signal is killed, so that it fails here and not as a fixture that never closes. */
+  const stop = ({ child, diagnostic }: Worker) =>
+    child.kill().pipe(
+      Effect.andThen(Effect.result(child.exitCode)),
+      Effect.timeoutOrElse({
+        duration: Duration.seconds(30),
+        orElse: () =>
+          child.kill({ killSignal: 'SIGKILL' }).pipe(
+            Effect.andThen(diagnostic),
+            Effect.flatMap((text) => failed(`A worker did not stop: ${text}`)),
+          ),
+      }),
+    );
   /** The worker waits for an answer that never comes, so it is killed where it stands, as a crash leaves it. */
   const crash = Effect.fn('SymmyPriceReleaseMix.crash')(function* crash({ child }: Worker, jobId: string) {
     yield* child.kill({ killSignal: 'SIGKILL' });
@@ -185,9 +199,10 @@ const releaseMixScenario = Effect.gen(function* releaseMix() {
     at: InternalC14PriceLoss,
     quantities: readonly number[],
   ) {
+    yield* phase(`${name}: sending with the ${release} release, losing the ${at}`);
     const before = yield* written();
     yield* priceLoss.takeSends;
-    const lost = yield* priceLoss.arm(at);
+    const { lost, release: endLostRequest } = yield* priceLoss.arm(at);
     const worker = yield* start(release, name);
     const jobId = yield* submit('prices/batch', `PRICE_MIX_${name}`, {
       priceGroupRef,
@@ -214,6 +229,9 @@ const releaseMixScenario = Effect.gen(function* releaseMix() {
       status: at === 'reply' ? Option.some(200) : Option.none(),
     });
     yield* crash(worker, jobId);
+    // Only now: its worker is dead, so the end of the held request tells nobody anything.
+    yield* endLostRequest;
+    yield* phase(`${name}: ending`);
     const left = yield* effectsOf(jobId);
     expect(
       left.map(({ quantity }) => Number(quantity)),
@@ -283,6 +301,10 @@ const releaseMixScenario = Effect.gen(function* releaseMix() {
     return yield* settleDeadSymmyJobs().pipe(Effect.provideContext(adminDatabase));
   }).pipe(
     Effect.scoped,
+    Effect.timeoutOrElse({
+      duration: Duration.seconds(60),
+      orElse: () => failed('The boot settlement of dead jobs did not end'),
+    }),
     Effect.provideService(
       ConfigProvider.ConfigProvider,
       ConfigProvider.fromUnknown({
@@ -327,7 +349,11 @@ const releaseMixScenario = Effect.gen(function* releaseMix() {
   const refusing = yield* start('this', 'WRONG_HASH');
   yield* deliveryOf(wrong.jobId).pipe(
     Effect.repeat({ schedule: Schedule.spaced('100 millis'), until: ({ status }) => status === 'dead' }),
-    Effect.timeout('60 seconds'),
+    Effect.timeoutOrElse({
+      duration: Duration.seconds(60),
+      orElse: () =>
+        refusing.diagnostic.pipe(Effect.flatMap((text) => failed(`The refused delivery did not end dead: ${text}`))),
+    }),
   );
   yield* stop(refusing);
   expect(yield* deliveryOf(wrong.jobId)).toEqual({ attempts: lastAttempt, id: wrongDelivery, status: 'dead' });
@@ -371,6 +397,7 @@ const releaseMixScenario = Effect.gen(function* releaseMix() {
   expect((yield* effectsOf(alone.jobId)).map(({ key, status }) => [key, status])).toEqual([[null, 'accepted_change']]);
   expect((yield* priceLoss.takeSends).some(({ bulk }) => bulk)).toBe(false);
   expect((yield* written()).prices).toBe(alone.before.prices + 1);
+  yield* phase('closing the fixture');
 });
 
 it.layer(nativeHttpScenario, { excludeTestServices: true })((suite) => {
