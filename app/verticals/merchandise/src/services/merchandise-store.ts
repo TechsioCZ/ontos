@@ -146,6 +146,8 @@ export const storedDocumentUndecodable = (scope: StoreScope, document: StoredDoc
 
 type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
 export type MerchandiseDb = Pick<ScopedTransaction, 'delete' | 'insert' | 'select' | 'update'>;
+/** What only reads: a preparation before the company lock has nothing else. */
+export type MerchandiseReader = Pick<MerchandiseDb, 'select'>;
 
 export interface StoreScope {
   readonly legalEntityId: string;
@@ -872,7 +874,7 @@ export const hydrateLoadedProducts = (
 
 /** Products matching `where` with their variants and tiers (at most `limit`), in catalog order. */
 export const loadProducts = Effect.fn('MerchandiseStore.loadProducts')(function* loadProducts(
-  db: MerchandiseDb,
+  db: MerchandiseReader,
   scope: StoreScope,
   where?: SQL,
   options: {
@@ -1109,7 +1111,7 @@ const PRODUCT_GROSS_NOT_STORED = 'Product gross prices could not be stored';
 const VARIANT_GROSS_NOT_STORED = 'Variant gross prices could not be stored';
 
 const tieredGrossFills = Effect.fn('MerchandiseStore.tieredGrossFills')(function* tieredGrossFills(
-  db: MerchandiseDb,
+  db: MerchandiseReader,
   scope: StoreScope,
   rates: SellableVatRates,
   held: HeldRates,
@@ -1188,7 +1190,7 @@ const storeTieredGrossFills = (db: MerchandiseDb, scope: StoreScope, fills: read
  */
 export const missingGrossPricesExist = Effect.fn('MerchandiseStore.missingGrossPricesExist')(
   function* missingGrossPricesExist(
-    db: MerchandiseDb,
+    db: MerchandiseReader,
     scope: StoreScope,
     rates: SellableVatRates,
     held: HeldRates = {},
@@ -1316,6 +1318,8 @@ export const advanceHeadRevision = Effect.fn('MerchandiseStore.advanceHeadRevisi
   return heads.length === 1 ? revision + 1 : undefined;
 });
 
+const HEAD_NOT_READ = 'Merchandise head could not be read';
+
 /**
  * A staff read's backfill of missing gross prices: runs {@link storeMissingGrossPrices} only when the head is still
  * at `revision` and no writer holds it (a read never waits; the next read retries), advancing the revision when it
@@ -1336,7 +1340,7 @@ export const storeMissingGrossPricesIfIdle = Effect.fn('MerchandiseStore.storeMi
         .from(catalogHeads)
         .where(and(whereScope(catalogHeads, scope), eq(catalogHeads.revision, revision)))
         .for('update', { skipLocked: true }),
-      'Merchandise head could not be read',
+      HEAD_NOT_READ,
     );
     if (locked.length !== 1) {
       return Option.getOrUndefined(Option.none<number>());
@@ -1435,7 +1439,7 @@ export const decodeHeadRow = Effect.fn('MerchandiseStore.decodeHeadRow')(functio
 
 /** The company's head row; `lock` serializes writers of the company (SELECT … FOR UPDATE). */
 export const loadHead = Effect.fn('MerchandiseStore.loadHead')(function* loadHead(
-  db: MerchandiseDb,
+  db: MerchandiseReader,
   scope: StoreScope,
   options: { readonly aiChanges?: boolean; readonly history?: AgentHistoryRequest; readonly lock?: boolean } = {},
 ): Effect.fn.Return<CatalogHead | undefined, MerchandiseStoreFailure> {
@@ -1451,12 +1455,56 @@ export const loadHead = Effect.fn('MerchandiseStore.loadHead')(function* loadHea
     .from(catalogHeads)
     .where(whereScope(catalogHeads, scope))
     .limit(1);
-  const rows = yield* query(options.lock === true ? base.for('update') : base, 'Merchandise head could not be read');
+  const rows = yield* query(options.lock === true ? base.for('update') : base, HEAD_NOT_READ);
   const [row] = rows;
   if (row === undefined) {
     return yield* Option.none<CatalogHead>().pipe(Option.getOrUndefined, Effect.succeed);
   }
   return yield* decodeHeadRow(scope, row);
+});
+
+/** PostgreSQL's version of the company's head row: any write of the row gives it another one. */
+const headRowVersion = sql<string>`${catalogHeads}.xmin::text`;
+
+/** The head and its row version, read without a lock; absent before the company's first write. */
+export const loadHeadVersion = Effect.fn('MerchandiseStore.loadHeadVersion')(function* loadHeadVersion(
+  db: MerchandiseReader,
+  scope: StoreScope,
+) {
+  const rows = yield* query(
+    db
+      .select({ aiChanges: sql<null>`null`, ...headColumns, rowVersion: headRowVersion })
+      .from(catalogHeads)
+      .where(whereScope(catalogHeads, scope))
+      .limit(1),
+    HEAD_NOT_READ,
+  );
+  const [row] = rows;
+  return row === undefined
+    ? Option.none()
+    : Option.some({ head: yield* decodeHeadRow(scope, row), rowVersion: row.rowVersion });
+});
+
+/**
+ * Locks the head until commit and tells whether it is still the row `rowVersion` names. Every write of a product, a
+ * variant, a price tier, a category, a stock movement or an order holds this row and writes it, so an unchanged head
+ * means that nothing read from them since then changed either.
+ */
+export const lockUnchangedHead = Effect.fn('MerchandiseStore.lockUnchangedHead')(function* lockUnchangedHead(
+  db: MerchandiseDb,
+  scope: StoreScope,
+  rowVersion: string,
+) {
+  const rows = yield* query(
+    db
+      .select({ rowVersion: headRowVersion })
+      .from(catalogHeads)
+      .where(whereScope(catalogHeads, scope))
+      .limit(1)
+      .for('update'),
+    HEAD_NOT_READ,
+  );
+  return rows[0]?.rowVersion === rowVersion;
 });
 
 /**
@@ -1558,7 +1606,7 @@ const nextAncestorState = (state: AncestorState, decoded: readonly CatalogCatego
   return { depth: state.depth + 1, loaded: [...state.loaded, ...decoded], pending, seen };
 };
 const loadCategoryLevel = Effect.fn('MerchandiseStore.loadCategoryLevel')(function* loadAncestorsAtDepth(
-  db: MerchandiseDb,
+  db: MerchandiseReader,
   scope: StoreScope,
   state: AncestorState,
 ) {
@@ -1579,7 +1627,7 @@ const loadCategoryLevel = Effect.fn('MerchandiseStore.loadCategoryLevel')(functi
   return nextAncestorState(state, decoded);
 });
 const loadAncestorCategories = Effect.fn('MerchandiseStore.loadAncestorCategories')(function* loadAncestors(
-  db: MerchandiseDb,
+  db: MerchandiseReader,
   scope: StoreScope,
   ids: WorkingSetRequest['categoryIds'],
 ) {
@@ -1621,7 +1669,7 @@ const slugMatches = (patterns: readonly string[]): SQL => {
 
 const slugPrefixPattern = (prefix: string) => `${likeEscape(prefix.toLowerCase())}%`;
 
-const productKeyFilters = (db: MerchandiseDb, scope: StoreScope, keys: WorkingSetRequest['productKeys']): SQL[] => {
+const productKeyFilters = (db: MerchandiseReader, scope: StoreScope, keys: WorkingSetRequest['productKeys']): SQL[] => {
   const filters: SQL[] = [];
   if (keys?.sku !== undefined) {
     filters.push(eq(products.skuKey, skuKeyOf(keys.sku)));
@@ -1650,7 +1698,7 @@ const productKeyFilters = (db: MerchandiseDb, scope: StoreScope, keys: WorkingSe
 
 /** A second holder is enough to report an ambiguous SKU; never choose one silently. */
 export const loadNativeProductMatches = (
-  db: MerchandiseDb,
+  db: MerchandiseReader,
   scope: StoreScope,
   lookup: { readonly productId?: string; readonly sku?: string },
 ) => {
@@ -1692,7 +1740,7 @@ const categorySlugStartsWith = (prefix: string): SQL => {
 
 /** The categories a working set loads: those `request` names plus any scoped holder of the slug being created. */
 const workingSetCategoryIds = Effect.fn('MerchandiseStore.workingSetCategoryIds')(function* workingSetCategoryIds(
-  db: MerchandiseDb,
+  db: MerchandiseReader,
   scope: StoreScope,
   request: WorkingSetRequest,
   loadedProducts: readonly Product[],
@@ -1719,7 +1767,7 @@ const NO_DEPENDENTS = { categoryIds: [], productIds: [] } as const;
 
 /** One stored subcategory and one live product of the category, the ones that keep it from being deleted. */
 const categoryDependentsOf = Effect.fn('MerchandiseStore.categoryDependentsOf')(function* categoryDependentsOf(
-  db: MerchandiseDb,
+  db: MerchandiseReader,
   scope: StoreScope,
   categoryId: string | undefined,
 ) {
@@ -1765,7 +1813,7 @@ const withDependentCategories = (named: readonly string[] | undefined, dependent
 /** Loads the rows `request` names under the locked head row. */
 /** The lines of one order as stored; none when the company has no such order. */
 export const loadOrderLines = Effect.fn('MerchandiseStore.loadOrderLines')(function* loadOrderLines(
-  db: MerchandiseDb,
+  db: MerchandiseReader,
   scope: StoreScope,
   orderId: string,
 ) {
@@ -1786,7 +1834,7 @@ export const loadOrderLines = Effect.fn('MerchandiseStore.loadOrderLines')(funct
 
 /** For a command naming a submission: whether the storefront settled it without an order. */
 const loadAbandonedSubmission = Effect.fn('MerchandiseStore.loadAbandonedSubmission')(function* loadAbandonedSubmission(
-  db: MerchandiseDb,
+  db: MerchandiseReader,
   scope: StoreScope,
   clientRequestId: string | undefined,
 ): Effect.fn.Return<Pick<MerchandiseState, 'abandonedSubmissions'>, MerchandiseStoreFailure> {
@@ -1805,7 +1853,7 @@ const loadAbandonedSubmission = Effect.fn('MerchandiseStore.loadAbandonedSubmiss
 
 /** The other products holding a slug this write could mint; nothing is read when it mints none. */
 const loadSlugNeighbours = Effect.fn('MerchandiseStore.loadSlugNeighbours')(function* loadSlugNeighbours(
-  db: MerchandiseDb,
+  db: MerchandiseReader,
   scope: StoreScope,
   keys: WorkingSetRequest['productKeys'],
   named: readonly HydratedProduct[],
@@ -1825,7 +1873,7 @@ const loadSlugNeighbours = Effect.fn('MerchandiseStore.loadSlugNeighbours')(func
 });
 
 export const loadWorkingSet = Effect.fn('MerchandiseStore.loadWorkingSet')(function* loadWorkingSet(
-  db: MerchandiseDb,
+  db: MerchandiseReader,
   scope: StoreScope,
   head: CatalogHead,
   request: WorkingSetRequest,
@@ -2019,18 +2067,44 @@ const stockChangesOf = Effect.fn('MerchandiseStore.stockChangesOf')(function* st
 });
 type StockChanges = Effect.Success<ReturnType<typeof stockChangesOf>>;
 
+const pricedByQuantity = (product: Product) =>
+  hasTiers(product) || (product.variants ?? []).some((variant) => hasTiers(variant));
+
 const persistRewrittenProducts = Effect.fn('MerchandiseStore.persistRewrittenProducts')(
-  function* persistProductDocuments(db: MerchandiseDb, scope: StoreScope, rewritten: readonly ProductRows[]) {
+  function* persistProductDocuments(
+    db: MerchandiseDb,
+    scope: StoreScope,
+    rewritten: readonly ProductRows[],
+    stored: readonly Product[],
+  ) {
     if (rewritten.length === 0) {
       return yield* Effect.void;
     }
-    const ids = rewritten.map((entry) => entry.row.id);
-    yield* query(db.delete(priceTiers).where(and(whereScope(priceTiers, scope), inArray(priceTiers.productId, ids))));
-    yield* query(
-      db
-        .delete(productVariants)
-        .where(and(whereScope(productVariants, scope), inArray(productVariants.productId, ids))),
-    );
+    // Only a stored product has rows to replace, and only one priced by quantity has tiers.
+    const storedById = new Map<string, Product>(stored.map((product) => [product.id, product]));
+    const replaced = rewritten.flatMap(({ row, tiers }) => {
+      const product = storedById.get(row.id);
+      return product === undefined ? [] : [{ id: row.id, tiered: tiers.length > 0 || pricedByQuantity(product) }];
+    });
+    const tieredIds = replaced.flatMap(({ id, tiered }) => (tiered ? [id] : []));
+    if (tieredIds.length > 0) {
+      yield* query(
+        db.delete(priceTiers).where(and(whereScope(priceTiers, scope), inArray(priceTiers.productId, tieredIds))),
+      );
+    }
+    if (replaced.length > 0) {
+      yield* query(
+        db.delete(productVariants).where(
+          and(
+            whereScope(productVariants, scope),
+            inArray(
+              productVariants.productId,
+              replaced.map(({ id }) => id),
+            ),
+          ),
+        ),
+      );
+    }
     yield* writeBatches(
       rewritten.map((entry) => entry.row),
       400,
@@ -2356,6 +2430,26 @@ export const onlyAbandonedChanged = (before: MerchandiseState, after: Merchandis
   return next.length === previous.size && next.every(([field, value]) => previous.get(field) === value);
 };
 
+/** The rows of a command's change, encoded: everything `persistChange` can work out without the database. */
+export const encodeChange = Effect.fn('MerchandiseStore.encodeChange')(function* encodeChange(
+  scope: StoreScope,
+  working: WorkingSet,
+  after: MerchandiseState,
+  rates: SellableVatRates,
+  held: HeldRates,
+) {
+  const changes = yield* stockChangesOf(working, after);
+  const { changedProducts, newMovements, stockAfter } = changes;
+  const rewritten = yield* query(
+    Effect.forEach(changedProducts, (product) => productRowsOf(scope, product, stockAfter(product.id), rates, held), {
+      concurrency: 1,
+    }),
+    'Changed products do not encode',
+  );
+  return { changes, movementRows: newMovements.map((movement) => movementRowOf(scope, movement)), rewritten };
+});
+export type EncodedChange = Effect.Success<ReturnType<typeof encodeChange>>;
+
 /**
  * Writes exactly what changed between the working set and the command's result: new movements, rewritten
  * products (row + variants + tiers) or only their stock columns, changed orders and categories, the AI slice, and
@@ -2371,6 +2465,8 @@ export const persistChange = Effect.fn('MerchandiseStore.persistChange')(functio
   rates: SellableVatRates,
   held: HeldRates,
   advance?: number,
+  /** The rows of this very change, when they were encoded before the company lock. */
+  encoded?: EncodedChange,
 ) {
   const before = working.state;
   if (onlyAbandonedChanged(before, after)) {
@@ -2378,20 +2474,12 @@ export const persistChange = Effect.fn('MerchandiseStore.persistChange')(functio
     yield* persistAbandonedSubmissions(db, scope, before, after, now);
     return working.revision;
   }
-  const changes = yield* stockChangesOf(working, after);
-  const { changedProducts, newMovements, stockAfter } = changes;
-  const rewritten = yield* query(
-    Effect.forEach(changedProducts, (product) => productRowsOf(scope, product, stockAfter(product.id), rates, held), {
-      concurrency: 1,
-    }),
-    'Changed products do not encode',
+  const { changes, movementRows, rewritten } = encoded ?? (yield* encodeChange(scope, working, after, rates, held));
+  const { changedProducts } = changes;
+  yield* writeBatches(movementRows, 2500, (batch) =>
+    query(db.insert(stockMovements).values([...batch]), 'Stock movements could not be written'),
   );
-  yield* writeBatches(
-    newMovements.map((movement) => movementRowOf(scope, movement)),
-    2500,
-    (batch) => query(db.insert(stockMovements).values([...batch]), 'Stock movements could not be written'),
-  );
-  yield* persistRewrittenProducts(db, scope, rewritten);
+  yield* persistRewrittenProducts(db, scope, rewritten, before.products);
   yield* persistStockUpdates(db, scope, changes, rates, held);
   const changedOrders = yield* query(
     Effect.forEach(changedEntities(before.orders, after.orders), (order) => orderRowOf(scope, order), {
