@@ -152,7 +152,7 @@ test('publish only for a current app deployment, and upload sealed keys only for
   const vpn = steps.findIndex(({ id }) => id === 'portal-vpn');
   for (const current of ['true', 'false']) for (const app of ['true', 'false']) {
     const context = { steps: { head: { outputs: { current } }, plan: { outputs: { app } } } };
-    for (const step of [steps[vpn - 1], steps[vpn + 1]]) assert.equal(evaluate(step.if, context), current === 'true' && app === 'true');
+    for (const step of [steps.find(({ id }) => id === 'release-catalogs'), steps[vpn + 1]]) assert.equal(evaluate(step.if, context), current === 'true' && app === 'true');
   }
   const upload = demo.jobs.demo.steps.find((step) => step.with?.name === 'search-projection-key-sealed');
   for (const mode of ['demo-modules', 'demo-storefront-client']) for (const recipient of ['', 'key']) {
