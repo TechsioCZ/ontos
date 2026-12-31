@@ -10,11 +10,13 @@ import { Schema } from "effect";
 
 import SearchPage from "@/app/vyhledavani/page";
 import { CartProvider } from "@/features/cart/cart-provider";
+import type { ClientMarket } from "@/ontos/market-context";
 import { fillSuggestionIndexes } from "@/ontos/suggestion-index";
 import { activeMarketCatalog, catalogMarket } from "../support/active-market-catalog";
 import { serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
 import { ownerDouble, stubStorefrontClient } from "../support/owner-relay";
+import { testMarket } from "../support/market-fixture";
 import { StorefrontProviders } from "../support/storefront";
 import { suggestionRow } from "../support/suggestion-fixture";
 import type { FixtureProduct } from "../support/suggestion-fixture";
@@ -141,7 +143,11 @@ afterEach(async () => {
 });
 
 /** The whole resolved document: its cards by link, and its text. */
-const visit = async (query: { page?: string; q?: string }, cookie = "") => {
+const visit = async (
+  query: { page?: string; q?: string },
+  cookie = "",
+  market: ClientMarket = testMarket,
+) => {
   const context = nextRequest(`${network.origin}/cs/vyhledavani`, {
     headers: {
       "x-akros-market-locale": "cs",
@@ -157,7 +163,7 @@ const visit = async (query: { page?: string; q?: string }, cookie = "") => {
       const errors: unknown[] = [];
       const { prelude } = await prerender(
         <AppRouterContext.Provider value={router}>
-          <StorefrontProviders>
+          <StorefrontProviders market={market}>
             <CartProvider storage={null}>{content}</CartProvider>
           </StorefrontProviders>
         </AppRouterContext.Provider>,
@@ -257,6 +263,18 @@ describe("the results of a word", () => {
     const several = await visitWithTexts({ q: "vrut nerez" });
     expect(several.hrefs).toEqual(["/cs/produkt/vruty?variant=vrut+nerez#product-variants"]);
   });
+
+  it.each(["šroub 07", "vrut pozinkovany"])(
+    "names a company the exact stock with the net price first, and a guest no count (%s)",
+    async (q) => {
+      const company = await visit({ q }, "", { ...testMarket, brand: "akros", business: true });
+      expect(company.cards[0]).toContain("Skladem 20 ks");
+      expect(company.cards[0]).toMatch(/1,00\sKč.*1,21\sKč/u);
+      const guest = await visit({ q }, "", { ...testMarket, brand: "akros", business: false });
+      expect(guest.cards[0]).toContain("Skladem");
+      expect(guest.cards[0]).not.toContain("20 ks");
+    },
+  );
 
   it("opens an exact SKU directly, without any read", async () => {
     await assert.rejects(
