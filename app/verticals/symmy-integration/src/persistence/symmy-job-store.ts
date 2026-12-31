@@ -160,9 +160,6 @@ export interface SymmyJobAdmissionRequest {
   readonly stock?: SymmyStockRows;
 }
 
-/** What only reads: a preparation before the Tenant lock has nothing else. */
-type SymmyJobReader = Pick<ScopedTransactionExecutor, 'select'>;
-
 const unavailable = (cause?: unknown) => {
   const error = new SymmyJobStoreError({ code: 'unavailable' });
   return cause === undefined
@@ -505,7 +502,7 @@ const inputPlanAllowed = (
 };
 
 const requireLifecyclePolicy = Effect.fn('SymmyJobStore.requireLifecyclePolicy')(function* requirePolicy(
-  reader: SymmyJobReader,
+  reader: Pick<ScopedTransactionExecutor, 'select'>,
   route: typeof symmyJobRoutes.$inferSelect,
   privatePayload: boolean,
 ) {
@@ -1053,22 +1050,21 @@ const resolveSourceProfiles = Effect.fn('SymmyJobStore.resolveSourceProfiles')(f
   });
 });
 
+type GroupCustomersRequest = SymmyJobAdmissionRequest & { readonly groupCustomers: SymmyGroupCustomerRows };
+
 /**
  * The membership plan of the selected group. Each customer id is resolved to the profile its source record created,
  * and each resolved customer's lineage order is reserved inside this admission transaction, which makes no owner call;
  * the job it admits records the orders. A replay reads the saved plan.
  */
 const membershipPlanSource = Effect.fn('SymmyJobStore.membershipPlanSource')(function* membershipPlanSource(
-  context: AdmissionPlanContext,
+  transaction: ScopedTransactionExecutor,
+  scope: OperationalScope,
+  idempotencyDigest: string | null,
   route: typeof symmyJobRoutes.$inferSelect,
-  input: SymmyJobAdmissionRequest & { readonly groupCustomers: SymmyGroupCustomerRows },
+  input: GroupCustomersRequest,
   template: SymmyFixtureExecutionPlan,
 ) {
-  const { membership, scope } = context;
-  if (membership === undefined) {
-    return yield* unavailable();
-  }
-  const { idempotencyDigest, transaction } = membership;
   if (input.groupCustomerFacts === undefined) {
     return yield* routeDenied('request_outside_route')();
   }
@@ -1101,17 +1097,17 @@ const membershipPlanSource = Effect.fn('SymmyJobStore.membershipPlanSource')(fun
   });
 });
 
+/** Plans the memberships of a request in the transaction that reserves their lineage orders. */
+type MembershipPlanner = (
+  route: typeof symmyJobRoutes.$inferSelect,
+  input: GroupCustomersRequest,
+  template: SymmyFixtureExecutionPlan,
+) => ReturnType<typeof membershipPlanSource>;
+
 /** What an admission plans with. */
 interface AdmissionPlanContext {
-  /**
-   * The transaction a membership plan reserves its lineage orders in and the idempotency digest the job it admits is
-   * inserted under. Absent before the Tenant lock, where no order may be reserved and so no membership is planned.
-   */
-  readonly membership?: {
-    readonly idempotencyDigest: string | null;
-    readonly transaction: ScopedTransactionExecutor;
-  };
-  readonly reader: SymmyJobReader;
+  /** Absent before the Tenant lock, where no order may be reserved and so no membership is planned. */
+  readonly planMembership?: MembershipPlanner;
   readonly scope: OperationalScope;
 }
 
@@ -1131,10 +1127,11 @@ const orderedAdmissionPlan = Effect.fn('SymmyJobStore.orderedAdmissionPlan')(fun
   if ((groupCustomers !== undefined) !== route.fixtureIds.includes(SYMMY_ERP_MEMBERSHIP_CONTRACT)) {
     return yield* routeDenied('request_outside_route')();
   }
+  const { planMembership, scope } = context;
   const source =
     groupCustomers === undefined
-      ? yield* admissionPlanSource(route, input, context.scope, template)
-      : yield* membershipPlanSource(context, route, { ...input, groupCustomers }, template);
+      ? yield* admissionPlanSource(route, input, scope, template)
+      : yield* planMembership?.(route, { ...input, groupCustomers }, template) ?? unavailable();
   if (Option.isNone(source)) {
     // The route enrolls no complete plan for these rows: the service log names it, never the payload.
     yield* Effect.logWarning({
@@ -1153,7 +1150,7 @@ const orderedAdmissionPlan = Effect.fn('SymmyJobStore.orderedAdmissionPlan')(fun
 
 /** The retention policy of the private work an admission saves; it is read where the admission is decided. */
 const requireAdmissionLifecycle = (
-  reader: SymmyJobReader,
+  reader: Pick<ScopedTransactionExecutor, 'select'>,
   route: typeof symmyJobRoutes.$inferSelect,
   input: SymmyJobAdmissionRequest,
   template: SymmyFixtureExecutionPlan | null,
@@ -1169,12 +1166,13 @@ const requireAdmissionLifecycle = (
 
 /** The plan an admission pins. It writes nothing, except the lineage orders a membership reserves. */
 const prepareAdmissionPlan = Effect.fn('SymmyJobStore.prepareAdmissionPlan')(function* prepareAdmissionPlan(
+  reader: Pick<ScopedTransactionExecutor, 'select'>,
   context: AdmissionPlanContext,
   route: typeof symmyJobRoutes.$inferSelect,
   input: SymmyJobAdmissionRequest,
   template: SymmyFixtureExecutionPlan | null,
 ) {
-  const { reader, scope } = context;
+  const { scope } = context;
   const isPolicyFixture = Schema.is(SymmyPolicyFixtureRouteKeySchema)(input.routeKey);
   if (
     isPolicyFixture &&
@@ -1967,12 +1965,13 @@ interface PlannedJob {
 const encodeStoredPlan = Schema.encodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 /** Plans a new job, checks the exact plan it stores and encodes it. */
 const planNewJob = Effect.fn('SymmyJobStore.planNewJob')(function* planNewJob(
+  reader: Pick<ScopedTransactionExecutor, 'select'>,
   context: AdmissionPlanContext,
   route: typeof symmyJobRoutes.$inferSelect,
   input: SymmyJobAdmissionRequest,
   template: SymmyFixtureExecutionPlan | null,
 ) {
-  const plan = yield* prepareAdmissionPlan(context, route, input, template);
+  const plan = yield* prepareAdmissionPlan(reader, context, route, input, template);
   if (plan === null) {
     return { encodedPlan: null, plan, salesTerms: [] } satisfies PlannedJob;
   }
@@ -2009,7 +2008,7 @@ const admissionIdentity = Effect.fn('SymmyJobStore.admissionIdentity')(function*
 
 /** The one active route of the caller this request names; unique indexes let no second one exist. */
 const readAdmissionRoute = Effect.fn('SymmyJobStore.readAdmissionRoute')(function* readAdmissionRoute(
-  reader: SymmyJobReader,
+  reader: Pick<ScopedTransactionExecutor, 'select'>,
   scope: OperationalScope,
   input: SymmyJobAdmissionRequest,
 ) {
@@ -2094,7 +2093,7 @@ export interface PreparedSymmyJobAdmission extends AdmissionRoute {
  * may live. Within one transaction the count therefore moves exactly when another admission commits.
  */
 const countRecentAdmissions = Effect.fn('SymmyJobStore.countRecentAdmissions')(function* countRecentAdmissions(
-  reader: SymmyJobReader,
+  reader: Pick<ScopedTransactionExecutor, 'select'>,
   route: Pick<typeof symmyJobRoutes.$inferSelect, 'legalEntityId' | 'tenantId'>,
 ) {
   const [row] = yield* reader
@@ -2119,7 +2118,7 @@ const countRecentAdmissions = Effect.fn('SymmyJobStore.countRecentAdmissions')(f
  * the locks its admission takes in their order.
  */
 export const prepareSymmyJobAdmission = Effect.fn('SymmyJobStore.prepareAdmission')(function* prepareAdmission(
-  reader: SymmyJobReader,
+  reader: Pick<ScopedTransactionExecutor, 'select'>,
   scope: OperationalScope,
   input: SymmyJobAdmissionRequest,
 ) {
@@ -2146,7 +2145,7 @@ export const prepareSymmyJobAdmission = Effect.fn('SymmyJobStore.prepareAdmissio
   });
   const planned = yield* Effect.result(
     permitsNewAdmission(route, scope, admissionContract(input))
-      ? planNewJob({ reader, scope }, route, input, template)
+      ? planNewJob(reader, { scope }, route, input, template)
       : Effect.fail(routeDenied('route_not_enrolled')()),
   );
   // A statement that failed ended this transaction: nothing can be confirmed in it any more.
@@ -2738,7 +2737,11 @@ export const symmyJobStoreFactory = (
         if (input.refusal === undefined) {
           yield* requireAdmissionLifecycle(transaction, route, input, template);
           planned = yield* planNewJob(
-            { membership: { idempotencyDigest, transaction }, reader: transaction, scope },
+            transaction,
+            {
+              planMembership: (...request) => membershipPlanSource(transaction, scope, idempotencyDigest, ...request),
+              scope,
+            },
             route,
             input,
             template,
@@ -3056,7 +3059,8 @@ export const symmyJobStoreFactory = (
       }
       yield* requireAdmissionLifecycle(transaction, route, input, template);
       const plan = yield* prepareAdmissionPlan(
-        { membership: { idempotencyDigest: null, transaction }, reader: transaction, scope },
+        transaction,
+        { planMembership: (...request) => membershipPlanSource(transaction, scope, null, ...request), scope },
         route,
         input,
         template,

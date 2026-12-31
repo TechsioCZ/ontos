@@ -75,10 +75,7 @@ export const prepareSymmyJobAdmissionServices = (
         return symmyAdmissionOperationFactory;
       }
       const prepared = admission.value;
-      return Effect.fn('SymmyAdmission.confirmedServices')(function* confirmedServices(
-        transaction: ScopedTransactionExecutor,
-        lockedScope: OperationalScope,
-      ) {
+      return Effect.fn('SymmyAdmission.confirmedServices')(function* confirmedServices(transaction, lockedScope) {
         if (!(yield* confirmSymmyJobAdmission(transaction, prepared).pipe(Effect.mapError(admissionUnavailable)))) {
           return yield* preparedFactsChanged();
         }
@@ -86,10 +83,9 @@ export const prepareSymmyJobAdmissionServices = (
       });
     });
   return Effect.succeed(
-    Object.assign(
-      (transaction: ScopedTransactionExecutor, scope: OperationalScope) =>
-        symmyAdmissionOperationFactory(transaction, scope),
-      { beforeTenantLock },
-    ),
+    Object.assign<
+      ActionServiceFactory<SymmyAdmissionOperationServices, AdmissionRequirements>,
+      { readonly beforeTenantLock: typeof beforeTenantLock }
+    >((transaction, scope) => symmyAdmissionOperationFactory(transaction, scope), { beforeTenantLock }),
   );
 };

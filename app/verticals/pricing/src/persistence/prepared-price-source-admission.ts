@@ -11,8 +11,6 @@ import { decodeTenantCurrencySupportRead } from './currency-support-persistence.
 import type { CurrencySupportReadOutcome } from './currency-support-persistence.ts';
 import { decodeExternalPriceSourceAuthorityAssessment } from './external-price-source-authority-persistence.ts';
 
-type Reader = Pick<ScopedTransactionExecutor, 'select'>;
-
 /** The currencies a Tenant supports at one instant, and the schedule revision that says so. */
 export interface PreparedCurrencySupport {
   readonly outcome: CurrencySupportReadOutcome;
@@ -26,7 +24,11 @@ const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
  * for as long as the Tenant's head names that revision. None when the Tenant has no schedule yet.
  */
 export const prepareCurrencySupport = Effect.fn('PreparedPriceSourceAdmission.prepareCurrencySupport')(
-  function* prepareCurrencySupport(reader: Reader, scope: OperationalScope, effectiveAt: string) {
+  function* prepareCurrencySupport(
+    reader: Pick<ScopedTransactionExecutor, 'select'>,
+    scope: OperationalScope,
+    effectiveAt: string,
+  ) {
     const input = yield* encodeJson({ effectiveAt, evaluationMode: 'HISTORICAL_AS_OF' });
     const [row] = yield* reader
       .select({
@@ -58,7 +60,7 @@ export const prepareCurrencySupport = Effect.fn('PreparedPriceSourceAdmission.pr
  */
 export const assessAuthorityOnPreparedCurrencySupport = Effect.fn('PreparedPriceSourceAdmission.assessAuthority')(
   function* assessAuthority(
-    transaction: Reader,
+    transaction: Pick<ScopedTransactionExecutor, 'select'>,
     scope: OperationalScope & { readonly legalEntityId: string },
     prepared: PreparedCurrencySupport,
     request: ExternalPriceSourceAuthorityAssessmentRequest,
