@@ -1,6 +1,5 @@
 // What defining a Price costs while it holds the company, and what it decides there. Real Drizzle SQL against a scripted
 // connection; the PostgreSQL suites prove the routines themselves.
-import { CatalogSelectionOwnerAssessmentResultSchema } from '@app/catalog/domain/catalog-selection-owner-contract';
 import { TrustedPrincipalContextSchema, defineDatabaseIdentityEnrollment } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
@@ -11,8 +10,9 @@ import { expect, it } from 'effect-rstest';
 import { makeTestDatabase } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { DefinePricePayloadSchema } from '../../shared/actions/define-price.ts';
 import { applyPriceDefinition, definePriceServicesOnOwners } from '../../src/actions/define-price.action.ts';
-import type { DefinePriceActionServices, DefinePriceTrustedContext } from '../../src/actions/define-price.action.ts';
+import type { DefinePriceTrustedContext } from '../../src/actions/define-price.action.ts';
 import { ExternalPriceInputBoundaryFactoryLive } from '../../src/services/external-price-input-boundary.service.ts';
+import { agreeingPriceOwners } from '../support/agreeing-price-owners.fixture.ts';
 import {
   policyTerms,
   priceGroupRef,
@@ -50,55 +50,8 @@ const payloadOf = (identityKey: typeof key) =>
   });
 const payload = payloadOf(key);
 
-const ownerRevision = (resourceId: string, resourceType: string) => ({
-  moduleId: 'commerce.catalog',
-  resourceId,
-  resourceType,
-  tenantId,
-});
-const { productRef, variantRef } = key.catalogSelection;
-const catalogAssessment = Schema.decodeUnknownSync(CatalogSelectionOwnerAssessmentResultSchema)({
-  assessedAt: observedAt,
-  basis: [
-    { role: 'PRODUCT', source: { resourceRef: productRef, revision: 1 } },
-    { role: 'VARIANT', source: { resourceRef: variantRef, revision: 1 } },
-    {
-      role: 'PRODUCT_TYPE',
-      source: { resourceRef: ownerRevision(id(18), 'commerce.catalog.product-type'), revision: 1 },
-    },
-  ],
-  membership: {
-    attestationId: 'catalog-membership-v1',
-    observedAt,
-    productRef,
-    source: 'CATALOG_OWNER_CURRENT_READ',
-    variant: { resourceRef: variantRef, revision: 1 },
-  },
-  purpose: 'PRICE_SOURCE_ASSERTION',
-  selection: key.catalogSelection,
-  status: 'VALID',
-});
 /** Both owners said yes before the transaction; what they answer is not what this file is about. */
-const owners: Pick<DefinePriceActionServices, 'assessCatalogSelection' | 'assessCommercialContext'> = {
-  assessCatalogSelection: () => Effect.succeed(catalogAssessment),
-  assessCommercialContext: () =>
-    Effect.succeed({
-      commercialScope: payload.identityKey.commercialScope,
-      completenessEvidence: {
-        observedAt: DateTime.makeUnsafe(observedAt),
-        ownerRevision: 'commerce.market-catalog.current:v1:generation:7',
-        scope: { kind: 'EXACT_PREDICATE', predicateRef: 'tenant-seller-current-markets' },
-      },
-      marketDefinitionRevisionRef: {
-        moduleId: 'commerce.market-catalog',
-        resourceId: 'market-revision-7',
-        resourceType: 'commerce.market-catalog.market-definition-revision',
-        tenantId,
-      },
-      observedAt: DateTime.makeUnsafe(observedAt),
-      status: 'VALID',
-    }),
-};
+const owners = agreeingPriceOwners(key, observedAt);
 
 interface World {
   authority: 'ENDED' | 'IN_FORCE';
@@ -301,7 +254,7 @@ it.layer(layers, { excludeTestServices: true })('defining a Price under the comp
     }),
   );
 
-  suite.effect('prepares again when the currency schedule moved before the lock, and writes nothing', () =>
+  suite.effect('says so before it writes anything when the currency schedule moved before the lock', () =>
     Effect.gen(function* movedSchedule() {
       const { outcome, under } = yield* attempt({
         meanwhile: (current) => {
