@@ -45,6 +45,7 @@ import {
 } from '../../shared/apis/current-relevant-stock-position-set.ts';
 import { currentRelevantStockPositionSetRead } from '../../src/api/current-relevant-stock-position-set.read.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
+import { StockItemSavepoints } from '../../src/services/stock-item-savepoints.service.ts';
 import {
   observation,
   position,
@@ -152,6 +153,9 @@ const makeRegisteredPositionSetRuntime = Effect.fn('PositionSetTest.makeRegister
     const serverConfiguration = Layer.mergeAll(
       Layer.succeedContext(ownerApprovals),
       Layer.succeed(ActionRuntime, unusedActionRuntime),
+      Layer.succeed(StockItemSavepoints, {
+        attemptEach: () => Effect.die('Bulk provisioning is outside the Position-set Read proof'),
+      }),
       Layer.succeed(ActiveApplicationCompositionSource, { load: Effect.succeed(compositionDocument) }),
       ConfigProvider.layer(
         ConfigProvider.fromUnknown({
