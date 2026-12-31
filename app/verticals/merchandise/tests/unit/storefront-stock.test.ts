@@ -461,6 +461,74 @@ it('replenishment uses the product minimum, independently of variant availabilit
   expect(record.variantRecords?.find((variant) => variant.id === 'empty-variant')?.availability).toBe('OUT_OF_STOCK');
 });
 
+const sizes = Array.from({ length: 20 }, (_, index) => `size-${index}`);
+const sized = Schema.decodeUnknownSync(MerchandiseStateSchema)({
+  movements: sizes.map((variantId) => ({
+    at,
+    delta: 5,
+    id: `receipt-${variantId}`,
+    productId: 'sized',
+    reason: 'RECEIPT',
+    variantId,
+  })),
+  orders: [],
+  products: [
+    {
+      active: true,
+      category: 'Šrouby',
+      createdAt: at,
+      currentPriceMinor: 100,
+      id: 'sized',
+      lowStockThreshold: 0,
+      name: 'DIN 933',
+      priceHistory: [],
+      sku: 'DIN933',
+      taxClassificationCode: 'cz.vat.standard',
+      unit: 'ks',
+      updatedAt: at,
+      variants: sizes.map((id) => ({ attributes: '', id, name: id, priceMinor: 100, sku: id })),
+    },
+  ],
+});
+
+it.effect('derives the stock of a product once, however many of its variants an order names', () =>
+  Effect.gen(function* oneDerivation() {
+    let read = 0;
+    const movements = sized.movements.map((movement) => ({
+      ...movement,
+      get delta() {
+        read += 1;
+        return movement.delta;
+      },
+    }));
+    const quoted = (count: number) =>
+      run(
+        { ...sized, movements },
+        {
+          _tag: 'PlaceStorefrontOrder',
+          clientRequestId: 'sized-order',
+          dryRun: true,
+          lines: sizes
+            .slice(0, count)
+            .map((variantId) => ({ expectedUnitPriceMinor: 100, productId: 'sized', quantity: 2, variantId })),
+          shippingMethod: 'OSOBNI_ODBER',
+        },
+        'sized',
+      );
+    const readBy = Effect.fn('StorefrontStockTest.readBy')(function* readBy(count: number) {
+      read = 0;
+      const { storefrontOrder } = yield* quoted(count);
+      return { answer: storefrontOrder, read };
+    });
+    const one = yield* readBy(1);
+    const all = yield* readBy(20);
+    expect([one.answer?.outcome, all.answer?.outcome]).toEqual(['VALID', 'VALID']);
+    expect(all.answer?.totalMinor).toBe(20 * (one.answer?.totalMinor ?? 0));
+    // Both the lines and the check that no debit goes below zero read the ledger: never once per line.
+    expect(all.read).toBe(one.read);
+  }),
+);
+
 const akrosOrder = (current: MerchandiseState, command: ReturnType<typeof order>) =>
   evolveMerchandiseState(
     current,
