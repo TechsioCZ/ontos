@@ -146,9 +146,15 @@ const harness = (queues: ReadonlyMap<unknown, readonly Rows[]> = new Map()) => {
     let rows: Rows | undefined;
     const read: MatchingRead = { locked: false, table: selected };
     const resolve = () => (rows ??= results.get(selected)?.shift() ?? []);
+    const branches = [resolve];
     const chain = Object.assign(
-      Effect.sync(() => resolve()),
+      Effect.sync(() => branches.flatMap((branch) => branch())),
       {
+        resolve,
+        unionAll: (other: { resolve: () => Rows }) => {
+          branches.push(other.resolve);
+          return chain;
+        },
         for: () => {
           read.locked = true;
           return chain;
