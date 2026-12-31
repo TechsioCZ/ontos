@@ -364,6 +364,9 @@ const harness = () => {
   let atomic = false;
   let receiptAccepted = true;
   let settleFails = false;
+  /** Effects whose claim the ledger no longer accepts when they settle. */
+  const lostClaims = new Set<string>();
+  const settleOrder: string[] = [];
   let originalEligible = true;
   let systemEligible = true;
   let routeEligible = true;
@@ -805,7 +808,8 @@ const harness = () => {
     settle: (_jobId: string, settledId: string, _token: string, _version: number, outcome: SymmyExecutionOutcome) =>
       Effect.sync(() => {
         statements += 1;
-        if (settleFails) {
+        settleOrder.push(settledId);
+        if (settleFails || lostClaims.has(settledId)) {
           return false;
         }
         job = {
@@ -948,6 +952,8 @@ const harness = () => {
     lineage: (claimedId: string, state: 'busy' | 'free' | 'waiting' | 'refused') => {
       lineage.set(claimedId, state);
     },
+    /** The effects whose settlement the ledger refuses, as it does once another delivery took the claim over. */
+    lostClaims,
     makeWorker,
     notificationFails: (value: boolean) => {
       notificationFails = value;
@@ -986,6 +992,8 @@ const harness = () => {
     settleFails: (value: boolean) => {
       settleFails = value;
     },
+    /** Every settlement asked of the ledger one effect at a time, in order. */
+    settleOrder,
     staffEntries: (value: (facts: SymmyJobStaffFacts) => Effect.Effect<void>) => {
       staffEntries = value;
     },
@@ -3397,6 +3405,66 @@ describe('Symmy bulk owner calls', () => {
       yield* (yield* idle.worker).execute({ jobId }, context);
       expect(idle.calls).toEqual([]);
       expect(statusOf(settled, 1)).toBe('accepted_no_change');
+    }),
+  );
+
+  const noCallNeeded = (status: 'accepted_no_change' | 'unavailable' = 'accepted_no_change'): OwnedOperation => ({
+    bulkActionKey,
+    operation,
+    settleUnsent: ({ effect: { ref } }) =>
+      Effect.succeed(Option.some({ effectId: ref.effectId, owner: ref.operation.moduleId, status })),
+  });
+
+  it.effect('settles sixteen effects that need no call in one transaction, in the order of their ids', () =>
+    Effect.gen(function* settlesTogether() {
+      const fixture = harness();
+      fixture.replaceJob(customersJob(group(16).toReversed()));
+      const owner = bulkOwner(fixture, [noCallNeeded()]);
+      yield* (yield* owner.worker).execute({ jobId }, context);
+      expect(owner.calls).toEqual([]);
+      expect(group(16).map((_, index) => statusOf(fixture, index))).toEqual(
+        Array.from({ length: 16 }, () => 'accepted_no_change'),
+      );
+      // The claim and the outcomes are two transactions beside the four of every delivery. Before: 21.
+      expect(fixture.work().transactions).toBe(6);
+      expect(fixture.settleOrder).toEqual(group(16).map((_, index) => customerId(index)));
+    }),
+  );
+
+  it.effect('settles the others alone when the ledger refuses one effect of a shared settlement', () =>
+    Effect.gen(function* oneClaimLost() {
+      const fixture = harness();
+      fixture.atomic(true);
+      fixture.replaceJob(customersJob(group(4)));
+      fixture.lostClaims.add(customerId(2));
+      const owner = bulkOwner(fixture, [noCallNeeded()]);
+      const delivery = yield* Effect.result((yield* owner.worker).execute({ jobId }, context));
+      expect(Result.isFailure(delivery)).toBe(true);
+      expect(owner.calls).toEqual([]);
+      expect([0, 1, 2, 3].map((index) => statusOf(fixture, index))).toEqual([
+        'accepted_no_change',
+        'accepted_no_change',
+        undefined,
+        'accepted_no_change',
+      ]);
+      const lost = fixture.job().effects.find(({ effect }) => effect.ref.effectId === customerId(2));
+      expect(lost?.state).toBe('attempting');
+    }),
+  );
+
+  it.effect('releases an unavailable effect for a later attempt, and settles it only on the last one', () =>
+    Effect.gen(function* unavailableUnsent() {
+      for (const { delivered, state } of [
+        { delivered: context, state: 'indeterminate' },
+        { delivered: lastContext, state: 'settled' },
+      ]) {
+        const fixture = harness();
+        fixture.replaceJob(customersJob(group(3)));
+        const owner = bulkOwner(fixture, [noCallNeeded('unavailable')]);
+        yield* Effect.result((yield* owner.worker).execute({ jobId }, delivered));
+        expect(fixture.job().effects.map((saved) => saved.state)).toEqual([state, state, state]);
+        expect(fixture.settleOrder).toHaveLength(state === 'settled' ? 3 : 0);
+      }
     }),
   );
 

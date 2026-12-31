@@ -842,12 +842,16 @@ const retriedLater = (context: OutboxWorkerHandlerContext, outcome: SymmyExecuti
   (outcome.status === 'indeterminate' || outcome.status === 'unavailable') &&
   context.attemptNumber < symmyJobRetryPolicy.maxAttempts;
 
-const settleAttempt = ({ claimToken, effect, job, ledger, version }: EffectAttempt, outcome: SymmyExecutionOutcome) =>
-  ledger.transact((store) =>
-    requireApplied(
-      store.settle(job.jobId, effect.ref.effectId, claimToken, version, settledOnLastAttempt(effect, outcome)),
-    ),
+const settleInScope = (
+  store: SymmyJobExecutionStore,
+  { claimToken, effect, job, version }: EffectAttempt,
+  outcome: SymmyExecutionOutcome,
+) =>
+  requireApplied(
+    store.settle(job.jobId, effect.ref.effectId, claimToken, version, settledOnLastAttempt(effect, outcome)),
   );
+const settleAttempt = (attempt: EffectAttempt, outcome: SymmyExecutionOutcome) =>
+  attempt.ledger.transact((store) => settleInScope(store, attempt, outcome));
 
 interface AnsweredEffect {
   readonly outcome: SymmyExecutionOutcome;
@@ -1007,6 +1011,59 @@ const endMember = ({ attempt, saved }: CallMember, answered: Effect.Effect<Answe
   Effect.result(endAttempt(attempt, saved, answered)).pipe(
     Effect.map((result): EndedMember => ({ effectId: saved.effect.ref.effectId, result })),
   );
+/** An effect of a call that ends as an outcome no reply of the call gave it. */
+interface DecidedMember {
+  readonly member: CallMember;
+  readonly outcome: SymmyExecutionOutcome;
+}
+const endDecidedMember = ({ member, outcome }: DecidedMember) =>
+  endMember(member, Effect.succeed({ outcome, settled: false }));
+/**
+ * Ends the decided effects of a call. The final ones settle in one transaction, locked in the order of their ids as a
+ * claim locks them. Each keeps its own claim check: one the ledger refuses rolls all of them back, and each then ends
+ * alone. An effect that is released for a later attempt, or still has facts to store, always ends alone.
+ */
+const endDecidedMembers = Effect.fn('SymmyJobWorker.endDecidedMembers')(function* endDecided(
+  decided: readonly DecidedMember[],
+) {
+  const settling = yield* Effect.forEach(
+    decided,
+    (entry) => {
+      const { context, ledger } = entry.member.attempt;
+      return ledger.hasDeferred.pipe(
+        Effect.map((deferred) => (deferred || retriedLater(context, entry.outcome) ? [] : [entry])),
+      );
+    },
+    { concurrency: 1 },
+  );
+  const final = settling.flat();
+  const [first] = final;
+  const together =
+    first !== undefined &&
+    final.length > 1 &&
+    Result.isSuccess(
+      yield* Effect.result(
+        first.member.attempt.ledger.transact((store) =>
+          Effect.forEach(
+            final.toSorted((left, right) =>
+              left.member.attempt.effect.ref.effectId < right.member.attempt.effect.ref.effectId ? -1 : 1,
+            ),
+            ({ member, outcome }) => settleInScope(store, member.attempt, outcome),
+            { concurrency: 1, discard: true },
+          ),
+        ),
+      ),
+    );
+  const settled = new Set(together ? final : []);
+  return yield* Effect.forEach(
+    decided,
+    (entry) =>
+      settled.has(entry)
+        ? Effect.succeed<EndedMember>({ effectId: entry.member.saved.effect.ref.effectId, result: Result.void })
+        : endDecidedMember(entry),
+    { concurrency: READY_EFFECT_CONCURRENCY },
+  );
+});
 /**
  * Whether the owner may have written an effect through the bulk call it is pinned to. Core's lookup finds only the exact
  * request, so it says that a call never arrived only when asked about the request this delivery itself made and pinned,
@@ -1195,22 +1252,18 @@ const openCall = Effect.fn('SymmyJobWorker.openCall')(function* openNewCall(
   );
   const claimed = members.map(({ attempt: { version }, saved }) => ({ effectId: saved.effect.ref.effectId, version }));
   const call = claimed.length === 0 ? Option.none() : Option.some(yield* bulk.call(claimed));
-  const ended = yield* Effect.forEach(
-    resolved.flatMap(
-      ({ member, result }): (readonly [CallMember, Effect.Effect<AnsweredEffect, SymmyJobWorkerError>])[] => {
-        if (Result.isFailure(result)) {
-          return [[member, Effect.fail(result.failure)]];
-        }
-        return result.success.status === 'unsent'
-          ? [[member, Effect.succeed({ outcome: result.success.outcome, settled: false })]]
-          : [];
-      },
+  const decided = yield* endDecidedMembers(
+    resolved.flatMap(({ result }) =>
+      Result.isSuccess(result) && result.success.status === 'unsent' ? [result.success] : [],
     ),
-    ([member, answered]) => endMember(member, answered),
+  );
+  const failed = yield* Effect.forEach(
+    resolved.flatMap(({ member, result }) => (Result.isFailure(result) ? [{ failure: result.failure, member }] : [])),
+    ({ failure, member }) => endMember(member, Effect.fail(failure)),
     { concurrency: READY_EFFECT_CONCURRENCY },
   );
   return {
-    ended,
+    ended: [...decided, ...failed],
     opened: call.pipe(
       Option.map((opened): OpenedCall => ({ call: opened, effects: members.map(({ sent }) => sent), members })),
     ),
@@ -1402,15 +1455,9 @@ const storeAnswers = (
     );
 };
 
-const deniedMember = ({ attempt: { effect } }: CallMember): AnsweredEffect => ({
-  outcome: deniedEffect(effect),
-  settled: false,
-});
 /** The owner refused the call itself and wrote nothing, which denies each of its effects as it denies a single call. */
 const denyMembers = (members: readonly CallMember[]) =>
-  Effect.forEach(members, (member) => endMember(member, Effect.succeed(deniedMember(member))), {
-    concurrency: READY_EFFECT_CONCURRENCY,
-  });
+  endDecidedMembers(members.map((member) => ({ member, outcome: deniedEffect(member.attempt.effect) })));
 
 /** Sends an opened call and ends every effect of it this delivery holds. */
 const sendCall = Effect.fn('SymmyJobWorker.sendCall')(function* sendOpenedCall(
