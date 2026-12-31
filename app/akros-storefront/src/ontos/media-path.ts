@@ -9,10 +9,11 @@ export const imagePlaceholder = "/storefront/products/image-unavailable.svg";
 export const isImagePlaceholder = (src: string | undefined): boolean =>
   src === imagePlaceholder || src === "/akros/products/image-unavailable.svg";
 
-// Next's image cache is shared across hosts and its internal fetch does not forward a session.
-// A business-only asset must be requested by the signed-in browser through the company gate.
+// The shared optimizer cache does not vary by channel or session. On a company host only
+// bundled files and public HTTPS sources (checked by Next's remotePatterns) may enter it.
+const bundledImage = /^\/(?:akros|storefront|sroubshop)\/(?:[\w-]+\/)*[\w-][\w.-]*$/u;
 export const needsMediaSession = (src: string, business = false): boolean =>
-  business && (src.startsWith("/obrazky/") || src.startsWith("/novinky-z-erp/obrazky/"));
+  business && !src.startsWith("https://") && !bundledImage.test(src);
 
 /** Storefront address of an uploaded product photo; undefined for any other image reference. */
 export const productMediaPath = (productId: string, reference: string): string | undefined => {

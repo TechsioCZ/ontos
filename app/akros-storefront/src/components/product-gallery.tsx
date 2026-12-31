@@ -54,6 +54,9 @@ export const ProductGallery = ({ business, ...product }: ProductGalleryProps) =>
             // Keep focus on the same button and put the original in the promoted image's slot.
             const { alt, src } = image === active ? primary : image;
             const privateImage = needsMediaSession(src, business);
+            const thumbnail =
+              privateImage &&
+              (src.startsWith("/obrazky/") || src.startsWith("/novinky-z-erp/obrazky/"));
             return (
               <button
                 className="cursor-pointer rounded-(--sf-product-detail-image-radius) focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--color-ring)"
@@ -67,7 +70,7 @@ export const ProductGallery = ({ business, ...product }: ProductGalleryProps) =>
                   height={244}
                   loading="lazy"
                   sizes="148px"
-                  src={privateImage ? `${src}?velikost=nahled` : src}
+                  src={thumbnail ? `${src}?velikost=nahled` : src}
                   unoptimized={privateImage}
                   width={296}
                 />
