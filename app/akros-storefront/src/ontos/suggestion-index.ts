@@ -58,11 +58,21 @@ const pageSchema = Schema.Struct({
 });
 const decodePage = Schema.decodeUnknownPromise(pageSchema);
 const decodeRecord = Schema.decodeUnknownPromise(recordSchema);
+/** What a listing of no particular product tells: how many products this shop lists, at which revision. */
+const decodeCount = Schema.decodeUnknownPromise(
+  Schema.Struct({
+    market: Schema.Struct({ marketId: Schema.String }),
+    revision: Schema.Finite,
+    total: Schema.Int,
+  }),
+);
 const decodeHead = Schema.decodeUnknownPromise(Schema.Struct({ revision: Schema.Finite }));
 
 interface Catalogue {
   readonly categories: ReturnType<typeof createCatalog>;
   readonly market: (typeof pageSchema.Type)["market"];
+  /** Its pages did not all describe one state of the owner: nothing sold is missing, but it is read once more. */
+  readonly mixed: boolean;
   /** In the owner's name order, the last tie-break of its search. */
   readonly products: readonly IndexedProduct[];
   /** When its read started: an unchanged revision does not make a price or VAT rate younger. */
@@ -92,7 +102,7 @@ const readRecords = async (
         storefrontCatalog: { ...query, marketId, storefrontAppId: getConfig(channel).appId },
       },
     },
-    { operation },
+    { once: true, operation },
   );
 
 /** The owner folds „din 933“ in its stored texts, but no hyphen, no EN and nothing in the keys that rank the hits. */
@@ -110,93 +120,72 @@ const withFoldedTexts = (entry: IndexedProduct): IndexedProduct => ({
   ]),
 });
 
-type Products = Pick<Catalogue, "market" | "products" | "revision">;
-const WALKS = 3;
-/**
- * One walk over every page. `whole`: all pages carry one revision and hold as many products as the owner counts.
- * Merchandise advances the revision with product writes, imports, settings and VAT syncs, and reads it in the page's own
- * statement. Market offers and a VAT period that starts by time do not advance it: those show only as a changed `total`.
- */
-const walkProducts = async (scope: SuggestionScope, operation: Operation) => {
-  const held = new Map<string, IndexedProduct>();
-  const readFrom = async (offset?: number): Promise<(typeof pageSchema.Type)[]> => {
-    const page = await decodePage(
-      await readRecords(
-        scope,
-        {
-          includeCategories: false,
-          mode: "suggestions",
-          ...(offset !== undefined && { offset }),
-        },
-        operation,
-      ),
-    );
-    for (const entry of page.suggestions) {
-      held.set(entry.product.id, withFoldedTexts(entry));
-    }
-    const next = page.productsNextOffset;
-    if (next === undefined) {
-      return [page];
-    }
-    if (next <= (offset ?? 0)) {
-      throw new Error("OntOS suggestions do not advance");
-    }
-    return [page, ...(await readFrom(next))];
-  };
-  const pages = await readFrom();
-  const [{ market, revision, total }] = pages;
-  const counted = held.size === total && pages.every((page) => page.total === total);
-  return {
-    counted,
-    // The oldest revision: anything written during the walk is read again a minute later.
-    products: { market, products: [...held.values()], revision } satisfies Products,
-    whole: counted && pages.every((page) => page.revision === revision),
-  };
-};
-
-const sameProducts = (left: readonly IndexedProduct[], right: readonly IndexedProduct[]) =>
-  left.length === right.length &&
-  left.every(({ product }, index) => product.id === right[index].product.id);
-
-/** `latest`, with the products only the walk before it met, each behind its neighbour there. */
-const withSkipped = (earlier: readonly IndexedProduct[], latest: readonly IndexedProduct[]) => {
-  const ids = latest.map(({ product }) => product.id);
-  const products = [...latest];
-  for (const [index, entry] of earlier.entries()) {
-    if (!ids.includes(entry.product.id)) {
-      const at = index === 0 ? 0 : ids.indexOf(earlier[index - 1].product.id) + 1;
-      ids.splice(at, 0, entry.product.id);
-      products.splice(at, 0, entry);
-    }
-  }
-  return products;
-};
-
-/**
- * The whole catalogue, not a list that lost a product to a page that moved. An import moves the revision every second
- * and no walk is then `whole`; it is proven by meeting exactly the products, in the order, of the list before it: a
- * skipped product would differ. When products also come and go all the time, no list is proven: the last one
- * stays in service, and only without a usable one (`required`: after a start) do the last two walks answer together, since what
- * a moving page skips in one the other holds.
- */
-const readProducts = async (
+/** One owner read with a time limit of its own: a slow page does not use up the time of the next one. */
+const read = async (
   scope: SuggestionScope,
-  before: readonly IndexedProduct[] | undefined,
-  required: boolean,
-  operation: Operation,
-  walk = 1,
-): Promise<Products> => {
-  const { counted, products: read, whole } = await walkProducts(scope, operation);
-  if (whole || (counted && before !== undefined && sameProducts(before, read.products))) {
-    return read;
+  query: Readonly<Record<string, boolean | number | string>>,
+) => {
+  const operation = storefrontRuntime.runSync(createOperation());
+  try {
+    return await readRecords(scope, query, operation);
+  } finally {
+    operation.dispose();
   }
-  if (walk < WALKS) {
-    return await readProducts(scope, read.products, required, operation, walk + 1);
+};
+
+/** A walk over the owner's pages. After a failed page it stays, and the next attempt goes on from there. */
+interface Walk {
+  /** Unset before the first page: its market, its revision (the oldest of the walk) and its count. */
+  first?: Pick<typeof pageSchema.Type, "market" | "revision" | "total">;
+  /** In the owner's name order. */
+  readonly held: Map<string, IndexedProduct>;
+  mixed: boolean;
+  /** Where the next page starts, and how many products before it are read again. */
+  next: number;
+  overlap: number;
+  readonly startedAt: number;
+}
+/**
+ * A page starts this many products before the end of the last one. When it begins with a product already held, whatever
+ * was hidden or added meanwhile moved the list by less than that, and nothing between the two pages is lost.
+ */
+const OVERLAP = 20;
+
+/** Reads the pages `walk` still lacks, one after the other. */
+const finishWalk = async (scope: SuggestionScope, walk: Walk): Promise<void> => {
+  const { held, next, overlap } = walk;
+  const offset = next - overlap;
+  const page = await decodePage(
+    await read(scope, {
+      includeCategories: false,
+      mode: "suggestions",
+      ...(offset > 0 && { offset }),
+    }),
+  );
+  if (overlap > 0 && !held.has(page.suggestions.at(0)?.product.id ?? "")) {
+    // Too much moved at once to tell what lies between the pages.
+    held.clear();
+    Object.assign(walk, { mixed: true, next: 0, overlap: 0 });
+    throw new Error("OntOS suggestions moved while they were read");
   }
-  if (!required) {
-    throw new Error("OntOS suggestions kept moving while they were read");
+  walk.first ??= page;
+  walk.mixed ||= page.revision !== walk.first.revision || page.total !== walk.first.total;
+  for (const entry of page.suggestions) {
+    // Taken out first: a product read again stands where its newer page has it.
+    held.delete(entry.product.id);
+    held.set(entry.product.id, withFoldedTexts(entry));
   }
-  return { ...read, products: withSkipped(before ?? [], read.products) };
+  const after = page.productsNextOffset;
+  if (after === undefined) {
+    walk.mixed ||= held.size !== page.total;
+    return;
+  }
+  if (after <= next) {
+    throw new Error("OntOS suggestions do not advance");
+  }
+  walk.next = after;
+  walk.overlap = Math.min(OVERLAP, Math.floor(page.suggestions.length / 2));
+  await finishWalk(scope, walk);
 };
 
 const REFRESH_MS = 60_000;
@@ -207,102 +196,222 @@ const REREAD_MS = 4 * 60_000;
 // import announces hundreds a minute, and one whole read is about 5 MB per channel: the announcements fold together.
 /** Checks of the owner's revision, one row, start at least this far apart. */
 const CHECK_GAP_MS = 2000;
-/** Whole reads for a moved revision start at least this far apart; the first one after a quiet spell at once. */
+/**
+ * Whole reads for a moved revision: the first one after a quiet spell at once, the next one this much later. While
+ * changes go on (an import) every gap is twice the last one, up to the longest: about 30 reads an hour.
+ */
 const CHANGE_GAP_MS = 15_000;
+const LONGEST_GAP_MS = 120_000;
 /**
  * Market offers and VAT rates change what is sold without moving the revision, but so do saved carts, which change
  * nothing here. An announcement at an unmoved revision is therefore read too, only less often.
  */
-const UNMOVED_GAP_MS = 60_000;
+const UNMOVED_GAP_MS = LONGEST_GAP_MS;
 interface Pace {
   /** When the last answered check of the owner's revision, or the last catalogue read, started. */
   checkedAt: number;
   /** A change is known and not read yet: when it may be, or be tried again. */
   dueAt?: number;
+  /** The least time from the last whole read for a change to the next one. */
+  gap: number;
+  /** The change in `dueAt` moved the revision: checking it again before then tells nothing new. */
+  moved: boolean;
   /** When the last whole read for a change started, also one that failed. */
   readForChangeAt: number;
 }
 
 /** Whether the list must be read again now; a change that has to wait is noted in `dueAt`. */
-const mustRead = async (
-  scope: SuggestionScope,
-  held: Catalogue,
-  pace: Pace,
-  operation: Operation,
-): Promise<boolean> => {
+const mustRead = async (scope: SuggestionScope, held: Catalogue, pace: Pace): Promise<boolean> => {
   const now = Date.now();
   if (now - held.readAt >= REREAD_MS) {
     return true;
   }
+  if (pace.dueAt !== undefined && pace.moved && now < pace.dueAt) {
+    return false;
+  }
   const announced = namedChangeAt(MERCHANDISE_OWNERS) > held.readAt;
   if (!announced || now < pace.readForChangeAt + UNMOVED_GAP_MS) {
     const { revision } = await decodeHead(
-      await readRecords(scope, { includeCategories: false, mode: "categories" }, operation),
+      await read(scope, { includeCategories: false, mode: "categories" }),
     );
     // Only an answered check settles an announcement; after a failed one it is still owed.
     pace.checkedAt = now;
-    const moved = revision !== held.revision;
+    const moved = held.mixed || revision !== held.revision;
     delete pace.dueAt;
     if (!moved && !announced) {
       return false;
     }
-    const dueAt = pace.readForChangeAt + (moved ? CHANGE_GAP_MS : UNMOVED_GAP_MS);
+    const dueAt = pace.readForChangeAt + (moved ? pace.gap : UNMOVED_GAP_MS);
     if (now < dueAt) {
       pace.dueAt = dueAt;
+      pace.moved = moved;
       return false;
     }
   }
+  pace.gap =
+    now - pace.readForChangeAt < 2 * pace.gap
+      ? Math.min(LONGEST_GAP_MS, 2 * pace.gap)
+      : CHANGE_GAP_MS;
   pace.readForChangeAt = now;
-  // Until this read succeeds the change is still owed.
-  pace.dueAt = now + CHANGE_GAP_MS;
   return true;
+};
+
+interface Turns {
+  /** The newest list of a market and language, and the channel it was read for. */
+  readonly latest: Map<string, { readonly catalogue: Catalogue; readonly channel: Channel }>;
+  /** Ends with the last walk that asked for its turn. */
+  tail: Promise<null>;
+}
+const TURNS = Symbol.for("ontos.akros-storefront.suggestion-turns");
+// SAFETY: this module alone initializes the process-wide TURNS symbol with the declared type.
+const turnStore = globalThis as typeof globalThis & { [TURNS]?: Turns };
+turnStore[TURNS] ??= { latest: new Map(), tail: Promise.resolve(null) };
+const turns = turnStore[TURNS];
+
+/** One walk at a time in this process: reading the catalogue leaves the owner free for shoppers. */
+const inTurn = async <A>(work: () => Promise<A>): Promise<A> => {
+  const before = turns.tail;
+  const turn = Promise.withResolvers<null>();
+  turns.tail = turn.promise;
+  await before;
+  try {
+    return await work();
+  } finally {
+    turn.resolve(null);
+  }
+};
+
+/**
+ * The list the other channel has just read, when this one sells exactly the same. In one market the two shops differ
+ * only in whether orphan source variants are listed too (`mainSourceProductsOnly` of merchandise), so one list always
+ * holds the other, and equal counts at one revision are equal lists. Prices are those of the market, not of a channel.
+ */
+const sameAsOther = async (
+  scope: SuggestionScope,
+  held: Catalogue | undefined,
+): Promise<Catalogue | undefined> => {
+  const other = turns.latest.get(JSON.stringify([scope.marketId, scope.locale]));
+  if (
+    other === undefined ||
+    other.channel === scope.channel ||
+    other.catalogue.mixed ||
+    other.catalogue.readAt <= (held?.readAt ?? 0) ||
+    other.catalogue.readAt < namedChangeAt(MERCHANDISE_OWNERS) ||
+    Date.now() - other.catalogue.readAt >= REFRESH_MS
+  ) {
+    return undefined;
+  }
+  const { catalogue } = other;
+  const { market, revision, total } = await decodeCount(
+    await read(scope, { fields: "card", includeCategories: false, pageSize: 1 }),
+  );
+  return market.marketId === catalogue.market.marketId &&
+    revision === catalogue.revision &&
+    total === catalogue.products.length
+    ? catalogue
+    : undefined;
+};
+
+/** What a channel keeps between two looks at the owner. */
+interface Reading {
+  readonly pace: Pace;
+  walk?: Walk;
+}
+
+const readWhole = async (
+  scope: SuggestionScope,
+  held: Catalogue | undefined,
+  reading: Reading,
+): Promise<Catalogue> => {
+  const { pace } = reading;
+  const shared = reading.walk === undefined ? await sameAsOther(scope, held) : undefined;
+  if (shared !== undefined) {
+    pace.checkedAt = shared.readAt;
+    delete pace.dueAt;
+    return shared;
+  }
+  // Pages read before a long outage would leave the finished list little time to serve.
+  if (reading.walk === undefined || Date.now() - reading.walk.startedAt >= REREAD_MS) {
+    const startedAt = Date.now();
+    reading.walk = { held: new Map(), mixed: false, next: 0, overlap: 0, startedAt };
+    pace.checkedAt = startedAt;
+  }
+  const { walk } = reading;
+  await finishWalk(scope, walk);
+  const { first, mixed, startedAt: readAt } = walk;
+  if (first === undefined) {
+    throw new Error("OntOS suggestions have no page");
+  }
+  const tree = await read(scope, { includeCategories: true, mode: "categories" });
+  const categories = projectCategories(await decodeRecord(tree), scope.locale);
+  delete reading.walk;
+  delete pace.dueAt;
+  if (mixed) {
+    // Everything written during the walk is read by one more, not at once by several.
+    pace.readForChangeAt = Math.max(pace.readForChangeAt, readAt);
+    pace.dueAt = pace.readForChangeAt + pace.gap;
+    pace.moved = true;
+  }
+  const catalogue = {
+    categories: createCatalog({ homepageFeaturedProductIds: [], products: [] }, { categories }),
+    market: first.market,
+    mixed,
+    products: [...walk.held.values()],
+    readAt,
+    revision: first.revision,
+  };
+  turns.latest.set(JSON.stringify([scope.marketId, scope.locale]), {
+    catalogue,
+    channel: scope.channel,
+  });
+  return catalogue;
 };
 
 const readCatalogue = async (
   scope: SuggestionScope,
   held: Catalogue | undefined,
-  pace: Pace,
-  operation: Operation,
+  reading: Reading,
 ): Promise<Catalogue> => {
-  if (held !== undefined && !(await mustRead(scope, held, pace, operation))) {
+  if (
+    held !== undefined &&
+    reading.walk === undefined &&
+    !(await mustRead(scope, held, reading.pace))
+  ) {
     return held;
   }
-  const readAt = Date.now();
-  pace.checkedAt = readAt;
-  const [catalogue, tree] = await Promise.all([
-    readProducts(
-      scope,
-      held?.products,
-      // Early enough that a shopper never finds the last list expired.
-      held === undefined || readAt - held.readAt >= MAX_STALE_MS - 3 * REFRESH_MS,
-      operation,
-    ),
-    readRecords(scope, { includeCategories: true, mode: "categories" }, operation),
-  ]);
-  const categories = projectCategories(await decodeRecord(tree), scope.locale);
-  delete pace.dueAt;
-  return {
-    ...catalogue,
-    categories: createCatalog({ homepageFeaturedProductIds: [], products: [] }, { categories }),
-    readAt,
-  };
+  return await inTurn(async () => await readWhole(scope, held, reading));
 };
 
 // ------------------------------------------------------------------------------------------------ kept answers
 
-/** Without a usable answer the owner is asked again this soon, by the timer or by a shopper, never by every word. */
+/**
+ * After a failure the owner is asked again this soon, by the timer or by a shopper, never by every word; twice as long
+ * after each further failure that brought nothing new.
+ */
 const RETRY_MS = 5000;
+const LONGEST_RETRY_MS = 60_000;
+/** A shopper waits this briefly for the very first list; afterwards the search says that it is not available yet. */
+const FILL_WAIT_MS = 2000;
 /** An index nobody asked for (a market that is gone) is dropped; the boot warm-up asks every four minutes. */
 const UNUSED_MS = 15 * 60_000;
 
+interface Failure {
+  readonly at: number;
+  readonly cause: unknown;
+  /** How far the read had come. */
+  readonly progress: number;
+  readonly retryMs: number;
+}
 interface Kept<A> {
-  failed?: { readonly at: number; readonly cause: unknown };
+  failed?: Failure;
   held?: { readonly at: number; readonly value: A };
   /** `at`: when the owner was read for the value, which a mere check of its revision does not make younger. */
   readonly load: (held: A | undefined) => Promise<{ readonly at: number; readonly value: A }>;
   /** The next look at the owner a known change asks for; `Infinity` without one. */
   readonly nextAt?: () => number;
   pending?: Promise<A>;
+  /** How much of an unfinished read is kept for the next attempt. */
+  readonly progress?: () => number;
   timer?: ReturnType<typeof setTimeout>;
 }
 interface Slot {
@@ -339,9 +448,12 @@ const schedule = <A>(slot: Slot, kept: Kept<A>, look: () => Promise<void>) => {
     return;
   }
   const now = Date.now();
-  const routine = now + (usable(kept) === undefined ? RETRY_MS : REFRESH_MS);
-  const earliest = kept.failed === undefined ? now : kept.failed.at + RETRY_MS;
-  const at = Math.min(routine, Math.max(now, earliest, kept.nextAt?.() ?? Infinity));
+  const routine = now + REFRESH_MS;
+  const earliest = kept.failed === undefined ? now : kept.failed.at + kept.failed.retryMs;
+  const at = Math.min(
+    routine,
+    Math.max(now, earliest, usable(kept) === undefined ? now : (kept.nextAt?.() ?? Infinity)),
+  );
   kept.timer = setTimeout(() => {
     if (Date.now() - slot.askedAt >= UNUSED_MS) {
       drop(slot);
@@ -367,7 +479,13 @@ const renew = async <A>(slot: Slot, kept: Kept<A>): Promise<A> => {
       delete kept.failed;
       return kept.held.value;
     } catch (error) {
-      kept.failed = { at: Date.now(), cause: error };
+      const progress = kept.progress?.() ?? 0;
+      const { failed } = kept;
+      const retryMs =
+        failed === undefined || progress > failed.progress
+          ? RETRY_MS
+          : Math.min(LONGEST_RETRY_MS, 2 * failed.retryMs);
+      kept.failed = { at: Date.now(), cause: error, progress, retryMs };
       throw error;
     } finally {
       delete kept.pending;
@@ -383,6 +501,8 @@ export const clearSuggestionIndexes = () => {
   for (const slot of slots.values()) {
     drop(slot);
   }
+  turns.latest.clear();
+  turns.tail = Promise.resolve(null);
 };
 
 const slotOf = (scope: SuggestionScope): Slot => {
@@ -393,29 +513,30 @@ const slotOf = (scope: SuggestionScope): Slot => {
     found.askedAt = Date.now();
     return found;
   }
-  const pace: Pace = { checkedAt: 0, readForChangeAt: 0 };
+  const pace: Pace = { checkedAt: 0, gap: CHANGE_GAP_MS, moved: false, readForChangeAt: 0 };
+  const reading: Reading = { pace };
   const slot: Slot = {
     askedAt: Date.now(),
     catalogue: {
       load: async (held) => {
-        const operation = storefrontRuntime.runSync(createOperation());
-        try {
-          const value = await inChannel(
-            channel,
-            async () => await readCatalogue(scope, held, pace, operation),
-          );
-          return { at: value.readAt, value };
-        } finally {
-          operation.dispose();
-        }
+        const value = await inChannel(
+          channel,
+          async () => await readCatalogue(scope, held, reading),
+        );
+        return { at: value.readAt, value };
       },
-      nextAt: () =>
-        Math.min(
-          pace.dueAt ?? Infinity,
-          liveConnected() && !isCurrent(pace.checkedAt, MERCHANDISE_OWNERS)
-            ? pace.checkedAt + CHECK_GAP_MS
-            : Infinity,
-        ),
+      nextAt: () => {
+        if (reading.walk !== undefined) {
+          return 0;
+        }
+        const { checkedAt, dueAt = Infinity, moved } = pace;
+        return (dueAt !== Infinity && moved) ||
+          !liveConnected() ||
+          isCurrent(checkedAt, MERCHANDISE_OWNERS)
+          ? dueAt
+          : Math.min(dueAt, checkedAt + CHECK_GAP_MS);
+      },
+      progress: () => reading.walk?.held.size ?? 0,
     },
     key,
     stop: constVoid,
@@ -449,46 +570,77 @@ const slotOf = (scope: SuggestionScope): Slot => {
   return slot;
 };
 
-/** The index of a market; only the first question after a start, or after a ten-minute outage, waits for the owner. */
-const catalogueOf = async (slot: Slot): Promise<Catalogue> => {
-  const { catalogue } = slot;
-  const held = usable(catalogue);
-  if (held !== undefined) {
-    return held.value;
+/** No list of the catalogue can answer yet, or any more: never the same as a search without a hit. */
+export class SuggestionsUnavailableError extends Error {
+  static is(cause: unknown): cause is SuggestionsUnavailableError {
+    return Schema.is(Schema.instanceOf(SuggestionsUnavailableError))(cause);
   }
+  constructor(cause?: unknown) {
+    super("The search has no catalogue to answer from", { cause });
+    this.name = "SuggestionsUnavailableError";
+  }
+}
+
+/** Starts or joins the read of a list that is missing; after a failure only once its pause is over. */
+const fill = async (slot: Slot): Promise<Catalogue> => {
+  const { catalogue } = slot;
   const { failed, pending } = catalogue;
-  if (pending === undefined && failed !== undefined && Date.now() - failed.at < RETRY_MS) {
+  if (pending === undefined && failed !== undefined && Date.now() - failed.at < failed.retryMs) {
     throw failed.cause;
   }
   return await renew(slot, catalogue);
 };
+
+/** The index of a market; only a question after a start, or after a ten-minute outage, waits for the owner, briefly. */
+const catalogueOf = async (slot: Slot): Promise<Catalogue> => {
+  const held = usable(slot.catalogue);
+  if (held !== undefined) {
+    return held.value;
+  }
+  const late = Promise.withResolvers<never>();
+  const timer = setTimeout(() => late.reject(new SuggestionsUnavailableError()), FILL_WAIT_MS);
+  try {
+    return await Promise.race([fill(slot), late.promise]);
+  } catch (error) {
+    throw SuggestionsUnavailableError.is(error) ? error : new SuggestionsUnavailableError(error);
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+/** Every search index asked for so far can answer: other walks over the catalogue wait for this after a start. */
+export const suggestionIndexesFilled = (): boolean =>
+  slots.size > 0 && [...slots.values()].every(({ catalogue }) => usable(catalogue) !== undefined);
+
+const fillChannel = async (channel: Channel) =>
+  await inChannel(channel, async () => {
+    const reads = createMarketReadOperation();
+    try {
+      const selected = selectMarketEntry("cs", await reads.directory());
+      if (selected.kind === "live") {
+        const { locale, marketId } = selected.market;
+        const slot = slotOf({ channel, locale, marketId });
+        if (usable(slot.catalogue) === undefined) {
+          await fill(slot);
+        }
+      }
+    } catch {
+      // Kept in `failed`; the retail shop's own search then refuses the readiness mark (instrumentation.ts).
+    } finally {
+      reads.dispose();
+    }
+  });
 
 /**
  * Reads the Czech index of every configured channel, so the first shopper of a new container finds it filled. A channel
  * that cannot be read never holds back the other one: its own timer, the next warm-up or a shopper reads it again.
  */
 export const fillSuggestionIndexes = async (): Promise<void> => {
-  const channels: Channel[] =
-    (process.env.AKROS_B2B_HOSTS?.trim() ?? "") === "" ? ["B2C"] : ["B2C", "B2B"];
-  await Promise.all(
-    channels.map(
-      async (channel) =>
-        await inChannel(channel, async () => {
-          const reads = createMarketReadOperation();
-          try {
-            const selected = selectMarketEntry("cs", await reads.directory());
-            if (selected.kind === "live") {
-              const { locale, marketId } = selected.market;
-              await catalogueOf(slotOf({ channel, locale, marketId }));
-            }
-          } catch {
-            // Kept in `failed`; the retail shop's own search then refuses the readiness mark (instrumentation.ts).
-          } finally {
-            reads.dispose();
-          }
-        }),
-    ),
-  );
+  // One after the other: the second one mostly finds its list read by the first.
+  await fillChannel("B2C");
+  if ((process.env.AKROS_B2B_HOSTS?.trim() ?? "") !== "") {
+    await fillChannel("B2B");
+  }
 };
 
 // ------------------------------------------------------------------------------------------------ the owner's search

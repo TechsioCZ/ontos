@@ -47,6 +47,7 @@ let network: Awaited<ReturnType<typeof serveHttp>>;
 let products: readonly FixtureProduct[];
 let ownerCalls: Schema.JsonObject[];
 let cardGate: Promise<null> | null;
+let outage: boolean;
 let prices: () => Response | Promise<Response>;
 const browsers: Window[] = [];
 
@@ -90,6 +91,7 @@ beforeEach(async () => {
   products = [...sroubky, vruty];
   ownerCalls = [];
   cardGate = null;
+  outage = false;
   prices = () => new Response(null, { status: 503 });
   const owners = ownerDouble(async (owner) => {
     if (owner.owner === "commerce-market-catalog") {
@@ -97,6 +99,9 @@ beforeEach(async () => {
     }
     const query = ownerQuery(owner.query).view.storefrontCatalog;
     ownerCalls.push(query);
+    if (outage) {
+      return Response.json({ code: "unavailable" }, { status: 500 });
+    }
     if (query.productIds !== undefined) {
       await cardGate;
       return Response.json({ market: catalogMarket, products: cardsOf(query), revision: 1 });
@@ -315,4 +320,13 @@ describe("a signed-in customer's results", () => {
     expect(cards[0]).not.toContain("Kč");
     expect(cards[1]).toMatch(/2,42\sKč/u);
   });
+});
+
+it("says that the search is unavailable, never that nothing was found, while no list can answer", async () => {
+  outage = true;
+  await fillSuggestionIndexes();
+  const { cards, text } = await visit({ q: "šroub" });
+  expect(cards).toEqual([]);
+  expect(text).toContain("Vyhledávání v OntOS je teď nedostupné.");
+  expect(text).not.toContain("nenašli");
 });

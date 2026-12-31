@@ -1,7 +1,7 @@
 import { setImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { Schema } from "effect";
-import { fillSuggestionIndexes } from "@/ontos/suggestion-index";
+import { fillSuggestionIndexes, suggestionIndexesFilled } from "@/ontos/suggestion-index";
 import { POST } from "@/app/api/ontos/search/route";
 import { applyLiveFrame, setLiveConnected } from "@/ontos/live-changes";
 import { activeMarketCatalog, catalogMarket } from "../support/active-market-catalog";
@@ -60,6 +60,15 @@ let prices: () => Response;
 /** Runs after each catalogue page is answered: what staff or an import changes between two pages. */
 let afterPage: (offset: number) => void;
 let refusedChannel: string | null;
+let refusedPage: (offset: number) => boolean;
+let pageGate: Promise<null> | null;
+/** Orphan variants that only the business shop lists. */
+let businessExtra: readonly FixtureProduct[];
+let pagesNow: number;
+let mostAtOnce: number;
+
+const listedBy = ({ storefrontAppId }: Schema.JsonObject) =>
+  storefrontAppId === "akros-b2b" ? [...products, ...businessExtra] : products;
 
 const reads = (mode: string, tree = false) =>
   ownerCalls.filter((query) => query.mode === mode && query.includeCategories === tree);
@@ -115,16 +124,32 @@ beforeEach(async () => {
   products = catalogue;
   revision = 1;
   outage = false;
-  pageSize = 2;
+  pageSize = 3;
   afterPage = () => {};
   refusedChannel = null;
+  refusedPage = () => false;
+  pageGate = null;
+  businessExtra = [];
+  pagesNow = 0;
+  mostAtOnce = 0;
   contentGate = null;
   ownerCalls = [];
   prices = () => new Response(null, { status: 503 });
   const text = publishedArticle({ title: "Jak vybrat vrut", useKey: "blog-vrut" });
-  const owners = ownerDouble((owner) => {
+  const owners = ownerDouble(async (owner) => {
     if (owner.owner === "commerce-market-catalog") {
-      return Response.json(activeMarketCatalog);
+      const { associations } = activeMarketCatalog;
+      return Response.json({
+        ...activeMarketCatalog,
+        associations: associations.flatMap((entry) => [
+          entry,
+          {
+            ...entry,
+            channel: "B2B",
+            storefrontRef: { ...entry.storefrontRef, appId: "akros-b2b" },
+          },
+        ]),
+      });
     }
     const query = ownerQuery(owner.query).view.storefrontCatalog;
     ownerCalls.push(query);
@@ -134,13 +159,22 @@ beforeEach(async () => {
     if (query.mode === "suggestions") {
       const offset = Number(query.offset ?? 0);
       const next = offset + pageSize;
+      const listed = listedBy(query);
+      pagesNow += 1;
+      mostAtOnce = Math.max(mostAtOnce, pagesNow);
+      await setImmediate();
+      await pageGate;
+      pagesNow -= 1;
+      if (refusedPage(offset)) {
+        return Response.json({ code: "unavailable" }, { status: 500 });
+      }
       const page = Response.json({
         market: catalogMarket,
         products: [],
         revision,
-        suggestions: products.slice(offset, next).map(suggestionRow),
-        total: products.length,
-        ...(next < products.length && { productsNextOffset: next }),
+        suggestions: listed.slice(offset, next).map(suggestionRow),
+        total: listed.length,
+        ...(next < listed.length && { productsNextOffset: next }),
       });
       afterPage(offset);
       return page;
@@ -149,6 +183,7 @@ beforeEach(async () => {
       market: catalogMarket,
       products: [],
       revision,
+      ...(query.pageSize === 1 && { total: listedBy(query).length }),
       ...(query.includeCategories === true && { categories }),
     });
   });
@@ -194,7 +229,7 @@ const namedProduct = (id: string, name: string, more: Partial<FixtureProduct> = 
 describe("the owner's search, answered from memory", () => {
   it("reads the paged catalogue and the tree once, then asks no owner for any word", async () => {
     await fillSuggestionIndexes();
-    expect(reads("suggestions").map(({ offset }) => offset)).toEqual([undefined, 2, 4]);
+    expect(reads("suggestions").map(({ offset }) => offset)).toEqual([undefined, 2]);
     expect(reads("suggestions")[0]).toEqual({
       includeCategories: false,
       marketId: catalogMarket.marketId,
@@ -402,7 +437,7 @@ describe("refresh", () => {
     await rstest.advanceTimersByTimeAsync(5000);
     await rstest.waitFor(async () => {
       await rstest.advanceTimersByTimeAsync(1000);
-      expect(ownerCalls.length).toBeGreaterThan(6);
+      expect(ownerCalls.length).toBeGreaterThan(4);
     });
     await rstest.advanceTimersByTimeAsync(5000);
     const refused = await pending;
@@ -415,10 +450,9 @@ describe("refresh", () => {
     expect(await ids("vrut")).toEqual(["vruty"]);
     rstest.setSystemTime(Date.now() + 10 * 60_000);
     const pending = ask({ q: "vrut" });
-    // The gateway's own bounded retries wait on this clock.
     await rstest.waitFor(async () => {
       await rstest.advanceTimersByTimeAsync(1000);
-      expect(ownerCalls.length).toBeGreaterThan(3);
+      expect(ownerCalls.length).toBeGreaterThan(1);
     });
     await rstest.advanceTimersByTimeAsync(5000);
     const refused = await pending;
@@ -432,10 +466,13 @@ const pass = async (ms: number) => {
   for (let left = ms; left > 0; left -= 500) {
     // oxlint-disable-next-line no-await-in-loop -- Time passes step by step.
     await rstest.advanceTimersByTimeAsync(Math.min(500, left));
-    // oxlint-disable-next-line no-await-in-loop -- The reads of one step end before the next one.
-    await network.idle();
-    // oxlint-disable-next-line no-await-in-loop -- Lets the answered read be kept.
-    await setImmediate();
+    // A step holds a whole chain of reads: the check, the pages, the tree.
+    for (let read = 0; read < 6; read += 1) {
+      // oxlint-disable-next-line no-await-in-loop -- The reads of one step end before the next one.
+      await network.idle();
+      // oxlint-disable-next-line no-await-in-loop -- Lets the answered read be kept.
+      await setImmediate();
+    }
   }
 };
 
@@ -469,12 +506,40 @@ describe("the owner's announcements", () => {
       // oxlint-disable-next-line no-await-in-loop -- A hundred changes within one minute.
       await pass(600);
     }
-    // The first at once, then one each 15 seconds.
-    expect(reads("suggestions").length).toBeGreaterThanOrEqual(4);
-    expect(reads("suggestions").length).toBeLessThanOrEqual(5);
-    await pass(15_000);
+    // The first at once, then after 15 and 30 seconds; the next gap is a minute.
+    expect(reads("suggestions")).toHaveLength(3);
+    await pass(60_000);
     expect(await ids("vrut")).toEqual(["zmena-100"]);
-    expect(reads("suggestions").length).toBeLessThanOrEqual(6);
+    expect(reads("suggestions")).toHaveLength(4);
+  });
+
+  it("of an hour's import cost at most 34 whole reads, and nobody waits longer than two minutes", async () => {
+    let longest = 0;
+    for (let change = 1; change <= 720; change += 1) {
+      edit(`zmena-${change}`);
+      // oxlint-disable-next-line no-await-in-loop -- One change each five seconds.
+      await pass(5000);
+      // oxlint-disable-next-line no-await-in-loop -- What a shopper finds now.
+      const [found] = await ids("vrut");
+      const shown = Number(found.replace("zmena-", ""));
+      longest = Math.max(longest, (change - shown) * 5);
+    }
+    expect(reads("suggestions").length).toBeLessThanOrEqual(34);
+    expect(longest).toBeLessThanOrEqual(120);
+    await pass(125_000);
+    expect(await ids("vrut")).toEqual(["zmena-720"]);
+  }, 60_000);
+
+  it("a quiet spell after an import make the next edit searchable at once again", async () => {
+    for (let change = 1; change <= 60; change += 1) {
+      edit(`zmena-${change}`);
+      // oxlint-disable-next-line no-await-in-loop -- An import of five minutes.
+      await pass(5000);
+    }
+    await pass(400_000);
+    edit("rucni");
+    await pass(3000);
+    expect(await ids("vrut")).toEqual(["rucni"]);
   });
 
   it("during a read cause one more after it, while the last list answers", async () => {
@@ -496,7 +561,7 @@ describe("the owner's announcements", () => {
     expect(reads("suggestions")).toHaveLength(2);
   });
 
-  it("of a market offer are read although the revision stands, saved carts no more than once a minute", async () => {
+  it("of a market offer are read although the revision stands, saved carts no more than once in two minutes", async () => {
     edit("nabidka", false);
     await pass(3000);
     expect(await ids("vrut")).toEqual(["nabidka"]);
@@ -562,7 +627,7 @@ it("asks a failing owner once for many words at boot and recovers by itself", as
   outage = false;
   ownerCalls = [];
   // No word is typed: the index asks again by its own timer.
-  await rstest.waitFor(() => expect(reads("suggestions")).toHaveLength(3), {
+  await rstest.waitFor(() => expect(reads("suggestions")).toHaveLength(2), {
     timeout: 8000,
   });
   await network.idle();
@@ -581,59 +646,217 @@ const hide = (id: string) => {
 };
 const walks = () => reads("suggestions").filter(({ offset }) => offset === undefined).length;
 
+const offsets = () => reads("suggestions").map(({ offset }) => offset);
+
 describe("a catalogue that changes while its pages are read", () => {
   beforeEach(() => {
     products = numbered(1289);
     pageSize = 500;
+    rstest.useFakeTimers({ now: Date.now(), toFake: ["Date", "setTimeout", "clearTimeout"] });
   });
 
   it.each([
     ["one is hidden", false],
     ["one is hidden and another added, so the total stands", true],
-  ])("loses no product when %s after the first page", async (_, added) => {
-    let done = false;
-    afterPage = () => {
-      if (!done) {
-        done = true;
-        hide("p10");
-        if (added) {
-          products = [...products, { id: "new", name: "Matice 9999", sku: "sku-new-" }];
+  ])(
+    "loses no product when %s after the first page, in one walk and one more",
+    async (_, added) => {
+      let done = false;
+      afterPage = () => {
+        if (!done) {
+          done = true;
+          hide("p10");
+          if (added) {
+            products = [...products, { id: "new", name: "Matice 9999", sku: "sku-new-" }];
+          }
         }
-      }
-    };
-    await fillSuggestionIndexes();
-    expect(await ids("sku-500-")).toEqual(["p500"]);
-    expect(await ids("sku-10-")).toEqual([]);
-    const { total } = await search("matice");
-    expect(total).toBe(products.length);
-    expect(walks()).toBe(2);
-  });
+      };
+      await fillSuggestionIndexes();
+      expect(offsets()).toEqual([undefined, 480, 960]);
+      expect(await ids("sku-500-")).toEqual(["p500"]);
+      await pass(16_000);
+      expect(offsets()).toEqual([undefined, 480, 960, undefined, 480, 960]);
+      expect(await ids("sku-10-")).toEqual([]);
+      const { total } = await search("matice");
+      expect(total).toBe(products.length);
+      await pass(60_000);
+      expect(walks()).toBe(2);
+    },
+  );
 
-  it("is filled at boot under an import that moves the revision with every read", async () => {
+  it("is filled at boot by one walk under an import that moves the revision with every read", async () => {
     afterPage = () => {
       revision += 1;
     };
     await fillSuggestionIndexes();
     const { total } = await search("matice");
     expect(total).toBe(1289);
-    expect(walks()).toBe(2);
+    expect(walks()).toBe(1);
   });
 
-  it("is filled at boot even when a product disappears with every read", async () => {
+  it("is filled at boot by one walk even when a product disappears with every read", async () => {
     let hidden = 0;
     afterPage = () => {
       hide(`p${hidden}`);
       hidden += 1;
     };
     await fillSuggestionIndexes();
-    expect(walks()).toBe(3);
-    const { total } = await search("matice");
+    expect(walks()).toBe(1);
     // Everything still sold is there, whichever pages it moved between.
     const found = await Promise.all(
-      products.slice(490, 520).map(async ({ id, sku }) => [id, await ids(sku)]),
+      products.slice(470, 520).map(async ({ id, sku }) => [id, await ids(sku)]),
     );
-    expect(found).toEqual(products.slice(490, 520).map(({ id }) => [id, [id]]));
-    expect(total).toBeGreaterThanOrEqual(products.length);
+    expect(found).toEqual(products.slice(470, 520).map(({ id }) => [id, [id]]));
+  });
+
+  it("starts over, never with a gap, when more moved than two pages overlap", async () => {
+    let done = false;
+    afterPage = () => {
+      if (!done) {
+        done = true;
+        products = products.slice(30);
+        revision += 1;
+      }
+    };
+    await fillSuggestionIndexes();
+    await pass(26_000);
+    const { total } = await search("matice");
+    expect(total).toBe(1259);
+    expect(await ids("sku-505-")).toEqual(["p505"]);
+  });
+});
+
+describe("a page that fails", () => {
+  let failing: (offset: number) => boolean;
+  beforeEach(() => {
+    products = numbered(1289);
+    pageSize = 500;
+    failing = () => false;
+    refusedPage = (offset) => failing(offset);
+    rstest.useFakeTimers({ now: Date.now(), toFake: ["Date", "setTimeout", "clearTimeout"] });
+  });
+
+  it("is read again after a pause, without the pages before it", async () => {
+    let failures = 1;
+    failing = (offset) => {
+      failures -= offset === 960 ? 1 : 0;
+      return offset === 960 && failures >= 0;
+    };
+    await fillSuggestionIndexes();
+    expect(offsets()).toEqual([undefined, 480, 960]);
+    await pass(6000);
+    expect(offsets()).toEqual([undefined, 480, 960, 960]);
+    const { total } = await search("matice");
+    expect(total).toBe(1289);
+  });
+
+  it("is asked for less and less often while the owner stays down", async () => {
+    failing = (offset) => offset === 480;
+    await fillSuggestionIndexes();
+    await pass(200_000);
+    // After 5, 10, 20, 40, 60 and 60 seconds.
+    expect(offsets()).toEqual([undefined, 480, 480, 480, 480, 480, 480, 480]);
+  });
+
+  it("keeps the pages held when the revision moves meanwhile, and one more walk brings the change", async () => {
+    let failures = 1;
+    failing = (offset) => {
+      if (offset !== 480 || failures === 0) {
+        return false;
+      }
+      failures -= 1;
+      hide("p10");
+      return true;
+    };
+    await fillSuggestionIndexes();
+    await pass(6000);
+    expect(offsets()).toEqual([undefined, 480, 480, 960]);
+    expect(await ids("sku-500-")).toEqual(["p500"]);
+    await pass(20_000);
+    expect(walks()).toBe(2);
+    expect(await ids("sku-10-")).toEqual([]);
+  });
+});
+
+it("says that the search is unavailable until the whole list is there, never that it is complete", async () => {
+  products = numbered(1289);
+  pageSize = 500;
+  refusedPage = (offset) => offset === 960;
+  expect(suggestionIndexesFilled()).toBe(false);
+  await fillSuggestionIndexes();
+  expect(suggestionIndexesFilled()).toBe(false);
+  const response = await ask({ q: "matice" });
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({ message: expect.any(String) });
+});
+
+it("answers within two seconds while the first list is still being read", async () => {
+  const slow = Promise.withResolvers<null>();
+  pageGate = slow.promise;
+  const startedAt = Date.now();
+  const response = await ask({ q: "vrut" });
+  expect(response.status).toBe(503);
+  expect(Date.now() - startedAt).toBeLessThan(4000);
+  slow.resolve(null);
+  pageGate = null;
+  await rstest.waitFor(async () => expect(await ids("vrut")).toEqual(["vruty"]));
+});
+
+const totals = async (query: string) => {
+  const { createOperation } = await import("@ontos/storefront-runtime");
+  const { storefrontRuntime } = await import("@/ontos/runtime");
+  const { searchSuggestions } = await import("@/ontos/suggestion-index");
+  const operation = storefrontRuntime.runSync(createOperation());
+  const { marketId } = catalogMarket;
+  try {
+    const [retail, business] = await Promise.all(
+      (["B2C", "B2B"] as const).map(
+        async (channel) =>
+          await searchSuggestions({ channel, locale: "cs", marketId }, query, 6, operation),
+      ),
+    );
+    return { B2B: business.page.total, B2C: retail.page.total };
+  } finally {
+    operation.dispose();
+  }
+};
+
+describe("two channels", () => {
+  beforeEach(() => {
+    rstest.stubEnv("AKROS_B2B_HOSTS", "business.test");
+    rstest.stubEnv("AKROS_B2B_CLIENT_ID", "business-test-client");
+    rstest.stubEnv("AKROS_B2B_CLIENT_SECRET", "test-only");
+  });
+  it("read the catalogue once when both list the same", async () => {
+    await fillSuggestionIndexes();
+    expect(offsets()).toEqual([undefined, 2]);
+    expect(suggestionIndexesFilled()).toBe(true);
+    expect(reads("categories", true)).toHaveLength(1);
+    expect(await totals("vrut")).toEqual({ B2B: 1, B2C: 1 });
+    expect(offsets()).toHaveLength(2);
+  });
+
+  it("read it each for itself when the business shop lists another count", async () => {
+    businessExtra = [{ id: "sirotek", name: "Vrut sirotek", sku: "O" }];
+    await fillSuggestionIndexes();
+    expect(await totals("sirotek")).toEqual({ B2B: 1, B2C: 0 });
+  });
+
+  it("never read two pages at once", async () => {
+    businessExtra = [{ id: "sirotek", name: "Vrut sirotek", sku: "O" }];
+    await fillSuggestionIndexes();
+    expect(mostAtOnce).toBe(1);
+    rstest.useFakeTimers({ now: Date.now(), toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const { clearSuggestionIndexes } = await import("@/ontos/suggestion-index");
+    clearSuggestionIndexes();
+    await fillSuggestionIndexes();
+    setLiveConnected(true);
+    await pass(5000);
+    revision += 1;
+    announce();
+    await pass(20_000);
+    expect(walks()).toBeGreaterThanOrEqual(6);
+    expect(mostAtOnce).toBe(1);
   });
 });
 
