@@ -260,6 +260,7 @@ const run = Effect.gen(function* installed() {
   const root = yield* Config.String('REHEARSAL_ROOT');
   const next = yield* Config.String('REHEARSAL_NEW');
   const revision = yield* Config.String('REHEARSAL_REVISION');
+  const installedRevision = yield* Config.String('REHEARSAL_INSTALLED_REVISION');
   const dir = yield* fs.makeTempDirectoryScoped({ directory: root, prefix: 'step-' });
   const customer = scenario === 'customer';
   const sources = customer ? [catalogApp, ...customerSources] : [catalogApp];
@@ -792,11 +793,7 @@ const run = Effect.gen(function* installed() {
             yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)))(backends),
           );
         }
-        const retiring = yield* launch(
-          rollback,
-          original ? root : next,
-          original ? yield* Config.String('ULTRAMODERN_SOURCE_REVISION') : revision,
-        );
+        const retiring = yield* launch(rollback, original ? root : next, original ? installedRevision : revision);
         const restored = yield* fs.readFileString(`${rollback}/ready`);
         if (
           original

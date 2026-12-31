@@ -28,9 +28,11 @@ it.layer(nativeHttpScenario, { excludeTestServices: true })((suite) => {
             {
               cwd,
               env: {
+                REHEARSAL_INSTALLED_REVISION: '0dd46a5e35ca703b350ca09550a8eb9df6c94112',
                 REHEARSAL_MODE: scenario === 'worker-crash-drain' ? 'drain' : 'demo',
                 REHEARSAL_SCENARIO: scenario,
-                ULTRAMODERN_SOURCE_REVISION: '0dd46a5e35ca703b350ca09550a8eb9df6c94112',
+                // Resolve each native gateway from its own checkout, not the other installation’s SHA.
+                ULTRAMODERN_SOURCE_REVISION: 'workspace',
               },
               extendEnv: true,
               stderr: 'inherit',
