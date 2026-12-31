@@ -533,6 +533,7 @@ export const DEMO_IMPORT_WORKER = 'integration.symmy.execute-symmy-job';
  * How long past its lease an interrupted import stays unclaimable: its handler, interrupted at the latest when that
  * lease ends, still has to stop.
  */
+const HANDLER_GRACE_MS = 10_000;
 const INTERRUPTED_HANDLER_STOP = sql`interval '10 seconds'`;
 
 // The atomic demo path interrupts an in-flight Symmy import without waiting for grace. The exclusive fence excludes new claims and owner
@@ -594,6 +595,7 @@ const interruptDemoImports = Effect.fn('ApplicationCompositionAuthority.interrup
 
 // The publication fence excludes new claims and owner writes. Keep the old lease plus stop margin
 // before a successor may run: an older host may not observe revocation until its process stops.
+// Claims won after the reservation snapshot still get grace on subsequent drain polls.
 const interruptTransferableWork = Effect.fn('ApplicationCompositionAuthority.interruptTransferableWork')(
   function* interruptTransferableWork(transaction: CoreTransaction, transferable: SQL) {
     const revoked = yield* transaction
@@ -608,6 +610,7 @@ const interruptTransferableWork = Effect.fn('ApplicationCompositionAuthority.int
         updatedAt: sql`clock_timestamp()`,
       })
       .where(sql`${outboxDeliveries.status} = 'processing'
+      and ${outboxDeliveries.claimedAt} <= clock_timestamp() - ${HANDLER_GRACE_MS} * interval '1 millisecond'
       and ${outboxDeliveries.attemptsCount} > 0 and ${transferable}`)
       .returning({ id: outboxDeliveries.outboxDeliveryId });
     for (const { id } of revoked) {
@@ -832,6 +835,11 @@ const drainStartRefusals = Effect.fn('ApplicationCompositionAuthority.drainStart
   ];
 });
 
+const unreadableOutbox = () =>
+  unavailable(
+    `${DRAIN_NOT_STARTED}: its pre-flight could not read the outstanding Outbox work. Durable admission is unchanged and the authority stays active, so the running release keeps serving.`,
+  );
+
 /**
  * The pre-flight of a drain, before durable admission closes. It fails CLOSED: a pre-flight that cannot be read is
  * not evidence that the drain is safe, and a drain that starts on unread work may stall with the running release
@@ -841,9 +849,7 @@ const drainStartRefusals = Effect.fn('ApplicationCompositionAuthority.drainStart
 const refuseUndrainableWork = Effect.fn('ApplicationCompositionAuthority.refuseUndrainableWork')(
   function* refuseUndrainableWorkEffect(window: DrainWindow, successor: readonly StoredOutboxSubscription[]) {
     const database = yield* CoreDatabase;
-    const unreadable = unavailable(
-      `${DRAIN_NOT_STARTED}: its pre-flight could not read the outstanding Outbox work. Durable admission is unchanged and the authority stays active, so the running release keeps serving.`,
-    );
+    const unreadable = unreadableOutbox();
     const assessment = yield* database.executor
       .transaction((transaction) => assessDrainStart(transaction, window, successor))
       .pipe(
@@ -1229,11 +1235,13 @@ const withWorkHandover = Effect.fn('ApplicationCompositionAuthority.withWorkHand
       .from(outboxDeliveries)
       .where(sql`${outboxDeliveries.status} = 'processing' and ${refundable} and ${waitFor}`)
       .limit(1);
-    if ((yield* running).length === 0) {
-      return;
-    }
-    yield* liveFenceTransaction(executor, reserve(sql`true`), () => Effect.void);
-    const deadline = (yield* Clock.currentTimeMillis) + 10_000;
+    // Reserve under the fence even between claims: an empty sample does not stop the next claim.
+    yield* liveFenceTransaction(
+      executor,
+      reserve(sql`true`).pipe(Effect.mapError(() => unreadableOutbox())),
+      () => Effect.void,
+    );
+    const deadline = (yield* Clock.currentTimeMillis) + HANDLER_GRACE_MS;
     while ((yield* Clock.currentTimeMillis) < deadline && (yield* running).length > 0) {
       yield* Effect.sleep('100 millis');
     }

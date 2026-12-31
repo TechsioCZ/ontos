@@ -805,7 +805,8 @@ const actualProductConformanceScenario = Effect.gen(function* actualProductConfo
     ),
   );
   const afterRestart = yield* readDeliveryCheckpoint(admin, originalDeliveryId);
-  expect(afterRestart.attempts_count).toBeGreaterThan(beforeRestart.attempts_count);
+  // The lost claim is refunded; the replacement spends one attempt.
+  expect(afterRestart.attempts_count).toBe(beforeRestart.attempts_count + (beforeRestart.status === 'pending' ? 1 : 0));
   expect(afterRestart.latest_start_ms).toBeGreaterThan(beforeRestart.latest_start_ms);
   const productEffect = completed.find(({ effect_key }) => effect_key === productEffectKey);
   const variantEffect = completed.find(({ effect_key }) => effect_key === 'variant-create');

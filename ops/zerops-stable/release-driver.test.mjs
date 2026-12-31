@@ -200,7 +200,7 @@ test('resume checks full proof and dispatches the candidate even after trunk adv
   );
   assert.ok(!result.calls.some(([tool, action]) => tool === 'git' && action === 'push'));
   const requests = result.calls.filter(([tool, action]) => tool === 'gh' && action === 'api');
-  assert.ok(requests.every(([, , endpoint]) => !endpoint.includes('/workflows/ultramodern') && !endpoint.includes('/contents/')));
+  assert.ok(requests.every(([, , endpoint]) => endpoint !== undefined && !endpoint.includes('/workflows/ultramodern') && !endpoint.includes('/contents/')));
   const workflows = result.calls.filter(([tool, command]) => tool === 'gh' && command === 'workflow');
   const dispatches = workflows.filter((args) => args[2] === 'run');
   assert.equal(dispatches.length, 1);
@@ -321,6 +321,7 @@ for (const options of [{ JOBS: '0' }, { RELEASE_HEAD: 'c'.repeat(40) }, { VERDIC
 
 const stalled = [52840567675, 52845681857].map(id => ({id, status: 'queued', created_at: '2026-12-30T00:00:00Z'}));
 const running = JSON.stringify([{id: 42, status: 'in_progress'}]);
+/** @param {ReturnType<typeof release>} result */
 const actions = result => result.calls.filter(([, command]) => command === 'workflow').map(call => call[2]);
 
 test('stage-edge rejects a tag-only match before landing or proof', t => {

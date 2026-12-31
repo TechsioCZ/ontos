@@ -43,6 +43,11 @@ const bounds = (period) => {
 };
 
 // Read the same governed directory and effective offers as AKROS, independently of /markets.
+/**
+ * @param {{currencyCode: string, locales: {primary: string, supported: string[]}, marketCode: string, marketId: string, sellingLegalEntityId: string, validity: {from: string, until?: string}}[]} active
+ * @param {ReturnType<typeof ownerRead>} read
+ * @param {{appId: string, seller: string}} identity
+ */
 const verifyAkros = async (active, read, identity) => {
   const now = Date.now();
   const { associations, markets } = await read('catalog-reads/market-catalog', { at: new Date(now).toISOString() });
@@ -175,7 +180,13 @@ class ReadFailure extends Error {}
 
 const timeoutCodes = new Set(['ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT']);
 
+/**
+ * @param {string} token
+ * @param {{fetchImpl: typeof fetch, remaining: () => number, pause: (ms: number) => Promise<void>, log: (message: string) => void, budget: AbortSignal}} dependencies
+ * @returns {(path: string, body?: object) => ReturnType<Response['json']>}
+ */
 const ownerRead = (token, { fetchImpl, remaining, pause, log, budget }) => async (path, body) => {
+  /** @type {RequestInit} */
   const options = {
     body: JSON.stringify(body),
     cache: 'no-store',
@@ -196,7 +207,10 @@ const ownerRead = (token, { fetchImpl, remaining, pause, log, budget }) => async
       last = await httpFailure(response);
       if (![502, 503, 504].includes(response.status)) throw new ReadFailure(last);
     } catch (error) {
-      if (error?.name !== 'TimeoutError' && !timeoutCodes.has(error?.cause?.code ?? error?.code)) throw error;
+      const cause = error instanceof Error ? error.cause : undefined;
+      const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code :
+        error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+      if (!(error instanceof Error && error.name === 'TimeoutError') && !(typeof code === 'string' && timeoutCodes.has(code))) throw error;
       last = 'network timeout';
     }
     const delay = Math.min(3000, remaining());
@@ -235,8 +249,13 @@ export const verifyStageMarkets = async ({
     throw new Error('Expected the preserved STABLE project, services and origins');
   }
   const provider = {
-    fetchImpl: async (url, options) =>
-      fetchImpl(url, { ...options, redirect: 'error', signal: AbortSignal.any([budget, options.signal]) }),
+    /** @type {typeof fetch} */
+    fetchImpl: (url, options) =>
+      fetchImpl(url, {
+        ...options,
+        redirect: 'error',
+        signal: options?.signal ? AbortSignal.any([budget, options.signal]) : budget,
+      }),
     token: env.ZEROPS_TOKEN,
   };
   try {
@@ -292,7 +311,7 @@ export const verifyStageMarkets = async ({
       if (name === 'storefront') {
         const active = markets.filter((item) => item.state === 'ACTIVE');
         phase = `${name} B2C markets: missing active priced market`;
-        if (!active.length || active.some((item) => item.currencyCode === undefined)) {
+        if (!identity || !active.length || active.some((item) => item.currencyCode === undefined)) {
           throw new Error();
         }
         phase = `${name} B2C markets: active directory or configured offer mismatch`;
