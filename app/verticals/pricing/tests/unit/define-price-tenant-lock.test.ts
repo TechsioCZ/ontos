@@ -493,8 +493,8 @@ it.layer(layers, { excludeTestServices: true })('defining several Prices under t
           'assess_external_price_source_authority_v1',
           ...Array.from({ length: count }, () => 'define_price_v3'),
         ]);
-        // One savepoint of the whole, opened and released, and one a Price.
-        expect(bulk.under.filter(isSavepoint)).toHaveLength(count + 2);
+        // The savepoint of Core's nested transaction, opened and released, and one for all Prices instead of one each.
+        expect(bulk.under.filter(isSavepoint)).toHaveLength(3);
         expect(bulk.authorityQuestions[0]).toContain(databaseNow);
       }
     }),
@@ -553,14 +553,30 @@ it.layer(layers, { excludeTestServices: true })('defining several Prices under t
         current.failing = new Set([id(402)]);
       });
       expect(outcomesOf(bulk)).toEqual(['COMPLETED', 'REFUSED', 'UNAVAILABLE', 'COMPLETED']);
-      expect(bulk.under.filter((statement) => statement === 'rollback to savepoint price_bulk_item')).toHaveLength(2);
-      expect(bulk.under.filter((statement) => statement === 'define_price_v3')).toHaveLength(3);
+      // Written together up to the Price that fails, all of it rolled back, and then each kept apart.
+      const apart = bulk.under.indexOf('savepoint price_bulk_item');
+      const together = bulk.under.slice(0, apart);
+      expect(together.filter((statement) => statement === 'define_price_v3')).toHaveLength(2);
+      expect(together.at(-1)).toBe('rollback to savepoint price_bulk');
+      const kept = bulk.under.slice(apart);
+      expect(kept.filter((statement) => statement === 'savepoint price_bulk_item')).toHaveLength(4);
+      expect(kept.filter((statement) => statement === 'rollback to savepoint price_bulk_item')).toHaveLength(2);
+      expect(kept.filter((statement) => statement === 'define_price_v3')).toHaveLength(3);
       // Another company's Price is not even asked about.
       expect(bulk.authorityQuestions).toHaveLength(1);
       expect(bulk.authorityQuestions[0]).not.toContain(id(99));
       expect(bulk.evidence).toEqual([
         expect.objectContaining({ completed: 2, itemCount: 4, refused: 1, unavailable: 1 }),
       ]);
+    }),
+  );
+
+  suite.effect('refuses a Price of another company without writing the others twice', () =>
+    Effect.gen(function* refusedAlone() {
+      const bulk = yield* attemptBulk([item(0), item(1, { company: id(99) }), item(2)]);
+      expect(outcomesOf(bulk)).toEqual(['COMPLETED', 'REFUSED', 'COMPLETED']);
+      expect(bulk.under.filter((statement) => statement === 'define_price_v3')).toHaveLength(2);
+      expect(bulk.under.filter(isSavepoint)).toHaveLength(3);
     }),
   );
 
