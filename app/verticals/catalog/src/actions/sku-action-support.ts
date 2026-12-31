@@ -2,14 +2,14 @@ import type { ActionHandlerContext } from '@app/core-runtime';
 import { Effect, Match, Schema } from 'effect';
 import { SkuPersistenceUnavailable, skuPersistenceForScope } from '../persistence/sku-persistence.ts';
 import type { SkuChangeOutcome } from '../persistence/sku-persistence.ts';
-import { SkuActionConflict } from './sku-action-conflict.ts';
-import { SkuActionInvalid } from './sku-action-invalid.ts';
-import { SkuActionNotFound } from './sku-action-not-found.ts';
-import { SkuActionStale } from './sku-action-stale.ts';
+import { SkuActionConflict } from '../../shared/domain/sku-action-conflict.ts';
+import { SkuActionInvalid } from '../../shared/domain/sku-action-invalid.ts';
+import { SkuActionNotFound } from '../../shared/domain/sku-action-not-found.ts';
+import { SkuActionStale } from '../../shared/domain/sku-action-stale.ts';
 
 export { ProductAuditEvidenceSchema } from '../../shared/domain/product.ts';
-export { SkuActionConflict } from './sku-action-conflict.ts';
-export { SkuActionStale } from './sku-action-stale.ts';
+export { SkuActionConflict } from '../../shared/domain/sku-action-conflict.ts';
+export { SkuActionStale } from '../../shared/domain/sku-action-stale.ts';
 export const skuServicesForScope = (...args: Parameters<typeof skuPersistenceForScope>) =>
   Effect.succeed(skuPersistenceForScope(...args));
 export type SkuServices = ReturnType<typeof skuPersistenceForScope>;

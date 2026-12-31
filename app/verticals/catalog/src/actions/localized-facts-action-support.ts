@@ -8,18 +8,15 @@ import {
   LocalizedFactsPersistenceUnavailable,
 } from '../persistence/localized-product-facts-persistence.ts';
 import type { LocalizedFactOutcome } from '../persistence/localized-product-facts-persistence.ts';
-import { LocalizedFactsNotFound } from './localized-facts-not-found.ts';
+import { LocalizedFactsConflict } from '../../shared/domain/localized-facts-conflict.ts';
+import { LocalizedFactsNotFound } from '../../shared/domain/localized-facts-not-found.ts';
 
+export { LocalizedFactsConflict } from '../../shared/domain/localized-facts-conflict.ts';
 export { ProductAuditEvidenceSchema } from '../../shared/domain/product.ts';
 export const localizedFactsActionServiceFactory = (
   ...args: Parameters<typeof localizedProductFactsPersistenceForScope>
 ) => Effect.succeed(localizedProductFactsPersistenceForScope(...args));
 
-export class LocalizedFactsConflict extends Schema.TaggedError<LocalizedFactsConflict>()('LocalizedFactsConflict', {
-  actualRevision: Schema.optionalKey(Schema.Int),
-  code: Schema.Literal('localized_facts_conflict'),
-  reason: Schema.String,
-}) {}
 export const LocalizedFactsActionErrorSchema = Schema.Union([
   LocalizedFactsNotFound,
   LocalizedFactsConflict,

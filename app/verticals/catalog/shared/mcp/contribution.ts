@@ -52,6 +52,8 @@ export const catalogMcpContribution = defineOntosMcpContribution({
     },
     // Owner-to-owner or enrolled source-workload integration action; never a general agent tool.
     'bind-initial-variant-source': OntosMcpHidden,
+    // Integration engines carry their items' keys; an agent changes one record at a time.
+    'assign-skus-bulk': OntosMcpHidden,
     'change-local-override': {
       title: {
         cs: 'Změnit místní přepsání katalogových údajů',
@@ -166,6 +168,7 @@ export const catalogMcpContribution = defineOntosMcpContribution({
         en: 'Create a product unit',
       },
     },
+    'create-products-bulk': OntosMcpHidden,
     'create-set-composition': {
       title: {
         cs: 'Vytvořit složení sady',
@@ -502,6 +505,7 @@ export const catalogMcpContribution = defineOntosMcpContribution({
         en: 'Set localized product details',
       },
     },
+    'set-product-localized-facts-bulk': OntosMcpHidden,
     'set-product-manufacturer': {
       title: {
         cs: 'Nastavit výrobce produktu',
@@ -533,6 +537,7 @@ export const catalogMcpContribution = defineOntosMcpContribution({
         en: 'Set localized variant details',
       },
     },
+    'set-variant-localized-facts-bulk': OntosMcpHidden,
     'update-product': {
       title: {
         cs: 'Upravit produkt',

@@ -29,40 +29,37 @@ const setVariantLocalizedFactsResultCodec = {
   encode: Schema.encodeEffect(LocalizedFactsChangeResultSchema),
 };
 type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
-const setVariantLocalizedFactsSnapshotServiceFactory = (
+export type SetVariantLocalizedFactsServices = ReturnType<typeof localizedProductFactsPersistenceForScope> & {
+  readonly captureResult: (
+    actionInvocationId: string,
+    result: typeof LocalizedFactsChangeResultSchema.Type,
+  ) => Effect.Effect<void, ActionTransactionError>;
+};
+export const setVariantLocalizedFactsSnapshotServiceFactory = (
   transaction: ScopedTransaction,
   scope: Parameters<typeof localizedFactsActionServiceFactory>[1],
 ) =>
   localizedFactsActionServiceFactory(transaction, scope).pipe(
-    Effect.map(
-      (
-        services,
-      ): ReturnType<typeof localizedProductFactsPersistenceForScope> & {
-        readonly captureResult: (
-          actionInvocationId: string,
-          result: typeof LocalizedFactsChangeResultSchema.Type,
-        ) => Effect.Effect<void, ActionTransactionError>;
-      } => ({
-        ...services,
-        captureResult: (actionInvocationId: string, result: typeof LocalizedFactsChangeResultSchema.Type) =>
-          captureCatalogActionResult(
-            transaction,
-            scope,
-            { actionInvocationId, actionKey: ACTION_KEY, schemaVersion: 1 },
-            setVariantLocalizedFactsResultCodec,
-            result,
-          ).pipe(
-            Effect.mapError((cause) => {
-              const error = new ActionTransactionError({
-                code: 'action_transaction_failed',
-                reason: 'Catalog Action result could not be captured',
-              });
-              Object.defineProperty(error, 'cause', { value: cause });
-              return error;
-            }),
-          ),
-      }),
-    ),
+    Effect.map((services): SetVariantLocalizedFactsServices => ({
+      ...services,
+      captureResult: (actionInvocationId: string, result: typeof LocalizedFactsChangeResultSchema.Type) =>
+        captureCatalogActionResult(
+          transaction,
+          scope,
+          { actionInvocationId, actionKey: ACTION_KEY, schemaVersion: 1 },
+          setVariantLocalizedFactsResultCodec,
+          result,
+        ).pipe(
+          Effect.mapError((cause) => {
+            const error = new ActionTransactionError({
+              code: 'action_transaction_failed',
+              reason: 'Catalog Action result could not be captured',
+            });
+            Object.defineProperty(error, 'cause', { value: cause });
+            return error;
+          }),
+        ),
+    })),
   );
 
 const captureSetVariantLocalizedFactsResult = ({
@@ -82,7 +79,7 @@ const captureSetVariantLocalizedFactsResult = ({
 
 export type { SetVariantLocalizedFactsPayload } from '../../shared/actions/localized-facts.ts';
 
-const handleSetVariantLocalizedFacts = Effect.fn('SetVariantLocalizedFactsAction.handle')(
+export const handleSetVariantLocalizedFacts = Effect.fn('SetVariantLocalizedFactsAction.handle')(
   function* handleSetVariantLocalizedFacts(
     payload: SetVariantLocalizedFactsPayload,
     context: ActionHandlerContext<

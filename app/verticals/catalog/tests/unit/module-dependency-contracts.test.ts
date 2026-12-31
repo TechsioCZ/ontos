@@ -293,6 +293,10 @@ describe('Catalog owner-authored dependency contracts', () => {
         // Demo divergence: the demo's SKU assignment, product pages and media content (demo/sales-crm only).
         'assign-sku-action',
         'assign-sku-recovery',
+        'assign-skus-bulk-action',
+        'create-products-bulk-action',
+        'set-product-localized-facts-bulk-action',
+        'set-variant-localized-facts-bulk-action',
         'catalog-media-content',
         'product-page',
       ]

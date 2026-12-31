@@ -23,6 +23,7 @@ import { AssertSizeEquivalenceRecoveryApi } from './apis/assert-size-equivalence
 import { AssignCatalogMediaActionApi } from './apis/assign-catalog-media-action.ts';
 import { AssignCatalogMediaRecoveryApi } from './apis/assign-catalog-media-recovery.ts';
 import { AssignSkuActionApi } from './apis/assign-sku-action.ts';
+import { AssignSkusBulkActionApi } from './apis/assign-skus-bulk-action.ts';
 import { AssignSkuRecoveryApi } from './apis/assign-sku-recovery.ts';
 import { AssortmentProductClassificationBatchV1Api } from './apis/assortment-product-classification-batch-v1.ts';
 import { AssortmentProductClassificationV1Api } from '@app/catalog-selection-contracts/assortment-product-classification-v1';
@@ -82,6 +83,7 @@ import { CreateControlledAttributeValueRecoveryApi } from './apis/create-control
 import { CreatePackageDefinitionActionApi } from './apis/create-package-definition-action.ts';
 import { CreatePackageDefinitionRecoveryApi } from './apis/create-package-definition-recovery.ts';
 import { CreateProductActionApi } from './apis/create-product-action.ts';
+import { CreateProductsBulkActionApi } from './apis/create-products-bulk-action.ts';
 import { CreateProductCategoryActionApi } from './apis/create-product-category-action.ts';
 import { CreateProductCategoryRecoveryApi } from './apis/create-product-category-recovery.ts';
 import { CreateProductRecoveryApi } from './apis/create-product-recovery.ts';
@@ -243,6 +245,7 @@ import { SetProductBrandRecoveryApi } from './apis/set-product-brand-recovery.ts
 import { SetProductCategoryAssignmentsActionApi } from './apis/set-product-category-assignments-action.ts';
 import { SetProductCategoryAssignmentsRecoveryApi } from './apis/set-product-category-assignments-recovery.ts';
 import { SetProductLocalizedFactsActionApi } from './apis/set-product-localized-facts-action.ts';
+import { SetProductLocalizedFactsBulkActionApi } from './apis/set-product-localized-facts-bulk-action.ts';
 import { SetProductLocalizedFactsRecoveryApi } from './apis/set-product-localized-facts-recovery.ts';
 import { SetProductManufacturerActionApi } from './apis/set-product-manufacturer-action.ts';
 import { SetProductManufacturerRecoveryApi } from './apis/set-product-manufacturer-recovery.ts';
@@ -255,6 +258,7 @@ import { SetProductUnitTargetDivisibilityRecoveryApi } from './apis/set-product-
 import { SetVariantAttributeOverrideActionApi } from './apis/set-variant-attribute-override-action.ts';
 import { SetVariantAttributeOverrideRecoveryApi } from './apis/set-variant-attribute-override-recovery.ts';
 import { SetVariantLocalizedFactsActionApi } from './apis/set-variant-localized-facts-action.ts';
+import { SetVariantLocalizedFactsBulkActionApi } from './apis/set-variant-localized-facts-bulk-action.ts';
 import { SetVariantLocalizedFactsRecoveryApi } from './apis/set-variant-localized-facts-recovery.ts';
 import { SkuLookupApi } from './apis/sku-lookup.ts';
 import { UpdateProductActionApi } from './apis/update-product-action.ts';
@@ -315,6 +319,7 @@ type CatalogApiGroups = GroupsOf<
   | typeof AssignCatalogMediaActionApi
   | typeof AssignCatalogMediaRecoveryApi
   | typeof AssignSkuActionApi
+  | typeof AssignSkusBulkActionApi
   | typeof AssignSkuRecoveryApi
   | typeof AssortmentProductClassificationBatchV1Api
   | typeof AssortmentProductClassificationV1Api
@@ -368,6 +373,7 @@ type CatalogApiGroups = GroupsOf<
   | typeof CreatePackageDefinitionActionApi
   | typeof CreatePackageDefinitionRecoveryApi
   | typeof CreateProductActionApi
+  | typeof CreateProductsBulkActionApi
   | typeof CreateProductCategoryActionApi
   | typeof CreateProductCategoryRecoveryApi
   | typeof CreateProductRecoveryApi
@@ -515,6 +521,7 @@ type CatalogApiGroups = GroupsOf<
   | typeof SetProductBrandActionApi
   | typeof SetProductBrandRecoveryApi
   | typeof SetProductLocalizedFactsActionApi
+  | typeof SetProductLocalizedFactsBulkActionApi
   | typeof SetProductLocalizedFactsRecoveryApi
   | typeof SetProductManufacturerActionApi
   | typeof SetProductManufacturerRecoveryApi
@@ -529,6 +536,7 @@ type CatalogApiGroups = GroupsOf<
   | typeof SetVariantAttributeOverrideActionApi
   | typeof SetVariantAttributeOverrideRecoveryApi
   | typeof SetVariantLocalizedFactsActionApi
+  | typeof SetVariantLocalizedFactsBulkActionApi
   | typeof SetVariantLocalizedFactsRecoveryApi
   | typeof AttributeDefinitionDetailApi
   | typeof ControlledAttributeValueDetailApi
@@ -569,6 +577,7 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(AssignCatalogMediaActionApi)
   .addHttpApi(AssignCatalogMediaRecoveryApi)
   .addHttpApi(AssignSkuActionApi)
+  .addHttpApi(AssignSkusBulkActionApi)
   .addHttpApi(AssignSkuRecoveryApi)
   .addHttpApi(AssortmentProductClassificationBatchV1Api)
   .addHttpApi(AssortmentProductClassificationV1Api)
@@ -629,6 +638,7 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(CreatePackageDefinitionActionApi)
   .addHttpApi(CreatePackageDefinitionRecoveryApi)
   .addHttpApi(CreateProductActionApi)
+  .addHttpApi(CreateProductsBulkActionApi)
   .addHttpApi(CreateProductCategoryActionApi)
   .addHttpApi(CreateProductCategoryRecoveryApi)
   .addHttpApi(CreateProductRecoveryApi)
@@ -790,6 +800,7 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(SetProductCategoryAssignmentsActionApi)
   .addHttpApi(SetProductCategoryAssignmentsRecoveryApi)
   .addHttpApi(SetProductLocalizedFactsActionApi)
+  .addHttpApi(SetProductLocalizedFactsBulkActionApi)
   .addHttpApi(SetProductLocalizedFactsRecoveryApi)
   .addHttpApi(SetProductManufacturerActionApi)
   .addHttpApi(SetProductManufacturerRecoveryApi)
@@ -802,6 +813,7 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(SetVariantAttributeOverrideActionApi)
   .addHttpApi(SetVariantAttributeOverrideRecoveryApi)
   .addHttpApi(SetVariantLocalizedFactsActionApi)
+  .addHttpApi(SetVariantLocalizedFactsBulkActionApi)
   .addHttpApi(SetVariantLocalizedFactsRecoveryApi)
   .addHttpApi(SkuLookupApi)
   .addHttpApi(UpdateProductActionApi)
@@ -2226,6 +2238,14 @@ export const catalogPublicOperationContracts = {
     scope: 'tenant',
     version: '1',
   },
+  'commerce.catalog.assign-skus-bulk': {
+    accessKind: 'action',
+    authorityBundle: 'PRODUCT_EDITOR',
+    businessTarget: 'variant',
+    permission: 'commerce.catalog.assign-skus-bulk',
+    scope: 'tenant',
+    version: '1',
+  },
   'commerce.catalog.bind-initial-variant-source': {
     accessKind: 'action',
     authorityBundle: 'PRODUCT_EDITOR',
@@ -2383,6 +2403,14 @@ export const catalogPublicOperationContracts = {
     authorityBundle: 'CATALOG_DEFINITION_MANAGER',
     businessTarget: productUnitBusinessTarget,
     permission: 'commerce.catalog.create-product-unit',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.create-products-bulk': {
+    accessKind: 'action',
+    authorityBundle: 'PRODUCT_EDITOR',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.create-products-bulk',
     scope: 'tenant',
     version: '1',
   },
@@ -2834,6 +2862,14 @@ export const catalogPublicOperationContracts = {
     scope: 'tenant',
     version: '1',
   },
+  'commerce.catalog.set-product-localized-facts-bulk': {
+    accessKind: 'action',
+    authorityBundle: 'PRODUCT_EDITOR',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.set-product-localized-facts-bulk',
+    scope: 'tenant',
+    version: '1',
+  },
   'commerce.catalog.set-product-manufacturer': {
     accessKind: 'action',
     authorityBundle: 'PRODUCT_EDITOR',
@@ -2879,6 +2915,14 @@ export const catalogPublicOperationContracts = {
     authorityBundle: 'PRODUCT_EDITOR',
     businessTarget: 'variant',
     permission: 'commerce.catalog.set-variant-localized-facts',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.set-variant-localized-facts-bulk': {
+    accessKind: 'action',
+    authorityBundle: 'PRODUCT_EDITOR',
+    businessTarget: 'variant',
+    permission: 'commerce.catalog.set-variant-localized-facts-bulk',
     scope: 'tenant',
     version: '1',
   },
@@ -3116,6 +3160,7 @@ export const catalogAuthorityBundles = {
     'commerce.catalog.set-product-category-assignments',
     'commerce.catalog.assign-catalog-media',
     'commerce.catalog.assign-sku',
+    'commerce.catalog.assign-skus-bulk',
     'commerce.catalog.change-product-manufacturer',
     'commerce.catalog.change-product-relationship',
     'commerce.catalog.change-variant',
@@ -3123,6 +3168,7 @@ export const catalogAuthorityBundles = {
     'commerce.catalog.confirm-variant-combination',
     'commerce.catalog.correct-gtin',
     'commerce.catalog.create-product',
+    'commerce.catalog.create-products-bulk',
     'commerce.catalog.create-product-relationship',
     'commerce.catalog.correct-product',
     'commerce.catalog.correct-sku',
@@ -3150,11 +3196,13 @@ export const catalogAuthorityBundles = {
     'commerce.catalog.set-product-attribute-values',
     'commerce.catalog.set-product-brand',
     'commerce.catalog.set-product-localized-facts',
+    'commerce.catalog.set-product-localized-facts-bulk',
     'commerce.catalog.set-product-supplementary-facts',
     'commerce.catalog.set-product-manufacturer',
     'commerce.catalog.set-product-type',
     'commerce.catalog.set-variant-attribute-override',
     'commerce.catalog.set-variant-localized-facts',
+    'commerce.catalog.set-variant-localized-facts-bulk',
     'commerce.catalog.update-product',
   ],
 } as const;

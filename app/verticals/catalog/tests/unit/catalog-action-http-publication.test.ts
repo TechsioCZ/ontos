@@ -52,6 +52,10 @@ describe('Catalog Action HTTP publication', () => {
       const version = Number(schemaVersion);
       expect(Number.isSafeInteger(version), actionKey).toBe(true);
       expect(version, actionKey).toBeGreaterThan(0);
+      // A bulk Action has no recovery Read: Core answers the same request under its key with the saved reply.
+      if (actionKey.endsWith('-bulk')) {
+        continue;
+      }
       const name = `${actionKey.slice('commerce.catalog.'.length)}-recovery`;
       expect(api[name], name).toBeDefined();
       expectedReads.add(name);
