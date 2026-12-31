@@ -30,14 +30,20 @@ export const CloudflareEmailDeliveryLive = (binding: CloudflareEmailBinding | un
       if (binding === undefined || from.trim() === '' || hasHeaderControl(from)) {
         return yield* new EmailDeliveryUnavailable({ reason: 'configuration' });
       }
-      if (!/^[^\s<>@]+@[^\s<>@][^\s<>@.]*\.[^\s<>@]+$/u.test(message.to)) {
+      const mailbox = /^[^\s<>@]+@[^\s<>@][^\s<>@.]*\.[^\s<>@]+$/u;
+      if (!mailbox.test(message.to)) {
         return yield* new EmailDeliveryInvalidMessage({ field: 'to', reason: 'invalid_format' });
+      }
+      const bcc = message.bcc?.trim();
+      if (bcc !== undefined && (hasHeaderControl(bcc) || !mailbox.test(bcc))) {
+        return yield* new EmailDeliveryInvalidMessage({ field: 'bcc', reason: 'invalid_format' });
       }
       if (message.subject.length === 0 || hasHeaderControl(message.subject)) {
         return yield* new EmailDeliveryInvalidMessage({ field: 'subject', reason: 'control_character' });
       }
       const envelope = { from, subject: message.subject, text: Redacted.value(message.text), to: message.to };
-      const submission = message.html === undefined ? envelope : { ...envelope, html: Redacted.value(message.html) };
+      const withCopy = bcc === undefined ? envelope : { ...envelope, bcc };
+      const submission = message.html === undefined ? withCopy : { ...withCopy, html: Redacted.value(message.html) };
       const receipt = yield* Effect.tryPromise({
         // A redacted private cause preserves diagnostics without exposing message content or recipients.
         catch: (cause) =>

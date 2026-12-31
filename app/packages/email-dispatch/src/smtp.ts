@@ -202,6 +202,7 @@ const smtpDeliveryService = (config: SmtpConfiguration, digest: Digest.Digest['S
   ): Effect.fn.Return<EmailDeliveryReceipt, EmailDeliveryError, Scope.Scope> {
     const from = address(config.from);
     const to = address(message.to);
+    const bcc = message.bcc === undefined ? Option.none<string>() : address(message.bcc);
     const authenticated = config.user !== undefined && config.user !== '';
     if (
       Option.isNone(from) ||
@@ -215,6 +216,9 @@ const smtpDeliveryService = (config: SmtpConfiguration, digest: Digest.Digest['S
     }
     if (Option.isNone(to) || !header(message.to)) {
       return yield* new EmailDeliveryInvalidMessage({ field: 'to', reason: 'invalid_format' });
+    }
+    if (message.bcc !== undefined && (Option.isNone(bcc) || !header(message.bcc))) {
+      return yield* new EmailDeliveryInvalidMessage({ field: 'bcc', reason: 'invalid_format' });
     }
     if (!header(message.subject)) {
       return yield* new EmailDeliveryInvalidMessage({ field: 'subject', reason: 'control_character' });
@@ -239,6 +243,9 @@ const smtpDeliveryService = (config: SmtpConfiguration, digest: Digest.Digest['S
       }
       yield* command(socket, replies, timeoutMs, `MAIL FROM:<${from.value}>`, 250);
       yield* command(socket, replies, timeoutMs, `RCPT TO:<${to.value}>`, 250);
+      if (Option.isSome(bcc) && bcc.value !== to.value) {
+        yield* command(socket, replies, timeoutMs, `RCPT TO:<${bcc.value}>`, 250);
+      }
       yield* command(socket, replies, timeoutMs, 'DATA', 354);
       const date = yield* DateTime.nowAsDate;
       const body = mimeMessage(config, message, id, date);

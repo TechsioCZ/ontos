@@ -13,6 +13,8 @@ export { EmailDeliveryUnavailable } from './unavailable.ts';
 
 /** A server-owned message; credentials and delivery endpoints are deployment configuration. */
 export interface EmailDeliveryMessage {
+  /** One additional hidden recipient of the same submission (BCC), never exposed to the primary recipient. */
+  readonly bcc?: string;
   readonly html?: Redacted.Redacted;
   /** An opaque provider idempotency key; this adapter never retries a submission automatically. */
   readonly idempotencyKey?: string;

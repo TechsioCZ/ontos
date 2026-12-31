@@ -228,17 +228,22 @@ export const planAkrosOrderEmails = (order: AkrosOrderInput, options: OrderPlanO
     : [...statusEmails, ...planOrderDocumentEmails(order, recipient, options)];
 };
 
-/** Confirmation of a received withdrawal statement to the address the guest entered and matched to the order. */
+/**
+ * Confirmation of a received withdrawal statement to the address the guest entered and matched to the order. A
+ * configured copy goes as the same message's hidden BCC recipient, never instead of the customer.
+ */
 export const planStorefrontWithdrawalEmail = (
   withdrawal: StorefrontWithdrawalInput,
-  options: { readonly legalEntityId: string; readonly tenantId: string },
+  options: { readonly copyTo?: string | undefined; readonly legalEntityId: string; readonly tenantId: string },
 ): PlannedEmail | null => {
   const recipient = withdrawal.customerEmail.trim();
   if (recipient === '') {
     return null;
   }
+  const copy = options.copyTo?.trim() ?? '';
+  const bcc = copy === '' || copy.toLowerCase() === recipient.toLowerCase() ? undefined : copy;
   const rendered = storefrontWithdrawalEmail(withdrawal);
-  return {
+  const email: PlannedEmail = {
     dedupeKey: `storefront-withdrawal:${withdrawal.id}`,
     event: 'WITHDRAWAL_RECEIVED',
     eventAt: withdrawal.submittedAt,
@@ -253,6 +258,7 @@ export const planStorefrontWithdrawalEmail = (
     tenantId: options.tenantId,
     text: rendered.text,
   };
+  return bcc === undefined ? email : { ...email, bcc };
 };
 
 export const planRentReminderEmail = (input: RentReminderInput, enabledSince: string): PlannedEmail | null => {
