@@ -1,3 +1,4 @@
+import { readSearchQuery } from "@app/merchandise-storefront-contracts/search-text";
 import { AKROS_CUT_PILOT } from "@app/merchandise-storefront-contracts/merchandise-model";
 import { getConfig } from "@/ontos/config";
 import type { Metadata } from "next";
@@ -29,10 +30,7 @@ import { displayedAmounts } from "@/lib/product-price";
 import { getProductStockStatus, itemStockLabel } from "@/lib/product-stock";
 import { getVariantRangeFilters } from "@/lib/product-variant-filters";
 import { parseVariantIds, resolveVariantSelection } from "@/lib/product-variant-links";
-import {
-  matchesProductVariantSearch,
-  normalizeCatalogSearchTerm,
-} from "@/lib/product-variant-search";
+import { matchesProductVariantSearch } from "@/lib/product-variant-search";
 import { compareVariants, toFilterBounds, VARIANT_PAGE_SIZE } from "@/lib/product-variant-table";
 import type { VariantTablePage } from "@/lib/product-variant-table";
 import { getDictionary, getMoney, marketHref } from "@/ontos/active-market";
@@ -224,20 +222,20 @@ const getVariantTableState = (
   const variantSearch = Array.isArray(requestedVariantSearch)
     ? requestedVariantSearch[0]
     : requestedVariantSearch;
-  const normalizedVariantSearch = normalizeCatalogSearchTerm(variantSearch ?? "");
+  const requestedSearch = readSearchQuery(variantSearch ?? "");
   const initialVariantSearch =
     !sharedIds.length &&
-    normalizedVariantSearch !== "" &&
-    detail.variants.some((variant) => matchesProductVariantSearch(variant, normalizedVariantSearch))
+    requestedSearch.words.length > 0 &&
+    detail.variants.some((variant) => matchesProductVariantSearch(variant, requestedSearch))
       ? variantSearch?.trim()
       : undefined;
   // A long table ships only its first page (searched and sorted as the browser would); the browser reads
   // every variant once the shopper filters or pages. A shared selection is short and ships whole.
   const pagedTable = !sharedIds.length && purchaseVariants.length > VARIANT_PAGE_SIZE;
-  const tableSearch = normalizeCatalogSearchTerm(initialVariantSearch ?? "");
-  const matchingVariants = tableSearch
-    ? purchaseVariants.filter((variant) => matchesProductVariantSearch(variant, tableSearch))
-    : purchaseVariants;
+  const matchingVariants =
+    initialVariantSearch === undefined
+      ? purchaseVariants
+      : purchaseVariants.filter((variant) => matchesProductVariantSearch(variant, requestedSearch));
   let tableVariants = purchaseVariants;
   if (sharedIds.length > 0) {
     tableVariants = sharedVariants;

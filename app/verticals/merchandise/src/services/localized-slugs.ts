@@ -1,16 +1,16 @@
 // URL slugs of products and categories in every shop language. A storefront read finds a record by any of its slugs
 // (Czech or another language), so a slug is unique across the company's records of one kind in every language.
+import { foldSearchText } from '@app/merchandise-storefront-contracts/search-text';
 import { formerSlugsOf, slugsOf, TRANSLATED_LOCALES } from '@app/merchandise-storefront-contracts/localized-names';
 import type {
   FormerSlugs,
   LocalizedNames,
   TranslatedLocale,
 } from '@app/merchandise-storefront-contracts/localized-names';
-import { normalizeSearchText } from './storefront-catalog.ts';
 
 /** URL text of a name: folded like search (no diacritics, lower case), every other run of characters one hyphen. */
 export const slugText = (value: string) =>
-  normalizeSearchText(value)
+  foldSearchText(value)
     .replaceAll(/[^a-z0-9]+/gu, '-')
     .replaceAll(/^-|-$/gu, '');
 

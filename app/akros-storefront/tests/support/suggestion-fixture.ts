@@ -1,20 +1,14 @@
+import {
+  foldSearchText,
+  technicalSearchText,
+} from "@app/merchandise-storefront-contracts/search-text";
 import type { StorefrontSuggestionSchema } from "@app/merchandise-storefront-contracts/storefront-records";
-import { normalizeCatalogSearchTerm } from "@/lib/product-variant-search";
 
 type Suggestion = typeof StorefrontSuggestionSchema.Encoded;
 
-/** The fold of merchandise's stored search texts (`storefront_search_text`), stated apart from the shop's own. */
+/** Merchandise's stored search texts (`storefront_search_text`): each field folded, kept apart by a unit separator. */
 export const foldedText = (...fields: readonly string[]) =>
-  fields
-    .map((field) =>
-      field
-        .normalize("NFD")
-        .replaceAll(/\p{Mn}/gu, "")
-        .toLowerCase()
-        .replaceAll(/(?<digit>\d)\s*[x×]\s*(?=\d)/gu, "$<digit>x")
-        .replaceAll(/\b(?<standard>din|iso|csn)\s+(?=\d)/gu, "$<standard>"),
-    )
-    .join("\u001F");
+  fields.map(technicalSearchText).join("\u001F");
 
 export interface FixtureVariant {
   readonly id: string;
@@ -64,7 +58,7 @@ export const suggestionRow = (product: FixtureProduct): Suggestion => {
   const variants = (product.variants ?? []).map(variantRow);
   return {
     hasPhoto: product.hasPhoto ?? true,
-    nameKey: normalizeCatalogSearchTerm(product.name),
+    nameKey: foldSearchText(product.name),
     product: {
       availability: "IN_STOCK",
       ...(product.catalogProductId !== undefined && { catalogProductId: product.catalogProductId }),

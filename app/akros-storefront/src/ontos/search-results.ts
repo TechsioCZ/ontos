@@ -12,7 +12,6 @@ import type { CatalogProduct } from "./catalog-types";
 import { inChannel, requestChannel } from "./channel";
 import { withCustomerPrices } from "./customer-prices";
 import { storefrontRuntime } from "./runtime";
-import { SEARCH_QUERY_MAX_LENGTH } from "./search-query";
 import { MAX_STALE_MS } from "./shared-read";
 import { searchSuggestions } from "./suggestion-index";
 import type { SuggestionScope } from "./suggestion-index";
@@ -213,7 +212,7 @@ export const readSearchPage = async (query: string, requested: number, operation
   const scope = { channel, locale, marketId };
   const { page: hits } = await searchSuggestions(
     scope,
-    query.slice(0, SEARCH_QUERY_MAX_LENGTH),
+    query,
     SEARCH_PAGE_SIZE,
     operation,
     requested,
