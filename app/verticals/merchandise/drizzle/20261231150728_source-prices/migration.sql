@@ -14,7 +14,8 @@ CREATE TABLE "demo_merchandise"."source_price_observations" (
 	"revision" integer,
 	"terms_stated_at" timestamp with time zone,
 	CONSTRAINT "source_price_observations_pkey" PRIMARY KEY("tenant_id","legal_entity_id","catalog_variant_id"),
-	CONSTRAINT "demo_merchandise_source_price_whole_ck" CHECK (num_nonnulls("observed_at", "price_id", "price_key", "price_minor", "revision") in (0, 5))
+	CONSTRAINT "demo_merchandise_source_price_whole_ck" CHECK (num_nonnulls("price_id", "price_key", "price_minor", "revision") in (0, 4)
+        and ("price_id" is null or "observed_at" is not null))
 );
 --> statement-breakpoint
 ALTER TABLE "demo_merchandise"."source_price_observations" ENABLE ROW LEVEL SECURITY;--> statement-breakpoint

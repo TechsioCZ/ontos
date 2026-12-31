@@ -1,9 +1,9 @@
 {
   "version": "8",
   "dialect": "postgres",
-  "id": "da070eae-a4ab-4200-af70-fca6b01f88d7",
+  "id": "cf80588d-165e-4fa1-8918-66d4621510e6",
   "prevIds": [
-    "5d9fefa7-cb3c-4982-8bd6-fa34530e1ca8"
+    "775ad952-8b4e-4c86-8896-8a40c1f798ac"
   ],
   "ddl": [
     {
@@ -3529,7 +3529,7 @@
       "table": "products"
     },
     {
-      "value": "num_nonnulls(\"observed_at\", \"price_id\", \"price_key\", \"price_minor\", \"revision\") in (0, 5)",
+      "value": "num_nonnulls(\"price_id\", \"price_key\", \"price_minor\", \"revision\") in (0, 4)\n        and (\"price_id\" is null or \"observed_at\" is not null)",
       "name": "demo_merchandise_source_price_whole_ck",
       "entityType": "checks",
       "schema": "demo_merchandise",

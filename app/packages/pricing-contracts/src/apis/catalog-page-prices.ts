@@ -214,7 +214,7 @@ export const StaffPriceListResultSchema = Schema.Struct({
 });
 export type StaffPriceListResult = typeof StaffPriceListResultSchema.Type;
 
-/** The Price that ended under a key: which one, and its last revision that was Current. */
+/** The Price that ended under a key: which one, and the last revision its past refers to (its retirement). */
 export const CatalogPageEndedPriceSchema = Schema.Struct({
   priceId: PriceRefSchema.fields.resourceId,
   revision: PriceRevisionSchema.fields.revision,

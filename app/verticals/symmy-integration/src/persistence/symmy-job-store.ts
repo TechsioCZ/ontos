@@ -2641,13 +2641,16 @@ const keepVariantSalesTerms = Effect.fn('SymmyJobStore.keepVariantSalesTerms')(f
     .pipe(Effect.mapError(unavailable));
 });
 
-/** The one company whose copies into the shop the caller reads and records. */
-const companyScope = (transaction: ScopedTransactionExecutor, { legalEntityId, tenantId }: OperationalScope) =>
+/** The one company whose copies into the shop the caller reads and records, and the caller: its own alone. */
+const copyScope = (
+  transaction: ScopedTransactionExecutor,
+  { legalEntityId, principalId, tenantId }: OperationalScope,
+) =>
   legalEntityId === undefined ||
   transaction.scope.tenantId !== tenantId ||
   transaction.scope.legalEntityId !== legalEntityId
     ? Effect.fail(unavailable())
-    : Effect.succeed({ legalEntityId, tenantId });
+    : Effect.succeed({ legalEntityId, principalId, tenantId });
 
 /** The sales terms kept for each of the Catalog Variants that has any, in the order asked. */
 const readVariantSalesTerms = Effect.fn('SymmyJobStore.readVariantSalesTerms')(function* readVariantSalesTerms(
@@ -3154,11 +3157,11 @@ export const symmyJobStoreFactory = (
     recordCopies: Effect.fn('SymmyJobStore.recordCopies')(function* recordCopies(
       copies: RecordSymmyCopiesPayload['copies'],
     ) {
-      const company = yield* companyScope(transaction, scope);
+      const company = yield* copyScope(transaction, scope);
       yield* recordShopCopies(transaction, company, copies).pipe(Effect.mapError(unavailable));
     }),
     recover: Effect.fn('SymmyJobStore.recover')(function* recover({ stock }: SymmyCopyRecoveryRequest) {
-      const company = yield* companyScope(transaction, scope);
+      const company = yield* copyScope(transaction, scope);
       const { legalEntityId, tenantId } = company;
       const { due, prices } = yield* Effect.all(
         { due: readDueShopCopies(transaction, company), prices: readShopPriceCounts(transaction, company) },
@@ -3184,7 +3187,7 @@ export const symmyJobStoreFactory = (
             cross join lateral jsonb_array_elements(a.execution_plan->'items') with ordinality as i(item,n)
             where a.tenant_id = ${tenantId} and a.legal_entity_id = ${legalEntityId}
               and a.principal_id = ${scope.principalId} and a.route_key = 'inventoryStockBatch'
-              and a.admitted_at between ${start} - interval '30 minutes' and ${start}
+              and a.admitted_at >= ${start} - interval '30 minutes'
           ) copies where ${cursor} and codes[1] is not null order by id, position limit 200
         ) page`)
         .pipe(Effect.mapError(unavailable));

@@ -31,6 +31,9 @@ export const storedSourcePriceIn =
     return stored;
   };
 
+/** The ends of prices the shop does not know to be the ones it stores, by Catalog variant. */
+type UnconfirmedEnds = ReadonlyMap<string, SourceVariant['priceSource']>;
+
 /**
  * Whether Pricing said it before what the shop took last. The time decides, not the revision: a scheduled price can have
  * a lower number than the one it follows. Within one instant the revision made later is the later answer.
@@ -69,10 +72,11 @@ const withoutPrice = ({
  * Judges the command by what the shop took last. Two copies can run at once and the one that read earlier can write
  * later: its prices, quantity prices and terms are left out. A removal counts only for the very price the shop took and
  * still stores. Of any other price (stored before this record, under another price key, or set by staff) the end is not
- * known here: nothing is taken off sale, and the variants are named in `unconfirmed` to be reported.
+ * known here: nothing is taken off sale, and the variants are named in `unconfirmed` to be reported. When Pricing said
+ * it is still recorded, so an older answer cannot put the price that ended back.
  */
 export const judgeSourcePrices = (command: SourceCommand, taken: TakenSourcePrices, stored: StoredSourcePrice) => {
-  const unconfirmed: string[] = [];
+  const unconfirmed = new Map<string, SourceVariant['priceSource']>();
   const variants = command.variants.map((variant) => {
     const { catalogVariantId, priceRemoved, priceSource } = variant;
     const last = taken.get(catalogVariantId);
@@ -96,7 +100,7 @@ export const judgeSourcePrices = (command: SourceCommand, taken: TakenSourcePric
     ) {
       return current;
     }
-    unconfirmed.push(catalogVariantId);
+    unconfirmed.set(catalogVariantId, priceSource);
     return withoutPrice(current);
   });
   const judged: SourceCommand = { ...command, variants };
@@ -135,19 +139,33 @@ const priceTaken = (
     : { ...last, observedAt: DateTime.toDateUtc(observedAt), priceId, priceKey, priceMinor, removed, revision };
 };
 
-/** What the shop newly took with the judged command, by the rows as they are after it: nothing when nothing changed. */
+/** The record with only the time of an end the shop could not tie to its price: which price it took stays as it was. */
+const endHeard = (last: TakenSourcePrice, said: SourceVariant['priceSource']): TakenSourcePrice => {
+  const observedAt = said === undefined ? undefined : DateTime.toDateUtc(said.observedAt);
+  return observedAt === undefined || observedAt.getTime() <= (last.observedAt?.getTime() ?? 0)
+    ? last
+    : { ...last, observedAt };
+};
+
+/**
+ * What the shop newly took with the judged command, by the rows as they are after it: nothing when nothing changed.
+ * `unconfirmed` are the ends the judgement left out, with when Pricing said them. They are kept also for a variant no
+ * row holds yet: an older answer must not create it at the price that ended.
+ */
 export const newlyTakenSourcePrices = (
   command: SourceCommand,
   taken: TakenSourcePrices,
   stored: StoredSourcePrice,
+  unconfirmed: UnconfirmedEnds,
 ): readonly TakenSourcePrice[] =>
   command.variants.flatMap((variant) => {
     const { catalogVariantId, termsStatedAt } = variant;
     const last = taken.get(catalogVariantId) ?? { ...NOTHING_TAKEN, catalogVariantId };
+    const fenced = unconfirmed.has(catalogVariantId) ? endHeard(last, unconfirmed.get(catalogVariantId)) : last;
     if (stored(catalogVariantId) === undefined) {
-      return [];
+      return fenced === last ? [] : [fenced];
     }
-    const priced = priceTaken(variant, last, stored);
+    const priced = priceTaken(variant, fenced, stored);
     const statedAt = termsStatedAt === undefined ? undefined : DateTime.toDateUtc(termsStatedAt);
     const next =
       statedAt === undefined || statedAt.getTime() === last.termsStatedAt?.getTime()

@@ -1,9 +1,9 @@
 {
   "version": "8",
   "dialect": "postgres",
-  "id": "9645605d-c9a3-4de0-85d6-d5e64e687f1b",
+  "id": "015f8a44-b762-4f5d-ae5a-b3efb3c00ff9",
   "prevIds": [
-    "186cb8d0-d340-4a46-898f-ff97003b0044"
+    "c1043b1d-61d2-49fc-b0a5-8703b0307bb3"
   ],
   "ddl": [
     {
@@ -2115,6 +2115,32 @@
       "table": "route_retention_policies"
     },
     {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "attempt_digest",
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "shop_copies"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "attempt_id",
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "shop_copies"
+    },
+    {
       "type": "uuid",
       "typeSchema": null,
       "notNull": false,
@@ -2187,6 +2213,19 @@
       "default": null,
       "generated": null,
       "identity": null,
+      "name": "effect_id",
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "shop_copies"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
       "name": "item_id",
       "entityType": "columns",
       "schema": "symmy_integration",
@@ -2227,6 +2266,19 @@
       "generated": null,
       "identity": null,
       "name": "prices",
+      "entityType": "columns",
+      "schema": "symmy_integration",
+      "table": "shop_copies"
+    },
+    {
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "principal_id",
       "entityType": "columns",
       "schema": "symmy_integration",
       "table": "shop_copies"
@@ -2974,6 +3026,13 @@
           "opclass": null
         },
         {
+          "value": "principal_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
           "value": "state",
           "isExpression": false,
           "asc": true,
@@ -3009,6 +3068,69 @@
           "opclass": null
         },
         {
+          "value": "catalog_product_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": "\"catalog_product_id\" is not null",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "symmy_shop_copies_product_ix",
+      "entityType": "indexes",
+      "schema": "symmy_integration",
+      "table": "shop_copies"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "legal_entity_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "principal_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": "\"attempt_id\" is not null",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "symmy_shop_copies_attempt_ix",
+      "entityType": "indexes",
+      "schema": "symmy_integration",
+      "table": "shop_copies"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
           "value": "job_id",
           "isExpression": false,
           "asc": true,
@@ -3022,6 +3144,34 @@
       "method": "btree",
       "concurrently": false,
       "name": "symmy_shop_copies_job_ix",
+      "entityType": "indexes",
+      "schema": "symmy_integration",
+      "table": "shop_copies"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "tenant_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "effect_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": "\"effect_id\" is not null",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "symmy_shop_copies_effect_uq",
       "entityType": "indexes",
       "schema": "symmy_integration",
       "table": "shop_copies"
@@ -3856,8 +4006,15 @@
       "table": "shop_copies"
     },
     {
-      "value": "\"catalog_product_id\" is null or (\"job_id\" is null and \"codes\" is null)",
+      "value": "\"catalog_product_id\" is null or \"job_id\" is null",
       "name": "symmy_shop_copies_product_ck",
+      "entityType": "checks",
+      "schema": "symmy_integration",
+      "table": "shop_copies"
+    },
+    {
+      "value": "(\"attempt_id\" is null) = (\"attempt_digest\" is null) and (\"attempt_id\" is null or \"state\" = 'failed')",
+      "name": "symmy_shop_copies_attempt_ck",
       "entityType": "checks",
       "schema": "symmy_integration",
       "table": "shop_copies"

@@ -602,13 +602,18 @@ export const symmyJobEffects = symmyIntegrationSchema.table.withRLS(
 /**
  * What the shop does not hold yet. A trigger writes one row in the transaction that settles an accepted effect of a
  * products import, and the row stays until a copy that read the owners after it reached the shop: an error, a restart or
- * a newer import cannot lose it. `codes` name the product once a copy tried it; until then the plan of the job does. A
- * row without a job or codes asks for a copy of every product of the company.
+ * a newer import cannot lose it. The plan of the job names the product, and `catalogProductId` once a copy read it in
+ * Catalog; `codes` alone name one Catalog did not hold. A row without any of them asks for a copy of every product.
+ * Two integrations of one company hold different products: each reads, copies and settles only its own rows, which
+ * `principalId` names.
  */
 export const symmyShopCopies = symmyIntegrationSchema.table.withRLS(
   'shop_copies',
   {
-    /** The Catalog product whose price changed in Pricing; a change of Pricing names no source code. */
+    /** The request Merchandise took without saying what became of it: the same command is sent as the same request. */
+    attemptDigest: text('attempt_digest'),
+    attemptId: text('attempt_id'),
+    /** The Catalog product, as a change in Pricing and every copy that read it name it. */
     catalogProductId: uuid('catalog_product_id'),
     /** No change waits for it: the product is only checked, behind every change and little at a time. */
     checkOnly: boolean('check_only').default(false).notNull(),
@@ -624,6 +629,8 @@ export const symmyShopCopies = symmyIntegrationSchema.table.withRLS(
     legalEntityId: uuid('legal_entity_id').notNull(),
     /** How many variant prices the row stands for. */
     prices: integer('prices').default(0).notNull(),
+    /** The integration whose products route copies the row. */
+    principalId: uuid('principal_id').notNull(),
     reason: text('reason'),
     retryAt: timestamp('retry_at', { withTimezone: true })
       .default(sql`clock_timestamp()`)
@@ -635,7 +642,19 @@ export const symmyShopCopies = symmyIntegrationSchema.table.withRLS(
     tries: integer('tries').default(0).notNull(),
   },
   (table) => [
-    index('symmy_shop_copies_due_ix').on(table.tenantId, table.legalEntityId, table.state, table.retryAt),
+    index('symmy_shop_copies_due_ix').on(
+      table.tenantId,
+      table.legalEntityId,
+      table.principalId,
+      table.state,
+      table.retryAt,
+    ),
+    index('symmy_shop_copies_product_ix')
+      .on(table.tenantId, table.catalogProductId)
+      .where(sql`${table.catalogProductId} is not null`),
+    index('symmy_shop_copies_attempt_ix')
+      .on(table.tenantId, table.legalEntityId, table.principalId)
+      .where(sql`${table.attemptId} is not null`),
     index('symmy_shop_copies_job_ix').on(table.tenantId, table.jobId),
     uniqueIndex('symmy_shop_copies_effect_uq')
       .on(table.tenantId, table.effectId)
@@ -647,9 +666,10 @@ export const symmyShopCopies = symmyIntegrationSchema.table.withRLS(
     }).onDelete('cascade'),
     check('symmy_shop_copies_state_ck', sql`${table.state} in ('due', 'failed', 'differs')`),
     check('symmy_shop_copies_source_ck', sql`(${table.jobId} is null) = (${table.itemId} is null)`),
+    check('symmy_shop_copies_product_ck', sql`${table.catalogProductId} is null or ${table.jobId} is null`),
     check(
-      'symmy_shop_copies_product_ck',
-      sql`${table.catalogProductId} is null or (${table.jobId} is null and ${table.codes} is null)`,
+      'symmy_shop_copies_attempt_ck',
+      sql`(${table.attemptId} is null) = (${table.attemptDigest} is null) and (${table.attemptId} is null or ${table.state} = 'failed')`,
     ),
     check('symmy_shop_copies_counts_ck', sql`${table.prices} >= 0 and ${table.tries} >= 0`),
     ...tenantRlsPolicies('symmy_shop_copies_tenant', table.tenantId),

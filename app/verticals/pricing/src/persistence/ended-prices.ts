@@ -41,7 +41,8 @@ const hasKey = ({ exactKey }: ExactPriceLookupRequest) => {
 /**
  * Of exact keys without a Current Price, the variants whose key had one: some schedule of the Price held a period that
  * began while that schedule was the newest. A Price only scheduled for later, or withdrawn before it began, never was.
- * Each is answered with its Price and the last revision that was Current.
+ * Each is answered with its Price and the last revision its past refers to: a retirement is a revision of its own, which
+ * closes the period of the price it ends.
  */
 export const endedPricesForScope = (
   transaction: Pick<ScopedTransactionExecutor, 'select'>,

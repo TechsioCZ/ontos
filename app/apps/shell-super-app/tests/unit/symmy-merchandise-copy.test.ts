@@ -828,6 +828,8 @@ interface OwnedProduct {
   nextPriceChangeAt?: NonNullable<CatalogPageBaseState['nextChangeAt']>;
   /** What Pricing answers: an amount, that one ENDED, that the key NEVER had one, or that it is UNPROVEN. */
   price: string;
+  /** The record id of a source value too long for one: its digest. */
+  recordId?: string;
   /** A second Variant of the product, whose price Pricing has scheduled to change then. */
   secondVariantChangesAt?: NonNullable<CatalogPageBaseState['nextChangeAt']>;
   sku: string;
@@ -864,7 +866,10 @@ interface OwnerHooks {
   wrote: (variant: (typeof ApplyUpsertSourceProductCommandSchema.Type)['variants'][number]) => void;
 }
 
+type LedgerCopy = (typeof RecordSymmyCopiesPayloadSchema.Type)['copies'][number];
 interface LedgerRow {
+  /** The write Merchandise keeps waiting. */
+  readonly attempt?: LedgerCopy['attempt'];
   readonly catalogProductId: string | null;
   readonly codes: readonly string[];
   readonly copyId: string;
@@ -906,6 +911,11 @@ const ledgerOf = () => {
     const wanted = new Set(codes);
     return row.codes.some((code) => wanted.has(code));
   };
+  /** As the integration names a record: by the product once Catalog was read, else by its codes. */
+  const names = (row: LedgerRow, { catalogProductId, codes }: LedgerCopy) =>
+    row.catalogProductId === null ? overlaps(row, codes) : row.catalogProductId === catalogProductId;
+  const waits = (copy: LedgerCopy) =>
+    rows.some((row) => row.state !== 'differs' && row.retryAt <= now && names(row, copy));
   const putOff = (copyIds: readonly string[]) => {
     const chosen = new Set(copyIds);
     rows = rows.map((row) => (chosen.has(row.copyId) ? { ...row, retryAt: now + 5 * 60_000 } : row));
@@ -930,6 +940,7 @@ const ledgerOf = () => {
     everyProductAt: (time: number | null) => {
       everyAt = time;
     },
+    names: () => rows.map(({ catalogProductId, codes }) => ({ catalogProductId, codes })),
     /** Staff changed the price in Pricing: its message names the Catalog product and no source code. */
     priced: (catalogProductId: string, listed = false) => add({ catalogProductId, codes: [], listed }),
     read: () => {
@@ -942,6 +953,7 @@ const ledgerOf = () => {
       const due = ready
         .filter(({ unfinished }) => !unfinished)
         .map((row) => ({
+          attempt: row.attempt ?? null,
           catalogProductId: row.catalogProductId,
           codes: row.codes,
           copyIds: [row.copyId],
@@ -949,13 +961,13 @@ const ledgerOf = () => {
         }));
       const every =
         everyAt === null || everyAt <= now
-          ? [{ catalogProductId: null, codes: [], copyIds: [], kind: 'EVERY_PRODUCT' as const }]
+          ? [{ attempt: null, catalogProductId: null, codes: [], copyIds: [], kind: 'EVERY_PRODUCT' as const }]
           : [];
       return {
         due: [
           ...(open.length === 0
             ? []
-            : [{ catalogProductId: null, codes: [], copyIds: open, kind: 'UNFINISHED' as const }]),
+            : [{ attempt: null, catalogProductId: null, codes: [], copyIds: open, kind: 'UNFINISHED' as const }]),
           ...due.filter(({ kind }) => kind === 'CHANGED'),
           ...every,
           ...due.filter(({ kind }) => kind === 'UNCHANGED'),
@@ -974,7 +986,9 @@ const ledgerOf = () => {
       };
     },
     record: ({ copies }: typeof RecordSymmyCopiesPayloadSchema.Type) => {
-      for (const { codes, copyIds, nextPriceChange, outcome, reason, variants = 0 } of copies) {
+      for (const copy of copies) {
+        const { attempt, codes, copyIds, nextPriceChange, outcome, reason, variants = 0 } = copy;
+        const product = copy.catalogProductId ?? null;
         if (nextPriceChange !== undefined) {
           const { at: moment, catalogProductId } = nextPriceChange;
           add({ catalogProductId, codes: [], retryAt: DateTime.toEpochMillis(moment) });
@@ -982,8 +996,8 @@ const ledgerOf = () => {
         if (outcome === 'LISTED') {
           everyAt = now + 24 * 60 * 60_000;
         }
-        if (outcome === 'DUE' && !rows.some((row) => row.state !== 'differs' && overlaps(row, codes))) {
-          add({ codes, listed: true, variants });
+        if (outcome === 'DUE' && !waits(copy)) {
+          add({ catalogProductId: product, codes, listed: true, variants });
         }
         if (outcome === 'UNFINISHED') {
           putOff(copyIds);
@@ -993,14 +1007,21 @@ const ledgerOf = () => {
         }
         const state = outcome === 'FAILED' ? 'failed' : 'differs';
         const replaced = rows.filter(
-          (row) =>
-            copyIds.some((id) => id === row.copyId) ||
-            (row.state === state && codes.length > 0 && overlaps(row, codes)),
+          (row) => copyIds.some((id) => id === row.copyId) || (row.state === state && names(row, copy)),
         );
         rows = rows.filter((row) => !replaced.includes(row));
         if (outcome !== 'COPIED') {
           const tries = Math.max(0, ...replaced.map((row) => row.tries)) + 1;
-          add({ codes, reason, retryAt: now + 5000 * 2 ** Math.min(tries, 10), state, tries, variants });
+          add({
+            attempt,
+            catalogProductId: product,
+            codes,
+            reason,
+            retryAt: now + 5000 * 2 ** Math.min(tries, 10),
+            state,
+            tries,
+            variants,
+          });
         }
       }
       return { recorded: copies.length };
@@ -1027,6 +1048,7 @@ const ownersOf = (
   products: readonly OwnedProduct[],
   catalogue = 0,
   legalEntityId: string | undefined = route.legalEntityId,
+  routeId: string = route.routeId,
 ) => {
   const productIdOf = (index: number) => uuidOf(3, catalogue * 10_000 + index);
   const unitRef = {
@@ -1053,6 +1075,7 @@ const ownersOf = (
       unitRef,
     },
     legalEntityId,
+    routeId,
   });
   const correlation = {
     issuerId: route.issuerId,
@@ -1087,17 +1110,17 @@ const ownersOf = (
   const catalogPage = (input: typeof CatalogSourceProductPageRequestSchema.Type) => {
     const records = new Set<string>(input.sourceRecordIds ?? input.productIds);
     const matching = [...products.entries()].filter(
-      ([index, { code }]) =>
+      ([index, { code, recordId }]) =>
         input.productIds?.some((id) => id === productIdOf(index)) ??
         (input.sourceRecordIds === undefined ||
-          records.has(`product:erpId:${code}`) ||
+          records.has(recordId ?? `product:erpId:${code}`) ||
           records.has(`variant:variantId:${code}-V1`)),
     );
     const page = matching.slice(input.offset, input.offset + input.limit);
     catalogReads.push({ named: records.size, products: page.length });
     return {
       count: matching.length,
-      items: page.map(([index, { code, secondVariantChangesAt, sku, sourceContinuation }]) => {
+      items: page.map(([index, { code, recordId, secondVariantChangesAt, sku, sourceContinuation }]) => {
         const productRef = {
           moduleId: 'commerce.catalog',
           resourceId: productIdOf(index),
@@ -1126,7 +1149,7 @@ const ownersOf = (
               variantRef: { ...productRef, resourceId: each, resourceType: 'commerce.catalog.variant' },
             })),
           },
-          source: { ...correlation, recordId: `product:erpId:${code}` },
+          source: { ...correlation, recordId: recordId ?? `product:erpId:${code}` },
           variantId: id,
           variantSources: ids.map((each, position) => ({
             sku: position === 0 ? sku : `${sku}-2`,
@@ -1209,6 +1232,8 @@ const ownersOf = (
     purpose: 'INFORMATIONAL_DISPLAY',
     sharingEligibility: 'NOT_EVALUATED',
   });
+  /** The idempotency keys of the writes, in order. */
+  const keys: (string | null)[] = [];
   const answer = async (request: Request) => {
     const { pathname } = new URL(request.url);
     const name = pathname.slice(pathname.lastIndexOf('/') + 1);
@@ -1247,6 +1272,7 @@ const ownersOf = (
       return ledger.record(Schema.decodeUnknownSync(RecordSymmyCopiesPayloadSchema)(body));
     }
     const { command } = Schema.decodeUnknownSync(UpsertWriteSchema)(body);
+    keys.push(request.headers.get('idempotency-key'));
     const [variant] = command.variants;
     assert.isOk(variant);
     if (hooks.refusesWrite(command.erpCode)) {
@@ -1285,7 +1311,7 @@ const ownersOf = (
     copySymmyProductsToMerchandise(admission, new Set(codes)).pipe(
       Effect.provideService(FetchHttpClient.Fetch, fakeFetch),
     );
-  return { admission, called, catalogReads, copy, fakeFetch, hooks, ledger, productIdOf, writes };
+  return { admission, called, catalogReads, copy, fakeFetch, hooks, keys, ledger, productIdOf, writes };
 };
 
 it.effect('waits for complete sales terms before continuing an ERP record without blocking independent products', () =>
@@ -2239,3 +2265,94 @@ it.effect(
   },
   LONG_TEST_MS,
 );
+
+it.effect(
+  'repeats a write Merchandise keeps waiting as the same request, and another one after it as a new one',
+  () => {
+    const products = ownedProducts(3);
+    const owners = ownersOf(products);
+    let waits = true;
+    owners.hooks.refusesWrite = () => waits;
+    owners.hooks.refusal = () => Response.json({ entityIds: [], revision: 1 });
+    return shellProcess(owners, () =>
+      Effect.gen(function* waitingWrites() {
+        for (const { code } of products) {
+          owners.ledger.due(code);
+        }
+        yield* recoverSymmyCopies(owners.admission);
+        yield* seconds(200);
+        // Several runs, all of whose products wait: three requests, however often they are sent.
+        expect(owners.keys.length).toBeGreaterThan(3);
+        expect(new Set(owners.keys).size).toBe(3);
+        const [first] = products;
+        assert.isOk(first);
+        first.price = '11';
+        yield* seconds(700);
+        expect(new Set(owners.keys).size).toBe(4);
+        // Back to the first price: the first request must not answer for it.
+        first.price = '10';
+        yield* minutes(60);
+        expect(new Set(owners.keys).size).toBe(5);
+        waits = false;
+        yield* minutes(61);
+        expect(codesOf(owners.writes).toSorted()).toEqual(['P-0000', 'P-0001', 'P-0002']);
+        expect(owners.ledger.counts()).toEqual({ differing: 0, due: 0, failed: 0 });
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);
+
+it.effect(
+  'checks and copies a product whose source value is kept by its digest',
+  () => {
+    const products = ownedProducts(2);
+    const [, long] = products;
+    assert.isOk(long);
+    long.recordId = `symmy-product:${'e'.repeat(64)}`;
+    const owners = ownersOf(products);
+    owners.ledger.due(long.recordId);
+    return shellProcess(owners, () =>
+      Effect.gen(function* digestNamed() {
+        yield* recoverSymmyCopies(owners.admission);
+        yield* seconds(20);
+        expect(owners.writes.map(({ sku }) => sku)).toEqual(['SKU-0001']);
+        owners.hooks.refusesWrite = () => true;
+        owners.ledger.everyProductAt(0);
+        yield* minutes(10);
+        // Listed, checked and failed: each of them is known by its Catalog id.
+        expect(owners.ledger.names().map(({ catalogProductId }) => catalogProductId)).toEqual(
+          expect.arrayContaining([owners.productIdOf(0), owners.productIdOf(1)]),
+        );
+        expect(owners.ledger.names()).toHaveLength(2);
+        owners.hooks.refusesWrite = () => false;
+        yield* minutes(61);
+        expect(owners.writes.map(({ sku }) => sku).toSorted()).toEqual(['SKU-0000', 'SKU-0001', 'SKU-0001']);
+        expect(owners.ledger.names()).toEqual([]);
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);
+
+it.effect('keeps two integrations of one company apart: each reads, copies and settles only its own', () => {
+  const first = ownersOf(ownedProducts(1), 21);
+  const second = ownersOf(ownedProducts(2), 22, route.legalEntityId, '77777777-7777-4777-8777-000000000002');
+  first.ledger.due('P-0000');
+  second.ledger.due('P-0001');
+  return shellProcess(first, () =>
+    Effect.gen(function* twoIntegrations() {
+      yield* recoverSymmyCopies(first.admission);
+      yield* recoverSymmyCopies(second.admission).pipe(Effect.provideService(FetchHttpClient.Fetch, second.fakeFetch));
+      yield* seconds(40);
+      expect(codesOf(first.writes)).toEqual(['P-0000']);
+      expect(codesOf(second.writes)).toEqual(['P-0001']);
+      // The credentials of one never stand in for the other's.
+      first.ledger.due('P-0000');
+      yield* seconds(40);
+      expect(codesOf(first.writes)).toEqual(['P-0000', 'P-0000']);
+      expect(codesOf(second.writes)).toEqual(['P-0001']);
+      expect(second.ledger.counts()).toEqual({ differing: 0, due: 0, failed: 0 });
+    }),
+  );
+});

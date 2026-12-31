@@ -1,20 +1,43 @@
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
-import { and, arrayOverlaps, eq, inArray, isNull, lte, ne, or, sql } from 'drizzle-orm';
+import { and, arrayOverlaps, eq, inArray, isNotNull, isNull, lte, ne, or, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { DateTime, Effect } from 'effect';
 import { END_UNKNOWN_REASON, IMPRECISE_REASON, UNPRICED_REASON } from '../../shared/apis/symmy-copy-recovery.ts';
-import type { RecordSymmyCopiesPayload } from '../../shared/actions/record-symmy-copies.ts';
+import type { RecordSymmyCopiesPayload, SymmyCopyAttempt } from '../../shared/actions/record-symmy-copies.ts';
 import { symmyShopCopies } from '../db/schema.ts';
 
-/** The exact company whose copies a caller may read and record. */
+/** The integration and the company whose copies a caller may read and record: of another integration's it sees none. */
 interface ShopCopyScope {
   readonly legalEntityId: string;
+  readonly principalId: string;
   readonly tenantId: string;
 }
 type Copy = RecordSymmyCopiesPayload['copies'][number];
 
-const inCompany = ({ legalEntityId, tenantId }: ShopCopyScope) =>
-  and(eq(symmyShopCopies.tenantId, tenantId), eq(symmyShopCopies.legalEntityId, legalEntityId));
+const inScope = ({ legalEntityId, principalId, tenantId }: ShopCopyScope) =>
+  and(
+    eq(symmyShopCopies.tenantId, tenantId),
+    eq(symmyShopCopies.legalEntityId, legalEntityId),
+    eq(symmyShopCopies.principalId, principalId),
+  );
+/** The records of the products: by their Catalog id, and by a source code those that hold no id. */
+const naming = (copies: readonly Pick<Copy, 'catalogProductId' | 'codes'>[]) => {
+  const codes = copies.flatMap((copy) => copy.codes);
+  const productIds = copies.flatMap(({ catalogProductId }) => catalogProductId ?? []);
+  return or(
+    productIds.length === 0 ? sql`false` : inArray(symmyShopCopies.catalogProductId, productIds),
+    codes.length === 0
+      ? sql`false`
+      : and(isNull(symmyShopCopies.catalogProductId), arrayOverlaps(symmyShopCopies.codes, codes)),
+  );
+};
+
+/**
+ * The code a source record is found by: its source value, or the whole record id when that is no value but a digest
+ * (`recordIdOf` of the product plan).
+ */
+const codeIn = (recordId: SQL) =>
+  sql`coalesce(substring(${recordId} from '^(?:product|variant):[^:]+:(.+)$'), ${recordId})`;
 
 /** The most due changes one read looks at: half are the newest, half the oldest. */
 const HALF_OF_CHANGES = 250;
@@ -42,12 +65,15 @@ const isEveryProduct = sql`(job_id is null and catalog_product_id is null and co
  * opens the plans of at most 100 jobs. A product its import still works on is not copied; its records are answered
  * together as UNFINISHED, and putting them off lets the others come up. A step that is blocked, or whose outcome is
  * unknown, is not waited for: nobody may ever settle it. Products that are only checked come after what changed, and a
- * few are always answered. A product no source record names has no codes: only a copy of every product finds it. That
- * copy is due by its own record; a company without one was never copied whole, so the lack of the record makes the copy
+ * few are always answered. A source value too long for a record id is kept by its digest, and that record id is then its
+ * code. The copy of every product is due by its own record; a company without one was never copied whole, so the lack of the record makes the copy
  * due now.
  */
-export const readDueShopCopies = (transaction: ScopedTransactionExecutor, scope: ShopCopyScope) =>
-  transaction.select({
+export const readDueShopCopies = (transaction: ScopedTransactionExecutor, scope: ShopCopyScope) => {
+  const owned = sql`tenant_id = ${scope.tenantId} and legal_entity_id = ${scope.legalEntityId}
+    and principal_id = ${scope.principalId}`;
+  return transaction.select({
+    attempt: sql<SymmyCopyAttempt | null>`page.attempt`,
     catalogProductId: sql<string | null>`page.catalog_product_id`,
     codes: sql<readonly string[]>`page.codes`,
     copyIds: sql<readonly string[]>`page.copy_ids`,
@@ -57,7 +83,7 @@ export const readDueShopCopies = (transaction: ScopedTransactionExecutor, scope:
         select copy_id, job_id, item_id, catalog_product_id, codes, retry_at,
           ${isChange} as changed, ${isEveryProduct} as every_product
         from symmy_integration.shop_copies
-        where tenant_id = ${scope.tenantId} and legal_entity_id = ${scope.legalEntityId}
+        where ${owned}
           and state in ('due', 'failed') and retry_at <= clock_timestamp()
       ), ready as materialized (
         (select * from due where changed order by retry_at desc, copy_id limit ${HALF_OF_CHANGES})
@@ -90,37 +116,44 @@ export const readDueShopCopies = (transaction: ScopedTransactionExecutor, scope:
           and c.item_id = p.item_id and c.codes is null
         left join ready r on r.copy_id = c.copy_id
         cross join lateral unnest(array[
-          substring(e.effect#>>'{ref,occurrence,record,sourceRecordId}' from '^(?:product|variant):[^:]+:(.+)$'),
-          substring(e.effect#>>'{intent,payload,sourceCorrelation,initialVariantRecordId}' from '^variant:[^:]+:(.+)$'),
+          ${codeIn(sql`e.effect#>>'{ref,occurrence,record,sourceRecordId}'`)},
+          ${codeIn(sql`e.effect#>>'{intent,payload,sourceCorrelation,initialVariantRecordId}'`)},
           case when e.effect#>>'{intent,request,_tag}' = 'AssignVariantSku' then e.effect#>>'{intent,request,payload,code}' end
         ]) code
         group by p.job_id, p.position
         having count(r.copy_id) > 0
       ), found as (
-        select copy_ids, codes, null::uuid as catalog_product_id, retry_at,
-          case when codes = '{}' then 'EVERY_PRODUCT' else 'CHANGED' end as kind
-        from products where not unfinished
+        select copy_ids, codes, null::uuid as catalog_product_id, retry_at, 'CHANGED' as kind
+        from products where not unfinished and codes <> '{}'
         union all
         select array_agg(ready_id), '{}'::text[], null, min(retry_at), 'UNFINISHED'
         from products cross join lateral unnest(ready_ids) ready_id where unfinished having count(*) > 0
         union all
-        select array_agg(copy_id), '{}'::text[], catalog_product_id, min(retry_at),
+        select array_agg(copy_id), coalesce(max(codes), '{}'), catalog_product_id, min(retry_at),
           case when bool_or(changed) then 'CHANGED' else 'UNCHANGED' end
         from ready where catalog_product_id is not null group by catalog_product_id
         union all
         select array_agg(copy_id), codes, null, min(retry_at), case when bool_or(changed) then 'CHANGED' else 'UNCHANGED' end
-        from ready where codes is not null group by codes
+        from ready where codes is not null and catalog_product_id is null group by codes
         union all
         select coalesce(array_agg(copy_id), '{}'), '{}'::text[], null, clock_timestamp(), 'EVERY_PRODUCT'
-        from ready where every_product
+        from (
+          select copy_id from ready where every_product
+          union all select unnest(copy_ids) from products where not unfinished and codes = '{}'
+        ) unnamed
         having count(*) > 0 or not exists (
           select from symmy_integration.shop_copies
-          where tenant_id = ${scope.tenantId} and legal_entity_id = ${scope.legalEntityId} and ${isEveryProduct}
+          where ${owned} and ${isEveryProduct}
             and retry_at <= clock_timestamp() + ${EVERY_PRODUCT_AGAIN}
         )
       )
       select * from (
-        select found.*, least(
+        select found.*, (
+          select jsonb_build_object('digest', attempt_digest, 'id', attempt_id) from symmy_integration.shop_copies sent
+          where ${owned} and attempt_id is not null and (sent.catalog_product_id = found.catalog_product_id
+            or (found.catalog_product_id is null and sent.codes && found.codes))
+          order by sent.created_at desc limit 1
+        ) as attempt, least(
           row_number() over (partition by kind order by retry_at desc, copy_ids),
           row_number() over (partition by kind order by retry_at, copy_ids)
         ) as turn
@@ -129,6 +162,7 @@ export const readDueShopCopies = (transaction: ScopedTransactionExecutor, scope:
       where turn <= ${DUE_PRODUCTS / 2}
       order by array_position(array['UNFINISHED', 'CHANGED', 'EVERY_PRODUCT', 'UNCHANGED'], kind), turn, retry_at
     ) page`);
+};
 
 /** A change that is due; a scheduled price is not before its start. */
 const dueChange = sql`${symmyShopCopies.state} = 'due' and ${isChange} and ${symmyShopCopies.retryAt} <= clock_timestamp()`;
@@ -161,7 +195,7 @@ export const readShopPriceCounts = Effect.fn('SymmyShopCopies.counts')(function*
       unpriced: differingFor(UNPRICED_REASON),
     })
     .from(symmyShopCopies)
-    .where(inCompany(scope));
+    .where(inScope(scope));
   return (
     row ?? {
       differing: 0,
@@ -187,27 +221,25 @@ const pauseAfter = (tries: number) => Math.min(3600, 5 * 2 ** Math.min(tries, 10
 const recordKept = Effect.fn('SymmyShopCopies.recordKept')(function* recordKept(
   transaction: ScopedTransactionExecutor,
   scope: ShopCopyScope,
-  { codes, copyIds, reason, variants = 0 }: Copy,
+  copy: Copy,
   state: 'differs' | 'failed',
 ) {
-  const earlier = and(
-    eq(symmyShopCopies.state, state),
-    codes.length === 0 ? isNull(symmyShopCopies.codes) : arrayOverlaps(symmyShopCopies.codes, [...codes]),
-    isNull(symmyShopCopies.jobId),
-  );
+  const { catalogProductId, codes, copyIds, reason, variants = 0 } = copy;
+  const attempt = state === 'failed' ? copy.attempt : undefined;
+  const earlier = and(eq(symmyShopCopies.state, state), naming([copy]), isNull(symmyShopCopies.jobId));
   const replaced = yield* transaction
     .delete(symmyShopCopies)
     .where(
-      and(
-        inCompany(scope),
-        copyIds.length === 0 ? earlier : or(inArray(symmyShopCopies.copyId, [...copyIds]), earlier),
-      ),
+      and(inScope(scope), copyIds.length === 0 ? earlier : or(inArray(symmyShopCopies.copyId, [...copyIds]), earlier)),
     )
     .returning({ createdAt: symmyShopCopies.createdAt, tries: symmyShopCopies.tries });
   const tries = Math.max(0, ...replaced.map((row) => row.tries)) + 1;
   const [oldest] = replaced.map((row) => row.createdAt).toSorted((left, right) => left.getTime() - right.getTime());
   yield* transaction.insert(symmyShopCopies).values({
     ...scope,
+    attemptDigest: attempt?.digest ?? null,
+    attemptId: attempt?.id ?? null,
+    catalogProductId: catalogProductId ?? null,
     codes: codes.length === 0 ? null : [...codes],
     createdAt: oldest ?? sql`clock_timestamp()`,
     prices: variants,
@@ -225,24 +257,34 @@ const recordDue = Effect.fn('SymmyShopCopies.recordDue')(function* recordDue(
   copies: readonly Copy[],
 ) {
   const waiting = yield* transaction
-    .select({ codes: symmyShopCopies.codes })
+    .select({ catalogProductId: symmyShopCopies.catalogProductId, codes: symmyShopCopies.codes })
     .from(symmyShopCopies)
     .where(
       and(
-        inCompany(scope),
+        inScope(scope),
         ne(symmyShopCopies.state, 'differs'),
-        arrayOverlaps(
-          symmyShopCopies.codes,
-          copies.flatMap((copy) => copy.codes),
-        ),
+        naming(copies),
+        // A price scheduled for later does not check the product now.
+        sql`(check_only or state = 'failed' or retry_at <= clock_timestamp())`,
       ),
     );
-  const known = new Set(waiting.flatMap((row) => row.codes ?? []));
-  const added = copies.filter((copy) => !copy.codes.every((code) => known.has(code)));
+  const products = new Set(waiting.flatMap(({ catalogProductId }) => catalogProductId ?? []));
+  const known = new Set(waiting.flatMap((row) => (row.catalogProductId === null ? (row.codes ?? []) : [])));
+  const added = copies.filter(
+    ({ catalogProductId, codes }) =>
+      !(catalogProductId !== undefined && products.has(catalogProductId)) &&
+      !(codes.length > 0 && codes.every((code) => known.has(code))),
+  );
   if (added.length > 0) {
-    yield* transaction
-      .insert(symmyShopCopies)
-      .values(added.map((copy) => ({ ...scope, checkOnly: true, codes: [...copy.codes], prices: copy.variants ?? 0 })));
+    yield* transaction.insert(symmyShopCopies).values(
+      added.map(({ catalogProductId, codes, variants }) => ({
+        ...scope,
+        catalogProductId: catalogProductId ?? null,
+        checkOnly: true,
+        codes: codes.length === 0 ? null : [...codes],
+        prices: variants ?? 0,
+      })),
+    );
   }
 });
 
@@ -257,8 +299,9 @@ const recordPriceChanges = Effect.fn('SymmyShopCopies.recordPriceChanges')(funct
     .from(symmyShopCopies)
     .where(
       and(
-        inCompany(scope),
+        inScope(scope),
         eq(symmyShopCopies.state, 'due'),
+        eq(symmyShopCopies.checkOnly, false),
         inArray(
           symmyShopCopies.catalogProductId,
           changes.map(({ catalogProductId }) => catalogProductId),
@@ -288,7 +331,7 @@ const recordListed = Effect.fn('SymmyShopCopies.recordListed')(function* recordL
   const standing = yield* transaction
     .select({ copyId: symmyShopCopies.copyId })
     .from(symmyShopCopies)
-    .where(and(inCompany(scope), isEveryProduct, lte(symmyShopCopies.retryAt, again)))
+    .where(and(inScope(scope), isEveryProduct, lte(symmyShopCopies.retryAt, again)))
     .limit(1);
   if (standing.length === 0) {
     yield* transaction.insert(symmyShopCopies).values({ ...scope, retryAt: again });
@@ -306,14 +349,18 @@ export const recordShopCopies = Effect.fn('SymmyShopCopies.record')(function* re
 ) {
   const copied = copies.filter(({ outcome }) => outcome === 'COPIED' || outcome === 'LISTED');
   const copyIds = copied.flatMap((copy) => copy.copyIds);
-  const codes = copied.flatMap((copy) => copy.codes);
   if (copyIds.length > 0) {
-    yield* transaction.delete(symmyShopCopies).where(and(inCompany(scope), inArray(symmyShopCopies.copyId, copyIds)));
+    yield* transaction.delete(symmyShopCopies).where(and(inScope(scope), inArray(symmyShopCopies.copyId, copyIds)));
   }
-  if (codes.length > 0) {
+  if (copied.some(({ catalogProductId, codes }) => catalogProductId !== undefined || codes.length > 0)) {
     yield* transaction
       .delete(symmyShopCopies)
-      .where(and(inCompany(scope), eq(symmyShopCopies.state, 'differs'), arrayOverlaps(symmyShopCopies.codes, codes)));
+      .where(and(inScope(scope), eq(symmyShopCopies.state, 'differs'), naming(copied)));
+    // The shop took the product since: a write that waited before that is not repeated as the same request.
+    yield* transaction
+      .update(symmyShopCopies)
+      .set({ attemptDigest: null, attemptId: null })
+      .where(and(inScope(scope), isNotNull(symmyShopCopies.attemptId), naming(copied)));
   }
   const unfinished = copies.flatMap((copy) => (copy.outcome === 'UNFINISHED' ? copy.copyIds : []));
   if (unfinished.length > 0) {
@@ -321,7 +368,7 @@ export const recordShopCopies = Effect.fn('SymmyShopCopies.record')(function* re
     yield* transaction
       .update(symmyShopCopies)
       .set({ retryAt: sql`clock_timestamp() + ${UNFINISHED_AGAIN}` })
-      .where(and(inCompany(scope), inArray(symmyShopCopies.copyId, unfinished)));
+      .where(and(inScope(scope), inArray(symmyShopCopies.copyId, unfinished)));
   }
   yield* Effect.forEach(
     copies,

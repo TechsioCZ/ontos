@@ -223,6 +223,10 @@ export const sourcePriceObservations = merchandiseSchema.table.withRLS(
   {
     ...scopeColumns,
     catalogVariantId: text('catalog_variant_id').notNull(),
+    /**
+     * When Pricing said the last thing the shop knows of the price: it took one, or heard that one ended which it could
+     * not tie to the price it stores. Alone, no price was taken yet. What was said before it is left out.
+     */
     observedAt: timestamp('observed_at', { withTimezone: true }),
     priceId: uuid('price_id'),
     priceKey: text('price_key'),
@@ -237,7 +241,8 @@ export const sourcePriceObservations = merchandiseSchema.table.withRLS(
     primaryKey({ columns: [table.tenantId, table.legalEntityId, table.catalogVariantId] }),
     check(
       'demo_merchandise_source_price_whole_ck',
-      sql`num_nonnulls(${table.observedAt}, ${table.priceId}, ${table.priceKey}, ${table.priceMinor}, ${table.revision}) in (0, 5)`,
+      sql`num_nonnulls(${table.priceId}, ${table.priceKey}, ${table.priceMinor}, ${table.revision}) in (0, 4)
+        and (${table.priceId} is null or ${table.observedAt} is not null)`,
     ),
     ...tenantLegalEntityRlsPolicies('demo_merchandise_source_price_scope', table.tenantId, table.legalEntityId),
   ],

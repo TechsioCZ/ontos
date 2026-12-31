@@ -912,7 +912,8 @@ it.live(
           keyOf(ids, variants.future, companyA),
         ]);
         expect([...ended.keys()]).toEqual([variants.retired]);
-        expect(ended.get(variants.retired)).toMatchObject({ revision: 1 });
+        // Revision 1 was the price; its retirement is revision 2, which closes the period of the price.
+        expect(ended.get(variants.retired)).toMatchObject({ revision: 2 });
         for (const changed of [
           { ...retiredKey, commercialScope: { ...retiredKey.commercialScope, channelId: 'B2B' as const } },
           { ...retiredKey, currencyCode: 'EUR' },

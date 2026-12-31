@@ -8,6 +8,7 @@ import type { RecordSymmyCopiesPayloadSchema } from '@app/symmy-integration/api/
 import { executeRecordSymmyCopiesWithAuthorization } from '@app/symmy-integration/api/record-symmy-copies-action/client';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { CatalogSourceCorrelationSchema } from '@app/catalog/domain/catalog-source-correlation';
+import { ProductUuidSchema } from '@app/catalog/domain/product';
 import { normalizeSku } from '@app/catalog/domain/commercial-code';
 import type { LiveChange } from '@app/core-runtime/live/change-notification';
 import { executeImportSourceCatalogWithAuthorization } from '@app/merchandise/apis/import-source-catalog-action/client';
@@ -464,19 +465,33 @@ const SOURCE_RECORD_PREFIXES = [
   'variant:ean:',
   'variant:sku:',
 ] as const;
+const isSourceRecordId = Schema.is(CatalogSourceCorrelationSchema.fields.recordId);
+/** The record ids `products/batch` gives a source value too long for one: a digest, which is then its own code. */
+const isDigestRecordId = (value: string) => /^symmy-(?:product|variant):/u.test(value);
+const sourceRecordIdsOf = (code: string): readonly string[] =>
+  (isDigestRecordId(code) ? [code] : SOURCE_RECORD_PREFIXES.map((prefix) => `${prefix}${code}`)).flatMap((recordId) =>
+    isSourceRecordId(recordId) ? [recordId] : [],
+  );
 /** The codes one Catalog read names: with every prefix, the most source records it accepts (600). */
 const CODES_PER_READ = 100;
-const isSourceRecordId = Schema.is(CatalogSourceCorrelationSchema.fields.recordId);
 
-/** What a run copies: products named by a source code, and products Pricing named by their Catalog id. */
+type SymmyCopyAttempt = NonNullable<(typeof RecordSymmyCopiesPayloadSchema.Type)['copies'][number]['attempt']>;
+/** A write Merchandise took without saying what became of it, by the names its product had then. */
+interface WaitingWrite {
+  readonly attempt: SymmyCopyAttempt;
+  readonly catalogProductId: string | null;
+  readonly codes: readonly string[];
+}
+/** What a run copies: products named by a source code, and products known by their Catalog id. */
 interface Selection {
+  readonly attempts: readonly WaitingWrite[];
   readonly codes: ReadonlySet<string>;
   readonly productIds: ReadonlySet<string>;
 }
 
 /**
  * The source products named by one of the codes (the product's own source value or that of one of its Variants) or by
- * their id, each once and whole. A code too long for a source record id names none: `products/batch` keeps such a record by its digest.
+ * their id, each once and whole.
  */
 const readNamedSourceProducts = (
   scope: SymmySourceReadScope,
@@ -486,11 +501,7 @@ const readNamedSourceProducts = (
   Effect.forEach(
     [
       ...EffectArray.chunksOf(
-        [...codes].flatMap((code) =>
-          SOURCE_RECORD_PREFIXES.flatMap((prefix) =>
-            isSourceRecordId(`${prefix}${code}`) ? [`${prefix}${code}`] : [],
-          ),
-        ),
+        [...codes].flatMap(sourceRecordIdsOf),
         CODES_PER_READ * SOURCE_RECORD_PREFIXES.length,
       ).map((sourceRecordIds) => ({ sourceRecordIds })),
       ...EffectArray.chunksOf([...productIds], PAGE).map((ids) => ({ productIds: ids })),
@@ -922,12 +933,11 @@ const upsert = Effect.fn('SymmyMerchandiseCopy.upsert')(function* upsertOne(
   scope: SymmySourceReadScope & { readonly legalEntityId: string },
   admission: SymmyIngressAdmission,
   command: NonNullable<ReturnType<typeof symmyUpsertSourceProductCommand>>,
-  runId: string,
+  { digest: sourceRequestDigest, id: attemptId }: SymmyCopyAttempt,
 ) {
   if (admission.acquireOwnerAssertion === undefined) {
     return yield* Effect.fail(symmyUnavailableProblem);
   }
-  const sourceRequestDigest = computeCanonicalValueHash(command);
   const payload = yield* Schema.decodeUnknownEffect(ImportSourceCatalogPayloadSchema)({
     command,
     expectedRevision: 0,
@@ -942,11 +952,12 @@ const upsert = Effect.fn('SymmyMerchandiseCopy.upsert')(function* upsertOne(
   }
   const baseUrl = yield* resolveSymmyOwnerReleaseBase(assertion.apiBaseUrl, 'merchandise');
   // One key per copy run and command: a retry inside the run is the owner's replay, while a later run always reaches
-  // the upsert (which answers UNCHANGED without writing), so a return to an earlier value (A → B → A) is applied.
+  // the upsert (which answers UNCHANGED without writing), so a return to an earlier value (A → B → A) is applied. Only
+  // a write the owner keeps waiting is repeated under its own key.
   const idempotencyInput = yield* Schema.encodeEffect(Schema.String.pipe(Schema.Array, Schema.fromJsonString))([
     yield* symmyDemoCatalogScopeIdentity(scope),
     'merchandise-copy-v2',
-    runId,
+    attemptId,
     sourceRequestDigest,
   ]).pipe(Effect.catchTag('SchemaError', () => Effect.fail(symmyUnavailableProblem)));
   const idempotencyKey = yield* symmyDemoCatalogDigest(idempotencyInput);
@@ -959,7 +970,7 @@ const upsert = Effect.fn('SymmyMerchandiseCopy.upsert')(function* upsertOne(
   const answer = 'sourceUpsert' in result ? result.sourceUpsert : undefined;
   // Without a word of what was done with the product (a proposal waits for a person), the shop did not take it.
   return answer === undefined
-    ? yield* Effect.fail(symmyUnavailableProblem)
+    ? ({ outcome: 'WAITS', priceEndsUnknown: 0, reason: null } as const)
     : { outcome: answer.outcome, priceEndsUnknown: answer.priceEndsUnknown ?? 0, reason: answer.reason };
 });
 
@@ -991,7 +1002,8 @@ interface Ledger {
 }
 
 /**
- * What the copies of one company hold. There is one per company of an enrolled route, for as long as the process runs.
+ * What the copies of one products route hold: one integration in one company. Two integrations of a company hold
+ * different products, so neither reads, copies or settles the other's. It stays for as long as the process runs.
  * Only stock waits in memory: every product import is recorded by the integration.
  */
 interface Company {
@@ -999,13 +1011,14 @@ interface Company {
   credentials: Credentials;
   /** How many runs in a row failed as a whole; the next one starts at `retryAt` (epoch ms), or with new credentials. */
   failures: number;
-  /** "tenant|legal entity". */
+  /** "tenant|legal entity|products route". */
   readonly key: string;
   readonly ledger: Ledger;
   readonly legalEntityId: string;
   /** The stock items waiting for their copy, each once: every code that names one stays in the same run. */
   readonly queue: Map<string, ReadonlySet<string>>;
   retryAt: number;
+  readonly routeId: string;
   readonly tenantId: string;
 }
 
@@ -1075,13 +1088,18 @@ const readCopyPlan = Effect.fn('SymmyMerchandiseCopy.read')(function* readPlan(
   return { ...figures, incomplete, legalEntityId, products, tenantId: write.tenantId, unpriced };
 });
 
-/** Every source code that names the product: the source values of its record and of its Variants' records. */
+/**
+ * Every source code that names the product: the source values of its record and of its Variants' records, and a record
+ * id that is no value but a digest.
+ */
 const codesNaming = (item: SourceProduct): readonly string[] => [
   ...new Set(
     [item.source_record_id, ...item.variantSources.map((variant) => variant.source_record_id)].flatMap((recordId) =>
-      SOURCE_RECORD_PREFIXES.flatMap((prefix) =>
-        recordId.startsWith(prefix) && recordId.length > prefix.length ? [recordId.slice(prefix.length)] : [],
-      ),
+      isDigestRecordId(recordId)
+        ? [recordId]
+        : SOURCE_RECORD_PREFIXES.flatMap((prefix) =>
+            recordId.startsWith(prefix) && recordId.length > prefix.length ? [recordId.slice(prefix.length)] : [],
+          ),
     ),
   ),
 ];
@@ -1103,7 +1121,7 @@ const unpricedCode = (code: string, command: UpsertCommand | undefined) => {
   return command.variants.some((variant) => variant.priceNetMinor === undefined) ? code : undefined;
 };
 
-/** A product as the records of what is due name it: by its source codes, or by its Catalog id. */
+/** A product as the records of what is due name it: by its Catalog id once a copy read it, else by its source codes. */
 interface ProductName {
   readonly codes: readonly string[];
   readonly productId: string;
@@ -1111,6 +1129,8 @@ interface ProductName {
 
 /** What a run left of one product: whether the shop holds what the owners held when the run read them. */
 interface ProductCopy extends ProductName {
+  /** The write Merchandise keeps waiting. */
+  readonly attempt?: SymmyCopyAttempt;
   /** When a price of the product changes next by itself: the product is due again then. */
   readonly nextPriceChangeAt?: NonNullable<CatalogPageBaseState['nextChangeAt']>;
   readonly outcome: 'COPIED' | 'DIFFERS' | 'FAILED';
@@ -1118,6 +1138,32 @@ interface ProductCopy extends ProductName {
   /** The variants whose price the shop may not show as Pricing holds it. */
   readonly variants: number;
 }
+
+/**
+ * The write of the command: the one the product waits with when it says the same, else a new one. Merchandise answers a
+ * repeated one with what it did with the first, which is right only while nothing else was sent in between.
+ */
+const attemptOf = (waiting: readonly WaitingWrite[], product: ProductName, command: UpsertCommand, runId: string) => {
+  const digest = computeCanonicalValueHash(command);
+  const last = waiting.find(({ catalogProductId, codes }) =>
+    catalogProductId === null
+      ? codes.some((code) => product.codes.includes(code))
+      : catalogProductId === product.productId,
+  )?.attempt;
+  return last?.digest === digest
+    ? { attempt: last, repeated: true }
+    : { attempt: { digest, id: runId }, repeated: false };
+};
+
+/** A product whose write did not reach the shop, with that write while Merchandise keeps it waiting. */
+const notWritten = (
+  product: Omit<ProductCopy, 'outcome'>,
+  outcome: 'FAILED' | 'WAITS',
+  { attempt, repeated }: ReturnType<typeof attemptOf>,
+): ProductCopy => {
+  const failed = { ...product, outcome: 'FAILED', reason: 'NOT_WRITTEN' } as const;
+  return outcome === 'WAITS' || repeated ? { ...failed, attempt } : failed;
+};
 
 /** Why the shop does not show a product whose command it took at the price Pricing holds. */
 const shopPriceReason = (imprecise: number, neverPriced: number, endsUnknown: number) => {
@@ -1237,8 +1283,9 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun(
         count('SKIPPED');
         return { ...product, outcome: 'DIFFERS', reason: 'NOT_REPRESENTABLE', variants };
       }
+      const request = attemptOf(only.attempts, named, command, runId);
       const askedAt = yield* Clock.currentTimeMillis;
-      const result = yield* upsert({ ...write, legalEntityId }, admission, command, runId).pipe(
+      const result = yield* upsert({ ...write, legalEntityId }, admission, command, request.attempt).pipe(
         Effect.tapError((error) =>
           Effect.sync(() => {
             failedForThemselves += failsForItsProduct(error) ? 1 : 0;
@@ -1255,8 +1302,8 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun(
         refused.push(`${code}:${reason}`);
         return { ...product, outcome: 'DIFFERS', reason, variants };
       }
-      if (result.outcome === 'FAILED') {
-        return { ...product, outcome: 'FAILED', reason: 'NOT_WRITTEN', variants };
+      if (result.outcome === 'WAITS' || result.outcome === 'FAILED') {
+        return notWritten({ ...product, variants }, result.outcome, request);
       }
       return partial
         ? { ...product, outcome: 'FAILED', reason: 'UNREADABLE', variants: unpriced.has(resourceId) ? variants : 0 }
@@ -1292,7 +1339,9 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun(
  * outcome; one product's failure is logged and the others still run.
  */
 export const copySymmyProductsToMerchandise = (admission: SymmyIngressAdmission, only: ReadonlySet<string>) =>
-  copyProducts(admission, { codes: only, productIds: new Set() }, false).pipe(Effect.map(({ result }) => result));
+  copyProducts(admission, { attempts: [], codes: only, productIds: new Set() }, false).pipe(
+    Effect.map(({ result }) => result),
+  );
 
 /**
  * Targeted copies: only the products a Symmy import names, once their owners hold them. The integration records each
@@ -1361,7 +1410,8 @@ const ledgerCall = Effect.fn('SymmyMerchandiseCopy.ledgerCall')(function* ledger
     admission.acquireOwnerAssertion === undefined ||
     !enrolledForImport(route) ||
     route.tenantId !== company.tenantId ||
-    route.legalEntityId !== company.legalEntityId
+    route.legalEntityId !== company.legalEntityId ||
+    route.routeId !== company.routeId
   ) {
     return yield* Effect.fail(symmyUnavailableProblem);
   }
@@ -1508,8 +1558,8 @@ const priceChangeOf = (catalogProductId: string, at: string) => ({ at: DateTime.
 
 /**
  * What a run records: each product once, with the due records it answers. A due product Catalog does not hold is kept as
- * different; stock of a product Catalog does not hold is nobody's, and a price of a product Symmy does not hold is not
- * the shop's. Both are said only of a product Catalog was read for: one the run did not come to keeps its records.
+ * different; stock of a product Catalog does not hold is nobody's, and a price of a product this integration does not
+ * hold is not its to copy. Both are said only of a product Catalog was read for: one the run did not come to keeps its records.
  */
 const recordsOf = (
   company: Company,
@@ -1537,18 +1587,17 @@ const recordsOf = (
         : copies.filter(({ productId }) => productId === catalogProductId)
     ).toSorted((left, right) => SEVERITY[right.outcome] - SEVERITY[left.outcome]);
     if (worst === undefined) {
-      unknown.push(
-        catalogProductId === null
-          ? { codes, copyIds, outcome: 'DIFFERS', reason: 'NOT_IN_CATALOG', variants: 0 }
-          : { codes, copyIds, outcome: 'COPIED' },
-      );
+      const missing = { codes, copyIds, outcome: 'DIFFERS', reason: 'NOT_IN_CATALOG', variants: 0 } as const;
+      const known = catalogProductId === null ? missing : { ...missing, catalogProductId };
+      unknown.push(codes.length > 0 ? known : { codes, copyIds, outcome: 'COPIED' });
     } else {
       answered.set(worst, [...(answered.get(worst) ?? []), ...copyIds]);
     }
   }
   return [
     ...copies.flatMap((copied): CopyRecord[] => {
-      const { nextPriceChangeAt, productId, ...copy } = copied;
+      const { nextPriceChangeAt, productId, ...left } = copied;
+      const copy = { ...left, catalogProductId: ProductUuidSchema.make(productId) };
       const copyIds = answered.get(copied) ?? [];
       if (nextPriceChangeAt !== undefined) {
         return [
@@ -1632,11 +1681,13 @@ const recordEveryProduct = Effect.fn('SymmyMerchandiseCopy.recordEveryProduct')(
   const listed = ledger.listed + products.length;
   const every = products.length === 0 || listed >= count;
   const records = products.flatMap((item): CopyRecord[] => {
-    const codes = codesNaming(item);
-    if (codes.length === 0) {
-      return [];
-    }
-    const record = { codes, copyIds: [], outcome: 'DUE', variants: item.variantSources.length } as const;
+    const record = {
+      catalogProductId: ProductUuidSchema.make(item.product.productRef.resourceId),
+      codes: codesNaming(item),
+      copyIds: [],
+      outcome: 'DUE',
+      variants: item.variantSources.length,
+    } as const;
     const nextPriceChangeAt = nextPriceChangeOf(item, scheduled);
     return [
       nextPriceChangeAt === undefined
@@ -1666,7 +1717,13 @@ const copyAndRecord = Effect.fn('SymmyMerchandiseCopy.copyAndRecord')(function* 
   checks: boolean,
 ) {
   const only = {
-    codes: new Set([...stock.flatMap((codes) => [...codes]), ...due.flatMap(({ codes }) => codes)]),
+    attempts: due.flatMap(({ attempt, catalogProductId, codes }) =>
+      attempt === null ? [] : [{ attempt, catalogProductId, codes }],
+    ),
+    codes: new Set([
+      ...stock.flatMap((codes) => [...codes]),
+      ...due.flatMap(({ catalogProductId, codes }) => (catalogProductId === null ? codes : [])),
+    ]),
     productIds: new Set(due.flatMap(({ catalogProductId }) => (catalogProductId === null ? [] : [catalogProductId]))),
   };
   const run = yield* copyProducts(admission, only, checks);
@@ -1708,7 +1765,9 @@ const runDue = Effect.fn('SymmyMerchandiseCopy.runDue')(function* runDue(
     ledger.lookAt = Math.min(ledger.lookAt, now + BUSY_LOOK_MS);
   }
   const changed = due.filter(({ kind }) => kind === 'CHANGED');
-  const named = fitting(changed, ({ codes }) => Math.max(1, codes.length));
+  const named = fitting(changed, ({ catalogProductId, codes }) =>
+    catalogProductId === null ? Math.max(1, codes.length) : 1,
+  );
   if (changed.length === DUE_PAGE || named.length < changed.length) {
     // More is due already: it is copied right after this run.
     ledger.lookAt = 0;
@@ -1845,7 +1904,8 @@ const companyOf = Effect.fn('SymmyMerchandiseCopy.company')(function* companyOfR
   }
   const legalEntityId = String(write.legalEntityId);
   const tenantId = String(write.tenantId);
-  const key = `${tenantId}|${legalEntityId}`;
+  const routeId = String(write.routeId);
+  const key = `${tenantId}|${legalEntityId}|${routeId}`;
   const known = companies.get(key);
   const credentials: Credentials = { admission, context: yield* Effect.context() };
   if (known !== undefined) {
@@ -1876,6 +1936,7 @@ const companyOf = Effect.fn('SymmyMerchandiseCopy.company')(function* companyOfR
     legalEntityId,
     queue: new Map(),
     retryAt: 0,
+    routeId,
     tenantId,
   };
   companies.set(key, company);

@@ -1,18 +1,20 @@
 import { SymmyCopyRecoveryResponseSchema } from '../../shared/apis/symmy-copy-recovery.ts';
 import type { RecordSymmyCopiesPayload } from '../../shared/actions/record-symmy-copies.ts';
+import { ProductUuidSchema } from '@app/catalog/domain/product';
 import { TrustedPrincipalContextSchema, loadDatabaseConnectionPair } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { OutboxPayloadSchema } from '@app/pricing/outbox/commerce-pricing-base-prices-changed-v1';
+import { SymmyEffectIdSchema } from '@app/shared-contracts/symmy';
 import { NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { and, eq, gt, inArray, isNotNull, lt, sql } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { DateTime, Duration, Effect, Option, Redacted, Schema } from 'effect';
+import { Clock, DateTime, Duration, Effect, Option, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { TestClock } from 'effect/testing';
-import { expect, it } from 'effect-rstest';
+import { assert, expect, it } from 'effect-rstest';
 
 import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
 import {
@@ -76,6 +78,9 @@ const productItem = (index: number) => {
   return { ...item, source: { ...item.source, sourceRecordId: `product:erpId:P-${index}` } };
 };
 type Due = (typeof SymmyCopyRecoveryResponseSchema.Type)['due'];
+/** What is due but the copy of every product. */
+const productsDue = ({ due }: typeof SymmyCopyRecoveryResponseSchema.Type): Due =>
+  due.filter(({ kind }) => kind !== 'EVERY_PRODUCT');
 const changedFrom = (due: Due, code: string) =>
   due.filter(({ codes, kind }) => kind === 'CHANGED' && codes[0]?.startsWith(code) === true).length;
 
@@ -156,7 +161,25 @@ const makeFixture = Effect.fn('RequestPartsFixture.make')(function* makeFixture(
         Effect.map(Option.getOrThrow),
       ),
     );
-  return { admin, admit, announce, other, run, scope, staffFacts, tenantId };
+  /** What a worker does with the steps of a job, as the runtime role. */
+  const execute = <A, E>(use: (store: ReturnType<typeof symmyJobExecutionStore>) => Effect.Effect<A, E>) =>
+    runtime.transaction((transaction) =>
+      installOperationalScope(transaction, scope, defineDatabaseIdentityEnrollment([])).pipe(
+        Effect.flatMap((executor) => use(symmyJobExecutionStore(executor))),
+      ),
+    );
+  /** One claim of several steps for one call of their owner. */
+  const claimTogether = (jobId: string, effectIds: readonly string[], token: string) =>
+    runtime.transaction((transaction) =>
+      installOperationalScope(transaction, scope, defineDatabaseIdentityEnrollment([])).pipe(
+        Effect.andThen(
+          transaction.execute(sql`select * from symmy_integration.claim_symmy_owner_call(${tenantId}::uuid,
+            ${jobId}::uuid, string_to_array(${effectIds.join(',')}, ',')::uuid[], ${token}::uuid, 2)`),
+        ),
+        Effect.asVoid,
+      ),
+    );
+  return { admin, admit, announce, claimTogether, execute, other, run, scope, staffFacts, tenantId };
 });
 
 const outcomeSql = (status: string) =>
@@ -228,7 +251,7 @@ it.layer(NodeServices.layer)((suite) => {
         const rows = admin.select().from(symmyShopCopies).where(eq(symmyShopCopies.tenantId, tenantId));
 
         // A company without a record of a copy of every product never had one: its lack makes one due, whoever asks.
-        const every = { catalogProductId: null, codes: [], copyIds: [], kind: 'EVERY_PRODUCT' };
+        const every = { attempt: null, catalogProductId: null, codes: [], copyIds: [], kind: 'EVERY_PRODUCT' };
         expect((yield* read()).due).toEqual([every]);
         yield* record({ codes: [], copyIds: [], outcome: 'LISTED' });
         yield* record({ codes: [], copyIds: [], outcome: 'LISTED' });
@@ -245,7 +268,7 @@ it.layer(NodeServices.layer)((suite) => {
         expect(due.every(({ codes, copyIds }) => codes.length === 1 && copyIds.length === 1)).toBe(true);
         for (const foreign of [
           { ...caller, legalEntityId: crypto.randomUUID() },
-          { ...other, legalEntityId: crypto.randomUUID() },
+          { ...other, legalEntityId },
         ]) {
           expect((yield* read(foreign)).due).toEqual([every]);
         }
@@ -457,14 +480,14 @@ it.layer(NodeServices.layer)((suite) => {
               set state = 'settled', outcome = ${outcomeSql('accepted_change')}
               where tenant_id = ${tenantId} and effect_key = 'write-0'`);
             yield* transaction.execute(sql`insert into symmy_integration.shop_copies
-                (tenant_id, legal_entity_id, job_id, item_id, effect_id, created_at, retry_at)
-              select tenant_id, ${caller.legalEntityId}::uuid, job_id, item_id, effect_id, now() - interval '1 hour',
+                (tenant_id, legal_entity_id, principal_id, job_id, item_id, effect_id, created_at, retry_at)
+              select tenant_id, ${caller.legalEntityId}::uuid, ${caller.principalId}::uuid, job_id, item_id, effect_id, now() - interval '1 hour',
                 now() - interval '1 hour'
               from symmy_integration.job_effects where tenant_id = ${tenantId} and effect_key = 'write-0'`);
             // A backlog older than the import, and products that are only to be checked.
             yield* transaction.execute(sql`insert into symmy_integration.shop_copies
-                (tenant_id, legal_entity_id, codes, check_only, created_at, retry_at)
-              select ${tenantId}::uuid, ${caller.legalEntityId}::uuid, array['OLD-' || n], n > 600, now() - interval '2 hours',
+                (tenant_id, legal_entity_id, principal_id, codes, check_only, created_at, retry_at)
+              select ${tenantId}::uuid, ${caller.legalEntityId}::uuid, ${caller.principalId}::uuid, array['OLD-' || n], n > 600, now() - interval '2 hours',
                 now() - interval '2 hours'
               from generate_series(1, 700) n`);
           }),
@@ -530,7 +553,7 @@ it.layer(NodeServices.layer)((suite) => {
         moduleId: 'commerce.pricing',
         schemaVersion: '1',
       };
-      const { admin, admit, run, scope, tenantId } = yield* makeFixture([
+      const { admin, admit, claimTogether, execute, run, scope, tenantId } = yield* makeFixture([
         {
           ...item,
           effects: [
@@ -543,46 +566,202 @@ it.layer(NodeServices.layer)((suite) => {
       const legalEntityId = crypto.randomUUID();
       const { jobId } = yield* admit('priced', 0, 1);
       yield* admin.update(symmyImportJobs).set({ legalEntityId }).where(eq(symmyImportJobs.jobId, jobId));
+      yield* admin
+        .update(symmyJobRoutes)
+        .set({ legalEntityId })
+        .where(and(eq(symmyJobRoutes.tenantId, tenantId), eq(symmyJobRoutes.principalId, scope.principalId)));
       const rows = admin.select().from(symmyShopCopies).where(eq(symmyShopCopies.tenantId, tenantId));
-      const effects = admin.select().from(symmyJobEffects).where(eq(symmyJobEffects.jobId, jobId));
-      const attempt = admin
-        .update(symmyJobEffects)
-        .set({ claimToken: crypto.randomUUID(), leaseUntil: sql`now() + interval '1 minute'`, state: 'attempting' })
-        .where(eq(symmyJobEffects.jobId, jobId));
+      const planned = yield* admin.select().from(symmyJobEffects).where(eq(symmyJobEffects.jobId, jobId));
+      const effectOf = (effectId: string) =>
+        admin.select().from(symmyJobEffects).where(eq(symmyJobEffects.effectId, effectId));
+      const leaseOf = (effectId: string) => effectOf(effectId).pipe(Effect.map(([row]) => row?.leaseUntil));
       const read = run((store) => store.recover({}), { ...scope, legalEntityId }).pipe(
         Effect.flatMap(Schema.decodeUnknownEffect(SymmyCopyRecoveryResponseSchema)),
         Effect.map(({ due }) => due.filter(({ kind }) => kind === 'CHANGED')),
       );
+      const record = (copies: RecordSymmyCopiesPayload['copies']) =>
+        run((store) => store.recordCopies(copies), { ...scope, legalEntityId });
+      const copied = (due: Due) =>
+        record(due.map(({ codes, copyIds }) => ({ codes, copyIds, outcome: 'COPIED' as const })));
+      const leaseOver = admin
+        .update(symmyJobEffects)
+        .set({ leaseUntil: sql`now() - interval '1 minute'` })
+        .where(and(eq(symmyJobEffects.jobId, jobId), eq(symmyJobEffects.state, 'attempting')));
 
       // Both steps start; only the one that can change a price is recorded, and not before its answer can be lost.
-      yield* attempt;
-      const priced = (yield* effects).find(({ effectKey }) => effectKey === 'price');
+      const [priced, unpriced] = ['price', 'other'].map(
+        (key) => planned.find(({ effectKey }) => effectKey === key)?.effectId ?? '',
+      );
+      assert.isDefined(priced);
+      assert.isDefined(unpriced);
+      yield* execute((store) => store.claim(jobId, unpriced, crypto.randomUUID()));
+      expect(yield* rows).toEqual([]);
+      yield* execute((store) => store.claim(jobId, priced, crypto.randomUUID()));
       const [asked, ...others] = yield* rows;
       expect(others).toEqual([]);
-      expect(asked).toMatchObject({ effectId: priced?.effectId, prices: 1, state: 'due' });
-      expect(asked?.retryAt).toEqual(priced?.leaseUntil);
+      expect(asked).toMatchObject({
+        effectId: priced,
+        prices: 1,
+        principalId: scope.principalId,
+        state: 'due',
+      });
+      expect(asked?.retryAt).toEqual((yield* leaseOf(priced)) ?? null);
       expect(yield* read).toEqual([]);
 
       // Nobody settles the step: once its lease is over the product is copied all the same.
-      yield* admin
-        .update(symmyJobEffects)
-        .set({ leaseUntil: sql`now() - interval '1 minute'` })
-        .where(eq(symmyJobEffects.jobId, jobId));
-      yield* admin
-        .update(symmyShopCopies)
-        .set({ createdAt: sql`now() - interval '2 minutes'`, retryAt: sql`now() - interval '1 minute'` })
-        .where(eq(symmyShopCopies.tenantId, tenantId));
-      expect(yield* read).toMatchObject([{ codes: ['P-0'], copyIds: [asked?.copyId] }]);
+      yield* leaseOver;
+      const lost = yield* read;
+      expect(lost).toMatchObject([{ codes: ['P-0'] }]);
+      yield* copied(lost);
+      expect(yield* rows).toEqual([]);
 
-      // A late acceptance makes the same record due at once, under a new id: the copy above does not settle it.
+      // Another worker takes the expired claim over, alone or in one call with others. Pricing commits, and that worker
+      // stops before it settles the step: the product is due once more when the new lease is over.
+      const token = crypto.randomUUID();
+      for (const takeOver of [
+        execute((store) => store.claim(jobId, priced, crypto.randomUUID())).pipe(Effect.asVoid),
+        claimTogether(jobId, [priced], token),
+      ]) {
+        yield* takeOver;
+        const [again, ...more] = yield* rows;
+        expect(more).toEqual([]);
+        expect(again).toMatchObject({ effectId: priced, state: 'due' });
+        expect(again?.retryAt).toEqual((yield* leaseOf(priced)) ?? null);
+        expect(again?.retryAt.getTime()).toBeGreaterThan(yield* Clock.currentTimeMillis.pipe(TestClock.withLive));
+        expect(yield* read).toEqual([]);
+        yield* leaseOver;
+        const due = yield* read;
+        expect(due).toMatchObject([{ codes: ['P-0'] }]);
+        yield* copied(due);
+        expect(yield* rows).toEqual([]);
+      }
+
+      // The step settles while a copy runs: its record is due at once under a new id, which that copy does not settle.
+      const last = crypto.randomUUID();
+      yield* claimTogether(jobId, [priced], last);
+      const [before] = yield* rows;
+      const [effect] = yield* effectOf(priced);
+      yield* execute((store) =>
+        store.settle(jobId, priced, last, effect?.version ?? 0, {
+          effectId: SymmyEffectIdSchema.make(priced),
+          owner: 'commerce.pricing',
+          status: 'accepted_change',
+        }),
+      ).pipe(Effect.map((applied) => expect(applied).toBe(true)));
+      const [settled, ...rest] = yield* rows;
+      expect(rest).toEqual([]);
+      expect(settled?.copyId).not.toBe(before?.copyId);
+      expect(settled?.retryAt.getTime()).toBeLessThan(before?.retryAt.getTime() ?? 0);
+    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+  );
+
+  suite.effect(
+    'keeps two integrations of one company apart, and names a product by its digest and its Catalog id',
+    () =>
+      Effect.gen(function* verifyPrincipals() {
+        const item = productItem(0);
+        const digest = `symmy-product:${'d'.repeat(64)}`;
+        const { admin, admit, announce, other, run, scope, tenantId } = yield* makeFixture([
+          { ...item, source: { ...item.source, sourceRecordId: digest } },
+        ]);
+        const legalEntityId = crypto.randomUUID();
+        const [first, second] = [scope, other].map((caller) => ({ ...caller, legalEntityId }));
+        assert.isOk(first);
+        assert.isOk(second);
+        const { jobId } = yield* admit('first', 0, 1);
+        yield* admin.update(symmyImportJobs).set({ legalEntityId }).where(eq(symmyImportJobs.jobId, jobId));
+        yield* admin.update(symmyJobRoutes).set({ legalEntityId }).where(eq(symmyJobRoutes.tenantId, tenantId));
+        yield* admin
+          .update(symmyJobEffects)
+          .set({ outcome: outcomeSql('accepted_change'), state: 'settled' })
+          .where(eq(symmyJobEffects.jobId, jobId));
+        const read = (caller: OperationalScope) =>
+          run((store) => store.recover({}), caller).pipe(
+            Effect.flatMap(Schema.decodeUnknownEffect(SymmyCopyRecoveryResponseSchema)),
+          );
+        const record = (caller: OperationalScope, ...copies: RecordSymmyCopiesPayload['copies']) =>
+          run((store) => store.recordCopies(copies), caller);
+        const dueAgain = admin
+          .update(symmyShopCopies)
+          .set({ retryAt: sql`now() - interval '1 second'` })
+          .where(eq(symmyShopCopies.tenantId, tenantId));
+
+        // The digest is the code; the other integration sees nothing of it and settles nothing of it.
+        const [changed] = productsDue(yield* read(first));
+        expect(changed).toMatchObject({ catalogProductId: null, codes: [digest], kind: 'CHANGED' });
+        expect(productsDue(yield* read(second))).toEqual([]);
+        const catalogProductId = ProductUuidSchema.make(crypto.randomUUID());
+        const copyIds = changed?.copyIds ?? [];
+        yield* record(second, { catalogProductId, codes: [digest], copyIds, outcome: 'COPIED' });
+        expect(productsDue(yield* read(first))).toHaveLength(1);
+
+        // Once Catalog was read the product is one record by its id, whatever its codes are. The write that waits comes
+        // back with it, also with a new change of the product, while the record itself is not due yet.
+        const attempt = { digest: 'a'.repeat(64), id: 'request-1' };
+        yield* record(first, { attempt, catalogProductId, codes: [], copyIds, outcome: 'FAILED', variants: 1 });
+        expect(productsDue(yield* read(first))).toEqual([]);
+        yield* record(first, { catalogProductId, codes: [], copyIds: [], outcome: 'DUE', variants: 1 });
+        const currentAt = ['2026-01-01T00:00:00.000Z'] as const;
+        const productRef = {
+          moduleId: 'commerce.catalog',
+          resourceId: catalogProductId,
+          resourceType: 'commerce.catalog.product',
+          tenantId,
+        } as const;
+        const priceChange = { _tag: 'PRODUCT', currentAt, prices: 1, productRef, tenantId } as const;
+        expect(yield* announce({ ...priceChange, sellingLegalEntityId: legalEntityId }, first)).toBe(2);
+        yield* admin
+          .update(symmyShopCopies)
+          .set({ retryAt: sql`now() - interval '1 second'` })
+          .where(and(eq(symmyShopCopies.tenantId, tenantId), eq(symmyShopCopies.state, 'due')));
+        const [waiting, ...more] = productsDue(yield* read(first));
+        expect(more).toEqual([]);
+        expect(waiting).toMatchObject({ attempt, catalogProductId, kind: 'CHANGED' });
+        const [foreign] = productsDue(yield* read(second));
+        expect(foreign).toMatchObject({ attempt: null, catalogProductId, kind: 'CHANGED' });
+        yield* record(second, { codes: [], copyIds: foreign?.copyIds ?? [], outcome: 'COPIED' });
+        expect(productsDue(yield* read(second))).toEqual([]);
+        yield* record(first, { catalogProductId, codes: [], copyIds: waiting?.copyIds ?? [], outcome: 'COPIED' });
+        yield* dueAgain;
+        // The shop took the product: what waited before is not repeated as the same request.
+        expect(productsDue(yield* read(first))).toMatchObject([{ attempt: null, catalogProductId }]);
+      }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+  );
+
+  suite.effect('asks for one copy of every product in place of what erased jobs no longer name', () =>
+    Effect.gen(function* verifyErased() {
+      const { admin, admit, run, scope, tenantId } = yield* makeFixture([0, 1, 2].map(productItem));
+      const caller = { ...scope, legalEntityId: crypto.randomUUID() };
+      const jobs = yield* Effect.forEach(['one', 'two', 'three'], (key) => admit(key, 0, 1), { concurrency: 1 });
+      const [one, two, kept] = jobs.map(({ jobId }) => jobId);
+      yield* admin
+        .update(symmyImportJobs)
+        .set({ legalEntityId: caller.legalEntityId })
+        .where(eq(symmyImportJobs.tenantId, tenantId));
       yield* admin
         .update(symmyJobEffects)
-        .set({ claimToken: null, leaseUntil: null, outcome: outcomeSql('accepted_change'), state: 'settled' })
-        .where(and(eq(symmyJobEffects.jobId, jobId), eq(symmyJobEffects.effectKey, 'price')));
-      const settled = yield* rows;
-      expect(settled).toHaveLength(1);
-      expect(settled[0]?.copyId).not.toBe(asked?.copyId);
-      expect(settled[0]?.retryAt.getTime()).toBeLessThan(asked?.retryAt.getTime() ?? 0);
+        .set({ outcome: outcomeSql('accepted_change'), state: 'settled' })
+        .where(eq(symmyJobEffects.tenantId, tenantId));
+      yield* run((store) => store.recordCopies([{ codes: [], copyIds: [], outcome: 'LISTED' }]), caller);
+      yield* admin
+        .update(symmyImportJobs)
+        .set({
+          executionPlan: sql`symmy_integration.erase_symmy_plan_payload(${symmyImportJobs.executionPlan})`,
+          fixtureId: 'ERASED',
+        })
+        .where(inArray(symmyImportJobs.jobId, [one ?? '', two ?? '']));
+      const { due } = yield* run((store) => store.recover({}), caller).pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(SymmyCopyRecoveryResponseSchema)),
+      );
+      expect(due.filter(({ kind }) => kind === 'EVERY_PRODUCT')).toMatchObject([{ copyIds: [expect.any(String)] }]);
+      expect(
+        due
+          .filter(({ kind }) => kind === 'CHANGED')
+          .flatMap(({ codes }) => codes)
+          .toSorted(),
+      ).toEqual(['P-0', 'P-1', 'P-2']);
+      const left = yield* admin.select().from(symmyShopCopies).where(eq(symmyShopCopies.tenantId, tenantId));
+      expect(new Set(left.flatMap(({ jobId }) => jobId ?? []))).toEqual(new Set([kept]));
     }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
   );
 

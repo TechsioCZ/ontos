@@ -285,6 +285,7 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'purge_symmy_job_intents',
     'purge_symmy_sync_intents',
     'queue_shop_copy',
+    'requeue_erased_job_copies',
     'read_symmy_job_effect',
     'read_symmy_job_effect_state',
     'read_symmy_job_effect_states',
@@ -342,6 +343,7 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'restrict_membership_pin_retirement',
     'settle_fenced_membership_orders',
     'queue_shop_copy',
+    'requeue_erased_job_copies',
     'stamp_effect_settlement',
     'symmy_membership_ledger_namespace',
     'symmy_membership_lineage',
@@ -357,6 +359,7 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'restore_symmy_job_plan',
     'settle_fenced_membership_orders',
     'queue_shop_copy',
+    'requeue_erased_job_copies',
     'stamp_effect_settlement',
     'symmy_job_effect_pin',
     'symmy_membership_ledger_namespace',
@@ -405,7 +408,12 @@ const verifySettlementTrigger = Effect.fn('SymmySchema.verifySettlementTrigger')
       where t.tgrelid = 'symmy_integration.job_effects'::regclass and t.tgtype = 17
       and t.tgname in ('symmy_effect_shop_copy', 'symmy_effect_price_step') and t.tgenabled = 'O'
       and t.tgfoid = 'symmy_integration.queue_shop_copy()'::regprocedure) as installed`;
-  if (queue?.installed !== true) {
+  const [erased] = yield* client<{ readonly installed: boolean }>`
+    select exists(select from pg_catalog.pg_trigger t
+      where t.tgrelid = 'symmy_integration.import_jobs'::regclass and t.tgtype = 17
+      and t.tgname = 'symmy_erased_job_copies' and t.tgenabled = 'O'
+      and t.tgfoid = 'symmy_integration.requeue_erased_job_copies()'::regprocedure) as installed`;
+  if (queue?.installed !== true || erased?.installed !== true) {
     yield* new SymmySchemaVerificationError({ reason: 'Symmy shop copy trigger is missing' });
   }
 });

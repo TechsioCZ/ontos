@@ -2378,11 +2378,13 @@ const upsertOrderedSourceProduct = Effect.fn('Merchandise.upsertOrderedSourcePro
   const { command, unconfirmed } = judgeSourcePrices(value, taken, storedSourcePriceIn(state.products));
   const change = yield* upsertSourceProduct(state, command, input);
   const stored = storedSourcePriceIn(change.state.products);
-  const priceEndsUnknown = unconfirmed.filter((catalogVariantId) => (stored(catalogVariantId) ?? 0) > 0).length;
+  const priceEndsUnknown = [...unconfirmed.keys()].filter(
+    (catalogVariantId) => (stored(catalogVariantId) ?? 0) > 0,
+  ).length;
   return {
     ...change,
     sourceUpsert: priceEndsUnknown === 0 ? change.sourceUpsert : { ...change.sourceUpsert, priceEndsUnknown },
-    takenSourcePrices: newlyTakenSourcePrices(command, taken, stored),
+    takenSourcePrices: newlyTakenSourcePrices(command, taken, stored, unconfirmed),
   } satisfies MerchandiseChange;
 });
 

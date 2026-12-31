@@ -149,6 +149,54 @@ it.effect('takes nothing off sale for the end of a price that is not known to be
   ),
 );
 
+it.effect('does not let an older answer put a price back whose end the shop could not tie to the one it stores', () =>
+  eachRow(
+    Effect.fnUntraced(function* fencedEnd(shop, kind) {
+      yield* shop.run(one(costs(10_000, 1)));
+      // A row priced before the shop recorded which price it took: its first news is an end.
+      shop.taken.clear();
+      expect(yield* shop.run(one(ended(3))), kind).toMatchObject({ priceEndsUnknown: 1, recorded: 1 });
+      expect(shop.product().published, kind).not.toBe(false);
+      expect(yield* shop.run(one(costs(9000, 2))), kind).toMatchObject({ outcome: 'UNCHANGED', recorded: 0 });
+      expect(shop.product(), kind).toMatchObject({ currentPriceMinor: 10_000 });
+      // The time alone ties no price to the row: a second end still takes nothing off sale.
+      expect(yield* shop.run(one(ended(4))), kind).toMatchObject({ priceEndsUnknown: 1 });
+      expect(shop.product().published, kind).not.toBe(false);
+      yield* shop.run(one(costs(11_000, 5, 2)));
+      expect(shop.product(), kind).toMatchObject({ currentPriceMinor: 11_000 });
+      expect(yield* shop.run(one(ended(6))), kind).not.toHaveProperty('priceEndsUnknown');
+      expect(shop.product().published, kind).toBe(false);
+    }),
+  ),
+);
+
+it.effect('keeps which price it took when another one ends, and a hidden product hidden', () =>
+  eachRow(
+    Effect.fnUntraced(function* otherEnd(shop, kind) {
+      yield* shop.run(one(costs(10_000, 1)));
+      yield* shop.publish(false);
+      expect(yield* shop.run(one(ended(3, priceB))), kind).toMatchObject({ priceEndsUnknown: 1, recorded: 1 });
+      expect(shop.taken.get('catalog-V1'), kind).toMatchObject({ priceId: priceA, priceMinor: 10_000, removed: false });
+      yield* shop.run(one(costs(9000, 2)));
+      expect(shop.product(), kind).toMatchObject({ currentPriceMinor: 10_000, published: false });
+      // The very price it took ends, and the next one comes: staff hid the product, so it stays hidden.
+      yield* shop.run(one(ended(4)));
+      yield* shop.run(one(costs(12_000, 5, 2)));
+      expect(shop.product(), kind).toMatchObject({ currentPriceMinor: 12_000, published: false });
+    }),
+  ),
+);
+
+it.effect('creates no product at a price older than an end it heard of', () =>
+  Effect.gen(function* neverCreated() {
+    const shop = makeShop();
+    expect(yield* shop.run(one(ended(3)))).toMatchObject({ outcome: 'UNCHANGED', recorded: 1 });
+    expect(yield* shop.run(one(costs(10_000, 2)))).toMatchObject({ outcome: 'UNCHANGED' });
+    expect(yield* shop.run(one(costs(11_000, 4, 2)))).toMatchObject({ outcome: 'CREATED' });
+    expect(shop.product()).toMatchObject({ currentPriceMinor: 11_000 });
+  }),
+);
+
 it.effect('leaves a linked product at the price staff set after the copy, when the copied price ends', () =>
   Effect.gen(function* staffPrice() {
     const shop = makeShop();
@@ -353,6 +401,37 @@ it.effect('leaves out the price, quantity prices and terms a slower copy read be
     expect(shop.product()).toMatchObject({ currentPriceMinor: 8000, minimumQuantity: 6 });
     expect(shop.product().priceTiers).not.toEqual(newest.priceTiers);
   }),
+);
+
+it.effect('takes newer names and terms of a copy without the older price it carries', () =>
+  eachRow(
+    Effect.fnUntraced(function* termsRenewed(shop, kind) {
+      yield* shop.run(one({ ...costs(10_000, 5, 2), ...tiers(900, 5) }));
+      yield* shop.run(one({ ...costs(9000, 4), ...tiers(800, 6) }));
+      expect(shop.product(), kind).toMatchObject({ currentPriceMinor: 10_000, minimumQuantity: 6 });
+      expect(shop.taken.get('catalog-V1'), kind).toMatchObject({ priceMinor: 10_000, revision: 2 });
+      // Terms alone, without a word of the price, do not open the way for the older one either.
+      yield* shop.run(one(tiers(700, 7)));
+      yield* shop.run(one(costs(9000, 4)));
+      expect(shop.product(), kind).toMatchObject({ currentPriceMinor: 10_000, minimumQuantity: 7 });
+    }),
+  ),
+);
+
+it.effect(
+  'takes the price Pricing announced after a copy without any, and not the one an older copy still carries',
+  () =>
+    eachRow(
+      Effect.fnUntraced(function* silentThenAnnounced(shop, kind) {
+        yield* shop.run(one(costs(10_000, 1)));
+        yield* shop.run(one(silent));
+        yield* shop.run(one(costs(12_000, 5, 2)));
+        yield* shop.run(one(silent));
+        yield* shop.run(one(costs(10_000, 4)));
+        expect(shop.product(), kind).toMatchObject({ currentPriceMinor: 12_000 });
+        expect(shop.product().published, kind).not.toBe(false);
+      }),
+    ),
 );
 
 it.effect('records nothing when a check finds the same price and terms again', () =>

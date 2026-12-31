@@ -5,6 +5,13 @@ import { Schema } from 'effect';
 export const SymmyShopCopyIdSchema = Schema.String.check(Schema.isUUID()).pipe(Schema.brand('SymmyShopCopyId'));
 const CopyCodeSchema = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2000));
 
+/** A write Merchandise took without saying what became of it: what was sent, and the id it was sent under. */
+export const SymmyCopyAttemptSchema = Schema.Struct({
+  digest: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
+  id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+});
+export type SymmyCopyAttempt = typeof SymmyCopyAttemptSchema.Type;
+
 /**
  * What one copy into the shop left of one product. `copyIds` are the due records the copy read before it asked the
  * owners, so a change accepted meanwhile keeps its own record and is copied after it.
@@ -12,6 +19,10 @@ const CopyCodeSchema = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLe
 export const RecordSymmyCopiesPayloadSchema = Schema.Struct({
   copies: Schema.Array(
     Schema.Struct({
+      /** Only of a FAILED product: the write that waits, to be repeated as the same request while it says the same. */
+      attempt: Schema.optionalKey(SymmyCopyAttemptSchema),
+      /** The product, once Catalog was read: then this names its record, whatever its source codes are. */
+      catalogProductId: Schema.optionalKey(ProductUuidSchema),
       /** Every source code that names the product; none for a due product the company's source does not hold. */
       codes: Schema.Array(CopyCodeSchema).check(Schema.isMaxLength(2000)),
       copyIds: Schema.Array(SymmyShopCopyIdSchema).check(Schema.isMaxLength(5000)),

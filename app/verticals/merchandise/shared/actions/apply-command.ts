@@ -697,7 +697,7 @@ export const ApplyUpsertSourceProductCommandSchema = Schema.TaggedStruct('Upsert
       priceRemoved: Schema.optionalKey(Schema.Literal(true)),
       /**
        * The Pricing price `priceNetMinor` or `priceRemoved` is of: its id, the key it stands under, the revision that is
-       * (or last was) Current, and when Pricing said so on the database's clock. What was said before the price the shop
+       * Current (of an ended one its last, the retirement), and when Pricing said so on the database's clock. What was said before the price the shop
        * took last is left out, and a removal counts only for that very price.
        */
       priceSource: Schema.optionalKey(

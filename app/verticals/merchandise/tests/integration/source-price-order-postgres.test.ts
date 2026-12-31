@@ -65,10 +65,12 @@ const [first, second, third, fourth] = [
   '2026-12-31T05:01:00.000Z',
   '2026-12-31T05:02:00.000Z',
 ];
+const [fifth, sixth, seventh] = ['2026-12-31T05:03:00.000Z', '2026-12-31T05:04:00.000Z', '2026-12-31T05:05:00.000Z'];
 
 const AnswerSchema = Schema.toType(Schema.Struct({ sourceUpsert: SourceUpsertResultSchema }));
 const StoredSchema = Schema.Struct({
   currentPriceMinor: Schema.Number,
+  minimumQuantity: Schema.optionalKey(Schema.Number),
   published: Schema.optionalKey(Schema.Boolean),
 });
 
@@ -181,6 +183,18 @@ const orderScenario = Effect.gen(function* priceOrder() {
   yield* copy({ priceNetMinor: 30_000, ...from(fourth, 1, priceB) });
   expect(yield* stored).toMatchObject({ currentPriceMinor: 30_000, published: true });
   expect(yield* taken).toMatchObject([{ priceId: priceB, priceMinor: 30_000, removed: false, revision: 1 }]);
+
+  // The first news of a row without a record is an end: only its time is kept, and an older price stays out.
+  yield* admin.delete(sourcePriceObservations).where(whereScope(sourcePriceObservations, company));
+  expect(yield* copy({ priceRemoved: true, ...from(sixth, 2) })).toMatchObject({ priceEndsUnknown: 1 });
+  const [fence] = yield* taken;
+  expect(fence).toMatchObject({ priceId: null, priceMinor: null, removed: false, revision: null });
+  expect(fence?.observedAt?.toISOString()).toBe(sixth);
+  yield* copy({ minimumQuantity: 3, priceNetMinor: 20_000, ...from(fifth, 2), termsStatedAt: seventh });
+  expect(yield* stored).toMatchObject({ currentPriceMinor: 30_000, minimumQuantity: 3, published: true });
+  yield* copy({ priceNetMinor: 40_000, ...from(seventh, 3) });
+  expect(yield* stored).toMatchObject({ currentPriceMinor: 40_000 });
+  expect(yield* taken).toMatchObject([{ priceId: priceA, priceMinor: 40_000, revision: 3 }]);
 
   const foreign = yield* inScope((tx) => tx.select().from(sourcePriceObservations), scopeOf(randomUUID()));
   expect(foreign).toEqual([]);

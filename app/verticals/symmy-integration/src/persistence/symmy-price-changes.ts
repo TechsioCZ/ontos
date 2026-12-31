@@ -18,7 +18,8 @@ const recordPriceChange = defineScopedRoutine({
 
 /**
  * Makes what Pricing changed due for its copy into the shop of the invoker's company, from the instant it becomes
- * Current. A company that copies nothing into the shop, or whose price it is not, records nothing. Taken twice, it is
+ * Current, once for each integration that copies its products there: which of them holds the product, Catalog tells the
+ * copy. A company that copies nothing into the shop, or whose price it is not, records nothing. Taken twice, it is
  * copied twice.
  */
 export const recordSymmyPriceChange = (invoker: ScopedRoutineInvoker, change: OutboxPayload) =>

@@ -4,7 +4,7 @@ import { moduleOperation } from '@app/core-runtime/sdk';
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
-import { SymmyShopCopyIdSchema } from '../actions/record-symmy-copies.ts';
+import { SymmyCopyAttemptSchema, SymmyShopCopyIdSchema } from '../actions/record-symmy-copies.ts';
 
 /** Why a product differs when Pricing never held a price of it under the company's price key. */
 export const UNPRICED_REASON = 'NO_PRICE';
@@ -17,7 +17,10 @@ const CodesSchema = Schema.Array(Schema.String);
 const CountSchema = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const stockKey = Schema.Struct({ id: Schema.String.check(Schema.isUUID()), index: Schema.Int });
 export const SymmyCopyRecoveryRequestSchema = Schema.Struct({
-  /** Also the stock imports accepted in the 30 minutes before this process started, a page at a time. */
+  /**
+   * Also the stock imports accepted since 30 minutes before this process started, a page at a time: the process it
+   * replaces can accept some after that start, and what it holds in memory goes with it.
+   */
   stock: Schema.optionalKey(Schema.Struct({ after: Schema.optionalKey(stockKey), startedAt: Schema.Int })),
 });
 export type SymmyCopyRecoveryRequest = typeof SymmyCopyRecoveryRequestSchema.Type;
@@ -28,7 +31,9 @@ export const SymmyCopyRecoveryResponseSchema = Schema.Struct({
    */
   due: Schema.Array(
     Schema.Struct({
-      /** The Catalog product, when Pricing named it; else its source codes name it. */
+      /** The write of the product that waits for an answer, whenever it is due itself. */
+      attempt: SymmyCopyAttemptSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+      /** The Catalog product, when it is known: it names the product alone. Else its source codes name it. */
       catalogProductId: ProductUuidSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
       codes: CodesSchema,
       copyIds: Schema.Array(SymmyShopCopyIdSchema),
