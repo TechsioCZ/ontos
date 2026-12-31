@@ -1,8 +1,10 @@
 import type { ProductRef } from '@app/catalog-selection-contracts/resources/product';
+import type { ProductUnitRef } from '@app/catalog-selection-contracts/resources/product-unit';
 import type { Effect, Schema } from 'effect';
 import { randomUUID } from 'node:crypto';
 
 import { assignSkusBulkAction } from '../../src/actions/assign-skus-bulk.action.ts';
+import { completeSourceProductsBulkAction } from '../../src/actions/complete-source-products-bulk.action.ts';
 import { prepareSourceProductsBulkAction } from '../../src/actions/prepare-source-products-bulk.action.ts';
 import { createProductsBulkAction } from '../../src/actions/create-products-bulk.action.ts';
 import { setProductLocalizedFactsBulkAction } from '../../src/actions/set-product-localized-facts-bulk.action.ts';
@@ -18,6 +20,8 @@ export interface BulkTarget {
   readonly source: Readonly<
     Record<'issuerId' | 'mappingRevision' | 'recordId' | 'recordNamespace' | 'routeScope', string>
   >;
+  /** A Unit of the Tenant. */
+  readonly unitRef: ProductUnitRef;
   readonly variantId: string;
 }
 
@@ -32,6 +36,20 @@ const textOf = ({ productRef }: BulkTarget, name: string, expectedRevision: numb
 const nameStepOf = (target: BulkTarget, name: string, expectedRevision: number) => ({
   command: { ...textOf(target, name, expectedRevision), sourceProduct: target.creation },
   step: 'NAME',
+});
+const completionOf = (target: BulkTarget, label: string, sourceProduct: Payload) => ({
+  divisible: false,
+  evidenceRefs: common.evidenceRefs,
+  expectedProductRevision: 1,
+  expectedVariantRevision: 1,
+  locale: 'cs-CZ',
+  name: label,
+  productRef: target.productRef,
+  // The last row of a completed Product carries no other text.
+  reason: `ERP product import ${label}`,
+  sourceProduct,
+  unitRef: target.unitRef,
+  variantRef: { ...target.productRef, resourceId: target.variantId, resourceType: 'commerce.catalog.variant' },
 });
 const variantTextOf = (target: BulkTarget, name: string, expectedRevision: number) => ({
   ...textOf(target, name, expectedRevision),
@@ -139,6 +157,26 @@ export const catalogBulkCommands = [
     },
     refused: (target, label) => nameStepOf(target, label, 7),
     send: (run, items, key) => run(prepareSourceProductsBulkAction, { items }, sentUnder(key)),
+  }),
+  command({
+    actionKey: completeSourceProductsBulkAction.descriptor.actionKey,
+    lastWrite: { column: 'reason', table: 'product_type_untyped_decisions' },
+    payload: (target, label) => completionOf(target, label, target.creation),
+    perItem: {
+      'catalog.catalog_result_snapshots': 1,
+      'catalog.product_lifecycle_events': 1,
+      'catalog.product_localized_fact_revisions': 1,
+      'catalog.product_revisions': 1,
+      'catalog.product_type_untyped_decisions': 1,
+      'catalog.product_variant_axis_events': 1,
+      'catalog.product_variant_revisions': 1,
+      'catalog.variant_unit_divisibility_revisions': 1,
+      'core.domain_events': 4,
+      'core.outbox_messages': 3,
+    },
+    // It states the creation of another Product.
+    refused: (target, label, held) => completionOf(target, label, held.creation),
+    send: (run, items, key) => run(completeSourceProductsBulkAction, { items }, sentUnder(key)),
   }),
   command({
     actionKey: setVariantLocalizedFactsBulkAction.descriptor.actionKey,

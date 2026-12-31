@@ -9226,6 +9226,35 @@
         {
           "accessDeclaration": {
             "meaningVersion": "scope.forbidden",
+            "key": "commerce.catalog.source-product.complete-bulk",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "product",
+              "level": "manage"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.catalog.complete-source-products-bulk",
+            "moduleKey": "commerce.catalog",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
             "key": "commerce.catalog.source-product.prepare-bulk",
             "kind": "action",
             "modes": [
