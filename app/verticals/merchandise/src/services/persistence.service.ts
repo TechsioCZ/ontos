@@ -1924,7 +1924,16 @@ const staleSourceObservation = (
   return undefined;
 };
 
-/** Consume each absolute Inventory observation once, even when it already matches the ledger. */
+/** The answer with the variants whose stated stock the row holds; none is named by leaving the field out. */
+const withStockTaken = (
+  answer: SourceUpsertResult,
+  [first, ...others]: readonly SourceVariantInput['catalogVariantId'][],
+): SourceUpsertResult => (first === undefined ? answer : { ...answer, stockTaken: [first, ...others] });
+
+/**
+ * Consume each absolute Inventory observation once, even when it already matches the ledger. `stockTaken` names the
+ * variants whose stated figure is the balance their row holds after it.
+ */
 const applySourceStock = Effect.fn('Merchandise.applySourceStock')(function* applySourceStock(
   state: MerchandiseState,
   product: Product,
@@ -1932,6 +1941,7 @@ const applySourceStock = Effect.fn('Merchandise.applySourceStock')(function* app
   input: MerchandiseCommandInput,
 ) {
   const balances = new Map(product.symmyStock?.map((entry) => [entry.variantId, entry] as const));
+  const stockTaken: SourceVariantInput['catalogVariantId'][] = [];
   const movements = yield* Effect.forEach(
     targets,
     Effect.fn('Merchandise.applySourceBalance')(function* applySourceBalance(target: SourceStockTarget, index: number) {
@@ -1945,6 +1955,7 @@ const applySourceStock = Effect.fn('Merchandise.applySourceStock')(function* app
       const previous = stored?.catalogVariantId === catalogVariantId ? stored : undefined;
       const sameBalance = previous?.onHand === onHand;
       if (sameBalance && Equal.equals(previous.observations, observations)) {
+        stockTaken.push(catalogVariantId);
         return [];
       }
       const stale = staleSourceObservation(previous?.observations, observations);
@@ -1954,6 +1965,7 @@ const applySourceStock = Effect.fn('Merchandise.applySourceStock')(function* app
       }
       const balance = { catalogVariantId, onHand, ...stockVariantFields(variantId) };
       balances.set(variantId, observations === undefined ? balance : { ...balance, observations });
+      stockTaken.push(catalogVariantId);
       // A newer timestamp alone is not a receipt: ERP may not have imported the sale yet.
       if (sameBalance) {
         return [];
@@ -1996,6 +2008,7 @@ const applySourceStock = Effect.fn('Merchandise.applySourceStock')(function* app
   return {
     movements: movements.flat(),
     product: balances.size === 0 ? product : { ...product, symmyStock: [...balances.values()] },
+    stockTaken,
   };
 });
 
@@ -2005,7 +2018,7 @@ const finishSourceLink = Effect.fn('Merchandise.finishSourceLink')(function* fin
   input: MerchandiseCommandInput,
 ) {
   const { base, plain, state, target, targets, variants } = link;
-  const { movements, product } = yield* applySourceStock(state, base, targets, input);
+  const { movements, product, stockTaken } = yield* applySourceStock(state, base, targets, input);
   // Linking again (the ERP changed the source product after a staff unlink) ends that unlink.
   const { symmyLinkRefusedAt: _refused, ...unrefused } = product;
   const linked: Product = {
@@ -2038,14 +2051,14 @@ const finishSourceLink = Effect.fn('Merchandise.finishSourceLink')(function* fin
   if (movements.length === 0 && sourceOwnedKey(completed) === sourceOwnedKey(target)) {
     return {
       entityIds: [entity],
-      sourceUpsert: { outcome: 'UNCHANGED', productId: target.id },
+      sourceUpsert: withStockTaken({ outcome: 'UNCHANGED', productId: target.id }, stockTaken),
       state,
     } satisfies SourceUpsertChange;
   }
   const next = withProduct(state, { ...completed, updatedAt: input.now });
   return {
     entityIds: [entity],
-    sourceUpsert: { outcome: 'UPDATED', productId: target.id },
+    sourceUpsert: withStockTaken({ outcome: 'UPDATED', productId: target.id }, stockTaken),
     state: movements.length === 0 ? next : { ...next, movements: [...next.movements, ...movements] },
   } satisfies SourceUpsertChange;
 });
@@ -2330,7 +2343,7 @@ const upsertSourceProduct = Effect.fn('Merchandise.upsertSourceProduct')(functio
           { concurrency: 1 },
         )
       : [{ source: single }];
-  const { movements, product: stocked } = yield* applySourceStock(state, repricedSingle, targets, input);
+  const { movements, product: stocked, stockTaken } = yield* applySourceStock(state, repricedSingle, targets, input);
   const wanted = sourceProductPresentation(existing, stocked, value, input, single, variants);
   // A row whose variants were all replaced before their prices came waits for them like one that lost them.
   const presented = withPriceHold(
@@ -2354,7 +2367,7 @@ const upsertSourceProduct = Effect.fn('Merchandise.upsertSourceProduct')(functio
   if (existing !== undefined && movements.length === 0 && sourceOwnedKey(withSource) === sourceOwnedKey(existing)) {
     return {
       entityIds: [entity],
-      sourceUpsert: { outcome: 'UNCHANGED', productId: id },
+      sourceUpsert: withStockTaken({ outcome: 'UNCHANGED', productId: id }, stockTaken),
       state,
     } satisfies SourceUpsertChange;
   }
@@ -2364,7 +2377,7 @@ const upsertSourceProduct = Effect.fn('Merchandise.upsertSourceProduct')(functio
     : withProduct(state, product);
   return {
     entityIds: [entity],
-    sourceUpsert: { outcome: created ? 'CREATED' : 'UPDATED', productId: id },
+    sourceUpsert: withStockTaken({ outcome: created ? 'CREATED' : 'UPDATED', productId: id }, stockTaken),
     state: movements.length === 0 ? next : { ...next, movements: [...next.movements, ...movements] },
   } satisfies SourceUpsertChange;
 });
