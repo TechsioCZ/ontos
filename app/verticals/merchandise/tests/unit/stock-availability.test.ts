@@ -3,11 +3,11 @@
 // words „Skladem 6 ks, prodej po 10 ks“); untracked stock is UNKNOWN; a variant group is as available as its best
 // sellable variant, never by adding variants' partial packages together.
 import { Schema } from 'effect';
-import { expect, it } from 'effect-rstest';
+import { assert, expect, it } from 'effect-rstest';
 
 import { MerchandiseStateSchema } from '../../shared/apis/records.ts';
 import { firstOrderableQuantity } from '@app/merchandise-storefront-contracts/order-quantity';
-import { availabilityOf, stockLevelsOf, toProductRecord } from '../../src/services/stock-levels.ts';
+import { availabilityOf, productLedgerOf, stockLevelsOf, toProductRecord } from '../../src/services/stock-levels.ts';
 import { TEST_RATES } from '../support/tax-fixtures.ts';
 
 const at = '2026-11-27T08:00:00.000Z';
@@ -182,4 +182,39 @@ it('never adds partial packages of several variants together, and an inactive va
     { active: false, id: 'd', packageQuantity: 1, stock: 50 },
   ]);
   expect(inactive.availability).toBe('OUT_OF_STOCK');
+});
+
+it('a product ledger holds its own movements by variant, read from one pass', () => {
+  const productIds = ['p1', 'p2'];
+  const variantIds = ['v1', 'v2', undefined];
+  const { movements } = decodeState({
+    movements: Array.from({ length: 60 }, (_, index) => {
+      const variantId = variantIds[index % variantIds.length];
+      const movement = { at, delta: 1, id: `m${String(index)}`, productId: productIds[index % 2], reason: 'RECEIPT' };
+      return variantId === undefined ? movement : { ...movement, variantId };
+    }),
+    orders: [],
+    products: [],
+  });
+  const [first] = movements;
+  assert.ok(first);
+  let reads = 0;
+  const counted = movements.map((movement) =>
+    Object.defineProperty({ ...movement }, 'productId', {
+      enumerable: true,
+      get: () => {
+        reads += 1;
+        return movement.productId;
+      },
+    }),
+  );
+  const ledger = productLedgerOf(counted, first.productId);
+  expect(reads).toBe(movements.length);
+  expect(ledger.movements).toEqual(movements.filter(({ productId }) => productId === first.productId));
+  for (const variantId of new Set(movements.map((movement) => movement.variantId))) {
+    const own = movements.filter((entry) => entry.productId === first.productId && entry.variantId === variantId);
+    expect(own).toHaveLength(10);
+    expect(ledger.ofVariant(variantId)).toEqual(own);
+  }
+  expect(productLedgerOf([], first.productId).ofVariant(first.variantId)).toEqual([]);
 });

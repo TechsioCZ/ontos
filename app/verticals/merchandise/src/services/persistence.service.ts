@@ -162,7 +162,11 @@ import {
 } from '../../shared/actions/command-guard.ts';
 import { resetToAkrosBaseline } from './akros-demo-reset.ts';
 import { readStorefrontWithdrawals, submitStorefrontWithdrawal } from './storefront-withdrawals.ts';
-import { merchandiseStaffIdsOf, writeMerchandiseStaffEntries } from './merchandise-staff-index.service.ts';
+import {
+  merchandiseStaffIdsOf,
+  withoutSameStaffProducts,
+  writeMerchandiseStaffEntries,
+} from './merchandise-staff-index.service.ts';
 import type { MerchandiseStaffTarget } from './merchandise-staff-index.service.ts';
 import { applyMerchandiseAiCommand, isMerchandiseAiCommand } from './ai-changes.ts';
 import {
@@ -260,6 +264,7 @@ import {
   storedSourcePriceIn,
 } from './source-price-order.ts';
 import type { TakenSourcePrice, TakenSourcePrices } from './source-price-order.ts';
+import { sameSourceOwnedFields } from './source-owned-fields.ts';
 import {
   currentTaxRateBook,
   decideTaxRates,
@@ -288,6 +293,7 @@ import { CZ_VAT_STANDARD } from '@app/shared-contracts/cz-vat-classifications';
 import type { CzVatClassificationCode } from '@app/shared-contracts/cz-vat-classifications';
 import {
   foldStockMovements,
+  productLedgerOf,
   realVariantsOf,
   stockLevelsOf,
   stockOnHandOf,
@@ -296,7 +302,7 @@ import {
   variantStockOf,
 } from './stock-levels.ts';
 import { storefrontSuggestions } from './storefront-suggestions.ts';
-import type { StockLevels } from './stock-levels.ts';
+import type { ProductLedger, StockLevels } from './stock-levels.ts';
 import {
   firstFreeSlug,
   localizedSlugPrefixes,
@@ -1360,61 +1366,6 @@ const sourceUnitOf = (unit: string | undefined, fallback: Product['unit']): Prod
   const normalized = unit?.trim();
   return isSourceUnit(normalized) ? normalized : fallback;
 };
-/** The fields a Symmy import owns, compared to tell a replay (no write at all) from a real change. */
-const sourceOwnedKey = (product: Product) =>
-  computeCanonicalValueHash([
-    product.importedVia,
-    product.active,
-    product.demoArchive !== undefined,
-    product.published,
-    product.priceHold,
-    product.offSaleBy,
-    product.name,
-    product.localized,
-    product.sourceLocales,
-    product.category,
-    product.description,
-    product.unit,
-    product.sourceUnit,
-    product.sourceUnitOwned,
-    product.minimumQuantity,
-    product.orderQuantityMode,
-    product.discountsExcluded,
-    product.sourceOrderMultiple,
-    product.packageQuantity,
-    product.sourcePackaging,
-    product.sku,
-    product.erpCode,
-    product.catalogProductId,
-    product.catalogVariantId,
-    // Both signs of zero represent the same monetary value, as in the former JSON comparison.
-    product.currentPriceMinor === 0 ? 0 : product.currentPriceMinor,
-    product.priceTiers,
-    product.sourcePriceTiers,
-    product.stockTracked,
-    product.symmyStock,
-    product.images,
-    product.imageSrc,
-    (product.variants ?? []).map((variant) => [
-      variant.id,
-      variant.sku,
-      variant.name,
-      variant.localized,
-      variant.unit,
-      variant.sourceUnit,
-      variant.sourceUnitOwned,
-      variant.priceTiers,
-      variant.sourcePriceTiers,
-      variant.priceMinor === 0 ? 0 : variant.priceMinor,
-      variant.catalogVariantId,
-      variant.minimumQuantity,
-      variant.orderQuantityMode,
-      variant.discountsExcluded,
-      variant.sourceOrderMultiple,
-      variant.packageQuantity,
-      variant.sourcePackaging,
-    ]),
-  ]);
 
 /**
  * The hold of a row some variants leave. One that leaves with its price missing keeps the row off sale also once the
@@ -1701,11 +1652,11 @@ const sourceVariantsOf = Effect.fn('Merchandise.sourceVariants')(function* sourc
   const incoming = yield* Effect.forEach(
     value.variants,
     Effect.fn('Merchandise.sourceVariant')(function* sourceVariant(variant: SourceVariantInput) {
-      const variantId = symmyVariantIdOf(variant.catalogVariantId);
-      const before = previous.get(yield* mintId(VariantIdSchema, variantId));
+      const id = yield* mintId(VariantIdSchema, symmyVariantIdOf(variant.catalogVariantId));
+      const before = previous.get(id);
       const priceMinor = variant.priceNetMinor ?? before?.priceMinor;
       const fields = {
-        id: yield* mintId(VariantIdSchema, variantId),
+        id,
         name: variant.name ?? variant.sku,
         sku: variant.sku,
       };
@@ -1856,7 +1807,7 @@ interface SourceStockTarget {
 
 // A delayed count can advance the checkpoint and still predate a linked shop order: that order's movement.
 const linkedOrderAfter = (
-  state: MerchandiseState,
+  ledger: ProductLedger,
   product: Product,
   { source, variantId }: SourceStockTarget,
 ): StockMovement | undefined => {
@@ -1870,13 +1821,11 @@ const linkedOrderAfter = (
   if (!wasLinked || times.length === 0) {
     return undefined;
   }
-  return state.movements.find(
-    (movement) =>
-      movement.productId === product.id &&
-      movement.variantId === variantId &&
-      movement.reason === 'ORDER' &&
-      times.every((at) => DateTime.isLessThanOrEqualTo(at, movement.at)),
-  );
+  return ledger
+    .ofVariant(variantId)
+    .find(
+      (movement) => movement.reason === 'ORDER' && times.every((at) => DateTime.isLessThanOrEqualTo(at, movement.at)),
+    );
 };
 
 /** Why an ERP stock figure is not applied to the shop, with what identifies the skip in the logs. */
@@ -1944,6 +1893,12 @@ const applySourceStock = Effect.fn('Merchandise.applySourceStock')(function* app
   input: MerchandiseCommandInput,
 ) {
   const balances = new Map(product.symmyStock?.map((entry) => [entry.variantId, entry] as const));
+  // Read once for all variants, and not at all while every figure repeats the stored one.
+  let read: ProductLedger | undefined;
+  const ledgerOf = () => {
+    read ??= productLedgerOf(state.movements, product.id);
+    return read;
+  };
   const stockTaken: SourceVariantInput['catalogVariantId'][] = [];
   const movements = yield* Effect.forEach(
     targets,
@@ -1973,7 +1928,7 @@ const applySourceStock = Effect.fn('Merchandise.applySourceStock')(function* app
       if (sameBalance) {
         return [];
       }
-      const laterOrder = linkedOrderAfter(state, product, target);
+      const laterOrder = linkedOrderAfter(ledgerOf(), product, target);
       if (laterOrder !== undefined) {
         const details = {
           orderMovementAt: DateTime.formatIso(laterOrder.at),
@@ -1986,14 +1941,14 @@ const applySourceStock = Effect.fn('Merchandise.applySourceStock')(function* app
       }
       const current =
         variantId === undefined
-          ? stockOnHandOf(state.movements, product.id)
-          : variantStockOf(state.movements, product.id, variantId);
+          ? stockOnHandOf(ledgerOf().movements, product.id)
+          : variantStockOf(ledgerOf().ofVariant(variantId), product.id, variantId);
       const delta = checkedStockDelta(normalizeQuantity(onHand), -current);
       if (Option.isNone(delta)) {
         return yield* stockChangeUnrepresentable();
       }
       const ids = { productId: product.id, ...stockVariantFields(variantId) };
-      if (delta.value === 0 && lastVariantMovement(state.movements, ids)?.wholeBarCount === undefined) {
+      if (delta.value === 0 && ledgerOf().ofVariant(variantId).at(-1)?.wholeBarCount === undefined) {
         return [];
       }
       const movement: StockMovement = {
@@ -2051,7 +2006,7 @@ const finishSourceLink = Effect.fn('Merchandise.finishSourceLink')(function* fin
     },
   );
   const entity = yield* entityIdOf(target.id);
-  if (movements.length === 0 && sourceOwnedKey(completed) === sourceOwnedKey(target)) {
+  if (movements.length === 0 && sameSourceOwnedFields(completed, target)) {
     return {
       entityIds: [entity],
       sourceUpsert: withStockTaken({ outcome: 'UNCHANGED', productId: target.id }, stockTaken),
@@ -2367,7 +2322,7 @@ const upsertSourceProduct = Effect.fn('Merchandise.upsertSourceProduct')(functio
     ),
     sourceLocalesAfter(existing?.sourceLocales, value.localized),
   );
-  if (existing !== undefined && movements.length === 0 && sourceOwnedKey(withSource) === sourceOwnedKey(existing)) {
+  if (existing !== undefined && movements.length === 0 && sameSourceOwnedFields(withSource, existing)) {
     return {
       entityIds: [entity],
       sourceUpsert: withStockTaken({ outcome: 'UNCHANGED', productId: id }, stockTaken),
@@ -6881,6 +6836,8 @@ const evolveSourceProducts = Effect.fn('Merchandise.evolveSourceProducts')(funct
   store: StoreScope,
   working: WorkingSet,
   products: readonly CommandOf<'UpsertSourceProduct'>[],
+  /** The products whose text the database stores. */
+  storable: ReadonlySet<CommandOf<'UpsertSourceProduct'>>,
   input: Omit<MerchandiseCommandInput, 'now'> & { readonly takenSourcePrices: TakenSourcePrices },
 ) {
   const start: SourceGroupProgress = {
@@ -6899,7 +6856,7 @@ const evolveSourceProducts = Effect.fn('Merchandise.evolveSourceProducts')(funct
         ...progress,
         upserts: [...progress.upserts, { message, outcome: 'FAILED', sourceRecordId }],
       });
-      if (!isStorable(encodeSourceProduct(value))) {
+      if (!storable.has(value)) {
         return failed('The product holds text the database does not store');
       }
       const applied = yield* Effect.gen(function* applyProduct() {
@@ -7007,7 +6964,7 @@ const evolveImport = Effect.fn('Merchandise.evolveImport')(function* evolveImpor
     ).pipe(Effect.mapError(unavailable));
     const now = yield* DateTime.now;
     const { now: _now, ...input } = yield* commandInputOf({ legalEntityId, scope }, command, { now, resourceId, tax });
-    const evolved = yield* evolveSourceProducts(store, working, products, {
+    const evolved = yield* evolveSourceProducts(store, working, products, new Set(readable), {
       ...input,
       takenSourcePrices: takenBefore,
     });
@@ -8145,9 +8102,17 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       readonly rendition: MediaRendition;
       readonly storefront: boolean;
     }) => readProductImage(transaction, store, input);
+    /** What a planned import made of the products it read; absent for every other command. */
+    const planned = prepared?.plan?.outcome.pipe(Result.getSuccess, Option.getOrUndefined);
     /** The staff search entries of the orders and products `target`, written in this transaction. */
     const writeStaffEntries = (target: MerchandiseStaffTarget) =>
-      writeMerchandiseStaffEntries(transaction, scope, target);
+      writeMerchandiseStaffEntries(
+        transaction,
+        scope,
+        planned === undefined
+          ? target
+          : withoutSameStaffProducts(target, planned.evolved.working.state.products, planned.evolved.next.products),
+      );
     /** Every order and product of the company, read in this transaction. */
     const staffIds = merchandiseStaffIdsOf(transaction, scope);
     /** The PDF of one ERP document of an order for the governed media read. */

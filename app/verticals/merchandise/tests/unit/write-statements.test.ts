@@ -17,6 +17,8 @@ import type { MerchandiseState } from '../../shared/apis/records.ts';
 import type { Product } from '@app/merchandise-storefront-contracts/merchandise-model';
 import {
   EMPTY_CATALOG_HEAD,
+  encodeChange,
+  encodeNextChange,
   loadWorkingSet,
   lockUnchangedHead,
   missingGrossPricesExist,
@@ -267,6 +269,7 @@ const observed = (observedAt: string) => ({
   ...source,
   variants: [0, 1].map((index) => ({ ...tieredVariant(index, 7), stockObservations: { main: observedAt } })),
 });
+const NEIGHBOUR = { catalogProductId: 'catalog-2', erpCode: 'ERP-2', sourceRecordId: 'product:erpId:ERP-2' } as const;
 const inStock = () => 7;
 const moreStock = () => 909;
 const RESTOCKED = ['insert stock_movements', 'update products', 'update product_variants'];
@@ -343,6 +346,61 @@ it.live('an import of stock with any other change rewrites the product whole', (
   }),
 );
 
+it.live('a rewritten product deletes variant rows only when it has some', () =>
+  Effect.gen(function* variantRows() {
+    const { state } = yield* apply(empty, source, 'first');
+    expect((yield* rewrite(state, { ...source, name: 'Jiný šroub' })).catalogSteps).toEqual(['insert products']);
+
+    // A product that loses its variants loses their rows, also beside one that never had any.
+    const { state: both } = yield* apply(state, { ...observed('2026-11-20T08:00:00Z'), ...NEIGHBOUR }, 'second');
+    const after = {
+      ...both,
+      products: both.products.map(({ variants: _variants, ...product }) => ({ ...product, name: 'Bez variant' })),
+    };
+    const { db, statements } = yield* recording();
+    const stock = new Map(both.products.map(({ id }) => [id, stockLevelsOf(both.movements, id)] as const));
+    yield* persistChange(db, scope, { revision: 7, state: both, stock }, after, now, TEST_RATES, {});
+    const [deleted, ...others] = statements.filter((text) => stepOf(text) === 'delete product_variants');
+    expect(others).toEqual([]);
+    // The company and the one product with variants.
+    expect(deleted?.match(/\$\d+/gu)).toHaveLength(3);
+  }),
+);
+
+const restockedProduct = (code: string) => ({
+  ...erpProduct(code),
+  variants: erpProduct(code).variants.map((variant) => ({ ...variant, stockOnHand: 9 })),
+});
+
+it.live('each step of a group judges a restock as the whole change does', () =>
+  Effect.gen(function* groupedRestock() {
+    let state = empty;
+    for (const code of ['A', 'B', 'C']) {
+      ({ state } = yield* apply(state, erpProduct(code), code));
+    }
+    const working = {
+      revision: 7,
+      state,
+      stock: new Map(state.products.map(({ id }) => [id, stockLevelsOf(state.movements, id)] as const)),
+    };
+    let previous: Parameters<typeof encodeNextChange>[2] = { state };
+    for (const [index, step] of [
+      restockedProduct('A'),
+      restockedProduct('B'),
+      { ...restockedProduct('C'), name: 'Jiný šroub' },
+      // The second product again, no longer a mere restock.
+      { ...restockedProduct('B'), name: 'Jiný šroub' },
+    ].entries()) {
+      const after = (yield* apply(previous.state, step, `step-${String(index)}`)).state;
+      const encoded = yield* encodeNextChange(scope, working, previous, after, TEST_RATES, {});
+      const whole = yield* encodeChange(scope, working, after, TEST_RATES, {});
+      expect(encoded.changes.restocked).toEqual(whole.changes.restocked);
+      previous = { encoded, state: after };
+    }
+    expect(previous.encoded?.changes.restocked).toEqual(new Set(['symmy-catalog-A']));
+  }),
+);
+
 it.live('a featured product takes new stock like any other', () =>
   Effect.gen(function* featuredProduct() {
     const { state } = yield* apply(empty, tiered(inStock), 'first');
@@ -381,6 +439,19 @@ it.live('one import can restock a product and rewrite another', () =>
 
 const writes = (steps: readonly string[]) => steps.filter((step) => !step.startsWith('select '));
 const unused = () => Effect.die('A source import records nothing of its own');
+/** Staff writers that keep the id of every record written. */
+const recordingStaffWriters = (staffWrites: string[]): CoreSearchStaffWriters['Service'] => ({
+  forTransaction: () =>
+    Effect.succeed({
+      alias: unused,
+      changeEpoch: unused,
+      write: ({ resourceId }) =>
+        Effect.sync(() => {
+          staffWrites.push(resourceId);
+          return { applied: true };
+        }),
+    }),
+});
 /** A source import of the company that stores `stored`, with or without the plan its Action makes before the lock. */
 const runImport = Effect.fn('WriteStatementsTest.runImport')(function* runImport(
   stored: Product | readonly Product[] | undefined,
@@ -389,6 +460,8 @@ const runImport = Effect.fn('WriteStatementsTest.runImport')(function* runImport
     readonly expectedRevision?: number;
     readonly planned: boolean;
     readonly rowVersionUnderLock?: string;
+    /** Whether the import also writes its staff search entries; `staffWrites` then names them. */
+    readonly staff?: boolean;
     /** The stored rows of the source prices the shop took, in the order of their columns. */
     readonly taken?: readonly (readonly unknown[])[];
     /** The VAT rates the head row stores; none by default, so the import stores Tax's answer. */
@@ -403,6 +476,7 @@ const runImport = Effect.fn('WriteStatementsTest.runImport')(function* runImport
   const movementParams: unknown[] = [];
   const productParams: unknown[] = [];
   const takenParams: unknown[] = [];
+  const staffWrites: string[] = [];
   let rowVersion = '100';
   const storedProducts = stored === undefined ? [] : [stored].flat();
   const productRow = yield* Effect.forEach(
@@ -499,8 +573,8 @@ const runImport = Effect.fn('WriteStatementsTest.runImport')(function* runImport
         recordAuditEvidence: unused,
         recordDataAccess: unused,
         scope: operation,
-        services: { ...persistence, writeStaffEntries: () => Effect.void },
-      }).pipe(Effect.provideService(CoreSearchStaffWriters, { forTransaction: unused }), Effect.result);
+        services: options.staff === true ? persistence : { ...persistence, writeStaffEntries: () => Effect.void },
+      }).pipe(Effect.provideService(CoreSearchStaffWriters, recordingStaffWriters(staffWrites)), Effect.result);
       return {
         before,
         changedNothingShown,
@@ -508,6 +582,7 @@ const runImport = Effect.fn('WriteStatementsTest.runImport')(function* runImport
         movementParams,
         outcome,
         productParams,
+        staffWrites,
         takenParams,
         under: statements.map(stepOf),
       };
@@ -521,7 +596,7 @@ it.live('a planned source import reads nothing under the company lock but the ve
     const repriced = { ...source, variants: [{ ...source.variants[0], priceNetMinor: 20_000 }] };
     for (const [product, command, statementsUnderLock] of [
       [undefined, source, [10, 6]],
-      [stored, repriced, [12, 6]],
+      [stored, repriced, [11, 5]],
       [undefined, { _tag: 'ImportNativeRows', rows: [native('A'), native('B')] }, [7, 5]],
       // Four ERP products cost the company's lock as many statements as one.
       [undefined, groupOf(source, erpProduct('B'), erpProduct('C'), erpProduct('D')), [10, 6]],
@@ -635,6 +710,40 @@ it.live(
       // The fixture's first rates from Tax are all that is stored.
       expect(new Set(writes(nothing.under))).toEqual(new Set(['update catalog_heads']));
     }),
+);
+
+it.live('a planned import writes the staff entry only of a product whose name, codes or state it changes', () =>
+  Effect.gen(function* staffEntries() {
+    const [stored] = (yield* apply(empty, source, 'first')).state.products;
+    const [variant] = source.variants;
+    const repriced = { ...source, variants: [{ ...variant, priceNetMinor: 20_000, stockOnHand: 9 }] };
+    const entriesOf = Effect.fn('WriteStatementsTest.entriesOf')(function* entriesOf(
+      input: typeof MerchandiseCommandSchema.Encoded,
+      options?: { readonly planned: boolean; readonly rowVersionUnderLock?: string },
+    ) {
+      const { outcome, staffWrites, under } = yield* runImport(stored, input, {
+        planned: true,
+        ...options,
+        staff: true,
+      });
+      expect(Result.isSuccess(outcome)).toBe(true);
+      return { reads: under.filter((step) => step === 'select products').length, staffWrites };
+    });
+    expect(yield* entriesOf(repriced)).toEqual({ reads: 0, staffWrites: [] });
+    for (const changed of [
+      { ...source, name: 'Jiný šroub' },
+      { ...source, variants: [{ ...variant, sku: 'ERP-V2' }] },
+      { ...source, lifecycle: 'RETIRED' as const },
+    ]) {
+      expect((yield* entriesOf(changed)).staffWrites).toEqual(['symmy-catalog-1']);
+    }
+    // A new product beside a repriced one is the only one written.
+    expect((yield* entriesOf(groupOf(repriced, erpProduct('B')))).staffWrites).toEqual(['symmy-catalog-B']);
+    // Without the plan's view of the catalog every named product is written.
+    for (const options of [{ planned: false }, { planned: true, rowVersionUnderLock: '101' }]) {
+      expect((yield* entriesOf(repriced, options)).staffWrites).toEqual(['symmy-catalog-1']);
+    }
+  }),
 );
 
 const PRICE_ID = '11111111-1111-4111-8111-111111111111';

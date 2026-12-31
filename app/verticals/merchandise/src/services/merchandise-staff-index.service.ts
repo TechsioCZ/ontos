@@ -2,7 +2,8 @@ import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runt
 import type { CoreSearchStaffWriteFailure } from '@app/core-runtime/search/foundation/contracts';
 import { staffOwnerFirstBuildSweep, withStaffWriterOf } from '@app/core-runtime/search/foundation/staff-first-build';
 import { coreSearchHitTitle } from '@app/core-runtime/search/structured/contracts';
-import { Effect, Layer, Match, Option, Predicate } from 'effect';
+import { Effect, Equal, Layer, Match, Option, Predicate } from 'effect';
+import type { Product } from '@app/merchandise-storefront-contracts/merchandise-model';
 
 import type { MerchandiseCommand } from '../../shared/actions/apply-command.ts';
 import { MerchandisePersistenceUnavailable } from '../../shared/errors/merchandise-persistence-unavailable.ts';
@@ -26,6 +27,7 @@ import {
   orderStaffRowsOf,
   productStaffPage,
   productStaffRowsOf,
+  productStaffView,
 } from './merchandise-staff-records.ts';
 import type { OrderStaffRow, OrderStaffView, ProductStaffRow, ProductStaffView } from './merchandise-staff-records.ts';
 
@@ -45,7 +47,9 @@ import type { OrderStaffRow, OrderStaffView, ProductStaffRow, ProductStaffView }
  * (`writeMerchandiseStaffEntries`), versioned by the company's catalog head revision, which every such write advances
  * under the head row lock. A demo reset replaces the whole company: it writes every order and product it leaves and
  * withdraws every one it removed. Category, market, tax and AI-proposal commands change no indexed fact and write
- * nothing. A first build fills each unit for every company Core provisioned it in.
+ * nothing, and neither does a planned import for a product whose name, codes and state it leaves as they are
+ * (`withoutSameStaffProducts`): its entry keeps the version of the write that last changed them. A first build fills
+ * each unit for every company Core provisioned it in.
  */
 
 /** Every indexed fact is shown by the detail read to every caller it admits. */
@@ -147,6 +151,37 @@ export const merchandiseStaffTarget = (command: MerchandiseCommand, ids: readonl
       UpsertSourceProducts: () => ({ ...NOTHING, productIds: ids }),
     }),
   );
+
+/** The staff view of a product as its rows store it. */
+const storedStaffView = (product: Product) =>
+  productStaffView(
+    { active: product.active, archived: product.demoArchive !== undefined, id: product.id, name: product.name },
+    [product.sku, ...(product.variants ?? []).map(({ sku }) => sku ?? null)],
+  );
+
+/**
+ * `target` without the products whose staff view is the same `before` and `after` a change. A product missing on either
+ * side stays a target: it was created, removed or never read.
+ */
+export const withoutSameStaffProducts = (
+  target: MerchandiseStaffTarget,
+  before: readonly Product[],
+  after: readonly Product[],
+): MerchandiseStaffTarget => {
+  const stored = new Map<string, Product>(before.map((product) => [product.id, product]));
+  const next = new Map<string, Product>(after.map((product) => [product.id, product]));
+  return {
+    ...target,
+    productIds: target.productIds.filter((id) => {
+      const [previous, current] = [stored.get(id), next.get(id)];
+      return (
+        previous === undefined ||
+        current === undefined ||
+        (previous !== current && !Equal.equals(storedStaffView(previous), storedStaffView(current)))
+      );
+    }),
+  };
+};
 
 const unavailable = (cause: unknown) =>
   Object.defineProperty(

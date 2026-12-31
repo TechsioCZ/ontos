@@ -2089,6 +2089,8 @@ const upsertSet = <Row extends OrderRow | CategoryRow>(row: Row) => {
 const stockChangesOf = Effect.fn('MerchandiseStore.stockChangesOf')(function* stockChangesOf(
   working: WorkingSet,
   after: MerchandiseState,
+  /** The change up to an earlier step of the same command: a product no later step touched is judged as it was there. */
+  earlier?: { readonly changes: { readonly restocked: ReadonlySet<string> }; readonly state: MerchandiseState },
 ) {
   const before = working.state;
   const knownMovements = new Set(before.movements.map((movement) => movement.id));
@@ -2109,13 +2111,16 @@ const stockChangesOf = Effect.fn('MerchandiseStore.stockChangesOf')(function* st
   const changedProducts = changedEntities(before.products, after.products);
   const changedIds = new Set(changedProducts.map((product) => product.id));
   const storedProducts = new Map(before.products.map((product) => [product.id, product] as const));
+  const judged = new Map(earlier?.state.products.map((product) => [product.id, product] as const));
   /** The products an import only restocked: their stock is written into the rows they have. */
   const restocked = new Set<string>(
-    changedProducts.flatMap((product) =>
-      onlySourceStockChanged(storedProducts.get(product.id), product, working.stock.get(product.id))
-        ? [product.id]
-        : [],
-    ),
+    changedProducts.flatMap((product) => {
+      const only =
+        earlier !== undefined && judged.get(product.id) === product
+          ? earlier.changes.restocked.has(product.id)
+          : onlySourceStockChanged(storedProducts.get(product.id), product, working.stock.get(product.id));
+      return only ? [product.id] : [];
+    }),
   );
   const stockOnly = after.products.filter((product) => !changedIds.has(product.id) && stock.has(product.id));
   return { changedProducts, newMovements, restocked, stock, stockAfter, stockOnly };
@@ -2135,11 +2140,19 @@ const persistRewrittenProducts = Effect.fn('MerchandiseStore.persistRewrittenPro
     if (rewritten.length === 0) {
       return yield* Effect.void;
     }
-    // Only a stored product has rows to replace, and only one priced by quantity has tiers.
+    // Only a stored product has rows to replace: tiers only when priced by quantity, variants only when it has some.
     const storedById = new Map<string, Product>(stored.map((product) => [product.id, product]));
     const replaced = rewritten.flatMap(({ row, tiers }) => {
       const product = storedById.get(row.id);
-      return product === undefined ? [] : [{ id: row.id, tiered: tiers.length > 0 || pricedByQuantity(product) }];
+      return product === undefined
+        ? []
+        : [
+            {
+              id: row.id,
+              tiered: tiers.length > 0 || pricedByQuantity(product),
+              varied: (product.variants?.length ?? 0) > 0,
+            },
+          ];
     });
     const tieredIds = replaced.flatMap(({ id, tiered }) => (tiered ? [id] : []));
     if (tieredIds.length > 0) {
@@ -2147,17 +2160,12 @@ const persistRewrittenProducts = Effect.fn('MerchandiseStore.persistRewrittenPro
         db.delete(priceTiers).where(and(whereScope(priceTiers, scope), inArray(priceTiers.productId, tieredIds))),
       );
     }
-    if (replaced.length > 0) {
+    const variedIds = replaced.flatMap(({ id, varied }) => (varied ? [id] : []));
+    if (variedIds.length > 0) {
       yield* query(
-        db.delete(productVariants).where(
-          and(
-            whereScope(productVariants, scope),
-            inArray(
-              productVariants.productId,
-              replaced.map(({ id }) => id),
-            ),
-          ),
-        ),
+        db
+          .delete(productVariants)
+          .where(and(whereScope(productVariants, scope), inArray(productVariants.productId, variedIds))),
       );
     }
     yield* writeBatches(
@@ -2555,9 +2563,13 @@ export const encodeNextChange = Effect.fn('MerchandiseStore.encodeNextChange')(f
   rates: SellableVatRates,
   held: HeldRates,
 ) {
-  const changes = yield* stockChangesOf(working, after);
-  const { changedProducts, newMovements, stockAfter } = changes;
   const known = previous.encoded;
+  const changes = yield* stockChangesOf(
+    working,
+    after,
+    known === undefined ? undefined : { changes: known.changes, state: previous.state },
+  );
+  const { changedProducts, newMovements, stockAfter } = changes;
   const addedMovements = newMovements.slice(known?.movementRows.length ?? 0);
   const touched = new Set<string>([
     ...changedEntities(previous.state.products, after.products).map(({ id }) => id),

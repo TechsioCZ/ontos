@@ -101,6 +101,20 @@ export const variantStockOf = (movements: readonly StockMovement[], productId: P
   return onHand;
 };
 
+/** The movements of one product, and those of each of its variants, in ledger order. */
+export interface ProductLedger {
+  readonly movements: readonly StockMovement[];
+  /** The movements of the variant, or those that name none. */
+  readonly ofVariant: (variantId: StockMovement['variantId']) => readonly StockMovement[];
+}
+
+/** The ledger of one product, from one pass over `movements`. */
+export const productLedgerOf = (movements: readonly StockMovement[], productId: Product['id']): ProductLedger => {
+  const own = movements.filter((movement) => movement.productId === productId);
+  const byVariant = Map.groupBy(own, ({ variantId }) => variantId);
+  return { movements: own, ofVariant: (variantId) => byVariant.get(variantId) ?? [] };
+};
+
 /**
  * Availability for a sellable unit. Untracked stock is UNKNOWN (never silently „skladem“). Stock below the unit's first
  * orderable quantity (its minimum rounded up to whole packages, {@link firstOrderableQuantity}) cannot be bought, so it
