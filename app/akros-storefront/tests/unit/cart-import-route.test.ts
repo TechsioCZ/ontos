@@ -5,8 +5,10 @@ import { proxy } from "@/proxy";
 import { POST } from "@/app/api/ontos/cart/import/route";
 import { parseCartImportResolution } from "@/features/cart/cart-import-resolution";
 import { clearSharedReads } from "@/ontos/shared-read";
+import { cs } from "@/i18n/cs";
 import { MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
 import { serveHttp } from "../support/http";
+import { suggestionRow } from "../support/suggestion-fixture";
 import { ownerDouble, stubStorefrontClient } from "../support/owner-relay";
 import { storefrontApiDouble } from "../support/storefront-api";
 import { nextRequest } from "../support/next-request";
@@ -91,22 +93,13 @@ const product = {
   variantSummary: { count: 5, minGrossPriceMinor: 121, stockOnHand: 1595, units: ["ks"] },
   vatRate: 21,
 };
-/** The owner's search evidence carries the offer fields only, never the variant's tiers. */
-const offer = ({
-  active: _active,
-  priceTiers: _tiers,
-  ...variant
-}: (typeof variants)[keyof typeof variants]) => ({
-  ...variant,
-  currency: "CZK",
-  displayPriceExcludingVatMinor: variant.priceMinor,
-});
+const none = { count: 0, minGrossPriceMinor: null, stockOnHand: null, units: [] };
 const decodeCatalogQuery = Schema.decodeUnknownSync(
   Schema.Struct({
     view: Schema.Struct({
       storefrontCatalog: Schema.Struct({
+        mode: Schema.optionalKey(Schema.String),
         productIds: Schema.optionalKey(Schema.Array(Schema.String)),
-        q: Schema.optionalKey(Schema.String),
         variantIds: Schema.optionalKey(Schema.Array(Schema.String)),
       }),
     }),
@@ -114,7 +107,8 @@ const decodeCatalogQuery = Schema.decodeUnknownSync(
 );
 
 describe("POST /api/ontos/cart/import", () => {
-  const searches: string[] = [];
+  let memoryReads = 0;
+  let outage = false;
   const cookie = "commerce-portal.session_token=synthetic";
   const subject = {
     counterpartyId: crypto.randomUUID(),
@@ -151,24 +145,53 @@ describe("POST /api/ontos/cart/import", () => {
       }
       if (owner.owner === "merchandise" && owner.readName !== undefined) {
         const query = decodeCatalogQuery(owner.query).view.storefrontCatalog;
-        if (query.q !== undefined) {
-          searches.push(query.q);
-          // The catalogue search matches codes case-insensitively.
-          const term = query.q.toUpperCase();
-          const hit = Object.values(variants).find((variant) => variant.sku === term);
-          const groupHit =
-            term === product.sku ? [{ ...product, searchMatch: { kind: "product" } }] : [];
-          const products =
-            hit === undefined
-              ? groupHit
-              : [{ ...product, searchMatch: { kind: "single", variant: offer(hit) } }];
+        if (query.mode === "suggestions") {
+          memoryReads += 1;
+          return outage
+            ? Response.json({ code: "unavailable" }, { status: 500 })
+            : Response.json({
+                market: catalogMarket,
+                products: [],
+                revision: 1,
+                suggestions: [
+                  suggestionRow({ ...product, variants: Object.values(variants) }),
+                  suggestionRow({
+                    id: "s",
+                    name: "Sada",
+                    sku: "DIN 933 SADA",
+                    text: "EAN 8591234567890",
+                  }),
+                  suggestionRow({ id: "s-2", name: "Sada", sku: "ISO 7 X" }),
+                  suggestionRow({ id: "s-3", name: "Sada", sku: "ISO-7 X" }),
+                ],
+                total: 4,
+              });
+        }
+        if (query.mode === "categories") {
+          return Response.json({
+            categories: [],
+            market: catalogMarket,
+            products: [],
+            revision: 1,
+          });
+        }
+        if (query.productIds?.includes("s") === true) {
           return Response.json({
             market: catalogMarket,
-            page: 1,
-            pageSize: 6,
-            products,
+            products: [
+              {
+                ...baseVariants.c,
+                currentPriceMinor: 100,
+                id: "s",
+                minimumQuantity: 1,
+                name: "Sada",
+                sku: "DIN 933 SADA",
+                slug: "sada",
+                variantSummary: none,
+                vatRate: 21,
+              },
+            ],
             revision: 1,
-            total: products.length,
           });
         }
         const records = Object.values(variants).filter(
@@ -206,7 +229,8 @@ describe("POST /api/ontos/cart/import", () => {
   beforeEach(async () => {
     clearSharedReads();
     approved = true;
-    searches.length = 0;
+    memoryReads = 0;
+    outage = false;
     network = await serveHttp(async (incoming) => {
       if (new URL(incoming.url).pathname === "/api/ontos/cart/import") {
         const context = nextRequest(incoming.url, {
@@ -248,19 +272,19 @@ describe("POST /api/ontos/cart/import", () => {
     const body = { rows: [{ code: "SKU-A", quantity: 1, row: 1 }] };
     await expect(request(body, undefined, false)).resolves.toHaveProperty("status", 404);
     await expect(request(body)).resolves.toHaveProperty("status", 404);
-    expect(searches).toEqual([]);
+    expect(memoryReads).toBe(0);
   });
 
   it("checks company access again on each preview, even for the same file", async () => {
     rstest.stubEnv("STOREFRONT_BRAND", "akros");
     const body = { rows: [{ code: "SKU-A", quantity: 1, row: 1 }] };
     await expect(request(body, undefined, false)).resolves.toHaveProperty("status", 401);
-    expect(searches).toEqual([]);
+    expect(memoryReads).toBe(0);
     await expect(request(body)).resolves.toHaveProperty("status", 200);
-    expect(searches).toEqual(["SKU-A"]);
+    expect(memoryReads).toBe(1);
     approved = false;
     await expect(request(body)).resolves.toHaveProperty("status", 403);
-    expect(searches).toEqual(["SKU-A"]);
+    expect(memoryReads).toBe(1);
   });
 
   it("combines AKROS imports before rounding up, reprices the whole line and allows empty shelves", async () => {
@@ -357,7 +381,8 @@ describe("POST /api/ontos/cart/import", () => {
         variantId: "a",
       },
     ]);
-    expect(searches.toSorted()).toStrictEqual(["GROUP-P", "NOPE", "SKU-B", "sku-a"]);
+    // Five codes, one read of the memory that every search shares.
+    expect(memoryReads).toBe(1);
   });
 
   it("reports adjustments and keeps the stock limit for the stock-limited shop", async () => {
@@ -397,6 +422,33 @@ describe("POST /api/ontos/cart/import", () => {
     });
   });
 
+  it("finds a code however its standard is typed, but never guesses between two SKUs", async () => {
+    rstest.stubEnv("STOREFRONT_BRAND", "akros");
+    const response = await request({
+      rows: ["din-933 sada", "DIN933 Sada", "iso7 x", "8591234567890"].map((code, index) => ({
+        code,
+        quantity: 1,
+        row: index + 1,
+      })),
+    });
+    const body = parseCartImportResolution(await response.json());
+    expect(body?.rows).toMatchObject([
+      { code: "din-933 sada", name: "Sada", status: "ok" },
+      { code: "DIN933 Sada", name: "Sada", status: "ok" },
+      { code: "iso7 x", status: "unknown" },
+      // The code of an item is its SKU; a text that merely holds the number names nothing.
+      { code: "8591234567890", status: "unknown" },
+    ]);
+  });
+
+  it("says that the codes cannot be checked while the search is down, never that they are unknown", async () => {
+    rstest.stubEnv("STOREFRONT_BRAND", "akros");
+    outage = true;
+    const response = await request({ rows: [{ code: "SKU-A", quantity: 1, row: 1 }] });
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ message: cs.server.cartImport.unavailable });
+  });
+
   it("refuses foreign origins and malformed rows before reading the catalogue", async () => {
     const foreign = await request(
       { rows: [{ code: "A", quantity: 1, row: 1 }] },
@@ -405,6 +457,6 @@ describe("POST /api/ontos/cart/import", () => {
     const zero = await request({ rows: [{ code: "A", quantity: 0, row: 1 }] });
     const empty = await request({ rows: [] });
     expect([foreign.status, zero.status, empty.status]).toStrictEqual([403, 400, 400]);
-    expect(searches).toStrictEqual([]);
+    expect(memoryReads).toBe(0);
   });
 });

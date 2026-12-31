@@ -1,5 +1,6 @@
 import "server-only";
 import { isWholeSalesUnit } from "@app/merchandise-storefront-contracts/order-quantity";
+import { foldSearchText } from "@app/merchandise-storefront-contracts/search-text";
 import { getBrandId } from "@/brand/market-policy";
 import type { OperationOptions } from "@ontos/storefront-runtime";
 import {
@@ -9,12 +10,15 @@ import {
 } from "@/features/cart/cart-state";
 import type { CartFileRow } from "@/features/cart/cart-file";
 import type { CartLine } from "@/features/cart/cart-state";
+import { getActiveMarketEntry } from "./active-market";
 import { createCatalog } from "./catalog-model";
-import { readCartProducts, readProducts } from "./catalog-server";
-import type { CatalogProduct, CatalogSearchMatch } from "./catalog-types";
+import { readCartProducts } from "./catalog-server";
+import type { CatalogProduct } from "./catalog-types";
+import { requestChannel } from "./channel";
+import { createMarketReadOperation } from "./market";
 import { resolveCartLine } from "./reorder";
 import type { ReorderSkipReason } from "./reorder";
-import { readSearchVariantMatches } from "./search-variants";
+import { findCodes } from "./suggestion-index";
 
 /**
  * How one imported code went: `ok` as requested, `adjusted` to the allowed minimum/multiple/stock, or why it
@@ -55,59 +59,21 @@ export interface CartImportResolution {
   rows: CartImportRow[];
 }
 
-/** Codes looked up at once; a 200-row file never opens 200 catalogue searches side by side. */
-const LOOKUP_CONCURRENCY = 6;
-const currentCatalog = { readCartProducts, readProducts };
-
-const sameCode = (left: string, right: string) =>
-  left.localeCompare(right, undefined, { sensitivity: "accent" }) === 0;
-
-/** A product hit names one variant only when the product has exactly one. */
-const onlyVariantOf = (match: CatalogSearchMatch | undefined) =>
-  match?.kind === "product" || match?.kind === "unattributed" ? match.onlyVariant : undefined;
-
-/** The orderable item whose SKU is exactly `code`: a variant the search attributed, or a product without variants. */
-const identityOf = async (
-  code: string,
-  products: readonly CatalogProduct[],
-): Promise<{ productId: string; variantId?: string } | undefined> => {
-  const matches = await readSearchVariantMatches(products, code);
-  for (const product of products) {
-    const match = matches.get(product.id);
-    const variant = match?.kind === "single" ? match.variant : onlyVariantOf(match);
-    if (variant !== undefined && sameCode(variant.sku, code)) {
-      return { productId: product.id, variantId: variant.id };
+const currentCatalog = {
+  /** From the memory that answers the header's search: a file of 200 codes asks no owner for them. */
+  findCodes: async (codes: readonly string[], options: OperationOptions) => {
+    const reads = createMarketReadOperation(options);
+    try {
+      const [channel, { locale, marketId }] = await Promise.all([
+        requestChannel(),
+        getActiveMarketEntry(reads),
+      ]);
+      return await findCodes({ channel, locale, marketId }, codes, options.operation);
+    } finally {
+      reads.dispose();
     }
-    if (product.variantSummary.count === 0 && sameCode(product.sku, code)) {
-      return { productId: product.id };
-    }
-  }
-  return undefined;
-};
-
-const lookUp = async (
-  codes: readonly string[],
-  options: OperationOptions,
-  search: typeof readProducts,
-) => {
-  const found = new Map<string, { productId: string; variantId?: string }>();
-  let next = 0;
-  // Each worker takes the next code when its previous lookup is answered.
-  const worker = async (): Promise<void> => {
-    if (next >= codes.length) {
-      return;
-    }
-    const code = codes[next];
-    next += 1;
-    const page = await search({ page: 1, pageSize: 6, q: code }, "card", false, options);
-    const identity = await identityOf(code, page.products);
-    if (identity !== undefined) {
-      found.set(code, identity);
-    }
-    await worker();
-  };
-  await Promise.all(Array.from({ length: Math.min(LOOKUP_CONCURRENCY, codes.length) }, worker));
-  return found;
+  },
+  readCartProducts,
 };
 
 const skipStatus = {
@@ -153,7 +119,7 @@ const summarize = (code: string, entries: readonly CartFileRow[]) => ({
 
 /**
  * Resolves an imported order list (code = storefront SKU, quantity in sales units) against the current catalogue of
- * the active market: exact SKU matches only, quantities corrected to the item's minimum, multiple and stock with the
+ * the active market: equal SKUs only, quantities corrected to the item's minimum, multiple and stock with the
  * cart's own rule. Nothing is stored; the browser adds the items and the cart quote re-checks them in OntOS.
  */
 export const resolveCartImport = async (
@@ -174,10 +140,9 @@ export const resolveCartImport = async (
     }
   }
   const groups = [...grouped.values()];
-  const identities = await lookUp(
+  const identities = await catalog.findCodes(
     groups.map((group) => group.code),
     options,
-    catalog.readProducts,
   );
   const lines = [...identities.values()];
   const model = lines.length
@@ -193,10 +158,10 @@ export const resolveCartImport = async (
     if (identity === undefined || product === undefined) {
       return { ...base, status: "unknown" };
     }
-    const request = { ...identity, sku: code };
+    const request = identity;
     const resolved = resolveCartLine({ ...request, quantity: base.requested }, product, backorders);
-    // Search can be cached; only the fresh record can confirm that this is still the requested SKU.
-    if (!sameCode(resolved.sku, code)) {
+    // The memory can be minutes old; only the fresh record can confirm that this is still the SKU the code named.
+    if (foldSearchText(resolved.sku) !== foldSearchText(identity.sku)) {
       return { ...base, status: "unknown" };
     }
     if ("reason" in resolved) {
