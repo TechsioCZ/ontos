@@ -7,6 +7,7 @@ import { Reactivity } from 'effect/reactivity';
 
 import {
   bootstrapSymmyDemoSourcePolicies,
+  symmyCatalogWriters,
   symmyDemoPolicyScope,
   symmyDemoStockSourceRetention,
   symmyDemoStockSourceRouteId,
@@ -61,6 +62,7 @@ const listPlan = {
 const services = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
   Layer.provideMerge(NodeCrypto.layer),
+  Layer.provideMerge(symmyCatalogWriters),
 );
 const stage = bootstrapSymmyDemoSourcePolicies.pipe(
   Effect.provideService(
@@ -156,6 +158,7 @@ const isolatedFixture = Effect.gen(function* makeFixture() {
 const readWrites = (admin: Admin) => admin`
   select 'gate' as kind, gate_id::text as identity, xmin::text as version
     from core.source_execution_gates where tenant_id=${tenantId}
+  union all select 'catalog-unit', unit_id::text, xmin::text from catalog.product_units where tenant_id=${tenantId}
   union all select 'policy', policy_id::text, xmin::text from inventory.source_provisioning_policies
     where tenant_id=${tenantId}
   union all select 'location', location_key, xmin::text from inventory.source_provisioning_policy_locations
@@ -186,6 +189,13 @@ it.layer(services, { excludeTestServices: true })((suite) => {
       const { admin, apply } = yield* isolatedFixture;
       const first = yield* apply;
       expect(first.inventoryOutcome).toBe('DEFINED');
+      expect(first.inventorySource.additionalUnits).toHaveLength(13);
+      expect(first.inventorySource.additionalUnits).toContainEqual(
+        expect.objectContaining({ code: 'm', divisible: true }),
+      );
+      expect(first.inventorySource.additionalUnits).toContainEqual(
+        expect.objectContaining({ code: 'tab', divisible: false }),
+      );
       expect(first.pricePolicies.map(({ outcome }) => outcome)).toEqual(['STORED', 'STORED']);
       expect(first.routes).toEqual([
         { outcome: 'REPLACED', routeId: legacyStockRouteId },

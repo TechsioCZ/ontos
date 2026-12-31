@@ -82,6 +82,7 @@ const resolution = (itemKey: string) =>
       itemKey === 'unseen-A' ? '55555555-5555-4555-8555-555555555551' : '55555555-5555-4555-8555-555555555552',
     ),
     stockLocationRef: source.locations[0]?.stockLocationRef,
+    unitRef,
   });
 const factsOf = (...keys: readonly string[]): SymmyStockPositionFacts =>
   Schema.decodeUnknownSync(SymmyStockPositionFactsSchema)(
@@ -118,11 +119,43 @@ const build = (
   });
 
 describe('Symmy stock from the public Inventory resolution contract', () => {
+  it.effect('pins metres and sheets to owner units and repeats the same assertion identities', () =>
+    Effect.gen(function* mixedUnits() {
+      const units = [
+        { code: 'm', divisible: true, unitRef: { ...unitRef, resourceId: '33333333-3333-4333-8333-333333333335' } },
+        { code: 'tab', divisible: false, unitRef: { ...unitRef, resourceId: '33333333-3333-4333-8333-333333333336' } },
+      ];
+      const selected = yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
+        ...template,
+        inventorySource: { ...source, additionalUnits: units },
+      });
+      const rows = yield* Schema.decodeUnknownEffect(SymmyStockRowsSchema)(
+        units.map(({ code }) => ({ ...row(code), quantity: { amount: code === 'm' ? '12.5' : '3', unitCode: code } })),
+      );
+      const facts = yield* Schema.decodeUnknownEffect(SymmyStockPositionFactsSchema)(
+        factsOf('m', 'tab').map((fact, index) => ({
+          ...fact,
+          resolution: { ...fact.resolution, unitRef: units[index]?.unitRef },
+        })),
+      );
+      const plan = Option.getOrThrow(yield* build(rows, facts, selected));
+      expect(plan.items).toMatchObject(
+        units.map(({ code, unitRef: ref }) => ({
+          effects: [
+            { intent: { payload: { items: [{ quantity: { amount: code === 'm' ? '12.5' : '3', unitRef: ref } }] } } },
+          ],
+        })),
+      );
+      expect(Option.getOrThrow(yield* build(rows, facts, selected))).toEqual(plan);
+    }),
+  );
+
   it.effect('keeps Catalog work for mixed SKU and EAN-only variants without inventing stock keys', () =>
     Effect.gen(function* test() {
+      const metre = { ...unitRef, resourceId: '33333333-3333-4333-8333-333333333335' };
       const productTemplate = yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
         inventoryBackendId: source.issuer.backendId,
-        inventorySource: source,
+        inventorySource: { ...source, additionalUnits: [{ code: 'm', divisible: true, unitRef: metre }] },
         items: [
           {
             effects: [createProductOperation, provisionStockItemOperation].map((operation, index) => ({
@@ -152,7 +185,7 @@ describe('Symmy stock from the public Inventory resolution contract', () => {
               identifier: { type: 'erpId', value: 'SKU-product' },
               name: 'SKU',
               unsupported: [],
-              variants: [productVariant({ type: 'sku', value: 'real-SKU' })],
+              variants: [{ ...productVariant({ type: 'sku', value: 'real-SKU' }), unitCode: 'bm' }],
             },
             {
               identifier: { type: 'ean', value: '1234567890123' },
@@ -187,12 +220,15 @@ describe('Symmy stock from the public Inventory resolution contract', () => {
         Match.value(intent).pipe(
           Match.when(
             { _tag: 'CatalogProductDependentEffect', request: { _tag: 'ProvisionSourceStockItem' } },
-            ({ request }) => [request.itemKey],
+            ({ request }) => [[request.itemKey, request.unitRef]],
           ),
           Match.orElse(() => []),
         ),
       );
-      expect(provisions).toEqual(['real-SKU', 'second-SKU']);
+      expect(provisions).toEqual([
+        ['real-SKU', metre],
+        ['second-SKU', unitRef],
+      ]);
       expect(
         plan.items
           .filter(({ itemKey }) => itemKey === 'product-1' || itemKey === 'product-2')

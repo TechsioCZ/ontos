@@ -89,6 +89,7 @@ const resolved = (itemKey: string) =>
       itemKey === 'new-A' ? '77777777-7777-4777-8777-777777777771' : '77777777-7777-4777-8777-777777777772',
     ),
     stockLocationRef: source.locations[0]?.stockLocationRef,
+    unitRef,
   });
 const [, unresolvedResponse] = SourceStockPositionResolutionResponseSchema.members;
 const syncPayloadSchema = Schema.Struct({
@@ -433,6 +434,31 @@ describe('public Symmy stock fresh-admission facts and replay', () => {
           }),
         { concurrency: 1 },
       );
+    }),
+  );
+
+  it.effect('refuses a wrong, fractional or unknown unit only on its own row', () =>
+    Effect.gen(function* units() {
+      const metre = { ...unitRef, resourceId: '33333333-3333-4333-8333-333333333335' };
+      const enrolled = yield* Schema.decodeUnknownEffect(SymmyRouteContextResponseSchema)({
+        ...route,
+        inventorySource: { ...source, additionalUnits: [{ code: 'm', divisible: true, unitRef: metre }] },
+      });
+      for (const [unitCode, amount, reason] of [
+        ['m', '12.5', 'ITEM_UNIT_MISMATCH'],
+        ['ks', '1.5', 'WHOLE_UNIT_REQUIRED'],
+        ['unknown', '3', 'UNIT_NOT_ENROLLED'],
+      ] as const) {
+        const h = harness({ items: [acceptedItem, unresolvedItem], route: enrolled });
+        const mixed = yield* Schema.decodeUnknownEffect(SymmyStockRowsSchema)([
+          row('new-A'),
+          { ...row('new-B'), quantity: { amount, unitCode } },
+        ]);
+        expect(yield* h.apply(mixed)).toEqual([
+          acceptedItem,
+          { effects: [{ owner: 'integration.symmy', reason, status: 'denied' }], itemId: unresolvedItem.itemId },
+        ]);
+      }
     }),
   );
 

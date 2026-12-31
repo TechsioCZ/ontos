@@ -774,6 +774,21 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('Inventory source stoc
     }),
   );
 
+  suite.effect('provisions an enrolled metre item and all its positions in metres, not pieces', () =>
+    Effect.gen(function* provisionMetres() {
+      const state = makeOwnerState();
+      const metre = unitRef(otherUnitId);
+      state.policies.set(policyId, { ...policy, additionalUnits: [{ code: 'm', divisible: true, unitRef: metre }] });
+      const input = provisionInput({ expectedPolicy: { ...expectedPolicy, unitRef: metre } });
+      const result = yield* state.provision('1', input);
+      expect(state.stockItems.get(result.stockItem.ref.resourceId)?.unitRef).toEqual(metre);
+      expect([...state.positions.values()].map((position) => position.scope.unitRef)).toEqual(
+        policy.locations.map(() => metre),
+      );
+      expect(yield* state.provision('1', input)).toEqual(result);
+    }),
+  );
+
   suite.effect('adopts a Stock Item an operator registered by hand in the policy Unit', () =>
     Effect.gen(function* adoptsManualItem() {
       const state = makeOwnerState();

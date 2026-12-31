@@ -171,7 +171,13 @@ const positionResolution = (
   if (item?.lifecycle === 'RETIRED') {
     return unresolved('STOCK_ITEM_RETIRED');
   }
-  if (item === undefined || !sameRecord(item.unitRef, policy.unitRef)) {
+  if (
+    item === undefined ||
+    !(
+      sameRecord(item.unitRef, policy.unitRef) ||
+      (policy.additionalUnits ?? []).some((unit) => sameRecord(item.unitRef, unit.unitRef))
+    )
+  ) {
     return unresolved('POSITION_CONFIGURATION_MISMATCH');
   }
   const key = positionKey(stockItemRef.resourceId, stockLocationRef.resourceId);
@@ -180,8 +186,14 @@ const positionResolution = (
     return unresolved(known.ended.has(key) ? 'POSITION_NOT_CURRENT' : 'POSITION_NOT_FOUND');
   }
   return sameRecord(position.onHand.ownerConfigurationRef, policy.ownerConfigurationRef) &&
-    sameRecord(position.scope.unitRef, policy.unitRef)
-    ? Result.succeed({ policyRef: policy.policyRef, positionRef: position.ref, stockItemRef, stockLocationRef })
+    sameRecord(position.scope.unitRef, item.unitRef)
+    ? Result.succeed({
+        policyRef: policy.policyRef,
+        positionRef: position.ref,
+        stockItemRef,
+        stockLocationRef,
+        unitRef: item.unitRef,
+      })
     : unresolved('POSITION_CONFIGURATION_MISMATCH');
 };
 

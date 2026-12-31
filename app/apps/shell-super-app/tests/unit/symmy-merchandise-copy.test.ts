@@ -229,6 +229,11 @@ it('carries ERP quantity tiers in exact haléře, and takes an imprecise tier of
   });
 });
 
+it('never copies a piece balance under a metre label', () => {
+  const figures = new Map([[variantId, { stockOnHand: '12', stockUnit: 'ks', unit: 'm' }]]);
+  expect(symmyUpsertSourceProductCommand(sourceItem(), figures)).toBeUndefined();
+});
+
 it('carries the shop unit the ERP unit code maps to, and nothing when the integration kept none', () => {
   const item = sourceItem();
   const unitOf = (unit?: string) =>

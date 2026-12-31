@@ -199,6 +199,7 @@ const resolvedPosition = (itemKey: string) => {
     positionRef: ref('commerce.inventory', 'stock-position', `88888888-8888-4888-8888-${suffix}`),
     stockItemRef: ref('commerce.inventory', 'stock-item', `99999999-9999-4999-8999-${suffix}`),
     stockLocationRef,
+    unitRef,
   };
 };
 /** Inventory answers the first row and, beside it, every further row of the same read. */

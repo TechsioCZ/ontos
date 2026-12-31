@@ -16,6 +16,7 @@ import { inventoryStockLocations } from './stock-location-table.ts';
 export const inventorySourceProvisioningPolicies = inventorySchema.table.withRLS(
   'source_provisioning_policies',
   {
+    additionalUnits: jsonb('additional_units').$type<NonNullable<SourceProvisioningPolicy['additionalUnits']>>(),
     customerConfigurationId: text('customer_configuration_id').notNull(),
     declaredLocations: jsonb('declared_locations').$type<SourceProvisioningPolicy['locations']>().notNull(),
     definedAt: timestamp('defined_at', { withTimezone: true }).defaultNow().notNull(),

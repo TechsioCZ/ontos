@@ -1,6 +1,6 @@
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import type { Effect as EffectType, Option as OptionType } from 'effect';
-import { DateTime, Effect, Match, Option, Schema } from 'effect';
+import { DateTime, Effect, Match, Option, Schema, Struct } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import type { DefineSourceProvisioningPolicyPayload } from '../../shared/actions/define-source-provisioning-policy.ts';
@@ -229,6 +229,7 @@ const mapPolicyDefinitionFailure = (
 
 const policyContent = (policy: Omit<SourceProvisioningPolicy, 'definedAt' | 'policyRef'>) => ({
   ...canonicalSourceProvisioningExpectedPolicy(policy),
+  ...Struct.pick(policy, ['additionalUnits']),
   effectiveFrom: policy.effectiveFrom,
   ownerConfigurationRef: policy.ownerConfigurationRef,
 });
@@ -274,6 +275,7 @@ export const recordSourceProvisioningPolicy = Effect.fn('SourceProvisioningPolic
     const { input, tenantId } = request;
     if (
       input.ownerConfigurationRef.tenantId !== tenantId ||
+      (input.additionalUnits ?? []).some((unit) => unit.unitRef.tenantId !== tenantId) ||
       input.unitRef.tenantId !== tenantId ||
       input.locations.some(({ stockLocationRef }) => stockLocationRef.tenantId !== tenantId)
     ) {
@@ -302,6 +304,7 @@ export const recordSourceProvisioningPolicy = Effect.fn('SourceProvisioningPolic
       locations: input.locations,
       namespace: input.namespace,
       ownerConfigurationRef: input.ownerConfigurationRef,
+      ...Struct.pick(input, ['additionalUnits']),
       unitRef: input.unitRef,
     });
     const replayOrConflict = (existing: SourceProvisioningPolicy) =>
@@ -618,7 +621,15 @@ export const provisionSourceStockItem = Effect.fn('SourceStockItemProvisioning.p
     if (Option.isNone(found)) {
       return yield* provisioningRejected('POLICY_NOT_FOUND', input.policyRef);
     }
-    const policy = found.value;
+    const selected = input.expectedPolicy.unitRef;
+    if (
+      ![found.value.unitRef, ...(found.value.additionalUnits ?? []).map((unit) => unit.unitRef)].some((unit) =>
+        sameValue(unit, selected),
+      )
+    ) {
+      return yield* provisioningRejected('POLICY_TERMS_MISMATCH', input.policyRef);
+    }
+    const policy = { ...found.value, unitRef: selected };
     const configuration = yield* ports.policies.lockItemProvisioning(policy, input.itemKey);
     if (
       !sameValue(

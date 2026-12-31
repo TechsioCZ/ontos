@@ -101,6 +101,10 @@ const decodePolicyRow = (row: PolicyRow) =>
     effectiveFrom: row.effectiveFrom.toISOString(),
     externalScope: row.externalScope,
     issuer: { backendId: row.issuerBackendId, backendKind: row.issuerBackendKind },
+    ...Option.match(Option.fromNullishOr(row.additionalUnits), {
+      onNone: () => ({}),
+      onSome: (additionalUnits) => ({ additionalUnits }),
+    }),
     locations: row.declaredLocations,
     namespace: row.namespace,
     ownerConfigurationRef: {
@@ -204,6 +208,7 @@ export const sourceProvisioningPolicyPersistenceForScope = (
       const [inserted] = yield* transaction
         .insert(inventorySourceProvisioningPolicies)
         .values({
+          additionalUnits: policy.additionalUnits ?? null,
           customerConfigurationId: policy.customerConfigurationId,
           declaredLocations: policy.locations,
           definedAt: instantAsDate(policy.definedAt),

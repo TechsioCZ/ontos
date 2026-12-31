@@ -6,7 +6,7 @@ import type { SourceStockPositionRowResolution } from '@app/inventory/api/source
 import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtime';
 import type { SymmyRouteContextResponseSchema } from '@app/symmy-integration/api/symmy-route-context';
 import type { SymmyStockPositionFacts, SymmyStockRows } from '@app/symmy-integration/symmy-internal-contracts';
-import { symmyStockScopeKey } from '@app/symmy-integration/symmy-stock-batch';
+import { symmyStockScopeKey, symmyStockUnit, symmyStockUnitFailure } from '@app/symmy-integration/symmy-stock-batch';
 import { Array as EffectArray, Effect, Match, Redacted, Result, Schema } from 'effect';
 
 import { SymmyStockInputProblemSchema, SymmyStockSourceUnavailableProblemSchema } from './contract.ts';
@@ -95,14 +95,14 @@ export const readSymmyStockBatchFacts = Effect.fn('SymmyStockBatch.positionFacts
   const locations = new Map(source.locations.map((location) => [location.locationKey, location]));
   // Reject caller errors before acquiring owner authority for any row. A foreign tenant is not an input correction.
   for (const row of rows) {
-    if (row.quantity.unitRef.tenantId !== source.policyRef.tenantId) {
+    if (row.quantity.unitRef !== undefined && row.quantity.unitRef.tenantId !== source.policyRef.tenantId) {
       return yield* Effect.fail(sourceUnavailable('TENANT_SCOPE_MISMATCH', row));
     }
     if (!locations.has(row.locationKey)) {
       return yield* Effect.fail(invalidRow('LOCATION_NOT_ENROLLED', row));
     }
   }
-  const enrolled = (row: SymmyStockRows[number]) => row.quantity.unitRef.resourceId === source.unitRef.resourceId;
+  const enrolled = (row: SymmyStockRows[number]) => symmyStockUnit(source, row.quantity) !== undefined;
   const unique = new Map(rows.flatMap((row) => (enrolled(row) ? [[symmyStockScopeKey(row), row] as const] : [])));
   const qualification = {
     customerConfigurationId: source.customerConfigurationId,
@@ -130,9 +130,13 @@ export const readSymmyStockBatchFacts = Effect.fn('SymmyStockBatch.positionFacts
       Match.tag('RESOLVED', (resolved) => {
         const location = locations.get(row.locationKey);
         return resolved.policyRef.resourceId === source.policyRef.resourceId &&
-          [resolved.policyRef, resolved.positionRef, resolved.stockItemRef, resolved.stockLocationRef].every(
-            ({ tenantId }) => tenantId === source.policyRef.tenantId,
-          ) &&
+          [
+            resolved.unitRef,
+            resolved.policyRef,
+            resolved.positionRef,
+            resolved.stockItemRef,
+            resolved.stockLocationRef,
+          ].every(({ tenantId }) => tenantId === source.policyRef.tenantId) &&
           resolved.stockLocationRef.resourceId === location?.stockLocationRef.resourceId
           ? Effect.succeed(Result.succeed({ request, resolution: resolved }))
           : Effect.fail(sourceUnavailable('OWNER_RESOLUTION_MISMATCH', row));
@@ -199,6 +203,12 @@ export const readSymmyStockBatchFacts = Effect.fn('SymmyStockBatch.positionFacts
           return [[index, { reason: 'UNIT_NOT_ENROLLED', status: 'denied' }] as const];
         }
         const answer = settled.get(symmyStockScopeKey(row));
+        if (answer !== undefined && Result.isSuccess(answer)) {
+          const reason = symmyStockUnitFailure(source, row, answer.success.resolution.unitRef);
+          if (reason !== undefined) {
+            return [[index, { reason, status: 'denied' }] as const];
+          }
+        }
         return answer !== undefined && Result.isFailure(answer) ? [[index, answer.failure] as const] : [];
       }),
     ),
