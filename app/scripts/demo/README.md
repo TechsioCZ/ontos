@@ -631,6 +631,25 @@ node scripts/demo/activate-market-stage.mts --module commerce.tax --plan "$WORK/
 It refuses a module the active composition does not publish, a company-scoped or non-session operator, a changed
 composition, and any explicit lifecycle state other than inactive/active. A refusal prints its reason.
 
+### Move AKROS Merchandise photos to Core Media
+
+Run from `app` with a local export of the original `product/` directory, a reviewed batch and staff credentials
+(`ONTOS_DEMO_SEED_URL`, `ONTOS_DEMO_SEED_EMAIL`, `ONTOS_DEMO_SEED_PASSWORD`). This targets the AKROS seller,
+not the DEV seed tenant. Never run on STABLE without explicit approval. It does not crawl the shop.
+
+```bash
+node scripts/demo/import-akros-media.mts --directory /export/product --selection /review/batch.json
+```
+
+Start with `{"products":["product-id"],"categories":[]}`. The default checks the selected sources without catalog
+writes. Add `--apply` only after review. Keep the write checkpoints. Uploads are staged before saving the gallery;
+variant edits use the resulting product version. Rerun after an interruption; successful products are skipped.
+For categories, select a published product cover as in the staff picker, in a **second** batch:
+`{"products":[],"categories":[{"id":"26","previous":"https://www.akros.cz/data/category/26.jpg","productId":"product-id"}]}`.
+Use `previous: ""` for a missing image. Do not replace dedicated artwork with an unrelated cover. Review any
+changed sources before retrying. Verify public photos and retire the legacy host only after the remaining catalog
+and content references are cleared, before the domain moves.
+
 ### Import Czech AKROS information pages into Content
 
 Use `--pages` on each of the three commands below with a separate inventory. Copy `akros-pages.json` to
