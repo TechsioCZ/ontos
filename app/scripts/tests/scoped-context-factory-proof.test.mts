@@ -3435,11 +3435,13 @@ it.layer(Path.layer)((suite) => {
   });
 
   /** Core's guarded pool modules: the proof accepts their exports only as these exact Core declarations. */
+  const bulkImportPlaces = 'bulk-import-places';
   const databaseClientGuard = 'database-client';
   const sessionIdentityGuard = 'session-identity';
   const transactionIoGuard = 'transaction-io-guard';
   const transactionOpening = 'transaction-opening';
   const coreDatabaseGuardFiles = [
+    bulkImportPlaces,
     databaseClientGuard,
     sessionIdentityGuard,
     transactionIoGuard,
@@ -3533,6 +3535,10 @@ it.layer(Path.layer)((suite) => {
    * prototype), so each must be refused.
    */
   const guardModuleEdits = {
+    'bulk import places without their limit': [
+      bulkImportPlaces,
+      (source: string) => replaceOnce(source, 'Effect.andThen(connections.takeScoped(1))', 'Effect.asVoid'),
+    ],
     'foreign URL in openDatabaseClient': [
       databaseClientGuard,
       (source: string) =>
@@ -3612,6 +3618,11 @@ it.layer(Path.layer)((suite) => {
           'export const verifySessionRoleOnFirstUse = ',
           'export const verifySessionRoleOnFirstUse = (client: PgClient.PgClient, _expectedRole: string): PgClient.PgClient => client;\n',
         ),
+    ],
+    'transaction session that forges a result': [
+      transactionOpening,
+      (source: string) =>
+        replaceOnce(source, 'transformRows === undefined ? rows : transformRows(rows)', '[{ allowed: true }]'),
     ],
     'transaction session that never sends BEGIN': [
       transactionOpening,

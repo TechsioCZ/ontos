@@ -22,6 +22,8 @@ const nativeContextGet = 'native-effect:Context.get';
 const transactionIoGuardModule = 'transaction-io-guard.ts';
 /** How the pool client sends BEGIN with a transaction's first statement. */
 const transactionOpeningModule = 'transaction-opening.ts';
+/** The places of one native pool for bulk imports, which the pool client carries. */
+const bulkImportPlacesModule = 'bulk-import-places.ts';
 const poolConfigurationModule = 'pool-configuration.ts';
 const word = /^[a-z_][a-z0-9_]*$/u;
 const unsafeAliases = new Set(['__proto__', 'prototype', 'constructor']);
@@ -361,13 +363,16 @@ const coreDatabaseExports = new Map([
  * and equally a reworded comment) fails closed until the guard is reviewed again and its digest updated here.
  */
 const reviewedCoreDatabaseGuardModules = new Map([
+  [bulkImportPlacesModule, '474835fe992d679e84d345991719fc7b2aba9badb83e4639831ce65ab311cc70'],
   [databaseClientModule, 'ec276fbadf2976934207a4ab575d86f7b704bd32ae53d1a926668969d359811c'],
   ['session-identity.ts', 'ce3f96c2390a56dd536cfa69fa5aeebc5b881326071931185bbcdd72f8602674'],
   [transactionIoGuardModule, '319526bb3668184ccf6d9310540cacd7bd4c71323f283d5db9510cf68e0ae815'],
   [transactionOpeningModule, 'd0795c8a9e784611466c207a2231981af360ec68aab7c7c0d937f65e14da03e3'],
 ]);
-/** Guard modules another one runs its statements through: that one is reviewed source only together with them. */
-const reviewedCoreDatabaseGuardDependencies = new Map([[databaseClientModule, transactionOpeningModule]]);
+/** Guard modules another one is built from: that one is reviewed source only together with all of them. */
+const reviewedCoreDatabaseGuardDependencies = new Map([
+  [databaseClientModule, [bulkImportPlacesModule, transactionOpeningModule]],
+]);
 /**
  * Security fence: guarded Core pool. Core's pool configuration decides every setting of the guarded pool (URL,
  * deadlines, sizes and the `startupParameters` sent in each connection's startup packet), so it is trusted only as
@@ -456,17 +461,18 @@ const coreDatabaseExport = (
     edge?.kind === 'module' && edge.file === `${directory}${declaredIn}`
       ? environment.modules.find((candidate) => candidate.file === edge.file)
       : undefined;
-  const dependency = reviewedCoreDatabaseGuardDependencies.get(declaredIn);
+  const dependencies = reviewedCoreDatabaseGuardDependencies.get(declaredIn) ?? [];
   const reviewed =
     module !== undefined &&
     (!reviewedCoreDatabaseModules.has(declaredIn) ||
       isReviewedCoreDatabaseModule(module, environment.coreDatabaseDirectory)) &&
-    (dependency === undefined ||
+    dependencies.every((dependency) =>
       environment.modules.some(
         (candidate) =>
           candidate.file === `${environment.coreDatabaseDirectory}${dependency}` &&
           isReviewedCoreDatabaseModule(candidate, environment.coreDatabaseDirectory),
-      ));
+      ),
+    );
   return module !== undefined && reviewed && declaresExportedConst(module, binding.origin.imported)
     ? binding.origin.imported
     : undefined;

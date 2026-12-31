@@ -475,17 +475,20 @@ it.layer(Path.layer)((suite) => {
     };
   };
 
-  it.each(['database-client.ts', 'session-identity.ts', 'transaction-io-guard.ts', 'transaction-opening.ts'])(
-    "pins Core's reviewed guard module %s",
-    (name) => {
-      const { module, source } = coreDatabaseModule(name);
-      expect(isReviewedCoreDatabaseGuardModule(module(source), coreDatabaseDirectory), reviewDigest(name)).toBe(true);
-      expect(isReviewedCoreDatabaseGuardModule(module(source), '/elsewhere/packages/core-runtime/src/db/')).toBe(false);
-      expect(
-        isReviewedCoreDatabaseGuardModule(module(`${source}\nexport const appended = 1;`), coreDatabaseDirectory),
-      ).toBe(false);
-    },
-  );
+  it.each([
+    'bulk-import-places.ts',
+    'database-client.ts',
+    'session-identity.ts',
+    'transaction-io-guard.ts',
+    'transaction-opening.ts',
+  ])("pins Core's reviewed guard module %s", (name) => {
+    const { module, source } = coreDatabaseModule(name);
+    expect(isReviewedCoreDatabaseGuardModule(module(source), coreDatabaseDirectory), reviewDigest(name)).toBe(true);
+    expect(isReviewedCoreDatabaseGuardModule(module(source), '/elsewhere/packages/core-runtime/src/db/')).toBe(false);
+    expect(
+      isReviewedCoreDatabaseGuardModule(module(`${source}\nexport const appended = 1;`), coreDatabaseDirectory),
+    ).toBe(false);
+  });
   it("pins Core's reviewed pool configuration without exempting its code from the proofs", () => {
     const name = 'pool-configuration.ts';
     const { module, source } = coreDatabaseModule(name);
