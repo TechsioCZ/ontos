@@ -4,7 +4,12 @@ import type { Channel } from "./channel";
 import type { ProductGridItem } from "@/components/product-grid";
 import type { Dictionary } from "@/i18n";
 import type { StoreCurrency } from "@/lib/format";
-import { getProductStockStatus, productStockTone, stockStatusLabel } from "@/lib/product-stock";
+import {
+  getProductStockStatus,
+  itemStockLabel,
+  productStockTone,
+  stockStatusLabel,
+} from "@/lib/product-stock";
 import { buildVariantSelectionHref } from "@/lib/product-variant-links";
 import type {
   CatalogCategory,
@@ -254,6 +259,7 @@ export const toRemoteSuggestion = (
   dictionary: Dictionary,
   match?: SearchHitMatch,
   akrosChannel?: Channel,
+  formatLocale = "cs-CZ",
 ): RemoteSearchSuggestion => {
   const hasVariants = product.variantSummary.count > 0;
   const variant = match
@@ -266,6 +272,18 @@ export const toRemoteSuggestion = (
   const unit = variant ?? product;
   const stock = getProductStockStatus(unit);
   const amounts = suggestionAmounts(product, variant, akrosChannel, stock);
+  let stockLabel: string;
+  if (amounts.onOrder === true) {
+    stockLabel = dictionary.product.onOrder;
+  } else if (akrosChannel === "B2B") {
+    stockLabel = itemStockLabel(dictionary, unit, {
+      brand: "akros",
+      business: true,
+      formatLocale,
+    });
+  } else {
+    stockLabel = stockStatusLabel(dictionary, stock, unit.belowPackage, unit.unit);
+  }
   const suggestion: RemoteSearchSuggestion = {
     ...amounts,
     currency: product.currency,
@@ -276,10 +294,7 @@ export const toRemoteSuggestion = (
     priceIsFrom: !variant && product.variantSummary.count > 1,
     productId: product.id,
     slug: product.slug,
-    stockLabel:
-      amounts.onOrder === true
-        ? dictionary.product.onOrder
-        : stockStatusLabel(dictionary, stock, unit.belowPackage, unit.unit),
+    stockLabel,
     stockTone: productStockTone(stock),
   };
   if (priceUnavailableReason !== undefined && priceUnavailableReason !== "") {
