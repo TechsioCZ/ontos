@@ -1,6 +1,6 @@
 // The storefront's header-search memory: every product a listing shows, with its active priced variants, in one
 // statement per page. Visibility, tax, prices, stock and texts are those of the storefront search itself.
-import { forEachInTurns } from '@app/core-runtime/runtime/fair-turn';
+import { forEachInTurns, makeFairTurn } from '@app/core-runtime/runtime/fair-turn';
 import { asc, sql } from 'drizzle-orm';
 import { Array as EffectArray, Effect, Option, Schema, Struct } from 'effect';
 import type {
@@ -165,6 +165,7 @@ export const storefrontSuggestions = Effect.fn('MerchandiseQueries.storefrontSug
     const market = input.market ?? NO_CATALOG_MARKET;
     const listing = Struct.pick(input.query, ['storefrontAppId']);
     const offset = input.query.offset ?? 0;
+    const turn = makeFairTurn();
     const page = yield* productPage(db, scope, {
       catalogHead: true,
       filters: [storefrontListedProducts(scope, listing, market)],
@@ -173,16 +174,20 @@ export const storefrontSuggestions = Effect.fn('MerchandiseQueries.storefrontSug
       orderBy: [asc(products.nameKey), asc(products.ordinal)],
       preferStock: (yield* storefrontKindOf(scope.legalEntityId)) === 'akros',
       searchRows: suggestionRowsSql(scope),
+      turn,
       variants: false,
       variantSummary: true,
     });
     if (page.head === null) {
       return yield* new MerchandiseStoreFailure({ reason: CATALOG_NOT_INITIALIZED_REASON });
     }
-    const evidence = yield* forEachInTurns(page.searchRows, (_rows, index) =>
-      decodeSearchRows(scope, SuggestionRowsSchema, page, index).pipe(
-        Effect.tap(({ variants }) => withinVariantBound(variants)),
-      ),
+    const evidence = yield* forEachInTurns(
+      page.searchRows,
+      (_rows, index) =>
+        decodeSearchRows(scope, SuggestionRowsSchema, page, index).pipe(
+          Effect.tap(({ variants }) => withinVariantBound(variants)),
+        ),
+      turn,
     );
     const shown = rowsWithinVariantBudget(
       evidence.map(({ variants }) => ({ variantCount: variants.length })),
@@ -212,6 +217,7 @@ export const storefrontSuggestions = Effect.fn('MerchandiseQueries.storefrontSug
         const suggestion: StorefrontSuggestion = { ...rows, product, variants };
         return suggestion;
       }),
+      turn,
     );
     return {
       head: page.head,

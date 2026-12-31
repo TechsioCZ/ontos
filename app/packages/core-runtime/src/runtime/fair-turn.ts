@@ -24,12 +24,16 @@ export const makeFairTurn = (): Effect.Effect<void> => {
   });
 };
 
-/** `Effect.forEach`, one item after another, giving the other requests of the process their turns. */
+/**
+ * `Effect.forEach`, one item after another, giving the other requests of the process their turns. Loops that follow one
+ * another share one `pace`: with one each, the end of a loop and the start of the next hold the event loop together.
+ */
 export const forEachInTurns = <Item, Value, Failure, Requirements>(
   items: readonly Item[],
   work: (item: Item, index: number) => Effect.Effect<Value, Failure, Requirements>,
+  pace?: Effect.Effect<void>,
 ): Effect.Effect<Value[], Failure, Requirements> =>
   Effect.suspend(() => {
-    const turn = makeFairTurn();
+    const turn = pace ?? makeFairTurn();
     return Effect.forEach(items, (item, index) => Effect.andThen(turn, work(item, index)), { concurrency: 1 });
   });

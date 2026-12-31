@@ -12,6 +12,7 @@ import { makeTestDatabase } from '../../../../packages/core-runtime/tests/suppor
 import { besideNeighbour } from '../../../../packages/core-runtime/tests/support/neighbour-turns.ts';
 import { catalogMarketScope, NO_CATALOG_MARKET } from '../../src/services/market-store.ts';
 import type { StoredMarket } from '../../src/services/market-store.ts';
+import { storefrontProducts } from '../../src/services/merchandise-queries.ts';
 import { productRowsOf } from '../../src/services/merchandise-store.ts';
 import { storefrontSuggestions } from '../../src/services/storefront-suggestions.ts';
 import { CompanyTaxRatesSchema } from '../../src/services/tax-rates.ts';
@@ -227,12 +228,49 @@ it.live('gives the other requests of the process a turn every few milliseconds, 
     );
     const slow = yield* besideNeighbour(1, () => read(rows));
     expect(slow.value.page.suggestions).toHaveLength(200);
-    expect(slow.elapsed).toBeGreaterThanOrEqual(2 * rows.length);
-    // The page is read in one loop and written in another, so the end of one turn and the start of the next can meet.
-    expect(slow.longestHold).toBeLessThanOrEqual(2 * (FAIR_TURN_MS + 1));
+    // Every step over the page asks whether its turn is over: stored rows, records, search rows and suggestions.
+    expect(slow.elapsed).toBeGreaterThanOrEqual(4 * rows.length);
+    // One pace over all of them: the end of one step and the start of the next never add up.
+    expect(slow.longestHold).toBeLessThanOrEqual(FAIR_TURN_MS + 2);
     // On a busy event loop each turn costs the page a neighbour's work, so products that take no time give none.
     const quick = yield* besideNeighbour(0, () => read(rows));
     expect(quick.turns).toBeLessThan(5);
+  }),
+);
+
+it.live('gives turns while a page of the product feeds is read, also inside a product of many variants', () =>
+  Effect.gen(function* fairFeedPage() {
+    const variantCount = 60;
+    const rows = yield* Effect.forEach(
+      Array.from({ length: 10 }, (_, index) => `p${index}`),
+      (id) =>
+        pageRow(id, 10, []).pipe(
+          Effect.map((row) => ({
+            ...row,
+            searchRows: null,
+            variantCount,
+            variantRows: Array.from({ length: variantCount }, (_, position) => ({
+              document: { active: true, attributes: '', id: `v${position}`, name: `M8 × ${position}`, priceMinor: 100 },
+              grossPriceMinor: 121,
+              position,
+              productId: id,
+              stockOnHand: 5,
+              variantId: `v${position}`,
+            })),
+          })),
+        ),
+      { concurrency: 1 },
+    );
+    const db = yield* makeTestDatabase(() => Effect.succeed(rows));
+    const feedPage = { fields: 'full', offset: 0, pageSize: 250, storefrontAppId: query.storefrontAppId } as const;
+    const { elapsed, longestHold, value } = yield* besideNeighbour(1, () =>
+      storefrontProducts(db, scope, { query: feedPage }),
+    );
+    expect(value.products).toHaveLength(10);
+    expect(value.products[0]?.variantRecords).toHaveLength(variantCount);
+    // One step for each variant, and for each product its rows, its record, its public shape and its size.
+    expect(elapsed).toBeGreaterThanOrEqual(10 * (variantCount + 4));
+    expect(longestHold).toBeLessThanOrEqual(FAIR_TURN_MS + 2);
   }),
 );
 

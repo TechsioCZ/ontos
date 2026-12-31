@@ -448,6 +448,7 @@ const hydrateStoredProduct = Effect.fn('MerchandiseStore.hydrateProduct')(functi
   row: StoredProduct,
   variantRows: ReadonlyMap<string, readonly StoredVariant[]>,
   tiers: ReadonlyMap<string, readonly StoredTier[]>,
+  turn: Effect.Effect<void>,
 ) {
   const variants = (variantRows.get(row.id) ?? []).toSorted((a, b) => a.position - b.position);
   const productTiers = tiersFor(tiers, row.id, -1);
@@ -471,9 +472,11 @@ const hydrateStoredProduct = Effect.fn('MerchandiseStore.hydrateProduct')(functi
       ? document
       : {
           ...document,
-          variants: yield* Effect.forEach(variants, (variant) => hydrateStoredVariant(variant, tiers), {
-            concurrency: 1,
-          }),
+          variants: yield* Effect.forEach(
+            variants,
+            (variant) => Effect.andThen(turn, hydrateStoredVariant(variant, tiers)),
+            { concurrency: 1 },
+          ),
         };
   const product = yield* decodeProduct(variantDocuments);
   const levels = new Map<string, number>();
@@ -485,11 +488,15 @@ const hydrateStoredProduct = Effect.fn('MerchandiseStore.hydrateProduct')(functi
   return { product, stock: { total: normalizeQuantity(row.stockOnHand), variants: levels } };
 });
 
-/** Products from their rows (variants/tiers grouped by product). Rows of other products are ignored. */
+/**
+ * Products from their rows (variants/tiers grouped by product). Rows of other products are ignored. A read of a whole
+ * page passes the `turn` it gives other requests; a command, which holds the company lock meanwhile, gives none.
+ */
 export const hydrateProducts = Effect.fn('MerchandiseStore.hydrateProducts')(function* hydrateProductRows(
   rows: readonly StoredProduct[],
   variantRows: readonly StoredVariant[],
   tierRows: readonly StoredTier[],
+  turn: Effect.Effect<void> = Effect.void,
 ): Effect.fn.Return<readonly HydratedProduct[], Schema.SchemaError> {
   const variantsOf = new Map<string, StoredVariant[]>();
   for (const variant of variantRows) {
@@ -504,7 +511,11 @@ export const hydrateProducts = Effect.fn('MerchandiseStore.hydrateProducts')(fun
     bucket.push(tier);
     tiersOf.set(key, bucket);
   }
-  return yield* Effect.forEach(rows, (row) => hydrateStoredProduct(row, variantsOf, tiersOf), { concurrency: 1 });
+  return yield* Effect.forEach(
+    rows,
+    (row) => Effect.andThen(turn, hydrateStoredProduct(row, variantsOf, tiersOf, turn)),
+    { concurrency: 1 },
+  );
 });
 
 type OrderRow = typeof orders.$inferInsert;

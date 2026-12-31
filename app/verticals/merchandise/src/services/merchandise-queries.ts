@@ -1,5 +1,6 @@
 // Bounded reads over the normalized merchandise tables. Every list is paged and filtered in PostgreSQL; the
 // largest unit a read ever materializes is one page of products (with variants only for detail reads).
+import { forEachInTurns, makeFairTurn } from '@app/core-runtime/runtime/fair-turn';
 import {
   and,
   asc,
@@ -410,6 +411,8 @@ export const productPage = Effect.fn('MerchandiseQueries.productPage')(function*
     readonly preferStock?: boolean;
     /** The search evidence each product of the page carries ({@link searchRowsSql}). */
     readonly searchRows?: SQL | undefined;
+    /** The pace a longer read keeps over all its steps; a page read alone has its own. */
+    readonly turn?: Effect.Effect<void>;
     readonly variantCount?: boolean;
     readonly variantPreview?: boolean;
     readonly variants: boolean;
@@ -546,11 +549,12 @@ export const productPage = Effect.fn('MerchandiseQueries.productPage')(function*
   const rows = result.flatMap(({ matchedId, product }) => (matchedId === null || product === null ? [] : [product]));
   const variantRows = rows.flatMap((row) => row.variantRows);
   const tierRows = rows.flatMap((row) => row.tierRows);
-  const hydrated = yield* hydrateProducts(rows, variantRows, tierRows).pipe(
+  const turn = input.turn ?? makeFairTurn();
+  const hydrated = yield* hydrateProducts(rows, variantRows, tierRows, turn).pipe(
     Effect.tapError(storedDocumentUndecodable(scope, 'products.document')),
     Effect.mapError(storedRowsFailure),
   );
-  const records = yield* Effect.forEach(
+  const records = yield* forEachInTurns(
     hydrated,
     Effect.fn('MerchandiseQueries.productRecord')(function* productRecord(
       { product, stock }: (typeof hydrated)[number],
@@ -606,7 +610,7 @@ export const productPage = Effect.fn('MerchandiseQueries.productPage')(function*
       }
       return record;
     }),
-    { concurrency: 1 },
+    turn,
   );
   const rawHead = result[0]?.head;
   const head =
@@ -797,14 +801,15 @@ const encodeProduct = Schema.encodeEffect(Schema.fromJsonString(ProductRecordSch
 const withinPageBytes = Effect.fnUntraced(function* withinPageBytes(
   records: readonly ProductRecord[],
   walk: boolean,
+  turn: Effect.Effect<void>,
 ): Effect.fn.Return<readonly ProductRecord[], MerchandiseStoreFailure> {
   if (!walk) {
     return records;
   }
-  const sizes = yield* Effect.forEach(
+  const sizes = yield* forEachInTurns(
     records,
     (record) => encodeProduct(record).pipe(Effect.map((json) => Buffer.byteLength(json) + 1)),
-    { concurrency: 1 },
+    turn,
   ).pipe(Effect.mapError(storedRowsFailure));
   return records.slice(0, countWithinBytes(sizes, WALK_PAGE_BYTES));
 });
@@ -1281,6 +1286,7 @@ const storefrontPage = Effect.fn('MerchandiseQueries.storefrontPage')(function* 
     readonly orderBy: readonly SQL[];
     readonly pageSize: number;
     readonly search: boolean;
+    readonly turn: Effect.Effect<void>;
     readonly variantBudget: number;
   },
 ) {
@@ -1293,6 +1299,7 @@ const storefrontPage = Effect.fn('MerchandiseQueries.storefrontPage')(function* 
     orderBy: input.orderBy,
     preferStock,
     searchRows: input.search && !input.detail ? searchRowsSql(scope) : undefined,
+    turn: input.turn,
     variantCount: input.detail,
     variantPreview: input.fields === 'card',
     variants: input.fields === 'full' && !input.detail,
@@ -1312,6 +1319,7 @@ const storefrontPage = Effect.fn('MerchandiseQueries.storefrontPage')(function* 
     orderBy: input.orderBy,
     preferStock,
     searchRows: input.search ? searchRowsSql(scope) : undefined,
+    turn: input.turn,
     variants: true,
     variantSummary: true,
   });
@@ -1376,6 +1384,7 @@ export const storefrontProducts = Effect.fn('MerchandiseQueries.storefrontProduc
   const detail =
     fields === 'full' && catalog.variantIds === undefined && pageSize > 1 && catalog.productIds?.length !== 1;
   const walk = isWalk(catalog, detail);
+  const turn = makeFairTurn();
   const readPage = (address?: SQL) =>
     storefrontPage(db, scope, {
       detail,
@@ -1385,6 +1394,7 @@ export const storefrontProducts = Effect.fn('MerchandiseQueries.storefrontProduc
       orderBy,
       pageSize,
       search: words.length > 0,
+      turn,
       variantBudget: walk ? WALK_VARIANT_BUDGET : DETAIL_VARIANT_BUDGET,
     });
   const { slug } = catalog;
@@ -1396,20 +1406,25 @@ export const storefrontProducts = Effect.fn('MerchandiseQueries.storefrontProduc
     return yield* new MerchandiseStoreFailure({ reason: CATALOG_NOT_INITIALIZED_REASON });
   }
   const matches = yield* currentSearchMatches(scope, result, search, pricing);
-  const converted = result.products.map((record) => {
-    const product = storefrontProductOf(
-      variantIds === undefined || record.variantRecords === undefined
-        ? record
-        : { ...record, variantRecords: record.variantRecords.filter((variant) => variantIds.has(variant.id)) },
-      result,
-      fields,
-      pricing,
-    );
-    const match = matches.get(record.id);
-    // The singleton was converted separately from its canonical source exactly once; attach AFTER product conversion.
-    return match === undefined ? product : { ...product, searchMatch: match };
-  });
-  const shown = yield* withinPageBytes(converted, walk);
+  const converted = yield* forEachInTurns(
+    result.products,
+    (record) =>
+      Effect.sync(() => {
+        const product = storefrontProductOf(
+          variantIds === undefined || record.variantRecords === undefined
+            ? record
+            : { ...record, variantRecords: record.variantRecords.filter((variant) => variantIds.has(variant.id)) },
+          result,
+          fields,
+          pricing,
+        );
+        const match = matches.get(record.id);
+        // The singleton was converted separately from its canonical source exactly once; attach AFTER product conversion.
+        return match === undefined ? product : { ...product, searchMatch: match };
+      }),
+    turn,
+  );
+  const shown = yield* withinPageBytes(converted, walk, turn);
   return {
     head: result.head,
     nextOffset: nextCatalogOffset(offset, shown.length, result.total),
