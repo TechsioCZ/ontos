@@ -3,6 +3,7 @@ import { ConfigProvider, Effect, FileSystem, Option } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { BULK_IMPORT_WORKLOADS } from '../../packages/core-runtime/src/actions/bulk-import-queue.ts';
+import { DATABASE_POOLS, PRIVATE_LOGIN_CONNECTIONS } from '../../packages/core-runtime/src/db/pool-configuration.ts';
 import { runsBackgroundWork } from '../../packages/core-runtime/src/runtime/background-work.ts';
 import { assortmentRegisteredWorkloadCalls } from '../../verticals/assortment/src/registered-workload-calls.ts';
 import { availabilityRegisteredWorkloadCalls } from '../../verticals/availability/src/registered-workload-calls.ts';
@@ -25,7 +26,7 @@ import {
   ownerPortsOf,
   processPort,
   parseCgroupCpuMax,
-  sharedPoolCap,
+  processPoolCap,
 } from '../zerops/http-processes.mts';
 import { loopbackPortOf, outboxCallRoute, routingUnitCalls, unitCallRoute } from '../zerops/unit-call-routing.mts';
 
@@ -197,6 +198,61 @@ it.layer(NodeServices.layer)((suite) => {
   );
 });
 
+const LOOP_START =
+  /\b(?:forkBackgroundWork|staffFirstBuildSweep|startGatewayAssertionRedemptionCleanup)\(\s*(?<owner>[^,)]+)/gu;
+const ENDLESS = /Schedule\.(?:spaced|fixed)\(/u;
+/** Loops of the Outbox Worker's part of an owner: no owner process loads them. */
+const OUTBOX_LOOPS = [
+  'portal-auth/communications/request-relay.ts',
+  'services/party-staff-first-build.ts',
+  'worker-host/register-scheduler.ts',
+];
+
+/** The owner names under which the server code of a unit starts its loops, and the files with a loop that names none. */
+const loopOwnersOf = Effect.fnUntraced(function* loopOwners(directory: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const files = yield* Effect.forEach(
+    ['api', 'src'],
+    (part) =>
+      fs
+        .readDirectory(`${workspaceRoot}/${directory}/${part}`, { recursive: true })
+        .pipe(Effect.map((names) => names.filter((name) => name.endsWith('.ts')).map((name) => `${part}/${name}`))),
+    { concurrency: 1 },
+  );
+  const sources = yield* Effect.forEach(
+    files.flat().filter((name) => !OUTBOX_LOOPS.some((loop) => name.endsWith(loop))),
+    (name) => Effect.map(fs.readFileString(`${workspaceRoot}/${directory}/${name}`), (text) => ({ name, text })),
+    { concurrency: 8 },
+  );
+  return sources.flatMap(({ name, text }) => {
+    const owners = [...text.matchAll(LOOP_START)].map(({ groups }) => {
+      const owner = groups?.['owner']?.trim() ?? '';
+      const literal = owner.startsWith("'")
+        ? owner
+        : new RegExp(`const ${owner} = (?<value>'[^']+')`, 'u').exec(text)?.[1];
+      return literal?.slice(1, -1) ?? `${name}: ${owner}`;
+    });
+    return owners.length === 0 && ENDLESS.test(text) ? [`${name}: a loop without an owner`] : owners;
+  });
+});
+
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('knows the owner of every loop a copied unit starts, so none can run in both copies', () =>
+    Effect.gen(function* knownOwners() {
+      const units = yield* readHostedUnits;
+      const elsewhere = new Set(backgroundWorkEnvironment('owners', 0, 2).ONTOS_BACKGROUND_WORK_ELSEWHERE.split(','));
+      const { copiedPorts } = ownerPortsOf(units, 2);
+      const owners = yield* Effect.forEach(
+        units.filter(({ port }) => copiedPorts.has(port)),
+        ({ directory }) => loopOwnersOf(directory),
+        { concurrency: 1 },
+      );
+      expect(owners.flat().length).toBeGreaterThan(0);
+      expect(owners.flat().filter((owner) => !elsewhere.has(owner))).toEqual([]);
+    }),
+  );
+});
+
 const tokenOf = (workloadKey: string) =>
   `Bearer e30.${Buffer.from(JSON.stringify({ workload: { workloadKey } })).toString('base64url')}.c2ln`;
 
@@ -253,10 +309,59 @@ it('keeps every other job of the Outbox Worker beside the shop', () => {
     // Its reads, which are no listed import work.
     'integration.symmy.execute-symmy-job',
   ]);
-  // Payment, invoices, order e-mails and the Portal's sign-in e-mails call no copied owner as a workload, or none at all.
+  // Invoices are drafted in the Outbox Worker itself, and an order's owner reads arrive as no workload.
   for (const path of ['/merchandise-api/reads/order-email', '/commerce-customer-context-api/reads/portal-access']) {
     expect(route(portOf('merchandise'), { path })).toBe(portOf('merchandise'));
   }
+});
+
+/** Where the calls of one Outbox job arrive: the port each reaches and the process that listens there. */
+const arrivalsOf = (calls: readonly { readonly headers?: Record<string, string>; readonly url: string }[]) => {
+  const owners = ownerPortsOf(importAndShop, 2);
+  const sent: string[] = [];
+  const dispatch = routingUnitCalls(outboxCallRoute(owners.copiedPorts))(({ origin }) => {
+    sent.push(String(origin));
+    return true;
+  });
+  for (const { headers = {}, url } of calls) {
+    const { origin, pathname } = new URL(url);
+    dispatch({ headers, method: 'POST', origin, path: pathname }, {});
+  }
+  return sent.map((origin) => {
+    const port = loopbackPortOf(origin);
+    const unit = importAndShop.find(({ port: shared }) => port === shared || port === processPort(shared, 0));
+    const listener = unitProcessPlan(importAndShop, httpProcessesFor(4)).find(
+      ({ replica, units }) =>
+        unit !== undefined &&
+        port !== undefined &&
+        units.includes(unit) &&
+        listenedPorts(owners, unit.port, replica).includes(port),
+    );
+    return port === undefined ? origin : listener?.replica;
+  });
+};
+
+it('takes order e-mails, payments and their notices from the Outbox to the copy that serves the shop', () => {
+  const callsOf = (calls: readonly { readonly audience: string; readonly workloadKey: string }[]) =>
+    calls.map(({ audience, workloadKey }) => ({
+      headers: { authorization: tokenOf(workloadKey) },
+      url: `http://127.0.0.1:${String(portOf(audience))}/x`,
+    }));
+  // An order's e-mail and an invoice's: the Shell's public endpoint sends them, and reads the order as no workload.
+  const shell = 'https://shop.example';
+  expect(arrivalsOf([{ url: `${shell}/shell-super-app-api/email/dispatch` }])).toEqual([shell]);
+  expect(arrivalsOf([{ url: `http://127.0.0.1:${String(portOf('merchandise'))}/merchandise-api/reads/x` }])).toEqual([
+    1,
+  ]);
+  // Payment runs once, with the shop.
+  const payments = arrivalsOf(callsOf(paymentRegisteredWorkloadCalls));
+  expect(payments.length).toBeGreaterThan(0);
+  expect(new Set(payments)).toEqual(new Set([1]));
+  // Sign-in e-mails and invitations ask Customer Context.
+  const messages = communicationsRegisteredWorkloadCalls.filter(({ audience }) => audience === CUSTOMER_CONTEXT);
+  expect(new Set(arrivalsOf(callsOf(messages)))).toEqual(new Set([1]));
+  // The same path takes an import to the import's copy.
+  expect(arrivalsOf(callsOf([{ audience: 'pricing', workloadKey: 'commerce.pricing.source-write' }]))).toEqual([0]);
 });
 
 it('leaves the shared port of a copied owner to the shop, for every caller that knows no copies', () => {
@@ -271,10 +376,49 @@ it('leaves the shared port of a copied owner to the shop, for every caller that 
   expect(ownerPortsOf(importAndShop, 1).copiedPorts.size).toBe(0);
 });
 
-it('divides the container pool cap between the processes of a set, keeping at least one connection', () => {
-  expect(sharedPoolCap(20, 2)).toBe(10);
-  expect(sharedPoolCap(20, 3)).toBe(6);
-  expect(sharedPoolCap(1, 2)).toBe(1);
+/** The caps of the Shell, storefront search, the import's owners, the shop's owners and the Outbox Worker. */
+const capsOf = (cap: number, owners: number) =>
+  [
+    { replica: 0, role: 'shell' as const },
+    { replica: 0, role: 'search' as const },
+    { replica: 0, role: 'owners' as const },
+    { replica: 1, role: 'owners' as const },
+    'outbox' as const,
+  ].map((process) => processPoolCap(cap, process, owners));
+
+it('gives a process no more connections than its work needs, and at least one', () => {
+  expect(capsOf(20, 2)).toEqual([20, 10, 6, 10, 12]);
+  expect(capsOf(20, 1)[2]).toBe(20);
+  expect(capsOf(1, 2)).toEqual([1, 1, 1, 1, 1]);
+});
+
+/** The logins beside the shared runtime one, by what opens a pool of theirs in its process. */
+const PRIVATE_LOGINS: ReadonlySet<string> = new Set(['assortment', 'party-registry', 'shell-super-app']);
+
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('two overlapping releases fit into the connections of the database STABLE has', () =>
+    Effect.gen(function* releasesFit() {
+      const units = yield* readHostedUnits;
+      const fs = yield* FileSystem.FileSystem;
+      const zerops = yield* fs.readFileString(`${workspaceRoot}/zerops.yaml`);
+      const cap = Number(/ONTOS_DATABASE_POOL_MAX_CONNECTIONS: '(?<cap>\d+)'/u.exec(zerops)?.groups?.['cap']);
+      for (const cores of [1, 4]) {
+        const counts = httpProcessesFor(cores);
+        const hosted = unitProcessPlan(units, counts).map((process) => {
+          const logins = process.units.filter(({ id }) => PRIVATE_LOGINS.has(id)).length;
+          return processPoolCap(cap, process, counts.owners) + logins * PRIVATE_LOGIN_CONNECTIONS;
+        });
+        // The Outbox Worker beside them, with the login of the Party worker.
+        const outbox = processPoolCap(cap, 'outbox', counts.owners) + PRIVATE_LOGIN_CONNECTIONS;
+        const release = hosted.reduce((total, connections) => total + connections, outbox);
+        // Each release's host reads the authority on an operator pool while one of its commands runs on another.
+        const operators = 2 * DATABASE_POOLS.operator.maxConnections;
+        const spiceDb = 30;
+        const superuserReserved = 3;
+        expect(2 * (release + operators) + spiceDb + superuserReserved).toBeLessThanOrEqual(200);
+      }
+    }),
+  );
 });
 
 it('serves each owner process on its own ports, above the shared ones and below the ephemeral range', () => {

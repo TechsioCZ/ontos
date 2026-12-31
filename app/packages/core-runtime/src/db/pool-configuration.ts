@@ -237,8 +237,9 @@ const REJECTED_URL_PARAMETERS = [
  * One host process serves every owner, and each owner opens several pools, so the process environment bounds every
  * pool: `ONTOS_DATABASE_POOL_MAX_CONNECTIONS` caps its connections and `ONTOS_DATABASE_POOL_IDLE_TIMEOUT_MILLIS`
  * closes idle ones soon. `ONTOS_DATABASE_POOL_SHARED=true` lets every owner in the process draw from one pool per
- * configuration (`openDatabaseClient`), so a process holds at most the cap per database role, however many owners
- * it serves, keeping two overlapping releases inside the server's connection slots.
+ * configuration (`openDatabaseClient`), so a process holds at most the cap under the shared runtime role and
+ * `PRIVATE_LOGIN_CONNECTIONS` under any other, however many owners it serves, keeping two overlapping releases inside
+ * the server's connection slots.
  *
  * `ONTOS_DATABASE_POOL_MIN_CONNECTIONS` (default 0) keeps that many connections of the process-shared runtime-role
  * pool open past the idle timeout, so the first request after a pause skips the TLS handshake. Only that pool keeps
@@ -251,6 +252,13 @@ const DatabasePoolBudgetConfig = Config.all({
   minConnections: Config.Int('ONTOS_DATABASE_POOL_MIN_CONNECTIONS').pipe(Config.withDefault(0)),
   processShared: Config.Boolean('ONTOS_DATABASE_POOL_SHARED').pipe(Config.withDefault(false)),
 });
+
+/**
+ * The size of a process-shared pool of any login but the shared runtime one. Such a login serves one owner or one task of
+ * a process, never the process's whole traffic: in 25 hours of STABLE (2026-12-31) the gateway issuer held at most 2
+ * connections, Assortment 1 and Party Registry 5 for a moment. Party Registry has two copies there, each with a pool.
+ */
+export const PRIVATE_LOGIN_CONNECTIONS = 4;
 
 /** The native pool settings, and whether owners in this process share the pool these settings describe. */
 export interface DatabasePoolConfiguration extends Pick<
@@ -328,16 +336,17 @@ export const configureDatabasePool = Effect.fn('PoolConfiguration.configureDatab
     const startupParameters: Readonly<Record<string, string>> = Object.fromEntries(
       Object.entries(serverDeadlines).flatMap(([name, value]) => (value === undefined ? [] : [[name, `${value}ms`]])),
     );
-    // A process-shared pool is sized by the process budget, not by the named pool asking for it: every client of one
-    // login and deadline policy in the process meets in one native pool, whatever named pool it asked for.
+    // A process-shared pool is sized by its login and the process budget, not by the named pool asking for it: every
+    // client of one login and deadline policy in the process meets in one native pool, whatever named pool it asked for.
+    const sharedRuntimeLogin = decodeURIComponent(url.username) === SHARED_RUNTIME_IDENTITY.role;
+    const processBudget = budget.maxConnections.pipe(
+      Option.map((limit) => (sharedRuntimeLogin ? limit : Math.min(limit, PRIVATE_LOGIN_CONNECTIONS))),
+    );
     const maxConnections = budget.processShared
-      ? Option.getOrElse(budget.maxConnections, () => pool.maxConnections)
+      ? Option.getOrElse(processBudget, () => pool.maxConnections)
       : budgetedMaxConnections(pool.maxConnections, budget.maxConnections);
     // Only the shared runtime role's default-deadline pool keeps connections warm: one warm pool per process.
-    const sharedRuntimePool =
-      budget.processShared &&
-      pool.deadlines === undefined &&
-      decodeURIComponent(url.username) === SHARED_RUNTIME_IDENTITY.role;
+    const sharedRuntimePool = budget.processShared && pool.deadlines === undefined && sharedRuntimeLogin;
     return {
       acquireTimeout: Duration.millis(pool.acquireTimeoutMillis),
       connectTimeout: Duration.millis(connectTimeoutMillis),

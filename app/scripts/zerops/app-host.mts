@@ -29,7 +29,7 @@ import {
   processPort,
   readContainerCores,
   servedCopy,
-  sharedPoolCap,
+  processPoolCap,
   unitProcessPlan,
 } from './http-processes.mts';
 import type { ProcessBalancer, UnitProcess } from './http-processes.mts';
@@ -2646,6 +2646,13 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
   const ownerIds = units.flatMap(({ id }) => (id === SHELL_ID ? [] : [id]));
   const searchProcesses = plan.filter(({ role }) => role === 'search').length;
   const containerPoolCap = yield* Config.option(Config.Int('ONTOS_DATABASE_POOL_MAX_CONNECTIONS'));
+  const poolCapEnvironment = (hosted: Parameters<typeof processPoolCap>[1]): ChildEnvironment =>
+    Option.match(containerPoolCap, {
+      onNone: () => ({}),
+      onSome: (cap) => ({
+        ONTOS_DATABASE_POOL_MAX_CONNECTIONS: String(processPoolCap(cap, hosted, httpProcesses.owners)),
+      }),
+    });
   const replicaEnvironment = (role: UnitProcess['role'], replica: number): ChildEnvironment => ({
     ...backgroundWorkEnvironment(role, replica, httpProcesses.owners),
     // How many processes share each port of this one; the two owner processes share none.
@@ -2654,10 +2661,7 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
     ONTOS_PROCESS_REPLICA: String(replica),
     ONTOS_SEARCH_PROCESSES: String(Math.max(1, searchProcesses)),
     ONTOS_SHELL_PROCESSES: String(httpProcesses.shell),
-    ...Option.match(containerPoolCap, {
-      onNone: () => ({}),
-      onSome: (cap) => ({ ONTOS_DATABASE_POOL_MAX_CONNECTIONS: String(sharedPoolCap(cap, httpProcesses[role])) }),
-    }),
+    ...poolCapEnvironment({ replica, role }),
   });
   yield* Console.log(
     `[app-host] ${String(cores)} cores: ${String(httpProcesses.owners)} owner, ${String(searchProcesses)} storefront search and ${String(httpProcesses.shell)} Shell processes`,
@@ -3180,6 +3184,7 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
             ...Object.fromEntries(
               Object.entries(ownerSecrets[SHELL_ID] ?? {}).filter(([key]) => key === 'ONTOS_EMAIL_DISPATCH_SECRET'),
             ),
+            ...poolCapEnvironment('outbox'),
             ONTOS_COPIED_OWNER_PORTS: [...ownerPorts.copiedPorts].join(','),
             OUTBOX_WORKER_HEALTH_PORT: String(OUTBOX_HEALTH_PORT),
             PORT: String(OUTBOX_HEALTH_PORT),

@@ -23,7 +23,8 @@ import { expect, it } from 'effect-rstest';
 import { bulkImportPlacesOf } from '../../src/db/bulk-import-places.ts';
 import { guardedPgClientLayer, makeCoreDatabase } from '../../src/db/client.ts';
 import { DatabasePoolRegistryLive, DatabasePools, openDatabaseClient } from '../../src/db/database-client.ts';
-import { DATABASE_POOLS, configureDatabasePool } from '../../src/db/pool-configuration.ts';
+import { DATABASE_POOLS, PRIVATE_LOGIN_CONNECTIONS, configureDatabasePool } from '../../src/db/pool-configuration.ts';
+import type { DatabasePoolSettings } from '../../src/db/pool-configuration.ts';
 import {
   IoInsideDatabaseTransaction,
   guardPoolAcquisition,
@@ -452,6 +453,20 @@ it.live('serves twelve owners from the process budget and queues another checkou
     ),
     sharedPools,
   ),
+);
+
+const sizeOf = (login: string, pool: DatabasePoolSettings) =>
+  configureDatabasePool(Redacted.make(`postgresql://${login}:secret@localhost:5432/ontos`), pool).pipe(
+    Effect.map(({ maxConnections }) => maxConnections),
+  );
+
+it.effect('gives any login but the shared runtime one a small pool of its own, whatever the process may hold', () =>
+  Effect.gen(function* privateLogin() {
+    expect(yield* sizeOf('ontos_runtime', DATABASE_POOLS.ownerRequest)).toBe(20);
+    // One size for every named pool of the login, so they still share one native pool.
+    expect(yield* sizeOf('party_registry_runtime', DATABASE_POOLS.ownerRequest)).toBe(PRIVATE_LOGIN_CONNECTIONS);
+    expect(yield* sizeOf('party_registry_runtime', DATABASE_POOLS.assertionRedemption)).toBe(PRIVATE_LOGIN_CONNECTIONS);
+  }).pipe(sharedPoolsWith({ ONTOS_DATABASE_POOL_MAX_CONNECTIONS: '20' })),
 );
 
 it.live('keeps the shared pool open until its last owner closes', () =>

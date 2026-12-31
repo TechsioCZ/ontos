@@ -2,11 +2,13 @@
  * Split owners across at most two Node heaps. Each API bundle inlines workspace runtime and schema
  * code; duplicating the full set in both heaps cost nearly 2 GB private memory per process on STABLE, so
  * only the few units that an import and the shop both need run in both (COPIED_UNITS). Every other owner has
- * one listener, at copy zero. Pool budgets span the shards.
+ * one listener, at copy zero. Every process has its own pool cap (`processPoolCap`).
  */
 import os from 'node:os';
 
 import { Effect, FileSystem, Option } from 'effect';
+
+import { BULK_IMPORT_CONNECTIONS } from '../../packages/core-runtime/src/db/bulk-import-places.ts';
 
 import { SHELL_ID } from './hosted-units.mts';
 import type { HostedUnit } from './hosted-units.mts';
@@ -39,7 +41,11 @@ const COPIED_UNITS: ReadonlyMap<string, string> = new Map([
   ['party-registry', 'party.registry'],
   ['pricing', 'commerce.pricing'],
 ]);
-/** The units only a bulk import keeps busy; the shop made no call to them in that time. */
+/**
+ * The units a bulk import keeps busy and the shop does not call: in 8 hours of STABLE (2026-12-31) Catalog and Inventory
+ * were called by imports and by staff alone. Staff wait beside the import there, and what these units call in turn stays
+ * in the import's process.
+ */
 const IMPORT_UNIT_IDS: ReadonlySet<string> = new Set([
   'assortment',
   'catalog',
@@ -50,11 +56,14 @@ const IMPORT_UNIT_IDS: ReadonlySet<string> = new Set([
 /** The units shop pages wait for and no product, price or stock import calls. */
 const SHOP_UNIT_IDS: ReadonlySet<string> = new Set(['content', 'storefront-registry', 'tax']);
 
-/** The copy of a copied unit that serves bulk imports, and only them. Every unit that runs once is its own copy 0. */
+/**
+ * The copy of a copied unit that serves bulk imports and the calls of the units that run once beside it (a person's
+ * Catalog page that reads a price, too). Every unit that runs once is its own copy 0.
+ */
 const IMPORT_COPY = 0;
 /**
- * The copy that serves everything else: people, and the Outbox Worker's work that is no import (order e-mails, payments,
- * invitations). It holds the unit's shared port, so a caller that knows no copies reaches it, and runs its loops.
+ * The copy that serves everything else: people, and the Outbox Worker's work that is no import (sign-in e-mails,
+ * invitations, search). It holds the unit's shared port, so a caller that knows no copies reaches it, and runs its loops.
  */
 const SHOP_COPY = 1;
 
@@ -170,9 +179,36 @@ export const unitProcessPlan = (
   ];
 };
 
-/** The per-process pool cap when `processes` share the container's cap; never below one connection. */
-export const sharedPoolCap = (containerCap: number, processes: number): number =>
-  Math.max(1, Math.floor(containerCap / processes));
+/**
+ * The connections one process may hold under the shared runtime login; every other login has its own small pool
+ * (`PRIVATE_LOGIN_CONNECTIONS`). STABLE's PostgreSQL has 4 GiB, for which Zerops documents 200 connections, and two
+ * releases overlap at every deployment: `zerops-http-processes.test.mts` counts both beside SpiceDB and the operators.
+ *
+ * - The import's copy: at most `BULK_IMPORT_CONNECTIONS` import writes hold a connection of a pool, and each may need
+ *   one for a read in another unit of its process and one for a call of its own. Pages of staff share the rest.
+ * - Storefront search held at most 4 at once in 25 hours of STABLE (2026-12-31), the Outbox Worker 12, the Shell all of
+ *   its 20.
+ */
+const POOL_CAPS = { importCopy: 3 * BULK_IMPORT_CONNECTIONS, outbox: 12, search: 10 };
+
+/** The pool cap of a process, from the container's cap; never above it, never below one connection. */
+export const processPoolCap = (
+  containerCap: number,
+  process: Pick<UnitProcess, 'replica' | 'role'> | 'outbox',
+  ownerProcesses: number,
+): number => {
+  const share = Math.max(1, Math.floor(containerCap / ownerProcesses));
+  if (process === 'outbox') {
+    return Math.min(containerCap, POOL_CAPS.outbox);
+  }
+  if (process.role === 'search') {
+    return Math.min(containerCap, POOL_CAPS.search);
+  }
+  if (process.role === 'shell') {
+    return containerCap;
+  }
+  return ownerProcesses > 1 && process.replica === IMPORT_COPY ? Math.min(share, POOL_CAPS.importCopy) : share;
+};
 
 /** The cores this container may use: its CPU affinity, bounded by its cgroup quota when it has one. */
 export const readContainerCores = Effect.gen(function* readContainerCores() {
