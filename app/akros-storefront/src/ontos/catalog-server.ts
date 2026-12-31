@@ -652,6 +652,15 @@ export const getRecommendations = async (
     return summarize(await withCustomerPrices(page, operation), related);
   });
 
+/**
+ * Starts the public card read of a signed-in product page while its document is on the way: the price read that follows
+ * asks for the detail and these cards at once, and joins this shared read instead of waiting for its own. It carries no
+ * session and no price. A failed read is left to the price read, which asks again.
+ */
+export const startRecommendations = async (source: RecommendationSource) => {
+  await selectRecommendations({ source }).catch(() => null);
+};
+
 /** Only the selected cards join the detail in the request-local price read. */
 export const priceProductSelection = async (
   detail: ProductPage,

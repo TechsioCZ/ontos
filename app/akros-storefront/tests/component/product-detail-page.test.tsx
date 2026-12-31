@@ -20,6 +20,7 @@ import { CartProvider } from "@/features/cart/cart-provider";
 import { CatalogProvider } from "@/ontos/catalog-provider";
 import { MarketProvider } from "@/ontos/market-context";
 import type { CatalogProduct } from "@/ontos/catalog-types";
+import { clearSharedReads } from "@/ontos/shared-read";
 import { fixtureCatalog, fixtureProducts } from "../support/catalog-fixture";
 import { serveHttp } from "../support/http";
 import { ownerDouble, stubStorefrontClient } from "../support/owner-relay";
@@ -90,6 +91,8 @@ const related = {
 const products = [withVariants, plain, packed, personal];
 let prices: PromiseWithResolvers<Response> | null = null;
 const asked: string[][] = [];
+/** Owner reads of the recommended cards. */
+let cardReads = 0;
 let completePriceAnswer = false;
 let cardUndecided = false;
 const categories = [
@@ -162,6 +165,9 @@ beforeEach(async () => {
       return new Response("Unexpected audience", { status: 400 });
     }
     const catalog = Schema.decodeUnknownSync(catalogRead)(query).view.storefrontCatalog;
+    if (catalog.productIds?.includes("related") === true) {
+      cardReads += 1;
+    }
     const selected =
       catalog.productIds?.includes("related") === true
         ? [ownerProduct(related)]
@@ -296,6 +302,8 @@ const renderPage = async (
             }),
           );
         }
+        // The document's own card read reaches the owner before the browser asks for the prices.
+        await expect.poll(() => cardReads, { timeout: 2000 }).toBe(1);
         const sections = await page.props.loadAction();
         const offers = await render(
           <>
@@ -334,6 +342,8 @@ describe("product detail page", () => {
       completePriceAnswer = complete;
       cardUndecided = undecided;
       asked.length = 0;
+      cardReads = 0;
+      clearSharedReads();
       const seller = activeMarketCatalog.markets[0].sellingLegalEntityRef.resourceId;
       rstest.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", seller);
       rstest.stubEnv(
@@ -356,6 +366,8 @@ describe("product detail page", () => {
           complete ? { variantIds: visible.map((v) => v.id).join(",") } : {},
         );
         expect(asked).toEqual([[...visible.map((v) => v.id), "extra"]]);
+        // The customer's prices never wait for the public cards: the document started their one read.
+        expect(cardReads).toBe(1);
         // A failed price takes away only its own card's amount: the product keeps its price and purchase.
         const card = container.querySelector('a[href*="/produkt/related"]')?.closest("article");
         expect(card).not.toBeNull();
