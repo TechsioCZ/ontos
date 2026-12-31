@@ -453,7 +453,7 @@ const sameIdentity = (left: SymmyBulkOwnerRequestIdentity, right: SymmyBulkOwner
   left.requestHash === right.requestHash;
 /** The one Core invocation a pinned bulk call may have. */
 const originalCallOf = (
-  { actionKey }: SymmyBulkCallRecovery,
+  { actionKey }: Pick<SymmyBulkCallRecovery, 'actionKey'>,
   { idempotencyKey }: SymmyOwnerCall,
   { authContextRef, executorPrincipalId, requestHash }: SymmyBulkOwnerRequestIdentity,
 ) => ({ actionKey, authContextRef, idempotencyKey, originalPrincipalId: executorPrincipalId, requestHash });
@@ -824,6 +824,7 @@ const beginEffect = Effect.fn('SymmyJobWorker.beginEffect')(function* begin(
   return { authority: { canExecuteNewEffects: true, stored }, recovering: false, status: 'claimed', version };
 });
 
+const finalAttempt = (context: OutboxWorkerHandlerContext) => context.attemptNumber >= symmyJobRetryPolicy.maxAttempts;
 const retriedLater = (context: OutboxWorkerHandlerContext, outcome: SymmyExecutionOutcome): boolean =>
   (outcome.status === 'indeterminate' || outcome.status === 'unavailable') &&
   context.attemptNumber < symmyJobRetryPolicy.maxAttempts;
@@ -994,11 +995,61 @@ const endMember = ({ attempt, saved }: CallMember, answered: Effect.Effect<Answe
   Effect.result(endAttempt(attempt, saved, answered)).pipe(
     Effect.map((result): EndedMember => ({ effectId: saved.effect.ref.effectId, result })),
   );
-/** What failed the call as a whole failed each of its effects, and leaves each as a failed single call would. */
-const failMembers = (members: readonly CallMember[], failure: SymmyJobWorkerError) =>
-  Effect.forEach(members, (member) => endMember(member, Effect.fail(failure)), {
-    concurrency: READY_EFFECT_CONCURRENCY,
-  });
+/**
+ * Whether Core holds the bulk call an effect is pinned to and has not rejected it. The owner then wrote the effect, or
+ * still may, whatever this delivery failed to learn of it.
+ */
+const isCallHeld = Effect.fn('SymmyJobWorker.isCallHeld')(function* isPinnedCallHeld(
+  { context, effect, job }: EffectAttempt,
+  actionKey: string,
+) {
+  const persistence = yield* SymmyJobExecutionPersistence;
+  return yield* inScope(
+    context,
+    Effect.fnUntraced(function* readHeldCall(scope) {
+      const store = persistence.storeFor(scope.routineInvoker, scope.tenantId);
+      const stored = Option.getOrUndefined(yield* store.readEffect(job.jobId, effect.ref.effectId));
+      const call = Option.getOrUndefined(stored?.ownerCall ?? Option.none());
+      if (stored === undefined || call === undefined) {
+        return false;
+      }
+      const { authContextRef, executorPrincipalId, requestHash } = ownerRequestOf(stored);
+      if (authContextRef === undefined || executorPrincipalId === undefined || requestHash === undefined) {
+        return false;
+      }
+      const identity = { authContextRef, executorPrincipalId, requestHash };
+      const original = yield* scope.readOriginalActionInvocation(originalCallOf({ actionKey }, call, identity));
+      return Option.exists(original, ({ status }) => status !== 'rejected');
+    }),
+  );
+});
+/**
+ * What failed the call as a whole failed each of its effects, and leaves each as a failed single call would. On the
+ * delivery's last attempt that settles an effect as unavailable, after which nobody looks at it again. One whose call
+ * Core holds is left open under its pin instead: the delivery ends dead, and the operator who releases it settles the
+ * effect from the owner's own reply.
+ */
+const failMembers = (members: readonly CallMember[], failure: SymmyJobWorkerError, actionKey: string) =>
+  Effect.forEach(
+    members,
+    Effect.fnUntraced(function* failMember(member) {
+      const { attempt, saved } = member;
+      // Core that cannot be asked proves nothing, so the effect is left open too.
+      const held = finalAttempt(attempt.context)
+        ? yield* Effect.result(isCallHeld(attempt, actionKey))
+        : Result.succeed(false);
+      if (Result.isSuccess(held) && !held.success) {
+        return yield* endMember(member, Effect.fail(failure));
+      }
+      yield* attempt.ledger.abandon;
+      const released = yield* Effect.result(releaseAttempt(attempt, 'indeterminate'));
+      return {
+        effectId: saved.effect.ref.effectId,
+        result: Result.fail(Result.isFailure(released) ? released.failure : failure),
+      } satisfies EndedMember;
+    }),
+    { concurrency: READY_EFFECT_CONCURRENCY },
+  );
 
 /** Claims every effect of a call in one transaction, always in the order of their ids. */
 const claimCall = Effect.fn('SymmyJobWorker.claimCall')(function* claimMembers(
@@ -1220,7 +1271,6 @@ interface AnsweredMember extends CallMember {
 }
 /** The answer that failed only this effect: its owner rolled it back and says it may be sent again. */
 const rolledBack = () => symmyJobWorkerUnavailable({ retryable: true, status: 503 });
-const finalAttempt = (context: OutboxWorkerHandlerContext) => context.attemptNumber >= symmyJobRetryPolicy.maxAttempts;
 
 /** Stores one answer under the claim of its effect: its proof, its receipt and its outcome, or its way out of the call. */
 const recordAnswer = Effect.fn('SymmyJobWorker.recordAnswer')(function* recordMemberAnswer(
@@ -1287,7 +1337,7 @@ const storeAnswers = (
       Effect.matchEffect({
         onFailure: (failure) =>
           members.length === 1
-            ? failMembers(members, failure)
+            ? failMembers(members, failure, proof.actionKey)
             : Effect.forEach(members, (member) => storeAnswers([member], proof), { concurrency: 1 }).pipe(
                 Effect.map((alone) => alone.flat()),
               ),
@@ -1358,7 +1408,7 @@ const runCall = Effect.fn('SymmyJobWorker.runCall')(function* runHeldCall(
   const send = (opened: OpenedCall) =>
     sendCall(context, job, ready.bulk, opened).pipe(
       Effect.matchEffect({
-        onFailure: (failure) => failMembers(opened.members, failure),
+        onFailure: (failure) => failMembers(opened.members, failure, ready.bulk.actionKey),
         onSuccess: Effect.succeed,
       }),
     );
@@ -1366,7 +1416,7 @@ const runCall = Effect.fn('SymmyJobWorker.runCall')(function* runHeldCall(
     return yield* readPrincipal.pipe(
       Effect.andThen(reopenCall(ready.bulk, held, ready.call)),
       Effect.matchEffect({
-        onFailure: (failure) => failMembers(held, failure),
+        onFailure: (failure) => failMembers(held, failure, ready.bulk.actionKey),
         onSuccess: (reopened) => (reopened.status === 'rejected' ? denyMembers(held) : send(reopened.opened)),
       }),
     );
@@ -1374,7 +1424,7 @@ const runCall = Effect.fn('SymmyJobWorker.runCall')(function* runHeldCall(
   return yield* readPrincipal.pipe(
     Effect.flatMap((principal) => openCall(ready.bulk, held, principal)),
     Effect.matchEffect({
-      onFailure: (failure) => failMembers(held, failure),
+      onFailure: (failure) => failMembers(held, failure, ready.bulk.actionKey),
       onSuccess: ({ ended, opened }) =>
         Option.match(opened, {
           onNone: () => Effect.succeed(ended),

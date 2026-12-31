@@ -6,7 +6,7 @@ import { NodeCrypto } from '@effect/platform-node';
 import type { OutboxWorkerHandlerContext, ScopedRoutineInvoker } from '@app/core-runtime';
 import { trustResolvedSystemPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
-import { Layer, Clock, DateTime, Deferred, Duration, Effect, Fiber, Option, Ref, Result, Schema } from 'effect';
+import { Layer, Clock, DateTime, Deferred, Duration, Effect, Exit, Fiber, Option, Ref, Result, Schema } from 'effect';
 import type { Context } from 'effect';
 import { TestClock } from 'effect/testing';
 import { FetchHttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from 'effect/http';
@@ -3104,15 +3104,15 @@ describe('Symmy bulk owner calls', () => {
           yield* Fiber.join(delivery);
           states.push(fixture.job().effects.map(({ state }) => state));
         }
-        // Until the last attempt the job stays open; then each step ends unconfirmed, and never as one not written.
-        expect(states).toEqual(['indeterminate', 'indeterminate', 'settled'].map((state) => [state, state, state]));
+        // The last attempt leaves them open too: its delivery ends dead, and an operator settles them from the reply.
+        expect(states.flat().every((state) => state === 'indeterminate')).toBe(true);
         // Every resend is the committed request itself, so the owner runs nothing again and no effect loses its call.
         expect(new Set(owner.calls.map(({ key }) => key)).size).toBe(1);
         expect(fixture.executed).toEqual([]);
         expect([...owner.ran.values()]).toEqual([1, 1, 1]);
         const [sent] = owner.calls;
         for (const { outcome, ownerCall } of fixture.job().effects) {
-          expect(Option.getOrUndefined(outcome)?.status).toBe('unavailable');
+          expect(outcome).toEqual(Option.none());
           expect(Option.getOrUndefined(ownerCall ?? Option.none())?.idempotencyKey).toBe(sent?.key);
         }
       }),
@@ -3139,6 +3139,30 @@ describe('Symmy bulk owner calls', () => {
       expect([0, 1].map((index) => statusOf(lost, index))).toEqual(['unavailable', 'unavailable']);
       expect(silent.writes.size).toBe(0);
     }),
+  );
+
+  it.effect(
+    'still learns on the last attempt what a call it sent there committed, and fails the delivery if it cannot',
+    () =>
+      Effect.gen(function* committedOnLastAttempt() {
+        for (const { ends, lostAs } of [
+          { ends: 'settled', lostAs: ownerUnreachable },
+          { ends: 'indeterminate', lostAs: undecidable },
+        ]) {
+          const fixture = harness();
+          fixture.replaceJob(customersJob(group(2)));
+          const owner = bulkOwner(fixture);
+          owner.lostAs(lostAs);
+          owner.deliver('reply_lost');
+          const delivery = yield* Effect.forkChild(Effect.exit((yield* owner.worker).execute({ jobId }, lastContext)));
+          yield* TestClock.adjust('1 minute');
+          const exit = yield* Fiber.join(delivery);
+          expect(Exit.isSuccess(exit)).toBe(ends === 'settled');
+          expect(fixture.job().effects.map(({ state }) => state)).toEqual([ends, ends]);
+          expect(allAccepted(fixture)).toBe(ends === 'settled');
+          expect(owner.writes.size).toBe(2);
+        }
+      }),
   );
 
   it.effect('finishes a job an earlier release left half sent: the call it made alone is recovered alone', () =>
