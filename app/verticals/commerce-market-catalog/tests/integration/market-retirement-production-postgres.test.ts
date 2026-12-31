@@ -14,9 +14,12 @@ const committedActionRequired = 'Expected a committed Action result, not a propo
 // Genuine issuer, registered owner clients and real Core/Market/CCC persistence replace the old
 // scripted gateway and direct-runtime fixture, which bypassed required retirement preparation.
 it.layer(marketRevisionNativeServices, { excludeTestServices: true })((suite) =>
-  suite.effect('joins real CCC reservation and settlement audits to original-actor retirement persistence', () =>
+  suite.effect('retires and removes the association when deployed Cart and Order lack tenant installs', () =>
     Effect.gen(function* verifyPublishedReservationSettlement() {
       const owner = yield* makeMarketRevisionNativeFixture();
+      expect(owner.snapshot.composition.modules.map(({ moduleId }) => moduleId)).toEqual(
+        expect.arrayContaining(['commerce.cart', 'commerce.order']),
+      );
       expect(owner.relaySourcePrincipalId).not.toBe(owner.principal.principalId);
       const admit = Effect.fn('MarketRetirementAudit.admit')(function* admit(requestCorrelation: string) {
         const admitted = yield* owner.issue({
@@ -273,6 +276,48 @@ it.layer(marketRevisionNativeServices, { excludeTestServices: true })((suite) =>
       const after = yield* owner.evidence();
       expect(after.outboxCount).toBe(before.outboxCount);
       expect(after.admissions).not.toContainEqual({ status: 'COMMITTED' });
+    }).pipe(Effect.scoped),
+  ),
+);
+
+it.layer(marketRevisionNativeServices, { excludeTestServices: true })((suite) =>
+  suite.effect('never clears an unavailable Cart, including after suspension', () =>
+    Effect.gen(function* retainedCart() {
+      const owner = yield* makeMarketRevisionNativeFixture();
+      const created = yield* owner.createR1();
+      const before = yield* owner.evidence();
+      for (const state of ['active', 'suspended'] as const) {
+        yield* owner.setCartState(state);
+        const requestCorrelation = `retirement-cart-${state}`;
+        const admitted = yield* owner.issue({
+          audience: 'commerce-market-catalog',
+          compositionRevision: owner.compositionRevision,
+          legalEntityId: owner.legalEntityId,
+          requestCorrelation,
+        });
+        const refused = yield* executeRetireMarketWithAuthorization(
+          {
+            effectiveAt: owner.now,
+            expectedCurrentDefinitionRevisionRef: created.definitionRevisionRef,
+            expectedRevision: created.revision,
+            marketRef: owner.marketRef,
+            reason: 'Cart obligations remain unknown',
+          },
+          Redacted.value(admitted.credential),
+          requestCorrelation,
+          {
+            baseUrl: admitted.baseUrl,
+            compositionRevision: owner.compositionRevision,
+            idempotencyKey: requestCorrelation,
+          },
+        ).pipe(Effect.result);
+        expect(refused).toMatchObject({
+          failure: { code: 'market_retirement_impact_assessment_unavailable', status: 503 },
+        });
+        const after = yield* owner.evidence();
+        expect(after.admissions).toEqual([]);
+        expect(after.outboxCount).toBe(before.outboxCount);
+      }
     }).pipe(Effect.scoped),
   ),
 );
