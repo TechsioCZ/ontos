@@ -5,7 +5,9 @@ import { transportIdentifier } from '../../actions/string-schemas.ts';
 import {
   isVerifiedGatewayPrincipalContext,
   readVerifiedGatewayCompositionRevision,
+  SpentGatewayPrincipalContextSchema,
 } from '../../auth/system-principal-context-provenance.ts';
+import type { SpentGatewayPrincipalContext } from '../../auth/system-principal-context-provenance.ts';
 import type { ActionHttpRequestHeaders } from '../../http/http-instrumentation-seam.ts';
 import { ActiveApplicationCompositionService } from '../../modules/active-application-composition.ts';
 import { OntosDeploymentIdentitySchema } from '../../modules/manifest.ts';
@@ -86,14 +88,15 @@ const approvalFailure = (failure: ApprovalsError): OwnerActionApprovalError =>
     Match.exhaustive,
   );
 
-const trustedRequest = (principal: TrustedPrincipalContext, request: OwnerActionApprovalRequest) =>
-  isVerifiedGatewayPrincipalContext(principal) &&
+/** An approval is no read: an assertion accepted more than once, which only reads may present, never approves one. */
+const isSpentPrincipal = Schema.is(SpentGatewayPrincipalContextSchema);
+const trustedRequest = (principal: SpentGatewayPrincipalContext, request: OwnerActionApprovalRequest) =>
   readVerifiedGatewayCompositionRevision(principal) === request.compositionRevision &&
   principal.authMethod !== 'system';
 
 const originalScope = (
   scope: OperationalScope,
-  principal: TrustedPrincipalContext,
+  principal: SpentGatewayPrincipalContext,
   request: OwnerActionApprovalRequest,
 ) =>
   isVerifiedGatewayPrincipalContext(scope) &&
@@ -140,7 +143,7 @@ export const makeOwnerActionApprovalsLive = (
           input.requestHeaders['x-correlation-id'],
         ).pipe(Effect.mapError(refused));
         const { principal } = input;
-        if (!trustedRequest(principal, request)) {
+        if (!isSpentPrincipal(principal) || !trustedRequest(principal, request)) {
           return yield* authentication();
         }
         if (

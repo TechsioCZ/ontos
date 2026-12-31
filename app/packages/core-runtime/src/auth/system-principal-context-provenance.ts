@@ -332,10 +332,13 @@ interface RedeemedGatewayProvenance {
 /**
  * The time of one presentation of an assertion a receiver accepts more than once. Nothing redeems such an assertion, so
  * no ledger statement judges its time; Core has it judged at the database's own instant before the read it admits runs,
- * once per presentation. The verifier writes the rule, Core only states the instant.
+ * once per presentation. The verifier writes the rule, Core only states the instant. Until then the context is nobody's
+ * authority: no operational scope resolves from it, so an operation that has no read to judge it for cannot run on it.
  */
 export interface GatewayReadLease {
   readonly admit: (databaseNow: DateTime.Utc) => Effect.Effect<void, GatewayAssertionRedemptionError>;
+  /** Whether this presentation was judged and accepted. */
+  readonly admitted: Effect.Effect<boolean>;
 }
 
 /**
@@ -817,6 +820,17 @@ export const VerifiedGatewayPrincipalContextSchema = Schema.declareConstructor<T
       ? Effect.succeed(input)
       : Effect.fail(new SchemaIssue.InvalidType(ast, input, options)),
 );
+
+/**
+ * A verified context whose assertion the ledger spent, so its time was judged and nobody presents it again. A context
+ * an assertion accepted more than once admitted is never one, judged or not. What is no read takes this type.
+ */
+export const SpentGatewayPrincipalContextSchema = VerifiedGatewayPrincipalContextSchema.check(
+  Schema.makeFilter((context) =>
+    readGatewayReadLease(context) === undefined ? undefined : 'Only a read may present an assertion nothing redeemed',
+  ),
+).pipe(Schema.brand('SpentGatewayPrincipalContext'));
+export type SpentGatewayPrincipalContext = typeof SpentGatewayPrincipalContextSchema.Type;
 
 export const trustSupportRecoveryPrincipalContext = <
   Context extends TrustedPrincipalContext,

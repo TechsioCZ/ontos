@@ -879,6 +879,7 @@ const makeReadLease = Effect.fnUntraced(function* makeReadLease(
         ),
         (step) => judging.withPermit(step),
       ),
+    admitted: Ref.get(admitted),
   };
 });
 

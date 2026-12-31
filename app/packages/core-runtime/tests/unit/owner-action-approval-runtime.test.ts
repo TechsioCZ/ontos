@@ -17,7 +17,13 @@ import { AccessDecisionLog } from '../../src/access/enforcement/decision-log.ts'
 import { LegalEntityCandidates } from '../../src/access/enforcement/legal-entities.ts';
 import { AccessDecisionLive } from '../../src/access/enforcement/service.ts';
 import { AccessScopeIdSchema, CommandDigestSchema, ModuleKeySchema, ProposalIdSchema } from '../../src/access/ids.ts';
-import { trustVerifiedGatewayPrincipalContext } from '../../src/auth/system-principal-context-provenance.ts';
+import { GatewayAssertionReplayError } from '../../src/auth/gateway-assertion-redemption.ts';
+import {
+  trustRepeatableReadPrincipalContext,
+  trustStorefrontSearchReadPrincipalContext,
+  trustVerifiedGatewayPrincipalContext,
+} from '../../src/auth/system-principal-context-provenance.ts';
+import type { GatewayReadLease } from '../../src/auth/system-principal-context-provenance.ts';
 import { CoreDatabase } from '../../src/db/client.ts';
 import { DatabaseIdentityEnrollmentContext } from '../../src/db/database-identities.ts';
 import { ActiveApplicationCompositionService } from '../../src/modules/active-application-composition.ts';
@@ -130,4 +136,35 @@ it.effect(
       expect(statements()).toBe(0);
       expect(scopeResolutions()).toBe(0);
     }),
+);
+
+it.effect('inspection and approval refuse an assertion only a read may present, ended or still usable', () =>
+  Effect.gen(function* readAssertionRefusals() {
+    const { approvals, request, scopeResolutions, statements } = yield* build;
+    const delegated = trustVerifiedGatewayPrincipalContext(principal, request.compositionRevision, undefined, {
+      appId: 'demo-caller',
+      buildMarker: 'demo-caller@1',
+      principalId: '10000000-0000-4000-8000-000000000002',
+    });
+    const ended: GatewayReadLease = {
+      admit: () => Effect.fail(new GatewayAssertionReplayError({ reason: 'The assertion has ended' })),
+      admitted: Effect.succeed(false),
+    };
+    const usable: GatewayReadLease = { admit: () => Effect.void, admitted: Effect.succeed(true) };
+    for (const candidate of [
+      trustRepeatableReadPrincipalContext(delegated, ended),
+      trustRepeatableReadPrincipalContext(delegated, usable),
+      trustStorefrontSearchReadPrincipalContext(delegated, { expiresAtEpochSeconds: 1, jti: 'ended' }, ended),
+    ]) {
+      const input = {
+        principal: candidate,
+        request,
+        requestHeaders: { 'x-correlation-id': 'public-owner-runtime' },
+      };
+      expect((yield* Effect.flip(approvals.inspect(input))).code).toBe('authentication_required');
+      expect((yield* Effect.flip(approvals.approve(input))).code).toBe('authentication_required');
+    }
+    expect(statements()).toBe(0);
+    expect(scopeResolutions()).toBe(0);
+  }),
 );

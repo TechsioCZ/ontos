@@ -16,6 +16,7 @@ import {
   isTrustedSupportRecoveryPrincipalContext,
   isTrustedSystemPrincipalContext,
   preserveSystemPrincipalContextTrust,
+  readGatewayReadLease,
   readVerifiedGatewayScopeAssertion,
   readVerifiedGatewayWorkload,
   readVerifiedGatewayRouteScope,
@@ -551,6 +552,18 @@ const validateLegalEntity = Effect.fn('OperationalScopeResolver.validateLegalEnt
   },
 );
 
+/** Only the read runtime judges the time of an assertion nothing redeemed; before that, nobody acts on its context. */
+const requireJudgedAssertion = Effect.fnUntraced(function* requireJudgedAssertion(principal: TrustedPrincipalContext) {
+  const lease = readGatewayReadLease(principal);
+  if (lease !== undefined && !(yield* lease.admitted)) {
+    return yield* new OperationAuthenticationRequired({
+      code: 'operation_authentication_required',
+      reason: 'The time of the read assertion was not judged',
+    });
+  }
+  return yield* Effect.void;
+});
+
 export const makeOperationalScopeResolver = Effect.fnUntraced(function* makeOperationalScopeResolver(
   repository: Pick<OperationalScopeRepository, 'load'>,
   access: OperationalScopeAccess,
@@ -652,6 +665,7 @@ export const makeOperationalScopeResolver = Effect.fnUntraced(function* makeOper
   const resolveOperationalScope = Effect.fn('OperationalScopeResolver.resolve')(function* resolveOperationalScopeEffect(
     input: ResolveOperationalScopeInput,
   ) {
+    yield* requireJudgedAssertion(input.principal);
     const workload = readVerifiedGatewayWorkload(input.principal);
     const readRoute = readVerifiedGatewayRouteScope(input.principal);
     const registeredCompany =

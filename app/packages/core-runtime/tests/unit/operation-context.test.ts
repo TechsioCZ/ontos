@@ -15,6 +15,7 @@ import {
   VerifiedGatewayPrincipalContextSchema,
   isTrustedSystemPrincipalContext,
   readVerifiedGatewayCompositionRevision,
+  trustRepeatableReadPrincipalContext,
   trustVerifiedGatewayPrincipalContext,
 } from '../../src/auth/system-principal-context-provenance.ts';
 import { systemPrincipalContextResolverFromRepository } from '../../src/auth/system-principal-context.ts';
@@ -99,6 +100,38 @@ it.layer(NodeCrypto.layer)('operation context', (suite) => {
         expect(Schema.is(OperationContextDenied)(denied)).toBe(true);
         expect(Schema.is(OperationContextUnavailable)(unavailable)).toBe(true);
       }),
+  );
+
+  suite.effect('resolves no scope from a read assertion until the read runtime had its time judged', () =>
+    Effect.gen(function* unjudgedReadAssertion() {
+      let loads = 0;
+      let judged = false;
+      const load = () =>
+        Effect.sync(() => {
+          loads += 1;
+          return active;
+        });
+      const resolver = yield* makeOperationalScopeResolver({ load }, access('allowed'));
+      const leased = trustRepeatableReadPrincipalContext(
+        trustVerifiedGatewayPrincipalContext(principal, 'a'.repeat(64), undefined, {
+          appId: 'pricing',
+          buildMarker: 'pricing@1',
+          principalId: '10000000-0000-4000-8000-000000000002',
+        }),
+        {
+          admit: () =>
+            Effect.sync(() => {
+              judged = true;
+            }),
+          admitted: Effect.sync(() => judged),
+        },
+      );
+      const resolve = resolver.resolve({ correlationId: 'c-1', legalEntityScope: 'required', principal: leased });
+      expect(Schema.is(OperationAuthenticationRequired)(yield* Effect.flip(resolve))).toBe(true);
+      expect(loads).toBe(0);
+      judged = true;
+      expect((yield* resolve).principalId).toBe(principal.principalId);
+    }),
   );
 
   suite.effect('rejects stale tenant, principal, revoked auth binding, and cross-tenant entity records', () =>

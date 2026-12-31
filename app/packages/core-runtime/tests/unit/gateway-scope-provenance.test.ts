@@ -31,6 +31,7 @@ import {
   trustSupportRecoveryPrincipalContext,
   trustVerifiedGatewayPrincipalContext,
   VerifiedGatewayPrincipalContextSchema,
+  SpentGatewayPrincipalContextSchema,
 } from '../../src/auth/system-principal-context-provenance.ts';
 import type { GatewayReadLease } from '../../src/auth/system-principal-context-provenance.ts';
 import type { TrustedPrincipalContext } from '../../src/actions/principal-context.ts';
@@ -60,14 +61,16 @@ it.effect('never executes an Action for a repeatable read, however its context i
       buildMarker: 'pricing@1',
       principalId: '10000000-0000-4000-8000-000000000002',
     });
-    const lease: GatewayReadLease = { admit: () => Effect.void };
+    const lease: GatewayReadLease = { admit: () => Effect.void, admitted: Effect.succeed(true) };
     const repeatable = trustRepeatableReadPrincipalContext(delegated, lease);
     expect(readGatewayReadLease(delegated)).toBeUndefined();
+    expect(Schema.is(SpentGatewayPrincipalContextSchema)(delegated)).toBe(true);
     expect(Result.isSuccess(yield* Effect.result(validatePrincipal(delegated)))).toBe(true);
     for (const principal of [repeatable, preserveSystemPrincipalContextTrust(repeatable, { ...context })]) {
       expect(isRepeatableReadPrincipalContext(principal)).toBe(true);
       // Nothing redeemed the assertion, so its time is still judged wherever its context is carried.
       expect(readGatewayReadLease(principal)).toBe(lease);
+      expect(Schema.is(SpentGatewayPrincipalContextSchema)(principal)).toBe(false);
       expect(Result.isFailure(yield* Effect.result(validatePrincipal(principal)))).toBe(true);
     }
     expect(() =>

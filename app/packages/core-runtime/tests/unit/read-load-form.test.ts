@@ -237,8 +237,9 @@ it.layer(NodeCrypto.layer)('the { load } form through the read runtime', (suite)
         scope: loadFormScope,
       });
       const judged: string[] = [];
-      const present = (usable: boolean) =>
-        harness.runtime.runRead({
+      const present = (usable: boolean) => {
+        let admitted = false;
+        return harness.runtime.runRead({
           input: { name: 'lease' },
           principal: trustRepeatableReadPrincipalContext(verified, {
             admit: Effect.fnUntraced(function* judge(databaseNow: DateTime.Utc) {
@@ -246,12 +247,15 @@ it.layer(NodeCrypto.layer)('the { load } form through the read runtime', (suite)
               if (!usable) {
                 return yield* new GatewayAssertionReplayError({ reason: 'The assertion has ended' });
               }
+              admitted = true;
               return yield* Effect.void;
             }),
+            admitted: Effect.sync(() => admitted),
           }),
           registration,
           transport: { correlationId: loadFormScope.correlationId },
         });
+      };
       for (const applicationAhead of [-300_000, -20, 20, 300_000]) {
         yield* stored.pipe(DateTime.add({ milliseconds: applicationAhead }), DateTime.toEpochMillis, TestClock.setTime);
         // The owner judges what others stated from the instant the admission already carried.

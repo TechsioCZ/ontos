@@ -1680,7 +1680,10 @@ it.effect('accepts a storefront search read again within its life without redeem
       expect(yield* admitAt(first, 1_700_000_001)).toBe(true);
       expect(yield* admitAt(again, 1_700_000_004.999)).toBe(true);
       // Every other assertion is accepted within the clock skew after it expires; a storefront search read is not.
-      expect(yield* admitAt(yield* present, 1_700_000_005)).toBe(false);
+      const ended = yield* present;
+      expect(yield* admitAt(ended, 1_700_000_005)).toBe(false);
+      expect(yield* readGatewayReadLease(ended)?.admitted ?? Effect.succeed(true)).toBe(false);
+      expect(yield* readGatewayReadLease(first)?.admitted ?? Effect.succeed(false)).toBe(true);
       // One stated to be issued ahead of the database is refused.
       expect(yield* admitAt(yield* present, 1_699_999_969)).toBe(false);
       expect(redemptions.count()).toBe(0);
