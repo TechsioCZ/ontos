@@ -898,7 +898,8 @@ it.layer(nativeServices, { excludeTestServices: true })('bulk import queue', (su
         const next = yield* start(IMPORT, 'next');
         yield* awaitWaiting(1);
         // Each of them takes the Tenant row and commits while the import still prepares.
-        for (const write of [yield* start(ORDER, 'order'), yield* start(PAYMENT, 'payment', callers.notification)]) {
+        for (const begin of [start(ORDER, 'order'), start(PAYMENT, 'payment', callers.notification)]) {
+          const write = yield* begin;
           yield* write.reached;
           yield* write.release;
           expect(Exit.isSuccess(yield* write.done)).toBe(true);
@@ -921,9 +922,9 @@ it.layer(nativeServices, { excludeTestServices: true })('bulk import queue', (su
         yield* fixture;
       const preparing = yield* Deferred.make<null>();
       const queued = yield* Deferred.make<null>();
-      // Another write commits between every preparation and the row.
-      const beforeRow = Deferred.succeed(preparing, null).pipe(
-        Effect.andThen(Deferred.await(queued)),
+      const renamed = yield* Deferred.make<unknown>();
+      // Another write commits between the preparation and the row, on a fiber of its own as every other request is.
+      yield* Deferred.await(queued).pipe(
         Effect.andThen(
           Effect.suspend(() =>
             observer
@@ -933,8 +934,10 @@ it.layer(nativeServices, { excludeTestServices: true })('bulk import queue', (su
           ),
         ),
         Effect.orDie,
-        Effect.asVoid,
+        Deferred.into(renamed),
+        Effect.forkScoped,
       );
+      const beforeRow = Deferred.succeed(preparing, null).pipe(Effect.andThen(Deferred.await(renamed)), Effect.asVoid);
       const moving = yield* start(IMPORT, 'moving', callers.own, { beforeRow, process: 0 });
       yield* Deferred.await(preparing);
       const others = yield* Effect.forEach(
@@ -1036,12 +1039,21 @@ it.layer(nativeServices, { excludeTestServices: true })('bulk import queue', (su
       });
       expect(failsWith(yield* unbound.done, 'ActionPermissionDenied')).toBe(true);
       workloads[machinePrincipalId] = granted;
+      const preparing = yield* Deferred.make<null>();
+      const switchedOff = yield* Deferred.make<unknown>();
+      yield* Deferred.await(preparing).pipe(
+        Effect.andThen(
+          observer
+            .update(tenantModuleStates)
+            .set({ state: 'suspended' })
+            .where(and(eq(tenantModuleStates.tenantId, tenantId), eq(tenantModuleStates.moduleKey, IMPORT.owner))),
+        ),
+        Effect.orDie,
+        Deferred.into(switchedOff),
+        Effect.forkScoped,
+      );
       const suspended = yield* start(IMPORT, 'suspended', callers.own, {
-        beforeRow: observer
-          .update(tenantModuleStates)
-          .set({ state: 'suspended' })
-          .where(and(eq(tenantModuleStates.tenantId, tenantId), eq(tenantModuleStates.moduleKey, IMPORT.owner)))
-          .pipe(Effect.orDie, Effect.asVoid),
+        beforeRow: Deferred.succeed(preparing, null).pipe(Effect.andThen(Deferred.await(switchedOff)), Effect.asVoid),
       });
       expect(failsWith(yield* suspended.done, 'ModuleStateDeniedError')).toBe(true);
       expect(started).toEqual([]);

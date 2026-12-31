@@ -35,12 +35,11 @@ interface PausedServices {
  */
 export const startPausedImport = Effect.fn('PausedImport.start')(function* startPausedImport(input: {
   readonly executor: CoreDatabaseExecutor;
-  readonly legalEntityId: string;
   readonly pausedAt: 'preparation' | 'tenant row';
   readonly principalId: string;
   readonly tenantId: string;
 }) {
-  const { executor, legalEntityId, pausedAt, principalId, tenantId } = input;
+  const { executor, pausedAt, principalId, tenantId } = input;
   const crypto = yield* SecureRandom.SecureRandom;
   const reached = yield* Deferred.make<number>();
   const release = yield* Deferred.make<null>();
@@ -106,7 +105,6 @@ export const startPausedImport = Effect.fn('PausedImport.start')(function* start
         yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
           authContextRef: `job:paused-import:run:${importId}`,
           authMethod: 'system',
-          legalEntityId,
           principalId,
           tenantId,
         }),

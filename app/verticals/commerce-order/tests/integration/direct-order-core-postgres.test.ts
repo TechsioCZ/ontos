@@ -529,10 +529,10 @@ it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: tru
         'card',
         'stored',
       );
-      const { legalEntityId, tenantId } = commit.binding;
+      const { tenantId } = commit.binding;
       const { principalId } = principal;
       const importAt = (pausedAt: 'preparation' | 'tenant row') =>
-        startPausedImport({ executor, legalEntityId, pausedAt, principalId, tenantId });
+        startPausedImport({ executor, pausedAt, principalId, tenantId });
       yield* provision;
 
       const preparing = yield* importAt('preparation');

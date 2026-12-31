@@ -46,6 +46,7 @@ const cleanup = Effect.fn('DefinePriceTenantLockPostgres.cleanup')(function* cle
   yield* deletePriceSourceRows(admin, tenantId);
   for (const table of [
     'external_price_source_policies',
+    'currency_support_proof_receipts',
     'currency_support_schedule_heads',
     'currency_support_schedule_entries',
     'currency_support_schedule_revisions',
