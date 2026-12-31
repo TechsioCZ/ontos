@@ -845,6 +845,8 @@ interface OwnedProduct {
   price: string;
   /** The record id of a source value too long for one: its digest. */
   recordId?: string;
+  /** Which statement of its figures the owners hold, each a minute after the one before: the first, unless it says so. */
+  revision?: number;
   /** A second Variant of the product, whose price Pricing has scheduled to change then. */
   secondVariantChangesAt?: NonNullable<CatalogPageBaseState['nextChangeAt']>;
   sku: string;
@@ -855,6 +857,9 @@ interface OwnedProduct {
   /** How many Variants the product has: one, unless it says so. */
   variantCount?: number;
 }
+/** When the owners stated the figures of a product. */
+const figuresAt = (product: OwnedProduct | undefined) =>
+  DateTime.formatIso(DateTime.add(DateTime.makeUnsafe(at), { minutes: (product?.revision ?? 1) - 1 }));
 const uuidOf = (kind: number, index: number) =>
   `${String(kind).repeat(8)}-0000-4000-8000-${String(index).padStart(12, '0')}`;
 const ownedProducts = (count: number): OwnedProduct[] =>
@@ -1385,7 +1390,7 @@ const ownersOf = (
           effectiveFrom: at,
           monetaryAmount: { amount, currencyCode: 'CZK' },
           monetaryBoundary: 'PRE_TAX',
-          revision: 1,
+          revision: at0(item.catalogSelection.variantRef.resourceId)?.revision ?? 1,
           revisionId: uuidOf(7, 2),
         },
         quantityTiers: { _tag: 'QUANTITY_TIERS_CURRENT', tiers: [] },
@@ -1396,12 +1401,13 @@ const ownersOf = (
     backend: { backendId: 'copy-backend', kind: 'external_business_system' },
     customerConfigurationId: input.customerConfigurationId,
     items: (hooks.stocks() ? input.variantRefs : []).map((variantRef) => {
-      const quantity = { amount: at0(variantRef.resourceId)?.stock, unitRef };
+      const product = at0(variantRef.resourceId);
+      const quantity = { amount: product?.stock, unitRef };
       return {
         outcome: 'ON_HAND',
         positions: [
           {
-            onHand: { _tag: 'OWNER_RECORDED', observedAt: at, quantity },
+            onHand: { _tag: 'OWNER_RECORDED', observedAt: figuresAt(product), quantity },
             positionRef: inventoryRef('stock-position', 1),
             stockLocation: { displayName: 'Main', ref: inventoryRef('stock-location', 1) },
           },
@@ -1478,7 +1484,7 @@ const ownersOf = (
       return {
         items: variantIds.flatMap((id) => {
           const salesTerms = at0(id)?.terms;
-          return salesTerms === undefined ? [] : [{ salesTerms, statedAt: at, variantId: id }];
+          return salesTerms === undefined ? [] : [{ salesTerms, statedAt: figuresAt(at0(id)), variantId: id }];
         }),
       };
     }
@@ -3625,4 +3631,80 @@ it.effect('never writes one shop product twice in a group: a continued record go
     ]);
     expect(codesOf(owners.writes)).toEqual(codesOf(products));
   }),
+);
+
+const tiersOf = (prices: readonly number[]) => ({
+  priceTiers: prices.map((priceNetMinor, tier) => ({ minimumQuantity: String([10, 100, 500][tier]), priceNetMinor })),
+});
+
+it.effect(
+  'brings newer figures after the reply of a partly saved group is lost, and keeps them when that group arrives again late',
+  () => {
+    const products = ownedProducts(ALONE + 4);
+    for (const [index, product] of products.entries()) {
+      const [base = 0, ...tiers] = pricesOf(index);
+      Object.assign(product, { price: (base / 100).toFixed(2), stock: '7', terms: tiersOf(tiers) });
+    }
+    const owners = ownersOf(products);
+    const shop = nativeShop();
+    let lost = true;
+    const savedUnheard: WrittenProduct[] = [];
+    owners.hooks.saved = (command) => {
+      shop.save(command);
+      if (lost && (owners.sentTogether.at(-1)?.length ?? 0) > 1) {
+        savedUnheard.push(command);
+      }
+    };
+    owners.hooks.failsInGroup = (code) => (lost && code === 'P-0018' ? 'Nothing of it was saved' : null);
+    owners.hooks.replies = (answer) => (lost && answer.sourceUpserts !== undefined ? null : answer);
+    const held = () => {
+      const { movements, products: rows } = shop.state();
+      return rows.map(({ currentPriceMinor, id, priceTiers = [], sku }) => {
+        let stock = 0;
+        for (const movement of movements) {
+          stock += movement.productId === id ? movement.delta : 0;
+        }
+        const tiers = priceTiers.map(({ priceExcludingVatMinor }) => priceExcludingVatMinor);
+        return { prices: [currentPriceMinor, ...tiers], sku, stock };
+      });
+    };
+    return shellProcess(owners, () =>
+      Effect.gen(function* newerAfterLostReply() {
+        makeDue(owners, products);
+        yield* copySymmyProductsOnCommit(owners.admission);
+        yield* seconds(2);
+        yield* shop.settled;
+        expect(owners.sentTogether.at(-1)).toEqual(codesOf(products.slice(ALONE)));
+        expect(savedUnheard.map(({ erpCode }) => erpCode)).toEqual(['P-0015', 'P-0016', 'P-0017']);
+        expect(owners.ledger.counts()).toEqual({ differing: 0, due: 0, failed: 4 });
+
+        lost = false;
+        Object.assign(products[ALONE] ?? {}, { price: '55.55', revision: 2 });
+        Object.assign(products[ALONE + 1] ?? {}, { revision: 2, stock: '3' });
+        Object.assign(products[ALONE + 2] ?? {}, { revision: 2, terms: tiersOf([6000, 5000, 4000]) });
+        yield* minutes(1);
+        yield* shop.settled;
+        const newer = new Map([
+          ['P-0015', { prices: [5555, ...pricesOf(ALONE).slice(1)], stock: 7 }],
+          ['P-0016', { prices: pricesOf(ALONE + 1), stock: 3 }],
+          ['P-0017', { prices: [...pricesOf(ALONE + 2).slice(0, 1), 6000, 5000, 4000], stock: 7 }],
+        ]);
+        const current = products.map(({ code, sku }, index) => ({
+          sku,
+          ...(newer.get(code) ?? { prices: pricesOf(index), stock: 7 }),
+        }));
+        expect(held()).toEqual(current);
+        expect(owners.sentTogether.slice(ALONE + 1).every(({ length }) => length === 1)).toBe(true);
+        expect(owners.ledger.counts()).toEqual(NOTHING_LEFT);
+
+        // The shop applies the unheard write once more, after everything newer than it.
+        for (const command of savedUnheard) {
+          shop.save(command);
+        }
+        yield* shop.settled;
+        expect(held()).toEqual(current);
+      }),
+    );
+  },
+  LONG_TEST_MS,
 );
