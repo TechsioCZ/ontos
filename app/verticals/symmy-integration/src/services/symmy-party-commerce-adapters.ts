@@ -158,7 +158,7 @@ import { symmyJobWorkerUnavailable } from './symmy-job-worker-error.ts';
 import { ownerRefused, SymmyOwnerAnswerSettles } from './symmy-owner-answer-settles.ts';
 import { readOriginalOwnerAttempt } from './symmy-owner-request-recovery.ts';
 import { symmyBulkAdapterOf } from './symmy-bulk-owner-adapter.ts';
-import { delegatedOwnerContext, OWN_APP_ID } from './symmy-delegated-owner-context.ts';
+import { delegatedOwnerContext } from './symmy-delegated-owner-context.ts';
 
 const DiagnosticFailureSchema = Schema.Struct({
   _tag: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[A-Za-z]\w{0,99}$/u))),
@@ -861,7 +861,7 @@ const freshRecoveryContext = Effect.fn('SymmyPartyCommerceAdapters.recoveryConte
   const context = yield* acquireDelegatedGatewayContext(
     {
       audience: moduleId === party ? 'party-registry' : 'commerce-customer-context',
-      callingAppId: OWN_APP_ID,
+      callingAppId: 'symmy-integration',
       legalEntityScope: input.legalEntityId === undefined ? 'tenant' : 'subject',
       requestCorrelation,
       subject: {

@@ -7,8 +7,6 @@ import { symmyOwnerOperationRequirementKey } from '../../shared/domain/symmy-own
 import type { SymmyEffectAdapterInput } from './symmy-effect-adapters.service.ts';
 import { symmyJobWorkerDelegationFailure, symmyJobWorkerUnavailable } from './symmy-job-worker-error.ts';
 
-/** Delegated calls present this module's own credential. */
-export const OWN_APP_ID = 'symmy-integration';
 const commerce = 'commerce.customer-context';
 const party = 'party.registry';
 const pricing = 'commerce.pricing';
@@ -68,7 +66,8 @@ export const delegatedOwnerContext = Effect.fn('SymmyOwnerCalls.delegatedContext
   const granted = yield* acquireDelegatedGatewayContext(
     {
       audience: ownerAudience(operation.moduleId),
-      callingAppId: OWN_APP_ID,
+      // Delegated calls present this module's own credential.
+      callingAppId: 'symmy-integration',
       legalEntityScope: legalEntityId === undefined ? 'tenant' : 'subject',
       requestCorrelation,
       subject,
