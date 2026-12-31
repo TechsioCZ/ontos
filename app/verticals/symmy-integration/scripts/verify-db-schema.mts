@@ -183,7 +183,11 @@ const verifyRouteEnrollmentRecords = Effect.fn('SymmySchema.verifyRouteEnrollmen
 
 /** Check the company page order and the partial index used to find unsettled effects. */
 const verifyJobIndexes = Effect.fn('SymmySchema.verifyJobIndexes')(function* verifyIndex(client: PgClient.PgClient) {
-  const [index] = yield* client<{ readonly page_index: boolean; readonly unsettled_index: boolean }>`
+  const [index] = yield* client<{
+    readonly page_index: boolean;
+    readonly recent_index: boolean;
+    readonly unsettled_index: boolean;
+  }>`
     select exists(select 1 from pg_catalog.pg_index i join pg_catalog.pg_class x on x.oid = i.indexrelid
       where i.indrelid = 'symmy_integration.job_effects'::regclass
         and x.relname = 'symmy_job_effects_unsettled_ix' and not i.indisunique and i.indisvalid
@@ -193,12 +197,22 @@ const verifyJobIndexes = Effect.fn('SymmySchema.verifyJobIndexes')(function* ver
           join pg_catalog.pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum)
           = array['tenant_id', 'job_id']) as unsettled_index,
       exists(select 1 from pg_catalog.pg_index i
+        where i.indrelid = 'symmy_integration.job_effects'::regclass
+          and i.indexrelid = to_regclass('symmy_integration.symmy_job_effects_recent_ix')
+          and i.indisvalid and not i.indisunique and i.indnkeyatts = 2
+          and pg_catalog.pg_get_expr(i.indpred, i.indrelid) = '(settled_at IS NOT NULL)'
+          and (select array_agg(pg_catalog.pg_get_indexdef(i.indexrelid, n, true) order by n)
+            from generate_series(1,2) n) = array['tenant_id','settled_at']) as recent_index,
+      exists(select 1 from pg_catalog.pg_index i
         where i.indrelid = 'symmy_integration.import_jobs'::regclass
           and i.indexrelid = to_regclass('symmy_integration.symmy_import_jobs_page_ix')
           and i.indisvalid and not i.indisunique and i.indpred is null and i.indnkeyatts = 4
           and (select array_agg(pg_catalog.pg_get_indexdef(i.indexrelid, n, true) order by n)
             from generate_series(1,4) n) = array['tenant_id','legal_entity_id','admitted_at','job_id']) as page_index
   `;
+  if (index?.recent_index !== true) {
+    yield* new SymmySchemaVerificationError({ reason: 'Symmy recent settlement index is absent or mismatched' });
+  }
   if (index?.page_index !== true) {
     yield* new SymmySchemaVerificationError({ reason: 'Symmy import page index is absent or mismatched' });
   }
@@ -298,6 +312,7 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'settle_fenced_membership_orders',
     'settle_symmy_job_effect',
     'settle_symmy_job_notification',
+    'stamp_effect_settlement',
     'symmy_job_effect_pin',
     'symmy_membership_ledger_namespace',
     'symmy_membership_lineage',
@@ -321,6 +336,7 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'restore_symmy_job_plan',
     'restrict_membership_pin_retirement',
     'settle_fenced_membership_orders',
+    'stamp_effect_settlement',
     'symmy_membership_ledger_namespace',
     'symmy_membership_lineage',
     'symmy_original_route_active',
@@ -334,6 +350,7 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'pin_symmy_fixture_plan',
     'restore_symmy_job_plan',
     'settle_fenced_membership_orders',
+    'stamp_effect_settlement',
     'symmy_job_effect_pin',
     'symmy_membership_ledger_namespace',
     'symmy_membership_lineage',
@@ -365,9 +382,17 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
   ];
 };
 
-const verifyDemoMembershipTrigger = Effect.fn('SymmySchema.verifyDemoMembershipTrigger')(function* verifyHook(
+const verifyIntegrationTriggers = Effect.fn('SymmySchema.verifyIntegrationTriggers')(function* verifyHook(
   client: PgClient.PgClient,
 ) {
+  const [stamp] = yield* client<{ readonly installed: boolean }>`
+    select exists(select from pg_catalog.pg_trigger t
+      where t.tgrelid = 'symmy_integration.job_effects'::regclass and t.tgtype = 19
+      and t.tgname = 'symmy_effect_settlement' and t.tgenabled = 'O'
+      and t.tgfoid = 'symmy_integration.stamp_effect_settlement()'::regprocedure) as installed`;
+  if (stamp?.installed !== true) {
+    yield* new SymmySchemaVerificationError({ reason: 'Symmy settlement trigger is missing' });
+  }
   const [hook] = yield* client<{ readonly demo_membership_trigger_safe: boolean }>`
     select exists(
       select 1
@@ -399,7 +424,7 @@ const verifyDemoMembershipTrigger = Effect.fn('SymmySchema.verifyDemoMembershipT
   }
 });
 
-export { verifyDemoMembershipTrigger };
+export { verifyIntegrationTriggers };
 
 const verification = Effect.gen(function* verifySymmySchema() {
   const client = yield* PgClient.PgClient;
@@ -489,7 +514,7 @@ const verification = Effect.gen(function* verifySymmySchema() {
         'Symmy migration journal, route gate, change token or record triggers, or runtime schema privileges mismatch',
     });
   }
-  yield* verifyDemoMembershipTrigger(client);
+  yield* verifyIntegrationTriggers(client);
   // The reservation, scoped dispatch pin and its non-removable authorities must all be enforced.
   const [ledgerTriggers] = yield* client<{ enabled: boolean }>`
     select (select count(*) from pg_catalog.pg_trigger t where t.tgenabled = 'O' and (

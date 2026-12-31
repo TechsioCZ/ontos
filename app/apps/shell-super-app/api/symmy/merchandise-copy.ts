@@ -1,3 +1,5 @@
+import type { SymmyCopyRecoveryRequest } from '@app/symmy-integration/api/symmy-copy-recovery';
+import { executeSymmyCopyRecoveryWithAuthorization } from '@app/symmy-integration/api/symmy-copy-recovery/client';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { CatalogSourceCorrelationSchema } from '@app/catalog/domain/catalog-source-correlation';
 import { normalizeSku } from '@app/catalog/domain/commercial-code';
@@ -30,7 +32,6 @@ import {
   Duration,
   Effect,
   Exit,
-  Fiber,
   Function as Fn,
   Latch,
   Layer,
@@ -926,7 +927,9 @@ interface Company {
 interface CopyProcessState {
   readonly companies: Map<string, Company>;
   following: boolean;
-  readonly full: { pending: SymmyIngressAdmission | null; running: boolean };
+  readonly full: { readonly eligibleAt: Map<string, number>; running: boolean };
+  readonly recovered: Set<string>;
+  startedAt?: number;
   /** `wake` is opened when a product is queued or a company's credentials are renewed. */
   readonly targeted: { running: boolean; readonly wake: Latch.Latch };
   /** When the newest targeted copy of each Catalog product began reading its figures (epoch ms). */
@@ -936,7 +939,8 @@ export const makeSymmyCopyProcess = (): Ref.Ref<CopyProcessState> =>
   Ref.makeUnsafe<CopyProcessState>({
     companies: new Map(),
     following: false,
-    full: { pending: null, running: false },
+    full: { eligibleAt: new Map(), running: false },
+    recovered: new Set(),
     targeted: { running: false, wake: Latch.makeUnsafe() },
     targetedFiguresAt: new Map(),
   });
@@ -1378,61 +1382,36 @@ export const renewSymmyCopyCredentials = (admission: SymmyIngressAdmission): Eff
     }
   }).pipe(Effect.onExit(logCopyExit('credentials not renewed')), Effect.forkDetach, Effect.asVoid);
 
-/**
- * Full sweeps: one at a time per process; triggers that arrive meanwhile coalesce into one more run with the newest
- * admission, a minute after the previous one ended (a sweep writes every product, one at a time: it is the safety net,
- * not the way an import arrives, and must not keep the owners busy while targeted copies run). The admission is a
- * self-contained capability (API key, the request's correlation headers and the services it needs are held by its
- * closures; every owner call re-verifies the key and mints a fresh assertion), so a run after the response still proves
- * its calls, until the key is revoked or another release takes over. Whatever ends a run (failure, defect,
- * interruption) is logged and frees the queue.
- */
-const COOL_DOWN = '60 seconds';
-const drain: Effect.Effect<void> = Effect.gen(function* drainFullCopies() {
-  const { full } = yield* copyProcessState;
-  const next = full.pending;
-  full.pending = null;
-  if (next === null) {
-    full.running = false;
-    return;
-  }
-  const fiber = yield* Effect.forkChild(copySymmyProductsToMerchandise(next));
-  const result = yield* Fiber.await(fiber);
-  yield* Exit.match(result, {
-    onFailure: (cause) => Console.error(`${LOG} copy failed: ${describe(cause)}`),
-    // A sweep that got through holds credentials that work.
-    onSuccess: () => renewSymmyCopyCredentials(next),
-  });
-  yield* Effect.sleep(COOL_DOWN);
-  yield* drain;
-}).pipe(
-  Effect.onExit((exit) =>
-    Exit.isFailure(exit)
-      ? Effect.gen(function* releaseFullQueue() {
-          const { full } = yield* copyProcessState;
+// A busy sender can read continuously during rollout. The first read only starts the quiet period;
+// no timer or pending admission can start a sweep. A failed run consumes its slot too.
+const FULL_INTERVAL_MS = Duration.toMillis(Duration.hours(24));
+export const scheduleSymmyMerchandiseCopy = (admission: SymmyIngressAdmission): Effect.Effect<void> =>
+  Effect.gen(function* scheduleFullCopy() {
+    const write = yield* selectRoute(admission, 'productsBatch');
+    if (write.legalEntityId === undefined || !enrolledForImport(write)) {
+      return;
+    }
+    const key = `${String(write.tenantId)}|${String(write.legalEntityId)}`;
+    const { full } = yield* copyProcessState;
+    const now = yield* Clock.currentTimeMillis;
+    const eligible = full.eligibleAt.get(key);
+    if (eligible === undefined) {
+      full.eligibleAt.set(key, now + FULL_INTERVAL_MS);
+      return;
+    }
+    if (full.running || now < eligible) {
+      return;
+    }
+    full.eligibleAt.set(key, now + FULL_INTERVAL_MS);
+    full.running = true;
+    yield* copySymmyProductsToMerchandise(admission).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
           full.running = false;
-          yield* Console.error(`${LOG} copy stopped; the next trigger runs it again: ${describe(exit.cause)}`);
-        })
-      : Effect.void,
-  ),
-);
-
-/**
- * Schedules a full sweep after an authenticated Symmy product or price read:
- * the safety net for whatever a targeted copy missed; the first one after the process starts (a deploy)
- * runs at once. Never fails and never waits: the request's response is unchanged whatever the copy does.
- */
-export const scheduleSymmyMerchandiseCopy = Effect.fn('SymmyMerchandiseCopy.scheduleFull')(function* scheduleFullCopy(
-  admission: SymmyIngressAdmission,
-) {
-  const { full } = yield* copyProcessState;
-  full.pending = admission;
-  if (full.running) {
-    return;
-  }
-  full.running = true;
-  yield* Effect.forkDetach(drain);
-});
+        }),
+      ),
+    );
+  }).pipe(Effect.onExit(logCopyExit('full copy failed')), Effect.forkDetach, Effect.asVoid);
 
 /**
  * The products jobs of accepted products imports, watched per company. The products of a job are copied once each, when
@@ -1674,6 +1653,108 @@ const wakeJobs = Effect.fn('SymmyMerchandiseCopy.wakeJobs')(function* wakeWatche
   }
 });
 
+/** Re-prove the company on every page, outside the request's route selection. */
+const readRecoveryPage = Effect.fn('SymmyMerchandiseCopy.recoveryPage')(function* readRecoveryPage(
+  admission: SymmyIngressAdmission,
+  company: Company,
+  input: SymmyCopyRecoveryRequest,
+) {
+  const route = yield* selectRoute(admission, 'productsBatch');
+  if (
+    admission.acquireOwnerAssertion === undefined ||
+    !enrolledForImport(route) ||
+    route.tenantId !== company.tenantId ||
+    route.legalEntityId !== company.legalEntityId
+  ) {
+    return yield* Effect.fail(symmyUnavailableProblem);
+  }
+  const assertion = yield* admission.acquireOwnerAssertion({
+    audience: INTEGRATION_AUDIENCE,
+    legalEntityId: company.legalEntityId,
+  });
+  const baseUrl = yield* resolveSymmyOwnerReleaseBase(assertion.apiBaseUrl, INTEGRATION_AUDIENCE);
+  return yield* executeSymmyCopyRecoveryWithAuthorization(
+    input,
+    `Bearer ${Redacted.value(assertion.assertion)}`,
+    yield* newRequestIdentifier(admission),
+    { baseUrl, compositionRevision: assertion.compositionRevision },
+  );
+});
+
+/** A page can end in the middle of a job. Merge rather than replacing an import already being watched. */
+const recoverPages = Effect.fn('SymmyMerchandiseCopy.recoverPages')(function* recoverPages(
+  company: Company,
+  credentials: Credentials,
+  startedAt: number,
+) {
+  let input: SymmyCopyRecoveryRequest = { startedAt };
+  let more = true;
+  yield* Effect.whileLoop({
+    body: Effect.fnUntraced(function* recoverPage() {
+      const { items } = yield* readRecoveryPage(credentials.admission, company, input).pipe(
+        asSymmyBackgroundRun,
+        Effect.timeout(STATUS_WAIT),
+        Effect.tapError(() => Console.error(`${LOG} recovery page unavailable`)),
+        Effect.retry({ schedule: Schedule.exponential('1 second'), times: 7 }),
+      );
+      const until = (yield* Clock.currentTimeMillis) + WATCH_MS;
+      for (const { codes, id, index, route, settledAt } of items) {
+        if (route === 'productsBatch' && Option.isNone(settledAt)) {
+          const existing = company.jobs.get(id);
+          const product = { codes, copied: 0, index };
+          if (existing === undefined) {
+            company.jobs.set(id, {
+              accepted: 0,
+              checkAt: 0,
+              credentials,
+              jobId: id,
+              movedAt: null,
+              products: [product],
+              rests: 0,
+              until,
+            });
+          } else if (!existing.products.some((entry) => entry.index === index)) {
+            existing.products = [...existing.products, product];
+          }
+        }
+      }
+      queueProducts(
+        company,
+        items.map(({ codes }) => codes),
+      );
+      yield* startTargeted;
+      yield* wakeJobs(company);
+      return items.length === 200 ? items.at(-1) : undefined;
+    }),
+    step: (last: SymmyCopyRecoveryRequest['after']) => {
+      more = last !== undefined;
+      if (last !== undefined) {
+        input = { after: { id: last.id, index: last.index, route: last.route }, startedAt };
+      }
+    },
+    while: () => more,
+  });
+});
+
+export const recoverSymmyCopies = (admission: SymmyIngressAdmission): Effect.Effect<void> =>
+  Effect.gen(function* recoverOnce() {
+    const process = yield* copyProcessState;
+    const selected = yield* companyOf(admission);
+    if (Option.isNone(selected)) {
+      return;
+    }
+    const company = selected.value;
+    if (process.recovered.has(company.key)) {
+      return;
+    }
+    process.recovered.add(company.key);
+    yield* recoverPages(
+      company,
+      { admission, context: yield* Effect.context() },
+      process.startedAt ?? (yield* Clock.currentTimeMillis),
+    );
+  }).pipe(Effect.onExit(logCopyExit('interrupted copies not recovered')), Effect.forkDetach, Effect.asVoid);
+
 const OWNER_MODULES: ReadonlySet<string> = new Set([CATALOG_MODULE_ID, 'commerce.inventory', 'commerce.pricing']);
 
 /** A committed change: a Catalog, Pricing or Inventory commit of a company wakes the watch of its jobs. */
@@ -1708,6 +1789,7 @@ export const SymmyMerchandiseCopyLive = Layer.effectDiscard(
   Effect.gen(function* followOwnerCommits() {
     const hub = yield* LiveChangeHub;
     const process = yield* copyProcessState;
+    process.startedAt ??= yield* Clock.currentTimeMillis;
     // One follower per process: another Shell runtime of the process (the root route handler) adds none, so a commit
     // wakes the watch once.
     const first = yield* Effect.acquireRelease(
