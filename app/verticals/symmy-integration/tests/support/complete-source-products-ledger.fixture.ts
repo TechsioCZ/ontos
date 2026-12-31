@@ -31,6 +31,11 @@ const database = (connectionString: string) =>
       makeWithDefaults({ relations: symmyIntegrationRelations }).pipe(Effect.provideService(PgClient.PgClient, client)),
     ),
   );
+interface EffectUpdates extends Record<string, unknown> {
+  readonly updates: number;
+}
+const effectUpdates = sql`select
+  pg_stat_get_xact_tuples_updated('symmy_integration.job_effects'::regclass)::integer as updates`;
 export const refused = <A, E>(attempt: Effect.Effect<A, E>, code = '22023') =>
   Effect.gen(function* expectRefusal() {
     const failure = yield* Effect.flip(attempt);
@@ -174,6 +179,17 @@ export const ledger = Effect.gen(function* scopedLedger() {
     runtime.transaction((tx) =>
       installOperationalScope(tx, installed, enrollment).pipe(Effect.andThen(tx.execute(statement, 'objects'))),
     );
+  /** Runs one statement as `run` does and counts the row versions of effects its own transaction wrote. */
+  const counted = (statement: SQL) =>
+    runtime.transaction(
+      Effect.fnUntraced(function* countWrites(tx) {
+        yield* installOperationalScope(tx, scope, enrollment);
+        const [before] = yield* tx.execute<EffectUpdates>(effectUpdates, 'objects');
+        const rows = yield* tx.execute(statement, 'objects');
+        const [after] = yield* tx.execute<EffectUpdates>(effectUpdates, 'objects');
+        return { rows, writes: (after?.updates ?? Number.NaN) - (before?.updates ?? Number.NaN) };
+      }),
+    );
   yield* Effect.addFinalizer(() =>
     Effect.gen(function* cleanup() {
       yield* admin.delete(symmyJobRetentionTombstones).where(eq(symmyJobRetentionTombstones.tenantId, tenantId));
@@ -251,7 +267,7 @@ export const ledger = Effect.gen(function* scopedLedger() {
     admin.execute(sql`update symmy_integration.job_effects set state='settled',owner_invocation_id=${invocationId}::uuid,
         owner_receipt=${encode(receipt)}::jsonb,outcome=jsonb_build_object('status',${parentStatus}::text,'owner','commerce.catalog','effectId',effect_id)
       where tenant_id=${tenantId}::uuid and job_id=${jobId}::uuid and effect_id=${createId}::uuid`);
-  return { expire, jobId, purge, read, result, routeId, run, seed, setParent, tenantId, token };
+  return { counted, expire, jobId, purge, read, result, routeId, run, seed, setParent, tenantId, token };
 });
 
 export const fixture = Effect.gen(function* ledgerFixture() {
