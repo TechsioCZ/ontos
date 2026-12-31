@@ -1147,8 +1147,8 @@ importers:
         specifier: 'catalog:'
         version: 0.74.1(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5)(tailwindcss@4.3.3)
       '@zag-js/dom-query':
-        specifier: 1.47.0
-        version: 1.47.0
+        specifier: 1.50.0
+        version: 1.50.0
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -12925,11 +12925,11 @@ packages:
   '@zag-js/dismissable@1.48.0':
     resolution: {integrity: sha512-dVFAD34fFYxLprv/stiWDDKwxrVYwqX7X4hBR0KDxEqNPABkHIekM/EleXOqndscbSEdqqAJc25Hi4gDJe//0w==}
 
-  '@zag-js/dom-query@1.47.0':
-    resolution: {integrity: sha512-wbwzQDYikjRa6IQ+it0Qu6ndpvWiCRoPlaDGiFiZxnzX3IDOR5Bfio+BdQ319+incovMfaYEeuW7sbal91lu4g==}
-
   '@zag-js/dom-query@1.48.0':
     resolution: {integrity: sha512-ttq4SJUCzYoeZT6jyR+u9i9kNtvbR//40TnFYnB9k2T5DUGeQhlpX9jHewDOun1n1DM8lYOO97vAlCrX7aM2Vg==}
+
+  '@zag-js/dom-query@1.50.0':
+    resolution: {integrity: sha512-4bJ9ghEi791fsLcai4kI3NYXL55dHRktXNSa4lcps7KRkAdMux1DEk0SH10sqZkrrv2EURHHjSG0zE7yHb8CWQ==}
 
   '@zag-js/drawer@1.48.0':
     resolution: {integrity: sha512-skDQc1VDEdfd8vHHui9ZrNSSkLcDoAKwPkE5NXjP7RK4YN8L5VCS4HOFokVi7HSeOiY7fXq6B6og3IHTuJyDyQ==}
@@ -13027,11 +13027,11 @@ packages:
   '@zag-js/tree-view@1.48.0':
     resolution: {integrity: sha512-twZu2wgyS+Y8M6Z9S2doyqC1skwj/cyWLYTq+aZFYVY0XzY2m0cSsowQ6wBsADV0G0YtjmfnShQe6IsNiJYoRw==}
 
-  '@zag-js/types@1.47.0':
-    resolution: {integrity: sha512-3TTiZR+PnODKSLl5PgpzS7QjBTQfB5K+M6q6NHXpr80Z9Rn2UxNoMFK3TA68lec5mryOvvum1P3EIS8Ho9NCGA==}
-
   '@zag-js/types@1.48.0':
     resolution: {integrity: sha512-kvwCyS7BgOG1xaEGip2RaB2RUaDBQ+omAxKmzxaotSQX8uGZ966OEwMsgHeMtkWa8ZyrxUqclFvqvOdeMNZFSg==}
+
+  '@zag-js/types@1.50.0':
+    resolution: {integrity: sha512-CXVLJfoW+ko+DsKdyOV3JcxGCq0AhhOxQOSTfBGlOwoYZaHp+7E3eJfTWF7o6ynOcLj086DludLTd4dOFPGIVg==}
 
   '@zag-js/utils@1.48.0':
     resolution: {integrity: sha512-HQ0B1T0EUc7EmJXN0slJCUj7PyYUOi4tS977/7scdm0uFdzJmZtOx2aO+UKr/PITYgl8igkEOFe3IIopcsDTvA==}
@@ -13678,6 +13678,9 @@ packages:
 
   csstype@3.2.3:
     resolution: {integrity: sha512-z1HGKcYy2xA8AGQfwrn0PAy+PB7X/GSj3UVJW9qKyn43xWa+gl5nXmU4qqLMRzWVLFC8KusUX8T/0kCiOYpAIQ==}
+
+  csstype@3.2.4:
+    resolution: {integrity: sha512-PoKaoPzQapnEoqUSnHx1u6W6ku8CVEgKsnpmmzU3m1nwkidpPBQ8V/Zq2+bWNrsOKoKLwTGdbx6xF7BXP1zLVQ==}
 
   d3-array@2.12.1:
     resolution: {integrity: sha512-B0ErZK/66mHtEsR1TkPEEkwdy+WDesimkM5gpZr5Dsg54BiTA5RXtYW5qTLIAcekaS9xfZrzBLF/OAkB3Qn1YQ==}
@@ -23539,13 +23542,13 @@ snapshots:
       '@zag-js/interact-outside': 1.48.0
       '@zag-js/utils': 1.48.0
 
-  '@zag-js/dom-query@1.47.0':
-    dependencies:
-      '@zag-js/types': 1.47.0
-
   '@zag-js/dom-query@1.48.0':
     dependencies:
       '@zag-js/types': 1.48.0
+
+  '@zag-js/dom-query@1.50.0':
+    dependencies:
+      '@zag-js/types': 1.50.0
 
   '@zag-js/drawer@1.48.0':
     dependencies:
@@ -23775,13 +23778,13 @@ snapshots:
       '@zag-js/types': 1.48.0
       '@zag-js/utils': 1.48.0
 
-  '@zag-js/types@1.47.0':
-    dependencies:
-      csstype: 3.2.3
-
   '@zag-js/types@1.48.0':
     dependencies:
       csstype: 3.2.3
+
+  '@zag-js/types@1.50.0':
+    dependencies:
+      csstype: 3.2.4
 
   '@zag-js/utils@1.48.0': {}
 
@@ -24397,6 +24400,8 @@ snapshots:
       css-tree: 2.2.1
 
   csstype@3.2.3: {}
+
+  csstype@3.2.4: {}
 
   d3-array@2.12.1:
     dependencies:
