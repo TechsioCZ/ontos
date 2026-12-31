@@ -2076,7 +2076,8 @@ const admissionContract = (input: SymmyJobAdmissionRequest) =>
  * and is answered under the lock.
  *
  * The time a plan is received at orders the assertions of two admissions, so it must follow their commits. The import
- * queue keeps other admissions out of this turn, but a container of a release without that queue goes to the row.
+ * queue keeps other admissions out of this turn, but a container of a release without that queue goes to the row. A plan
+ * that is no longer good is made again under the lock, and received there.
  */
 export interface PreparedSymmyJobAdmission extends AdmissionRoute {
   /** How many admissions the company committed of late (`countRecentAdmissions`), before this plan was received. */

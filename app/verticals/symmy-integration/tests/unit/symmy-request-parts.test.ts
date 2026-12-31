@@ -375,9 +375,15 @@ const makeTable = ({ holder, jobs = [], route = routeRow }: TableState = {}) => 
         const locked = yield* prepare({ scope: executor.scope, select: executor.select }, scope, 'a'.repeat(64));
         const beforeLock = statements.length;
         meanwhile();
-        const outcome = yield* locked(executor, scope, 'a'.repeat(64)).pipe(Effect.flatMap(use), Effect.result);
+        const confirmed = yield* locked(executor, scope, 'a'.repeat(64)).pipe(Effect.result);
+        const moved = Result.isFailure(confirmed);
+        // As Core does it: the owner that found its facts moved does the whole work in the same transaction.
+        const outcome = yield* (
+          moved ? factory(executor, scope, 'a'.repeat(64)) : Effect.succeed(confirmed.success)
+        ).pipe(Effect.flatMap(use), Effect.result);
         return {
           before: kindsOf(statements.slice(0, beforeLock)),
+          moved,
           outcome,
           under: kindsOf(statements.slice(beforeLock)),
         };
@@ -571,23 +577,24 @@ it.layer(staffWritersBoundary)('an admission prepared before the Tenant lock', (
   const request = { fixtureId: 'fixture' as const, idempotencyKey: 'unit-key', routeKey: 'customersBatch' as const };
   const admit = (services: SymmyAdmissionOperationServices) =>
     services.admit(request, undefined, undefined, services.prepared);
-  const factsChanged = { reason: 'What the Action prepared changed before it held the Tenant lock' };
+  /** An admission that prepared nothing, or in vain. */
+  const underTheLock = [
+    'route',
+    'route-lock',
+    'accepted',
+    'request-key',
+    'pin',
+    'route',
+    'request-key',
+    'insert',
+    'effects',
+  ];
 
   suite.effect('pins the plan before the lock and only confirms its route and writes under it', () =>
     Effect.gen(function* plansBeforeTheLock() {
       const direct = makeTable({ route: plannedRouteRow });
       yield* direct.run((store) => store.admit(request));
-      expect(direct.kinds()).toEqual([
-        'route',
-        'route-lock',
-        'accepted',
-        'request-key',
-        'pin',
-        'route',
-        'request-key',
-        'insert',
-        'effects',
-      ]);
+      expect(direct.kinds()).toEqual(underTheLock);
       const jobs = makeTable({ route: plannedRouteRow });
       const { before, outcome, under } = yield* jobs.runPrepared(request, admit);
       expect(Result.getOrUndefined(outcome)).toMatchObject({ executionReady: true, inserted: true });
@@ -596,13 +603,13 @@ it.layer(staffWritersBoundary)('an admission prepared before the Tenant lock', (
     }),
   );
 
-  suite.effect('starts over when its route changed in between, and writes nothing on the old one', () =>
+  suite.effect('plans again under the lock when its route changed in between, and writes nothing on the old one', () =>
     Effect.gen(function* routeChanged() {
       const jobs = makeTable({ route: plannedRouteRow });
-      const { outcome, under } = yield* jobs.runPrepared(request, admit, jobs.changeRoute);
-      expect(Result.isFailure(outcome) && outcome.failure).toMatchObject(factsChanged);
-      expect(under).toEqual(['route-lock']);
-      expect(Result.isSuccess((yield* jobs.runPrepared(request, admit)).outcome)).toBe(true);
+      const { moved, outcome, under } = yield* jobs.runPrepared(request, admit, jobs.changeRoute);
+      expect(moved).toBe(true);
+      expect(Result.getOrUndefined(outcome)).toMatchObject({ inserted: true });
+      expect(under).toEqual(['route-lock', ...underTheLock]);
       expect(jobs.table).toHaveLength(1);
     }),
   );
@@ -612,11 +619,11 @@ it.layer(staffWritersBoundary)('an admission prepared before the Tenant lock', (
       const first = makeTable({ route: plannedRouteRow });
       yield* first.run((store) => store.admit(request));
       const jobs = makeTable({ route: plannedRouteRow });
-      const { outcome } = yield* jobs.runPrepared(request, admit, () => {
+      const { moved, outcome } = yield* jobs.runPrepared(request, admit, () => {
         jobs.table.push(...first.table);
       });
-      expect(Result.isFailure(outcome) && outcome.failure).toMatchObject(factsChanged);
-      expect(Result.getOrUndefined((yield* jobs.runPrepared(request, admit)).outcome)).toMatchObject({
+      expect(moved).toBe(true);
+      expect(Result.getOrUndefined(outcome)).toMatchObject({
         inserted: false,
         jobId: first.table[0]?.job_id,
       });
@@ -625,18 +632,18 @@ it.layer(staffWritersBoundary)('an admission prepared before the Tenant lock', (
   );
 
   // A container of a release without the import queue takes the row between this preparation and this lock.
-  suite.effect('starts over when another job was admitted in between, so that it is received after that one', () =>
-    Effect.gen(function* admittedBetween() {
-      const jobs = makeTable({ route: plannedRouteRow });
-      const { outcome, under } = yield* jobs.runPrepared(request, admit, () => {
-        jobs.table.push(partOf(7, 8, ['planned']));
-      });
-      expect(Result.isFailure(outcome) && outcome.failure).toMatchObject(factsChanged);
-      expect(under).toEqual(['route-lock', 'admissions']);
-      expect(Result.getOrUndefined((yield* jobs.runPrepared(request, admit)).outcome)).toMatchObject({
-        inserted: true,
-      });
-    }),
+  suite.effect(
+    'plans again under the lock when another job was admitted in between, so that it is received after that one',
+    () =>
+      Effect.gen(function* admittedBetween() {
+        const jobs = makeTable({ route: plannedRouteRow });
+        const { moved, outcome, under } = yield* jobs.runPrepared(request, admit, () => {
+          jobs.table.push(partOf(7, 8, ['planned']));
+        });
+        expect(moved).toBe(true);
+        expect(Result.getOrUndefined(outcome)).toMatchObject({ inserted: true });
+        expect(under).toEqual(['route-lock', 'admissions', ...underTheLock]);
+      }),
   );
 
   suite.effect('refuses private work whose retention policy is gone under the lock', () =>

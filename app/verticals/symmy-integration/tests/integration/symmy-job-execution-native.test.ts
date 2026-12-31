@@ -40,6 +40,7 @@ import {
   Exit,
   Fiber,
   Layer,
+  Logger,
   Option,
   Redacted,
   Schema,
@@ -212,6 +213,10 @@ const seedFixture = Effect.fn('SymmyExecutionNative.seed')(function* seed(admin:
   });
   return { integrationId, principal, systemId, tenantId };
 });
+
+/** What the scenario logs. */
+const logged: string[] = [];
+const loggers = Logger.layer([Logger.make(({ message }) => logged.push(String(message)))]);
 
 const nativeExecutionScenario = Effect.gen(function* nativeExecution() {
   const owner = makeNativeExecutionRegistration(workers);
@@ -771,7 +776,8 @@ const nativeExecutionScenario = Effect.gen(function* nativeExecution() {
   expect((yield* isolated.composition.observe()).pendingDurableWork).toEqual([]);
 
   // Another write has the company while an admission prepares: an order, then an admission of a release that takes no
-  // turn in the import queue. The admission stands beside the order and is received again after the other admission.
+  // turn in the import queue. The admission stands beside the order; behind the other admission it plans its job again
+  // under the company, in the transaction it has, so that the job is received after that one. Core says when it did.
   const admitBeside = Effect.fn('SymmyExecutionNative.admitBeside')(function* admitBeside(
     key: string,
     write: Effect.Effect<unknown, SqlError>,
@@ -785,12 +791,11 @@ const nativeExecutionScenario = Effect.gen(function* nativeExecution() {
           yield* Deferred.succeed(holding, null);
           yield* Deferred.await(commit);
           yield* write;
-          const [row] = yield* admin<{ readonly at: Date }>`select clock_timestamp() as at`;
-          return row?.at;
         }),
       )
       .pipe(Effect.forkScoped);
     yield* Deferred.await(holding);
+    const before = logged.length;
     const admitting = yield* admit(key).pipe(Effect.forkScoped);
     let waiting = 0;
     for (let attempt = 0; attempt < 2000 && waiting === 0; attempt += 1) {
@@ -800,14 +805,9 @@ const nativeExecutionScenario = Effect.gen(function* nativeExecution() {
     }
     expect(waiting).toBe(1);
     yield* Deferred.succeed(commit, null);
-    const committedAt = yield* Fiber.join(other);
-    const { jobId } = yield* Fiber.join(admitting);
-    // The start of the transaction that admitted the job.
-    const [job] = yield* admin<{ readonly at: Date }>`select admitted_at as at
-      from symmy_integration.import_jobs where job_id = ${jobId}`;
-    assert.isDefined(committedAt);
-    assert.isDefined(job);
-    return job.at.getTime() >= committedAt.getTime();
+    yield* Fiber.join(other);
+    expect((yield* Fiber.join(admitting)).phase).toBe('admitted');
+    return logged.slice(before).some((message) => message.includes('met changed facts after it prepared'));
   });
   expect(yield* admitBeside('beside-an-order', Effect.void)).toBe(false);
   const olderDigest = 'c'.repeat(64);
@@ -823,7 +823,7 @@ const nativeExecutionScenario = Effect.gen(function* nativeExecution() {
   ).toBe(true);
 });
 
-it.layer(services, { excludeTestServices: true })((suite) => {
+it.layer(Layer.merge(services, loggers), { excludeTestServices: true })((suite) => {
   suite.effect(
     'executes verified durable work and recovers the exact original effect after a committed response is lost',
     () => nativeExecutionScenario,

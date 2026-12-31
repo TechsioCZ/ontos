@@ -142,17 +142,18 @@ const importFixture = Effect.gen(function* importFixture() {
         const prepared = { actionInvocationId: invocationId, payload, tax };
         const planned = yield* planSourceImport({ select: transaction.select }, company, prepared);
         yield* meanwhile;
-        const plan = Option.getOrUndefined(planned);
-        if (plan !== undefined && !(yield* lockUnchangedHead(transaction, store, plan.rowVersion))) {
-          return Option.none();
-        }
+        // A plan whose head moved is dropped, and the whole import runs in the transaction that found it out.
+        const plan =
+          Option.isSome(planned) && (yield* lockUnchangedHead(transaction, store, planned.value.rowVersion))
+            ? planned.value
+            : undefined;
         const persistence = yield* persistenceService(transaction, {
           prepared: plan === undefined ? prepared : { ...prepared, plan },
           scope: company,
         });
         const result = yield* persistence.apply(payload.command, expectedRevision, invocationId);
         yield* persistence.writeStaffEntries(merchandiseStaffTarget(payload.command, result.entityIds));
-        return Option.some({ planned: plan !== undefined, result });
+        return { planned: plan !== undefined, result };
       }),
     );
   });
@@ -161,7 +162,7 @@ const importFixture = Effect.gen(function* importFixture() {
     expectedRevision: number,
   ) {
     const imported = yield* runImport({ _tag: 'ImportNativeRows', rows }, expectedRevision, Effect.void);
-    return yield* decodeResult(Option.getOrThrow(imported).result);
+    return yield* decodeResult(imported.result);
   });
   const stored = inScope(company, (transaction) =>
     Effect.gen(function* readStored() {
@@ -281,18 +282,38 @@ it.layer(services, { excludeTestServices: true })('native catalog rows on Postgr
     }).pipe(Effect.scoped),
   );
 
-  suite.effect('plans every import after the first and refuses a plan whose catalog another import changed', () =>
-    Effect.gen(function* changedCatalog() {
-      const { importRows, runImport, stored } = yield* importFixture;
-      const rowsOf = (sku: string) => ({ _tag: 'ImportNativeRows' as const, rows: [create(sku)] as const });
-      // The first import has no head row to plan on.
-      expect(Option.getOrThrow(yield* runImport(rowsOf('A'), 0, Effect.void)).planned).toBe(false);
-      const moved = yield* runImport(rowsOf('C'), 1, importRows([create('B')], 1));
-      expect(Option.isNone(moved)).toBe(true);
-      expect((yield* stored).products.map(({ sku }) => sku)).toEqual(['A', 'B']);
-      expect(Option.getOrThrow(yield* runImport(rowsOf('C'), 2, Effect.void)).planned).toBe(true);
-      expect((yield* stored).products.map(({ sku }) => sku)).toEqual(['A', 'B', 'C']);
-    }).pipe(Effect.scoped),
+  suite.effect(
+    'plans every import after the first, and works on what another import committed once that moved its plan',
+    () =>
+      Effect.gen(function* changedCatalog() {
+        const { importRows, runImport, stored } = yield* importFixture;
+        const rowsOf = (sku: string) => ({ _tag: 'ImportNativeRows' as const, rows: [create(sku)] as const });
+        // The first import has no head row to plan on.
+        expect((yield* runImport(rowsOf('A'), 0, Effect.void)).planned).toBe(false);
+        // Its plan was good for revision 1; the catalog it meets under the lock is at revision 2.
+        const refused = yield* runImport(rowsOf('C'), 1, importRows([create('B')], 1)).pipe(Effect.flip);
+        expect(refused).toMatchObject({ code: 'merchandise_revision_conflict' });
+        expect((yield* stored).products.map(({ sku }) => sku)).toEqual(['A', 'B']);
+        expect((yield* runImport(rowsOf('C'), 2, Effect.void)).planned).toBe(true);
+        // An ERP product states no revision: it is written beside the import that moved its plan.
+        const upsert = {
+          _tag: 'UpsertSourceProduct',
+          catalogProductId: 'catalog-1',
+          erpCode: 'ERP-1',
+          lifecycle: 'ACTIVE',
+          name: 'Šroub',
+          sourceRecordId: 'product:erpId:ERP-1',
+          variants: [{ catalogVariantId: 'variant-1', priceNetMinor: 10_000, sku: 'ERP-V1', stockOnHand: 7 }],
+        } as const;
+        expect(yield* runImport(upsert, 0, importRows([create('D')], 3))).toMatchObject({
+          planned: false,
+          result: { revision: 5, sourceUpsert: { outcome: 'CREATED' } },
+        });
+        const { products: storedProducts } = yield* stored;
+        expect(new Set(storedProducts.map(({ name }) => name))).toEqual(
+          new Set(['Šroub A', 'Šroub B', 'Šroub C', 'Šroub D', 'Šroub']),
+        );
+      }).pipe(Effect.scoped),
   );
 
   suite.effect('creates, changes and repeats an ERP product on its plan', () =>
@@ -314,7 +335,7 @@ it.layer(services, { excludeTestServices: true })('native catalog rows on Postgr
           },
           1,
           Effect.void,
-        ).pipe(Effect.map(Option.getOrThrow));
+        );
       const created = yield* upsert('Šroub', '2026-11-20T10:00:00Z');
       expect(created).toMatchObject({ planned: true, result: { revision: 2, sourceUpsert: { outcome: 'CREATED' } } });
       expect(yield* upsert('Nový šroub', '2026-11-21T10:00:00Z')).toMatchObject({

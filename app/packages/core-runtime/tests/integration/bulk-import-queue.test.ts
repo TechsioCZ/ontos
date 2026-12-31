@@ -113,6 +113,13 @@ interface Placement {
 }
 
 const services = (transaction: ScopedTransactionExecutor) => Effect.succeed({ transaction });
+/** The Tenant's name as `source` sees it now. */
+const nameIn = (source: Pick<ScopedTransactionExecutor, 'scope' | 'select'>) =>
+  source
+    .select({ name: tenants.name })
+    .from(tenants)
+    .where(eq(tenants.tenantId, source.scope.tenantId))
+    .pipe(Effect.orDie);
 const machine = (principalId: string, machineTenantId: string) =>
   Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
     authContextRef: `job:queue-write:run:${principalId}`,
@@ -285,6 +292,8 @@ const fixture = Effect.gen(function* bulkImportFixture() {
   let writes = 0;
   /** The Tenant's name as each preparation before the row read it. */
   const preparedNames: string[] = [];
+  /** The Tenant's name as an import that found its preparation outdated read it under the row. */
+  const unpreparedNames: string[] = [];
   /** How many preparation snapshots were read. */
   let snapshots = 0;
   const writeAction = (
@@ -329,13 +338,7 @@ const fixture = Effect.gen(function* bulkImportFixture() {
       yield* Deferred.await(gate.release);
     });
     if (beforeRow !== undefined) {
-      const beforeTenantLock: ActionTenantLockPreparation<WriteServices> = Effect.fn(function* readName(reader, scope) {
-        const nameIn = (source: Pick<ScopedTransactionExecutor, 'select'>) =>
-          source
-            .select({ name: tenants.name })
-            .from(tenants)
-            .where(eq(tenants.tenantId, scope.tenantId))
-            .pipe(Effect.orDie);
+      const beforeTenantLock: ActionTenantLockPreparation<WriteServices> = Effect.fn(function* readName(reader) {
         const [prepared] = yield* nameIn(reader);
         preparedNames.push(prepared?.name ?? 'unread');
         if (locksBeforeRow) {
@@ -350,7 +353,14 @@ const fixture = Effect.gen(function* bulkImportFixture() {
       return defineAction(descriptor, handler, services, {
         prepareServices: () =>
           Effect.succeed(
-            Object.assign((transaction: ScopedTransactionExecutor) => services(transaction), { beforeTenantLock }),
+            Object.assign(
+              Effect.fn(function* readNameUnderTheRow(transaction: ScopedTransactionExecutor) {
+                const [current] = yield* nameIn(transaction);
+                unpreparedNames.push(current?.name ?? 'unread');
+                return { transaction };
+              }),
+              { beforeTenantLock },
+            ),
           ),
       });
     }
@@ -449,6 +459,7 @@ const fixture = Effect.gen(function* bulkImportFixture() {
     start,
     started,
     tenantId,
+    unpreparedNames,
     workloads,
   };
 });
@@ -904,51 +915,79 @@ it.layer(nativeServices, { excludeTestServices: true })('bulk import queue', (su
       }),
   );
 
-  suite.effect('an import whose facts another write moved prepares again and is recorded once', () =>
+  suite.effect('an import whose facts keep moving commits on the new ones, before the 14 imports behind it', () =>
     Effect.gen(function* factsMoved() {
-      const { callers, observer, preparedNames, start, started, tenantId } = yield* fixture;
-      const renames = ['Renamed'];
-      const beforeRow = Effect.suspend(() => {
-        const name = renames.pop();
-        return name === undefined
-          ? Effect.void
-          : observer
+      const { awaitWaiting, callers, observer, preparedNames, start, started, tenantId, unpreparedNames } =
+        yield* fixture;
+      const preparing = yield* Deferred.make<null>();
+      const queued = yield* Deferred.make<null>();
+      // Another write commits between every preparation and the row.
+      const beforeRow = Deferred.succeed(preparing, null).pipe(
+        Effect.andThen(Deferred.await(queued)),
+        Effect.andThen(
+          Effect.suspend(() =>
+            observer
               .update(tenants)
-              .set({ name })
-              .where(eq(tenants.tenantId, tenantId))
-              .pipe(Effect.orDie, Effect.asVoid);
-      });
-      const write = yield* start(IMPORT, 'moved', callers.own, { beforeRow });
-      yield* write.reached;
-      yield* write.release;
-      expect(Exit.isSuccess(yield* write.done)).toBe(true);
-      expect(preparedNames).toEqual(['Imports', 'Renamed']);
-      expect(started).toEqual(['moved']);
+              .set({ name: `Renamed ${preparedNames.length}` })
+              .where(eq(tenants.tenantId, tenantId)),
+          ),
+        ),
+        Effect.orDie,
+        Effect.asVoid,
+      );
+      const moving = yield* start(IMPORT, 'moving', callers.own, { beforeRow, process: 0 });
+      yield* Deferred.await(preparing);
+      const others = yield* Effect.forEach(
+        Array.from({ length: 14 }, (_, index) => index),
+        (index) => start(IMPORT, `other-${index}`, callers.own, { process: ([0, 1, 2] as const)[index % 3] ?? 0 }),
+      );
+      // One import of each other process waits for the turn in PostgreSQL, the rest for a place in their own process.
+      yield* awaitWaiting(2);
+      yield* Effect.forEach([moving, ...others], ({ release }) => release, { discard: true });
+      yield* Deferred.succeed(queued, null);
+      for (const write of [moving, ...others]) {
+        expect(Exit.isSuccess(yield* write.done)).toBe(true);
+      }
+      expect(started[0]).toBe('moving');
+      expect(started).toHaveLength(15);
+      expect(preparedNames).toEqual(['Imports']);
+      expect(unpreparedNames).toEqual(['Renamed 1']);
       const invocations = yield* observer
         .select({ status: actionInvocations.status })
         .from(actionInvocations)
         .where(and(eq(actionInvocations.tenantId, tenantId), eq(actionInvocations.actionKey, actionKeyOf(IMPORT))));
-      expect(invocations).toEqual([{ status: 'succeeded' }]);
+      expect(invocations).toEqual(Array.from({ length: 15 }, () => ({ status: 'succeeded' })));
     }),
   );
 
-  suite.effect('an import finishes though other writes move its facts every time it prepares', () =>
-    Effect.gen(function* factsKeepMoving() {
-      const { callers, observer, preparedNames, start, started, tenantId } = yield* fixture;
-      const beforeRow = Effect.suspend(() =>
-        observer
-          .update(tenants)
-          .set({ name: `Renamed ${preparedNames.length}` })
-          .where(eq(tenants.tenantId, tenantId))
-          .pipe(Effect.orDie, Effect.asVoid),
-      );
-      const write = yield* start(IMPORT, 'moving', callers.own, { beforeRow });
-      yield* write.release;
-      expect(Exit.isSuccess(yield* write.done)).toBe(true);
-      // Three preparations in vain, then the whole work under the row.
-      expect(preparedNames).toEqual(['Imports', 'Renamed 1', 'Renamed 2']);
-      expect(started).toEqual(['moving']);
-    }),
+  suite.effect(
+    'an import that waited for the row behind the write that moved its facts sees what that one committed',
+    () =>
+      Effect.gen(function* movedBehindTheRow() {
+        const { awaitWaiting, callers, observer, preparedNames, start, started, tenantId, unpreparedNames } =
+          yield* fixture;
+        const renamed = yield* Deferred.make<null>();
+        const commit = yield* Deferred.make<null>();
+        const renaming = yield* observer
+          .transaction((transaction) =>
+            transaction
+              .update(tenants)
+              .set({ name: 'Renamed' })
+              .where(eq(tenants.tenantId, tenantId))
+              .pipe(Effect.andThen(Deferred.succeed(renamed, null)), Effect.andThen(Deferred.await(commit))),
+          )
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(renamed);
+        const write = yield* start(IMPORT, 'behind', callers.own, { beforeRow: Effect.void });
+        yield* awaitWaiting(1);
+        yield* Deferred.succeed(commit, null);
+        yield* Fiber.join(renaming);
+        yield* write.release;
+        expect(Exit.isSuccess(yield* write.done)).toBe(true);
+        expect(preparedNames).toEqual(['Imports']);
+        expect(unpreparedNames).toEqual(['Renamed']);
+        expect(started).toEqual(['behind']);
+      }),
   );
 
   suite.effect(

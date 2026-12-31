@@ -272,12 +272,11 @@ const runImport = Effect.fn('WriteStatementsTest.runImport')(function* runImport
       rowVersion = options.rowVersionUnderLock ?? rowVersion;
       const confirmed = plan === undefined || (yield* lockUnchangedHead(transaction, scope, plan.rowVersion));
       const persistence = yield* persistenceService(transaction, {
-        prepared: plan === undefined ? prepared : { ...prepared, plan },
+        // A plan whose catalog moved is dropped, and the whole import runs in the same transaction.
+        prepared: plan === undefined || !confirmed ? prepared : { ...prepared, plan },
         scope: operation,
       });
-      const outcome = confirmed
-        ? yield* persistence.apply(payload.command, payload.expectedRevision, 'import').pipe(Effect.result)
-        : undefined;
+      const outcome = yield* persistence.apply(payload.command, payload.expectedRevision, 'import').pipe(Effect.result);
       return { before, confirmed, outcome, under: statements.map(stepOf) };
     }),
   );
@@ -295,7 +294,7 @@ it.live('a planned source import reads nothing under the company lock but the ve
       const direct = yield* runImport(product, command, { planned: false });
       const planned = yield* runImport(product, command, { planned: true });
       expect(planned.outcome).toEqual(direct.outcome);
-      expect(planned.outcome !== undefined && Result.isSuccess(planned.outcome)).toBe(true);
+      expect(Result.isSuccess(planned.outcome)).toBe(true);
       expect(planned.before.every((step) => step.startsWith('select ') || step.startsWith('with '))).toBe(true);
       expect(planned.under.filter((step) => step.startsWith('select '))).toEqual(['select catalog_heads']);
       // The writes and their order are those of an import that works everything out under the lock.
@@ -305,12 +304,17 @@ it.live('a planned source import reads nothing under the company lock but the ve
   }),
 );
 
-it.live('an import whose catalog another write changed before the lock is told so before it writes', () =>
-  Effect.gen(function* changedCatalog() {
-    const { confirmed, under } = yield* runImport(undefined, source, { planned: true, rowVersionUnderLock: '101' });
-    expect(confirmed).toBe(false);
-    expect(under).toEqual(['select catalog_heads']);
-  }),
+it.live(
+  'an import whose catalog another write changed before the lock costs one statement more than one never planned',
+  () =>
+    Effect.gen(function* changedCatalog() {
+      const direct = yield* runImport(undefined, source, { planned: false });
+      const moved = yield* runImport(undefined, source, { planned: true, rowVersionUnderLock: '101' });
+      expect(moved.confirmed).toBe(false);
+      expect(moved.outcome).toEqual(direct.outcome);
+      // It read the head's version and wrote nothing; from there on it is the import that works it all out here.
+      expect(moved.under).toEqual(['select catalog_heads', ...direct.under]);
+    }),
 );
 
 it.live('a refusal found before the lock is answered after the catalog it was found on is confirmed', () =>
@@ -318,7 +322,7 @@ it.live('a refusal found before the lock is answered after the catalog it was fo
     const rows = { _tag: 'ImportNativeRows', rows: [native('A')] } as const;
     const { confirmed, outcome, under } = yield* runImport(undefined, rows, { expectedRevision: 3, planned: true });
     expect(confirmed).toBe(true);
-    expect(outcome !== undefined && Result.isFailure(outcome) && outcome.failure).toMatchObject({
+    expect(Result.isFailure(outcome) && outcome.failure).toMatchObject({
       code: 'merchandise_revision_conflict',
     });
     expect(under).toEqual(['select catalog_heads']);

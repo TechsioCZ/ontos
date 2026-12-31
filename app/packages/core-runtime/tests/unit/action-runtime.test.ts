@@ -86,6 +86,7 @@ import type {
   RejectPermissionDeniedInput,
 } from '../../src/actions/repository.ts';
 import { OperationContextUnavailable } from '../../src/operations/errors.ts';
+import { BULK_IMPORT_WAIT_MS } from '../../src/actions/bulk-import-queue.ts';
 import { preparedFactsChanged } from '../../src/actions/prepared-facts-changed.ts';
 import {
   getActionInvocationPersistenceFailureCause,
@@ -132,6 +133,7 @@ import { checkModuleEntrypoint, makeModuleStateSnapshot } from '../../src/module
 import type { TenantModuleState } from '../../src/modules/tenant-module-state-service.ts';
 import type { ActionPermissionDecision, CheckActionPermissionInput } from '../../src/permissions/service.ts';
 import { testOperationalScopeResolver } from '../fixtures/operational-scope.ts';
+import { openBulkImportPlaces } from '../../src/db/bulk-import-places.ts';
 import type { BulkImportPlaces } from '../../src/db/bulk-import-places.ts';
 import { makeTestDatabase } from '../support/database.ts';
 import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from '../support/database-identities.ts';
@@ -2181,7 +2183,7 @@ const preparedImport = (steps: string[], unchanged: () => boolean) => {
 };
 const runPreparedImport = Effect.fn(function* runPreparedImport(
   unchanged: () => boolean,
-  options: Pick<HarnessOptions, 'lockedModuleState'> = {},
+  options: Pick<HarnessOptions, 'bulkImportPlaces' | 'lockedModuleState'> = {},
 ) {
   const machine = trustResolvedSystemPrincipalContext(
     yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
@@ -2192,9 +2194,9 @@ const runPreparedImport = Effect.fn(function* runPreparedImport(
     }),
   );
   const harness = yield* makeHarness({
+    bulkImportPlaces: { take: () => Effect.void },
     ...options,
     accessDecision: machineGate('commerce.inventory.source-write'),
-    bulkImportPlaces: { take: () => Effect.void },
     resolvedScope: preserveSystemPrincipalContextTrust(machine, { ...machine, correlationId: 'prepared' }),
   });
   const exit = yield* harness.runtime
@@ -2231,39 +2233,55 @@ it.effect('an owner prepares in its turn, before the Tenant row, and confirms an
   }),
 );
 
-it.effect('facts that moved before the row make the owner prepare again; one attempt writes and leaves evidence', () =>
-  Effect.gen(function* preparesAgain() {
-    const answers = [false, false, true];
-    const { exit, harness, steps } = yield* runPreparedImport(() => answers.shift() ?? false);
-    expect(Result.isSuccess(exit)).toBe(true);
-    expect(steps.filter((step) => step === PREPARED)).toHaveLength(3);
-    expect(steps.filter((step) => step === 'rollback')).toHaveLength(2);
-    expect(steps.filter((step) => step === 'written')).toHaveLength(1);
-    expect(harness.flushed).toHaveLength(1);
-    // The invocation of the one key, never a second one.
-    expect(new Set(harness.requestHashes).size).toBe(1);
-    expect(harness.rejections).toEqual([]);
-  }),
-);
-
-it.effect('facts that keep moving let the fourth attempt do the whole work under the row, and it finishes', () =>
-  Effect.gen(function* boundedRestarts() {
+it.effect('facts that moved before the row let the owner do the whole work under it, in the turn it has', () =>
+  Effect.gen(function* factsMoved() {
     const { exit, harness, steps, written } = yield* runPreparedImport(() => false);
     expect(Result.getOrUndefined(exit)).toBe('unprepared');
-    expect(steps.filter((step) => step === PREPARED)).toHaveLength(3);
-    expect(steps.filter((step) => step === 'rollback')).toHaveLength(3);
+    expect(steps).not.toContain('rollback');
     expect(written.slice(0, written.indexOf('commit_started'))).toEqual([
       'deadline:15000',
       `import_queued:core.bulk-import:${principal.tenantId}`,
       'deadline:15000',
+      'read_only',
+      PREPARED,
+      'deadline:15000',
       'tenant_row_locked',
       'deadline_restored',
+      'confirmed',
       'written',
       'evidence_flushed',
     ]);
     expect(harness.flushed).toHaveLength(1);
-    expect(new Set(harness.requestHashes).size).toBe(1);
+    expect(harness.counts().transactionCount).toBe(1);
+    expect(harness.requestHashes).toHaveLength(1);
     expect(harness.rejections).toEqual([]);
+  }),
+);
+
+it.effect('facts that keep moving cost an import among 14 others one wait and one turn, within its 15 seconds', () =>
+  Effect.gen(function* movingFactsInTheQueue() {
+    const places = openBulkImportPlaces();
+    // Fourteen importers, each of which sends its next import when its last one ended.
+    yield* places
+      .take(principal.tenantId)
+      .pipe(
+        Effect.andThen(Effect.sleep('370 millis')),
+        Effect.scoped,
+        Effect.forever,
+        Effect.forkChild({ startImmediately: true }),
+        Effect.replicateEffect(14),
+      );
+    const run = yield* runPreparedImport(() => false, { bulkImportPlaces: places }).pipe(
+      Effect.forkChild({ startImmediately: true }),
+    );
+    yield* TestClock.adjust(BULK_IMPORT_WAIT_MS).pipe(Effect.andThen(Effect.yieldNow));
+    const { exit, steps } = yield* Fiber.join(run);
+    expect(Result.getOrUndefined(exit)).toBe('unprepared');
+    // 14 holds of 370 ms; a second wait would have left less than 5 seconds.
+    expect(steps.filter((step) => step.startsWith('deadline:'))).toEqual(
+      Array.from({ length: 3 }, () => 'deadline:9820'),
+    );
+    expect(steps.filter((step) => step === PREPARED)).toHaveLength(1);
   }),
 );
 

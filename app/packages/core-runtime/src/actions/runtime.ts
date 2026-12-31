@@ -2,7 +2,7 @@ import { observeOperation } from './operation-telemetry.ts';
 import { lockRegisteredSourceExecutionFence } from '../access/workloads/source-execution-fence.ts';
 import { NOTHING_TO_PREPARE, openBulkImportQueue } from './bulk-import-queue.ts';
 import type { TenantWriteTurn } from './bulk-import-queue.ts';
-import { PREPARED_FACTS_RESTARTS, isPreparedFactsChanged, readOnlySavepoint } from './prepared-facts-changed.ts';
+import { isPreparedFactsChanged, readOnlySavepoint } from './prepared-facts-changed.ts';
 import { bindScopedWorkloadAdmission } from '../access/enforcement/workload-admission.ts';
 import {
   isGenuineCoreAction,
@@ -1410,8 +1410,6 @@ interface ActionAttemptState<Payload, Success, DomainError> {
   /** The durable invocation of this request, once Core has created or resolved it. */
   invocationId: string | undefined;
   original: ActionAttemptOriginal<Payload> | undefined;
-  /** This request prepared in vain as often as it may: it does the whole work under the Tenant lock now. */
-  plansUnderLock: boolean;
   /**
    * The replay decision for a staged saved reply: `true` answers it, `false` refuses the replay (its
    * own failure is the answer, never replaced by a post-attempt recovery or hook failure), and
@@ -1752,7 +1750,6 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
       disposition: 'unstarted',
       invocationId: undefined,
       original: undefined,
-      plansUnderLock: false,
       replayAllowed: undefined,
       revision: undefined,
       savedReply: undefined,
@@ -3679,6 +3676,22 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
       );
 
       /**
+       * The services under the Tenant lock on what the owner prepared before it. When a concurrent write moved that, the
+       * owner has written nothing and holds the lock: it does the whole work here, in the transaction and turn it has.
+       * Each of its statements reads what is committed when it starts (READ COMMITTED), so what moved is seen.
+       */
+      const onPreparedFacts =
+        (confirming: typeof serviceFactory): typeof serviceFactory =>
+        (...locked) =>
+          confirming(...locked).pipe(
+            Effect.catchIf(isPreparedFactsChanged, () =>
+              Effect.logInfo(
+                `Action ${input.registration.descriptor.actionKey} met changed facts after it prepared and does its work under the Tenant lock`,
+              ).pipe(Effect.andThen(serviceFactory(...locked))),
+            ),
+          );
+
+      /**
        * The owner's preparation, then the Tenant lock with the module state recheck the owner write depends on (step 3
        * of the lifecycle). Returns the service factory to use under the lock. A proposal runs no owner command, so it
        * prepares none.
@@ -3689,7 +3702,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
       ) {
         const { beforeTenantLock } = serviceFactory;
         const preparation =
-          beforeTenantLock === undefined || proposeIntent || attempt.plansUnderLock
+          beforeTenantLock === undefined || proposeIntent
             ? Option.none()
             : Option.some(
                 readOnlySavepoint(
@@ -3705,7 +3718,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
         if (actionEntrypoint.scope !== 'tenant') {
           const prepared = yield* Effect.transposeOption(preparation);
           notifyStage('module_state_rechecked');
-          return Option.getOrElse(prepared, () => serviceFactory);
+          return Option.match(prepared, { onNone: () => serviceFactory, onSome: onPreparedFacts });
         }
         const tenantEntrypoint = Object.freeze({
           ...actionEntrypoint,
@@ -3723,7 +3736,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
           ),
         );
         notifyStage('module_state_rechecked');
-        return Option.getOrElse(prepared, () => serviceFactory);
+        return Option.match(prepared, { onNone: () => serviceFactory, onSome: onPreparedFacts });
       });
 
       /** O75: the mandate receipt commits with the owner success evidence, never after it. */
@@ -4337,36 +4350,8 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
                   ),
             ),
           );
-    /**
-     * A concurrent write moved what the owner prepared before the Tenant lock: the transaction refused under the lock,
-     * wrote nothing and rolled back. The attempt starts over and prepares on the new facts; the last one does the whole
-     * work under the lock, where no fact moves.
-     */
-    let preparationRestarts = 0;
-    const executeAttemptOnPreparedFacts = () =>
-      executeAttemptOnReadyAuthority().pipe(
-        Effect.retry({
-          times: PREPARED_FACTS_RESTARTS,
-          while: (failure) => {
-            const restarts =
-              attempt.disposition === 'uncommitted' &&
-              Schema.is(OperationContextUnavailable)(failure) &&
-              isPreparedFactsChanged(failure);
-            preparationRestarts += restarts ? 1 : 0;
-            attempt.plansUnderLock = preparationRestarts >= PREPARED_FACTS_RESTARTS;
-            return restarts;
-          },
-        }),
-        Effect.onExit(() =>
-          preparationRestarts === 0
-            ? Effect.void
-            : Effect.logInfo(
-                `Action ${input.registration.descriptor.actionKey} met changed facts ${preparationRestarts} times after it prepared`,
-              ),
-        ),
-      );
     const warnedAttempt = () =>
-      executeAttemptOnPreparedFacts().pipe(
+      executeAttemptOnReadyAuthority().pipe(
         Effect.tapError((failure) =>
           isActionPermissionDenied(failure)
             ? logActionRefusal(declaredCarrier, refusalContext.scope, failure)
