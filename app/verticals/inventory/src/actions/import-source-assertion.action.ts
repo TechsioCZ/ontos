@@ -2,10 +2,13 @@
 // @ontos-action-owner commerce.inventory
 // @ontos-action-slug import-source-assertion
 /* oxlint-disable unicorn/no-array-method-this-argument -- Effect.forEach's curried overload takes concurrency options, not Array#forEach thisArg; expires: 2027-03-31. */
-import type { ActionHandlerContext, OperationalScope } from '@app/core-runtime';
+import type { ActionHandlerContext, OperationalScope, ActionServiceFactory } from '@app/core-runtime';
 import { defineAction, defineTenantModuleEntrypoint, readVerifiedGatewayScopeAssertion } from '@app/core-runtime';
 import { readVerifiedGatewayWorkload } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { Effect, Schema } from 'effect';
+import { sourceProvisioningPorts } from './provision-source-stock-item.action.ts';
+import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+import type { SecureRandom } from 'effect/crypto';
 
 import {
   ImportSourceAssertionErrorSchema,
@@ -115,6 +118,21 @@ export const handleImportSourceAssertion = Effect.fn('ImportSourceAssertionActio
   return result;
 });
 
+const importServices: ActionServiceFactory<
+  InventorySourceImportOperations,
+  CoreSearchStaffWriters | SecureRandom.SecureRandom
+> = (transaction, scope, revision) =>
+  Effect.all(
+    {
+      conflicts: inventorySourceConflictStaffSearchedPersistence(
+        transaction,
+        scope,
+        inventorySourceConflictPersistenceForScope(transaction, scope),
+      ),
+      correction: sourceProvisioningPorts(transaction, scope, revision),
+    },
+    { concurrency: 1 },
+  ).pipe(Effect.map((owned) => inventorySourceImportService(transaction, scope, owned)));
 export const importSourceAssertionAction = defineAction(
   {
     accessDeclaration: {
@@ -161,12 +179,7 @@ export const importSourceAssertionAction = defineAction(
     schemaVersion: SCHEMA_VERSION,
   },
   handleImportSourceAssertion,
-  (transaction, scope) =>
-    inventorySourceConflictStaffSearchedPersistence(
-      transaction,
-      scope,
-      inventorySourceConflictPersistenceForScope(transaction, scope),
-    ).pipe(Effect.map((conflicts) => inventorySourceImportService(transaction, scope, { conflicts }))),
+  importServices,
 );
 
 // <generated-outbox-message-exports>

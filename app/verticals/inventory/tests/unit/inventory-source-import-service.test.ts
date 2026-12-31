@@ -1,3 +1,4 @@
+import { NodeCrypto } from '@effect/platform-node';
 import { Effect, Option, Redacted, Ref, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
@@ -354,122 +355,126 @@ describe('Inventory source import service', () => {
     expect(result.items).toHaveLength(payload.items.length);
   });
 
-  it.effect('records one bounded Data Access event per unique Position after a successful mixed/replay result', () =>
-    Effect.gen(function* actionDataAccess() {
-      const first = proposal(1);
-      const retry = proposal(2);
-      const accesses: DataAccessEventInput[] = [];
-      const expected = {
-        items: [
-          { assertionId: first.assertionId, postEffectOnHand: first.quantity, status: 'ACCEPTED' as const },
-          {
-            assertionId: retry.assertionId,
-            duplicateOfAssertionId: first.assertionId,
-            reason: 'already accepted',
-            status: 'DUPLICATE' as const,
-          },
-        ],
-        summary: {
-          accepted: 1,
-          allItemsDeterminate: true,
-          duplicates: 1,
-          indeterminate: 0,
-          rejected: 0,
-          stale: 0,
-        },
-      };
-      const context: Parameters<typeof handleImportSourceAssertion>[1] = {
-        actionInvocationId: actionId,
-        addDomainEvent: () => Effect.die(new Error('unexpected domain event')),
-        addOutboxMessage: () => Effect.die(new Error('unexpected outbox message')),
-        compositionRevision,
-        recordAuditEvidence: () => Effect.die(new Error('unexpected audit evidence')),
-        recordDataAccess: (access) =>
-          Effect.sync(() => {
-            accesses.push(access);
-          }),
-        scope: trustVerifiedGatewayPrincipalContext(
-          {
-            authBindingId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1',
-            authContextRef: 'test:inventory-source-import-handler',
-            authMethod: 'session',
-            correlationId: 'inventory-source-import-handler',
-            principalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2',
+  it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) =>
+    suite.effect(
+      'records one bounded Data Access event per unique Position after a successful mixed/replay result',
+      () =>
+        Effect.gen(function* actionDataAccess() {
+          const first = proposal(1);
+          const retry = proposal(2);
+          const accesses: DataAccessEventInput[] = [];
+          const expected = {
+            items: [
+              { assertionId: first.assertionId, postEffectOnHand: first.quantity, status: 'ACCEPTED' as const },
+              {
+                assertionId: retry.assertionId,
+                duplicateOfAssertionId: first.assertionId,
+                reason: 'already accepted',
+                status: 'DUPLICATE' as const,
+              },
+            ],
+            summary: {
+              accepted: 1,
+              allItemsDeterminate: true,
+              duplicates: 1,
+              indeterminate: 0,
+              rejected: 0,
+              stale: 0,
+            },
+          };
+          const context: Parameters<typeof handleImportSourceAssertion>[1] = {
+            actionInvocationId: actionId,
+            addDomainEvent: () => Effect.die(new Error('unexpected domain event')),
+            addOutboxMessage: () => Effect.die(new Error('unexpected outbox message')),
+            compositionRevision,
+            recordAuditEvidence: () => Effect.die(new Error('unexpected audit evidence')),
+            recordDataAccess: (access) =>
+              Effect.sync(() => {
+                accesses.push(access);
+              }),
+            scope: trustVerifiedGatewayPrincipalContext(
+              {
+                authBindingId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1',
+                authContextRef: 'test:inventory-source-import-handler',
+                authMethod: 'session',
+                correlationId: 'inventory-source-import-handler',
+                principalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2',
+                tenantId,
+              },
+              compositionRevision,
+            ),
+            services: { importBatch: () => Effect.succeed(expected) },
+          };
+          const command = { authorizationTargetRef: first.positionRef, items: [first, retry] };
+          const workload = yield* Schema.decodeUnknownEffect(RegisteredGatewayWorkloadSchema)({
+            admissionInvocationId: uuidFor(101),
+            bindingIncarnation: uuidFor(102),
+            declarationKey: 'commerce.inventory.source-assertion.import',
+            entrypointKey: 'commerce.inventory.import-source-assertion',
+            jobKey: 'integration.symmy.execute-symmy-job',
+            legalEntityScope: 'optional',
+            originalOwnerBindingIncarnation: uuidFor(103),
+            originalPrincipalId: uuidFor(104),
+            originalWorkloadBindingIncarnation: uuidFor(105),
+            originalWorkloadKey: 'integration.symmy.source-ingress',
+            runReference: uuidFor(106),
+            schemaVersion: '1',
+            sourceAppId: 'symmy-integration',
+            sourceBuildMarker: 'test-build',
+            sourceMode: 'admission',
+            workloadKey: 'commerce.inventory.source-write',
+          });
+          const machine = {
+            authContextRef: `job:${workload.jobKey}:run:${workload.runReference}`,
+            authMethod: 'system' as const,
+            correlationId: context.scope.correlationId,
+            principalId: uuidFor(107),
             tenantId,
-          },
-          compositionRevision,
-        ),
-        services: { importBatch: () => Effect.succeed(expected) },
-      };
-      const command = { authorizationTargetRef: first.positionRef, items: [first, retry] };
-      const workload = yield* Schema.decodeUnknownEffect(RegisteredGatewayWorkloadSchema)({
-        admissionInvocationId: uuidFor(101),
-        bindingIncarnation: uuidFor(102),
-        declarationKey: 'commerce.inventory.source-assertion.import',
-        entrypointKey: 'commerce.inventory.import-source-assertion',
-        jobKey: 'integration.symmy.execute-symmy-job',
-        legalEntityScope: 'optional',
-        originalOwnerBindingIncarnation: uuidFor(103),
-        originalPrincipalId: uuidFor(104),
-        originalWorkloadBindingIncarnation: uuidFor(105),
-        originalWorkloadKey: 'integration.symmy.source-ingress',
-        runReference: uuidFor(106),
-        schemaVersion: '1',
-        sourceAppId: 'symmy-integration',
-        sourceBuildMarker: 'test-build',
-        sourceMode: 'admission',
-        workloadKey: 'commerce.inventory.source-write',
-      });
-      const machine = {
-        authContextRef: `job:${workload.jobKey}:run:${workload.runReference}`,
-        authMethod: 'system' as const,
-        correlationId: context.scope.correlationId,
-        principalId: uuidFor(107),
-        tenantId,
-      };
-      const redeemed = { assertion: Redacted.make('fixture-signed-assertion'), audience: 'inventory' };
-      const exactScope = trustVerifiedGatewayPrincipalContext(
-        machine,
-        compositionRevision,
-        redeemed,
-        undefined,
-        workload,
-      );
-      const wrongAudience = trustVerifiedGatewayPrincipalContext(
-        machine,
-        compositionRevision,
-        { ...redeemed, audience: 'catalog' },
-        undefined,
-        workload,
-      );
-      const fakeWorkload = { ...exactScope, workload };
-      const moduleApiKey = trustVerifiedGatewayPrincipalContext(
-        { ...context.scope, authMethod: 'api_key' },
-        compositionRevision,
-        redeemed,
-        { appId: 'symmy-integration', buildMarker: 'test-build', principalId: uuidFor(108) },
-      );
-      for (const scope of [context.scope, fakeWorkload, moduleApiKey, wrongAudience]) {
-        expect(yield* handleImportSourceAssertion(command, { ...context, scope }).pipe(Effect.flip)).toMatchObject({
-          code: 'inventory_source_import_request_rejected',
-        });
-      }
-      expect(accesses).toEqual([]);
-      const result = yield* handleImportSourceAssertion(command, { ...context, scope: exactScope });
+          };
+          const redeemed = { assertion: Redacted.make('fixture-signed-assertion'), audience: 'inventory' };
+          const exactScope = trustVerifiedGatewayPrincipalContext(
+            machine,
+            compositionRevision,
+            redeemed,
+            undefined,
+            workload,
+          );
+          const wrongAudience = trustVerifiedGatewayPrincipalContext(
+            machine,
+            compositionRevision,
+            { ...redeemed, audience: 'catalog' },
+            undefined,
+            workload,
+          );
+          const fakeWorkload = { ...exactScope, workload };
+          const moduleApiKey = trustVerifiedGatewayPrincipalContext(
+            { ...context.scope, authMethod: 'api_key' },
+            compositionRevision,
+            redeemed,
+            { appId: 'symmy-integration', buildMarker: 'test-build', principalId: uuidFor(108) },
+          );
+          for (const scope of [context.scope, fakeWorkload, moduleApiKey, wrongAudience]) {
+            expect(yield* handleImportSourceAssertion(command, { ...context, scope }).pipe(Effect.flip)).toMatchObject({
+              code: 'inventory_source_import_request_rejected',
+            });
+          }
+          expect(accesses).toEqual([]);
+          const result = yield* handleImportSourceAssertion(command, { ...context, scope: exactScope });
 
-      expect(result).toEqual(expected);
-      expect(accesses).toEqual([
-        {
-          accessKind: 'read',
-          queryHash: `inventory-source-import:${positionId}`,
-          resultCount: 2,
-          servingModuleKey: 'commerce.inventory',
-          targetModuleKey: 'commerce.inventory',
-          targetResourceId: positionId,
-          targetResourceType: 'commerce.inventory.stock-position',
-        },
-      ]);
-    }),
+          expect(result).toEqual(expected);
+          expect(accesses).toEqual([
+            {
+              accessKind: 'read',
+              queryHash: `inventory-source-import:${positionId}`,
+              resultCount: 2,
+              servingModuleKey: 'commerce.inventory',
+              targetModuleKey: 'commerce.inventory',
+              targetResourceId: positionId,
+              targetResourceType: 'commerce.inventory.stock-position',
+            },
+          ]);
+        }),
+    ),
   );
 
   it.effect('keeps an older late delivery stale without evaluating or applying it again', () =>

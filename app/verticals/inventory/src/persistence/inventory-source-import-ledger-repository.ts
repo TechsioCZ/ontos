@@ -208,7 +208,7 @@ export const inventorySourceImportLedgerPersistenceForScope = (
   });
 
   const append: InventorySourceImportLedgerPersistence['append'] = Effect.fn('InventorySourceImportLedger.append')(
-    function* append(entry) {
+    function* append(entry, authorizationTarget) {
       if (
         entry.proposal.positionRef.tenantId !== scope.tenantId ||
         !Schema.is(InventorySourceImportLedgerEntrySchema)(entry)
@@ -217,7 +217,13 @@ export const inventorySourceImportLedgerPersistenceForScope = (
       }
       const [inserted] = yield* transaction
         .insert(inventorySourceImportLedger)
-        .values(rowValues(entry))
+        .values({
+          ...rowValues(entry),
+          supersededPositionId:
+            authorizationTarget?.resourceId === entry.proposal.positionRef.resourceId
+              ? null
+              : (authorizationTarget?.resourceId ?? null),
+        })
         .returning()
         .pipe(Effect.mapError(unavailable));
       if (inserted === undefined) {

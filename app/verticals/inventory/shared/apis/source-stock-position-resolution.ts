@@ -36,6 +36,7 @@ export const SourceStockPositionResolutionRequestSchema = Schema.Struct({
 export type SourceStockPositionResolutionRequest = typeof SourceStockPositionResolutionRequestSchema.Type;
 
 const resolvedRow = {
+  pendingUnitRef: Schema.optionalKey(ProductUnitRefSchema),
   policyRef: SourceProvisioningPolicyRefSchema,
   positionRef: StockPositionRefSchema,
   stockItemRef: StockItemRefSchema,
@@ -59,6 +60,7 @@ const unresolvedRow = {
     'POSITION_NOT_CURRENT',
     /** The Stock Item or its Position does not carry the unit or owner configuration of the policy. */
     'POSITION_CONFIGURATION_MISMATCH',
+    'STOCK_UNIT_CHANGE_BLOCKED',
   ]),
 } as const;
 

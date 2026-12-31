@@ -330,6 +330,17 @@ const makeOwnerState = (selected: InventoryBackendConfiguration = configuration(
     positions: positionPersistence,
     receipts: {
       append: (receipt) => Effect.sync(() => receipts.push(receipt)).pipe(Effect.as(receipt)),
+      established: (input) =>
+        Effect.succeed(
+          Option.fromNullishOr(
+            receipts.findLast(
+              (r) =>
+                r.input.itemKey === input.itemKey &&
+                r.input.policyRef.resourceId === input.policyRef.resourceId &&
+                r.provisioning.stockItem.disposition === 'ESTABLISHED',
+            ),
+          ),
+        ),
       findByInvocation: (id) =>
         Effect.sync(() => Option.fromNullishOr(receipts.find((receipt) => receipt.actionInvocationId === id))),
     },
@@ -395,6 +406,7 @@ const makeOwnerState = (selected: InventoryBackendConfiguration = configuration(
       }),
     findPolicy: () => Effect.sync(() => Option.fromNullishOr(policies.get(policyId))),
     findPositions: (input) => positionPersistence.findForItems(input).pipe(Effect.orDie),
+    pendingUnits: () => Effect.succeed(new Map()),
   };
   return {
     bindings,

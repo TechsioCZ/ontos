@@ -18,6 +18,7 @@ const sameRef = (left: typeof StockPositionRefSchema.Type, right: typeof StockPo
 
 export const ImportSourceAssertionPayloadSchema = Schema.Struct({
   authorizationTargetRef: StockPositionRefSchema,
+  correctSourceUnit: Schema.optionalKey(Schema.Literal(true)),
   /** Required for staff edits; only an independently verified source workload can omit the accepted base. */
   expectedCurrentAssertionId: Schema.optionalKey(InventorySourceAssertionIdSchema),
   items: Schema.Array(InventorySourceAssertionProposalSchema).check(Schema.isMinLength(1), Schema.isMaxLength(100)),
@@ -27,6 +28,12 @@ export const ImportSourceAssertionPayloadSchema = Schema.Struct({
    */
   skipUnchangedQuantity: Schema.optionalKey(Schema.Boolean),
 }).check(
+  Schema.makeFilter(
+    ({ correctSourceUnit, expectedCurrentAssertionId, items }) =>
+      correctSourceUnit === undefined ||
+      (items.length === 1 && expectedCurrentAssertionId === undefined) ||
+      'A source unit correction requires one independent observation',
+  ),
   Schema.makeFilter(
     ({ expectedCurrentAssertionId, items }) =>
       expectedCurrentAssertionId === undefined ||

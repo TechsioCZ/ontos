@@ -9,7 +9,7 @@ import {
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { readVerifiedGatewayRecovery } from '@app/core-runtime/auth/system-principal-context-provenance';
 import type { RegisteredGatewayRecovery } from '@app/core-runtime/auth/system-principal-context-provenance';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { Effect, Option, Schema } from 'effect';
 import {
   InventorySourceImportReceiptRequestSchema,
@@ -56,7 +56,7 @@ const services: ReadServiceFactory<InventorySourceImportReceiptServices> = (tran
             eq(inventorySourceImportLedger.itemIndex, itemIndex),
             eq(inventorySourceImportLedger.assertionId, proposal.assertionId),
             eq(inventorySourceImportLedger.customerConfigurationId, proposal.customerConfigurationId),
-            eq(inventorySourceImportLedger.positionId, proposal.positionRef.resourceId),
+            sql`coalesce(${inventorySourceImportLedger.supersededPositionId},${inventorySourceImportLedger.positionId}) = ${proposal.positionRef.resourceId}::uuid`,
             eq(inventorySourceImportLedger.issuerBackendKind, proposal.issuer.backendKind),
             eq(inventorySourceImportLedger.issuerBackendId, proposal.issuer.backendId),
           ),
@@ -70,7 +70,7 @@ const services: ReadServiceFactory<InventorySourceImportReceiptServices> = (tran
         actionInvocationId: row.actionInvocationId,
         itemIndex: row.itemIndex,
         outcome: row.outcomeJson,
-        proposal: row.proposalJson,
+        proposal: { ...row.proposalJson, positionRef: proposal.positionRef },
       }).pipe(Effect.mapError(unavailable));
       return Option.some(entry);
     }),
