@@ -1440,19 +1440,25 @@ it.effect(
         ],
       };
     };
-    owners.hooks.statusOf = queued;
     return Effect.gen(function* restart() {
+      owners.hooks.statusOf = queued;
       yield* shellProcess(owners, () =>
         copySymmyProductsOnCommit(owners.admission, JOB, [['P-0000']]).pipe(Effect.andThen(settle)),
       );
       for (const count of [3, 5]) {
-        yield* shellProcess(owners, () =>
+        owners.hooks.statusOf = queued;
+        yield* shellProcess(owners, ({ commit }) =>
           Effect.gen(function* firstRequest() {
             yield* recoverSymmyCopies(owners.admission);
             yield* recoverSymmyCopies(owners.admission);
             yield* seconds(10);
             expect(owners.called('symmy-copy-recovery')).toBe(count);
-            expect(new Set(codesOf(owners.writes))).toEqual(new Set(ownedProducts(202).map(({ code }) => code)));
+            // What settled is copied at once; P-0201 is still being imported, so it is copied once, when it settles.
+            expect(codesOf(owners.writes).toSorted()).toEqual(ownedProducts(201).map(({ code }) => code));
+            owners.hooks.statusOf = (jobId) => (jobId === uuidOf(8, 3) ? completed(jobId) : queued(jobId));
+            yield* commit;
+            yield* seconds(61);
+            expect(codesOf(owners.writes).toSorted()).toEqual(ownedProducts(202).map(({ code }) => code));
             expect(owners.catalogReads.every((read) => read.named > 0)).toBe(true);
             owners.writes.length = 0;
           }),
@@ -1588,22 +1594,23 @@ it.effect(
 );
 
 it.effect(
-  'holds nothing back when the status of a job stays unreadable',
+  'holds the products of a job back while its status cannot be read, and copies them once when it can',
   () => {
     const owners = ownersOf(ownedProducts(1), 12);
     owners.hooks.refusesRead = (name) => name === 'symmy-job-status';
     owners.hooks.statusOf = completed;
     return shellProcess(owners, ({ errors }) =>
-      Effect.gen(function* copyWithoutStatus() {
+      Effect.gen(function* waitForStatus() {
         yield* copySymmyProductsOnCommit(owners.admission, JOB, [['P-0000']]);
-        yield* seconds(5);
+        yield* advance(60_000).pipe(Effect.repeat({ times: 60 }));
+        // Before: copied half done each time the status was asked in vain, and then asked once an hour only.
         expect(owners.writes).toEqual([]);
-        yield* seconds(5);
-        expect(owners.writes).toHaveLength(1);
-        expect(errors.at(-1)).toContain('are copied as they are');
+        expect(errors.at(-1)).toContain('its 1 products wait');
         owners.hooks.refusesRead = () => false;
-        yield* seconds(30);
-        expect(owners.writes).toHaveLength(2);
+        yield* seconds(66);
+        expect(codesOf(owners.writes)).toEqual(['P-0000']);
+        yield* seconds(120);
+        expect(owners.writes).toHaveLength(1);
       }),
     );
   },
