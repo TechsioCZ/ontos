@@ -12,7 +12,6 @@ import {
 import type { SymmyItemOutcome, SymmyPartRefusal, SymmyRouteKey } from '@app/shared-contracts/symmy';
 import {
   encodeSymmyCallerIntent,
-  SYMMY_ADMISSION_UNIT_ITEMS,
   SYMMY_PRODUCT_UNIT_ITEMS,
   SYMMY_PUBLIC_ROWS_CONTRACT,
   symmyAdmissionUnitKey,
@@ -897,7 +896,7 @@ const settleUnits = Effect.fn('SymmyIngress.settleUnits')(function* settleUnits<
 const submitUnits = Effect.fn('SymmyIngress.submitUnits')(function* submitUnits(
   request: FixtureSubmit,
   body: Option.Option<string>,
-  productUnitItems: number,
+  productUnitItems?: number,
 ) {
   let cut = Option.none<EffectArray.NonEmptyReadonlyArray<FixtureSubmit>>();
   if ('products' in request) {
@@ -981,15 +980,20 @@ export const symmyIntentDigests = (units: readonly FixtureSubmit[]) =>
   ).pipe(Effect.catchTag('SchemaError', () => Effect.fail(symmyInvalidProblem)));
 
 type AcceptedUnits = ReadonlyMap<number, typeof SymmyFixtureJobIdSchema.Type>;
-const noAcceptedUnits: AcceptedUnits = new Map();
+interface SavedUnits {
+  readonly accepted: AcceptedUnits;
+  /** How many units the request saved under the caller's key was cut into. It says nothing of what was accepted. */
+  readonly savedParts: Option.Option<number>;
+}
+const noSavedUnits: SavedUnits = { accepted: new Map(), savedParts: Option.none() };
 /**
- * The jobs a repeated request already has, by unit. The owner answers all of them in one read, so only the units still
+ * The jobs a repeated request already has, by unit, and the cut its key is saved in. The owner answers all of them in one read, so only the units still
  * missing go through an admission: each of those waits for the write lock of the company, also when it only replays.
  * A route that no longer reads for this caller names none, and every unit is then answered by its own admission.
  *
  * Memberships are not asked for: each takes its place in its customer's lineage in request order.
  */
-const acceptedUnits = Effect.fn('SymmyIngress.acceptedUnits')(function* acceptedUnits(
+const savedUnits = Effect.fn('SymmyIngress.savedUnits')(function* savedUnits(
   admission: SymmyIngressAdmission,
   units: EffectArray.NonEmptyReadonlyArray<FixtureSubmit>,
 ) {
@@ -1000,7 +1004,7 @@ const acceptedUnits = Effect.fn('SymmyIngress.acceptedUnits')(function* accepted
     !('requestPart' in first) ||
     first.requestPart === undefined
   ) {
-    return noAcceptedUnits;
+    return noSavedUnits;
   }
   const { bodyDigest, requestKey } = first.requestPart;
   const intentDigests = yield* symmyIntentDigests(units);
@@ -1014,15 +1018,17 @@ const acceptedUnits = Effect.fn('SymmyIngress.acceptedUnits')(function* accepted
       ),
     );
   if (Option.isNone(context)) {
-    return noAcceptedUnits;
+    return noSavedUnits;
   }
   if (context.value.compositionRevision !== admission.compositionRevision) {
     return yield* Effect.fail(symmyUnavailableProblem);
   }
-  const accepted: AcceptedUnits = new Map(
-    (context.value.route.acceptedParts ?? []).map(({ index, jobId }) => [index, jobId]),
-  );
-  return accepted;
+  const { acceptedParts, savedParts } = context.value.route;
+  const saved: SavedUnits = {
+    accepted: new Map((acceptedParts ?? []).map(({ index, jobId }) => [index, jobId])),
+    savedParts: Option.fromUndefinedOr(savedParts),
+  };
+  return saved;
 });
 
 /** How one admission of a synchronous request is named. Only a unit of a larger request names its part. */
@@ -1278,32 +1284,28 @@ const admitUnits = Effect.fn('SymmyIngress.admitUnits')(function* admitUnits(
 });
 
 /**
- * The cuts a products request may be saved in: the one it is admitted in now, and the other one a Shell of another
- * release admits it in. The owner never mixes the parts of two cuts under one key while their numbers differ. Where
- * both cuts have as many units nothing is gained and their unit keys are the same, so only the smaller units are used.
+ * The larger cut of a products request, when that is the one its key is saved in. Told by the number of units alone, so
+ * where both cuts have as many units the request keeps the one every new request is admitted in.
  */
-const requestCuts = Effect.fn('SymmyIngress.requestCuts')(function* requestCuts(
+const savedLargerCut = Effect.fn('SymmyIngress.savedLargerCut')(function* savedLargerCut(
   request: FixtureSubmit,
   body: Option.Option<string>,
+  units: number,
+  savedParts: Option.Option<number>,
 ) {
-  const smaller = yield* submitUnits(request, body, SYMMY_ADMISSION_UNIT_ITEMS);
-  // Only products have another cut, and one small unit is one large unit too.
-  if (request.route !== 'productsBatch' || smaller.length === 1) {
-    return { other: Option.none<typeof smaller>(), units: smaller };
+  // Only products have a larger cut, and a request the owner has nothing of is new.
+  if (request.route !== 'productsBatch' || Option.isNone(savedParts) || savedParts.value === units) {
+    return Option.none();
   }
-  return yield* submitUnits(request, body, SYMMY_PRODUCT_UNIT_ITEMS).pipe(
-    Effect.map((larger) =>
-      larger.length === smaller.length
-        ? { other: Option.none<typeof smaller>(), units: smaller }
-        : { other: Option.some(smaller), units: larger },
-    ),
-  );
+  const larger = yield* submitUnits(request, body, SYMMY_PRODUCT_UNIT_ITEMS);
+  return larger.length === savedParts.value ? Option.some(larger) : Option.none();
 });
 
 /**
- * Admits a durable request, or goes on with it in the other cut when that is the one its key is saved in. A request of
- * several units asks the owner for that first: every unit of the wrong cut would wait for its turn only to conflict. A
- * request of one unit learns it from its conflict. A key the owner holds for another body stays a conflict.
+ * Admits a durable request, or goes on with it in the larger cut when its key is saved in that one. The owner is asked
+ * first, and only for the cut to send: it still refuses each unit whose key it holds for another body or another cut,
+ * also when that was saved after it was asked. So a request never has units of two cuts, and a repeat of one that met
+ * such a conflict asks again.
  */
 const handleSubmit = handle(
   SymmyFixtureAdmissionSchema,
@@ -1312,33 +1314,14 @@ const handleSubmit = handle(
     input: FixtureInput<FixtureSubmit>,
     body: Option.Option<string>,
   ) {
-    const { other, units } = yield* requestCuts(input.request, body);
-    const savedInOther = Effect.gen(function* savedInOtherCut() {
-      if (Option.isNone(other)) {
-        return Option.none();
-      }
-      const accepted = yield* acceptedUnits(input.admission, other.value);
-      return accepted.size === 0 ? Option.none() : Option.some({ accepted, units: other.value });
-    });
-    const accepted = yield* acceptedUnits(input.admission, units);
-    if (units.length > 1 && accepted.size === 0) {
-      const saved = yield* savedInOther;
-      if (Option.isSome(saved)) {
-        return yield* admitUnits(ingress, input, saved.value.units, saved.value.accepted);
-      }
+    const units = yield* submitUnits(input.request, body);
+    const saved = yield* savedUnits(input.admission, units);
+    const larger = yield* savedLargerCut(input.request, body, units.length, saved.savedParts);
+    if (Option.isNone(larger)) {
+      return yield* admitUnits(ingress, input, units, saved.accepted);
     }
-    return yield* admitUnits(ingress, input, units, accepted).pipe(
-      Effect.catchTag('SymmyFixtureIntentConflictProblem', (conflict) =>
-        savedInOther.pipe(
-          Effect.flatMap(
-            Option.match({
-              onNone: () => Effect.fail(conflict),
-              onSome: (saved) => admitUnits(ingress, input, saved.units, saved.accepted),
-            }),
-          ),
-        ),
-      ),
-    );
+    const { accepted } = yield* savedUnits(input.admission, larger.value);
+    return yield* admitUnits(ingress, input, larger.value, accepted);
   }),
 );
 const handlePoll = handle(SymmyFixtureJobStatusSchema, (ingress, input: FixtureInput<FixturePoll>) =>

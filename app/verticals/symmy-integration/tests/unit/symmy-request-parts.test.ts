@@ -15,8 +15,7 @@ import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-e
 import type { SymmyExecutionEffectPhase } from '../../shared/domain/symmy-job-execution.ts';
 import { SymmyJobCursorSchema } from '../../shared/apis/symmy-job-status.ts';
 import type { SymmyJobCursor } from '../../shared/apis/symmy-job-status.ts';
-import { symmyRequestPageParts } from '../../shared/domain/symmy-admission-units.ts';
-import { symmyRequestPhase } from '../../src/persistence/symmy-job-execution-store.ts';
+import { SYMMY_REQUEST_PAGE_PARTS, symmyRequestPhase } from '../../src/persistence/symmy-job-execution-store.ts';
 import { SymmyJobCursorRefused } from '../../src/persistence/symmy-job-cursor-refused.ts';
 import { symmyJobStoreFactory } from '../../src/persistence/symmy-job-store.ts';
 import { prepareSymmyJobAdmissionServices } from '../../src/auth/symmy-admission-operation-factory.ts';
@@ -721,14 +720,16 @@ describe('the status of a request cut into jobs', () => {
 
   it.effect('answers a request of one page whole, in the statements of one page', () =>
     Effect.gen(function* pollsOnePage() {
-      const count = symmyRequestPageParts('customersBatch');
-      const finished = Array.from({ length: count }, (_, index) => partOf(index, count, ['settled']));
-      const jobs = makeTable({ jobs: finished.toReversed() });
-      const answer = Option.getOrThrow(yield* jobs.run((store) => store.poll(id(10))));
-      expect(answer).toMatchObject({ jobId: id(10), phase: 'completed_all' });
-      expect(answer).not.toHaveProperty('nextCursor');
-      expect(answer.items.map(({ itemId }) => itemId)).toEqual(finished.flatMap(itemIdsOf));
-      expect(jobs.kinds()).toEqual(['poll', 'progress', 'facts']);
+      // Eight parts are what 150 products of four prices are cut into.
+      for (const count of [8, SYMMY_REQUEST_PAGE_PARTS]) {
+        const finished = Array.from({ length: count }, (_, index) => partOf(index, count, ['settled']));
+        const jobs = makeTable({ jobs: finished.toReversed() });
+        const answer = Option.getOrThrow(yield* jobs.run((store) => store.poll(id(10))));
+        expect(answer).toMatchObject({ jobId: id(10), phase: 'completed_all' });
+        expect(answer).not.toHaveProperty('nextCursor');
+        expect(answer.items.map(({ itemId }) => itemId)).toEqual(finished.flatMap(itemIdsOf));
+        expect(jobs.kinds()).toEqual(['poll', 'progress', 'facts']);
+      }
     }),
   );
 
@@ -757,7 +758,7 @@ describe('the status of a request cut into jobs', () => {
       }
       const pages = answers.length;
       const items: readonly string[] = answers.flatMap((page) => page.items.map(({ itemId }) => itemId));
-      expect(pages).toBe(Math.ceil(count / symmyRequestPageParts('customersBatch')));
+      expect(pages).toBe(Math.ceil(count / SYMMY_REQUEST_PAGE_PARTS));
       expect(items).toHaveLength((count - 1) * 2 + 3);
       expect(new Set(items).size).toBe(items.length);
       const listed300 = finished.flatMap((row) => (row.refused_items === undefined ? itemIdsOf(row) : ['', '', '']));

@@ -47,12 +47,13 @@ import {
   symmyVariantSalesTerms,
 } from '../db/schema.ts';
 import type { SymmyDurableRouteKey } from '../db/schema.ts';
-import { projectSymmyExecutionJob, projectSymmyRequest, symmyRequestPhase } from './symmy-job-execution-store.ts';
 import {
-  encodeSymmyCallerIntent,
-  SYMMY_PUBLIC_ROWS_CONTRACT,
-  symmyRequestPageParts,
-} from '../../shared/domain/symmy-admission-units.ts';
+  projectSymmyExecutionJob,
+  projectSymmyRequest,
+  SYMMY_REQUEST_PAGE_PARTS,
+  symmyRequestPhase,
+} from './symmy-job-execution-store.ts';
+import { encodeSymmyCallerIntent, SYMMY_PUBLIC_ROWS_CONTRACT } from '../../shared/domain/symmy-admission-units.ts';
 import { SymmyJobCursorRefused } from './symmy-job-cursor-refused.ts';
 import { SymmyJobCursorSchema } from '../../shared/apis/symmy-job-status.ts';
 import type { SymmyJobCursor } from '../../shared/apis/symmy-job-status.ts';
@@ -1520,6 +1521,7 @@ interface ConfiguredRouteContext {
   readonly resolvedCode?: string;
   readonly routeId: string;
   readonly routeRevision: string;
+  readonly savedParts?: number;
   readonly selector?: SymmyFixtureExecutionPlan['selector'];
   readonly sourceEntityKind?: SymmyFixtureExecutionPlan['items'][number]['source']['entityKind'];
   readonly sourceMappingVersion: string;
@@ -2249,8 +2251,6 @@ interface PolledRequest {
   readonly intentDigest: string;
   /** Selects the parts of this request among the jobs the caller may read. */
   readonly ofRequest: ReturnType<typeof and>;
-  /** How many parts one page of it holds. */
-  readonly pageParts: number;
   readonly parts: number;
 }
 /** The part a page starts at, the status the first page answered, and the seal of both. */
@@ -2301,10 +2301,10 @@ const openRequestCursor = Effect.fn('SymmyJobStore.openRequestCursor')(function*
 /** The parts of one page, in request order, in one statement whatever they are. */
 const readRequestPage = Effect.fn('SymmyJobStore.readRequestPage')(function* readRequestPage(
   transaction: ScopedTransactionExecutor,
-  { ofRequest, pageParts, parts }: PolledRequest,
+  { ofRequest, parts }: PolledRequest,
   from: number,
 ) {
-  const page = EffectArray.range(from, Math.min(from + pageParts, parts) - 1);
+  const page = EffectArray.range(from, Math.min(from + SYMMY_REQUEST_PAGE_PARTS, parts) - 1);
   const stored = yield* transaction
     .select(partColumns)
     .from(symmyImportJobs)
@@ -2347,10 +2347,10 @@ const pollRequest = Effect.fn('SymmyJobStore.pollRequest')(function* pollRequest
   request: PolledRequest,
   cursor: SymmyJobCursor | undefined,
 ): Effect.fn.Return<SymmyJobPollResult, SymmyJobCursorRefused | SymmyJobStoreError> {
-  const { handle, ofRequest, pageParts, parts } = request;
+  const { handle, ofRequest, parts } = request;
   const pageOf = Effect.fnUntraced(function* pageOf(from: number, phase: SymmyJobPhase) {
     const items = (yield* readRequestPage(transaction, request, from)).flatMap((part) => part.items);
-    const next = from + pageParts;
+    const next = from + SYMMY_REQUEST_PAGE_PARTS;
     const page: SymmyJobPollResult = { items, jobId: handle, phase };
     return next < parts ? { ...page, nextCursor: yield* sealRequestCursor(scope, request, next, phase) } : page;
   });
@@ -2377,7 +2377,7 @@ const pollRequest = Effect.fn('SymmyJobStore.pollRequest')(function* pollRequest
   if (state.ended < parts) {
     return { items: [], jobId: handle, phase: state.started ? 'running' : 'admitted' };
   }
-  if (parts <= pageParts) {
+  if (parts <= SYMMY_REQUEST_PAGE_PARTS) {
     return projectSymmyRequest(handle, yield* readRequestPage(transaction, request, 0));
   }
   return yield* pageOf(0, yield* readRequestPhase(transaction, request));
@@ -2388,6 +2388,10 @@ type ReplayedRequest = NonNullable<typeof SymmyRouteContextRequestSchema.Type.re
  * The context with the parts of a repeated request that are admitted already, in one read and under no lock. A part is named only when
  * its admission would answer its saved job: the same caller, route, key, cut, body and intent. A part recorded as
  * refused is left out, and so is one of another intent: their admission answers them, with the refusal or the conflict.
+ *
+ * The cut the caller's key is saved in is named beside them, whatever was saved: every admission of a key is of one
+ * request in one cut (`holdsRequestKey`), so any of them tells it. It only picks the cut to repeat the request in, and
+ * the admission of each unit still decides under its lock whether the key is this request's.
  */
 const withAcceptedParts = Effect.fn('SymmyJobStore.withAcceptedParts')(function* withAcceptedParts(
   transaction: ScopedTransactionExecutor,
@@ -2399,11 +2403,15 @@ const withAcceptedParts = Effect.fn('SymmyJobStore.withAcceptedParts')(function*
     return context;
   }
   const { bodyDigest, intentDigests, requestKey } = replayRequest;
+  const callerKey = yield* hash(requestKey);
   const saved = yield* transaction
     .select({
+      bodyDigest: symmyImportJobs.requestBodyDigest,
       index: symmyImportJobs.requestPart,
       intentDigest: symmyImportJobs.intentDigest,
       jobId: symmyImportJobs.jobId,
+      parts: symmyImportJobs.requestParts,
+      refusal: symmyImportJobs.refusal,
     })
     .from(symmyImportJobs)
     .where(
@@ -2412,18 +2420,25 @@ const withAcceptedParts = Effect.fn('SymmyJobStore.withAcceptedParts')(function*
         eq(symmyImportJobs.routeId, context.routeId),
         eq(symmyImportJobs.routeKey, routeKey),
         eq(symmyImportJobs.principalId, scope.principalId),
-        eq(symmyImportJobs.requestDigest, yield* hash(requestKey)),
-        eq(symmyImportJobs.requestParts, intentDigests.length),
-        eq(symmyImportJobs.requestBodyDigest, bodyDigest),
-        isNull(symmyImportJobs.refusal),
+        or(eq(symmyImportJobs.idempotencyDigest, callerKey), eq(symmyImportJobs.requestDigest, callerKey)),
       ),
     )
     .orderBy(asc(symmyImportJobs.requestPart))
     .pipe(Effect.mapError(unavailable));
-  const acceptedParts = saved.flatMap(({ index, intentDigest, jobId }) =>
-    index !== null && intentDigests[index] === intentDigest ? [{ index, jobId }] : [],
+  const [any] = saved;
+  if (any === undefined) {
+    return { ...context, acceptedParts: [] };
+  }
+  const acceptedParts = saved.flatMap((part) =>
+    part.index !== null &&
+    part.refusal === null &&
+    part.parts === intentDigests.length &&
+    part.bodyDigest === bodyDigest &&
+    part.intentDigest === intentDigests[part.index]
+      ? [{ index: part.index, jobId: part.jobId }]
+      : [],
   );
-  return { ...context, acceptedParts };
+  return { ...context, acceptedParts, savedParts: any.parts ?? 1 };
 });
 
 interface SymmyJobStore {
@@ -3026,7 +3041,6 @@ export const symmyJobStoreFactory = (
           eq(symmyImportJobs.requestDigest, requestDigest),
           eq(symmyImportJobs.requestParts, requestParts),
         ),
-        pageParts: symmyRequestPageParts(job.routeKey),
         parts: requestParts,
       };
       return Option.some(yield* pollRequest(transaction, scope, request, cursor));

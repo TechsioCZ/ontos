@@ -6,9 +6,9 @@ import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import type { SymmyPartRefusal } from '@app/shared-contracts/symmy';
 import { NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Effect, Option, Redacted, Schema } from 'effect';
+import { Effect, Option, Redacted, Result, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
 
@@ -66,22 +66,42 @@ const partOf = (requestKey: string, index: number, of: number) => ({
   routeKey: 'customersBatch' as const,
 });
 
-const makeFixture = Effect.fn('RefusedPartsFixture.make')(function* makeFixture() {
-  const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
-  const admin = yield* openDatabase(connections.admin.connectionString);
-  const runtime = yield* openDatabase(connections.runtime.connectionString);
-  const tenantId = crypto.randomUUID();
+const askedAgain = (requestKey: string, intentDigests: readonly string[]) =>
+  Schema.decodeUnknownEffect(SymmyRouteContextRequestSchema)({
+    replayRequest: { bodyDigest: 'b'.repeat(64), intentDigests, requestKey },
+    routeKey: 'customersBatch',
+  });
+const newScope = Effect.gen(function* newScope() {
   const scope: OperationalScope = {
     ...(yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
       authBindingId: crypto.randomUUID(),
       authContextRef: 'better-auth-api-key:internal-refused-parts',
       authMethod: 'api_key',
       principalId: crypto.randomUUID(),
-      tenantId,
+      tenantId: crypto.randomUUID(),
     })),
     audience: 'symmy-integration',
     correlationId: 'internal-refused-parts-test',
   };
+  return scope;
+});
+const routeOf = ({ principalId, tenantId }: Pick<OperationalScope, 'principalId' | 'tenantId'>) => ({
+  active: true,
+  fixtureIds: ['internal-parts', 'INTERNAL_C14'],
+  fixturePlan,
+  mappingVersion: 'mapping-1',
+  principalId,
+  routeKey: 'customersBatch' as const,
+  routeRevision: 'route-1',
+  tenantId,
+});
+
+const makeFixture = Effect.fn('RefusedPartsFixture.make')(function* makeFixture() {
+  const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+  const admin = yield* openDatabase(connections.admin.connectionString);
+  const runtime = yield* openDatabase(connections.runtime.connectionString);
+  const scope = yield* newScope;
+  const { tenantId } = scope;
   yield* Effect.addFinalizer(() =>
     admin
       .delete(symmyJobEffects)
@@ -92,16 +112,7 @@ const makeFixture = Effect.fn('RefusedPartsFixture.make')(function* makeFixture(
         Effect.orDie,
       ),
   );
-  yield* admin.insert(symmyJobRoutes).values({
-    active: true,
-    fixtureIds: ['internal-parts', 'INTERNAL_C14'],
-    fixturePlan,
-    mappingVersion: 'mapping-1',
-    principalId: scope.principalId,
-    routeKey: 'customersBatch',
-    routeRevision: 'route-1',
-    tenantId,
-  });
+  yield* admin.insert(symmyJobRoutes).values(routeOf(scope));
   const run = <A, E>(use: (store: JobStore) => Effect.Effect<A, E>, caller = scope) =>
     runtime.transaction((transaction) =>
       installOperationalScope(transaction, caller, defineDatabaseIdentityEnrollment([])).pipe(
@@ -115,6 +126,11 @@ const makeFixture = Effect.fn('RefusedPartsFixture.make')(function* makeFixture(
     /** Admits a part of two items. */
     admit: (requestKey: string, index: number, of: number) =>
       run((store) => store.admit({ ...partOf(requestKey, index, of), fixtureId: 'internal-parts' })),
+    /** Admits a request that is one job, under the caller's own key. */
+    admitWhole: (requestKey: string) =>
+      run((store) =>
+        store.admit({ fixtureId: 'internal-parts', idempotencyKey: requestKey, routeKey: 'customersBatch' }),
+      ),
     /** Records a part as refused, through the payload the owner decodes. */
     poll: (jobId: string) => run((store) => store.poll(jobId)).pipe(Effect.map(Option.getOrThrow)),
     refuse: (
@@ -332,22 +348,121 @@ it.layer(NodeServices.layer)((suite) => {
           routeKey: 'customersBatch',
         });
         const context = yield* run((store) => store.routeContext({ ...input, routeKey: 'customersBatch' }));
-        return context.acceptedParts;
+        return { accepted: context.acceptedParts, savedParts: context.savedParts };
       });
 
-      expect(yield* ask()).toEqual([
-        { index: 0, jobId: first.jobId },
-        { index: 2, jobId: last.jobId },
-      ]);
+      expect(yield* ask()).toEqual({
+        accepted: [
+          { index: 0, jobId: first.jobId },
+          { index: 2, jobId: last.jobId },
+        ],
+        savedParts: 3,
+      });
       // Another body, another cut and another key are other requests; another intent of one part is that part alone.
-      expect(yield* ask({ bodyDigest: 'c'.repeat(64) })).toEqual([]);
-      expect(yield* ask({ intentDigests: intentDigests.slice(0, 2) })).toEqual([]);
-      expect(yield* ask({ requestKey: 'unknown' })).toEqual([]);
-      expect(yield* ask({ intentDigests: [...intentDigests.slice(0, 2), 'd'.repeat(64)] })).toEqual([
-        { index: 0, jobId: first.jobId },
-      ]);
+      // The cut the key is saved in is told whatever is asked, and nothing of it is accepted by that.
+      expect(yield* ask({ bodyDigest: 'c'.repeat(64) })).toEqual({ accepted: [], savedParts: 3 });
+      expect(yield* ask({ intentDigests: intentDigests.slice(0, 2) })).toEqual({ accepted: [], savedParts: 3 });
+      expect(yield* ask({ requestKey: 'unknown' })).toEqual({ accepted: [] });
+      expect(yield* ask({ intentDigests: [...intentDigests.slice(0, 2), 'd'.repeat(64)] })).toEqual({
+        accepted: [{ index: 0, jobId: first.jobId }],
+        savedParts: 3,
+      });
       expect(yield* rows).toHaveLength(4);
     }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+  );
+
+  suite.effect('names the cut a key is saved in, to its own tenant, principal and route alone', () =>
+    Effect.gen(function* namesSavedCut() {
+      const { admin, admitWhole, refuse, rows, run, scope } = yield* makeFixture();
+      yield* admitWhole('whole');
+      yield* refuse('refused', 1, 2);
+      const saved = yield* rows;
+      // Asked by the very digest each was saved under, a request that was not cut and a refused part are not accepted.
+      const digestOf = (refused: boolean) =>
+        saved.find(({ refusal }) => (refusal !== null) === refused)?.intentDigest ?? '';
+      const intentDigests = [digestOf(false), digestOf(true)];
+      const ask = Effect.fnUntraced(function* ask(requestKey: string, caller = scope) {
+        const input = yield* askedAgain(requestKey, intentDigests);
+        const { acceptedParts, savedParts } = yield* run(
+          (store) => store.routeContext({ ...input, routeKey: 'customersBatch' }),
+          caller,
+        );
+        return { acceptedParts, savedParts };
+      });
+      expect(yield* ask('whole')).toEqual({ acceptedParts: [], savedParts: 1 });
+      expect(yield* ask('refused')).toEqual({ acceptedParts: [], savedParts: 2 });
+      const nothing = { acceptedParts: [] };
+      expect(yield* ask('new')).toEqual(nothing);
+
+      const strangers = [
+        { ...scope, principalId: (yield* newScope).principalId },
+        { ...scope, tenantId: (yield* newScope).tenantId },
+      ];
+      yield* Effect.addFinalizer(() =>
+        admin
+          .delete(symmyJobRoutes)
+          .where(eq(symmyJobRoutes.tenantId, strangers[1]?.tenantId ?? scope.tenantId))
+          .pipe(Effect.orDie),
+      );
+      for (const stranger of strangers) {
+        yield* admin.insert(symmyJobRoutes).values(routeOf(stranger));
+        expect(yield* ask('whole', stranger)).toEqual(nothing);
+        expect(yield* ask('refused', stranger)).toEqual(nothing);
+      }
+      // Another route of the same principal, which took the place of this one.
+      yield* admin
+        .update(symmyJobRoutes)
+        .set({ active: false })
+        .where(and(eq(symmyJobRoutes.tenantId, scope.tenantId), eq(symmyJobRoutes.principalId, scope.principalId)));
+      yield* admin.insert(symmyJobRoutes).values({ ...routeOf(scope), routeRevision: 'route-2' });
+      expect(yield* ask('whole')).toEqual(nothing);
+      expect(yield* ask('refused')).toEqual(nothing);
+      expect(yield* rows).toHaveLength(2);
+    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make), withStandInDatabaseClock),
+  );
+
+  suite.effect('saves one cut of a key that two cuts race for, and names that one', () =>
+    Effect.gen(function* racingCuts() {
+      const { admit, admitWhole, rows, run } = yield* makeFixture();
+      const asked = Effect.fnUntraced(function* asked(requestKey: string) {
+        const input = yield* askedAgain(requestKey, ['c'.repeat(64), 'd'.repeat(64)]);
+        const context = yield* run((store) => store.routeContext({ ...input, routeKey: 'customersBatch' }));
+        return context.savedParts;
+      });
+      for (const requestKey of ['race-0', 'race-1', 'race-2', 'race-3']) {
+        // Both callers were told that nothing is saved before either of them saved anything.
+        expect(yield* asked(requestKey)).toBeUndefined();
+        const attempts = yield* Effect.all(
+          [
+            Effect.result(admit(requestKey, 0, 8)),
+            Effect.result(admit(requestKey, 1, 8)),
+            Effect.result(admitWhole(requestKey)),
+          ],
+          { concurrency: 3 },
+        );
+        const won = attempts.map(Result.isSuccess);
+        expect([
+          [true, true, false],
+          [false, false, true],
+        ]).toContainEqual(won);
+        for (const attempt of attempts) {
+          if (Result.isFailure(attempt)) {
+            expect(attempt.failure).toMatchObject({ code: 'idempotency_conflict' });
+          }
+        }
+        expect(yield* asked(requestKey)).toBe(won[2] === true ? 1 : 8);
+        const conflicting = won[2] === true ? admit(requestKey, 2, 8) : admitWhole(requestKey);
+        expect(yield* conflicting.pipe(Effect.flip)).toMatchObject({ code: 'idempotency_conflict' });
+      }
+      const cuts = Map.groupBy(
+        yield* rows,
+        ({ idempotencyDigest, requestDigest }) => requestDigest ?? idempotencyDigest,
+      );
+      expect(cuts.size).toBe(4);
+      for (const parts of cuts.values()) {
+        expect(new Set(parts.map(({ requestParts }) => requestParts)).size).toBe(1);
+      }
+    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make), withStandInDatabaseClock),
   );
 
   suite.effect('records one refusal when a part is refused twice at once', () =>

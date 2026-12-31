@@ -13,7 +13,6 @@ import { Context, Layer, Deferred, Effect, Exit, Option, Schema } from 'effect';
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
-import { symmyRequestPageParts } from '../../shared/domain/symmy-admission-units.ts';
 import type { SymmyExecutionOutcome } from '../../shared/domain/symmy-job-execution.ts';
 import { SymmyJobIdSchema } from '../../shared/domain/symmy-job-identities.ts';
 import {
@@ -21,7 +20,11 @@ import {
   SymmyJobNotificationPolicySchema,
 } from '../../shared/domain/symmy-job-notification.ts';
 import type { SymmyJobCompletionNotification } from '../../shared/domain/symmy-job-notification.ts';
-import { projectSymmyRequest, symmyJobExecutionStore } from '../../src/persistence/symmy-job-execution-store.ts';
+import {
+  projectSymmyRequest,
+  SYMMY_REQUEST_PAGE_PARTS,
+  symmyJobExecutionStore,
+} from '../../src/persistence/symmy-job-execution-store.ts';
 import {
   makeSymmyJobNotificationService,
   SymmyJobNotification,
@@ -107,7 +110,7 @@ const partOf = (jobId: string) => Number(jobId.slice(-3)) - 100;
 const outcomeOf = Schema.decodeUnknownSync(SymmyEffectOutcomeSchema);
 const decodeCallback = Schema.decodeUnknownSync(Schema.fromJsonString(SymmyJobCompletionNotificationSchema));
 /** One request as its rows stand. A part no entry holds is not recorded yet. */
-const makeRequest = (verdicts: readonly (readonly Verdict[])[], routeKey = 'customersBatch') => {
+const makeRequest = (verdicts: readonly (readonly Verdict[])[]) => {
   const parts = new Map<number, StoredPart>();
   const ledger: StoredLedger = { attempt: 0, state: 'none' };
   const sent: { readonly body: string; readonly key: string | null }[] = [];
@@ -151,7 +154,6 @@ const makeRequest = (verdicts: readonly (readonly Verdict[])[], routeKey = 'cust
         })),
       },
       routeId,
-      routeKey,
       routeRevision: 'route-1',
     };
   };
@@ -218,19 +220,6 @@ const makeRequest = (verdicts: readonly (readonly Verdict[])[], routeKey = 'cust
         : [{ job: null, refusal: refused.refusal, refused_items: refused.rows }];
     },
     'symmy-job.read-request': () => [{ request: requestState() }],
-    'symmy-job.read-staff-facts': (jobId: string) => [
-      {
-        facts: {
-          jobId,
-          legalEntityId: null,
-          partnerPrincipalId: principalId,
-          routeKey,
-          status: 'completed_none',
-          version: 1,
-        },
-        state: 'FOUND',
-      },
-    ],
     'symmy-job.settle-effect': (jobId: string, effectId: string, values: readonly unknown[]) => {
       const stored = effectOf(jobId, effectId);
       stored.state = 'settled';
@@ -533,48 +522,35 @@ it.layer(NodeCrypto.layer)('the callback of a request cut into jobs', (suite) =>
     }),
   );
 
-  suite.effect(
-    'lists one page of products and counts every page after that, even when a refusal finishes the request',
-    () =>
-      Effect.gen(function* productsByPage() {
-        for (const [route, count, refused] of [
-          ['productsBatch', 4, false],
-          ['productsBatch', 5, false],
-          ['productsBatch', 9, true],
-          ['customersBatch', 9, true],
-        ] as const) {
-          const request = makeRequest(
-            Array.from({ length: count }, (): readonly Verdict[] => ['accepted_change']),
-            route,
-          );
-          for (let part = 0; part < count - 1; part += 1) {
-            request.record(part);
-            yield* request.deliver(part).pipe(Effect.exit);
-          }
-          if (refused) {
-            request.refuse(count - 1, 2, { reason: 'route_not_enrolled', status: 'denied' });
-          } else {
-            request.record(count - 1);
-          }
-          yield* request.deliver(count - 1);
-          const [callback] = request.callbacks();
-          expect(request.callbacks()).toHaveLength(1);
-          if (route === 'productsBatch' && count > 4) {
-            expect(callback?.job).toEqual({
-              id: partId(0),
-              itemCounts: { accepted: refused ? count - 1 : count, not_accepted: refused ? 2 : 0, partial: 0 },
-              status: refused ? 'completed_partial' : 'completed_all',
-            });
-          } else {
-            expect(itemsOf(callback)).toHaveLength(refused ? count + 1 : count);
-          }
+  suite.effect('lists every item of 150 products cut into eight parts, also when a refusal finishes the request', () =>
+    Effect.gen(function* eightParts() {
+      for (const refused of [false, true]) {
+        const request = makeRequest(Array.from({ length: 8 }, (): readonly Verdict[] => ['accepted_change']));
+        for (let part = 0; part < 7; part += 1) {
+          request.record(part);
+          yield* request.deliver(part).pipe(Effect.exit);
         }
-      }),
+        expect(request.callbacks()).toEqual([]);
+        if (refused) {
+          request.refuse(7, 2, { reason: 'route_not_enrolled', status: 'denied' });
+        } else {
+          request.record(7);
+        }
+        yield* request.deliver(7);
+        const [callback] = request.callbacks();
+        expect(request.callbacks()).toHaveLength(1);
+        expect(callback?.job).toMatchObject({
+          id: partId(0),
+          status: refused ? 'completed_partial' : 'completed_all',
+        });
+        expect(itemsOf(callback)).toHaveLength(refused ? 9 : 8);
+      }
+    }),
   );
 
   suite.effect('counts the items of a request above one page instead of listing them', () =>
     Effect.gen(function* largeRequest() {
-      const count = symmyRequestPageParts('customersBatch') + 4;
+      const count = SYMMY_REQUEST_PAGE_PARTS + 4;
       const request = makeRequest(
         Array.from({ length: count }, (_, part): readonly Verdict[] =>
           part % 2 === 0 ? ['accepted_change', 'accepted_change'] : ['denied'],

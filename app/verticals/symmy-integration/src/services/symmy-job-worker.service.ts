@@ -24,7 +24,6 @@ import {
 import { SecureRandom } from 'effect/crypto';
 import type { HttpClient, FetchHttpClient } from 'effect/http';
 
-import { symmyRequestPageParts } from '../../shared/domain/symmy-admission-units.ts';
 import {
   SymmyExecutionEffectStateSchema,
   SymmyOwnerCallSchema,
@@ -68,6 +67,7 @@ import type { SymmyJobNotificationStore } from './symmy-job-notification-store.t
 import {
   projectSymmyExecutionJob,
   projectSymmyRequest,
+  SYMMY_REQUEST_PAGE_PARTS,
   symmyRequestPhase,
 } from '../persistence/symmy-job-execution-store.ts';
 import type {
@@ -1529,11 +1529,9 @@ interface CountedParts {
 const reportParts = Effect.fn('SymmyJobWorker.reportParts')(function* reportParts(
   context: OutboxWorkerHandlerContext,
   partJobIds: Extract<SymmyJobRequest, { readonly state: 'SETTLED' }>['partJobIds'],
-  routeKey: string,
 ) {
-  const pageParts = symmyRequestPageParts(routeKey);
   const [handle] = partJobIds;
-  if (partJobIds.length <= pageParts) {
+  if (partJobIds.length <= SYMMY_REQUEST_PAGE_PARTS) {
     const parts = yield* readParts(context, partJobIds);
     const { items, jobId, phase } = projectSymmyRequest(handle, parts);
     return {
@@ -1542,7 +1540,7 @@ const reportParts = Effect.fn('SymmyJobWorker.reportParts')(function* reportPart
     };
   }
   const { itemCounts, origin, phases } = yield* Effect.reduce(
-    EffectArray.chunksOf(partJobIds, pageParts),
+    EffectArray.chunksOf(partJobIds, SYMMY_REQUEST_PAGE_PARTS),
     (): CountedParts => ({ itemCounts: noSymmyItemsCounted, origin: Option.none(), phases: [] }),
     (counted, page) =>
       readParts(context, page).pipe(
@@ -1570,27 +1568,8 @@ const requestCompletion = Effect.fn('SymmyJobWorker.requestCompletion')(function
   settled: Option.Option<SymmyExecutionJob>,
 ) {
   const persistence = yield* SymmyJobExecutionPersistence;
-  const request = yield* inScope(
-    context,
-    Effect.fnUntraced(function* readCompletion(scope) {
-      const store = persistence.storeFor(scope.routineInvoker, scope.tenantId);
-      const state = yield* store.readRequest(jobId);
-      if (state.state !== 'SETTLED') {
-        return state;
-      }
-      // A refused part can finish the request too. It has no execution plan, but its ledger still names the route.
-      const known = Option.getOrUndefined(settled)?.routeKey;
-      const routeKey =
-        known ??
-        (yield* store
-          .readStaffFacts(jobId)
-          .pipe(
-            Effect.map(Option.flatMap((facts) => facts.routeKey)),
-            Effect.flatMap(Effect.fromOption),
-            Effect.mapError(symmyJobWorkerUnavailable),
-          ));
-      return { ...state, routeKey };
-    }),
+  const request = yield* inScope(context, (scope) =>
+    persistence.storeFor(scope.routineInvoker, scope.tenantId).readRequest(jobId),
   );
   if (request.state === 'SINGLE') {
     const job = yield* Effect.fromOption(settled).pipe(Effect.mapError(symmyJobWorkerInvalid));
@@ -1605,7 +1584,7 @@ const requestCompletion = Effect.fn('SymmyJobWorker.requestCompletion')(function
   if (request.state !== 'SETTLED') {
     return request;
   }
-  const { job, origin } = yield* reportParts(context, request.partJobIds, request.routeKey);
+  const { job, origin } = yield* reportParts(context, request.partJobIds);
   return {
     job,
     // A request holds a part that was admitted: one refused whole is answered so, and recorded nowhere.

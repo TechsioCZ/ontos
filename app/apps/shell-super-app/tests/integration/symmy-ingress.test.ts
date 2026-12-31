@@ -65,6 +65,8 @@ import type { SymmyIngressAdmission, SymmyIngressRequest } from '../../api/symmy
 import { symmyDigestOf } from '../../api/symmy/unit-rows.ts';
 import { ShellAuthenticationApi } from '../../shared/api.ts';
 import {
+  SYMMY_ADMISSION_UNIT_ITEMS,
+  SYMMY_PRODUCT_UNIT_ITEMS,
   symmyAdmissionUnitKey,
   symmyAdmissionUnits,
   symmyProductPlanItems,
@@ -1075,21 +1077,8 @@ const distinctPrices = (count: number) =>
     ...definePriceRow,
     variantRef: { ...priceVariantRef, resourceId: `33333333-3333-4333-8333-${String(index).padStart(12, '0')}` },
   }));
-const lightProducts = (count: number) => ({
-  products: Array.from({ length: count }, (_, index) => namedProduct(index, `Product ${index}`)),
-});
-/** Each of eight plan items, itself, its variant and its prices, so a unit of products holds 128 of them. */
 const manyProducts = (count: number) => ({
-  products: Array.from({ length: count }, (_, index) =>
-    namedProduct(index, `Product ${index}`, {
-      prices: ['A', 'B', 'C', 'D', 'E', 'F'].map((priceGroupCode) => ({
-        amount: '1',
-        currencyCode: 'CZK',
-        priceGroupCode,
-      })),
-      sku: `S-${index}`,
-    }),
-  ),
+  products: Array.from({ length: count }, (_, index) => namedProduct(index, `Product ${index}`)),
 });
 const productCodes = (request: SymmyIngressRequest | undefined) =>
   request !== undefined && 'products' in request ? request.products.map(({ identifier }) => identifier.value) : [];
@@ -1134,16 +1123,13 @@ it.effect('admits at most six units of one request at once', () =>
   }),
 );
 
-const encodeIntentProducts = Schema.encodeSync(Schema.fromJsonString(SymmyProductRowsSchema));
-/** The digest of `lightProducts(800)` as admissions of earlier releases saved it. */
-const savedLargeBodyDigest = '89734bd3b6f13ecc0c25ab4beec118f033ba7742f31df489fc8bd2df71d71ca7';
 it.live('lets the other requests of the Shell run while it reads a large products request', () =>
   Effect.gen(function* sharesTheLoop() {
     // Each product takes one millisecond to read and one more to write, on a clock of the test's own.
     const { elapsed, longestHold, value } = yield* besideNeighbour(1, (clock) =>
       Effect.gen(function* largeRequest() {
         const { dispatched, post } = yield* unitServer(undefined, undefined, undefined, clock);
-        const response = yield* post(SYMMY_ROUTES.productsBatch.path, lightProducts(800));
+        const response = yield* post(SYMMY_ROUTES.productsBatch.path, manyProducts(800));
         return { dispatched, status: response.status };
       }),
     );
@@ -1152,9 +1138,7 @@ it.live('lets the other requests of the Shell run while it reads a large product
     // The body is read in one loop and written in another, so the end of one turn and the start of the next can meet.
     expect(longestHold).toBeLessThanOrEqual(2 * (FAIR_TURN_MS + 1));
     // Saved admissions name this digest: another one would refuse a repeated request as a different body.
-    const [whole] = value.dispatched;
-    assert(whole !== undefined && 'products' in whole);
-    expect(symmyDigestOf(encodeIntentProducts(whole.products))).toBe(savedLargeBodyDigest);
+    expect(bodyDigests(value.dispatched)).toEqual(['89734bd3b6f13ecc0c25ab4beec118f033ba7742f31df489fc8bd2df71d71ca7']);
   }),
 );
 
@@ -1224,7 +1208,7 @@ it.effect('makes a product heavier than a whole unit a unit of its own', () =>
     const { dispatched, post } = yield* unitServer();
     const heavy = {
       ...namedProduct(1, 'Heavy'),
-      variants: Array.from({ length: 1024 }, (_, index) => ({
+      variants: Array.from({ length: 200 }, (_, index) => ({
         identifier: { type: 'variantId', value: `P-1-V-${index}` },
       })),
     };
@@ -1825,6 +1809,7 @@ const internalRoute = {
   tenantId: '60000000-0000-4000-8000-000000000001',
 };
 
+const encodeIntentProducts = Schema.encodeSync(Schema.fromJsonString(SymmyProductRowsSchema));
 it.effect('sends no admission for the units of a repeated request that have a job, whatever their number', () =>
   Effect.gen(function* repeatsMissingUnits() {
     const asked: (typeof SymmyRouteContextRequestSchema.Encoded)[] = [];
@@ -1852,18 +1837,17 @@ it.effect('sends no admission for the units of a repeated request that have a jo
             );
       }),
     );
-    const send = Effect.fnUntraced(function* send(reads = 1) {
+    const send = Effect.fnUntraced(function* send() {
       dispatched.length = 0;
       asked.length = 0;
       const response = yield* post(SYMMY_ROUTES.productsBatch.path, manyProducts(500));
       expect(response.status).toBe(202);
       expect(yield* Effect.promise(() => response.json())).toMatchObject({ jobId: unitJobId(0) });
-      expect(asked).toHaveLength(reads);
+      expect(asked).toHaveLength(1);
       return dispatched.map(unitIndexOf).toSorted((left, right) => left - right);
     });
 
-    // No part is saved in this cut, so the owner is asked for the other one too.
-    expect(yield* send(2)).toEqual([0, 1, 2, 3]);
+    expect(yield* send()).toEqual([0, 1, 2, 3]);
     // Each unit is asked for by the digest its own admission saves: the route, the contract and exactly its rows.
     const intents = dispatched
       .toSorted((left, right) => unitIndexOf(left) - unitIndexOf(right))
@@ -1889,164 +1873,270 @@ it.effect('sends no admission for the units of a repeated request that have a jo
     expect(yield* send()).toEqual([]);
     // A route that no longer reads for the caller answers nothing here: every unit asks its own admission.
     denied = true;
-    expect(yield* send(2)).toEqual([0, 1, 2, 3]);
+    expect(yield* send()).toEqual([0, 1, 2, 3]);
   }),
 );
 
+/** Products of a base price and three group prices: six plan items each, as the partner sends them. */
+const pricedProducts = (count: number) => ({
+  products: Array.from({ length: count }, (_, index) =>
+    namedProduct(index, `Product ${index}`, {
+      prices: [{}, { priceGroupCode: 'A' }, { priceGroupCode: 'B' }, { priceGroupCode: 'C' }].map((group) => ({
+        amount: '1',
+        currencyCode: 'CZK',
+        ...group,
+      })),
+      sku: `S-${index}`,
+    }),
+  ),
+});
+const cutOf = (part: UnitPart | null) => (part === null ? 'whole' : `${part.of}:${part.bodyDigest}`);
+interface SavedUnit {
+  readonly intent: string;
+  readonly part: UnitPart | null;
+  readonly refused: boolean;
+}
 /**
- * An owner that keeps its admissions and answers by the rules `symmy-request-keys-postgres.test.ts` proves of the real
- * one: a key belongs to one body in one cut, and a unit replays only with its own rows.
+ * An owner that keeps its admissions and answers by the rules `symmy-request-keys-postgres.test.ts` and
+ * `symmy-refused-parts-postgres.test.ts` prove of the real one: a key belongs to one body in one cut, a unit replays
+ * only with its own rows, and a refused part stays refused.
  */
 const keepingOwner = Effect.fn('SymmyIngressTest.keepingOwner')(function* keepingOwnerFixture() {
-  const saved = new Map<string, { readonly intent: string; readonly part: UnitPart | null }>();
-  const asked: { readonly bodyDigest: string; readonly parts: number }[] = [];
-  const cutOf = (part: UnitPart | null) => (part === null ? 'whole' : `${part.of}:${part.bodyDigest}`);
-  /** Saves a unit, as a Shell of any release sends it, or refuses its key. */
-  const save = (key: string, part: UnitPart | null, rows: typeof SymmyProductRowsSchema.Type) => {
-    const intent = symmyDigestOf(JSON.stringify(['productsBatch', null, 'INTERNAL_C14', encodeIntentProducts(rows)]));
-    const requestKey = part?.requestKey ?? key;
-    const foreign = [...saved].some(
-      ([heldKey, held]) => (held.part?.requestKey ?? heldKey) === requestKey && cutOf(held.part) !== cutOf(part),
-    );
-    if (foreign || (saved.get(key) ?? { intent }).intent !== intent) {
-      return false;
-    }
-    saved.set(key, { intent, part });
-    return true;
-  };
+  const saved = new Map<string, SavedUnit>();
+  const asked: number[] = [];
+  /** Runs once, after the next answer of the owner was read and before the Shell has it. */
+  let afterAnswer = Effect.void;
+  const save = (
+    key: string,
+    part: UnitPart | null,
+    rows: typeof SymmyProductRowsSchema.Type,
+    refused = false,
+  ): Effect.Effect<void, UnitProblem> =>
+    Effect.suspend((): Effect.Effect<void, UnitProblem> => {
+      const intent = symmyDigestOf(JSON.stringify(['productsBatch', null, 'INTERNAL_C14', encodeIntentProducts(rows)]));
+      const requestKey = part?.requestKey ?? key;
+      const foreign = [...saved].some(
+        ([heldKey, held]) => (held.part?.requestKey ?? heldKey) === requestKey && cutOf(held.part) !== cutOf(part),
+      );
+      const held = saved.get(key);
+      if (foreign || (held !== undefined && held.intent !== intent)) {
+        return Effect.fail(symmyFixtureIntentConflictProblem);
+      }
+      if (held?.refused === true) {
+        return Effect.fail(privacyRefusedProblem);
+      }
+      saved.set(key, { intent, part, refused });
+      return Effect.void;
+    });
   const server = yield* unitServer(
     (_index, request) =>
-      Effect.suspend(() =>
-        'products' in request && save(String(request.idempotencyKey), request.requestPart ?? null, request.products)
-          ? Effect.void
-          : Effect.fail(symmyFixtureIntentConflictProblem),
-      ),
-    ({ replayRequest }) => {
-      if (replayRequest !== undefined) {
-        asked.push({ bodyDigest: replayRequest.bodyDigest, parts: replayRequest.intentDigests.length });
-      }
-      const acceptedParts = [...saved.values()].flatMap(({ intent, part }) =>
-        part !== null &&
-        part.requestKey === replayRequest?.requestKey &&
-        cutOf(part) === `${replayRequest.intentDigests.length}:${replayRequest.bodyDigest}` &&
-        replayRequest.intentDigests[part.index] === intent
-          ? [{ index: part.index, jobId: unitJobId(part.index) }]
-          : [],
-      );
-      return Schema.decodeUnknownEffect(SymmyRouteContextResponseSchema)({ ...internalRoute, acceptedParts }).pipe(
-        Effect.orDie,
-        Effect.map((route) => ({
+      'products' in request
+        ? save(String(request.idempotencyKey), request.requestPart ?? null, request.products)
+        : Effect.void,
+    ({ replayRequest }) =>
+      Effect.gen(function* answer() {
+        const held = [...saved].filter(([key, { part }]) => (part?.requestKey ?? key) === replayRequest?.requestKey);
+        const [first] = held;
+        const acceptedParts = held.flatMap(([, { intent, part, refused }]) =>
+          part !== null &&
+          !refused &&
+          cutOf(part) === `${replayRequest?.intentDigests.length}:${replayRequest?.bodyDigest}` &&
+          replayRequest?.intentDigests[part.index] === intent
+            ? [{ index: part.index, jobId: unitJobId(part.index) }]
+            : [],
+        );
+        const context = { ...internalRoute, acceptedParts };
+        const route = yield* Schema.decodeUnknownEffect(SymmyRouteContextResponseSchema)(
+          first === undefined ? context : { ...context, savedParts: first[1].part?.of ?? 1 },
+        ).pipe(Effect.orDie);
+        if (replayRequest !== undefined) {
+          asked.push(replayRequest.intentDigests.length);
+          const meanwhile = afterAnswer;
+          afterAnswer = Effect.void;
+          yield* meanwhile;
+        }
+        return {
           apiBaseUrl: host,
           assertion: Redacted.make('scoped-assertion'),
           compositionRevision: revision,
           route,
-        })),
-      );
-    },
+        };
+      }),
   );
   const { path } = SYMMY_ROUTES.productsBatch;
-  /** Saves these parts of a body as a Shell that cuts products into units of 128 items did, under the usual key. */
-  const saveFormer = Effect.fnUntraced(function* saveFormer(body: Schema.Json, parts: readonly number[]) {
-    yield* server.post(path, body, 'former-rows');
+  const post = Effect.fnUntraced(function* post(body: Schema.Json) {
+    server.dispatched.length = 0;
+    asked.length = 0;
+    const response = yield* server.post(path, body);
+    return { body: yield* Effect.promise(() => response.json()), status: response.status };
+  });
+  /** The units of a body in one cut, as a Shell that admits products in that cut sends them under the usual key. */
+  const cut = Effect.fnUntraced(function* cut(body: Schema.Json, unitItems: number) {
+    yield* server.post(path, body, 'other-key');
     const rows = server.dispatched
       .toSorted((left, right) => unitIndexOf(left) - unitIndexOf(right))
       .flatMap((request) => ('products' in request ? request.products : []));
+    server.dispatched.length = 0;
+    saved.clear();
     assert(EffectArray.isReadonlyArrayNonEmpty(rows));
-    const units = symmyAdmissionUnits(rows, symmyProductPlanItems);
     const bodyDigest = symmyDigestOf(encodeIntentProducts(rows));
     const requestKey = yield* Schema.decodeUnknownEffect(SymmyClientIdempotencyKeySchema)(idempotencyKey);
-    for (const index of parts) {
-      const unit = units[index];
-      assert(unit !== undefined);
-      const key = symmyAdmissionUnitKey(idempotencyKeyDigest, index, units.length);
-      expect(save(key, { bodyDigest, index, of: units.length, requestKey }, unit)).toBe(true);
-    }
-    server.dispatched.length = 0;
-    asked.length = 0;
-    return { bodyDigest, units: units.length };
-  });
-  /** The units saved under the usual key, by their cut. */
-  const cuts = () =>
-    [...saved.values()].flatMap(({ part }) =>
-      part?.requestKey === idempotencyKey ? [`${part.index}/${part.of}`] : [],
+    const units = symmyAdmissionUnits(rows, symmyProductPlanItems, unitItems);
+    return units.map(
+      (unit, index) =>
+        (refused = false) =>
+          units.length === 1
+            ? save(idempotencyKey, null, unit, refused)
+            : save(
+                symmyAdmissionUnitKey(idempotencyKeyDigest, index, units.length),
+                { bodyDigest, index, of: units.length, requestKey },
+                unit,
+                refused,
+              ),
     );
+  });
   return {
     asked,
-    cuts,
+    cut,
+    /** The saved units, each by its place in its cut. */
+    cuts: () =>
+      [...saved.values()].map(({ part }) => (part === null ? 'whole' : `${part.index}/${part.of}`)).toSorted(),
     dispatched: server.dispatched,
-    post: (body: Schema.Json) => server.post(path, body),
-    saved,
-    saveFormer,
+    meanwhile: (effect: Effect.Effect<void>) => {
+      afterAnswer = effect;
+    },
+    post,
   };
 });
+const everyPart = (parts: number) => Array.from({ length: parts }, (_, index) => `${index}/${parts}`).toSorted();
+const queued = { jobId: unitJobId(0), status: 'queued' };
 
-it.effect('goes on with a partly saved products request in the cut an earlier release saved it in', () =>
-  Effect.gen(function* continuesFormerCut() {
-    // One unit of today and seven of then; then several units of both.
-    for (const [body, digest, units, tried] of [
-      [manyProducts(100), undefined, 7, 1],
-      [lightProducts(800), savedLargeBodyDigest, 7, 1],
-      [manyProducts(300), undefined, 19, 0],
+it.effect('admits 150 products of four prices as eight units, and asks the owner once', () =>
+  Effect.gen(function* admitsEightUnits() {
+    const owner = yield* keepingOwner();
+    expect(yield* owner.post(pricedProducts(150))).toEqual({ body: queued, status: 202 });
+    expect(owner.asked).toEqual([8]);
+    expect(owner.cuts()).toEqual(everyPart(8));
+    expect(yield* owner.post(pricedProducts(150))).toEqual({ body: queued, status: 202 });
+    expect(owner.asked).toEqual([8]);
+    expect(owner.dispatched).toEqual([]);
+  }),
+);
+
+it.effect('goes on with a saved products request in the cut it is saved in, and admits only what is missing', () =>
+  Effect.gen(function* continuesSavedCut() {
+    for (const [count, unitItems, present, parts, asked] of [
+      [150, SYMMY_ADMISSION_UNIT_ITEMS, [0, 1, 4], 8, [8]],
+      // A first part that is still missing is admitted too, and is the handle all the same.
+      [150, SYMMY_ADMISSION_UNIT_ITEMS, [5], 8, [8]],
+      [300, SYMMY_PRODUCT_UNIT_ITEMS, [0], 2, [15, 2]],
+      [300, SYMMY_PRODUCT_UNIT_ITEMS, [1], 2, [15, 2]],
+      [300, SYMMY_PRODUCT_UNIT_ITEMS, [0, 1], 2, [15, 2]],
     ] as const) {
       const owner = yield* keepingOwner();
-      const former = yield* owner.saveFormer(body, [0, 1, 4]);
-      expect(former.units).toBe(units);
-      if (digest !== undefined) {
-        expect(former.bodyDigest).toBe(digest);
-      }
-      const repeated = yield* owner.post(body);
-      expect(repeated.status).toBe(202);
-      expect(yield* Effect.promise(() => repeated.json())).toEqual({ jobId: unitJobId(0), status: 'queued' });
-      // The missing parts alone are admitted, after at most one unit of the other cut that saved nothing.
-      expect(owner.dispatched).toHaveLength(tried + units - 3);
-      expect(owner.cuts().toSorted()).toEqual(
-        Array.from({ length: units }, (_, index) => `${index}/${units}`).toSorted(),
-      );
-      expect(owner.saved.has(idempotencyKey)).toBe(false);
-      expect(owner.asked.at(-1)).toEqual({ bodyDigest: former.bodyDigest, parts: units });
-
-      // Repeated once more it admits nothing.
-      owner.dispatched.length = 0;
-      expect((yield* owner.post(body)).status).toBe(202);
-      expect(owner.dispatched).toHaveLength(tried);
+      const units = yield* owner.cut(pricedProducts(count), unitItems);
+      expect(units).toHaveLength(parts);
+      yield* Effect.forEach(present, (index) => units[index]?.() ?? Effect.void, { concurrency: 1 });
+      expect(yield* owner.post(pricedProducts(count))).toEqual({ body: queued, status: 202 });
+      expect(owner.asked).toEqual(asked);
+      expect(owner.dispatched).toHaveLength(parts - present.length);
+      expect(owner.cuts()).toEqual(everyPart(parts));
     }
   }),
 );
 
-it.effect('refuses another body under a key an earlier release saved, whatever the cuts', () =>
+it.effect('repeats a products request saved as one larger unit whole, under the key of the caller', () =>
+  Effect.gen(function* repeatsWhole() {
+    const owner = yield* keepingOwner();
+    const [whole] = yield* owner.cut(pricedProducts(150), SYMMY_PRODUCT_UNIT_ITEMS);
+    assert(whole !== undefined);
+    yield* whole();
+    expect(yield* owner.post(pricedProducts(150))).toEqual({ body: queued, status: 202 });
+    expect(owner.asked).toEqual([8]);
+    expect(admittedUnits(owner.dispatched)).toEqual([{ key: idempotencyKey, part: null }]);
+    expect(owner.cuts()).toEqual(['whole']);
+  }),
+);
+
+it.effect('refuses another body under a saved key, whatever the cuts of the two', () =>
   Effect.gen(function* refusesOtherBody() {
-    for (const [body, other] of [
-      [manyProducts(100), manyProducts(101)],
-      [manyProducts(300), manyProducts(301)],
-      [manyProducts(300), manyProducts(100)],
-      [manyProducts(100), manyProducts(300)],
-    ] as const) {
-      const owner = yield* keepingOwner();
-      yield* owner.saveFormer(body, [0, 1]);
-      const cuts = owner.cuts();
-      expect((yield* owner.post(other)).status).toBe(409);
-      expect(owner.cuts()).toEqual(cuts);
-      expect(owner.saved.has(idempotencyKey)).toBe(false);
+    for (const unitItems of [SYMMY_ADMISSION_UNIT_ITEMS, SYMMY_PRODUCT_UNIT_ITEMS]) {
+      for (const [count, other] of [
+        [150, 149],
+        [150, 300],
+        [150, 1],
+        [300, 301],
+        [300, 150],
+      ] as const) {
+        const owner = yield* keepingOwner();
+        const [first] = yield* owner.cut(pricedProducts(count), unitItems);
+        assert(first !== undefined);
+        yield* first();
+        const cuts = owner.cuts();
+        expect(yield* owner.post(pricedProducts(other)), `${count} ${other} ${unitItems}`).toEqual({
+          body: symmyFixtureIntentConflictProblem,
+          status: 409,
+        });
+        expect(owner.cuts()).toEqual(cuts);
+      }
     }
   }),
 );
 
-/** A product of as many plan items: itself and its variants but the first. */
-const weighing = (index: number, items: number) => ({
-  ...namedProduct(index, 'P'),
-  variants: Array.from({ length: items }, (_, variant) => ({
-    identifier: { type: 'variantId', value: `P-${index}-V-${variant}` },
-  })),
-});
-it.effect('cuts products as before where larger units would be as many', () =>
+it.effect('never answers a request whose every saved part was refused as accepted', () =>
+  Effect.gen(function* keepsRefusals() {
+    for (const [count, unitItems] of [
+      [300, SYMMY_PRODUCT_UNIT_ITEMS],
+      [150, SYMMY_ADMISSION_UNIT_ITEMS],
+    ] as const) {
+      const owner = yield* keepingOwner();
+      const units = yield* owner.cut(pricedProducts(count), unitItems);
+      yield* Effect.forEach(units, (saveUnit) => saveUnit(true), { concurrency: 1 });
+      expect(yield* owner.post(pricedProducts(count))).toEqual({ body: privacyRefusedProblem, status: 403 });
+      // Named as saved and not as accepted, each part is asked of its own admission, in its own cut.
+      expect(owner.dispatched).toHaveLength(units.length);
+      expect(owner.cuts()).toEqual(everyPart(units.length));
+    }
+  }),
+);
+
+it.effect('answers 409 when the other cut is saved after the owner was asked, and goes on in it when repeated', () =>
+  Effect.gen(function* racesOtherCut() {
+    for (const [count, cuts] of [
+      [150, ['whole']],
+      [300, ['0/2']],
+    ] as const) {
+      const owner = yield* keepingOwner();
+      const [first] = yield* owner.cut(pricedProducts(count), SYMMY_PRODUCT_UNIT_ITEMS);
+      assert(first !== undefined);
+      owner.meanwhile(first().pipe(Effect.orDie));
+      expect(yield* owner.post(pricedProducts(count))).toEqual({
+        body: symmyFixtureIntentConflictProblem,
+        status: 409,
+      });
+      expect(owner.cuts()).toEqual(cuts);
+      expect(yield* owner.post(pricedProducts(count))).toEqual({ body: queued, status: 202 });
+      expect(owner.cuts()).toEqual(count === 150 ? ['whole'] : everyPart(2));
+    }
+  }),
+);
+
+it.effect('keeps the smaller units where the larger ones would be as many', () =>
   Effect.gen(function* keepsEqualCuts() {
     // Of 1,000, 20 and 100 items: the larger units would be two as well, with the second product in the first one.
-    const body = { products: [weighing(0, 1000), weighing(1, 20), weighing(2, 100)] };
+    const products = [1000, 20, 100].map((items, index) => ({
+      ...namedProduct(index, 'P'),
+      variants: Array.from({ length: items }, (_, variant) => ({
+        identifier: { type: 'variantId', value: `P-${index}-V-${variant}` },
+      })),
+    }));
     const owner = yield* keepingOwner();
-    yield* owner.saveFormer(body, [0]);
-    expect((yield* owner.post(body)).status).toBe(202);
+    const [first] = yield* owner.cut({ products }, SYMMY_ADMISSION_UNIT_ITEMS);
+    assert(first !== undefined);
+    yield* first();
+    expect((yield* owner.post({ products })).status).toBe(202);
     expect(owner.dispatched.map(productCodes)).toEqual([['P-1', 'P-2']]);
-    expect(owner.cuts()).toEqual(['0/2', '1/2']);
+    expect(owner.cuts()).toEqual(everyPart(2));
   }),
 );
 

@@ -15,14 +15,10 @@ import type { SymmyProductRow } from './symmy-product-batch.ts';
  */
 export const SYMMY_ADMISSION_UNIT_ITEMS = 128;
 /**
- * The same for products. Every admission waits for a turn of its own among the import writes of the company, the writes
- * of the jobs already running included, while planning a product costs under a millisecond. So 150 products of four
- * prices, 900 items, are one admission and one turn instead of eight.
+ * The larger cut a products request may be saved in. No new request is admitted in it: a repeated one goes on in it when
+ * the owner names it as the cut the request's key is saved in.
  */
 export const SYMMY_PRODUCT_UNIT_ITEMS = 1024;
-
-/** How many parts of a finished request one page of the job read holds: fewer of products, whose parts are larger. */
-export const symmyRequestPageParts = (routeKey: string): number => (routeKey === 'productsBatch' ? 4 : 16);
 
 type SymmyAdmissionUnitCut = <Row>(
   rows: EffectArray.NonEmptyReadonlyArray<Row>,
