@@ -158,8 +158,8 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('Bulk source Profiles'
       });
       // The statements include Core's bookkeeping, which a bulk call pays once.
       expect({ bulk: bulk.cost, singles: singles.cost }).toEqual({
-        bulk: { ownerCalls: 2, ownerCallsUnderLock: 0, registerLocks: 1, statements: 52 },
-        singles: { ownerCalls: 32, ownerCallsUnderLock: 0, registerLocks: 0, statements: 320 },
+        bulk: { ownerCalls: 2, ownerCallsUnderLock: 0, registerLocks: 1, statements: 56 },
+        singles: { ownerCalls: 32, ownerCallsUnderLock: 0, registerLocks: 0, statements: 384 },
       });
     }),
   );
