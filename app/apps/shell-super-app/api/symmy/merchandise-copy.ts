@@ -19,6 +19,7 @@ import {
 import {
   ImportSourceCatalogPayloadSchema,
   QUANTITY_DECIMAL_PLACES,
+  SOURCE_UPSERT_GROUP_LIMIT,
 } from '@app/merchandise/contracts/import-source-catalog';
 import { CatalogPagePricesApi, CatalogPagePricesRequestSchema } from '@app/pricing-contracts/catalog-page-prices';
 import type { CatalogPageBaseState } from '@app/pricing-contracts/catalog-page-prices';
@@ -38,6 +39,7 @@ import {
   Duration,
   Effect,
   Exit,
+  Function as EffectFunction,
   Latch,
   Layer,
   Match,
@@ -64,9 +66,9 @@ import type { SymmyIngressAdmission } from './transport.ts';
 // accepted current state, never a request body: Catalog's source product page, Pricing's CURRENT base (no-group) net
 // price of each Variant (catalog-page-prices), Inventory's CURRENT on-hand (catalog-variant-on-hand-page) and the sales
 // terms the ERP stated for each Variant, which the Symmy integration keeps (symmy-variant-sales-terms), and
-// writes through merchandise's source-catalog import (UpsertSourceProduct), which compares with the stored row: an
-// unchanged product changes nothing. It runs beside the Symmy API, never inside a response: a failing copy is logged
-// and retried, and no Symmy response, status code or job result depends on it.
+// writes through merchandise's source-catalog import (UpsertSourceProduct, or UpsertSourceProducts for a small group),
+// which compares with the stored row: an unchanged product changes nothing. It runs beside the Symmy API, never inside a
+// response: a failing copy is logged and retried, and no Symmy response, status code or job result depends on it.
 // What an accepted products import changed is recorded by the Symmy integration in the transaction that settles it, and
 // stays recorded until a copy brought it to the shop (targeted copies, below). A copy of every product, at most one a
 // day, is recorded product by product the same way.
@@ -960,11 +962,15 @@ const failsForItsProduct = (error: Effect.Error<ReturnType<typeof upsert>>): boo
   return Predicate.hasProperty(answer, 'status') && PRODUCT_REFUSAL_STATUSES.has(answer.status);
 };
 
-const upsert = Effect.fn('SymmyMerchandiseCopy.upsert')(function* upsertOne(
-  scope: SymmySourceReadScope & { readonly legalEntityId: string },
+type CopyScope = SymmySourceReadScope & { readonly legalEntityId: string };
+
+/** Sends one import to Merchandise, proved anew. `kind` and the attempt make its key, with the company. */
+const sendImport = Effect.fn('SymmyMerchandiseCopy.sendImport')(function* sendImport(
+  scope: CopyScope,
   admission: SymmyIngressAdmission,
-  command: NonNullable<ReturnType<typeof symmyUpsertSourceProductCommand>>,
-  { digest: sourceRequestDigest, id: attemptId }: SymmyCopyAttempt,
+  command: typeof ImportSourceCatalogPayloadSchema.Encoded.command,
+  kind: 'merchandise-copy-group-v1' | 'merchandise-copy-v2',
+  { digest: sourceRequestDigest, id: attemptId }: Pick<SymmyCopyAttempt, 'digest' | 'id'>,
 ) {
   if (admission.acquireOwnerAssertion === undefined) {
     return yield* Effect.fail(symmyUnavailableProblem);
@@ -982,34 +988,74 @@ const upsert = Effect.fn('SymmyMerchandiseCopy.upsert')(function* upsertOne(
     return yield* Effect.fail(symmyUnavailableProblem);
   }
   const baseUrl = yield* resolveSymmyOwnerReleaseBase(assertion.apiBaseUrl, 'merchandise');
-  // One key per copy run and command: a retry inside the run is the owner's replay, while a later run always reaches
+  // One key per copy run and command (or group of them): a retry inside the run is the owner's replay, while a later run always reaches
   // the upsert (which answers UNCHANGED without writing), so a return to an earlier value (A → B → A) is applied. Only
   // a write the owner keeps waiting is repeated under its own key.
   const idempotencyInput = yield* Schema.encodeEffect(Schema.String.pipe(Schema.Array, Schema.fromJsonString))([
     yield* symmyDemoCatalogScopeIdentity(scope),
-    'merchandise-copy-v2',
+    kind,
     attemptId,
     sourceRequestDigest,
   ]).pipe(Effect.catchTag('SchemaError', () => Effect.fail(symmyUnavailableProblem)));
   const idempotencyKey = yield* symmyDemoCatalogDigest(idempotencyInput);
-  const result = yield* executeImportSourceCatalogWithAuthorization(
+  return yield* executeImportSourceCatalogWithAuthorization(
     payload,
     `Bearer ${Redacted.value(assertion.assertion)}`,
     yield* newRequestIdentifier(admission),
     { baseUrl, compositionRevision: assertion.compositionRevision, idempotencyKey },
   );
+});
+
+type ImportAnswer = Effect.Success<ReturnType<typeof sendImport>>;
+type SourceUpserted = NonNullable<Extract<ImportAnswer, { readonly sourceUpsert?: unknown }>['sourceUpsert']>;
+/** What the shop did with one product. */
+const upsertedOf = (answer: SourceUpserted) => ({
+  notApplied: answer.notApplied ?? [],
+  outcome: answer.outcome,
+  priceEndsUnknown: answer.priceEndsUnknown ?? 0,
+  reason: answer.reason,
+  // An answer without it, as one an older release gave, shows no stock.
+  stockTaken: answer.stockTaken ?? [],
+});
+/** A product the shop said nothing of, or that nothing was saved of. */
+const withoutAnswer = <const Outcome extends 'FAILED' | 'WAITS'>(outcome: Outcome) =>
+  ({ notApplied: [], outcome, priceEndsUnknown: 0, reason: null, stockTaken: [] }) as const;
+
+const upsert = Effect.fn('SymmyMerchandiseCopy.upsert')(function* upsertOne(
+  scope: CopyScope,
+  admission: SymmyIngressAdmission,
+  command: UpsertCommand,
+  attempt: SymmyCopyAttempt,
+) {
+  const result = yield* sendImport(scope, admission, command, 'merchandise-copy-v2', attempt);
   const answer = 'sourceUpsert' in result ? result.sourceUpsert : undefined;
   // Without a word of what was done with the product (a proposal waits for a person), the shop did not take it.
-  return answer === undefined
-    ? ({ notApplied: [], outcome: 'WAITS', priceEndsUnknown: 0, reason: null, stockTaken: [] } as const)
-    : {
-        notApplied: answer.notApplied ?? [],
-        outcome: answer.outcome,
-        priceEndsUnknown: answer.priceEndsUnknown ?? 0,
-        reason: answer.reason,
-        // An answer without it, as one an older release gave, shows no stock.
-        stockTaken: answer.stockTaken ?? [],
-      };
+  return answer === undefined ? withoutAnswer('WAITS') : upsertedOf(answer);
+});
+
+/**
+ * Several products in one write of the shop: what it did with each, in their order, or null without one answer for
+ * every product. Its key names this run and every write in it; a product that has to be sent again is sent alone.
+ */
+const upsertGroup = Effect.fn('SymmyMerchandiseCopy.upsertGroup')(function* upsertGroup(
+  scope: CopyScope,
+  admission: SymmyIngressAdmission,
+  products: EffectArray.NonEmptyReadonlyArray<UpsertCommand>,
+  attempts: readonly SymmyCopyAttempt[],
+  runId: string,
+) {
+  const result = yield* sendImport(
+    scope,
+    admission,
+    { _tag: 'UpsertSourceProducts', products },
+    'merchandise-copy-group-v1',
+    { digest: computeCanonicalValueHash(attempts.map(({ digest }) => digest)), id: runId },
+  );
+  const answers = 'sourceUpserts' in result ? (result.sourceUpserts ?? []) : [];
+  return answers.length === products.length &&
+    products.every(({ sourceRecordId }, index) => answers[index]?.sourceRecordId === sourceRecordId.trim())
+    ? answers
+    : null;
 });
 
 /** What proves a copy's calls: a Symmy request's admission and its services. */
@@ -1164,6 +1210,11 @@ const stockCodesOf = (item: SourceProduct, taken: ReadonlySet<string>) => {
  */
 const TARGETED_WRITES = 4;
 /**
+ * So many products in a row the shop has to take one by one before a run sends it several in one write: until then
+ * nothing shows that it answers, and applies what it is sent itself.
+ */
+const PROVEN_WRITES = 12;
+/**
  * So many writes in a row without a word about their product show that the shop answers nobody now: the run ends, and
  * the products it did not come to stay due.
  */
@@ -1238,7 +1289,18 @@ const attemptOf = (command: UpsertCommand, runId: string): SymmyCopyAttempt => (
   ),
 });
 
-type Upserted = Effect.Success<ReturnType<typeof upsert>>;
+type Upserted = Effect.Success<ReturnType<typeof upsert>> | ReturnType<typeof withoutAnswer<'FAILED'>>;
+/** A write of one product that is ready to go: what is reported of it with and without the shop's answer. */
+interface ReadyWrite {
+  readonly answered: Omit<ProductCopy, 'outcome' | 'variants'>;
+  readonly attempt: SymmyCopyAttempt;
+  readonly command: UpsertCommand;
+  readonly item: SourceProduct;
+  readonly reported: Omit<ProductCopy, 'outcome' | 'variants'>;
+}
+/** The product whose shop row a command writes: a group writes each row once. */
+const rootOf = ({ catalogProductId, sourceContinuation }: UpsertCommand) =>
+  sourceContinuation?.rootProductId ?? catalogProductId;
 /** A refusal of figures the shop knows newer ones of is no word on the product as it is now. */
 const refusalOf = ({ notApplied, reason }: Pick<Upserted, 'notApplied' | 'reason'>) =>
   notApplied.length > 0
@@ -1352,7 +1414,10 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
   const { figures, incomplete, legalEntityId, priced, skipped, stocked, tenantId, unpriced } = plan;
   const isLast = (item: SourceProduct) =>
     last.has(item.product.productRef.resourceId) || codesNaming(item).some((code) => last.has(code));
-  const products = plan.products.toSorted((left, right) => Number(isLast(left)) - Number(isLast(right)));
+  const products =
+    last.size === 0
+      ? plan.products
+      : [...plan.products.filter((item) => !isLast(item)), ...plan.products.filter(isLast)];
   const readMs = (yield* Clock.currentTimeMillis) - startedAt;
   const runId = yield* newRequestIdentifier(admission);
   const commands = new Map<string, UpsertCommand>();
@@ -1379,11 +1444,14 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
   ]);
   const count = (outcome: string) => outcomes.set(outcome, (outcomes.get(outcome) ?? 0) + 1);
   const pressure = { busy: false };
-  /** Whether the shop said anything of a product, and how many writes in a row it has said nothing of since. */
-  const shop = { answered: false, unanswered: 0 };
-  const noteAnswer = (isAnswer: boolean) => {
+  /**
+   * Whether the shop said anything of a product, how many it took one by one in a row, and of how many products in a
+   * row it has said nothing since.
+   */
+  const shop = { answered: false, taken: 0, unanswered: 0 };
+  const noteAnswer = (isAnswer: boolean, sent = 1) => {
     shop.answered ||= isAnswer;
-    shop.unanswered = isAnswer ? 0 : shop.unanswered + 1;
+    shop.unanswered = isAnswer ? 0 : shop.unanswered + sent;
   };
   const isOver = () => (checks && pressure.busy) || shop.unanswered >= UNANSWERED_WRITES;
   const unreached: ProductName[] = [];
@@ -1391,94 +1459,217 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
   const refused: string[] = [];
   const identityRefusals: { readonly reason: SourceSkuRefusal; readonly sourceRecordId: string }[] = [];
   const withoutPrice: string[] = [];
-  const copies = yield* Effect.forEach(
-    products,
-    Effect.fn('SymmyMerchandiseCopy.copyOne')(function* copyOne(item): Effect.fn.Return<ProductCopy | null> {
-      const { resourceId } = item.product.productRef;
-      const named: ProductName = { codes: codesNaming(item), productId: resourceId };
-      if (isOver()) {
-        unreached.push(named);
-        return null;
-      }
-      const nextPriceChangeAt = nextPriceChangeOf(item, figures);
-      const product = nextPriceChangeAt === undefined ? named : { ...named, nextPriceChangeAt };
-      const code = symmySourceCode(item.source_record_id);
-      const variants = item.variantSources.length;
-      const identityRefusal = sourceSkuRefusal(item);
-      if (identityRefusal !== undefined) {
-        identityRefusals.push({ reason: identityRefusal, sourceRecordId: item.source_record_id });
-        refused.push(`${code}:${identityRefusal}`);
-        count('REFUSED');
-        yield* Console.error(`${LOG} ${item.source_record_id} refused: ${identityRefusal}`);
-        return { ...product, outcome: 'DIFFERS', reason: identityRefusal, variants };
-      }
-      if (isWithheld(item, skipped, incomplete)) {
-        pressure.busy = true;
-        count('SKIPPED');
-        return { ...product, outcome: 'FAILED', reason: 'UNREADABLE', variants };
-      }
-      const command = commands.get(resourceId);
-      const unpricedName = unpricedCode(code, command);
-      if (unpricedName !== undefined) {
-        withoutPrice.push(unpricedName);
-      }
-      if (command === undefined) {
-        count('SKIPPED');
-        return { ...product, outcome: 'DIFFERS', reason: 'NOT_REPRESENTABLE', variants };
-      }
-      const kept = writes.get(resourceId);
-      if (kept === undefined) {
-        // Another run sent the product after this one read it: what is due stays due, and the owners are read again.
-        unreached.push(named);
-        return null;
-      }
-      const { attempt, sentId } = kept;
-      const reported = sentId === undefined ? product : { ...product, sentIds: [sentId] as const };
-      const answered = sentId === undefined ? product : { ...reported, endsWrite: true as const };
-      let ended = false;
-      let isAnswer = false;
-      const askedAt = yield* Clock.currentTimeMillis;
-      const result = yield* upsert(
-        { ...write, legalEntityId },
-        admission,
-        observedAs(command, (variantId) => attempt.observedAt[variantId]),
-        attempt,
-      ).pipe(
-        Effect.tapError((error) =>
-          Effect.sync(() => {
-            isAnswer = failsForItsProduct(error);
-            failedForThemselves += isAnswer ? 1 : 0;
-            ended = endsItsRequest(error);
-          }),
-        ),
-        orLogged(`${item.source_record_id} failed`, {
-          notApplied: [],
-          outcome: 'FAILED',
-          priceEndsUnknown: 0,
-          reason: null,
-          stockTaken: [],
-        }),
-      );
-      count(result.outcome);
-      noteAnswer(isAnswer || result.outcome !== 'FAILED');
-      if (result.outcome === 'FAILED' || (yield* Clock.currentTimeMillis) - askedAt > BUSY_WRITE_MS) {
-        pressure.busy = true;
-      }
-      if (result.outcome === 'REFUSED') {
-        const refusal = refusalOf(result);
-        refused.push(`${code}:${refusal.reason}`);
-        return { ...answered, ...refusal, variants };
-      }
-      if (result.outcome === 'WAITS' || result.outcome === 'FAILED') {
-        return { ...(ended ? answered : reported), outcome: 'FAILED', reason: 'NOT_WRITTEN', variants };
-      }
-      const written = { ...answered, stockCodes: stockCodesOf(item, new Set(result.stockTaken)) };
-      return incomplete.has(resourceId)
+  const copied = new Map<string, ProductCopy>();
+  const report = (item: SourceProduct, copy: ProductCopy) => {
+    copied.set(item.product.productRef.resourceId, copy);
+  };
+  /** The write of the product, or none: then what is left of it is reported here. */
+  const readyWrite = Effect.fnUntraced(function* readyWrite(item: SourceProduct) {
+    const { resourceId } = item.product.productRef;
+    const named: ProductName = { codes: codesNaming(item), productId: resourceId };
+    if (isOver()) {
+      unreached.push(named);
+      return null;
+    }
+    const nextPriceChangeAt = nextPriceChangeOf(item, figures);
+    const product = nextPriceChangeAt === undefined ? named : { ...named, nextPriceChangeAt };
+    const code = symmySourceCode(item.source_record_id);
+    const variants = item.variantSources.length;
+    const identityRefusal = sourceSkuRefusal(item);
+    if (identityRefusal !== undefined) {
+      identityRefusals.push({ reason: identityRefusal, sourceRecordId: item.source_record_id });
+      refused.push(`${code}:${identityRefusal}`);
+      count('REFUSED');
+      yield* Console.error(`${LOG} ${item.source_record_id} refused: ${identityRefusal}`);
+      report(item, { ...product, outcome: 'DIFFERS', reason: identityRefusal, variants });
+      return null;
+    }
+    if (isWithheld(item, skipped, incomplete)) {
+      pressure.busy = true;
+      count('SKIPPED');
+      report(item, { ...product, outcome: 'FAILED', reason: 'UNREADABLE', variants });
+      return null;
+    }
+    const command = commands.get(resourceId);
+    const unpricedName = unpricedCode(code, command);
+    if (unpricedName !== undefined) {
+      withoutPrice.push(unpricedName);
+    }
+    if (command === undefined) {
+      count('SKIPPED');
+      report(item, { ...product, outcome: 'DIFFERS', reason: 'NOT_REPRESENTABLE', variants });
+      return null;
+    }
+    const kept = writes.get(resourceId);
+    if (kept === undefined) {
+      // Another run sent the product after this one read it: what is due stays due, and the owners are read again.
+      unreached.push(named);
+      return null;
+    }
+    const { attempt, sentId } = kept;
+    const reported = sentId === undefined ? product : { ...product, sentIds: [sentId] as const };
+    const answered = sentId === undefined ? product : { ...reported, endsWrite: true as const };
+    return { answered, attempt, command, item, reported } satisfies ReadyWrite;
+  });
+  /** What the shop's answer, or its silence, leaves of the product. */
+  const settle = ({ answered, command, item, reported }: ReadyWrite, result: Upserted, ended: boolean) => {
+    const { resourceId } = item.product.productRef;
+    const variants = item.variantSources.length;
+    count(result.outcome);
+    if (result.outcome === 'REFUSED') {
+      const refusal = refusalOf(result);
+      refused.push(`${symmySourceCode(item.source_record_id)}:${refusal.reason}`);
+      report(item, { ...answered, ...refusal, variants });
+      return;
+    }
+    if (result.outcome === 'WAITS' || result.outcome === 'FAILED') {
+      report(item, { ...(ended ? answered : reported), outcome: 'FAILED', reason: 'NOT_WRITTEN', variants });
+      return;
+    }
+    const written = { ...answered, stockCodes: stockCodesOf(item, new Set(result.stockTaken)) };
+    report(
+      item,
+      incomplete.has(resourceId)
         ? { ...written, outcome: 'FAILED', reason: 'UNREADABLE', variants: unpriced.has(resourceId) ? variants : 0 }
-        : pricedCopy(written, command, result);
-    }),
-    { concurrency: checks ? 1 : TARGETED_WRITES },
+        : pricedCopy(written, command, result),
+    );
+  };
+  const writeOne = Effect.fn('SymmyMerchandiseCopy.copyOne')(function* writeOne(ready: ReadyWrite) {
+    const { attempt, command, item } = ready;
+    let ended = false;
+    let isAnswer = false;
+    const askedAt = yield* Clock.currentTimeMillis;
+    const result = yield* upsert(
+      { ...write, legalEntityId },
+      admission,
+      observedAs(command, (variantId) => attempt.observedAt[variantId]),
+      attempt,
+    ).pipe(
+      Effect.tapError((error) =>
+        Effect.sync(() => {
+          isAnswer = failsForItsProduct(error);
+          failedForThemselves += isAnswer ? 1 : 0;
+          ended = endsItsRequest(error);
+        }),
+      ),
+      orLogged(`${item.source_record_id} failed`, withoutAnswer('FAILED')),
+    );
+    noteAnswer(isAnswer || result.outcome !== 'FAILED');
+    shop.taken = result.outcome === 'FAILED' || result.outcome === 'WAITS' ? 0 : shop.taken + 1;
+    if (result.outcome === 'FAILED' || (yield* Clock.currentTimeMillis) - askedAt > BUSY_WRITE_MS) {
+      pressure.busy = true;
+    }
+    settle(ready, result, ended);
+  });
+  /**
+   * Several products in one write. When the shop refuses the write as a whole, each is sent alone at once, so one
+   * product never fails its neighbours. Without an answer for every product none is taken for
+   * copied: the shop may hold all of them or none. Their writes are kept, so the next run sends each alone, and the shop
+   * compares it with what it holds.
+   */
+  const writeGroup = Effect.fn('SymmyMerchandiseCopy.copyGroup')(function* writeGroup(
+    group: EffectArray.NonEmptyReadonlyArray<ReadyWrite>,
+  ) {
+    let isAnswer = false;
+    const answers = yield* upsertGroup(
+      { ...write, legalEntityId },
+      admission,
+      [group[0].command, ...group.slice(1).map(({ command }) => command)],
+      group.map(({ attempt }) => attempt),
+      runId,
+    ).pipe(
+      Effect.tapError((error) =>
+        Effect.sync(() => {
+          isAnswer = failsForItsProduct(error);
+        }),
+      ),
+      orLogged(`${String(group.length)} products from ${group[0].item.source_record_id} failed together`, 'FAILED'),
+    );
+    // Every product of a group counts, so a shop that falls silent is sent no more of them than one by one.
+    noteAnswer(isAnswer || answers !== 'FAILED', group.length);
+    if (answers === 'FAILED' || answers === null) {
+      shop.taken = 0;
+      if (isAnswer) {
+        yield* Effect.forEach(group, writeOne, { concurrency: 1, discard: true });
+        return;
+      }
+      for (const ready of group) {
+        settle(ready, withoutAnswer(answers ?? 'WAITS'), false);
+      }
+      return;
+    }
+    yield* Effect.forEach(
+      group,
+      Effect.fnUntraced(function* settleGrouped(ready, index) {
+        const answer = answers[index];
+        if (answer !== undefined && answer.outcome !== 'FAILED') {
+          settle(ready, upsertedOf(answer), false);
+          return;
+        }
+        failedForThemselves += 1;
+        yield* Console.error(`${LOG} ${ready.item.source_record_id} failed: ${answer?.message ?? 'no answer'}`);
+        settle(ready, withoutAnswer('FAILED'), false);
+      }),
+      { concurrency: 1, discard: true },
+    );
+  });
+  let position = 0;
+  /** A write no run has sent before: a kept one is repeated alone, as the very request it was. */
+  const newCommandOf = (item: SourceProduct | undefined) => {
+    const productId = item?.product.productRef.resourceId ?? '';
+    return writes.get(productId)?.attempt.id === runId ? commands.get(productId) : undefined;
+  };
+  /**
+   * How many products the next write takes: one, or as many new ones in a row as Merchandise takes together. A write
+   * sent before stays one of one product, and so does every write of a shop that has not shown it takes them.
+   */
+  const nextTogether = (): number => {
+    const command = checks || isOver() || shop.taken < PROVEN_WRITES ? undefined : newCommandOf(products[position]);
+    if (command === undefined) {
+      return 1;
+    }
+    const roots = new Set([rootOf(command)]);
+    let held = command.variants.length;
+    let together = 1;
+    while (together < SOURCE_UPSERT_GROUP_LIMIT.products) {
+      const next = newCommandOf(products[position + together]);
+      held += next?.variants.length ?? 0;
+      if (next === undefined || held > SOURCE_UPSERT_GROUP_LIMIT.variants || roots.has(rootOf(next))) {
+        break;
+      }
+      roots.add(rootOf(next));
+      together += 1;
+    }
+    return together;
+  };
+  const copyNext = Effect.fnUntraced(function* copyNext(together: number) {
+    const from = position;
+    position += together;
+    const ready = yield* Effect.forEach(products.slice(from, position), readyWrite, { concurrency: 1 });
+    const [head, ...others] = ready.filter(Predicate.isNotNull);
+    if (head !== undefined) {
+      yield* others.length === 0 ? writeOne(head) : writeGroup([head, ...others]);
+    }
+  });
+  const copyOneByOne = Effect.forEach(
+    Array.from({ length: checks ? 1 : TARGETED_WRITES }),
+    () =>
+      Effect.whileLoop({
+        body: () => copyNext(1),
+        step: EffectFunction.constVoid,
+        while: () => position < products.length && nextTogether() === 1,
+      }),
+    { concurrency: TARGETED_WRITES, discard: true },
   );
+  // A group goes alone, once every single write is answered: never more products are under way than one by one.
+  yield* Effect.whileLoop({
+    body: () => {
+      const together = nextTogether();
+      return together === 1 ? copyOneByOne : copyNext(together);
+    },
+    step: EffectFunction.constVoid,
+    while: () => position < products.length,
+  });
   const ms = (yield* Clock.currentTimeMillis) - startedAt;
   const summary = yield* Schema.encodeEffect(
     Schema.fromJsonString(Schema.Record(Schema.String, Schema.Union([Schema.Number, Schema.Boolean]))),
@@ -1494,7 +1685,7 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
   return {
     answered: shop.answered,
     busy: pressure.busy,
-    copies: copies.filter(Predicate.isNotNull),
+    copies: products.flatMap((item) => copied.get(item.product.productRef.resourceId) ?? []),
     failedForThemselves,
     gaveUp: shop.unanswered >= UNANSWERED_WRITES,
     result: identityRefusals.length === 0 ? result : { ...result, identityRefusals },

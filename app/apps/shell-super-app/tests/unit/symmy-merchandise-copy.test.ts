@@ -11,7 +11,13 @@ import {
   CatalogVariantOnHandPageRequestSchema,
   CatalogVariantStockPositionSchema,
 } from '@app/inventory/api/catalog-variant-on-hand-page';
-import { ApplyUpsertSourceProductCommandSchema } from '@app/merchandise/contracts/apply-command';
+import {
+  ApplyUpsertSourceProductCommandSchema,
+  ApplyUpsertSourceProductsCommandSchema,
+  MerchandiseCommandSchema,
+} from '@app/merchandise/contracts/apply-command';
+import type { MerchandiseState } from '@app/merchandise/contracts/records';
+import { evolveMerchandiseState, TEST_TAX } from '@app/merchandise/testing/state-evolution';
 import { CatalogPagePricesRequestSchema } from '@app/pricing-contracts/catalog-page-prices';
 import type { CatalogPageBaseState } from '@app/pricing-contracts/catalog-page-prices';
 import { exactHundredthsOf } from '@app/pricing-contracts/domain/exact-decimal';
@@ -23,7 +29,7 @@ import {
 import type { SymmySentCopy } from '@app/symmy-integration/api/record-symmy-copies-action';
 import type { SymmyVariantSalesTermsResponse } from '@app/symmy-integration/api/symmy-variant-sales-terms';
 import { SymmyVariantSalesTermsRequestSchema } from '@app/symmy-integration/api/symmy-variant-sales-terms';
-import { Clock, Console, DateTime, Deferred, Effect, Latch, Layer, Redacted, Schema } from 'effect';
+import { Clock, Console, DateTime, Deferred, Effect, Latch, Layer, Match, Predicate, Redacted, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { assert, expect, it } from 'effect-rstest';
@@ -820,7 +826,15 @@ it.effect('fails closed before sending owner requests when runtime identifiers a
   }),
 );
 
-const UpsertWriteSchema = Schema.Struct({ command: ApplyUpsertSourceProductCommandSchema });
+const UpsertWriteSchema = Schema.Struct({
+  command: Schema.Union([ApplyUpsertSourceProductCommandSchema, ApplyUpsertSourceProductsCommandSchema]),
+});
+type WrittenProduct = typeof ApplyUpsertSourceProductCommandSchema.Type;
+/** What the shop answers a write: of its one product, or of each of a group. */
+type ShopReply = Pick<typeof ImportSourceCatalogResultSchema.Encoded, 'entityIds' | 'revision'> & {
+  readonly sourceUpsert?: { readonly outcome: string };
+  readonly sourceUpserts?: readonly { readonly outcome: string; readonly sourceRecordId: string }[];
+};
 interface OwnedProduct {
   readonly code: string;
   /** The shop does not know that the price it stores is the one that ended. */
@@ -838,6 +852,8 @@ interface OwnedProduct {
   stock: string;
   /** The ERP's sales terms of the product, and when it stated them. */
   terms?: SymmyVariantSalesTermsResponse['items'][number]['salesTerms'];
+  /** How many Variants the product has: one, unless it says so. */
+  variantCount?: number;
 }
 const uuidOf = (kind: number, index: number) =>
   `${String(kind).repeat(8)}-0000-4000-8000-${String(index).padStart(12, '0')}`;
@@ -858,8 +874,12 @@ type NotApplied = NonNullable<
 interface OwnerHooks {
   /** Runs before each call to an owner (its audience). */
   asked: (audience: string) => Effect.Effect<unknown>;
+  /** Why the shop saves nothing of one product of a group, whose neighbours it saves. */
+  failsInGroup: (code: string) => string | null;
   /** What the shop leaves out of the write of a product. */
   leavesOut: (code: string) => readonly NotApplied[];
+  /** Whether a person has to approve the shop writes now, as Core decides it: only who asks for a proposal gets one. */
+  needsApproval: () => boolean;
   /** Whether Merchandise keeps the write of a product for approval, as Core does: 202, then a conflict. */
   parks: (code: string) => boolean;
   /** The answer of a refused read or write. */
@@ -867,6 +887,10 @@ interface OwnerHooks {
   /** Whether the owner refuses a read (the last segment of its path) or the write of a product. */
   refusesRead: (name: string) => boolean;
   refusesWrite: (code: string) => boolean;
+  /** What becomes of an answer the shop gave: null when it is lost on its way. */
+  replies: (answer: ShopReply) => ShopReply | null;
+  /** Sees each product the shop takes. */
+  saved: (command: WrittenProduct) => void;
   /** Whether Inventory states the stock of any item. */
   stocks: () => boolean;
   /** Whether the shop stores the stock the write of a product states, and says so. */
@@ -1249,17 +1273,22 @@ const ownersOf = (
   const called = (name: string) => calls.get(name) ?? 0;
   const hooks: OwnerHooks = {
     asked: Effect.succeed,
+    failsInGroup: () => null,
     leavesOut: () => [],
+    needsApproval: () => false,
     parks: () => false,
     refusal: () => Response.json({ detail: 'Refused by the test' }, { status: 503 }),
     refusesRead: () => false,
     refusesWrite: () => false,
+    replies: (answer) => answer,
+    saved: () => {},
     stocks: () => true,
     storesStock: () => true,
     wrote: () => {},
   };
   const ledger = ledgerOf();
-  const at0 = (variant: string) => products[Number(variant.slice(-12))];
+  /** The product of a Variant: the further ones of a product are numbered 10,000 apart. */
+  const at0 = (variant: string) => products[Number(variant.slice(-12)) % 10_000];
   const secondVariantId = (index: number) => uuidOf(2, index);
 
   const catalogPage = (input: typeof CatalogSourceProductPageRequestSchema.Type) => {
@@ -1275,45 +1304,48 @@ const ownersOf = (
     catalogReads.push({ named: records.size, products: page.length });
     return {
       count: matching.length,
-      items: page.map(([index, { code, recordId, secondVariantChangesAt, sku, sourceContinuation }]) => {
-        const productRef = {
-          moduleId: 'commerce.catalog',
-          resourceId: productIdOf(index),
-          resourceType: 'commerce.catalog.product',
-          tenantId,
-        };
-        const id = uuidOf(4, index);
-        const ids = secondVariantChangesAt === undefined ? [id] : [id, secondVariantId(index)];
-        return {
-          entityKind: 'PRODUCT',
-          localizedDescriptions: [],
-          localizedNames: [],
-          originalActionInvocationId: uuidOf(9, index),
-          product: {
-            catalogReady: true,
-            createdAt: at,
-            lifecycle: 'ACTIVE',
-            name: code,
-            productRef,
-            revision: 1,
-            updatedAt: at,
-            variants: ids.map((each) => ({
+      items: page.map(
+        ([index, { code, recordId, secondVariantChangesAt, sku, sourceContinuation, variantCount = 1 }]) => {
+          const productRef = {
+            moduleId: 'commerce.catalog',
+            resourceId: productIdOf(index),
+            resourceType: 'commerce.catalog.product',
+            tenantId,
+          };
+          const id = uuidOf(4, index);
+          const further = Array.from({ length: variantCount - 1 }, (_, each) => uuidOf(4, (each + 1) * 10_000 + index));
+          const ids = [id, ...(secondVariantChangesAt === undefined ? [] : [secondVariantId(index)]), ...further];
+          return {
+            entityKind: 'PRODUCT',
+            localizedDescriptions: [],
+            localizedNames: [],
+            originalActionInvocationId: uuidOf(9, index),
+            product: {
+              catalogReady: true,
+              createdAt: at,
               lifecycle: 'ACTIVE',
+              name: code,
               productRef,
+              revision: 1,
+              updatedAt: at,
+              variants: ids.map((each) => ({
+                lifecycle: 'ACTIVE',
+                productRef,
+                variantId: each,
+                variantRef: { ...productRef, resourceId: each, resourceType: 'commerce.catalog.variant' },
+              })),
+            },
+            source: { ...correlation, recordId: recordId ?? `product:erpId:${code}` },
+            variantId: id,
+            variantSources: ids.map((each, position) => ({
+              sku: position === 0 ? sku : `${sku}-${String(position + 1)}`,
+              source: { ...correlation, recordId: `variant:variantId:${code}-V${String(position + 1)}` },
+              sourceContinuation,
               variantId: each,
-              variantRef: { ...productRef, resourceId: each, resourceType: 'commerce.catalog.variant' },
             })),
-          },
-          source: { ...correlation, recordId: recordId ?? `product:erpId:${code}` },
-          variantId: id,
-          variantSources: ids.map((each, position) => ({
-            sku: position === 0 ? sku : `${sku}-2`,
-            source: { ...correlation, recordId: `variant:variantId:${code}-V${String(position + 1)}` },
-            sourceContinuation,
-            variantId: each,
-          })),
-        };
-      }),
+          };
+        },
+      ),
     };
   };
   const pricePage = (input: typeof CatalogPagePricesRequestSchema.Type) => ({
@@ -1389,10 +1421,37 @@ const ownersOf = (
   });
   /** The idempotency keys of the writes, in order. */
   const keys: (string | null)[] = [];
+  /** What each write asked Core for beside running it. */
+  const intents: (string | null)[] = [];
+  /** The product codes of each write that reached the shop, whatever it answered. */
+  const sentTogether: (readonly string[])[] = [];
   /** The requests kept for approval: their content by their key. */
   const parked = new Map<string, string>();
   /** What such a request is answered with, whole. */
   const replies = new Map<Request, Response>();
+  /** Saves one product, and what the shop says of it. */
+  const save = (command: WrittenProduct) => {
+    const [variant] = command.variants;
+    assert.isOk(variant);
+    hooks.wrote(variant);
+    const write = {
+      code: command.erpCode,
+      price: variant.priceNetMinor,
+      sku: variant.sku,
+      stock: variant.stockOnHand,
+    };
+    hooks.saved(command);
+    writes.push(variant.priceRemoved === undefined ? write : { ...write, removed: variant.priceRemoved });
+    const stated = command.variants.flatMap((each) => (each.stockOnHand === undefined ? [] : [each.catalogVariantId]));
+    const stock = hooks.storesStock(command.erpCode) && stated.length > 0 ? { stockTaken: stated } : {};
+    const notApplied = hooks.leavesOut(command.erpCode);
+    if (notApplied.length > 0) {
+      return { ...stock, notApplied, outcome: 'UPDATED', productId: 'native' };
+    }
+    return products.find(({ code }) => code === command.erpCode)?.endUnknown === true
+      ? { ...stock, outcome: 'UNCHANGED', priceEndsUnknown: 1, productId: 'native' }
+      : { ...stock, outcome: 'UPDATED', productId: 'native' };
+  };
   const answer = async (request: Request) => {
     const { pathname } = new URL(request.url);
     const name = pathname.slice(pathname.lastIndexOf('/') + 1);
@@ -1431,8 +1490,9 @@ const ownersOf = (
     }
     const { command } = Schema.decodeUnknownSync(UpsertWriteSchema)(body);
     keys.push(request.headers.get('idempotency-key'));
-    const [variant] = command.variants;
-    assert.isOk(variant);
+    intents.push(request.headers.get('x-action-intent'));
+    const written = Predicate.isTagged(command, 'UpsertSourceProducts') ? command.products : [command];
+    sentTogether.push(written.map(({ erpCode }) => erpCode));
     const key = request.headers.get('idempotency-key') ?? '';
     const content = JSON.stringify(body);
     const kept = parked.get(key);
@@ -1443,10 +1503,28 @@ const ownersOf = (
       );
       return null;
     }
-    if (hooks.refusesWrite(command.erpCode)) {
+    if (hooks.needsApproval()) {
+      replies.set(
+        request,
+        Response.json(
+          {
+            _tag: 'ImportSourceCatalogActionForbiddenProblem',
+            code: 'action_approval_required',
+            detail: 'This Action needs an approved mandate before it can run',
+            status: 403,
+            title: 'Forbidden',
+            type: 'https://ontos.dev/problems/test',
+          },
+          { headers: { 'content-type': 'application/problem+json' }, status: 403 },
+        ),
+      );
       return null;
     }
-    if (hooks.parks(command.erpCode)) {
+    // One write is one transaction: refused for one product, nothing of the others is saved either.
+    if (written.some(({ erpCode }) => hooks.refusesWrite(erpCode))) {
+      return null;
+    }
+    if (written.some(({ erpCode }) => hooks.parks(erpCode))) {
       parked.set(key, content);
       const accepted = Response.json(
         { _tag: 'ActionProposalAccepted', expiresAt: '2099-01-01T00:00:00.000Z', proposalId: uuidOf(1, parked.size) },
@@ -1455,24 +1533,20 @@ const ownersOf = (
       replies.set(request, accepted);
       return null;
     }
-    hooks.wrote(variant);
-    const write = {
-      code: command.erpCode,
-      price: variant.priceNetMinor,
-      sku: variant.sku,
-      stock: variant.stockOnHand,
-    };
-    writes.push(variant.priceRemoved === undefined ? write : { ...write, removed: variant.priceRemoved });
     const applied = { entityIds: ['native'], revision: 1 };
-    const stated = command.variants.flatMap((each) => (each.stockOnHand === undefined ? [] : [each.catalogVariantId]));
-    const stock = hooks.storesStock(command.erpCode) && stated.length > 0 ? { stockTaken: stated } : {};
-    const notApplied = hooks.leavesOut(command.erpCode);
-    if (notApplied.length > 0) {
-      return { ...applied, sourceUpsert: { ...stock, notApplied, outcome: 'UPDATED', productId: 'native' } };
-    }
-    return products.find(({ code }) => code === command.erpCode)?.endUnknown === true
-      ? { ...applied, sourceUpsert: { ...stock, outcome: 'UNCHANGED', priceEndsUnknown: 1, productId: 'native' } }
-      : { ...applied, sourceUpsert: { ...stock, outcome: 'UPDATED', productId: 'native' } };
+    const reply: ShopReply = Predicate.isTagged(command, 'UpsertSourceProducts')
+      ? {
+          ...applied,
+          sourceUpserts: command.products.map((product) => {
+            const { erpCode, sourceRecordId } = product;
+            const message = hooks.failsInGroup(erpCode);
+            return message === null
+              ? { ...save(product), sourceRecordId }
+              : { message, outcome: 'FAILED', sourceRecordId };
+          }),
+        }
+      : { ...applied, sourceUpsert: save(command) };
+    return hooks.replies(reply);
   };
   const fakeFetch: typeof fetch = (input, init) => {
     const request = new Request(input, init);
@@ -1498,7 +1572,21 @@ const ownersOf = (
     copySymmyProductsToMerchandise(admission, new Set(codes)).pipe(
       Effect.provideService(FetchHttpClient.Fetch, fakeFetch),
     );
-  return { admission, called, catalogReads, copy, fakeFetch, hooks, keys, ledger, parked, productIdOf, writes };
+  return {
+    admission,
+    called,
+    catalogReads,
+    copy,
+    fakeFetch,
+    hooks,
+    intents,
+    keys,
+    ledger,
+    parked,
+    productIdOf,
+    sentTogether,
+    writes,
+  };
 };
 
 it.effect('waits for complete sales terms before continuing an ERP record without blocking independent products', () =>
@@ -3111,4 +3199,430 @@ it.effect(
     );
   },
   LONG_TEST_MS,
+);
+
+const makeDue = (owners: ReturnType<typeof ownersOf>, products: readonly OwnedProduct[]) => {
+  for (const { code } of products) {
+    owners.ledger.due(code);
+  }
+};
+/** Twelve products answered one by one, and the three under way beside the twelfth: the next ones go together. */
+const ALONE = 15;
+const NOTHING_LEFT = { differing: 0, due: 0, failed: 0 };
+
+type OwnerChange = Effect.Success<ReturnType<typeof evolveMerchandiseState>>;
+/** The shop as its owner keeps it: every product a write brings goes through the owner's own rules, in its order. */
+const nativeShop = () => {
+  const taken = new Map<string, NonNullable<OwnerChange['takenSourcePrices']>[number]>();
+  let state: MerchandiseState = { movements: [], orders: [], products: [] };
+  let steps = 0;
+  const waiting: WrittenProduct[] = [];
+  const apply = Effect.fn('test.nativeShop.apply')(function* apply(command: typeof MerchandiseCommandSchema.Type) {
+    steps += 1;
+    const change = yield* evolveMerchandiseState(state, command, {
+      actor: { principalId: '20000000-0000-4000-8000-000000000002', tenantId },
+      now: DateTime.add(DateTime.makeUnsafe(at), { minutes: steps }),
+      resourceId: `step-${String(steps)}`,
+      takenSourcePrices: taken,
+      tax: TEST_TAX,
+    }).pipe(Effect.orDie);
+    const changed = change.state !== state;
+    ({ state } = change);
+    const records = change.takenSourcePrices ?? [];
+    for (const record of records) {
+      taken.set(record.catalogVariantId, record);
+    }
+    return { changed, recorded: records.length };
+  });
+  return {
+    apply,
+    save: (command: WrittenProduct) => {
+      waiting.push(command);
+    },
+    /** Applies the products the writes brought since, and says what each changed and recorded. */
+    settled: Effect.suspend(() =>
+      Effect.forEach(
+        waiting.splice(0),
+        (command) => apply(command).pipe(Effect.map((effect) => ({ ...effect, code: command.erpCode }))),
+        { concurrency: 1 },
+      ),
+    ),
+    state: () => state,
+  };
+};
+
+it.effect(
+  'brings 100 changed products to the shop in 37 writes instead of 100, each with its own price, SKU and stock',
+  () => {
+    const products = ownedProducts(100);
+    for (const [index, product] of products.entries()) {
+      Object.assign(product, { price: String(index + 1), stock: String(index) });
+    }
+    const owners = ownersOf(products);
+    return shellProcess(owners, ({ errors }) =>
+      Effect.gen(function* writeTogether() {
+        makeDue(owners, products);
+        yield* copySymmyProductsOnCommit(owners.admission);
+        yield* seconds(10);
+        expect(errors).toEqual([]);
+        expect(owners.writes).toEqual(
+          products.map(({ code, sku }, index) => ({ code, price: (index + 1) * 100, sku, stock: index })),
+        );
+        expect(owners.sentTogether.map(({ length }) => length)).toEqual([
+          ...Array.from({ length: ALONE }, () => 1),
+          ...Array.from({ length: 21 }, () => 4),
+          1,
+        ]);
+        expect(new Set(owners.keys).size).toBe(37);
+        expect(owners.ledger.counts()).toEqual(NOTHING_LEFT);
+        // A price that comes back is a new write, never the answer of the earlier one.
+        const last = products.at(-1);
+        assert.isOk(last);
+        for (const price of ['7', '100']) {
+          last.price = price;
+          makeDue(owners, products);
+          yield* seconds(40);
+        }
+        expect(owners.writes.filter(({ code }) => code === last.code).map(({ price }) => price)).toEqual([
+          10_000, 700, 10_000,
+        ]);
+        expect(new Set(owners.keys).size).toBe(3 * 37);
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);
+
+it.effect(
+  'sends a shop that falls silent between groups no more products than one by one, and none after them',
+  () => {
+    const products = ownedProducts(100);
+    const owners = ownersOf(products);
+    let down = false;
+    let underWay = 0;
+    let most = 0;
+    owners.hooks.refusesWrite = () => {
+      down ||= owners.writes.length >= 23;
+      return down;
+    };
+    owners.hooks.asked = (audience) =>
+      audience === 'merchandise'
+        ? Effect.acquireUseRelease(
+            Effect.sync(() => {
+              underWay += 1;
+              most = Math.max(most, underWay);
+            }),
+            () => Effect.sleep(10),
+            () =>
+              Effect.sync(() => {
+                underWay -= 1;
+              }),
+          )
+        : Effect.void;
+    return shellProcess(owners, ({ errors }) =>
+      Effect.gen(function* silentBetweenGroups() {
+        makeDue(owners, products);
+        yield* copySymmyProductsOnCommit(owners.admission);
+        yield* advance(10).pipe(
+          Effect.repeat({ times: 200, until: () => errors.some((line) => line.includes('in a row')) }),
+        );
+        expect(owners.writes).toHaveLength(23);
+        // One write of four products: as many as four single ones, the least that shows the shop answers nobody.
+        expect(owners.sentTogether.slice(17)).toEqual([codesOf(products.slice(23, 27))]);
+        expect(owners.ledger.counts()).toEqual({ differing: 0, due: 73, failed: 4 });
+        expect(most).toBeLessThanOrEqual(4);
+        owners.hooks.refusesWrite = () => false;
+        yield* minutes(1);
+        expect(codesOf(owners.writes).toSorted()).toEqual(codesOf(products));
+        expect(owners.ledger.counts()).toEqual(NOTHING_LEFT);
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);
+
+it.effect('puts at most 100 variants in a write, and a product of more than that alone', () =>
+  Effect.gen(function* boundedGroups() {
+    const products = ownedProducts(ALONE + 12);
+    for (const [index, variantCount] of [25, 25, 25, 25, 50, 50, 1, 99, 2, 101, 60, 40].entries()) {
+      Object.assign(products[ALONE + index] ?? {}, { variantCount });
+    }
+    const owners = ownersOf(products);
+    const held: number[] = [];
+    owners.hooks.saved = ({ variants }) => {
+      held.push(variants.length);
+    };
+    // The double decodes every write by the shop's own contract, which refuses a group of 101 variants.
+    expect(yield* owners.copy(codesOf(products))).toMatchObject({ outcomes: { UPDATED: ALONE + 12 } });
+    const variantsOf = new Map(owners.writes.map(({ code }, index) => [code, held[index] ?? 0]));
+    expect(owners.sentTogether.slice(ALONE).map((codes) => codes.map((code) => variantsOf.get(code)))).toEqual([
+      [25, 25, 25, 25],
+      [50, 50],
+      [1, 99],
+      [2],
+      [101],
+      [60, 40],
+    ]);
+    expect(codesOf(owners.writes)).toEqual(codesOf(products));
+  }),
+);
+
+it.effect(
+  'asks for no proposal when the shop writes come to need an approval in the middle of a run, and copies every product after it',
+  () => {
+    const products = ownedProducts(60);
+    const owners = ownersOf(products);
+    let approval = false;
+    owners.hooks.needsApproval = () => {
+      approval ||= owners.writes.length === 23;
+      return approval;
+    };
+    return shellProcess(owners, () =>
+      Effect.gen(function* approvalMidRun() {
+        makeDue(owners, products);
+        yield* copySymmyProductsOnCommit(owners.admission);
+        yield* minutes(20);
+        expect(owners.writes).toHaveLength(23);
+        // The one group that met the change was refused whole; since then every product is sent alone.
+        const after = owners.sentTogether.slice(17);
+        expect(after[0]).toHaveLength(4);
+        expect(after.slice(1).every(({ length }) => length === 1)).toBe(true);
+        // Core keeps a proposal only for a write that asks for one: none did, so there is none to approve twice.
+        expect(new Set(owners.intents)).toEqual(new Set([null]));
+        expect(owners.parked.size).toBe(0);
+        owners.hooks.needsApproval = () => false;
+        yield* minutes(61);
+        // A write kept but never answered is also checked by itself after a while, so some are sent twice, as before.
+        expect([...new Set(codesOf(owners.writes))].toSorted()).toEqual(codesOf(products));
+        expect(owners.parked.size).toBe(0);
+        expect(owners.ledger.counts()).toEqual(NOTHING_LEFT);
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);
+
+it.effect(
+  'keeps one proposal a product however many products are due, and never one of several',
+  () => {
+    const products = ownedProducts(30);
+    const owners = ownersOf(products);
+    owners.hooks.parks = () => true;
+    return shellProcess(owners, () =>
+      Effect.gen(function* manyProposals() {
+        makeDue(owners, products);
+        yield* recoverSymmyCopies(owners.admission);
+        yield* minutes(20);
+        expect(owners.sentTogether.length).toBeGreaterThan(30);
+        expect(owners.sentTogether.every(({ length }) => length === 1)).toBe(true);
+        expect(owners.parked.size).toBe(30);
+        expect(new Set(owners.keys).size).toBe(30);
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);
+
+for (const reply of ['lost', 'cut short', 'out of order'] as const) {
+  it.effect(
+    `changes nothing twice when the reply of a saved group is ${reply}: each product is asked for once more, alone`,
+    () => {
+      const products = ownedProducts(ALONE + 4);
+      for (const product of products) {
+        product.stock = '7';
+      }
+      const owners = ownersOf(products);
+      const shop = nativeShop();
+      owners.hooks.saved = shop.save;
+      owners.hooks.replies = (answer) => {
+        const { sourceUpserts } = answer;
+        if (sourceUpserts === undefined) {
+          return answer;
+        }
+        return Match.value(reply).pipe(
+          Match.when('lost', () => null),
+          Match.when('cut short', () => ({ ...answer, sourceUpserts: sourceUpserts.slice(0, 2) })),
+          Match.when('out of order', () => ({ ...answer, sourceUpserts: sourceUpserts.toReversed() })),
+          Match.exhaustive,
+        );
+      };
+      const group = codesOf(products.slice(ALONE));
+      return shellProcess(owners, () =>
+        Effect.gen(function* savedWithoutReply() {
+          makeDue(owners, products);
+          yield* copySymmyProductsOnCommit(owners.admission);
+          yield* seconds(2);
+          expect(owners.sentTogether.at(-1)).toEqual(group);
+          expect(owners.ledger.counts()).toEqual({ differing: 0, due: 0, failed: 4 });
+          yield* shop.settled;
+          // A sale takes two pieces of one of them before the product is asked for again.
+          const [bought] = shop.state().products.slice(ALONE);
+          assert.isOk(bought);
+          yield* shop.apply(
+            yield* Schema.decodeEffect(MerchandiseCommandSchema)({
+              _tag: 'RecordStockMovement',
+              delta: -2,
+              productId: bought.id,
+              reason: 'ISSUE',
+            }).pipe(Effect.orDie),
+          );
+          const before = shop.state();
+          yield* minutes(1);
+          expect(
+            owners.sentTogether.slice(ALONE + 1).toSorted((left, right) => String(left).localeCompare(String(right))),
+          ).toEqual(group.map((code) => [code]));
+          // The very same state object: no price, stock movement or record was written a second time.
+          const again = yield* shop.settled;
+          expect(shop.state()).toBe(before);
+          expect(again.toSorted((left, right) => left.code.localeCompare(right.code))).toEqual(
+            group.map((code) => ({ changed: false, code, recorded: 0 })),
+          );
+          expect(new Set(owners.keys).size).toBe(owners.keys.length);
+          expect(owners.ledger.counts()).toEqual(NOTHING_LEFT);
+          yield* minutes(10);
+          expect(owners.sentTogether).toHaveLength(ALONE + 1 + 4);
+        }),
+      );
+    },
+    LONG_TEST_MS,
+  );
+}
+
+/** Four net prices of a product in haléře, no two products alike. */
+const pricesOf = (index: number) => [10_000, 9000, 8000, 7000].map((price) => price + index);
+
+it.effect('stores the base price and the three quantity prices of every product of a group, each its own', () =>
+  Effect.gen(function* fourPricesEach() {
+    const products = ownedProducts(ALONE + 8);
+    for (const [index, product] of products.entries()) {
+      const [base = 0, ...tiers] = pricesOf(index);
+      product.price = (base / 100).toFixed(2);
+      product.terms = {
+        priceTiers: tiers.map((priceNetMinor, tier) => ({
+          minimumQuantity: String([10, 100, 500][tier]),
+          priceNetMinor,
+        })),
+      };
+    }
+    const owners = ownersOf(products);
+    const shop = nativeShop();
+    owners.hooks.saved = shop.save;
+    yield* owners.copy(codesOf(products));
+    expect(owners.sentTogether.slice(ALONE).map(({ length }) => length)).toEqual([4, 4]);
+    yield* shop.settled;
+    const stored = shop.state().products.map(({ currentPriceMinor, priceTiers = [], sku }) => ({
+      prices: [currentPriceMinor, ...priceTiers.map(({ priceExcludingVatMinor }) => priceExcludingVatMinor)],
+      quantities: priceTiers.map(({ minimumQuantity }) => minimumQuantity),
+      sku,
+    }));
+    expect(stored).toEqual(
+      products.map(({ sku }, index) => ({ prices: pricesOf(index), quantities: [10, 100, 500], sku })),
+    );
+  }),
+);
+
+it.effect('judges a price that changed, ended, never was or is imprecise for each product of a group by itself', () =>
+  Effect.gen(function* fourKindsOfPrice() {
+    const products = ownedProducts(ALONE + 4);
+    const owners = ownersOf(products);
+    const shop = nativeShop();
+    owners.hooks.saved = shop.save;
+    yield* owners.ledger.tick;
+    yield* owners.copy(codesOf(products));
+    for (const [index, price] of ['12.34', 'ENDED', 'NEVER', '0.364'].entries()) {
+      Object.assign(products[ALONE + index] ?? {}, { price });
+    }
+    yield* TestClock.adjust(1000);
+    yield* owners.copy(codesOf(products));
+    expect(owners.sentTogether.at(-1)).toEqual(codesOf(products.slice(ALONE)));
+    yield* shop.settled;
+    expect(
+      shop
+        .state()
+        .products.slice(ALONE)
+        .map(({ currentPriceMinor, published }) => ({ currentPriceMinor, published })),
+    ).toEqual([
+      { currentPriceMinor: 1234, published: true },
+      // It ended: off sale. The last two keep the price they had.
+      expect.objectContaining({ published: false }),
+      { currentPriceMinor: 1000, published: true },
+      { currentPriceMinor: 1000, published: true },
+    ]);
+  }),
+);
+
+it.effect(
+  'sends the products of a refused group alone in the same run, so one of them fails and its neighbours do not',
+  () => {
+    const products = ownedProducts(ALONE + 8);
+    const owners = ownersOf(products);
+    let refuses = true;
+    owners.hooks.refusesWrite = (code) => refuses && code === 'P-0016';
+    owners.hooks.refusal = () => conflict('merchandise_lifecycle_conflict');
+    return shellProcess(owners, () =>
+      Effect.gen(function* refusedGroup() {
+        makeDue(owners, products);
+        yield* copySymmyProductsOnCommit(owners.admission);
+        yield* seconds(4);
+        expect(owners.called('external-price-source-scopes')).toBe(1);
+        expect(codesOf(owners.writes).toSorted()).toEqual(codesOf(products).filter((code) => code !== 'P-0016'));
+        expect(owners.ledger.counts()).toEqual({ differing: 0, due: 0, failed: 1 });
+        refuses = false;
+        yield* minutes(1);
+        expect(owners.sentTogether.at(-1)).toEqual(['P-0016']);
+        expect(owners.writes).toHaveLength(ALONE + 8);
+        expect(owners.ledger.counts()).toEqual(NOTHING_LEFT);
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);
+
+it.effect(
+  'keeps due only the product of a group that the shop saved nothing of, and settles each other by its own answer',
+  () => {
+    const products = ownedProducts(ALONE + 4);
+    const owners = ownersOf(products);
+    let fails = true;
+    owners.hooks.failsInGroup = (code) => (fails && code === 'P-0016' ? 'Nothing of it was saved' : null);
+    owners.hooks.leavesOut = (code) =>
+      code === 'P-0017' ? [{ catalogVariantId: uuidOf(4, 17), figure: 'PRICE', reason: 'NOT_STORED' }] : [];
+    return shellProcess(owners, ({ errors }) =>
+      Effect.gen(function* failedInGroup() {
+        makeDue(owners, products);
+        yield* copySymmyProductsOnCommit(owners.admission);
+        yield* seconds(4);
+        expect(owners.sentTogether.at(-1)).toEqual(codesOf(products.slice(ALONE)));
+        expect(errors).toContainEqual(expect.stringContaining('P-0016 failed: Nothing of it was saved'));
+        expect(owners.ledger.counts()).toEqual({ differing: 1, due: 0, failed: 1 });
+        fails = false;
+        yield* minutes(1);
+        expect(owners.sentTogether.at(-1)).toEqual(['P-0016']);
+        expect(new Set(codesOf(owners.writes)).size).toBe(ALONE + 4);
+        expect(owners.ledger.counts()).toEqual({ differing: 1, due: 0, failed: 0 });
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);
+
+it.effect('never writes one shop product twice in a group: a continued record goes after the one it continues', () =>
+  Effect.gen(function* continuedInGroup() {
+    const products = ownedProducts(ALONE + 4);
+    const owners = ownersOf(products);
+    const [continued] = products.slice(17);
+    assert.isOk(continued);
+    continued.sourceContinuation = {
+      previousProductId: owners.productIdOf(16),
+      previousSku: 'SKU-0016',
+      previousVariantId: uuidOf(4, 16),
+      rootProductId: owners.productIdOf(16),
+    };
+    yield* owners.copy(codesOf(products));
+    expect(owners.sentTogether.slice(ALONE)).toEqual([
+      ['P-0015', 'P-0016'],
+      ['P-0017', 'P-0018'],
+    ]);
+    expect(codesOf(owners.writes)).toEqual(codesOf(products));
+  }),
 );
