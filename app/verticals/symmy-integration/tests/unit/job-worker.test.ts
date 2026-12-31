@@ -13,6 +13,7 @@ import { FetchHttpClient, HttpClientError, HttpClientRequest, HttpClientResponse
 import { SymmyEffectOutcomeSchema } from '@app/shared-contracts/symmy';
 import { SymmyJobNotification, SymmyJobNotificationError } from '../../src/services/symmy-job-notification.service.ts';
 import { SymmyJobNotificationStore } from '../../src/services/symmy-job-notification-store.ts';
+import { accessDecisionUnavailable } from '../../../../packages/core-runtime/src/access/decision/errors.ts';
 import type { SymmyJobCompletionNotification } from '../../shared/domain/symmy-job-notification.ts';
 import { assert, describe, expect, it } from 'effect-rstest';
 
@@ -3163,6 +3164,33 @@ describe('Symmy bulk owner calls', () => {
           expect(owner.writes.size).toBe(2);
         }
       }),
+  );
+
+  it.effect('tells a call Core does not know from a Core that cannot be asked on the last attempt', () =>
+    Effect.gen(function* lookupOutage() {
+      const answers: readonly {
+        readonly asked: ReturnType<OriginalActionInvocationRead>;
+        readonly ends: readonly [state: string, status: string | null];
+      }[] = [
+        { asked: Effect.succeed(Option.none()), ends: ['settled', 'unavailable'] },
+        { asked: Effect.fail(accessDecisionUnavailable('The lookup is down')), ends: ['indeterminate', null] },
+      ];
+      for (const { asked, ends } of answers) {
+        const fixture = harness();
+        fixture.replaceJob(customersJob(group(2)));
+        const owner = bulkOwner(fixture);
+        owner.lostAs(undecidable);
+        owner.deliver('request_lost');
+        const worker = yield* owner.worker;
+        fixture.readOriginal(() => asked);
+        const exit = yield* Effect.exit(worker.execute({ jobId }, lastContext));
+        expect(Exit.isSuccess(exit)).toBe(ends[0] === 'settled');
+        for (const { outcome, ownerCall, state } of fixture.job().effects) {
+          expect([state, Option.getOrNull(outcome)?.status ?? null]).toEqual(ends);
+          expect(Option.isSome(ownerCall ?? Option.none())).toBe(true);
+        }
+      }
+    }),
   );
 
   it.effect('finishes a job an earlier release left half sent: the call it made alone is recovered alone', () =>
