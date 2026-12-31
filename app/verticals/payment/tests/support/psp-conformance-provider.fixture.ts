@@ -82,7 +82,10 @@ export const credentialConfig = (document: CredentialDocument) =>
   );
 
 /** Builds the production adapter set over a recorded HttpClient. Requires the credential ConfigProvider. */
-export const recordedGatewayAdapters = (routes: RouteScript) =>
+export const recordedGatewayAdapters = (
+  routes: RouteScript,
+  receive?: (request: RecordedRequest) => Effect.Effect<void>,
+) =>
   Effect.gen(function* recordedGatewayAdaptersEffect() {
     const sent: RecordedRequest[] = [];
     const client = HttpClient.make((request) => {
@@ -97,7 +100,9 @@ export const recordedGatewayAdapters = (routes: RouteScript) =>
           ([name, value]) => [name, Redacted.isRedacted(value) ? '<redacted>' : value] as const,
         ),
       });
-      return answer(request, routes[route]?.[attempt] ?? respond(599, 'unscripted'));
+      const response = answer(request, routes[route]?.[attempt] ?? respond(599, 'unscripted'));
+      const received = sent.at(-1);
+      return receive && received ? receive(received).pipe(Effect.andThen(response)) : response;
     });
     const transport = Layer.merge(
       ProviderHttpLive.pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, client))),

@@ -2,7 +2,7 @@
 # Run from app/ with mise exec -- bash scripts/integration/rehearse-release.sh
 set -euo pipefail
 umask 077
-old=0dd46a5e35ca703b350ca09550a8eb9df6c94112
+old=51854f999c6edfa9769bfc5289ea25f6e0021e3e
 export REHEARSAL_ROOT=$(mktemp -d /tmp/ontos-release.XXXXXXXX)
 export REHEARSAL_NEW=$PWD REHEARSAL_REVISION=$(git rev-parse HEAD) APP_ENV_PATH=/dev/null
 export ONTOS_TEST_DB_CONTAINER=release-db-${REHEARSAL_ROOT##*.}
@@ -55,4 +55,6 @@ if [[ ! -e $contract ]]; then
   cp "$contract" "$REHEARSAL_ROOT/new-contract"
   created_contract=true
 fi
+cp verticals/payment/tests/support/psp-conformance-provider.fixture.ts "$REHEARSAL_OLD/verticals/payment/tests/support/"
+python3 scripts/integration/rehearse-providers.py
 pnpm exec rstest run --project benchmarks scripts/integration/release-rehearsal.spec.mts "$@"
