@@ -2975,13 +2975,18 @@ export const symmyJobStoreFactory = (
         return yield* unavailable();
       }
       const start = sql`to_timestamp(${startedAt}::double precision / 1000)`;
-      const window = sql`between ${start} - interval '30 minutes' and ${start}`;
+      // No upper bound: what settles between the start of the Shell and the read of its page is no longer open, and
+      // the process that was watching it is gone.
+      const window = sql`>= ${start} - interval '30 minutes'`;
       const cursor =
         after === undefined
           ? sql`true`
           : sql`(id, route, position) > (${after.id}::uuid, ${after.route}, ${after.index})`;
-      // Restrict the large effect ledger before expanding any compact plans. A variant or price effect
-      // identifies its parent by the same product-N prefix as the original product item.
+      const from = (id: SQLWrapper) => (after === undefined ? sql`true` : sql`${id} >= ${after.id}::uuid`);
+      // A busy queue holds a thousand open jobs. The jobs are taken in the order of the answer and each is expanded
+      // for itself, so a page reads the plans and effects of its own jobs and never those of the whole queue. A job
+      // that names no product adds nothing and the page goes on to the next one. A variant or price effect identifies
+      // its parent by the same product-N prefix as the original product item.
       return yield* transaction
         .select({
           codes: sql<readonly string[]>`page.codes`,
@@ -2992,37 +2997,42 @@ export const symmyJobStoreFactory = (
         })
         .from(sql`(
         with touched as materialized (
-          select job_id, item_id, state, settled_at from symmy_integration.job_effects
-          where tenant_id = ${tenantId} and state <> 'settled'
-          union all
-          select job_id, item_id, state, settled_at from symmy_integration.job_effects
-          where tenant_id = ${tenantId} and settled_at ${window} and state = 'settled'
+          select job_id from symmy_integration.job_effects
+          where tenant_id = ${tenantId} and state <> 'settled' and ${from(sql`job_id`)}
+          union
+          select job_id from symmy_integration.job_effects
+          where tenant_id = ${tenantId} and settled_at ${window} and state = 'settled' and ${from(sql`job_id`)}
         ), products as (
-          select j.job_id as id, j.route_key as route,
-            split_part(item->>'itemKey', '-', 2)::integer as position,
-            case when bool_or(t.state <> 'settled') then null else max(t.settled_at) end as settled_at,
-            array_agg(distinct code order by code) filter (where code is not null) as codes
-          from (select distinct job_id from touched) candidate
-          join symmy_integration.import_jobs j on j.job_id = candidate.job_id
-          cross join lateral jsonb_array_elements(j.execution_plan->'items') item
-          left join touched t on t.job_id = j.job_id and t.item_id = (item->>'itemId')::uuid
-          left join symmy_integration.job_effects e on e.tenant_id = j.tenant_id and e.job_id = j.job_id
-            and e.item_id = (item->>'itemId')::uuid
-          cross join lateral unnest(array[
-            substring(e.effect#>>'{ref,occurrence,record,sourceRecordId}' from '^(?:product|variant):[^:]+:(.+)$'),
-            substring(e.effect#>>'{intent,payload,sourceCorrelation,initialVariantRecordId}' from '^variant:[^:]+:(.+)$'),
-            case when e.effect#>>'{intent,request,_tag}' = 'AssignVariantSku' then e.effect#>>'{intent,request,payload,code}' end
-          ]) code
-          where j.tenant_id = ${tenantId} and j.legal_entity_id = ${legalEntityId} and j.principal_id = ${principalId}
-            and j.route_key = 'productsBatch' and item->>'itemKey' ~ '^product-[0-9]+(-|$)'
-          group by j.job_id, j.route_key, position having count(t.item_id) > 0
+          select id, route, position, settled_at, codes from (
+            select j.job_id as id, j.route_key as route, j.execution_plan
+            from touched join symmy_integration.import_jobs j on j.job_id = touched.job_id
+            where j.tenant_id = ${tenantId} and j.legal_entity_id = ${legalEntityId}
+              and j.principal_id = ${principalId} and j.route_key = 'productsBatch'
+            order by j.job_id
+          ) job cross join lateral (
+            select split_part(item->>'itemKey', '-', 2)::integer as position,
+              case when bool_or(e.state <> 'settled') then null
+                else max(e.settled_at) filter (where e.settled_at ${window}) end as settled_at,
+              array_agg(distinct code order by code) filter (where code is not null) as codes
+            from jsonb_array_elements(job.execution_plan->'items') item
+            join symmy_integration.job_effects e on e.tenant_id = ${tenantId} and e.job_id = job.id
+              and e.item_id = (item->>'itemId')::uuid
+            cross join lateral unnest(array[
+              substring(e.effect#>>'{ref,occurrence,record,sourceRecordId}' from '^(?:product|variant):[^:]+:(.+)$'),
+              substring(e.effect#>>'{intent,payload,sourceCorrelation,initialVariantRecordId}' from '^variant:[^:]+:(.+)$'),
+              case when e.effect#>>'{intent,request,_tag}' = 'AssignVariantSku' then e.effect#>>'{intent,request,payload,code}' end
+            ]) code
+            where item->>'itemKey' ~ '^product-[0-9]+(-|$)'
+            group by 1 having bool_or(e.state <> 'settled' or e.settled_at ${window})
+          ) product
+          where ${cursor} and codes[1] is not null order by id, position limit 200
         ), stock as (
           select a.admission_id as id, a.route_key as route, (n-1)::integer as position, a.admitted_at as settled_at,
             array[item#>>'{effects,0,intent,payload,items,0,itemExternalKey,externalValue}'] as codes
           from symmy_integration.sync_admissions a
           cross join lateral jsonb_array_elements(a.execution_plan->'items') with ordinality as i(item,n)
           where a.tenant_id = ${tenantId} and a.legal_entity_id = ${legalEntityId} and a.principal_id = ${principalId}
-            and a.route_key = 'inventoryStockBatch' and a.admitted_at ${window}
+            and a.route_key = 'inventoryStockBatch' and a.admitted_at ${window} and ${from(sql`a.admission_id`)}
         ) select * from (select * from products union all select * from stock) copies
           where ${cursor} and codes[1] is not null order by id, route, position limit 200
       ) page`)
