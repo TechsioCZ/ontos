@@ -7,7 +7,7 @@ import { NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { sql } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Deferred, Effect, Fiber, Option, Redacted, Result, Schedule, Schema } from 'effect';
+import { Deferred, Effect, Fiber, Option, Redacted, Schedule, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { TestClock } from 'effect/testing';
 import { assert, expect, it } from 'effect-rstest';
@@ -131,6 +131,7 @@ const makeWorld = Effect.fn('SettleReleasedJobPostgres.world')(function* makeWor
             'outbox_messages',
             'domain_events',
             'source_execution_fences',
+            'source_execution_gates',
             'action_invocations',
             'principals',
             'legal_entities',
@@ -186,8 +187,15 @@ const makeWorld = Effect.fn('SettleReleasedJobPostgres.world')(function* makeWor
       (action_invocation_id,tenant_id,legal_entity_id,principal_id,action_key,status,request_hash,idempotency_key,completed_at)
       values (${admissionId}::uuid,${tenantId}::uuid,${companyId}::uuid,${submitterId}::uuid,
         'integration.symmy.admit-symmy-job','succeeded',${'c'.repeat(64)},${jobId},clock_timestamp())`);
-    yield* admin.execute(sql`insert into core.source_execution_fences(tenant_id,admission_invocation_id,state)
-      values (${tenantId}::uuid,${admissionId}::uuid,'open')`);
+    // Its route published a gate, and only a fence opened under that gate lets an owner of the job commit.
+    const fences = yield* admin.execute(
+      sql`insert into core.source_execution_fences(tenant_id,admission_invocation_id,state,gate_id,gate_epoch)
+        select g.tenant_id,${admissionId}::uuid,'open',g.gate_id,g.epoch from core.source_execution_gates g
+        where g.tenant_id=${tenantId}::uuid and g.gate_id=${routeId}::uuid and g.active
+        returning gate_id`,
+      'objects',
+    );
+    expect(fences).toHaveLength(1);
     yield* admin.execute(sql`insert into symmy_integration.import_jobs
       (admission_invocation_id,execution_plan,fixture_id,idempotency_digest,intent_digest,job_id,legal_entity_id,
         mapping_version,phase,principal_id,route_id,route_key,route_revision,tenant_id)
@@ -322,6 +330,26 @@ const runOut = (admin: Database, ids: readonly string[]) =>
   admin.execute(sql`update symmy_integration.job_effects set state='attempting',
     claim_token=gen_random_uuid(),lease_until=clock_timestamp()-interval '1 minute'
     where effect_id = any(${uuidArray(ids)}::uuid[])`);
+
+/** Waits for a step of two overlapping sessions in real time; one that never comes fails by its name. */
+const within = <Value, Failure, Requirements>(step: string, wait: Effect.Effect<Value, Failure, Requirements>) =>
+  wait.pipe(
+    Effect.timeoutOrElse({ duration: '1500 millis', orElse: () => Effect.die(`${step}: not within 1.5 seconds`) }),
+    TestClock.withLive,
+  );
+/** Waits for what must happen while a session still runs. Its failure is this one's, and so is its early end. */
+const during = <Value, Failure, Requirements, Ended, SessionFailure>(
+  session: Fiber.Fiber<Ended, SessionFailure>,
+  step: string,
+  wait: Effect.Effect<Value, Failure, Requirements>,
+) =>
+  within(
+    step,
+    Effect.raceFirst(
+      wait,
+      Fiber.join(session).pipe(Effect.andThen(Effect.die(`${step}: the session ended before it`))),
+    ),
+  );
 
 it.layer(NodeServices.layer)((suite) => {
   suite.effect('settles every Price by its own answer, whether it was sent alone, with others, or again', () =>
@@ -882,22 +910,27 @@ it.layer(NodeServices.layer)((suite) => {
             }),
           )
           .pipe(Effect.forkScoped);
-        const ownerPid = yield* Deferred.await(holding);
-        const settling = yield* Effect.result(settleOn(settlementSession)).pipe(Effect.forkScoped);
-        yield* monitor
-          .execute<{ readonly waits: boolean }>(
-            sql`select exists (select 1 from pg_stat_activity w where ${ownerPid}::int = any(pg_blocking_pids(w.pid))) as waits`,
-            'objects',
-          )
-          .pipe(
-            Effect.repeat({ schedule: Schedule.spaced('5 millis'), until: ([row]) => row?.waits === true }),
-            Effect.timeout('4 seconds'),
-            TestClock.withLive,
-          );
+        const ownerPid = yield* during(owner, 'the owner holds the fence', Deferred.await(holding));
+        const settling = yield* settleOn(settlementSession).pipe(Effect.forkScoped);
+        // Runs first when the test ends early: the owner lets go of the fence before the settlement is stopped.
+        yield* Effect.addFinalizer(() => Fiber.interrupt(owner));
+        yield* during(
+          settling,
+          'the settlement waits for the owner',
+          monitor
+            .execute<{ readonly waits: boolean }>(
+              sql`select exists (select 1 from pg_stat_activity w where ${ownerPid}::int = any(pg_blocking_pids(w.pid))) as waits`,
+              'objects',
+            )
+            .pipe(Effect.repeat({ schedule: Schedule.spaced('5 millis'), until: ([row]) => row?.waits === true })),
+        );
         yield* Deferred.succeed(commit, true);
-        const callId = yield* Fiber.join(owner);
-        const outcome = yield* Fiber.join(settling);
-        expect(Result.isSuccess(outcome)).toBe(true);
+        const callId = yield* within('the owner commits', Fiber.join(owner));
+        expect(yield* within('the settlement ends', Fiber.join(settling))).toMatchObject({
+          denied: 1,
+          reconciled: 2,
+          unsupported: 1,
+        });
         const ends = endsOf(yield* effects);
         expect(ends.get('first')).toEqual({ invocationId: callId, status: 'accepted_change' });
         expect(ends.get('second')).toEqual({ invocationId: callId, status: 'unresolved' });
