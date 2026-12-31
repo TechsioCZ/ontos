@@ -128,6 +128,13 @@ interface QuoteOwnerFixture {
 const variantId = "22222222-2222-4222-8222-222222222222";
 let priceGroupId: string | null = null;
 let returnedMarketId: string | null = null;
+/** Set: the full product read answers once the customer's prices were asked for (true), or gives up (false). */
+let pricesAsked: PromiseWithResolvers<boolean> | null = null;
+/** The Catalog variants of each price question, in order. */
+const priceQuestions: string[][] = [];
+const decodePriceQuestion = Schema.decodeUnknownSync(
+  Schema.Struct({ variants: Schema.Array(Schema.Struct({ variantId: Schema.String })) }),
+);
 let expectedIds = { products: ["p"], variants: ["v"] };
 let catalog: QuoteCatalogFixture;
 let ownerAnswer: QuoteOwnerFixture;
@@ -184,6 +191,7 @@ beforeAll(async () => {
       assert.equal(query.pageSize, expectedIds.products.length);
       assert.deepEqual(query.productIds, expectedIds.products);
       assert.deepEqual(query.variantIds, expectedIds.variants);
+      await pricesAsked?.promise;
     }
     return Response.json(
       {
@@ -196,17 +204,18 @@ beforeAll(async () => {
   network = await serveHttp(async (request) => {
     const path = new URL(request.url).pathname;
     if (path === `${STOREFRONT_API_PREFIX}/portal-account/catalog-page-prices`) {
+      const { variants } = decodePriceQuestion(await request.json());
+      priceQuestions.push(variants.map((variant) => variant.variantId));
+      pricesAsked?.resolve(true);
       return Response.json({
         outcome: "PRICED",
-        prices: [
-          {
-            currencyCode: "CZK",
-            netAmount: "1.000000000",
-            outcome: "PRICE_FOUND",
-            priceGroupId,
-            variantId,
-          },
-        ],
+        prices: variants.map((variant) => ({
+          currencyCode: "CZK",
+          netAmount: "1.000000000",
+          outcome: "PRICE_FOUND",
+          priceGroupId,
+          variantId: variant.variantId,
+        })),
       });
     }
     if (path === "/api/ontos/cart") {
@@ -244,6 +253,8 @@ beforeEach(async () => {
   expectedIds = { products: ["p"], variants: ["v"] };
   priceGroupId = null;
   returnedMarketId = null;
+  pricesAsked = null;
+  priceQuestions.length = 0;
   catalog = { products: [product({})], revision: 3 };
   ownerAnswer = {
     storefrontOrder: { issues: [], outcome: "VALID", totalMinor: 54_500, totalVatMinor: 9459 },
@@ -256,8 +267,8 @@ const quoteInRequest = async (...args: Parameters<typeof quoteCart>) => {
   });
   if (priceGroupId !== null) {
     context.request.headers.set("cookie", "commerce-portal.session_token=fixture-only");
-    context.request.headers.set("host", new URL(network.origin).host);
   }
+  context.request.headers.set("host", new URL(network.origin).host);
   try {
     return await context.run(() => quoteCart(...args));
   } finally {
@@ -265,6 +276,73 @@ const quoteInRequest = async (...args: Parameters<typeof quoteCart>) => {
     await network.idle();
   }
 };
+
+const stubErpOffers = () => {
+  rstest.stubEnv(
+    "ONTOS_STOREFRONT_ERP_OFFERS",
+    JSON.stringify({
+      [seller.resourceId]: {
+        channelId: "B2C",
+        currencyCode: "CZK",
+        marketId: "cz",
+        unitId: "55555555-5555-4555-8555-555555555555",
+        unitQuantity: "1",
+      },
+    }),
+  );
+};
+const linkedTo = (catalogVariantId: string) => [
+  {
+    ...product({ catalogVariantId }),
+    catalogProductId: "11111111-1111-4111-8111-111111111111",
+  },
+];
+
+describe("prices of a cart whose products were read before", () => {
+  beforeEach(async () => {
+    priceGroupId = "33333333-3333-4333-8333-333333333333";
+    stubErpOffers();
+    catalog.products = linkedTo(variantId);
+    await quoteInRequest(cart(1, 121));
+    priceQuestions.length = 0;
+    actionSent.length = 0;
+  });
+
+  it("are asked for beside the fresh products, once and by the customer of this request", async () => {
+    const asked = Promise.withResolvers<boolean>();
+    pricesAsked = asked;
+    // The product read waits for the price question: one after the other, it gives up.
+    const giveUp = setTimeout(() => {
+      asked.resolve(false);
+    }, 1000);
+    const quote = await quoteInRequest(cart(1, 121));
+    clearTimeout(giveUp);
+    expect(await asked.promise).toBe(true);
+    expect(quote.canCheckout).toBe(true);
+    expect(priceQuestions).toEqual([[variantId]]);
+    expect(await actionSent[0]?.json()).toMatchObject({
+      command: { lines: [{ customerGroupPrice: { catalogVariantId: variantId, priceGroupId } }] },
+    });
+  });
+
+  it("are asked for again when the fresh products name another Catalog variant", async () => {
+    const relinked = "77777777-7777-4777-8777-777777777777";
+    catalog.products = linkedTo(relinked);
+    await quoteInRequest(cart(1, 121));
+    expect(priceQuestions).toEqual([[variantId], [relinked]]);
+    expect(await actionSent[0]?.json()).toMatchObject({
+      command: { lines: [{ customerGroupPrice: { catalogVariantId: relinked } }] },
+    });
+  });
+
+  it("are never asked for a guest", async () => {
+    priceGroupId = null;
+    await quoteInRequest(cart(1, 121));
+    expect(priceQuestions).toEqual([]);
+    const sent = await actionSent[0]?.json();
+    expect(sent.command.lines[0]).not.toHaveProperty("customerGroupPrice");
+  });
+});
 
 describe("server cart quote", () => {
   it("requires confirmation when the verified group changes at the same net and gross", async () => {

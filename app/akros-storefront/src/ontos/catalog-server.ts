@@ -17,7 +17,7 @@ import { storefrontRead } from "./gateway";
 import { createFreshReader } from "./fresh-read";
 import { MERCHANDISE_OWNERS } from "./live-changes";
 import { createSharedReader, renewSharedReads, sharedEntries } from "./shared-read";
-import { withCustomerPrices } from "./customer-prices";
+import { askEarlyPrices, rememberPriceLinks, withCustomerPrices } from "./customer-prices";
 import { isImagePlaceholder } from "./media-path";
 import { withWarehouseStock } from "./warehouse-stock";
 import { projectCategories, projectProducts } from "./catalog-projection";
@@ -243,7 +243,12 @@ const loadProducts = (key: string, operation: Operation) => async () => {
   const [{ marketId, ...query }, { locale }] = await storefrontRuntime.runPromise(
     operation.run(Effect.all([parseProductKey(key), parseProductKeyLocale(key)])),
   );
-  return projectProducts(await readCatalog(marketId, query, operation), locale);
+  const page = projectProducts(await readCatalog(marketId, query, operation), locale);
+  // Only a full read names every unit with its ids; a card may stand for variants it does not list.
+  if (query.fields === "full") {
+    rememberPriceLinks(page.products);
+  }
+  return page;
 };
 
 type ProductReadOptions = OperationOptions & {
@@ -312,12 +317,16 @@ export const readChargedCartProducts = async (lines: CartSelection, options: Ope
   await catalogWork(options, async (operation) => {
     const entry = await getActiveMarketEntry(marketReadsFor(operation));
     const key = productKey(entry, cartQuery(lines), "full");
-    const page = await loadProducts(key, operation)();
+    // Both answers are the owners' current ones; the prices are used only for the ids the fresh products name.
+    const [page, early] = await Promise.all([
+      loadProducts(key, operation)(),
+      askEarlyPrices(lines, operation),
+    ]);
     const { currency } = marketOfferOf(page, entry.marketId);
     return {
       marketId: entry.marketId,
       money: { currency, locale: entry.formatLocale },
-      snapshot: await withCustomerPrices(page, operation, true),
+      snapshot: await withCustomerPrices(page, operation, true, early),
     };
   });
 
