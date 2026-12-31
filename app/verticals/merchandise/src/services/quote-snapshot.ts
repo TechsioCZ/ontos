@@ -84,8 +84,11 @@ const SNAPSHOT_UNREADABLE = 'Quote snapshot could not be read';
  */
 const quotedVariants = (scope: StoreScope, lines: QuotedLines, ids: readonly string[]) => {
   const named = [...new Set(lines.flatMap(({ variantId }) => variantId ?? []))];
-  const first = alias(productVariants, 'first_variant');
-  const firstPosition = (where: SQL | undefined) => sql`(select min(${first.position}) from ${first}
+  const firstName = 'first_variant';
+  const first = alias(productVariants, firstName);
+  // Inside raw SQL an aliased table prints as its alias alone: name the table, then the alias.
+  const firstPosition = (where: SQL | undefined) => sql`(select min(${first.position})
+    from ${productVariants} ${sql.identifier(firstName)}
     where ${and(whereScope(first, scope), eq(first.productId, productVariants.productId), where)})`;
   return and(
     whereScope(productVariants, scope),
