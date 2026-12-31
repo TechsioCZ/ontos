@@ -35,6 +35,7 @@
     "e2e.config.ts",
     "lib",
     "page-times",
+    "setup",
     "tests",
     "scenarios",
     "scenarios.config.ts",

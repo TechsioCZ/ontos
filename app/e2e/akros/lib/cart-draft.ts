@@ -1,10 +1,11 @@
 import type { Browser } from '@e2e-dev/web';
 import { expect } from 'e2e';
+import { draftName } from './draft-name.ts';
 import type { Shop } from './shop.ts';
 
 /** Only touch our own draft. The active choice is shared by all sessions of the test account. */
 export async function withDraft(shop: Shop, browser: Browser, token: string, run: (name: string) => Promise<void>) {
-  const name = `AKROS-E2E-${token}`;
+  const name = draftName(token);
   // Observe the actual snapshot used to hydrate the selector, not a second, possibly newer revision.
   const [snapshot] = await Promise.all([
     browser.waitForResponse({ method: 'GET', url: /\/api\/ontos\/carts$/u }, { timeout: 30_000 }),
@@ -36,6 +37,7 @@ export async function withDraft(shop: Shop, browser: Browser, token: string, run
   } catch (error) {
     failures.push(error);
   }
+  // A shop that cannot remove the cart is a failure of this test. The next run's setup/old-drafts.e2e.ts removes it.
   try {
     const removed = await browser.evaluate(
       async ({ name, original }: { name: string; original: string }) => {

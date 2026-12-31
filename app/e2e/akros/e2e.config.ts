@@ -7,7 +7,7 @@ import { pageTimesReporter } from './page-times/report.ts';
 
 const app = { url: shopUrl() };
 export default {
-  tests: ['page-times/**/*.e2e.ts', 'tests/**/*.e2e.ts'],
+  tests: ['setup/**/*.e2e.ts', 'page-times/**/*.e2e.ts', 'tests/**/*.e2e.ts'],
   targets: [
     { name: 'desktop', engine: web(LAYOUTS.desktop), app },
     { name: 'mobile', engine: web(LAYOUTS.mobile), app },

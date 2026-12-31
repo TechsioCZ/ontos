@@ -207,6 +207,9 @@ touch emulation): it checks the narrow layout, not touch.
   totals under test. Catalogue inputs and tariffs are in `lib/data.ts`.
 - The verified customer has one server-side active cart shared by both targets. Run serially. Each account test creates
   its own named draft, checks the persisted selections and removes only that draft, restoring the prior selection.
+- A draft stays behind when the shop is too slow or unavailable while a test removes it; that test fails and says so.
+  `setup/old-drafts.e2e.ts` runs first and removes this suite's drafts older than an hour, recognised by their exact name
+  (`lib/draft-name.ts`), and no other cart. If that fails it is its own failed test; the others still run.
 - The guest-cart test needs the header's read of who is signed in (`GET /api/ontos/account`) to have answered before it
   signs in, because the storefront keeps the cart only for a browser it knows to be a guest's. It waits for that read.
 
