@@ -31,6 +31,7 @@ import { useStockLimit } from "./stock-limit";
 import { VariantRangeFilter } from "./variant-range-filter";
 import { matchesProductVariantSearch } from "@/lib/product-variant-search";
 import {
+  getLineTotal,
   getMaximumOrderQuantity,
   getPackageQuantityConstraints,
   getPackagePurchaseQuantity,
@@ -39,7 +40,11 @@ import {
   salesUnitLabel,
 } from "@/features/cart/cart-state";
 import type { CartItemSnapshot } from "@/features/cart/cart-state";
-import type { CatalogPurchaseProduct, CatalogPurchaseVariant } from "@/ontos/catalog-types";
+import type {
+  CatalogPriceTier,
+  CatalogPurchaseProduct,
+  CatalogPurchaseVariant,
+} from "@/ontos/catalog-types";
 import {
   compareVariants,
   formatVariantLabel,
@@ -50,6 +55,7 @@ import type { VariantTablePage } from "@/lib/product-variant-table";
 import {
   AKROS_CUT_PILOT,
   MAX_CUT_PIECES,
+  quantityTierForQuantity,
 } from "@app/merchandise-storefront-contracts/merchandise-model";
 import { ProductCutting } from "./product-cutting";
 
@@ -773,9 +779,8 @@ const VariantRowOrderField = ({
   item,
   onSelectPackage,
   orderStep,
-  packageSelection,
+  packageInputQuantity,
   product,
-  showPackage,
 }: {
   cutting?: CuttingSettings;
   disabled: boolean;
@@ -783,9 +788,8 @@ const VariantRowOrderField = ({
   item: CatalogPurchaseVariant;
   onSelectPackage: (quantity: number) => void;
   orderStep: number;
-  packageSelection?: ReturnType<typeof getWholePackageSelection>;
+  packageInputQuantity?: number;
   product: CatalogPurchaseProduct;
-  showPackage: boolean;
 }) => {
   const cs = useDictionary();
   const money = useMoney();
@@ -795,18 +799,16 @@ const VariantRowOrderField = ({
         <span className="sf-variant-table__order-hint" id={`${inputId}-hint`}>
           {cs.product.orderIncrement(purchaseAmount(orderStep, money.locale), item.unit)}
         </span>
-        {showPackage ? (
+        {packageInputQuantity === undefined ? (
+          <span className="sf-variant-table__pieces-only">{cs.product.piecesOnly}</span>
+        ) : (
           <Button
             appearance="solid"
             className="sf-variant-table__package-shortcut"
             disabled={disabled}
             icon="icon-[mdi--package-variant-closed]"
             iconSize="sm"
-            onClick={() => {
-              if (packageSelection !== undefined) {
-                onSelectPackage(packageSelection.quantityToAdd);
-              }
-            }}
+            onClick={() => onSelectPackage(packageInputQuantity)}
             severity="secondary"
             size="sm"
             type="button"
@@ -816,8 +818,6 @@ const VariantRowOrderField = ({
               item.unit,
             )}
           </Button>
-        ) : (
-          <span className="sf-variant-table__pieces-only">{cs.product.piecesOnly}</span>
         )}
         {cutting !== undefined && (
           <ProductCutting
@@ -908,7 +908,7 @@ const VariantRowQuantityField = ({
               }
             />
             <span aria-hidden="true" className="sf-variant-table__quantity-unit">
-              {salesUnitLabel(item.unit)}
+              {countsPackages ? cs.variants.wholePackage : salesUnitLabel(item.unit)}
             </span>
           </span>
           <NumericInput.IncrementTrigger
@@ -956,6 +956,96 @@ const VariantRowQuantityField = ({
   );
 };
 
+const VariantRowPrice = ({
+  item,
+  price,
+}: {
+  item: CatalogPurchaseVariant;
+  price: Pick<CartItemSnapshot, "priceMinor" | "priceExcludingVatMinor">;
+}) => {
+  const cs = useDictionary();
+  const money = useMoney();
+  const formatPrice = useFormatPrice();
+  const channel = useMarket();
+  const amounts = displayedAmounts(
+    price.priceMinor,
+    price.priceExcludingVatMinor,
+    channel,
+    cs,
+    money,
+  );
+  const primaryPrice =
+    channel?.brand === "akros" && channel.business !== true
+      ? formatPrice(price.priceMinor)
+      : amounts.primary;
+  return (
+    <td className="sf-variant-row__price">
+      <div className="sf-variant-table__price">
+        {item.priceUnavailableReason !== undefined && item.priceUnavailableReason !== "" ? (
+          <span className="grid gap-1">
+            <strong className="whitespace-normal!">{cs.product.priceUnavailable}</strong>
+            <small className="whitespace-normal! text-xs font-normal text-fg-secondary">
+              {priceUnavailableText(item.priceUnavailableReason, cs, money)}
+            </small>
+          </span>
+        ) : (
+          <>
+            {item.originalPriceMinor !== undefined &&
+              item.originalPriceMinor > price.priceMinor && (
+                <s className="text-xs text-fg-secondary">
+                  {formatPrice(item.originalPriceMinor)}
+                  {channel?.brand === "akros" && ` ${cs.product.includingVat}`}
+                </s>
+              )}
+            <strong className="sf-variant-table__amount">
+              {primaryPrice.replace(/\s(?=\S+$)/u, " ")}
+              {channel?.brand === "akros" && channel.business !== true && (
+                <span className="sf-variant-table__including-vat"> {cs.product.includingVat}</span>
+              )}
+              <span className="sf-variant-table__unit"> / {salesUnitLabel(item.unit)}</span>
+            </strong>
+            {amounts.secondary !== null && (
+              <small className="sf-variant-table__net">{amounts.secondary}</small>
+            )}
+            {item.customerPrice && (
+              <small className="sf-variant-table__net" data-sf-your-price="">
+                {cs.product.yourPrice}
+              </small>
+            )}
+          </>
+        )}
+      </div>
+    </td>
+  );
+};
+
+/** Preview the selected sales units only. The cart quotes the cumulative quantity on addition. */
+const variantRowTotal = (
+  item: CartItemSnapshot,
+  tier: CatalogPriceTier | undefined,
+  quantity: number,
+  variant: CatalogPurchaseVariant,
+) => {
+  if (variant.priceMinor <= 0 || (variant.priceUnavailableReason ?? "") !== "") {
+    return null;
+  }
+  if (tier === undefined || item.vatRate === undefined) {
+    // Gross-only offers have no net line calculation.
+    return Math.round((tier?.priceMinor ?? item.priceMinor) * quantity);
+  }
+  const bps = variant.customerPrice?.dealerDiscountBps;
+  return getLineTotal({
+    ...item,
+    dealerDiscount:
+      bps !== undefined && tier.beforeDiscountMinor !== undefined
+        ? { baseNetMinor: tier.beforeDiscountMinor, bps }
+        : undefined,
+    priceExcludingVatMinor: tier.priceExcludingVatMinor,
+    priceMinor: tier.priceMinor,
+    quantity,
+  });
+};
+
 const VariantRowPurchase = ({
   cutting,
   item,
@@ -990,11 +1080,12 @@ const VariantRowPurchase = ({
   const initialQuantity = tableDefaultQuantity(constraints);
   const { adjustedFrom, first, onChange, onValueCommit, quantity, showError, stockLimited } =
     usePurchaseQuantity(cartItem, maximum, minimum, isPackage, initialQuantity);
-  const showPackage = hasWholePackage(item);
-  const packageSelection = showPackage
+  const packageSelection = hasWholePackage(item)
     ? getWholePackageSelection({ backorders, product, variant: item })
     : undefined;
   const { quantityToAdd, validQuantity } = validateVariantOrder(constraints, quantity);
+  const tier = validQuantity ? quantityTierForQuantity(priceTiers, quantityToAdd) : undefined;
+  const total = validQuantity ? variantRowTotal(cartItem, tier, quantityToAdd, item) : null;
   const disabled = isBuyDisabled({ adding, item: offer, maximum, ready, validQuantity });
   const label = formatVariantLabel(item);
   const error = variantQuantityError({
@@ -1025,6 +1116,7 @@ const VariantRowPurchase = ({
     isPurchaseUnavailable(offer);
   return (
     <>
+      <VariantRowPrice item={item} price={tier ?? cartItem} />
       <VariantRowOrderField
         cutting={cutting}
         disabled={shortcutDisabled}
@@ -1032,9 +1124,8 @@ const VariantRowPurchase = ({
         item={item}
         onSelectPackage={onChange}
         orderStep={orderStep}
-        packageSelection={packageSelection}
+        packageInputQuantity={countsPackages ? minimum : packageSelection?.quantityToAdd}
         product={product}
-        showPackage={showPackage}
       />
       <VariantRowQuantityField
         adjustedFrom={adjustedFrom}
@@ -1059,12 +1150,12 @@ const VariantRowPurchase = ({
       />
       <td className="sf-variant-row__total">
         <div className="sf-variant-table__total">
-          {validQuantity && quantityToAdd > 0 ? (
+          {total === null ? null : (
             <>
-              <strong>{formatPrice(Math.round(cartItem.priceMinor * quantityToAdd))}</strong>
+              <strong>{formatPrice(total)}</strong>
               <small>{cs.cart.totalWithVat}</small>
             </>
-          ) : null}
+          )}
         </div>
       </td>
       <td className="sf-variant-row__buy">
@@ -1102,28 +1193,15 @@ const VariantRow = ({
 }) => {
   const cs = useDictionary();
   const money = useMoney();
-  const formatPrice = useFormatPrice();
   const label = formatVariantLabel(item);
   const isAvailable = getProductStockStatus(item) === "in-stock";
   const channel = useMarket();
   const stockLabel = itemStockLabel(cs, item, channel);
-  const tier = item.priceTiers.find((price) => price.priceMinor === item.priceMinor);
-  const amounts = displayedAmounts(
-    item.priceMinor,
-    tier?.priceExcludingVatMinor,
-    channel,
-    cs,
-    money,
-  );
   const sellsInPackages =
     item.orderQuantityMode !== "MINIMUM_MULTIPLE" &&
     item.packageQuantity !== undefined &&
     item.packageQuantity > 1;
   const cutting = configuredCutting(item, allowConfiguredCutting);
-  const primaryPrice =
-    channel?.brand === "akros" && channel.business !== true
-      ? formatPrice(item.priceMinor)
-      : amounts.primary;
   // Native cells styled once in globals.css: these rows are rendered on the server.
   return (
     <tr
@@ -1166,46 +1244,6 @@ const VariantRow = ({
             pending={item.pendingStockLocations}
             unit={item.unit}
           />
-        </div>
-      </td>
-      <td className="sf-variant-row__price">
-        <div className="sf-variant-table__price">
-          {item.priceUnavailableReason !== undefined && item.priceUnavailableReason !== "" ? (
-            <span className="grid gap-1">
-              <strong className="whitespace-normal!">{cs.product.priceUnavailable}</strong>
-              <small className="whitespace-normal! text-xs font-normal text-fg-secondary">
-                {priceUnavailableText(item.priceUnavailableReason, cs, money)}
-              </small>
-            </span>
-          ) : (
-            <>
-              {item.originalPriceMinor !== undefined &&
-                item.originalPriceMinor > item.priceMinor && (
-                  <s className="text-xs text-fg-secondary">
-                    {formatPrice(item.originalPriceMinor)}
-                    {channel?.brand === "akros" && ` ${cs.product.includingVat}`}
-                  </s>
-                )}
-              <strong className="sf-variant-table__amount">
-                {primaryPrice.replace(/\s(?=\S+$)/u, " ")}
-                {channel?.brand === "akros" && channel.business !== true && (
-                  <span className="sf-variant-table__including-vat">
-                    {" "}
-                    {cs.product.includingVat}
-                  </span>
-                )}
-                <span className="sf-variant-table__unit"> / {salesUnitLabel(item.unit)}</span>
-              </strong>
-              {amounts.secondary !== null && (
-                <small className="sf-variant-table__net">{amounts.secondary}</small>
-              )}
-              {item.customerPrice && (
-                <small className="sf-variant-table__net" data-sf-your-price="">
-                  {cs.product.yourPrice}
-                </small>
-              )}
-            </>
-          )}
         </div>
       </td>
       <VariantRowPurchase
@@ -1286,7 +1324,7 @@ const VariantPurchaseTable = ({
         </section>
       )}
       <output className="block m-0 text-sm text-fg-secondary group-focus-visible/variant-section:underline group-focus-visible/variant-section:underline-offset-4">
-        {cs.variants.shown(visibleCount, totalCount)}
+        {cs.variants.matchCount(visibleCount, totalCount)}
       </output>
       {waitingForAll && list.status === "failed" ? (
         <p className="sf-variant-purchase__status" role="alert">

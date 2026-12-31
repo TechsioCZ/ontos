@@ -28,22 +28,29 @@ const FooterAssetImage = ({ asset }: { asset: FooterAsset }) => (
   />
 );
 
-const customerLinks = (cs: Dictionary) =>
+const customerLinks = (cs: Dictionary, isAkros: boolean) =>
   [
-    { href: "/doprava-a-platba", label: cs.footer.delivery },
-    { href: "/kontakty", label: cs.footer.pickup },
-    { href: "/doprava-a-platba", label: cs.footer.paymentOptions },
+    {
+      href: isAkros ? "/doprava-a-platba#shipping-methods-title" : "/doprava-a-platba",
+      label: cs.footer.delivery,
+    },
+    { href: "/kontakty", label: isAkros ? "Kontakty a osobní vyzvednutí" : cs.footer.pickup },
+    {
+      href: isAkros ? "/doprava-a-platba#payment-methods-title" : "/doprava-a-platba",
+      label: cs.footer.paymentOptions,
+    },
     { href: "/o-nas", label: cs.footer.shoppingBenefits },
     { href: "/obchodni-podminky", label: cs.header.terms },
     { href: "/reklamace", label: cs.footer.claims },
     { href: "/gdpr", label: cs.footer.privacy },
     { href: "/faq", label: cs.footer.faq },
-    { href: "/kontakty", label: cs.footer.substitutePerformance },
+    ...(isAkros ? [] : [{ href: "/kontakty", label: cs.footer.substitutePerformance }]),
   ] as const;
 
 export const SiteFooter = () => {
   const cs = useDictionary();
   const brand = useBrand();
+  const isAkros = brand.id === "akros";
   return (
     <Footer className="sf-footer" direction="vertical" layout="col" sectionFlow="col" size="sm">
       <div className="sf-footer__inner" id="footer">
@@ -93,6 +100,13 @@ export const SiteFooter = () => {
                   <span>{brand.contact.email}</span>
                 </Footer.Link>
               </div>
+              {brand.registration && (
+                <Footer.Text>
+                  IČO: {brand.registration.companyId}
+                  <br />
+                  DIČ: {brand.registration.vatId}
+                </Footer.Text>
+              )}
             </div>
           </Footer.Section>
 
@@ -100,7 +114,7 @@ export const SiteFooter = () => {
             <Footer.Title>{cs.footer.customerInformation}</Footer.Title>
             <nav aria-label={cs.footer.customerInformation}>
               <Footer.List>
-                {customerLinks(cs).map((item) => (
+                {customerLinks(cs, isAkros).map((item) => (
                   <li key={`${item.href}-${item.label}`}>
                     <Footer.Link
                       as={StoreLink}

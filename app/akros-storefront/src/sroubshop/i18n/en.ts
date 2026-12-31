@@ -1769,6 +1769,8 @@ export const en: Dictionary = {
     imageUnavailable: "Image not available.",
     loadFailed: "The variants could not be loaded. Please try again.",
     loading: "Loading variants…",
+    matchCount: (matching: number, total: number) =>
+      `Matching variants: ${formatCount(matching)} of ${formatCount(total)}`,
     noSearchMatch: "No variant matches the search.",
     notInCatalog: "The requested variant is no longer in this product's catalogue.",
     outsideFilter: (hidden: number) => `, ${formatCount(hidden)} of them outside the filter`,
@@ -1786,8 +1788,6 @@ export const en: Dictionary = {
     selection: "Selection",
     selectVariant: (sku: string) => `Select variant ${sku}`,
     sharedDescription: "Shared product description",
-    shown: (visible: number, total: number) =>
-      `Showing ${formatCount(visible)} of ${formatCount(total)} variants`,
     submitFailed: "The action could not be completed. Please try again.",
     variant: "Variant",
     variantDescription: "Variant description",

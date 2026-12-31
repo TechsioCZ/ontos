@@ -112,11 +112,6 @@ const CategoryPage = async ({ params, searchParams }: CategoryPageProps) => {
       .filter(Boolean);
 
     const childCategories = getChildCategories(category.id);
-    const hasVisualChildCategories =
-      childCategories.length > 0 &&
-      childCategories.every(
-        (childCategory) => Boolean(childCategory.imageSrc) && Boolean(childCategory.imageAlt),
-      );
     const renderListing = async () => {
       const [result] = await listingResult;
       if (result.status === "rejected") {
@@ -187,9 +182,7 @@ const CategoryPage = async ({ params, searchParams }: CategoryPageProps) => {
             <h1 id="category-title">{heading === "" ? category.name : heading}</h1>
             {description !== undefined && <p>{description}</p>}
           </div>
-          {hasVisualChildCategories && (
-            <CategoryGrid categories={childCategories} dictionary={cs} />
-          )}
+          <CategoryGrid categories={childCategories} dictionary={cs} />
         </section>
 
         <CustomerPriceSection label={cs.product.priceLoading}>

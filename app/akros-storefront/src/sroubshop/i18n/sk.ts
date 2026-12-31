@@ -1757,6 +1757,8 @@ export const sk: Dictionary = {
     imageUnavailable: "Obrázok nie je k dispozícii.",
     loadFailed: "Varianty sa nepodarilo načítať. Skúste to znova.",
     loading: "Načítavam varianty…",
+    matchCount: (matching: number, total: number) =>
+      `Zodpovedajúce varianty: ${formatCount(matching)} z ${formatCount(total)}`,
     noSearchMatch: "Hľadaniu nezodpovedá žiadny variant.",
     notInCatalog: "Požadovaný variant už nie je v katalógu tohto produktu.",
     outsideFilter: (hidden: number) => `, z toho ${formatCount(hidden)} mimo filtra`,
@@ -1774,8 +1776,6 @@ export const sk: Dictionary = {
     selection: "Výber",
     selectVariant: (sku: string) => `Vybrať variant ${sku}`,
     sharedDescription: "Spoločný popis produktu",
-    shown: (visible: number, total: number) =>
-      `Zobrazené ${formatCount(visible)} z ${formatCount(total)} variantov`,
     submitFailed: "Akciu sa nepodarilo dokončiť. Skúste to znova.",
     variant: "Variant",
     variantDescription: "Popis variantu",

@@ -6,7 +6,11 @@ import { readFile } from "node:fs/promises";
 import { setTimeout } from "node:timers/promises";
 import { Schema } from "effect";
 import { chromium } from "playwright-core";
-import { checkVariantFilterRecovery } from "./variant-filter-checks.mjs";
+import {
+  checkVariantFilterRecovery,
+  checkVariantMatchCount,
+  variantPageSize,
+} from "./variant-filter-checks.mjs";
 
 const base = process.env.AKROS_TEST_BASE_URL ?? "http://localhost:3000/cs";
 const Product = Schema.Struct({
@@ -120,13 +124,32 @@ try {
     await links.last().waitFor();
     await page.locator(".sf-product-actions__watch:not(:disabled)").waitFor();
     await page.evaluate(async () => await document.fonts.ready);
-    assert.equal(await rows.count(), product.detail.variants.length);
-    assert.equal(await page.locator("#product-variants").getByRole("navigation").count(), 0);
-    const ids = Schema.decodeUnknownSync(Schema.Array(Schema.String))(
-      await links.evaluateAll((items) => items.map((item) => item.dataset.variantDetailLink)),
-    );
+    const total = product.detail.variants.length;
+    const pageCount = Math.ceil(total / variantPageSize);
+    const pager = page.locator("#product-variants").getByRole("navigation");
+    const decodeIds = Schema.decodeUnknownSync(Schema.Array(Schema.String));
+    /** @type {string[]} */
+    const allIds = [];
+    /** @param {number} pageNumber The one-based page whose rows must have arrived. */
+    const checkPages = async (pageNumber) => {
+      const offset = (pageNumber - 1) * variantPageSize;
+      await page
+        .locator(`.sf-variant-data-table:not([aria-busy="true"]) tr[aria-rowindex="${offset + 2}"]`)
+        .waitFor();
+      assert.equal(await rows.count(), Math.min(variantPageSize, total - offset));
+      await checkVariantMatchCount(page, total, total);
+      const pageIds = decodeIds(
+        await links.evaluateAll((items) => items.map((item) => item.dataset.variantDetailLink)),
+      );
+      allIds.push(...pageIds);
+      if (pageNumber < pageCount) {
+        await pager.getByRole("button", { name: "Další stránka" }).click();
+        await checkPages(pageNumber + 1);
+      }
+    };
+    await checkPages(1);
     assert.deepEqual(
-      ids.toSorted((left, right) => left.localeCompare(right)),
+      allIds.toSorted((left, right) => left.localeCompare(right)),
       product.detail.variants
         .map((item) => item.id)
         .toSorted((left, right) => left.localeCompare(right)),
@@ -166,6 +189,11 @@ try {
     await checkReachability(320);
 
     await page.setViewportSize({ height: 1000, width: 1920 });
+    if (pageCount > 1) {
+      await pager.getByRole("button", { name: `Strana 1 z ${pageCount}` }).click();
+      await table.locator('tr[aria-rowindex="2"]').waitFor();
+    }
+    const ids = allIds.slice(0, variantPageSize);
     const buyable = rows
       .filter({
         has: page.locator(
@@ -264,11 +292,13 @@ try {
       await page.reload({ waitUntil: "domcontentloaded" });
       await links.last().waitFor();
       assert.equal(await rows.count(), 2);
+      await checkVariantMatchCount(page, 2, 2);
       const searched = new URL(url);
       searched.searchParams.set("variant", lastVariant.sku);
       await page.goto(searched.href, { waitUntil: "domcontentloaded" });
       await links.first().waitFor();
       assert.equal(await rows.count(), 1);
+      await checkVariantMatchCount(page, 1, total);
       assert.equal(await links.first().getAttribute("data-variant-detail-link"), lastId);
     };
     await checkSharedLinks(1920);
