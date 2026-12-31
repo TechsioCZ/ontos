@@ -121,7 +121,9 @@ const ArticlePage = async ({ params }: ArticlePageProps) => {
         <header className="sf-content-page__heading">
           <h1>{article.title}</h1>
           <div className="sf-blog-detail__intro">
-            {article.coverImage && <ArticleImage image={article.coverImage} />}
+            {article.coverImage && (
+              <ArticleImage image={article.coverImage} sizes="(max-width: 760px) 100vw, 250px" />
+            )}
             <div>
               <ArticleDate date={article.updatedOn} />
               {article.lead && (
