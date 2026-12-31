@@ -205,6 +205,16 @@ export const AkrosOrderDocumentKindSchema = Schema.Literals([
 ]);
 export type AkrosOrderDocumentKind = typeof AkrosOrderDocumentKindSchema.Type;
 
+const AkrosOrderAddressSchema = Schema.Struct({
+  city: Schema.String,
+  country: Schema.optionalKey(Schema.String),
+  postalCode: Schema.String,
+  street: Schema.String,
+});
+
+const OrderBillingDicSchema = Schema.String.pipe(Schema.brand('OrderBillingDic'));
+const OrderBillingIcoSchema = Schema.String.pipe(Schema.brand('OrderBillingIco'));
+
 /** An ERP document of the order as merchandise stores it; `file` once the integrator delivered its PDF. */
 export const AkrosOrderDocumentSchema = Schema.Struct({
   file: Schema.optionalKey(Schema.Struct({ filename: Schema.String })),
@@ -216,6 +226,14 @@ export type AkrosOrderDocument = typeof AkrosOrderDocumentSchema.Encoded;
 
 /** Minimal read shape of a persisted AKROS order (demo_merchandise.orders document, encoded form). */
 export const AkrosOrderInputSchema = Schema.Struct({
+  billingAddress: Schema.optionalKey(AkrosOrderAddressSchema),
+  billingCompany: Schema.optionalKey(
+    Schema.Struct({
+      dic: Schema.optionalKey(OrderBillingDicSchema),
+      ico: Schema.optionalKey(OrderBillingIcoSchema),
+      name: Schema.optionalKey(Schema.String),
+    }),
+  ),
   channel: Schema.optionalKey(Schema.String),
   /** The order's secret submission id: the proof its documents are downloaded with from the e-mail. */
   clientRequestId: Schema.optionalKey(Schema.String.pipe(Schema.brand('EmailOrderClientRequestId'))),
@@ -227,12 +245,12 @@ export const AkrosOrderInputSchema = Schema.Struct({
     }),
   ),
   createdAt: Schema.DateTimeUtcFromString,
-  deliveryAddress: Schema.optionalKey(
+  deliveryAddress: Schema.optionalKey(AkrosOrderAddressSchema),
+  deliveryRecipient: Schema.optionalKey(
     Schema.Struct({
-      city: Schema.String,
-      country: Schema.optionalKey(Schema.String),
-      postalCode: Schema.String,
-      street: Schema.String,
+      firstName: Schema.String,
+      lastName: Schema.String,
+      phone: Schema.String,
     }),
   ),
   demo: Schema.optionalKey(Schema.Boolean),
@@ -267,6 +285,7 @@ export const AkrosOrderInputSchema = Schema.Struct({
       productName: Schema.String,
       quantity: Schema.Finite,
       sku: Schema.String,
+      unit: Schema.optionalKey(Schema.String),
       unitPriceMinor: Schema.Finite,
       variantName: Schema.optionalKey(Schema.String),
       vatRate: Schema.Finite,
@@ -280,6 +299,7 @@ export const AkrosOrderInputSchema = Schema.Struct({
       marketId: EmailMarketIdSchema,
     }),
   ),
+  note: Schema.optionalKey(Schema.String),
   number: Schema.String,
   /** The storefront payment selection; its stored label is Czech (staff, ERP), so e-mails name it by `method`. */
   payment: Schema.optionalKey(

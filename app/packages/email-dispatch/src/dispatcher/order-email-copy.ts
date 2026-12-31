@@ -10,10 +10,17 @@ export const OrderEmailLanguageSchema = Schema.Literals(['cs', 'en', 'sk']);
 export type OrderEmailLanguage = typeof OrderEmailLanguageSchema.Type;
 
 export interface OrderEmailCopy {
+  readonly address: string;
+  readonly billing: string;
   readonly carrierStatus: string;
+  readonly company: string;
+  readonly contactPerson: string;
   readonly currentStatus: string;
+  readonly customer: string;
+  readonly delivery: string;
   readonly deliveryAddress: string;
   readonly demoNote: string;
+  readonly dic: string;
   /** The e-mail sent once per ERP document of the order when its PDF arrives. */
   readonly document: {
     readonly download: string;
@@ -21,14 +28,23 @@ export interface OrderEmailCopy {
     readonly lead: (orderNumber: string, document: string) => string;
     readonly subject: (brand: string, document: string, orderNumber: string) => string;
   };
+  readonly email: string;
   readonly greeting: string;
+  readonly ico: string;
   readonly inclVat: string;
   readonly item: string;
+  readonly items: string;
   readonly lead: Readonly<Record<Exclude<Event, 'SHIPPED'>, (number: string) => string>> & {
     /** `via`: the shipping method's name in parentheses with a leading space, or empty. */
     readonly SHIPPED: (number: string, via: string, pickup: boolean) => string;
   };
+  readonly lineGross: string;
+  readonly lineNet: string;
   readonly numberLocale: string;
+  readonly orderInfo: string;
+  readonly orderNote: string;
+  readonly orderNumberLabel: string;
+  readonly orderOverview: string;
   readonly payment: string;
   readonly paymentMethods: Readonly<Record<AkrosOrderPaymentMethod, string>>;
   readonly paymentReview: {
@@ -43,8 +59,11 @@ export interface OrderEmailCopy {
     readonly goodsExclVat: string;
     readonly goodsInclVat: string;
   };
+  readonly phone: string;
   readonly pickupStatus: string;
   readonly price: string;
+  readonly productCode: string;
+  readonly productName: string;
   readonly quantity: string;
   readonly reason: string;
   readonly regards: string;
@@ -56,19 +75,28 @@ export interface OrderEmailCopy {
     readonly SHIPPED: (brand: string, number: string, pickup: boolean) => string;
   };
   readonly summary: string;
+  readonly supplier: string;
   readonly team: (brand: string) => string;
   readonly totalExclVat: string;
   readonly totalInclVat: string;
+  readonly unitPrice: string;
   readonly vat: string;
 }
 
 const cs: OrderEmailCopy = {
+  address: 'Adresa',
+  billing: 'Nakupující – fakturační adresa',
   carrierStatus: 'Předáno dopravci',
+  company: 'Společnost',
+  contactPerson: 'Kontaktní osoba',
   currentStatus: 'Aktuální stav',
+  customer: 'Nakupující',
+  delivery: 'Nakupující – doručovací adresa',
   deliveryAddress: 'Doručovací adresa',
   demoNote:
     'Ukázkové prostředí OntOS (DEMO): tento e-mail byl skutečně odeslán přes SMTP, ale zboží se nevychystává, ' +
     'nepředává dopravci ani nedoručuje a nic se neplatí.',
+  dic: 'DIČ',
   document: {
     download: 'Stáhnout PDF',
     kinds: {
@@ -81,9 +109,12 @@ const cs: OrderEmailCopy = {
       `K vaší objednávce č. ${orderNumber} je připraven doklad ${document}. Stáhnete si ho v PDF odkazem níže.`,
     subject: (brand, document, orderNumber) => `${brand} – ${document} k objednávce ${orderNumber}`,
   },
+  email: 'E-mail',
   greeting: 'Dobrý den,',
+  ico: 'IČ',
   inclVat: 'vč. DPH',
   item: 'Položka',
+  items: 'Položky objednávky',
   lead: {
     CANCELLED: (number) => `Objednávka č. ${number} byla stornována.`,
     CONFIRMED: (number) => `Vaši objednávku č. ${number} jsme přijali ke zpracování a připravujeme ji k expedici.`,
@@ -96,7 +127,13 @@ const cs: OrderEmailCopy = {
         ? `Objednávka č. ${number} je připravena k vyzvednutí${via}.`
         : `Objednávku č. ${number} jsme předali dopravci${via}.`,
   },
+  lineGross: 'Cena s DPH',
+  lineNet: 'Cena bez DPH',
   numberLocale: 'cs-CZ',
+  orderInfo: 'Bližší informace o objednávce',
+  orderNote: 'Poznámka k objednávce',
+  orderNumberLabel: 'číslo',
+  orderOverview: 'Přehled objednávky',
   payment: 'Platba',
   paymentMethods: {
     BANK_TRANSFER_ADVANCE: 'Bankovní převod',
@@ -116,8 +153,11 @@ const cs: OrderEmailCopy = {
     goodsExclVat: 'Zboží bez DPH',
     goodsInclVat: 'Zboží vč. DPH',
   },
+  phone: 'Telefon',
   pickupStatus: 'Připraveno k vyzvednutí',
   price: 'Cena',
+  productCode: 'Kód produktu',
+  productName: 'Název',
   quantity: 'Množství',
   reason: 'Důvod:',
   regards: 'S pozdravem',
@@ -152,19 +192,28 @@ const cs: OrderEmailCopy = {
         : `${brand} – objednávka ${number} byla předána dopravci`,
   },
   summary: 'Shrnutí objednávky',
+  supplier: 'Dodavatel',
   team: (brand) => `Tým e-shopu ${brand}`,
   totalExclVat: 'Celkem bez DPH',
   totalInclVat: 'Celkem vč. DPH',
+  unitPrice: 'Cena za kus vč. DPH',
   vat: 'DPH',
 };
 
 const sk: OrderEmailCopy = {
+  address: 'Adresa',
+  billing: 'Nakupujúci – fakturačná adresa',
   carrierStatus: 'Odovzdané dopravcovi',
+  company: 'Spoločnosť',
+  contactPerson: 'Kontaktná osoba',
   currentStatus: 'Aktuálny stav',
+  customer: 'Nakupujúci',
+  delivery: 'Nakupujúci – dodacia adresa',
   deliveryAddress: 'Doručovacia adresa',
   demoNote:
     'Ukážkové prostredie OntOS (DEMO): tento e-mail bol skutočne odoslaný cez SMTP, ale tovar sa nevychystáva, ' +
     'neodovzdáva dopravcovi ani nedoručuje a nič sa neplatí.',
+  dic: 'DIČ',
   document: {
     download: 'Stiahnuť PDF',
     kinds: {
@@ -177,9 +226,12 @@ const sk: OrderEmailCopy = {
       `K vašej objednávke č. ${orderNumber} je pripravený doklad ${document}. Stiahnete si ho v PDF odkazom nižšie.`,
     subject: (brand, document, orderNumber) => `${brand} – ${document} k objednávke ${orderNumber}`,
   },
+  email: 'E-mail',
   greeting: 'Dobrý deň,',
+  ico: 'IČO',
   inclVat: 's DPH',
   item: 'Položka',
+  items: 'Položky objednávky',
   lead: {
     CANCELLED: (number) => `Objednávka č. ${number} bola stornovaná.`,
     CONFIRMED: (number) => `Vašu objednávku č. ${number} sme prijali na spracovanie a pripravujeme ju na expedíciu.`,
@@ -192,7 +244,13 @@ const sk: OrderEmailCopy = {
         ? `Objednávka č. ${number} je pripravená na vyzdvihnutie${via}.`
         : `Objednávku č. ${number} sme odovzdali dopravcovi${via}.`,
   },
+  lineGross: 'Cena s DPH',
+  lineNet: 'Cena bez DPH',
   numberLocale: 'sk-SK',
+  orderInfo: 'Bližšie informácie o objednávke',
+  orderNote: 'Poznámka k objednávke',
+  orderNumberLabel: 'č.',
+  orderOverview: 'Prehľad objednávky',
   payment: 'Platba',
   paymentMethods: {
     BANK_TRANSFER_ADVANCE: 'Bankový prevod',
@@ -212,8 +270,11 @@ const sk: OrderEmailCopy = {
     goodsExclVat: 'Tovar bez DPH',
     goodsInclVat: 'Tovar s DPH',
   },
+  phone: 'Telefón',
   pickupStatus: 'Pripravené na vyzdvihnutie',
   price: 'Cena',
+  productCode: 'Kód produktu',
+  productName: 'Názov',
   quantity: 'Množstvo',
   reason: 'Dôvod:',
   regards: 'S pozdravom',
@@ -248,19 +309,28 @@ const sk: OrderEmailCopy = {
         : `${brand} – objednávka ${number} bola odovzdaná dopravcovi`,
   },
   summary: 'Súhrn objednávky',
+  supplier: 'Dodávateľ',
   team: (brand) => `Tím e-shopu ${brand}`,
   totalExclVat: 'Spolu bez DPH',
   totalInclVat: 'Spolu s DPH',
+  unitPrice: 'Cena za kus s DPH',
   vat: 'DPH',
 };
 
 const en: OrderEmailCopy = {
+  address: 'Address',
+  billing: 'Customer – billing address',
   carrierStatus: 'Handed to the carrier',
+  company: 'Company',
+  contactPerson: 'Contact person',
   currentStatus: 'Current status',
+  customer: 'Customer',
+  delivery: 'Customer – delivery address',
   deliveryAddress: 'Delivery address',
   demoNote:
     'OntOS demo environment (DEMO): this e-mail was really sent over SMTP, but no goods are picked, handed to a ' +
     'carrier or delivered, and nothing is charged.',
+  dic: 'VAT ID',
   document: {
     download: 'Download PDF',
     kinds: {
@@ -273,9 +343,12 @@ const en: OrderEmailCopy = {
       `The document ${document} for your order no. ${orderNumber} is ready. Download it as a PDF with the link below.`,
     subject: (brand, document, orderNumber) => `${brand} – ${document} for order ${orderNumber}`,
   },
+  email: 'E-mail',
   greeting: 'Hello,',
+  ico: 'Company ID',
   inclVat: 'incl. VAT',
   item: 'Item',
+  items: 'Order items',
   lead: {
     CANCELLED: (number) => `Order no. ${number} has been cancelled.`,
     CONFIRMED: (number) =>
@@ -290,7 +363,13 @@ const en: OrderEmailCopy = {
         ? `Order no. ${number} is ready for pickup${via}.`
         : `We have handed order no. ${number} to the carrier${via}.`,
   },
+  lineGross: 'Price incl. VAT',
+  lineNet: 'Price excl. VAT',
   numberLocale: 'en-GB',
+  orderInfo: 'Order details',
+  orderNote: 'Order note',
+  orderNumberLabel: 'no.',
+  orderOverview: 'Order overview',
   payment: 'Payment',
   paymentMethods: {
     BANK_TRANSFER_ADVANCE: 'Bank transfer',
@@ -310,8 +389,11 @@ const en: OrderEmailCopy = {
     goodsExclVat: 'Goods excl. VAT',
     goodsInclVat: 'Goods incl. VAT',
   },
+  phone: 'Phone',
   pickupStatus: 'Ready for pickup',
   price: 'Price',
+  productCode: 'Product code',
+  productName: 'Name',
   quantity: 'Quantity',
   reason: 'Reason:',
   regards: 'Kind regards',
@@ -346,9 +428,11 @@ const en: OrderEmailCopy = {
         : `${brand} – order ${number} has been handed to the carrier`,
   },
   summary: 'Order summary',
+  supplier: 'Supplier',
   team: (brand) => `The ${brand} e-shop team`,
   totalExclVat: 'Total excl. VAT',
   totalInclVat: 'Total incl. VAT',
+  unitPrice: 'Unit price incl. VAT',
   vat: 'VAT',
 };
 
