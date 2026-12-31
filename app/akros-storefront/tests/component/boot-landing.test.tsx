@@ -63,6 +63,33 @@ const landingOwners = (failing: () => boolean, catalog = activeMarketCatalog) =>
         });
   });
 
+it("exposes only the initial AKROS banner to assistive technology before hydration", async () => {
+  const network = await serveHttp(landingOwners(() => false));
+  rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
+  rstest.stubEnv("STOREFRONT_BRAND", "akros");
+  stubStorefrontClient();
+  const browser = new Window();
+  try {
+    const html = await landing("https://retail.test");
+    const page = new browser.DOMParser().parseFromString(html, "text/html");
+    const slides = page.querySelectorAll('[data-sf-home-carousel] [data-part="item"]');
+    const banners = getBrand().carousel;
+    expect(slides).toHaveLength(banners.length);
+    const first = slides[0].querySelector("img");
+    expect(first?.getAttribute("alt")).toBe(banners[0].alt.cs);
+    expect(first?.closest('[aria-hidden="true"], [inert], [hidden]')).toBeNull();
+    for (const slide of [...slides].slice(1)) {
+      expect(slide.getAttribute("aria-hidden")).toBe("true");
+      expect(slide.hasAttribute("inert")).toBe(true);
+    }
+  } finally {
+    await browser.happyDOM.close();
+    await network.idle();
+    await network.close();
+    rstest.unstubAllEnvs();
+  }
+});
+
 it.each([
   { brand: "akros", host: "retail.test", retail: true },
   { brand: "akros", host: "business.test", retail: false },
