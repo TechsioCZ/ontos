@@ -5,7 +5,7 @@ catalog:
   '@app/work-tasks': workspace:*
   '@lucas-barake/effect-form': 1.1.1
   '@e2e-dev/web': 0.17.2
-  '@techsio/ui-kit': 0.74.1
+  '@techsio/ui-kit': 0.73.1
   '@tiptap/core': 3.35.3
   '@tiptap/extension-bold': 3.35.3
   '@tiptap/extension-heading': 3.35.3
