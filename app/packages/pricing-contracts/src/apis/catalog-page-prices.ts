@@ -102,7 +102,7 @@ export type StaffPriceLists = typeof staffPriceLists.Type;
  */
 export const CatalogPagePricesRequestSchema = Schema.Struct({
   ...CatalogPagePricesPageSchema.fields,
-  /** Also answer `baseStates`: for a caller that keeps a copy of the no-group Prices. */
+  /** Also answer `baseStates`: for a caller that keeps a copy of the no-group Prices. Each variant is asked once. */
   baseStates: Schema.optionalKey(Schema.Literal(true)),
   /** One SKU across a page of groups, in the requested group order. No customer fallback. */
   compareGroups: Schema.optionalKey(staffGroups),
@@ -121,6 +121,13 @@ export const CatalogPagePricesRequestSchema = Schema.Struct({
       [compareGroups, customer, priceGroupRef, priceLists].some(Predicate.isNotUndefined)
     ) {
       return 'Only the no-group Prices of a page have base states';
+    }
+    // A base state names its variant alone, so a second unit basis of the same variant could take the other's end.
+    if (
+      baseStates !== undefined &&
+      new Set(items.map(({ catalogSelection }) => catalogSelection.variantRef.resourceId)).size !== items.length
+    ) {
+      return 'A page with base states names each variant once';
     }
     if (priceLists !== undefined) {
       return (

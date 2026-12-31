@@ -3,7 +3,7 @@ import type { Product } from '@app/merchandise-storefront-contracts/merchandise-
 import { and, inArray, sql } from 'drizzle-orm';
 import { DateTime, Effect } from 'effect';
 
-import type { MerchandiseCommand } from '../../shared/actions/apply-command.ts';
+import type { MerchandiseCommand, SourceNotApplied } from '../../shared/actions/apply-command.ts';
 import { sourcePriceObservations } from '../database/schema.ts';
 import { whereScope } from './merchandise-store.ts';
 import type { MerchandiseReader, StoreScope } from './merchandise-store.ts';
@@ -48,6 +48,42 @@ const isOlder = (said: NonNullable<SourceVariant['priceSource']>, taken: TakenSo
   );
 };
 
+/**
+ * Why the variant's price is left out. One without its time cannot be put in order: once the shop took or heard a dated
+ * one, it could be the price that ended or was replaced since. A price the shop cannot read (null) changes nothing.
+ */
+const priceLeftOut = (
+  { priceNetMinor, priceSource }: SourceVariant,
+  last: TakenSourcePrice | undefined,
+): SourceNotApplied['reason'] | undefined => {
+  if (last === undefined) {
+    return undefined;
+  }
+  if (priceSource !== undefined) {
+    return isOlder(priceSource, last) ? 'OLDER' : undefined;
+  }
+  return (priceNetMinor ?? null) !== null && last.observedAt !== null ? 'UNDATED' : undefined;
+};
+
+/** Why the variant's terms and quantity prices are left out: undated ones also when only a dated price is known. */
+const termsLeftOut = (
+  { discountsExcluded, minimumQuantity, orderMultiple, packageQuantity, priceTiers, termsStatedAt }: SourceVariant,
+  last: TakenSourcePrice | undefined,
+): SourceNotApplied['reason'] | undefined => {
+  if (last === undefined) {
+    return undefined;
+  }
+  if (termsStatedAt !== undefined) {
+    return last.termsStatedAt !== null && DateTime.toEpochMillis(termsStatedAt) < last.termsStatedAt.getTime()
+      ? 'OLDER'
+      : undefined;
+  }
+  const stated = [discountsExcluded, minimumQuantity, orderMultiple, packageQuantity, priceTiers].some(
+    (term) => term !== undefined,
+  );
+  return stated && (last.termsStatedAt !== null || last.observedAt !== null) ? 'UNDATED' : undefined;
+};
+
 /** The variant without what the ERP stated of its sales: its row keeps the terms and quantity prices it has. */
 const withoutTerms = ({
   discountsExcluded: _discounts,
@@ -70,23 +106,26 @@ const withoutPrice = ({
 
 /**
  * Judges the command by what the shop took last. Two copies can run at once and the one that read earlier can write
- * later: its prices, quantity prices and terms are left out. A removal counts only for the very price the shop took and
+ * later: its prices, quantity prices and terms are left out and named in `leftOut`, as are undated ones once the shop
+ * knows a dated one. A removal counts only for the very price the shop took and
  * still stores. Of any other price (stored before this record, under another price key, or set by staff) the end is not
  * known here: nothing is taken off sale, and the variants are named in `unconfirmed` to be reported. When Pricing said
  * it is still recorded, so an older answer cannot put the price that ended back.
  */
 export const judgeSourcePrices = (command: SourceCommand, taken: TakenSourcePrices, stored: StoredSourcePrice) => {
   const unconfirmed = new Map<string, SourceVariant['priceSource']>();
+  const leftOut: SourceNotApplied[] = [];
   const variants = command.variants.map((variant) => {
     const { catalogVariantId, priceRemoved, priceSource } = variant;
     const last = taken.get(catalogVariantId);
-    const oldTerms =
-      variant.termsStatedAt !== undefined &&
-      last?.termsStatedAt !== undefined &&
-      last.termsStatedAt !== null &&
-      DateTime.toEpochMillis(variant.termsStatedAt) < last.termsStatedAt.getTime();
-    const current = oldTerms ? withoutTerms(variant) : variant;
-    if (priceSource !== undefined && last !== undefined && isOlder(priceSource, last)) {
+    const termsReason = termsLeftOut(variant, last);
+    if (termsReason !== undefined) {
+      leftOut.push({ catalogVariantId, figure: 'TERMS', reason: termsReason });
+    }
+    const current = termsReason === undefined ? variant : withoutTerms(variant);
+    const priceReason = priceLeftOut(variant, last);
+    if (priceReason !== undefined) {
+      leftOut.push({ catalogVariantId, figure: 'PRICE', reason: priceReason });
       return withoutPrice(current);
     }
     if (priceRemoved === undefined) {
@@ -104,7 +143,17 @@ export const judgeSourcePrices = (command: SourceCommand, taken: TakenSourcePric
     return withoutPrice(current);
   });
   const judged: SourceCommand = { ...command, variants };
-  return { command: judged, unconfirmed };
+  return { command: judged, leftOut, unconfirmed };
+};
+
+/** The prices of the judged command no row stores after it. */
+export const pricesNotStored = (command: SourceCommand, products: readonly Product[]): readonly SourceNotApplied[] => {
+  const rows = products.map((product) => storedSourcePriceIn([product]));
+  return command.variants.flatMap(({ catalogVariantId, priceNetMinor }) =>
+    (priceNetMinor ?? null) === null || rows.some((stored) => stored(catalogVariantId) === priceNetMinor)
+      ? []
+      : [{ catalogVariantId, figure: 'PRICE', reason: 'NOT_STORED' } as const],
+  );
 };
 
 const NOTHING_TAKEN: Omit<TakenSourcePrice, 'catalogVariantId'> = {

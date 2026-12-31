@@ -568,6 +568,16 @@ describe('catalogue page Prices', () => {
     }),
   );
 
+  it('asks for base states of each variant in one unit basis only: they name no other key', () => {
+    const accepts = Schema.is(CatalogPagePricesRequestSchema);
+    const [item] = request.items;
+    assert.isOk(item);
+    const inTens = { ...item, unitBasis: { ...item.unitBasis, quantity: '10' } };
+    expect(accepts({ ...request, items: [item, inTens] })).toBe(true);
+    expect(accepts({ ...request, baseStates: true, items: [item, inTens] })).toBe(false);
+    expect(accepts({ ...request, baseStates: true })).toBe(true);
+  });
+
   it.effect('tells a copy which absent Prices had ended, asking only about those proven absent', () =>
     Effect.gen(function* baseStates() {
       const asked: string[][] = [];
