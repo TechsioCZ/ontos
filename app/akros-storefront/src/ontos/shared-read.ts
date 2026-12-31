@@ -23,6 +23,8 @@ interface Entry<A> extends Answer<A> {
   refreshing: boolean;
   /** The settled answer of the generation this entry's first read replaces, for readers with `waitMs`. */
   replaced?: Answer<A>;
+  /** Its read has not begun: it waits for the one before it to end, and will then speak for every change until then. */
+  waiting?: true;
 }
 type Turns = PromiseWithResolvers<null>[];
 /** Background reads that wait for their turn. */
@@ -257,6 +259,68 @@ interface ReadOptions {
   waitMs?: number;
 }
 
+/** The answer a new read replaces: the entry's own, or while that is not here yet the one it replaces itself. */
+const settledOf = <A>(entry: Entry<A> | undefined): Answer<A> | undefined =>
+  entry?.done === true ? { at: entry.at, value: entry.value } : entry?.replaced;
+
+/** The entry is of this generation or a newer one: a slow head check must not roll a key back after an invalidation. */
+const ofGeneration = <A>(
+  found: Entry<A> | undefined,
+  generation: number | undefined,
+): Entry<A> | undefined => {
+  const cached = found?.control.generation;
+  return cached === generation ||
+    (cached !== undefined && generation !== undefined && cached > generation)
+    ? found
+    : undefined;
+};
+
+/** A read that has not begun will see every change until it does: it takes over the newer generation. */
+const speaksForNewer = <A>(entry: Entry<A>, generation: number | undefined): boolean => {
+  const { control, waiting } = entry;
+  if (
+    waiting !== true ||
+    generation === undefined ||
+    control.generation === undefined ||
+    control.generation >= generation
+  ) {
+    return false;
+  }
+  control.generation = generation;
+  return true;
+};
+
+/**
+ * The running read a new one of the same page has to follow. Changes come faster than a busy owner answers, and reads
+ * of one page side by side only make each other slower. None when the reader has nothing to show until then.
+ */
+const readBefore = <A>(
+  found: Entry<A> | undefined,
+  waitMs: number | undefined,
+  renewal: boolean,
+): Entry<A> | undefined => {
+  if (found?.done !== false || (!renewal && waitMs === undefined)) {
+    return undefined;
+  }
+  const kept = settledOf(found);
+  return kept !== undefined && Date.now() - kept.at < MAX_STALE_MS ? found : undefined;
+};
+
+/** Reads once `before` has ended; until then its answer, when it has one, is the newest there is to show. */
+const readAfter = async <A>(
+  before: Entry<A>,
+  entry: Entry<A>,
+  load: (operation: Operation) => Promise<A>,
+): Promise<A> => {
+  const [ended] = await Promise.allSettled([before.value]);
+  if (ended.status === "fulfilled") {
+    entry.replaced = { at: before.at, value: before.value };
+  }
+  delete entry.waiting;
+  entry.at = Date.now();
+  return await detached(load);
+};
+
 /**
  * A namespace has one result type, so equal string keys cannot mix product pages, trees, and market offers.
  * `ttlMs` fresh; `stale` keeps a settled answer while one refresh runs. Across generations, only a reader with
@@ -318,13 +382,10 @@ export const createSharedReader = <A>(entries = sharedEntries<A>()) => {
     renewal = false,
   ): Promise<A> => {
     const found = entries.get(key);
-    // A slow head check must not roll a key back after an invalidation.
-    const cachedGeneration = found?.control.generation;
-    const held =
-      cachedGeneration === generation ||
-      (cachedGeneration !== undefined && generation !== undefined && cachedGeneration > generation)
-        ? found
-        : undefined;
+    if (found !== undefined && speaksForNewer(found, generation)) {
+      return await read(key, ttlMs, load, stale, generation, waitMs, renewable, ownTurns, renewal);
+    }
+    const held = ofGeneration(found, generation);
     if (held !== undefined) {
       if (!renewal) {
         held.control.hitAt = Date.now();
@@ -343,11 +404,8 @@ export const createSharedReader = <A>(entries = sharedEntries<A>()) => {
         return await held.value;
       }
     }
-    const value = followed(detached(load));
-    let replaced: Answer<A> | undefined;
-    if (found !== undefined && found !== held) {
-      replaced = found.done ? { at: found.at, value: found.value } : found.replaced;
-    }
+    const replaced = settledOf(found);
+    const before = readBefore(found, waitMs, renewal);
     const control: Control = {
       evict: () => {
         if (entries.get(key)?.control === control) {
@@ -375,12 +433,16 @@ export const createSharedReader = <A>(entries = sharedEntries<A>()) => {
       done: false,
       refreshing: false,
       replaced,
-      value,
+      value: before === undefined ? followed(detached(load)) : before.value,
     };
+    if (before !== undefined) {
+      entry.waiting = true;
+      entry.value = followed(readAfter(before, entry, load));
+    }
     put(key, entry);
     const settle = async () => {
       try {
-        await value;
+        await entry.value;
         entry.done = true;
       } catch {
         if (entries.get(key) === entry) {

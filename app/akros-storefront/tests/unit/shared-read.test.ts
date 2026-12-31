@@ -217,7 +217,7 @@ it("never serves a ten-minute-old value through stale reads or generation waitMs
   );
 });
 
-it("keeps the settled generation through overlapping replacements without publishing superseded reads", async () => {
+it("shows the newest answer that has arrived while a later replacement is still read", async () => {
   expect(await sharedRead("k", 15_000, async () => "R1", { generation: 1 })).toBe("R1");
   const second = Promise.withResolvers<string>();
   const third = Promise.withResolvers<string>();
@@ -231,7 +231,7 @@ it("keeps the settled generation through overlapping replacements without publis
   second.resolve("R2");
   expect(await waiting).toBe("R2");
   expect(await sharedRead("k", 15_000, async () => "unused", { generation: 3, waitMs: 0 })).toBe(
-    "R1",
+    "R2",
   );
   third.resolve("R3");
   expect(await sharedRead("k", 15_000, async () => "unused", { generation: 3 })).toBe("R3");
@@ -346,4 +346,107 @@ it("checks the hard age again when a replacement fails during the wait", async (
   rstest.advanceTimersByTime(2);
   gate.reject(ownerFailure);
   await expect(read).rejects.toBe(ownerFailure);
+});
+
+/** An owner whose reads end one by one, each with the state it had when it was asked. */
+const slowOwner = () => {
+  const running: PromiseWithResolvers<string>[] = [];
+  const owner = { peak: 0, reads: 0, revision: 1 };
+  const load = async () => {
+    const { revision } = owner;
+    const read = Promise.withResolvers<string>();
+    running.push(read);
+    owner.reads += 1;
+    owner.peak = Math.max(owner.peak, running.length);
+    await read.promise;
+    return `R${revision}`;
+  };
+  const finish = async (failure?: Error) => {
+    const read = running.shift();
+    if (failure === undefined) {
+      read?.resolve("");
+    } else {
+      read?.reject(failure);
+    }
+    await setImmediate();
+  };
+  const visit = async (revision: number, waitMs: number | undefined = 0) => {
+    owner.revision = revision;
+    return await sharedRead("k", 15_000, load, { generation: revision, waitMs });
+  };
+  return { finish, owner, visit };
+};
+const openedAtFirst = async () => {
+  const slow = slowOwner();
+  const first = slow.visit(1);
+  await setImmediate();
+  await slow.finish();
+  expect(await first).toBe("R1");
+  slow.owner.reads = 0;
+  slow.owner.peak = 0;
+  return slow;
+};
+
+it("reads a page once more, not once per change, while a slow read of it runs", async () => {
+  const { finish, owner, visit } = await openedAtFirst();
+  for (const revision of [2, 3, 4, 5, 6]) {
+    // oxlint-disable-next-line no-await-in-loop -- Each visit comes after the change before it.
+    expect(await visit(revision)).toBe("R1");
+  }
+  expect(owner.reads).toBe(1);
+  await finish();
+  // What the first read found is newer than what was kept, and is not thrown away.
+  expect(await visit(6)).toBe("R2");
+  expect(owner.reads).toBe(2);
+  // The read that followed has begun: it speaks for the changes before that, not for a later one.
+  expect(await visit(7)).toBe("R2");
+  await finish();
+  expect(await visit(7)).toBe("R6");
+  await finish();
+  expect(await visit(7)).toBe("R7");
+  expect(owner).toMatchObject({ peak: 1, reads: 3 });
+});
+
+it("reads at once for a reader who has nothing else to show", async () => {
+  const cold = slowOwner();
+  const first = cold.visit(1);
+  await setImmediate();
+  const second = cold.visit(2);
+  await setImmediate();
+  expect(cold.owner.peak).toBe(2);
+  await cold.finish();
+  await cold.finish();
+  expect(await Promise.all([first, second])).toEqual(["R1", "R2"]);
+
+  clearSharedReads();
+  const strict = await openedAtFirst();
+  await strict.visit(2);
+  const waiting = sharedRead("k", 15_000, async () => "R3 read at once", { generation: 3 });
+  expect(await waiting).toBe("R3 read at once");
+  await strict.finish();
+
+  clearSharedReads();
+  const outdated = await openedAtFirst();
+  await outdated.visit(2);
+  rstest.advanceTimersByTime(600_000);
+  const late = outdated.visit(3);
+  await setImmediate();
+  expect(outdated.owner.peak).toBe(2);
+  await outdated.finish();
+  await outdated.finish();
+  expect(await late).toBe("R3");
+});
+
+it("still reads the newest state when the read before it fails, and asks again when both do", async () => {
+  const { finish, owner, visit } = await openedAtFirst();
+  await visit(2);
+  await visit(3);
+  await finish(ownerFailure);
+  expect(await visit(3)).toBe("R1");
+  expect(owner.reads).toBe(2);
+  await finish(ownerFailure);
+  const again = visit(3);
+  await setImmediate();
+  await finish();
+  expect(await again).toBe("R3");
 });
