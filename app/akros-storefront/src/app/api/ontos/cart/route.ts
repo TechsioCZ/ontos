@@ -2,6 +2,7 @@ import { Option, Schema } from "effect";
 import { storefrontRuntime } from "@/ontos/runtime";
 import { createOperation } from "@ontos/storefront-runtime";
 import "server-only";
+import { CUSTOMER_CART_HEADER } from "@/lib/opening-quote";
 import { guard, jsonBody, problem, requestDictionary } from "@/ontos/http";
 import { assertCart, quoteCart } from "@/ontos/quote";
 
@@ -23,7 +24,7 @@ export const POST = async (request: Request) => {
         cart,
         deliveryId,
         t,
-        { operation: lifetime },
+        { customer: request.headers.has(CUSTOMER_CART_HEADER), operation: lifetime },
         Option.getOrUndefined(paymentMethodIdDecoder(rawPaymentMethodId)),
       ),
       {

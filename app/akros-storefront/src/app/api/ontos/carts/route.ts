@@ -50,7 +50,8 @@ const quoteActive = async (
   const { deliveryId, paymentMethodId } = choices[active.id] ?? NO_CHOICE;
   const cart: unknown = active.cart;
   assertCart(cart, t);
-  return await quoteCart(cart, deliveryId, t, { operation }, paymentMethodId);
+  // The owner has just answered this customer's carts, so a refusal from here on is a session that ended meanwhile.
+  return await quoteCart(cart, deliveryId, t, { customer: true, operation }, paymentMethodId);
 };
 
 /** The operation ended because the shopper left; an expired one still owes the page an answer. */

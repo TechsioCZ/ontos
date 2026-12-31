@@ -35,5 +35,11 @@ export const requestedChoices = (header: string | null) => {
   }
 };
 
+/**
+ * The checked cart belongs to a signed-in customer. A session refused meanwhile then fails the check: without this
+ * claim it is a guest's or an unfinished registration's, which is quoted at the public prices.
+ */
+export const CUSTOMER_CART_HEADER = "x-akros-customer-cart";
+
 /** The second line when the verdict could not be reached: the page says so and offers to try again. */
 export const FAILED_QUOTE = { failed: true } as const;

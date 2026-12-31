@@ -33,7 +33,11 @@ import {
   useSyncExternalStore,
 } from "react";
 import { onCustomerDataReset } from "@/features/cart/reset-customer-data";
-import { loadCheckoutEmail, useCheckoutAccount } from "@/features/account/header-session";
+import {
+  customerCartHeaders,
+  loadCheckoutEmail,
+  useCheckoutAccount,
+} from "@/features/account/header-session";
 import { useCart } from "@/features/cart/cart-provider";
 import {
   createCheckoutDraft,
@@ -457,7 +461,11 @@ const requestCartQuote = async (
   const scope = { cart, deliveryId: draft.deliveryId, paymentMethodId: draft.paymentMethodId };
   const response = await fetch("/api/ontos/cart", {
     body: JSON.stringify(scope),
-    headers: { "content-type": "application/json", ...marketRequestHeaders() },
+    headers: {
+      "content-type": "application/json",
+      ...marketRequestHeaders(),
+      ...customerCartHeaders(),
+    },
     method: "POST",
   });
   if (!response.ok || receiveQuote === undefined) {
