@@ -168,7 +168,10 @@ const orderScenario = Effect.gen(function* priceOrder() {
   expect(record?.termsStatedAt?.toISOString()).toBe(first);
 
   // The copy that read earlier writes later: its price does not come back.
-  expect(yield* copy({ priceNetMinor: 10_000, ...from(first, 1) })).toMatchObject({ outcome: 'UNCHANGED' });
+  expect(yield* copy({ priceNetMinor: 10_000, ...from(first, 1) })).toMatchObject({
+    notApplied: [{ catalogVariantId, figure: 'PRICE', reason: 'OLDER' }],
+    outcome: 'UNCHANGED',
+  });
   expect(yield* stored).toMatchObject({ currentPriceMinor: 20_000 });
   // The daily check finds the same price: not even the time of the record is written.
   yield* copy({ priceNetMinor: 20_000, ...from(third, 2) });
@@ -178,6 +181,16 @@ const orderScenario = Effect.gen(function* priceOrder() {
   expect(yield* copy({ priceRemoved: true, ...from(third, 1, priceB) })).toMatchObject({ priceEndsUnknown: 1 });
   expect((yield* stored).published).not.toBe(false);
   expect(yield* copy({ priceRemoved: true, ...from(third, 2) })).toMatchObject({ outcome: 'UPDATED' });
+  expect(yield* stored).toMatchObject({ currentPriceMinor: 20_000, published: false });
+  expect(yield* taken).toMatchObject([{ priceMinor: 20_000, removed: true, revision: 2 }]);
+  // An older release writes without times: it neither brings the ended price back nor changes the record.
+  expect(yield* copy({ minimumQuantity: 9, priceNetMinor: 20_000 })).toMatchObject({
+    notApplied: [
+      { catalogVariantId, figure: 'TERMS', reason: 'UNDATED' },
+      { catalogVariantId, figure: 'PRICE', reason: 'UNDATED' },
+    ],
+    outcome: 'UNCHANGED',
+  });
   expect(yield* stored).toMatchObject({ currentPriceMinor: 20_000, published: false });
   expect(yield* taken).toMatchObject([{ priceMinor: 20_000, removed: true, revision: 2 }]);
   yield* copy({ priceNetMinor: 30_000, ...from(fourth, 1, priceB) });

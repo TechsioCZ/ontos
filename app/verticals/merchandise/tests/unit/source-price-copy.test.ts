@@ -445,3 +445,119 @@ it.effect('records nothing when a check finds the same price and terms again', (
     });
   }),
 );
+
+const left = (figure: 'PRICE' | 'TERMS', reason: 'NOT_STORED' | 'OLDER' | 'UNDATED', code = 'V1') => ({
+  catalogVariantId: `catalog-${code}`,
+  figure,
+  reason,
+});
+it.effect(
+  'names an older price, an older end and older terms it left out, and nothing when it really changed nothing',
+  () =>
+    eachRow(
+      Effect.fnUntraced(function* olderNamed(shop, kind) {
+        expect(yield* shop.run(one({ ...costs(10_000, 5, 2), ...tiers(900, 5) })), kind).not.toHaveProperty(
+          'notApplied',
+        );
+        const same = yield* shop.run(one({ ...costs(10_000, 6, 2), ...tiers(900, 5) }));
+        expect(same, kind).toMatchObject({ outcome: 'UNCHANGED' });
+        expect(same, kind).not.toHaveProperty('notApplied');
+        expect(yield* shop.run(one({ ...costs(9000, 4), ...tiers(800, 4) })), kind).toMatchObject({
+          notApplied: [left('TERMS', 'OLDER'), left('PRICE', 'OLDER')],
+          outcome: 'UNCHANGED',
+        });
+        expect(yield* shop.run(one(ended(4))), kind).toMatchObject({ notApplied: [left('PRICE', 'OLDER')] });
+        // What was left out stays named beside a change of something else.
+        expect(yield* shop.run(one({ ...costs(9000, 4), ...tiers(700, 7) })), kind).toMatchObject({
+          notApplied: [left('PRICE', 'OLDER')],
+          outcome: 'UPDATED',
+        });
+      }),
+    ),
+);
+
+it.effect('says that a product it did not create stores no price, a first price of 0 too', () =>
+  Effect.gen(function* notCreated() {
+    const shop = makeShop();
+    expect(yield* shop.run(one(costs(0, 1)))).toMatchObject({
+      notApplied: [left('PRICE', 'NOT_STORED')],
+      outcome: 'UNCHANGED',
+      recorded: 0,
+    });
+    // Its end was heard after this price was read: left out, and still no row.
+    yield* shop.run(one(ended(3)));
+    expect(yield* shop.run(one(costs(10_000, 2)))).toMatchObject({
+      notApplied: [left('PRICE', 'OLDER')],
+      outcome: 'UNCHANGED',
+    });
+    const created = yield* shop.run(one(costs(11_000, 4, 2)));
+    expect(created).toMatchObject({ outcome: 'CREATED' });
+    expect(created).not.toHaveProperty('notApplied');
+    // A row that exists stores 0 as Pricing says, and is off sale.
+    expect(yield* shop.run(one(costs(0, 5, 3)))).not.toHaveProperty('notApplied');
+    expect(shop.product()).toMatchObject({ currentPriceMinor: 0, published: false });
+  }),
+);
+
+it.effect('names the variant its linked shop product lacks', () =>
+  Effect.gen(function* lacksVariant() {
+    const shop = makeShop();
+    yield* shop.run(group);
+    const both = source([
+      { ...variant(costs(700, 1), 'A'), sku: 'A' },
+      { ...variant(costs(800, 1), 'C'), sku: 'C' },
+    ]);
+    expect(yield* shop.run(both)).toMatchObject({ notApplied: [left('PRICE', 'NOT_STORED', 'C')], outcome: 'UPDATED' });
+  }),
+);
+
+it.effect('lets no undated price or terms change a variant whose dated price ended', () =>
+  eachRow(
+    Effect.fnUntraced(function* undated(shop, kind) {
+      // Before anything dated, an older release may still write without times.
+      expect(yield* shop.run(one({ minimumQuantity: 2, priceNetMinor: 9500 })), kind).not.toHaveProperty('notApplied');
+      expect(shop.product(), kind).toMatchObject({ currentPriceMinor: 9500, minimumQuantity: 2 });
+      yield* shop.run(one(costs(10_000, 1)));
+      yield* shop.run(one(ended(2)));
+      const off = shop.product();
+      expect(off.published, kind).toBe(false);
+      const legacy = {
+        minimumQuantity: 9,
+        priceNetMinor: 10_000,
+        priceTiers: [{ minimumQuantity: 10, priceNetMinor: 5 }],
+      };
+      expect(yield* shop.run(one(legacy)), kind).toMatchObject({
+        notApplied: [left('TERMS', 'UNDATED'), left('PRICE', 'UNDATED')],
+        outcome: 'UNCHANGED',
+        recorded: 0,
+      });
+      expect(shop.product(), kind).toBe(off);
+      yield* shop.run(one({ ...costs(11_000, 3, 2), ...tiers(900, 3) }));
+      expect(yield* shop.run(one({ minimumQuantity: 9 })), kind).toMatchObject({
+        notApplied: [left('TERMS', 'UNDATED')],
+      });
+      expect(shop.product(), kind).toMatchObject({ currentPriceMinor: 11_000, minimumQuantity: 3, published: true });
+      // The unit comes with the stock and has no time of its own.
+      expect(yield* shop.run(one({ unit: 'ks' })), kind).not.toHaveProperty('notApplied');
+    }),
+  ),
+);
+
+it.effect('lets no undated price create a product whose end it heard, and keeps what staff hid or priced', () =>
+  Effect.gen(function* undatedStaff() {
+    const shop = makeShop();
+    yield* shop.run(one(ended(3)));
+    expect(yield* shop.run(one({ priceNetMinor: 10_000 }))).toMatchObject({
+      notApplied: [left('PRICE', 'UNDATED')],
+      outcome: 'UNCHANGED',
+    });
+
+    const linked = makeShop();
+    yield* linked.run(native);
+    yield* linked.run(one(costs(10_000, 1)));
+    yield* linked.run({ _tag: 'BulkUpdateProducts', ids: [linked.product().id], patch: { priceChangePercent: 20 } });
+    yield* linked.publish(false);
+    yield* linked.run(one({ priceNetMinor: 10_000 }));
+    expect(linked.product()).toMatchObject({ currentPriceMinor: 12_000, published: false });
+  }),
+);

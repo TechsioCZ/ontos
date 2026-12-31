@@ -759,7 +759,22 @@ export const ApplyUpsertSourceProductsCommandSchema = Schema.TaggedStruct('Upser
     ),
   ),
 });
+/**
+ * A figure of the command the shop did not take, so its answer is no proof that the shop holds what the command states:
+ * - `OLDER`: said before what the shop took or heard last of the variant; what it holds is newer;
+ * - `UNDATED`: without its time, although the shop already took or heard something dated of the variant;
+ * - `NOT_STORED`: no row of the shop stores the stated price, because the product was not created (it has no price above
+ *   zero) or its shop product lacks the variant.
+ */
+export const SourceNotAppliedSchema = Schema.Struct({
+  catalogVariantId: CatalogVariantIdReferenceSchema,
+  figure: Schema.Literals(['PRICE', 'TERMS']),
+  reason: Schema.Literals(['OLDER', 'UNDATED', 'NOT_STORED']),
+});
+export type SourceNotApplied = typeof SourceNotAppliedSchema.Type;
 export const SourceUpsertResultSchema = Schema.Struct({
+  /** Absent when the shop took, or already held, every price and term the command states. */
+  notApplied: SourceNotAppliedSchema.pipe(Schema.NonEmptyArray, Schema.optionalKey),
   outcome: Schema.Literals(['CREATED', 'UPDATED', 'UNCHANGED', 'REFUSED']),
   /**
    * How many variants keep a price although Pricing said one of theirs ended: the shop does not know that the price it

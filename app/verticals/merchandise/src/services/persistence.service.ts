@@ -252,6 +252,7 @@ import type {
 import {
   judgeSourcePrices,
   newlyTakenSourcePrices,
+  pricesNotStored,
   readTakenSourcePrices,
   recordTakenSourcePrices,
   storedSourcePriceIn,
@@ -2375,15 +2376,20 @@ const upsertOrderedSourceProduct = Effect.fn('Merchandise.upsertOrderedSourcePro
   input: MerchandiseCommandInput,
 ) {
   const taken = input.takenSourcePrices ?? new Map<string, TakenSourcePrice>();
-  const { command, unconfirmed } = judgeSourcePrices(value, taken, storedSourcePriceIn(state.products));
+  const { command, leftOut, unconfirmed } = judgeSourcePrices(value, taken, storedSourcePriceIn(state.products));
   const change = yield* upsertSourceProduct(state, command, input);
   const stored = storedSourcePriceIn(change.state.products);
   const priceEndsUnknown = [...unconfirmed.keys()].filter(
     (catalogVariantId) => (stored(catalogVariantId) ?? 0) > 0,
   ).length;
+  const answer: SourceUpsertResult =
+    priceEndsUnknown === 0 ? change.sourceUpsert : { ...change.sourceUpsert, priceEndsUnknown };
+  // A refused product says itself that nothing of it was taken.
+  const notStored = answer.outcome === 'REFUSED' ? [] : pricesNotStored(command, change.state.products);
+  const [first, ...others] = [...leftOut, ...notStored];
   return {
     ...change,
-    sourceUpsert: priceEndsUnknown === 0 ? change.sourceUpsert : { ...change.sourceUpsert, priceEndsUnknown },
+    sourceUpsert: first === undefined ? answer : { ...answer, notApplied: [first, ...others] },
     takenSourcePrices: newlyTakenSourcePrices(command, taken, stored, unconfirmed),
   } satisfies MerchandiseChange;
 });
