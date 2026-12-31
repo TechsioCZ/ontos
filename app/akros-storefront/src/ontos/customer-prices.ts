@@ -177,6 +177,70 @@ const refsOf = (products: readonly CatalogProduct[]): CatalogRefs[] => {
   return [...refs.values()];
 };
 
+/** One line of a cart: the unit whose price is charged. */
+interface PricedUnit {
+  readonly productId: string;
+  readonly variantId?: string;
+}
+const unitKey = ({ productId, variantId = "" }: PricedUnit) => `${productId}|${variantId}`;
+
+// Which Catalog ids stand behind a unit, or null for a unit without an ERP link: a public fact this process has already
+// read. It only lets a charge ask for its prices while its products are read again; it never answers for either of them.
+// Pages and route handlers are separate bundles, so they keep it together.
+const LINKS = Symbol.for("ontos.akros-storefront.price-links");
+const MAX_LINKS = 10_000;
+// SAFETY: this module alone initializes the process-wide LINKS symbol with the declared type.
+const linkStore = globalThis as typeof globalThis & { [LINKS]?: Map<string, CatalogRefs | null> };
+linkStore[LINKS] ??= new Map<string, CatalogRefs | null>();
+const links = linkStore[LINKS];
+
+const keepLink = (unit: PricedUnit, catalogProductId?: string, catalogVariantId?: string) => {
+  const key = unitKey(unit);
+  links.delete(key);
+  links.set(
+    key,
+    catalogProductId === undefined || catalogVariantId === undefined
+      ? null
+      : { catalogProductId, catalogVariantId },
+  );
+};
+
+/** Keeps the Catalog ids of the units a full product read named; the oldest ones make room. */
+export const rememberPriceLinks = (products: readonly CatalogProduct[]) => {
+  for (const { catalogProductId, catalogVariantId, detail, id, variantSummary } of products) {
+    if (variantSummary.count === 0 && detail.variants.length === 0) {
+      keepLink({ productId: id }, catalogProductId, catalogVariantId);
+    }
+    for (const variant of detail.variants) {
+      keepLink(
+        { productId: id, variantId: variant.id },
+        catalogProductId,
+        variant.catalogVariantId,
+      );
+    }
+  }
+  for (const key of links.keys()) {
+    if (links.size <= MAX_LINKS) {
+      break;
+    }
+    links.delete(key);
+  }
+};
+
+/** Prices asked for before the products they belong to were read again. */
+export interface EarlyPrices {
+  readonly prices: Promise<CustomerPrices>;
+  readonly refs: readonly CatalogRefs[];
+}
+/** The products now name exactly the Catalog units the prices were asked for. */
+const askedFor = (early: EarlyPrices, refs: readonly CatalogRefs[]) => {
+  const asked = new Map(early.refs.map((ref) => [ref.catalogVariantId, ref.catalogProductId]));
+  return (
+    asked.size === refs.length &&
+    refs.every((ref) => asked.get(ref.catalogVariantId) === ref.catalogProductId)
+  );
+};
+
 /** Each variant on its own: an unknown or refused one never masks a sibling price. False when it is undecided. */
 const collectGroupPrice = (
   price: PricedVariant,
@@ -663,26 +727,61 @@ const withheld = (product: CatalogProduct, decided: ReadonlySet<string>): Catalo
   return card;
 };
 
+/** The price scope of the request's channel, or undefined when this company has no ERP prices there. */
+const requestScope = async (): Promise<PriceScope | undefined> => {
+  const channel = await requestChannel();
+  const scope = priceScope(
+    channel === "B2B" ? "AKROS_B2B_ERP_OFFERS" : "ONTOS_STOREFRONT_ERP_OFFERS",
+  );
+  return scope?.channelId === channel ? scope : undefined;
+};
+
+/**
+ * Asks for the charged prices of a cart whose Catalog ids are all known, beside the fresh read of its products. The
+ * reader below takes the answer only when that read names the same ids; otherwise it asks again.
+ */
+export const createEarlyPrices =
+  (account: CustomerPriceAccountPort) =>
+  async (units: readonly PricedUnit[], operation: Operation): Promise<EarlyPrices | undefined> => {
+    const refs = new Map<string, CatalogRefs>();
+    for (const unit of units) {
+      const link = links.get(unitKey(unit));
+      if (link === undefined) {
+        return undefined;
+      }
+      if (link !== null) {
+        refs.set(link.catalogVariantId, link);
+      }
+    }
+    const scope = await requestScope();
+    if (scope === undefined || refs.size === 0) {
+      return undefined;
+    }
+    const asked = [...refs.values()];
+    const prices = readGroupPrices(asked, scope, operation, true, account);
+    // A failure counts only where the answer is used: the products may name other ids by now.
+    void Promise.allSettled([prices]);
+    return { prices, refs: asked };
+  };
+
 /**
  * The page with the signed-in customer's own group prices on its Symmy-linked units (a new page; the shared answer is
  * never changed). Only a page in the currency of the company's ERP prices is repriced. `charged`: a price that stays
- * undecided fails the call; otherwise its unit is shown without an amount.
+ * undecided fails the call; otherwise its unit is shown without an amount. `early`: prices a charge asked for meanwhile.
  */
 export const createCustomerPriceReader =
   (account: CustomerPriceAccountPort, catalog: LoadCatalog) =>
-  async (page: ProductPage, operation: Operation, charged = false): Promise<ProductPage> => {
+  async (
+    page: ProductPage,
+    operation: Operation,
+    charged = false,
+    early?: EarlyPrices,
+  ): Promise<ProductPage> => {
     if (!page.products.some((product) => product.catalogProductId !== undefined)) {
       return page;
     }
-    const channel = await requestChannel();
-    const scope = priceScope(
-      channel === "B2B" ? "AKROS_B2B_ERP_OFFERS" : "ONTOS_STOREFRONT_ERP_OFFERS",
-    );
-    if (
-      scope === undefined ||
-      scope.channelId !== channel ||
-      currencyOf(page.market) !== scope.currencyCode
-    ) {
+    const scope = await requestScope();
+    if (scope === undefined || currencyOf(page.market) !== scope.currencyCode) {
       return page;
     }
     const products = await withVariantRecords(catalog, page.products, operation, charged, account);
@@ -690,7 +789,10 @@ export const createCustomerPriceReader =
     if (refs.length === 0 && (charged || !products.some(lacksVariants))) {
       return page;
     }
-    const prices = await readGroupPrices(refs, scope, operation, charged, account);
+    const prices =
+      charged && early !== undefined && askedFor(early, refs)
+        ? await early.prices
+        : await readGroupPrices(refs, scope, operation, charged, account);
     const { decided } = prices;
     if (prices.sessionRefused === true) {
       return { ...page, sessionRefused: true };
@@ -718,6 +820,7 @@ export const createCustomerPriceReader =
 const account = { portalRequest, requestPortal };
 const loadCatalog = async () => await import("./catalog-server");
 export const withCustomerPrices = createCustomerPriceReader(account, loadCatalog);
+export const askEarlyPrices = createEarlyPrices(account);
 
 /** The group price claim of one cart line, from a page read with `withCustomerPrices` (charged). */
 const customerPriceOf = (
