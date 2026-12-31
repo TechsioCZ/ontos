@@ -10,7 +10,7 @@ const UNTIMED_NAME = /^AKROS-E2E-[0-9a-f]{10}$/u;
 export const draftName = (token: string, now = Date.now()): string => `AKROS-E2E-${now.toString(36)}-${token}`;
 
 export function isOldDraft(name: string, now = Date.now()): boolean {
-  const time = NAME.exec(name)?.groups?.time;
+  const time = NAME.exec(name)?.groups?.['time'];
   return time === undefined ? UNTIMED_NAME.test(name) : now - Number.parseInt(time, 36) > HOUR_MS;
 }
 

@@ -3,8 +3,13 @@ import { test } from 'node:test';
 import { draftName, isOldDraft, withoutOldDrafts } from '../lib/draft-name.ts';
 
 const now = Date.UTC(2026, 11, 31, 6);
+/** @param {number} count */
 const minutes = (count) => count * 60_000;
 const token = '0123abcdef';
+/**
+ * @param {string} id
+ * @param {string} name
+ */
 const cart = (id, name) => ({ id, name, cart: { lines: [], version: 3 } });
 
 test('a draft is old after an hour, not before', () => {
@@ -44,7 +49,7 @@ test('only old drafts go; order, contents and the active cart stay', () => {
   };
   const [first, , own, running] = collection.carts;
   assert.deepEqual(withoutOldDrafts(collection, now), { ...collection, carts: [first, own, running] });
-  assert.equal(withoutOldDrafts({ ...collection, activeCartId: 'old' }, now).activeCartId, 'default');
+  assert.equal(withoutOldDrafts({ ...collection, activeCartId: 'old' }, now)?.activeCartId, 'default');
 });
 
 test('an account without old drafts is not saved, and the last cart is never removed', () => {

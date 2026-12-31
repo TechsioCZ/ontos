@@ -269,6 +269,10 @@ const manual = new Map([
     'Operator journeys on a deployed shop (test:live); each needs the inputs scripts/search-dev-proof/README.md names, which CI does not hold.',
   ]),
   [
+    'e2e/akros/page-times/clock.test.ts',
+    "Drives a real Chromium with the E2E suite's own packages, which no CI row installs; run it with npm run test:page-times.",
+  ],
+  [
     'akros-storefront/tests/browser/variant-filter-checks.mjs',
     'Helper imported by the manual variant-filters suite; not a standalone runner and not invoked by CI.',
   ],

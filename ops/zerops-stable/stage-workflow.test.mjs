@@ -637,7 +637,10 @@ test('scoped browser runs exclude N1 even when its URL falls back to STABLE', ()
 
 test('a slow or red regression suite never makes the delivery unverified, and only the dispatcher states an import', () => {
   const { e2e } = workflow.jobs;
-  const suite = e2e.steps.find((step) => step.env?.AKROS_URL);
+  /** @type {{ env?: { AKROS_IMPORT_RUNNING?: string, AKROS_URL?: string }, 'timeout-minutes'?: number }[]} */
+  const e2eSteps = e2e.steps;
+  const suite = e2eSteps.find((step) => step.env?.AKROS_URL);
+  assert.ok(suite?.env && suite['timeout-minutes']);
   assert.equal(e2e['continue-on-error'], true);
   assert.ok(suite['timeout-minutes'] < e2e['timeout-minutes'], 'the step fails before the job is cancelled');
   assert.equal(suite.env.AKROS_IMPORT_RUNNING, '${{ inputs.import_running }}');
