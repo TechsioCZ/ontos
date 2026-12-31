@@ -631,14 +631,22 @@ node scripts/demo/activate-market-stage.mts --module commerce.tax --plan "$WORK/
 It refuses a module the active composition does not publish, a company-scoped or non-session operator, a changed
 composition, and any explicit lifecycle state other than inactive/active. A refusal prints its reason.
 
-### Move AKROS Merchandise photos to Core Media
+### Prepare AKROS Merchandise photos and category labels
+
+From `app`, check the original export against the checked-in AKROS catalog first. No sign-in or network is
+needed. It enumerates distinct missing and invalid files in `product/` and `category/`, including variant photos,
+and exits nonzero for an incomplete export. This checks source coverage, not the contents of the live shop.
+
+```bash
+node scripts/demo/prepare-akros-catalog.mts check-export --directory /export
+```
 
 Run from `app` with a local export of the original `product/` directory, a reviewed batch and staff credentials
 (`ONTOS_DEMO_SEED_URL`, `ONTOS_DEMO_SEED_EMAIL`, `ONTOS_DEMO_SEED_PASSWORD`). This targets the AKROS seller,
 not the DEV seed tenant. Never run on STABLE without explicit approval. It does not crawl the shop.
 
 ```bash
-node scripts/demo/import-akros-media.mts --directory /export/product --selection /review/batch.json
+node scripts/demo/prepare-akros-catalog.mts photos --directory /export/product --selection /review/batch.json
 ```
 
 Start with `{"products":["product-id"],"categories":[]}`. The default checks the selected sources without catalog
@@ -650,6 +658,10 @@ Use `previous: ""` for a missing image. Do not replace dedicated artwork with an
 changed sources before retrying. Verify public photos and retire the legacy host only after the remaining catalog
 and content references are cleared, before the domain moves.
 
+Run `node scripts/demo/prepare-akros-catalog.mts labels` separately to preview the three spacing corrections
+(categories 34, 35, 743). With `--apply`, only matching original name, heading and alt text fields on the original
+IDs and slugs are corrected. Staff edits and URLs are preserved. No photo export is needed for this command.
+
 ### Import Czech AKROS information pages into Content
 
 Use `--pages` on each of the three commands below with a separate inventory. Copy `akros-pages.json` to
@@ -658,9 +670,11 @@ Use `--pages` on each of the three commands below with a separate inventory. Cop
 the previous storefront's Czech FAQ, not a runtime fallback. Review the legal texts with AKROS before release.
 
 The importer uses a staff session scoped to the tenant, without creating an API key. It checks the published
-revision and Czech `page-<slug>` selection after writing. Keep the upload receipts. Do not run against staff-edited
-pages: this is a migration, not a sync. Page mode needs Content permissions only. The STABLE tenant and company
-are **not** the DEV defaults: use `AKROS` from `akros-staff-scope.mts` and explicit approval for that target.
+revision and Czech `page-<slug>` selection after writing. Keep the upload receipts. Page mode skips already selected Czech
+pages and refuses to replace removed selections or saved unselected revisions. Review changes to existing pages
+with staff in Content; this is a migration, not a sync. Page mode needs Content permissions only. The STABLE
+tenant and company are **not** the DEV defaults: use `AKROS` from `akros-staff-scope.mts` and explicit approval
+for that target.
 
 ### Import the Czech AKROS blog into Content
 

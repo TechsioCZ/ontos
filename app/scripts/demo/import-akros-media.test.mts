@@ -3,12 +3,13 @@ import { Effect, FileSystem, Layer, Path } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { it, expect, rs } from 'effect-rstest';
 import { copyMediaDigest } from './akros-playground-copy.mts';
-import { importProductMedia, linkCategory } from './import-akros-media.mts';
+import { checkPhotoExport, importProductMedia, linkCategory } from './import-akros-media.mts';
 import type { SeedClient } from './seed-client.mts';
 
 const id = 'screw';
 const base = 'https://www.akros.cz/data/product/';
-const url = `${base}10799700.jpg`;
+const filename = '10799700.jpg';
+const url = `${base}${filename}`;
 const ref = 'media:0192f3a0-0000-7000-8000-000000000001';
 const product = { active: true, id, published: true, updatedAt: '2026-01-01T00:00:00.000Z' };
 const version = '2026-01-02T00:00:00.000Z';
@@ -27,7 +28,7 @@ const fixture = Effect.gen(function* fixture() {
   const path = yield* Path.Path;
   const directory = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
   const contentBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
-  for (const name of ['10799700.jpg', 'other.png']) {
+  for (const name of [filename, 'other.png']) {
     yield* fs.writeFile(path.join(directory, name), Buffer.from(contentBase64, 'base64'));
   }
   return { directory, stored: { contentBase64, contentSha256: copyMediaDigest(contentBase64) } };
@@ -126,5 +127,38 @@ it.layer(Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer))((suite) => {
         { command: { _tag: 'UpdateCategory', id: '26', patch: { imageSrc } }, expectedRevision: 9 },
       ]);
     }),
+  );
+});
+
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('the offline export check counts unique files by folder and rejects corrupt or absent artwork', () =>
+    Effect.gen(function* checkOriginals() {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { directory } = yield* fixture;
+      yield* fs.makeDirectory(path.join(directory, 'product'));
+      yield* fs.makeDirectory(path.join(directory, 'category'));
+      yield* fs.rename(path.join(directory, filename), path.join(directory, 'product', filename));
+      yield* fs.writeFile(path.join(directory, 'category', '26.jpg'), new Uint8Array([255, 216, 255]));
+      const sources = {
+        categories: [{ imageSrc: selection.previous }, { imageSrc: '' }],
+        products: [{ images: [url], imageSrc: url, variants: [{ imageSrc: `${base}missing.jpg` }] }],
+      };
+      const checked = yield* checkPhotoExport(directory, sources);
+      expect(checked).toEqual({
+        category: 1,
+        invalid: ['category/26.jpg'],
+        missing: ['product/missing.jpg'],
+        product: 2,
+      });
+      yield* fs.copyFile(path.join(directory, 'other.png'), path.join(directory, 'category', '26.jpg'));
+      yield* fs.copyFile(path.join(directory, 'other.png'), path.join(directory, 'product', 'missing.jpg'));
+      expect(yield* checkPhotoExport(directory, sources)).toEqual({
+        category: 1,
+        invalid: [],
+        missing: [],
+        product: 2,
+      });
+    }).pipe(Effect.scoped),
   );
 });

@@ -1,20 +1,15 @@
-#!/usr/bin/env node
 // AKROS Merchandise (not ERP listings): import a reviewed batch from a local export, never a runtime mirror.
-import { NodeServices } from '@effect/platform-node';
 import { detectImageMimeType, MEDIA_IMAGE_LIMITS } from '@app/core-runtime/media/image-contract';
 import { CatalogCategoryIdSchema, ProductIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { isMediaImageReference, shownPhotosOf } from '@app/merchandise-storefront-contracts/product-images';
-import { Config, Console, Effect, Exit, FileSystem, Layer, Path, Schema } from 'effect';
-import { Command, Flag } from 'effect/cli';
+import { Effect, FileSystem, Path, Schema } from 'effect';
 import { Base64 } from 'effect/encoding';
-import { FetchHttpClient } from 'effect/http';
 import {
   ChangeProductImagesPayloadSchema,
   ChangeProductImagesResultSchema,
 } from '../../verticals/merchandise/shared/actions/change-product-images.ts';
 import { ManageCatalogPayloadSchema } from '../../verticals/merchandise/shared/actions/manage-catalog.ts';
 import {
-  akrosCopyDestination,
   copyMediaDigest,
   copyUploadsOf,
   readCopyMedia,
@@ -22,11 +17,11 @@ import {
   sameCopyValue,
 } from './akros-playground-copy.mts';
 import type { CopyProduct } from './akros-playground-copy.mts';
-import { connectSeedClient, DemoSeedError, validateSeedTarget } from './seed-client.mts';
+import { imageSize } from 'image-size';
+import { DemoSeedError } from './seed-client.mts';
 import type { SeedClient } from './seed-client.mts';
-import { seedCheckpointDirectory, seedWriteCheckpoint } from './seed-checkpoint.mts';
 
-const Selection = Schema.Struct({
+export const PhotoSelection = Schema.Struct({
   categories: Schema.Array(
     Schema.Struct({
       id: Schema.toEncoded(CatalogCategoryIdSchema),
@@ -51,11 +46,19 @@ const readProduct = Effect.fn('AkrosMedia.read')(function* read(client: Client, 
   }
   return product;
 });
-const readPhoto = Effect.fn('AkrosMedia.photo')(function* photo(directory: string, src: string) {
-  const file = /^https:\/\/www\.akros\.cz\/data\/product\/(?<name>[\w.~-]+\.(?:jpg|jpeg|png|webp))$/iu.exec(src)
-    ?.groups?.['name'];
+const exportFilename = (kind: 'product' | 'category', src: string) => {
+  const prefix = `${oldOrigin}${kind}/`;
+  const file = src.slice(prefix.length);
+  return src.startsWith(prefix) && /^[\w.~-]+\.(?:jpg|jpeg|png|webp)$/iu.test(file) ? file : undefined;
+};
+const readPhoto = Effect.fn('AkrosMedia.photo')(function* photo(
+  directory: string,
+  src: string,
+  kind: 'product' | 'category',
+) {
+  const file = exportFilename(kind, src);
   if (file === undefined) {
-    return yield* fail('Expected a product photo in the AKROS export.');
+    return yield* fail(`Expected a ${kind} photo in the AKROS export.`);
   }
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -71,10 +74,50 @@ const readPhoto = Effect.fn('AkrosMedia.photo')(function* photo(directory: strin
   if (!mime || bytes.length > MEDIA_IMAGE_LIMITS.fullMaxBytes) {
     return yield* fail(`Invalid image ${file}`);
   }
+  const { height, width } = yield* Effect.try({
+    catch: () => fail(`Unreadable image ${file}`),
+    try: () => imageSize(bytes),
+  });
+  if (Math.min(height, width) < 1 || Math.max(height, width) > MEDIA_IMAGE_LIMITS.maxDimension) {
+    return yield* fail(`Invalid dimensions for ${file}`);
+  }
   const contentBase64 = Base64.encode(bytes);
   const hash = copyMediaDigest(contentBase64);
-  return { hash, image: { filename: `${hash}.${mime.slice(6)}`, full: { contentBase64 } } };
+  return { hash, image: { filename: `${hash}.${mime.slice(6)}`, full: { contentBase64, height, width } } };
 });
+/** Offline only. Check both kinds of originals, including variant-only photos and dedicated category artwork. */
+export const checkPhotoExport = Effect.fn('AkrosMedia.checkExport')(function* check(
+  root: string,
+  catalog: {
+    readonly categories?: readonly { readonly imageSrc: string }[];
+    readonly products: readonly Parameters<typeof shownPhotosOf>[0][];
+  },
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const product = new Set(catalog.products.flatMap(shownPhotosOf).filter((src) => src.startsWith(oldOrigin)));
+  const category = new Set(
+    (catalog.categories ?? []).map((row) => row.imageSrc).filter((src) => src.startsWith(oldOrigin)),
+  );
+  const invalid: string[] = [];
+  const missing: string[] = [];
+  for (const kind of ['product', 'category'] as const) {
+    const directory = path.join(root, kind);
+    for (const src of kind === 'product' ? product : category) {
+      const file = exportFilename(kind, src);
+      if (file === undefined) {
+        return yield* fail(`Unexpected ${kind} source in AKROS catalog`);
+      }
+      if (!(yield* fs.exists(path.join(directory, file)))) {
+        missing.push(`${kind}/${file}`);
+      } else if (yield* Effect.isFailure(readPhoto(directory, src, kind))) {
+        invalid.push(`${kind}/${file}`);
+      }
+    }
+  }
+  return { category: category.size, invalid, missing, product: product.size };
+});
+
 const catalogWrite = (client: Client, command: typeof Catalog.Type.command, expectedRevision: number) =>
   client.call(
     'merchandise',
@@ -118,7 +161,7 @@ const preparePhotos = Effect.fn('AkrosMedia.prepare')(function* prepare(
   // An ordered gallery supersedes the legacy primary field. Saving it also clears a stale primary.
   const selected = (product.images?.length ?? 0) > 0 ? { ...product, imageSrc: '' } : product;
   for (const src of sourcesOf(selected)) {
-    const { hash, image } = yield* readPhoto(directory, src);
+    const { hash, image } = yield* readPhoto(directory, src, 'product');
     if (!apply) {
       continue;
     }
@@ -200,7 +243,7 @@ export const importProductMedia = Effect.fn('AkrosMedia.importProduct')(function
 /** Categories can use a published product's cover, as in the staff picker. Never infer a substitute from its name. */
 export const linkCategory = Effect.fn('AkrosMedia.category')(function* link(
   client: Client,
-  selection: (typeof Selection.Type.categories)[number],
+  selection: (typeof PhotoSelection.Type.categories)[number],
   apply: boolean,
 ) {
   const { id, previous, productId } = selection;
@@ -233,49 +276,3 @@ export const linkCategory = Effect.fn('AkrosMedia.category')(function* link(
   }
   return 1;
 });
-
-const cli = Command.make(
-  'import-akros-media',
-  {
-    apply: Flag.Boolean('apply').pipe(Flag.withDefault(false)),
-    directory: Flag.String('directory'),
-    selection: Flag.String('selection'),
-  },
-  ({ apply, directory, selection }) =>
-    Effect.gen(function* run() {
-      const fs = yield* FileSystem.FileSystem;
-      const root = yield* fs.realPath(directory);
-      const batch = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Selection))(
-        yield* fs.readFileString(selection),
-      );
-      const target = { ...akrosCopyDestination, shellUrl: yield* Config.String('ONTOS_DEMO_SEED_URL') };
-      yield* validateSeedTarget(target);
-      const email = yield* Config.String('ONTOS_DEMO_SEED_EMAIL');
-      const password = yield* Config.Redacted('ONTOS_DEMO_SEED_PASSWORD');
-      const checkpoint = seedWriteCheckpoint(fs, seedCheckpointDirectory(target));
-      const client = yield* Effect.acquireRelease(connectSeedClient(target, email, password, checkpoint), (c) =>
-        c.signOut.pipe(Effect.ignore),
-      );
-      let photos = 0;
-      let categories = 0;
-      for (const id of batch.products) {
-        photos += yield* importProductMedia(client, root, id, apply);
-      }
-      for (const row of batch.categories) {
-        categories += yield* linkCategory(client, row, apply);
-      }
-      yield* Console.log({ apply, categories, photos });
-    }).pipe(Effect.scoped),
-);
-
-if (import.meta.main) {
-  const runtime = Layer.effectDiscard(
-    Command.run(cli, { version: '1.0.0' }).pipe(
-      Effect.tapError((e) =>
-        Console.error(Schema.is(DemoSeedError)(e) ? e.reason : `AKROS image import stopped (${e._tag})`),
-      ),
-    ),
-  ).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer)));
-  const exit = await Effect.runPromiseExit(Effect.scoped(Layer.build(runtime)));
-  process.exitCode = Exit.isFailure(exit) ? 1 : 0;
-}
