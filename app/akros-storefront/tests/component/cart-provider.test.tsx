@@ -147,4 +147,28 @@ describe("CartProvider", () => {
     expect(storage.getItem("favorites")).toBe("kept");
     expect(Object.keys(sessionStorage)).toEqual(["unrelated"]);
   });
+  it("hydrates the guest cart when another tab writes the same storage key", async () => {
+    render(
+      <CartProvider>
+        <MiniCart />
+      </CartProvider>,
+    );
+    expect(screen.getByRole("link", { name: "Košík, 0 položek" })).toBeTruthy();
+    const nextValue = JSON.stringify({
+      lines: [{ ...item, quantity: 2 }],
+      version: 3,
+    });
+    localStorage.setItem("akros-demo-cart-v3", nextValue);
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key: "akros-demo-cart-v3",
+        newValue: nextValue,
+        oldValue: null,
+        storageArea: localStorage,
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: "Košík, 1 položka" })).toBeTruthy(),
+    );
+  });
 });
