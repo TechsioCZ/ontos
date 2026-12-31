@@ -339,6 +339,49 @@ describe('a released job whose Prices Pricing answered', () => {
     expect(statusOf('commerce.catalog.update-product', answerOf(ACCEPTED, 'CREATED'))).toBeUndefined();
   });
 
+  it('denies a Price that Pricing refused in the exact call it was sent in, and what waited for it', () => {
+    const bulkCallKey = '1fb8ab6d-5c38-5f3e-9d53-4d2f7f7f4c11';
+    const bulkActionKey = 'commerce.pricing.define-prices-bulk';
+    const price = Schema.decodeUnknownSync(SymmyReleasedJobEffectSchema)({
+      ...Schema.encodeSync(SymmyReleasedJobEffectSchema)(pinnedConfirm(null)),
+      actionKey: 'commerce.pricing.define-price',
+      authContextRef: 'pinned-authority',
+      bulkCallKey,
+      effectKey: 'price-define',
+    });
+    const refusedItem = (overrides: Partial<typeof SymmyReleasedJobInvocationSchema.Encoded> = {}) =>
+      ownerCall({
+        actionKey: bulkActionKey,
+        authContextRef: 'pinned-authority',
+        changed: null,
+        idempotencyKey: bulkCallKey,
+        noReply: true,
+        status: 'rejected',
+        ...overrides,
+      });
+    const calls = Option.getOrThrow(releasedJobOwnerCalls([price], [refusedItem()]));
+    expect(calls.rejectedInvocationIds).toEqual([invocationId]);
+    expect(calls.reconciled.size).toBe(0);
+    const waiting = effect(2, customer, 'after', [on('price-define')]);
+    expect(Object.fromEntries(releasedJobSettlement([price, waiting], items))).toEqual({
+      [id(1)]: 'denied',
+      [id(2)]: 'unsupported',
+    });
+    for (const other of [
+      refusedItem({ requestHash: '8'.repeat(64) }),
+      refusedItem({ principalId: invocationId }),
+      refusedItem({ authContextRef: 'another-authority' }),
+      refusedItem({ actionKey: 'commerce.pricing.define-price' }),
+      refusedItem({ idempotencyKey: id(1) }),
+      refusedItem({ status: 'failed' }),
+      refusedItem({ uncompleted: true }),
+      // The call committed and names no answer for this Price.
+      refusedItem({ noReply: false, status: 'succeeded' }),
+    ]) {
+      expect(Option.isNone(releasedJobOwnerCalls([price], [other])), JSON.stringify(other)).toBe(true);
+    }
+  });
+
   it('keeps what waited for a held Price from counting as accepted', () => {
     const held = { ...pinnedConfirm(), state: 'settled', status: Option.some('unresolved') };
     const settlement = releasedJobSettlement([held, effect(2, customer, 'after', [on('readiness-confirm')])], items);
