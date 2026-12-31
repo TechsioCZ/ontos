@@ -259,7 +259,8 @@ and \`/orders/{id}/erp-import\`. \`number\` is unique within the company and nev
   number for an imported order answers \`409\`, so always report what ABRA holds.
 
 **Order lines.** \`lines[].quantity\` is in \`lines[].unit\`, the variant's sales unit when the order was placed
-(\`ks\`, \`m\`; a decimal for \`m\`). Older lines may have no \`unit\`; use the store card's main unit for those.
+(for example \`ks\`, \`m\` or \`tab\`; a decimal for \`m\`). Older lines may have no \`unit\`; use the store card's main unit for
+those. Several ABRA codes share one shop unit (\`set\` is \`sada\`, \`pcs\` is \`ks\`): write the card's own main unit code to ABRA.
 - Packs are converted to pieces before the order exists; a pack count is never exported. 2 packs of 1 000 + 3 ks
   arrive as one line of 2 003 ks. Write it in the store card's main unit with \`unitrate\` 1, not as a pack unit.
 - \`sku\` is the shop variant code, which for AKROS is the ABRA \`storecards.code\`: find the store card by it.
@@ -523,8 +524,15 @@ Send any number of groups. The answer is \`200\` with one result per group, in t
   customersBatch: {
     description: `Import any number of customers in one request. Use stable ERP \`customerId\` values.
 \`kind: "ORGANIZATION"\` requires \`businessName\`; \`kind: "PERSON"\` requires \`firstName\` and \`lastName\`.
-For each \`ORGANIZATION\`, copy ABRA \`vatpayor\` to \`customers[].vatPayer\` as JSON \`true\` or \`false\`.
-Omit it to keep the current value. The API rejects null, strings and this field on a \`PERSON\`.
+Send every ABRA firm. Each \`customerId\` is its own customer: the same name, IČO or DIČ as another firm is not a reason
+for refusal and never joins two customers. OntOS staff see such firms as possible duplicates.
+An IČO that is not valid (for example \`"0"\` or \`"-"\`) is not stored: the customer is imported and the job reports
+\`IdentifierHint\` as an unsupported part. Leave such a value out if you can.
+For each \`ORGANIZATION\`, copy ABRA \`vatpayor\` to \`customers[].vatPayer\` as JSON \`true\` or \`false\`. For AKROS, ABRA is
+the source of the VAT status. Omit it to keep the current value. The API rejects null, strings and this field on a
+\`PERSON\`.
+A refused part of a customer may carry \`reasonCode\`, a fixed code of the refusal; show it in your log. To send a refused
+customer again after a correction on either side, use a new \`idempotency-key\`: the old key returns the old result.
 v1.1: Optional \`customers[].dealerDiscountBps\` is the effective firm discount in hundredths of a percent
 (integer 0–9999; 1250 = 12.50%). Send the ABRA dealer discount applicable to a new e-shop order, not a price list,
 quantity break or an inactive default. Zero clears the rate; omission removes this profile’s assertion. B2C uses the signed-in personal profile; B2B uses the single authorized company profile used to price the page.
@@ -944,8 +952,8 @@ This is a read-only export, not invoice creation or an ABRA push.`,
 - \`quantity.amount\`: nonnegative decimal text (\`"0"\`, \`"2500"\`, \`"12.5"\`). Do not subtract reservations or open
   shop orders. Use physical quantity, not \`availablequantity\`. Send zero only for a confirmed zero total.
   If a branch read fails, retry the read instead of sending a partial balance.
-- \`quantity.unitRef\`: the enrolled unit for the target company. The example is for pieces (\`ks\`); never
-  label metres or kilograms as pieces.
+- \`quantity.unitRef\`: pieces (\`ks\`), as in the example. Stock of cards in another main unit (\`m\`, \`tab\`, \`m2\`,
+  \`kg\` and so on) cannot be sent yet. Leave those rows out and never label them as pieces.
 - \`revision\`: digits only, increasing with every new figure for the same \`itemKey\` and \`locationKey\` (for example
   the epoch milliseconds of the ABRA read). A lower revision answers \`stale\`; the same revision with another quantity,
   or a revision that is not digits only, cannot be ordered and is not applied.
@@ -965,7 +973,8 @@ The answer is \`200\` with one result per row, in the order sent. Send any numbe
 The source policy provisions stock for new ERP item keys. A row whose product OntOS does not have yet answers
 \`unresolved\` with \`ITEM_NOT_PROVISIONED\`; the other rows are applied. Send the product, wait for its job, then
 repeat the same request with the same \`idempotency-key\`: only the missing rows are applied. \`503\` means the whole
-request must be repeated; an unknown warehouse or unit returns \`422\`. These are source and dependency checks, not a
+request must be repeated; an unknown warehouse returns \`422\`. A row in a unit other than pieces is refused alone and
+the other rows are applied. These are source and dependency checks, not a
 per-SKU allowlist.`,
     requestExamples: {
       stock: {
@@ -1043,8 +1052,9 @@ Send every card with a price on that list, then send changes as they occur.
 - \`operation\`: always \`DEFINE\`. To change a price, send \`DEFINE\` again with the new amount and a later
   \`effectiveFrom\`. Use the time of the run. A changed amount dated before the current price stays unresolved.
 - \`productRef\` and \`variantRef\`: the OntOS references from \`GET /admin/products\`.
-- Send one row per card in its main unit. Copy \`commercialScope\` from the example and use the card's main
-  \`unitRef\` in \`unitBasis\`. Do not send a second unit. Duplicate prices give \`400\`.
+- Send one row per card: the price of one main unit (1 piece, 1 metre, 1 sheet). Copy \`commercialScope\` from the
+  example and leave out \`unitBasis\`; the card's unit comes from \`unitCode\` in \`POST /products/batch\`. Do not send a
+  second price for another unit of the card. Duplicate prices give \`400\`.
 
 \`202\` means received, not applied. Read every page of \`GET /jobs/{id}\` after completion. On \`429\`, \`500\`, \`503\`
 or a timeout, retry the same body, including \`effectiveFrom\`, with the same \`idempotency-key\`.
@@ -1069,7 +1079,6 @@ customer group, and this API cannot yet assign a price group to a customer.`,
                 resourceType: 'commerce.catalog.product',
                 tenantId,
               },
-              unitBasis: { quantity: '1', unitRef: pieceUnitRef },
               variantRef: {
                 moduleId: catalogModuleId,
                 resourceId: '5bc6a796-01b0-5f65-b700-3e944d29153c',
@@ -1201,9 +1210,20 @@ No ABRA source is confirmed for \`VELKOOBCHOD\`. To send class prices separately
 - On the isolated UAT-AKROS cards only, read the \`UAT-AKROS-minimumQuantity\` parameter through
   \`eshop_storecard_parameter.x_es_value_id.x_es_value\`. The main unit is \`ks\` at rate 1; the secondary
   \`bal\` unit's \`unitrate\` gives the pack size where present. Never use a warehouse reorder point as the minimum.
-- \`variants[].unitCode\`: the ABRA main unit code of the card, exactly as ABRA writes it, for example \`"ks"\`, \`"m"\`,
-  \`"kg"\`, \`"l"\`, \`"bal"\`, \`"pár"\` or \`"sada"\`. \`"St."\` is an alias of \`"ks"\`. The shop takes the variant's unit from
-  it. A code outside this list is never guessed: the product reports \`VariantUnitHint\` as an unsupported branch in
+- \`variants[].unitCode\`: the ABRA main unit code of the card, exactly as ABRA writes it. The shop takes the variant's
+  unit from it. Prices of the variant are per one such unit.
+
+  | ABRA code | Shop unit | Quantity |
+  | --- | --- | --- |
+  | \`ks\`, \`ks.\`, \`kss\`, \`St.\`, \`st\`, \`pcs\`, \`pc\` | \`ks\` | whole |
+  | \`tab\`, \`tab.\` | \`tab\` (tabule) | whole |
+  | \`rol\`, \`role\` | \`rol\` (role) | whole |
+  | \`Pal.\` | \`Pal.\` (paleta) | whole |
+  | \`m\`, \`bm\` | \`m\` | decimal |
+  | \`m2\`, \`m3\`, \`cm\`, \`gr\`, \`kg\` | the same code | decimal |
+  | \`l\`, \`bal\`, \`bal.\`, \`pár\`, \`sada\`, \`set\`, \`sad\` | \`l\`, \`bal\`, \`pár\` or \`sada\` | as before |
+
+  A code outside this list is never guessed: the product reports \`VariantUnitHint\` as an unsupported branch in
   \`GET /jobs/{id}\` and the rest of the product still imports. Left out, the shop keeps the unit it has. While ABRA sends a
   unit, staff see it read-only, and the shop shows it on the product page, in the cart, on the order and in the order
   export (\`lines[].unit\`) in place of a storefront unit staff entered.
