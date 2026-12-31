@@ -916,108 +916,6 @@ const encodeRouteConfiguration = Schema.encodeEffect(Schema.fromJsonString(Symmy
 
 type PreparedSourceRoute = Effect.Success<ReturnType<typeof prepareDemoSourceRoute>>;
 
-const rolloverDemoStockRoute = (transaction: CoreTransaction, prepared: PreparedSourceRoute) =>
-  Effect.gen(function* rolloverStockRoute() {
-    const { principalId, tenantId } = symmyDemoPolicyScope;
-    const { configuration, encoded, lifecyclePolicy, route, targetRouteId } = prepared;
-    const freshRows = yield* transaction
-      .execute(
-        sql`select fixture_plan, active, principal_id, route_key,
-        legal_entity_id, lifecycle_policy from symmy_integration.job_routes
-      where tenant_id=${tenantId}::uuid and route_id=${targetRouteId}::uuid for update`,
-        'objects',
-      )
-      .pipe(
-        Effect.flatMap(
-          Schema.decodeUnknownEffect(
-            Schema.Array(
-              Schema.Struct({
-                active: Schema.Boolean,
-                fixture_plan: RouteConfigurationSchema,
-                legal_entity_id: Schema.OptionFromNullOr(uuid),
-                lifecycle_policy: Schema.Unknown,
-                principal_id: uuid,
-                route_key: text,
-              }),
-            ),
-          ),
-        ),
-      );
-    if (freshRows.length > 0) {
-      const fresh = yield* only(freshRows, 'The deterministic stock route is ambiguous');
-      if (
-        !fresh.active ||
-        fresh.principal_id !== principalId ||
-        fresh.route_key !== route.route_key ||
-        Option.isSome(fresh.legal_entity_id) ||
-        !isDeepStrictEqual(fresh.fixture_plan, encoded) ||
-        !isDeepStrictEqual(fresh.lifecycle_policy, lifecyclePolicy)
-      ) {
-        return yield* fail('The deterministic stock route already exists with different enrollment; no overwrite');
-      }
-      return { outcome: 'UNCHANGED', retainedRouteId: route.route_id, routeId: targetRouteId };
-    }
-    const incompatibleUnique = yield* transaction.execute(
-      sql`select 1 from pg_constraint
-      where conrelid='symmy_integration.job_routes'::regclass
-        and conname='symmy_job_routes_scope_selector_uq' and contype='u'`,
-      'objects',
-    );
-    if (incompatibleUnique.length > 0) {
-      return yield* fail('Stock history rollover requires the native active-only selector uniqueness migration');
-    }
-    const configurationJson = yield* encodeRouteConfiguration(configuration);
-    const lifecycleJson = yield* Schema.encodeEffect(Schema.fromJsonString(SymmyJobLifecyclePolicyRefSchema))(
-      yield* Schema.decodeUnknownEffect(SymmyJobLifecyclePolicyRefSchema)(lifecyclePolicy),
-    );
-    const inserted = yield* transaction
-      .execute(
-        sql`insert into symmy_integration.job_routes
-      (active, fixture_ids, fixture_plan, legal_entity_id, lifecycle_policy, mapping_version,
-        principal_id, route_code, route_id, route_key, route_revision, tenant_id)
-      select true, fixture_ids, ${configurationJson}::jsonb, legal_entity_id,
-        ${lifecycleJson}::jsonb, mapping_version, principal_id, route_code,
-        ${targetRouteId}::uuid, route_key, route_revision, tenant_id
-      from symmy_integration.job_routes
-      where tenant_id=${tenantId}::uuid and route_id=${route.route_id}::uuid and not active
-        and change_token=${route.change_token}
-      returning change_token, active, fixture_plan`,
-        'objects',
-      )
-      .pipe(
-        Effect.flatMap(
-          Schema.decodeUnknownEffect(
-            Schema.Array(
-              Schema.Struct({
-                active: Schema.Boolean,
-                change_token: Schema.Int,
-                fixture_plan: RouteConfigurationSchema,
-              }),
-            ),
-          ),
-        ),
-      );
-    const created = yield* only(inserted, 'The locked legacy stock route changed during rollover');
-    if (!created.active || !isDeepStrictEqual(created.fixture_plan, encoded)) {
-      return yield* fail('The fresh stock route failed its stored enrollment read-back');
-    }
-    yield* transaction.execute(sql`insert into symmy_integration.route_enrollment_records
-      (change, change_token, legal_entity_id, previous_change_token, previous_revision,
-        reason, route_id, route_key, route_revision, stated_operator_ref, tenant_id)
-      values ('enroll', ${created.change_token}, null, null, null,
-        'Stage-approved source-policy stock route; prior inactive route and all retained admissions preserved',
-        ${targetRouteId}::uuid, ${route.route_key}, ${route.route_revision},
-        'ontos:stage:akros-symmy:source-policies:v1', ${tenantId}::uuid)`);
-    // The fresh route's retention is route data recorded with it, which the Symmy owner admits its writes against.
-    const retention = symmyDemoStockSourceRetention;
-    yield* transaction.execute(sql`insert into symmy_integration.route_retention_policies
-      (tenant_id, route_id, policy_id, revision, governance_legal_entity_id, target_legal_entity_id, retention_ms)
-      values (${retention.tenantId}::uuid, ${retention.routeId}::uuid, ${retention.policyId}, ${retention.revision},
-        ${retention.governanceLegalEntityId}::uuid, null, ${retention.retentionMs})
-      on conflict do nothing`);
-    return { outcome: 'ENROLLED', retainedRouteId: route.route_id, routeId: targetRouteId };
-  });
-
 const replaceDemoSourceRoute = (transaction: CoreTransaction, prepared: PreparedSourceRoute) =>
   Effect.gen(function* replaceSourceRoute() {
     const { tenantId } = symmyDemoPolicyScope;
@@ -1097,6 +995,116 @@ const replaceDemoSourceRoute = (transaction: CoreTransaction, prepared: Prepared
         ${route.route_id}::uuid, ${route.route_key}, ${route.route_revision},
         'ontos:stage:akros-symmy:source-policies:v1', ${tenantId}::uuid)`);
     return { outcome: 'REPLACED', routeId: route.route_id };
+  });
+
+const rolloverDemoStockRoute = (transaction: CoreTransaction, prepared: PreparedSourceRoute) =>
+  Effect.gen(function* rolloverStockRoute() {
+    const { principalId, tenantId } = symmyDemoPolicyScope;
+    const { configuration, encoded, lifecyclePolicy, route, targetRouteId } = prepared;
+    const freshRows = yield* transaction
+      .execute(
+        sql`select fixture_plan, active, change_token, principal_id, route_key,
+        legal_entity_id, lifecycle_policy from symmy_integration.job_routes
+      where tenant_id=${tenantId}::uuid and route_id=${targetRouteId}::uuid for update`,
+        'objects',
+      )
+      .pipe(
+        Effect.flatMap(
+          Schema.decodeUnknownEffect(
+            Schema.Array(
+              Schema.Struct({
+                active: Schema.Boolean,
+                change_token: Schema.Int,
+                fixture_plan: RouteConfigurationSchema,
+                legal_entity_id: Schema.OptionFromNullOr(uuid),
+                lifecycle_policy: Schema.Unknown,
+                principal_id: uuid,
+                route_key: text,
+              }),
+            ),
+          ),
+        ),
+      );
+    if (freshRows.length > 0) {
+      const fresh = yield* only(freshRows, 'The deterministic stock route is ambiguous');
+      if (
+        !fresh.active ||
+        fresh.principal_id !== principalId ||
+        fresh.route_key !== route.route_key ||
+        Option.isSome(fresh.legal_entity_id) ||
+        !isDeepStrictEqual(fresh.lifecycle_policy, lifecyclePolicy)
+      ) {
+        return yield* fail('The deterministic stock route already exists with different enrollment; no overwrite');
+      }
+      // The successor is an ordinary active route now: a changed plan passes the same compatibility and
+      // outstanding-work rules as any other route.
+      const current = yield* replaceDemoSourceRoute(transaction, {
+        ...prepared,
+        legacyStock: false,
+        raw: { fixture_plan: fresh.fixture_plan },
+        route: { ...route, active: true, change_token: fresh.change_token, route_id: targetRouteId },
+      });
+      return { ...current, retainedRouteId: route.route_id };
+    }
+    const incompatibleUnique = yield* transaction.execute(
+      sql`select 1 from pg_constraint
+      where conrelid='symmy_integration.job_routes'::regclass
+        and conname='symmy_job_routes_scope_selector_uq' and contype='u'`,
+      'objects',
+    );
+    if (incompatibleUnique.length > 0) {
+      return yield* fail('Stock history rollover requires the native active-only selector uniqueness migration');
+    }
+    const configurationJson = yield* encodeRouteConfiguration(configuration);
+    const lifecycleJson = yield* Schema.encodeEffect(Schema.fromJsonString(SymmyJobLifecyclePolicyRefSchema))(
+      yield* Schema.decodeUnknownEffect(SymmyJobLifecyclePolicyRefSchema)(lifecyclePolicy),
+    );
+    const inserted = yield* transaction
+      .execute(
+        sql`insert into symmy_integration.job_routes
+      (active, fixture_ids, fixture_plan, legal_entity_id, lifecycle_policy, mapping_version,
+        principal_id, route_code, route_id, route_key, route_revision, tenant_id)
+      select true, fixture_ids, ${configurationJson}::jsonb, legal_entity_id,
+        ${lifecycleJson}::jsonb, mapping_version, principal_id, route_code,
+        ${targetRouteId}::uuid, route_key, route_revision, tenant_id
+      from symmy_integration.job_routes
+      where tenant_id=${tenantId}::uuid and route_id=${route.route_id}::uuid and not active
+        and change_token=${route.change_token}
+      returning change_token, active, fixture_plan`,
+        'objects',
+      )
+      .pipe(
+        Effect.flatMap(
+          Schema.decodeUnknownEffect(
+            Schema.Array(
+              Schema.Struct({
+                active: Schema.Boolean,
+                change_token: Schema.Int,
+                fixture_plan: RouteConfigurationSchema,
+              }),
+            ),
+          ),
+        ),
+      );
+    const created = yield* only(inserted, 'The locked legacy stock route changed during rollover');
+    if (!created.active || !isDeepStrictEqual(created.fixture_plan, encoded)) {
+      return yield* fail('The fresh stock route failed its stored enrollment read-back');
+    }
+    yield* transaction.execute(sql`insert into symmy_integration.route_enrollment_records
+      (change, change_token, legal_entity_id, previous_change_token, previous_revision,
+        reason, route_id, route_key, route_revision, stated_operator_ref, tenant_id)
+      values ('enroll', ${created.change_token}, null, null, null,
+        'Stage-approved source-policy stock route; prior inactive route and all retained admissions preserved',
+        ${targetRouteId}::uuid, ${route.route_key}, ${route.route_revision},
+        'ontos:stage:akros-symmy:source-policies:v1', ${tenantId}::uuid)`);
+    // The fresh route's retention is route data recorded with it, which the Symmy owner admits its writes against.
+    const retention = symmyDemoStockSourceRetention;
+    yield* transaction.execute(sql`insert into symmy_integration.route_retention_policies
+      (tenant_id, route_id, policy_id, revision, governance_legal_entity_id, target_legal_entity_id, retention_ms)
+      values (${retention.tenantId}::uuid, ${retention.routeId}::uuid, ${retention.policyId}, ${retention.revision},
+        ${retention.governanceLegalEntityId}::uuid, null, ${retention.retentionMs})
+      on conflict do nothing`);
+    return { outcome: 'ENROLLED', retainedRouteId: route.route_id, routeId: targetRouteId };
   });
 
 /** Stage-only, atomic and convergent; requires the existing administrative PgClient layer. */

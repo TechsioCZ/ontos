@@ -345,4 +345,43 @@ it.layer(services, { excludeTestServices: true })((suite) => {
       expect(yield* readWrites(admin)).toEqual(beforeReplay);
     }).pipe(Effect.scoped, Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
   );
+
+  suite.effect('adds stock units to the route that already succeeded the legacy one, while its work is open', () =>
+    Effect.gen(function* extendSuccessor() {
+      const { admin, apply } = yield* isolatedFixture;
+      const admit = (admissionId: string, routeId: string, digest: string) => admin`
+        insert into symmy_integration.sync_admissions
+          (admission_id, tenant_id, principal_id, route_id, route_key, route_revision, mapping_version,
+           idempotency_digest, intent_digest, execution_plan)
+        values (${admissionId}, ${tenantId}, ${principalId}, ${routeId}, 'inventoryStockBatch', ${version},
+          ${version}, repeat(${digest}, 64), repeat('b', 64), '{"items": []}'::jsonb)`;
+      yield* admit('66666666-6666-4666-8666-666666666666', legacyStockRouteId, 'a');
+      yield* apply;
+      // The successor as the release before the unit dictionary enrolled it.
+      yield* admin`alter table inventory.source_provisioning_policies disable trigger user`;
+      yield* admin`update inventory.source_provisioning_policies set additional_units=null where tenant_id=${tenantId}`;
+      yield* admin`alter table inventory.source_provisioning_policies enable trigger user`;
+      yield* admin`update symmy_integration.job_routes
+        set fixture_plan=fixture_plan #- '{inventorySource,additionalUnits}'
+        where tenant_id=${tenantId} and route_id in (${symmyDemoStockSourceRouteId}, ${productRouteId})`;
+      const openAdmission = '77777777-7777-4777-8777-777777777777';
+      yield* admit(openAdmission, symmyDemoStockSourceRouteId, 'c');
+      const gates = admin`select * from core.source_execution_gates where tenant_id=${tenantId} order by gate_id`;
+      const gatesBefore = yield* gates;
+      const admissionBefore = yield* readAdmission(admin, openAdmission);
+      const extended = yield* apply;
+      expect(extended.routes).toContainEqual({
+        outcome: 'REPLACED',
+        retainedRouteId: legacyStockRouteId,
+        routeId: symmyDemoStockSourceRouteId,
+      });
+      expect(extended.routes).toContainEqual({ outcome: 'REPLACED', routeId: productRouteId });
+      const [successor] = yield* readRoute(admin, symmyDemoStockSourceRouteId);
+      expect(successor?.['fixture_plan']).toMatchObject({ inventorySource: extended.inventorySource });
+      expect(extended.inventorySource.additionalUnits).toHaveLength(13);
+      // Work admitted before keeps its authority and its plan.
+      expect(yield* gates).toEqual(gatesBefore);
+      expect(yield* readAdmission(admin, openAdmission)).toEqual(admissionBefore);
+    }).pipe(Effect.scoped, Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+  );
 });
