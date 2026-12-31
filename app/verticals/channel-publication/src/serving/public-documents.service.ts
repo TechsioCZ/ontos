@@ -90,6 +90,9 @@ const ChunkRow = Schema.Tuple([Schema.Uint8Array]);
 const AdmissibleRow = Schema.Struct({ serve: Schema.Boolean });
 const MarkRow = Schema.Tuple([Schema.String]);
 
+/** The longest a request waits for its lookup, as long as a request waits for a connection of a pool of its own. */
+const LOOKUP_WAIT = Duration.seconds(1);
+
 const isKey = Schema.is(PublicDocumentKeySchema);
 const XML_CONTENT_TYPE = 'application/xml; charset=utf-8';
 const MODULE_KEY = 'commerce.channel-publication';
@@ -167,6 +170,22 @@ export const PublicDocumentsLive = Layer.effect(
         maxStreamsPerPublication,
       });
     }
+    /*
+     * A lookup holds a connection while Core answers on another one of the same pool: without a bound, as many lookups as
+     * the pool has connections would wait for each other for ever.
+     */
+    const lookups = Semaphore.makeUnsafe(maxConcurrentResponses);
+    const inLookupPlace = <Failure, Requirements>(lookup: Effect.Effect<PublicOutcome, Failure, Requirements>) =>
+      Semaphore.takeScoped(lookups, 1).pipe(
+        Effect.timeoutOption(LOOKUP_WAIT),
+        Effect.flatMap(
+          Option.match({
+            onNone: () => Effect.succeed<PublicOutcome>({ _tag: 'Unavailable' }),
+            onSome: () => lookup,
+          }),
+        ),
+        Effect.scoped,
+      );
     // The places of the responses that stream, in all and by publication. Each one is a number of this process.
     let streaming = 0;
     const streamsByKey = new Map<string, number>();
@@ -355,7 +374,7 @@ export const PublicDocumentsLive = Layer.effect(
       scope: Scope.Closeable,
       request: PublicDocumentRequest,
     ) {
-      // The pool and its acquire timeout bound the lookups. An answer that carries no stream holds its connection only
+      // `inLookupPlace` bounds the lookups. An answer that carries no stream holds its connection only
       // for the lookup, so no reader, however slow, keeps another request from being told 304, 404 or 503.
       const connection = yield* client.reserve.pipe(Scope.provide(scope));
       yield* Scope.addFinalizer(scope, connection.executeRaw('ROLLBACK', []).pipe(Effect.ignore));
@@ -406,7 +425,7 @@ export const PublicDocumentsLive = Layer.effect(
       return yield* Effect.acquireUseRelease(
         Scope.make(),
         (scope) =>
-          resolveDocument(scope, request).pipe(
+          inLookupPlace(resolveDocument(scope, request)).pipe(
             Effect.matchEffect({
               onFailure: (failure) =>
                 logPersistenceFailure('A public document request could not reach its database', failure).pipe(

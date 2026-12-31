@@ -1,6 +1,6 @@
-import { DATABASE_POOLS } from '@app/core-runtime';
+import { DatabaseConfig, OwnerDatabasePool, configureDatabasePool } from '@app/core-runtime';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { Duration, Effect, Layer, Match } from 'effect';
+import { Duration, Effect, Layer, Match, Redacted } from 'effect';
 import { HttpEffect, HttpMiddleware, HttpRouter, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { HttpApiSchema } from 'effect/http-api';
 
@@ -135,25 +135,35 @@ export const publicDocumentsApiLive = HttpApiBuilder.group(channelPublicationApi
 );
 
 /*
- * A stream holds one pooled connection for its transfer and every further chunk asks the gate on another, so the
- * streams stay two below this pool. One publication takes at most half of them. A transfer longer than the deadline, or
- * whose reader takes longer than the chunk deadline for one further chunk (256 KiB, so about 26 KiB/s), is aborted and
- * never ended short. These are bounds of one process: a bound by caller address, a bound on open connections and a
- * cache are the edge's to give.
+ * A stream holds one pooled connection for its transfer and every further chunk asks the gate on another. Of the pool,
+ * which the owners of the process may share, a third may stream and as many may look a document up (the service bounds
+ * both), so a third is left for what they ask meanwhile and for everybody else. One publication takes at most half of
+ * the streams. A transfer longer than the deadline, or whose reader takes longer than the chunk deadline for one further
+ * chunk (256 KiB, so about 26 KiB/s), is aborted and never ended short. These are bounds of one process: a bound by
+ * caller address, a bound on open connections and a cache are the edge's to give.
  */
-const CONCURRENT_RESPONSES = DATABASE_POOLS.ownerPrivate.maxConnections - 2;
-const STREAMS_PER_PUBLICATION = Math.ceil(CONCURRENT_RESPONSES / 2);
 const RESPONSE_DEADLINE = Duration.seconds(60);
 const CHUNK_DEADLINE = Duration.seconds(10);
 
 /** The numbers of this process's public responses. The restore hold is provided apart (`restoreHoldLive`). */
-export const publicServingConfigLive = Layer.succeed(PublicServingConfig, {
-  chunkDeadline: CHUNK_DEADLINE,
-  databasePoolSize: DATABASE_POOLS.ownerPrivate.maxConnections,
-  maxConcurrentResponses: CONCURRENT_RESPONSES,
-  maxStreamsPerPublication: STREAMS_PER_PUBLICATION,
-  responseDeadline: RESPONSE_DEADLINE,
-});
+export const publicServingConfigLive = Layer.effect(
+  PublicServingConfig,
+  Effect.gen(function* publicServingConfig() {
+    const { connectionString } = yield* DatabaseConfig;
+    const { maxConnections: databasePoolSize = 1 } = yield* configureDatabasePool(
+      Redacted.make(connectionString),
+      yield* OwnerDatabasePool,
+    );
+    const maxConcurrentResponses = Math.max(1, Math.floor(databasePoolSize / 3));
+    return {
+      chunkDeadline: CHUNK_DEADLINE,
+      databasePoolSize,
+      maxConcurrentResponses,
+      maxStreamsPerPublication: Math.ceil(maxConcurrentResponses / 2),
+      responseDeadline: RESPONSE_DEADLINE,
+    };
+  }),
+);
 
 /** Asked of the path alone: a query that quotes the prefix must not switch off the log or the trace of another route. */
 export const underPublicPrefix = (request: { readonly url: string }) =>

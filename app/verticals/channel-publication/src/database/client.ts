@@ -4,6 +4,7 @@ import {
   OwnerDatabasePool,
   configureDatabasePool,
   observeDatabasePool,
+  openDatabaseClient,
 } from '@app/core-runtime';
 import { PgClient } from '@effect/sql-pg';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
@@ -33,7 +34,7 @@ export const ChannelPublicationPgClientLive = Layer.effect(
     const poolConfiguration = yield* configureDatabasePool(Redacted.make(configuration.connectionString), pool).pipe(
       Effect.mapError(unavailable),
     );
-    const client = yield* PgClient.make(poolConfiguration).pipe(Effect.mapError(unavailable));
+    const client = yield* openDatabaseClient(poolConfiguration).pipe(Effect.mapError(unavailable));
     yield* observeDatabasePool(pool)(client.poolStats);
     return client;
   }),

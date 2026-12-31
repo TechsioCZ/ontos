@@ -4,6 +4,7 @@ import {
   OwnerDatabasePool,
   configureDatabasePool,
   observeDatabasePool,
+  openDatabaseClient,
 } from '@app/core-runtime';
 import { PgClient } from '@effect/sql-pg';
 import { and, asc, defineRelations, eq, sql } from 'drizzle-orm';
@@ -39,7 +40,7 @@ export const CartPgClientLive = Layer.effect(
     const poolConfiguration = yield* configureDatabasePool(Redacted.make(configuration.connectionString), pool).pipe(
       Effect.mapError(unavailable),
     );
-    const client = yield* PgClient.make(poolConfiguration).pipe(Effect.mapError(unavailable));
+    const client = yield* openDatabaseClient(poolConfiguration).pipe(Effect.mapError(unavailable));
     yield* observeDatabasePool(pool)(client.poolStats);
     return client;
   }),

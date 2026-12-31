@@ -25,7 +25,8 @@ export class PublicServingConfig extends Context.Service<
      * How many responses may stream at once. Only a document of more than one chunk streams: it holds one pooled
      * connection for its transfer and asks the gate on another before every further chunk, so this must be at least one
      * and below `databasePoolSize`, else the service is not built. A stream over the bound is answered 503 at once;
-     * an answer whose bytes are already in memory, or that has none, takes no place.
+     * an answer whose bytes are already in memory, or that has none, takes no place. As many requests may look their
+     * document up at once: each holds one connection and asks Core on another. The next waits up to a second, then 503.
      */
     readonly maxConcurrentResponses: number;
     /** How many of them one publication may hold, so that the readers of one address never take every place. */

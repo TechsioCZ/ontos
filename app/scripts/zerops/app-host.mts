@@ -72,7 +72,6 @@ import type { DrainPeer, SupersedeDrain } from './supersede-drain.mts';
 import { observeRuntimeJob } from '../../packages/core-runtime/src/observability/runtime-jobs.ts';
 import { bootTimingLine, timedBootStage, timedBootStageJudged } from './boot-stage-timing.mts';
 import { AppHostBootRefused, untilBootAccepted } from './boot-refusal.mts';
-import { ProcessDatabasePoolsLive } from './process-database-pools.mts';
 import {
   readSymmyDemoCustomerEnvironment,
   symmyDemoBuyerVatAuthority,
@@ -2523,15 +2522,16 @@ const ConnectionLimitsSchema = Schema.Tuple([Schema.Struct({ configured: Schema.
 
 /**
  * Refuses a release beside which the serving one would not fit into the database's connections, before anything is
- * written. A restarted container opened its connections before and may be the one that serves: it only says so.
+ * written. A container of the release that serves only says so: one that restarted, or one that replaces it.
  */
 export const connectionCapacityGate = Effect.fn('AppHost.connectionCapacityGate')(function* connectionCapacityGate<
   Failure,
   Requirements,
+  Serving,
 >(
   settings: Effect.Effect<readonly object[], Failure, Requirements>,
   topologyWith: (reserved: number) => DatabaseConnectionTopology,
-  restarted: boolean,
+  alreadyServes: Effect.Effect<boolean, never, Serving>,
 ) {
   const [{ configured, reserved }] = yield* settings.pipe(
     Effect.flatMap(Schema.decodeUnknownEffect(ConnectionLimitsSchema)),
@@ -2544,14 +2544,18 @@ export const connectionCapacityGate = Effect.fn('AppHost.connectionCapacityGate'
       ),
     ),
     Effect.catchTag('DatabaseConnectionCapacityError', ({ reason }) =>
-      restarted
-        ? Console.error(`[app-host] WARN ${reason}`)
-        : Effect.fail(
-            new AppHostBootRefused({
-              detail: `${reason}. Lower ONTOS_DATABASE_POOL_MAX_CONNECTIONS or raise the limit of the database`,
-              reason: 'the database has too few connections for two overlapping releases',
-            }),
-          ),
+      alreadyServes.pipe(
+        Effect.flatMap((serves) =>
+          serves
+            ? Console.error(`[app-host] WARN ${reason}`)
+            : Effect.fail(
+                new AppHostBootRefused({
+                  detail: `${reason}. Lower ONTOS_DATABASE_POOL_MAX_CONNECTIONS or raise the limit of the database`,
+                  reason: 'the database has too few connections for two overlapping releases',
+                }),
+              ),
+        ),
+      ),
     ),
   );
 });
@@ -3015,7 +3019,15 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
           httpProcesses.owners,
           reserved,
         ),
-      Option.exists(boot, ({ restart }) => restart),
+      // A replacement container knows its release only by observing its own units; without an answer it is a new one.
+      Option.exists(boot, ({ restart }) => restart)
+        ? Effect.succeed(true)
+        : Effect.all([observeBootOwners(units, plan, publicOrigin, Effect.void), activeRevision], {
+            concurrency: 1,
+          }).pipe(
+            Effect.map(([{ composition }, active]) => Option.contains(active, composition.revision)),
+            Effect.orElseSucceed(() => false),
+          ),
     ).pipe(timedBootStage('host.connection-capacity'), untilBootAccepted);
     // Inspect all Tenants and workers before DDL or any authority fence. Failure leaves the old release admitted.
     const coreSchemaExists = Effect.gen(function* inspectCoreBootstrap() {
@@ -3320,6 +3332,15 @@ export const ReleaseAccessRuntimeLive = Layer.effect(
 );
 
 /**
+ * The host itself serves nobody: its administrator and its runtime database keep the two connections their pool asks for
+ * instead of growing to the cap of a process that serves. The processes it starts read the container's own setting.
+ */
+export const HostDatabaseSettingsLive = ConfigProvider.layerAdd(
+  ConfigProvider.fromUnknown({ ONTOS_DATABASE_POOL_SHARED: 'false' }),
+  { asPrimary: true },
+);
+
+/**
  * Ends when the platform stops this container (SIGTERM; SIGINT locally). Zerops stops the old container this way
  * once traffic moved; racing it interrupts the host, so its finalizers run in order: the public port ends event
  * streams, finishes in-flight requests and closes, then the units stop.
@@ -3355,7 +3376,7 @@ if (import.meta.main) {
     Layer.provide(Layer.succeed(DatabaseIdentityEnrollmentContext, APP_DATABASE_IDENTITY_ENROLLMENT)),
     Layer.provide(FetchHttpClient.layer),
     Layer.provide(NodeServices.layer),
-    Layer.provide(ProcessDatabasePoolsLive),
+    Layer.provide(HostDatabaseSettingsLive),
     Layer.build,
     Effect.scoped,
     Effect.provideService(UrlParams.CurrentRedactedNames, authenticationQueryRedactions),

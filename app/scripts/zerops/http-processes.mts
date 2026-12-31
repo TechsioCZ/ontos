@@ -219,6 +219,9 @@ const SPICEDB_CONNECTIONS = 12;
 
 const poolOf = (name: string, maxConnections: number) => ({ ...DATABASE_POOLS.ownerRequest, maxConnections, name });
 
+/** The Shell's one connection that listens for committed changes (api/live-changes/listener.ts), outside every pool. */
+const LISTENING_CONNECTIONS = 1;
+
 /** One process of both releases: its runtime pool, and one for each login of its own. */
 const inBothReleases = (name: string, cap: number, privateLogins: number) => ({
   containers: 2,
@@ -247,7 +250,9 @@ export const overlappingReleases = (
     ),
     // With the login of the Party worker.
     inBothReleases('outbox', processPoolCap(containerCap, 'outbox', ownerProcesses), 1),
-    // Each release's host, and one command it runs.
+    { containers: 2, name: 'live-changes', pools: [poolOf('listen', LISTENING_CONNECTIONS)] },
+    // Each release's host under its two logins. The commands of a boot run before the new release serves anybody, in the
+    // place of connections its processes do not use yet.
     { containers: 2, name: 'host', pools: [DATABASE_POOLS.operator, DATABASE_POOLS.operator] },
   ],
   name: 'two overlapping releases',

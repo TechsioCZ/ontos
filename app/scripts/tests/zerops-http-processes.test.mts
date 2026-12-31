@@ -408,8 +408,8 @@ it.layer(NodeServices.layer)((suite) => {
         const counts = httpProcessesFor(cores);
         return requiredDatabaseConnections(overlappingReleases(unitProcessPlan(units, counts), cap, counts.owners, 3));
       };
-      // 19 of STABLE's 200 stay free for backups, monitoring and an operator.
-      expect(opened(stable, 4)).toBe(181);
+      // 17 of STABLE's 200 stay free for backups, monitoring and an operator.
+      expect(opened(stable, 4)).toBe(183);
       expect(opened(stable, 1)).toBeLessThanOrEqual(200);
       expect(opened(dev, 4)).toBeLessThanOrEqual(100);
       expect(yield* fs.readFileString(`${workspaceRoot}/scripts/run-zerops-spicedb.sh`)).toMatch(

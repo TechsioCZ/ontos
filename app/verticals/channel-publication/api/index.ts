@@ -177,13 +177,9 @@ const channelPublicationReadinessLayer = HttpApiBuilder.group(channelPublication
 );
 
 // This owner's own connections under the runtime login, shared by everything of the unit that reads its tables directly.
+const ownerDatabasePoolLive = GovernedReadLayer.succeed(OwnerDatabasePool, DATABASE_POOLS.ownerPrivate);
 const ownerPgClientLive = ChannelPublicationPgClientLive.pipe(
-  GovernedReadLayer.provide(
-    GovernedReadLayer.mergeAll(
-      GovernedReadLayer.succeed(OwnerDatabasePool, DATABASE_POOLS.ownerPrivate),
-      GovernedReactivity.layer,
-    ),
-  ),
+  GovernedReadLayer.provide(GovernedReadLayer.mergeAll(ownerDatabasePoolLive, GovernedReactivity.layer)),
 );
 
 const governedActionRuntimeLive = GovernedMakeActionRuntimeLive(
@@ -205,7 +201,7 @@ const governedActionRuntimeLive = GovernedMakeActionRuntimeLive(
 const publicDocumentsServiceLive = PublicDocumentsLive.pipe(
   GovernedReadLayer.provide(
     GovernedReadLayer.mergeAll(
-      publicServingConfigLive,
+      publicServingConfigLive.pipe(GovernedReadLayer.provide(ownerDatabasePoolLive)),
       restoreHoldLive,
       ownerPgClientLive,
       governedTenantModuleStateServiceLive,

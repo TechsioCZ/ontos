@@ -2,6 +2,7 @@ import type { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 
 import { NodeHttpServer } from '@effect/platform-node';
+import { DATABASE_POOLS, configureDatabasePool } from '../../packages/core-runtime/src/db/pool-configuration.ts';
 import {
   Clock,
   ConfigProvider,
@@ -14,6 +15,7 @@ import {
   Layer,
   Option,
   Predicate,
+  Redacted,
   Ref,
   Schema,
   Scope,
@@ -40,6 +42,7 @@ import {
   observeBootOwners,
   routeRequest,
   connectionCapacityGate,
+  HostDatabaseSettingsLive,
   reconcileFixtures,
   serveWithFixtures,
   waitForReplicas,
@@ -1031,20 +1034,51 @@ const twoReleases = (reserved: number) => ({
 
 it.effect('refuses a release the database has too few connections for, with the numbers, before anything else', () =>
   Effect.gen(function* refusesShortDatabase() {
-    const gate = (configured: number, restarted = false) =>
-      connectionCapacityGate(Effect.succeed([{ configured, reserved: 3 }]), twoReleases, restarted);
+    const gate = (configured: number, alreadyServes = false) =>
+      connectionCapacityGate(Effect.succeed([{ configured, reserved: 3 }]), twoReleases, Effect.succeed(alreadyServes));
     const refused = yield* Effect.flip(gate(100));
     expect(refused).toBeInstanceOf(AppHostBootRefused);
     expect(Predicate.isTagged(refused, 'AppHostBootRefused') ? refused.detail : '').toMatch(
       /max_connections is 100, .* may open 105/u,
     );
     expect(Exit.isSuccess(yield* Effect.exit(gate(105)))).toBe(true);
-    // The serving release's own restart goes on.
+    // The serving release goes on, in the container that restarted and in one that replaces it.
     expect(Exit.isSuccess(yield* Effect.exit(gate(100, true)))).toBe(true);
-    expect(yield* Effect.flip(connectionCapacityGate(Effect.succeed([]), twoReleases, false))).toBeInstanceOf(
-      AppHostError,
-    );
+    expect(
+      yield* Effect.flip(connectionCapacityGate(Effect.succeed([]), twoReleases, Effect.succeed(false))),
+    ).toBeInstanceOf(AppHostError);
   }),
+);
+
+it.effect('asks which release serves only when the connections do not suffice', () =>
+  connectionCapacityGate(
+    Effect.succeed([{ configured: 105, reserved: 3 }]),
+    twoReleases,
+    Effect.die('asked although both releases fit'),
+  ),
+);
+
+it.effect(
+  'keeps the pools of the host itself at the two connections they ask for, whatever its processes may open',
+  () =>
+    Effect.gen(function* hostPools() {
+      const settings = yield* Layer.build(HostDatabaseSettingsLive).pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromUnknown({ ONTOS_DATABASE_POOL_MAX_CONNECTIONS: '20', ONTOS_DATABASE_POOL_SHARED: 'true' }),
+        ),
+      );
+      const pools = yield* Effect.forEach(
+        ['ontos_runtime', 'postgres'],
+        (login) =>
+          configureDatabasePool(Redacted.make(`postgresql://${login}:x@127.0.0.1:5432/ontos`), DATABASE_POOLS.operator),
+        { concurrency: 1 },
+      ).pipe(Effect.provideContext(settings));
+      expect(pools.map(({ maxConnections, processShared }) => ({ maxConnections, processShared }))).toEqual([
+        { maxConnections: 2, processShared: false },
+        { maxConnections: 2, processShared: false },
+      ]);
+    }),
 );
 
 const DEAD_OUTBOX_REFUSAL = new AppHostBootRefused({
