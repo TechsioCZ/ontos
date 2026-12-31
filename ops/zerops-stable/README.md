@@ -63,12 +63,11 @@ such a login, because it would create an account with a published password.
 
 ## Preserved STABLE: Finance ledger cutover
 
-Before the first install of `billing-rows`, the database login step checks unresolved won-opportunity invoice
-work across all tenants. If a delivery has reached 99 of 100 attempts, stop and resolve its cause while the old
-writer still serves. Do not release unfinished work or force a pending retry during the install. This check is a
-snapshot; the host still checks for dead deliveries before migration and again at publication.
+[STABLE delivery 52837186829](https://github.com/TechsioCZ/ontos/actions/runs/52837186829) verified
+`2fa5a2143953` on 30 December 2026. That release includes `20261226010521_billing-rows` and runs the
+Finance migrator before readiness. The pre-cutover invoice retry check no longer applies.
 
-Once `finance_billing.ledger_revisions` exists, **recover forward only**. The migration verifies every reconstructed
+**Recover forward only.** The migration verifies every reconstructed
 ledger before commit and leaves `finance_states` as a read-only copy. The old release can no longer write invoices;
 its reads are frozen until publication. If publication stalls, repair the refusal and finish the new release. Never
 restore write grants on the copy or run the historical VAT rollback rehearsal against it.
