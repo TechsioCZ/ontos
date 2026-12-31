@@ -200,6 +200,8 @@ describe("market routing proxy", () => {
   it.each([
     "/api/ontos/cart",
     "/_next/static/chunks/main.js",
+    "/obrazky/product-123/0192f3a0-0000-7000-8000-000000000001",
+    "/novinky-z-erp/obrazky/0192f3a0-0000-7000-8000-000000000002/0192f3a0-0000-7000-8000-000000000001",
     "/robots.txt",
     "/icon.svg",
     "/akros/logo-akros.png",

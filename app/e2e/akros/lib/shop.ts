@@ -18,7 +18,7 @@ export interface ShopCtx {
 
 export interface Variant {
   code: string;
-  /** The variant label the page uses in its button and input names, e.g. "M 8 × 25". */
+  /** The variant label the page uses in its button and input names, e.g. "šroub M 8 x 25,(6hr.cz), DIN 933/A2". */
   label: string;
   grossUnitMinor: number;
   netUnitMinor: number;

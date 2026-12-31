@@ -165,3 +165,23 @@ it.effect('keeps the first image and address text on pages without importing the
     ]);
   }),
 );
+
+it.effect('preserves resumed and lettered page clauses instead of restarting each procedure at 1', () =>
+  Effect.gen(function* clauseMarkers() {
+    const html = `<main><h1>GDPR</h1><article>
+      <ol start="7"><li><strong>Jak dlouho Správce osobní údaje uchovává?</strong></li>
+      <li>Jak je možné souhlas odvolat?</li></ol>
+      <ol style="list-style-type:lower-alpha"><li>A</li><li><a href="/gdpr">GDPR</a></li></ol>
+    </article></main>`;
+    const { document } = yield* convertArticle(html, 'gdpr', new Map(), () => asset, true);
+    expect(document.blocks).toMatchObject([
+      {
+        spans: [{ text: '7. ' }, { emphasis: 'strong', text: 'Jak dlouho Správce osobní údaje uchovává?' }],
+        type: 'paragraph',
+      },
+      { spans: [{ text: '8. ' }, { text: 'Jak je možné souhlas odvolat?' }], type: 'paragraph' },
+      { spans: [{ text: 'a. ' }, { text: 'A' }], type: 'paragraph' },
+      { spans: [{ text: 'b. ' }, { link: { text: 'GDPR' } }], type: 'paragraph' },
+    ]);
+  }),
+);

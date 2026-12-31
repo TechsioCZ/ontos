@@ -15,6 +15,25 @@ describe("storefront brand resolution", () => {
     expect(getBrand().id).toBe("akros");
   });
 
+  it("keeps the AKROS catalogue banners on their product and category pages", () => {
+    rstest.stubEnv("STOREFRONT_BRAND", "akros");
+    const { carousel } = getBrand();
+    expect(carousel.find((slide) => slide.id === "black-stainless-steel")?.href).toBe(
+      "/produkt/nerez-cerny-design-product-37766",
+    );
+    expect(carousel.find((slide) => slide.id === "solar-panels")?.href).toBe(
+      "/kategorie/solar-system",
+    );
+  });
+
+  it("describes AKROS merchandise rather than the presentation environment", () => {
+    rstest.stubEnv("STOREFRONT_BRAND", "akros");
+    const description = getBrand().metadata.description.cs;
+    expect(description).toContain("AKROS");
+    expect(description).toContain("nerezový");
+    expect(description).not.toMatch(/prezentační|OntOS/iu);
+  });
+
   it.each(["AKROS", "shop", "sroub-shop"])(
     "fails loudly on the unknown brand %s",
     (value: string) => {

@@ -423,6 +423,14 @@ describe("OntOS source-of-truth boundary", () => {
       priceUnavailableReason: "missing-price",
     });
   });
+  it("uses an imported Core Media cover even when the owner omits the gallery", () => {
+    const asset = "0192f3a0-0000-7000-8000-000000000001";
+    const product = { ...live(), imageSrc: `media:${asset}` };
+    expect(projectProducts({ products: [product] }).products[0].imageSrc).toBe(
+      `/obrazky/${product.id}/${asset}`,
+    );
+  });
+
   it("serves variant photos from the parent product's gallery and keeps /obrazky category images", () => {
     const asset = "0b6b0c7e-1f2a-4c3d-8e9f-a0b1c2d3e4f5";
     const p = live();

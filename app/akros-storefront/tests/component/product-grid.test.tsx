@@ -3,13 +3,14 @@ import assert from "node:assert/strict";
 import { cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "@rstest/core";
+import { renderToStaticMarkup } from "react-dom/server";
 
 import { testMarket } from "../support/market-fixture";
 import { MarketProvider } from "@/ontos/market-context";
 import { ProductGrid } from "@/components/product-grid";
 import { favoritesStorageKey } from "@/features/favorites/favorite-references";
 import { fixtureCatalog } from "../support/catalog-fixture";
-import { renderStorefront as render } from "../support/storefront";
+import { renderStorefront as render, StorefrontProviders } from "../support/storefront";
 
 const { getProducts, toProductSummary } = fixtureCatalog;
 const item = {
@@ -29,6 +30,47 @@ describe("ProductGrid", () => {
     cleanup();
     localStorage.removeItem(favoritesStorageKey);
   });
+
+  it("renders visible product images before hydration and lazily loads after the first four", () => {
+    const products = Array.from({ length: 5 }, (_, index) => ({
+      ...item,
+      id: `image-${index}`,
+      imageAlt: `Rod ${index}`,
+      imageSrc: "/akros/products/product-02.jpg",
+    }));
+    const html = renderToStaticMarkup(
+      <StorefrontProviders>
+        <ProductGrid action="detail" columns="featured" products={products} />
+      </StorefrontProviders>,
+    );
+    const page = new DOMParser().parseFromString(html, "text/html");
+    const images = page.querySelectorAll("article img");
+    expect(images).toHaveLength(5);
+    for (const [index, image] of images.entries()) {
+      expect(image.getAttribute("srcset")).toContain("/_next/image?");
+      expect(image.getAttribute("sizes")).toContain("234px");
+      expect(image.getAttribute("alt")).toBe(products[index].imageAlt);
+      expect(image.getAttribute("loading")).toBe(index < 4 ? "eager" : "lazy");
+      expect(image.closest('.opacity-0, [data-image-state="loading"]')).toBeNull();
+    }
+  });
+
+  it.each([true, false])(
+    "keeps protected photos out of the public image cache (business: %s)",
+    (business) => {
+      const imageSrc = "/obrazky/product-123/0192f3a0-0000-7000-8000-000000000001";
+      render(
+        <MarketProvider market={{ ...testMarket, brand: "akros", business }}>
+          <ProductGrid products={[{ ...item, imageSrc }]} />
+        </MarketProvider>,
+      );
+      const img = screen.getByRole("article").querySelector("img");
+      expect(img?.hasAttribute("srcset")).toBe(!business);
+      expect(img?.getAttribute("src")).toContain(
+        business ? imageSrc : encodeURIComponent(imageSrc),
+      );
+    },
+  );
 
   it.each([true, false])(
     "shows the AKROS listing net first only in B2B (%s) and omits the amount for backorders",
@@ -57,13 +99,14 @@ describe("ProductGrid", () => {
           ? /od 100,00 Kč bez DPH.*121,00 Kč s DPH/iu
           : /od 121,00 Kč s DPH.*100,00 Kč bez DPH/iu,
       );
+      expect(price).not.toMatch(/DPH\s*\//u);
       expect(within(backordered).getByText("Na objednání")).toBeTruthy();
       expect(backordered.textContent).not.toContain("Kč");
     },
   );
 
   it.each([true, false])(
-    "shows the exact quantity on a product card only in B2B (%s)",
+    "shows the unit on both AKROS prices but the exact stock only in B2B (%s)",
     (business) => {
       const available = {
         ...item,
@@ -74,7 +117,7 @@ describe("ProductGrid", () => {
           minimumQuantity: 10,
           status: "in-stock",
           stockCount: 284,
-          unit: "ks",
+          unit: "m",
         },
       } as const;
       render(
@@ -83,8 +126,10 @@ describe("ProductGrid", () => {
         </MarketProvider>,
       );
       const card = screen.getByRole("article");
+      expect(within(card).getByText("121,00 Kč s DPH / m")).toBeTruthy();
+      expect(within(card).getByText("100,00 Kč bez DPH / m")).toBeTruthy();
       if (business) {
-        expect(card.textContent).toContain("Skladem 284 ks");
+        expect(card.textContent).toContain("Skladem 284 m");
       } else {
         expect(card.textContent).toContain("Skladem");
         expect(card.textContent).not.toContain("284");
@@ -148,9 +193,7 @@ describe("ProductGrid", () => {
 
   it("explains why an unpriced item cannot be bought", () => {
     render(<ProductGrid products={[{ ...item, hasVariants: false, priceMinor: 0 }]} />);
-    expect(screen.getByText("Cena není dostupná").getAttribute("title")).toContain(
-      "Cena v OntOS je nulová",
-    );
+    expect(screen.getByText("Cena není dostupná").textContent).toContain("Cena v OntOS je nulová");
   });
 
   it("shows which variant a search hit stands for and toggles that variant as a favourite", async () => {

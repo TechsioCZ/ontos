@@ -1,5 +1,12 @@
 import { emailButton, emailLayout, escapeHtml, paragraphs as emailParagraphs } from '../email-layout.ts';
-import { orderLineGrossesMinor } from '@app/shared-contracts/order-line-amounts';
+import {
+  amountRuleOf,
+  grossUnitPriceMinor,
+  netOfGrossMinor,
+  orderLineGrossesMinor,
+  orderLineNetMinor,
+  orderRowsOf,
+} from '@app/shared-contracts/order-line-amounts';
 import { Match } from 'effect';
 import type {
   AgendaNotificationInput,
@@ -154,6 +161,484 @@ const header = (label: string, align: 'left' | 'right') =>
 const orderFooter = (copy: OrderEmailCopy, brand: string, storefrontUrl: string) =>
   `<p style="margin:10px 0"><a style="color:inherit" href="${escapeHtml(storefrontUrl)}">${escapeHtml(copy.shop(brand))}</a></p>` +
   `<p style="margin:0;font-size:12px;line-height:18px">${escapeHtml(copy.demoNote)}</p>`;
+const AKROS_SUPPLIER = {
+  address: 'Chřibská 207/41, 182 00 Praha 8 – Ďáblice',
+  dic: 'CZ00536792',
+  email: 'akros@akros.cz',
+  ico: '00536792',
+  name: 'AKROS, s.r.o.',
+  phone: '737 591 849',
+} as const;
+
+const linkStyle = 'color:#18181b;text-decoration:underline';
+
+const mailLink = (email: string): string =>
+  `<a href="mailto:${escapeHtml(email)}" style="${linkStyle}">${escapeHtml(email)}</a>`;
+
+const phoneLink = (phone: string): string =>
+  `<a href="tel:${escapeHtml(phone.replaceAll(/[^\d+]/gu, ''))}" style="${linkStyle}">${escapeHtml(phone)}</a>`;
+
+const addressLines = (address: NonNullable<AkrosOrderInput['deliveryAddress']>): readonly string[] =>
+  [address.street, `${address.postalCode} ${address.city}`, address.country ?? ''].filter((line) => line.trim() !== '');
+
+const addressHtml = (address: NonNullable<AkrosOrderInput['deliveryAddress']>): string =>
+  addressLines(address).map(escapeHtml).join('<br>');
+
+const detailRows = (rows: readonly (readonly [label: string, valueHtml: string])[]): string => {
+  const present = rows.filter(([, value]) => value !== '');
+  if (present.length === 0) {
+    return '';
+  }
+  const cells = present
+    .map(
+      ([label, value]) =>
+        `<tr><td style="width:140px;padding:3px 8px 3px 0;vertical-align:top;font-size:13px;color:#52525b">${escapeHtml(label)}</td><td style="padding:3px 0;vertical-align:top;font-size:13px;color:#18181b;word-break:break-word">${value}</td></tr>`,
+    )
+    .join('');
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse">${cells}</table>`;
+};
+
+const detailSection = (title: string, contentHtml: string): string =>
+  contentHtml === ''
+    ? ''
+    : `<div style="margin:0 0 16px;border:1px solid #e4e4e7;border-radius:6px;overflow:hidden"><div style="padding:9px 14px;background:#f4f4f5;border-bottom:1px solid #e4e4e7;font-size:13px;font-weight:bold;color:#18181b">${escapeHtml(title)}</div><div style="padding:12px 14px">${contentHtml}</div></div>`;
+
+interface OrderConfirmationLine {
+  readonly code: string;
+  readonly gross: string;
+  readonly name: string;
+  readonly net: string;
+  readonly quantity: string;
+  readonly unitGross: string;
+}
+
+const detailLine = (label: string, value: string | undefined): readonly string[] =>
+  value === undefined || value === '' ? [] : [`${label}: ${value}`];
+
+const escapedValue = (value: string | undefined): string =>
+  value === undefined || value === '' ? '' : escapeHtml(value);
+
+const optionalLink = (value: string | undefined, link: (text: string) => string): string =>
+  value === undefined || value === '' ? '' : link(value);
+
+const optionalAddressHtml = (address: AkrosOrderInput['deliveryAddress']): string =>
+  address === undefined ? '' : addressHtml(address);
+
+const billingCompanyName = (order: AkrosOrderInput, contact: AkrosOrderInput['contact']): string | undefined => {
+  const name = order.billingCompany?.name;
+  return name === undefined || name === '' || name === contact?.name ? undefined : name;
+};
+
+const recipientNameOf = (order: AkrosOrderInput): string | undefined => {
+  const { contact, deliveryRecipient } = order;
+  if (deliveryRecipient === undefined) {
+    return contact?.name;
+  }
+  return `${deliveryRecipient.firstName} ${deliveryRecipient.lastName}`.trim();
+};
+
+const lineNetAmount = (
+  line: AkrosOrderInput['lines'][number],
+  row: { readonly netMinor: number } | undefined,
+  gross: number,
+  rule: ReturnType<typeof amountRuleOf>,
+): number => {
+  if (rule === 'NET_FIRST') {
+    return row?.netMinor ?? 0;
+  }
+  if (rule === 'GROSS_FIRST_STORED' && line.cut === undefined) {
+    return netOfGrossMinor(gross, line.vatRate);
+  }
+  return orderLineNetMinor(line);
+};
+
+const lineQuantity = (line: AkrosOrderInput['lines'][number], numberLocale: string): string => {
+  if (line.cut !== undefined) {
+    return `${line.cut.pieceCount.toLocaleString(numberLocale)} × ${line.cut.cutLengthMm.toLocaleString(numberLocale)} mm`;
+  }
+  const suffix = line.unit === undefined || line.unit === '' ? '' : ` ${line.unit}`;
+  return `${line.quantity.toLocaleString(numberLocale)}${suffix}`;
+};
+
+const lineUnitGross = (
+  order: AkrosOrderInput,
+  line: AkrosOrderInput['lines'][number],
+  money: ReturnType<typeof formatOrderMoney>,
+): string => {
+  if (line.cut !== undefined) {
+    return '—';
+  }
+  const unit =
+    order.pricesIncludeVat === true ? line.unitPriceMinor : grossUnitPriceMinor(line.unitPriceMinor, line.vatRate);
+  return money(unit);
+};
+
+const confirmationLines = (
+  order: AkrosOrderInput,
+  copy: OrderEmailCopy,
+  money: ReturnType<typeof formatOrderMoney>,
+): readonly OrderConfirmationLine[] => {
+  const rule = amountRuleOf(order);
+  const rowAmounts = orderRowsOf({ lines: order.lines, shipping: order.shipping }).lines;
+  const grosses = lineGrossesMinor(order);
+  return order.lines.map((line, index) => {
+    const row = rowAmounts[index];
+    const gross = rule === 'NET_FIRST' ? (row?.totalMinor ?? grosses[index] ?? 0) : (grosses[index] ?? 0);
+    const net = lineNetAmount(line, row, gross, rule);
+    const hasVariant = line.variantName !== undefined && line.variantName !== '';
+    return {
+      code: line.sku,
+      gross: money(gross),
+      name: hasVariant ? `${line.productName} – ${line.variantName}` : line.productName,
+      net: money(net),
+      quantity: lineQuantity(line, copy.numberLocale),
+      unitGross: lineUnitGross(order, line, money),
+    };
+  });
+};
+
+const shippingChargeCost = (
+  order: AkrosOrderInput,
+  copy: OrderEmailCopy,
+  shippingName: string | undefined,
+  fromMinor: number | undefined,
+  money: ReturnType<typeof formatOrderMoney>,
+): string | undefined => {
+  const { shipping } = order;
+  if (shipping === undefined || shippingName === undefined) {
+    return undefined;
+  }
+  if (fromMinor === undefined) {
+    return `${money(shipping.priceMinor)} ${copy.inclVat}`;
+  }
+  return copy.pendingFreight.estimate(money(fromMinor, 'estimate'));
+};
+
+const paymentChargeCost = (
+  order: AkrosOrderInput,
+  copy: OrderEmailCopy,
+  fromMinor: number | undefined,
+  money: ReturnType<typeof formatOrderMoney>,
+): string | undefined => {
+  const { payment } = order;
+  if (payment === undefined) {
+    return undefined;
+  }
+  const method =
+    fromMinor !== undefined && payment.method === 'CASH_ON_DELIVERY'
+      ? copy.pendingFreight.cod
+      : copy.paymentMethods[payment.method];
+  const fee = payment.priceMinor ?? 0;
+  const feeSuffix = fee > 0 ? ` – ${money(fee)}` : '';
+  return `${method}${feeSuffix}`;
+};
+
+const advancePaymentNote = (order: AkrosOrderInput, copy: OrderEmailCopy): string | undefined => {
+  const { payment } = order;
+  if (payment === undefined || payment.method !== 'BANK_TRANSFER_ADVANCE') {
+    return undefined;
+  }
+  if (order.status !== 'NEW' && order.status !== 'CONFIRMED') {
+    return undefined;
+  }
+  if (payment.status !== undefined && payment.status !== 'PENDING' && payment.status !== 'UNPAID') {
+    return undefined;
+  }
+  return copy.paymentReview.advanceNote;
+};
+
+const confirmationCharges = (
+  order: AkrosOrderInput,
+  copy: OrderEmailCopy,
+  shippingName: string | undefined,
+  money: ReturnType<typeof formatOrderMoney>,
+) => {
+  const fromMinor = pendingToptransFromMinor(order);
+  return {
+    advanceNote: advancePaymentNote(order, copy),
+    fromMinor,
+    paymentCost: paymentChargeCost(order, copy, fromMinor, money),
+    shippingCost: shippingChargeCost(order, copy, shippingName, fromMinor, money),
+  };
+};
+
+const confirmationSummary = (
+  order: AkrosOrderInput,
+  copy: OrderEmailCopy,
+  charges: ReturnType<typeof confirmationCharges>,
+  money: ReturnType<typeof formatOrderMoney>,
+) => ({
+  grossAmount: money(order.totalMinor),
+  grossLabel: charges.fromMinor === undefined ? copy.totalInclVat : copy.pendingFreight.goodsInclVat,
+  netAmount: money(order.totalMinor - order.totalVatMinor),
+  netLabel: charges.fromMinor === undefined ? copy.totalExclVat : copy.pendingFreight.goodsExclVat,
+  vatAmount: money(order.totalVatMinor),
+});
+
+const supplierTextOf = (copy: OrderEmailCopy): string =>
+  [
+    copy.supplier,
+    AKROS_SUPPLIER.name,
+    AKROS_SUPPLIER.address,
+    `${copy.ico}: ${AKROS_SUPPLIER.ico}`,
+    `${copy.dic}: ${AKROS_SUPPLIER.dic}`,
+    `${copy.email}: ${AKROS_SUPPLIER.email}`,
+    `${copy.phone}: ${AKROS_SUPPLIER.phone}`,
+  ].join('\n');
+
+const billingTextRows = (
+  order: AkrosOrderInput,
+  copy: OrderEmailCopy,
+  billingAddress: AkrosOrderInput['deliveryAddress'],
+): readonly string[] => [
+  ...detailLine(copy.customer, order.contact?.name),
+  ...detailLine(copy.company, billingCompanyName(order, order.contact)),
+  ...detailLine(copy.ico, order.billingCompany?.ico),
+  ...detailLine(copy.dic, order.billingCompany?.dic),
+  ...detailLine(copy.email, order.contact?.email),
+  ...detailLine(copy.phone, order.contact?.phone),
+  ...detailLine(copy.address, billingAddress === undefined ? undefined : addressLines(billingAddress).join(', ')),
+];
+
+const deliveryTextRows = (
+  order: AkrosOrderInput,
+  copy: OrderEmailCopy,
+  recipientName: string | undefined,
+  recipientPhone: string | undefined,
+): readonly string[] => [
+  ...detailLine(copy.contactPerson, recipientName),
+  ...detailLine(copy.phone, recipientPhone),
+  ...detailLine(
+    copy.address,
+    order.deliveryAddress === undefined ? undefined : addressLines(order.deliveryAddress).join(', '),
+  ),
+];
+
+const orderInfoTextRows = (
+  copy: OrderEmailCopy,
+  shippingName: string | undefined,
+  charges: ReturnType<typeof confirmationCharges>,
+): readonly string[] => {
+  const rows: string[] = [...detailLine(copy.payment, charges.paymentCost)];
+  if (shippingName !== undefined && charges.shippingCost !== undefined) {
+    rows.push(`${copy.shipping} – ${shippingName}: ${charges.shippingCost}`);
+  }
+  if (charges.advanceNote !== undefined) {
+    rows.push(charges.advanceNote);
+  }
+  return rows;
+};
+
+const itemsTextOf = (lines: readonly OrderConfirmationLine[], copy: OrderEmailCopy): string =>
+  lines
+    .map((line) =>
+      [
+        `${copy.productCode}: ${line.code}`,
+        `${copy.productName}: ${line.name}`,
+        `${copy.quantity}: ${line.quantity}`,
+        `${copy.unitPrice}: ${line.unitGross}`,
+        `${copy.lineNet}: ${line.net}`,
+        `${copy.lineGross}: ${line.gross}`,
+      ].join('\n'),
+    )
+    .join('\n\n');
+
+interface ConfirmationContext {
+  readonly billingAddress: AkrosOrderInput['deliveryAddress'];
+  readonly charges: ReturnType<typeof confirmationCharges>;
+  readonly copy: OrderEmailCopy;
+  readonly lead: string;
+  readonly lines: readonly OrderConfirmationLine[];
+  readonly options: {
+    readonly language: OrderEmailLanguage;
+    readonly storefrontName: 'AKROS' | 'ŠroubShop';
+    readonly storefrontUrl: string;
+  };
+  readonly order: AkrosOrderInput;
+  readonly recipientName: string | undefined;
+  readonly recipientPhone: string | undefined;
+  readonly shippingName: string | undefined;
+  readonly summary: ReturnType<typeof confirmationSummary>;
+}
+
+const confirmationText = (context: ConfirmationContext): string => {
+  const {
+    billingAddress,
+    charges,
+    copy,
+    lead,
+    lines,
+    options,
+    order,
+    recipientName,
+    recipientPhone,
+    shippingName,
+    summary,
+  } = context;
+  const billingText = billingTextRows(order, copy, billingAddress);
+  const deliveryText = deliveryTextRows(order, copy, recipientName, recipientPhone);
+  const orderInfoText = orderInfoTextRows(copy, shippingName, charges);
+  const note = order.note?.trim() ?? '';
+  const sections = [
+    copy.greeting,
+    lead,
+    `${copy.orderOverview} ${copy.orderNumberLabel} ${order.number}`,
+    supplierTextOf(copy),
+    ...(billingText.length === 0 ? [] : [[copy.billing, ...billingText].join('\n')]),
+    ...(deliveryText.length === 0 ? [] : [[copy.delivery, ...deliveryText].join('\n')]),
+    ...(orderInfoText.length === 0 ? [] : [[copy.orderInfo, ...orderInfoText].join('\n')]),
+    `${copy.items}\n\n${itemsTextOf(lines, copy)}`,
+    ...(note === '' ? [] : [`${copy.orderNote}\n${note}`]),
+    `${copy.summary}\n${summary.netLabel}: ${summary.netAmount}\n${copy.vat}: ${summary.vatAmount}\n${summary.grossLabel}: ${summary.grossAmount}`,
+    `${copy.regards}\n${copy.team(options.storefrontName)}`,
+    `${copy.demoNote}\n${copy.shop(options.storefrontName)}: ${options.storefrontUrl}`,
+  ];
+  return sections.join('\n\n');
+};
+
+const supplierHtmlOf = (copy: OrderEmailCopy): string =>
+  `<div style="margin:0 0 6px;font-size:14px;font-weight:bold;color:#18181b">${escapeHtml(AKROS_SUPPLIER.name)}</div>${detailRows(
+    [
+      [copy.address, escapeHtml(AKROS_SUPPLIER.address)],
+      [copy.ico, escapeHtml(AKROS_SUPPLIER.ico)],
+      [copy.dic, escapeHtml(AKROS_SUPPLIER.dic)],
+      [copy.email, mailLink(AKROS_SUPPLIER.email)],
+      [copy.phone, phoneLink(AKROS_SUPPLIER.phone)],
+    ],
+  )}`;
+
+const billingHtmlOf = (
+  order: AkrosOrderInput,
+  copy: OrderEmailCopy,
+  billingAddress: AkrosOrderInput['deliveryAddress'],
+): string =>
+  detailRows([
+    [copy.customer, escapedValue(order.contact?.name)],
+    [copy.company, escapedValue(billingCompanyName(order, order.contact))],
+    [copy.ico, escapedValue(order.billingCompany?.ico)],
+    [copy.dic, escapedValue(order.billingCompany?.dic)],
+    [copy.email, optionalLink(order.contact?.email, mailLink)],
+    [copy.phone, optionalLink(order.contact?.phone, phoneLink)],
+    [copy.address, optionalAddressHtml(billingAddress)],
+  ]);
+
+const deliveryHtmlOf = (
+  order: AkrosOrderInput,
+  copy: OrderEmailCopy,
+  recipientName: string | undefined,
+  recipientPhone: string | undefined,
+): string =>
+  detailRows([
+    [copy.contactPerson, escapedValue(recipientName)],
+    [copy.phone, optionalLink(recipientPhone, phoneLink)],
+    [copy.address, optionalAddressHtml(order.deliveryAddress)],
+  ]);
+
+const orderInfoHtmlOf = (
+  copy: OrderEmailCopy,
+  shippingName: string | undefined,
+  charges: ReturnType<typeof confirmationCharges>,
+): string => {
+  const shippingValue =
+    shippingName === undefined || charges.shippingCost === undefined
+      ? ''
+      : `${escapeHtml(shippingName)}: ${escapeHtml(charges.shippingCost)}`;
+  const rows = detailRows([
+    [copy.payment, escapedValue(charges.paymentCost)],
+    [copy.shipping, shippingValue],
+  ]);
+  return charges.advanceNote === undefined
+    ? rows
+    : `${rows}<p style="margin:10px 0 0;font-size:12px;line-height:1.5;color:#52525b">${escapeHtml(charges.advanceNote)}</p>`;
+};
+
+const itemsHtmlOf = (lines: readonly OrderConfirmationLine[], copy: OrderEmailCopy): string =>
+  lines
+    .map((line) =>
+      detailRows([
+        [copy.productName, `<strong>${escapeHtml(line.name)}</strong>`],
+        [copy.productCode, escapeHtml(line.code)],
+        [copy.quantity, escapeHtml(line.quantity)],
+        [copy.unitPrice, escapeHtml(line.unitGross)],
+        [copy.lineNet, escapeHtml(line.net)],
+        [copy.lineGross, escapeHtml(line.gross)],
+      ]),
+    )
+    .join('<hr style="border:0;border-top:1px solid #e4e4e7;margin:12px 0">');
+
+const summaryHtmlOf = (copy: OrderEmailCopy, summary: ReturnType<typeof confirmationSummary>): string =>
+  `<div style="margin:0 0 16px;border:1px solid #e4e4e7;border-radius:6px;background:#fafafa;padding:14px 16px"><div style="margin:0 0 8px;font-size:13px;font-weight:bold;color:#18181b">${escapeHtml(copy.summary)}</div><div style="font-size:13px;line-height:1.7;color:#18181b"><div>${escapeHtml(summary.netLabel)}: ${escapeHtml(summary.netAmount)}</div><div>${escapeHtml(copy.vat)}: ${escapeHtml(summary.vatAmount)}</div><div style="margin-top:8px;padding-top:8px;border-top:1px solid #e4e4e7;font-size:15px;font-weight:bold">${escapeHtml(summary.grossLabel)}: <strong>${escapeHtml(summary.grossAmount)}</strong></div></div></div>`;
+
+const noteHtmlOf = (note: string, copy: OrderEmailCopy): string =>
+  note === ''
+    ? ''
+    : `<div style="margin:0 0 16px;border:1px solid #e4e4e7;border-radius:6px;overflow:hidden"><div style="padding:9px 14px;background:#f4f4f5;border-bottom:1px solid #e4e4e7;font-size:13px;font-weight:bold;color:#18181b">${escapeHtml(copy.orderNote)}</div><div style="padding:12px 14px;font-size:13px;line-height:1.5;color:#18181b;word-break:break-word">${escapeHtml(note).replaceAll('\n', '<br>')}</div></div>`;
+
+const confirmationHtml = (context: ConfirmationContext): string => {
+  const {
+    billingAddress,
+    charges,
+    copy,
+    lead,
+    lines,
+    options,
+    order,
+    recipientName,
+    recipientPhone,
+    shippingName,
+    summary,
+  } = context;
+  const { language, storefrontName, storefrontUrl } = options;
+  return emailLayout({
+    bodyHtml: [
+      emailParagraphs(`${copy.greeting}\n\n${lead}`),
+      `<h2 style="font-size:18px">${escapeHtml(copy.orderOverview)} ${escapeHtml(copy.orderNumberLabel)} ${escapeHtml(order.number)}</h2>`,
+      detailSection(copy.supplier, supplierHtmlOf(copy)),
+      detailSection(copy.billing, billingHtmlOf(order, copy, billingAddress)),
+      detailSection(copy.delivery, deliveryHtmlOf(order, copy, recipientName, recipientPhone)),
+      detailSection(copy.orderInfo, orderInfoHtmlOf(copy, shippingName, charges)),
+      detailSection(copy.items, itemsHtmlOf(lines, copy)),
+      summaryHtmlOf(copy, summary),
+      noteHtmlOf(order.note?.trim() ?? '', copy),
+      emailParagraphs(`${copy.regards}\n${copy.team(storefrontName)}`),
+    ].join(''),
+    footerHtml: orderFooter(copy, storefrontName, storefrontUrl),
+    heading: copy.received,
+    language,
+    preheader: lead,
+    theme: storefrontName,
+  });
+};
+
+const renderAkrosOrderConfirmation = (
+  order: AkrosOrderInput,
+  options: ConfirmationContext['options'],
+  copy: OrderEmailCopy,
+  subject: string,
+  lead: string,
+  money: ReturnType<typeof formatOrderMoney>,
+): RenderedEmail => {
+  const shippingName =
+    order.shipping === undefined
+      ? undefined
+      : shippingMethodName(order.shipping, options.language, options.storefrontName);
+  const charges = confirmationCharges(order, copy, shippingName, money);
+  const lines = confirmationLines(order, copy, money);
+  const context: ConfirmationContext = {
+    billingAddress: order.billingAddress ?? order.deliveryAddress,
+    charges,
+    copy,
+    lead,
+    lines,
+    options,
+    order,
+    recipientName: recipientNameOf(order),
+    recipientPhone: order.deliveryRecipient?.phone ?? order.contact?.phone,
+    shippingName,
+    summary: confirmationSummary(order, copy, charges, money),
+  };
+  return { html: confirmationHtml(context), subject, text: confirmationText(context) };
+};
 
 /** One storefront order e-mail to the shopper, wholly in `language` (the order's Market language). */
 export const akrosOrderEmail = (
@@ -196,6 +681,16 @@ export const akrosOrderEmail = (
   );
   const { numberLocale } = copy;
   const money = formatOrderMoney(order, numberLocale);
+  if (brand === 'AKROS' && event === 'ORDER_CREATED') {
+    return renderAkrosOrderConfirmation(
+      order,
+      { language: options.language, storefrontName: brand, storefrontUrl: options.storefrontUrl },
+      copy,
+      subject,
+      lead,
+      money,
+    );
+  }
   const lineGrosses = lineGrossesMinor(order);
   const lines = order.lines.map((line, index) => {
     const hasVariant = line.variantName !== undefined && line.variantName !== '';

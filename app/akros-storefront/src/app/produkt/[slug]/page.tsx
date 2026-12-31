@@ -14,11 +14,15 @@ import { ContentLink } from "@/components/content-link";
 import { ProductDetailActions } from "@/components/product-detail-actions";
 import { ProductDocuments } from "@/components/product-documents";
 import { OfferSlot, ProductOffers } from "@/components/product-offers";
+import { ProductGallery } from "@/components/product-gallery";
 import { ProductGrid } from "@/components/product-grid";
 import { ProductVariantDetail } from "@/components/product-variant-detail";
 import { StockLocations } from "@/components/stock-locations";
 import { StorefrontBreadcrumbs } from "@/components/storefront-breadcrumbs";
 import { StorefrontShell } from "@/components/storefront-shell";
+import { StructuredData } from "@/components/structured-data";
+import { akrosProductDescription } from "@/lib/akros-product-description";
+import { isImagePlaceholder, needsMediaSession } from "@/ontos/media-path";
 import { CategoryBranch } from "@/ontos/category-branch";
 import { ProductPurchaseForm } from "@/features/cart/product-purchase-form";
 import { ProductVariantsProvider } from "@/features/cart/product-variants-context";
@@ -74,6 +78,22 @@ const getProductDetail = cache(async (slug: string) => {
   return { page, product: createCatalog(page, { categories: [] }).getProductBySlug(slug) };
 });
 
+type Dictionary = Awaited<ReturnType<typeof getDictionary>>;
+const retailDescription = (product: CatalogProduct, cs: Dictionary) => {
+  const [summary] = akrosProductDescription(product);
+  return (
+    product.seoDescription ??
+    [product.name, summary ?? cs.productPage.printSku(product.sku)].join(". ")
+  );
+};
+const descriptionForPage = (
+  product: CatalogProduct,
+  channel: { brand: string; business: boolean },
+) =>
+  channel.brand === "akros" && !channel.business
+    ? akrosProductDescription(product)
+    : getProductDescriptionParagraphs(product.detail.descriptionParagraphs);
+
 export const generateMetadata = async ({ params }: ProductPageProps): Promise<Metadata> => {
   const { slug } = await params;
   const [product, cs] = await Promise.all([
@@ -87,10 +107,12 @@ export const generateMetadata = async ({ params }: ProductPageProps): Promise<Me
   const absolute = await absolutePageUrl();
   const title =
     product.seoTitle !== undefined && product.seoTitle !== "" ? product.seoTitle : product.name;
-  const description =
-    [product.seoDescription, product.detail.descriptionParagraphs[0]].find(
-      (text) => text !== undefined && text !== "",
-    ) ?? product.description;
+  const retail = getBrand().id === "akros" && (await requestChannel()) === "B2C";
+  const description = retail
+    ? retailDescription(product, cs)
+    : ([product.seoDescription, product.detail.descriptionParagraphs[0]].find(
+        (text) => text !== undefined && text !== "",
+      ) ?? product.description);
   const canonical = absolute(await marketHref(productUrlPath(product.slug)));
   const alternates = await localizedAlternates(productUrlPath, product.alternateSlugs);
   return {
@@ -117,7 +139,6 @@ export const generateMetadata = async ({ params }: ProductPageProps): Promise<Me
   };
 };
 
-type Dictionary = Awaited<ReturnType<typeof getDictionary>>;
 type Money = Awaited<ReturnType<typeof getMoney>>;
 type PurchaseItem = CatalogProduct | CatalogProduct["detail"]["variants"][number];
 const getPriceUnavailableReason = (item: PurchaseItem, cs: Dictionary, money: Money) => {
@@ -336,9 +357,7 @@ const loadProductPage = async ({ params, searchParams }: ProductPageProps, offer
           ? Promise.resolve(pricing.recommendations)
           : getRecommendations({ source: product }),
       ]);
-  const productDescriptionParagraphs = getProductDescriptionParagraphs(
-    product.detail.descriptionParagraphs,
-  );
+  const productDescriptionParagraphs = descriptionForPage(product, channel);
   const productPath = await marketHref(`/produkt/${product.slug}`);
   const build = (item: CatalogProduct) => {
     const state = item === product ? purchase : getPurchaseState(item, cs, money, channel);
@@ -419,54 +438,6 @@ const getVariantStockLabel = (data: ProductPageData) => {
   }
   return cs.product.variantsOutOfStock;
 };
-const ProductGallery = ({ data }: { data: ProductPageData }) => {
-  const { cs, product } = data;
-  return (
-    <div className="sf-product-detail__gallery">
-      <Image
-        alt={product.imageAlt}
-        className="sf-product-detail__image sf-product-detail__image--primary"
-        height={824}
-        priority
-        sizes="(max-width: 760px) 100vw, 50vw"
-        src={product.imageSrc}
-        width={1000}
-      />
-      {(product.additionalImageSrcs?.length ?? 0) > 0 ? (
-        <div className="sf-product-detail__thumbnails">
-          {product.additionalImageSrcs?.map((src, index) => (
-            <Image
-              alt={`${product.name} – ${cs.product.imageNumber(index + 2)}`}
-              className="sf-product-detail__image sf-product-detail__image--thumbnail"
-              height={244}
-              key={src}
-              loading="lazy"
-              sizes="148px"
-              src={src}
-              width={296}
-            />
-          ))}
-        </div>
-      ) : (
-        product.secondaryImageSrc !== undefined &&
-        product.secondaryImageSrc !== "" && (
-          <div className="sf-product-detail__thumbnails">
-            <Image
-              alt={cs.product.technicalDrawing(product.name)}
-              className="sf-product-detail__image sf-product-detail__image--thumbnail"
-              height={244}
-              loading="lazy"
-              sizes="148px"
-              src={product.secondaryImageSrc}
-              width={296}
-            />
-          </div>
-        )
-      )}
-    </div>
-  );
-};
-
 const ProductHeading = ({ data }: { data: ProductPageData }) => {
   const { cs, hasMultipleVariants, product, singleVariant } = data;
   return (
@@ -803,14 +774,19 @@ const ProductSummary = ({ data, pending }: { data: ProductPageData; pending: boo
 
 const ProductDescription = ({ data }: { data: ProductPageData }) => {
   const { cs, detail, product, productDescriptionParagraphs } = data;
+  if (
+    productDescriptionParagraphs.length === 0 &&
+    !detail.parameters.length &&
+    (product.documents?.length ?? 0) === 0
+  ) {
+    return null;
+  }
   return (
     <section aria-labelledby="description-title" className="sf-product-detail__surface">
       <h2 id="description-title">{cs.product.details}</h2>
-      {productDescriptionParagraphs.length > 0 ? (
-        productDescriptionParagraphs.map((paragraph) => <p key={paragraph}>{paragraph}</p>)
-      ) : (
-        <p>{cs.productPage.descriptionUnavailable}</p>
-      )}
+      {productDescriptionParagraphs.map((paragraph) => (
+        <p key={paragraph}>{paragraph}</p>
+      ))}
       {detail.parameters.length > 0 && (
         <ul className="sf-product-parameters">
           {detail.parameters.map((parameter) => (
@@ -917,13 +893,14 @@ const ProductPrintSheet = ({ data }: { data: ProductPageData }) => {
   return (
     <section aria-hidden="true" className="sf-print-sheet">
       <p>{cs.productPage.printHeading(brand.name)}</p>
-      <h1>{product.name}</h1>
+      <h2>{product.name}</h2>
       <Image
         alt={product.imageAlt}
         height={824}
         loading="eager"
         sizes="(max-width: 760px) 100vw, 50vw"
         src={product.imageSrc}
+        unoptimized={needsMediaSession(product.imageSrc, data.channel.business)}
         width={1000}
       />
       <p>{cs.productPage.printSku(purchaseItem.sku)}</p>
@@ -973,6 +950,39 @@ const Variants = ({ data: priced }: { data: ProductPageData }) => (
   </>
 );
 
+const productSchema = async (
+  data: ProductPageData,
+  breadcrumbs: { href?: string; label: string }[],
+) => {
+  const { cs, product, productPath } = data;
+  const absolute = await absolutePageUrl();
+  const url = absolute(productPath);
+  const itemListElement = await Promise.all(
+    breadcrumbs.map(async ({ href, label }, index) => ({
+      "@type": "ListItem",
+      item: href === undefined ? url : absolute(await marketHref(href)),
+      name: label,
+      position: index + 1,
+    })),
+  );
+  // The card's in-stock minimum is not a price for every variant. Do not publish it as one.
+  return {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "Product",
+        brand: product.brand === undefined ? undefined : { "@type": "Brand", name: product.brand },
+        description: retailDescription(product, cs),
+        image: isImagePlaceholder(product.imageSrc) ? undefined : absolute(product.imageSrc),
+        name: product.name,
+        sku: product.sku,
+        url,
+      },
+      { "@type": "BreadcrumbList", itemListElement },
+    ],
+  };
+};
+
 const ProductPage = async (props: ProductPageProps) => {
   const { data, pending } = await loadProductPage(props);
   // Bind only public selection inputs. The action re-reads the live request's own session and market.
@@ -1004,19 +1014,17 @@ const ProductPage = async (props: ProductPageProps) => {
   };
   const { category, categoryTrail, cs, hasMultipleVariants, invalidSingleSelection, product } =
     data;
+  const breadcrumbs = [
+    { href: "/", label: cs.header.home },
+    ...categoryTrail.map((item) => ({ href: `/kategorie/${item.slug}`, label: item.name })),
+    { label: product.name },
+  ];
+  const retail = data.brand.id === "akros" && !data.channel.business;
   const page = (
     <StorefrontShell activeCategorySlug={category?.slug}>
-      <StorefrontBreadcrumbs
-        className="sf-product-detail-breadcrumb"
-        items={[
-          { href: "/", label: cs.header.home },
-          ...categoryTrail.map((item) => ({
-            href: `/kategorie/${item.slug}`,
-            label: item.name,
-          })),
-          { label: product.name },
-        ]}
-      />
+      {retail && <meta content="product" property="og:type" />}
+      {retail && !pending && <StructuredData data={await productSchema(data, breadcrumbs)} />}
+      <StorefrontBreadcrumbs className="sf-product-detail-breadcrumb" items={breadcrumbs} />
 
       <article className="sf-product-detail">
         {invalidSingleSelection && (
@@ -1028,7 +1036,15 @@ const ProductPage = async (props: ProductPageProps) => {
           </div>
         )}
         <section aria-labelledby="product-title" className="sf-product-detail__overview">
-          <ProductGallery data={data} />
+          <ProductGallery
+            additionalImageSrcs={product.additionalImageSrcs}
+            business={data.channel.business}
+            imageAlt={product.imageAlt}
+            imageSrc={product.imageSrc}
+            key={product.id}
+            name={product.name}
+            secondaryImageSrc={product.secondaryImageSrc}
+          />
 
           <ProductSummary data={data} pending={pending} />
         </section>

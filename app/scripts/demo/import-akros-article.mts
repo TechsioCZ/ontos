@@ -198,12 +198,12 @@ export const convertArticle = Effect.fn('AKROS.convertArticle')(function* conver
   let summary = '';
   let author = false;
   const bio: string[] = [];
-  let irregular = false;
+  let conversionIssue: string | undefined;
   const table = (n: Node) => {
     const rows = find(n, 'tr').map((row) => children(row).filter((c) => ['td', 'th'].includes(tag(c))));
     const [first] = rows;
     if (first === undefined || first.length === 0 || rows.some((row) => row.length !== first.length)) {
-      irregular = true;
+      conversionIssue = 'irregular table';
       return;
     }
     const columns = first.map((_, i) => ({ key: `c${i}` }));
@@ -268,9 +268,26 @@ export const convertArticle = Effect.fn('AKROS.convertArticle')(function* conver
     return true;
   };
   const list = (n: Node, name: string) => {
-    const items = find(n, 'li')
-      .map(spans)
-      .filter((s) => spanText(s).trim());
+    const runs = find(n, 'li').map(spans);
+    // Procedures always start at 1. The terms and GDPR resume numbering across separate lists.
+    const start = attr(n, 'start');
+    const lettered = /list-style-type:\s*lower-alpha\b/iu.test(attr(n, 'style') ?? '');
+    if (pages && name === 'ol' && (start !== undefined || lettered)) {
+      const first = Number(start ?? '1');
+      for (const [index, run] of runs.entries()) {
+        if (spanText(run).trim()) {
+          const ordinal = first + index;
+          const marker = lettered ? 'abcdefghijklmnopqrstuvwxyz'[ordinal - 1] : String(ordinal);
+          if (!Number.isSafeInteger(ordinal) || marker === undefined) {
+            conversionIssue = 'unsupported list numbering';
+            return;
+          }
+          add({ spans: [{ text: `${marker}. `, type: 'text' }, ...run], type: 'paragraph' });
+        }
+      }
+      return;
+    }
+    const items = runs.filter((s) => spanText(s).trim());
     if (items.length) {
       add(
         name === 'ul' ? { items, type: 'bulletList' } : { steps: items.map((s) => ({ spans: s })), type: 'procedure' },
@@ -332,8 +349,8 @@ export const convertArticle = Effect.fn('AKROS.convertArticle')(function* conver
   };
   addPageIntro();
   visit(article);
-  if (irregular) {
-    return yield* new DemoSeedError({ reason: `${slug}: irregular table` });
+  if (conversionIssue !== undefined) {
+    return yield* new DemoSeedError({ reason: `${slug}: ${conversionIssue}` });
   }
   const descriptionText = (raw: string | undefined) =>
     pages && raw !== undefined && raw.startsWith('<p>') ? label(parseFragment(raw)) : raw;

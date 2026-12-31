@@ -500,10 +500,15 @@ it("renders governed images in the list, detail, social preview and body", async
   const params = Promise.resolve({ slug: "venkovni-srouby" });
   const list = await runtime.renderPage(<Blog searchParams={Promise.resolve({})} />);
   const detail = await runtime.renderPage(<Page params={params} />);
-  expect(list.screen.getByRole("img", { name: "Kryt" }).getAttribute("src")).toBe(coverImage.path);
-  expect(detail.screen.getByRole("img", { name: "Kryt" }).getAttribute("src")).toBe(
-    coverImage.path,
-  );
+  const card = list.screen.getByRole("img", { name: "Kryt" });
+  const intro = detail.screen.getByRole("img", { name: "Kryt" });
+  for (const image of [card, intro]) {
+    expect(image.getAttribute("srcset")).toContain(
+      `/_next/image?url=${encodeURIComponent(coverImage.path)}`,
+    );
+  }
+  expect(card.getAttribute("sizes")).toBe("100px");
+  expect(intro.getAttribute("sizes")).toContain("250px");
   const metadata = await runtime.request.run(async () => await generateMetadata({ params }));
   expect(metadata.openGraph?.images).toMatchObject([{ url: `https://shop.test${ogImage.path}` }]);
   const article = await renderBlocks({
@@ -515,8 +520,28 @@ it("renders governed images in the list, detail, social preview and body", async
   expect(
     article
       .querySelector('figure img[width="400"][height="200"][loading="lazy"]')
-      ?.getAttribute("src"),
-  ).toBe(coverImage.path);
+      ?.getAttribute("srcset"),
+  ).toContain(`/_next/image?url=${encodeURIComponent(coverImage.path)}`);
+});
+
+it("keeps company page images available without going through the gated optimizer", async () => {
+  rstest.stubEnv("AKROS_B2B_HOSTS", "shop.test");
+  rstest.stubEnv("AKROS_B2B_CLIENT_ID", "company-test-client");
+  rstest.stubEnv("AKROS_B2B_CLIENT_SECRET", "company-test-secret");
+  const coverImage = {
+    alt: "Pobočka",
+    height: 200,
+    path: "/obrazky/clanky/page-o-nas/cs/a/b/c/full",
+    width: 400,
+  };
+  published = [
+    publishedArticle({ coverImage, kind: "PAGE", title: "O nás", useKey: "page-o-nas" }),
+  ];
+  const { default: Page } = await import("@/app/[slug]/page");
+  const { screen } = await runtime.renderPage(<Page {...props("o-nas")} />);
+  const photo = screen.getByRole("img", { name: "Pobočka" });
+  expect(photo.getAttribute("src")).toBe(coverImage.path);
+  expect(photo.hasAttribute("srcset")).toBe(false);
 });
 
 it("renders a caption without treating an asset identity as a file grant", async () => {

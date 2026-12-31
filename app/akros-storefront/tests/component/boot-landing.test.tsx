@@ -1,10 +1,12 @@
+import { Window } from "happy-dom";
 import { Suspense } from "react";
 import { prerender } from "react-dom/static.node";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { adaptForAppRouterInstance } from "next/dist/shared/lib/router/adapters";
 import { expect, it, rstest } from "@rstest/core";
-import HomePage from "@/app/(home)/page";
+import HomePage, { generateMetadata } from "@/app/(home)/page";
 import { GET } from "@/app/api/ontos/ready/route";
+import { getBrand } from "@/brand";
 import { CartProvider } from "@/features/cart/cart-provider";
 import { register } from "@/instrumentation";
 import { activeMarketCatalog, catalogMarket } from "../support/active-market-catalog";
@@ -14,11 +16,14 @@ import { ownerDouble, stubStorefrontClient } from "../support/owner-relay";
 import { StorefrontProviders } from "../support/storefront";
 import { suggestionRow } from "../support/suggestion-fixture";
 
-/** The real landing as Next streams it: behind `(home)/loading.tsx`, with status 200 also when its products fail. */
-const landing = async (origin: string) => {
-  const context = nextRequest(`${origin}/cs`, {
+const homeRequest = (origin: string) =>
+  nextRequest(`${origin}/cs`, {
     headers: { host: new URL(origin).host, "x-akros-market-locale": "cs" },
   });
+
+/** The real landing as Next streams it: behind `(home)/loading.tsx`, with status 200 also when its products fail. */
+const landing = async (origin: string) => {
+  const context = homeRequest(origin);
   try {
     return await context.run(async () => {
       const { default: singletonRouter } = await import("next/router");
@@ -40,15 +45,12 @@ const landing = async (origin: string) => {
   }
 };
 
-it("does not take traffic while Merchandise fails behind a landing that answers 200, and does once it answers", async () => {
-  let failing = true;
-  const statuses: number[] = [];
-  const asked: number[] = [];
-  const owners = ownerDouble((owner) => {
+const landingOwners = (failing: () => boolean, catalog = activeMarketCatalog) =>
+  ownerDouble((owner) => {
     if (owner.owner === "commerce-market-catalog") {
-      return Response.json(activeMarketCatalog);
+      return Response.json(catalog);
     }
-    return failing
+    return failing()
       ? Response.json({ code: "unavailable" }, { status: 500 })
       : Response.json({
           categories: [],
@@ -60,6 +62,120 @@ it("does not take traffic while Merchandise fails behind a landing that answers 
           total: 1,
         });
   });
+
+it("exposes only the initial AKROS banner to assistive technology before hydration", async () => {
+  const network = await serveHttp(landingOwners(() => false));
+  rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
+  rstest.stubEnv("STOREFRONT_BRAND", "akros");
+  stubStorefrontClient();
+  const browser = new Window();
+  try {
+    const html = await landing("https://retail.test");
+    const page = new browser.DOMParser().parseFromString(html, "text/html");
+    const slides = page.querySelectorAll('[data-sf-home-carousel] [data-part="item"]');
+    const banners = getBrand().carousel;
+    expect(slides).toHaveLength(banners.length);
+    const first = slides[0].querySelector("img");
+    expect(first?.getAttribute("alt")).toBe(banners[0].alt.cs);
+    expect(first?.closest('[aria-hidden="true"], [inert], [hidden]')).toBeNull();
+    for (const slide of [...slides].slice(1)) {
+      expect(slide.getAttribute("aria-hidden")).toBe("true");
+      expect(slide.hasAttribute("inert")).toBe(true);
+    }
+  } finally {
+    await browser.happyDOM.close();
+    await network.idle();
+    await network.close();
+    rstest.unstubAllEnvs();
+  }
+});
+
+it.each([
+  { brand: "akros", host: "retail.test", retail: true },
+  { brand: "akros", host: "business.test", retail: false },
+  { brand: "sroubshop", host: "other.test", retail: false },
+])("publishes AKROS social cards and linked identities only on retail: $host", async (site) => {
+  const catalog = {
+    ...activeMarketCatalog,
+    associations: activeMarketCatalog.associations.flatMap((entry) => [
+      entry,
+      {
+        ...entry,
+        channel: "B2B",
+        storefrontRef: { ...entry.storefrontRef, appId: "akros-b2b" },
+      },
+    ]),
+  };
+  const network = await serveHttp(landingOwners(() => false, catalog));
+  rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
+  rstest.stubEnv("STOREFRONT_BRAND", site.brand);
+  rstest.stubEnv("AKROS_B2B_HOSTS", "business.test");
+  rstest.stubEnv("AKROS_B2B_CLIENT_ID", "company-test-client");
+  rstest.stubEnv("AKROS_B2B_CLIENT_SECRET", "company-test-secret");
+  stubStorefrontClient();
+  const origin = `https://${site.host}`;
+  const context = homeRequest(origin);
+  const browser = new Window();
+  try {
+    const metadata = await context.run(generateMetadata);
+    const page = new browser.DOMParser().parseFromString(await landing(origin), "text/html");
+    expect(page.querySelector("#featured-title")).not.toBeNull();
+    const scripts = page.querySelectorAll('script[type="application/ld+json"]');
+    if (!site.retail) {
+      expect(metadata).toEqual({});
+      expect(scripts).toHaveLength(0);
+      return;
+    }
+    const brand = getBrand();
+    const url = `${origin}/cs`;
+    const preview = {
+      description: brand.metadata.description.cs,
+      images: [{ alt: expect.any(String), url: `${origin}/akros/home/carousel/67500399600e5.jpg` }],
+      title: brand.metadata.defaultTitle.cs,
+    };
+    expect(metadata).toMatchObject({
+      openGraph: { ...preview, siteName: "AKROS", type: "website", url },
+      twitter: { ...preview, card: "summary_large_image" },
+    });
+    expect(scripts).toHaveLength(1);
+    const publisher = { "@id": `${url}#organization` };
+    expect(JSON.parse(scripts[0].textContent)).toMatchObject({
+      "@context": "https://schema.org",
+      "@graph": expect.arrayContaining([
+        expect.objectContaining({
+          "@type": "WebSite",
+          inLanguage: "cs",
+          name: "AKROS",
+          publisher,
+          url,
+        }),
+        expect.objectContaining({
+          ...publisher,
+          "@type": "Organization",
+          email: "akros@akros.cz",
+          identifier: "00536792",
+          legalName: brand.legalName,
+          logo: `${origin}/akros/logo-akros.svg`,
+          telephone: "+420737591849",
+          url,
+          vatID: "CZ00536792",
+        }),
+      ]),
+    });
+  } finally {
+    await context.close();
+    await browser.happyDOM.close();
+    await network.idle();
+    await network.close();
+    rstest.unstubAllEnvs();
+  }
+});
+
+it("does not take traffic while Merchandise fails behind a landing that answers 200, and does once it answers", async () => {
+  let failing = true;
+  const statuses: number[] = [];
+  const asked: number[] = [];
+  const owners = landingOwners(() => failing);
   const network = await serveHttp(async (request) => {
     const url = new URL(request.url);
     if (url.pathname === "/cs") {

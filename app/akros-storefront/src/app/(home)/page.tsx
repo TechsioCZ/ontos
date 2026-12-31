@@ -1,18 +1,86 @@
+import type { Metadata } from "next";
 import { CustomerPriceSection } from "@/components/customer-price-section";
 import { Schema } from "effect";
 import { FeaturedProductGrid } from "@/components/featured-product-grid";
 import { HomeCarousel } from "@/components/home-carousel";
 import { RefusedSession } from "@/components/refused-session";
 import { StorefrontShell } from "@/components/storefront-shell";
+import { StructuredData } from "@/components/structured-data";
 import { getBrand } from "@/brand";
+import type { Brand } from "@/brand";
 import { contentLocale } from "@/content/locale";
-import { getDictionary } from "@/ontos/active-market";
+import { getDictionary, marketHref } from "@/ontos/active-market";
 import { createCatalog } from "@/ontos/catalog-model";
 import { readFeaturedSelection } from "@/ontos/catalog-server";
+import { requestChannel } from "@/ontos/channel";
 import { withCustomerPrices } from "@/ontos/customer-prices";
+import { absolutePageUrl } from "@/ontos/localized-pages";
 import { renderOperation } from "@/ontos/render-operation";
 
 const isText = Schema.is(Schema.String);
+
+const retailHome = async (brand: Brand) => {
+  if (brand.id !== "akros" || (await requestChannel()) !== "B2C") {
+    return null;
+  }
+  const [absolute, path] = await Promise.all([absolutePageUrl(), marketHref("/")]);
+  return { absolute, url: absolute(path) };
+};
+
+export const generateMetadata = async (): Promise<Metadata> => {
+  const brand = getBrand();
+  const home = await retailHome(brand);
+  if (!home) {
+    return {};
+  }
+  const { absolute, url } = home;
+  const banner = brand.carousel.find((slide) => slide.id === "assortment");
+  const preview = {
+    description: brand.metadata.description.cs,
+    images: banner ? [{ alt: banner.alt.cs, url: absolute(banner.src) }] : [],
+    title: brand.metadata.defaultTitle.cs,
+  };
+  return {
+    openGraph: { ...preview, locale: "cs_CZ", siteName: brand.name, type: "website", url },
+    twitter: { ...preview, card: "summary_large_image" },
+  };
+};
+
+const homeStructuredData = async (brand: Brand) => {
+  const home = await retailHome(brand);
+  if (!home) {
+    return null;
+  }
+  const { absolute, url } = home;
+  const publisher = { "@id": `${url}#organization` };
+  return {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@id": `${url}#website`,
+        "@type": "WebSite",
+        description: brand.metadata.description.cs,
+        inLanguage: "cs",
+        name: brand.name,
+        publisher,
+        url,
+      },
+      {
+        ...publisher,
+        "@type": "Organization",
+        address: brand.registration?.office,
+        email: brand.contact.email,
+        identifier: brand.registration?.companyId,
+        legalName: brand.legalName,
+        logo: brand.logo ? absolute(brand.logo.header) : undefined,
+        name: brand.name,
+        telephone: brand.contact.phone?.href.replace(/^tel:/u, ""),
+        url,
+        vatID: brand.registration?.vatId,
+      },
+    ],
+  };
+};
 
 const Featured = async () => {
   // Only the shown cards ask for the customer's prices; the cards need no navigation tree.
@@ -29,12 +97,17 @@ const Featured = async () => {
   );
 };
 const HomePage = async () => {
-  const [cs, locale] = await Promise.all([getDictionary(), contentLocale()]);
   const brand = getBrand();
+  const [cs, locale, data] = await Promise.all([
+    getDictionary(),
+    contentLocale(),
+    homeStructuredData(brand),
+  ]);
   const copy = brand.copy[locale];
   const slides = brand.carousel.map(({ alt, ...slide }) => ({ ...slide, alt: alt[locale] }));
   return (
     <StorefrontShell>
+      {data && <StructuredData data={data} />}
       <HomeCarousel slides={slides} title={copy.companyTitle} />
 
       <section aria-labelledby="featured-title" className="grid gap-4">

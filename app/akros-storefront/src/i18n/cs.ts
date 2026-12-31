@@ -1753,6 +1753,8 @@ export const cs = {
     imageUnavailable: "Obrázek není k dispozici.",
     loadFailed: "Varianty se nepodařilo načíst. Zkuste to znovu.",
     loading: "Načítám varianty…",
+    matchCount: (matching: number, total: number) =>
+      `Odpovídající varianty: ${formatCount(matching)} z ${formatCount(total)}`,
     noSearchMatch: "Žádná varianta neodpovídá hledání.",
     notInCatalog: "Požadovaná varianta již není v katalogu tohoto produktu.",
     outsideFilter: (hidden: number) => `, z toho ${formatCount(hidden)} mimo filtr`,
@@ -1770,8 +1772,6 @@ export const cs = {
     selection: "Výběr",
     selectVariant: (sku: string) => `Vybrat variantu ${sku}`,
     sharedDescription: "Společný popis produktu",
-    shown: (visible: number, total: number) =>
-      `Zobrazeno ${formatCount(visible)} z ${formatCount(total)} variant`,
     submitFailed: "Akci se nepodařilo dokončit. Zkuste to znovu.",
     variant: "Varianta",
     variantDescription: "Popis varianty",

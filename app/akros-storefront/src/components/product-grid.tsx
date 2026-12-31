@@ -1,12 +1,14 @@
 "use client";
 
 import Image from "next/image";
+import { needsMediaSession } from "@/ontos/media-path";
 import StoreLink from "@/components/store-link";
 import { Badge } from "@techsio/ui-kit/atoms/badge";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import { ProductCard } from "@techsio/ui-kit/molecules/product-card";
 
 import { AddToCartButton } from "@/features/cart/add-to-cart-button";
+import { salesUnitLabel } from "@/features/cart/cart-state";
 import { FavoriteButton } from "@/features/favorites/favorite-button";
 import { useDictionary, useMarket, useMoney } from "@/ontos/market-context";
 import { formatPrice } from "@/lib/format";
@@ -130,13 +132,21 @@ const ProductPriceContent = ({
     channel?.brand === "akros"
       ? displayedAmounts(product.priceMinor, product.priceExcludingVatMinor, channel, cs, money)
       : undefined;
+  const unit = amounts && product.stock.kind === "quantity" ? product.stock.unit.trim() : "";
+  const perUnit = unit === "" ? "" : ` /\u00A0${salesUnitLabel(unit)}`;
   const currentPrice = amounts ? (
     <span className="grid gap-1">
       <span>
         {product.priceIsFrom && `${cs.product.from} `}
         {amounts.primary}
+        {perUnit}
       </span>
-      <small className="font-normal text-fg-secondary">{amounts.secondary}</small>
+      {amounts.secondary !== null && (
+        <small className="font-normal text-fg-secondary">
+          {amounts.secondary}
+          {perUnit}
+        </small>
+      )}
     </span>
   ) : (
     price.label
@@ -149,10 +159,8 @@ const ProductPriceContent = ({
     comparisonPrice !== undefined &&
     Number.isSafeInteger(comparisonPrice) &&
     comparisonPrice > product.priceMinor;
-  const discountPercentage = hasDiscount
-    ? Math.round((1 - product.priceMinor / comparisonPrice) * 100)
-    : undefined;
   if (hasDiscount) {
+    const discountPercentage = Math.round((1 - product.priceMinor / comparisonPrice) * 100);
     return (
       <>
         <span className="sf-product-card__discount">
@@ -164,6 +172,7 @@ const ProductPriceContent = ({
             <span className="sr-only">{cs.product.originalPrice}: </span>
             {formatPrice(comparisonPrice, money)}
             {amounts && ` ${cs.product.includingVat}`}
+            {perUnit}
           </del>
         </span>
       </>
@@ -171,11 +180,9 @@ const ProductPriceContent = ({
   }
   if (price.kind === "unavailable") {
     return (
-      <span
-        className="sf-product-card__price-unavailable"
-        title={price.kind === "unavailable" ? price.reason : undefined}
-      >
+      <span className="sf-product-card__price-unavailable grid gap-1">
         {price.label}
+        <small className="font-normal text-fg-secondary">{price.reason}</small>
       </span>
     );
   }
@@ -279,14 +286,14 @@ export const ProductGrid = ({
                   className="sf-catalog-product-card__image-link"
                   href={detailHref}
                 >
-                  <ProductCard.Image
+                  <Image
                     alt={product.imageAlt}
-                    as={Image}
-                    className="sf-catalog-product-card__image"
+                    className="sf-catalog-product-card__image block h-full object-contain"
                     height={480}
                     loading={index < 4 ? "eager" : "lazy"}
                     sizes={imageSizes}
                     src={product.imageSrc}
+                    unoptimized={needsMediaSession(product.imageSrc, channel?.business)}
                     width={480}
                   />
                   <ProductTags cs={cs} product={product} />
@@ -300,7 +307,7 @@ export const ProductGrid = ({
                 />
               </div>
 
-              <ProductCard.Name className="sf-catalog-product-card__name m-0 text-center uppercase">
+              <ProductCard.Name className="sf-catalog-product-card__name m-0 text-center">
                 <StoreLink className="sf-product-card__name-link" href={detailHref}>
                   {product.name}
                 </StoreLink>

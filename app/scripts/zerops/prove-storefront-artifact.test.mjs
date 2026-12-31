@@ -14,9 +14,9 @@ const packageName = 'akros-storefront';
 /**
  * Runs the artifact proof over a storefront fixture whose server entry runs `source`.
  * @param {string} source The fixture's server entry statements.
- * @param {{ readonly observerOnly?: boolean }} [options] Whether the fixture ships only the observer.
+ * @param {{ readonly observerOnly?: boolean, readonly noCodec?: boolean }} [options] Whether the fixture ships only the observer.
  */
-const runFixture = (source, { observerOnly = false } = {}) => {
+const runFixture = (source, { noCodec = false, observerOnly = false } = {}) => {
   const directory = mkdtempSync(path.join(tmpdir(), 'ontos-artifact-proof-'));
   mkdirSync(path.join(directory, packageName));
   mkdirSync(path.join(directory, 'node_modules/@effect'), { recursive: true });
@@ -40,7 +40,15 @@ const runFixture = (source, { observerOnly = false } = {}) => {
     ${
       observerOnly
         ? ''
-        : `createServer((request, response) => { response.writeHead(200); response.end('robots'); })
+        : `createServer((request, response) => {
+          if (!${noCodec} && request.url.startsWith('/_next/image?') && request.headers.accept === 'image/webp') {
+            response.writeHead(200, { 'content-type': 'image/webp' });
+            response.end(Buffer.from('UklGRh4AAABXRUJQVlA4TBEAAAAvHwABAAfQ//73v/+BiOh/AAA=', 'base64'));
+            return;
+          }
+          response.writeHead(200);
+          response.end('robots');
+        })
       .listen(Number(process.env.PORT), process.env.HOSTNAME);
     `
     }
@@ -98,6 +106,12 @@ void test('accepts a relocated native observer with compiled artifact files, not
   const result = runFixture(observerSource());
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /PASS relocated akros-storefront/u);
+});
+
+void test('refuses an AKROS package that serves pages but cannot transform images', () => {
+  const result = runFixture(observerSource(), { noCodec: true });
+  assert.equal(result.status, 1, result.stderr);
+  assert.doesNotMatch(result.stdout, /PASS relocated/u);
 });
 
 void test('refuses a forged summary with absent measurement and controller fields', () => {
