@@ -500,7 +500,7 @@ describe('database work of the Symmy job store', () => {
   );
 });
 
-it.live('pages job keys before projecting staff status and excludes the lookahead from status work', () =>
+it.live('groups only visible jobs, excluding the offset and lookahead from staff status work', () =>
   Effect.gen(function* importPage() {
     const caller = { ...scope, legalEntityId: governanceLegalEntityId };
     const statements: string[] = [];
@@ -524,8 +524,9 @@ it.live('pages job keys before projecting staff status and excludes the lookahea
     );
     expect(statements).toHaveLength(1);
     expect(statements[0]).toMatch(
-      /case when row_number\(\) over .*?then .*read_symmy_job_staff_facts.*from \(select .*limit .*offset .*\) "import_window"/su,
+      /count\(\*\) over \(\) > .*?from \(select .*?limit .*?offset .*?\) "import_window" order by .*?limit .*?\) "import_page" left join "symmy_integration"\."job_effects" .*?group by .*?\) "import_stats"/su,
     );
+    expect(statements[0]).not.toContain('read_symmy_job_staff_facts');
     expect(statements[0]).toContain('"job_effects"."job_id" = "symmy_integration"."import_jobs"."job_id"');
   }),
 );

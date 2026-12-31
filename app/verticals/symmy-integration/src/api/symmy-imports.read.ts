@@ -16,7 +16,7 @@ const unavailable = (cause: unknown) =>
   );
 
 // A delivery acknowledgement is not an import outcome. Page by the persisted execution state and project
-// only the visible page through the same status function as staff search. No plan, partner or payload leaves SQL.
+// only the visible jobs. No plan, partner or payload leaves SQL.
 export const symmyImportsServices = (transaction: ScopedTransactionExecutor, scope: OperationalScope) =>
   Effect.succeed({
     list: Effect.fn('SymmyImports.list')(function* list({ page, route, state }: SymmyImportsRequest) {
@@ -31,7 +31,6 @@ export const symmyImportsServices = (transaction: ScopedTransactionExecutor, sco
         .select({
           admittedAt: jobs.admittedAt,
           jobId: jobs.jobId,
-          route: jobs.routeKey,
           tenantId: jobs.tenantId,
         })
         .from(jobs)
@@ -47,21 +46,67 @@ export const symmyImportsServices = (transaction: ScopedTransactionExecutor, sco
         .limit(pageSize + 1)
         .offset((page - 1) * pageSize)
         .as('import_window');
-      const order = [desc(windowRows.admittedAt), desc(windowRows.jobId)];
-      const windowOrder = sql.join(order, sql`, `);
-      const rows = yield* transaction
+      // Count only the window (at most one extra key). Drop the lookahead before touching plans or aggregating effects.
+      const pageRows = transaction
         .select({
-          admittedAt: windowRows.admittedAt,
+          hasMore: sql<boolean>`count(*) over () > ${pageSize}`.as('has_more'),
           jobId: windowRows.jobId,
-          route: windowRows.route,
-          status: sql<string | null>`case when row_number() over (order by ${windowOrder}) <= ${pageSize}
-          then (select facts->>'status' from symmy_integration.read_symmy_job_staff_facts(${windowRows.tenantId}, ${windowRows.jobId})) end`,
+          tenantId: windowRows.tenantId,
         })
         .from(windowRows)
-        .orderBy(...order);
+        .orderBy(desc(windowRows.admittedAt), desc(windowRows.jobId))
+        .limit(pageSize)
+        .as('import_page');
+      const stats = transaction
+        .select({
+          accepted: sql`count(*) filter (where ${effects.outcome}->>'status'
+            in ('accepted_change', 'accepted_no_change', 'duplicate'))`.as('accepted'),
+          blocked: sql`count(*) filter (where ${effects.state} = 'blocked')`.as('blocked'),
+          hasMore: pageRows.hasMore,
+          indeterminate: sql`count(*) filter (where ${effects.outcome} is null and (${effects.state} = 'indeterminate'
+            or (${effects.state} = 'attempting' and ${effects.leaseUntil} <= clock_timestamp())))`.as('indeterminate'),
+          jobId: pageRows.jobId,
+          planned: sql`count(*) filter (where ${effects.state} = 'planned')`.as('planned'),
+          settled: sql`count(*) filter (where ${effects.state} = 'settled')`.as('settled'),
+          tenantId: pageRows.tenantId,
+          total: sql`count(${effects.effectId})`.as('total'),
+        })
+        .from(pageRows)
+        .leftJoin(effects, and(eq(effects.tenantId, pageRows.tenantId), eq(effects.jobId, pageRows.jobId)))
+        .groupBy(pageRows.tenantId, pageRows.jobId, pageRows.hasMore)
+        .as('import_stats');
+      const rows = yield* transaction
+        .select({
+          admittedAt: jobs.admittedAt,
+          hasMore: stats.hasMore,
+          jobId: jobs.jobId,
+          route: jobs.routeKey,
+          // Same precedence as read_symmy_job_staff_facts, including plans containing only unsupported items.
+          status: sql<string>`case
+            when ${jobs.executionPlan} is null then
+              case when ${jobs.refusal} is null then 'blocked' else 'completed_none' end
+            when ${stats.settled} = ${stats.total} then case
+              when ${stats.accepted} = ${stats.total} and not jsonb_path_exists(${jobs.executionPlan},
+                '$.items[*] ? (@.unsupportedBranches.type() == "array" && @.unsupportedBranches.size() > 0)')
+                then 'completed_all'
+              when ${stats.accepted} > 0 then 'completed_partial'
+              else 'completed_none' end
+            when ${stats.indeterminate} > 0 then 'indeterminate'
+            when ${stats.blocked} > 0 then 'blocked'
+            when ${stats.planned} = ${stats.total} then 'admitted'
+            else 'running' end`,
+        })
+        .from(stats)
+        .innerJoin(jobs, and(eq(jobs.tenantId, stats.tenantId), eq(jobs.jobId, stats.jobId)))
+        .orderBy(desc(jobs.admittedAt), desc(jobs.jobId));
       return yield* Schema.decodeUnknownEffect(SymmyImportsResponseSchema)({
-        hasMore: rows.length > pageSize,
-        jobs: rows.slice(0, pageSize).map((row) => ({ ...row, admittedAt: row.admittedAt.toISOString() })),
+        hasMore: rows[0]?.hasMore ?? false,
+        jobs: rows.map(({ admittedAt, jobId, route: routeKey, status }) => ({
+          admittedAt: admittedAt.toISOString(),
+          jobId,
+          route: routeKey,
+          status,
+        })),
       });
     }),
   });

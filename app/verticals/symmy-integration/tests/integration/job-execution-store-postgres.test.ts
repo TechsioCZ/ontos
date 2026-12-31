@@ -1271,6 +1271,92 @@ const verifyLedgerScenario = Effect.gen(function* verifyLedger() {
       .toReversed(),
   ]);
   expect(lastPage.jobs[0]).toMatchObject({ status: 'blocked' });
+  expect(yield* imports(sleScope, 'unfinished', 3)).toEqual({ hasMore: false, jobs: [] });
+  expect(
+    yield* imports(makeScope(crypto.randomUUID(), scope.principalId, sleScope.legalEntityId), 'unfinished'),
+  ).toEqual({ hasMore: false, jobs: [] });
+
+  // Compare the visible company's projection with the protected staff routine. The tenant-only job below stays hidden.
+  const checkStatus = Effect.fn('SymmyImports.checkStatus')(function* checkStatus(
+    id: string,
+    state: 'unfinished' | 'completed',
+    expected: string,
+  ) {
+    const facts = yield* scoped((_admission, execution) => execution.readStaffFacts(id), sleScope);
+    expect(Option.getOrUndefined(facts)?.status).toBe(expected);
+    const listed = (yield* imports(sleScope, state)).jobs.find((row) => row.jobId === id);
+    expect(listed?.status).toBe(expected);
+  });
+  const visibleId = scopedAdmission.jobId;
+  yield* checkStatus(visibleId, 'unfinished', 'admitted');
+  yield* admin.execute(
+    sql`update symmy_integration.job_effects set state = 'indeterminate',
+    outcome = jsonb_build_object('status', 'unavailable', 'effectId', effect_id, 'owner', 'integration.symmy')
+    where job_id = ${visibleId} and effect_key = 'uncertain'`,
+    'objects',
+  );
+  yield* checkStatus(visibleId, 'unfinished', 'running');
+  yield* admin.execute(
+    sql`update symmy_integration.job_effects set state = 'blocked',
+    outcome = jsonb_build_object('status', 'denied', 'effectId', effect_id, 'owner', 'integration.symmy')
+    where job_id = ${visibleId} and effect_key = 'pending'`,
+    'objects',
+  );
+  yield* checkStatus(visibleId, 'unfinished', 'blocked');
+  yield* admin.execute(
+    sql`update symmy_integration.job_effects set state = 'attempting',
+    claim_token = gen_random_uuid(), lease_until = 'epoch', outcome = null
+    where job_id = ${visibleId} and effect_key = 'uncertain'`,
+    'objects',
+  );
+  yield* checkStatus(visibleId, 'unfinished', 'indeterminate');
+  yield* admin.execute(
+    sql`update symmy_integration.job_effects set state = 'settled',
+    claim_token = null, lease_until = null, outcome = jsonb_build_object('effectId', effect_id,
+    'owner', 'integration.symmy', 'status', case when effect_key = 'pending' then 'denied' else 'accepted_change' end)
+    where job_id = ${visibleId}`,
+    'objects',
+  );
+  yield* checkStatus(visibleId, 'completed', 'completed_partial');
+  yield* admin.execute(
+    sql`update symmy_integration.job_effects set outcome = jsonb_build_object('effectId', effect_id,
+    'owner', 'integration.symmy', 'status', 'duplicate', 'originalStatus', 'accepted_change')
+    where job_id = ${visibleId} and effect_key = 'pending'`,
+    'objects',
+  );
+  yield* checkStatus(visibleId, 'completed', 'completed_all');
+  yield* admin.execute(
+    sql`update symmy_integration.import_jobs set execution_plan = jsonb_set(execution_plan,
+      '{items,0,unsupportedBranches}', jsonb_build_array(jsonb_build_object('branchId', gen_random_uuid(),
+        'branchKey', 'unpriced', 'kind', 'PriceHint')))
+    where job_id = ${visibleId}`,
+    'objects',
+  );
+  yield* checkStatus(visibleId, 'completed', 'completed_partial');
+  const [refused, unsupported] = older;
+  assert.isDefined(refused);
+  assert.isDefined(unsupported);
+  yield* admin.execute(
+    sql`update symmy_integration.import_jobs set request_digest = idempotency_digest,
+    request_part = 0, request_parts = 2, refused_items = 1, refusal = '{"status":"invalid"}'::jsonb
+    where job_id = ${refused.jobId}`,
+    'objects',
+  );
+  // Refusals have no plan and so remain under the existing unfinished filter, despite their terminal status.
+  yield* checkStatus(refused.jobId, 'unfinished', 'completed_none');
+  const exactPage = yield* imports(sleScope, 'unfinished');
+  expect(exactPage.hasMore).toBe(false);
+  expect(exactPage.jobs).toHaveLength(25);
+  // Retention leaves unsupported branches, even on a plan with no effects. No accepted effect means no partial success.
+  yield* admin.execute(
+    sql`update symmy_integration.import_jobs set execution_plan = symmy_integration.erase_symmy_plan_payload(jsonb_build_object('items', jsonb_build_array(
+      jsonb_build_object('itemId', gen_random_uuid(), 'effects', '[]'::jsonb, 'unsupportedBranches',
+        jsonb_build_array(jsonb_build_object('branchId', gen_random_uuid(), 'kind', 'CustomerHint'))))))
+    where job_id = ${unsupported.jobId}`,
+    'objects',
+  );
+  yield* checkStatus(unsupported.jobId, 'completed', 'completed_none');
+  expect((yield* imports(sleScope, 'completed')).jobs).toHaveLength(2);
   const maybeJob = yield* scoped((_admission, execution) => execution.load(admitted.jobId));
   if (Option.isNone(maybeJob)) {
     return yield* Effect.die('admitted execution must exist');
