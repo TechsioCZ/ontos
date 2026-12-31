@@ -26,7 +26,7 @@ import { RequestError } from "./http";
 import { cartPurchaseTerms } from "./purchase-constraints";
 import type { CartState, CartLine } from "@/features/cart/cart-state";
 import { createCatalog } from "./catalog-model";
-import { readChargedCartProducts } from "./catalog-server";
+import { knownCartProducts, readChargedCartProducts } from "./catalog-server";
 import { ShippingFromMinorSchema } from "./cart-quote";
 import { isShippingPrice } from "./checkout-options";
 import { hasRenderLifetime, renderOperation } from "./render-operation";
@@ -284,20 +284,15 @@ const ownerLine = (line: CartLine, snapshot: ProductPage): OwnerQuoteLine => {
   return result;
 };
 
-/** The owner validates the exact cart and computes totals without storing an order. */
-
-const ownerDryRun = async (
-  cart: CartState,
-  snapshot: ProductPage,
+/** What the owner is asked to verify. Equal questions about a cart are equal commands. */
+const dryRunCommand = (
+  lines: OwnerQuoteLine[],
   method: ShippingMethod | undefined,
   paymentMethod: QuotePaymentMethod | undefined,
   marketId: string | undefined,
-  options: OperationOptions,
-) => {
-  const { revision } = snapshot;
-  const lines = cart.lines.map((line) => ownerLine(line, snapshot));
+): OwnerQuoteCommand => {
   const digest = createHash("sha256")
-    .update(JSON.stringify({ lines, marketId, method, paymentMethod, revision }))
+    .update(JSON.stringify({ lines, marketId, method, paymentMethod }))
     .digest("hex")
     .slice(0, 32);
   const command: OwnerQuoteCommand = {
@@ -315,10 +310,20 @@ const ownerDryRun = async (
   if (paymentMethod !== undefined && method !== undefined) {
     command.paymentMethod = paymentMethod;
   }
+  return command;
+};
+
+/** The owner validates the exact cart and computes totals without storing an order. */
+const ownerDryRun = async (
+  command: OwnerQuoteCommand,
+  expectedRevision: number,
+  options: OperationOptions,
+) => {
   // The storefront key is admitted on merchandise's narrow storefront-order Action, not on apply-command.
   const result = await storefrontAction(
     "/currency-aware/orders",
-    { command, expectedRevision: revision },
+    // The owner answers a dry run from its catalog as it is now, whatever revision the products were read at.
+    { command, expectedRevision },
     // Dry runs save nothing; OntOS refuses reused keys, so every check needs a fresh key.
     `sf-quote-${randomUUID()}`,
     options,
@@ -716,6 +721,43 @@ const evaluateOrder = (
   };
 };
 
+/**
+ * Asks the owner about the cart beside the fresh read of its products, when the public products this process has read
+ * before raise no objection to it. They only let the question be asked sooner: the verdict is the owner's current one,
+ * and the check takes it only when the fresh products and prices lead to the very same question. A line with a customer
+ * price waits for that price.
+ */
+const askEarlyDryRun = async (
+  cart: CartState,
+  method: ShippingMethod | undefined,
+  paymentMethod: QuotePaymentMethod | undefined,
+  t: Dictionary,
+  options: OperationOptions,
+) => {
+  if (cart.lines.some((line) => line.yourPrice === true)) {
+    return null;
+  }
+  const known = await knownCartProducts(cart.lines, options);
+  if (known === null) {
+    return null;
+  }
+  const model = createCatalog(known.snapshot, { categories: [] });
+  const quoted = cart.lines.map((line) => quoteLine(line, model, t, known.money));
+  if (quoted.some(({ issues, priceChanged }) => priceChanged || issues.length > 0)) {
+    return null;
+  }
+  const command = dryRunCommand(
+    quoted.map(({ line }) => ownerLine(line, known.snapshot)),
+    method,
+    paymentMethod,
+    known.marketId,
+  );
+  const answer = ownerDryRun(command, known.snapshot.revision, options);
+  // A failure counts only where the answer is used: the fresh products may ask something else.
+  void Promise.allSettled([answer]);
+  return { answer, asked: JSON.stringify(command) };
+};
+
 /** `t`: the request's dictionary; the line issues are worded in its language. */
 export const quoteCart = async <DeliveryId>(
   cart: CartState,
@@ -735,7 +777,12 @@ export const quoteCart = async <DeliveryId>(
     : base;
   const lifetime = { operation };
   try {
-    const { marketId, money, snapshot } = await readChargedCartProducts(cart.lines, lifetime);
+    const method = Option.getOrUndefined(decodeShippingMethod(deliveryId));
+    const paymentMethod = Option.getOrUndefined(paymentMethodDecoder(paymentMethodId));
+    const [{ marketId, money, snapshot }, early] = await Promise.all([
+      readChargedCartProducts(cart.lines, lifetime),
+      askEarlyDryRun(cart, method, paymentMethod, t, lifetime),
+    ]);
     const model = createCatalog(snapshot, { categories: [] });
     const quoted = cart.lines.map((line) => quoteLine(line, model, t, money));
     const lineIssues = quoted.flatMap((line) => line.issues);
@@ -745,17 +792,16 @@ export const quoteCart = async <DeliveryId>(
     let belowMinimum = false;
     if (!priceChanged && lineIssues.length === 0) {
       // Same lines the order will send; OntOS has the final word on availability and totals.
-      const method = Option.getOrUndefined(decodeShippingMethod(deliveryId));
-      const paymentMethod = Option.getOrUndefined(paymentMethodDecoder(paymentMethodId));
       // The repriced lines: the owner checks the price each line is charged at its quantity.
-      const order = await ownerDryRun(
-        { lines, version: 3 },
-        snapshot,
+      const command = dryRunCommand(
+        lines.map((line) => ownerLine(line, snapshot)),
         method,
         paymentMethod,
         marketId,
-        lifetime,
       );
+      const order = await (early?.asked === JSON.stringify(command)
+        ? early.answer
+        : ownerDryRun(command, snapshot.revision, lifetime));
       const verdict = evaluateOrder(
         order,
         method,
