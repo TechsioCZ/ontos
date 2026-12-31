@@ -886,6 +886,16 @@ describe('Symmy product plan from the public rows', () => {
     }),
   );
 
+  it.effect('a metre card keeps the enrolled one-sales-unit price identity', () =>
+    Effect.gen(function* metre() {
+      const plan = Option.getOrThrow(
+        yield* build(rowsOf(product({}, [variant({ prices: [price()], unitCode: 'm' })]))),
+      );
+      const request = priceRequestOf(effectOf(plan, 'product-0-variant-0-price-0', 'price-define'));
+      expect(request?.identityKey.unitBasis).toEqual(priceDefaults.unitBasis);
+    }),
+  );
+
   it.effect('links a price to its variant and the Product created by the same job', () =>
     Effect.gen(function* links() {
       const plan = Option.getOrThrow(

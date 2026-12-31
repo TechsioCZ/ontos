@@ -13,23 +13,23 @@ import type { DuplicateCandidateDetailResponse } from '../../shared/apis/duplica
 
 const normalizedCompanyId = (value: string) => value.replaceAll(/\s+/gu, '');
 
-/** The current customer that already carries this IČO, so a repeated create reuses it. */
+export const customersWithCompanyId = (customers: readonly CustomerListItem[], companyId: string | undefined) => {
+  const wanted = normalizedCompanyId(companyId ?? '');
+  if (wanted.length === 0) {
+    return [];
+  }
+  return customers.filter(
+    (customer) =>
+      customer.status === 'ACTIVE' && customer.companyId !== null && normalizedCompanyId(customer.companyId) === wanted,
+  );
+};
+
 export const existingCustomerWithCompanyId = (
   customers: readonly CustomerListItem[],
   companyId: string | undefined,
 ): Option.Option<CustomerListItem> => {
-  const wanted = normalizedCompanyId(companyId ?? '');
-  if (wanted.length === 0) {
-    return Option.none();
-  }
-  return Option.fromNullishOr(
-    customers.find(
-      (customer) =>
-        customer.status === 'ACTIVE' &&
-        customer.companyId !== null &&
-        normalizedCompanyId(customer.companyId) === wanted,
-    ),
-  );
+  const matches = customersWithCompanyId(customers, companyId);
+  return matches.length === 1 ? Option.fromNullishOr(matches[0]) : Option.none();
 };
 
 export const AmbiguousCreateDecisionSchema = Schema.Literals(['CREATE_NEW', 'NEEDS_REVIEW']);

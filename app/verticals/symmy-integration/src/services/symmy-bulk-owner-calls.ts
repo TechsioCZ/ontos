@@ -42,6 +42,7 @@ export type SymmyBulkOwnerItemAnswer =
       readonly completed: boolean;
       readonly itemKey: string;
       readonly receipt: Option.Option<OwnerReceipt>;
+      readonly refusalCode?: string;
       readonly settledAs: SymmyOwnerStatus;
       readonly status: 'settled';
     }
@@ -53,10 +54,11 @@ const completed = (
   settledAs: SymmyOwnerStatus,
   receipt: Option.Option<OwnerReceipt>,
 ): SymmyBulkOwnerItemAnswer => ({ completed: true, itemKey, receipt, settledAs, status: 'settled' });
-const refused = (itemKey: ItemKey, settledAs: SymmyOwnerStatus): SymmyBulkOwnerItemAnswer => ({
+const refused = (itemKey: ItemKey, settledAs: SymmyOwnerStatus, refusalCode: string): SymmyBulkOwnerItemAnswer => ({
   completed: false,
   itemKey,
   receipt: Option.none(),
+  refusalCode,
   settledAs,
   status: 'settled',
 });
@@ -107,7 +109,14 @@ const createdParty = (item: CreatePartiesBulkResult['items'][number]): SymmyBulk
     return unavailable(item.itemKey);
   }
   if (item.outcome === 'REFUSED') {
-    return refused(item.itemKey, partyRefusalStatus(item.refusal));
+    return refused(
+      item.itemKey,
+      partyRefusalStatus(item.refusal),
+      Match.value(item.refusal).pipe(
+        Match.tag('PartyEvidenceInsufficient', ({ reason }) => reason),
+        Match.orElse(({ code }) => code),
+      ),
+    );
   }
   const { result } = item;
   const receipt = Match.value(result).pipe(
@@ -124,7 +133,14 @@ const onboardedCustomer = (item: OnboardCounterpartyCustomersBulkResult['items']
     return unavailable(item.itemKey);
   }
   if (item.outcome === 'REFUSED') {
-    return refused(item.itemKey, partyRefusalStatus(item.refusal));
+    return refused(
+      item.itemKey,
+      partyRefusalStatus(item.refusal),
+      Match.value(item.refusal).pipe(
+        Match.tag('PartyEvidenceInsufficient', ({ reason }) => reason),
+        Match.orElse(({ code }) => code),
+      ),
+    );
   }
   const { counterpartyCreated, counterpartyRef, legalEntityRef, partyRef, rolePeriodCreated, rolePeriodRef } =
     item.result;
@@ -187,7 +203,7 @@ const sendEnsureRetailProfiles = Effect.fn('SymmyBulkOwnerCalls.ensureRetailProf
         return unavailable(item.itemKey);
       }
       if (item.outcome === 'REFUSED') {
-        return refused(item.itemKey, profileRefusalStatus(item.refusal));
+        return refused(item.itemKey, profileRefusalStatus(item.refusal), item.refusal.code);
       }
       const { outcome, profileRef } = item.result;
       const receipt = Option.fromUndefinedOr(subjects.get(item.itemKey)).pipe(
@@ -219,7 +235,7 @@ const sendCreateCounterpartyProfiles = Effect.fn('SymmyBulkOwnerCalls.createCoun
           return unavailable(item.itemKey);
         }
         if (item.outcome === 'REFUSED') {
-          return refused(item.itemKey, profileRefusalStatus(item.refusal));
+          return refused(item.itemKey, profileRefusalStatus(item.refusal), item.refusal.code);
         }
         const { outcome, profileRef } = item.result;
         const receipt = Option.fromUndefinedOr(subjects.get(item.itemKey)).pipe(

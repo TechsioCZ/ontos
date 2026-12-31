@@ -4,7 +4,7 @@ import dynamic from "next/dynamic";
 import { Suspense, useEffect, useState } from "react";
 import { ActionIcon } from "@techsio/ui-kit/atoms/action-icon";
 import { Button } from "@techsio/ui-kit/atoms/button";
-import { formatQuantity } from "@/features/cart/cart-state";
+import { formatQuantity, salesUnitLabel } from "@/features/cart/cart-state";
 import { useDictionary } from "@/ontos/market-context";
 import { useCart } from "./cart-provider";
 
@@ -22,7 +22,7 @@ export const CartRemovalNotice = () => {
     <div className="flex flex-wrap items-center gap-3 py-3 text-sm" data-sf-cart-notification>
       <output className="min-w-0 basis-48 grow wrap-anywhere">
         <strong>{toast.removedTitle}</strong> {line.variantLabel ?? line.name} (
-        {formatQuantity(line.quantity)} {line.unit})
+        {formatQuantity(line.quantity)} {salesUnitLabel(line.unit, line.quantity)})
       </output>
       <Button onClick={() => undoRemove(id)} severity="primary" size="sm" type="button">
         {toast.undo}

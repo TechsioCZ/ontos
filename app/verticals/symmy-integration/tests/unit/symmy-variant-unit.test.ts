@@ -11,11 +11,33 @@ describe('Symmy variant unit mapping', () => {
   });
 
   it('maps the ERP spelling of a piece to ks', () => {
+    for (const [code, unit] of [
+      ['pcs', 'ks'],
+      ['pc', 'ks'],
+      ['st', 'ks'],
+      ['ks.', 'ks'],
+      ['kss', 'ks'],
+      ['set', 'sada'],
+      ['sad', 'sada'],
+      ['bal.', 'bal'],
+      ['bm', 'm'],
+      ['tab', 'tab'],
+      ['tab.', 'tab'],
+      ['rol', 'rol'],
+      ['role', 'rol'],
+      ['m2', 'm2'],
+      ['m3', 'm3'],
+      ['cm', 'cm'],
+      ['gr', 'gr'],
+      ['Pal.', 'Pal.'],
+    ] as const) {
+      expect(symmyShopUnitOf(code)).toEqual(Option.some(unit));
+    }
     expect(symmyShopUnitOf('St.')).toEqual(Option.some('ks'));
   });
 
   it('gives no unit for a code the mapping does not list, and never guesses one', () => {
-    for (const code of ['hod', 'KS', 'Ks', 'pcs', 'constructor', '__proto__', '']) {
+    for (const code of ['hod', 'KS', 'Ks', '0', '1', '*', 'ka', 'Kč', 'CHF', 'constructor', '__proto__', '']) {
       expect(symmyShopUnitOf(code)).toEqual(Option.none());
     }
   });

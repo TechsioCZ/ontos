@@ -1,6 +1,23 @@
-import { DateTime, Effect, Option } from 'effect';
+import { OrganizationBusinessSourceIdentifierSchema } from '../../shared/apis/organization-record-facts.ts';
+import type { PartyCandidate } from '../../shared/domain/identity-contracts.ts';
+import { DateTime, Effect, Option, Schema } from 'effect';
 import type { ViesObservation } from '../../shared/domain/vies.ts';
 import { VIES_CHECK_BUDGET, ViesCheckService } from '../integrations/vies/vies-check.service.ts';
+
+// Preparation runs before the source projection can reject a personal DIČ. Never send it to the provider.
+export const candidateViesIdentifiers = (
+  candidate: Pick<PartyCandidate, 'partyType' | 'officialIdentifiers' | 'provenance' | 'subjectEvidence'>,
+) => {
+  if (
+    candidate.provenance.method !== 'CLIENT_SOURCE_ASSERTION' &&
+    candidate.subjectEvidence?.some(({ kind }) => kind === 'CLIENT_SOURCE_ASSERTION') !== true
+  ) {
+    return candidate.officialIdentifiers;
+  }
+  return candidate.partyType === 'ORGANIZATION'
+    ? candidate.officialIdentifiers.filter(Schema.is(OrganizationBusinessSourceIdentifierSchema))
+    : [];
+};
 
 export type ViesObservations = ReadonlyMap<string, ViesObservation>;
 export const prepareVies = Effect.fn('PartyRegistry.prepareVies')(function* prepareVies(

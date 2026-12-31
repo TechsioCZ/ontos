@@ -436,19 +436,30 @@ describe('public Symmy stock fresh-admission facts and replay', () => {
     }),
   );
 
+  it.effect('keeps the pieces row and refuses a different stock unit alone', () =>
+    Effect.gen(function* test() {
+      const h = harness({ items: [acceptedItem, unresolvedItem] });
+      const mixed = yield* Schema.decodeUnknownEffect(SymmyStockRowsSchema)([
+        row('new-A'),
+        {
+          ...row('new-B'),
+          quantity: { amount: '1', unitRef: { ...unitRef, resourceId: '33333333-3333-4333-8333-333333333334' } },
+        },
+      ]);
+      expect(yield* h.apply(mixed)).toEqual([
+        acceptedItem,
+        {
+          effects: [{ owner: 'integration.symmy', reason: 'UNIT_NOT_ENROLLED', status: 'denied' }],
+          itemId: unresolvedItem.itemId,
+        },
+      ]);
+    }),
+  );
+
   it.effect('answers actionable nonretryable input errors before calling Inventory', () =>
     Effect.gen(function* test() {
       yield* Effect.forEach(
-        [
-          { reason: 'LOCATION_NOT_ENROLLED', row: { ...row('new-A'), locationKey: 'foreign-warehouse' } },
-          {
-            reason: 'UNIT_NOT_ENROLLED',
-            row: {
-              ...row('new-A'),
-              quantity: { amount: '1', unitRef: { ...unitRef, resourceId: '33333333-3333-4333-8333-333333333334' } },
-            },
-          },
-        ],
+        [{ reason: 'LOCATION_NOT_ENROLLED', row: { ...row('new-A'), locationKey: 'foreign-warehouse' } }],
         ({ reason, row: invalid }) =>
           Effect.gen(function* refuse() {
             const h = harness();

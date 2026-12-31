@@ -2,6 +2,7 @@ import { symmyCustomerSourceRecordId } from '@app/shared-contracts/symmy';
 import {
   OrganizationBusinessCounterpartyContextReason,
   OrganizationBusinessCustomerRoleReason,
+  OrganizationBusinessSourceIdentifierSchema,
   OrganizationBusinessSourceStatement,
 } from '@app/party-registry/apis/organization-record-facts';
 import { Array as EffectArray, DateTime, Effect, Option, Result, Schema } from 'effect';
@@ -138,9 +139,11 @@ const profileSubject = (facts: ItemFacts, kind: 'COUNTERPARTY' | 'RETAIL') => ({
 });
 
 /** The one ICO an organization states, or none when it states none or states two different ones. */
+const validIco = (value: string) =>
+  Schema.is(OrganizationBusinessSourceIdentifierSchema)({ identifierType: 'ICO', value });
 const organizationIco = (row: SymmyCustomerRow): Option.Option<string> => {
   const values = row.officialIdentifiers.flatMap(({ identifierType, value }) =>
-    identifierType === 'ICO' ? [value] : [],
+    identifierType === 'ICO' && validIco(value) ? [value] : [],
   );
   const distinct = EffectArray.dedupeWith(values, (left, right) => left.padStart(8, '0') === right.padStart(8, '0'));
   const [only] = distinct;
@@ -372,7 +375,10 @@ const contactItem = (
 });
 
 const identifiersUnwritten = (row: SymmyCustomerRow) =>
-  row.officialIdentifiers.some(({ identifierType }) => identifierType === 'ICO') && Option.isNone(organizationIco(row));
+  row.officialIdentifiers.some(
+    ({ identifierType, value }) =>
+      identifierType === 'ICO' && (!validIco(value) || Option.isNone(organizationIco(row))),
+  );
 
 const customerItem = (facts: ItemFacts, row: SymmyCustomerRow, itemKey: string) => ({
   effects: [

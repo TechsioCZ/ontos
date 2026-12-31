@@ -35,6 +35,7 @@ const unavailable = unavailableAt('bootstrap');
 const fixturePurpose = 'implementation-1096-registered-workload-gateway';
 
 export interface InternalC14PricingSourceBootstrapRequest {
+  readonly benchmarkQuantityCount?: number;
   readonly grant: typeof ExternalPriceSourceAuthorityGrantSchema.Type;
   readonly legalEntityId: string;
   readonly operatorPrincipalId: string;
@@ -146,6 +147,15 @@ export const bootstrapInternalC14PricingSourceAuthority = Effect.fn('InternalC14
             return yield* unavailable();
           }
           yield* requireOwnership;
+          for (let i = 2; i <= (input.benchmarkQuantityCount ?? 1); i += 1) {
+            yield* storeInternalC14PricingSourceGrant(scoped, scope, {
+              ...grant,
+              exactIdentityKey: {
+                ...grant.exactIdentityKey,
+                unitBasis: { ...grant.exactIdentityKey.unitBasis, quantity: String(i) },
+              },
+            }).pipe(Effect.mapError(unavailable));
+          }
           return yield* storeInternalC14PricingSourceGrant(scoped, scope, grant).pipe(Effect.mapError(unavailable));
         }),
       )

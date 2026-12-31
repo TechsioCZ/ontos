@@ -446,7 +446,7 @@ const readDemoSourcePolicyInputs = (transaction: CoreTransaction, enrollmentOwne
     yield* transaction.execute(
       sql`select pg_advisory_xact_lock(hashtext('symmy-demo-source-policies'), hashtext(${tenantId}))`,
     );
-    for (const routeKey of ['productsBatch', 'inventoryStockBatch'] as const) {
+    for (const routeKey of ['productsBatch', 'inventoryStockBatch', 'priceListPricesBatch'] as const) {
       const lock = symmyRouteEnrollmentLockKey({
         principalId: yield* Schema.decodeUnknownEffect(SymmyRouteEnrollmentRequestSchema.fields.principalId)(
           principalId,
@@ -610,7 +610,29 @@ const readDemoSourcePolicyInputs = (transaction: CoreTransaction, enrollmentOwne
           ],
     );
     const policies = yield* symmyDemoPricePolicies(sources, dimensions);
-    return { enrolled, input, listConfiguration, policies };
+    const products = yield* only(
+      enrolled.filter((route) => route.active && route.route_key === 'productsBatch'),
+      'Expected one active products writer',
+    );
+    const defaults = products.fixture_plan.priceSource?.defaults;
+    const source = listConfiguration.priceSource;
+    if (
+      source === undefined ||
+      defaults === undefined ||
+      Number(defaults.unitBasis.quantity) !== 1 ||
+      defaults.unitBasis.unitRef.tenantId !== tenantId
+    ) {
+      return yield* fail('Expected one enrolled product sales unit for list prices');
+    }
+    if (source.defaults !== undefined && !isDeepStrictEqual(source.defaults, defaults)) {
+      return yield* fail('A different list price default is never overwritten');
+    }
+    return {
+      enrolled,
+      input,
+      listConfiguration: { ...listConfiguration, priceSource: { ...source, defaults } },
+      policies,
+    };
   });
 
 const establishDemoStockCorrelation = (
@@ -720,11 +742,14 @@ const prepareDemoSourceRoute = (
       )(rawRows),
       'The locked source route disappeared',
     );
-    let configuration = yield* symmyDemoInventoryConfiguration(
-      raw.fixture_plan,
-      inventorySource,
-      route.route_key === 'productsBatch',
-    );
+    let configuration =
+      route.route_key === 'priceListPricesBatch'
+        ? listConfiguration
+        : yield* symmyDemoInventoryConfiguration(
+            raw.fixture_plan,
+            inventorySource,
+            route.route_key === 'productsBatch',
+          );
     if (route.route_key === 'productsBatch') {
       configuration = yield* symmyDemoCatalogReadinessConfiguration(configuration, inventorySource, mode);
       configuration = yield* symmyDemoProductPriceConfiguration(configuration, listConfiguration);
@@ -949,7 +974,7 @@ const replaceDemoSourceRoute = (transaction: CoreTransaction, prepared: Prepared
         ${route.route_revision}, ${
           route.route_key === 'productsBatch'
             ? 'Stage-approved AKROS AXIS_FREE_UNTYPED Catalog readiness, class prices and Inventory source policy enrollment'
-            : 'Stage-approved replacement of finite SKU stock enrollment with the Inventory source policy'
+            : 'Stage-approved AKROS stock and price-list source defaults'
         },
         ${route.route_id}::uuid, ${route.route_key}, ${route.route_revision},
         'ontos:stage:akros-symmy:source-policies:v1', ${tenantId}::uuid)`);
@@ -975,7 +1000,11 @@ const applySourcePolicies = (mode: ProductLocaleMode) =>
         const { inventory, inventorySource, prices } = yield* establishDemoOwnerPolicies(transaction, input, policies);
         const routeOutcomes = [];
         for (const route of enrolled) {
-          if (route.route_key !== 'productsBatch' && route.route_key !== 'inventoryStockBatch') {
+          if (
+            route.route_key !== 'productsBatch' &&
+            route.route_key !== 'inventoryStockBatch' &&
+            route.route_key !== 'priceListPricesBatch'
+          ) {
             continue;
           }
           const prepared = yield* prepareDemoSourceRoute(

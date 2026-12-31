@@ -141,32 +141,37 @@ for (const reason of ['ITEM_NOT_PROVISIONED', 'POSITION_NOT_FOUND'] as const) {
 
 it.effect('validates exact unit, location and tenant refusals before any owner request', () =>
   Effect.gen(function* stockInputContracts() {
-    for (const input of [
-      { changed: { ...row, locationKey: 'not-enrolled' }, reason: 'LOCATION_NOT_ENROLLED' },
-      {
-        changed: { ...row, quantity: { ...row.quantity, unitRef: { ...unitRef, resourceId: otherId } } },
-        reason: 'UNIT_NOT_ENROLLED',
+    let unitRequests = 0;
+    const items = yield* applyStock({
+      fetch: () => {
+        unitRequests += 1;
+        return Promise.resolve(Response.json({}));
       },
-    ] as const) {
+      row: { ...row, quantity: { ...row.quantity, unitRef: { ...unitRef, resourceId: otherId } } },
+    });
+    expect(items).toHaveLength(1);
+    expect(items[0].effects).toEqual([{ owner: 'integration.symmy', reason: 'UNIT_NOT_ENROLLED', status: 'denied' }]);
+    expect(unitRequests).toBe(0);
+    {
       let requests = 0;
       const failure = yield* stockFailure({
         fetch: () => {
           requests += 1;
           return Promise.resolve(Response.json({}));
         },
-        row: input.changed,
+        row: { ...row, locationKey: 'not-enrolled' },
       });
       const problem = yield* Schema.decodeUnknownEffect(SymmyStockInputProblemSchema)(failure);
       const decoded = yield* decodeInternalSyncProblem({
         body: yield* problemBody(SymmyStockInputProblemSchema, problem),
-        phase: input.reason === 'LOCATION_NOT_ENROLLED' ? 'stock-unenrolled-location' : 'stock-unenrolled-unit',
+        phase: 'stock-unenrolled-location',
         schema: syncNegativeResponseSchemas.stockInput,
         status: problem.status,
       });
       expect(decoded).toMatchObject({
         itemKey: row.itemKey,
-        locationKey: input.changed.locationKey,
-        reason: input.reason,
+        locationKey: 'not-enrolled',
+        reason: 'LOCATION_NOT_ENROLLED',
         status: 422,
       });
       expect('retryable' in decoded).toBe(false);

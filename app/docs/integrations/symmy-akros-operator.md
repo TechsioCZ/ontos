@@ -5,6 +5,8 @@ they send to. That page is generated from the routes' own schemas; its guide and
 [`apps/shell-super-app/api/symmy/docs.ts`](../../apps/shell-super-app/api/symmy/docs.ts). This page is only for the
 OntOS side.
 
+Unless stated otherwise, ABRA via Symmy is the source of truth for AKROS data, including customer VAT status.
+
 ## Customer upload readiness
 
 `POST /api/symmy/v1/customers/batch` requires the Symmy integration principal for the AKROS company to hold the
@@ -107,11 +109,15 @@ different operation, a stale revision and an idempotency conflict need different
 
 ## Local import benchmarks
 
-Two opt-in integration benchmarks measure the real Shell ingress, governed dispatch, durable admission, worker and
+Three opt-in integration benchmarks measure the real Shell ingress, governed dispatch, durable admission, worker and
 native owner path on an isolated schema-only database clone with its own loopback ports. They never contact DEV or
 any other deployment, and ordinary CI rows do not collect them. Run one from `app/` with
 `pnpm exec rstest --project benchmarks scripts/integration/<benchmark>.test.mts`:
 
+- `scripts/integration/symmy-price-import-benchmark.test.mts` — one list, one variant, distinct unit quantities.
+  Set `ONTOS_PRICE_BENCH_PRICES` (default 1,000) to 5,000 or 23,000 for larger runs. It retries the identical
+  request on 503, reports admission and runner peak RSS, waits for all Pricing writes, and times one product
+  submitted halfway through the writes. Run each size separately; owner processing can take many minutes.
 - `scripts/integration/symmy-customer-import-benchmark.test.mts` — customers through the real
   `bootstrapSymmyDemoCustomerAuthority('apply')`. Knobs: `ONTOS_BENCH_CUSTOMERS`, `ONTOS_BENCH_BATCH_SIZE`,
   `ONTOS_BENCH_CONCURRENCY`.

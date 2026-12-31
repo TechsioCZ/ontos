@@ -29,6 +29,7 @@ export type { SymmyOwnerEffectRef, SymmyRouteContext, SymmySourceRecordRef } fro
 export {
   decodeSymmyItemOutcome,
   summarizeSymmyItemOutcome,
+  SymmyCustomerDenialCodeSchema,
   SymmyEffectOutcomeSchema,
   SymmyItemOutcomeSchema,
   SymmyPartRefusalSchema,

@@ -574,6 +574,22 @@ describe('Symmy customer plan from the public rows', () => {
     Effect.gen(function* reportsUnwritten() {
       const ico = [{ identifierType: 'ICO', value: '27082440' }];
       const hint = [{ branchKey: 'identifier', kind: 'IdentifierHint' }];
+      for (const value of ['0', '-', '---', '27082441']) {
+        const [item] = Option.getOrThrow(
+          yield* build(
+            rowsOf(
+              organization({
+                businessName: 'Example  Company',
+                officialIdentifiers: [{ identifierType: 'ICO', value }],
+              }),
+            ),
+          ),
+        ).items;
+        expect(item?.unsupportedBranches).toEqual(hint);
+        expect(item?.effects[0]?.intent).toMatchObject({
+          payload: { candidate: { businessName: 'Example  Company', officialIdentifiers: [] } },
+        });
+      }
       // A person's ICO is not written: a person is no company.
       const [forPerson] = Option.getOrThrow(yield* build(rowsOf(person({ officialIdentifiers: ico })))).items;
       expect(forPerson?.unsupportedBranches).toEqual(hint);

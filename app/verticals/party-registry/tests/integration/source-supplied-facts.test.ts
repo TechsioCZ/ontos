@@ -101,7 +101,7 @@ const organization = (
   businessName: string,
   recordId: string,
   occurrenceId: string,
-  officialIdentifiers: ReturnType<typeof dic> = [],
+  officialIdentifiers: PartyCandidate['officialIdentifiers'] = [],
 ) =>
   Schema.decodeUnknownEffect(PartyCandidateSchema)({
     partyType: 'ORGANIZATION',
@@ -123,6 +123,9 @@ const organization = (
       },
     ],
   });
+
+const icoCandidate = (record: string, occurrence: string, value: string) =>
+  organization(source, 'Example  Organization', record, occurrence, [{ identifierType: 'ICO', value }]);
 
 type Created = ReturnType<typeof createOrMatchParty>;
 type Receipted = ReturnType<typeof recordSourceCreateReceipt>;
@@ -794,9 +797,9 @@ it.layer(services, { excludeTestServices: true })((suite) => {
           const otherIssuer = yield* create(yield* organization(otherSource, 'Unrelated Corporation', 'o-1', 'o-1-x'));
           assert.isOk(otherIssuer.outcome === 'CREATED');
           expect(otherIssuer.partyRef).not.toEqual(org.partyRef);
-          expect(
-            yield* create(yield* organization(otherSource, 'Source Corporation', 'o-2', 'o-2-x')).pipe(Effect.flip),
-          ).toMatchObject({ reason: 'organization_business_review_required' });
+          const separate = yield* create(yield* organization(otherSource, 'Source Corporation', 'o-2', 'o-2-x'));
+          assert.isOk(separate.outcome === 'CREATED');
+          expect(separate.partyRef).not.toEqual(org.partyRef);
         }),
       ),
   );
@@ -945,6 +948,26 @@ it.layer(services, { excludeTestServices: true })((suite) => {
       }),
     ),
   );
+  suite.effect(
+    'keeps same-name source records separate even with the same IČO and reuses only their own receipts',
+    () =>
+      inRolledBackTransaction('ORGANIZATION_BUSINESS_ALLOWED', ({ create, identifiers }) =>
+        Effect.gen(function* separateRecords() {
+          const first = yield* create(yield* icoCandidate('ico-a', 'ico-a-1', '27082440'));
+          const second = yield* create(yield* icoCandidate('ico-b', 'ico-b-1', '27082440'));
+          const third = yield* create(yield* icoCandidate('ico-c', 'ico-c-1', '00000019'));
+          assert.isOk(first.outcome === 'CREATED' && second.outcome === 'CREATED' && third.outcome === 'CREATED');
+          expect(new Set([first.partyRef.resourceId, second.partyRef.resourceId, third.partyRef.resourceId]).size).toBe(
+            3,
+          );
+          expect(yield* identifiers(second.partyRef.resourceId)).toEqual(['ICO:27082440']);
+          expect(yield* create(yield* icoCandidate('ico-b', 'ico-b-2', '27082440'))).toMatchObject({
+            outcome: 'MATCHED_EXISTING',
+            partyRef: second.partyRef,
+          });
+        }),
+      ),
+  );
   suite.effect('stores the tax identifier of a source organization and reviews one another Party already holds', () =>
     inRolledBackTransaction('ORGANIZATION_BUSINESS_ALLOWED', ({ create, identifiers }) =>
       Effect.gen(function* organizationIdentifier() {
@@ -959,11 +982,12 @@ it.layer(services, { excludeTestServices: true })((suite) => {
           yield* organization(source, 'Taxed Corporation', 't-1', 't-1-c', dic('CZ66666666')),
         );
         expect(changed).toMatchObject({ outcome: 'MATCHED_EXISTING', suppliedFactsDiffer: true });
-        expect(
-          yield* create(yield* organization(source, 'Unrelated Name', 't-2', 't-2-a', dic('CZ55555555'))).pipe(
-            Effect.flip,
-          ),
-        ).toMatchObject({ reason: 'organization_business_review_required' });
+        const separate = yield* create(
+          yield* organization(source, 'Unrelated Name', 't-2', 't-2-a', dic('CZ55555555')),
+        );
+        assert.isOk(separate.outcome === 'CREATED');
+        expect(separate.partyRef).not.toEqual(created.partyRef);
+        expect(yield* identifiers(separate.partyRef.resourceId)).toEqual(['CZ_DIC:CZ55555555']);
       }),
     ),
   );

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The STABLE release's owner map: the GitHub secret DEMO_IMMUTABLE_RELEASE_SECRETS written to the app's
-// ONTOS_OWNER_SECRETS_JSON, except the Commerce portal's settings, which the release's portal reconcile owns
+// ONTOS_OWNER_SECRETS_JSON, plus the reviewed AKROS VAT handover, except the Commerce portal's settings, which the release's portal reconcile owns
 // (stage-commerce-portal.mjs). Prints each key and whether it changed, never a value.
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,7 +15,11 @@ const OWNER_SECRETS = 'ONTOS_OWNER_SECRETS_JSON';
 
 export const syncStageOwnerSecrets = async ({ desired, store, assertServices = assertProjectServices }) => {
   const config = STABLE_PORTAL_TARGET;
-  const owners = verifyStageOwners(await store.list(config.services.app), desired);
+  /** @type {{ key: string, content: string }[]} */
+  const entries = await store.list(config.services.app);
+  const owners = verifyStageOwners(entries, desired);
+  const installed = entries.find(entry => entry.key === OWNER_SECRETS);
+  if (installed === undefined) throw new Error('Missing installed owner map');
   return applySecrets({
     apply: true,
     assertServices,
@@ -26,6 +30,7 @@ export const syncStageOwnerSecrets = async ({ desired, store, assertServices = a
     },
     config,
     confirmRotation: true,
+    expectedOwnerMap: installed.content,
     store,
   });
 };

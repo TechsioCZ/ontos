@@ -271,8 +271,13 @@ export const buildSymmyPriceBatchPlan = Effect.fn('SymmyPriceBatchPlan.build')(f
       }
       const facts = { context: context.value, digest, idempotencyKey, importedAt: receivedAt, index, priceGroupRef };
       if (price.operation === 'DEFINE') {
-        const own = namesOnlyTenant(price, tenantId);
-        return buildDefine({ ...facts, price: own ? price : inRequestTenant(price, tenantId) }).pipe(
+        const unitBasis = price.unitBasis ?? context.value.priceSource.defaults?.unitBasis;
+        if (unitBasis === undefined) {
+          return Effect.succeed(Option.none<unknown>());
+        }
+        const stated = { ...price, unitBasis };
+        const own = namesOnlyTenant(stated, tenantId);
+        return buildDefine({ ...facts, price: own ? stated : inRequestTenant(stated, tenantId) }).pipe(
           Effect.map((item) => Option.some(own ? item : refusedItem(item))),
         );
       }

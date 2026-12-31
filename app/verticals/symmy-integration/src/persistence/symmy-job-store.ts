@@ -2520,6 +2520,13 @@ export const symmyJobStoreFactory = (
               beforeInsert,
             )
           : refusedPart;
+      // Validate the materialized plan before writing it. The insert stores this exact value; returning the whole
+      // plan would transfer every owner command back through the tenant's write transaction a second time.
+      if (preparedPlan !== null) {
+        yield* Schema.decodeUnknownEffect(Schema.toType(SymmyPinnedJobPlanSchema), { onExcessProperty: 'error' })(
+          preparedPlan,
+        ).pipe(Effect.mapError(unavailable));
+      }
       // Claimed last, so that the parts of one request plan side by side and wait for one another's commit alone.
       if (!keyHeld) {
         yield* claimRequestKey(transaction, claim);
@@ -2549,17 +2556,17 @@ export const symmyJobStoreFactory = (
           tenantId: route.tenantId,
         })
         .onConflictDoNothing()
-        .returning({ ...receiptColumns, executionPlan: symmyImportJobs.executionPlan })
+        .returning(receiptColumns)
         .pipe(Effect.mapError(unavailable));
 
       if (inserted !== undefined) {
         const receipt: SymmyJobAdmissionReceipt = {
-          executionReady: inserted.executionPlan !== null,
+          executionReady: preparedPlan !== null,
           inserted: true,
           jobId: inserted.jobId,
           phase: inserted.phase,
         };
-        if (inserted.executionPlan !== null) {
+        if (preparedPlan !== null) {
           if (admissionInvocationId !== undefined) {
             yield* openScopedSourceExecutionFence(transaction, admissionInvocationId, {
               gateId: route.routeId,
@@ -2567,9 +2574,6 @@ export const symmyJobStoreFactory = (
               revision: route.routeRevision,
             }).pipe(Effect.mapError(unavailable));
           }
-          yield* Schema.decodeUnknownEffect(SymmyPinnedJobPlanSchema, { onExcessProperty: 'error' })(
-            inserted.executionPlan,
-          ).pipe(Effect.mapError(unavailable));
           const commitments = yield* insertPlannedEffects(
             transaction,
             scope,
