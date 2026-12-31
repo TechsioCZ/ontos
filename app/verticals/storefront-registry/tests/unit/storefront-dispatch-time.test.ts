@@ -12,6 +12,7 @@ import {
 import { setStorefrontDispatchTimeAction } from '../../src/actions/set-storefront-dispatch-time.action.ts';
 import { handleStorefrontDispatchTime } from '../../src/api/storefront-dispatch-time.read.ts';
 import type { StorefrontAdministrationService } from '../../src/services/storefront-administration.service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const operatorId = '22222222-2222-4222-8222-222222222222';
@@ -109,7 +110,7 @@ describe('Storefront dispatch time', () => {
       });
       expect(collector.snapshot().auditEvidence).toMatchObject({ dispatchDays: 2, operation: 'SET_DISPATCH_TIME' });
       expect(collector.snapshot().dataAccessEvents).toHaveLength(1);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('refuses an application that is unknown or retired with its own code', () =>
@@ -122,7 +123,7 @@ describe('Storefront dispatch time', () => {
         const failure = yield* getActionHandler(setStorefrontDispatchTimeAction)(payload, context).pipe(Effect.flip);
         expect(Schema.is(StorefrontDispatchTimeCommandRejected)(failure) ? failure.code : undefined).toBe(tag);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('answers a person, answers UNAVAILABLE where it cannot read, and refuses an unclaimed API key', () =>

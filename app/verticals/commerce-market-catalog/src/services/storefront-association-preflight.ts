@@ -4,7 +4,7 @@ import type {
   ActionServicePreparationContext,
   requireModuleOperation,
 } from '@app/core-runtime';
-import { OperationContextUnavailable, TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { OperationContextUnavailable, TrustedPrincipalContextSchema, trustedNow } from '@app/core-runtime';
 import { StorefrontApplicationIdSchema } from '@app/storefront-registry-contracts';
 import { DateTime, Effect, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -41,7 +41,7 @@ export const preparedStorefrontApplicationAuthority = (
   const validateCurrent: CurrentStorefrontApplicationAuthority['validateCurrent'] = Effect.fn(
     'AssociateStorefrontAction.validatePreparedStorefront',
   )(function* validatePreparedStorefront(input, correlation) {
-    const instant = yield* DateTime.now;
+    const instant = yield* trustedNow.pipe(Effect.orDie);
     const now = DateTime.formatIso(instant);
     const age = DateTime.toEpochMillis(instant) - DateTime.toEpochMillis(preparedAt);
     if (
@@ -109,7 +109,7 @@ export const prepareStorefrontAssociationServices = <
         ),
       ),
     );
-    const preparedAt = yield* DateTime.now;
+    const preparedAt = yield* trustedNow.pipe(Effect.orDie);
     const evidence = yield* readServerCurrentStorefrontApplicationEvidence(
       { compositionRevision: context.compositionRevision, crypto, scope: context.scope },
       request,

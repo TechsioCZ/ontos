@@ -5,6 +5,7 @@ import {
   ReadHandlerUnavailable,
   defineRead,
   defineTenantModuleEntrypoint,
+  trustedNow,
 } from '@app/core-runtime';
 import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
 import { DateTime, Effect, Option } from 'effect';
@@ -87,7 +88,7 @@ export const marketAdministrationGrants = Effect.fn('MarketAdministrationRead.gr
   const actions =
     input.marketRef === undefined ? [createMarketAction] : [createMarketAction, ...marketManagementActions];
   const gate = yield* AccessDecisionGate;
-  const now = yield* DateTime.nowAsDate;
+  const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
   const decisions = yield* gate.decideMany(
     actions.map(({ descriptor }) => ({
       carrier: descriptor,

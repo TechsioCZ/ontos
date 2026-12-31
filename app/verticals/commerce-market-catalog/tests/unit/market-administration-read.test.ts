@@ -37,6 +37,7 @@ import { retireMarketAction } from '../../src/actions/retire-market.action.ts';
 import { reviseMarketDefinitionAction } from '../../src/actions/revise-market-definition.action.ts';
 import { reviseStorefrontAssociationAction } from '../../src/actions/revise-storefront-association.action.ts';
 import { suspendMarketAction } from '../../src/actions/suspend-market.action.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const foreignTenantId = '22222222-2222-4222-8222-222222222222';
@@ -264,7 +265,7 @@ describe('Market administration read', () => {
         Effect.flip,
       );
       expect(Schema.is(ReadHandlerUnavailable)(unknown)).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('requires every advertised management capability, never approval or a partial grant', () =>
@@ -290,7 +291,7 @@ describe('Market administration read', () => {
         ),
       );
       expect(approval).toEqual({ canAdminister: false, canCreateMarket: false });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects foreign Markets and untrusted company context before asking the gate', () =>
@@ -337,7 +338,7 @@ it.layer(NodeCrypto.layer)((suite) => {
           expect(
             gate.accessDecision.askedDecisions.every(({ carrier }) => carrier.accessDeclaration?.kind === 'read'),
           ).toBe(true);
-        }),
+        }).pipe(withStandInDatabaseClock),
     );
   }
 
@@ -439,7 +440,7 @@ it.layer(NodeCrypto.layer)((suite) => {
           } else {
             expect(observed).toMatchObject({ failure: { _tag: 'ReadHandlerUnavailable' } });
           }
-        }),
+        }).pipe(withStandInDatabaseClock),
     );
   }
 });

@@ -21,6 +21,7 @@ import { suspendMarketAction } from '../../src/actions/suspend-market.action.ts'
 import { MarketRetirementPostAttempt } from '../../src/services/market-retirement-post-attempt.ts';
 import { commerceMarketCatalogRegistration } from '../../vertical.registration.ts';
 import { withUnrecordedStaffWrites } from '../support/unrecorded-staff-writers.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const marketId = '22222222-2222-4222-8222-222222222222';
@@ -237,7 +238,7 @@ it.layer(NodeCrypto.layer)('Market administration Actions', (suite) => {
       expect(replay.evidence.auditEvidence).toMatchObject({ changed: false, completenessGeneration: 1 });
       expect(replay.evidence.domainEvents).toHaveLength(0);
       expect(replay.evidence.outboxMessages).toHaveLength(0);
-    }).pipe(withUnrecordedStaffWrites),
+    }).pipe(withUnrecordedStaffWrites, withStandInDatabaseClock),
   );
 
   suite.effect('runs only local transition and receipt writes after locking the exact prepared admission', () =>
@@ -289,7 +290,7 @@ it.layer(NodeCrypto.layer)('Market administration Actions', (suite) => {
       expect(calls).toEqual(['lock', 'transition', 'receipt']);
       expect(result).toMatchObject({ lifecycle: 'RETIRED', revision: 4 });
       expect(collector.snapshot().domainEvents).toHaveLength(1);
-    }).pipe(withUnrecordedStaffWrites),
+    }).pipe(withUnrecordedStaffWrites, withStandInDatabaseClock),
   );
 
   for (const scenario of [
@@ -369,7 +370,7 @@ it.layer(NodeCrypto.layer)('Market administration Actions', (suite) => {
         expect(Predicate.isTagged(failure, expectedRejection[scenario])).toBe(true);
         expect(writes).toBe(0);
         expect(collector.snapshot().domainEvents).toHaveLength(0);
-      }).pipe(withUnrecordedStaffWrites),
+      }).pipe(withUnrecordedStaffWrites, withStandInDatabaseClock),
     );
   }
 

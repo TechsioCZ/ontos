@@ -1,3 +1,4 @@
+import { trustedNow } from '@app/core-runtime';
 import { DateTime, Effect, Schema } from 'effect';
 import type { MarketCommandRejected } from '../../shared/action-contracts.ts';
 import { MarketCommandRejected as MarketCommandRejectedError } from '../../shared/action-contracts.ts';
@@ -27,7 +28,7 @@ export const MarketAdministrationAuditEvidenceSchema = Schema.Struct({
   revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
 });
 
-export const marketRecordedAt = DateTime.now.pipe(Effect.map(DateTime.formatIso));
+export const marketRecordedAt = trustedNow.pipe(Effect.orDie, Effect.map(DateTime.formatIso));
 
 export const encodeEffectivePeriod = (period: EffectivePeriod) => {
   const startsAt = DateTime.formatIso(period.startsAt);

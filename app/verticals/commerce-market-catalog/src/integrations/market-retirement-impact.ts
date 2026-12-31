@@ -2,7 +2,7 @@ import { ReserveMarketRetirementConflictProblemSchema } from '@app/customer-mark
 import type { MarketRetirementStoredBasis } from '../../shared/market-retirement-admission.ts';
 import { MarketRetirementReserveBasisSchema } from '../../shared/market-retirement-admission.ts';
 import type { OperationalScope } from '@app/core-runtime';
-import { requireModuleOperation } from '@app/core-runtime';
+import { requireModuleOperation, trustedNow } from '@app/core-runtime';
 import type {
   MarketAffectedUseAssessmentRequest,
   MarketAffectedUseAssessmentResponse,
@@ -296,7 +296,8 @@ const requestFor = (input: {
   readonly expectedMarketRevision: number;
   readonly marketRef: MarketAffectedUseAssessmentRequest['marketRef'];
 }) =>
-  DateTime.now.pipe(
+  trustedNow.pipe(
+    Effect.mapError((cause) => unavailable('The Market retirement assessment has no trusted time', cause)),
     Effect.map((now): MarketAffectedUseAssessmentRequest => ({
       evaluatedAt: DateTime.makeUnsafe(input.effectiveAt).pipe(DateTime.min(now), DateTime.formatIso),
       marketRef: input.marketRef,

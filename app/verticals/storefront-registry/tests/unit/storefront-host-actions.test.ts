@@ -15,6 +15,7 @@ import { claimStorefrontHostAction } from '../../src/actions/claim-storefront-ho
 import { releaseStorefrontHostAction } from '../../src/actions/release-storefront-host.action.ts';
 import { transferStorefrontHostAction } from '../../src/actions/transfer-storefront-host.action.ts';
 import type { StorefrontAdministrationService } from '../../src/services/storefront-administration.service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const operatorId = '22222222-2222-4222-8222-222222222222';
@@ -151,7 +152,7 @@ describe('Storefront host Actions', () => {
       expect(collector.snapshot().dataAccessEvents).toHaveLength(1);
       expect(collector.snapshot().outboxMessages).toHaveLength(1);
       expect(collector.snapshot().domainEvents).toHaveLength(1);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect(
@@ -188,7 +189,7 @@ describe('Storefront host Actions', () => {
         const failure = yield* getActionHandler(claimStorefrontHostAction)(claimPayload, context).pipe(Effect.flip);
         expect(rejectedCode(failure)).toBe(tag);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('reports a replay or an identical claim as unchanged', () =>
@@ -208,7 +209,7 @@ describe('Storefront host Actions', () => {
       expect(result).toMatchObject({ changed: false, revision: 1 });
       expect(collector.snapshot().auditEvidence).toMatchObject({ changed: false });
       expect(collector.snapshot().outboxMessages).toHaveLength(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('reports an unreadable Registry as unavailable, never as a refusal of the host', () =>
@@ -219,7 +220,7 @@ describe('Storefront host Actions', () => {
       });
       const failure = yield* getActionHandler(claimStorefrontHostAction)(claimPayload, context).pipe(Effect.flip);
       expect(failure).toMatchObject({ code: 'storefront_administration_persistence_unavailable' });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('releases on the observed revision and refuses a stale one or an unknown host', () =>
@@ -264,7 +265,7 @@ describe('Storefront host Actions', () => {
           yield* getActionHandler(releaseStorefrontHostAction)(releasePayload, unknown.context).pipe(Effect.flip),
         ),
       ).toBe('host_not_found');
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('audits a normalized transfer and announces the new holder once', () =>
@@ -310,7 +311,7 @@ describe('Storefront host Actions', () => {
         expect(evidence.domainEvents).toHaveLength(changed ? 1 : 0);
         expect(evidence.outboxMessages).toHaveLength(changed ? 1 : 0);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('rejects a protected host without announcing a transfer', () =>
@@ -322,7 +323,7 @@ describe('Storefront host Actions', () => {
       const failure = yield* getActionHandler(transferStorefrontHostAction)(transferPayload, context).pipe(Effect.flip);
       expect(rejectedCode(failure)).toBe('reservation_preservation_unproven');
       expect(collector.snapshot().domainEvents).toHaveLength(0);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('refuses a transfer of a host that is no public hostname before it audits anything', () =>

@@ -12,6 +12,7 @@ import { revokeStorefrontClientBindingAction } from '../../src/actions/revoke-st
 import { storefrontAdministrationPersistence } from '../../src/persistence/storefront-administration-persistence.ts';
 import type { StorefrontAdministrationService } from '../../src/services/storefront-administration.service.ts';
 import { StorefrontApplicationRefSchema } from '../../shared/resources/storefront-application.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const operatorId = '22222222-2222-4222-8222-222222222222';
@@ -133,7 +134,7 @@ describe('Storefront client binding Actions', () => {
         revision: 1,
       });
       expect(collector.snapshot().dataAccessEvents).toHaveLength(1);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('reports a replay or an identical binding as unchanged and refuses every conflict with its code', () =>
@@ -168,7 +169,7 @@ describe('Storefront client binding Actions', () => {
         expect(Predicate.isTagged(failure, 'StorefrontClientBindingCommandRejected')).toBe(true);
         expect(failure).toMatchObject({ code: tag });
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('fences revocation on the observed revision and finalizes the binding', () =>
@@ -215,7 +216,7 @@ describe('Storefront client binding Actions', () => {
         revision: 2,
       });
       expect(revoked.collector.snapshot().auditEvidence).toMatchObject({ operation: 'REVOKE_CLIENT', revision: 2 });
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('keeps the routine failure as the cause and out of the contract error', () =>

@@ -7,6 +7,7 @@ import { DateTime, Effect, Predicate } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { makeMarketRetirementImpactAuthority } from '../../src/integrations/market-retirement-impact.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const marketRef = {
@@ -71,7 +72,7 @@ it.live('does not require magic UNIMPLEMENTED source IDs from authoritative comp
 
     expect(result.providers).toHaveLength(1);
     expect(result.providers[0]?.ownerRevision).toBe(verified.assessmentDigest);
-  }),
+  }).pipe(withStandInDatabaseClock),
 );
 
 it.live('fails closed when Customer Context reports installed-owner evidence unavailable', () =>

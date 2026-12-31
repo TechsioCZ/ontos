@@ -9,6 +9,7 @@ import { DateTime, Effect, Predicate, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 
 import { makeMarketRetirementImpactAuthority } from '../../src/integrations/market-retirement-impact.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const marketRef = {
@@ -132,7 +133,7 @@ describe('Market retirement production authority', () => {
           ],
           requiredProviderModuleKeys: ['commerce.customer-context'],
         });
-      }),
+      }).pipe(withStandInDatabaseClock),
   );
 
   it.effect('assesses a retirement effective later as of now and keeps its own effective instant', () =>
@@ -151,7 +152,7 @@ describe('Market retirement production authority', () => {
       expect(payloads).toEqual([{ ...request, evaluatedAt: now }]);
       expect(result.effectiveAt).toBe(effectiveAt);
       expect(result.providers.map((provider) => provider.effectiveAt)).toEqual([effectiveAt]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.live('reserves exact fresh evidence and commits or releases with server-issued token and version', () =>
@@ -255,7 +256,7 @@ describe('Market retirement production authority', () => {
           },
         },
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.live('fails closed when reservation evidence is unavailable or mismatched', () =>
@@ -284,7 +285,7 @@ describe('Market retirement production authority', () => {
         .reserveRetirementImpact({ ...input, reason: 'Retire replaced Market.' })
         .pipe(Effect.flip);
       expect(Predicate.isTagged(mismatchedFailure, 'MarketRetirementImpactAssessmentStale')).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.live('keeps owner rejection, stale evidence, and owner unavailability distinct', () =>
@@ -330,7 +331,7 @@ describe('Market retirement production authority', () => {
           .pipe(Effect.flip);
         expect(Predicate.isTagged(failure, expectedTag)).toBe(true);
       }
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.live('fails closed on transport failure, mismatched scope, stale boundaries, and incomplete source evidence', () =>
@@ -433,6 +434,6 @@ describe('Market retirement production authority', () => {
         })
         .pipe(Effect.flip);
       expect(Predicate.isTagged(releasedFailure, 'MarketRetirementImpactAssessmentUnavailable')).toBe(true);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 });

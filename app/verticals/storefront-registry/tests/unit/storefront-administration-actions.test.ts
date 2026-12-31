@@ -18,6 +18,7 @@ import { storefrontAdministrationPersistence } from '../../src/persistence/store
 import type { StorefrontAdministrationService } from '../../src/services/storefront-administration.service.ts';
 import { StorefrontApplicationRefSchema } from '../../shared/resources/storefront-application.ts';
 import { withUnrecordedStaffWrites } from '../support/unrecorded-staff-writers.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const principalId = '22222222-2222-4222-8222-222222222222';
@@ -182,7 +183,7 @@ describe('Storefront Registry administration Actions', () => {
       expect(replay.evidence.auditEvidence).toMatchObject({ changed: false });
       expect(replay.evidence.domainEvents).toHaveLength(0);
       expect(replay.evidence.outboxMessages).toHaveLength(0);
-    }).pipe(withUnrecordedStaffWrites),
+    }).pipe(withUnrecordedStaffWrites, withStandInDatabaseClock),
   );
 
   it.effect('audits a single language operation and signals exactly once without granting application revision', () =>
@@ -268,7 +269,7 @@ describe('Storefront Registry administration Actions', () => {
           });
         }
       }
-    }).pipe(withUnrecordedStaffWrites),
+    }).pipe(withUnrecordedStaffWrites, withStandInDatabaseClock),
   );
 
   it.effect('requires the observed revision and publishes a lifecycle revision only after optimistic success', () =>
@@ -339,7 +340,7 @@ describe('Storefront Registry administration Actions', () => {
       expect(successCollector.snapshot().outboxMessages.map(({ domainEventIndex }) => domainEventIndex)).toEqual([
         0, 0,
       ]);
-    }).pipe(withUnrecordedStaffWrites),
+    }).pipe(withUnrecordedStaffWrites, withStandInDatabaseClock),
   );
 
   it.effect('passes on the public publication channels a revision states, and none for a silent one', () =>
@@ -383,7 +384,7 @@ describe('Storefront Registry administration Actions', () => {
           publicPublicationChannels: stated.publicPublicationChannels ?? [],
         });
       }
-    }).pipe(withUnrecordedStaffWrites),
+    }).pipe(withUnrecordedStaffWrites, withStandInDatabaseClock),
   );
 
   it.effect('hands the channels a revision publishes to anyone to the revise routine, as register does', () =>
@@ -420,7 +421,7 @@ describe('Storefront Registry administration Actions', () => {
       });
       expect(asked).toHaveLength(1);
       expect(asked[0]).toMatchObject({ publicPublicationChannels: ['B2B'] });
-    }).pipe(withUnrecordedStaffWrites),
+    }).pipe(withUnrecordedStaffWrites, withStandInDatabaseClock),
   );
 
   it.effect('keeps the routine failure as the cause and out of the contract error', () =>
@@ -468,6 +469,6 @@ describe('Storefront Registry administration Actions', () => {
       expect(encoded).not.toHaveProperty('cause');
       expect(encoded).toHaveProperty('code', 'storefront_administration_persistence_unavailable');
       expect(collector.snapshot().domainEvents).toHaveLength(0);
-    }).pipe(withUnrecordedStaffWrites),
+    }).pipe(withUnrecordedStaffWrites, withStandInDatabaseClock),
   );
 });

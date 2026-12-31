@@ -45,6 +45,7 @@ import {
   makeMarketRetirementImpactAuthorityFromPublishedClient,
 } from '../../src/integrations/market-retirement-impact.ts';
 import { withUnrecordedStaffWrites } from '../support/unrecorded-staff-writers.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const marketId = '22222222-2222-4222-8222-222222222222';
@@ -704,7 +705,7 @@ describe('Market pure owner settlement and scripted transport (not Core authoriz
         `${sourceActionInvocationId}:reserve`,
         `${sourceActionInvocationId}:reserve`,
       ]);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   for (const code of [
@@ -768,7 +769,7 @@ describe('Market pure owner settlement and scripted transport (not Core authoriz
           `${sourceActionInvocationId}:admission:abort`,
         ]);
         expect(fixture.reserveKeys).toEqual([`${sourceActionInvocationId}:reserve`]);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   }
 
@@ -805,7 +806,7 @@ describe('Market pure owner settlement and scripted transport (not Core authoriz
         });
         expect(fixture.modeledSourceKeys).toEqual(['same-original-retirement']);
         expect(fixture.modeledManagementKeys).toEqual([`${sourceActionInvocationId}:admission:prepare`]);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   }
 
@@ -836,7 +837,7 @@ describe('Market pure owner settlement and scripted transport (not Core authoriz
       });
       expect(fixture.modeledManagementKeys).toEqual([`${sourceActionInvocationId}:admission:prepare`]);
       expect(fixture.modeledSourceKeys).toEqual(['same-original-retirement']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.live('never reopens or creates a new command for an irrevocably ABORTED original admission', () =>
@@ -850,7 +851,7 @@ describe('Market pure owner settlement and scripted transport (not Core authoriz
       expect(fixture.status()).toBe('ABORTED');
       expect(fixture.operations).toEqual(['PREPARE']);
       expect(fixture.modeledSourceKeys).toEqual(['same-original-retirement']);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   for (const boundary of ['payload', 'idempotency'] as const) {
@@ -929,7 +930,7 @@ describe('Market pure owner settlement and scripted transport (not Core authoriz
         ).toBe(true);
         expect(managementCalls).toBe(0);
         expect(continuationEffects).toBe(0);
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   }
 });

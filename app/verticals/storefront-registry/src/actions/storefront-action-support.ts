@@ -1,6 +1,7 @@
 import { outboxTopic as applicationChangedTopic } from '@app/storefront-registry-contracts/outbox/commerce-storefront-registry-storefront-application-changed-v1';
 import type { OutboxPayload as ApplicationChangedPayload } from '@app/storefront-registry-contracts/outbox/commerce-storefront-registry-storefront-application-changed-v1';
 import type { ActionHandlerContext, OutboxMessage, PersistenceFailure } from '@app/core-runtime';
+import { trustedNow } from '@app/core-runtime';
 import {
   STOREFRONT_HOST_NORMALIZER_VERSION,
   StorefrontHostSchema,
@@ -56,7 +57,7 @@ export const StorefrontHostAuditEvidenceSchema = Schema.Struct({
   revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
 });
 
-export const storefrontRecordedAt = DateTime.now.pipe(Effect.map(DateTime.formatIso));
+export const storefrontRecordedAt = trustedNow.pipe(Effect.orDie, Effect.map(DateTime.formatIso));
 
 export const storefrontApplicationRef = (tenantId: string, resourceId: string): StorefrontApplicationRef => ({
   moduleId: MODULE_KEY,

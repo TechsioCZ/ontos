@@ -3,7 +3,7 @@
 // @ontos-action-slug retire-market
 import type { ActionHandlerContext, ActionServiceFactory } from '@app/core-runtime';
 import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
-import { OperationContextUnavailable, defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
+import { OperationContextUnavailable, defineAction, defineTenantModuleEntrypoint, trustedNow } from '@app/core-runtime';
 import type { SecureRandom } from 'effect/crypto';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import {
@@ -163,7 +163,15 @@ const validateAssessment = Effect.fn('RetireMarketAction.validateAssessment')(fu
     return yield* staleAssessment('The retirement effective instant changed after owner impact evidence was reserved');
   }
   yield* validateProviderSet(assessment);
-  const evidenceUsedAt = payload.effectiveAt.pipe(DateTime.min(yield* DateTime.now), DateTime.formatIso);
+  const evidenceNow = yield* trustedNow.pipe(
+    Effect.mapError((cause) =>
+      Object.defineProperty(unavailableAssessment('The Market retirement evidence has no trusted time'), 'cause', {
+        configurable: true,
+        value: cause,
+      }),
+    ),
+  );
+  const evidenceUsedAt = payload.effectiveAt.pipe(DateTime.min(evidenceNow), DateTime.formatIso);
   yield* Effect.forEach(
     assessment.providers,
     (provider) => validateProviderCurrentness(provider, effectiveAt, evidenceUsedAt),

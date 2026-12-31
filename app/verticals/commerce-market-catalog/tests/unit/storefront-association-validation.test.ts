@@ -35,6 +35,7 @@ import {
 } from '../../src/integrations/current-storefront-application.ts';
 import { ReviseStorefrontAssociationPayloadSchema } from '../../shared/action-contracts.ts';
 import type { MarketAdministrationService } from '../../src/services/market-administration.service.ts';
+import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const marketId = '22222222-2222-4222-8222-222222222222';
@@ -264,7 +265,7 @@ describe('Storefront association Current application validation', () => {
               servingModuleKey: 'commerce.storefront-registry',
             }),
           );
-        }),
+        }).pipe(withStandInDatabaseClock),
     );
 
     suite.effect('preflights revise and never calls persistence for any typed validation failure', () =>
@@ -364,7 +365,7 @@ describe('Storefront invocation-local prepared authority', () => {
       expect(
         yield* withoutBoundary.validateCurrent(currentRequest, scope.correlationId).pipe(Effect.flip),
       ).toBeInstanceOf(StorefrontApplicationEvidenceStale);
-    }),
+    }).pipe(withStandInDatabaseClock),
   );
 
   it.layer(NodeCrypto.layer)((suite) => {
@@ -431,7 +432,7 @@ describe('Storefront invocation-local prepared authority', () => {
         expect(requests[0]?.url).toContain('/auth/delegated/gateway-context');
         expect(requests[1]?.headers.get('authorization')).toBe('Bearer owner-assertion');
         expect(requests[1]?.headers.get('x-api-key')).toBeNull();
-      }),
+      }).pipe(withStandInDatabaseClock),
     );
   });
 
