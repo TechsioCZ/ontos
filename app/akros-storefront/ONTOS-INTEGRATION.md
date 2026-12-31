@@ -258,18 +258,15 @@ setting before serving even a conditional request. `<locale>` is `cs` (ŠroubSho
 - OntOS holds no EAN/GTIN, so Google items say `identifier_exists` no. Categories are the shop's own path
   (Heureka/Zboží `A | B`, Google `product_type` `A > B`); there is no mapping to the engines' taxonomies.
 - Performance (`src/feeds/`): one catalogue walk per market writes all three feeds gzip-compressed into memory
-  (about 1–2 MB each). Each owner read returns products up to the variant budget (200 variants, at most 250 products)
-  with `productsNextOffset`; a walk reads the pages one after another, so the read count follows variant-budget
-  pages, not individual products. The first
-  request streams the build as it goes (`cache-control: no-store`); later requests get the stored copy at once with
-  ETag/Last-Modified and `private, no-store`; after an hour the next request refreshes it in the background. The sitemap
-  reads only the tree and listing cards, shared for an hour.
-- Cold build cost: one sequential walk per market over its variant-budget pages; the time follows the owner read
-  latency and the catalogue's variant count (the sitemap shares the owner slots). The copy lives only in process
-  memory, per container: warm `/api/feeds/cs/heureka.xml` and `/sitemap.xml` before a demo, again after
-  every redeploy or restart, and treat a feed as warm only when a second `curl -sI` answers with an `etag`. Show
-  items with `curl -s --compressed <url> | head -c 4000`; a browser's XML viewer stalls on a feed of about 20 000
-  items.
+  (about 0.7 MB each). A walk is about ten owner reads for 19,000 offers, one after another: an owner read from an
+  `offset` holds up to 2,000 variants and 250 products. Each page starts at the last product of the one before; when
+  that is another product, the catalogue moved and the walk starts again, so no offer is skipped.
+- The warm-up builds the Czech AKROS feeds after a start and again every four minutes, so prices and stock are usually
+  under five minutes old. A copy is never served ten minutes after its prices were read. Only a request without a
+  usable copy streams the build as it goes (`cache-control: no-store`, no `etag`); a build that fails breaks that
+  answer off. The sitemap reads only the tree and listing cards, shared for an hour.
+- The copy lives only in process memory, per container. Show items with
+  `curl -s --compressed <url> | head -c 4000`; a browser's XML viewer stalls on a feed of about 20 000 items.
 - robots.txt still disallows everything and every page says noindex: stage stays out of search engines.
 
 ## Honest demo boundaries

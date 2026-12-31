@@ -771,6 +771,13 @@ const staffProductOrder = (sort: RecordsView['productSort']): SQL[] =>
 export const DETAIL_VARIANT_BUDGET = 200;
 
 /**
+ * Variants one page of a whole-catalogue walk (a storefront `full` read from an `offset`) may carry: about 2 MB of the
+ * 4 MiB the Storefront API edge reads of one answer. Twice MAX_PRODUCT_VARIANTS, so a page always holds two products
+ * and a walk can read the last product of a page again as the first of the next.
+ */
+export const WALK_VARIANT_BUDGET = 2 * MAX_PRODUCT_VARIANTS;
+
+/**
  * How many leading rows of a page a detail read takes: up to `limit`, and while their variants stay within `budget`.
  * The first row is always taken, so paging advances even past one product with more variants than the budget.
  */
@@ -1227,6 +1234,7 @@ const storefrontPage = Effect.fn('MerchandiseQueries.storefrontPage')(function* 
     readonly orderBy: readonly SQL[];
     readonly pageSize: number;
     readonly search: boolean;
+    readonly variantBudget: number;
   },
 ) {
   const preferStock = (yield* storefrontKindOf(scope.legalEntityId)) === 'akros';
@@ -1243,7 +1251,9 @@ const storefrontPage = Effect.fn('MerchandiseQueries.storefrontPage')(function* 
     variants: input.fields === 'full' && !input.detail,
     variantSummary: true,
   });
-  const count = input.detail ? rowsWithinVariantBudget(listed.products, input.pageSize) : listed.products.length;
+  const count = input.detail
+    ? rowsWithinVariantBudget(listed.products, input.pageSize, input.variantBudget)
+    : listed.products.length;
   if (!input.detail || count === 0) {
     return listed;
   }
@@ -1338,6 +1348,7 @@ export const storefrontProducts = Effect.fn('MerchandiseQueries.storefrontProduc
       orderBy,
       pageSize,
       search: needle !== '',
+      variantBudget: catalog.offset === undefined ? DETAIL_VARIANT_BUDGET : WALK_VARIANT_BUDGET,
     });
   const { slug } = catalog;
   // The Czech slug has an index; the other languages and former slugs live in the documents, so `productSlugIs` reads

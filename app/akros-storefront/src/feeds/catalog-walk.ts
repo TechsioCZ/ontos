@@ -1,9 +1,10 @@
 import "server-only";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { lineGrossMinor } from "@app/merchandise/domain/order-totals";
 import { quantityTierForQuantity } from "@app/merchandise-storefront-contracts/merchandise-model";
 import { createOperation } from "@ontos/storefront-runtime";
 import type { Operation } from "@ontos/storefront-runtime";
-import { Schema } from "effect";
+import { Schema, Struct } from "effect";
 import { getBrandId } from "@/brand/market-policy";
 import { dictionaryFor } from "@/i18n";
 import type { StoreCurrency } from "@/lib/format";
@@ -52,6 +53,8 @@ export interface FeedItem {
 const CARD_PAGE_SIZE = 250;
 /** Products a walk asks for per owner read: the owner's maximum; its variant budget ends a page sooner. */
 const WALK_PAGE_SIZE = 250;
+/** Products written in one go; between them the process answers shoppers. */
+const WRITE_PRODUCTS = 10;
 /**
  * Owner reads in flight for all feed walks and the sitemap of this process together. Each reads up to 250 products, and
  * nothing waits for them but a crawler: two at a time leave the owner to the shoppers.
@@ -312,6 +315,11 @@ const unpublished = Schema.is(
   Schema.Struct({ id: Schema.String, published: Schema.Literal(false) }),
 );
 const withVariants = Schema.is(Schema.Struct({ variantRecords: Schema.Array(Schema.Unknown) }));
+const withId = Schema.is(Schema.Struct({ id: Schema.String }));
+const productIds = (page: Schema.JsonObject) => {
+  const products: readonly unknown[] = Array.isArray(page.products) ? page.products : [];
+  return products.flatMap((product) => (withId(product) ? [product.id] : []));
+};
 const hiddenVariants = (page: Schema.JsonObject) => {
   const hidden = new Set<string>();
   if (Array.isArray(page.products)) {
@@ -329,57 +337,37 @@ const hiddenVariants = (page: Schema.JsonObject) => {
   return hidden;
 };
 
+/** Times a walk starts again when products moved between its pages. */
+const WALKS = 3;
+
 /**
- * Every sellable offer of the market, handed to `emit` page by page (never the whole catalogue at once). Each owner
- * read answers products up to the variant budget with the offset of the next page, so the walk reads on from there:
- * a full walk is one read per budget page (tens of reads for the whole catalogue), one after another.
+ * Every sellable offer of the market, handed to `emit` page by page (never the whole catalogue at once). The owner cuts
+ * a page by its variant budget and names the next offset, so a full walk is about ten reads, one after another.
+ *
+ * A product removed during the walk moves the rows behind it, and the next offset would then skip one. Each page
+ * therefore starts at the last product of the page before it: another product there means the rows moved, and the walk
+ * starts again, adding only offers it has not written. A catalogue that keeps moving fails the walk.
  */
 export const walkCatalog = async (
   market: FeedMarket,
   emit: (items: FeedItem[]) => void,
 ): Promise<WalkTotals> => {
   const { locale, marketId } = market;
-  // Offset pages read while staff edit can repeat a product: every offer is listed once.
   const seen = new Set<string>();
-  const totals: WalkTotals = { items: 0, products: 0, variants: 0 };
+  const products = new Set<string>();
+  let variants = 0;
   const describe = saleDescription(locale);
   const trailOf = trailsOf(await readCategories(market));
-  let offset: number | undefined = 0;
-  while (offset !== undefined) {
-    const from: number = offset;
-    const page =
-      // oxlint-disable-next-line no-await-in-loop -- the next offset is known only from the page before
-      await ownerRead(
-        async (operation) =>
-          await readCatalog(
-            marketId,
-            { fields: "full", includeCategories: false, offset: from, pageSize: WALK_PAGE_SIZE },
-            operation,
-          ),
-      );
-    const read = projectProducts(page, locale);
-    if (
-      read.market?.marketId !== marketId ||
-      read.market?.configured === false ||
-      (read.market?.currency ?? "CZK") !== market.currency
-    ) {
-      throw new Error("Feed page does not match the requested market");
-    }
-    const hidden = hiddenVariants(page);
-    const next = read.nextOffset;
-    // A lost cursor must fail the build, not publish and cache a partial catalogue for an hour.
-    if (
-      next === undefined &&
-      Array.isArray(page.products) &&
-      from + page.products.length < read.total
-    ) {
-      throw new Error("A feed walk ended before the catalogue total");
-    }
-    if (next !== undefined && (next <= from || next >= read.total)) {
-      throw new Error("Invalid feed walk offset");
-    }
+
+  const write = (page: Schema.JsonObject, rows: readonly Schema.Json[]) => {
+    const hidden = hiddenVariants({ products: rows });
     const fresh: FeedItem[] = [];
-    for (const product of read.products) {
+    for (const product of projectProducts(Struct.assign(page, { products: rows }), locale)
+      .products) {
+      if (!products.has(product.id)) {
+        products.add(product.id);
+        variants += product.variantSummary.count;
+      }
       for (const item of feedItemsOf(product, trailOf, describe)) {
         if (!seen.has(item.id) && !hidden.has(item.id)) {
           seen.add(item.id);
@@ -390,12 +378,69 @@ export const walkCatalog = async (
     if (fresh.length > 0) {
       emit(fresh);
     }
-    totals.products += read.products.length;
-    totals.variants += read.products.reduce(
-      (sum, product) => sum + product.variantSummary.count,
-      0,
-    );
-    offset = next;
+  };
+
+  /** Writes the page that starts at `from`; answers the offset behind it, `undefined` after the last one. */
+  const visit = async (page: Schema.JsonObject, from: number, reached: number) => {
+    const rows: readonly Schema.Json[] = Array.isArray(page.products) ? page.products : [];
+    const read = projectProducts(Struct.assign(page, { products: [] }), locale);
+    if (
+      read.market?.marketId !== marketId ||
+      read.market?.configured === false ||
+      (read.market?.currency ?? "CZK") !== market.currency
+    ) {
+      throw new Error("Feed page does not match the requested market");
+    }
+    const next = read.nextOffset;
+    // A lost cursor must fail the build, not publish and cache a partial catalogue.
+    if (next === undefined && from + rows.length < read.total) {
+      throw new Error("A feed walk ended before the catalogue total");
+    }
+    if (next !== undefined && (next <= reached || next >= read.total)) {
+      throw new Error("Invalid feed walk offset");
+    }
+    let written = 0;
+    while (written < rows.length) {
+      write(page, rows.slice(written, written + WRITE_PRODUCTS));
+      written += WRITE_PRODUCTS;
+      // oxlint-disable-next-line no-await-in-loop -- waiting for the next turn is the point
+      await nextTurn();
+    }
+    return next;
+  };
+
+  /** One pass over every page; false when the rows moved under it. */
+  const pass = async (): Promise<boolean> => {
+    let last: string | undefined;
+    let reached: number | undefined = 0;
+    while (reached !== undefined) {
+      const from: number = Math.max(0, reached - 1);
+      const page =
+        // oxlint-disable-next-line no-await-in-loop -- the next offset is known only from the page before
+        await ownerRead(
+          async (operation) =>
+            await readCatalog(
+              marketId,
+              { fields: "full", includeCategories: false, offset: from, pageSize: WALK_PAGE_SIZE },
+              operation,
+            ),
+        );
+      const ids = productIds(page);
+      if (last !== undefined && ids[0] !== last) {
+        return false;
+      }
+      last = ids.at(-1);
+      // oxlint-disable-next-line no-await-in-loop -- pages are written in order
+      reached = await visit(page, from, reached);
+    }
+    return true;
+  };
+
+  for (let walk = 1; walk <= WALKS; walk += 1) {
+    // oxlint-disable-next-line no-await-in-loop -- a pass is repeated only after the one before it failed
+    if (await pass()) {
+      return { items: seen.size, products: products.size, variants };
+    }
   }
-  return { ...totals, items: seen.size };
+  throw new Error("The catalogue kept moving while the feeds were read");
 };

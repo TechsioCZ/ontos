@@ -14,6 +14,7 @@ import {
   rowsWithinVariantBudget,
   staffProducts,
   storefrontProducts,
+  WALK_VARIANT_BUDGET,
 } from '../../src/services/merchandise-queries.ts';
 
 interface Row {
@@ -25,12 +26,12 @@ const rowsOf = (counts: readonly number[]): Row[] =>
   counts.map((variantCount, index) => ({ id: `p${index}`, variantCount }));
 
 /** The staff read's paging over one sorted list: each page is cut by the budget, the next offset follows it. */
-const pageThrough = (rows: readonly Row[], limit: number) => {
+const pageThrough = (rows: readonly Row[], limit: number, budget?: number) => {
   const pages: string[][] = [];
   let offset = 0;
   while (offset < rows.length) {
     const window = rows.slice(offset, offset + limit);
-    const count = rowsWithinVariantBudget(window, limit);
+    const count = rowsWithinVariantBudget(window, limit, budget);
     expect(count).toBeGreaterThan(0);
     pages.push(window.slice(0, count).map((row) => row.id));
     offset += count;
@@ -87,6 +88,23 @@ it('pages a catalog of one-variant products by the variant budget, not the limit
   const rows = rowsOf(Array.from({ length: 1306 }, () => 1));
   const pages = pageThrough(rows, 250);
   expect(pages.map((page) => page.length)).toEqual([200, 200, 200, 200, 200, 200, 106]);
+});
+
+it('walks a catalogue of the AKROS size in about ten pages', () => {
+  // 1,108 products with 18,974 offers, in groups of up to 386.
+  const counts = Array.from({ length: 1108 }, (_, index) => {
+    if (index % 100 === 0) {
+      return 386;
+    }
+    return index % 10 === 1 ? 100 : 4;
+  });
+  const total = counts.reduce((sum, count) => sum + count, 0);
+  expect(total).toBeGreaterThan(18_974);
+  const rows = rowsOf(counts);
+  const pages = pageThrough(rows, 250, WALK_VARIANT_BUDGET);
+  expect(pages.flat()).toEqual(rows.map((row) => row.id));
+  expect(pages.length).toBeLessThanOrEqual(12);
+  expect(pageThrough(rows, 250).length).toBeGreaterThan(80);
 });
 
 const scope = {

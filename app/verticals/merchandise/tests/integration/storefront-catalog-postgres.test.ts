@@ -434,6 +434,38 @@ it.live('previews only the first three active sellable variant names without hyd
   );
 });
 
+it.live('reads a walk in pages of a larger variant budget than one product detail list', () => {
+  const product = EffectArray.getUnsafe(catalogInput.products, 0);
+  const state = decodeState({
+    ...catalogInput,
+    movements: [],
+    orders: [],
+    products: Array.from({ length: 3 }, (_, index) => ({
+      ...product,
+      id: `walk-${index}`,
+      sku: `walk-${index}`,
+      slug: `walk-${index}`,
+      variants: Array.from({ length: 150 }, (_entry, position) => ({
+        attributes: '',
+        id: `walk-${index}-${position}`,
+        name: `M8 × ${position}`,
+        priceMinor: 100,
+        sku: `walk-${index}-${position}`,
+      })),
+    })),
+  });
+  return withMerchandise(state, (fixture) =>
+    Effect.gen(function* walkPaging() {
+      const list = yield* catalogPage(fixture, { fields: 'full', pageSize: 250 });
+      expect(list.products.map(({ id }) => id)).toEqual(['walk-0']);
+      const walk = yield* catalogPage(fixture, { fields: 'full', offset: 0, pageSize: 250 });
+      expect(walk.products.map(({ id }) => id)).toEqual(['walk-0', 'walk-1', 'walk-2']);
+      expect(walk.products.flatMap(({ variantRecords }) => variantRecords ?? [])).toHaveLength(450);
+      expect(walk.nextOffset).toBeUndefined();
+    }),
+  );
+});
+
 it.live('retains card24 pagination and the variant-budget full page while projecting empty variant previews', () => {
   const state = decodeState({
     ...catalogInput,

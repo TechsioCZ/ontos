@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { StorefrontRecordsAnswerSchema } from "@app/merchandise-storefront-contracts/storefront-records";
 import { Schema } from "effect";
+import { constVoid } from "effect/Function";
 import { afterAll, afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import type { FeedItem } from "@/feeds/catalog-walk";
 import type { FeedContext } from "@/feeds/feed-format";
@@ -234,6 +235,7 @@ type CatalogRead = ReturnType<typeof parseCatalogRead>["view"]["storefrontCatalo
 let catalogReads: CatalogRead[];
 let pageMarket: typeof market | null;
 let pageProducts: readonly Schema.JsonObject[] | null;
+let beforeRead: () => void;
 let locked: string;
 // Extra products with variants on the listing page, and how many owner product reads ran at once at most.
 let extraGroups: number;
@@ -308,6 +310,7 @@ const merchandiseRecords = (catalog: CatalogRead) => {
     };
   }
   if (catalog.fields === "full") {
+    beforeRead();
     // The owner answers two products per page here; a real page is cut by the variant budget instead.
     const all = pageProducts ?? [
       {
@@ -352,9 +355,11 @@ const merchandiseRecords = (catalog: CatalogRead) => {
 
 beforeEach(async () => {
   rstest.resetModules();
+  Reflect.deleteProperty(globalThis, Symbol.for("ontos.akros-storefront.market-feeds"));
   catalogReads = [];
   pageMarket = null;
   pageProducts = null;
+  beforeRead = constVoid;
   locked = "public";
   extraGroups = 0;
   reading = 0;
@@ -686,6 +691,49 @@ describe("feed route", () => {
     expect(ids.toSorted()).toEqual(["v1", "v3", standalone.id, ...extraIds].toSorted());
     // One owner read at a time for a walk: the next offset is known only from the page before.
     expect(mostReading).toBe(1);
+    // Two products a page here, the first of them read before: nine products take eight reads for all three feeds.
+    await readOffers("cs", "google.xml");
+    await readOffers("cs", "zbozi.xml");
+    const offsets = catalogReads.flatMap((read) => (read.fields === "full" ? [read.offset] : []));
+    expect(offsets).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+  });
+
+  it("writes every offer once when a product leaves the catalogue during the walk", async () => {
+    const products = Array.from({ length: 6 }, (_, index) => extraProduct(index));
+    pageProducts = products;
+    // The first product goes after the second page: the third would start one product too far.
+    beforeRead = () => {
+      if (catalogReads.filter((read) => read.fields === "full").length === 2) {
+        pageProducts = products.slice(1);
+      }
+    };
+    const offers = await readOffers("cs", "heureka.xml");
+    expect(offers.map((item) => item.ITEM_ID).toSorted()).toEqual(
+      products.flatMap(({ variantRecords: rows }) => rows.map(({ id }) => id)).toSorted(),
+    );
+  });
+
+  it("breaks the feed off instead of ending it when the catalogue keeps moving", async () => {
+    let index = 0;
+    beforeRead = () => {
+      pageProducts = Array.from({ length: 6 }, () => {
+        index += 1;
+        return extraProduct(index);
+      });
+    };
+    const response = await get("cs", "heureka.xml");
+    await expect(response.text()).rejects.toThrow("The catalogue kept moving");
+  });
+
+  it("is built by the warm-up before the first crawler asks", async () => {
+    const { refreshAkrosFeeds } = await import("@/feeds/public-feeds");
+    await refreshAkrosFeeds();
+    await rstest.waitFor(async () => {
+      const response = await get("cs", "google.xml");
+      await response.body?.cancel();
+      expect(response.headers.get("etag")).toBeTruthy();
+    });
+    expect(catalogReads.filter((read) => read.fields === "full")).toHaveLength(1);
   });
 
   it("answers 404 for a market or a feed that does not exist", async () => {

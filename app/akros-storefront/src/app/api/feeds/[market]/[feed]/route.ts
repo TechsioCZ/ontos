@@ -7,10 +7,9 @@ import { getBrandId } from "@/brand/market-policy";
 import { getConfig } from "@/ontos/config";
 import { storefrontRead } from "@/ontos/gateway";
 import type { FeedName, FeedBody } from "@/feeds/feed-cache";
-import { brandLocale, getBrand } from "@/brand";
-import { buildMarketFeeds, isFeedName, marketFeeds } from "@/feeds/feed-cache";
-import type { FeedMarket } from "@/feeds/catalog-walk";
-import type { FeedContext } from "@/feeds/feed-format";
+import { isFeedName } from "@/feeds/feed-cache";
+import { feedMarketOf } from "@/feeds/market-pages";
+import { AKROS_ORIGIN, publicFeeds } from "@/feeds/public-feeds";
 import { localeDictionary, problem, requestOrigin, RequestError } from "@/ontos/http";
 import { isLocaleSegment } from "@/ontos/market-locale";
 import { resolveActiveStorefrontMarket } from "@/ontos/market";
@@ -73,17 +72,6 @@ const respond = (request: Request, body: FeedBody): Response => {
   return new Response(gzip.pipeThrough(new DecompressionStream("gzip")), { headers });
 };
 
-const contextOf = (origin: string, market: FeedMarket): FeedContext => {
-  const brand = getBrand();
-  return {
-    brandName: brand.name,
-    channelDescription: brand.metadata.description[brandLocale(market.locale)],
-    currency: market.currency,
-    locale: market.locale,
-    origin,
-  };
-};
-
 /**
  * Product feeds of the market (`/api/feeds/cs/heureka.xml`, `…/google.xml`, `…/zbozi.xml`): every published offer with a
  * known price and stock. Another locale names a market only in ŠroubShop.
@@ -106,16 +94,12 @@ export const GET = async (
       if (resolution.kind !== "live") {
         throw new RequestError(409, t.server.market.unavailable);
       }
-      const { currency, locale, marketId } = resolution.market;
-      if (!(await allowed(request, feed, marketId))) {
+      const market = feedMarketOf(resolution.market);
+      if (!(await allowed(request, feed, market.marketId))) {
         throw new RequestError(404, t.server.market.unknown);
       }
-      const market: FeedMarket =
-        marketId === undefined ? { currency, locale } : { currency, locale, marketId };
-      const origin = getBrandId() === "akros" ? "https://akros.cz" : requestOrigin(request);
-      const feeds = await marketFeeds(`${origin} ${locale} ${marketId ?? ""} ${currency}`, () =>
-        buildMarketFeeds(market, contextOf(origin, market)),
-      );
+      const origin = getBrandId() === "akros" ? AKROS_ORIGIN : requestOrigin(request);
+      const feeds = publicFeeds(market, origin);
       return respond(request, feeds.bodies[feed]);
     } catch (error) {
       return problem(error, t.server.outage.catalog);
