@@ -194,6 +194,7 @@ export const definePricesBulkServicesOnOwners = (
   return Object.assign(factory, { beforeTenantLock });
 };
 
+/** The refusal of a Price outside the trusted scope, which `applyPriceDefinition` gives before it asks for anything. */
 const isRejected = Schema.is(DefinePriceRejected);
 /** One Price's end as its answer. */
 const answerOf = <Failure>(
@@ -213,7 +214,7 @@ export const handleDefinePricesBulk = Effect.fn('DefinePricesBulkAction.handle')
   context: ActionHandlerContext<typeof domainEvents, DefinePricesBulkServices>,
 ) {
   const trustedOperationAt = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
-  const ended = yield* context.services.attemptEach(items, ({ itemKey, payload }) =>
+  const define = ({ itemKey, payload }: Item) =>
     applyPriceDefinition(
       payload,
       {
@@ -225,8 +226,8 @@ export const handleDefinePricesBulk = Effect.fn('DefinePricesBulkAction.handle')
         trustedOperationAt,
       },
       context.services.servicesOf(itemKey),
-    ).pipe(Effect.flatMap(failOnDependencyOutage)),
-  );
+    ).pipe(Effect.flatMap(failOnDependencyOutage));
+  const ended = yield* context.services.attemptEach(items, define, isRejected);
   const answers = EffectArray.zipWith(items, ended, ({ itemKey }, end) => answerOf(itemKey, end));
   yield* Effect.forEach(
     answers.filter(({ outcome }) => outcome === 'UNAVAILABLE'),
