@@ -18,6 +18,7 @@ import { hasSeveralMarkets } from "@/brand/market-policy";
 
 import { SessionCartProvider } from "@/features/cart/cart-provider";
 import { CartNotifications } from "@/features/cart/cart-notifications";
+import { SessionRefresh } from "@/features/account/session-refresh";
 import { NavigationProgress } from "@/components/navigation-progress";
 import { dictionaryLanguage } from "@/i18n";
 import { selectMarketEntry } from "@/ontos/market";
@@ -145,6 +146,7 @@ const RootLayout = async ({ children }: Readonly<{ children: ReactNode }>) => {
       <SessionCartProvider hasPortalCookie={hasPortalCookie} storageScope={market.marketCode}>
         {children}
         <CartNotifications />
+        <SessionRefresh />
         <Suspense fallback={null}>
           <NavigationProgress />
         </Suspense>

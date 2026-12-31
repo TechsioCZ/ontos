@@ -293,6 +293,17 @@ export const prepareAccountCarts = ({
   );
 };
 
+/** The cookie decides whose carts are read: "other" when they are not the ones of the customer the header knows. */
+const takeSnapshot = async (signal: AbortSignal, owner: string) => {
+  const pending = preparedRead;
+  preparedRead = null;
+  const snapshot = await (pending ?? readSnapshot(signal));
+  if (!snapshot || signal.aborted) {
+    return null;
+  }
+  return owner === "" || snapshot.customerAccountId === owner ? snapshot : "other";
+};
+
 export const loadAccountCarts = async (
   signal: AbortSignal,
   guest: CartState,
@@ -301,12 +312,11 @@ export const loadAccountCarts = async (
   local: Storage | null,
   key: string,
   backorders = false,
+  owner = "",
 ) => {
-  const pending = preparedRead;
-  preparedRead = null;
-  const snapshot = await (pending ?? readSnapshot(signal));
-  if (!snapshot || signal.aborted) {
-    return null;
+  const snapshot = await takeSnapshot(signal, owner);
+  if (snapshot === null || snapshot === "other") {
+    return snapshot;
   }
   const merge = guest.lines.length > 0 ? mergeAttempt(local, key, guest) : undefined;
   const last = snapshot.collection?.lastGuestMerge;

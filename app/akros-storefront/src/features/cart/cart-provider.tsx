@@ -4,6 +4,8 @@ import { CartDraftLineSchema } from "@app/merchandise-storefront-contracts/store
 import {
   customerCartHeaders,
   pendingInitialAdmission,
+  recheckRefusedSession,
+  useCheckoutAccount,
   useHeaderSession,
 } from "@/features/account/header-session";
 import { loadAccountCarts, prepareAccountCarts } from "./account-carts";
@@ -109,10 +111,15 @@ const CartContext = createContext<CartContextValue | null>(null);
 const getAddedQuantity = (line: CartLine, previous?: CartLine) =>
   Math.round((line.quantity - (previous?.quantity ?? 0)) * 1_000_000) / 1_000_000;
 
+/** The account id ("" when it is not known), false for a guest, null while nobody can say. */
+type CartOwner = string | false | null;
+
 interface CartProviderState extends CartCollection {
   backorders: boolean;
   cart: CartState;
   feedback: CartFeedback | null;
+  /** Whose carts these are, once they are read: they are saved for nobody else. */
+  owner: CartOwner;
   ready: boolean;
   removedItem: RemovedCartItem | null;
   sequence: number;
@@ -122,7 +129,7 @@ type CartProviderAction =
   | CartEdit
   | { state: CartProviderState; type: "change-owner" }
   | { cart: CartState; item: CartSelection; quantity: number; type: "verified-add" }
-  | { collection: CartCollection; type: "hydrate" }
+  | { collection: CartCollection; owner: CartOwner; type: "hydrate" }
   | { collection: CartCollection; type: "reset-customer" }
   | { id: string; type: typeof selectCartAction }
   | { id: string; name: string; type: "add-cart" }
@@ -292,6 +299,7 @@ const reduceCartAction = (
       ...state,
       ...action.collection,
       cart: getActiveCart(action.collection),
+      owner: action.owner,
       ready: true,
     };
   }
@@ -486,7 +494,9 @@ const useCartContextValue = (
   storage: Storage | null | undefined,
   storageScope: string,
   accountBacked: boolean | null,
+  accountId: string,
 ): CartContextValue => {
+  const cartOwner: CartOwner = accountBacked === true ? accountId : accountBacked;
   const cartKey = marketStorageKey(storageKey, storageScope);
   const backorders = useBackorders();
 
@@ -498,12 +508,13 @@ const useCartContextValue = (
     backorders,
     cart: createEmptyCart(),
     feedback: null,
+    owner: null,
     ready: false,
     removedItem: null,
     sequence: 0,
   };
   const [state, providerDispatch] = useReducer(providerReducer, initial);
-  const [owner, setOwner] = useState(accountBacked);
+  const [owner, setOwner] = useState(cartOwner);
   const { activeCartId, cart, feedback, ready, removedItem } = state;
   const [adding, setAdding] = useState(false);
   const [purchaseError, setPurchaseError] = useState("");
@@ -582,8 +593,8 @@ const useCartContextValue = (
   const [syncFailed, setSyncFailed] = useState(false);
   // Reset only the cart, before descendants can observe a previous owner's state. Replacing
   // the provider itself also replaced the hydrated header, checkout subscriptions and main.
-  if (owner !== accountBacked) {
-    setOwner(accountBacked);
+  if (owner !== cartOwner) {
+    setOwner(cartOwner);
     setSyncFailed(false);
     setPurchaseError("");
     providerDispatch({ state: initial, type: "change-owner" });
@@ -597,9 +608,13 @@ const useCartContextValue = (
     writer.current = null;
     previous.current = null;
 
-    if (accountBacked === false) {
-      providerDispatch({ collection: createGuestCart(guest, defaultName), type: "hydrate" });
-    } else if (accountBacked) {
+    if (cartOwner === false) {
+      providerDispatch({
+        collection: createGuestCart(guest, defaultName),
+        owner: cartOwner,
+        type: "hydrate",
+      });
+    } else if (cartOwner !== null) {
       const fail = () => {
         if (!controller.signal.aborted) {
           setSyncFailed(true);
@@ -615,8 +630,15 @@ const useCartContextValue = (
             local,
             cartKey,
             backorders,
+            cartOwner,
           );
           if (controller.signal.aborted) {
+            return;
+          }
+          if (result === "other") {
+            // Somebody else signed in meanwhile: the header finds out who, and their cart is read then.
+            fail();
+            recheckRefusedSession();
             return;
           }
           if (!result) {
@@ -626,7 +648,7 @@ const useCartContextValue = (
           local?.removeItem(cartKey);
           writer.current = result.write;
           previous.current = result.collection;
-          providerDispatch({ collection: result.collection, type: "hydrate" });
+          providerDispatch({ collection: result.collection, owner: cartOwner, type: "hydrate" });
         } catch {
           fail();
         }
@@ -634,7 +656,7 @@ const useCartContextValue = (
       void load();
     }
     return () => controller.abort();
-  }, [accountBacked, backorders, storage, cartKey, commission, defaultName]);
+  }, [cartOwner, backorders, storage, cartKey, commission, defaultName]);
 
   useEffect(
     () =>
@@ -649,10 +671,10 @@ const useCartContextValue = (
   );
 
   useEffect(() => {
-    if (!ready || accountBacked === null) {
+    if (!ready || cartOwner === null || state.owner !== cartOwner) {
       return;
     }
-    if (!accountBacked) {
+    if (cartOwner === false) {
       const local = storage === undefined ? window.localStorage : storage;
       local?.setItem(cartKey, JSON.stringify(cart));
       return;
@@ -672,7 +694,7 @@ const useCartContextValue = (
     }
     previous.current = snapshot;
     void writer.current?.(snapshot);
-  }, [activeCartId, cart, state.carts, accountBacked, ready, storage, cartKey]);
+  }, [activeCartId, cart, state.carts, state.owner, cartOwner, ready, storage, cartKey]);
 
   const value: CartContextValue = {
     accountBacked: accountBacked === true,
@@ -714,17 +736,20 @@ const useCartContextValue = (
 
 export const CartProvider = ({
   accountBacked = false,
+  accountId = "",
   children,
   storage,
   storageScope = "",
 }: {
   accountBacked?: boolean | null;
+  /** The signed-in customer: carts are kept per account, never handed from one to another. */
+  accountId?: string;
   children: ReactNode;
   storage?: Storage | null;
   /** Market code: carts are stored per market, because prices and currency differ between markets. */
   storageScope?: string;
 }) => {
-  const value = useCartContextValue(storage, storageScope, accountBacked);
+  const value = useCartContextValue(storage, storageScope, accountBacked, accountId);
   return <CartContext.Provider value={value}>{children}</CartContext.Provider>;
 };
 
@@ -746,6 +771,7 @@ export const SessionCartProvider = ({
   storageScope: string;
 }) => {
   const session = useHeaderSession();
+  const accountId = useCheckoutAccount()?.id;
   useEffect(() => {
     // The cookie is only a hint to start the read. The two owners still have to agree on the customer.
     const admission = pendingInitialAdmission();
@@ -755,7 +781,12 @@ export const SessionCartProvider = ({
   }, [hasPortalCookie]);
   const accountBacked = session === null ? null : session === "authenticated";
   return (
-    <CartProvider accountBacked={accountBacked} key={storageScope} storageScope={storageScope}>
+    <CartProvider
+      accountBacked={accountBacked}
+      accountId={accountId}
+      key={storageScope}
+      storageScope={storageScope}
+    >
       {children}
     </CartProvider>
   );
