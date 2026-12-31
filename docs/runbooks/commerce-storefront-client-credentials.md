@@ -761,7 +761,7 @@ names no source admits no relay. Each Tenant then needs all of the following; ea
    ```json
    {
      "operation": "delegation-revalidate",
-     "receivingAudience": "commerce-customer-context",
+     "receivingAudience": "<the deployment's providerEndpointAudience>",
      "sourceAudience": "<source module>",
      "targetAudience": "<destination>",
      "targetAuthenticationNamespaceId": "ontos.commerce.portal.better-auth.v1",
@@ -877,6 +877,11 @@ the list above:
   before that has no role until an operator holding `commerce.customer-context.consent-portal-roles.assign` runs
   Customer Context's `commerce.customer-context.assign-consent-portal-roles` page by page
   ([rollout](../../app/docs/architecture/COMMERCE_STOREFRONT_API.md#own-marketing-consent)).
+
+On STABLE and DEV the release switches this pair on for the AKROS tenant only: `ops/zerops-stable/gha-bootstrap.mjs`
+creates the revalidation Principal `commerce-consent-relay` with one key (its value is discarded) and writes both entries.
+To switch it off, disable or revoke that key: the Shell refuses the relay at once, and the next release removes the
+entries and issues no new key. To switch it on again, issue the Principal a key and release.
 
 Without the entry the Shell refuses the relay, Privacy cannot confirm the customer's binding, and both routes refuse
 and change nothing. Removing the entry switches the relay off again and leaves the other entries as they are.

@@ -3,7 +3,8 @@ export const COMMERCE_PORTAL_NAMESPACE = 'ontos.commerce.portal.better-auth.v1';
 const SHELL_AUDIENCE = 'shell-super-app';
 export const PARTY_REGISTRY_AUDIENCE = 'party-registry';
 export const COMMERCE_AUDIENCE = 'commerce-customer-context';
-const GATEWAY_CONTEXT_AUDIENCES = [COMMERCE_AUDIENCE, PARTY_REGISTRY_AUDIENCE, 'privacy'] as const;
+const PRIVACY_AUDIENCE = 'privacy';
+const GATEWAY_CONTEXT_AUDIENCES = [COMMERCE_AUDIENCE, PARTY_REGISTRY_AUDIENCE, PRIVACY_AUDIENCE] as const;
 const BINDING_OPERATIONS = ['activate', 'read', 'reserve', 'resolve', 'status'] as const;
 const STAFF_NAMESPACE = 'ontos.staff.better-auth.v1';
 
@@ -11,6 +12,8 @@ const STAFF_NAMESPACE = 'ontos.staff.better-auth.v1';
 export interface CommercePortalWorkload {
   readonly apiKeyName: string;
   readonly channelPrincipalIds?: readonly string[];
+  /** The Principal that switches on the customer's own Consent (ADR-0035, Privacy to Customer Context); it holds nothing else. */
+  readonly consentRelayPrincipalId?: string;
   readonly displayName: string;
   readonly legalEntityId: string;
   readonly principalId: string;
@@ -29,7 +32,7 @@ export const commercePortalExternalIdentityDeployment = (
   return {
     attesterPrincipalId: attester.principalId,
     authenticationNamespaceId: COMMERCE_PORTAL_NAMESPACE,
-    grants: workloads.flatMap(({ channelPrincipalIds = [], principalId, tenantId }) => {
+    grants: workloads.flatMap(({ channelPrincipalIds = [], consentRelayPrincipalId, principalId, tenantId }) => {
       const workload = {
         receivingAudience: SHELL_AUDIENCE,
         targetAuthenticationNamespaceId: COMMERCE_PORTAL_NAMESPACE,
@@ -48,6 +51,17 @@ export const commercePortalExternalIdentityDeployment = (
             workloadPrincipalId,
           })),
         ),
+        ...(consentRelayPrincipalId === undefined
+          ? []
+          : [
+              {
+                ...workload,
+                operation: 'delegation-revalidate' as const,
+                sourceAudience: PRIVACY_AUDIENCE,
+                targetAudience: COMMERCE_AUDIENCE,
+                workloadPrincipalId: consentRelayPrincipalId,
+              },
+            ]),
       ];
     }),
     providerEndpointAudience: SHELL_AUDIENCE,
