@@ -123,12 +123,10 @@ import { CustomerProfileIcoRequestSchema } from '@app/commerce-customer-context/
 import type { CustomerProfileIcoResponseSchema } from '@app/commerce-customer-context/api/customer-profile-ico';
 import type { CustomerGroupDefinitionSourceResponse } from '@app/commerce-customer-context/api/customer-group-definition-source';
 import { executeCustomerProfileIcoWithAuthorization } from '@app/commerce-customer-context/api/customer-profile-ico/client';
-import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
-import { BULK_OWNER_ACTION_ITEM_LIMIT } from '@app/shared-contracts/bulk-owner-action';
 import type { GatewayDelegationSubject } from '@app/shared-contracts/gateway-context-server';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
 import { SymmyCustomerDenialCodeSchema, SymmyEffectOutcomeSchema } from '@app/shared-contracts/symmy';
-import { Config, Context, Effect, Layer, Match, Option, Predicate, Redacted, Result, Schema, Struct } from 'effect';
+import { Config, Context, Effect, Layer, Match, Option, Predicate, Schema, Struct } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import {
@@ -149,28 +147,18 @@ import type { SymmyPartyCommerceIntent } from '../../shared/domain/symmy-party-c
 import { SymmyPinnedEffectSchema } from '../../shared/domain/symmy-job-execution.ts';
 import { symmyBulkOwnerOperationOf } from '../../shared/domain/symmy-bulk-owner-operations.ts';
 import type { SymmyBulkOwnerOperation } from '../../shared/domain/symmy-bulk-owner-operations.ts';
-import {
-  symmyBulkOwnerCall,
-  symmyBulkOwnerItems,
-  symmyBulkOwnerRequestHash,
-} from '../../shared/domain/symmy-bulk-owner-request.ts';
-import { changedStatus, createdPartyStatus, sendSymmyBulkOwnerCall } from './symmy-bulk-owner-calls.ts';
-import type { SymmyBulkOwnerItemAnswer, SymmyOwnerStatus } from './symmy-bulk-owner-calls.ts';
+import { changedStatus, createdPartyStatus } from './symmy-bulk-owner-calls.ts';
+import type { SymmyOwnerStatus } from './symmy-bulk-owner-calls.ts';
 import type {
   SymmyBulkEffectAdapter,
-  SymmyBulkOwnerAnswer,
-  SymmyBulkOwnerCallInput,
-  SymmyBulkOwnerReply,
   SymmyEffectAdapter,
   SymmyEffectAdapterInput,
 } from './symmy-effect-adapters.service.ts';
-import { symmyJobWorkerDelegationFailure, symmyJobWorkerUnavailable } from './symmy-job-worker-error.ts';
-import type { SymmyJobWorkerError } from './symmy-job-worker-error.ts';
+import { symmyJobWorkerUnavailable } from './symmy-job-worker-error.ts';
 import { ownerRefused, SymmyOwnerAnswerSettles } from './symmy-owner-answer-settles.ts';
 import { readOriginalOwnerAttempt } from './symmy-owner-request-recovery.ts';
-
-/** Delegated calls present this module's own credential. */
-const OWN_APP_ID = 'symmy-integration';
+import { symmyBulkAdapterOf } from './symmy-bulk-owner-adapter.ts';
+import { delegatedOwnerContext } from './symmy-delegated-owner-context.ts';
 
 const DiagnosticFailureSchema = Schema.Struct({
   _tag: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[A-Za-z]\w{0,99}$/u))),
@@ -759,12 +747,6 @@ export const prepareSymmyPartyCommerceRequestHash = Effect.fn('SymmyPartyCommerc
   },
 );
 
-interface RegisteredSubjectContext {
-  declarationKey: string;
-  expectedPrincipalId?: string;
-  legalEntityId?: string;
-  operationRequirementKey: string;
-}
 const originalOwnerRequestMatches = (
   input: SymmyEffectAdapterInput,
   candidate: { readonly authContextRef: string; readonly principalId: string },
@@ -774,65 +756,6 @@ const originalOwnerRequestMatches = (
   (input.originalAuthContextRef === undefined || input.originalAuthContextRef === candidate.authContextRef) &&
   (input.originalRequestHash === undefined || input.originalRequestHash === requestHash);
 
-/** Where an owner call comes from: the delivery of a job, or a synchronous admission. */
-type OwnerCaller =
-  | Pick<
-      Extract<SymmyEffectAdapterInput, { readonly context: OutboxWorkerHandlerContext }>,
-      'admission' | 'context' | 'legalEntityId'
-    >
-  | Pick<Extract<SymmyEffectAdapterInput, { readonly admission: object }>, 'admission' | 'context' | 'legalEntityId'>;
-const ownerAudience = (moduleId: string) => {
-  if (moduleId === tax) {
-    return 'tax';
-  }
-  return moduleId === party ? 'party-registry' : 'commerce-customer-context';
-};
-
-/** The delegated credential of one owner call, for the operation its declaration and requirement name. */
-const delegatedOwnerContext = Effect.fn('SymmyPartyCommerceAdapters.delegatedContext')(function* delegatedOwnerContext(
-  crypto: SecureRandom.SecureRandom['Service'],
-  input: OwnerCaller,
-  operation: { readonly declarationKey: string; readonly entrypointKey: string; readonly moduleId: string },
-  expectedPrincipalId?: string,
-) {
-  const { legalEntityId } = input;
-  if (operation.moduleId === commerce && legalEntityId === undefined) {
-    return yield* symmyJobWorkerUnavailable();
-  }
-  const requestCorrelation = yield* crypto.uuidV4();
-  const common: RegisteredSubjectContext = {
-    declarationKey: operation.declarationKey,
-    operationRequirementKey: symmyOwnerOperationRequirementKey(
-      input.context === undefined ? 'admission' : 'worker',
-      operation.entrypointKey,
-    ),
-  };
-  if (legalEntityId !== undefined) {
-    common.legalEntityId = legalEntityId;
-  }
-  if (expectedPrincipalId !== undefined) {
-    common.expectedPrincipalId = expectedPrincipalId;
-  }
-  const subject =
-    input.context === undefined
-      ? { ...input.admission, ...common, _tag: 'RegisteredAdmission' as const }
-      : { ...common, _tag: 'RegisteredWorkload' as const, context: input.context };
-  const granted = yield* acquireDelegatedGatewayContext(
-    {
-      audience: ownerAudience(operation.moduleId),
-      callingAppId: OWN_APP_ID,
-      legalEntityScope: legalEntityId === undefined ? 'tenant' : 'subject',
-      requestCorrelation,
-      subject,
-    },
-    crypto,
-  ).pipe(Effect.catch(symmyJobWorkerDelegationFailure));
-  const { machineContext } = granted;
-  if (machineContext === undefined) {
-    return yield* symmyJobWorkerUnavailable();
-  }
-  return { granted, machineContext, requestCorrelation };
-});
 const freshOwnerContext = Effect.fn('SymmyPartyCommerceAdapters.freshContext')(function* freshOwnerContext(
   crypto: SecureRandom.SecureRandom['Service'],
   input: SymmyEffectAdapterInput,
@@ -938,7 +861,7 @@ const freshRecoveryContext = Effect.fn('SymmyPartyCommerceAdapters.recoveryConte
   const context = yield* acquireDelegatedGatewayContext(
     {
       audience: moduleId === party ? 'party-registry' : 'commerce-customer-context',
-      callingAppId: OWN_APP_ID,
+      callingAppId: 'symmy-integration',
       legalEntityScope: input.legalEntityId === undefined ? 'tenant' : 'subject',
       requestCorrelation,
       subject: {
@@ -3091,131 +3014,34 @@ const recoverWithOriginalCommand = Effect.fn('SymmyPartyCommerceAdapters.recover
   },
 );
 
-const isBulkCallRefused = Schema.is(Schema.Struct({ status: Schema.Literals([401, 403]) }));
-const isReplyLost = Schema.is(Schema.Struct({ code: Schema.Literal('action_already_committed') }));
-/**
- * How a bulk call failed as a whole. A refusal of the call itself denies its effects, as the same refusal denies a
- * single call. Every other failure, a conflict over the key included, says nothing of the effects and stays open.
- */
-const bulkCallFailure = (cause: unknown): Effect.Effect<SymmyBulkOwnerReply, SymmyJobWorkerError> => {
-  if (isReplyLost(cause)) {
-    return Effect.succeed({ status: 'reply_lost' });
-  }
-  return isBulkCallRefused(cause) || ownerRefused(cause)
-    ? Effect.succeed({ status: 'refused' })
-    : Effect.fail(symmyJobWorkerUnavailable(cause));
-};
-
-/** One owner answer as the settled effect the single call would have ended as. */
-const bulkAnswerOf = Effect.fn('SymmyPartyCommerceAdapters.bulkAnswer')(function* bulkAnswerOf(
-  effect: typeof SymmyPinnedEffectSchema.Type,
-  answer: SymmyBulkOwnerItemAnswer | undefined,
-): Effect.fn.Return<SymmyBulkOwnerAnswer, SymmyJobWorkerError> {
-  const { effectId } = effect.ref;
-  if (answer === undefined || answer.itemKey !== effectId) {
-    return yield* symmyJobWorkerUnavailable();
-  }
-  if (answer.status === 'unavailable') {
-    return { effectId, status: 'unavailable' };
-  }
-  const receipt = yield* answer.receipt.pipe(
-    Option.map((value) => Schema.decodeUnknownEffect(SymmyPartyCommerceOwnerReceiptSchema)(value)),
-    Effect.transposeOption,
-    Effect.mapError(symmyJobWorkerUnavailable),
-  );
-  if (
-    Option.isSome(receipt) &&
-    !ownerReceiptMatchesTenant(receipt.value, effect.ref.occurrence.record.route.tenantId)
-  ) {
-    return yield* symmyJobWorkerUnavailable();
-  }
-  return {
-    completed: answer.completed,
-    effectId,
-    outcome: yield* outcome({ effect }, answer.settledAs, answer.refusalCode),
-    receipt,
-    status: 'settled',
-  };
-});
-
-const sendBulkCall = Effect.fn('SymmyPartyCommerceAdapters.sendBulkCall')(function* sendBulkCall(
-  crypto: SecureRandom.SecureRandom['Service'],
-  bulk: SymmyBulkOwnerOperation,
-  input: SymmyBulkOwnerCallInput,
-): Effect.fn.Return<SymmyBulkOwnerReply, SymmyJobWorkerError> {
-  const { context, effects, idempotencyKey, legalEntityId, original } = input;
-  const items = symmyBulkOwnerItems(bulk, effects);
-  if (Option.isNone(items)) {
-    return yield* symmyJobWorkerUnavailable();
-  }
-  const { granted, machineContext, requestCorrelation } = yield* delegatedOwnerContext(
-    crypto,
-    legalEntityId === undefined ? { context } : { context, legalEntityId },
-    { declarationKey: bulk.declarationKey, entrypointKey: bulk.actionKey, moduleId: bulk.moduleId },
-    original?.executorPrincipalId,
-  );
-  const { authContextRef, principalId } = machineContext;
-  const principal = { principalId, tenantId: context.tenantId };
-  const requestHash = Option.getOrUndefined(
-    yield* symmyBulkOwnerRequestHash(
-      bulk,
-      items.value,
-      legalEntityId === undefined ? principal : { ...principal, legalEntityId },
-    ),
-  );
-  if (
-    requestHash === undefined ||
-    (original !== undefined &&
-      (original.requestHash !== requestHash ||
-        original.authContextRef !== authContextRef ||
-        original.executorPrincipalId !== principalId))
-  ) {
-    return yield* symmyJobWorkerUnavailable();
-  }
-  yield* input.recordOwnerRequest({ authContextRef, executorPrincipalId: principalId, requestHash });
-  const sent = yield* Effect.result(
-    sendSymmyBulkOwnerCall(bulk, items.value, {
-      authorization: Redacted.make(granted.authorization),
-      baseUrl: granted.apiBaseUrl,
-      compositionRevision: granted.compositionRevision,
-      idempotencyKey,
-      requestCorrelation,
-    }),
-  );
-  if (Result.isFailure(sent)) {
-    return yield* bulkCallFailure(sent.failure);
-  }
-  const answers = sent.success;
-  if (Option.isNone(answers)) {
-    return { status: 'refused' };
-  }
-  if (answers.value.length !== effects.length) {
-    return yield* symmyJobWorkerUnavailable();
-  }
-  return {
-    answers: yield* Effect.forEach(effects, (effect, index) => bulkAnswerOf(effect, answers.value[index]), {
-      concurrency: 1,
-    }),
-    status: 'answered',
-  };
-});
-
 const makeBulkAdapter = (
   crypto: SecureRandom.SecureRandom['Service'],
   { bulk, operation }: { readonly bulk: SymmyBulkOwnerOperation; readonly operation: Operation },
-): SymmyBulkEffectAdapter => ({
-  actionKey: bulk.actionKey,
-  call: (claimed) => symmyBulkOwnerCall(bulk, claimed).pipe(Effect.mapError(symmyJobWorkerUnavailable)),
-  itemLimit: BULK_OWNER_ACTION_ITEM_LIMIT,
-  resolve: Effect.fn('SymmyPartyCommerceAdapters.resolveBulkItem')(function* resolveBulkItem(input) {
-    const resolved = yield* resolveDependencies(crypto, input).pipe(
-      Effect.catchTag('SymmyOwnerAnswerSettles', symmyJobWorkerUnavailable),
-    );
-    yield* decodeIntent(resolved, operation);
-    return resolved.effect;
-  }),
-  send: (input) => sendBulkCall(crypto, bulk, input),
-});
+): SymmyBulkEffectAdapter =>
+  symmyBulkAdapterOf(crypto, {
+    bulk,
+    resolve: Effect.fn('SymmyPartyCommerceAdapters.resolveBulkItem')(function* resolveBulkItem(input) {
+      const resolved = yield* resolveDependencies(crypto, input).pipe(
+        Effect.catchTag('SymmyOwnerAnswerSettles', symmyJobWorkerUnavailable),
+      );
+      yield* decodeIntent(resolved, operation);
+      return resolved.effect;
+    }),
+    settle: Effect.fn('SymmyPartyCommerceAdapters.settleBulkItem')(function* settleBulkItem(effect, answer) {
+      const receipt = yield* answer.receipt.pipe(
+        Option.map((value) => Schema.decodeUnknownEffect(SymmyPartyCommerceOwnerReceiptSchema)(value)),
+        Effect.transposeOption,
+        Effect.mapError(symmyJobWorkerUnavailable),
+      );
+      if (
+        Option.isSome(receipt) &&
+        !ownerReceiptMatchesTenant(receipt.value, effect.ref.occurrence.record.route.tenantId)
+      ) {
+        return yield* symmyJobWorkerUnavailable();
+      }
+      return { outcome: yield* outcome({ effect }, answer.settledAs, answer.refusalCode), receipt };
+    }),
+  });
 
 export const makeSymmyPartyCommerceAdapters = Effect.gen(function* partyCommerceAdapters() {
   const crypto = yield* SecureRandom.SecureRandom;

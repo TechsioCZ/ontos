@@ -1,3 +1,7 @@
+import {
+  CompleteSourceProductPayloadSchema,
+  CompleteSourceProductResultSchema,
+} from '@app/catalog/actions/complete-source-products-bulk';
 import { AssignSkuPayloadSchema } from '@app/catalog/api/assign-sku-action';
 import { BindInitialVariantSourcePayloadSchema } from '@app/catalog/api/bind-initial-variant-source-action';
 import { AddProductCategoryAssignmentPayloadSchema } from '@app/catalog/api/add-product-category-assignment-action';
@@ -15,6 +19,7 @@ import { DecideProductTypeUnnecessaryPayloadSchema } from '@app/catalog/api/deci
 import {
   ProductActionInvocationIdSchema,
   ProductEvidenceReferenceSchema,
+  ProductDescriptionSchema,
   ProductNameSchema,
   ProductRevisionSchema,
 } from '@app/catalog/domain/product';
@@ -152,7 +157,8 @@ const productDependentRequest = Schema.Union([
     kind: Schema.Literal('AXIS_FREE_UNTYPED'),
     locale: SetProductLocalizedFactsPayloadSchema.fields.locale,
     name: ProductNameSchema,
-    step: Schema.Literals(['AXES', 'CONFIRM', 'NAME', 'ACTIVATE', 'UNIT', 'UNTYPED']),
+    /** COMPLETE is all the others at once, for a Product with one Variant; a plan states either it or them. */
+    step: Schema.Literals(['AXES', 'CONFIRM', 'NAME', 'ACTIVATE', 'UNIT', 'UNTYPED', 'COMPLETE']),
     unitRef: SetProductUnitTargetDivisibilityPayloadSchema.fields.target.fields.unit,
   }),
   Schema.TaggedStruct('DefinePrice', {
@@ -171,6 +177,16 @@ const productDependentRequest = Schema.Union([
 export const SymmyCatalogPricingInventoryReceiptSchema = Schema.Union([
   Schema.TaggedStruct('ProductCreated', {
     actionInvocationId: ProductActionInvocationIdSchema,
+    /**
+     * The text the Product was first created with, kept when a bulk call answers a draft an earlier create left behind:
+     * its readiness states that creation, and the saved reply of a bulk call is not read again for one of its items.
+     */
+    creation: Schema.optionalKey(
+      Schema.Struct({
+        description: Schema.optionalKey(ProductDescriptionSchema),
+        name: Schema.optionalKey(ProductNameSchema),
+      }),
+    ),
     initialVariantRef: VariantRefSchema,
     /**
      * Set when the create settled on a Product Catalog already holds past its draft (a re-import): its readiness has
@@ -196,6 +212,8 @@ export const SymmyCatalogPricingInventoryReceiptSchema = Schema.Union([
   Schema.TaggedStruct('ReadinessAxes', { axisRevision: ProductRevisionSchema }),
   Schema.TaggedStruct('ReadinessVariant', { variantRevision: ProductRevisionSchema }),
   Schema.TaggedStruct('ReadinessProduct', { productRevision: ProductRevisionSchema }),
+  /** The owner's whole answer to a Product completed at once. */
+  Schema.TaggedStruct('ReadinessCompleted', CompleteSourceProductResultSchema.fields),
 ]);
 export type SymmyCatalogPricingInventoryReceipt = typeof SymmyCatalogPricingInventoryReceiptSchema.Type;
 
@@ -272,5 +290,6 @@ export const SymmyCatalogPricingInventoryIntentSchema = Schema.Union([
       ),
     ),
   }),
+  Schema.TaggedStruct('CatalogReadinessComplete', { payload: CompleteSourceProductPayloadSchema }),
 ]);
 export type SymmyCatalogPricingInventoryIntent = typeof SymmyCatalogPricingInventoryIntentSchema.Type;

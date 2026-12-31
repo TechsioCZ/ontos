@@ -101,6 +101,12 @@ const ownerOperationProviders = [
       { entrypointKey: 'commerce.catalog.bind-initial-variant-source', schemaVersion: '1' },
       { entrypointKey: 'commerce.catalog.set-variant-localized-facts', schemaVersion: '1' },
       { entrypointKey: 'commerce.catalog.assign-sku', schemaVersion: '1' },
+      { entrypointKey: 'commerce.catalog.assign-skus-bulk', schemaVersion: '1' },
+      { entrypointKey: 'commerce.catalog.complete-source-products-bulk', schemaVersion: '1' },
+      { entrypointKey: 'commerce.catalog.create-products-bulk', schemaVersion: '1' },
+      { entrypointKey: 'commerce.catalog.prepare-source-products-bulk', schemaVersion: '1' },
+      { entrypointKey: 'commerce.catalog.set-product-localized-facts-bulk', schemaVersion: '1' },
+      { entrypointKey: 'commerce.catalog.set-variant-localized-facts-bulk', schemaVersion: '1' },
       { entrypointKey: 'commerce.catalog.api.catalog-source-products', schemaVersion: '1' },
       { entrypointKey: 'commerce.catalog.api.create-product-recovery', schemaVersion: '1' },
       { entrypointKey: 'commerce.catalog.api.create-variant-recovery', schemaVersion: '1' },
@@ -115,6 +121,7 @@ const ownerOperationProviders = [
     moduleId: 'commerce.pricing',
     requiredOperations: [
       { entrypointKey: 'commerce.pricing.define-price', schemaVersion: '2' },
+      { entrypointKey: 'commerce.pricing.define-prices-bulk', schemaVersion: '1' },
       { entrypointKey: 'commerce.pricing.revise-price', schemaVersion: '2' },
       { entrypointKey: 'commerce.pricing.api.price-source-result-lookup', schemaVersion: '1' },
       { entrypointKey: 'commerce.pricing.api.price-definition', schemaVersion: '1' },
@@ -134,6 +141,7 @@ const ownerOperationProviders = [
     moduleId: 'commerce.inventory',
     requiredOperations: [
       { entrypointKey: 'commerce.inventory.provision-source-stock-item', schemaVersion: '1' },
+      { entrypointKey: 'commerce.inventory.provision-source-stock-items-bulk', schemaVersion: '1' },
       { entrypointKey: 'commerce.inventory.api.source-stock-item-provisioning-receipt', schemaVersion: '1' },
       { entrypointKey: 'commerce.inventory.api.source-stock-position-resolution', schemaVersion: '1' },
       { entrypointKey: 'commerce.inventory.import-source-assertion', schemaVersion: '1' },

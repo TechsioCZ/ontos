@@ -134,7 +134,7 @@ export interface FlushActionSuccessInput {
   readonly actionInvocationId: string;
   readonly actionKey: string;
   readonly allowedPolicies: readonly ActionPolicyEvidence[];
-  /** The Action's own answer for this payload; see `ActionDescriptor.announcesLiveChange`. */
+  /** See `ActionDescriptor.announcesLiveChange` and `ActionHandlerContext.changedNothingShown`. */
   readonly announcesLiveChange: boolean;
   readonly auditProfile: ActionAuditProfile;
   /**

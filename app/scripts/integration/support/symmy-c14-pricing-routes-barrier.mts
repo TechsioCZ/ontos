@@ -11,6 +11,72 @@ import { SymmyC14ProductFixtureUnavailable } from './symmy-c14-product-runtime.m
 const unavailable = () =>
   new SymmyC14ProductFixtureUnavailable({ message: 'The owned first-Price transport barrier is unavailable' });
 
+const definePricePath = '/actions/define-price';
+const definePricesPath = '/actions/define-prices-bulk';
+/** Where the next Price request is lost: before Pricing sees it, or after Pricing answered it. */
+const InternalC14PriceLossSchema = Schema.Literals(['reply', 'request']);
+export type InternalC14PriceLoss = typeof InternalC14PriceLossSchema.Type;
+interface PriceSend {
+  readonly bulk: boolean;
+  /** The status Pricing answered, or none for a request it never saw. */
+  readonly status: Option.Option<number>;
+}
+interface ArmedPriceLoss {
+  readonly at: InternalC14PriceLoss;
+  readonly lost: Deferred.Deferred<PriceSend>;
+  readonly released: Deferred.Deferred<boolean>;
+}
+/**
+ * Loses one Price request, sent alone or in a bulk call, once armed. The lost request is held, so the worker that sent
+ * it learns nothing until the test stopped that worker and releases the request. The server runs a request
+ * uninterruptibly: one that is held must be released, or neither its client's death nor the end of the fixture ends it.
+ */
+const makePriceLoss = Effect.gen(function* makePriceLoss() {
+  const armed = yield* Ref.make(Option.none<ArmedPriceLoss>());
+  const closed = yield* Deferred.make<boolean>();
+  const sends = yield* Ref.make<readonly PriceSend[]>([]);
+  /**
+   * Records a request with the status Pricing answered it, if it did, and says whether it is lost here. A lost one is
+   * held until its release and must then end without being forwarded or answered with what Pricing said.
+   */
+  const record = Effect.fn('InternalC14PricingRoutes.recordPriceSend')(function* recordSend(
+    pathname: string,
+    status: Option.Option<number>,
+  ) {
+    const bulk = pathname.endsWith(definePricesPath);
+    if (!bulk && !pathname.endsWith(definePricePath)) {
+      return false;
+    }
+    const loss = Option.getOrUndefined(yield* Ref.get(armed));
+    const held = loss?.at === (Option.isNone(status) ? 'request' : 'reply') ? loss : undefined;
+    if (Option.isNone(status) && held === undefined) {
+      return false;
+    }
+    yield* Ref.update(sends, (earlier) => [...earlier, { bulk, status }]);
+    if (held === undefined) {
+      return false;
+    }
+    yield* Ref.set(armed, Option.none());
+    yield* Deferred.succeed(held.lost, { bulk, status });
+    yield* Effect.raceFirst(Deferred.await(held.released), Deferred.await(closed));
+    return true;
+  });
+  return {
+    /** Arms the loss: `lost` waits until it happened, `release` ends the held request once its worker is gone. */
+    arm: Effect.fn('InternalC14PricingRoutes.armPriceLoss')(function* armLoss(at: InternalC14PriceLoss) {
+      const lost = yield* Deferred.make<PriceSend>();
+      const released = yield* Deferred.make<boolean>();
+      yield* Ref.set(armed, Option.some({ at, lost, released }));
+      return { lost: Deferred.await(lost), release: Deferred.succeed(released, true) };
+    }),
+    /** Ends every held request, and any that would still be held. */
+    close: Deferred.succeed(closed, true),
+    record,
+    /** Every Price request a worker sent since the last read. */
+    takeSends: Ref.getAndSet(sends, []),
+  };
+});
+
 // Admission pins the identity before dispatch. Never intercept an unrelated Price by arrival order.
 const arm = (price: Ref.Ref<Option.Option<string>>) => (priceId: string) =>
   Schema.decodeUnknownEffect(Schema.String.check(Schema.isUUID()))(priceId).pipe(
@@ -44,6 +110,7 @@ export const installInternalC14PriceDispatchBarrier = Effect.fn('InternalC14Pric
     const sourceReceiptReads = yield* Ref.make(0);
     const diagnostic = yield* Ref.make('none');
     const armedPriceId = yield* Ref.make(Option.none<string>());
+    const priceLoss = yield* makePriceLoss;
     const application = Effect.gen(function* forwardActualPricingRequest() {
       const request = yield* HttpServerRequest.toWeb(yield* HttpServerRequest.HttpServerRequest);
       const path = new URL(request.url);
@@ -52,7 +119,7 @@ export const installInternalC14PriceDispatchBarrier = Effect.fn('InternalC14Pric
       if (path.pathname.endsWith('/reads/price-source-result-lookup')) {
         yield* Ref.update(sourceReceiptReads, (count) => count + 1);
       }
-      if (path.pathname.endsWith('/actions/define-price')) {
+      if (path.pathname.endsWith(definePricePath)) {
         const payload = yield* Effect.tryPromise({
           catch: unavailable,
           try: async () => await Schema.decodeUnknownPromise(DefinePricePayloadSchema)(await request.clone().json()),
@@ -75,6 +142,9 @@ export const installInternalC14PriceDispatchBarrier = Effect.fn('InternalC14Pric
             return HttpServerResponse.empty({ status: 503 });
           }
         }
+      }
+      if (yield* priceLoss.record(path.pathname, Option.none())) {
+        return HttpServerResponse.empty({ status: 503 });
       }
       const response = yield* Effect.tryPromise({
         catch: (cause) => {
@@ -108,7 +178,7 @@ export const installInternalC14PriceDispatchBarrier = Effect.fn('InternalC14Pric
       }).pipe(
         Effect.tapError((error) => Ref.set(diagnostic, error.message)),
         Effect.tap((reply) =>
-          path.pathname.endsWith('/actions/define-price')
+          path.pathname.endsWith(definePricePath)
             ? Effect.tryPromise({
                 catch: unavailable,
                 try: async () =>
@@ -131,6 +201,11 @@ export const installInternalC14PriceDispatchBarrier = Effect.fn('InternalC14Pric
             : Effect.void,
         ),
       );
+      if (yield* priceLoss.record(path.pathname, Option.some(response.status))) {
+        // Nobody reads this answer; an unread one would keep Pricing's connection open while Pricing closes.
+        yield* Effect.ignore(Effect.tryPromise(async () => await response.body?.cancel()));
+        return HttpServerResponse.empty({ status: 503 });
+      }
       if (holdForRevocation) {
         const problem = yield* Effect.tryPromise({
           catch: unavailable,
@@ -164,6 +239,7 @@ export const installInternalC14PriceDispatchBarrier = Effect.fn('InternalC14Pric
         yield* Deferred.succeed(released, false);
         yield* Deferred.succeed(lostAckReleased, false);
         yield* Deferred.succeed(revocationReleased, false);
+        yield* priceLoss.close;
         httpServer.closeAllConnections();
       }),
     );
@@ -173,6 +249,7 @@ export const installInternalC14PriceDispatchBarrier = Effect.fn('InternalC14Pric
       arrived: Deferred.await(arrived),
       committedReplyLost: Deferred.await(committedReplyLost),
       diagnostic: Ref.get(diagnostic),
+      priceLoss: { arm: priceLoss.arm, takeSends: priceLoss.takeSends },
       release: Deferred.succeed(released, true),
       releaseLostAck: Deferred.succeed(lostAckReleased, true),
       revocation: {

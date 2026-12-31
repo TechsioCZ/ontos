@@ -77,6 +77,7 @@ import {
 import { prepareSymmyPartyCommerceRequestHash } from '../services/symmy-party-commerce-adapters.ts';
 import { SymmyProductMediaIntentSchema } from '../../shared/domain/symmy-product-media.ts';
 import { SymmyCatalogPricingInventoryIntentSchema } from '../../shared/domain/symmy-catalog-pricing-inventory-intents.ts';
+import { symmyPlanHoldsCompletion } from '../../shared/domain/symmy-source-product-completion.ts';
 import { SymmyJobIdSchema, isSymmyCustomerIntakeRoute } from '../../shared/domain/symmy-job-identities.ts';
 import { SymmyCustomerRowsSchema } from '../../shared/domain/symmy-customer-batch.ts';
 import type { SymmyCustomerRows } from '../../shared/domain/symmy-customer-batch.ts';
@@ -1529,6 +1530,7 @@ interface ConfiguredRouteContext {
   readonly resolvedCode?: string;
   readonly routeId: string;
   readonly routeRevision: string;
+  readonly savedParts?: number;
   readonly selector?: SymmyFixtureExecutionPlan['selector'];
   readonly sourceEntityKind?: SymmyFixtureExecutionPlan['items'][number]['source']['entityKind'];
   readonly sourceMappingVersion: string;
@@ -1983,6 +1985,10 @@ const planNewJob = Effect.fn('SymmyJobStore.planNewJob')(function* planNewJob(
   if (plan === null) {
     return { encodedPlan: null, plan, salesTerms: [] } satisfies PlannedJob;
   }
+  // Workers execute a stored completion, but this release admits none, whoever wrote the plan.
+  if (symmyPlanHoldsCompletion(plan)) {
+    return yield* routeDenied('request_outside_route')();
+  }
   yield* Schema.decodeUnknownEffect(Schema.toType(SymmyPinnedJobPlanSchema), { onExcessProperty: 'error' })(plan).pipe(
     Effect.mapError(unavailable),
   );
@@ -2395,6 +2401,10 @@ type ReplayedRequest = NonNullable<typeof SymmyRouteContextRequestSchema.Type.re
  * The context with the parts of a repeated request that are admitted already, in one read and under no lock. A part is named only when
  * its admission would answer its saved job: the same caller, route, key, cut, body and intent. A part recorded as
  * refused is left out, and so is one of another intent: their admission answers them, with the refusal or the conflict.
+ *
+ * The cut the caller's key is saved in is named beside them, whatever was saved: every admission of a key is of one
+ * request in one cut (`holdsRequestKey`), so any of them tells it. It only picks the cut to repeat the request in, and
+ * the admission of each unit still decides under its lock whether the key is this request's.
  */
 const withAcceptedParts = Effect.fn('SymmyJobStore.withAcceptedParts')(function* withAcceptedParts(
   transaction: ScopedTransactionExecutor,
@@ -2406,11 +2416,15 @@ const withAcceptedParts = Effect.fn('SymmyJobStore.withAcceptedParts')(function*
     return context;
   }
   const { bodyDigest, intentDigests, requestKey } = replayRequest;
+  const callerKey = yield* hash(requestKey);
   const saved = yield* transaction
     .select({
+      bodyDigest: symmyImportJobs.requestBodyDigest,
       index: symmyImportJobs.requestPart,
       intentDigest: symmyImportJobs.intentDigest,
       jobId: symmyImportJobs.jobId,
+      parts: symmyImportJobs.requestParts,
+      refusal: symmyImportJobs.refusal,
     })
     .from(symmyImportJobs)
     .where(
@@ -2419,18 +2433,25 @@ const withAcceptedParts = Effect.fn('SymmyJobStore.withAcceptedParts')(function*
         eq(symmyImportJobs.routeId, context.routeId),
         eq(symmyImportJobs.routeKey, routeKey),
         eq(symmyImportJobs.principalId, scope.principalId),
-        eq(symmyImportJobs.requestDigest, yield* hash(requestKey)),
-        eq(symmyImportJobs.requestParts, intentDigests.length),
-        eq(symmyImportJobs.requestBodyDigest, bodyDigest),
-        isNull(symmyImportJobs.refusal),
+        or(eq(symmyImportJobs.idempotencyDigest, callerKey), eq(symmyImportJobs.requestDigest, callerKey)),
       ),
     )
     .orderBy(asc(symmyImportJobs.requestPart))
     .pipe(Effect.mapError(unavailable));
-  const acceptedParts = saved.flatMap(({ index, intentDigest, jobId }) =>
-    index !== null && intentDigests[index] === intentDigest ? [{ index, jobId }] : [],
+  const [any] = saved;
+  if (any === undefined) {
+    return { ...context, acceptedParts: [] };
+  }
+  const acceptedParts = saved.flatMap((part) =>
+    part.index !== null &&
+    part.refusal === null &&
+    part.parts === intentDigests.length &&
+    part.bodyDigest === bodyDigest &&
+    part.intentDigest === intentDigests[part.index]
+      ? [{ index: part.index, jobId: part.jobId }]
+      : [],
   );
-  return { ...context, acceptedParts };
+  return { ...context, acceptedParts, savedParts: any.parts ?? 1 };
 });
 
 interface SymmyJobStore {

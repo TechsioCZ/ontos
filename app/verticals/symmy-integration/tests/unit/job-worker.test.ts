@@ -6,13 +6,15 @@ import { NodeCrypto } from '@effect/platform-node';
 import type { OutboxWorkerHandlerContext, ScopedRoutineInvoker } from '@app/core-runtime';
 import { trustResolvedSystemPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
-import { Layer, Clock, DateTime, Deferred, Duration, Effect, Fiber, Option, Ref, Result, Schema } from 'effect';
+import { Layer, Clock, DateTime, Deferred, Duration, Effect, Exit, Fiber, Option, Ref, Result, Schema } from 'effect';
 import type { Context } from 'effect';
 import { TestClock } from 'effect/testing';
 import { FetchHttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from 'effect/http';
+import { BULK_OWNER_ACTION_ITEM_LIMIT } from '@app/shared-contracts/bulk-owner-action';
 import { SymmyEffectOutcomeSchema } from '@app/shared-contracts/symmy';
 import { SymmyJobNotification, SymmyJobNotificationError } from '../../src/services/symmy-job-notification.service.ts';
 import { SymmyJobNotificationStore } from '../../src/services/symmy-job-notification-store.ts';
+import { accessDecisionUnavailable } from '../../../../packages/core-runtime/src/access/decision/errors.ts';
 import type { SymmyJobCompletionNotification } from '../../shared/domain/symmy-job-notification.ts';
 import { assert, describe, expect, it } from 'effect-rstest';
 
@@ -36,7 +38,7 @@ import { symmyAdmissionUnits, symmyCustomerPlanItems } from '../../shared/domain
 import { symmyBulkOwnerOperationOf } from '../../shared/domain/symmy-bulk-owner-operations.ts';
 import { SymmyCustomerRowsSchema } from '../../shared/domain/symmy-customer-batch.ts';
 import { buildSymmyCustomerPlan, symmyCustomerPlannedOperations } from '../../src/persistence/symmy-customer-plan.ts';
-import type { symmyJobExecutionStore } from '../../src/persistence/symmy-job-execution-store.ts';
+import type { SymmyCallClaim, symmyJobExecutionStore } from '../../src/persistence/symmy-job-execution-store.ts';
 import {
   SymmyJobExecutionStoreError,
   projectSymmyExecutionJob,
@@ -63,6 +65,9 @@ import type {
   SymmyEffectAdapterInput,
   SymmyOriginalEffectRecovery,
 } from '../../src/services/symmy-job-worker.service.ts';
+
+import { readinessOperations } from '../../src/persistence/symmy-product-plan.ts';
+import { measureProductThroughput } from '../support/symmy-product-throughput.fixture.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const principalId = '10000000-0000-4000-8000-000000000002';
@@ -115,13 +120,13 @@ const priceFixtureRef = (moduleId: string, resourceType: string, resourceId: str
   resourceType,
   tenantId,
 });
-const priceEffect = (id = effectId, key = 'effect') => {
+const priceEffect = (id = effectId, key = 'effect', currencyCode = 'CZK') => {
   const unitRef = priceFixtureRef(
     'commerce.catalog',
     'commerce.catalog.product-unit',
     '10000000-0000-4000-8000-000000000024',
   );
-  const amount = { amount: '25', currencyCode: 'CZK' };
+  const amount = { amount: '25', currencyCode };
   const unitBasis = { quantity: '1', unitRef };
   return {
     ...pinned(id, key),
@@ -147,7 +152,7 @@ const priceEffect = (id = effectId, key = 'effect') => {
             marketId: 'internal-market',
             sellingLegalEntityId: '10000000-0000-4000-8000-000000000023',
           },
-          currencyCode: 'CZK',
+          currencyCode,
           priceGroupSelector: {
             kind: 'PRICE_GROUP',
             priceGroupRef: priceFixtureRef(
@@ -279,11 +284,56 @@ const defaultRecover = (effect: SymmyPinnedEffect): Effect.Effect<SymmyOriginalE
 type OriginalActionInvocationRead = OutboxWorkerTenantScopeView['readOriginalActionInvocation'];
 const noOriginalInvocation = (_query: Parameters<OriginalActionInvocationRead>[0]) => Effect.succeed(Option.none());
 
-const claimMode = (state: string): SymmyEffectClaim['mode'] => {
+const claimMode = (state: string): SymmyCallClaim['mode'] => {
   if (state === 'planned' || state === 'blocked') {
     return 'execute';
   }
   return state === 'settled' ? 'settled' : 'recover';
+};
+
+const ownerCallOf = (effectIds: readonly string[], idempotencyKey = jobId) =>
+  Schema.decodeUnknownEffect(SymmyOwnerCallSchema)({ effectIds, idempotencyKey });
+type PinCall = ReturnType<typeof symmyJobExecutionStore>['pinCall'];
+/**
+ * Whether `pin_symmy_owner_call` takes these pins: the whole call in its order while nothing of it is pinned, and
+ * afterwards any distinct effects of it that this claim holds under exactly the same call and request.
+ */
+const pinsAccepted = (
+  effects: SymmyExecutionJob['effects'],
+  { authContextRef, executorPrincipalId, ownerCall, requestHash }: Parameters<PinCall>[2],
+  pins: Parameters<PinCall>[3],
+): boolean => {
+  const saved = new Map<string, (typeof effects)[number]>(effects.map((entry) => [entry.effect.ref.effectId, entry]));
+  const { effectIds, idempotencyKey } = ownerCall;
+  const pinnedIds = pins.map((pin): string => pin.effectId);
+  const callIds = new Set<string>(effectIds);
+  const operations = new Set(effectIds.map((id) => JSON.stringify(saved.get(id)?.effect.ref.operation)));
+  return (
+    pins.length > 0 &&
+    callIds.size === effectIds.length &&
+    effectIds.every((id) => saved.has(id)) &&
+    operations.size === 1 &&
+    new Set(pinnedIds).size === pinnedIds.length &&
+    pins.every((pin) => {
+      const entry = saved.get(pin.effectId);
+      if (entry?.state !== 'attempting' || entry.version !== pin.version || !callIds.has(pin.effectId)) {
+        return false;
+      }
+      const executor = Option.getOrUndefined(entry.ownerExecutorPrincipalId ?? Option.none());
+      const hash = Option.getOrUndefined(entry.ownerRequestHash ?? Option.none());
+      const authority = Option.getOrUndefined(entry.ownerAuthContextRef ?? Option.none());
+      const call = Option.getOrUndefined(entry.ownerCall ?? Option.none());
+      if (executor !== undefined && executor !== executorPrincipalId) {
+        return false;
+      }
+      return hash === undefined && authority === undefined && call === undefined
+        ? pinnedIds.join(',') === effectIds.join(',')
+        : hash === requestHash &&
+            authority === authContextRef &&
+            call?.idempotencyKey === idempotencyKey &&
+            call.effectIds.join(',') === effectIds.join(',');
+    })
+  );
 };
 
 /**
@@ -340,7 +390,113 @@ const harness = () => {
         return recover(effect);
       }),
   };
+  const bulkStore: Pick<ReturnType<typeof symmyJobExecutionStore>, 'answerCall' | 'claimCall' | 'pinCall'> = {
+    answerCall: (_job, _token, proof, answers) =>
+      Effect.gen(function* applyAnswers() {
+        statements += 1;
+        if (
+          settleFails ||
+          answers.some((answer) => !answer.release && Option.isSome(answer.receipt) && !receiptAccepted)
+        ) {
+          return yield* new SymmyJobExecutionStoreError({ code: 'unavailable' });
+        }
+        const byId = new Map(answers.map((answer) => [answer.effectId, answer]));
+        job = {
+          ...job,
+          effects: job.effects.map((saved) => {
+            const { effectId: id } = saved.effect.ref;
+            const answer = byId.get(id);
+            if (answer === undefined) {
+              return saved;
+            }
+            expect(Option.getOrThrow(saved.ownerCall ?? Option.none()).idempotencyKey).toBe(proof.idempotencyKey);
+            expect(answer.version).toBe(saved.version);
+            const version = saved.version + 1;
+            if (answer.release) {
+              return {
+                ...saved,
+                outcome: Option.some({
+                  effectId: id,
+                  owner: saved.effect.ref.operation.moduleId,
+                  status: 'unavailable' as const,
+                }),
+                ownerAuthContextRef: Option.none(),
+                ownerCall: Option.none(),
+                ownerExecutorPrincipalId: Option.none(),
+                ownerInvocationId: Option.none(),
+                ownerRequestHash: Option.none(),
+                state: 'indeterminate',
+                version,
+              };
+            }
+            return {
+              ...saved,
+              outcome: Option.some(answer.outcome),
+              ownerInvocationId: answer.invocationId ?? Option.none(),
+              ownerReceipt: answer.receipt,
+              state: 'settled',
+              version,
+            };
+          }),
+        };
+        return yield* Effect.void;
+      }),
+    claimCall: (_job, ids) =>
+      Effect.sync(() => {
+        statements += 1;
+        claimed.push(...ids);
+        const wanted = new Set(ids);
+        const modes = new Map(job.effects.map(({ effect, state }) => [effect.ref.effectId, claimMode(state)]));
+        job = {
+          ...job,
+          effects: job.effects.map((saved) => {
+            const id = saved.effect.ref.effectId;
+            return !wanted.has(id) || lineage.get(id) === 'busy' || saved.state === 'settled'
+              ? saved
+              : { ...saved, outcome: Option.none(), state: 'attempting', version: saved.version + 1 };
+          }),
+        };
+        const rows = new Map<string, SymmyCallClaim>();
+        for (const saved of job.effects.toReversed()) {
+          const id = saved.effect.ref.effectId;
+          if (wanted.has(id)) {
+            const mode = lineage.get(id) === 'busy' ? 'busy' : modes.get(id);
+            rows.set(id, { active: routeEligible, effect_id: id, mode: mode ?? 'blocked', saved: Option.some(saved) });
+          }
+        }
+        return rows;
+      }),
+    pinCall: (_job, _token, identity, pins) =>
+      Effect.gen(function* applyPins() {
+        statements += 1;
+        if (!pinsAccepted(job.effects, identity, pins)) {
+          return yield* new SymmyJobExecutionStoreError({ code: 'unavailable' });
+        }
+        const byId = new Map(pins.map((pin) => [pin.effectId, pin]));
+        job = {
+          ...job,
+          effects: job.effects.map((saved) => {
+            const pin = byId.get(saved.effect.ref.effectId);
+            if (pin === undefined) {
+              return saved;
+            }
+            return {
+              ...saved,
+              ownerAuthContextRef: Option.some(identity.authContextRef),
+              ownerCall: Option.some(identity.ownerCall),
+              ownerExecutorPrincipalId: Schema.decodeUnknownSync(
+                SymmyExecutionEffectStateSchema.fields.ownerExecutorPrincipalId,
+              )(identity.executorPrincipalId),
+              ownerRequestHash: Option.some(identity.requestHash),
+              resolvedEffect: Option.isSome(pin.resolved) ? pin.resolved : (saved.resolvedEffect ?? Option.none()),
+            };
+          }),
+        };
+        return yield* Effect.void;
+      }),
+  };
   const store = {
+    ...bulkStore,
     canExecute: () =>
       Effect.sync(() => {
         authorityReads += 1;
@@ -2763,7 +2919,9 @@ describe('Symmy bulk owner calls', () => {
   /** An owner operation the worker finds an adapter for, with its bulk Action when it has one. */
   interface OwnedOperation {
     readonly bulkActionKey: string | undefined;
+    readonly bulkItemLimit?: number | undefined;
     readonly operation: SymmyEffectAdapter['operation'];
+    readonly settleUnsent?: NonNullable<SymmyBulkEffectAdapter['settleUnsent']>;
   }
   /**
    * An owner of source records behind Core. Core saves the reply of a committed call and answers it for the same key;
@@ -2779,6 +2937,8 @@ describe('Symmy bulk owner calls', () => {
     let item = completesEvery;
     let lost = ownerUnreachable;
     let minted = 0;
+    let namesItems = false;
+    const itemInvocations: string[] = [];
     const answer = ({ ref }: SymmyPinnedEffect): SymmyBulkOwnerAnswer => {
       const { effectId: id } = ref;
       const time = (ran.get(id) ?? 0) + 1;
@@ -2807,15 +2967,15 @@ describe('Symmy bulk owner calls', () => {
         const key = input.idempotencyKey;
         const effectIds = input.effects.map(({ ref }) => ref.effectId);
         const requestHash = Buffer.from(effectIds.join(',')).toString('hex').slice(-64);
-        if (input.original === undefined) {
-          yield* input.recordOwnerRequest({
-            authContextRef: 'fixture-owner-authorization',
-            executorPrincipalId: systemId,
-            requestHash,
-          });
-        } else {
-          expect(input.original.requestHash).toBe(requestHash);
+        // As the owner adapter does: a pin that is not the request it makes now is never sent.
+        if (input.original !== undefined && input.original.requestHash !== requestHash) {
+          return yield* symmyJobWorkerUnavailable();
         }
+        yield* input.recordOwnerRequest({
+          authContextRef: 'fixture-owner-authorization',
+          executorPrincipalId: systemId,
+          requestHash,
+        });
         const delivery = deliveries[calls.length] ?? 'answered';
         calls.push({ effectIds, key });
         if (delivery === 'request_lost') {
@@ -2824,18 +2984,29 @@ describe('Symmy bulk owner calls', () => {
         const saved = replies.get(key);
         const answers = saved ?? Option.some(input.effects.map(answer));
         replies.set(key, answers);
+        if (namesItems) {
+          // It reads the invocation of exactly this call, which the ids of its items derive from.
+          const identity = input.original ?? {
+            authContextRef: 'fixture-owner-authorization',
+            executorPrincipalId: systemId,
+            requestHash,
+          };
+          itemInvocations.push(yield* input.readInvocationId(identity));
+        }
+        expect(input.acceptedPlan).toEqual(fixture.job().plan);
         if (delivery === 'worker_dies') {
           return yield* Effect.die('The worker stops here');
         }
         if (delivery === 'reply_lost') {
           return yield* symmyJobWorkerUnavailable(lost);
         }
-        return Option.match(answers, {
-          onNone: (): SymmyBulkOwnerReply => ({ status: 'reply_lost' }),
-          onSome: (value): SymmyBulkOwnerReply => ({ answers: value, status: 'answered' }),
+        return yield* Option.match(answers, {
+          onNone: () => Effect.fail(symmyJobWorkerUnavailable(undecidable)),
+          onSome: (value) => Effect.succeed<SymmyBulkOwnerReply>({ answers: value, status: 'answered' }),
         });
       });
-    const bulkFor = (actionKey: string): SymmyBulkEffectAdapter => ({
+    const unsentOf = ({ settleUnsent }: OwnedOperation) => (settleUnsent === undefined ? {} : { settleUnsent });
+    const bulkFor = (actionKey: string, itemLimit: number = BULK_OWNER_ACTION_ITEM_LIMIT): SymmyBulkEffectAdapter => ({
       actionKey,
       call: (claimed) => {
         minted += 1;
@@ -2844,7 +3015,7 @@ describe('Symmy bulk owner calls', () => {
           idempotencyKey: `20000000-0000-4000-8000-${String(minted).padStart(12, '0')}`,
         }).pipe(Effect.mapError(unavailable));
       },
-      itemLimit: 16,
+      itemLimit,
       resolve: ({ effect }) => Effect.succeed(effect),
       send,
     });
@@ -2868,16 +3039,35 @@ describe('Symmy bulk owner calls', () => {
       item: (value: ItemAnswer) => {
         item = value;
       },
+      itemInvocations,
+      /** Makes the owner one whose answers are read under ids of its items, as Catalog's creations are. */
+      nameItems: () => {
+        namesItems = true;
+      },
       /** What a lost request or reply fails as: by default one that may be sent again at once. */
       lostAs: (value: typeof ownerUnreachable) => {
         lost = value;
       },
       ran,
+      /** The worker of the release that ends bulk calls it finds and starts none. */
+      recoveryWorker: fixture.makeWorker(
+        owned.map((each) => {
+          const adapter = { ...fixture.adapter, operation: each.operation };
+          return each.bulkActionKey === undefined
+            ? adapter
+            : { ...adapter, bulkRecovery: { actionKey: each.bulkActionKey, send } };
+        }),
+      ),
       sizes: () => calls.map(({ effectIds }) => effectIds.length),
       worker: fixture.makeWorker(
         owned.map((each) => {
           const adapter = { ...fixture.adapter, operation: each.operation };
-          return each.bulkActionKey === undefined ? adapter : { ...adapter, bulk: bulkFor(each.bulkActionKey) };
+          return each.bulkActionKey === undefined
+            ? adapter
+            : {
+                ...adapter,
+                bulk: { ...bulkFor(each.bulkActionKey, each.bulkItemLimit), ...unsentOf(each) },
+              };
         }),
       ),
       writes,
@@ -2897,6 +3087,131 @@ describe('Symmy bulk owner calls', () => {
     ...rawContext,
     attemptNumber: symmyJobRetryPolicy.maxAttempts,
   });
+
+  it.effect(
+    'counts completed products with all four prices across a 150-row import',
+    () =>
+      measureProductThroughput(
+        Effect.fnUntraced(function* run(job, owned) {
+          const fixture = harness();
+          fixture.replaceJob(job);
+          fixture.execute((effect, pin) => pinOriginalRequest(pin).pipe(Effect.andThen(defaultExecute(effect))));
+          const owner = bulkOwner(fixture, owned);
+          yield* (yield* owner.worker).execute({ jobId }, context);
+          return { ...fixture.work(), bulk: owner.calls.length, job: fixture.job(), single: fixture.executed.length };
+        }),
+      ),
+    30_000,
+  );
+
+  it.effect('ends what needs no call before the call, which carries the others alone', () =>
+    Effect.gen(function* endsUnsent() {
+      const fixture = harness();
+      fixture.replaceJob(customersJob(group(4)));
+      const unsent = new Map([
+        [customerId(1), 'accepted_no_change' as const],
+        [customerId(2), 'conflict' as const],
+      ]);
+      const owner = bulkOwner(fixture, [
+        {
+          bulkActionKey,
+          operation,
+          settleUnsent: ({ effect: { ref } }) =>
+            Effect.succeed(
+              Option.fromUndefinedOr(unsent.get(ref.effectId)).pipe(
+                Option.map((status) => ({ effectId: ref.effectId, owner: ref.operation.moduleId, status })),
+              ),
+            ),
+        },
+      ]);
+      yield* (yield* owner.worker).execute({ jobId }, context);
+      expect(owner.calls.map(({ effectIds }) => effectIds)).toEqual([[customerId(0), customerId(3)]]);
+      expect([0, 1, 2, 3].map((index) => statusOf(fixture, index))).toEqual([
+        'accepted_change',
+        'accepted_no_change',
+        'conflict',
+        'accepted_change',
+      ]);
+      const ended = fixture.job().effects.filter(({ effect: { ref } }) => unsent.has(ref.effectId));
+      expect(ended.every(({ ownerCall }) => Option.isNone(ownerCall ?? Option.none()))).toBe(true);
+
+      // A job whose every effect needs no call makes none.
+      const settled = harness();
+      settled.replaceJob(customersJob([customer(1)]));
+      const idle = bulkOwner(settled, [
+        {
+          bulkActionKey,
+          operation,
+          settleUnsent: ({ effect: { ref } }) =>
+            Effect.succeed(
+              Option.some({ effectId: ref.effectId, owner: ref.operation.moduleId, status: 'accepted_no_change' }),
+            ),
+        },
+      ]);
+      yield* (yield* idle.worker).execute({ jobId }, context);
+      expect(idle.calls).toEqual([]);
+      expect(statusOf(settled, 1)).toBe('accepted_no_change');
+    }),
+  );
+
+  it.effect('keeps staggered readiness steps separate when both use the same bulk Action', () =>
+    Effect.gen(function* staggered() {
+      const fixture = harness();
+      const [axes, confirm] = readinessOperations;
+      const steps = [axes, confirm, axes].map((step, index) => {
+        const effect = customer(index, index === 1 ? [{ effectKey: 'step', itemKey: 'customer-0' }] : []);
+        const originalTarget = priceFixtureRef(step.moduleId, 'commerce.catalog.product', customerId(index));
+        return { ...effect, ref: { ...effect.ref, operation: step, originalTarget } };
+      });
+      const job = yield* Schema.encodeEffect(SymmyExecutionJobSchema)(customersJob(steps));
+      fixture.replaceJob(
+        parseJob({
+          ...job,
+          effects: job.effects.map((saved, index) =>
+            index === 0
+              ? {
+                  ...saved,
+                  outcome: { effectId: customerId(0), owner: axes.moduleId, status: 'accepted_change' },
+                  state: 'settled',
+                  version: 2,
+                }
+              : saved,
+          ),
+        }),
+      );
+      const owner = bulkOwner(
+        fixture,
+        [axes, confirm].map((step) => ({ bulkActionKey, operation: step })),
+      );
+      yield* (yield* owner.worker).execute({ jobId }, context);
+      expect(owner.sizes()).toEqual([1, 1]);
+      expect(allAccepted(fixture)).toBe(true);
+    }),
+  );
+
+  it.effect('groups ready prices by currency without splitting a currency by input position', () =>
+    Effect.gen(function* currencies() {
+      const fixture = harness();
+      const prices = ['CZK', 'EUR', 'CZK'].map((currency, index) =>
+        priceEffect(customerId(index), `price-${index}`, currency),
+      );
+      fixture.replaceJob(
+        parseJob({
+          ...(yield* Schema.encodeEffect(SymmyExecutionJobSchema)(initialJob)),
+          effects: prices.map((effect) => ({ effect, outcome: null, state: 'planned', version: 0 })),
+          plan: { items: [{ effects: prices, itemId, itemKey: 'item' }] },
+        }),
+      );
+      yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(futureAt)));
+      const owner = bulkOwner(fixture, [{ bulkActionKey, operation: priceOperation }]);
+      yield* (yield* owner.worker).execute({ jobId }, context);
+      expect(owner.calls.map(({ effectIds }) => effectIds)).toEqual(
+        expect.arrayContaining([[customerId(0), customerId(2)], [customerId(1)]]),
+      );
+      expect(owner.calls).toHaveLength(2);
+      expect(allAccepted(fixture)).toBe(true);
+    }),
+  );
 
   it.effect('sends forty ready effects in three calls and one alone in a call of one', () =>
     Effect.gen(function* waves() {
@@ -2976,6 +3291,10 @@ describe('Symmy bulk owner calls', () => {
       yield* (yield* bulkOwner(fixture).worker).execute({ jobId }, context);
       // Claim, pins, and proof with outcomes are three transactions beside the four of every delivery and one system read.
       expect(fixture.work().transactions).toBe(7);
+      const single = harness();
+      single.replaceJob(customersJob(group(1)));
+      yield* (yield* bulkOwner(single).worker).execute({ jobId }, context);
+      expect(fixture.work().statements).toBe(single.work().statements);
     }),
   );
 
@@ -3077,6 +3396,69 @@ describe('Symmy bulk owner calls', () => {
     }),
   );
 
+  it.effect('pins a call as the ledger does: whole at first, then only what is held under exactly that call', () =>
+    Effect.gen(function* ledgerPins() {
+      const { effects } = customersJob(group(3));
+      const ids = [0, 1, 2].map(customerId);
+      const request = {
+        authContextRef: 'fixture-owner-authorization',
+        executorPrincipalId: systemId,
+        requestHash: 'a'.repeat(64),
+      };
+      const identity = { ...request, ownerCall: yield* ownerCallOf(ids) };
+      const fresh = effects.map((saved) => ({ ...saved, state: 'attempting' as const, version: 1 }));
+      const pinnedAlready = yield* Effect.all(
+        fresh.map((saved) =>
+          Schema.encodeEffect(SymmyExecutionEffectStateSchema)(saved).pipe(
+            Effect.flatMap((encoded) =>
+              Schema.decodeUnknownEffect(SymmyExecutionEffectStateSchema)({
+                ...encoded,
+                ownerAuthContextRef: request.authContextRef,
+                ownerCall: { effectIds: ids, idempotencyKey: jobId },
+                ownerExecutorPrincipalId: systemId,
+                ownerRequestHash: request.requestHash,
+              }),
+            ),
+          ),
+        ),
+        { concurrency: 1 },
+      );
+      const pinsOf = (indexes: readonly number[], version = 1) =>
+        indexes.flatMap((index) =>
+          fresh
+            .slice(index, index + 1)
+            .map(({ effect }) => ({ effectId: effect.ref.effectId, resolved: Option.none(), version })),
+        );
+      expect(pinsAccepted(fresh, identity, pinsOf([0, 1, 2]))).toBe(true);
+      expect(pinsAccepted(pinnedAlready, identity, pinsOf([1, 2]))).toBe(true);
+      expect(pinsAccepted(pinnedAlready, identity, pinsOf([2, 0]))).toBe(true);
+      // A first pin is the whole call in its own order.
+      expect(pinsAccepted(fresh, identity, pinsOf([1, 2]))).toBe(false);
+      expect(pinsAccepted(fresh, identity, pinsOf([1, 0, 2]))).toBe(false);
+      for (const stored of [fresh, pinnedAlready]) {
+        expect(pinsAccepted(stored, identity, [])).toBe(false);
+        expect(pinsAccepted(stored, identity, pinsOf([0, 1, 1]))).toBe(false);
+        expect(pinsAccepted(stored, identity, pinsOf([0, 1, 2], 2))).toBe(false);
+      }
+      const settledFirst = pinnedAlready.map((saved, index) =>
+        index === 0 ? { ...saved, state: 'settled' as const } : saved,
+      );
+      expect(pinsAccepted(settledFirst, identity, pinsOf([1, 2]))).toBe(true);
+      expect(pinsAccepted(settledFirst, identity, pinsOf([0, 1, 2]))).toBe(false);
+      for (const other of [
+        { ...identity, authContextRef: 'another-authorization' },
+        { ...identity, executorPrincipalId: principalId },
+        { ...identity, requestHash: 'b'.repeat(64) },
+        { ...identity, ownerCall: yield* ownerCallOf(ids, routeId) },
+        { ...identity, ownerCall: yield* ownerCallOf(ids.toReversed()) },
+        { ...identity, ownerCall: yield* ownerCallOf(ids.slice(1)) },
+        { ...identity, ownerCall: yield* ownerCallOf([...ids, routeId]) },
+      ]) {
+        expect(pinsAccepted(pinnedAlready, other, pinsOf([1, 2]))).toBe(false);
+      }
+    }),
+  );
+
   it.effect('sends an effect its owner rolled back again in another call, without the settled ones', () =>
     Effect.gen(function* rolledBack() {
       const fixture = harness();
@@ -3093,28 +3475,42 @@ describe('Symmy bulk owner calls', () => {
     }),
   );
 
-  it.effect('sends effects in a new call when Core holds no reply of their committed one', () =>
-    Effect.gen(function* forgottenReply() {
-      const fixture = harness();
-      fixture.replaceJob(customersJob(group(3)));
-      const owner = bulkOwner(fixture);
-      owner.lostAs(undecidable);
-      owner.deliver('reply_lost');
-      const worker = yield* owner.worker;
-      yield* Effect.exit(worker.execute({ jobId }, context));
-      owner.forgetReplies();
-      const delivery = yield* Effect.forkChild(worker.execute({ jobId }, context));
-      yield* TestClock.adjust('2 seconds');
-      yield* Fiber.join(delivery);
-      const [first, resent, fresh] = owner.calls;
-      expect(owner.calls).toHaveLength(3);
-      expect(resent).toEqual(first);
-      expect(fresh?.effectIds).toEqual(first?.effectIds);
-      expect(fresh?.key).not.toBe(first?.key);
-      expect(owner.writes.size).toBe(3);
-      expect(allAccepted(fixture)).toBe(true);
-    }),
-  );
+  for (const later of ['completed', 'refused'] as const) {
+    it.effect(`keeps effects in a committed call without a reply, though the owner would now answer ${later}`, () =>
+      Effect.gen(function* forgottenReply() {
+        const fixture = harness();
+        fixture.replaceJob(customersJob(group(3)));
+        const owner = bulkOwner(fixture);
+        owner.lostAs(undecidable);
+        owner.deliver('reply_lost');
+        yield* Effect.exit((yield* owner.worker).execute({ jobId }, context));
+        owner.forgetReplies();
+        owner.item(() => later);
+        const states: (readonly string[])[] = [];
+        for (const [worker, attempt] of [
+          [owner.worker, context],
+          [owner.recoveryWorker, context],
+          [owner.recoveryWorker, lastContext],
+        ] as const) {
+          const delivery = yield* Effect.forkChild(Effect.exit((yield* worker).execute({ jobId }, attempt)));
+          yield* TestClock.adjust('1 minute');
+          yield* Fiber.join(delivery);
+          states.push(fixture.job().effects.map(({ state }) => state));
+        }
+        // The last attempt leaves them open too: its delivery ends dead, and an operator settles them from the reply.
+        expect(states.flat().every((state) => state === 'indeterminate')).toBe(true);
+        // Every resend is the committed request itself, so the owner runs nothing again and no effect loses its call.
+        expect(new Set(owner.calls.map(({ key }) => key)).size).toBe(1);
+        expect(fixture.executed).toEqual([]);
+        expect([...owner.ran.values()]).toEqual([1, 1, 1]);
+        const [sent] = owner.calls;
+        for (const { outcome, ownerCall } of fixture.job().effects) {
+          expect(outcome).toEqual(Option.none());
+          expect(Option.getOrUndefined(ownerCall ?? Option.none())?.idempotencyKey).toBe(sent?.key);
+        }
+      }),
+    );
+  }
 
   it.effect('ends what the owner never answered as unavailable on the last attempt, and nothing as applied', () =>
     Effect.gen(function* lastAttempt() {
@@ -3136,6 +3532,109 @@ describe('Symmy bulk owner calls', () => {
       expect([0, 1].map((index) => statusOf(lost, index))).toEqual(['unavailable', 'unavailable']);
       expect(silent.writes.size).toBe(0);
     }),
+  );
+
+  it.effect(
+    'still learns on the last attempt what a call it sent there committed, and fails the delivery if it cannot',
+    () =>
+      Effect.gen(function* committedOnLastAttempt() {
+        for (const { ends, lostAs } of [
+          { ends: 'settled', lostAs: ownerUnreachable },
+          { ends: 'indeterminate', lostAs: undecidable },
+        ]) {
+          const fixture = harness();
+          fixture.replaceJob(customersJob(group(2)));
+          const owner = bulkOwner(fixture);
+          owner.lostAs(lostAs);
+          owner.deliver('reply_lost');
+          const delivery = yield* Effect.forkChild(Effect.exit((yield* owner.worker).execute({ jobId }, lastContext)));
+          yield* TestClock.adjust('1 minute');
+          const exit = yield* Fiber.join(delivery);
+          expect(Exit.isSuccess(exit)).toBe(ends === 'settled');
+          expect(fixture.job().effects.map(({ state }) => state)).toEqual([ends, ends]);
+          expect(allAccepted(fixture)).toBe(ends === 'settled');
+          expect(owner.writes.size).toBe(2);
+        }
+      }),
+  );
+
+  it.effect('tells a call Core does not know from a Core that cannot be asked on the last attempt', () =>
+    Effect.gen(function* lookupOutage() {
+      const answers: readonly {
+        readonly asked: ReturnType<OriginalActionInvocationRead>;
+        readonly ends: readonly [state: string, status: string | null];
+      }[] = [
+        { asked: Effect.succeed(Option.none()), ends: ['settled', 'unavailable'] },
+        { asked: Effect.fail(accessDecisionUnavailable('The lookup is down')), ends: ['indeterminate', null] },
+      ];
+      for (const { asked, ends } of answers) {
+        const fixture = harness();
+        fixture.replaceJob(customersJob(group(2)));
+        const owner = bulkOwner(fixture);
+        owner.lostAs(undecidable);
+        owner.deliver('request_lost');
+        const worker = yield* owner.worker;
+        fixture.readOriginal(() => asked);
+        const exit = yield* Effect.exit(worker.execute({ jobId }, lastContext));
+        expect(Exit.isSuccess(exit)).toBe(ends[0] === 'settled');
+        for (const { outcome, ownerCall, state } of fixture.job().effects) {
+          expect([state, Option.getOrNull(outcome)?.status ?? null]).toEqual(ends);
+          expect(Option.isSome(ownerCall ?? Option.none())).toBe(true);
+        }
+      }
+    }),
+  );
+
+  it.effect('never ends an effect on the last attempt whose pin is not the request its call was sent as', () =>
+    Effect.gen(function* wrongPins() {
+      // One pin that differs from the others of the call, and a whole call of pins that agree and are all wrong.
+      for (const wrong of [[0], [0, 1, 2]]) {
+        for (const delivery of ['reply_lost', 'request_lost'] as const) {
+          const fixture = harness();
+          fixture.replaceJob(customersJob(group(3)));
+          const owner = bulkOwner(fixture);
+          owner.lostAs(undecidable);
+          owner.deliver(delivery);
+          yield* Effect.exit((yield* owner.worker).execute({ jobId }, context));
+          const left = fixture.job();
+          const tamper = Effect.fnUntraced(function* tamper(saved: (typeof left.effects)[number], index: number) {
+            const encoded = yield* Schema.encodeEffect(SymmyExecutionEffectStateSchema)(saved);
+            return yield* Schema.decodeUnknownEffect(SymmyExecutionEffectStateSchema)({
+              ...encoded,
+              ownerRequestHash: wrong.includes(index) ? 'b'.repeat(64) : encoded.ownerRequestHash,
+            });
+          });
+          const effects = yield* Effect.all(left.effects.map(tamper), { concurrency: 1 });
+          fixture.replaceJob({ ...left, effects });
+          // Core finds an original only by its exact request, and it has none of these.
+          fixture.readOriginal(() => Effect.succeed(Option.none()));
+          const exit = yield* Effect.exit((yield* owner.recoveryWorker).execute({ jobId }, lastContext));
+          expect(Exit.isSuccess(exit)).toBe(false);
+          expect(owner.calls).toHaveLength(1);
+          expect(fixture.executed).toEqual([]);
+          for (const { outcome, ownerCall, state } of fixture.job().effects) {
+            expect([state, Option.isNone(outcome)]).toEqual(['indeterminate', true]);
+            expect(Option.isSome(ownerCall ?? Option.none())).toBe(true);
+          }
+        }
+      }
+    }),
+  );
+
+  it.effect(
+    'ends a pinned call as unavailable on the last attempt once its exact request is known never to have arrived',
+    () =>
+      Effect.gen(function* neverArrived() {
+        const fixture = harness();
+        fixture.replaceJob(customersJob(group(2)));
+        const owner = bulkOwner(fixture);
+        owner.lostAs(undecidable);
+        owner.deliver('request_lost', 'request_lost');
+        yield* Effect.exit((yield* owner.worker).execute({ jobId }, context));
+        yield* (yield* owner.recoveryWorker).execute({ jobId }, lastContext);
+        expect(owner.calls).toHaveLength(2);
+        expect([0, 1].map((index) => statusOf(fixture, index))).toEqual(['unavailable', 'unavailable']);
+      }),
   );
 
   it.effect('finishes a job an earlier release left half sent: the call it made alone is recovered alone', () =>
@@ -3181,6 +3680,103 @@ describe('Symmy bulk owner calls', () => {
         expect(allAccepted(fixture)).toBe(delivery === 'reply_lost');
         expect(owner.writes.size).toBe(delivery === 'reply_lost' ? 2 : 0);
       }
+    }),
+  );
+
+  it.effect('ends every call a newer release left pinned, and starts none of its own', () =>
+    Effect.gen(function* rolledBackRelease() {
+      for (const delivery of ['request_lost', 'reply_lost', 'worker_dies'] as const) {
+        const fixture = harness();
+        fixture.replaceJob(customersJob(group(4)));
+        fixture.lineage(customerId(3), 'busy');
+        const owner = bulkOwner(fixture);
+        owner.lostAs(undecidable);
+        owner.deliver(delivery);
+        yield* Effect.exit((yield* owner.worker).execute({ jobId }, context));
+        expect(owner.calls.map(({ effectIds }) => effectIds)).toEqual([[0, 1, 2].map(customerId)]);
+        expect(fixture.job().effects.some(({ state }) => state === 'settled')).toBe(false);
+        fixture.lineage(customerId(3), 'free');
+        yield* (yield* owner.recoveryWorker).execute({ jobId }, context);
+        // The pinned call went out once more as it was, and what was never sent went alone.
+        expect(owner.calls).toHaveLength(2);
+        expect(owner.calls[1]).toEqual(owner.calls[0]);
+        expect([...owner.ran.values()]).toEqual([1, 1, 1]);
+        expect(fixture.executed.map(({ ref }) => ref.effectId)).toEqual([customerId(3)]);
+        expect(fixture.recovered).toEqual([]);
+        expect(allAccepted(fixture)).toBe(true);
+      }
+    }),
+  );
+
+  it.effect('gives an owner that names its items the one committed invocation of the recovered call', () =>
+    Effect.gen(function* namesItems() {
+      const fixture = harness();
+      fixture.replaceJob(customersJob(group(3)));
+      const owner = bulkOwner(fixture);
+      owner.lostAs(undecidable);
+      owner.deliver('reply_lost');
+      yield* Effect.exit((yield* owner.worker).execute({ jobId }, context));
+      expect(owner.itemInvocations).toEqual([]);
+      owner.nameItems();
+      yield* (yield* owner.recoveryWorker).execute({ jobId }, context);
+      expect(owner.itemInvocations).toEqual([invocationId]);
+      expect(owner.calls).toHaveLength(2);
+      expect(allAccepted(fixture)).toBe(true);
+    }),
+  );
+
+  it.effect('leaves a call alone it cannot repeat exactly, and answers nothing for it', () =>
+    Effect.gen(function* otherRequest() {
+      const fixture = harness();
+      fixture.replaceJob(customersJob(group(2)));
+      const owner = bulkOwner(fixture);
+      owner.lostAs(undecidable);
+      owner.deliver('reply_lost');
+      yield* Effect.exit((yield* owner.worker).execute({ jobId }, context));
+      const left = fixture.job();
+      const [first, ...others] = left.effects;
+      assert.isDefined(first);
+      const moved = yield* Schema.decodeUnknownEffect(SymmyExecutionEffectStateSchema)({
+        ...(yield* Schema.encodeEffect(SymmyExecutionEffectStateSchema)(first)),
+        ownerRequestHash: 'b'.repeat(64),
+      });
+      fixture.replaceJob({ ...left, effects: [moved, ...others] });
+      yield* Effect.exit((yield* owner.recoveryWorker).execute({ jobId }, context));
+      expect(owner.calls).toHaveLength(1);
+      expect(fixture.executed).toEqual([]);
+      expect(fixture.job().effects.some(({ state }) => state === 'settled')).toBe(false);
+    }),
+  );
+
+  it.effect('sends alone what the owner rolled back in a recovered call', () =>
+    Effect.gen(function* leavesTheCall() {
+      const fixture = harness();
+      fixture.replaceJob(customersJob(group(3)));
+      fixture.recover(() => Effect.succeed({ status: 'not_committed' }));
+      const owner = bulkOwner(fixture);
+      owner.lostAs(undecidable);
+      owner.deliver('reply_lost');
+      owner.item((id) => (id === customerId(2) ? 'unavailable' : 'completed'));
+      yield* Effect.exit((yield* owner.worker).execute({ jobId }, context));
+      const delivery = yield* Effect.forkChild((yield* owner.recoveryWorker).execute({ jobId }, context));
+      yield* TestClock.adjust('2 seconds');
+      yield* Fiber.join(delivery);
+      expect(owner.calls).toHaveLength(2);
+      expect(fixture.executed.map(({ ref }) => ref.effectId)).toEqual([customerId(2)]);
+      expect(allAccepted(fixture)).toBe(true);
+    }),
+  );
+
+  it.effect('sends every effect alone in the release that only recovers calls', () =>
+    Effect.gen(function* startsNone() {
+      const fixture = harness();
+      fixture.replaceJob(customersJob(group(20)));
+      const owner = bulkOwner(fixture);
+      yield* (yield* owner.recoveryWorker).execute({ jobId }, context);
+      expect(owner.calls).toEqual([]);
+      expect(fixture.executed).toHaveLength(20);
+      expect(fixture.job().effects.every(({ ownerCall }) => Option.isNone(ownerCall ?? Option.none()))).toBe(true);
+      expect(allAccepted(fixture)).toBe(true);
     }),
   );
 });

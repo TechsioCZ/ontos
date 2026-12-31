@@ -23,7 +23,11 @@ import {
   PrincipalIdSchema,
   TenantIdSchema,
 } from '../../packages/core-runtime/src/access/ids.ts';
-import type { AccessChangesState, RoleCellEdit } from '../../packages/core-runtime/src/access/changes/role-revision.ts';
+import type {
+  AccessChangesState,
+  CatalogSnapshot,
+  RoleCellEdit,
+} from '../../packages/core-runtime/src/access/changes/role-revision.ts';
 import { AccessChangesStore } from '../../packages/core-runtime/src/access/changes/role-revision.ts';
 import { AccessProjectionWriter } from '../../packages/core-runtime/src/access/intent/projection-writer.ts';
 import { TenantIntentLoader } from '../../packages/core-runtime/src/access/intent/tenant-intent-loader.ts';
@@ -33,6 +37,8 @@ import { AccessMembershipSchema } from '../../packages/core-runtime/src/access/i
 import { AssignmentSchema, RoleRevisionSchema, RoleSchema } from '../../packages/core-runtime/src/access/model.ts';
 import { readAccessCatalogArtifact } from '../authorization-catalog-artifact.mts';
 import {
+  AKROS_SHOP_OPERATOR_ADDED_CAPABILITIES,
+  AKROS_SHOP_OPERATOR_ROLE_NAME,
   CUSTOMER_REGISTER_TENANT_CAPABILITIES,
   ERP_EDITOR_ADMISSIONS,
   ERP_EDITOR_COMPANY_CAPABILITIES,
@@ -41,6 +47,7 @@ import {
   ERP_EDITOR_TENANT_CAPABILITIES,
   erpEditorCells,
   ErpEditorGrantsDryRun,
+  extendAkrosShopOperatorRole,
   extendRetailCustomerRole,
   planAdmission,
   planRetirement,
@@ -49,7 +56,7 @@ import {
   RETIRED_ERP_AUTHORITY,
   STABLE_ZEROPS_PROJECT_ID,
 } from '../demo/erp-editor-grants.mts';
-import type { DirectoryEntry } from '../demo/erp-editor-grants.mts';
+import type { DirectoryEntry, ErpEditorGrantsFailure } from '../demo/erp-editor-grants.mts';
 
 const id = (n: number) => `90000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const AKROS = {
@@ -107,6 +114,7 @@ it.layer(NodeServices.layer)((suite) => {
         ...ERP_EDITOR_TENANT_CAPABILITIES,
         ...ERP_EDITOR_COMPANY_CAPABILITIES,
         ...CUSTOMER_REGISTER_TENANT_CAPABILITIES,
+        ...AKROS_SHOP_OPERATOR_ADDED_CAPABILITIES,
       ]);
       const published = new Set(catalog.entries.filter(({ modes }) => modes.includes('run')).map(({ key }) => key));
       expect(granted.filter(({ capabilityKey }) => !published.has(capabilityKey))).toEqual([]);
@@ -440,8 +448,11 @@ const revisedBy = (roles: readonly HeldRole[], edit: RoleCellEdit): readonly Hel
 const STABLE_SETTINGS = { ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'stage', ZEROPS_PROJECT_ID: STABLE_ZEROPS_PROJECT_ID };
 
 /** Core's own role writer over a tenant held in memory: what it records is what the next run reads. */
-const retailTenant = (
+const stableTenant = (
   roles: AccessChangesState['roles'],
+  operation: (
+    catalog: CatalogSnapshot,
+  ) => Effect.Effect<unknown, ErpEditorGrantsFailure, AccessChangesStore | TenantIntentLoader | AccessProjectionWriter>,
   settings: Readonly<Record<string, string>> = STABLE_SETTINGS,
 ) =>
   Effect.gen(function* tenantInMemory() {
@@ -507,13 +518,23 @@ const retailTenant = (
     return {
       keys: (roleId: string) =>
         current.find((held) => held.role.id === roleId)?.revision.cells.map(({ capabilityKey }) => capabilityKey),
-      run: extendRetailCustomerRole(AKROS.tenantId, ESHOP, catalog).pipe(
+      run: operation(catalog).pipe(
         Effect.provideContext(services),
         Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(settings)),
       ),
       writes: () => ({ reconciled, recorded }),
     };
   });
+
+const retailTenant = (
+  roles: AccessChangesState['roles'],
+  settings: Readonly<Record<string, string>> = STABLE_SETTINGS,
+) => stableTenant(roles, (catalog) => extendRetailCustomerRole(AKROS.tenantId, ESHOP, catalog), settings);
+
+const shopOperatorTenant = (
+  roles: AccessChangesState['roles'],
+  settings: Readonly<Record<string, string>> = STABLE_SETTINGS,
+) => stableTenant(roles, (catalog) => extendAkrosShopOperatorRole(AKROS.tenantId, ESHOP, catalog), settings);
 
 it.layer(NodeServices.layer)((suite) => {
   suite.effect('adds exactly the three declared reads to an older Retail role, and a second run writes nothing', () =>
@@ -578,5 +599,55 @@ it.layer(NodeServices.layer)((suite) => {
       yield* absent.run;
       expect([foreign, company, absent].map(({ writes }) => writes().recorded)).toEqual([0, 0, 0]);
     }),
+  );
+
+  suite.effect(
+    'adds only missing B2B capabilities to AKROS Správce e-shopu and leaves other cells and companies alone',
+    () =>
+      Effect.gen(function* extendsShopOperator() {
+        const [first] = AKROS_SHOP_OPERATOR_ADDED_CAPABILITIES;
+        const existing = ['demo.merchandise.page-products.read', ...(first === undefined ? [] : [first])];
+        const shop = role(32, AKROS_SHOP_OPERATOR_ROLE_NAME, existing, AKROS.legalEntityId);
+        const otherCompany = role(33, AKROS_SHOP_OPERATOR_ROLE_NAME, SHOP_CELLS, OTHER_COMPANY);
+        const tenant = yield* shopOperatorTenant([shop, otherCompany]);
+        yield* tenant.run.pipe(Effect.provideService(ErpEditorGrantsDryRun, true));
+        expect(tenant.writes()).toEqual({ reconciled: 0, recorded: 0 });
+        yield* tenant.run;
+        expect(tenant.writes()).toEqual({ reconciled: 1, recorded: 1 });
+        expect(new Set(tenant.keys(shop.role.id))).toEqual(
+          new Set([...existing, ...AKROS_SHOP_OPERATOR_ADDED_CAPABILITIES]),
+        );
+        expect(tenant.keys(otherCompany.role.id)).toEqual(SHOP_CELLS);
+        yield* tenant.run;
+        expect(tenant.writes()).toEqual({ reconciled: 1, recorded: 1 });
+      }),
+  );
+
+  suite.effect(
+    'the shop operator extension runs only on STABLE, skips an absent role and refuses an ambiguous one',
+    () =>
+      Effect.gen(function* shopOperatorGuards() {
+        const elsewhere: readonly Readonly<Record<string, string>>[] = [
+          { ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'stage', ZEROPS_PROJECT_ID: 'TMULOfPyTFWAKabzFcvANQ' },
+          { ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'production' },
+          {},
+        ];
+        for (const settings of elsewhere) {
+          const shop = role(34, AKROS_SHOP_OPERATOR_ROLE_NAME, SHOP_CELLS, AKROS.legalEntityId);
+          const tenant = yield* shopOperatorTenant([shop], settings);
+          yield* tenant.run;
+          expect(tenant.writes()).toEqual({ reconciled: 0, recorded: 0 });
+          expect(tenant.keys(shop.role.id)).toEqual(SHOP_CELLS);
+        }
+        const absent = yield* shopOperatorTenant([role(35, 'Jiná role', [], AKROS.legalEntityId)]);
+        yield* absent.run;
+        expect(absent.writes().recorded).toBe(0);
+        const ambiguous = yield* shopOperatorTenant([
+          role(36, AKROS_SHOP_OPERATOR_ROLE_NAME, [], AKROS.legalEntityId),
+          role(37, AKROS_SHOP_OPERATOR_ROLE_NAME, [], AKROS.legalEntityId),
+        ]);
+        expect(Exit.isFailure(yield* Effect.exit(ambiguous.run))).toBe(true);
+        expect(ambiguous.writes().recorded).toBe(0);
+      }),
   );
 });

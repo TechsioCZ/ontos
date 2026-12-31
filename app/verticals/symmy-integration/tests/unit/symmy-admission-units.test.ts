@@ -5,13 +5,16 @@ import { describe, expect, it } from 'effect-rstest';
 import {
   isSymmyAdmissionUnitKey,
   SYMMY_ADMISSION_UNIT_ITEMS,
+  SYMMY_PRODUCT_UNIT_ITEMS,
   symmyAdmissionUnitKey,
   symmyAdmissionUnits,
   symmyCustomerPlanItems,
+  symmyProductPlanItems,
   symmySinglePlanItem,
 } from '../../shared/domain/symmy-admission-units.ts';
 import { SymmyCustomerRowsSchema } from '../../shared/domain/symmy-customer-batch.ts';
 import { SymmyJobRequestPartSchema } from '../../shared/domain/symmy-job-admission.ts';
+import { SymmyProductRowsSchema } from '../../shared/domain/symmy-product-batch.ts';
 
 interface Row {
   readonly name: number;
@@ -93,6 +96,39 @@ describe('Symmy admission units', () => {
       })),
     );
     expect(symmyAdmissionUnits(customers, symmyCustomerPlanItems).map((unit) => unit.length)).toEqual([16, 16, 8]);
+  });
+
+  it('admits 150 products of a base price and three group prices as eight units', () => {
+    const products = Schema.decodeUnknownSync(SymmyProductRowsSchema)(
+      Array.from({ length: 171 }, (_, index) => ({
+        identifier: { type: 'erpId', value: `P-${String(index)}` },
+        lifecycle: 'ACTIVE',
+        name: 'Product',
+        unsupported: [],
+        variants: [
+          {
+            identifier: { type: 'sku', value: `S-${String(index)}` },
+            localized: [],
+            prices: [{}, { priceGroupCode: 'A' }, { priceGroupCode: 'B' }, { priceGroupCode: 'C' }].map((group) => ({
+              amount: '10.50',
+              currencyCode: 'CZK',
+              ...group,
+            })),
+            sku: `S-${String(index)}`,
+          },
+        ],
+      })),
+    );
+    const unitsOf = (rows: readonly (typeof products)[number][], unitItems?: number) => {
+      const [first, ...rest] = rows;
+      return first === undefined
+        ? []
+        : symmyAdmissionUnits([first, ...rest], symmyProductPlanItems, unitItems).map((unit) => unit.length);
+    };
+    expect(unitsOf(products.slice(0, 150))).toEqual([21, 21, 21, 21, 21, 21, 21, 3]);
+    // The larger cut, which a request saved in it is still repeated in.
+    expect(unitsOf(products.slice(0, 150), SYMMY_PRODUCT_UNIT_ITEMS)).toEqual([150]);
+    expect(unitsOf(products, SYMMY_PRODUCT_UNIT_ITEMS)).toEqual([170, 1]);
   });
 
   it('names each unit of each cut apart, under keys the admission accepts', () => {

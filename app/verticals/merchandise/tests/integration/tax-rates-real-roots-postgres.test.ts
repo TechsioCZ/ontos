@@ -25,6 +25,7 @@ import {
 } from '@app/core-runtime';
 import type { ActiveApplicationCompositionSnapshot } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
+import { LIVE_CHANGE_CHANNEL } from '@app/core-runtime/live/change-notification';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
 import {
   compositionFixtureContentDigest,
@@ -53,10 +54,12 @@ import {
   DateTime,
   Duration,
   Effect,
+  Fiber,
   Layer,
   Option,
   Order,
   Predicate,
+  Queue,
   Redacted,
   Schema,
 } from 'effect';
@@ -870,16 +873,20 @@ const merchandiseTaxRootsScenario = Effect.scoped(
 
     // The ERP imports products while customers order without a pause: every order moves the catalog head each import
     // prepares on, and every import and every order is still saved, once.
-    const importProduct = Effect.fn('MerchandiseTaxRoots.importProduct')(function* importProduct(code: string) {
+    const copyProduct = Effect.fn('MerchandiseTaxRoots.copyProduct')(function* copyProduct(
+      code: string,
+      name: string,
+      priceNetMinor: number,
+    ) {
       const payload = yield* Schema.decodeUnknownEffect(ImportSourceCatalogPayloadSchema)({
         command: {
           _tag: 'UpsertSourceProduct',
           catalogProductId: `catalog-${code}`,
           erpCode: code,
           lifecycle: 'ACTIVE',
-          name: `Import ${code}`,
+          name,
           sourceRecordId: `product:erpId:${code}`,
-          variants: [{ catalogVariantId: `variant-${code}`, priceNetMinor: 10_000, sku: `${code}-V`, stockOnHand: 7 }],
+          variants: [{ catalogVariantId: `variant-${code}`, priceNetMinor, sku: `${code}-V`, stockOnHand: 7 }],
         },
         expectedRevision: 0,
         sourceRequestDigest: 'a'.repeat(64),
@@ -894,6 +901,108 @@ const merchandiseTaxRootsScenario = Effect.scoped(
       );
       return 'proposalId' in imported ? undefined : imported.sourceUpsert?.outcome;
     });
+    const importProduct = (code: string) => copyProduct(code, `Import ${code}`, 10_000);
+
+    // Open Back Office pages load again after a copy that stored something, and only then.
+    yield* Effect.gen(function* copyAnnouncements() {
+      const sellerScope = [seller.tenantId, seller.companyId];
+      const announced = yield* (yield* adminClient).listen(LIVE_CHANGE_CHANNEL);
+      /** What a copy did and the seller's live changes its commit sent: PostgreSQL delivers in commit order. */
+      const announcedBy = Effect.fn('MerchandiseTaxRoots.announcedBy')(function* announcedBy<A, E, R>(
+        copy: Effect.Effect<A, E, R>,
+      ) {
+        const outcome = yield* copy;
+        const mark = yield* uuid;
+        yield* admin.unsafe('select pg_notify($1, $2)', [LIVE_CHANGE_CHANNEL, mark]);
+        const changes: string[] = [];
+        let { payload } = yield* Queue.take(announced);
+        while (payload !== mark) {
+          // Other suites share the channel.
+          if (payload.startsWith(seller.tenantId)) {
+            changes.push(payload);
+          }
+          ({ payload } = yield* Queue.take(announced));
+        }
+        return { changes, outcome };
+      });
+      const change = `${seller.tenantId}|${seller.companyId}|demo.merchandise`;
+      const storedHead = admin
+        .unsafe<{ readonly commits: number; readonly revision: number; readonly synced_at: string }>(
+          `select revision, tax_rates ->> 'syncedAt' as synced_at, (
+             select count(*)::integer from core.action_invocations
+             where tenant_id = $1 and action_key = 'demo.merchandise.import-source-catalog' and status = 'succeeded'
+           ) as commits
+           from demo_merchandise.catalog_heads where tenant_id = $1 and legal_entity_id = $2`,
+          sellerScope,
+        )
+        .pipe(Effect.flatMap(([row]) => Effect.fromNullishOr(row)));
+      const copy = copyProduct('COPY', 'Kopie', 10_000);
+      expect(yield* announcedBy(copy)).toEqual({ changes: [change], outcome: 'CREATED' });
+      const created = yield* storedHead;
+      expect(yield* announcedBy(copy)).toEqual({ changes: [], outcome: 'UNCHANGED' });
+      // The silent copy is a committed Action all the same, and left the catalog and its VAT rates as they were.
+      expect(yield* storedHead).toEqual({ ...created, commits: created.commits + 1 });
+      expect(yield* announcedBy(copyProduct('COPY', 'Kopie', 20_000))).toEqual({
+        changes: [change],
+        outcome: 'UPDATED',
+      });
+      expect(yield* announcedBy(copyProduct('COPY', 'Kopie', 20_000))).toEqual({ changes: [], outcome: 'UNCHANGED' });
+
+      // The same copy again, planned as unchanged. Its plan waits for the head row while another write renames the product,
+      // so under the lock the copy finds something to store after all.
+      const other = yield* adminClientOf(1);
+      // The client has one connection, so these statements are one transaction.
+      yield* other.unsafe('begin');
+      const [holder] = yield* other.unsafe<{ readonly pid: number }>(
+        'select pg_backend_pid() as pid from demo_merchandise.catalog_heads where tenant_id = $1 and legal_entity_id = $2 for update',
+        sellerScope,
+      );
+      const overtaken = yield* announcedBy(copyProduct('COPY', 'Kopie', 20_000)).pipe(Effect.forkScoped);
+      // Only the confirmation of a plan reads the row version alone, so the plan exists once PostgreSQL reports this wait.
+      let waiting: readonly unknown[] = [];
+      while (waiting.length === 0) {
+        // A copy that ended never waited: nothing here would prove what it did.
+        expect(overtaken.pollUnsafe()).toBeUndefined();
+        waiting = yield* admin.unsafe(
+          `select 1 from pg_stat_activity where $1::integer = any(pg_blocking_pids(pid))
+           and query like 'select "demo_merchandise"."catalog_heads".xmin%for update'`,
+          [holder?.pid],
+        );
+      }
+      const renamed = yield* other.unsafe(
+        `update demo_merchandise.products
+         set name = 'Jiný název', document = jsonb_set(document, '{name}', to_jsonb('Jiný název'::text))
+         where tenant_id = $1 and legal_entity_id = $2 and document ->> 'erpCode' = 'COPY' returning id`,
+        sellerScope,
+      );
+      expect(renamed).toHaveLength(1);
+      yield* other.unsafe(
+        'update demo_merchandise.catalog_heads set revision = revision + 1 where tenant_id = $1 and legal_entity_id = $2',
+        sellerScope,
+      );
+      yield* other.unsafe('commit');
+      expect(yield* Fiber.join(overtaken)).toEqual({ changes: [change], outcome: 'UPDATED' });
+      const [copied] = yield* admin.unsafe(
+        `select name from demo_merchandise.products
+         where tenant_id = $1 and legal_entity_id = $2 and document ->> 'erpCode' = 'COPY'`,
+        sellerScope,
+      );
+      expect(copied).toEqual({ name: 'Kopie' });
+
+      // An unchanged product with VAT rates to store: the copy confirms them again, and staff see when that was.
+      const longAgo = '2020-01-01T00:00:00.000Z';
+      yield* admin.unsafe(
+        `update demo_merchandise.catalog_heads set tax_rates = jsonb_set(tax_rates, '{syncedAt}', to_jsonb($3::text))
+         where tenant_id = $1 and legal_entity_id = $2`,
+        [...sellerScope, longAgo],
+      );
+      expect(yield* announcedBy(copyProduct('COPY', 'Kopie', 20_000))).toEqual({
+        changes: [change],
+        outcome: 'UNCHANGED',
+      });
+      expect((yield* storedHead).synced_at).not.toBe(longAgo);
+    }).pipe(Effect.scoped);
+
     const importCodes = ['ERP-1', 'ERP-2', 'ERP-3', 'ERP-4'];
     const [outcomes, besideImports] = yield* Effect.all(
       [

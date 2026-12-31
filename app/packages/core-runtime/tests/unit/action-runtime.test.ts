@@ -7248,6 +7248,31 @@ it.layer(NodeCrypto.layer)('Action saved reply persistence', (suite) => {
     }),
   );
 
+  suite.effect('commits without a live change only where the handler found that it changed nothing shown', () =>
+    Effect.gen(function* handlerLiveChange() {
+      const silentFor3 = defineAction(
+        registration().descriptor,
+        ({ amount }, context) =>
+          (amount === 3 && context.changedNothingShown !== undefined ? context.changedNothingShown : Effect.void).pipe(
+            Effect.as({ total: 1 }),
+          ),
+        () => Effect.succeed({}),
+      );
+      const announced: boolean[] = [];
+      for (const amount of [3, 4]) {
+        const harness = yield* makeHarness();
+        yield* harness.runtime.runAction({
+          payload: { amount },
+          principal,
+          registration: silentFor3,
+          transport: transport(`handler-${String(amount)}`),
+        });
+        announced.push(...harness.flushed.map(({ announcesLiveChange }) => announcesLiveChange));
+      }
+      expect(announced).toEqual([false, true]);
+    }),
+  );
+
   suite.effect('answers a Policy denial that meets a committed invocation as ActionAlreadyCommitted', () =>
     Effect.gen(function* policyDenialMeetsCommit() {
       const statements: string[] = [];

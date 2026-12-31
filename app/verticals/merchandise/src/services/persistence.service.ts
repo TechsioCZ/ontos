@@ -8133,7 +8133,17 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
     const staffIds = merchandiseStaffIdsOf(transaction, scope);
     /** The PDF of one ERP document of an order for the governed media read. */
     const orderErpDocument = (input: OrderErpDocumentRequest) => readOrderErpDocument(transaction, store, input);
-    return { apply, orderErpDocument, productImage, records, staffIds, writeStaffEntries };
+    /**
+     * Whether the planned import, once applied, leaves the catalog, its revision and the stored VAT rates as they are.
+     * An import without a plan writes before it reads and never says so.
+     */
+    const importWritesNothing =
+      prepared?.plan !== undefined &&
+      Result.match(prepared.plan.outcome, {
+        onFailure: () => false,
+        onSuccess: ({ encoded, synced, taxRates }) => encoded === undefined && !synced && taxRates === undefined,
+      });
+    return { apply, importWritesNothing, orderErpDocument, productImage, records, staffIds, writeStaffEntries };
   },
   Effect.mapError((cause) =>
     Object.defineProperty(

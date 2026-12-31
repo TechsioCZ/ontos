@@ -23,15 +23,26 @@ interface Entry<A> extends Answer<A> {
   refreshing: boolean;
   /** The settled answer of the generation this entry's first read replaces, for readers with `waitMs`. */
   replaced?: Answer<A>;
+  /** Its read has not begun: it waits for the one before it to end, and will then speak for every change until then. */
+  waiting?: true;
 }
+type Turns = PromiseWithResolvers<null>[];
+/** Background reads that wait for their turn. */
+interface RefreshQueue {
+  busy: boolean;
+  /** Answers of a catalogue that has changed since: they go before every waiting `stale` one. */
+  readonly changed: Turns;
+  /** Answers that are only past their time. */
+  readonly stale: Turns;
+}
+const refreshQueue = (): RefreshQueue => ({ busy: false, changed: [], stale: [] });
 // Route handlers and RSC are separate bundles. Keep their public eviction budget and renewal queue together.
 const INDEX = Symbol.for("ontos.akros-storefront.shared-index");
 interface Index {
   controls: Set<Control>;
   /** Ends the pause after a renewal pass; held only while the pause lasts. */
   pause?: ReturnType<typeof setTimeout>;
-  /** Ends with the last stale answer that waits to be read again. */
-  refreshTail: Promise<null>;
+  refreshing: RefreshQueue;
   renewing: number | null;
   renewNext: number | null;
   /** Every read that has not ended, also those whose caller has its answer already. */
@@ -41,7 +52,7 @@ interface Index {
 const store = globalThis as typeof globalThis & { [INDEX]?: Index };
 store[INDEX] ??= {
   controls: new Set<Control>(),
-  refreshTail: Promise.resolve(null),
+  refreshing: refreshQueue(),
   renewing: null,
   renewNext: null,
   running: new Set(),
@@ -60,7 +71,7 @@ export const clearSharedReads = () => {
   controls.clear();
   clearTimeout(index.pause);
   delete index.pause;
-  index.refreshTail = Promise.resolve(null);
+  index.refreshing = refreshQueue();
   index.renewing = null;
   index.renewNext = null;
   index.running.clear();
@@ -81,18 +92,30 @@ export const sharedReadsSettled = async (): Promise<void> => {
 };
 
 /**
- * Nobody waits for the refresh of a stale answer, and the owner process that reads it also answers shoppers: one at a
- * time in this process. Visits that each find a stale answer end at once, so without a turn all their reads run together.
+ * Nobody waits for a background read, and the owner process that answers it also answers shoppers: one at a time in this
+ * process. A visitor who needs an answer now reads it without a turn. Never nest it.
  */
-const inRefreshTurn = async (work: () => Promise<void>): Promise<void> => {
-  const before = index.refreshTail;
-  const turn = Promise.withResolvers<null>();
-  index.refreshTail = turn.promise;
-  await before;
+const inRefreshTurn = async (
+  lane: "changed" | "stale",
+  work: () => Promise<void>,
+): Promise<void> => {
+  const queue = index.refreshing;
+  if (queue.busy) {
+    const turn: PromiseWithResolvers<null> = Promise.withResolvers();
+    queue[lane].push(turn);
+    await turn.promise;
+  }
+  queue.busy = true;
   try {
     await work();
   } finally {
-    turn.resolve(null);
+    const next = queue.changed.shift() ?? queue.stale.shift();
+    if (next === undefined) {
+      queue.busy = false;
+    } else {
+      // The turn passes straight on: `busy` stays set, so no newcomer can take it in between.
+      next.resolve(null);
+    }
   }
 };
 
@@ -132,12 +155,11 @@ export const joined = async <A>(value: Promise<A>, caller: Operation | undefined
 };
 
 const RENEW_LIMIT = 24;
-const RENEW_CONCURRENCY = 4;
 /** Every order and import row advances the revision: passes start at least this far apart, the first one at once. */
 export const RENEW_EVERY_MS = 10_000;
 
 /**
- * Renew at most 24 recently visited entries, newest first and four at a time. Announcements during a pass fold into
+ * Renew at most 24 recently visited entries, newest first and each in its turn. Announcements during a pass fold into
  * one more pass for the newest generation, so stock-write bursts do not start a pass for every intermediate revision.
  * So do announcements within RENEW_EVERY_MS of its start; a visit in that time reads its own entry itself.
  */
@@ -160,11 +182,12 @@ export const renewSharedReads = (generation: number) => {
     )
     .toSorted((left, right) => right.hitAt - left.hitAt)
     .slice(0, RENEW_LIMIT);
-  const worker = async (): Promise<void> => {
+  // One waits at a time: between two of them a stale answer has its turn, so a long import cannot let texts run out.
+  const renewInTurn = async (): Promise<void> => {
     const control = due.shift();
     if (control !== undefined) {
-      await control.renew(generation);
-      await worker();
+      await inRefreshTurn("changed", async () => await control.renew(generation));
+      await renewInTurn();
     }
   };
   const rest = () => {
@@ -178,7 +201,7 @@ export const renewSharedReads = (generation: number) => {
   };
   const run = async () => {
     try {
-      await Promise.all(Array.from({ length: RENEW_CONCURRENCY }, worker));
+      await renewInTurn();
     } finally {
       // A test may have cleared the index meanwhile: then this pass no longer owns the queue.
       if (index.renewing === generation) {
@@ -235,6 +258,68 @@ interface ReadOptions {
   stale?: boolean;
   waitMs?: number;
 }
+
+/** The answer a new read replaces: the entry's own, or while that is not here yet the one it replaces itself. */
+const settledOf = <A>(entry: Entry<A> | undefined): Answer<A> | undefined =>
+  entry?.done === true ? { at: entry.at, value: entry.value } : entry?.replaced;
+
+/** The entry is of this generation or a newer one: a slow head check must not roll a key back after an invalidation. */
+const ofGeneration = <A>(
+  found: Entry<A> | undefined,
+  generation: number | undefined,
+): Entry<A> | undefined => {
+  const cached = found?.control.generation;
+  return cached === generation ||
+    (cached !== undefined && generation !== undefined && cached > generation)
+    ? found
+    : undefined;
+};
+
+/** A read that has not begun will see every change until it does: it takes over the newer generation. */
+const speaksForNewer = <A>(entry: Entry<A>, generation: number | undefined): boolean => {
+  const { control, waiting } = entry;
+  if (
+    waiting !== true ||
+    generation === undefined ||
+    control.generation === undefined ||
+    control.generation >= generation
+  ) {
+    return false;
+  }
+  control.generation = generation;
+  return true;
+};
+
+/**
+ * The running read a new one of the same page has to follow. Changes come faster than a busy owner answers, and reads
+ * of one page side by side only make each other slower. None when the reader has nothing to show until then.
+ */
+const readBefore = <A>(
+  found: Entry<A> | undefined,
+  waitMs: number | undefined,
+  renewal: boolean,
+): Entry<A> | undefined => {
+  if (found?.done !== false || (!renewal && waitMs === undefined)) {
+    return undefined;
+  }
+  const kept = settledOf(found);
+  return kept !== undefined && Date.now() - kept.at < MAX_STALE_MS ? found : undefined;
+};
+
+/** Reads once `before` has ended; until then its answer, when it has one, is the newest there is to show. */
+const readAfter = async <A>(
+  before: Entry<A>,
+  entry: Entry<A>,
+  load: (operation: Operation) => Promise<A>,
+): Promise<A> => {
+  const [ended] = await Promise.allSettled([before.value]);
+  if (ended.status === "fulfilled") {
+    entry.replaced = { at: before.at, value: before.value };
+  }
+  delete entry.waiting;
+  entry.at = Date.now();
+  return await detached(load);
+};
 
 /**
  * A namespace has one result type, so equal string keys cannot mix product pages, trees, and market offers.
@@ -297,13 +382,10 @@ export const createSharedReader = <A>(entries = sharedEntries<A>()) => {
     renewal = false,
   ): Promise<A> => {
     const found = entries.get(key);
-    // A slow head check must not roll a key back after an invalidation.
-    const cachedGeneration = found?.control.generation;
-    const held =
-      cachedGeneration === generation ||
-      (cachedGeneration !== undefined && generation !== undefined && cachedGeneration > generation)
-        ? found
-        : undefined;
+    if (found !== undefined && speaksForNewer(found, generation)) {
+      return await read(key, ttlMs, load, stale, generation, waitMs, renewable, ownTurns, renewal);
+    }
+    const held = ofGeneration(found, generation);
     if (held !== undefined) {
       if (!renewal) {
         held.control.hitAt = Date.now();
@@ -317,16 +399,13 @@ export const createSharedReader = <A>(entries = sharedEntries<A>()) => {
         if (!held.refreshing) {
           held.refreshing = true;
           const again = async () => await refresh(key, held, load);
-          void followed(ownTurns ? again() : inRefreshTurn(again));
+          void followed(ownTurns ? again() : inRefreshTurn("stale", again));
         }
         return await held.value;
       }
     }
-    const value = followed(detached(load));
-    let replaced: Answer<A> | undefined;
-    if (found !== undefined && found !== held) {
-      replaced = found.done ? { at: found.at, value: found.value } : found.replaced;
-    }
+    const replaced = settledOf(found);
+    const before = readBefore(found, waitMs, renewal);
     const control: Control = {
       evict: () => {
         if (entries.get(key)?.control === control) {
@@ -343,7 +422,7 @@ export const createSharedReader = <A>(entries = sharedEntries<A>()) => {
         try {
           await read(key, ttlMs, load, stale, next, undefined, renewable, ownTurns, true);
         } catch {
-          // Failed generations are evicted; the other renewal workers must continue.
+          // Failed generations are evicted; the other renewals must continue.
         }
       },
       renewable,
@@ -354,12 +433,16 @@ export const createSharedReader = <A>(entries = sharedEntries<A>()) => {
       done: false,
       refreshing: false,
       replaced,
-      value,
+      value: before === undefined ? followed(detached(load)) : before.value,
     };
+    if (before !== undefined) {
+      entry.waiting = true;
+      entry.value = followed(readAfter(before, entry, load));
+    }
     put(key, entry);
     const settle = async () => {
       try {
-        await value;
+        await entry.value;
         entry.done = true;
       } catch {
         if (entries.get(key) === entry) {

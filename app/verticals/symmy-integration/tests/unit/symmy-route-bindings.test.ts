@@ -117,6 +117,11 @@ const receivingAction = (entrypointKey: string, sync = false) =>
     legalEntityScope: call.legalEntityScope,
     schemaVersion: call.schemaVersion,
   }));
+/** Pricing takes a price alone or with others in one call, and the job worker may send either. */
+const receivingPrices = [
+  ...receivingAction('commerce.pricing.define-price'),
+  ...receivingAction('commerce.pricing.define-prices-bulk'),
+];
 const receivingRead = (entrypointKey: string, sync = false) =>
   received(entrypointKey, sync)
     .slice(0, 1)
@@ -167,7 +172,10 @@ const catalog = contract(
   'catalog',
   'commerce.catalog',
   {
-    actions: receivingAction('commerce.catalog.create-product'),
+    actions: [
+      ...receivingAction('commerce.catalog.create-product'),
+      ...receivingAction('commerce.catalog.create-products-bulk'),
+    ],
     operationContracts: [
       ...receivingRead('commerce.catalog.api.catalog-source-products'),
       ...receivingRead('commerce.catalog.api.create-product-recovery'),
@@ -299,12 +307,18 @@ describe('Symmy route bindings', () => {
 
   it('refuses a route whose calls or reads the active composition does not publish', () => {
     const plan = derive([symmy, priceGroups]);
+    // The creation, its bulk form, its recovery and the source lookup.
     expect(plan.refusals.map(({ code }) => code)).toEqual([
       'operation_not_published',
       'operation_not_published',
       'operation_not_published',
+      'operation_not_published',
     ]);
-    expect(derive([symmy, catalog]).refusals.map(({ code }) => code)).toEqual(plan.refusals.map(({ code }) => code));
+    expect(derive([symmy, catalog]).refusals.map(({ code }) => code)).toEqual([
+      'operation_not_published',
+      'operation_not_published',
+      'operation_not_published',
+    ]);
   });
 
   it("takes Symmy's own workloads from its descriptors, as its deployed reads publish no carrier", () => {
@@ -451,7 +465,7 @@ describe('Symmy route bindings', () => {
         'pricing',
         'commerce.pricing',
         {
-          actions: receivingAction('commerce.pricing.define-price'),
+          actions: receivingPrices,
           operationContracts: receivingRead('commerce.pricing.api.price-source-result-lookup'),
         },
         calls,
@@ -488,7 +502,7 @@ describe('Symmy route bindings', () => {
         'pricing',
         'commerce.pricing',
         {
-          actions: receivingAction('commerce.pricing.define-price'),
+          actions: receivingPrices,
           operationContracts: receivingRead('commerce.pricing.api.price-source-result-lookup'),
         },
         [],
@@ -755,7 +769,7 @@ describe('Symmy route bindings', () => {
 
   it('refuses a company-scoped call on a route that passes no company to it', () => {
     const pricing = contract('pricing', 'commerce.pricing', {
-      actions: receivingAction('commerce.pricing.define-price'),
+      actions: receivingPrices,
       operationContracts: receivingRead('commerce.pricing.api.price-source-result-lookup'),
     });
     const prices = (companyScoped: boolean) =>
@@ -766,7 +780,12 @@ describe('Symmy route bindings', () => {
         inventory: products(),
       }).refusals;
     expect(prices(true)).toEqual([]);
-    expect(prices(false).map(({ code }) => code)).toEqual(['company_scope_required', 'company_scope_required']);
+    // The price alone, the prices of one call, and the read that recovers them.
+    expect(prices(false).map(({ code }) => code)).toEqual([
+      'company_scope_required',
+      'company_scope_required',
+      'company_scope_required',
+    ]);
   });
 
   it('checks every binding by name and names the executor of each workload', () => {
@@ -979,7 +998,7 @@ describe('Symmy route bindings', () => {
     // Pricing's define and its recovery read are published for a company, so the executor needs both registered; the
     // job worker itself runs tenant-only. A Tenant-only route asks no registration at all.
     const pricing = contract('pricing', 'commerce.pricing', {
-      actions: receivingAction('commerce.pricing.define-price'),
+      actions: receivingPrices,
       operationContracts: receivingRead('commerce.pricing.api.price-source-result-lookup'),
     });
     const prices = (companyScoped: boolean) =>

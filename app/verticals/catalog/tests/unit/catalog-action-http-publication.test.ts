@@ -51,7 +51,9 @@ describe('Catalog Action HTTP publication', () => {
 
     expect([...provenReplays].toSorted()).toEqual([
       'commerce.catalog.assign-skus-bulk',
+      'commerce.catalog.complete-source-products-bulk',
       'commerce.catalog.create-products-bulk',
+      'commerce.catalog.prepare-source-products-bulk',
       'commerce.catalog.set-product-localized-facts-bulk',
       'commerce.catalog.set-variant-localized-facts-bulk',
     ]);

@@ -6,8 +6,9 @@ export const unusedStaffWriters = Layer.succeed(CoreSearchStaffWriters, {
   forTransaction: () => Effect.die('This test writes no staff search entry'),
 });
 
-/** The staff search part of bound command services: a command that changes nothing indexed writes nothing. */
+/** The rest of bound command services beside `apply`: no planned import, and nothing indexed changes. */
 export const noStaffWrites = {
+  importWritesNothing: false,
   staffIds: Effect.succeed({ orderIds: [], productIds: [] }),
   writeStaffEntries: () => Effect.void,
 };

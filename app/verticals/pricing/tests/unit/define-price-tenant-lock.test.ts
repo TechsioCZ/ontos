@@ -203,7 +203,16 @@ const decodeQuestions = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.
 const questionsOf = (params: readonly unknown[]) =>
   params.flatMap((param) => Option.toArray(decodeQuestions(param))).flat();
 
-/** Pricing's tables as `current` has them. Every statement but the transaction's own ends up in `statements`. */
+/** Whether the statement asks for the rows of this Tenant only. Without that it also gets those of another one. */
+const ofThisTenant = (statement: string, params: readonly unknown[]) =>
+  [...statement.matchAll(/"tenant_id" = \$(?<bound>\d+)/gu)].some(
+    ({ groups }) => params[Number(groups?.['bound']) - 1] === tenantId,
+  );
+/** The company whose authority the statement asks about. */
+const companyAskedAbout = (statement: string, params: readonly unknown[]) =>
+  params[Number(/"tenant_id", \$(?<bound>\d+)::uuid/u.exec(statement)?.groups?.['bound']) - 1];
+
+/** Pricing's tables as `current` has them, beside those of another Tenant whose company supports no currency here. Every statement but the transaction's own ends up in `statements`. */
 const scriptedPricing = (current: World, statements: string[], authorityQuestions: string[]) =>
   makeTestDatabase((statement, params) => {
     if (/^(?:BEGIN|COMMIT|ROLLBACK$)/u.test(statement)) {
@@ -219,16 +228,21 @@ const scriptedPricing = (current: World, statements: string[], authorityQuestion
         return Effect.succeed([]);
       }
       if (routine === 'read_tenant_currency_support_v1') {
-        return Effect.succeed(questionsOf(params).map(() => [current.scheduleRevisionId, support(current.currencies)]));
+        const own = questionsOf(params).map(() => [current.scheduleRevisionId, support(current.currencies)]);
+        const foreign = questionsOf(params).map(() => [id(22), support(['USD'])]);
+        return Effect.succeed(ofThisTenant(statement, params) ? own : [...foreign, ...own]);
       }
       if (routine === 'assess_external_price_source_authority_v1') {
         authorityQuestions.push(encodeJson(params));
         if (!statement.includes('currency_support_schedule_heads')) {
           return Effect.succeed([{ payload: authorityAnswer(current) }]);
         }
-        return Effect.succeed(
-          params.includes(current.scheduleRevisionId) ? questionsOf(params).map(() => [authorityAnswer(current)]) : [],
+        const answer = authorityAnswer(
+          companyAskedAbout(statement, params) === legalEntityId ? current : { ...current, authority: 'ENDED' },
         );
+        const own = params.includes(current.scheduleRevisionId) ? questionsOf(params).map(() => [answer]) : [];
+        const foreign = ofThisTenant(statement, params) ? [] : questionsOf(params).map(() => [answer]);
+        return Effect.succeed([...foreign, ...own]);
       }
       if (routine === 'catalog_page_currency_proof_v1') {
         return Effect.succeed([currencyProof(current.currencies)]);
@@ -443,6 +457,17 @@ it.layer(layers, { excludeTestServices: true })('defining a Price under the comp
       const { authorityQuestions } = yield* attempt({ prepared: true });
       expect(authorityQuestions).toHaveLength(1);
       expect(authorityQuestions[0]).toContain(databaseNow);
+    }),
+  );
+
+  suite.effect('writes no Price another company sells, prepared or not', () =>
+    Effect.gen(function* foreignCompany() {
+      const foreign = payloadOf(priceKey({ ...world, legalEntityId: id(18) }, { productId: id(6), variantId: id(7) }));
+      for (const prepared of [false, true]) {
+        const { before, outcome, under } = yield* attempt({ payload: foreign, prepared });
+        expect(Option.getOrThrow(Result.getFailure(outcome))).toMatchObject({ code: 'define_price_scope_mismatch' });
+        expect([...before, ...under]).not.toContain('define_price_v3');
+      }
     }),
   );
 

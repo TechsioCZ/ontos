@@ -4,12 +4,15 @@ import { tenants } from '../../../../packages/core-runtime/src/db/schema.ts';
 import { NodeCrypto } from '@effect/platform-node';
 import { eq, sql } from 'drizzle-orm';
 import { Array as EffectArray, Clock, Deferred, Effect, Fiber, Layer, Predicate, Schedule } from 'effect';
+import type { Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { randomUUID } from 'node:crypto';
 
 import { assignSkuAction } from '../../src/actions/assign-sku.action.ts';
 import { createProductAction } from '../../src/actions/create-product.action.ts';
+import { createProductUnitAction } from '../../src/actions/create-product-unit.action.ts';
 import { createProductsBulkAction } from '../../src/actions/create-products-bulk.action.ts';
+import { prepareSourceProductsBulkAction } from '../../src/actions/prepare-source-products-bulk.action.ts';
 import { catalogBulkCommands, skuOf } from '../support/catalog-bulk-commands.ts';
 import type { BulkTarget } from '../support/catalog-bulk-commands.ts';
 import { importWorkload } from '../support/import-workload.fixture.ts';
@@ -32,6 +35,17 @@ const withoutCalls = (kept: Kept) =>
     Object.entries(kept).filter(([table]) => table !== 'core.action_invocations' && table !== 'core.audit_events'),
   );
 
+const creationOf = (source: Omit<BulkTarget['source'], 'recordId'>, label: string) => ({
+  name: `Target ${label}`,
+  sourceCorrelation: { ...source, initialVariantRecordId: `target-variant:${label}`, recordId: `target:${label}` },
+});
+const variantRefOf = ({ productRef, variantId }: BulkTarget) => ({
+  ...productRef,
+  resourceId: variantId,
+  resourceType: 'commerce.catalog.variant',
+});
+const activation = ({ productRef }: BulkTarget) => ({ expectedRevision: 1, productRef, targetLifecycle: 'ACTIVE' });
+
 const bulkFixture = Effect.fnUntraced(function* bulkFixture() {
   const workload = yield* importWorkload();
   const { admin, run, tenantId } = workload;
@@ -41,24 +55,30 @@ const bulkFixture = Effect.fnUntraced(function* bulkFixture() {
     recordNamespace: 'erp-namespace',
     routeScope: randomUUID(),
   };
+  const unitRef = {
+    moduleId: 'commerce.catalog' as const,
+    resourceId: randomUUID(),
+    resourceType: 'commerce.catalog.product-unit' as const,
+    tenantId,
+  };
+  yield* run(createProductUnitAction, {
+    code: 'BULK',
+    evidenceRefs: ['fixture:erp'],
+    label: 'Bulk unit',
+    reason: 'ERP product import',
+    rule: { rounding: 'UP', step: '1' },
+    unitRef,
+  });
   /** Creates one Product for each label. */
   const targetsFor = Effect.fnUntraced(function* targetsFor(labels: readonly string[]) {
-    const created = yield* Effect.forEach(
-      labels,
-      (label) =>
-        run(createProductAction, {
-          name: `Target ${label}`,
-          sourceCorrelation: {
-            ...source,
-            initialVariantRecordId: `target-variant:${label}`,
-            recordId: `target:${label}`,
-          },
-        }),
-      { concurrency: 1 },
-    );
+    const created = yield* Effect.forEach(labels, (label) => run(createProductAction, creationOf(source, label)), {
+      concurrency: 1,
+    });
     return EffectArray.zip(labels, created).map(([label, { product, variantId }]): BulkTarget => ({
+      creation: creationOf(source, label),
       productRef: product.productRef,
       source: { ...source, recordId: `target-variant:${label}` },
+      unitRef,
       variantId,
     }));
   });
@@ -295,6 +315,240 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
       );
     }
   }
+
+  suite.effect('prepares several drafts to active Products, one call for each step of all of them', () =>
+    Effect.scoped(
+      Effect.gen(function* preparesDrafts() {
+        const { run, targetsFor, tenantId } = yield* bulkFixture();
+        const targets = yield* targetsFor(['ONE', 'TWO', 'THREE']);
+        const evidence = { evidenceRefs: ['fixture:erp'], reason: 'ERP product import' };
+        const unitRef = {
+          moduleId: 'commerce.catalog',
+          resourceId: randomUUID(),
+          resourceType: 'commerce.catalog.product-unit',
+          tenantId,
+        };
+        yield* run(createProductUnitAction, {
+          ...evidence,
+          code: 'PCE',
+          label: 'Piece',
+          rule: { rounding: 'UP', step: '1' },
+          unitRef,
+        });
+        const prepare = (step: string, commandOf: (target: BulkTarget) => Readonly<Record<string, Schema.Json>>) =>
+          run(prepareSourceProductsBulkAction, {
+            items: targets.map((target, index) => ({
+              itemKey: `${step}:${index}`,
+              payload: {
+                command: {
+                  ...commandOf(target),
+                  reason: evidence.reason,
+                  sourceProduct: target.creation,
+                },
+                step,
+              },
+            })),
+          });
+        const every = EffectArray.replicate('COMPLETED', targets.length);
+
+        // A step before its turn is refused as its single command refuses it, and writes nothing the next ones meet.
+        const early = yield* prepare('ACTIVATE', activation);
+        expect(early.items).toEqual(
+          targets.map((_target, index) =>
+            expect.objectContaining({
+              itemKey: `ACTIVATE:${index}`,
+              outcome: 'REFUSED',
+              refusal: expect.objectContaining({ code: 'product_not_catalog_ready', kind: 'INELIGIBLE' }),
+            }),
+          ),
+        );
+        const axes = yield* prepare('AXES', ({ productRef }) => ({
+          axes: [],
+          classification: { ...evidence, kind: 'AXIS_INITIALIZATION' },
+          expectedAxisRevision: 0,
+          productRef,
+        }));
+        expect(outcomes(axes)).toEqual(every);
+        const confirmed = yield* prepare('CONFIRM', (target) => ({
+          evidenceRefs: evidence.evidenceRefs,
+          expectedAxisRevision: 1,
+          expectedVariantRevision: 1,
+          productRef: target.productRef,
+          variantRef: variantRefOf(target),
+        }));
+        expect(outcomes(confirmed)).toEqual(every);
+        const named = yield* prepare('NAME', ({ productRef }) => ({
+          evidenceRefs: evidence.evidenceRefs,
+          expectedRevision: 0,
+          facts: { name: 'Vrut' },
+          locale: 'cs-CZ',
+          productRef,
+        }));
+        expect(outcomes(named)).toEqual(every);
+        const activated = yield* prepare('ACTIVATE', activation);
+        expect(activated.items).toEqual(
+          targets.map(({ productRef }) =>
+            expect.objectContaining({
+              outcome: 'COMPLETED',
+              result: {
+                result: expect.objectContaining({
+                  changed: true,
+                  product: expect.objectContaining({ lifecycle: 'ACTIVE', productRef, revision: 2 }),
+                }),
+                step: 'ACTIVATE',
+              },
+            }),
+          ),
+        );
+        const measured = yield* prepare('UNIT', (target) => ({
+          divisible: false,
+          evidenceRefs: evidence.evidenceRefs,
+          expectedSources: {
+            product: { resourceRef: target.productRef, revision: 2 },
+            variant: { resourceRef: variantRefOf(target), revision: 2 },
+          },
+          target: { targetId: target.variantId, targetType: 'commerce.catalog.variant', tenantId, unit: unitRef },
+        }));
+        expect(outcomes(measured)).toEqual(every);
+        const untyped = yield* prepare('UNTYPED', ({ productRef, variantId }) => ({
+          decisionState: 'CONFIRMED',
+          evidenceRefs: evidence.evidenceRefs,
+          expectedAxisRevision: 1,
+          expectedDecisionRevision: 0,
+          expectedProductRevision: 2,
+          expectedValueRevisionTokens: [],
+          expectedVariantRevisionTokens: [`${variantId}:2`],
+          productRef,
+          structuredAttributesRequired: false,
+          variantAxesRequired: false,
+        }));
+        expect(outcomes(untyped)).toEqual(every);
+      }),
+    ),
+  );
+
+  suite.effect('writes the proven steps of a mixed call and nothing of a Product whose creation is not proven', () =>
+    Effect.scoped(
+      Effect.gen(function* mixesProofs() {
+        const { admin, kept, run, targetsFor, tenantId } = yield* bulkFixture();
+        const targets = yield* targetsFor(['NAMED', 'FOREIGN', 'AXED', 'ALTERED']);
+        const targetAt = (index: number) => Effect.fromNullishOr(targets[index]).pipe(Effect.orDie);
+        const named = yield* targetAt(0);
+        const foreign = yield* targetAt(1);
+        const axed = yield* targetAt(2);
+        const altered = yield* targetAt(3);
+        const evidence = { evidenceRefs: ['fixture:erp'], reason: 'ERP product import' };
+        const nameOf = ({ productRef }: BulkTarget, sourceProduct: Schema.Json) => ({
+          command: {
+            ...evidence,
+            expectedRevision: 0,
+            facts: { name: 'Vrut' },
+            locale: 'cs-CZ',
+            productRef,
+            sourceProduct,
+          },
+          step: 'NAME',
+        });
+        const axesOf = ({ productRef }: BulkTarget, sourceProduct: Schema.Json) => ({
+          command: {
+            axes: [],
+            classification: { ...evidence, kind: 'AXIS_INITIALIZATION' },
+            expectedAxisRevision: 0,
+            productRef,
+            reason: evidence.reason,
+            sourceProduct,
+          },
+          step: 'AXES',
+        });
+        const tables = yield* admin.execute<{ name: string }>(
+          sql`select c.table_name as name from information_schema.columns c
+            join information_schema.tables t on t.table_schema = c.table_schema and t.table_name = c.table_name
+            where c.table_schema = 'catalog' and c.column_name in ('tenant_id', 'product_id') and t.table_type = 'BASE TABLE'
+            group by c.table_name having count(*) = 2 order by c.table_name`,
+          'objects',
+        );
+        /** Every Catalog row that names one of these Products, by table and Product. */
+        const rowsOf = (...products: readonly BulkTarget[]) => {
+          const productIds = products.map(({ productRef }) => sql`${productRef.resourceId}`);
+          return admin.execute<{ held: string; name: string; productId: string }>(
+            sql
+              .join(
+                tables.map(
+                  ({
+                    name,
+                  }) => sql`select ${name}::text as name, held.product_id::text as "productId", held::text as held
+                  from ${sql.identifier('catalog')}.${sql.identifier(name)} held
+                  where held.tenant_id = ${tenantId}::uuid and held.product_id::text in (${sql.join(
+                    productIds,
+                    sql`, `,
+                  )})`,
+                ),
+                sql` union all `,
+              )
+              .append(sql` order by 1, 2, 3`),
+            'objects',
+          );
+        };
+        const refusedBefore = yield* rowsOf(foreign, altered);
+        expect(new Set(refusedBefore.map(({ productId }) => productId)).size).toBe(2);
+        const before = yield* kept;
+
+        // One refused item states the creation of its valid neighbour, the other its own creation with another name.
+        const reply = yield* run(prepareSourceProductsBulkAction, {
+          items: [
+            { itemKey: 'effect:NAMED', payload: nameOf(named, named.creation) },
+            { itemKey: 'effect:FOREIGN', payload: nameOf(foreign, named.creation) },
+            { itemKey: 'effect:AXED', payload: axesOf(axed, axed.creation) },
+            {
+              itemKey: 'effect:ALTERED',
+              payload: axesOf(altered, { ...creationOf(altered.source, 'ALTERED'), name: 'Another card' }),
+            },
+          ],
+        });
+        expect(reply.items).toEqual([
+          expect.objectContaining({ itemKey: 'effect:NAMED', outcome: 'COMPLETED' }),
+          expect.objectContaining({
+            itemKey: 'effect:FOREIGN',
+            outcome: 'REFUSED',
+            refusal: expect.objectContaining({ code: 'localized_facts_conflict', kind: 'CONFLICT' }),
+          }),
+          expect.objectContaining({ itemKey: 'effect:AXED', outcome: 'COMPLETED' }),
+          expect.objectContaining({
+            itemKey: 'effect:ALTERED',
+            outcome: 'REFUSED',
+            refusal: expect.objectContaining({ code: 'variant_axis_write_conflict', kind: 'CONFLICT' }),
+          }),
+        ]);
+
+        // The refused Products keep exactly their rows, and the call wrote what its two proven steps write.
+        expect(yield* rowsOf(foreign, altered)).toEqual(refusedBefore);
+        expect(gained(before, yield* kept)).toMatchObject({
+          'catalog.catalog_result_snapshots': 2,
+          'catalog.product_localized_fact_revisions': 1,
+          'catalog.product_localized_facts': 1,
+          'catalog.product_variant_axis_events': 1,
+          'core.action_invocations': 1,
+          'core.audit_events': 1,
+          'core.domain_events': 2,
+          'core.outbox_messages': 2,
+        });
+        const written = yield* rowsOf(named, foreign, axed, altered);
+        const writtenTo = (table: string) =>
+          written.filter(({ name }) => name === table).map(({ productId }) => productId);
+        expect(writtenTo('product_localized_facts')).toEqual([named.productRef.resourceId]);
+        expect(writtenTo('product_variant_axis_events')).toEqual([axed.productRef.resourceId]);
+
+        // With their own creation both start from the revision they had before the refused call.
+        const retried = yield* run(prepareSourceProductsBulkAction, {
+          items: [
+            { itemKey: 'effect:FOREIGN', payload: nameOf(foreign, foreign.creation) },
+            { itemKey: 'effect:ALTERED', payload: axesOf(altered, altered.creation) },
+          ],
+        });
+        expect(outcomes(retried)).toEqual(['COMPLETED', 'COMPLETED']);
+      }),
+    ),
+  );
 
   suite.effect('a bulk creation keeps each result under the id its source record names', () =>
     Effect.scoped(

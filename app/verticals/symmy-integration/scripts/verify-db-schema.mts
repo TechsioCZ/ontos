@@ -265,10 +265,13 @@ export interface SymmyExecutionRoutineFacts {
 export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutionRoutineFacts[]): readonly string[] => {
   const routineNames = [
     'advance_route_change_token',
+    'answer_symmy_owner_call',
     'can_execute_symmy_job_effect',
     'carry_variant_sales_terms',
+    'checked_symmy_outcome',
     'claim_symmy_job_effect',
     'claim_symmy_job_notification',
+    'claim_symmy_owner_call',
     'compact_symmy_job_plan',
     'erase_symmy_effect_payload',
     'erase_symmy_plan_payload',
@@ -285,6 +288,7 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'mark_symmy_job_effect_unavailable',
     'materialize_demo_group_membership_route',
     'pin_symmy_fixture_plan',
+    'pin_symmy_owner_call',
     'publish_route_execution_gate',
     'purge_symmy_job_intents',
     'purge_symmy_sync_intents',
@@ -333,6 +337,7 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
   ];
   // Trigger and fixture routines the runtime role never calls directly.
   const privateRoutines = new Set([
+    'checked_symmy_outcome',
     'advance_route_change_token',
     'carry_variant_sales_terms',
     'erase_symmy_effect_payload',
@@ -361,6 +366,7 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
   ]);
   const invokerRoutines = new Set([
     'carry_variant_sales_terms',
+    'checked_symmy_outcome',
     'compact_symmy_job_plan',
     'erase_symmy_effect_payload',
     'erase_symmy_plan_payload',

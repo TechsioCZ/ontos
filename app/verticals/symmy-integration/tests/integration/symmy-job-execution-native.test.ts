@@ -19,6 +19,7 @@ import {
 import type { OutboxCycleError, OutboxCycleResult } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import {
+  OutboxWorkerLegalEntityScopeFanoutLive,
   OutboxWorkerTenantScopeLive,
   defineOutboxWorkerEntry,
   extractOutboxWorkerSubscriptions,
@@ -78,6 +79,7 @@ import {
   SymmyWorkerIdentityLive,
 } from '../../src/services/symmy-job-worker.service.ts';
 import type { SymmyEffectAdapterInput } from '../../src/services/symmy-job-worker.service.ts';
+import { symmyJobRetryPolicy } from '../../src/services/symmy-worker-identity.service.ts';
 import { outboxWorkers } from '../../src/workers/index.ts';
 import {
   SymmyJobPrivacyDispatchGateway,
@@ -92,6 +94,7 @@ import {
   makeNativeExecutionSnapshot,
   nativeGovernedRuntimes,
 } from '../support/symmy-job-execution-native.fixture.ts';
+import { bulkPriceOperation, makeBulkPriceOwner } from '../support/symmy-bulk-price-owner.fixture.ts';
 import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 const appRoot = fileURLToPath(new URL('../../../../', import.meta.url));
@@ -218,6 +221,9 @@ const seedFixture = Effect.fn('SymmyExecutionNative.seed')(function* seed(admin:
 /** What the scenario logs. */
 const logged: string[] = [];
 const loggers = Logger.layer([Logger.make(({ message }) => logged.push(String(message)))]);
+
+/** An effect of a price job that ended, and whether it names the owner invocation that wrote it. */
+const ended = (status: string, invoked = false) => ({ invoked, state: 'settled', status });
 
 const nativeExecutionScenario = Effect.gen(function* nativeExecution() {
   const owner = makeNativeExecutionRegistration(workers);
@@ -349,6 +355,7 @@ const nativeExecutionScenario = Effect.gen(function* nativeExecution() {
 
   const calls: { readonly mode: 'execute' | 'recover'; readonly ref: SymmyOwnerEffectRef }[] = [];
   const ownerCommitted = yield* Deferred.make<string>();
+  const prices = yield* makeBulkPriceOwner(admin, { executorId: fixture.systemId, tenantId: fixture.tenantId });
   let stopAfterCommit = false;
   let recoveryUnavailable = false;
   let loseBeforeCommit = false;
@@ -432,6 +439,7 @@ const nativeExecutionScenario = Effect.gen(function* nativeExecution() {
             : { outcome: result.outcome.value, status: 'settled' as const };
         }),
       },
+      prices.adapter,
     ],
   });
 
@@ -469,6 +477,7 @@ const nativeExecutionScenario = Effect.gen(function* nativeExecution() {
           Layer.provideMerge(SymmyJobNotificationStoreLive),
           Layer.provideMerge(privacyDispatchGatewayLive),
           Layer.provideMerge(OutboxWorkerTenantScopeLive),
+          Layer.provideMerge(OutboxWorkerLegalEntityScopeFanoutLive),
           Layer.provideMerge(options?.callback.transport ?? FetchHttpClient.layer),
           Layer.provideMerge(Layer.succeed(FetchHttpClient.RequestInit, { cache: 'no-store', redirect: 'manual' })),
           Layer.provideMerge(NodeCrypto.layer),
@@ -689,6 +698,71 @@ const nativeExecutionScenario = Effect.gen(function* nativeExecution() {
   const [afterRestart] = yield* admin<{ readonly count: number }>`select count(*)::integer as count
     from symmy_integration.native_effect_receipts`;
   expect(afterRestart?.count).toBe(8);
+
+  // The reply of a bulk price call is lost on the last attempt. Whether the job ends then depends on what Core says of
+  // the call: one it does not know wrote nothing; one it holds, or cannot be asked about, waits for the settlement.
+  const pricePlan = yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
+    items: ['first-price', 'second-price'].map((itemKey) => ({
+      effects: [{ effectKey: 'price-define', operation: bulkPriceOperation }],
+      itemKey,
+      source: {
+        entityKind: 'PRICE',
+        issuerId: 'native-fixture-issuer',
+        sourceNamespace: 'native-prices',
+        sourceRecordId: itemKey,
+      },
+    })),
+  });
+  yield* admin`update symmy_integration.job_routes set fixture_plan = ${JSON.stringify(pricePlan)}::jsonb
+    where tenant_id = ${fixture.tenantId}`;
+  const open = { invoked: false, state: 'indeterminate', status: null };
+  const written = [ended('accepted_change', true), ended('unresolved', true)];
+  for (const { commits, lookupFails, name, settled } of [
+    { commits: true, lookupFails: false, name: 'held', settled: written },
+    { commits: true, lookupFails: true, name: 'held-lookup-down', settled: written },
+    { commits: false, lookupFails: true, name: 'unknown-lookup-down', settled: [ended('denied'), ended('denied')] },
+    { commits: false, lookupFails: false, name: 'unknown', settled: null },
+  ]) {
+    const { jobId } = yield* admit(`native-last-attempt-${name}`);
+    const cycle = yield* prices.lastAttempt(jobId, { commits, lookupFails }, deliver(false));
+    const committedCalls = commits ? 1 : 0;
+    if (settled === null) {
+      expect(cycle, name).toMatchObject({ claimed: 1, dead: 0, succeeded: 1 });
+      expect(yield* prices.facts(jobId), name).toEqual({
+        calls: committedCalls,
+        delivery: { attempts: symmyJobRetryPolicy.maxAttempts, status: 'done' },
+        ends: [ended('unavailable'), ended('unavailable')],
+        pinned: true,
+      });
+    } else {
+      expect(cycle, name).toMatchObject({ claimed: 1, dead: 1, succeeded: 0 });
+      expect(yield* prices.facts(jobId), name).toEqual({
+        calls: committedCalls,
+        delivery: { attempts: symmyJobRetryPolicy.maxAttempts, status: 'dead' },
+        ends: [open, open],
+        pinned: true,
+      });
+      expect(yield* poll(jobId), name).toMatchObject({ phase: 'indeterminate' });
+      expect(yield* prices.settle(jobId), name).toMatchObject({
+        denied: commits ? 0 : 2,
+        reconciled: commits ? 2 : 0,
+        unsupported: 0,
+      });
+      expect(yield* prices.facts(jobId), name).toEqual({
+        calls: committedCalls,
+        delivery: { attempts: symmyJobRetryPolicy.maxAttempts, status: 'released' },
+        ends: settled,
+        pinned: true,
+      });
+    }
+    expect(yield* poll(jobId), name).toMatchObject({ phase: commits ? 'completed_partial' : 'completed_none' });
+  }
+  // Each job sent its Prices once, in one call, and the settlement sent nothing.
+  expect(new Set(prices.sent).size).toBe(4);
+  expect(prices.sent).toHaveLength(4);
+  expect((yield* isolated.composition.observe()).pendingDurableWork).toEqual([]);
+  yield* admin`update symmy_integration.job_routes set fixture_plan = ${JSON.stringify(plan)}::jsonb
+    where tenant_id = ${fixture.tenantId}`;
 
   const notificationPin = { notificationRequested: true, policyId: 'native-callback', revision: 'v1' };
   const [callbackRoute] = yield* admin<{ readonly routeId: string }>`

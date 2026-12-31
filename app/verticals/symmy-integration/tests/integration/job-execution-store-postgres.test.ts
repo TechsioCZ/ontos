@@ -32,7 +32,7 @@ import {
 import { ProvisionSourceStockItemPayloadSchema } from '@app/inventory/source-provisioning';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { DateTime, Effect, Layer, Option, Redacted, Result, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
@@ -40,6 +40,7 @@ import { assert, expect, it } from 'effect-rstest';
 
 import type { SymmyPinnedEffect } from '../../shared/domain/symmy-job-execution.ts';
 import {
+  SymmyExecutionEffectStateSchema,
   SymmyFixtureExecutionPlanSchema,
   SymmyOwnerCallSchema,
   SymmyPinnedEffectSchema,
@@ -1709,6 +1710,11 @@ it.layer(NodeServices.layer)((suite) => {
           planItem('customer-0', 'integration.symmy.fixture-effect'),
           planItem('customer-1', 'integration.symmy.fixture-effect'),
           planItem('customer-2', 'integration.symmy.other-effect'),
+          ...['product-1', 'product-2', 'product-3'].map((itemKey) => ({
+            effects: [{ effectKey: 'product-create', operation: gtinCatalogOperation('create-product', '2') }],
+            itemKey,
+            source: { entityKind: 'PRODUCT', issuerId: 'fixture', sourceNamespace: 'catalog', sourceRecordId: itemKey },
+          })),
         ],
       });
       yield* admin.insert(symmyJobRoutes).values({
@@ -1754,6 +1760,155 @@ it.layer(NodeServices.layer)((suite) => {
         scoped((_admission, execution) => execution.releaseOwnerCall(jobId, effectId, token, version));
       const read = (effectId: string) =>
         scoped((_admission, execution) => execution.readEffect(jobId, effectId)).pipe(Effect.map(Option.getOrThrow));
+
+      // Request order is deliberately the opposite of the row lock order. Every pin must succeed or none do.
+      const a = idOf('product-1');
+      const b = idOf('product-2');
+      const last = idOf('product-3');
+      const [high, low] = a > b ? ([a, b] as const) : ([b, a] as const);
+      const ids = [high, low, last];
+      const token = crypto.randomUUID();
+      const claimMany = (requested: readonly string[], key = token, caller = scope) =>
+        withScopedStores(runtime, caller, (_admission, execution) => execution.claimCall(jobId, requested, key));
+      const foreign = makeScope(crypto.randomUUID(), scope.principalId);
+      expect(yield* claimMany(ids, token, foreign).pipe(Effect.flip)).toMatchObject({ code: 'unavailable' });
+      expect(yield* claimMany([high, high]).pipe(Effect.flip)).toMatchObject({ code: 'unavailable' });
+      const expire = (effectIds: readonly string[]) =>
+        admin
+          .update(symmyJobEffects)
+          .set({ leaseUntil: new Date(0) })
+          .where(and(eq(symmyJobEffects.tenantId, tenantId), inArray(symmyJobEffects.effectId, [...effectIds])));
+      // Even if all versions and tokens still match, expiry of one claim must roll the entire pin back.
+      const expiredToken = crypto.randomUUID();
+      const expired = yield* claimMany(ids, expiredToken);
+      const expiredPins = ids.map((effectId) => ({
+        effectId,
+        resolved: Option.none(),
+        version: Option.getOrThrow(expired.get(effectId)?.saved ?? Option.none()).version,
+      }));
+      const pinned = { ...identity, ownerCall: callOf(ids) };
+      const pinMany = (members: typeof expiredPins, key = token, caller = scope) =>
+        withScopedStores(runtime, caller, (_admission, execution) => execution.pinCall(jobId, key, pinned, members));
+      yield* expire([low]);
+      expect(yield* pinMany(expiredPins, expiredToken).pipe(Effect.flip)).toMatchObject({ code: 'unavailable' });
+      expect((yield* read(high)).ownerCall).toEqual(Option.none());
+      yield* expire([high, last]);
+      const held = yield* claimMany(ids);
+      const pins = ids.map((effectId) => {
+        expect(expired.get(effectId)?.mode).toBe('execute');
+        expect(held.get(effectId)?.mode).toBe('recover');
+        const saved = Option.getOrThrow(held.get(effectId)?.saved ?? Option.none());
+        expect(saved.effect.ref.effectId).toBe(effectId);
+        return { effectId, resolved: Option.none(), version: saved.version };
+      });
+      expect((yield* claimMany(ids, crypto.randomUUID())).get(low)?.mode).toBe('busy');
+      expect(yield* pinMany(pins, token, foreign).pipe(Effect.flip)).toMatchObject({ code: 'unavailable' });
+      expect(yield* pinMany(pins.toReversed()).pipe(Effect.flip)).toMatchObject({ code: 'unavailable' });
+      expect(yield* pinMany(pins.slice(1)).pipe(Effect.flip)).toMatchObject({ code: 'unavailable' });
+      const stale = pins.map((member) =>
+        member.effectId === low ? { ...member, version: member.version + 1 } : member,
+      );
+      expect(yield* pinMany(stale).pipe(Effect.flip)).toMatchObject({ code: 'unavailable' });
+      expect((yield* read(high)).ownerExecutorPrincipalId).toEqual(Option.none());
+      yield* pinMany(pins);
+      yield* pinMany(pins);
+      const proof = {
+        authContextRef: identity.authContextRef,
+        idempotencyKey: pinned.ownerCall.idempotencyKey,
+        originalPrincipalId: identity.executorPrincipalId,
+        requestHash: identity.requestHash,
+      };
+      const invocationId = crypto.randomUUID();
+      const productRef = {
+        moduleId: 'commerce.catalog',
+        resourceId: crypto.randomUUID(),
+        resourceType: 'commerce.catalog.product',
+        tenantId,
+      };
+      const receipt = yield* Schema.decodeUnknownEffect(SymmyCatalogPricingInventoryReceiptSchema)({
+        _tag: 'ProductCreated',
+        actionInvocationId: invocationId,
+        initialVariantRef: { ...productRef, resourceId: crypto.randomUUID(), resourceType: 'commerce.catalog.variant' },
+        productRef,
+      });
+      const invocation = yield* Schema.decodeUnknownEffect(SymmyExecutionEffectStateSchema.fields.ownerInvocationId)(
+        invocationId,
+      );
+      const complete = (effectId: string, version: number) => ({
+        effectId,
+        invocationId: invocation,
+        outcome: Schema.decodeUnknownSync(SymmyEffectOutcomeSchema)({
+          effectId,
+          owner: 'commerce.catalog',
+          status: 'accepted_change',
+        }),
+        receipt: Option.some(receipt),
+        release: false as const,
+        version,
+      });
+      const answerMany = (answers: Parameters<ExecutionStore['answerCall']>[3], key = token, caller = scope) =>
+        withScopedStores(runtime, caller, (_admission, execution) => execution.answerCall(jobId, key, proof, answers));
+      const success = complete(high, (yield* read(high)).version);
+      const rolledBack = { effectId: low, release: true as const, version: (yield* read(low)).version };
+      expect(yield* answerMany([success], token, foreign).pipe(Effect.flip)).toMatchObject({ code: 'unavailable' });
+      expect(yield* answerMany([success, success]).pipe(Effect.flip)).toMatchObject({ code: 'unavailable' });
+      expect(yield* answerMany([success, { ...rolledBack, version: 0 }]).pipe(Effect.flip)).toMatchObject({
+        code: 'unavailable',
+      });
+      expect(yield* read(high)).toMatchObject({
+        ownerCall: Option.some(pinned.ownerCall),
+        ownerInvocationId: Option.none(),
+        state: 'attempting',
+      });
+      // A lost reply leaves the pins. Reclaim one expired lease while its sibling is still busy. The old token
+      // cannot settle it, and even a valid sibling release in the same statement must then roll back.
+      yield* expire([high]);
+      const renewedToken = crypto.randomUUID();
+      const renewed = yield* claimMany(ids, renewedToken);
+      expect(renewed.get(low)?.mode).toBe('busy');
+      expect(renewed.get(high)?.mode).toBe('recover');
+      const current = Option.getOrThrow(renewed.get(high)?.saved ?? Option.none());
+      expect(current.version).toBe(success.version + 1);
+      expect(current.ownerCall).toEqual(Option.some(pinned.ownerCall));
+      expect(yield* answerMany([rolledBack, success]).pipe(Effect.flip)).toMatchObject({ code: 'unavailable' });
+      expect((yield* read(low)).ownerCall).toEqual(Option.some(pinned.ownerCall));
+      yield* pinMany([{ effectId: high, resolved: Option.none(), version: current.version }], renewedToken);
+      yield* answerMany([complete(high, current.version)], renewedToken);
+      // The final delivery has exhausted retries. A rolled-back answer now settles unavailable, with no receipt.
+      const unavailable = yield* Schema.decodeUnknownEffect(SymmyEffectOutcomeSchema)({
+        effectId: last,
+        owner: 'commerce.catalog',
+        status: 'unavailable',
+      });
+      yield* answerMany([
+        rolledBack,
+        {
+          effectId: last,
+          invocationId: Option.none(),
+          outcome: unavailable,
+          receipt: Option.none(),
+          release: false,
+          version: (yield* read(last)).version,
+        },
+      ]);
+      expect(yield* read(last)).toMatchObject({
+        outcome: Option.some(unavailable),
+        ownerCall: Option.some(pinned.ownerCall),
+        ownerInvocationId: Option.none(),
+        ownerReceipt: Option.none(),
+        state: 'settled',
+      });
+      expect(yield* read(high)).toMatchObject({
+        ownerCall: Option.some(pinned.ownerCall),
+        ownerInvocationId: Option.some(invocationId),
+        ownerReceipt: Option.some(receipt),
+        state: 'settled',
+      });
+      expect(yield* read(low)).toMatchObject({
+        ownerCall: Option.none(),
+        ownerRequestHash: Option.none(),
+        state: 'indeterminate',
+      });
 
       const claimed = yield* claim(first);
       // The call names this effect, only effects of the job, and only effects of the same owner operation.

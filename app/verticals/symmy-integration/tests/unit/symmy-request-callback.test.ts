@@ -522,6 +522,32 @@ it.layer(NodeCrypto.layer)('the callback of a request cut into jobs', (suite) =>
     }),
   );
 
+  suite.effect('lists every item of 150 products cut into eight parts, also when a refusal finishes the request', () =>
+    Effect.gen(function* eightParts() {
+      for (const refused of [false, true]) {
+        const request = makeRequest(Array.from({ length: 8 }, (): readonly Verdict[] => ['accepted_change']));
+        for (let part = 0; part < 7; part += 1) {
+          request.record(part);
+          yield* request.deliver(part).pipe(Effect.exit);
+        }
+        expect(request.callbacks()).toEqual([]);
+        if (refused) {
+          request.refuse(7, 2, { reason: 'route_not_enrolled', status: 'denied' });
+        } else {
+          request.record(7);
+        }
+        yield* request.deliver(7);
+        const [callback] = request.callbacks();
+        expect(request.callbacks()).toHaveLength(1);
+        expect(callback?.job).toMatchObject({
+          id: partId(0),
+          status: refused ? 'completed_partial' : 'completed_all',
+        });
+        expect(itemsOf(callback)).toHaveLength(refused ? 9 : 8);
+      }
+    }),
+  );
+
   suite.effect('counts the items of a request above one page instead of listing them', () =>
     Effect.gen(function* largeRequest() {
       const count = SYMMY_REQUEST_PAGE_PARTS + 4;

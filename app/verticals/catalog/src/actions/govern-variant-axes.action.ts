@@ -37,7 +37,9 @@ export type { GovernVariantAxesPayload } from '../../shared/actions/govern-varia
 
 const moduleKey = 'commerce.catalog' as const;
 const actionKey = 'commerce.catalog.govern-variant-axes' as const;
-const domainEvents = { 'commerce.catalog.variant-axes-changed.v1': OutboxPayloadSchema } as const;
+export const governVariantAxesDomainEvents = {
+  'commerce.catalog.variant-axes-changed.v1': OutboxPayloadSchema,
+} as const;
 type GovernVariantAxesServices = VariantAxisPersistence & {
   readonly assessOpenSelectionImpact: (
     productRef: GovernVariantAxesPayload['productRef'],
@@ -48,7 +50,7 @@ const initializesAxes = (payload: GovernVariantAxesPayload) => payload.classific
 
 export const handleGovernVariantAxes = Effect.fn('GovernVariantAxesAction.handle')(function* handleGovernVariantAxes(
   payload: GovernVariantAxesPayload,
-  context: ActionHandlerContext<typeof domainEvents, GovernVariantAxesServices>,
+  context: ActionHandlerContext<typeof governVariantAxesDomainEvents, GovernVariantAxesServices>,
 ) {
   if (payload.axes.some((axis) => axis.attributeDefinitionRef.tenantId !== context.scope.tenantId)) {
     return yield* new VariantAxisWriteConflict({
@@ -158,14 +160,14 @@ export const handleGovernVariantAxes = Effect.fn('GovernVariantAxesAction.handle
   return decoded;
 });
 
-const governVariantAxesActionServices = Effect.fn('GovernVariantAxesAction.services')(
+export const governVariantAxesActionServices = Effect.fn('GovernVariantAxesAction.services')(
   (
     transaction: Parameters<ActionServiceFactory<never>>[0],
     {
       population,
       scope,
     }: {
-      readonly population: CartOpenSelectionPopulationPort | undefined;
+      readonly population?: CartOpenSelectionPopulationPort | undefined;
       readonly scope: Parameters<ActionServiceFactory<never>>[1];
     },
   ) =>
@@ -234,7 +236,7 @@ export const governVariantAxesAction = defineAction(
     auditEvidenceSchema: ProductAuditEvidenceSchema,
     auditProfile: 'standard',
     domainErrorSchema: ActionDomainErrorSchema,
-    domainEvents,
+    domainEvents: governVariantAxesDomainEvents,
     entrypoint: defineTenantModuleEntrypoint({
       access: 'write',
       authorization: { kind: 'protected' },

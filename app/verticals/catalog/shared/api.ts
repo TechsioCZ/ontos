@@ -150,6 +150,8 @@ import { ProductTypeDetailApi } from './apis/product-type-detail.ts';
 import { ProductUnitDetailApi } from './apis/product-unit-detail.ts';
 import { ProductUnitsByCodeApi } from './apis/product-units-by-code.ts';
 import { ProductVariantSnapshotApi } from './apis/product-variant-snapshot.ts';
+import { CompleteSourceProductsBulkActionApi } from './apis/complete-source-products-bulk-action.ts';
+import { PrepareSourceProductsBulkActionApi } from './apis/prepare-source-products-bulk-action.ts';
 import { PromotePackageDefinitionActionApi } from './apis/promote-package-definition-action.ts';
 import { PromotePackageDefinitionRecoveryApi } from './apis/promote-package-definition-recovery.ts';
 import { PublishProductConfigurationActionApi } from './apis/publish-product-configuration-action.ts';
@@ -432,6 +434,8 @@ type CatalogApiGroups = GroupsOf<
   | typeof ProductRelationshipHistoryApi
   | typeof ProductSizeCurrentApi
   | typeof ProductVariantSnapshotApi
+  | typeof CompleteSourceProductsBulkActionApi
+  | typeof PrepareSourceProductsBulkActionApi
   | typeof PromotePackageDefinitionActionApi
   | typeof PromotePackageDefinitionRecoveryApi
   | typeof PublishProductConfigurationActionApi
@@ -705,6 +709,8 @@ export const catalogApi: CatalogApi = HttpApi.make('CatalogApi')
   .addHttpApi(ProductUnitDetailApi)
   .addHttpApi(ProductUnitsByCodeApi)
   .addHttpApi(ProductVariantSnapshotApi)
+  .addHttpApi(CompleteSourceProductsBulkActionApi)
+  .addHttpApi(PrepareSourceProductsBulkActionApi)
   .addHttpApi(PromotePackageDefinitionActionApi)
   .addHttpApi(PromotePackageDefinitionRecoveryApi)
   .addHttpApi(PublishProductConfigurationActionApi)
@@ -2286,6 +2292,14 @@ export const catalogPublicOperationContracts = {
     scope: 'tenant',
     version: '1',
   },
+  'commerce.catalog.complete-source-products-bulk': {
+    accessKind: 'action',
+    authorityBundle: 'PRODUCT_EDITOR',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.complete-source-products-bulk',
+    scope: 'tenant',
+    version: '1',
+  },
   'commerce.catalog.confirm-gtin': {
     accessKind: 'action',
     authorityBundle: 'PRODUCT_EDITOR',
@@ -2499,6 +2513,14 @@ export const catalogPublicOperationContracts = {
     authorityBundle: 'CATALOG_DEFINITION_MANAGER',
     businessTarget: productCategoryBusinessTarget,
     permission: 'commerce.catalog.move-product-category',
+    scope: 'tenant',
+    version: '1',
+  },
+  'commerce.catalog.prepare-source-products-bulk': {
+    accessKind: 'action',
+    authorityBundle: 'PRODUCT_EDITOR',
+    businessTarget: 'product',
+    permission: 'commerce.catalog.prepare-source-products-bulk',
     scope: 'tenant',
     version: '1',
   },
@@ -3168,6 +3190,8 @@ export const catalogAuthorityBundles = {
     'commerce.catalog.confirm-variant-combination',
     'commerce.catalog.correct-gtin',
     'commerce.catalog.create-product',
+    'commerce.catalog.complete-source-products-bulk',
+    'commerce.catalog.prepare-source-products-bulk',
     'commerce.catalog.create-products-bulk',
     'commerce.catalog.create-product-relationship',
     'commerce.catalog.correct-product',

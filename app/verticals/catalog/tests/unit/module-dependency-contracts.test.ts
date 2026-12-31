@@ -295,6 +295,8 @@ describe('Catalog owner-authored dependency contracts', () => {
         'assign-sku-recovery',
         'assign-skus-bulk-action',
         'create-products-bulk-action',
+        'complete-source-products-bulk-action',
+        'prepare-source-products-bulk-action',
         'set-product-localized-facts-bulk-action',
         'set-variant-localized-facts-bulk-action',
         'catalog-media-content',

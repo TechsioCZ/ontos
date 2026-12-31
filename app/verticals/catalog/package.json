@@ -13,6 +13,8 @@
     "./api/assign-catalog-media-recovery": "./shared/apis/assign-catalog-media-recovery.ts",
     "./api/assign-catalog-media-recovery-client": "./src/api/assign-catalog-media-recovery-client.ts",
     "./actions/create-products-bulk": "./shared/actions/create-products-bulk.ts",
+    "./actions/complete-source-products-bulk": "./shared/actions/complete-source-products-bulk.ts",
+    "./actions/prepare-source-products-bulk": "./shared/actions/prepare-source-products-bulk.ts",
     "./actions/assign-skus-bulk": "./shared/actions/assign-skus-bulk.ts",
     "./actions/set-product-localized-facts-bulk": "./shared/actions/set-product-localized-facts-bulk.ts",
     "./actions/set-variant-localized-facts-bulk": "./shared/actions/set-variant-localized-facts-bulk.ts",

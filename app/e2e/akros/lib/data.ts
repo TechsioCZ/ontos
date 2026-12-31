@@ -11,7 +11,7 @@ export const CATALOG = {
   filterNoMatch: 'zzzz-no-such-product',
   /**
    * A product with 350 variants, stocked in quantity. The variant table lists 20 per page, so the variant is one on the
-   * first page (M 2 × 5, the first row), where it can be found without paging.
+   * first page (šroub M 2 x 5,(6hr.cz), DIN 933/A2, the first row), where it can be found without paging.
    */
   product: { slug: 'srouby-se-sestihrannou-hlavou-din-933-a2', variantCode: '10093300020005' },
 } as const;

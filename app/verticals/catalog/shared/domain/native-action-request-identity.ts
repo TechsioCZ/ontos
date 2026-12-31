@@ -7,6 +7,8 @@ import { CorrectProductPayloadSchema } from '../actions/correct-product.ts';
 import { CreateProductPayloadSchema } from '../actions/create-product.ts';
 import { CreateProductsBulkPayloadSchema } from '../actions/create-products-bulk.ts';
 import { CreateVariantPayloadSchema } from '../actions/create-variant.ts';
+import { CompleteSourceProductsBulkPayloadSchema } from '../actions/complete-source-products-bulk.ts';
+import { PrepareSourceProductsBulkPayloadSchema } from '../actions/prepare-source-products-bulk.ts';
 import { SetProductLocalizedFactsBulkPayloadSchema } from '../actions/set-product-localized-facts-bulk.ts';
 import { SetProductLocalizedFactsPayloadSchema } from '../actions/set-product-localized-facts.ts';
 import { SetVariantLocalizedFactsBulkPayloadSchema } from '../actions/set-variant-localized-facts-bulk.ts';
@@ -62,6 +64,22 @@ export const createProductsBulkRequestIdentity = (payload: Schema.Json) =>
 
 export const assignSkusBulkRequestIdentity = (payload: Schema.Json) =>
   requestIdentity(AssignSkusBulkPayloadSchema, payload, 'commerce.catalog.assign-skus-bulk', '1');
+
+export const completeSourceProductsBulkRequestIdentity = (payload: Schema.Json) =>
+  requestIdentity(
+    CompleteSourceProductsBulkPayloadSchema,
+    payload,
+    'commerce.catalog.complete-source-products-bulk',
+    '1',
+  );
+
+export const prepareSourceProductsBulkRequestIdentity = (payload: Schema.Json) =>
+  requestIdentity(
+    PrepareSourceProductsBulkPayloadSchema,
+    payload,
+    'commerce.catalog.prepare-source-products-bulk',
+    '1',
+  );
 
 export const setProductLocalizedFactsBulkRequestIdentity = (payload: Schema.Json) =>
   requestIdentity(

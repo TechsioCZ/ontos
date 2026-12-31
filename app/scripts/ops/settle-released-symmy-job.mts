@@ -43,7 +43,8 @@ const command = Command.make(
             Effect.tap((settled) =>
               Console.log(
                 `[symmy-released-job-settlement] job ${settled.jobId}: ${String(settled.reconciled)} reconciled from ` +
-                  `a committed owner call, ${String(settled.denied)} denied, ${String(settled.unsupported)} unsupported; ` +
+                  `a committed owner call, ${String(settled.refused)} refused by their owner, ` +
+                  `${String(settled.denied)} denied, ${String(settled.unsupported)} unsupported; ` +
                   `${String(settled.uncommittedInvocations)} uncommitted owner invocation(s) fenced`,
               ),
             ),

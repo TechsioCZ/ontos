@@ -5,6 +5,7 @@ import type { SymmyExecutionRoutineFacts } from '../../verticals/symmy-integrati
 
 // Trigger, fixture and membership-ledger routines the runtime role never calls directly.
 const privateRoutines = new Set([
+  'checked_symmy_outcome',
   'advance_route_change_token',
   'carry_variant_sales_terms',
   'erase_symmy_effect_payload',
@@ -34,6 +35,7 @@ const privateRoutines = new Set([
 // The route and membership triggers run as the table owner so the runtime role can write their rows.
 const invokerRoutines = new Set([
   'carry_variant_sales_terms',
+  'checked_symmy_outcome',
   'compact_symmy_job_plan',
   'erase_symmy_effect_payload',
   'erase_symmy_plan_payload',
@@ -57,10 +59,11 @@ const invokerRoutines = new Set([
 
 // Demo's deployed catalog plus main's plan pins, effect read and media routines.
 const routines: readonly SymmyExecutionRoutineFacts[] = `
-advance_route_change_token can_execute_symmy_job_effect carry_variant_sales_terms claim_symmy_job_effect claim_symmy_job_notification
+advance_route_change_token answer_symmy_owner_call can_execute_symmy_job_effect carry_variant_sales_terms checked_symmy_outcome
+claim_symmy_job_effect claim_symmy_job_notification claim_symmy_owner_call
 erase_symmy_effect_payload erase_symmy_plan_payload guard_route_enrollment_record is_unit_extension lock_symmy_enrollment_snapshot
 lock_symmy_privacy_execution mark_symmy_job_effect_blocked mark_symmy_job_effect_indeterminate
-mark_symmy_job_effect_unavailable materialize_demo_group_membership_route pin_symmy_fixture_plan
+mark_symmy_job_effect_unavailable materialize_demo_group_membership_route pin_symmy_fixture_plan pin_symmy_owner_call
 publish_route_execution_gate purge_symmy_job_intents purge_symmy_sync_intents queue_shop_copy queue_stock_copy requeue_erased_job_copies
 forget_shop_copies requeue_erased_stock_copies read_symmy_job_effect_state
 read_symmy_job_effect_states read_symmy_job_execution read_symmy_job_lifecycle read_symmy_job_notification_wake
@@ -88,7 +91,7 @@ find_symmy_media_asset record_symmy_media_asset replace_symmy_media_asset
   }));
 
 it('accepts the joined migration inventory including the private definer materialization trigger', () => {
-  expect(routines).toHaveLength(66);
+  expect(routines).toHaveLength(70);
   expect(symmyExecutionRoutineMismatches(routines)).toEqual([]);
 });
 

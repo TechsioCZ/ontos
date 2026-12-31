@@ -10,6 +10,7 @@ import {
   RENEW_EVERY_MS,
   renewSharedReads,
   sharedEntries,
+  sharedReadsSettled,
 } from "@/ontos/shared-read";
 
 beforeEach(() => {
@@ -216,7 +217,7 @@ it("never serves a ten-minute-old value through stale reads or generation waitMs
   );
 });
 
-it("keeps the settled generation through overlapping replacements without publishing superseded reads", async () => {
+it("shows the newest answer that has arrived while a later replacement is still read", async () => {
   expect(await sharedRead("k", 15_000, async () => "R1", { generation: 1 })).toBe("R1");
   const second = Promise.withResolvers<string>();
   const third = Promise.withResolvers<string>();
@@ -230,7 +231,7 @@ it("keeps the settled generation through overlapping replacements without publis
   second.resolve("R2");
   expect(await waiting).toBe("R2");
   expect(await sharedRead("k", 15_000, async () => "unused", { generation: 3, waitMs: 0 })).toBe(
-    "R1",
+    "R2",
   );
   third.resolve("R3");
   expect(await sharedRead("k", 15_000, async () => "unused", { generation: 3 })).toBe("R3");
@@ -242,8 +243,7 @@ it("falls back immediately when the replacement fails, and does not cache that f
   expect(await sharedRead("k", 15_000, async () => "R2", { generation: 2 })).toBe("R2");
 });
 
-it("renews only the 24 most recently visited keys with at most four concurrent owner loads", async () => {
-  const gate = Promise.withResolvers<string>();
+it("renews only the 24 most recently visited keys, newest first and one at a time", async () => {
   const renewed: number[] = [];
   let generation = 1;
   let active = 0;
@@ -259,28 +259,57 @@ it("renews only the 24 most recently visited keys with at most four concurrent o
         renewed.push(index);
         active += 1;
         peak = Math.max(peak, active);
-        try {
-          return await gate.promise;
-        } finally {
-          active -= 1;
-        }
+        await setImmediate();
+        active -= 1;
+        return "R2";
       },
       { generation: 1 },
     );
   await Promise.all(Array.from({ length: 6 }, (_, index) => visit(index)));
-  rstest.advanceTimersByTime(1);
-  await Promise.all(Array.from({ length: 24 }, (_, index) => visit(index + 6)));
+  const visitEach = async (index: number): Promise<void> => {
+    if (index < 30) {
+      rstest.advanceTimersByTime(1);
+      await visit(index);
+      await visitEach(index + 1);
+    }
+  };
+  await visitEach(6);
   generation = 2;
   renewSharedReads(2);
-  expect(active).toBe(4);
-  gate.resolve("R2");
-  await setImmediate();
-  expect(active).toBe(0);
-  expect(peak).toBe(4);
-  expect(renewed.toSorted((a, b) => a - b)).toEqual(Array.from({ length: 24 }, (_, i) => i + 6));
-  expect(await sharedRead("29", 15_000, async () => "unused", { generation: 2 })).toBe("R2");
+  await rstest.waitFor(() => expect(renewed).toHaveLength(24));
+  await sharedReadsSettled();
+  expect(peak).toBe(1);
+  expect(renewed).toEqual(Array.from({ length: 24 }, (_, index) => 29 - index));
   expect(await sharedRead("6", 15_000, async () => "unused", { generation: 2 })).toBe("R2");
   expect(await sharedRead("5", 15_000, async () => "unused", { generation: 1 })).toBe("R1");
+});
+
+it("reads a changed answer at once for its visitor, and before the stale ones that wait", async () => {
+  const gate = Promise.withResolvers<string>();
+  const started: string[] = [];
+  let changed = false;
+  const load = (key: string) => async () => {
+    started.push(key);
+    return changed && key !== "visited" ? await gate.promise : `${key} ${changed ? 2 : 1}`;
+  };
+  // Texts carry no generation. The first one refreshed holds the turn, the second waits for it.
+  const text = (key: string) => sharedRead(key, 15_000, load(key), { stale: true });
+  const listing = (key: string, generation: number) =>
+    sharedRead(key, 60_000, load(key), { generation, stale: true });
+  await Promise.all([text("text a"), text("text b"), listing("visited", 1)]);
+  rstest.advanceTimersByTime(1);
+  await listing("other", 1);
+  rstest.advanceTimersByTime(15_000);
+  changed = true;
+  started.length = 0;
+  await Promise.all([text("text a"), text("text b")]);
+  renewSharedReads(2);
+  // Neither the running refresh nor the queue holds up the visitor of a changed answer.
+  expect(await listing("visited", 2)).toBe("visited 2");
+  expect(started).toEqual(["text a", "visited"]);
+  gate.resolve("new");
+  await rstest.waitFor(() => expect(started).toHaveLength(4));
+  expect(started).toEqual(["text a", "visited", "other", "text b"]);
 });
 
 it("does not renew keys that no visitor has read in ten minutes", async () => {
@@ -317,4 +346,107 @@ it("checks the hard age again when a replacement fails during the wait", async (
   rstest.advanceTimersByTime(2);
   gate.reject(ownerFailure);
   await expect(read).rejects.toBe(ownerFailure);
+});
+
+/** An owner whose reads end one by one, each with the state it had when it was asked. */
+const slowOwner = () => {
+  const running: PromiseWithResolvers<string>[] = [];
+  const owner = { peak: 0, reads: 0, revision: 1 };
+  const load = async () => {
+    const { revision } = owner;
+    const read = Promise.withResolvers<string>();
+    running.push(read);
+    owner.reads += 1;
+    owner.peak = Math.max(owner.peak, running.length);
+    await read.promise;
+    return `R${revision}`;
+  };
+  const finish = async (failure?: Error) => {
+    const read = running.shift();
+    if (failure === undefined) {
+      read?.resolve("");
+    } else {
+      read?.reject(failure);
+    }
+    await setImmediate();
+  };
+  const visit = async (revision: number, waitMs: number | undefined = 0) => {
+    owner.revision = revision;
+    return await sharedRead("k", 15_000, load, { generation: revision, waitMs });
+  };
+  return { finish, owner, visit };
+};
+const openedAtFirst = async () => {
+  const slow = slowOwner();
+  const first = slow.visit(1);
+  await setImmediate();
+  await slow.finish();
+  expect(await first).toBe("R1");
+  slow.owner.reads = 0;
+  slow.owner.peak = 0;
+  return slow;
+};
+
+it("reads a page once more, not once per change, while a slow read of it runs", async () => {
+  const { finish, owner, visit } = await openedAtFirst();
+  for (const revision of [2, 3, 4, 5, 6]) {
+    // oxlint-disable-next-line no-await-in-loop -- Each visit comes after the change before it.
+    expect(await visit(revision)).toBe("R1");
+  }
+  expect(owner.reads).toBe(1);
+  await finish();
+  // What the first read found is newer than what was kept, and is not thrown away.
+  expect(await visit(6)).toBe("R2");
+  expect(owner.reads).toBe(2);
+  // The read that followed has begun: it speaks for the changes before that, not for a later one.
+  expect(await visit(7)).toBe("R2");
+  await finish();
+  expect(await visit(7)).toBe("R6");
+  await finish();
+  expect(await visit(7)).toBe("R7");
+  expect(owner).toMatchObject({ peak: 1, reads: 3 });
+});
+
+it("reads at once for a reader who has nothing else to show", async () => {
+  const cold = slowOwner();
+  const first = cold.visit(1);
+  await setImmediate();
+  const second = cold.visit(2);
+  await setImmediate();
+  expect(cold.owner.peak).toBe(2);
+  await cold.finish();
+  await cold.finish();
+  expect(await Promise.all([first, second])).toEqual(["R1", "R2"]);
+
+  clearSharedReads();
+  const strict = await openedAtFirst();
+  await strict.visit(2);
+  const waiting = sharedRead("k", 15_000, async () => "R3 read at once", { generation: 3 });
+  expect(await waiting).toBe("R3 read at once");
+  await strict.finish();
+
+  clearSharedReads();
+  const outdated = await openedAtFirst();
+  await outdated.visit(2);
+  rstest.advanceTimersByTime(600_000);
+  const late = outdated.visit(3);
+  await setImmediate();
+  expect(outdated.owner.peak).toBe(2);
+  await outdated.finish();
+  await outdated.finish();
+  expect(await late).toBe("R3");
+});
+
+it("still reads the newest state when the read before it fails, and asks again when both do", async () => {
+  const { finish, owner, visit } = await openedAtFirst();
+  await visit(2);
+  await visit(3);
+  await finish(ownerFailure);
+  expect(await visit(3)).toBe("R1");
+  expect(owner.reads).toBe(2);
+  await finish(ownerFailure);
+  const again = visit(3);
+  await setImmediate();
+  await finish();
+  expect(await again).toBe("R3");
 });

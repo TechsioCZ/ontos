@@ -33,7 +33,8 @@ export const executeSymmyJobWorker = defineOutboxWorker(
     leaseDurationMs: 180_000,
     legalEntityScope: 'forbidden',
     // How long one delivery of a job may run, and a hung one keep its job. A job of 128 plan items is some hundreds of
-    // effects, four at a time, so even 500 of them have over 5 seconds each. A later membership order is refused once
+    // effects, four at a time, so even 500 of them have over 5 seconds each. A products job saved in
+    // the larger cut holds up to 1,024 items, some 2,500 effects, and may need more than one delivery. A later membership order is refused once
     // it has waited 15 minutes for an earlier one: 12 minutes and the 2 minute lease of an effect cut off here end
     // before that. The next delivery skips settled effects and recovers the ones cut off, so a longer job continues.
     maxClaimDurationMs: 720_000,

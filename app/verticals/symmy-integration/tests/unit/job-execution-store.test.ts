@@ -4,6 +4,7 @@ import { describe, expect, it } from 'effect-rstest';
 
 import {
   SymmyExecutionJobSchema,
+  SymmyOwnerCallSchema,
   SymmyFixtureExecutionPlanSchema,
   symmyPlanDependenciesValid,
 } from '../../shared/domain/symmy-job-execution.ts';
@@ -99,6 +100,56 @@ describe('durable job execution projection', () => {
       }
       expect(yield* settle('unavailable')).toBe(true);
       expect(calls).toEqual(['symmy-job.settle-effect']);
+    }),
+  );
+
+  it.effect('claims, pins and answers a full call in three routine trips regardless of row order', () =>
+    Effect.gen(function* bulkTrips() {
+      const calls: string[] = [];
+      const ids = Array.from({ length: 16 }, (_, index) => id(String(index + 10))).toReversed();
+      const ownerCall = yield* Schema.decodeUnknownEffect(SymmyOwnerCallSchema)({
+        effectIds: ids,
+        idempotencyKey: id('9'),
+      });
+      const rows = ids.map((effectId, index) => ({
+        active: true,
+        effect_id: effectId,
+        mode: 'execute',
+        saved: { effect: pinnedEffect(String(25 - index)), outcome: null, state: 'attempting', version: index + 1 },
+      }));
+      const store = symmyJobExecutionStore({
+        invoke: (routine, values) => {
+          calls.push(routine.routineKey);
+          if (routine.routineKey === 'symmy-job.pin-owner-call') {
+            expect(values.at(-1)).toEqual(
+              ids.map((effectId, index) => ({ effectId, resolved: null, version: index + 1 })),
+            );
+          }
+          const response =
+            routine.routineKey === 'symmy-job.claim-owner-call' ? rows.toReversed() : [{ applied: true }];
+          return Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))(response).pipe(Effect.orDie);
+        },
+      });
+      const claims = yield* store.claimCall(id('1'), ids, id('2'));
+      const pins = ids.map((effectId) => ({
+        effectId,
+        resolved: Option.none(),
+        version: Option.getOrThrow(claims.get(effectId)?.saved ?? Option.none()).version,
+      }));
+      const identity = { authContextRef: 'job:run', requestHash: 'a'.repeat(64) };
+      yield* store.pinCall(id('1'), id('2'), { ...identity, executorPrincipalId: id('3'), ownerCall }, pins);
+      yield* store.answerCall(
+        id('1'),
+        id('2'),
+        { ...identity, idempotencyKey: id('9'), originalPrincipalId: id('3') },
+        pins.map(({ effectId, version }) => ({ effectId, release: true as const, version })),
+      );
+      expect(calls).toEqual(['symmy-job.claim-owner-call', 'symmy-job.pin-owner-call', 'symmy-job.answer-owner-call']);
+      for (const invalid of [rows.slice(1), [...rows.slice(1), ...rows.slice(1, 2)]]) {
+        expect(yield* storeOf(invalid).claimCall(id('1'), ids, id('2')).pipe(Effect.flip)).toMatchObject({
+          code: 'unavailable',
+        });
+      }
     }),
   );
 

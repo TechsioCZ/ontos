@@ -12,6 +12,7 @@ import {
 import type { SymmyItemOutcome, SymmyPartRefusal, SymmyRouteKey } from '@app/shared-contracts/symmy';
 import {
   encodeSymmyCallerIntent,
+  SYMMY_PRODUCT_UNIT_ITEMS,
   SYMMY_PUBLIC_ROWS_CONTRACT,
   symmyAdmissionUnitKey,
   symmyAdmissionUnits,
@@ -820,8 +821,9 @@ const cutIntoUnits = Effect.fn('SymmyIngress.cutIntoUnits')(function* cutIntoUni
   rows: EffectArray.NonEmptyReadonlyArray<Row>,
   planItems: (row: Row) => number,
   unitOf: (rows: EffectArray.NonEmptyReadonlyArray<Row>, part: UnitPart) => Unit,
+  unitItems?: number,
 ) {
-  const units = symmyAdmissionUnits(rows, planItems);
+  const units = symmyAdmissionUnits(rows, planItems, unitItems);
   if (units.length === 1) {
     return Option.none<EffectArray.NonEmptyReadonlyArray<Unit>>();
   }
@@ -891,6 +893,7 @@ const settleUnits = Effect.fn('SymmyIngress.settleUnits')(function* settleUnits<
 const submitUnits = Effect.fn('SymmyIngress.submitUnits')(function* submitUnits(
   request: FixtureSubmit,
   body: Option.Option<string>,
+  productUnitItems?: number,
 ) {
   let cut = Option.none<EffectArray.NonEmptyReadonlyArray<FixtureSubmit>>();
   if ('products' in request) {
@@ -904,6 +907,7 @@ const submitUnits = Effect.fn('SymmyIngress.submitUnits')(function* submitUnits(
         ...part,
         products,
       }),
+      productUnitItems,
     );
   } else if ('customers' in request) {
     cut = yield* cutIntoUnits(
@@ -973,15 +977,20 @@ export const symmyIntentDigests = (units: readonly FixtureSubmit[]) =>
   ).pipe(Effect.catchTag('SchemaError', () => Effect.fail(symmyInvalidProblem)));
 
 type AcceptedUnits = ReadonlyMap<number, typeof SymmyFixtureJobIdSchema.Type>;
-const noAcceptedUnits: AcceptedUnits = new Map();
+interface SavedUnits {
+  readonly accepted: AcceptedUnits;
+  /** How many units the request saved under the caller's key was cut into. It says nothing of what was accepted. */
+  readonly savedParts: Option.Option<number>;
+}
+const noSavedUnits: SavedUnits = { accepted: new Map(), savedParts: Option.none() };
 /**
- * The jobs a repeated request already has, by unit. The owner answers all of them in one read, so only the units still
+ * The jobs a repeated request already has, by unit, and the cut its key is saved in. The owner answers all of them in one read, so only the units still
  * missing go through an admission: each of those waits for the write lock of the company, also when it only replays.
  * A route that no longer reads for this caller names none, and every unit is then answered by its own admission.
  *
  * Memberships are not asked for: each takes its place in its customer's lineage in request order.
  */
-const acceptedUnits = Effect.fn('SymmyIngress.acceptedUnits')(function* acceptedUnits(
+const savedUnits = Effect.fn('SymmyIngress.savedUnits')(function* savedUnits(
   admission: SymmyIngressAdmission,
   units: EffectArray.NonEmptyReadonlyArray<FixtureSubmit>,
 ) {
@@ -992,7 +1001,7 @@ const acceptedUnits = Effect.fn('SymmyIngress.acceptedUnits')(function* accepted
     !('requestPart' in first) ||
     first.requestPart === undefined
   ) {
-    return noAcceptedUnits;
+    return noSavedUnits;
   }
   const { bodyDigest, requestKey } = first.requestPart;
   const intentDigests = yield* symmyIntentDigests(units);
@@ -1006,15 +1015,17 @@ const acceptedUnits = Effect.fn('SymmyIngress.acceptedUnits')(function* accepted
       ),
     );
   if (Option.isNone(context)) {
-    return noAcceptedUnits;
+    return noSavedUnits;
   }
   if (context.value.compositionRevision !== admission.compositionRevision) {
     return yield* Effect.fail(symmyUnavailableProblem);
   }
-  const accepted: AcceptedUnits = new Map(
-    (context.value.route.acceptedParts ?? []).map(({ index, jobId }) => [index, jobId]),
-  );
-  return accepted;
+  const { acceptedParts, savedParts } = context.value.route;
+  const saved: SavedUnits = {
+    accepted: new Map((acceptedParts ?? []).map(({ index, jobId }) => [index, jobId])),
+    savedParts: Option.fromUndefinedOr(savedParts),
+  };
+  return saved;
 });
 
 /** How one admission of a synchronous request is named. Only a unit of a larger request names its part. */
@@ -1195,6 +1206,95 @@ const handleStockApply = handle(SymmyStockBatchResponseSchema, (ingress, input: 
  * and the status of a request with a missing part stays open: it never reads as complete. A problem a repeat may cure
  * is still answered as it is, because the repeat admits or records what is missing.
  */
+const admitUnits = Effect.fn('SymmyIngress.admitUnits')(function* admitUnits(
+  ingress: typeof SymmyIngress.Service,
+  input: FixtureInput<FixtureSubmit>,
+  units: EffectArray.NonEmptyReadonlyArray<FixtureSubmit>,
+  accepted: AcceptedUnits,
+) {
+  // A membership takes its place in its customer's lineage when it is admitted: those keep request order.
+  const concurrency = input.request.route === 'customerGroupCustomersBatch' ? 1 : UNIT_ADMISSION_CONCURRENCY;
+  const submit = (request: FixtureSubmit) =>
+    ingress.dispatch
+      .submit({ admission: input.admission, request })
+      .pipe(Effect.catchTag('SchemaError', () => Effect.fail(symmyInvalidProblem)));
+  const admit = (request: FixtureSubmit) => {
+    const jobId = 'requestPart' in request ? accepted.get(request.requestPart?.index ?? -1) : undefined;
+    return jobId === undefined ? submit(request) : Effect.succeed(jobId);
+  };
+  const settled = yield* settleUnits(
+    units,
+    (request) =>
+      admit(request).pipe(
+        // A products job: its products are copied the moment their owners commit the job's effects, polled or not.
+        Effect.tap(() =>
+          request.route === 'productsBatch' ? copySymmyProductsOnCommit(input.admission) : Effect.void,
+        ),
+      ),
+    concurrency,
+  );
+  const saved = yield* Effect.forEach(
+    settled,
+    ([request, answer]) =>
+      // Only a part of a larger request can be refused beside another one.
+      Result.isFailure(answer) && 'requestPart' in request
+        ? Effect.result(submit({ ...request, refusal: unitRefusal(answer.failure) }))
+        : Effect.succeed(answer),
+    { concurrency },
+  );
+  const unsaved = saved.flatMap((answer, part) =>
+    Result.isFailure(answer) ? [{ part, problem: answer.failure }] : [],
+  );
+  const retryable = unsaved.find(({ problem }) => isRetryable(problem));
+  if (retryable !== undefined) {
+    return yield* Effect.fail(retryable.problem);
+  }
+  const [[, admitted]] = settled;
+  const [first] = saved;
+  if (Result.isFailure(first)) {
+    // The caller reads why the unit was refused, not why its refusal could not be recorded.
+    return yield* Effect.fail(Result.isFailure(admitted) ? admitted.failure : first.failure);
+  }
+  const jobId = first.success;
+  yield* Effect.forEach(
+    unsaved,
+    ({ part, problem }) =>
+      Effect.logWarning({
+        boundary: 'symmy-ingress',
+        jobId,
+        part,
+        refusal: 'request_part_unrecorded',
+        status: problem.status,
+      }),
+    { concurrency: 1, discard: true },
+  );
+  return { jobId, status: 'queued' as const };
+});
+
+/**
+ * The larger cut of a products request, when that is the one its key is saved in. Told by the number of units alone, so
+ * where both cuts have as many units the request keeps the one every new request is admitted in.
+ */
+const savedLargerCut = Effect.fn('SymmyIngress.savedLargerCut')(function* savedLargerCut(
+  request: FixtureSubmit,
+  body: Option.Option<string>,
+  units: number,
+  savedParts: Option.Option<number>,
+) {
+  // Only products have a larger cut, and a request the owner has nothing of is new.
+  if (request.route !== 'productsBatch' || Option.isNone(savedParts) || savedParts.value === units) {
+    return Option.none();
+  }
+  const larger = yield* submitUnits(request, body, SYMMY_PRODUCT_UNIT_ITEMS);
+  return larger.length === savedParts.value ? Option.some(larger) : Option.none();
+});
+
+/**
+ * Admits a durable request, or goes on with it in the larger cut when its key is saved in that one. The owner is asked
+ * first, and only for the cut to send: it still refuses each unit whose key it holds for another body or another cut,
+ * also when that was saved after it was asked. So a request never has units of two cuts, and a repeat of one that met
+ * such a conflict asks again.
+ */
 const handleSubmit = handle(
   SymmyFixtureAdmissionSchema,
   Effect.fn('SymmyIngress.submitRequest')(function* submitRequest(
@@ -1202,65 +1302,14 @@ const handleSubmit = handle(
     input: FixtureInput<FixtureSubmit>,
     body: Option.Option<string>,
   ) {
-    // A membership takes its place in its customer's lineage when it is admitted: those keep request order.
-    const concurrency = input.request.route === 'customerGroupCustomersBatch' ? 1 : UNIT_ADMISSION_CONCURRENCY;
-    const submit = (request: FixtureSubmit) =>
-      ingress.dispatch
-        .submit({ admission: input.admission, request })
-        .pipe(Effect.catchTag('SchemaError', () => Effect.fail(symmyInvalidProblem)));
     const units = yield* submitUnits(input.request, body);
-    const accepted = yield* acceptedUnits(input.admission, units);
-    const admit = (request: FixtureSubmit) => {
-      const jobId = 'requestPart' in request ? accepted.get(request.requestPart?.index ?? -1) : undefined;
-      return jobId === undefined ? submit(request) : Effect.succeed(jobId);
-    };
-    const settled = yield* settleUnits(
-      units,
-      (request) =>
-        admit(request).pipe(
-          // A products job: its products are copied the moment their owners commit the job's effects, polled or not.
-          Effect.tap(() =>
-            request.route === 'productsBatch' ? copySymmyProductsOnCommit(input.admission) : Effect.void,
-          ),
-        ),
-      concurrency,
-    );
-    const saved = yield* Effect.forEach(
-      settled,
-      ([request, answer]) =>
-        // Only a part of a larger request can be refused beside another one.
-        Result.isFailure(answer) && 'requestPart' in request
-          ? Effect.result(submit({ ...request, refusal: unitRefusal(answer.failure) }))
-          : Effect.succeed(answer),
-      { concurrency },
-    );
-    const unsaved = saved.flatMap((answer, part) =>
-      Result.isFailure(answer) ? [{ part, problem: answer.failure }] : [],
-    );
-    const retryable = unsaved.find(({ problem }) => isRetryable(problem));
-    if (retryable !== undefined) {
-      return yield* Effect.fail(retryable.problem);
+    const saved = yield* savedUnits(input.admission, units);
+    const larger = yield* savedLargerCut(input.request, body, units.length, saved.savedParts);
+    if (Option.isNone(larger)) {
+      return yield* admitUnits(ingress, input, units, saved.accepted);
     }
-    const [[, admitted]] = settled;
-    const [first] = saved;
-    if (Result.isFailure(first)) {
-      // The caller reads why the unit was refused, not why its refusal could not be recorded.
-      return yield* Effect.fail(Result.isFailure(admitted) ? admitted.failure : first.failure);
-    }
-    const jobId = first.success;
-    yield* Effect.forEach(
-      unsaved,
-      ({ part, problem }) =>
-        Effect.logWarning({
-          boundary: 'symmy-ingress',
-          jobId,
-          part,
-          refusal: 'request_part_unrecorded',
-          status: problem.status,
-        }),
-      { concurrency: 1, discard: true },
-    );
-    return { jobId, status: 'queued' as const };
+    const { accepted } = yield* savedUnits(input.admission, larger.value);
+    return yield* admitUnits(ingress, input, larger.value, accepted);
   }),
 );
 const handlePoll = handle(SymmyFixtureJobStatusSchema, (ingress, input: FixtureInput<FixturePoll>) =>
