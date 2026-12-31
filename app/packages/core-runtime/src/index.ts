@@ -605,9 +605,11 @@ export type {
   ActionServiceFactory,
   ActionServicePreflight,
   ActionServicePreparation,
+  ActionTenantLockPreparation,
   ActionTenantPermission,
   AnyActionRegistration,
 } from './actions/definition.ts';
+export { preparedFactsChanged } from './actions/prepared-facts-changed.ts';
 export { defineActionGoverningRead } from './actions/governing-read.ts';
 export type { ActionGoverningReadDeclaration, ActionGoverningReadRegistration } from './actions/governing-read.ts';
 export {

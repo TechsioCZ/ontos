@@ -3,7 +3,7 @@ import { organizationGovernanceReadPrincipal } from '../support/organization-gov
 import { privacyDispatchPrincipal } from '../support/privacy-dispatch-principal.ts';
 import { openScopedSourceExecutionFence } from '../../src/access/workloads/source-execution-fence.ts';
 import type { AccessDecisionUnavailable } from '../../src/access/decision/errors.ts';
-import type { ActionServiceFactory } from '../../src/actions/definition.ts';
+import type { ActionServiceFactory, ActionTenantLockPreparation } from '../../src/actions/definition.ts';
 import type { TestAccessOutcome } from '../../src/testing/access-gate.ts';
 import { readScopedAdmittedWorkload } from '../../src/access/enforcement/workload-admission.ts';
 import type { ScopedTransactionExecutor } from '../../src/db/scoped-transaction.ts';
@@ -51,6 +51,7 @@ import {
   Match,
   Option,
   Predicate,
+  Result,
   Schema,
   Struct,
 } from 'effect';
@@ -85,6 +86,7 @@ import type {
   RejectPermissionDeniedInput,
 } from '../../src/actions/repository.ts';
 import { OperationContextUnavailable } from '../../src/operations/errors.ts';
+import { preparedFactsChanged } from '../../src/actions/prepared-facts-changed.ts';
 import {
   getActionInvocationPersistenceFailureCause,
   getActionTransactionFailureCause,
@@ -2144,6 +2146,122 @@ it.effect('only a bulk import takes its turn before it locks the Tenant row, nev
     expect(yield* stepsOf(machine, invoices, 'invoices', 'commerce.order.symmy-invoice-import')).toEqual(straight);
     // The import alone took a place, and it took it from the pool of its database.
     expect(placesTaken).toEqual([principal.tenantId]);
+  }),
+);
+
+const unprepared = () => Effect.succeed({ write: 'unprepared' });
+/**
+ * An import that works out its write before the Tenant row and confirms it under the row. `unchanged` answers each
+ * confirmation; `steps` gets what the owner did, among the steps of its transaction.
+ */
+const preparedImport = (steps: string[], unchanged: () => boolean) => {
+  const confirm = Effect.suspend(() => {
+    steps.push('confirmed');
+    return unchanged() ? Effect.succeed({ write: 'prepared' }) : Effect.fail(preparedFactsChanged());
+  });
+  const beforeTenantLock: ActionTenantLockPreparation<{ readonly write: string }> = (reader) =>
+    Effect.sync(() => {
+      steps.push(`prepared with ${Object.keys(reader).toSorted().join(' and ')}`);
+      return () => confirm;
+    });
+  const { descriptor } = machineWrite('commerce.inventory', 'commerce.inventory.source-write');
+  return defineAction(
+    { ...descriptor, resultSchema: Schema.String },
+    (_payload, context) =>
+      Effect.sync(() => {
+        steps.push('written');
+        return context.services.write;
+      }),
+    unprepared,
+    {
+      prepareServices: () => Effect.succeed(Object.assign(() => unprepared(), { beforeTenantLock })),
+    },
+  );
+};
+const runPreparedImport = Effect.fn(function* runPreparedImport(
+  unchanged: () => boolean,
+  options: Pick<HarnessOptions, 'lockedModuleState'> = {},
+) {
+  const machine = trustResolvedSystemPrincipalContext(
+    yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+      authContextRef: 'job:machine-write:run:1',
+      authMethod: 'system',
+      principalId: principal.principalId,
+      tenantId: principal.tenantId,
+    }),
+  );
+  const harness = yield* makeHarness({
+    ...options,
+    accessDecision: machineGate('commerce.inventory.source-write'),
+    bulkImportPlaces: { take: () => Effect.void },
+    resolvedScope: preserveSystemPrincipalContextTrust(machine, { ...machine, correlationId: 'prepared' }),
+  });
+  const exit = yield* harness.runtime
+    .runAction({
+      payload: undefined,
+      principal: machine,
+      registration: preparedImport(harness.transactionSteps, unchanged),
+      transport: transport('prepared'),
+    })
+    .pipe(Effect.result);
+  const { transactionSteps: steps } = harness;
+  return { exit, harness, steps, written: steps.slice(steps.lastIndexOf('invocation_locked') + 1) };
+});
+const PREPARED = 'prepared with scope and select';
+
+it.effect('an owner prepares in its turn, before the Tenant row, and confirms and writes under it', () =>
+  Effect.gen(function* preparesBeforeTheRow() {
+    const { exit, harness, written } = yield* runPreparedImport(() => true);
+    expect(Result.getOrUndefined(exit)).toBe('prepared');
+    expect(written.slice(0, written.indexOf('commit_started'))).toEqual([
+      'deadline:15000',
+      `import_queued:core.bulk-import:${principal.tenantId}`,
+      'deadline:15000',
+      PREPARED,
+      'tenant_row_locked',
+      'deadline_restored',
+      'confirmed',
+      'written',
+      'evidence_flushed',
+    ]);
+    expect(harness.flushed).toHaveLength(1);
+  }),
+);
+
+it.effect('facts that moved before the row make the owner prepare again; one attempt writes and leaves evidence', () =>
+  Effect.gen(function* preparesAgain() {
+    const answers = [false, false, true];
+    const { exit, harness, steps } = yield* runPreparedImport(() => answers.shift() ?? false);
+    expect(Result.isSuccess(exit)).toBe(true);
+    expect(steps.filter((step) => step === PREPARED)).toHaveLength(3);
+    expect(steps.filter((step) => step === 'rollback')).toHaveLength(2);
+    expect(steps.filter((step) => step === 'written')).toHaveLength(1);
+    expect(harness.flushed).toHaveLength(1);
+    // The invocation of the one key, never a second one.
+    expect(new Set(harness.requestHashes).size).toBe(1);
+    expect(harness.rejections).toEqual([]);
+  }),
+);
+
+it.effect('facts that keep moving end in the retryable refusal after three more attempts, with nothing written', () =>
+  Effect.gen(function* boundedRestarts() {
+    const { exit, harness, steps } = yield* runPreparedImport(() => false);
+    expect(Result.isFailure(exit) && Schema.is(OperationContextUnavailable)(exit.failure)).toBe(true);
+    expect(steps.filter((step) => step === PREPARED)).toHaveLength(4);
+    expect(steps.filter((step) => step === 'rollback')).toHaveLength(4);
+    expect(steps).not.toContain('written');
+    expect(harness.flushed).toEqual([]);
+    expect(harness.rejections).toEqual([]);
+    expect(harness.invocationState().completedAt).toBeNull();
+  }),
+);
+
+it.effect('a module state lost after the preparation refuses under the row, before the owner is asked', () =>
+  Effect.gen(function* moduleStateLost() {
+    const { exit, steps, written } = yield* runPreparedImport(() => true, { lockedModuleState: 'denied' });
+    expect(Result.isFailure(exit) && Schema.is(ModuleStateDeniedError)(exit.failure)).toBe(true);
+    expect(written.slice(written.indexOf(PREPARED))).toEqual([PREPARED, 'tenant_row_locked', 'rollback']);
+    expect(steps.filter((step) => step === PREPARED)).toHaveLength(1);
   }),
 );
 

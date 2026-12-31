@@ -398,9 +398,33 @@ export type ActionServiceFactory<Services, Requirements = never> = ((
   scope: OperationalScope,
   compositionRevision: string,
 ) => Effect.Effect<Services, OperationContextUnavailable, Requirements>) & {
+  readonly beforeTenantLock?: ActionTenantLockPreparation<Services, Requirements>;
   /** Private test substitution provenance; never used for execution or authorization. */
   readonly [originalActionPreparationFactory]?: ActionServiceFactory<Services, Requirements>;
 };
+
+/**
+ * What an owner works out in its own write transaction before that takes the Tenant lock every other write of the
+ * Tenant waits for: reads, decoding, validation, plans. It writes nothing and locks nothing, and it decides nothing: a
+ * refusal it finds is kept for the handler. The factory it returns replaces this one under the lock, after Core decided
+ * module state, access and permission there. That factory first confirms every fact the preparation relied on and fails
+ * with `preparedFactsChanged` when one moved; Core then rolls back and starts the Action over, a bounded number of times.
+ *
+ * A bulk import prepares in its turn of the import queue, so no other import can move what it reads.
+ */
+export type ActionTenantLockPreparation<Services, Requirements = never> = (
+  transaction: Pick<ScopedTransactionExecutor, 'scope' | 'select'>,
+  scope: OperationalScope,
+  compositionRevision: string,
+) => Effect.Effect<
+  (
+    transaction: ScopedTransactionExecutor,
+    scope: OperationalScope,
+    compositionRevision: string,
+  ) => Effect.Effect<Services, OperationContextUnavailable, Requirements>,
+  OperationContextUnavailable,
+  Requirements
+>;
 
 /**
  * Resolve remote facts outside SQL, then return an invocation-local service factory that reloads and
