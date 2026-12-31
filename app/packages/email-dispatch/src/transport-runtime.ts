@@ -70,6 +70,7 @@ export type EmailDeliveryLayer = Layer.Layer<EmailDeliveryService, never, Digest
 
 /** A Layer per configured submission; its resources belong to the dispatching request. */
 export interface EmailTransportRuntime {
+  readonly akrosSmtp?: (() => EmailDeliveryLayer) | undefined;
   readonly kind: 'cloudflare' | 'cloudflare-api' | 'smtp';
   readonly provider: EmailProviderView;
   /** The deployment's real provider. Only `recipientDelivery` chooses it. */

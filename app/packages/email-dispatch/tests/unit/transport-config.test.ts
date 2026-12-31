@@ -1,7 +1,15 @@
-import { ConfigProvider, Deferred, Effect, Fiber, Option } from 'effect';
+import { ConfigProvider, Deferred, Effect, Fiber, Layer, Context, Option, Redacted } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { emailEnvironment, emailTransport } from '../../src/transport.node.ts';
 import { recipientDelivery } from '../../src/transport-runtime.ts';
+
+import { Digest } from 'effect/crypto';
+import { EmailDeliveryService, EmailDeliveryUnavailable } from '@app/email-delivery/server';
+import { akrosSmtpLayer, approvedAkrosSmtp } from '../../src/akros-smtp.node.ts';
+import { storefrontTransport } from '../../src/dispatcher/dispatch.ts';
+
+const approved = '2027-01-03T23:00:00.000Z';
+const processStart = 1_799_017_200_000;
 
 const configured = ConfigProvider.fromUnknown(
   {
@@ -86,6 +94,7 @@ it.effect('EMAIL_PROVIDER=cloudflare-api selects the Cloudflare Email Service AP
             CLOUDFLARE_EMAIL_ACCOUNT_ID: '384e8a94acf428ce447e7e73122d91d1',
             CLOUDFLARE_EMAIL_API_TOKEN: 'cfut_test_fixture_token',
             EMAIL_PROVIDER: 'cloudflare-api',
+            SMTP_PORT: 'ignored',
           },
           { preserveEmptyStrings: true },
         ),
@@ -134,3 +143,50 @@ it.effect('the native transport has a test sink only when EMAIL_TEST_SMTP_HOST a
     }
   }),
 );
+
+it.effect('bez platného souhlasu se ani nenačte heslo AKROS', () =>
+  Effect.gen(function* noApproval() {
+    const source = ConfigProvider.fromUnknown({ AKROS_SMTP_APPROVED_AT: '2027-01-03T22:59:59.999Z' });
+    const reads: string[] = [];
+    const provider = ConfigProvider.make((path) => {
+      reads.push(path.join('.'));
+      return source.load(path);
+    });
+    expect(yield* akrosSmtpLayer(provider, processStart)).toBeUndefined();
+    expect(reads).not.toContain('AKROS_SMTP_PASSWORD');
+    for (const approval of ['', '2027-01-04', '2027-01-03T23:00:00.001Z', '2027-02-31T23:00:00.000Z']) {
+      expect(approvedAkrosSmtp(approval, processStart)).toBe(false);
+    }
+    expect(approvedAkrosSmtp(approved, processStart - 1)).toBe(false);
+    expect(approvedAkrosSmtp(approved, processStart)).toBe(true);
+  }),
+);
+
+it.layer(Digest.layerWebCrypto)((suite) => {
+  suite.effect('SMTP AKROS vyžaduje samostatné heslo a zachovává oddělené směrování testů a jiných firem', () =>
+    Effect.gen(function* akrosRoute() {
+      const source = ConfigProvider.fromUnknown({
+        AKROS_SMTP_APPROVED_AT: approved,
+      });
+      const akrosSmtp = yield* akrosSmtpLayer(source, processStart);
+      const base = yield* emailTransport.pipe(Effect.provideService(ConfigProvider.ConfigProvider, configured));
+      const transport = { ...base, akrosSmtp };
+      const company = { legalEntityId: 'akros', tenantId: 'a' };
+      const order = { ...company, source: 'akros-order' } as const;
+      for (const other of [undefined, { ...company, tenantId: 'b' }, { ...company, legalEntityId: 'shop' }]) {
+        expect(storefrontTransport(transport, other, order)).toBe(transport);
+      }
+      expect(storefrontTransport(transport, company, { ...company, source: 'person-invitation' })).toBe(transport);
+      const selected = storefrontTransport(transport, company, order);
+      expect(Option.isNone(recipientDelivery(selected, 'a@firma.cz', 'test@example.com'))).toBe(true);
+      const layer = Option.getOrThrow(recipientDelivery(selected, 'a@firma.cz', 'b@firma.cz'));
+      expect(selected.providerLayer).toBe(akrosSmtp);
+      const service = Context.get(yield* Layer.build(layer), EmailDeliveryService);
+      const failure = yield* service
+        .send({ subject: 'Test', text: Redacted.make('Test'), to: 'b@firma.cz' })
+        .pipe(Effect.flip);
+      expect(failure).toBeInstanceOf(EmailDeliveryUnavailable);
+      expect(failure).toMatchObject({ reason: 'configuration' });
+    }),
+  );
+});

@@ -358,6 +358,24 @@ const dispatchClaimedEmail = Effect.fn('EmailDispatch.dispatchClaimedEmail')(fun
   return { processed: 1, skipped: outcome.status === 'SKIPPED' ? 1 : 0 };
 });
 
+/** Only customer messages for the storefront resolved from the database, never staff mail or another shop. */
+export const storefrontTransport = (
+  transport: EmailTransportRuntime,
+  akros: DeliveryScope | undefined,
+  email: DeliveryScope & { readonly source: EmailDeliverySource },
+): EmailTransportRuntime => {
+  const { akrosSmtp } = transport;
+  if (
+    akrosSmtp === undefined ||
+    akros?.tenantId !== email.tenantId ||
+    akros.legalEntityId !== email.legalEntityId ||
+    (email.source !== 'akros-order' && email.source !== 'storefront-withdrawal' && email.source !== 'b2b-request')
+  ) {
+    return transport;
+  }
+  return { ...transport, kind: 'smtp', providerLayer: akrosSmtp };
+};
+
 const dispatchScope = Effect.fn('EmailDispatch.dispatchScope')(function* processScope(
   work: ScopeWork,
   enabledSince: string,
@@ -369,9 +387,13 @@ const dispatchScope = Effect.fn('EmailDispatch.dispatchScope')(function* process
     work.scope,
     recoverInterrupted.pipe(Effect.andThen(planScope(work, enabledSince, storefronts, transport, environment))),
   );
-  const counts = yield* Effect.forEach(planned.emails, (email) => dispatchClaimedEmail(work.scope, email, transport), {
-    concurrency: 1,
-  });
+  const counts = yield* Effect.forEach(
+    planned.emails,
+    (email) => dispatchClaimedEmail(work.scope, email, storefrontTransport(transport, storefronts.akros, email)),
+    {
+      concurrency: 1,
+    },
+  );
   return sumCounts([{ processed: planned.skipped + planned.held, skipped: planned.skipped }, ...counts]);
 });
 

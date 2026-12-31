@@ -1,10 +1,12 @@
+import { performance } from 'node:perf_hooks';
 import { isCloudflareEmailApiConfigured, makeCloudflareEmailDelivery } from '@app/email-delivery/cloudflare';
 import { EmailDeliveryService } from '@app/email-delivery/server';
 import { Config, ConfigProvider, Context, Effect, Layer, Option } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 
+import { akrosSmtpLayer } from './akros-smtp.node.ts';
 import { testCaptureConfiguration } from './dispatcher/recipients.ts';
-import { SmtpEmailDeliveryLive, smtpConfiguration } from './smtp.ts';
+import { SmtpEmailDeliveryLive, smtpConfiguration, smtpTimeout } from './smtp.ts';
 import { configuredProvider, emailSettings } from './transport-runtime.ts';
 import type { EmailEnvironment, EmailTransportRuntime } from './transport-runtime.ts';
 
@@ -32,15 +34,14 @@ export const emailTransport = Effect.gen(function* nodeEmailTransport(): Effect.
   Config.ConfigError
 > {
   const configuration = yield* deployment;
-  const [smtp, cloudflareApi, provider, testCapture] = yield* Effect.all(
+  const [provider, testCapture] = yield* Effect.all(
     [
-      smtpConfiguration.parse(configuration),
-      cloudflareEmailApiConfiguration.parse(configuration),
       configuredProvider.parse(configuration),
       testCaptureConfiguration.pipe(Effect.provideContext(Context.make(ConfigProvider.ConfigProvider, configuration))),
     ],
     { concurrency: 1 },
   );
+  const timeoutMs = yield* smtpTimeout.parse(configuration);
   const testSinkLayer = testCapture.pipe(
     Option.map(
       (sink) => (from: string) =>
@@ -49,13 +50,15 @@ export const emailTransport = Effect.gen(function* nodeEmailTransport(): Effect.
           host: sink.host,
           port: sink.port,
           secure: false,
-          timeoutMs: smtp.timeoutMs ?? 10_000,
+          timeoutMs,
         }),
     ),
   );
   if (provider === 'cloudflare-api') {
+    const cloudflareApi = yield* cloudflareEmailApiConfiguration.parse(configuration);
     const configured = isCloudflareEmailApiConfigured(cloudflareApi);
     return {
+      akrosSmtp: configured ? yield* akrosSmtpLayer(configuration, performance.timeOrigin) : undefined,
       kind: 'cloudflare-api',
       provider: configured
         ? { configured: true, label: 'Cloudflare Email Service API' }
@@ -71,6 +74,7 @@ export const emailTransport = Effect.gen(function* nodeEmailTransport(): Effect.
       testSinkLayer,
     };
   }
+  const smtp = yield* smtpConfiguration.parse(configuration);
   const configured = provider !== 'none' && smtp.host.trim() !== '';
   return {
     kind: 'smtp',
