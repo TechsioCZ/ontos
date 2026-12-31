@@ -10,6 +10,8 @@ import {
 } from '@app/shared-contracts/symmy';
 import type { SymmyItemOutcome, SymmyPartRefusal, SymmyRouteKey } from '@app/shared-contracts/symmy';
 import {
+  encodeSymmyCallerIntent,
+  SYMMY_PUBLIC_ROWS_CONTRACT,
   symmyAdmissionUnitKey,
   symmyAdmissionUnits,
   symmyCustomerPlanItems,
@@ -38,7 +40,10 @@ import type {
 } from '@app/symmy-integration/symmy-internal-contracts';
 import { symmyStockScopeKey } from '@app/symmy-integration/symmy-stock-batch';
 import type { SymmyJobCursor } from '@app/symmy-integration/api/symmy-job-status';
-import type { SymmyRouteContextResponseSchema } from '@app/symmy-integration/api/symmy-route-context';
+import type {
+  SymmyRouteContextRequestSchema,
+  SymmyRouteContextResponseSchema,
+} from '@app/symmy-integration/api/symmy-route-context';
 import { useEffectContext } from '@modern-js/bff-effect/context';
 import { HttpApiBuilder, HttpEffect } from '@modern-js/bff-effect/effect-edge';
 import { Array as EffectArray, Context, Effect, Match, Option, Predicate, Redacted, Result, Schema } from 'effect';
@@ -296,6 +301,7 @@ export interface SymmyIngressAdmission {
   }) => Effect.Effect<SymmyOwnerAssertion, SymmyIngressProblem>;
   readonly acquireRouteAssertion?: (input: {
     readonly code?: string;
+    readonly replayRequest?: typeof SymmyRouteContextRequestSchema.Encoded.replayRequest;
     readonly routeKey: Exclude<SymmyRouteKey, 'job'> | keyof typeof SYMMY_FIXTURE_ROUTES;
   }) => Effect.Effect<
     SymmyOwnerAssertion & { readonly route: typeof SymmyRouteContextResponseSchema.Type },
@@ -961,6 +967,60 @@ const submitUnits = Effect.fn('SymmyIngress.submitUnits')(function* submitUnits(
   return Option.getOrElse(cut, (): EffectArray.NonEmptyReadonlyArray<FixtureSubmit> => [request]);
 });
 
+type AcceptedUnits = ReadonlyMap<number, typeof SymmyFixtureJobIdSchema.Type>;
+const noAcceptedUnits: AcceptedUnits = new Map();
+/**
+ * The jobs a repeated request already has, by unit. The owner answers all of them in one read, so only the units still
+ * missing go through an admission: each of those waits for the write lock of the company, also when it only replays.
+ * A route that no longer reads for this caller names none, and every unit is then answered by its own admission.
+ *
+ * Memberships are not asked for: each takes its place in its customer's lineage in request order.
+ */
+const acceptedUnits = Effect.fn('SymmyIngress.acceptedUnits')(function* acceptedUnits(
+  admission: SymmyIngressAdmission,
+  units: EffectArray.NonEmptyReadonlyArray<FixtureSubmit>,
+) {
+  const [first] = units;
+  if (
+    admission.acquireRouteAssertion === undefined ||
+    'code' in first ||
+    !('requestPart' in first) ||
+    first.requestPart === undefined
+  ) {
+    return noAcceptedUnits;
+  }
+  const { bodyDigest, requestKey } = first.requestPart;
+  const intentDigests = yield* Effect.forEach(
+    units,
+    Effect.fnUntraced(function* intentDigestOf(unit) {
+      const payload = Option.getOrElse(yield* encodeRows(unit), () => '');
+      return symmyDigestOf(
+        yield* encodeSymmyCallerIntent({ contract: SYMMY_PUBLIC_ROWS_CONTRACT, payload, routeKey: unit.route }),
+      );
+    }),
+    { concurrency: 1 },
+  ).pipe(Effect.catchTag('SchemaError', () => Effect.fail(symmyInvalidProblem)));
+  const context = yield* admission
+    .acquireRouteAssertion({ replayRequest: { bodyDigest, intentDigests, requestKey }, routeKey: first.route })
+    .pipe(
+      Effect.map(Option.some),
+      Effect.catchIf(
+        ({ status }) => status === 403,
+        () => Effect.succeedNone,
+      ),
+    );
+  if (Option.isNone(context)) {
+    return noAcceptedUnits;
+  }
+  if (context.value.compositionRevision !== admission.compositionRevision) {
+    return yield* Effect.fail(symmyUnavailableProblem);
+  }
+  const accepted: AcceptedUnits = new Map(
+    (context.value.route.acceptedParts ?? []).map(({ index, jobId }) => [index, jobId]),
+  );
+  return accepted;
+});
+
 /** How one admission of a synchronous request is named. Only a unit of a larger request names its part. */
 interface AppliedPart {
   readonly idempotencyKey: ClientIdempotencyKey;
@@ -1136,8 +1196,9 @@ const handleStockApply = handle(SymmyStockBatchResponseSchema, (ingress, input: 
   ),
 );
 /**
- * Admits every unit of a durable request. When some units were admitted and others refused for good, the owner records
- * each refusal under its unit's own key, so the request has every part and its status answers the refused rows too.
+ * Admits every unit of a durable request that has no job yet. When some units were admitted and others refused for
+ * good, the owner records each refusal under its unit's own key, so the request has every part and its status answers
+ * the refused rows too.
  *
  * The first unit is the caller's handle, admitted or recorded as refused: once it is saved, the answer is that handle.
  * A later refusal the owner will not record either, because its route was retired meanwhile, leaves its part missing,
@@ -1157,10 +1218,16 @@ const handleSubmit = handle(
       ingress.dispatch
         .submit({ admission: input.admission, request })
         .pipe(Effect.catchTag('SchemaError', () => Effect.fail(symmyInvalidProblem)));
+    const units = yield* submitUnits(input.request, body);
+    const accepted = yield* acceptedUnits(input.admission, units);
+    const admit = (request: FixtureSubmit) => {
+      const jobId = 'requestPart' in request ? accepted.get(request.requestPart?.index ?? -1) : undefined;
+      return jobId === undefined ? submit(request) : Effect.succeed(jobId);
+    };
     const settled = yield* settleUnits(
-      yield* submitUnits(input.request, body),
+      units,
       (request) =>
-        submit(request).pipe(
+        admit(request).pipe(
           // A products job: its products are copied the moment their owners commit the job's effects, polled or
           // not. Each unit is watched as the job it is, with the products it carries.
           Effect.tap((jobId) =>

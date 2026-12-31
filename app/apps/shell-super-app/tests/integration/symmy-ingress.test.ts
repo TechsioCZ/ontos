@@ -71,7 +71,9 @@ import {
   SymmyIngressSchemaErrorLive,
 } from '../../api/symmy/transport.ts';
 import type { SymmyIngressAdmission, SymmyIngressRequest } from '../../api/symmy/transport.ts';
+import { symmyDigestOf } from '../../api/symmy/unit-rows.ts';
 import { ShellAuthenticationApi } from '../../shared/api.ts';
+import { SymmyProductRowsSchema } from '@app/symmy-integration/symmy-internal-contracts';
 import { encodeSymmySourceSelector } from '@app/symmy-integration/symmy-source-selector';
 import { SymmyPriceListsResponseSchema } from '../../api/symmy/price-lists-public-contract.ts';
 import {
@@ -1790,6 +1792,74 @@ const internalRoute = {
   sourceRouteRevision: 'internal-route-v1',
   tenantId: '60000000-0000-4000-8000-000000000001',
 };
+
+const encodeIntentProducts = Schema.encodeSync(Schema.fromJsonString(SymmyProductRowsSchema));
+it.effect('sends no admission for the units of a repeated request that have a job, whatever their number', () =>
+  Effect.gen(function* repeatsMissingUnits() {
+    const asked: (typeof SymmyRouteContextRequestSchema.Encoded)[] = [];
+    let accepted: readonly number[] = [];
+    let denied = false;
+    const { dispatched, post } = yield* unitServer(undefined, (input) =>
+      Effect.suspend(() => {
+        // The copy of the products to the shop proves its routes the same way, beside the request.
+        if (input.replayRequest !== undefined) {
+          asked.push(input);
+        }
+        return denied
+          ? Effect.fail(privacyRefusedProblem)
+          : Schema.decodeUnknownEffect(SymmyRouteContextResponseSchema)({
+              ...internalRoute,
+              acceptedParts: accepted.map((index) => ({ index, jobId: unitJobId(index) })),
+            }).pipe(
+              Effect.orDie,
+              Effect.map((route) => ({
+                apiBaseUrl: host,
+                assertion: Redacted.make('scoped-assertion'),
+                compositionRevision: revision,
+                route,
+              })),
+            );
+      }),
+    );
+    const send = Effect.fnUntraced(function* send() {
+      dispatched.length = 0;
+      asked.length = 0;
+      const response = yield* post(SYMMY_ROUTES.productsBatch.path, manyProducts(500));
+      expect(response.status).toBe(202);
+      expect(yield* Effect.promise(() => response.json())).toMatchObject({ jobId: unitJobId(0) });
+      expect(asked).toHaveLength(1);
+      return dispatched.map(unitIndexOf).toSorted((left, right) => left - right);
+    });
+
+    expect(yield* send()).toEqual([0, 1, 2, 3]);
+    // Each unit is asked for by the digest its own admission saves: the route, the contract and exactly its rows.
+    const intents = dispatched
+      .toSorted((left, right) => unitIndexOf(left) - unitIndexOf(right))
+      .map((unit) =>
+        symmyDigestOf(
+          JSON.stringify([
+            'productsBatch',
+            null,
+            'INTERNAL_C14',
+            'products' in unit ? encodeIntentProducts(unit.products) : '',
+          ]),
+        ),
+      );
+    expect(asked[0]?.replayRequest).toEqual({
+      bodyDigest: bodyDigests(dispatched)[0],
+      intentDigests: intents,
+      requestKey: idempotencyKey,
+    });
+
+    accepted = [0, 2];
+    expect(yield* send()).toEqual([1, 3]);
+    accepted = [0, 1, 2, 3];
+    expect(yield* send()).toEqual([]);
+    // A route that no longer reads for the caller answers nothing here: every unit asks its own admission.
+    denied = true;
+    expect(yield* send()).toEqual([0, 1, 2, 3]);
+  }),
+);
 
 const nativePriceGroupRef = {
   moduleId: 'pricing.price-group-catalog',

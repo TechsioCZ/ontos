@@ -17,6 +17,7 @@ import { AdmitSymmyJobPayloadSchema } from '../../shared/domain/symmy-job-admiss
 import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
 import { symmyImportJobs, symmyIntegrationRelations, symmyJobEffects, symmyJobRoutes } from '../../src/db/schema.ts';
 import { symmyJobExecutionStore } from '../../src/persistence/symmy-job-execution-store.ts';
+import { SymmyRouteContextRequestSchema } from '../../shared/apis/symmy-route-context.ts';
 import { symmyJobStoreFactory } from '../../src/persistence/symmy-job-store.ts';
 
 const openDatabase = (connectionString: string) =>
@@ -309,6 +310,43 @@ it.layer(NodeServices.layer)((suite) => {
           refusal: 'privacy_use_refused',
         });
       }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+  );
+
+  suite.effect('names the admitted parts of a repeated request in one read, and never a refused or another one', () =>
+    Effect.gen(function* namesAdmittedParts() {
+      const { admit, refuse, rows, run } = yield* makeFixture();
+      const first = yield* admit('accepted', 0, 3);
+      yield* refuse('accepted', 1, 3);
+      const last = yield* admit('accepted', 2, 3);
+      yield* admit('another', 0, 3);
+      const intentDigests = (yield* rows)
+        .filter(({ jobId, refusal }) => jobId === first.jobId || jobId === last.jobId || refusal !== null)
+        .toSorted((left, right) => (left.requestPart ?? 0) - (right.requestPart ?? 0))
+        .map(({ intentDigest }) => intentDigest);
+      const ask = Effect.fnUntraced(function* ask(
+        changed: Partial<typeof SymmyRouteContextRequestSchema.Encoded.replayRequest> = {},
+      ) {
+        const input = yield* Schema.decodeUnknownEffect(SymmyRouteContextRequestSchema)({
+          replayRequest: { bodyDigest: 'b'.repeat(64), intentDigests, requestKey: 'accepted', ...changed },
+          routeKey: 'customersBatch',
+        });
+        const context = yield* run((store) => store.routeContext({ ...input, routeKey: 'customersBatch' }));
+        return context.acceptedParts;
+      });
+
+      expect(yield* ask()).toEqual([
+        { index: 0, jobId: first.jobId },
+        { index: 2, jobId: last.jobId },
+      ]);
+      // Another body, another cut and another key are other requests; another intent of one part is that part alone.
+      expect(yield* ask({ bodyDigest: 'c'.repeat(64) })).toEqual([]);
+      expect(yield* ask({ intentDigests: intentDigests.slice(0, 2) })).toEqual([]);
+      expect(yield* ask({ requestKey: 'unknown' })).toEqual([]);
+      expect(yield* ask({ intentDigests: [...intentDigests.slice(0, 2), 'd'.repeat(64)] })).toEqual([
+        { index: 0, jobId: first.jobId },
+      ]);
+      expect(yield* rows).toHaveLength(4);
+    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
   );
 
   suite.effect('records one refusal when a part is refused twice at once', () =>
