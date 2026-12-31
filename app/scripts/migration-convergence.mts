@@ -5,7 +5,7 @@ import type { EffectPgDatabase } from 'drizzle-orm/effect-postgres';
 import { readMigrationFiles } from 'drizzle-orm/migrator';
 import type { MigrationMeta } from 'drizzle-orm/migrator';
 import { migrate } from 'drizzle-orm/pg-core/effect/session';
-import { Cause, Config, Duration, Effect, FileSystem, Layer, Option, Predicate, Schema } from 'effect';
+import { Cause, Config, Duration, Effect, FileSystem, Layer, Option, Predicate, Result, Schema } from 'effect';
 import { Digest } from 'effect/crypto';
 
 import {
@@ -129,16 +129,7 @@ const knownConstraintLabel = (
     ? `; constraint ${constraint}`
     : '';
 
-/** Identify the owner and known migration without exposing SQL, parameters, credentials or database row data. */
-export const describeMigrationFailure = (
-  history: MigrationHistory,
-  migrations: readonly MigrationMeta[],
-  error: typeof NativeMigrationFailureSchema.Type | MigrationEquivalenceError,
-): MigrationEquivalenceError => {
-  if (Schema.is(MigrationEquivalenceError)(error)) {
-    return error;
-  }
-  const initial = Option.getOrUndefined(Schema.decodeUnknownOption(NativeMigrationFailureSchema)(error));
+const nativeDetails = (initial: typeof NativeMigrationFailureSchema.Type | undefined) => {
   let current = initial?.cause ?? initial?.reason;
   let code = Option.getOrUndefined(Schema.decodeUnknownOption(SqlStateSchema)(initial?.code));
   let query = initial?.query;
@@ -148,7 +139,7 @@ export const describeMigrationFailure = (
       current = Option.getOrUndefined(Cause.findErrorOption(current));
     } else {
       if (Schema.is(MigrationEquivalenceError)(current)) {
-        return current;
+        return { code, constraint, equivalence: current, query };
       }
       const failure = Option.getOrUndefined(Schema.decodeUnknownOption(NativeMigrationFailureSchema)(current));
       if (failure === undefined) {
@@ -159,6 +150,24 @@ export const describeMigrationFailure = (
       constraint ??= failure.constraint;
       current = failure.cause ?? failure.reason;
     }
+  }
+  return { code, constraint, equivalence: null, query };
+};
+
+/** Identify the owner and known migration without exposing SQL, parameters, credentials or database row data. */
+export const describeMigrationFailure = (
+  history: MigrationHistory,
+  migrations: readonly MigrationMeta[],
+  error: typeof NativeMigrationFailureSchema.Type | MigrationEquivalenceError,
+): MigrationEquivalenceError => {
+  if (Schema.is(MigrationEquivalenceError)(error)) {
+    return error;
+  }
+  const { code, constraint, equivalence, query } = nativeDetails(
+    Option.getOrUndefined(Schema.decodeUnknownOption(NativeMigrationFailureSchema)(error)),
+  );
+  if (equivalence !== null) {
+    return equivalence;
   }
   const migration = knownMigrationName(migrations, query);
   const status = code === undefined ? '' : ` (SQLSTATE ${code})`;
@@ -219,6 +228,132 @@ const singleCommandChunks = (migration: MigrationMeta): MigrationMeta => ({
   sql: migration.sql.flatMap(topLevelCommands),
 });
 
+class MigrationLockWait extends Schema.TaggedError<MigrationLockWait>()('MigrationLockWait', {
+  migration: Schema.String,
+  owner: Schema.String,
+}) {
+  override get message() {
+    return `${this.owner}/${this.migration}: migration lock budget exhausted (SQLSTATE 55P03); transaction rolled back, release stopped`;
+  }
+}
+
+const pauses = [5, 10, 20, 40, 60];
+
+// Observe from outside the transaction: the waiting backend cannot inspect its own blockers.
+const migrationTransaction = <A, E, R>(client: PgClient.PgClient, owner: string, body: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* retryLockWait() {
+    for (let attempt = 0; ; attempt += 1) {
+      const result = yield* Effect.scoped(
+        Effect.gen(function* attemptMigration() {
+          let backend = 0;
+          const observe = Effect.gen(function* inspectBlockers() {
+            yield* Effect.sleep('1 second');
+            if (backend === 0) {
+              return;
+            }
+            const blockers = yield* client<{
+              age: string;
+              app: string;
+              pid: number;
+            }>`select pid, application_name as app,
+            (clock_timestamp()-coalesce(xact_start,backend_start))::text as age from pg_stat_activity
+            where pid = any(pg_blocking_pids(${backend}::integer))`;
+            for (const blocker of blockers) {
+              yield* Effect.logWarning(
+                `${owner} waiting: blocker pid=${blocker.pid} application=${yield* Schema.encodeEffect(Schema.fromJsonString(Schema.String))(blocker.app)} age=${blocker.age}`,
+              );
+            }
+          });
+          yield* observe.pipe(Effect.ignore, Effect.forever, Effect.forkScoped);
+          // Only a body failure can carry this tag. withTransaction returns it after ROLLBACK;
+          // failed rollback dies and BEGIN/COMMIT failures never pass through the body mapper.
+          return yield* client
+            .withTransaction(
+              Effect.gen(function* lockedBody() {
+                yield* client`set local lock_timeout = '5s'`;
+                const [session] = yield* client<{ pid: number }>`select pg_backend_pid() as pid`;
+                backend = session?.pid ?? 0;
+                yield* client`select pg_advisory_xact_lock(hashtext('ontos.exact-migration-equivalence'), 1)`;
+                return yield* body;
+              }).pipe(
+                Effect.mapError((error) => {
+                  if (Schema.is(MigrationLockWait)(error)) {
+                    return error;
+                  }
+                  const detail = nativeDetails(
+                    Option.getOrUndefined(Schema.decodeUnknownOption(NativeMigrationFailureSchema)(error)),
+                  );
+                  return detail.code === '55P03'
+                    ? new MigrationLockWait({ migration: 'journal or preparation', owner })
+                    : error;
+                }),
+              ),
+            )
+            .pipe(Effect.result);
+        }),
+      );
+      if (Result.isSuccess(result)) {
+        return result.success;
+      }
+      const { failure } = result;
+      const pause = pauses[attempt];
+      if (!Schema.is(MigrationLockWait)(failure) || pause === undefined) {
+        return yield* Effect.fail(failure);
+      }
+      yield* Effect.logWarning(
+        `${owner}/${failure.migration}: lock timeout (55P03), rolled back; rechecking journal in ${pause}s`,
+      );
+      yield* Effect.sleep(Duration.seconds(pause));
+    }
+  });
+
+const applyNative = (
+  database: EffectPgDatabase,
+  folder: string,
+  table: string,
+  migrations: readonly MigrationMeta[],
+) => {
+  const commands = migrations.map(singleCommandChunks);
+  return migrate(commands, database._.session, {
+    migrationsFolder: folder,
+    migrationsSchema: 'drizzle',
+    migrationsTable: table,
+  }).pipe(
+    Effect.mapError((problem) => {
+      const { code, query } = nativeDetails(
+        Option.getOrUndefined(Schema.decodeUnknownOption(NativeMigrationFailureSchema)(problem)),
+      );
+      return code === '55P03'
+        ? new MigrationLockWait({ migration: knownMigrationName(commands, query) ?? 'journal', owner: table })
+        : problem;
+    }),
+  );
+};
+
+export const migrateOwnerFolder = Effect.fn('MigrationConvergence.ownerFolder')(function* ownerFolder(
+  folder: string,
+  table: string,
+) {
+  const client = yield* PgClient.PgClient;
+  const database = yield* makeWithDefaults();
+  const migrations = yield* Effect.try({
+    catch: () => new Error(`${table}: unreadable migration folder`),
+    try: () => readMigrationFiles({ migrationsFolder: folder }),
+  });
+  return yield* migrationTransaction(client, table, applyNative(database, folder, table, migrations)).pipe(
+    Effect.mapError((error) => {
+      if (Schema.is(MigrationLockWait)(error)) {
+        return error;
+      }
+      const { code, query } = nativeDetails(
+        Option.getOrUndefined(Schema.decodeUnknownOption(NativeMigrationFailureSchema)(error)),
+      );
+      return new Error(
+        `${table}/${knownMigrationName(migrations.map(singleCommandChunks), query) ?? 'journal'}: migration failed (SQLSTATE ${code ?? 'unknown'}); not retrying`,
+      );
+    }),
+  );
+});
 const MigrationTransactionPhaseSchema = Schema.Literals(['lock', 'plan', 'apply', 'commit']);
 export type MigrationTransactionPhase = typeof MigrationTransactionPhaseSchema.Type;
 
@@ -236,76 +371,72 @@ export const convergeMigrationHistories = Effect.fn('MigrationConvergence.run')(
       reason: 'Owner migration histories are missing or repeated',
     });
   }
-  return yield* client
-    .withTransaction(
-      Effect.gen(function* convergenceTransaction() {
-        // Also serializes fresh journals, where LOCK TABLE cannot yet be used.
-        if (mark !== undefined) {
-          yield* mark('lock');
-        }
-        yield* database.execute(
-          sql`select pg_advisory_xact_lock(hashtext('ontos.exact-migration-equivalence'), 1)`,
-          'objects',
+  return yield* migrationTransaction(
+    client,
+    first.manifest.history,
+    Effect.gen(function* convergenceTransaction() {
+      // Also serializes fresh journals, where LOCK TABLE cannot yet be used.
+      if (mark !== undefined) {
+        yield* mark('lock');
+      }
+      if (mark !== undefined) {
+        yield* mark('plan');
+      }
+      yield* preparation;
+      const plans = yield* Effect.forEach(
+        sources,
+        (source) => readPlan(database, source).pipe(Effect.map((plan) => ({ manifest: source.manifest, plan }))),
+        { concurrency: 1 },
+      );
+      if (mark !== undefined) {
+        yield* mark('apply');
+      }
+      for (const { manifest, plan } of plans) {
+        yield* applyNative(database, manifest.folder, journal(plan.history), plan.migrations).pipe(
+          Effect.mapError((error) =>
+            Schema.is(MigrationLockWait)(error)
+              ? error
+              : describeMigrationFailure(
+                  plan.history,
+                  plan.migrations,
+                  Option.getOrElse(Schema.decodeUnknownOption(NativeMigrationFailureSchema)(error), () => ({})),
+                ),
+          ),
         );
-        if (mark !== undefined) {
-          yield* mark('plan');
-        }
-        yield* preparation;
-        const plans = yield* Effect.forEach(
-          sources,
-          (source) => readPlan(database, source).pipe(Effect.map((plan) => ({ manifest: source.manifest, plan }))),
-          { concurrency: 1 },
-        );
-        if (mark !== undefined) {
-          yield* mark('apply');
-        }
-        for (const { manifest, plan } of plans) {
-          yield* migrate(plan.migrations.map(singleCommandChunks), database._.session, {
-            migrationsFolder: manifest.folder,
-            migrationsSchema: 'drizzle',
-            migrationsTable: journal(plan.history),
-          }).pipe(
-            Effect.mapError((error) =>
-              describeMigrationFailure(
-                plan.history,
-                plan.migrations,
-                Option.getOrElse(Schema.decodeUnknownOption(NativeMigrationFailureSchema)(error), () => ({})),
-              ),
-            ),
-          );
-        }
-        if (mark !== undefined) {
-          yield* mark('commit');
-        }
-      }),
-    )
-    .pipe(
-      Effect.mapError((error) =>
-        Predicate.isTagged(error, 'MigrationEquivalenceError')
-          ? error
-          : describeMigrationFailure(
-              first.manifest.history,
-              [],
-              Option.getOrElse(Schema.decodeUnknownOption(NativeMigrationFailureSchema)(error), () => ({})),
-            ),
-      ),
-    );
+      }
+      if (mark !== undefined) {
+        yield* mark('commit');
+      }
+    }),
+  ).pipe(
+    Effect.mapError((error) => {
+      if (Schema.is(MigrationLockWait)(error)) {
+        return new MigrationEquivalenceError({ history: first.manifest.history, reason: error.message });
+      }
+      if (Predicate.isTagged(error, 'MigrationEquivalenceError')) {
+        return error;
+      }
+      return describeMigrationFailure(
+        first.manifest.history,
+        [],
+        Option.getOrElse(Schema.decodeUnknownOption(NativeMigrationFailureSchema)(error), () => ({})),
+      );
+    }),
+  );
 });
 
 /**
  * No dotenv files or owner runtime credentials are loaded.
- * Preserve server/role statement and lock budgets; the deployment runner owns the overall deadline.
+ * Preserve server/role statement budgets; the deployment runner owns the overall deadline.
  */
-export const migrationDatabaseLayer = (history: MigrationHistory) =>
+export const migrationDatabaseLayer = (history: MigrationHistory, urlKey = 'DATABASE_ADMIN_URL') =>
   Layer.effect(
     PgClient.PgClient,
     Effect.gen(function* migrationDatabase() {
-      const url = yield* Config.schema(
-        Schema.Redacted(Schema.Trim.pipe(Schema.check(Schema.isMinLength(1)))),
-        'DATABASE_ADMIN_URL',
-      );
-      return yield* PgClient.makeClient({
+      const url = yield* Config.schema(Schema.Redacted(Schema.Trim.pipe(Schema.check(Schema.isMinLength(1)))), urlKey);
+      return yield* PgClient.make({
         connectTimeout: Duration.seconds(30),
+        maxConnections: 2,
         url,
       }).pipe(
         Effect.mapError(

@@ -6,12 +6,17 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { NodeCrypto, NodeRuntime, NodeServices } from '@effect/platform-node';
-import { Cause, Config, Console, Duration, Effect, Layer, Option } from 'effect';
+import { Cause, Config, Console, Duration, Effect, FileSystem, Layer, Option } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 
-import { OwnerMigrationPlanner, OwnerMigrationPlannerLive } from './application-migration-pending.mts';
+import {
+  checkOwnerMigrationFolder,
+  ownerMigrationSourceOf,
+  OwnerMigrationPlanner,
+  OwnerMigrationPlannerLive,
+} from './application-migration-pending.mts';
 import { runOwnerMigrationConvergence } from './migration-convergence-cli.mts';
-import { migrationDatabaseLayer } from './migration-convergence.mts';
+import { migrateOwnerFolder, migrationDatabaseLayer } from './migration-convergence.mts';
 import { bootstrapApplicationRoles } from './postgres/bootstrap-runtime-role.mts';
 import { bootstrapSpiceDatabase } from './postgres/bootstrap-spicedb-database.mts';
 import { releaseStaffSearch } from './release-staff-search.mts';
@@ -135,9 +140,7 @@ const migrateConvergentOwner = (owner) =>
   );
 
 /**
- * One owner's native migration. `drizzle-kit migrate` is left out only when its journal provably holds every local
- * migration by name and SQL hash (Drizzle's own name rule) AND drizzle-kit's own folder checks pass in process
- * (`application-migration-pending.mts`); any doubt starts it exactly as before. Either way the owner gets one line.
+ * Keep the owner's Drizzle folder checks, but run DDL in process: an exit code cannot prove rollback.
  * @param {string} relativeDirectory - Application-relative package directory.
  * @param {string} config - Drizzle configuration filename.
  */
@@ -148,12 +151,27 @@ const migrate = (relativeDirectory, config) =>
     if (decision.nothingToApply) {
       return yield* Console.log(`[migrator] ${owner}: ${decision.reason}; drizzle-kit not started`);
     }
-    yield* Console.log(`[migrator] ${owner}: ${decision.reason}; running drizzle-kit migrate`);
+    const fs = yield* FileSystem.FileSystem;
     const workingDirectory = path.join(appDirectory, relativeDirectory);
-    yield* run(
-      path.join(workingDirectory, 'node_modules', '.bin', 'drizzle-kit'),
-      ['migrate', '--config', config],
-      workingDirectory,
+    const portal = config === 'drizzle.portal-auth.config.ts';
+    const source = portal
+      ? Option.some({ folder: 'drizzle-portal-auth', journalName: '__drizzle_migrations_commerce_portal_auth' })
+      : ownerMigrationSourceOf(yield* fs.readFileString(path.join(workingDirectory, config)));
+    if (Option.isNone(source)) {
+      return yield* Effect.fail(new MigratorError(`${owner}: unknown migration configuration`));
+    }
+    const folder = path.join(workingDirectory, source.value.folder);
+    const refusal = yield* checkOwnerMigrationFolder(fs, workingDirectory, folder);
+    if (Option.isSome(refusal)) {
+      return yield* Effect.fail(new MigratorError(`${owner}: ${refusal.value}`));
+    }
+    yield* Console.log(`[migrator] ${owner}: ${decision.reason}; running native Drizzle`);
+    yield* Layer.effectDiscard(migrateOwnerFolder(folder, source.value.journalName)).pipe(
+      Layer.provide(
+        migrationDatabaseLayer('core', portal ? 'COMMERCE_PORTAL_AUTH_DATABASE_ADMIN_URL' : 'DATABASE_ADMIN_URL'),
+      ),
+      Layer.build,
+      Effect.scoped,
     );
     const applied = decision.pending.length > 0 ? `applied ${String(decision.pending.length)}` : 'migrate finished';
     return yield* Console.log(`[migrator] ${owner}: ${applied}`);
