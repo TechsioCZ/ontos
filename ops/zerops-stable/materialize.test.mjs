@@ -71,7 +71,7 @@ test('keeps every other canonical value, including in-project service and secret
   for (const [setup, source] of Object.entries(SOURCES)) {
     const replaced = new Set([...Object.keys(STABLE_VARIABLES[setup].required), ...Object.keys(STABLE_VARIABLES[setup].optional)]);
     if (setup === 'app') {
-      for (const name of [...ORIGINS, 'ONTOS_DEMO_FIXTURES_ENABLED', 'ONTOS_N1_STOREFRONT_ORIGIN']) replaced.add(name);
+      for (const name of [...ORIGINS, 'ONTOS_DEMO_FIXTURES_ENABLED', 'ONTOS_AKROS_STOREFRONT_LEGAL_ENTITY_ID', 'ONTOS_N1_STOREFRONT_ORIGIN']) replaced.add(name);
     }
     const { envVariables: canonicalRun, ...canonicalRest } = canonical[source].run;
     const { envVariables: run, ...rest } = setups[setup].run;

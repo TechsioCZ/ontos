@@ -268,6 +268,8 @@ zerops:
         # rest 429. 64 leaves room beside a 50-request burst (docs/architecture/COMMERCE_STOREFRONT_API.md).
         ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT: '64'
         ONTOS_STOREFRONT_ORIGIN: https://ontos-stage-akros.web-revolution.cz
+        # The AKROS storefront's company; the email dispatcher serves its order and B2B rejection e-mails only with it.
+        ONTOS_AKROS_STOREFRONT_LEGAL_ENTITY_ID: c0c78a3e-6e2a-57e0-9d0d-86253499fee7
         # The Commerce Storefront API edge (served at <origin>/commerce-storefront-api-api): one entry per declared route
         # (verticals/commerce-storefront-api/api/ingress/channel-routes.ts), so a route without its entry answers 503.
         # maxOwnerAttempts must cover each route's owner attempt budget (commerce-storefront-api-contracts/src/deployment.ts):
