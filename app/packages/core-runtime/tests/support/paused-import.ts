@@ -142,6 +142,8 @@ export const awaitSessionBlockedBy = Effect.fn('PausedImport.awaitBlocked')(func
     if ((row?.waiting ?? 0) > 0) {
       return true;
     }
+    // Without a pause the attempts end sooner than a busy machine takes a request to the lock.
+    yield* Effect.sleep('2 millis');
   }
   return false;
 });
