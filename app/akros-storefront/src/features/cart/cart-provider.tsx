@@ -628,6 +628,23 @@ const useCartContextValue = (
     return () => controller.abort();
   }, [accountBacked, backorders, storage, cartKey, commission, defaultName]);
 
+  useEffect(() => {
+    if (accountBacked !== false) {
+      const inactive = new AbortController();
+      return () => inactive.abort();
+    }
+    const local = storage === undefined ? window.localStorage : storage;
+    const syncGuestCart = (event: StorageEvent) => {
+      if (event.storageArea !== local || event.key !== cartKey) {
+        return;
+      }
+      const guest = parseStoredCart(event.newValue, backorders);
+      providerDispatch({ collection: createGuestCart(guest, defaultName), type: "hydrate" });
+    };
+    window.addEventListener("storage", syncGuestCart);
+    return () => window.removeEventListener("storage", syncGuestCart);
+  }, [accountBacked, backorders, cartKey, defaultName, storage]);
+
   useEffect(
     () =>
       onCustomerDataReset(() => {
