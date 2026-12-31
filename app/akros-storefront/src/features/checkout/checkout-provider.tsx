@@ -1048,6 +1048,9 @@ export const useCheckoutDeliveryId = (): string =>
 export const useCheckoutPaymentMethodId = (): string =>
   useContext(CheckoutContext)?.draft.paymentMethodId ?? "";
 
+/** The shopper's stored delivery and payment are in: until then "" only means they were not read yet. */
+export const useCheckoutChoiceReady = (): boolean => useContext(CheckoutContext)?.ready ?? true;
+
 export const useCheckout = () => {
   const value = useContext(CheckoutContext);
   if (!value) {

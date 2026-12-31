@@ -7,6 +7,7 @@ import { Button } from "@techsio/ui-kit/atoms/button";
 import { closeOpeningQuote, openingQuoteFor } from "@/features/cart/account-carts";
 import { useCart } from "@/features/cart/cart-provider";
 import {
+  useCheckoutChoiceReady,
   useCheckoutDeliveryId,
   useCheckoutPaymentMethodId,
 } from "@/features/checkout/checkout-provider";
@@ -152,6 +153,8 @@ const applyQuote = (
 
 interface QuoteScope {
   cart: CartState;
+  /** false until the stored delivery and payment are read: a check without them would only be asked twice. */
+  choiceReady: boolean;
   deliveryId: ReturnType<typeof useCheckoutDeliveryId>;
   dispatch: ReturnType<typeof useCart>["dispatch"];
   enabled: boolean;
@@ -172,6 +175,8 @@ interface QuoteSnapshot {
 interface QuoteSubscription extends QuoteScope, QuoteSink {
   /** false when the scope's answer was just handed over: only a return to the tab checks it again. */
   checkNow: boolean;
+  /** How long the scope has to hold still first: an edit may be followed by another, an opened step is not. */
+  settleMs: number;
 }
 
 /** The verdict on this exact scope, null when it failed: the one the page's cart request already brings, else a check of its own. */
@@ -219,12 +224,14 @@ const readQuote = async (scope: QuotedScope, signal: AbortSignal): Promise<Quote
 const subscribeCartQuote = ({
   cart,
   checkNow,
+  choiceReady,
   deliveryId,
   dispatch,
   enabled,
   handOver,
   paymentMethodId,
   quoteFailure,
+  settleMs,
   update,
 }: QuoteSubscription) => {
   let currentReceiver: ReceiveCartQuote | null = null;
@@ -295,11 +302,11 @@ const subscribeCartQuote = ({
     void load();
   };
   begin({ checking: enabled && checkNow, error: "", ...(!enabled && { verified: null }) });
-  if (enabled) {
+  if (enabled && choiceReady) {
     if (checkNow) {
       timer = window.setTimeout(() => {
         void load();
-      }, 100);
+      }, settleMs);
     }
     window.addEventListener("focus", visible);
     document.addEventListener("visibilitychange", visible);
@@ -329,12 +336,15 @@ const createQuoteStore = (verified: VerifiedQuote | null = null) => {
     handedOver = fingerprint;
   };
   const attach = (scope: QuoteScope) => {
+    const opened = scope.step !== step;
     // A cart an answer just refreshed on this step is that answer's cart; any other cart, step (or a retry) is
     // checked now.
-    const checkNow = scope.step !== step || handedOver !== scopeFingerprint(scope);
-    ({ step } = scope);
+    const checkNow = opened || handedOver !== scopeFingerprint(scope);
+    if (scope.enabled && scope.choiceReady) {
+      ({ step } = scope);
+    }
     handedOver = null;
-    return subscribeCartQuote({ ...scope, checkNow, handOver, update });
+    return subscribeCartQuote({ ...scope, checkNow, handOver, settleMs: opened ? 0 : 100, update });
   };
   const subscribe = (listener: () => void) => {
     listeners.add(listener);
@@ -360,6 +370,7 @@ const useCartQuoteValue = (): CartQuoteState => {
   );
   const deliveryId = useCheckoutDeliveryId();
   const paymentMethodId = useCheckoutPaymentMethodId();
+  const choiceReady = useCheckoutChoiceReady();
   const fingerprint = scopeFingerprint({ cart, deliveryId, paymentMethodId });
   // Entering a checkout step (the recap above all) checks the cart again: the shopper decides on what OntOS says now.
   const step = useStorePathname();
@@ -373,6 +384,7 @@ const useCartQuoteValue = (): CartQuoteState => {
     () =>
       store.attach({
         cart,
+        choiceReady,
         deliveryId,
         dispatch,
         enabled: enabled && !pendingCut,
@@ -380,7 +392,18 @@ const useCartQuoteValue = (): CartQuoteState => {
         quoteFailure,
         step,
       }),
-    [cart, deliveryId, dispatch, enabled, paymentMethodId, pendingCut, quoteFailure, step, store],
+    [
+      cart,
+      choiceReady,
+      deliveryId,
+      dispatch,
+      enabled,
+      paymentMethodId,
+      pendingCut,
+      quoteFailure,
+      step,
+      store,
+    ],
   );
   const quote = !pendingCut && verified?.fingerprint === fingerprint ? verified.quote : null;
   const currentError = pendingCut ? cs.product.cutting.offerUnavailable : error;

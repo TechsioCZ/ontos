@@ -4,6 +4,8 @@ import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, rstest } from "@rstest/core";
 import { CartProvider, SessionCartProvider } from "@/features/cart/cart-provider";
 import type { CartState } from "@/features/cart/cart-state";
+import { CheckoutProvider } from "@/features/checkout/checkout-provider";
+import { createCheckoutDraft } from "@/features/checkout/checkout-state";
 import { FAILED_QUOTE, OPENING_QUOTE_HEADER } from "@/lib/opening-quote";
 import { CartQuoteProvider, CartRevalidation, useCartQuote } from "@/ontos/cart-revalidation";
 
@@ -47,6 +49,7 @@ afterEach(async () => {
   await network?.close();
   network = null;
   localStorage.clear();
+  sessionStorage.clear();
 });
 
 it("keeps the account revision on a reordered quote, but persists a real stock change", async () => {
@@ -194,6 +197,48 @@ describe("a cart page opened by a signed-in customer", () => {
 
 // STABLE answers a quote in 0.3–4.2 s. The old 9.75 s verification lifetime, refreshed every 7 s, blanked the shown
 // totals to "—" whenever a refresh took longer than 2.75 s; a refresh must only ever replace them with newer ones.
+it("asks for a guest's total as soon as the page is live, once, without asking who is signed in", async () => {
+  const posted: unknown[] = [];
+  network = await serveHttp(async (request) => {
+    const { pathname } = new URL(request.url);
+    if (pathname !== "/api/ontos/cart") {
+      return new Response("Not needed for the total", { status: 503 });
+    }
+    posted.push(await request.json());
+    return Response.json({
+      canCheckout: true,
+      cart,
+      issues: [],
+      priceChanged: false,
+      totals: { netMinor: 100, shippingMinor: 0, totalMinor: 121, totalVatMinor: 21 },
+    });
+  });
+  browserAt(network.origin);
+  localStorage.setItem("akros-demo-cart-v3", JSON.stringify(cart));
+  sessionStorage.setItem(
+    "sf-checkout-v2",
+    JSON.stringify({ draft: { ...createCheckoutDraft(), deliveryId: "PPL" }, version: 1 }),
+  );
+  document.body.dataset.sfGuest = "";
+  rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  render(
+    <SessionCartProvider hasPortalCookie={false} storageScope="">
+      <CheckoutProvider>
+        <CartQuoteProvider>
+          <Probe />
+        </CartQuoteProvider>
+      </CheckoutProvider>
+    </SessionCartProvider>,
+  );
+  // No time passes: nothing may stand between the live page and its question.
+  await act(async () => await rstest.advanceTimersByTimeAsync(0));
+  rstest.useRealTimers();
+  await waitFor(() => expect(amount()).toBe("121"));
+  expect(posted).toEqual([{ cart, deliveryId: "PPL", paymentMethodId: "" }]);
+  expect(paths()).not.toContain("GET /api/ontos/account");
+  expect(document.body.dataset.sfGuest).toBeUndefined();
+});
+
 it("keeps the verified amount on screen through a slow and a failed refresh, offering a retry instead of dashes", async () => {
   let mode: "fail" | "hold" | "ok" = "ok";
   const held = Promise.withResolvers<null>();
