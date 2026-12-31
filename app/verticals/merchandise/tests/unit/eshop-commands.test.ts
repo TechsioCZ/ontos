@@ -122,7 +122,7 @@ const guestOrder = (overrides: Partial<PlaceStorefrontOrderInput> = {}): PlaceSt
   ...overrides,
 });
 
-it.effect('stores the admitted storefront registration with the order', () =>
+it.effect('stores the admitted storefront registration with the order and keeps it out of the shop answer', () =>
   Effect.gen(function* originatingShop() {
     const storefrontAppId = StorefrontAppIdSchema.make('akros-b2b');
     const result = yield* evolveMerchandiseState(yield* seeded, decodeCommand(guestOrder()), {
@@ -132,7 +132,18 @@ it.effect('stores the admitted storefront registration with the order', () =>
       storefrontAppId,
       tax: TEST_TAX,
     });
-    expect(result.state.orders[0]?.storefrontAppId).toBe(storefrontAppId);
+    const stored = EffectArray.getUnsafe(result.state.orders, 0);
+    expect(stored.storefrontAppId).toBe(storefrontAppId);
+    // The order's e-mails read it from the stored document; the shop's own answer never names it.
+    const { document } = yield* orderRowOf({ legalEntityId: 'company', tenantId: actor.tenantId }, stored);
+    expect(document).toMatchObject({ storefrontAppId });
+    const answer = yield* Schema.encodeEffect(StorefrontRecordsAnswerSchema)({
+      orders: [stored],
+      products: [],
+      revision: 1,
+    });
+    expect(answer.orders[0]?.id).toBe(stored.id);
+    expect(answer.orders[0]).not.toHaveProperty('storefrontAppId');
   }),
 );
 

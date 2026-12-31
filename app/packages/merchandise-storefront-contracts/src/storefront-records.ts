@@ -254,11 +254,11 @@ const StorefrontOrderErpStateSchema = Schema.Struct({
 });
 
 /**
- * The order a storefront answers: every field but `vies` and `erpImport`, which only staff and the ERP integrator see, with the
- * customer's part of `erpState`.
+ * The order a storefront answers: every field but `vies` and `erpImport`, which only staff and the ERP integrator see, and
+ * `storefrontAppId`, which only decides the order's e-mails, with the customer's part of `erpState`.
  */
 const StorefrontOrderSchema = Schema.Struct({
-  ...Struct.omit(OrderSchema.fields, ['erpImport', 'erpState', 'vies']),
+  ...Struct.omit(OrderSchema.fields, ['erpImport', 'erpState', 'storefrontAppId', 'vies']),
   erpState: Schema.optionalKey(StorefrontOrderErpStateSchema),
 });
 
