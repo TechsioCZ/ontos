@@ -198,6 +198,14 @@ const defaultExclude = ['**/node_modules/**', '**/dist/**', '**/.{idea,git,cache
 const akrosBrowserManualReason =
   'Manual AKROS browser suite against an operator-prepared site and shared browser; no CI job invokes test:browser.';
 const manual = new Map([
+  ...['installed', 'publisher'].map((role): [string, string] => [
+    `scripts/integration/support/rehearsal-${role}.spec.mts`,
+    'Native child of the opt-in release rehearsal, not a standalone CI suite.',
+  ]),
+  [
+    'scripts/integration/release-rehearsal.spec.mts',
+    'Opt-in two-release rehearsal owns a disposable cluster and a pinned OLD installation.',
+  ],
   ...[
     'content-acceptance.test.mts',
     'support/content-acceptance-clients.spec.mts',

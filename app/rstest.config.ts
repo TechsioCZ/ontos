@@ -22,6 +22,7 @@ const operatorTests = ['scripts/integration/siampark-demo-http.test.mts'];
 const ownedClusterTests = ['scripts/integration/migration-equivalence.test.mts'];
 // Local throughput benchmarks take minutes to hours at their default scale; ordinary CI rows never collect them.
 const localBenchmarkTests = [
+  'scripts/integration/release-rehearsal.spec.mts',
   'scripts/integration/symmy-customer-import-benchmark.test.mts',
   'scripts/integration/symmy-product-import-benchmark.test.mts',
   'scripts/integration/symmy-price-import-benchmark.test.mts',

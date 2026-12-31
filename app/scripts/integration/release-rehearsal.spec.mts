@@ -1,0 +1,36 @@
+import { it } from 'effect-rstest';
+import { Config, Effect } from 'effect';
+import { ChildProcess } from 'effect/process';
+import { nativeHttpScenario } from './support/native-http-platform.mts';
+
+// Native Node, not an Rstest bundle: every workspace import in the running installation must resolve in OLD.
+it.layer(nativeHttpScenario, { excludeTestServices: true })((suite) => {
+  for (const scenario of ['planned', 'worker-crash', 'closed', 'draining', 'promoted', 'failed-start', 'rollback']) {
+    suite.effect(
+      `installed release: ${scenario}`,
+      () =>
+        Effect.gen(function* rehearse() {
+          const cwd = yield* Config.String('REHEARSAL_OLD');
+          const child = yield* ChildProcess.make(
+            process.execPath,
+            ['scripts/integration/support/rehearsal-installed.spec.mts'],
+            {
+              cwd,
+              env: {
+                REHEARSAL_SCENARIO: scenario,
+                ULTRAMODERN_SOURCE_REVISION: '0dd46a5e35ca703b350ca09550a8eb9df6c94112',
+              },
+              extendEnv: true,
+              stderr: 'inherit',
+              stdout: 'inherit',
+            },
+          );
+          if (Number(yield* child.exitCode) !== 0) {
+            return yield* Effect.die(`Release rehearsal failed: ${scenario}`);
+          }
+          return yield* Effect.void;
+        }),
+      900_000,
+    );
+  }
+});
