@@ -111,8 +111,8 @@ test('inherits no stage host, policy or identity the config does not state', () 
 });
 
 test('the stage withdrawal copy address never leaks into stable unless its config names one', () => {
-  const withStageCopy = withCanonical((setups) => {
-    setups.app.run.envVariables.AKROS_WITHDRAWAL_COPY_TO = 'stage-copy@example.test';
+  const withStageCopy = withCanonical((/** @type {any} */ { app }) => {
+    app.run.envVariables.AKROS_WITHDRAWAL_COPY_TO = 'stage-copy@example.test';
   });
   const without = setupsOf(materializeStableZerops(withStageCopy, example()).combined);
   assert.equal(without.app.run.envVariables.AKROS_WITHDRAWAL_COPY_TO, undefined);
