@@ -770,9 +770,10 @@ const readOnHandPage = Effect.fn('SymmyMerchandiseCopy.onHandPage')(function* on
  */
 const readSalesTermsPage = Effect.fn('SymmyMerchandiseCopy.salesTermsPage')(function* salesTermsPage(
   admission: SymmyIngressAdmission,
+  legalEntityId: string,
   variantIds: readonly string[],
 ) {
-  const assertion = yield* acquireSymmyReadAssertion(admission, INTEGRATION_AUDIENCE);
+  const assertion = yield* acquireSymmyReadAssertion(admission, INTEGRATION_AUDIENCE, legalEntityId);
   const payload = yield* Schema.decodeUnknownEffect(SymmyVariantSalesTermsRequestSchema)({ variantIds });
   const answer = yield* executeSymmyVariantSalesTermsWithAuthorization(
     payload,
@@ -871,6 +872,7 @@ const readVariantFigures = Effect.fn('SymmyMerchandiseCopy.figures')(function* c
               ).pipe(orLogged('on-hand unreadable, stock kept', null)),
           readSalesTermsPage(
             admission,
+            legalEntityId,
             page.map(({ variantRef }) => variantRef.resourceId),
           ).pipe(orLogged('sales terms unreadable, order rules kept', null)),
         ],

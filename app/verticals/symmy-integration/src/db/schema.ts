@@ -58,6 +58,7 @@ export const SYMMY_INTEGRATION_TABLES = [
   'shop_copies',
   'sync_admission_attempts',
   'sync_admissions',
+  'variant_company_terms',
   'variant_sales_terms',
 ] as const;
 
@@ -323,6 +324,31 @@ export const symmyRoutePriceReadSources = symmyIntegrationSchema.table.withRLS(
  * merged term by term: a term a later admission states replaces the kept one (`null` included), a term it leaves out
  * stays. Written with the admission of the products job that states them, and read by the Shell's copy into the shop,
  * which owns the order rules these terms set. `jobId` is the admission that last stated any of them.
+ */
+export const symmyVariantCompanyTerms = symmyIntegrationSchema.table.withRLS(
+  'variant_company_terms',
+  {
+    jobId: uuid('job_id').notNull(),
+    legalEntityId: uuid('legal_entity_id').notNull(),
+    principalId: uuid('principal_id').notNull(),
+    tenantId: uuid('tenant_id').notNull(),
+    terms: jsonb('terms').$type<SymmyKeptVariantSalesTerms>().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+    variantId: uuid('variant_id').notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.tenantId, table.legalEntityId, table.principalId, table.variantId],
+      name: 'symmy_variant_company_terms_pk',
+    }),
+    check('symmy_variant_company_terms_terms_ck', sql`jsonb_typeof(${table.terms}) = 'object'`),
+    ...tenantRlsPolicies('symmy_variant_company_terms_tenant', table.tenantId),
+  ],
+);
+
+/**
+ * The same without the company and the integration. Only the release before `variant_company_terms` writes it; a trigger
+ * brings what it still writes over. The table goes once that release no longer runs.
  */
 export const symmyVariantSalesTerms = symmyIntegrationSchema.table.withRLS(
   'variant_sales_terms',
@@ -803,5 +829,6 @@ export const symmyIntegrationRelations = defineRelations({
   symmyShopCopies,
   symmySyncAdmissionAttempts,
   symmySyncAdmissions,
+  symmyVariantCompanyTerms,
   symmyVariantSalesTerms,
 });

@@ -61,6 +61,7 @@ const expectedSymmyTableFacts = (name: string): SymmyTableFacts => ({
     'shop_copies',
     'sync_admissions',
     'sync_admission_attempts',
+    'variant_company_terms',
     'variant_sales_terms',
   ].includes(name),
   name,
@@ -77,6 +78,7 @@ const expectedSymmyTableFacts = (name: string): SymmyTableFacts => ({
     'job_routes',
     'route_price_read_sources',
     'shop_copies',
+    'variant_company_terms',
     'variant_sales_terms',
   ].includes(name),
 });
@@ -264,6 +266,7 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
   const routineNames = [
     'advance_route_change_token',
     'can_execute_symmy_job_effect',
+    'carry_variant_sales_terms',
     'claim_symmy_job_effect',
     'claim_symmy_job_notification',
     'compact_symmy_job_plan',
@@ -329,6 +332,7 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
   // Trigger and fixture routines the runtime role never calls directly.
   const privateRoutines = new Set([
     'advance_route_change_token',
+    'carry_variant_sales_terms',
     'erase_symmy_effect_payload',
     'erase_symmy_plan_payload',
     'guard_route_enrollment_record',
@@ -352,6 +356,7 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'symmy_original_route_active',
   ]);
   const invokerRoutines = new Set([
+    'carry_variant_sales_terms',
     'compact_symmy_job_plan',
     'erase_symmy_effect_payload',
     'erase_symmy_plan_payload',
@@ -426,6 +431,14 @@ const verifySettlementTrigger = Effect.fn('SymmySchema.verifySettlementTrigger')
       and t.tgfoid = 'symmy_integration.queue_stock_copy()'::regprocedure) as installed`;
   if (stock?.installed !== true) {
     yield* new SymmySchemaVerificationError({ reason: 'Symmy stock copy trigger is missing' });
+  }
+  const [terms] = yield* client<{ readonly installed: boolean }>`
+    select exists(select from pg_catalog.pg_trigger t
+      where t.tgrelid = 'symmy_integration.variant_sales_terms'::regclass and t.tgtype = 21
+      and t.tgname = 'symmy_variant_terms_carry' and t.tgenabled = 'O'
+      and t.tgfoid = 'symmy_integration.carry_variant_sales_terms()'::regprocedure) as installed`;
+  if (terms?.installed !== true) {
+    yield* new SymmySchemaVerificationError({ reason: 'Symmy sales terms trigger is missing' });
   }
 });
 

@@ -25,6 +25,8 @@ import {
   symmyShopCopies,
   symmySyncAdmissionAttempts,
   symmySyncAdmissions,
+  symmyVariantCompanyTerms,
+  symmyVariantSalesTerms,
 } from '../../src/db/schema.ts';
 import type { SymmyJobCursor } from '../../shared/apis/symmy-job-status.ts';
 import {
@@ -875,6 +877,48 @@ it.layer(NodeServices.layer)((suite) => {
       );
       expect(once.due).toMatchObject([{ copyIds: [expect.any(String)], kind: 'EVERY_PRODUCT' }]);
     }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+  );
+
+  suite.effect(
+    'answers the sales terms of a variant only to the company and integration whose import stated them',
+    () =>
+      Effect.gen(function* verifyCompanyTerms() {
+        const { admin, admit, other, run, scope, tenantId } = yield* makeFixture([productItem(0)]);
+        yield* Effect.addFinalizer(() =>
+          admin
+            .delete(symmyVariantSalesTerms)
+            .where(eq(symmyVariantSalesTerms.tenantId, tenantId))
+            .pipe(
+              Effect.andThen(
+                admin.delete(symmyVariantCompanyTerms).where(eq(symmyVariantCompanyTerms.tenantId, tenantId)),
+              ),
+              Effect.orDie,
+            ),
+        );
+        const variantId = crypto.randomUUID();
+        const legalEntityId = crypto.randomUUID();
+        const termsOf = (caller: OperationalScope) => run((store) => store.readVariantSalesTerms([variantId]), caller);
+        const callers = [scope, other].map((caller) => ({ ...caller, legalEntityId }));
+        // As the release before writes them: one row a variant, whoever states it.
+        for (const [index, caller] of callers.entries()) {
+          const { jobId } = yield* admit(`terms-${String(index)}`, 0, 1, caller === callers[0] ? scope : other);
+          yield* admin.update(symmyImportJobs).set({ legalEntityId }).where(eq(symmyImportJobs.jobId, jobId));
+          const terms = { orderMultiple: String(index + 2) };
+          yield* admin
+            .insert(symmyVariantSalesTerms)
+            .values({ jobId, tenantId, terms, variantId })
+            .onConflictDoUpdate({
+              set: { jobId, terms },
+              target: [symmyVariantSalesTerms.tenantId, symmyVariantSalesTerms.variantId],
+            });
+        }
+        const kept = yield* Effect.forEach(callers, termsOf, { concurrency: 1 });
+        expect(kept).toMatchObject([
+          [{ salesTerms: { orderMultiple: '2' }, variantId }],
+          [{ salesTerms: { orderMultiple: '3' }, variantId }],
+        ]);
+        expect(yield* termsOf({ ...scope, legalEntityId: crypto.randomUUID() })).toEqual([]);
+      }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
   );
 
   suite.effect(

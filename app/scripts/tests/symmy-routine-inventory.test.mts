@@ -6,6 +6,7 @@ import type { SymmyExecutionRoutineFacts } from '../../verticals/symmy-integrati
 // Trigger, fixture and membership-ledger routines the runtime role never calls directly.
 const privateRoutines = new Set([
   'advance_route_change_token',
+  'carry_variant_sales_terms',
   'erase_symmy_effect_payload',
   'erase_symmy_plan_payload',
   'guard_route_enrollment_record',
@@ -30,6 +31,7 @@ const privateRoutines = new Set([
 ]);
 // The route and membership triggers run as the table owner so the runtime role can write their rows.
 const invokerRoutines = new Set([
+  'carry_variant_sales_terms',
   'compact_symmy_job_plan',
   'erase_symmy_effect_payload',
   'erase_symmy_plan_payload',
@@ -51,7 +53,7 @@ const invokerRoutines = new Set([
 
 // Demo's deployed catalog plus main's plan pins, effect read and media routines.
 const routines: readonly SymmyExecutionRoutineFacts[] = `
-advance_route_change_token can_execute_symmy_job_effect claim_symmy_job_effect claim_symmy_job_notification
+advance_route_change_token can_execute_symmy_job_effect carry_variant_sales_terms claim_symmy_job_effect claim_symmy_job_notification
 erase_symmy_effect_payload erase_symmy_plan_payload guard_route_enrollment_record is_unit_extension lock_symmy_enrollment_snapshot
 lock_symmy_privacy_execution mark_symmy_job_effect_blocked mark_symmy_job_effect_indeterminate
 mark_symmy_job_effect_unavailable materialize_demo_group_membership_route pin_symmy_fixture_plan
@@ -81,7 +83,7 @@ find_symmy_media_asset record_symmy_media_asset replace_symmy_media_asset
   }));
 
 it('accepts the joined migration inventory including the private definer materialization trigger', () => {
-  expect(routines).toHaveLength(63);
+  expect(routines).toHaveLength(64);
   expect(symmyExecutionRoutineMismatches(routines)).toEqual([]);
 });
 

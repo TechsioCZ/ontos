@@ -46,7 +46,7 @@ import {
   symmyJobRoutes,
   symmySyncAdmissionAttempts,
   symmySyncAdmissions,
-  symmyVariantSalesTerms,
+  symmyVariantCompanyTerms,
 } from '../db/schema.ts';
 import type { SymmyDurableRouteKey } from '../db/schema.ts';
 import {
@@ -2609,29 +2609,44 @@ const membershipRouteForKey = Effect.fn('SymmyJobStore.membershipRouteForKey')(f
 
 /**
  * Keeps the sales terms a newly admitted products job states, per Catalog Variant, merged term by term into what is
- * kept: a stated term (null included) replaces the kept one, a term left out stays. A replayed admission keeps nothing
+ * kept for the same company and integration: a stated term (null included) replaces the kept one, a term left out stays. A replayed admission keeps nothing
  * again, so a retried old request never brings back terms a newer one replaced.
  */
 const keepVariantSalesTerms = Effect.fn('SymmyJobStore.keepVariantSalesTerms')(function* keepVariantSalesTerms(
   transaction: ScopedTransactionExecutor,
-  tenantId: string,
+  { legalEntityId, principalId, tenantId }: OperationalScope,
   jobId: string,
   stated: PlannedJob['salesTerms'],
 ) {
-  if (stated.length === 0) {
+  // Without a company there is no shop they are for.
+  if (stated.length === 0 || legalEntityId === undefined) {
     return;
   }
   yield* transaction
-    .insert(symmyVariantSalesTerms)
-    .values(stated.map(({ salesTerms, variantId }) => ({ jobId, tenantId, terms: salesTerms, variantId })))
+    .insert(symmyVariantCompanyTerms)
+    .values(
+      stated.map(({ salesTerms, variantId }) => ({
+        jobId,
+        legalEntityId,
+        principalId,
+        tenantId,
+        terms: salesTerms,
+        variantId,
+      })),
+    )
     .onConflictDoUpdate({
       set: {
         jobId: sql`excluded.job_id`,
-        terms: sql`${symmyVariantSalesTerms.terms} || excluded.terms`,
+        terms: sql`${symmyVariantCompanyTerms.terms} || excluded.terms`,
         // Of two jobs the one that waited for the other's row is the later one, whenever its transaction began.
         updatedAt: sql`clock_timestamp()`,
       },
-      target: [symmyVariantSalesTerms.tenantId, symmyVariantSalesTerms.variantId],
+      target: [
+        symmyVariantCompanyTerms.tenantId,
+        symmyVariantCompanyTerms.legalEntityId,
+        symmyVariantCompanyTerms.principalId,
+        symmyVariantCompanyTerms.variantId,
+      ],
     })
     .pipe(Effect.mapError(unavailable));
 });
@@ -2647,10 +2662,10 @@ const copyScope = (
     ? Effect.fail(unavailable())
     : Effect.succeed({ legalEntityId, principalId, tenantId });
 
-/** The sales terms kept for each of the Catalog Variants that has any, in the order asked. */
+/** The sales terms the caller's own imports stated in its company, for each Catalog Variant that has any, in order. */
 const readVariantSalesTerms = Effect.fn('SymmyJobStore.readVariantSalesTerms')(function* readVariantSalesTerms(
   transaction: ScopedTransactionExecutor,
-  tenantId: string,
+  { legalEntityId, principalId, tenantId }: Effect.Success<ReturnType<typeof copyScope>>,
   variantIds: readonly string[],
 ) {
   if (variantIds.length === 0) {
@@ -2658,13 +2673,18 @@ const readVariantSalesTerms = Effect.fn('SymmyJobStore.readVariantSalesTerms')(f
   }
   const rows = yield* transaction
     .select({
-      statedAt: symmyVariantSalesTerms.updatedAt,
-      terms: symmyVariantSalesTerms.terms,
-      variantId: symmyVariantSalesTerms.variantId,
+      statedAt: symmyVariantCompanyTerms.updatedAt,
+      terms: symmyVariantCompanyTerms.terms,
+      variantId: symmyVariantCompanyTerms.variantId,
     })
-    .from(symmyVariantSalesTerms)
+    .from(symmyVariantCompanyTerms)
     .where(
-      and(eq(symmyVariantSalesTerms.tenantId, tenantId), inArray(symmyVariantSalesTerms.variantId, [...variantIds])),
+      and(
+        eq(symmyVariantCompanyTerms.tenantId, tenantId),
+        eq(symmyVariantCompanyTerms.legalEntityId, legalEntityId),
+        eq(symmyVariantCompanyTerms.principalId, principalId),
+        inArray(symmyVariantCompanyTerms.variantId, [...variantIds]),
+      ),
     )
     .pipe(Effect.mapError(unavailable));
   const byVariant = new Map(rows.map((row) => [row.variantId, row] as const));
@@ -2834,7 +2854,7 @@ export const symmyJobStoreFactory = (
           if (Option.isSome(commitments)) {
             Object.assign(receipt, { sourceEffectCommitments: commitments.value });
           }
-          yield* keepVariantSalesTerms(transaction, route.tenantId, inserted.jobId, planned.salesTerms);
+          yield* keepVariantSalesTerms(transaction, scope, inserted.jobId, planned.salesTerms);
         }
         if (Option.isSome(selection)) {
           Object.assign(receipt, selection.value);
@@ -3144,10 +3164,7 @@ export const symmyJobStoreFactory = (
     readVariantSalesTerms: Effect.fn('SymmyJobStore.readVariantSalesTermsOf')(function* readSalesTerms(
       variantIds: readonly string[],
     ) {
-      if (transaction.scope.tenantId !== scope.tenantId) {
-        return yield* unavailable();
-      }
-      return yield* readVariantSalesTerms(transaction, scope.tenantId, variantIds);
+      return yield* readVariantSalesTerms(transaction, yield* copyScope(transaction, scope), variantIds);
     }),
     recordCopies: Effect.fn('SymmyJobStore.recordCopies')(function* recordCopies(
       copies: RecordSymmyCopiesPayload['copies'],
