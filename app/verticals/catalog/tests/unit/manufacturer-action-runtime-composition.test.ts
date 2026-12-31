@@ -12,6 +12,7 @@ import { expect, it } from 'effect-rstest';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 
 import { makeCatalogApiRuntime } from '../../api/index.ts';
+import { CatalogItemSavepoints } from '../../src/services/catalog-item-savepoints.service.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { makeRootOwnerApprovals } from '../support/root-owner-approvals.ts';
 
@@ -99,6 +100,7 @@ it.live('makes the governed Core read available to all manufacturer Action HTTP 
       Layer.mergeAll(
         Layer.succeedContext(ownerApprovals),
         Layer.succeed(ActionRuntime, actionRuntime),
+        Layer.succeed(CatalogItemSavepoints, { attemptEach: () => Effect.die('No bulk item expected') }),
         Layer.succeed(ActiveApplicationCompositionSource, { load: Effect.succeed(compositionDocument) }),
         ConfigProvider.layer(
           ConfigProvider.fromUnknown({

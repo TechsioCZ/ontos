@@ -1,3 +1,4 @@
+import type { BulkOwnerActionItemKey } from '@app/shared-contracts/bulk-owner-action';
 import { Array as EffectArray, Effect, Result, Schema } from 'effect';
 
 import type { CustomerProfileSourceAssertion } from '../../shared/domain/customer-profile-source.ts';
@@ -11,7 +12,7 @@ import type { SourceProfileItemSavepoints } from './source-profile-item-savepoin
 export const ITEM_QUESTION_CONCURRENCY = 4;
 
 interface BulkItem<Payload> {
-  readonly itemKey: string;
+  readonly itemKey: BulkOwnerActionItemKey;
   readonly payload: Payload & { readonly source?: CustomerProfileSourceAssertion };
 }
 /** A single command's own typed rejection; one that may pass is `retryable`. */
@@ -52,7 +53,11 @@ const answerItem = Effect.fn('SourceProfileItemAnswers.answer')(function* answer
   Value,
   Failure,
   Rejection extends SourceProfileRejection,
->(itemKey: string, end: Result.Result<Value, Failure>, rejection: SingleCommand<Rejection>['rejection']) {
+>(
+  itemKey: BulkOwnerActionItemKey,
+  end: Result.Result<Value, Failure>,
+  rejection: SingleCommand<Rejection>['rejection'],
+) {
   if (Result.isSuccess(end)) {
     return { itemKey, outcome: 'COMPLETED' as const, result: end.success };
   }

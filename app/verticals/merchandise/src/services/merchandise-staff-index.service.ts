@@ -144,6 +144,7 @@ export const merchandiseStaffTarget = (command: MerchandiseCommand, ids: readonl
       UpdateNativeProduct: (value) => ({ ...NOTHING, productIds: [value.id] }),
       UpdateProduct: (value) => ({ ...NOTHING, productIds: [value.id] }),
       UpsertSourceProduct: () => ({ ...NOTHING, productIds: ids }),
+      UpsertSourceProducts: () => ({ ...NOTHING, productIds: ids }),
     }),
   );
 

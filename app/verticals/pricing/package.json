@@ -4,6 +4,7 @@
   "private": true,
   "exports": {
     "./actions/define-price": "./shared/actions/define-price.ts",
+    "./actions/define-prices-bulk": "./shared/actions/define-prices-bulk.ts",
     "./actions/manage-quantity-tier": "./shared/actions/manage-quantity-tier.ts",
     "./actions/revise-price": "./shared/actions/revise-price.ts",
     "./api": "./shared/api.ts",

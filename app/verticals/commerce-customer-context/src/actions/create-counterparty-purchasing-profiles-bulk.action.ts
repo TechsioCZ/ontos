@@ -6,7 +6,7 @@ import type { ActionHandlerContext, ActionServiceFactory } from '@app/core-runti
 import {
   BulkOwnerActionAuditEvidenceSchema,
   bulkOwnerActionAuditEvidence,
-} from '@app/party-registry/domain/bulk-owner-action';
+} from '@app/shared-contracts/bulk-owner-action';
 import { Effect } from 'effect';
 
 import { CreateCounterpartyPurchasingProfileRejected } from '../../shared/actions/create-counterparty-purchasing-profile.ts';
@@ -100,7 +100,7 @@ const handleCreateCounterpartyPurchasingProfilesBulk = Effect.fn(
   return { items: answers };
 });
 
-/** Several source `create-counterparty-purchasing-profile` commands in one call; Party's `bulk-owner-action.ts` states its promises. */
+/** Several source `create-counterparty-purchasing-profile` commands in one call; `bulk-owner-action.ts` states its promises. */
 export const createCounterpartyPurchasingProfilesBulkAction = defineAction(
   {
     accessDeclaration: {

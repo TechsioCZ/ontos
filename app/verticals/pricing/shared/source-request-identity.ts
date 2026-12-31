@@ -4,6 +4,7 @@ import { PricingSellingLegalEntityIdSchema } from '@app/pricing-contracts/curren
 import { Effect, Schema } from 'effect';
 import { DefinePricePayloadSchema } from './actions/define-price.ts';
 import type { DefinePricePayload } from './actions/define-price.ts';
+import { DefinePricesBulkPayloadSchema } from './actions/define-prices-bulk.ts';
 import { RevisePricePayloadSchema } from './actions/revise-price.ts';
 import type { RevisePricePayload } from './actions/revise-price.ts';
 
@@ -63,5 +64,21 @@ export const prepareRevisePriceOriginalRequestIdentity = Effect.fn('Pricing.prep
     const decoded = yield* Schema.decodeUnknownEffect(RevisePricePayloadSchema, { onExcessProperty: 'error' })(payload);
     const normalizedPayload = yield* Schema.encodeUnknownEffect(RevisePricePayloadSchema)(decoded);
     return priceRequestIdentity('commerce.pricing.revise-price', normalizedPayload, principal, legalEntityId);
+  },
+);
+
+/** What Core hashes of a `define-prices-bulk` request beside its principal. */
+export const definePricesBulkRequestIdentity = Effect.fn('Pricing.definePricesBulkRequestIdentity')(
+  function* definePricesBulkIdentity(payload: Schema.Json) {
+    const decoded = yield* Schema.decodeUnknownEffect(DefinePricesBulkPayloadSchema, { onExcessProperty: 'error' })(
+      payload,
+    );
+    return {
+      actionKey: 'commerce.pricing.define-prices-bulk',
+      normalizedPayload: yield* Schema.encodeUnknownEffect(DefinePricesBulkPayloadSchema)(decoded),
+      owningModuleKey: 'commerce.pricing',
+      schemaVersion: '1',
+      target: Object.freeze({}),
+    } as const;
   },
 );

@@ -23,6 +23,7 @@ import { CurrentPricingDecisionApi } from '@app/pricing-contracts/current-pricin
 import { CurrentSupportedCurrenciesApi } from '@app/pricing-contracts/current-supported-currencies';
 import { DefineCommercialFeeActionApi } from './apis/define-commercial-fee-action.ts';
 import { DefinePriceActionApi } from './apis/define-price-action.ts';
+import { DefinePricesBulkActionApi } from './apis/define-prices-bulk-action.ts';
 import { ExactPriceResolutionApi } from './apis/exact-price-resolution.ts';
 import { ExternalPriceSourceScopesApi } from './apis/external-price-source-scopes.ts';
 import { GrantExternalPriceSourceAuthorityActionApi } from './apis/grant-external-price-source-authority-action.ts';
@@ -94,6 +95,7 @@ type PricingApiGroups = GroupsOf<
   | typeof CurrentSupportedCurrenciesApi
   | typeof DefineCommercialFeeActionApi
   | typeof DefinePriceActionApi
+  | typeof DefinePricesBulkActionApi
   | typeof ExactPriceResolutionApi
   | typeof ExternalPriceSourceScopesApi
   | typeof GrantExternalPriceSourceAuthorityActionApi
@@ -144,6 +146,7 @@ export const pricingApi: PricingApi = HttpApi.make('PricingApi')
   .addHttpApi(CurrentSupportedCurrenciesApi)
   .addHttpApi(DefineCommercialFeeActionApi)
   .addHttpApi(DefinePriceActionApi)
+  .addHttpApi(DefinePricesBulkActionApi)
   .addHttpApi(ExactPriceResolutionApi)
   .addHttpApi(ExternalPriceSourceScopesApi)
   .addHttpApi(GrantExternalPriceSourceAuthorityActionApi)

@@ -108,6 +108,7 @@ export const merchandiseMcpContribution = defineOntosMcpContribution({
     SetSymmyLink: 'hidden',
     StartStorefrontPayment: 'hidden',
     UpsertSourceProduct: 'hidden',
+    UpsertSourceProducts: 'hidden',
     // Tax activation and staff run the resync; agents never resync VAT rates themselves.
     SyncTaxRates: 'hidden',
     UpdateCategory: {

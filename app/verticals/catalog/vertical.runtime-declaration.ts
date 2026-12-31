@@ -39,7 +39,9 @@ import { assignCatalogMediaAction } from './src/actions/assign-catalog-media.act
 import { AssignCatalogMediaActionApi } from './shared/apis/assign-catalog-media-action.ts';
 import { AssignCatalogMediaRecoveryApi } from './shared/apis/assign-catalog-media-recovery.ts';
 import { assignSkuAction } from './src/actions/assign-sku.action.ts';
+import { assignSkusBulkAction } from './src/actions/assign-skus-bulk.action.ts';
 import { AssignSkuActionApi } from './shared/apis/assign-sku-action.ts';
+import { AssignSkusBulkActionApi } from './shared/apis/assign-skus-bulk-action.ts';
 import { AssignSkuRecoveryApi } from './shared/apis/assign-sku-recovery.ts';
 import { assignSkuRecoveryRead } from './src/api/assign-sku-recovery.read.ts';
 import { AssortmentProductClassificationBatchV1Api } from './shared/apis/assortment-product-classification-batch-v1.ts';
@@ -133,7 +135,9 @@ import { CreateControlledAttributeValueRecoveryApi } from './shared/apis/create-
 import { createPackageDefinitionAction } from './src/actions/create-package-definition.action.ts';
 import { CreatePackageDefinitionRecoveryApi } from './shared/apis/create-package-definition-recovery.ts';
 import { createProductAction } from './src/actions/create-product.action.ts';
+import { createProductsBulkAction } from './src/actions/create-products-bulk.action.ts';
 import { CreateProductActionApi } from './shared/apis/create-product-action.ts';
+import { CreateProductsBulkActionApi } from './shared/apis/create-products-bulk-action.ts';
 import { createProductCategoryAction } from './src/actions/create-product-category.action.ts';
 import { CreateProductCategoryActionApi } from './shared/apis/create-product-category-action.ts';
 import { CreateProductCategoryRecoveryApi } from './shared/apis/create-product-category-recovery.ts';
@@ -359,7 +363,9 @@ import { SetProductCategoryAssignmentsActionApi } from './shared/apis/set-produc
 import { SetProductCategoryAssignmentsRecoveryApi } from './shared/apis/set-product-category-assignments-recovery.ts';
 import { setProductCategoryAssignmentsRecoveryRead } from './src/api/set-product-category-assignments-recovery.read.ts';
 import { setProductLocalizedFactsAction } from './src/actions/set-product-localized-facts.action.ts';
+import { setProductLocalizedFactsBulkAction } from './src/actions/set-product-localized-facts-bulk.action.ts';
 import { SetProductLocalizedFactsActionApi } from './shared/apis/set-product-localized-facts-action.ts';
+import { SetProductLocalizedFactsBulkActionApi } from './shared/apis/set-product-localized-facts-bulk-action.ts';
 import { SetProductLocalizedFactsRecoveryApi } from './shared/apis/set-product-localized-facts-recovery.ts';
 import { setProductLocalizedFactsRecoveryRead } from './src/api/set-product-localized-facts-recovery.read.ts';
 import { setProductManufacturerAction } from './src/actions/set-product-manufacturer.action.ts';
@@ -377,7 +383,9 @@ import { setProductUnitTargetDivisibilityRecoveryRead } from './src/api/set-prod
 import { setVariantAttributeOverrideAction } from './src/actions/set-variant-attribute-override.action.ts';
 import { SetVariantAttributeOverrideRecoveryApi } from './shared/apis/set-variant-attribute-override-recovery.ts';
 import { setVariantLocalizedFactsAction } from './src/actions/set-variant-localized-facts.action.ts';
+import { setVariantLocalizedFactsBulkAction } from './src/actions/set-variant-localized-facts-bulk.action.ts';
 import { SetVariantLocalizedFactsActionApi } from './shared/apis/set-variant-localized-facts-action.ts';
+import { SetVariantLocalizedFactsBulkActionApi } from './shared/apis/set-variant-localized-facts-bulk-action.ts';
 import { SetVariantLocalizedFactsRecoveryApi } from './shared/apis/set-variant-localized-facts-recovery.ts';
 import { setVariantLocalizedFactsRecoveryRead } from './src/api/set-variant-localized-facts-recovery.read.ts';
 import { SkuLookupApi } from './shared/apis/sku-lookup.ts';
@@ -438,6 +446,7 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       assertSizeEquivalenceAction,
       assignCatalogMediaAction,
       assignSkuAction,
+      assignSkusBulkAction,
       bindInitialVariantSourceAction,
       changeLocalOverrideAction,
       changeProductManufacturerAction,
@@ -454,6 +463,7 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       createControlledAttributeValueAction,
       createPackageDefinitionAction,
       createProductAction,
+      createProductsBulkAction,
       createProductCategoryAction,
       createProductRelationshipAction,
       createProductTypeAction,
@@ -514,12 +524,14 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       setProductBrandAction,
       setProductCategoryAssignmentsAction,
       setProductLocalizedFactsAction,
+      setProductLocalizedFactsBulkAction,
       setProductManufacturerAction,
       setProductSupplementaryFactsAction,
       setProductTypeAction,
       setProductUnitTargetDivisibilityAction,
       setVariantAttributeOverrideAction,
       setVariantLocalizedFactsAction,
+      setVariantLocalizedFactsBulkAction,
       updateProductAction,
       // </generated-module-manifest-actions>
     ],
@@ -536,6 +548,7 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'assign-catalog-media-recovery': AssignCatalogMediaRecoveryApi,
       'assign-sku-action': AssignSkuActionApi,
       'assign-sku-recovery': AssignSkuRecoveryApi,
+      'assign-skus-bulk-action': AssignSkusBulkActionApi,
       'assortment-product-classification-batch-v1': AssortmentProductClassificationBatchV1Api,
       'assortment-product-classification-v1': AssortmentProductClassificationV1Api,
       'assortment-product-current': AssortmentProductCurrentApi,
@@ -592,6 +605,7 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'create-product-type-recovery': CreateProductTypeRecoveryApi,
       'create-product-unit-action': CreateProductUnitActionApi,
       'create-product-unit-recovery': CreateProductUnitRecoveryApi,
+      'create-products-bulk-action': CreateProductsBulkActionApi,
       'create-set-composition-recovery': CreateSetCompositionRecoveryApi,
       'create-variant-action': CreateVariantActionApi,
       'create-variant-recovery': CreateVariantRecoveryApi,
@@ -707,6 +721,7 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'set-product-category-assignments-action': SetProductCategoryAssignmentsActionApi,
       'set-product-category-assignments-recovery': SetProductCategoryAssignmentsRecoveryApi,
       'set-product-localized-facts-action': SetProductLocalizedFactsActionApi,
+      'set-product-localized-facts-bulk-action': SetProductLocalizedFactsBulkActionApi,
       'set-product-localized-facts-recovery': SetProductLocalizedFactsRecoveryApi,
       'set-product-manufacturer-recovery': SetProductManufacturerRecoveryApi,
       'set-product-supplementary-facts-action': SetProductSupplementaryFactsActionApi,
@@ -716,6 +731,7 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'set-product-unit-target-divisibility-recovery': SetProductUnitTargetDivisibilityRecoveryApi,
       'set-variant-attribute-override-recovery': SetVariantAttributeOverrideRecoveryApi,
       'set-variant-localized-facts-action': SetVariantLocalizedFactsActionApi,
+      'set-variant-localized-facts-bulk-action': SetVariantLocalizedFactsBulkActionApi,
       'set-variant-localized-facts-recovery': SetVariantLocalizedFactsRecoveryApi,
       'sku-lookup': SkuLookupApi,
       'update-product-action': UpdateProductActionApi,
@@ -789,6 +805,11 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         registration: assignCatalogMediaAction,
       },
       { apiKey: 'assign-sku-action', operationKey: 'assignSkuAction.execute', registration: assignSkuAction },
+      {
+        apiKey: 'assign-skus-bulk-action',
+        operationKey: 'assignSkusBulkAction.execute',
+        registration: assignSkusBulkAction,
+      },
       {
         apiKey: 'assign-sku-recovery',
         operationKey: 'assignSkuRecovery.execute',
@@ -954,6 +975,11 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         apiKey: 'create-product-action',
         operationKey: 'createProductAction.execute',
         registration: createProductAction,
+      },
+      {
+        apiKey: 'create-products-bulk-action',
+        operationKey: 'createProductsBulkAction.execute',
+        registration: createProductsBulkAction,
       },
       {
         apiKey: 'create-product-category-action',
@@ -1200,6 +1226,11 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         registration: setProductLocalizedFactsAction,
       },
       {
+        apiKey: 'set-product-localized-facts-bulk-action',
+        operationKey: 'setProductLocalizedFactsBulkAction.execute',
+        registration: setProductLocalizedFactsBulkAction,
+      },
+      {
         apiKey: 'set-product-localized-facts-recovery',
         operationKey: 'setProductLocalizedFactsRecovery.execute',
         registration: setProductLocalizedFactsRecoveryRead,
@@ -1228,6 +1259,11 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         apiKey: 'set-variant-localized-facts-action',
         operationKey: 'setVariantLocalizedFactsAction.execute',
         registration: setVariantLocalizedFactsAction,
+      },
+      {
+        apiKey: 'set-variant-localized-facts-bulk-action',
+        operationKey: 'setVariantLocalizedFactsBulkAction.execute',
+        registration: setVariantLocalizedFactsBulkAction,
       },
       {
         apiKey: 'set-variant-localized-facts-recovery',

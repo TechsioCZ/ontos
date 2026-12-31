@@ -14,6 +14,8 @@ import { productStaffIndexUnit } from '../src/search/product.staff-index.ts';
 import { CatalogStaffFirstBuildLive } from '../src/services/catalog-staff-index.service.ts';
 import { CatalogRecordStaffFirstBuildLive } from '../src/services/catalog-record-staff-index.service.ts';
 import { CatalogSellableStaffFirstBuildLive } from '../src/services/catalog-sellable-staff-index.service.ts';
+import { CatalogItemSavepointsLive } from '../src/services/catalog-item-savepoints.service.ts';
+import type { CatalogItemSavepoints } from '../src/services/catalog-item-savepoints.service.ts';
 import { catalogStaffSearchDeployment } from '../src/staff-search.registrations.ts';
 import { catalogBackendRegistration } from '../vertical.runtime-declaration.ts';
 import { RequestSchemaProblemLive } from '@app/shared-contracts/server/http-error-seam';
@@ -22,6 +24,7 @@ import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime
 import {
   defineDatabaseIdentityEnrollment,
   makeDatabaseIdentityEnrollmentLive,
+  ActionAuthorizationPreflightDatabaseLive,
   ContextAccessLive,
   CoreDatabasePool,
   DATABASE_POOLS,
@@ -84,6 +87,7 @@ import { assertSizeEquivalenceRecoveryReadApiLive } from './assert-size-equivale
 import { assignCatalogMediaActionApiLive } from './assign-catalog-media-action-server.ts';
 import { assignCatalogMediaRecoveryReadApiLive } from './assign-catalog-media-recovery-read-server.ts';
 import { assignSkuActionApiLive } from './assign-sku-action-server.ts';
+import { assignSkusBulkActionApiLive } from './assign-skus-bulk-action-server.ts';
 import { assignSkuRecoveryReadApiLive } from './assign-sku-recovery-read-server.ts';
 import { assortmentProductClassificationBatchV1ReadApiLive } from './assortment-product-classification-batch-v1-read-server.ts';
 import { assortmentProductClassificationV1ReadApiLive } from './assortment-product-classification-v1-read-server.ts';
@@ -143,6 +147,7 @@ import { createControlledAttributeValueRecoveryReadApiLive } from './create-cont
 import { createPackageDefinitionActionApiLive } from './create-package-definition-action-server.ts';
 import { createPackageDefinitionRecoveryReadApiLive } from './create-package-definition-recovery-read-server.ts';
 import { createProductActionApiLive } from './create-product-action-server.ts';
+import { createProductsBulkActionApiLive } from './create-products-bulk-action-server.ts';
 import { createProductCategoryActionApiLive } from './create-product-category-action-server.ts';
 import { createProductCategoryRecoveryReadApiLive } from './create-product-category-recovery-read-server.ts';
 import { createProductRecoveryReadApiLive } from './create-product-recovery-read-server.ts';
@@ -304,6 +309,7 @@ import { setProductBrandRecoveryReadApiLive } from './set-product-brand-recovery
 import { setProductCategoryAssignmentsActionApiLive } from './set-product-category-assignments-action-server.ts';
 import { setProductCategoryAssignmentsRecoveryReadApiLive } from './set-product-category-assignments-recovery-read-server.ts';
 import { setProductLocalizedFactsActionApiLive } from './set-product-localized-facts-action-server.ts';
+import { setProductLocalizedFactsBulkActionApiLive } from './set-product-localized-facts-bulk-action-server.ts';
 import { setProductLocalizedFactsRecoveryReadApiLive } from './set-product-localized-facts-recovery-read-server.ts';
 import { setProductManufacturerActionApiLive } from './set-product-manufacturer-action-server.ts';
 import { setProductManufacturerRecoveryReadApiLive } from './set-product-manufacturer-recovery-read-server.ts';
@@ -316,6 +322,7 @@ import { setProductUnitTargetDivisibilityRecoveryReadApiLive } from './set-produ
 import { setVariantAttributeOverrideActionApiLive } from './set-variant-attribute-override-action-server.ts';
 import { setVariantAttributeOverrideRecoveryReadApiLive } from './set-variant-attribute-override-recovery-read-server.ts';
 import { setVariantLocalizedFactsActionApiLive } from './set-variant-localized-facts-action-server.ts';
+import { setVariantLocalizedFactsBulkActionApiLive } from './set-variant-localized-facts-bulk-action-server.ts';
 import { setVariantLocalizedFactsRecoveryReadApiLive } from './set-variant-localized-facts-recovery-read-server.ts';
 import { skuLookupReadApiLive } from './sku-lookup-read-server.ts';
 import { updateProductActionApiLive } from './update-product-action-server.ts';
@@ -476,6 +483,15 @@ const catalogActionRuntime = makeActionRuntimeLive(ultramodernDeliveryUnit, cata
   Layer.provide(databaseIdentitiesLive),
 );
 
+/** The savepoints of a bulk Action's items, on the Core pool its Action runtime holds the transaction on. */
+const catalogItemSavepointsLive = CatalogItemSavepointsLive.pipe(
+  Layer.provide(ActionAuthorizationPreflightDatabaseLive),
+  Layer.provide(corePersistenceLive),
+  Layer.provide(databaseIdentitiesLive),
+  Layer.provide(DatabaseConfigLive),
+);
+const productionActionRuntimeLive = catalogActionRuntime.pipe(Layer.provideMerge(catalogItemSavepointsLive));
+
 /**
  * Catalog's OntOS Search staff writers: its Actions write the Product and Product Category entries in their own
  * transactions, and the first build fills the units Core provisioned, each as Catalog's own writer only.
@@ -503,7 +519,10 @@ const productionGatewayAssertionRedemptionLive = GovernedGatewayAssertionRedempt
 
 type CatalogApiRuntimeArguments = readonly [
   readRuntime: Layer.Layer<ReadRuntime, Layer.Error<typeof catalogReadRuntime>>,
-  actionRuntime: Layer.Layer<ActionRuntime | OwnerActionApprovals, Layer.Error<typeof catalogActionRuntime>>,
+  actionRuntime: Layer.Layer<
+    ActionRuntime | CatalogItemSavepoints | OwnerActionApprovals,
+    Layer.Error<typeof productionActionRuntimeLive>
+  >,
   gatewayAssertionRedemption: Layer.Layer<
     GatewayAssertionRedemptionService,
     Layer.Error<typeof productionGatewayAssertionRedemptionLive>
@@ -564,6 +583,7 @@ export const makeCatalogApiRuntime = (
       Layer.provide(governedActionRuntimeLive),
     ),
     assignSkuActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    assignSkusBulkActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     assignSkuRecoveryReadApiLive.pipe(
       GovernedReadLayer.provide(governedReadRuntimeLive),
       Layer.provide(governedActionRuntimeLive),
@@ -676,6 +696,7 @@ export const makeCatalogApiRuntime = (
       Layer.provide(governedActionRuntimeLive),
     ),
     createProductActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    createProductsBulkActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     createProductCategoryActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     createProductCategoryRecoveryReadApiLive.pipe(
       GovernedReadLayer.provide(governedReadRuntimeLive),
@@ -1008,6 +1029,7 @@ export const makeCatalogApiRuntime = (
     setProductCategoryAssignmentsActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     setProductCategoryAssignmentsRecoveryReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
     setProductLocalizedFactsActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    setProductLocalizedFactsBulkActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     setProductLocalizedFactsRecoveryReadApiLive.pipe(
       GovernedReadLayer.provide(governedReadRuntimeLive),
       Layer.provide(governedActionRuntimeLive),
@@ -1035,6 +1057,7 @@ export const makeCatalogApiRuntime = (
       Layer.provide(governedActionRuntimeLive),
     ),
     setVariantLocalizedFactsActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    setVariantLocalizedFactsBulkActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     setVariantLocalizedFactsRecoveryReadApiLive.pipe(
       GovernedReadLayer.provide(governedReadRuntimeLive),
       Layer.provide(governedActionRuntimeLive),
@@ -1090,7 +1113,7 @@ export const makeCatalogApiRuntime = (
 
 const apiRuntime: EffectBffDefinition<typeof catalogApi> & EffectBffRuntime<typeof catalogApi> = makeCatalogApiRuntime(
   catalogReadRuntime,
-  catalogActionRuntime,
+  productionActionRuntimeLive,
   productionGatewayAssertionRedemptionLive,
   catalogStaffFirstBuildLive,
 );

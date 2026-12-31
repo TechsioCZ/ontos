@@ -14,6 +14,7 @@ import { billingVies } from '../services/billing-vies.ts';
 import { merchandiseStaffTarget } from '../services/merchandise-staff-index.service.ts';
 import { lockUnchangedHead } from '../services/merchandise-store.ts';
 import {
+  isSourceImport,
   persistenceService,
   planSourceImport,
   prepareCommandTax,
@@ -130,10 +131,8 @@ export const prepareApplyCommandServices = Effect.fn('Merchandise.prepareApplyCo
     });
     const factory: ActionServiceFactory<Services, Requirements> = Object.assign(
       (...input: Parameters<ActionServiceFactory<Services, Requirements>>) => services(undefined, ...input),
-      // These two alone plan ahead, whoever sends them, a person too. Every other command goes straight to the lock.
-      Predicate.isTagged(command, 'ImportNativeRows') || Predicate.isTagged(command, 'UpsertSourceProduct')
-        ? { beforeTenantLock }
-        : {},
+      // Imports alone plan ahead, whoever sends them, a person too. Every other command goes straight to the lock.
+      isSourceImport(command) ? { beforeTenantLock } : {},
     );
     return factory;
   },

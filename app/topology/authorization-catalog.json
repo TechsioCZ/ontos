@@ -6522,6 +6522,35 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.optional",
+            "key": "commerce.catalog.product-localized-facts.set-bulk",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "product",
+              "level": "extended"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.catalog.set-product-localized-facts-bulk",
+            "moduleKey": "commerce.catalog",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.catalog.product-manufacturer.change",
             "kind": "action",
             "modes": [
@@ -7244,6 +7273,35 @@
               "kind": "protected"
             },
             "entrypointKey": "commerce.catalog.create-product",
+            "moduleKey": "commerce.catalog",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.forbidden",
+            "key": "commerce.catalog.product.create-bulk",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "product",
+              "level": "extended"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.catalog.create-products-bulk",
             "moduleKey": "commerce.catalog",
             "role": "action",
             "scope": "tenant"
@@ -9054,6 +9112,35 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.optional",
+            "key": "commerce.catalog.sku.assign-bulk",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "variant",
+              "level": "extended"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.catalog.assign-skus-bulk",
+            "moduleKey": "commerce.catalog",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.catalog.sku.correct",
             "kind": "action",
             "modes": [
@@ -9433,6 +9520,35 @@
               "kind": "protected"
             },
             "entrypointKey": "commerce.catalog.set-variant-localized-facts",
+            "moduleKey": "commerce.catalog",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.optional",
+            "key": "commerce.catalog.variant-localized-facts.set-bulk",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "variant",
+              "level": "extended"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.catalog.set-variant-localized-facts-bulk",
             "moduleKey": "commerce.catalog",
             "role": "action",
             "scope": "tenant"
@@ -20289,6 +20405,36 @@
               "kind": "protected"
             },
             "entrypointKey": "commerce.pricing.define-price",
+            "moduleKey": "commerce.pricing",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "amountInput": "derived.highestMonetaryAmount",
+            "key": "commerce.pricing.price.define-bulk",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "prices",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.pricing.define-prices-bulk",
             "moduleKey": "commerce.pricing",
             "role": "action",
             "scope": "tenant"

@@ -81,7 +81,7 @@ it.effect('guards the wrapped handler before it runs', () =>
     expect(isRejection(failure)).toBe(true);
     expect(ran).toBe(false);
     for (const authMethod of ['api_key', 'session'] as const) {
-      for (const _tag of ['ImportNativeRows', 'UpdateNativeProduct'] as const) {
+      for (const _tag of ['ImportNativeRows', 'UpdateNativeProduct', 'UpsertSourceProducts'] as const) {
         const denied = yield* guarded({ command: { _tag } }, { scope: { authMethod } }).pipe(Effect.flip);
         expect(isRejection(denied)).toBe(true);
         expect(ran).toBe(false);

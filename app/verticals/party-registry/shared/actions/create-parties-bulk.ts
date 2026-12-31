@@ -4,7 +4,7 @@ import {
   BULK_OWNER_ACTION_ITEM_LIMIT,
   BulkOwnerActionItemKeySchema,
   BulkOwnerActionUnavailableSchema,
-} from '../domain/bulk-owner-action.ts';
+} from '@app/shared-contracts/bulk-owner-action';
 import { PartyEvidenceInsufficient } from '../domain/identity-contracts.ts';
 import { ClaimOwnedByDifferentParty, DuplicateCandidateConflict } from '../domain/matching-contracts.ts';
 import { CreatePartyPayloadSchema, CreatePartyResultSchema } from './create-party.ts';

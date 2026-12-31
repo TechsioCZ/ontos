@@ -22,11 +22,11 @@ export type { CreateProductPayload } from '../../shared/actions/create-product.t
 
 const MODULE_KEY = 'commerce.catalog' as const;
 const ACTION_KEY = 'commerce.catalog.create-product' as const;
-const domainEvents = {
+export const createProductDomainEvents = {
   'commerce.catalog.product-created.v1': CreateProductResultSchema,
 } as const;
 
-type CreateProductServices = CatalogPersistence & {
+export type CreateProductServices = CatalogPersistence & {
   readonly captureResult: (
     actionInvocationId: string,
     result: CreateProductResult,
@@ -34,7 +34,7 @@ type CreateProductServices = CatalogPersistence & {
   readonly sourceCorrelation?: ReturnType<typeof catalogSourceCorrelationForScope>;
 };
 
-const createProductServiceFactory = (
+export const createProductServiceFactory = (
   transaction: Parameters<typeof catalogPersistenceForScope>[0],
   scope: Parameters<typeof catalogPersistenceForScope>[1],
 ) =>
@@ -78,7 +78,7 @@ export const mapCreateProductPersistenceConflict = (error: CatalogPersistenceCon
 
 export const handleCreateProduct = Effect.fn('CreateProductAction.handle')(function* handleCreateProduct(
   payload: CreateProductPayload,
-  context: ActionHandlerContext<typeof domainEvents, CreateProductServices>,
+  context: ActionHandlerContext<typeof createProductDomainEvents, CreateProductServices>,
 ) {
   if (payload.sourceCorrelation !== undefined && context.services.sourceCorrelation !== undefined) {
     const original = yield* context.services.sourceCorrelation.recoverProduct(payload);
@@ -222,7 +222,7 @@ export const createProductAction = defineAction(
     auditEvidenceSchema: CreateProductAuditEvidenceSchema,
     auditProfile: 'standard',
     domainErrorSchema: ProductActionErrorSchema,
-    domainEvents,
+    domainEvents: createProductDomainEvents,
     entrypoint: defineTenantModuleEntrypoint({
       access: 'write',
       authorization: { kind: 'protected' },

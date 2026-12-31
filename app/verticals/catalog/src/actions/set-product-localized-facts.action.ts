@@ -26,47 +26,46 @@ import {
 const ACTION_KEY = 'commerce.catalog.set-product-localized-facts' as const;
 const MODULE_KEY = 'commerce.catalog' as const;
 const PRODUCT_DESCRIPTION_CHANGED_EVENT_TYPE = 'commerce.catalog.product-description-changed.v1';
-const domainEvents = { [PRODUCT_DESCRIPTION_CHANGED_EVENT_TYPE]: OutboxPayloadSchema } as const;
+export const setProductLocalizedFactsDomainEvents = {
+  [PRODUCT_DESCRIPTION_CHANGED_EVENT_TYPE]: OutboxPayloadSchema,
+} as const;
 
 const setProductLocalizedFactsResultCodec = {
   decode: Schema.decodeUnknownEffect(LocalizedFactsChangeResultSchema),
   encode: Schema.encodeEffect(LocalizedFactsChangeResultSchema),
 };
 type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
-const setProductLocalizedFactsSnapshotServiceFactory = (
+export type SetProductLocalizedFactsServices = ReturnType<typeof localizedProductFactsPersistenceForScope> & {
+  readonly captureResult: (
+    actionInvocationId: string,
+    result: typeof LocalizedFactsChangeResultSchema.Type,
+  ) => Effect.Effect<void, ActionTransactionError>;
+};
+export const setProductLocalizedFactsSnapshotServiceFactory = (
   transaction: ScopedTransaction,
   scope: Parameters<typeof localizedFactsActionServiceFactory>[1],
 ) =>
   localizedFactsActionServiceFactory(transaction, scope).pipe(
-    Effect.map(
-      (
-        services,
-      ): ReturnType<typeof localizedProductFactsPersistenceForScope> & {
-        readonly captureResult: (
-          actionInvocationId: string,
-          result: typeof LocalizedFactsChangeResultSchema.Type,
-        ) => Effect.Effect<void, ActionTransactionError>;
-      } => ({
-        ...services,
-        captureResult: (actionInvocationId: string, result: typeof LocalizedFactsChangeResultSchema.Type) =>
-          captureCatalogActionResult(
-            transaction,
-            scope,
-            { actionInvocationId, actionKey: ACTION_KEY, schemaVersion: 1 },
-            setProductLocalizedFactsResultCodec,
-            result,
-          ).pipe(
-            Effect.mapError((cause) => {
-              const error = new ActionTransactionError({
-                code: 'action_transaction_failed',
-                reason: 'Catalog Action result could not be captured',
-              });
-              Object.defineProperty(error, 'cause', { value: cause });
-              return error;
-            }),
-          ),
-      }),
-    ),
+    Effect.map((services): SetProductLocalizedFactsServices => ({
+      ...services,
+      captureResult: (actionInvocationId: string, result: typeof LocalizedFactsChangeResultSchema.Type) =>
+        captureCatalogActionResult(
+          transaction,
+          scope,
+          { actionInvocationId, actionKey: ACTION_KEY, schemaVersion: 1 },
+          setProductLocalizedFactsResultCodec,
+          result,
+        ).pipe(
+          Effect.mapError((cause) => {
+            const error = new ActionTransactionError({
+              code: 'action_transaction_failed',
+              reason: 'Catalog Action result could not be captured',
+            });
+            Object.defineProperty(error, 'cause', { value: cause });
+            return error;
+          }),
+        ),
+    })),
   );
 
 const captureSetProductLocalizedFactsResult = ({
@@ -89,7 +88,10 @@ export type { SetProductLocalizedFactsPayload } from '../../shared/actions/local
 export const handleSetProductLocalizedFacts = Effect.fn('SetProductLocalizedFactsAction.handle')(
   function* handleSetProductLocalizedFacts(
     payload: SetProductLocalizedFactsPayload,
-    context: ActionHandlerContext<typeof domainEvents, ReturnType<typeof localizedProductFactsPersistenceForScope>>,
+    context: ActionHandlerContext<
+      typeof setProductLocalizedFactsDomainEvents,
+      ReturnType<typeof localizedProductFactsPersistenceForScope>
+    >,
   ) {
     yield* checkLocalizedRefs(context.scope.tenantId, payload.productRef);
     const outcome = yield* context.services.changeProduct({
@@ -161,7 +163,7 @@ export const setProductLocalizedFactsAction = defineAction(
     auditEvidenceSchema: ProductAuditEvidenceSchema,
     auditProfile: 'standard',
     domainErrorSchema: LocalizedFactsActionErrorSchema,
-    domainEvents,
+    domainEvents: setProductLocalizedFactsDomainEvents,
     entrypoint: defineTenantModuleEntrypoint({
       access: 'write',
       authorization: { kind: 'protected' },

@@ -6,9 +6,12 @@ import {
   BULK_OWNER_ACTION_ITEM_LIMIT,
   bulkOwnerActionAuditEvidence,
   BulkOwnerActionAuditEvidenceSchema,
-} from '../../shared/domain/bulk-owner-action.ts';
+} from '@app/shared-contracts/bulk-owner-action';
 import { partyRegistryRegisteredWorkloadCalls } from '../../src/registered-workload-calls.ts';
-import { partyBulkItemEvidenceHash, partyBulkItemInvocationId } from '../../src/services/party-bulk-item-identity.ts';
+import {
+  bulkOwnerActionItemEvidenceHash,
+  bulkOwnerActionItemInvocationId,
+} from '@app/shared-contracts/bulk-owner-action-items';
 import { partyRegistryRuntimeManifest } from '../../vertical.runtime-declaration.ts';
 
 const invocationId = 'b0000000-0000-4000-8000-000000000001';
@@ -44,15 +47,15 @@ it('takes one to sixteen items, each under a key of its own', () => {
 });
 
 it('gives each item of an invocation one stable id that no other item and no other invocation has', () => {
-  const itemId = partyBulkItemInvocationId(invocationId, 'effect-1');
+  const itemId = bulkOwnerActionItemInvocationId(invocationId, 'effect-1');
   expect(Schema.is(Schema.String.check(Schema.isUUID()))(itemId)).toBe(true);
-  expect(partyBulkItemInvocationId(invocationId, 'effect-1')).toBe(itemId);
+  expect(bulkOwnerActionItemInvocationId(invocationId, 'effect-1')).toBe(itemId);
   expect(
     new Set([
       itemId,
       invocationId,
-      partyBulkItemInvocationId(invocationId, 'effect-2'),
-      partyBulkItemInvocationId('b0000000-0000-4000-8000-000000000002', 'effect-1'),
+      bulkOwnerActionItemInvocationId(invocationId, 'effect-2'),
+      bulkOwnerActionItemInvocationId('b0000000-0000-4000-8000-000000000002', 'effect-1'),
     ]).size,
   ).toBe(4);
 });
@@ -63,11 +66,11 @@ it('states in the audit record how every item ended and hashes what the complete
     { itemKey: 'b', outcome: 'REFUSED' },
     { itemKey: 'c', outcome: 'UNAVAILABLE' },
   ];
-  const hash = partyBulkItemEvidenceHash(answers, new Map([['a', { matched: 1 }]]));
+  const hash = bulkOwnerActionItemEvidenceHash(answers, new Map([['a', { matched: 1 }]]));
   const evidence = bulkOwnerActionAuditEvidence(answers, hash);
   expect(Schema.is(BulkOwnerActionAuditEvidenceSchema)(evidence)).toBe(true);
   expect(evidence).toMatchObject({ completed: 1, itemCount: 3, refused: 1, unavailable: 1 });
-  expect(partyBulkItemEvidenceHash(answers, new Map([['a', { matched: 2 }]]))).not.toBe(hash);
+  expect(bulkOwnerActionItemEvidenceHash(answers, new Map([['a', { matched: 2 }]]))).not.toBe(hash);
 });
 
 it('lets a source writer ask Privacy about the items of a bulk Party Action in one declared set read', () => {

@@ -6,7 +6,7 @@ import type { ActionHandlerContext, ActionServiceFactory } from '@app/core-runti
 import {
   BulkOwnerActionAuditEvidenceSchema,
   bulkOwnerActionAuditEvidence,
-} from '@app/party-registry/domain/bulk-owner-action';
+} from '@app/shared-contracts/bulk-owner-action';
 import { Effect } from 'effect';
 
 import { EnsureRetailCustomerProfileRejected } from '../../shared/actions/ensure-retail-customer-profile.ts';
@@ -97,7 +97,7 @@ const handleEnsureRetailCustomerProfilesBulk = Effect.fn('EnsureRetailCustomerPr
   },
 );
 
-/** Several source `ensure-retail-customer-profile` commands in one call; Party's `bulk-owner-action.ts` states its promises. */
+/** Several source `ensure-retail-customer-profile` commands in one call; `bulk-owner-action.ts` states its promises. */
 export const ensureRetailCustomerProfilesBulkAction = defineAction(
   {
     accessDeclaration: {

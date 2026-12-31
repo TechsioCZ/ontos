@@ -2,7 +2,7 @@ import {
   BULK_OWNER_ACTION_ITEM_LIMIT,
   BulkOwnerActionItemKeySchema,
   BulkOwnerActionUnavailableSchema,
-} from '@app/party-registry/domain/bulk-owner-action';
+} from '@app/shared-contracts/bulk-owner-action';
 import { Schema } from 'effect';
 
 import {
@@ -12,7 +12,7 @@ import {
 } from './ensure-retail-customer-profile.ts';
 
 /**
- * Several `ensure-retail-customer-profile` commands of an admitted source in one call; Party's `bulk-owner-action.ts`
+ * Several `ensure-retail-customer-profile` commands of an admitted source in one call; `bulk-owner-action.ts`
  * states what an item is promised. An item without its source assertion is refused, as a source workload's single
  * command is.
  */

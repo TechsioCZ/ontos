@@ -26,14 +26,32 @@ const mapCaptureError = (error: CatalogPersistenceConflict | CatalogPersistenceU
     { cause: error },
   );
 
-type AssignSkuServices = SkuServices & {
+export type AssignSkuServices = SkuServices & {
   readonly captureResult: (
     actionInvocationId: string,
     result: typeof AssignSkuResultSchema.Type,
   ) => Effect.Effect<void, ActionTransactionError>;
 };
 
-const handleAssignSku = Effect.fn('AssignSkuAction.handle')(function* handleAssignSku(
+export const assignSkuServicesForScope = (...[transaction, scope]: Parameters<typeof skuServicesForScope>) =>
+  skuServicesForScope(transaction, scope).pipe(
+    Effect.map((services): AssignSkuServices => ({
+      ...services,
+      captureResult: (actionInvocationId, result) =>
+        captureCatalogActionResult(
+          transaction,
+          scope,
+          { actionInvocationId, actionKey: ACTION_KEY, schemaVersion: 1 },
+          {
+            decode: Schema.decodeUnknownEffect(AssignSkuResultSchema),
+            encode: Schema.encodeEffect(AssignSkuResultSchema),
+          },
+          result,
+        ).pipe(Effect.mapError(mapCaptureError)),
+    })),
+  );
+
+export const handleAssignSku = Effect.fn('AssignSkuAction.handle')(function* handleAssignSku(
   payload: AssignSkuPayload,
   context: ActionHandlerContext<Readonly<Record<string, never>>, AssignSkuServices>,
 ) {
@@ -94,23 +112,7 @@ export const assignSkuAction = defineAction(
     schemaVersion: '1',
   },
   handleAssignSku,
-  (transaction, scope) =>
-    skuServicesForScope(transaction, scope).pipe(
-      Effect.map((services): AssignSkuServices => ({
-        ...services,
-        captureResult: (actionInvocationId, result) =>
-          captureCatalogActionResult(
-            transaction,
-            scope,
-            { actionInvocationId, actionKey: ACTION_KEY, schemaVersion: 1 },
-            {
-              decode: Schema.decodeUnknownEffect(AssignSkuResultSchema),
-              encode: Schema.encodeEffect(AssignSkuResultSchema),
-            },
-            result,
-          ).pipe(Effect.mapError(mapCaptureError)),
-      })),
-    ),
+  assignSkuServicesForScope,
   ({ actionInvocationId, result, services }) => services.captureResult(actionInvocationId, result),
 );
 
