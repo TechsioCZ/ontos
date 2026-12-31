@@ -73,6 +73,10 @@ export interface StockPositionSetPersistence {
   readonly lockItemAndLocations: (
     targets: StockPositionTargets,
   ) => EffectType.Effect<void, StockPositionPersistenceError>;
+  /** The Locations alone, for an Item this transaction registered: nobody else can see it, let alone change it. */
+  readonly lockLocations: (
+    stockLocationRefs: StockPositionTargets['stockLocationRefs'],
+  ) => EffectType.Effect<void, StockPositionPersistenceError>;
 }
 
 const unavailable = (cause: unknown): StockPositionPersistenceUnavailable => {
@@ -425,6 +429,35 @@ export const stockPositionPersistenceForScope = (
     },
   );
 
+  const lockLocations: StockPositionSetPersistence['lockLocations'] = Effect.fn(
+    'StockPositionPersistence.lockLocations',
+  )(function* lockStockLocations(stockLocationRefs) {
+    if (stockLocationRefs.some(({ tenantId }) => tenantId !== scope.tenantId)) {
+      return yield* refuseEstablishment('TENANT_SCOPE_MISMATCH');
+    }
+    // A Location transition is an UPDATE and waits for this transaction; establishments for other Items at
+    // these Locations share the lock and proceed together.
+    const locationIds = [...new Set(stockLocationRefs.map(({ resourceId }) => resourceId))];
+    const locations = yield* transaction
+      .select({ lifecycleState: inventoryStockLocations.lifecycleState })
+      .from(inventoryStockLocations)
+      .where(
+        and(
+          eq(inventoryStockLocations.tenantId, scope.tenantId),
+          inArray(inventoryStockLocations.stockLocationId, locationIds),
+        ),
+      )
+      .orderBy(asc(inventoryStockLocations.stockLocationId))
+      .for('share')
+      .pipe(Effect.mapError(unavailable));
+    if (locations.length !== locationIds.length) {
+      return yield* refuseEstablishment('STOCK_LOCATION_NOT_FOUND');
+    }
+    return locations.every(({ lifecycleState }) => lifecycleState === 'ACTIVE')
+      ? yield* Effect.void
+      : yield* refuseEstablishment('STOCK_LOCATION_NOT_ACTIVE');
+  });
+
   const lockItemAndLocations: StockPositionSetPersistence['lockItemAndLocations'] = Effect.fn(
     'StockPositionPersistence.lockItemAndLocations',
   )(function* lockStockItemAndLocations({ stockItemRef, stockLocationRefs }) {
@@ -453,27 +486,7 @@ export const stockPositionPersistenceForScope = (
     if (item.lifecycleState !== 'CURRENT') {
       return yield* refuseEstablishment('STOCK_ITEM_NOT_CURRENT');
     }
-    // A Location transition is an UPDATE and waits for this transaction; establishments for other Items at
-    // these Locations share the lock and proceed together.
-    const locationIds = [...new Set(stockLocationRefs.map(({ resourceId }) => resourceId))];
-    const locations = yield* transaction
-      .select({ lifecycleState: inventoryStockLocations.lifecycleState })
-      .from(inventoryStockLocations)
-      .where(
-        and(
-          eq(inventoryStockLocations.tenantId, scope.tenantId),
-          inArray(inventoryStockLocations.stockLocationId, locationIds),
-        ),
-      )
-      .orderBy(asc(inventoryStockLocations.stockLocationId))
-      .for('share')
-      .pipe(Effect.mapError(unavailable));
-    if (locations.length !== locationIds.length) {
-      return yield* refuseEstablishment('STOCK_LOCATION_NOT_FOUND');
-    }
-    return locations.every(({ lifecycleState }) => lifecycleState === 'ACTIVE')
-      ? yield* Effect.void
-      : yield* refuseEstablishment('STOCK_LOCATION_NOT_ACTIVE');
+    return yield* lockLocations(stockLocationRefs);
   });
 
   const lockEstablishmentTargets: StockPositionPersistence['lockEstablishmentTargets'] = Effect.fn(
@@ -543,6 +556,7 @@ export const stockPositionPersistenceForScope = (
     findForItems,
     lockEstablishmentTargets,
     lockItemAndLocations,
+    lockLocations,
     read,
     save,
   });
