@@ -86,7 +86,9 @@ const PARAMETER = /^\$(?<index>\d+)$/u;
 
 const parameterOf = (text: string, params: readonly unknown[]): Cell | undefined => {
   const index = PARAMETER.exec(text)?.groups?.['index'];
-  return index === undefined ? undefined : (params[Number(index) - 1] as Cell);
+  const value = index === undefined ? undefined : (params[Number(index) - 1] as Cell);
+  // Drizzle sends an empty list as PostgreSQL writes one.
+  return value === '{}' ? [] : value;
 };
 
 /** What a column the statement leaves to its default holds. */

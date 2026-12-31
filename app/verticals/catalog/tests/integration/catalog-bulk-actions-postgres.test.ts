@@ -55,6 +55,20 @@ const bulkFixture = Effect.fnUntraced(function* bulkFixture() {
     recordNamespace: 'erp-namespace',
     routeScope: randomUUID(),
   };
+  const unitRef = {
+    moduleId: 'commerce.catalog' as const,
+    resourceId: randomUUID(),
+    resourceType: 'commerce.catalog.product-unit' as const,
+    tenantId,
+  };
+  yield* run(createProductUnitAction, {
+    code: 'BULK',
+    evidenceRefs: ['fixture:erp'],
+    label: 'Bulk unit',
+    reason: 'ERP product import',
+    rule: { rounding: 'UP', step: '1' },
+    unitRef,
+  });
   /** Creates one Product for each label. */
   const targetsFor = Effect.fnUntraced(function* targetsFor(labels: readonly string[]) {
     const created = yield* Effect.forEach(labels, (label) => run(createProductAction, creationOf(source, label)), {
@@ -64,6 +78,7 @@ const bulkFixture = Effect.fnUntraced(function* bulkFixture() {
       creation: creationOf(source, label),
       productRef: product.productRef,
       source: { ...source, recordId: `target-variant:${label}` },
+      unitRef,
       variantId,
     }));
   });

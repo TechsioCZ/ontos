@@ -78,6 +78,7 @@ export const catalogMcpContribution = defineOntosMcpContribution({
         en: 'Change a product variant',
       },
     },
+    'complete-source-products-bulk': OntosMcpHidden,
     'confirm-gtin': {
       title: {
         cs: 'Potvrdit identifikátor GTIN',

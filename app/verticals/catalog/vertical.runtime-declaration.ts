@@ -239,7 +239,9 @@ import { ProductUnitsByCodeApi } from './shared/apis/product-units-by-code.ts';
 import { productUnitsByCodeRead } from './src/api/product-units-by-code.read.ts';
 import { ProductVariantSnapshotApi } from './shared/apis/product-variant-snapshot.ts';
 import { productVariantSnapshotRead } from './src/api/product-variant-snapshot.read.ts';
+import { completeSourceProductsBulkAction } from './src/actions/complete-source-products-bulk.action.ts';
 import { prepareSourceProductsBulkAction } from './src/actions/prepare-source-products-bulk.action.ts';
+import { CompleteSourceProductsBulkActionApi } from './shared/apis/complete-source-products-bulk-action.ts';
 import { PrepareSourceProductsBulkActionApi } from './shared/apis/prepare-source-products-bulk-action.ts';
 import { promotePackageDefinitionAction } from './src/actions/promote-package-definition.action.ts';
 import { PromotePackageDefinitionRecoveryApi } from './shared/apis/promote-package-definition-recovery.ts';
@@ -481,6 +483,7 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       manageListingGroupAction,
       markGtinUnresolvedAction,
       moveProductCategoryAction,
+      completeSourceProductsBulkAction,
       prepareSourceProductsBulkAction,
       promotePackageDefinitionAction,
       publishProductConfigurationAction,
@@ -584,6 +587,7 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
       'change-variant-recovery': ChangeVariantRecoveryApi,
       'color-current': ColorCurrentApi,
       'color-history': ColorHistoryApi,
+      'complete-source-products-bulk-action': CompleteSourceProductsBulkActionApi,
       'confirm-gtin-action': ConfirmGtinActionApi,
       'confirm-gtin-recovery': ConfirmGtinRecoveryApi,
       'confirm-variant-combination-action': ConfirmVariantCombinationActionApi,
@@ -979,6 +983,11 @@ export const catalogRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'
         apiKey: 'create-product-action',
         operationKey: 'createProductAction.execute',
         registration: createProductAction,
+      },
+      {
+        apiKey: 'complete-source-products-bulk-action',
+        operationKey: 'completeSourceProductsBulkAction.execute',
+        registration: completeSourceProductsBulkAction,
       },
       {
         apiKey: 'prepare-source-products-bulk-action',
