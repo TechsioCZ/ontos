@@ -46,7 +46,8 @@ import {
  * `fields: 'card'` omits variantRecords, description, descriptionParagraphs and parameters (listing pages); every
  * product carries `variantSummary`. A `full` page holds up to `pageSize` products while their variants fit the variant
  * budget (the first product always fits); `productsNextOffset` is the `offset` of the next page when products remain,
- * so a walk reads on from it. `offset` (a product row, instead of `page`) starts the page.
+ * so a walk reads on from it. `offset` (a product row, instead of `page`) starts the page and marks a walk, whose
+ * pages have a larger variant budget and also end by their size in bytes.
  * With `variantIds` a `full` page is limited to 50 products unless the cart also specifies the product IDs.
  * Cards also carry `storefrontVariantPreview`: at most three active sellable variant names in owner order,
  * plus their total count; an empty preview means no active sellable variants. Raw variant records stay omitted.

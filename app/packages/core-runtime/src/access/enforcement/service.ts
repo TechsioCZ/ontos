@@ -1007,6 +1007,18 @@ export const makeAccessDecisionService = (
   });
 
   /**
+   * The ownership rule of a workload's company (O66, O88): asked on its own unless the registry read already proved
+   * this very company the tenant's by the same row.
+   */
+  const workloadCompanyOwnershipRefusalOf = (
+    scope: OperationalScope,
+    proven: ReadonlySet<LegalEntityId> = NO_COMPANIES,
+  ) =>
+    scope.legalEntityId !== undefined && proven.has(LegalEntityIdSchema.make(scope.legalEntityId))
+      ? Effect.undefined
+      : companyOwnershipRefusalOf(ports.authorityFor(scope), scope);
+
+  /**
    * The tenant scope a refusal's evidence row is written in. It only names the row's scope: when the subject
    * holds no resolvable tenant scope, or the read is unavailable, the refusal stands and writes no row.
    */
@@ -1034,16 +1046,19 @@ export const makeAccessDecisionService = (
       if ('refusal' in carrier) {
         return { decision: carrier.refusal };
       }
-      // A company the tenant does not own is refused whatever the binding or the registration say (O88).
-      const ownership = yield* companyOwnershipRefusalOf(ports.authorityFor(input.scope), input.scope);
-      if (ownership !== undefined) {
-        return { decision: ownership };
-      }
       // The keys and the registered companies are one consistent read, made on every decision and never cached:
       // a binding or registration revoked at any moment either admits nothing or names no company (D6, O73).
       const authority = yield* Effect.option(
         (ports.workloadBindings ?? FAIL_CLOSED_WORKLOADS).readWorkloadAuthority(workloadQueryOf(input.scope, actor)),
       );
+      // A company the tenant does not own is refused whatever the binding or the registration say (O88).
+      const ownership = yield* workloadCompanyOwnershipRefusalOf(
+        input.scope,
+        Option.getOrUndefined(authority)?.ownedCompanyIds,
+      );
+      if (ownership !== undefined) {
+        return { decision: ownership };
+      }
       if (Option.isNone(authority)) {
         return { decision: seamUnavailable(IDENTITY_UNAVAILABLE) };
       }
@@ -1200,7 +1215,7 @@ export const makeAccessDecisionService = (
         return { decision: denialOf([{ code: WORKLOAD_UNBOUND }]) };
       }
       // A workload never acts in another tenant's company, whatever its binding or its registration say.
-      const ownership = yield* companyOwnershipRefusalOf(ports.authorityFor(input.scope), input.scope);
+      const ownership = yield* workloadCompanyOwnershipRefusalOf(input.scope, authority.value.ownedCompanyIds);
       if (ownership !== undefined) {
         return { decision: ownership };
       }
@@ -1721,21 +1736,6 @@ export const makeAccessDecisionService = (
   );
 
   /**
-   * The registry read of a batch whose subject is a workload, made once for the group: its active keys and its
-   * registered companies in one consistent read, which each entry the keys admit then answers exactly as a single
-   * call does (D6, O73). An unreadable read is carried as unavailable, never as "no keys" or "no company" (O48).
-   */
-  const delegatedWorkloadGroupOf = Effect.fn('AccessDecisionGate.delegatedWorkloadGroup')(
-    function* delegatedWorkloadGroupEffect(scope: OperationalScope, actor: GateActor) {
-      return workloadGroupOf(
-        yield* Effect.option(
-          (ports.workloadBindings ?? FAIL_CLOSED_WORKLOADS).readWorkloadAuthority(workloadQueryOf(scope, actor)),
-        ),
-      );
-    },
-  );
-
-  /**
    * The actor gate of one group: one identity read answers every entry of the scope, so a page
    * never reads the same principal kind once per entry. The seam resolves the actor's real kind
    * whenever the group carries a carrier, and one registry read then answers every workload-marked
@@ -1784,13 +1784,14 @@ export const makeAccessDecisionService = (
       }
       // The company's ownership is read once for the group, beside the one read that answers the subject's keys
       // and its registered companies (O66, O88, D6).
-      const companyOwnershipRefusal = yield* companyOwnershipRefusalOf(ports.authorityFor(params.scope), params.scope);
-      return {
-        actor,
-        calledBy,
-        companyOwnershipRefusal,
-        ...(yield* delegatedWorkloadGroupOf(params.scope, actor)),
-      };
+      const authority = yield* Effect.option(
+        (ports.workloadBindings ?? FAIL_CLOSED_WORKLOADS).readWorkloadAuthority(workloadQueryOf(params.scope, actor)),
+      );
+      const companyOwnershipRefusal = yield* workloadCompanyOwnershipRefusalOf(
+        params.scope,
+        Option.getOrUndefined(authority)?.ownedCompanyIds,
+      );
+      return { actor, calledBy, companyOwnershipRefusal, ...workloadGroupOf(authority) };
     }
     // A carrier that declares only `accessActor` never admits a module-less call, so it reads no identity (D6).
     const declared = params.group.indexes.some((index) => {
@@ -1842,7 +1843,10 @@ export const makeAccessDecisionService = (
       return { actor, ...group };
     }
     // The group's company is checked to be the tenant's once, beside its keys (O66, O88).
-    const companyOwnershipRefusal = yield* companyOwnershipRefusalOf(ports.authorityFor(params.scope), params.scope);
+    const companyOwnershipRefusal = yield* workloadCompanyOwnershipRefusalOf(
+      params.scope,
+      Option.getOrUndefined(authority)?.ownedCompanyIds,
+    );
     return { actor, companyOwnershipRefusal, ...group };
   });
 

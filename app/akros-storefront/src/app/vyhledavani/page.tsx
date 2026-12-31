@@ -16,10 +16,23 @@ import { getDictionary, marketHref } from "@/ontos/active-market";
 import { readSearchPage, SEARCH_PAGE_SIZE } from "@/ontos/search-results";
 import { placeholdersLast, toSearchGridItem } from "@/ontos/search-suggestions";
 import { readSearchVariantMatches } from "@/ontos/search-variants";
+import { SuggestionsUnavailableError } from "@/ontos/suggestion-index";
 
 export const generateMetadata = async (): Promise<Metadata> => {
   const { search } = await getDictionary();
   return { title: search.results };
+};
+
+/** `null` while there is no catalogue to search: the page then says so instead of claiming no hits. */
+const readHits = async (term: string, requested: number) => {
+  try {
+    return await readSearchPage(term, requested, renderOperation());
+  } catch (error) {
+    if (SuggestionsUnavailableError.is(error)) {
+      return null;
+    }
+    throw error;
+  }
 };
 
 const SearchPage = async ({
@@ -30,7 +43,7 @@ const SearchPage = async ({
   const [{ page = "1", q = "" }, cs] = await Promise.all([searchParams, getDictionary()]);
   const requested = catalogPageNumber(page);
   const term = q.trim();
-  const result = term ? await readSearchPage(term, requested, renderOperation()) : undefined;
+  const result = term ? await readHits(term, requested) : null;
   // A single card on this page is not necessarily a unique match in the permitted catalog.
   if (result?.hits.total === 1 && result.hits.products.length === 1) {
     const [hit] = result.hits.products;
@@ -41,6 +54,13 @@ const SearchPage = async ({
     }
   }
   const renderResults = async () => {
+    if (term && !result) {
+      return (
+        <p className="sf-empty-state">
+          <output>{cs.search.unavailable}</output>
+        </p>
+      );
+    }
     if (!result || result.hits.products.length === 0) {
       return <p className="sf-empty-state">{cs.search.noResults}</p>;
     }

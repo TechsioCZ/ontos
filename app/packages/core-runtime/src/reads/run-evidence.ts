@@ -30,8 +30,8 @@ export type CallEvidenceRows = (
 
 /**
  * Writes the evidence of one `{ run }` read (`reads/run-evidence-live.ts`, runner lane). Obligations:
- * one `CoreDatabase` write transaction (`executor.transaction(body, { accessMode: 'read write',
- * isolationLevel: 'read committed' })`) that fences `admittedRevision` exactly as the opener does
+ * one `CoreDatabase` write transaction, opened READ COMMITTED READ WRITE by its own `BEGIN`, that fences
+ * `admittedRevision` exactly as the opener does
  * (failing `TransactionAborted('composition_changed')`), installs `scope`, and inserts every row with
  * `persistReadEvidence`. All rows or none. Separate from the module's own transactions.
  */

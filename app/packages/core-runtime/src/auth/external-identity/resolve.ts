@@ -4,9 +4,8 @@ import type {
   ExternalAuthenticationSubject,
   ResolveExternalSubjectResultSchema,
 } from '../external-identity-contracts.ts';
-import type { ScopedTransactionExecutor } from '../../db/scoped-transaction.ts';
-import { ExternalIdentityRepository, externalIdentityRepositoryFromTransaction } from './repository.ts';
-import type { ExternalIdentityAdmissionContext, ExternalIdentityRepositoryService } from './repository.ts';
+import { ExternalIdentityRepository } from './repository.ts';
+import type { ExternalIdentityAdmissionContext } from './repository.ts';
 import type { ExternalIdentityFailure } from './errors.ts';
 
 export type ResolveExternalSubjectResult = (typeof ResolveExternalSubjectResultSchema)['Type'];
@@ -28,8 +27,3 @@ export const resolveExternalSubject = (
   input: ResolveExternalSubjectInput,
 ): Effect.Effect<ResolveExternalSubjectResult, ExternalIdentityFailure, ExternalIdentityRepository> =>
   ExternalIdentityRepository.pipe(Effect.flatMap((repository) => repository.resolve(input)));
-
-/** Owner-local transaction composition seam used by Shell/Core. */
-export const resolveExternalSubjectFromTransaction = (
-  transaction: ScopedTransactionExecutor,
-): ExternalIdentityRepositoryService['resolve'] => externalIdentityRepositoryFromTransaction(transaction).resolve;

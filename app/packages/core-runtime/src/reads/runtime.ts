@@ -22,7 +22,7 @@ import {
   readVerifiedStorefrontSearchRead,
 } from '../auth/system-principal-context-provenance.ts';
 import type { VerifiedStorefrontSearchRead } from '../auth/system-principal-context-provenance.ts';
-import { withAdmissionReads } from '../access/enforcement/admission-reads.ts';
+import { withReadAdmission } from '../access/enforcement/admission-reads.ts';
 import { bindScopedWorkloadAdmission } from '../access/enforcement/workload-admission.ts';
 import {
   loadModuleOperationAdmission,
@@ -88,7 +88,7 @@ import { AccessPrincipalKindSource } from '../access/enforcement/actor.ts';
 import type { AccessPrincipalKinds } from '../access/enforcement/actor.ts';
 import type { BoundAccessGate } from '../operations/access-gate.ts';
 import { bindLiveAccessGate } from '../operations/access-gate.ts';
-import { governByRelease } from '../access/enforcement/released-field-paths.ts';
+import { ReleasedFieldPaths, ReleasedFieldPathsLive } from '../access/enforcement/released-field-paths.ts';
 import type { ReleasedFieldPathsService } from '../access/enforcement/released-field-paths.ts';
 import { individualFieldPaths, isPendingFieldGroup } from '../access/enforcement/released-field-group-paths.ts';
 import type { ActionPolicyTarget } from '../actions/policy.ts';
@@ -102,10 +102,10 @@ import { installOperationalScope } from '../db/scoped-transaction.ts';
 import type { CoreDbExecutor, CoreTransaction } from '../db/types.ts';
 import { insideDatabaseTransaction } from '../db/transaction-io-guard.ts';
 import {
-  lockApplicationCompositionAuthority,
   lockApplicationCompositionReadScope,
+  precheckApplicationCompositionAdmission,
 } from '../modules/application-composition-authority.ts';
-import { trustedNowFrom, trustedTransactionTime } from '../operations/transaction-time.ts';
+import { trustedNowAt, trustedNowFrom, trustedTransactionTime } from '../operations/transaction-time.ts';
 import type { ModuleEntrypointGatewayService } from '../modules/module-entrypoint-gateway.ts';
 import { ModuleEntrypointGateway } from '../modules/module-entrypoint-gateway.ts';
 import type { OperationalScope, OperationalScopeResolverService } from '../operations/context.ts';
@@ -1345,6 +1345,27 @@ export const bindRunFormShellSystemReadAccess = (
   });
 };
 
+/**
+ * Refuses a replaced, draining or expired release before any owner prepare or authorization network work. It is one
+ * committed read, as strong here as a fence transaction with nothing else in it: that one would release its lock before
+ * this work began. Every later SQL phase takes the fence itself, the evidence after remote finish included.
+ * Answers the database's instant of that read, the trusted now of the owner steps; none without a release.
+ */
+const admitReadRelease = (executor: Pick<CoreDbExecutor, 'select'>, revision: string | undefined) =>
+  revision === undefined
+    ? Effect.succeedNone
+    : precheckApplicationCompositionAdmission(executor, revision, 'read').pipe(
+        Effect.mapError((cause) =>
+          preserveFailureCause(
+            new ReadHandlerUnavailable({
+              code: 'read_handler_unavailable',
+              reason: 'The approved Application Composition no longer admits this Read',
+            }),
+            cause,
+          ),
+        ),
+      );
+
 /** Each scoped phase reacquires the fence and admits from a fresh statement after the lock wait. */
 const openReadScope = Effect.fn('ReadRuntime.openReadScope')(function* openReadScope(
   transaction: CoreTransaction,
@@ -2192,6 +2213,7 @@ const readRuntimeFromDependencies = <
 
     const executeTrustedRead = Effect.fn('ReadRuntime.executeTrustedRead')(function* executeTrustedReadEffect(
       executor: CoreDbExecutor,
+      releaseAdmittedAt: Option.Option<DateTime.Utc>,
     ) {
       const scope = yield* scopeResolver.resolve(
         withOptionalProperty(
@@ -2465,7 +2487,10 @@ const readRuntimeFromDependencies = <
                     readKey: descriptor.readKey,
                     scope,
                     transaction: ownerTransaction,
-                    trustedNow: trustedNowFrom(executor),
+                    trustedNow: Option.match(releaseAdmittedAt, {
+                      onNone: () => trustedNowFrom(executor),
+                      onSome: trustedNowAt,
+                    }),
                   },
                   'compositionRevision',
                   admittedCompositionRevision,
@@ -2762,51 +2787,12 @@ const readRuntimeFromDependencies = <
     if (Option.isSome(heldAdmission)) {
       return yield* executeRunForm(heldAdmission.value);
     }
-    const governedFence = Effect.gen(function* governedFence() {
-      if (compositionRevision === undefined) {
-        return;
-      }
-      // Verified admission must settle before any owner prepare or authorization network work.
-      // Each later SQL phase reacquires the fence, including evidence after remote finish.
-      const governedSettlement = makeReadSettlementRecovery();
-      yield* database.executor
-        .transaction(
-          Effect.fn('ReadRuntime.governedReadTransaction')(function* governedReadTransaction(
-            transaction: CoreTransaction,
-          ) {
-            yield* lockApplicationCompositionAuthority(transaction, compositionRevision, 'read').pipe(
-              Effect.mapError((cause) =>
-                preserveFailureCause(
-                  new ReadHandlerUnavailable({
-                    code: 'read_handler_unavailable',
-                    reason: 'The approved Application Composition no longer admits this Read',
-                  }),
-                  cause,
-                ),
-              ),
-            );
-            return yield* Effect.void;
-          }, governedSettlement.capture),
-        )
-        .pipe(
-          governedSettlement.recover,
-          Effect.catchCause((cause) =>
-            Effect.failCause(
-              cause.pipe(
-                Cause.map((transactionFailure) =>
-                  Schema.is(SqlError)(transactionFailure)
-                    ? mapReadTransactionSqlFailure(transactionFailure)
-                    : transactionFailure,
-                ),
-              ),
-            ),
-          ),
-        );
-    });
-    // The admission asks each Core identity question once (`withAdmissionReads`).
+    // The admission asks each Core identity question once (`withReadAdmission`).
     return yield* storefrontSearchReadAdmissions.lead(
       admissionKey,
-      governedFence.pipe(Effect.andThen(withAdmissionReads(executeTrustedRead(database.executor)))),
+      admitReadRelease(database.executor, compositionRevision).pipe(
+        Effect.flatMap((admittedAt) => withReadAdmission(executeTrustedRead(database.executor, admittedAt))),
+      ),
     );
   }, withoutModuleOperationExecution);
 
@@ -2833,6 +2819,10 @@ const readRuntimeDependencies = Effect.gen(function* readRuntimeDependencies() {
   const principalKinds = yield* AccessPrincipalKindSource;
   const moduleCallRoute = yield* Effect.serviceOption(ModuleCallRoute);
   const receiverBindings = yield* Effect.serviceOption(CoreReadReceiverBindings);
+  const releasedFieldPaths = yield* ReleasedFieldPathsLive.pipe(
+    Layer.build,
+    Effect.map(Context.get(ReleasedFieldPaths)),
+  );
   return {
     accessDecision,
     contextAccess,
@@ -2845,10 +2835,7 @@ const readRuntimeDependencies = Effect.gen(function* readRuntimeDependencies() {
       : failClosedOwnerAuthorizationOverlay,
     principalKinds,
     receiverBindings: Option.getOrUndefined(receiverBindings),
-    releasedFieldPaths: {
-      governed: (parentKey: string, groups: readonly AccessFieldGroup[], transaction?: CoreDbExecutor) =>
-        governByRelease(transaction ?? database.executor, parentKey, groups),
-    } satisfies ReleasedFieldPathsService,
+    releasedFieldPaths,
     scopeResolver,
     sessionSubjectVerifier,
   };

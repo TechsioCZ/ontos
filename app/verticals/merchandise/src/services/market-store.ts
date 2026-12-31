@@ -1,6 +1,6 @@
 // Market settings and product exceptions in PostgreSQL (schema `demo_merchandise`): bounded reads for staff screens,
 // the storefront offer predicate, and the writes of the market commands. Every statement is company-scoped.
-import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, ne, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { MarketExceptionItemSchema } from '../../shared/apis/records.ts';
@@ -389,7 +389,10 @@ export const deleteExceptionsEqualTo = (db: MerchandiseDb, scope: StoreScope, ma
     EXCEPTIONS_WRITTEN,
   );
 
-/** Stores `offered` for these products (`store`) or removes their exceptions (the value equals the mode default). */
+/**
+ * Stores `offered` for these products (`store`) or removes their exceptions (the value equals the mode default).
+ * Answers whether any stored exception changed; one that already holds the value is not written again.
+ */
 export const writeOffers = Effect.fn('MarketStore.writeOffers')(function* writeOffers(
   db: MerchandiseDb,
   scope: StoreScope,
@@ -403,7 +406,7 @@ export const writeOffers = Effect.fn('MarketStore.writeOffers')(function* writeO
 ) {
   const ids = [...new Set(input.productIds)];
   if (!input.store) {
-    return yield* query(
+    const removed = yield* query(
       db
         .delete(marketProductOffers)
         .where(
@@ -412,12 +415,14 @@ export const writeOffers = Effect.fn('MarketStore.writeOffers')(function* writeO
             eq(marketProductOffers.marketId, input.marketId),
             inArray(marketProductOffers.productId, ids),
           ),
-        ),
+        )
+        .returning({ productId: marketProductOffers.productId }),
       EXCEPTIONS_WRITTEN,
     );
+    return removed.length > 0;
   }
   const updatedAt = DateTime.toDateUtc(input.now);
-  return yield* query(
+  const stored = yield* query(
     db
       .insert(marketProductOffers)
       .values(
@@ -425,15 +430,18 @@ export const writeOffers = Effect.fn('MarketStore.writeOffers')(function* writeO
       )
       .onConflictDoUpdate({
         set: { offered: input.offered, updatedAt },
+        setWhere: ne(marketProductOffers.offered, input.offered),
         target: [
           marketProductOffers.tenantId,
           marketProductOffers.legalEntityId,
           marketProductOffers.marketId,
           marketProductOffers.productId,
         ],
-      }),
+      })
+      .returning({ productId: marketProductOffers.productId }),
     EXCEPTIONS_WRITTEN,
   );
+  return stored.length > 0;
 });
 
 /** Deletes the market's settings and every exception of it. */

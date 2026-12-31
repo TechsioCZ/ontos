@@ -8,12 +8,24 @@ import { SymmyFixtureExecutionPlanSchema } from '../domain/symmy-job-execution.t
 import { SymmyLifecycleRouteIdSchema } from '../domain/symmy-job-notification.ts';
 import { LegalEntityIdSchema } from '@app/core-runtime/access/ids';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
-import { AdmitSymmyJobPayloadSchema } from '../domain/symmy-job-admission.ts';
+import {
+  AdmitSymmyJobPayloadSchema,
+  SymmyJobIdSchema,
+  SymmyJobRequestPartSchema,
+} from '../domain/symmy-job-admission.ts';
 import { PriceSourceSystemSchema } from '@app/pricing-contracts/domain/price-source-provenance';
 
 export const SymmyRouteContextRequestSchema = Schema.Struct({
   code: Schema.optionalKey(Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(1), Schema.isMaxLength(300))),
   replayIdempotencyKey: Schema.optionalKey(AdmitSymmyJobPayloadSchema.fields.idempotencyKey),
+  /** Asks which parts of a cut request are admitted already, each named by the digest of its caller intent. */
+  replayRequest: Schema.optionalKey(
+    Schema.Struct({
+      bodyDigest: SymmyJobRequestPartSchema.fields.bodyDigest,
+      intentDigests: Schema.Array(SymmyJobRequestPartSchema.fields.bodyDigest).check(Schema.isMinLength(2)),
+      requestKey: SymmyJobRequestPartSchema.fields.requestKey,
+    }),
+  ),
   routeKey: Schema.Literals([
     'adminCustomerExport',
     'adminCustomers',
@@ -33,6 +45,11 @@ export const SymmyRouteContextRequestSchema = Schema.Struct({
 });
 export type SymmyRouteContextRequest = typeof SymmyRouteContextRequestSchema.Type;
 export const SymmyRouteContextResponseSchema = Schema.Struct({
+  /** Only for a `replayRequest`: the job of every part of it this caller has admitted on this route. */
+  acceptedParts: Schema.Struct({ index: SymmyJobRequestPartSchema.fields.index, jobId: SymmyJobIdSchema }).pipe(
+    Schema.Array,
+    Schema.optionalKey,
+  ),
   allowedOwnerOperations: Schema.Array(SymmyRouteContextSchema.fields.allowedOwnerOperations.value),
   inventorySource: SymmyFixtureExecutionPlanSchema.fields.inventorySource,
   issuerId: SymmyRouteContextSchema.fields.issuerId,

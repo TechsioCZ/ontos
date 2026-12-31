@@ -4,6 +4,7 @@ import { createGzip } from "node:zlib";
 import type { Gzip } from "node:zlib";
 import { Console, Schema } from "effect";
 import { storefrontRuntime } from "@/ontos/runtime";
+import { MAX_STALE_MS } from "@/ontos/shared-read";
 import { walkCatalog } from "./catalog-walk";
 import type { FeedItem, FeedMarket } from "./catalog-walk";
 import type { FeedContext, FeedFormat } from "./feed-format";
@@ -23,11 +24,19 @@ export const isFeedName = (name: string): name is FeedName => name in FEEDS;
 
 const isError = Schema.is(Schema.instanceOf(Error));
 
-/** A built market feed is served for this long; after it the next request refreshes it before checking its ETag. */
-export const FEED_TTL_MS = 60 * 60_000;
-/** After a failed build, the next one starts no sooner than this (the last good feed is served meanwhile). */
+/**
+ * From this age a built feed is read again in the background, by the warm-up every four minutes (instrumentation.ts) or
+ * by a request; meanwhile it is served up to MAX_STALE_MS, as every public catalogue answer. Not by the catalogue's
+ * revision: market offers and VAT rates change prices without moving it, and an import moves it every second.
+ */
+export const FEED_TTL_MS = 3 * 60_000;
+/**
+ * After a failed build the next one starts no sooner than this, twice as long after each further failure (the last good
+ * feed is served meanwhile).
+ */
 const RETRY_AFTER_FAILURE_MS = 60_000;
-/** Markets × origins kept: each holds every feed gzip-compressed (about 1–2 MB per feed of 19,000 offers). */
+const RETRY_LIMIT_MS = 15 * 60_000;
+/** Markets × origins kept: each holds every feed gzip-compressed (about 0.7 MB per feed of 19,000 offers). */
 const MAX_MARKETS = 6;
 /** A feed being built flushes what it has at most this often, so a client streaming it never waits idle long. */
 const FLUSH_EVERY_MS = 2000;
@@ -129,6 +138,8 @@ export class FeedBody {
 /** Every feed of one market and origin, built from one catalogue walk. */
 export interface MarketFeeds {
   bodies: Readonly<Record<FeedName, FeedBody>>;
+  /** When the walk started: no price or stock in the feeds is older. */
+  readonly readAt: number;
   /** Settles when the walk ended (never rejects). */
   settled: Promise<void>;
 }
@@ -154,6 +165,9 @@ const ended = async (gzip: Gzip) => {
 };
 
 type Walk = typeof walkCatalog;
+/** Starts a walk when the owner may be loaded with it. */
+type Turn = <A>(walk: () => Promise<A>) => Promise<A>;
+const atOnce: Turn = async (walk) => await walk();
 
 /** Walk the market once and write every feed of it at the same time. */
 export const buildMarketFeeds = (
@@ -161,6 +175,7 @@ export const buildMarketFeeds = (
   context: FeedContext,
   walk: Walk = walkCatalog,
   now: () => number = Date.now,
+  turn: Turn = atOnce,
 ): MarketFeeds => {
   const bodies = {
     "google.xml": new FeedBody(),
@@ -174,7 +189,8 @@ export const buildMarketFeeds = (
     });
     return [name, gzip] as const;
   });
-  let flushedAt = now();
+  let readAt = now();
+  let flushedAt = readAt;
   const emit = (items: FeedItem[]) => {
     writeAll(gzips, (name) => items.map((item) => FEEDS[name].item(item, context)).join(""));
     if (now() - flushedAt >= FLUSH_EVERY_MS) {
@@ -185,10 +201,12 @@ export const buildMarketFeeds = (
     }
   };
   const settled = (async () => {
-    const startedAt = now();
     try {
       writeAll(gzips, (name) => FEEDS[name].head(context));
-      const totals = await walk(market, emit);
+      const totals = await turn(async () => {
+        readAt = now();
+        return await walk(market, emit);
+      });
       writeAll(gzips, (name) => FEEDS[name].tail(context));
       await Promise.all(gzips.map(async ([, gzip]) => await ended(gzip)));
       for (const name of FEED_NAMES) {
@@ -202,7 +220,7 @@ export const buildMarketFeeds = (
           `products=${totals.products}`,
           `variants=${totals.variants}`,
           `items=${totals.items}`,
-          `seconds=${((now() - startedAt) / 1000).toFixed(1)}`,
+          `seconds=${((now() - readAt) / 1000).toFixed(1)}`,
         ),
       );
     } catch (error) {
@@ -219,19 +237,34 @@ export const buildMarketFeeds = (
       );
     }
   })();
-  return { bodies, settled };
+  return {
+    bodies,
+    get readAt() {
+      return readAt;
+    },
+    settled,
+  };
 };
 
 interface Slot {
   building: MarketFeeds | null;
   current: MarketFeeds | null;
   failedAt: number | null;
+  /** Failed builds since the last good one. */
+  failures: number;
 }
-const slots = new Map<string, Slot>();
+// The feed route and the instrumentation hook are separate bundles of one process.
+const FEEDS_KEPT = Symbol.for("ontos.akros-storefront.market-feeds");
+// SAFETY: this module alone initializes the process-wide FEEDS_KEPT symbol with the declared type.
+const store = globalThis as typeof globalThis & { [FEEDS_KEPT]?: Map<string, Slot> };
+store[FEEDS_KEPT] ??= new Map();
+const slots = store[FEEDS_KEPT];
 
 /** Every feed of a market is built and fails together: one body speaks for all. */
-const builtAt = (feeds: MarketFeeds) => feeds.bodies["heureka.xml"].builtAt;
 const failed = (feeds: MarketFeeds) => feeds.bodies["heureka.xml"].failure !== undefined;
+
+const restMs = (failures: number) =>
+  Math.min(RETRY_LIMIT_MS, RETRY_AFTER_FAILURE_MS * 2 ** (failures - 1));
 
 const settle = async (slot: Slot, started: MarketFeeds) => {
   await started.settled;
@@ -241,22 +274,24 @@ const settle = async (slot: Slot, started: MarketFeeds) => {
   slot.building = null;
   if (failed(started)) {
     slot.failedAt = started.bodies["heureka.xml"].failedAt;
+    slot.failures += 1;
   } else {
     slot.current = started;
     slot.failedAt = null;
+    slot.failures = 0;
   }
 };
 
 /**
- * Cold requests share one streaming build. Once the cached copy expires, compare conditional requests
- * against the refreshed feed, not yesterday's ETag. A failed refresh leaves the last good copy in place.
+ * The last good copy is served at once while a new one is built behind it. Without a usable copy the requests share one
+ * streaming build. A failed build leaves the last good copy in place until it is too old to be true.
  */
-export const marketFeeds = async (
+export const marketFeeds = (
   key: string,
   build: () => MarketFeeds,
   now: number = Date.now(),
-): Promise<MarketFeeds> => {
-  const slot = slots.get(key) ?? { building: null, current: null, failedAt: null };
+): MarketFeeds => {
+  const slot = slots.get(key) ?? { building: null, current: null, failedAt: null, failures: 0 };
   slots.delete(key);
   slots.set(key, slot);
   for (const old of slots.keys()) {
@@ -266,18 +301,15 @@ export const marketFeeds = async (
     slots.delete(old);
   }
   const { current } = slot;
-  const stale = current === null || now - builtAt(current) >= FEED_TTL_MS;
+  const age = current === null ? Infinity : now - current.readAt;
   // After a failed walk no new walk starts for a while, with or without a last good copy to serve.
-  const resting = slot.failedAt !== null && now - slot.failedAt < RETRY_AFTER_FAILURE_MS;
-  if (stale && slot.building === null && !resting) {
+  const resting = slot.failedAt !== null && now - slot.failedAt < restMs(slot.failures);
+  if (age >= FEED_TTL_MS && slot.building === null && !resting) {
     const started = build();
     slot.building = started;
     void settle(slot, started);
   }
-  if (current !== null && slot.building !== null) {
-    await slot.building.settled;
-  }
-  const served = slot.current ?? slot.building;
+  const served = age < MAX_STALE_MS ? current : slot.building;
   if (served === null) {
     throw new Error("The feed is not built yet; the last build failed");
   }

@@ -4,10 +4,7 @@ import {
   ActiveApplicationCompositionService,
   loadActiveApplicationComposition,
 } from '@app/core-runtime/modules/active-application-composition';
-import {
-  ExternalGatewayContextRequestSchema,
-  ResolveExternalSubjectRequestSchema,
-} from '@app/shared-contracts/external-identity';
+import { ExternalGatewayContextRequestSchema } from '@app/shared-contracts/external-identity';
 import { ExternalIdentityClient } from '@app/shared-contracts/server/external-identity-client';
 import { Cache, Context, Effect, Layer, Match, Option, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -89,15 +86,11 @@ const readAdmissionFailure = (cause: ReadCoreError) =>
   );
 
 /**
- * One page asks for the account, the carts and the prices of the same customer at once: those reads join the admission
- * that is already running. A finished admission is never kept, so a request made after it is admitted anew. A permission
- * that changes something is not in this set and never joins.
+ * One page asks for the account, the carts, the addresses and the prices of the same customer at once: those reads join
+ * the admission that is already running. A finished admission is never kept, so a request made after it is admitted
+ * anew. An admission for any other permission never joins.
  */
 const JOINED_ADMISSIONS = 1024;
-const joinedPermissions: ReadonlySet<RetailPortalPermissionCode> = new Set([
-  profileReadPermission,
-  'retail.address_book.use',
-]);
 
 /** Admits the real provider session and reads current customer permissions. No service identity is substituted. */
 export const commerceCustomerAuthorityLive = Layer.effect(
@@ -111,11 +104,14 @@ export const commerceCustomerAuthorityLive = Layer.effect(
     const random = yield* SecureRandom.SecureRandom;
     const admitNow = Effect.fn('CommerceCustomerAuthority.admitNow')(function* admitNow(input: CustomerAuthorityInput) {
       const active = yield* loadActiveApplicationComposition(compositions).pipe(Effect.mapError(unavailable));
-      const request = yield* Schema.decodeEffect(ResolveExternalSubjectRequestSchema)({
+      const gatewayRequest = yield* Schema.decodeEffect(ExternalGatewayContextRequestSchema)({
+        audience: 'commerce-customer-context',
         authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
         authenticationRef: input.sessionRef,
         compositionRevision: active.composition.revision,
+        legalEntityId: input.legalEntityId,
         providerSubjectId: input.providerSubjectId,
+        sessionCredential: input.sessionCredential,
         subjectType: 'user',
       }).pipe(Effect.mapError(unavailable));
       const clientOptions = yield* commerceCoreIdentityClientOptions(
@@ -123,65 +119,19 @@ export const commerceCustomerAuthorityLive = Layer.effect(
         input.tenantId,
         yield* random.uuidV4(),
       ).pipe(Effect.mapError(unavailable));
-      const gatewayRequest = yield* Schema.decodeEffect(ExternalGatewayContextRequestSchema)({
-        ...request,
-        audience: 'commerce-customer-context',
-        legalEntityId: input.legalEntityId,
-        sessionCredential: input.sessionCredential,
-      }).pipe(Effect.mapError(unavailable));
-      // Both Core calls bind the same subject and revision. Compare their independent answers before admission.
-      const [accountAuthority, principal] = yield* Effect.all(
-        [
-          Effect.gen(function* resolveAccount() {
-            const identity = yield* client
-              .resolveExternalSubject(request, clientOptions)
-              .pipe(
-                Effect.mapError((cause) =>
-                  'status' in cause &&
-                  (cause.status === 401 || cause.status === 403 || cause.status === 404 || cause.status === 422)
-                    ? new CustomerAuthorityRejectedValue()
-                    : unavailable(cause),
-                ),
-              );
-            if (
-              identity.tenantId !== input.tenantId ||
-              identity.authenticationNamespaceId !== COMMERCE_AUTHENTICATION_NAMESPACE_ID ||
-              identity.bindingStatus !== 'active'
-            ) {
-              return yield* new CustomerAuthorityRejectedValue();
-            }
-            const retained = yield* runner
-              .run(input, (transaction) =>
-                readRetailEnrollmentAccountAuthority(transaction, {
-                  authBindingId: identity.authBindingId,
-                  principalId: identity.principalId,
-                  providerSubjectId: input.providerSubjectId,
-                }),
-              )
-              .pipe(
-                Effect.mapError(unavailable),
-                Effect.flatMap((account) =>
-                  Option.isNone(account) ? Effect.fail(new CustomerAuthorityRejectedValue()) : Effect.succeed(account),
-                ),
-              );
-            return { identity, retained };
-          }),
-          client.issueExternalGatewayContext(gatewayRequest, clientOptions).pipe(
-            Effect.mapError((cause) =>
-              'status' in cause &&
-              (cause.status === 401 || cause.status === 403 || cause.status === 404 || cause.status === 422)
-                ? new CustomerAuthorityRejectedValue()
-                : unavailable(cause),
-            ),
-            Effect.flatMap((issued) => verifyCustomerPrincipal(issued.token)),
-          ),
-        ],
-        { concurrency: 2 },
+      // Core proves the session, the active binding and the company in this one call and signs the answer.
+      const principal = yield* client.issueExternalGatewayContext(gatewayRequest, clientOptions).pipe(
+        Effect.mapError((cause) =>
+          'status' in cause &&
+          (cause.status === 401 || cause.status === 403 || cause.status === 404 || cause.status === 422)
+            ? new CustomerAuthorityRejectedValue()
+            : unavailable(cause),
+        ),
+        Effect.flatMap((issued) => verifyCustomerPrincipal(issued.token)),
       );
-      const { identity, retained } = accountAuthority;
+      const { authBindingId, principalId } = principal;
       if (
-        principal.principalId !== identity.principalId ||
-        principal.authBindingId !== identity.authBindingId ||
+        authBindingId === undefined ||
         principal.tenantId !== input.tenantId ||
         principal.legalEntityId !== input.legalEntityId ||
         principal.authenticationNamespaceId !== COMMERCE_AUTHENTICATION_NAMESPACE_ID ||
@@ -191,6 +141,19 @@ export const commerceCustomerAuthorityLive = Layer.effect(
         principal.delegatedByPrincipalId !== undefined ||
         readVerifiedGatewayCompositionRevision(principal) !== active.composition.revision
       ) {
+        return yield* new CustomerAuthorityRejectedValue();
+      }
+      // This owner's own record must name the same account, principal and binding as Core's signed answer.
+      const retained = yield* runner
+        .run(input, (transaction) =>
+          readRetailEnrollmentAccountAuthority(transaction, {
+            authBindingId,
+            principalId,
+            providerSubjectId: input.providerSubjectId,
+          }),
+        )
+        .pipe(Effect.mapError(unavailable));
+      if (Option.isNone(retained)) {
         return yield* new CustomerAuthorityRejectedValue();
       }
       const permissions =
@@ -233,10 +196,10 @@ export const commerceCustomerAuthorityLive = Layer.effect(
         return yield* new CustomerAuthorityUnavailableValue();
       }
       return {
-        authBindingId: identity.authBindingId,
+        authBindingId,
         partyId: retained.value.party_id,
         principal,
-        principalId: identity.principalId,
+        principalId,
         profileId: retained.value.profile_id,
       };
     });
@@ -248,7 +211,7 @@ export const commerceCustomerAuthorityLive = Layer.effect(
     });
     return {
       admit: (input: CustomerAuthorityInput) =>
-        joinedPermissions.has(input.permission) ? Cache.get(running, input) : admitNow(input),
+        input.permission === profileReadPermission ? Cache.get(running, input) : admitNow(input),
     };
   }),
 );

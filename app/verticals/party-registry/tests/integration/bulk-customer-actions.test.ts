@@ -222,12 +222,12 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('Bulk customer Actions
         onboard: { bulk: onboardedBulk.cost, singles: onboardSingles.cost },
       }).toEqual({
         create: {
-          bulk: { identityLocks: 1, privacy: 16, privacyUnderLock: 0, statements: 327 },
-          singles: { identityLocks: 16, privacy: 16, privacyUnderLock: 0, statements: 672 },
+          bulk: { identityLocks: 1, privacy: 16, privacyUnderLock: 0, statements: 325 },
+          singles: { identityLocks: 16, privacy: 16, privacyUnderLock: 0, statements: 640 },
         },
         onboard: {
-          bulk: { identityLocks: 1, privacy: 32, privacyUnderLock: 0, statements: 264 },
-          singles: { identityLocks: 32, privacy: 32, privacyUnderLock: 0, statements: 640 },
+          bulk: { identityLocks: 1, privacy: 32, privacyUnderLock: 0, statements: 263 },
+          singles: { identityLocks: 32, privacy: 32, privacyUnderLock: 0, statements: 624 },
         },
       });
     }),

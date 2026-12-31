@@ -1,8 +1,6 @@
 import { sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
-import { Effect, Option } from 'effect';
-
-import type { CoreTransaction } from '../db/types.ts';
+import { Option } from 'effect';
 
 /**
  * Live change notifications: an invalidation key published inside a committing Core transaction.
@@ -55,14 +53,6 @@ export const decodeLiveChange = (payload: string): Option.Option<LiveChange> => 
     return Option.none();
   }
   return Option.some({ legalEntityId: legalEntityId === '' ? null : legalEntityId, moduleKeys, tenantId });
-};
-
-/** Queues the notification on the transaction's own connection; it is delivered only if the transaction commits. */
-export const notifyLiveChange = (transaction: CoreTransaction, change: LiveChange) => {
-  const payload = encodeLiveChange(change);
-  return Option.isNone(payload)
-    ? Effect.void
-    : transaction.execute(sql`select pg_notify(${LIVE_CHANGE_CHANNEL}, ${payload.value})`).pipe(Effect.asVoid);
 };
 
 /**

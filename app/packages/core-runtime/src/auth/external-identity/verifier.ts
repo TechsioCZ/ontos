@@ -20,13 +20,10 @@ import type {
 import { externalIdentityFailure } from './errors.ts';
 import type { ExternalIdentityFailure } from './errors.ts';
 import { TrustedAdmissionObservation } from './trusted-admission-observation.ts';
-import type { TrustedAuthenticationAdmissionServiceContract } from './trusted-authentication-admission-service.ts';
 import type { TrustedExternalSubjectAdmissionServiceContract } from './trusted-external-subject-admission-service.ts';
 
 export { externalIdentityFailure } from './errors.ts';
 export type { ExternalIdentityFailure } from './errors.ts';
-export { TrustedAuthenticationAdmissionService } from './trusted-authentication-admission-service.ts';
-export type { TrustedAuthenticationAdmissionServiceContract } from './trusted-authentication-admission-service.ts';
 export { TrustedExternalSubjectAdmissionService } from './trusted-external-subject-admission-service.ts';
 export type { TrustedExternalSubjectAdmissionServiceContract } from './trusted-external-subject-admission-service.ts';
 export { TrustedAdmissionObservation } from './trusted-admission-observation.ts';
@@ -142,9 +139,6 @@ export interface VerifiedExternalSubjectAdmission {
 export interface VerifiedAuthenticationAdmission {
   readonly [authenticationAdmissionMarker]: true;
 }
-
-/** Union used by code that accepts either the pre-binding or bound seam. */
-export type VerifiedExternalIdentityAdmission = VerifiedAuthenticationAdmission | VerifiedExternalSubjectAdmission;
 
 interface SubjectAdmissionPayload {
   readonly clock: AdmissionClock;
@@ -383,20 +377,6 @@ export const externalSubjectFromAdmission = (
   });
 };
 
-export const authenticationObservationFromAdmission = (
-  // oxlint-disable-next-line anti-slop/no-unknown-parameters -- Accessors reject wire/plain values before exposing observations.
-  admission: unknown,
-): Effect.Effect<AuthenticationAdmissionObservation, ExternalIdentityFailure> => {
-  if (!isTrustedAuthenticationAdmission(admission)) {
-    return Effect.fail(invalid(AUTHENTICATION_ADMISSION_REQUIRED_REASON));
-  }
-  const payload = authenticationAdmissions.get(admission);
-  if (payload === undefined) {
-    return Effect.fail(invalid(AUTHENTICATION_ADMISSION_REQUIRED_REASON));
-  }
-  return Effect.succeed(payload.observation);
-};
-
 export type AdmissionClock = () => Effect.Effect<DateTime.Utc>;
 
 const validateFreshness = <Observation extends { readonly expiresAt: DateTime.Utc; readonly observedAt: DateTime.Utc }>(
@@ -519,9 +499,7 @@ export const makeTrustedExternalSubjectAdmissionService = (
   return { admit };
 };
 
-export const makeTrustedAuthenticationAdmissionService = (
-  options: TrustedAdmissionServiceConfiguration,
-): TrustedAuthenticationAdmissionServiceContract => {
+export const makeTrustedAuthenticationAdmissionService = (options: TrustedAdmissionServiceConfiguration) => {
   const verify = Effect.fn('TrustedAuthenticationAdmissionService.verify')(function* verifyAuthentication(
     input: AuthenticationAdmissionRequest,
   ) {

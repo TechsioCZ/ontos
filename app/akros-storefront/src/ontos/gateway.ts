@@ -407,23 +407,26 @@ export const storefrontAction = async <Payload>(
     storefrontRoute({ body, idempotencyKey, method: "POST", path }, shopper, operation, channel),
   );
 
+export interface StorefrontReadOptions extends ShopperOptions {
+  /** The caller asks again itself, later: a refused read is not repeated here. */
+  readonly once?: boolean;
+}
+
 /** A governed read (a question sent as `POST`, or a `GET`), retried while the refusal is recoverable. */
 export const storefrontRead = async <Query>(
   path: string,
   body: (Query & GatewayRequest<Query>) | undefined,
-  { shopper = noShopper, ...options }: ShopperOptions = {},
+  { once = false, shopper = noShopper, ...options }: StorefrontReadOptions = {},
 ): Promise<Schema.Json> =>
-  await ownerWork(options, (operation, channel) =>
-    retryRead(
+  await ownerWork(options, (operation, channel) => {
+    const attempt = storefrontRoute(
+      { body, idempotencyKey: null, method: body === undefined ? "GET" : "POST", path },
+      shopper,
       operation,
-      storefrontRoute(
-        { body, idempotencyKey: null, method: body === undefined ? "GET" : "POST", path },
-        shopper,
-        operation,
-        channel,
-      ),
-    ),
-  );
+      channel,
+    );
+    return once ? attempt : retryRead(operation, attempt);
+  });
 
 export interface OwnerRequestOptions extends OperationOptions {
   /** Native response observation precedes body bounds, parsing and the operation's final deadline check. */

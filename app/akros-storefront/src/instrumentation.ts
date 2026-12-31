@@ -12,8 +12,8 @@ let instrumentationRuntime:
 // Shared owner reads are served stale for at most 10 minutes (shared-read.ts). One request to the landing page every
 // few minutes keeps the market directory, the category tree and the featured products inside that window, so the first
 // shopper after a deploy or a quiet spell gets a warm answer instead of a chain of blocking owner reads. The header's
-// suggestion indexes (suggestion-index.ts) are filled right after it, and the pages below are read the same way. A new
-// container takes traffic only once the landing and a header search were answered, or after a minute
+// suggestion indexes (suggestion-index.ts) are filled right after it, and the pages below and the product feeds are read
+// the same way. A new container takes traffic only once the landing and a header search were answered, or after a minute
 // (src/app/api/ontos/ready/route.ts).
 const WARM_EVERY_MS = 4 * 60_000;
 const WARM_PAGES = [
@@ -91,7 +91,13 @@ const warmLanding = (runtime: ManagedRuntime.ManagedRuntime<InstrumentationServi
       }
       const categories = categoriesDue ? categoryPaths(html) : [];
       categoriesDue = !categoriesDue;
-      await visitInTurn([...categories, ...WARM_PAGES]);
+      try {
+        await visitInTurn([...categories, ...WARM_PAGES]);
+      } finally {
+        // After the pages: a crawler can wait, a shopper should not. A failed round leaves the kept feeds in service.
+        const { refreshAkrosFeeds } = await import("./feeds/public-feeds.ts");
+        await Promise.allSettled([refreshAkrosFeeds()]);
+      }
       return true;
     } catch {
       return false;

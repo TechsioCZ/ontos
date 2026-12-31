@@ -3,8 +3,13 @@ import { expect, it } from 'effect-rstest';
 
 import {
   admissionQuestion,
+  inAdmissionTransaction,
+  openAdmissionReads,
   rememberedAdmissionRead,
+  rememberedReadAdmissionRead,
   withAdmissionReads,
+  withReadAdmission,
+  withoutAdmissionReads,
 } from '../../src/access/enforcement/admission-reads.ts';
 
 const Count = admissionQuestion<number>('count');
@@ -52,5 +57,54 @@ it.effect('never answers from memory outside an admission, inside an owned trans
         expect(yield* rememberedAdmissionRead(Count, ['workload'], false, read)).toBe(6);
       }),
     );
+  }),
+);
+
+it.effect("keeps an access scope for a Read's admission only, never for an Action's or outside one", () =>
+  Effect.gen(function* readAdmissionOnly() {
+    const { read, runs } = yield* countedRead();
+    const ask = rememberedReadAdmissionRead(Count, ['scope'], read);
+    expect(yield* withReadAdmission(Effect.all([ask, ask]))).toStrictEqual([1, 1]);
+    expect(yield* withReadAdmission(ask)).toBe(2);
+    expect(yield* withAdmissionReads(Effect.all([ask, ask]))).toStrictEqual([3, 4]);
+    yield* ask;
+    expect(yield* Ref.get(runs)).toBe(5);
+  }),
+);
+
+it.effect(
+  "answers nothing of a surrounding Read's admission to an Action, nor lets the Action keep an access scope",
+  () =>
+    Effect.gen(function* actionInsideRead() {
+      const { read, runs } = yield* countedRead();
+      const kind = rememberedAdmissionRead(Count, ['kind'], false, read);
+      const accessScope = rememberedReadAdmissionRead(Count, ['scope'], read);
+      yield* withReadAdmission(
+        Effect.gen(function* surroundingRead() {
+          expect(yield* Effect.all([kind, accessScope])).toStrictEqual([1, 2]);
+          // Outside the Action's own admission (a replay's decision) every question is asked.
+          expect(yield* withoutAdmissionReads(Effect.all([kind, kind, accessScope]))).toStrictEqual([3, 4, 5]);
+          const inAction = yield* openAdmissionReads;
+          expect(yield* inAction(Effect.all([kind, accessScope, accessScope]))).toStrictEqual([6, 7, 8]);
+          // The two parts of the Action's one admission share its memo.
+          expect(yield* inAction(kind)).toBe(6);
+          // The Read keeps its own answers.
+          expect(yield* Effect.all([kind, accessScope])).toStrictEqual([1, 2]);
+        }),
+      );
+      expect(yield* Ref.get(runs)).toBe(8);
+    }),
+);
+
+it.effect("does not take a surrounding admission's transaction for its own", () =>
+  Effect.gen(function* transactionOfAnotherAdmission() {
+    const { read, runs } = yield* countedRead();
+    const inTransaction = rememberedAdmissionRead(Count, ['kind'], true, read);
+    yield* Effect.all([inTransaction, inTransaction]).pipe(
+      withAdmissionReads,
+      inAdmissionTransaction,
+      withAdmissionReads,
+    );
+    expect(yield* Ref.get(runs)).toBe(2);
   }),
 );

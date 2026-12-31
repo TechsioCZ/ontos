@@ -52,6 +52,7 @@ import {
   SYMMY_REQUEST_PAGE_PARTS,
   symmyRequestPhase,
 } from './symmy-job-execution-store.ts';
+import { encodeSymmyCallerIntent, SYMMY_PUBLIC_ROWS_CONTRACT } from '../../shared/domain/symmy-admission-units.ts';
 import { SymmyJobCursorRefused } from './symmy-job-cursor-refused.ts';
 import { SymmyJobCursorSchema } from '../../shared/apis/symmy-job-status.ts';
 import type { SymmyJobCursor } from '../../shared/apis/symmy-job-status.ts';
@@ -120,6 +121,7 @@ import {
 } from '../../shared/domain/symmy-policy-fixture-intents.ts';
 import { symmyExecutionRegistration } from '../services/symmy-worker-identity.service.ts';
 import { SymmyRouteContextResponseSchema } from '../../shared/apis/symmy-route-context.ts';
+import type { SymmyRouteContextRequestSchema } from '../../shared/apis/symmy-route-context.ts';
 
 export class SymmyJobStoreError extends Schema.TaggedError<SymmyJobStoreError>()('SymmyJobStoreError', {
   code: Schema.Literals(['route_denied', 'idempotency_conflict', 'stock_assertion_denied', 'unavailable']),
@@ -230,10 +232,6 @@ const hash = (value: string) =>
 // A fixed tuple gives every request the same serialization independent of object property order.
 const IntentSchema = Schema.fromJsonString(
   Schema.Tuple([Schema.String, Schema.OptionFromNullOr(Schema.String), Schema.String]),
-);
-
-const InternalIntentSchema = Schema.fromJsonString(
-  Schema.Tuple([Schema.String, Schema.OptionFromNullOr(Schema.String), Schema.String, Schema.String]),
 );
 
 /** The request an admission is one part of, as its row holds it; all null for a request that is one admission. */
@@ -646,12 +644,12 @@ const encodeCallerIntent = Effect.fn('SymmyJobStore.encodeCallerIntent')(functio
   return yield* (
     Option.isNone(encodedPlan)
       ? Schema.encodeEffect(IntentSchema)([input.routeKey, Option.fromNullishOr(input.code), fixtureId])
-      : Schema.encodeEffect(InternalIntentSchema)([
-          input.routeKey,
-          Option.fromNullishOr(input.code),
-          fixtureId,
-          encodedPlan.value,
-        ])
+      : encodeSymmyCallerIntent({
+          code: input.code,
+          contract: fixtureId,
+          payload: encodedPlan.value,
+          routeKey: input.routeKey,
+        })
   ).pipe(Effect.mapError(unavailable));
 });
 
@@ -1483,6 +1481,7 @@ const qualifiedSelectorMatches = Effect.fn('SymmyJobStore.qualifiedSelectorMatch
   );
 });
 interface ConfiguredRouteContext {
+  readonly acceptedParts?: readonly { readonly index: number; readonly jobId: string }[];
   readonly allowedOwnerOperations: readonly SymmyFixtureExecutionPlan['items'][number]['effects'][number]['operation'][];
   readonly inventorySource?: SymmyFixtureExecutionPlan['inventorySource'];
   readonly issuerId: SymmyFixtureExecutionPlan['items'][number]['source']['issuerId'];
@@ -2202,6 +2201,49 @@ const pollRequest = Effect.fn('SymmyJobStore.pollRequest')(function* pollRequest
   return yield* pageOf(0, yield* readRequestPhase(transaction, request));
 });
 
+type ReplayedRequest = NonNullable<typeof SymmyRouteContextRequestSchema.Type.replayRequest>;
+/**
+ * The context with the parts of a repeated request that are admitted already, in one read and under no lock. A part is named only when
+ * its admission would answer its saved job: the same caller, route, key, cut, body and intent. A part recorded as
+ * refused is left out, and so is one of another intent: their admission answers them, with the refusal or the conflict.
+ */
+const withAcceptedParts = Effect.fn('SymmyJobStore.withAcceptedParts')(function* withAcceptedParts(
+  transaction: ScopedTransactionExecutor,
+  scope: OperationalScope,
+  context: ConfiguredRouteContext,
+  { replayRequest, routeKey }: Parameters<SymmyJobStore['routeContext']>[0],
+) {
+  if (replayRequest === undefined) {
+    return context;
+  }
+  const { bodyDigest, intentDigests, requestKey } = replayRequest;
+  const saved = yield* transaction
+    .select({
+      index: symmyImportJobs.requestPart,
+      intentDigest: symmyImportJobs.intentDigest,
+      jobId: symmyImportJobs.jobId,
+    })
+    .from(symmyImportJobs)
+    .where(
+      and(
+        eq(symmyImportJobs.tenantId, scope.tenantId),
+        eq(symmyImportJobs.routeId, context.routeId),
+        eq(symmyImportJobs.routeKey, routeKey),
+        eq(symmyImportJobs.principalId, scope.principalId),
+        eq(symmyImportJobs.requestDigest, yield* hash(requestKey)),
+        eq(symmyImportJobs.requestParts, intentDigests.length),
+        eq(symmyImportJobs.requestBodyDigest, bodyDigest),
+        isNull(symmyImportJobs.refusal),
+      ),
+    )
+    .orderBy(asc(symmyImportJobs.requestPart))
+    .pipe(Effect.mapError(unavailable));
+  const acceptedParts = saved.flatMap(({ index, intentDigest, jobId }) =>
+    index !== null && intentDigests[index] === intentDigest ? [{ index, jobId }] : [],
+  );
+  return { ...context, acceptedParts };
+});
+
 interface SymmyJobStore {
   readonly admit: <R = never>(
     input: SymmyJobAdmissionRequest,
@@ -2233,6 +2275,7 @@ interface SymmyJobStore {
   readonly routeContext: (input: {
     readonly code?: string;
     readonly replayIdempotencyKey?: string;
+    readonly replayRequest?: ReplayedRequest;
     readonly routeKey: SymmyDurableRouteKey;
   }) => Effect.Effect<ConfiguredRouteContext, SymmyJobStoreError>;
 }
@@ -2459,7 +2502,7 @@ export const symmyJobStoreFactory = (
         return yield* unavailable();
       }
 
-      const requestedContract = input.fixtureId ?? 'INTERNAL_C14';
+      const requestedContract = input.fixtureId ?? SYMMY_PUBLIC_ROWS_CONTRACT;
       // The contract a route must enroll to admit new work. It is the route's eligibility, not what the caller asked
       // for: the caller's intent keeps the identity it always had, so a retained request replays under its own key.
       const fixtureId = input.groupCustomers === undefined ? requestedContract : SYMMY_ERP_MEMBERSHIP_CONTRACT;
@@ -2920,6 +2963,7 @@ export const symmyJobStoreFactory = (
     routeContext: Effect.fn('SymmyJobStore.routeContext')(function* routeContext(input: {
       readonly code?: string;
       readonly replayIdempotencyKey?: string;
+      readonly replayRequest?: ReplayedRequest;
       readonly routeKey: SymmyDurableRouteKey;
     }) {
       const decoded =
@@ -2975,7 +3019,8 @@ export const symmyJobStoreFactory = (
       const [match] = matches;
       if (matches.length === 1 && match !== undefined) {
         if (input.routeKey !== 'priceLists') {
-          return yield* membershipRouteForKey(transaction, match, rows, input);
+          const context = yield* membershipRouteForKey(transaction, match, rows, input);
+          return yield* withAcceptedParts(transaction, scope, context, input);
         }
         const priceReadSource = yield* readSymmyPriceReadSource(transaction, {
           routeId: match.routeId,

@@ -659,8 +659,9 @@ export const admitCustomerAccount = Effect.fn('CommercePortalAuthSessionHttp.adm
   function* admitCustomerAccountEffect(
     request: HttpServerRequest.HttpServerRequest,
     permission: RetailPortalPermissionCode = 'retail.profile.read',
+    diagnostics: 'address-book' | 'none' = 'none',
   ) {
-    const diagnoseAddressBook = permission === 'retail.address_book.use';
+    const diagnoseAddressBook = diagnostics === 'address-book';
     const current = yield* getSession(request).pipe(
       Effect.tapError(() =>
         diagnoseAddressBook
@@ -768,7 +769,8 @@ const addressBookReadProblem = (error: ReadCoreError) =>
 const getCustomerAddressBook = Effect.fn('CommercePortalAuthSessionHttp.getCustomerAddressBook')(
   function* getCustomerAddressBookEffect(request: HttpServerRequest.HttpServerRequest) {
     yield* noStoreHeaders;
-    const current = yield* admitCustomerAccount(request, 'retail.address_book.use');
+    // Both address-book Reads ask `retail.address_book.use` themselves, in the transaction that reads the addresses.
+    const current = yield* admitCustomerAccount(request, 'retail.profile.read', 'address-book');
     if (current.state !== 'authenticated') {
       yield* logCustomerAddressBookBoundaryFailure('provider_session', 'session_absent');
       return yield* Effect.fail(authenticationProblem('authentication_failed'));

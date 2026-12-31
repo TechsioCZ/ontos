@@ -9,6 +9,7 @@
  * dropped to fit PostgreSQL's bind-parameter limit.
  */
 import { Array as Arr, Effect, Layer, Schema } from 'effect';
+import { SqlClient } from 'effect/sql';
 import { isSqlError } from 'effect/sql/SqlError';
 
 import { recoverSqlTransactionError } from '../actions/repository.ts';
@@ -110,11 +111,10 @@ const settle = Effect.fn('ReadRunEvidence.settle')(function* settle(database: Ev
     return;
   }
   yield* database.executor
-    .transaction((transaction) => writeRows(transaction, input, database.databaseIdentities, rows), {
-      accessMode: 'read write',
-      isolationLevel: 'read committed',
-    })
+    .transaction((transaction) => writeRows(transaction, input, database.databaseIdentities, rows))
     .pipe(
+      // `BEGIN` carries the mode and the level; a `SET TRANSACTION` would be a round trip of its own.
+      Effect.updateService(SqlClient.BeginTransaction, () => 'BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE'),
       recoverSqlTransactionError,
       Effect.catchIf(isSqlError, (failure) => failure.pipe(persistenceFailure, Effect.fail)),
     );

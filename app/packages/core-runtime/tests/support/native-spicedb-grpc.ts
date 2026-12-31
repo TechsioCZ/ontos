@@ -166,7 +166,8 @@ export type RecordedSpiceDbMethod = typeof RecordedSpiceDbMethodSchema.Type;
  * A SpiceDB over native gRPC and TLS on localhost that records every call its handlers received, in order, and
  * answers each through `answer`: success is SpiceDB's empty answer (a check is NO_PERMISSION, a denial). Its
  * `recycleConnections` sends every open connection the GOAWAY SpiceDB sends at `--grpc-max-conn-age`, and the
- * listener keeps accepting the client's next connection.
+ * listener keeps accepting the client's next connection. `stop` ends every connection and refuses new ones, as a
+ * restarting server does, until `start` listens on the same endpoint again.
  */
 export const serveRecordingSpiceDb = Effect.fn('NativeSpiceDbGrpc.serveRecording')(function* serveRecordingSpiceDb(
   preSharedKey: string,
@@ -177,6 +178,8 @@ export const serveRecordingSpiceDb = Effect.fn('NativeSpiceDbGrpc.serveRecording
     readonly endpoint: string;
     readonly received: RecordedSpiceDbMethod[];
     readonly recycleConnections: Effect.Effect<void>;
+    readonly start: Effect.Effect<void, Error>;
+    readonly stop: Effect.Effect<void>;
   },
   Error,
   ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path | Scope.Scope
@@ -257,17 +260,23 @@ export const serveRecordingSpiceDb = Effect.fn('NativeSpiceDbGrpc.serveRecording
     [{ cert_chain: Buffer.from(cert), private_key: Buffer.from(key) }],
     false,
   );
-  const port = yield* Effect.callback<number, Error>((resume) => {
-    server.bindAsync('localhost:0', credentials, (failure, bound) =>
-      resume(failure === null ? Effect.succeed(bound) : Effect.fail(failure)),
-    );
-  });
-  const endpoint = `localhost:${port}`;
+  const listen = (address: string) =>
+    Effect.callback<number, Error>((resume) => {
+      server.bindAsync(address, credentials, (failure, bound) =>
+        resume(failure === null ? Effect.succeed(bound) : Effect.fail(failure)),
+      );
+    });
+  const endpoint = `localhost:${yield* listen('localhost:0')}`;
   return {
     caCertificate: cert.trim(),
     endpoint,
     received,
     // `drain` sends GOAWAY on every open connection and leaves the listener open, as SpiceDB's age limit does.
     recycleConnections: Effect.sync(() => server.drain(endpoint, 1000)),
+    start: Effect.asVoid(listen(endpoint)),
+    stop: Effect.sync(() => {
+      server.drain(endpoint, 0);
+      server.unbind(endpoint);
+    }),
   };
 });

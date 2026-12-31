@@ -9,7 +9,7 @@ import type { SqlError } from 'effect/sql/SqlError';
 import type { ActionInvocationStatus } from '../db/schema.ts';
 import { actionInvocations, auditEvents, dataAccessEvents, domainEvents, outboxMessages } from '../db/schema.ts';
 import type { CoreDatabaseExecutor, CoreTransaction } from '../db/types.ts';
-import { notifyLiveChange } from '../live/change-notification.ts';
+import { liveChangeNotification } from '../live/change-notification.ts';
 import type { ActionTransportMetadata, TrustedPrincipalContext } from './context.ts';
 import type { ActionAuditProfile } from './definition.ts';
 import {
@@ -868,69 +868,50 @@ export const makeActionRepository = (crypto: SecureRandom.SecureRandom['Service'
   const flushSuccess: ActionRepositoryService['flushSuccess'] = Effect.fn('makeActionRepository.flushSuccess')(
     function* flushSuccessEffect(transaction: CoreTransaction, input: FlushActionSuccessInput) {
       const failureReason = 'Unable to persist successful Action evidence';
-      if (input.allowedPolicies.length > 0) {
-        yield* transaction
-          .insert(auditEvents)
-          .values(
-            input.allowedPolicies.map((policy) => ({
-              actionInvocationId: input.actionInvocationId,
-              auditProfile: input.auditProfile,
-              authBindingId: input.principal.authBindingId,
-              authContextRef: input.principal.authContextRef,
-              authMethod: input.principal.authMethod,
-              eventType: 'action.policy_checked',
-              evidenceJson: withOptionalProperty(
-                {
-                  actionKey: input.actionKey,
-                },
-                policy.owningModuleKey !== undefined,
-                'owningModuleKey',
-                policy.owningModuleKey,
-                {
-                  policyKey: policy.policyKey,
-                  policyScope: policy.scope,
-                },
-              ),
-              impersonatedByPrincipalId: input.principal.impersonatedByPrincipalId,
-              legalEntityId: input.principal.legalEntityId,
-              outcome: 'allowed',
-              outcomeCode: 'policy_allowed',
-              outcomeStage: 'policy',
-              principalId: input.principal.principalId,
-              targetModuleKey: input.transport.targetModuleKey,
-              targetResourceId: input.transport.targetResourceId,
-              targetResourceType: input.transport.targetResourceType,
-              tenantId: input.principal.tenantId,
-            })),
-          )
-          .pipe(Effect.mapError((cause) => transactionFailure(failureReason, cause)));
-      }
-
+      const auditRow = {
+        actionInvocationId: input.actionInvocationId,
+        auditProfile: input.auditProfile,
+        authBindingId: input.principal.authBindingId,
+        authContextRef: input.principal.authContextRef,
+        authMethod: input.principal.authMethod,
+        impersonatedByPrincipalId: input.principal.impersonatedByPrincipalId,
+        legalEntityId: input.principal.legalEntityId,
+        principalId: input.principal.principalId,
+        targetModuleKey: input.transport.targetModuleKey,
+        targetResourceId: input.transport.targetResourceId,
+        targetResourceType: input.transport.targetResourceType,
+        tenantId: input.principal.tenantId,
+      };
       yield* transaction
         .insert(auditEvents)
-        .values({
-          actionInvocationId: input.actionInvocationId,
-          auditProfile: input.auditProfile,
-          authBindingId: input.principal.authBindingId,
-          authContextRef: input.principal.authContextRef,
-          authMethod: input.principal.authMethod,
-          eventType: 'action.executed',
-          evidenceJson: {
-            ...input.evidence.auditEvidence,
-            actionKey: input.actionKey,
-            resultHash: input.resultHash,
+        .values([
+          ...input.allowedPolicies.map((policy) => ({
+            ...auditRow,
+            eventType: 'action.policy_checked',
+            evidenceJson: withOptionalProperty(
+              { actionKey: input.actionKey },
+              policy.owningModuleKey !== undefined,
+              'owningModuleKey',
+              policy.owningModuleKey,
+              { policyKey: policy.policyKey, policyScope: policy.scope },
+            ),
+            outcome: 'allowed',
+            outcomeCode: 'policy_allowed',
+            outcomeStage: 'policy',
+          })),
+          {
+            ...auditRow,
+            eventType: 'action.executed',
+            evidenceJson: {
+              ...input.evidence.auditEvidence,
+              actionKey: input.actionKey,
+              resultHash: input.resultHash,
+            },
+            outcome: 'succeeded',
+            outcomeCode: 'action_executed',
+            outcomeStage: 'execution',
           },
-          impersonatedByPrincipalId: input.principal.impersonatedByPrincipalId,
-          legalEntityId: input.principal.legalEntityId,
-          outcome: 'succeeded',
-          outcomeCode: 'action_executed',
-          outcomeStage: 'execution',
-          principalId: input.principal.principalId,
-          targetModuleKey: input.transport.targetModuleKey,
-          targetResourceId: input.transport.targetResourceId,
-          targetResourceType: input.transport.targetResourceType,
-          tenantId: input.principal.tenantId,
-        })
+        ])
         .pipe(Effect.mapError((cause) => transactionFailure(failureReason, cause)));
 
       if (input.evidence.dataAccessEvents.length > 0) {
@@ -1048,7 +1029,19 @@ export const makeActionRepository = (crypto: SecureRandom.SecureRandom['Service'
             eq(actionInvocations.status, 'running'),
           ),
         )
-        .returning({ actionInvocationId: actionInvocations.actionInvocationId })
+        .returning({
+          actionInvocationId: actionInvocations.actionInvocationId,
+          // Delivered by PostgreSQL only if this transaction commits; open browser sessions then revalidate.
+          notified: liveChangeNotification({
+            legalEntityId: input.principal.legalEntityId ?? null,
+            moduleKeys: [
+              input.owningModuleKey,
+              ...(input.transport.targetModuleKey === undefined ? [] : [input.transport.targetModuleKey]),
+              ...input.evidence.domainEvents.flatMap((event) => [event.producerModuleKey, event.subjectModuleKey]),
+            ],
+            tenantId: input.principal.tenantId,
+          }),
+        })
         .pipe(Effect.mapError((cause) => transactionFailure(failureReason, cause)));
 
       if (succeeded.length !== 1) {
@@ -1059,16 +1052,6 @@ export const makeActionRepository = (crypto: SecureRandom.SecureRandom['Service'
           }),
         );
       }
-      // Delivered by PostgreSQL only if this transaction commits; open browser sessions then revalidate.
-      yield* notifyLiveChange(transaction, {
-        legalEntityId: input.principal.legalEntityId ?? null,
-        moduleKeys: [
-          input.owningModuleKey,
-          ...(input.transport.targetModuleKey === undefined ? [] : [input.transport.targetModuleKey]),
-          ...input.evidence.domainEvents.flatMap((event) => [event.producerModuleKey, event.subjectModuleKey]),
-        ],
-        tenantId: input.principal.tenantId,
-      }).pipe(Effect.mapError((cause) => transactionFailure(failureReason, cause)));
       return yield* Effect.void;
     },
   );

@@ -12,10 +12,14 @@ import { CoreDatabase } from '../../db/client.ts';
 import { DatabaseIdentityEnrollmentContext } from '../../db/database-identities.ts';
 import type { DatabaseIdentityEnrollment } from '../../db/database-identities.ts';
 import { installOperationalScope } from '../../db/scoped-transaction.ts';
-import { accessWorkloadBindings, accessWorkloadCompanyBindings, legalEntities } from '../../db/schema.ts';
+import { accessScopes, accessWorkloadBindings, accessWorkloadCompanyBindings, legalEntities } from '../../db/schema.ts';
 import type { CoreTransaction } from '../../db/types.ts';
 import { accessDecisionUnavailable } from '../decision/errors.ts';
-import { admissionQuestion, rememberedAdmissionRead } from '../enforcement/admission-reads.ts';
+import {
+  admissionQuestion,
+  rememberedAdmissionRead,
+  unlessAdmissionInstalled,
+} from '../enforcement/admission-reads.ts';
 import type { AccessDecisionUnavailable } from '../decision/errors.ts';
 import { AccessWorkloadBindingSource } from '../enforcement/workload-port.ts';
 import type { AccessWorkloadBindings, WorkloadBindingQuery } from '../enforcement/workload-port.ts';
@@ -200,10 +204,13 @@ const workloadAuthorityQuestion = (
 ];
 
 /** The active workload bindings of the queried principal and their registered companies, read in its scope. */
-const WorkloadAuthorityQuestion =
-  admissionQuestion<readonly { readonly legalEntityId: string | null; readonly workloadKey: string }[]>(
-    'workload-authority',
-  );
+const WorkloadAuthorityQuestion = admissionQuestion<
+  readonly {
+    readonly legalEntityId: string | null;
+    readonly ownedCompanyId: string | null;
+    readonly workloadKey: string;
+  }[]
+>('workload-authority');
 
 export const makeDrizzleAccessWorkloadBindings = (database: AccessWorkloadBindingDatabase): AccessWorkloadBindings => ({
   readWorkloadAuthority: Effect.fn('AccessWorkloadBindings.readWorkloadAuthority')(
@@ -228,11 +235,12 @@ export const makeDrizzleAccessWorkloadBindings = (database: AccessWorkloadBindin
       const read = (opened: CoreTransaction) =>
         // The registry forces tenant row security on `ontos_runtime`, so the request's own scope is
         // installed before the read: a principal id from another tenant answers nothing (O66).
-        installOperationalScope(opened, query.scope, database.enrollment).pipe(
+        unlessAdmissionInstalled(installOperationalScope(opened, query.scope, database.enrollment)).pipe(
           Effect.andThen(() =>
             opened
               .select({
                 legalEntityId: legalEntities.legalEntityId,
+                ownedCompanyId: accessScopes.legalEntityId,
                 workloadKey: accessWorkloadBindings.workloadKey,
               })
               .from(accessWorkloadBindings)
@@ -241,6 +249,14 @@ export const makeDrizzleAccessWorkloadBindings = (database: AccessWorkloadBindin
               // and its company together (D6). The predicate is the one every registration reader shares.
               .leftJoin(accessWorkloadCompanyBindings, activeRegistrationOfBinding())
               .leftJoin(legalEntities, activeRegisteredCompany())
+              // The row the company ownership rule asks for, so the gate need not open a transaction to ask it again.
+              .leftJoin(
+                accessScopes,
+                and(
+                  eq(accessScopes.tenantId, legalEntities.tenantId),
+                  eq(accessScopes.legalEntityId, legalEntities.legalEntityId),
+                ),
+              )
               .where(
                 and(
                   eq(accessWorkloadBindings.tenantId, query.tenantId),
@@ -299,15 +315,19 @@ export const makeDrizzleAccessWorkloadBindings = (database: AccessWorkloadBindin
       );
       const workloadKeys = new Set<string>();
       const activeCompanyIds = new Set<LegalEntityId>();
+      const ownedCompanyIds = new Set<LegalEntityId>();
       for (const row of rows) {
         workloadKeys.add(row.workloadKey);
         if (row.legalEntityId !== null) {
           activeCompanyIds.add(LegalEntityIdSchema.make(row.legalEntityId));
         }
+        if (row.ownedCompanyId !== null) {
+          ownedCompanyIds.add(LegalEntityIdSchema.make(row.ownedCompanyId));
+        }
       }
       // A workload, including a C14 system workload, acts in a company only through an active company registration.
       // Without one, the company gate answers deny.workload_unbound.
-      return { activeCompanyIds, workloadKeys };
+      return { activeCompanyIds, ownedCompanyIds, workloadKeys };
     },
   ),
 });

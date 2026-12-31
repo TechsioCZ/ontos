@@ -3438,7 +3438,13 @@ it.layer(Path.layer)((suite) => {
   const databaseClientGuard = 'database-client';
   const sessionIdentityGuard = 'session-identity';
   const transactionIoGuard = 'transaction-io-guard';
-  const coreDatabaseGuardFiles = [databaseClientGuard, sessionIdentityGuard, transactionIoGuard] as const;
+  const transactionOpening = 'transaction-opening';
+  const coreDatabaseGuardFiles = [
+    databaseClientGuard,
+    sessionIdentityGuard,
+    transactionIoGuard,
+    transactionOpening,
+  ] as const;
   const foreignGuardSource = 'export const guardPoolAcquisition = (client) => client;';
   const privateAcquisition = 'PgClient.make({ ...configuration, minConnections: 0 })';
   const coreAcquisition = `session.pooling === 'pooled'
@@ -3606,6 +3612,11 @@ it.layer(Path.layer)((suite) => {
           'export const verifySessionRoleOnFirstUse = ',
           'export const verifySessionRoleOnFirstUse = (client: PgClient.PgClient, _expectedRole: string): PgClient.PgClient => client;\n',
         ),
+    ],
+    'transaction session that never sends BEGIN': [
+      transactionOpening,
+      (source: string) =>
+        replaceOnce(source, '{ begin, owed: true, sent: false }', '{ begin, owed: false, sent: false }'),
     ],
   } satisfies Readonly<Record<string, readonly [(typeof coreDatabaseGuardFiles)[number], (source: string) => string]>>;
   /**

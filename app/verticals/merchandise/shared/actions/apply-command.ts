@@ -246,9 +246,9 @@ export const merchandiseAiCommandSchemas = [
 
 /**
  * Market offer and price list commands (owner-local stand-in for Assortment/Pricing per commerce market). They ignore
- * the payload's catalog `expectedRevision` and never advance it: ConfigureMarket guards the market's own revision,
- * SetProductMarketOffer guards the product's offer it replaces (`expectedOffered`), offer changes are idempotent set
- * operations.
+ * the payload's catalog `expectedRevision`: ConfigureMarket guards the market's own revision, SetProductMarketOffer
+ * guards the product's offer it replaces (`expectedOffered`), offer changes are idempotent set operations. A real
+ * change advances the catalog revision by one, so cached catalog answers follow it; a repeated command does not.
  */
 const ApplyConfigureMarketCommandSchema = Schema.TaggedStruct('ConfigureMarket', {
   currency: MarketCurrencySchema,

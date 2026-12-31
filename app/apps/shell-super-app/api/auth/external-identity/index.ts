@@ -28,7 +28,6 @@ import type {
 } from '@app/core-runtime/auth/external-identity-contracts';
 import type { ExternalIdentityFailure } from '@app/core-runtime/auth/external-identity-admission';
 import {
-  TrustedAuthenticationAdmissionService,
   TrustedExternalSubjectAdmissionService,
   externalIdentityFailure,
 } from '@app/core-runtime/auth/external-identity-admission';
@@ -77,6 +76,7 @@ import {
   provideExternalIdentityHttpCorrelation,
   provideExternalIdentityHttpWorkload,
 } from './request-context.ts';
+import type { ExternalIdentityHttpWorkloadContextValue } from './request-context.ts';
 import { safeExternalIdentityHttpEffect } from './http-error-seam.ts';
 import { ExternalIdentityWorkloadAuthorization, resolveWorkloadFor } from './workload-authorization.ts';
 import type {
@@ -393,7 +393,10 @@ const runResolveRead = (
         transport: { correlationId: correlation },
       }),
     ),
-    Effect.provideContext(Context.make(ExternalIdentityAdmission, admission)),
+    // Callers have already checked the workload grant for this subject's exact namespace.
+    Effect.provideContext(
+      Context.add(grantedNamespaces([subject.authenticationNamespaceId]), ExternalIdentityAdmission, admission),
+    ),
     Effect.tapError((refusal) =>
       Predicate.isTagged(refusal, 'ExternalIdentityError')
         ? Effect.void
@@ -480,14 +483,6 @@ interface SubjectAdmissionInput {
   readonly tenantId: string;
 }
 
-interface AuthenticationAdmissionInput {
-  readonly audience: string;
-  readonly authenticationRef: string;
-  readonly binding: Schema.Schema.Type<typeof ReadPrincipalBindingResultSchema> & { readonly outcome: 'FOUND' };
-  readonly subject: ExternalAuthenticationSubject;
-  readonly tenantId: string;
-}
-
 const nextAdmissionUuid = (crypto: SecureRandom.SecureRandom['Service']) => crypto.uuidV4();
 
 const makeSubjectAdmission = Effect.fn('ExternalIdentityHttp.makeSubjectAdmission')(function* makeSubjectAdmission(
@@ -514,47 +509,37 @@ const makeSubjectAdmission = Effect.fn('ExternalIdentityHttp.makeSubjectAdmissio
   return { admission, match: { expected: match, kind: 'subject' as const } };
 });
 
-const makeAuthenticationAdmission = Effect.fn('ExternalIdentityHttp.makeAuthenticationAdmission')(
-  function* makeAuthenticationAdmission(input: AuthenticationAdmissionInput) {
-    const decodedTenantId = yield* Schema.decodeEffect(TenantIdSchema)(input.tenantId).pipe(
-      Effect.mapError((error) =>
-        externalIdentityFailure('identity_invalid', 'The workload tenant identifier is malformed', error),
+/**
+ * One admitted subject and the one binding it resolves to. The provider answers for the subject alone, so the binding
+ * is read once, after that answer, in the governed Read that decides it; the provider's answer never leaves this function.
+ *
+ * A refusal keeps its precedence and evidence: the governed binding Read records what the subject was bound to, and a
+ * subject without a readable binding is refused as such, whatever the provider said about its session.
+ */
+const resolveAdmittedSubject = (
+  workload: ExternalIdentityHttpWorkloadContextValue,
+  subject: ExternalAuthenticationSubject,
+  admissionAudience: string,
+  readRefusal = hideForbiddenBinding,
+) =>
+  provideExternalIdentityHttpWorkload(
+    workload,
+    makeSubjectAdmission({
+      audience: admissionAudience,
+      authenticationRef: workload.authenticationRef,
+      subject,
+      tenantId: workload.principal.tenantId,
+    }).pipe(refuseAdmission),
+  ).pipe(
+    Effect.flatMap((admission) =>
+      runResolveRead(workload.principal, subject, admission, ultramodernDeliveryUnit.appId).pipe(
+        Effect.mapError(readRefusal),
       ),
-    );
-    const crypto = yield* SecureRandom.SecureRandom;
-    const expected = {
-      audience: input.audience,
-      authBindingId: input.binding.authBindingId,
-      authContextRef: input.authenticationRef,
-      authenticationNamespaceId: input.subject.authenticationNamespaceId,
-      bindingRevision: input.binding.bindingRevision,
-      nonce: yield* nextAdmissionUuid(crypto),
-      operationRef: yield* nextAdmissionUuid(crypto),
-      principalId: input.binding.principalId,
-      subjectType: input.subject.subjectType,
-      tenantId: decodedTenantId,
-    };
-    const service = yield* TrustedAuthenticationAdmissionService;
-    const admission = yield* service.verify(expected);
-    return {
-      admission,
-      match: {
-        expected: {
-          audience: input.audience,
-          authBindingId: expected.authBindingId,
-          authContextRef: expected.authContextRef,
-          authenticationNamespaceId: expected.authenticationNamespaceId,
-          bindingRevision: expected.bindingRevision,
-          nonce: expected.nonce,
-          operationRef: expected.operationRef,
-          principalId: expected.principalId,
-          tenantId: expected.tenantId,
-        },
-        kind: 'authentication' as const,
-      },
-    };
-  },
-);
+    ),
+    Effect.tapError(() =>
+      requireSubjectBinding(workload.principal, subject, ultramodernDeliveryUnit.appId, readRefusal),
+    ),
+  );
 
 const runReserveAction = (
   principal: TrustedPrincipalContext,
@@ -983,30 +968,18 @@ const resolveExternalSubjectHandler = Effect.fn('ExternalIdentityHttp.resolveExt
                   Effect.mapError(mapReadError),
                 );
             }
-            const binding = yield* requireSubjectBinding(principal, subject, ultramodernDeliveryUnit.appId);
-            const admission = yield* provideExternalIdentityHttpWorkload(
+            return yield* resolveAdmittedSubject(
               {
                 authenticationRef: payload.authenticationRef,
-                binding: {
-                  authBindingId: binding.authBindingId,
-                  bindingRevision: binding.bindingRevision,
-                  principalId: binding.principalId,
-                },
                 compositionRevision,
                 operation: 'resolve',
                 principal,
                 providerSubjectId: subject.providerSubjectId,
                 targetAuthenticationNamespaceId: payload.authenticationNamespaceId,
               },
-              makeAuthenticationAdmission({
-                audience: configuration.providerEndpointAudience,
-                authenticationRef: payload.authenticationRef,
-                binding,
-                subject,
-                tenantId: principal.tenantId,
-              }).pipe(refuseAdmission),
+              subject,
+              configuration.providerEndpointAudience,
             );
-            return yield* runResolveRead(principal, subject, admission, ultramodernDeliveryUnit.appId);
           }),
         );
       }),
@@ -1089,20 +1062,9 @@ const issueExternalGatewayContextHandler = Effect.fn('ExternalIdentityHttp.issue
               Redacted.make(request.headers['x-api-key']),
               compositionRevision,
             );
-            const binding = yield* requireSubjectBinding(
-              principal,
-              subject,
-              ultramodernDeliveryUnit.appId,
-              asWorkloadRefusal,
-            );
-            const admission = yield* provideExternalIdentityHttpWorkload(
+            const resolved = yield* resolveAdmittedSubject(
               {
                 authenticationRef: payload.authenticationRef,
-                binding: {
-                  authBindingId: binding.authBindingId,
-                  bindingRevision: binding.bindingRevision,
-                  principalId: binding.principalId,
-                },
                 compositionRevision,
                 operation: 'gateway-context',
                 principal,
@@ -1111,16 +1073,9 @@ const issueExternalGatewayContextHandler = Effect.fn('ExternalIdentityHttp.issue
                 targetAudience: payload.audience,
                 targetAuthenticationNamespaceId: payload.authenticationNamespaceId,
               },
-              makeAuthenticationAdmission({
-                audience: payload.audience,
-                authenticationRef: payload.authenticationRef,
-                binding,
-                subject,
-                tenantId: principal.tenantId,
-              }).pipe(refuseAdmission),
-            );
-            const resolved = yield* runResolveRead(principal, subject, admission, ultramodernDeliveryUnit.appId).pipe(
-              Effect.mapError(asWorkloadRefusal),
+              subject,
+              payload.audience,
+              asWorkloadRefusal,
             );
             let legalEntityId: typeof principal.legalEntityId;
             if (payload.legalEntityId !== undefined) {

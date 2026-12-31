@@ -23,7 +23,6 @@ import type { TrustedPrincipalContext } from '../../src/actions/principal-contex
 import { trustResolvedSystemPrincipalContext } from '../../src/auth/system-principal-context-provenance.ts';
 import {
   AuthBindingIdSchema,
-  AuthenticationAdmissionObservationSchema,
   AuthenticationNamespaceIdSchema,
   AuthenticationNamespaceRegistrationSchema,
   ExternalAuthenticationSubjectSchema,
@@ -42,7 +41,6 @@ import {
   AuthenticationNamespaceRegistry,
   TrustedAdmissionObservation,
   makeAuthenticationNamespaceRegistry,
-  makeTrustedAuthenticationAdmissionService,
   makeTrustedExternalSubjectAdmissionService,
 } from '../../src/auth/external-identity/verifier.ts';
 import type {
@@ -260,76 +258,6 @@ const makeSubjectAdmission = (
     }),
   );
 
-const makeBoundAdmission = (
-  subject: Schema.Schema.Type<typeof ExternalAuthenticationSubjectSchema>,
-  tenantId: Schema.Schema.Type<typeof TenantIdSchema>,
-  authBindingId: string,
-  principalId: string,
-  bindingRevision: number,
-): Effect.Effect<ExternalIdentityAdmissionContext, ExternalIdentityFailure, SecureRandom.SecureRandom> =>
-  Effect.all([nextUuid, nextUuid]).pipe(
-    Effect.flatMap(([nonce, operationId]) => {
-      const observedAt = admissionNow;
-      const timeline = makeAdmissionClock(observedAt);
-      const request = {
-        audience,
-        authBindingId: Schema.decodeSync(AuthBindingIdSchema)(authBindingId),
-        authContextRef: 'opaque-provider-context',
-        authenticationNamespaceId: subject.authenticationNamespaceId,
-        nonce,
-        operationRef: `resolve:${operationId}`,
-        principalId: Schema.decodeSync(PrincipalIdSchema)(principalId),
-        subjectType: subject.subjectType,
-        tenantId,
-      };
-      const observation = Schema.decodeSync(AuthenticationAdmissionObservationSchema)({
-        audience: request.audience,
-        authBindingId: request.authBindingId,
-        authContextRef: request.authContextRef,
-        authenticationNamespaceId: request.authenticationNamespaceId,
-        bindingRevision,
-        expiresAt: DateTime.add(observedAt, { milliseconds: 5000 }),
-        nonce: request.nonce,
-        observedAt,
-        operationRef: request.operationRef,
-        principalId: request.principalId,
-        tenantId: request.tenantId,
-      });
-      const observer: TrustedAdmissionObservationService = {
-        observeAuthentication: () => Effect.succeed(observation),
-        observeExternalSubject: () =>
-          Effect.fail(externalIdentityFailure('identity_unavailable', 'unused pre-binding observation')),
-      };
-      return makeTrustedAuthenticationAdmissionService({
-        attesterPrincipalId,
-        maxAdmissionWindowMillis: 5000,
-      })
-        .verify(request)
-        .pipe(
-          Effect.provideService(AuthenticationNamespaceRegistry, registry),
-          Effect.provideService(TrustedAdmissionObservation, observer),
-          Effect.provideService(Clock.Clock, timeline.clock),
-          Effect.map((admission) => ({
-            admission,
-            match: {
-              expected: {
-                audience: request.audience,
-                authBindingId: request.authBindingId,
-                authContextRef: request.authContextRef,
-                authenticationNamespaceId: request.authenticationNamespaceId,
-                bindingRevision,
-                nonce: request.nonce,
-                operationRef: request.operationRef,
-                principalId: request.principalId,
-                tenantId: request.tenantId,
-              },
-              kind: 'authentication' as const,
-            },
-          })),
-        );
-    }),
-  );
-
 const convergeNeutralReservationLifecycle = Effect.gen(function* externalIdentityLifecycleIntegration() {
   const { admin, database, tenantId } = yield* makeTenantFixture('lifecycle');
   const subject = yield* makeSubject();
@@ -423,13 +351,7 @@ const convergeNeutralReservationLifecycle = Effect.gen(function* externalIdentit
   });
   expect(principalWrites).toEqual(['insert']);
 
-  const boundAdmission = yield* makeBoundAdmission(
-    subject,
-    tenantId,
-    activated.authBindingId,
-    activated.principalId,
-    activated.bindingRevision,
-  );
+  const boundAdmission = yield* makeSubjectAdmission(subject, tenantId);
   const resolved = yield* database.transaction((transaction) =>
     installOperationalScope(transaction, scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT).pipe(
       Effect.flatMap((scopedTransaction) =>
@@ -493,13 +415,7 @@ const convergeNeutralReservationLifecycle = Effect.gen(function* externalIdentit
   const revoked = yield* runStatus(4, 'revoked', yield* nextUuid);
   expect(revoked.bindingRevision).toBe(5);
 
-  const revokedAdmission = yield* makeBoundAdmission(
-    subject,
-    tenantId,
-    revoked.authBindingId,
-    revoked.principalId,
-    revoked.bindingRevision,
-  );
+  const revokedAdmission = yield* makeSubjectAdmission(subject, tenantId);
   const revokedResolution = yield* database
     .transaction((transaction) =>
       installOperationalScope(transaction, scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT).pipe(
@@ -1100,13 +1016,7 @@ const runCoreIdentitySubjectReads = Effect.gen(function* governedCoreIdentitySub
     transport: { correlationId: scope.correlationId },
   });
   expect(loadedSubject).toEqual(subject);
-  const admission = yield* makeBoundAdmission(
-    subject,
-    tenantId,
-    activated.authBindingId,
-    activated.principalId,
-    activated.bindingRevision,
-  );
+  const admission = yield* makeSubjectAdmission(subject, tenantId);
   const resolved = yield* runtime
     .runRead({
       audience,

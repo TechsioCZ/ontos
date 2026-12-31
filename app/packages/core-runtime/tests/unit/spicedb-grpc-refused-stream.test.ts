@@ -114,6 +114,27 @@ const boundedByDeadline = Effect.gen(function* boundedByDeadlineEffect() {
   expect(spiceDb.received).toEqual(['CheckPermission', 'CheckPermission']);
 }).pipe(Effect.scoped);
 
+const recoversWithSpiceDb = Effect.gen(function* recoversWithSpiceDbEffect() {
+  const spiceDb = yield* serveRecordingSpiceDb(PRE_SHARED_KEY, answered);
+  const rpc = yield* openRpc(spiceDb, 2000);
+  const check = Effect.asVoid(rpc.checkPermission(v1.CheckPermissionRequest.create({})));
+  yield* check;
+  yield* spiceDb.stop;
+  spiceDb.received.length = 0;
+  // Each refused check takes the two retry pauses (about 60 ms), so SpiceDB is away for about 9 s: long enough for
+  // the grpc-js default to pause for over 4 s between two connection attempts.
+  const outage = yield* Effect.exit(check).pipe(Effect.replicateEffect(150));
+  expect(new Set(outage.map((exit) => statusOf(exit).code))).toEqual(new Set([GRPC_UNAVAILABLE]));
+  expect(spiceDb.received).toEqual([]);
+  yield* spiceDb.start;
+  let refusedAfterReturn = 0;
+  while (Exit.isFailure(yield* Effect.exit(check))) {
+    refusedAfterReturn += 1;
+  }
+  // One connection attempt per second (up to 1.2 s with jitter) leaves room for at most 25 refused checks.
+  expect(refusedAfterReturn).toBeLessThanOrEqual(25);
+}).pipe(Effect.scoped);
+
 it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
   suite.effect(
     'answers a read that SpiceDB connection recycling refused on the next connection, and never resends a write',
@@ -129,5 +150,10 @@ it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
     'ends a retried read at the call deadline: a retry gets what is left of it, not a new one',
     () => boundedByDeadline,
     { timeout: 10_000 },
+  );
+  suite.effect(
+    'refuses every check while SpiceDB is down and answers again about a second after its return',
+    () => recoversWithSpiceDb,
+    { timeout: 40_000 },
   );
 });

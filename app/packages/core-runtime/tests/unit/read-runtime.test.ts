@@ -173,6 +173,7 @@ const makeHarness = Effect.fn(function* makeHarness(
     readonly compositionAuthority?: ReadAuthorityFixture | 'missing';
     readonly compositionIsolation?: 'read committed' | 'repeatable read';
     readonly contextPermissionDecision?: 'allowed' | 'denied' | 'unavailable';
+    readonly failAuthorityRead?: boolean;
     readonly failEvidence?: boolean;
     readonly failTransactionTimestamp?: boolean;
     readonly legalEntityRows?: readonly {
@@ -321,6 +322,11 @@ const makeHarness = Effect.fn(function* makeHarness(
       }
       if (text.includes('application_composition_authority')) {
         authorityReads += 1;
+        if (options.failAuthorityRead === true) {
+          return yield* new SqlError({
+            reason: new UnknownError({ cause: new Error('private authority detail') }),
+          });
+        }
         const authority = currentAuthority();
         return authority === 'missing'
           ? []
@@ -795,13 +801,13 @@ for (const verified of [false, true]) {
           expect(exit).toEqual(Exit.succeed(['loaded']));
           expect(phases).toEqual(['prepare', 'load', 'finish']);
           expect(harness.evidence()).toBe(1);
-          expect(harness.authorityCounts().authorityLocks).toBe(verified ? 4 : 3);
-          expect(sqlEvents.filter((statement) => statement === 'COMMIT')).toHaveLength(verified ? 4 : 3);
+          expect(harness.authorityCounts().authorityLocks).toBe(3);
+          expect(sqlEvents.filter((statement) => statement === 'COMMIT')).toHaveLength(3);
           if (retainedTransaction === undefined) {
             expect.unreachable('The finish step must open its own transaction');
           }
           expect(Exit.isFailure(yield* Effect.exit(retainedTransaction(() => Effect.void)))).toBe(true);
-          expect(harness.authorityCounts().authorityLocks).toBe(verified ? 4 : 3);
+          expect(harness.authorityCounts().authorityLocks).toBe(3);
         } else {
           expect(harness.evidence()).toBe(0);
           if (!Exit.isFailure(exit)) {
@@ -1789,11 +1795,31 @@ it.effect('rejects stale, draining, sealed, migrated, expired, or missing Read a
         overlayCalls: 0,
       });
       expect(policyCalls).toBe(0);
-      expect(harness.authorityCounts()).toEqual({ authorityLocks: 1, authorityReads: 1, scopeInstalls: 0 });
+      // The admission is one committed read: it refuses before any transaction, lock or scope of the owner.
+      expect(harness.authorityCounts()).toEqual({ authorityLocks: 0, authorityReads: 1, scopeInstalls: 0 });
       expect(harness.transactionTimestampReads()).toBe(0);
       expect(harness.evidence()).toBe(0);
       expect(harness.stages).toEqual(['input_decoded']);
     }
+  }),
+);
+
+it.effect('answers a release admission that cannot be read as unavailable, before any transaction', () =>
+  Effect.gen(function* unreadableAdmission() {
+    const sqlEvents: string[] = [];
+    const harness = yield* makeHarness({ failAuthorityRead: true, sqlEvents });
+    const failure = yield* Effect.flip(
+      harness.runtime.runRead({
+        input: {},
+        principal: trustVerifiedGatewayPrincipalContext(scope, approvedCompositionRevision),
+        registration: registration(),
+        transport: { correlationId: scope.correlationId },
+      }),
+    );
+    expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
+    expect(failure.reason).not.toContain('private authority detail');
+    expect(sqlEvents).toEqual([]);
+    expect(harness.evidence()).toBe(0);
   }),
 );
 
@@ -1828,11 +1854,9 @@ it.effect('admits the new active Read revision before scope, service factory, an
         transport: { correlationId: scope.correlationId },
       }),
     ).toEqual(['current']);
-    // The owner transaction installs the read's scope, and the after-commit allowed evidence opens its
-    // own short scoped transaction, so a successful read installs scope twice.
+    // The release is admitted first, by one committed read. The owner transaction then takes the fence and installs
+    // the read's scope, and the after-commit allowed evidence does both again in its own short transaction.
     expect(events).toEqual([
-      'authority_locked',
-      'transaction_settled',
       'authority_locked',
       'scope_installed',
       'factory',
@@ -1842,7 +1866,7 @@ it.effect('admits the new active Read revision before scope, service factory, an
       'scope_installed',
       'transaction_settled',
     ]);
-    expect(harness.authorityCounts()).toEqual({ authorityLocks: 3, authorityReads: 3, scopeInstalls: 2 });
+    expect(harness.authorityCounts()).toEqual({ authorityLocks: 2, authorityReads: 3, scopeInstalls: 2 });
     expect(harness.evidence()).toBe(1);
   }),
 );
@@ -1865,7 +1889,7 @@ it.effect('persists no denied evidence for a stale admitted Read', () =>
     expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
     expect(harness.evidence()).toBe(0);
     expect(harness.stages).toEqual(['input_decoded']);
-    expect(harness.authorityCounts()).toEqual({ authorityLocks: 1, authorityReads: 1, scopeInstalls: 0 });
+    expect(harness.authorityCounts()).toEqual({ authorityLocks: 0, authorityReads: 1, scopeInstalls: 0 });
   }),
 );
 
@@ -1886,20 +1910,37 @@ it.effect('leaves owner-local Reads independent from composition authority queri
   }),
 );
 
-it.effect('rejects unsafe Read transaction isolation before acquiring authority or executing owner code', () =>
+it.effect('rejects unsafe Read transaction isolation before acquiring the fence or executing owner code', () =>
   Effect.gen(function* rejectSnapshotReadAuthority() {
     const harness = yield* makeHarness({ compositionIsolation: 'repeatable read' });
+    let ownerCalls = 0;
+    const owned = defineRead(
+      registration().descriptor,
+      () => {
+        ownerCalls += 1;
+        return Effect.succeed({ evidence: { resultCount: 0 }, result: [] });
+      },
+      () =>
+        Effect.sync(() => {
+          ownerCalls += 1;
+          return {};
+        }),
+      () => ({ kind: 'module', moduleId: 'core.shell' }),
+    );
     const failure = yield* Effect.flip(
       harness.runtime.runRead({
         input: {},
         principal: trustVerifiedGatewayPrincipalContext(scope, approvedCompositionRevision),
-        registration: registration(),
+        registration: owned,
         transport: { correlationId: scope.correlationId },
       }),
     );
     expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
-    expect(harness.authorityCounts()).toEqual({ authorityLocks: 0, authorityReads: 0, scopeInstalls: 0 });
-    expect(harness.stages).toEqual(['input_decoded']);
+    // The owner transaction's first statement reports its isolation and takes no lock under a snapshot, so the
+    // authority is read once, by the admission, and never inside that transaction.
+    expect(harness.authorityCounts()).toEqual({ authorityLocks: 0, authorityReads: 1, scopeInstalls: 1 });
+    expect(harness.stages).not.toContain('scope_installed');
+    expect(ownerCalls).toBe(0);
     expect(harness.evidence()).toBe(0);
   }),
 );
@@ -3296,11 +3337,12 @@ for (const mode of ['local', 'governed'] as const) {
         expect(Object.getOwnPropertyDescriptor(error, 'cause')?.enumerable).toBe(false);
         expect(harness.authorityCounts()).toEqual({
           authorityLocks: mode === 'governed' ? 1 : 0,
-          authorityReads: mode === 'governed' ? 1 : 0,
-          // A verified request first settles its short admission transaction. If that commit fails,
-          // no owner scope, service factory, handler or allowed evidence may run.
-          scopeInstalls: mode === 'governed' ? 0 : 1,
+          // The admission's committed read, then the owner transaction's own.
+          authorityReads: mode === 'governed' ? 2 : 0,
+          // The owner transaction's commit fails, so its result is not released and no allowed evidence is written.
+          scopeInstalls: 1,
         });
+        expect(harness.evidence()).toBe(0);
       }),
     );
   }
@@ -3342,15 +3384,11 @@ for (const mode of ['local', 'governed'] as const) {
         expect.unreachable('Expected value to be present');
       }
       expect(Cause.hasInterruptsOnly(exit.cause)).toBe(true);
-      expect(events).toEqual(
-        mode === 'governed'
-          ? ['transaction_settled', 'transaction_settled', 'read_completed']
-          : ['transaction_settled', 'read_completed'],
-      );
+      expect(events).toEqual(['transaction_settled', 'read_completed']);
       expect(sqlEvents).toContain('ROLLBACK');
-      expect(sqlEvents.filter((statement) => statement === 'COMMIT')).toHaveLength(mode === 'governed' ? 1 : 0);
+      expect(sqlEvents).not.toContain('COMMIT');
       expect(harness.authorityCounts()).toEqual({
-        authorityLocks: mode === 'governed' ? 2 : 0,
+        authorityLocks: mode === 'governed' ? 1 : 0,
         authorityReads: mode === 'governed' ? 2 : 0,
         scopeInstalls: 1,
       });
@@ -3429,9 +3467,9 @@ it.effect('authorizes outside owner SQL and preserves a governed Read typed owne
       }),
     );
     // The canonical gate owns its scoped evidence. Core lends it no owner transaction, and the
-    // failed owner load rolls back independently after the initial composition admission committed.
+    // failed owner load rolls back independently; the release admission before it opens no transaction.
     expect(decidedIn).toEqual([undefined]);
-    expect(sqlEvents).toEqual(['BEGIN', 'COMMIT', 'BEGIN', 'ROLLBACK']);
+    expect(sqlEvents).toEqual(['BEGIN', 'ROLLBACK']);
     expect(harness.evidence()).toBe(0);
     expect(harness.checkedOutConnections()).toBe(0);
     if (!Exit.isFailure(exit)) {
@@ -3459,7 +3497,7 @@ it.effect('rolls back the governed owner load on a defect without holding the ga
       }),
     );
     expect(decidedIn).toEqual([undefined]);
-    expect(sqlEvents).toEqual(['BEGIN', 'COMMIT', 'BEGIN', 'ROLLBACK']);
+    expect(sqlEvents).toEqual(['BEGIN', 'ROLLBACK']);
     expect(harness.evidence()).toBe(0);
     expect(harness.checkedOutConnections()).toBe(0);
     expect(Exit.isFailure(exit)).toBe(true);
@@ -3502,9 +3540,9 @@ for (const mode of ['local', 'governed'] as const) {
       expect(failures[1]).toBe(denied);
       expect(Predicate.isTagged(failures[1], 'ReadPermissionDenied')).toBe(true);
       expect(sqlEvents).toContain('ROLLBACK');
-      expect(sqlEvents.filter((statement) => statement === 'COMMIT')).toHaveLength(mode === 'governed' ? 1 : 0);
+      expect(sqlEvents).not.toContain('COMMIT');
       expect(harness.authorityCounts()).toEqual({
-        authorityLocks: mode === 'governed' ? 3 : 0,
+        authorityLocks: mode === 'governed' ? 2 : 0,
         authorityReads: mode === 'governed' ? 3 : 0,
         scopeInstalls: 2,
       });

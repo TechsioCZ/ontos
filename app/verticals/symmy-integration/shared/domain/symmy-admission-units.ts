@@ -1,4 +1,4 @@
-import { Schema } from 'effect';
+import { Option, Schema } from 'effect';
 import type { Array as EffectArray } from 'effect';
 
 import { symmyCustomerPlanSize } from './symmy-customer-batch.ts';
@@ -72,3 +72,26 @@ export const isSymmyAdmissionUnitKey = Schema.is(SymmyAdmissionUnitKeySchema);
  */
 export const symmyAdmissionUnitKey = (requestKeyDigest: string, index: number, units: number) =>
   SymmyAdmissionUnitKeySchema.make(`u${index}-${units}-${requestKeyDigest}`);
+
+// A fixed tuple gives every request the same text independent of object property order.
+const CallerIntentSchema = Schema.fromJsonString(
+  Schema.Tuple([Schema.String, Schema.OptionFromNullOr(Schema.String), Schema.String, Schema.String]),
+);
+/**
+ * The text whose digest binds an idempotency key to one intent: the route, its selected code, the contract and the rows
+ * as one text. The admission saves that digest, and a repeated request is told from the saved one by it.
+ */
+export const encodeSymmyCallerIntent = (intent: {
+  readonly code?: string | undefined;
+  readonly contract: string;
+  readonly payload: string;
+  readonly routeKey: string;
+}) =>
+  Schema.encodeEffect(CallerIntentSchema)([
+    intent.routeKey,
+    Option.fromNullishOr(intent.code),
+    intent.contract,
+    intent.payload,
+  ]);
+/** The contract the rows of every public request are admitted under. */
+export const SYMMY_PUBLIC_ROWS_CONTRACT = 'INTERNAL_C14';

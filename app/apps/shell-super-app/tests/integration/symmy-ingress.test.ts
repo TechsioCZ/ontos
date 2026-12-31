@@ -23,7 +23,19 @@ import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { DEFAULT_DATA_BATCH_ENDPOINT } from '@modern-js/bff-effect/data-platform';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from '@modern-js/bff-effect/effect-client';
 import { dispatchEffectBffRequest, HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { Array as EffectArray, Cause, Deferred, Effect, Layer, Logger, Option, Redacted, Schema } from 'effect';
+import {
+  Array as EffectArray,
+  Cause,
+  Deferred,
+  Effect,
+  Fiber,
+  Layer,
+  Logger,
+  Option,
+  Redacted,
+  Ref,
+  Schema,
+} from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import {
   PriceGroupDefinitionRequestSchema,
@@ -59,7 +71,9 @@ import {
   SymmyIngressSchemaErrorLive,
 } from '../../api/symmy/transport.ts';
 import type { SymmyIngressAdmission, SymmyIngressRequest } from '../../api/symmy/transport.ts';
+import { symmyDigestOf } from '../../api/symmy/unit-rows.ts';
 import { ShellAuthenticationApi } from '../../shared/api.ts';
+import { SymmyProductRowsSchema } from '@app/symmy-integration/symmy-internal-contracts';
 import { encodeSymmySourceSelector } from '@app/symmy-integration/symmy-source-selector';
 import { SymmyPriceListsResponseSchema } from '../../api/symmy/price-lists-public-contract.ts';
 import {
@@ -1088,6 +1102,30 @@ it.effect('admits at most six units of one request at once', () =>
   }),
 );
 
+it.effect('lets the other requests of the Shell run while it reads a large products request', () =>
+  Effect.gen(function* sharesTheLoop() {
+    const turns = yield* Ref.make(0);
+    const turnsBeforeAdmission = yield* Deferred.make<number>();
+    const { dispatched, post } = yield* unitServer(() =>
+      Ref.get(turns).pipe(Effect.flatMap((count) => Deferred.succeed(turnsBeforeAdmission, count))),
+    );
+    // Another request of the process goes on by one step at every turn of the event loop.
+    const neighbour = yield* Effect.yieldNow.pipe(
+      Effect.andThen(Ref.update(turns, (count) => count + 1)),
+      Effect.forever,
+      Effect.forkChild,
+    );
+    const response = yield* post(SYMMY_ROUTES.productsBatch.path, manyProducts(800));
+    yield* Fiber.interrupt(neighbour);
+    expect(response.status).toBe(202);
+    // The body is read in 100 steps of eight products and written as one text in 100 more. The neighbour shares the
+    // scheduler, so it goes on once in two of them.
+    expect(yield* Deferred.await(turnsBeforeAdmission)).toBeGreaterThanOrEqual(100);
+    // Saved admissions name this digest: another one would refuse a repeated request as a different body.
+    expect(bodyDigests(dispatched)).toEqual(['89734bd3b6f13ecc0c25ab4beec118f033ba7742f31df489fc8bd2df71d71ca7']);
+  }),
+);
+
 it.effect('admits a request of one unit under the key of the caller and names no request part', () =>
   Effect.gen(function* keepsOneUnit() {
     const { dispatched, post } = yield* unitServer();
@@ -1754,6 +1792,74 @@ const internalRoute = {
   sourceRouteRevision: 'internal-route-v1',
   tenantId: '60000000-0000-4000-8000-000000000001',
 };
+
+const encodeIntentProducts = Schema.encodeSync(Schema.fromJsonString(SymmyProductRowsSchema));
+it.effect('sends no admission for the units of a repeated request that have a job, whatever their number', () =>
+  Effect.gen(function* repeatsMissingUnits() {
+    const asked: (typeof SymmyRouteContextRequestSchema.Encoded)[] = [];
+    let accepted: readonly number[] = [];
+    let denied = false;
+    const { dispatched, post } = yield* unitServer(undefined, (input) =>
+      Effect.suspend(() => {
+        // The copy of the products to the shop proves its routes the same way, beside the request.
+        if (input.replayRequest !== undefined) {
+          asked.push(input);
+        }
+        return denied
+          ? Effect.fail(privacyRefusedProblem)
+          : Schema.decodeUnknownEffect(SymmyRouteContextResponseSchema)({
+              ...internalRoute,
+              acceptedParts: accepted.map((index) => ({ index, jobId: unitJobId(index) })),
+            }).pipe(
+              Effect.orDie,
+              Effect.map((route) => ({
+                apiBaseUrl: host,
+                assertion: Redacted.make('scoped-assertion'),
+                compositionRevision: revision,
+                route,
+              })),
+            );
+      }),
+    );
+    const send = Effect.fnUntraced(function* send() {
+      dispatched.length = 0;
+      asked.length = 0;
+      const response = yield* post(SYMMY_ROUTES.productsBatch.path, manyProducts(500));
+      expect(response.status).toBe(202);
+      expect(yield* Effect.promise(() => response.json())).toMatchObject({ jobId: unitJobId(0) });
+      expect(asked).toHaveLength(1);
+      return dispatched.map(unitIndexOf).toSorted((left, right) => left - right);
+    });
+
+    expect(yield* send()).toEqual([0, 1, 2, 3]);
+    // Each unit is asked for by the digest its own admission saves: the route, the contract and exactly its rows.
+    const intents = dispatched
+      .toSorted((left, right) => unitIndexOf(left) - unitIndexOf(right))
+      .map((unit) =>
+        symmyDigestOf(
+          JSON.stringify([
+            'productsBatch',
+            null,
+            'INTERNAL_C14',
+            'products' in unit ? encodeIntentProducts(unit.products) : '',
+          ]),
+        ),
+      );
+    expect(asked[0]?.replayRequest).toEqual({
+      bodyDigest: bodyDigests(dispatched)[0],
+      intentDigests: intents,
+      requestKey: idempotencyKey,
+    });
+
+    accepted = [0, 2];
+    expect(yield* send()).toEqual([1, 3]);
+    accepted = [0, 1, 2, 3];
+    expect(yield* send()).toEqual([]);
+    // A route that no longer reads for the caller answers nothing here: every unit asks its own admission.
+    denied = true;
+    expect(yield* send()).toEqual([0, 1, 2, 3]);
+  }),
+);
 
 const nativePriceGroupRef = {
   moduleId: 'pricing.price-group-catalog',

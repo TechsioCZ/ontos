@@ -24,17 +24,11 @@ import type {
 import { principalAuthBindings, principals, tenants } from '../../db/schema.ts';
 import type { BindingStatus } from '../../db/schema.ts';
 import type { ScopedTransactionExecutor } from '../../db/scoped-transaction.ts';
-import {
-  AuthenticationNamespaceRegistry,
-  assertAuthenticationAdmission,
-  assertExternalSubjectAdmission,
-  authenticationObservationFromAdmission,
-} from './verifier.ts';
+import { AuthenticationNamespaceRegistry, assertExternalSubjectAdmission } from './verifier.ts';
 import type {
-  AuthenticationAdmissionMatch,
   AuthenticationNamespaceRegistryService,
   ExternalSubjectAdmissionMatch,
-  VerifiedExternalIdentityAdmission,
+  VerifiedExternalSubjectAdmission,
 } from './verifier.ts';
 import { externalIdentityFailure } from './errors.ts';
 import type { ExternalIdentityFailure } from './errors.ts';
@@ -46,9 +40,10 @@ export type ExternalUserSubject = ExternalAuthenticationSubject;
 type ReadPrincipalBindingResult = Schema.Schema.Type<typeof ReadPrincipalBindingResultSchema>;
 type ResolveExternalSubjectResult = Schema.Schema.Type<typeof ResolveExternalSubjectResultSchema>;
 
-type ExternalIdentityAdmissionMatch =
-  | Readonly<{ readonly expected: AuthenticationAdmissionMatch; readonly kind: 'authentication' }>
-  | Readonly<{ readonly expected: ExternalSubjectAdmissionMatch; readonly kind: 'subject' }>;
+interface ExternalIdentityAdmissionMatch {
+  readonly expected: ExternalSubjectAdmissionMatch;
+  readonly kind: 'subject';
+}
 
 /**
  * A capability is only accepted together with the receiver-owned operation
@@ -56,7 +51,7 @@ type ExternalIdentityAdmissionMatch =
  * field and never derived from the capability's own observation.
  */
 export interface ExternalIdentityAdmissionContext {
-  readonly admission: VerifiedExternalIdentityAdmission;
+  readonly admission: VerifiedExternalSubjectAdmission;
   readonly match: ExternalIdentityAdmissionMatch;
 }
 
@@ -379,9 +374,6 @@ const requireSubjectAdmission = (
   tenantId: string,
 ): Effect.Effect<void, ExternalIdentityFailure> => {
   if (admission === undefined) {
-    return Effect.fail(invalid('A trusted pre-binding subject admission is required'));
-  }
-  if (admission.match.kind !== 'subject') {
     return Effect.fail(invalid('A trusted pre-binding subject admission is required'));
   }
   const match = admission.match.expected;
@@ -840,43 +832,35 @@ const projectResolution = (binding: ExternalIdentityBindingRecord) =>
     tenantId: binding.tenantId,
   }).pipe(Effect.mapError((cause) => persistenceFailure('The resolved external identity result is malformed', cause)));
 
+/**
+ * The one decision about an admitted subject: its binding is read once, after the provider answered, so a binding
+ * revoked during the provider call is already refused here.
+ */
 const resolve = (
   transaction: ScopedTransactionExecutor,
   dependencies: ExternalIdentityRepositoryDependencies,
 ): ExternalIdentityRepositoryService['resolve'] =>
-  Effect.fn('ExternalIdentityRepository.resolve')(function* resolveExternalSubject(input) {
-    if (input.admission.match.kind !== 'authentication') {
-      return yield* invalid('A trusted bound authentication admission is required');
-    }
-    const subject = yield* decodeSubject(input.subject);
-    const { expected } = input.admission.match;
-    if (
-      expected.tenantId !== input.tenantId ||
-      expected.authenticationNamespaceId !== subject.authenticationNamespaceId
-    ) {
-      return yield* invalid('The authentication namespace does not match the authentication admission');
-    }
-    yield* assertAuthenticationAdmission(input.admission.admission, expected);
-    const observation = yield* authenticationObservationFromAdmission(input.admission.admission);
-    const registration = yield* registrationFrom(dependencies, observation.authenticationNamespaceId);
+  Effect.fn('ExternalIdentityRepository.resolve')(function* resolveExternalSubject({ admission, subject, tenantId }) {
+    yield* authorizeReadNamespace(dependencies, subject.authenticationNamespaceId);
+    yield* requireSubjectAdmission(admission, subject, tenantId);
+    const registration = yield* registrationFrom(dependencies, subject.authenticationNamespaceId);
     yield* ensureSubjectAllowed(subject, registration);
-    const loaded = yield* loadByBinding(transaction, {
-      authBindingId: observation.authBindingId,
-      tenantId: input.tenantId,
-    });
+    if (!registration.allowedAudiences.includes(admission.match.expected.audience)) {
+      return yield* invalid('The admission audience is not registered');
+    }
+    const loaded = yield* loadBySubject(transaction, { ...subject, provider: registration.provider, tenantId });
     if (Option.isNone(loaded)) {
       return yield* notFound('The verified external subject has no Core binding');
     }
     const binding = loaded.value;
     yield* validateRegistration(binding, registration);
     if (
-      binding.providerSubjectId !== subject.providerSubjectId ||
-      binding.subjectType !== subject.subjectType ||
+      binding.tenantId !== tenantId ||
       binding.authenticationNamespaceId !== subject.authenticationNamespaceId ||
-      binding.principalId !== observation.principalId ||
-      binding.bindingRevision !== observation.bindingRevision
+      binding.providerSubjectId !== subject.providerSubjectId ||
+      binding.subjectType !== subject.subjectType
     ) {
-      return yield* invalid('The authentication admission does not match the current Core binding');
+      return yield* invalid('The binding does not match the admitted subject');
     }
     yield* validateCurrentBinding(binding);
     return yield* projectResolution(binding);
@@ -893,36 +877,14 @@ export const resolveAdmittedSessionSubject = Effect.fn('ExternalIdentityReposito
       readonly tenantId: string;
     },
   ) {
-    const { admission, sessionRef, subject, tenantId } = input;
+    const { expected } = input.admission.match;
     if (
-      admission.match.kind !== 'subject' ||
-      admission.match.expected.authContextRef !== sessionRef ||
-      admission.match.expected.operationRef !== 'core.identity.resolve-session-subject'
+      expected.authContextRef !== input.sessionRef ||
+      expected.operationRef !== 'core.identity.resolve-session-subject'
     ) {
       return yield* invalid('The admission does not match the receiving session');
     }
-    yield* requireSubjectAdmission(admission, subject, tenantId);
-    const registration = yield* registrationFrom({ registry }, subject.authenticationNamespaceId);
-    yield* ensureSubjectAllowed(subject, registration);
-    if (!registration.allowedAudiences.includes(admission.match.expected.audience)) {
-      return yield* invalid('Unregistered session audience');
-    }
-    const loaded = yield* loadBySubject(transaction, { ...subject, provider: registration.provider, tenantId });
-    if (Option.isNone(loaded)) {
-      return yield* notFound('The verified external subject has no Core binding');
-    }
-    const binding = loaded.value;
-    yield* validateRegistration(binding, registration);
-    if (
-      binding.tenantId !== tenantId ||
-      binding.authenticationNamespaceId !== subject.authenticationNamespaceId ||
-      binding.providerSubjectId !== subject.providerSubjectId ||
-      binding.subjectType !== subject.subjectType
-    ) {
-      return yield* invalid('The binding does not match the admitted session');
-    }
-    yield* validateCurrentBinding(binding);
-    return yield* projectResolution(binding);
+    return yield* resolve(transaction, { registry })(input);
   },
 );
 

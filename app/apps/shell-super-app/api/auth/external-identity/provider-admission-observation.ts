@@ -13,20 +13,15 @@ import {
   makeTrustedExternalSubjectAdmissionService,
 } from '@app/core-runtime/auth/external-identity-admission';
 import type {
-  AuthenticationAdmissionRequest,
   ExternalIdentityFailure,
   ExternalSubjectAdmissionMatch,
 } from '@app/core-runtime/auth/external-identity-admission';
 import {
-  AuthenticationAdmissionObservationSchema,
   AuthenticationNamespaceRegistrationSchema,
   ExternalSubjectAdmissionObservationSchema,
   TenantIdSchema,
 } from '@app/core-runtime/auth/external-identity-contracts';
-import type {
-  AuthenticationAdmissionObservation,
-  ExternalSubjectAdmissionObservation,
-} from '@app/core-runtime/auth/external-identity-contracts';
+import type { ExternalSubjectAdmissionObservation } from '@app/core-runtime/auth/external-identity-contracts';
 import { ExternalIdentityVerificationRequestSchema } from '@app/core-runtime/auth/external-identity-provider';
 import type {
   ExternalIdentityVerificationRequest,
@@ -41,6 +36,7 @@ import { GatewayIssuer } from '../gateway-issuer.ts';
 import { reportSessionFailure } from '../gateway-session-diagnostic.ts';
 import { ExternalIdentityWorkloadAuthorization, resolveWorkloadFor } from './workload-authorization.ts';
 import { ExternalIdentityHttpConfigurationService } from './configuration.ts';
+import type { ExternalIdentityWorkloadOperation } from './configuration.ts';
 import {
   ExternalIdentityProviderConfigurationService,
   installedExternalIdentityProviderOf,
@@ -60,6 +56,15 @@ import {
   provideExternalIdentityHttpWorkload,
 } from './request-context.ts';
 import type { ExternalIdentityHttpWorkloadContextValue } from './request-context.ts';
+
+/** The operations that admit a subject; a plain read or a delegation revalidation admits nobody. */
+const SUBJECT_OPERATIONS: ReadonlySet<ExternalIdentityWorkloadOperation> = new Set([
+  'activate',
+  'gateway-context',
+  'reserve',
+  'resolve',
+  'status',
+]);
 
 const invalid = (reason: string, cause?: unknown): ExternalIdentityFailure =>
   externalIdentityFailure('identity_invalid', reason, cause);
@@ -128,7 +133,7 @@ const validateSubjectContext = (
 ): Effect.Effect<void, ExternalIdentityFailure> =>
   validateSharedContext(context, input, configuration).pipe(
     Effect.flatMap(() =>
-      context.operation === 'reserve' || context.operation === 'activate' || context.operation === 'status'
+      SUBJECT_OPERATIONS.has(context.operation)
         ? Effect.void
         : Effect.fail(invalid('The external identity operation cannot admit a subject')),
     ),
@@ -138,38 +143,10 @@ const validateSubjectContext = (
         : Effect.fail(invalid('The external identity provider subject changed during admission')),
     ),
     Effect.flatMap(() => {
-      const hasBinding = context.binding !== undefined;
-      if (context.operation === 'reserve' && !hasBinding) {
-        return Effect.void;
-      }
-      if ((context.operation === 'activate' || context.operation === 'status') && hasBinding) {
-        return Effect.void;
-      }
-      return Effect.fail(invalid('The external identity binding projection is inconsistent'));
-    }),
-  );
-
-const validateAuthenticationContext = (
-  context: ExternalIdentityHttpWorkloadContextValue,
-  input: AuthenticationAdmissionRequest,
-  configuration: ExternalIdentityProviderConfiguration,
-): Effect.Effect<void, ExternalIdentityFailure> =>
-  validateSharedContext(context, input, configuration).pipe(
-    Effect.flatMap(() =>
-      context.operation === 'resolve' || context.operation === 'gateway-context'
-        ? Effect.void
-        : Effect.fail(invalid('The external identity operation cannot admit authentication')),
-    ),
-    Effect.flatMap(() => {
-      const { binding } = context;
-      if (binding === undefined) {
-        return Effect.fail(invalid('The external identity binding projection is unavailable'));
-      }
-      if (binding.authBindingId !== input.authBindingId || binding.principalId !== input.principalId) {
-        return Effect.fail(invalid('The external identity binding changed during admission'));
-      }
-      if (!Number.isSafeInteger(binding.bindingRevision) || binding.bindingRevision < 1) {
-        return Effect.fail(invalid('The external identity binding revision is malformed'));
+      // Only a change of a known binding names it; every other operation learns the binding after this admission.
+      const changesBinding = context.operation === 'activate' || context.operation === 'status';
+      if (changesBinding !== (context.binding !== undefined)) {
+        return Effect.fail(invalid('The external identity binding projection is inconsistent'));
       }
       // A gateway context acts as the customer, so a session reference alone never admits one.
       if (context.operation === 'gateway-context' && context.sessionCredential === undefined) {
@@ -182,7 +159,7 @@ const validateAuthenticationContext = (
   );
 
 const makeProviderRequest = (input: {
-  readonly admission: AuthenticationAdmissionRequest | ExternalSubjectAdmissionMatch;
+  readonly admission: ExternalSubjectAdmissionMatch;
   readonly configuration: ExternalIdentityProviderConfiguration;
   readonly context: ExternalIdentityHttpWorkloadContextValue;
   readonly installed: InstalledExternalIdentityProvider;
@@ -243,6 +220,10 @@ const observeSubjectResult = (
   if (!matchesProviderResult(result, request)) {
     return Effect.fail(invalid('Provider verification did not match the operation'));
   }
+  // An owner that ignored the relayed credential allowed only the reference: that proves nothing.
+  if (request.sessionCredential !== undefined && result.sessionPossessionVerified !== true) {
+    return Effect.fail(unavailable('Provider verification did not verify session possession'));
+  }
   return observedExpiry(result, deadlineMillis).pipe(
     Effect.flatMap((expiresAt) =>
       Schema.decodeEffect(ExternalSubjectAdmissionObservationSchema)({
@@ -262,50 +243,6 @@ const observeSubjectResult = (
   );
 };
 
-const observeAuthenticationResult = (
-  result: ExternalIdentityVerificationResult,
-  request: ExternalIdentityVerificationRequest,
-  input: AuthenticationAdmissionRequest,
-  context: ExternalIdentityHttpWorkloadContextValue,
-  deadlineMillis: number,
-): Effect.Effect<AuthenticationAdmissionObservation, ExternalIdentityFailure> => {
-  if (result.outcome === 'UNAVAILABLE') {
-    return Effect.fail(unavailable('Provider verification is unavailable'));
-  }
-  if (result.outcome === 'REJECTED') {
-    return Effect.fail(externalIdentityFailure('identity_forbidden', 'Provider verification was rejected'));
-  }
-  if (!matchesProviderResult(result, request)) {
-    return Effect.fail(invalid('Provider verification did not match the operation'));
-  }
-  // An owner that ignored the relayed credential allowed only the reference: that proves nothing.
-  if (request.sessionCredential !== undefined && result.sessionPossessionVerified !== true) {
-    return Effect.fail(unavailable('Provider verification did not verify session possession'));
-  }
-  const { binding } = context;
-  if (binding === undefined) {
-    return Effect.fail(invalid('The external identity binding projection is unavailable'));
-  }
-  return observedExpiry(result, deadlineMillis).pipe(
-    Effect.flatMap((expiresAt) =>
-      Schema.decodeEffect(AuthenticationAdmissionObservationSchema)({
-        audience: input.audience,
-        authBindingId: input.authBindingId,
-        authContextRef: input.authContextRef,
-        authenticationNamespaceId: input.authenticationNamespaceId,
-        bindingRevision: binding.bindingRevision,
-        expiresAt,
-        nonce: input.nonce,
-        observedAt: result.observedAt,
-        operationRef: input.operationRef,
-        principalId: input.principalId,
-        tenantId: input.tenantId,
-      }),
-    ),
-    Effect.mapError((cause) => mapProviderResult(cause)),
-  );
-};
-
 /** Observes admissions through the verification endpoint the provider module declares. */
 export const ProviderAdmissionObservationLive = Layer.effect(
   TrustedAdmissionObservation,
@@ -314,24 +251,7 @@ export const ProviderAdmissionObservationLive = Layer.effect(
     const resolver = yield* InstalledExternalIdentityProviderResolver;
     const client = yield* ExternalIdentityVerificationClient;
     return {
-      observeAuthentication: Effect.fn('ProviderAdmissionObservation.observeAuthentication')(
-        function* observeAuthentication(admission) {
-          const context = yield* getRequestContext();
-          yield* validateAuthenticationContext(context, admission, configuration);
-          const installed = yield* resolver.resolve;
-          const providerRequest = yield* makeProviderRequest({ admission, configuration, context, installed });
-          const result = yield* client
-            .verify(installed, providerRequest, { requestCorrelation: providerRequest.operationRef })
-            .pipe(Effect.mapError(providerUnavailable));
-          return yield* observeAuthenticationResult(
-            result,
-            providerRequest,
-            admission,
-            context,
-            installed.declaration.admissionDeadlineMs,
-          );
-        },
-      ),
+      observeAuthentication: () => Effect.fail(invalid('The provider verifies a subject and never attests a binding')),
       observeExternalSubject: Effect.fn('ProviderAdmissionObservation.observeExternalSubject')(
         function* observeSubject(admission) {
           const context = yield* getRequestContext();

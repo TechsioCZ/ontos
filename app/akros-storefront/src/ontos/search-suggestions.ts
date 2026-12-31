@@ -16,6 +16,7 @@ import type {
   CatalogSearchVariantOffer,
 } from "@/ontos/catalog-types";
 import {
+  foldStandards,
   matchesProductVariantSearch,
   normalizeCatalogSearchTerm,
 } from "@/lib/product-variant-search";
@@ -80,6 +81,9 @@ export const placeholdersLast = <T extends { name: string }>(products: T[]): T[]
   ...products.filter((product) => isPlaceholderGroup(product.name)),
 ];
 
+/** A standard is found in a title however either one spells it. */
+const foldedTitle = (value: string) => foldStandards(normalizeCatalogSearchTerm(value));
+
 /** Same matching and ranking as Kai's header search: exact name, then prefix, then substring. */
 export const matchCategories = (
   categories: CatalogCategory[],
@@ -87,7 +91,7 @@ export const matchCategories = (
   query: string,
   limit = 4,
 ): RemoteCategorySuggestion[] => {
-  const normalizedQuery = normalizeCatalogSearchTerm(query);
+  const normalizedQuery = foldedTitle(query);
   if (!normalizedQuery) {
     return [];
   }
@@ -99,7 +103,7 @@ export const matchCategories = (
   };
   const matches: { category: CatalogCategory; normalizedName: string }[] = [];
   for (const category of categories) {
-    const normalizedName = normalizeCatalogSearchTerm(category.name);
+    const normalizedName = foldedTitle(category.name);
     if (normalizedName.includes(normalizedQuery)) {
       matches.push({ category, normalizedName });
     }
@@ -124,11 +128,11 @@ export const matchContent = (
   query: string,
   limit = 4,
 ): RemoteContentSuggestion[] => {
-  const normalizedQuery = normalizeCatalogSearchTerm(query);
+  const normalizedQuery = foldedTitle(query);
   if (!normalizedQuery) {
     return [];
   }
-  const holds = (text: string) => normalizeCatalogSearchTerm(text).includes(normalizedQuery);
+  const holds = (text: string) => foldedTitle(text).includes(normalizedQuery);
   const byTitle = titles.filter(({ title }) => holds(title));
   const byPerex = titles.filter(
     ({ perex, title }) => perex !== undefined && !holds(title) && holds(perex),

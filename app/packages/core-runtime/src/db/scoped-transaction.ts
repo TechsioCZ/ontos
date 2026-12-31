@@ -94,6 +94,12 @@ interface ScopeVerificationRow extends SettingRow {
   readonly role: string;
 }
 
+/** The installing statement's row, with what `installOperationalScopeAt` also observes in it. */
+interface InstalledScopeRow extends ScopeVerificationRow {
+  readonly isolation?: string;
+  readonly operation_at?: unknown;
+}
+
 const scopeAuthorityForRole = (enrollment: DatabaseIdentityEnrollment, role: string): DatabaseScopeAuthority =>
   enrollment.identities.find((candidate) => candidate.role === role)?.scopeAuthority ?? 'none';
 
@@ -115,7 +121,7 @@ const grantedScopeStatement = (observed: SQL = sql``): SQL =>
   sql`select current_user::text as role, coalesce(trust.current_tenant_id()::text, '') as tenant_id, coalesce(trust.current_legal_entity_id()::text, '') as legal_entity_id${observed}`;
 
 const readScopeRow = (statement: SQL, transaction: OperationalScopeRawTransaction) =>
-  transaction.execute<ScopeVerificationRow>(statement, 'objects').pipe(
+  transaction.execute<InstalledScopeRow>(statement, 'objects').pipe(
     Effect.mapError(operationContextUnavailable),
     Effect.flatMap((rows) => {
       const [row] = rows;
@@ -157,7 +163,7 @@ const scopedTransactionExecutor = (
  * Installs the scope with the connected role's own authority. The role, not the presence of an assertion, chooses it:
  * session-setting roles are scoped by the settings just installed; gateway-grant roles must carry an assertion for their
  * own audience, from which the database derives the scope Shell registered, read back in a later statement; unknown and
- * `none` roles fail closed.
+ * `none` roles fail closed. `observed` are further select-list items of the first statement, answered in `installed`.
  */
 const installWithConnectedRole = Effect.fn('OperationalScope.installWithConnectedRole')(
   function* installWithConnectedRoleEffect(
@@ -165,14 +171,19 @@ const installWithConnectedRole = Effect.fn('OperationalScope.installWithConnecte
     scope: OperationalScope,
     requestedScope: OperationalScope,
     enrollment: DatabaseIdentityEnrollment,
+    observed?: SQL,
   ): Effect.fn.Return<
-    { readonly authority: InstalledOperationalScopeAuthority; readonly setting: SettingRow },
+    {
+      readonly authority: InstalledOperationalScopeAuthority;
+      readonly installed: InstalledScopeRow;
+      readonly setting: SettingRow;
+    },
     OperationContextUnavailable
   > {
-    const installed = yield* readScopeRow(installSessionScopeStatement(requestedScope), transaction);
+    const installed = yield* readScopeRow(installSessionScopeStatement(requestedScope, observed), transaction);
     const authority = scopeAuthorityForRole(enrollment, installed.role);
     if (authority === 'session_setting') {
-      return { authority, setting: installed };
+      return { authority, installed, setting: installed };
     }
     const scopeAssertion = readVerifiedGatewayScopeAssertion(scope);
     if (
@@ -184,7 +195,9 @@ const installWithConnectedRole = Effect.fn('OperationalScope.installWithConnecte
     }
     yield* readSettingRow(establishGatewayScopeStatement(scopeAssertion.assertion), transaction);
     const granted = yield* readScopeRow(grantedScopeStatement(), transaction);
-    return granted.role === installed.role ? { authority, setting: granted } : yield* operationContextUnavailable();
+    return granted.role === installed.role
+      ? { authority, installed, setting: granted }
+      : yield* operationContextUnavailable();
   },
 );
 
@@ -227,15 +240,10 @@ export const installOperationalScopeFromTransactionService = Effect.fn('installO
   },
 );
 
-interface InstalledScopeRow extends ScopeVerificationRow {
-  readonly isolation?: string;
-  readonly operation_at: unknown;
-}
-
 /**
- * Installs scope and reads the transaction's trusted start time. Session-setting roles share one
- * statement; gateway-grant roles first establish scope from the sealed assertion, then verify the
- * database-derived scope in a later statement. Both paths verify the connected role's authority.
+ * Installs scope with the connected role's own authority and reads the transaction's trusted start time in the first
+ * statement. That is the only statement of a session-setting role; a gateway-grant role adds its grant and the read-back
+ * of the scope the database derived.
  */
 export const installOperationalScopeAt = Effect.fn('installOperationalScopeAt')(
   function* installOperationalScopeAtEffect(
@@ -244,34 +252,21 @@ export const installOperationalScopeAt = Effect.fn('installOperationalScopeAt')(
     enrollment: DatabaseIdentityEnrollment,
     lock?: { readonly acquire: SQL; readonly isolation: 'read committed' },
   ) {
-    const scopeAssertion = readVerifiedGatewayScopeAssertion(scope);
-    const expectedRole =
-      scopeAssertion === undefined
-        ? Option.none<string>()
-        : gatewayScopeGrantRoleForAudience(enrollment, scopeAssertion.audience);
-    const gatewayGrant = scopeAssertion !== undefined && Option.isSome(expectedRole);
-    if (scopeAssertion !== undefined && Option.isSome(expectedRole)) {
-      yield* readSettingRow(establishGatewayScopeStatement(scopeAssertion.assertion), transaction);
-    }
     // Infrastructure locks may share scope installation, but any protected data read must use a later
     // statement: READ COMMITTED needs a new snapshot after a possible advisory-lock wait.
     const locking =
       lock === undefined
         ? sql``
         : sql`, current_setting('transaction_isolation') as isolation, case when current_setting('transaction_isolation') = ${lock.isolation} then ${lock.acquire} end as publication_lock`;
-    const [installed] = yield* transaction
-      .execute<InstalledScopeRow>(
-        gatewayGrant
-          ? sql`select current_user::text as role, coalesce(trust.current_tenant_id()::text, '') as tenant_id, coalesce(trust.current_legal_entity_id()::text, '') as legal_entity_id, transaction_timestamp() as operation_at${locking}`
-          : sql`select current_user::text as role, set_config('ontos.tenant_id', ${scope.tenantId}, true) as tenant_id, set_config('ontos.legal_entity_id', ${scope.legalEntityId ?? ''}, true) as legal_entity_id, transaction_timestamp() as operation_at${locking}`,
-        'objects',
-      )
-      .pipe(Effect.mapError(operationContextUnavailable));
+    const { authority, installed, setting } = yield* installWithConnectedRole(
+      transaction,
+      scope,
+      scope,
+      enrollment,
+      sql`, transaction_timestamp() as operation_at${locking}`,
+    );
     if (
-      installed === undefined ||
-      scopeAuthorityForRole(enrollment, installed.role) !== (gatewayGrant ? 'gateway_grant' : 'session_setting') ||
-      (Option.isSome(expectedRole) && installed.role !== expectedRole.value) ||
-      !installedScopeMatches(installed, scope) ||
+      !installedScopeMatches(setting, scope) ||
       (lock !== undefined && installed.isolation !== lock.isolation) ||
       !Predicate.isDate(installed.operation_at) ||
       !Number.isFinite(installed.operation_at.getTime())
@@ -284,12 +279,7 @@ export const installOperationalScopeAt = Effect.fn('installOperationalScopeAt')(
     );
     return {
       operationAt: DateTime.fromDateUnsafe(installed.operation_at),
-      scoped: scopedTransactionExecutor(
-        transaction,
-        routineInvoker,
-        scope,
-        gatewayGrant ? 'gateway_grant' : 'session_setting',
-      ),
+      scoped: scopedTransactionExecutor(transaction, routineInvoker, scope, authority),
     };
   },
 );

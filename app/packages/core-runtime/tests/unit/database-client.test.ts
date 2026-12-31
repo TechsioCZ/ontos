@@ -17,6 +17,7 @@ import {
 import { NetAddress } from 'effect/net';
 import { Socket } from 'effect/socket';
 import { Reactivity } from 'effect/reactivity';
+import { SqlClient } from 'effect/sql';
 import { expect, it } from 'effect-rstest';
 
 import { guardedPgClientLayer } from '../../src/db/client.ts';
@@ -33,6 +34,8 @@ interface FakeSession {
   closed: boolean;
   /** Opens once the backend connection has ended. */
   readonly ended: Latch.Latch;
+  /** The statements of each message batch the server answered at once: one entry is one round trip. */
+  readonly roundTrips: string[][];
   readonly statements: string[];
   user: string;
 }
@@ -80,7 +83,7 @@ const serveSession = Effect.fnUntraced(function* serveSession(
   sessions: FakeSession[],
   onStarted: () => void,
 ) {
-  const session: FakeSession = { closed: false, ended: yield* Latch.make(), statements: [], user: '' };
+  const session: FakeSession = { closed: false, ended: yield* Latch.make(), roundTrips: [], statements: [], user: '' };
   sessions.push(session);
   const prepared = new Map<string, string>();
   const portals = new Map<string, string>();
@@ -88,12 +91,15 @@ const serveSession = Effect.fnUntraced(function* serveSession(
   let started = false;
   let skipping = false;
   let status = 'I';
+  let batch: string[] = [];
   const connection = { terminated: false };
 
   const execute = (sql: string): Buffer[] => {
     session.statements.push(sql);
+    batch.push(sql);
     const statement = sql.trim().toLowerCase();
-    if (statement.includes('fail')) {
+    // An aborted transaction refuses everything except its end.
+    if (statement.includes('fail') || (status === 'E' && !/^(?:commit|rollback)/u.test(statement))) {
       status = status === 'I' ? 'I' : 'E';
       skipping = true;
       return [
@@ -178,6 +184,8 @@ const serveSession = Effect.fnUntraced(function* serveSession(
   const handle = (type: string, body: Buffer): Buffer[] => {
     if (type === 'S') {
       skipping = false;
+      session.roundTrips.push(batch);
+      batch = [];
       return [message('Z', Buffer.from(status))];
     }
     if (type === 'X') {
@@ -449,6 +457,81 @@ it.live('keeps each owner client in its own transactions on the shared pool', ()
     const aborted = yield* Effect.exit(crm.withTransaction(Effect.ignore(query(crm, 'select fail'))));
     expect(Exit.isFailure(aborted)).toBe(true);
     expect(Option.getOrThrow(Exit.findErrorOption(aborted))).toMatchObject({ reason: { operation: 'commit' } });
+  }).pipe(Effect.scoped, sharedPools),
+);
+
+it.live('sends BEGIN in the round trip of the first statement and nothing for an empty transaction', () =>
+  Effect.gen(function* openingRoundTrip() {
+    const fake = yield* fakePostgres;
+    const client = yield* ownerClient(fake.url('ontos_runtime'), yield* Effect.scope);
+
+    yield* client.withTransaction(Effect.void);
+    expect(fake.sessions[0]?.statements).toEqual([]);
+
+    yield* client.withTransaction(
+      Effect.gen(function* scopedWork() {
+        yield* client.unsafe('select 1 as scope').withoutTransform;
+        yield* client.unsafe('select 1 as work').values;
+      }),
+    );
+    expect(fake.sessions[0]?.roundTrips).toEqual([['BEGIN', 'select 1 as scope'], ['select 1 as work'], ['COMMIT']]);
+
+    // Positional rows cannot share the batch, and a chosen isolation level opens the transaction itself.
+    yield* client
+      .withTransaction(client.unsafe('select 1 as positional').values)
+      .pipe(Effect.provideService(SqlClient.BeginTransaction, 'BEGIN ISOLATION LEVEL REPEATABLE READ'));
+    expect(fake.sessions[0]?.roundTrips.slice(3)).toEqual([
+      ['BEGIN ISOLATION LEVEL REPEATABLE READ'],
+      ['select 1 as positional'],
+      ['COMMIT'],
+    ]);
+    expect(fake.sessions).toHaveLength(1);
+  }).pipe(Effect.scoped, sharedPools),
+);
+
+it.live('lets no concurrent statement reach the server ahead of BEGIN', () =>
+  Effect.gen(function* concurrentOpening() {
+    const fake = yield* fakePostgres;
+    const client = yield* ownerClient(fake.url('ontos_runtime'), yield* Effect.scope);
+    yield* client.withTransaction(
+      Effect.all(
+        ['select 1 as a', 'select 1 as b', 'select 1 as c'].map((sql) => query(client, sql)),
+        { concurrency: 'unbounded' },
+      ),
+    );
+    expect(fake.sessions[0]?.roundTrips).toEqual([
+      ['BEGIN', 'select 1 as a'],
+      ['select 1 as b'],
+      ['select 1 as c'],
+      ['COMMIT'],
+    ]);
+  }).pipe(Effect.scoped, sharedPools),
+);
+
+it.live('keeps a transaction aborted when its opening statement failed, and returns a clean session', () =>
+  Effect.gen(function* failedOpening() {
+    const fake = yield* fakePostgres;
+    const client = yield* ownerClient(fake.url('ontos_runtime'), yield* Effect.scope);
+
+    const failed = yield* Effect.exit(client.withTransaction(query(client, 'select fail')));
+    expect(Exit.isFailure(failed)).toBe(true);
+    expect(fake.sessions[0]?.statements).toEqual(['BEGIN', 'select fail', 'ROLLBACK']);
+
+    // Recovering from the failure must not let later work run or commit.
+    const later = yield* Effect.exit(
+      client.withTransaction(
+        Effect.gen(function* recovered() {
+          yield* Effect.ignore(query(client, 'select fail'));
+          expect(Exit.isFailure(yield* Effect.exit(query(client, 'select 1 as after_failure')))).toBe(true);
+        }),
+      ),
+    );
+    expect(Option.getOrThrow(Exit.findErrorOption(later))).toMatchObject({ reason: { operation: 'commit' } });
+    expect(sessionRunning(fake, 'select 1 as after_failure')).toEqual([]);
+
+    yield* client.withTransaction(query(client, 'select 1 as clean'));
+    expect(fake.sessions).toHaveLength(1);
+    expect(fake.sessions[0]?.roundTrips.slice(-2)).toEqual([['BEGIN', 'select 1 as clean'], ['COMMIT']]);
   }).pipe(Effect.scoped, sharedPools),
 );
 

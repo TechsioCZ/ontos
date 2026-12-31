@@ -12,10 +12,7 @@ import { Clock, DateTime, Duration, Effect, Layer } from 'effect';
 import { AuthDatabase } from './db/client.ts';
 import { gatewayAssertionRedemptions } from './db/schema.ts';
 import type { AuthDatabaseExecutor } from './db/types.ts';
-
-const REDEMPTION_TIMEOUT = Duration.seconds(5);
-/** Expired evidence removed with each redemption, so the table stays bounded without a separate sweeper. */
-const CLEANUP_BATCH = 256;
+import { REDEMPTION_TIMEOUT, startReplayLedgerCleanup } from './replay-ledger-cleanup.service.ts';
 
 const replayError = () => new GatewayAssertionReplayError({ reason: 'The Bearer assertion is no longer usable' });
 const unavailableError = (cause?: unknown) => {
@@ -43,33 +40,17 @@ export const makeShellGatewayAssertionRedemption = (
     const acceptanceDeadlineMs = Duration.toMillis(
       Duration.seconds(input.expiresAtEpochSeconds + GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS),
     );
-    // Verification can finish after its captured clock passes the assertion's skew window. Reject before cleanup can
-    // delete this assertion's existing replay evidence.
+    // Verification can finish after its captured clock passes the assertion's skew window. Reject before the cleanup
+    // can delete this assertion's existing replay evidence.
     if (acceptanceDeadlineMs <= nowEpochMs) {
       return yield* replayError();
     }
-    // Retain each identity past the longest redemption that could have started before it expired.
-    const expiredBefore = DateTime.toDateUtc(
-      DateTime.makeUnsafe(
-        nowEpochMs -
-          Duration.toMillis(Duration.seconds(GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS)) -
-          Duration.toMillis(REDEMPTION_TIMEOUT),
-      ),
-    );
     const expiresAt = DateTime.toDateUtc(DateTime.makeUnsafe(input.expiresAtEpochSeconds * 1000));
-    // Cleanup and claim are one statement: a claim never races a cleanup of the evidence it is compared with, the
-    // unique (issuer, audience, jti) index alone decides it. The runtime role may not update this table, so the
-    // cleanup takes no row lock of its own (`FOR UPDATE` needs that right).
+    // The unique (issuer, audience, jti) index alone decides the claim. Expired evidence is removed in the background
+    // (`startReplayLedgerCleanup`), so a claim never waits for a cleanup or fails with it.
     const inserted = yield* executor
       .execute(
         sql`
-        with expired as (
-          delete from ${gatewayAssertionRedemptions}
-          where (issuer, audience, jti) in (
-            select issuer, audience, jti from ${gatewayAssertionRedemptions}
-            where expires_at < ${expiredBefore} order by expires_at limit ${CLEANUP_BATCH}
-          )
-        )
         insert into ${gatewayAssertionRedemptions} (issuer, audience, jti, expires_at)
         values (${input.issuer}, ${input.audience}, ${input.jti}, ${expiresAt})
         on conflict do nothing
@@ -93,5 +74,9 @@ export const makeShellGatewayAssertionRedemption = (
 
 export const ShellGatewayAssertionRedemptionLive = Layer.effect(
   GatewayAssertionRedemptionService,
-  AuthDatabase.pipe(Effect.map(({ executor }) => makeShellGatewayAssertionRedemption(executor))),
+  Effect.gen(function* shellRedemption() {
+    const { executor } = yield* AuthDatabase;
+    yield* startReplayLedgerCleanup(executor, 'assertions');
+    return makeShellGatewayAssertionRedemption(executor);
+  }),
 );

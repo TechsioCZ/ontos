@@ -475,7 +475,7 @@ it.layer(Path.layer)((suite) => {
     };
   };
 
-  it.each(['database-client.ts', 'session-identity.ts', 'transaction-io-guard.ts'])(
+  it.each(['database-client.ts', 'session-identity.ts', 'transaction-io-guard.ts', 'transaction-opening.ts'])(
     "pins Core's reviewed guard module %s",
     (name) => {
       const { module, source } = coreDatabaseModule(name);

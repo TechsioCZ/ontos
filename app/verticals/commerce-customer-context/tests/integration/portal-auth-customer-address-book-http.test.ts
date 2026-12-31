@@ -4,6 +4,7 @@ import { GatewayAssertionRedemptionService } from '@app/core-runtime/auth/gatewa
 import {
   ActiveApplicationCompositionService,
   ActionRuntime,
+  ReadPermissionDenied,
   ReadRuntime,
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime';
@@ -102,7 +103,7 @@ const configuration: CommercePortalAuthConfigValue = {
   trustedProxies: [],
   versionedSecrets: [],
 };
-const FixtureModeSchema = Schema.Literals(['admitted', 'no-session', 'unverified', 'denied']);
+const FixtureModeSchema = Schema.Literals(['admitted', 'no-session', 'unverified', 'denied', 'address-book-revoked']);
 type Mode = typeof FixtureModeSchema.Type;
 const epochMillis = Date.parse('2026-01-01T00:00:00Z');
 const gatewayClock: Clock.Clock = {
@@ -235,6 +236,14 @@ const makeFixture = (mode: Mode, write?: { readonly body: unknown; readonly orig
           readKey: input.registration.descriptor.readKey,
           transport: input.transport,
         });
+        if (mode === 'address-book-revoked') {
+          return Effect.fail(
+            new ReadPermissionDenied({
+              code: 'read_permission_denied',
+              reason: 'The owner-local authorization state denies this Read',
+            }),
+          );
+        }
         const result = input.registration.descriptor.readKey.endsWith('saved-address-list')
           ? { addresses: [address] }
           : { defaults };
@@ -384,7 +393,7 @@ it.effect('composed address-book GET uses the admitted customer principal and ex
       expect(f.authorityCalls).toHaveLength(1);
       expect(f.authorityCalls[0]).toMatchObject({
         legalEntityId,
-        permission: 'retail.address_book.use',
+        permission: 'retail.profile.read',
         providerSubjectId: f.providerSubjectId,
         tenantId,
       });
@@ -431,6 +440,18 @@ for (const [mode, status, code] of [
     ),
   );
 }
+
+it.effect('refuses an admitted customer whose address-book permission the owner Reads deny', () =>
+  Effect.scoped(
+    Effect.gen(function* revokedAddressBook() {
+      const f = yield* makeFixture('address-book-revoked');
+      expect(f.response.status).toBe(403);
+      expect(yield* jsonBody(f.response)).toMatchObject({ code: 'account_disabled', status: 403 });
+      expect(f.authorityCalls).toHaveLength(1);
+      expect(f.reads.length).toBeGreaterThan(0);
+    }),
+  ),
+);
 
 const operationId = '00000000-0000-4000-8000-000000000010';
 const fields = { postalAddress: address.origin.postalAddress, purposes: address.purposes };

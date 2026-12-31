@@ -6,6 +6,7 @@ import { SqlClient, SqlError } from 'effect/sql';
 import type { SqlConnection } from 'effect/sql';
 
 import type { DatabasePoolConfiguration } from './pool-configuration.ts';
+import { rollbackOn, transactionSession, transactionSessionOf } from './transaction-opening.ts';
 
 /** The host owns the registry; each owner scope retains only the pool it uses. */
 export interface DatabasePoolRegistry {
@@ -114,6 +115,8 @@ const commitUnlessAborted = (connection: SqlConnection.Connection) =>
  * The native driver has no public PgClient constructor over an existing pool or SqlConnection acquirer.
  * SqlClient.make is the public seam for a separate transaction identity. Only PostgreSQL transaction controls and
  * tracing attributes are supplied here; the native client owns connections, protocol, codecs, JSON and notifications.
+ * `BEGIN` travels with the transaction's first statement (`transactionSession`), and a transaction that ran no
+ * statement sends nothing.
  * The COMMIT check is necessary because PostgreSQL reports ROLLBACK, not an error, after an ignored statement error.
  */
 const clientOnSharedPool = Effect.fnUntraced(function* clientOnSharedPool(
@@ -141,11 +144,16 @@ const clientOnSharedPool = Effect.fnUntraced(function* clientOnSharedPool(
   );
   const client = yield* SqlClient.make({
     acquirer: acquire,
-    commit: commitUnlessAborted,
+    begin: (connection, statement = 'BEGIN') =>
+      transactionSessionOf(connection).pipe(Effect.flatMap((session) => session.begin(statement))),
+    commit: (connection) =>
+      transactionSessionOf(connection).pipe(Effect.flatMap((session) => session.end(commitUnlessAborted))),
     compiler: PgClient.makeCompiler(),
     driver: 'pg',
     prepareTransactionControls: true,
     releaseSavepoint: (name) => `RELEASE SAVEPOINT ${name}`,
+    rollback: (connection) =>
+      transactionSessionOf(connection).pipe(Effect.flatMap((session) => session.end(rollbackOn))),
     spanAttributes: [
       ...Object.entries(config.spanAttributes ?? {}),
       ['db.system.name', 'postgresql'],
@@ -153,6 +161,7 @@ const clientOnSharedPool = Effect.fnUntraced(function* clientOnSharedPool(
       ['server.address', config.host ?? 'localhost'],
       ['server.port', config.port ?? 5432],
     ],
+    transactionAcquirer: acquire.pipe(Effect.map((connection) => transactionSession(connection))),
   });
   const pgClient: PgClient.PgClient & SqlClient.SqlClient = Object.assign(client, {
     config,
@@ -162,7 +171,16 @@ const clientOnSharedPool = Effect.fnUntraced(function* clientOnSharedPool(
     [PgClient.TypeId]: PgClient.TypeId,
     poolStats: pool.poolStats,
     queryTextValues: (sql: string, params?: readonly unknown[]) =>
-      pool.queryTextValues(sql, params).pipe(
+      client.transactionService.pipe(
+        Effect.serviceOption,
+        Effect.flatMap(
+          Option.match({
+            onNone: () => Effect.void,
+            onSome: ([connection]) =>
+              transactionSessionOf(connection).pipe(Effect.flatMap((session) => session.open())),
+          }),
+        ),
+        Effect.andThen(pool.queryTextValues(sql, params)),
         Effect.updateContext((context: Context.Context<never>) => {
           // The native query reads the pool's transaction service. Route it using this owner's transaction instead.
           const transaction = Context.getOption(context, client.transactionService);

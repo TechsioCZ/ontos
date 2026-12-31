@@ -6,7 +6,7 @@ import { expect, it } from 'effect-rstest';
 
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
 import { trustVerifiedGatewayPrincipalContext } from '../../src/auth/system-principal-context-provenance.ts';
-import { defineDatabaseIdentityEnrollment } from '../../src/db/database-identities.ts';
+import { ASSORTMENT_REQUEST_IDENTITY, defineDatabaseIdentityEnrollment } from '../../src/db/database-identities.ts';
 import {
   OperationalScopeTransaction,
   gatewayScopedTenantLegalEntityRlsPolicies,
@@ -326,16 +326,78 @@ for (const installer of ['scope', 'timestamp'] as const) {
           ),
         );
         expectOperationContextUnavailable(result);
-        // Main's installer checks the connected role before any grant; the publication-locked timestamp installer
-        // attempts the grant and refuses at verification. Either way a foreign owner's login never gets the scope.
-        expect(statements.some((statement) => statement.includes('trust.establish_gateway_scope'))).toBe(
-          installer === 'timestamp',
-        );
+        // Both installers check the connected role before any grant, so a foreign owner's login never asks for one.
+        expect(statements.some((statement) => statement.includes('trust.establish_gateway_scope'))).toBe(false);
         expect(statements.at(-1)).toBe('ROLLBACK');
       }),
     );
   }
 }
+
+/** Runs the publication-locked installer as `role`, with an advisory lock as the governed read takes it. */
+const recordLockedInstallation = (scope: OperationalScope, role: string) =>
+  Effect.gen(function* recordLockedInstallationEffect() {
+    const statements: RecordedStatement[] = [];
+    const database = yield* makeTestDatabase(
+      (statement, params) => {
+        if (!isTransactionControl(statement)) {
+          statements.push({ params, sql: statement });
+        }
+        return Effect.succeed([
+          {
+            isolation: 'read committed',
+            legal_entity_id: scope.legalEntityId ?? '',
+            operation_at: DateTime.toDateUtc(DateTime.makeUnsafe(0)),
+            role,
+            tenant_id: scope.tenantId,
+          },
+        ]);
+      },
+      { currentRole: null },
+    );
+    const result = yield* Effect.exit(
+      database.transaction((transaction) =>
+        installOperationalScopeAt(transaction, scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT, {
+          acquire: sql`pg_advisory_xact_lock_shared(1)`,
+          isolation: 'read committed',
+        }).pipe(Effect.map(({ scoped }) => scoped.authority)),
+      ),
+    );
+    return { result, statements };
+  });
+
+it.effect('the locked installer follows the connected role, not the assertion the request carries', () =>
+  Effect.gen(function* lockedInstallerFollowsRole() {
+    // The shared runtime also serves requests whose assertion names an owner with a login of its own.
+    for (const audience of ['party-registry', ...ASSORTMENT_REQUEST_IDENTITY.gatewayScopeAudiences]) {
+      const { result, statements } = yield* recordLockedInstallation(gatewayScope(audience, true), 'ontos_runtime');
+      expect(result).toEqual(Exit.succeed('session_setting'));
+      expect(statements).toHaveLength(1);
+      expect(statements[0]?.sql.startsWith(`${INSTALL_SCOPE_SQL}, transaction_timestamp() as operation_at`)).toBe(true);
+      expect(statements[0]?.sql).toContain('pg_advisory_xact_lock_shared');
+    }
+    const dedicated = yield* recordLockedInstallation(gatewayScope('party-registry', true), 'party_registry_runtime');
+    expect(dedicated.result).toEqual(Exit.succeed('gateway_grant'));
+    expect(dedicated.statements).toHaveLength(3);
+    expect(dedicated.statements[1]?.params).toEqual([assertionValue]);
+    expect(dedicated.statements[2]?.sql).toContain('trust.current_tenant_id()');
+  }),
+);
+
+it.effect('the locked installer refuses an unknown role and a dedicated role without its own assertion', () =>
+  Effect.gen(function* lockedInstallerRefuses() {
+    for (const [scope, role] of [
+      [gatewayScope('party-registry'), 'ontos_admin'],
+      [gatewayScope('party-registry'), 'shell_gateway_issuer'],
+      [gatewayScope('catalog'), 'party_registry_runtime'],
+      [transactionScope(false), 'party_registry_runtime'],
+    ] as const) {
+      const { result, statements } = yield* recordLockedInstallation(scope, role);
+      expectOperationContextUnavailable(result);
+      expect(statements).toHaveLength(1);
+    }
+  }),
+);
 
 it.effect('a role without operational scope authority fails closed', () =>
   Effect.gen(function* roleWithoutScopeAuthority() {

@@ -39,6 +39,7 @@ import {
   isAccessFenceChanging,
   lockActionAccessFence,
 } from '../access/approvals/action-access-fence.ts';
+import { openAdmissionReads, withoutAdmissionReads } from '../access/enforcement/admission-reads.ts';
 import { changedByAccessWriter } from '../access/enforcement/currentness.ts';
 import { ActionMandateDispatcher } from '../access/approvals/action-mandate-dispatch-service.ts';
 import { actionExecutionDeadlineV2 } from '../access/approvals/action-lifecycle-v2.ts';
@@ -203,7 +204,7 @@ import {
   OperationContextInvalid,
   OperationContextUnavailable,
 } from '../operations/errors.ts';
-import { trustedNowFrom } from '../operations/transaction-time.ts';
+import { trustedNowAt } from '../operations/transaction-time.ts';
 import type { ActionPolicy, ActionPolicyEvaluatorInput, ActionPreparationPolicyEvaluator } from './policy.ts';
 import { PolicyDenied } from './policy.ts';
 import type {
@@ -1835,6 +1836,10 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
     /** Filled once the principal is validated; a refusal before that names no tenant and no company. */
     const refusalContext: RefusalContext = { scope: Option.none() };
     const executeAttempt = Effect.fn('ActionRuntime.executeAttempt')(function* executeAttemptEffect() {
+      // Resolving the scope and preparing the access answer are one admission of this attempt: both read the acting
+      // principal's kind and registrations, so each is read once. Only these two run in it. The re-check inside the
+      // owner transaction, a replay's decision and owner code never see these answers and read their own.
+      const inAdmission = yield* openAdmissionReads;
       const prepareTrustedInputAndContext = Effect.fn('ActionRuntime.prepareTrustedInputAndContext')(
         function* prepareTrustedInputAndContextEffect() {
           const receivedTransport = yield* validateTransport(input.transport);
@@ -1865,25 +1870,27 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
           const principal = yield* validatePrincipal(input.principal, input.registration, initialPayload);
           // A refusal names a tenant and company only once the principal carrying them is validated.
           refusalContext.scope = Schema.decodeUnknownOption(RefusalScopeSchema)(principal);
-          const scope = yield* operationalScopeResolver.resolve(
-            withOptionalProperty(
+          const scope = yield* operationalScopeResolver
+            .resolve(
               withOptionalProperty(
-                {
-                  correlationId: transport.correlationId,
-                  legalEntityScope: input.registration.descriptor.legalEntityScope,
-                  principal,
-                },
-                transport.traceId !== undefined,
-                'traceId',
-                transport.traceId,
+                withOptionalProperty(
+                  {
+                    correlationId: transport.correlationId,
+                    legalEntityScope: input.registration.descriptor.legalEntityScope,
+                    principal,
+                  },
+                  transport.traceId !== undefined,
+                  'traceId',
+                  transport.traceId,
+                  {},
+                ),
+                input.audience !== undefined,
+                'audience',
+                input.audience,
                 {},
               ),
-              input.audience !== undefined,
-              'audience',
-              input.audience,
-              {},
-            ),
-          );
+            )
+            .pipe(inAdmission);
           const { legalEntityId: _authenticatedLegalEntityId, ...tenantPrincipal } = principal;
           // Authentication keeps a system Principal tenant-local. Operation evidence records the company
           // Core actually installed, so idempotency, audit and uncertain-commit recovery share that scope.
@@ -3068,7 +3075,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
             }
             notifyStage('permission_checked');
           } else if (usesAccessGate) {
-            yield* authorizeThroughGate(preflightDenied);
+            yield* inAdmission(authorizeThroughGate(preflightDenied));
           } else {
             const permissionDenied = yield* hasPermissionDenial(preflightDenied);
             notifyStage('permission_checked');
@@ -3077,7 +3084,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
             }
           }
           const revision = yield* admitComposition();
-          yield* authorizeGoverningReads();
+          yield* inAdmission(authorizeGoverningReads());
           yield* authorizeMandateExecution();
           attempt.revision = revision;
           if (preflightPermit !== undefined) {
@@ -3475,12 +3482,16 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
       /** The same gate under the shared writer fence: the answer this transaction acts on (R5a-2). */
       const decideAccessInTransaction = Effect.fn('ActionRuntime.decideAccessInTransaction')(
         function* decideAccessInTransactionEffect(transaction: CoreTransaction, now: Date) {
-          yield* lockAccessExecutionFence(
-            transaction,
-            scope,
-            input.registration.descriptor.legalEntityScope,
-            declaredCarrier.accessDeclaration?.kind === 'admin',
-          );
+          // A prepared question takes this same fence itself, before it reads anything (`BoundAccessGate.prepare`).
+          // Only a gate that prepares nothing needs it taken here.
+          if (accessDecision?.prepare === undefined) {
+            yield* lockAccessExecutionFence(
+              transaction,
+              scope,
+              input.registration.descriptor.legalEntityScope,
+              declaredCarrier.accessDeclaration?.kind === 'admin',
+            );
+          }
           if (targetSet !== undefined && accessTargetsResolver !== undefined) {
             const currentTargets = yield* resolveActionTargetSet(
               payload,
@@ -3872,7 +3883,8 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
               recordDataAccess: collector.recordDataAccess,
               scope,
               services,
-              trustedNow: trustedNowFrom(drizzleTransaction),
+              // The opening's own post-wait instant: a second statement would name an earlier one, the transaction's start.
+              trustedNow: trustedNowAt(operationAt),
             };
             const handlerContext = Object.freeze(
               accessDecision === undefined
@@ -4445,13 +4457,12 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
           module: registration.descriptor.owningModuleKey,
         },
         (markReplay) =>
-          withoutModuleOperationExecution(
-            runActionBoundary({
-              ...request,
-              onReplay: (replay) => markReplay.pipe(Effect.andThen(() => onReplay?.(replay) ?? Effect.void)),
-              registration,
-            }),
-          ),
+          // An Action called inside a Read never answers from what that Read's admission read (a replay's decision too).
+          runActionBoundary({
+            ...request,
+            onReplay: (replay) => markReplay.pipe(Effect.andThen(() => onReplay?.(replay) ?? Effect.void)),
+            registration,
+          }).pipe(withoutModuleOperationExecution, withoutAdmissionReads),
       );
     });
 

@@ -262,7 +262,7 @@ describe('Current relevant StockPosition set HTTP request contract', () => {
       expect(runtime.snapshot().stages).toContain('evidence_persisted');
       // Evidence commits in its own scoped transaction after the owner observation commits.
       const events = yield* transactionEvents(runtime.snapshot().statements);
-      expect(events.filter((event) => event === 'TRANS_STMT_COMMIT')).toHaveLength(3);
+      expect(events.filter((event) => event === 'TRANS_STMT_COMMIT')).toHaveLength(2);
       expect(events).not.toContain('TRANS_STMT_ROLLBACK');
       const owner = events.indexOf('stock_items');
       expect(owner).toBeGreaterThan(-1);

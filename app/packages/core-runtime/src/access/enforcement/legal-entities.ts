@@ -11,7 +11,7 @@ import type { CoreDatabaseExecutor, CoreTransaction } from '../../db/types.ts';
 import type { OperationalScope } from '../../operations/context.ts';
 import { accessDecisionUnavailable } from '../decision/errors.ts';
 import type { AccessDecisionUnavailable } from '../decision/errors.ts';
-import { admissionQuestion, rememberedAdmissionRead } from './admission-reads.ts';
+import { admissionQuestion, rememberedAdmissionRead, unlessAdmissionInstalled } from './admission-reads.ts';
 import { withOptional } from '../decision/optional.ts';
 import type { LegalEntityId } from '../ids.ts';
 import { LegalEntityIdSchema, TenantIdSchema } from '../ids.ts';
@@ -63,21 +63,16 @@ const listCandidateIdsEffect = Effect.fn('AccessLegalEntityCandidates.listCandid
 ) {
   const tenantId = TenantIdSchema.make(scope.tenantId);
   const read = (opened: CoreTransaction) =>
-    installOperationalScope(opened, scope, database.enrollment).pipe(
+    unlessAdmissionInstalled(installOperationalScope(opened, scope, database.enrollment)).pipe(
       Effect.andThen(() =>
-        Effect.all(
-          [
-            opened
-              .select({ legalEntityId: legalEntities.legalEntityId })
-              .from(legalEntities)
-              .where(eq(legalEntities.tenantId, tenantId)),
-            opened
-              .select({ projectionToken: accessProjectionTokens.projectionToken })
-              .from(accessProjectionTokens)
-              .where(eq(accessProjectionTokens.tenantId, tenantId)),
-          ],
-          { concurrency: 1 },
-        ),
+        opened
+          .select({
+            legalEntityId: legalEntities.legalEntityId,
+            projectionToken: accessProjectionTokens.projectionToken,
+          })
+          .from(legalEntities)
+          .leftJoin(accessProjectionTokens, eq(accessProjectionTokens.tenantId, legalEntities.tenantId))
+          .where(eq(legalEntities.tenantId, tenantId)),
       ),
     );
   // One admission asks this once (`rememberedAdmissionRead`).
@@ -86,11 +81,11 @@ const listCandidateIdsEffect = Effect.fn('AccessLegalEntityCandidates.listCandid
     [scope.tenantId, scope.principalId, scope.legalEntityId ?? ''],
     transaction !== undefined,
     (transaction === undefined ? database.executor.transaction(read) : read(transaction)).pipe(
-      Effect.map(([rows, tokens]): AccessLegalEntityCandidateList =>
+      Effect.map((rows): AccessLegalEntityCandidateList =>
         withOptional(
           { legalEntityIds: rows.map(({ legalEntityId }) => LegalEntityIdSchema.make(legalEntityId)) },
           'projectionToken',
-          tokens[0]?.projectionToken,
+          rows[0]?.projectionToken ?? undefined,
         ),
       ),
     ),

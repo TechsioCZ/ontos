@@ -10,10 +10,13 @@ import { RecordsViewSchema } from '../../shared/apis/records.ts';
 
 import {
   categoryTree,
+  countWithinBytes,
   DETAIL_VARIANT_BUDGET,
   rowsWithinVariantBudget,
   staffProducts,
   storefrontProducts,
+  WALK_PAGE_BYTES,
+  WALK_VARIANT_BUDGET,
 } from '../../src/services/merchandise-queries.ts';
 
 interface Row {
@@ -25,12 +28,12 @@ const rowsOf = (counts: readonly number[]): Row[] =>
   counts.map((variantCount, index) => ({ id: `p${index}`, variantCount }));
 
 /** The staff read's paging over one sorted list: each page is cut by the budget, the next offset follows it. */
-const pageThrough = (rows: readonly Row[], limit: number) => {
+const pageThrough = (rows: readonly Row[], limit: number, budget?: number) => {
   const pages: string[][] = [];
   let offset = 0;
   while (offset < rows.length) {
     const window = rows.slice(offset, offset + limit);
-    const count = rowsWithinVariantBudget(window, limit);
+    const count = rowsWithinVariantBudget(window, limit, budget);
     expect(count).toBeGreaterThan(0);
     pages.push(window.slice(0, count).map((row) => row.id));
     offset += count;
@@ -87,6 +90,37 @@ it('pages a catalog of one-variant products by the variant budget, not the limit
   const rows = rowsOf(Array.from({ length: 1306 }, () => 1));
   const pages = pageThrough(rows, 250);
   expect(pages.map((page) => page.length)).toEqual([200, 200, 200, 200, 200, 200, 106]);
+});
+
+it('walks a catalogue of the AKROS size in about ten pages', () => {
+  // 1,108 products with 18,974 offers, in groups of up to 386.
+  const counts = Array.from({ length: 1108 }, (_, index) => {
+    if (index % 100 === 0) {
+      return 386;
+    }
+    return index % 10 === 1 ? 100 : 4;
+  });
+  const total = counts.reduce((sum, count) => sum + count, 0);
+  expect(total).toBeGreaterThan(18_974);
+  const rows = rowsOf(counts);
+  const pages = pageThrough(rows, 250, WALK_VARIANT_BUDGET);
+  expect(pages.flat()).toEqual(rows.map((row) => row.id));
+  expect(pages.length).toBeLessThanOrEqual(12);
+  expect(pageThrough(rows, 250).length).toBeGreaterThan(80);
+});
+
+it('ends a walk page of long texts below the 4 MiB the edge reads', () => {
+  expect(WALK_PAGE_BYTES).toBeLessThan(4 * 1024 * 1024);
+  // 300 kB is one product of 50 variants with the longest Czech description and attributes a variant may have.
+  const sizes = Array.from({ length: 40 }, () => 300_000);
+  const pages: number[] = [];
+  for (let listed = 0; listed < sizes.length; listed += pages.at(-1) ?? 0) {
+    pages.push(countWithinBytes(sizes.slice(listed), WALK_PAGE_BYTES));
+  }
+  expect(pages).toEqual([10, 10, 10, 10]);
+  // A product larger than the whole page still goes alone.
+  expect(countWithinBytes([WALK_PAGE_BYTES + 1, 1], WALK_PAGE_BYTES)).toBe(1);
+  expect(countWithinBytes([], WALK_PAGE_BYTES)).toBe(0);
 });
 
 const scope = {

@@ -27,6 +27,12 @@ const AdmissionOwnsTransaction = Context.Reference<boolean>(
   { defaultValue: () => false },
 );
 
+/** Whether the admission is a Read's: only then may it keep what the access intent answered. */
+const AdmissionOfRead = Context.Reference<boolean>(
+  '@app/core-runtime/access/enforcement/admission-reads/AdmissionOfRead',
+  { defaultValue: () => false },
+);
+
 /** One kind of identity question, declared once with the type of its answer. */
 export interface AdmissionQuestion<A> {
   /** The memo key of this question asked with `parameters`; the parameters must name everything the answer depends on. */
@@ -43,15 +49,43 @@ const keep = <A>(memo: AdmissionMemo, key: Context.Key<A, A>, answer: A) =>
     memo.answers = Context.add(memo.answers, key, answer);
   });
 
-/** Runs one admission with a fresh memo of its identity reads. */
-export const withAdmissionReads = <A, E, R>(admission: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
-  Effect.suspend(() =>
-    admission.pipe(
-      Effect.updateService(AdmissionReadMemo, () => Option.some<AdmissionMemo>({ answers: Context.empty() })),
-    ),
+/** Runs `effect` with exactly `memo`: whatever admission surrounds it, neither its answers nor its rights reach in. */
+const withExactly = <A, E, R>(memo: Option.Option<AdmissionMemo>, effect: Effect.Effect<A, E, R>) =>
+  effect.pipe(
+    Effect.updateService(AdmissionReadMemo, () => memo),
+    Effect.updateService(AdmissionOfRead, () => false),
+    Effect.updateService(AdmissionOwnsTransaction, () => false),
   );
 
-/** Runs `reads` only inside an admission: outside one nothing would keep their answers. */
+/** Runs the effects of one admission, which may be several apart from each other, on that admission's one memo. */
+type AdmissionRunner = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+
+/** Opens one admission with a fresh memo and answers how to run its effects in it. */
+export const openAdmissionReads: Effect.Effect<AdmissionRunner> = Effect.sync(() => {
+  const memo = Option.some<AdmissionMemo>({ answers: Context.empty() });
+  return (effect) => withExactly(memo, effect);
+});
+
+/** Runs one admission with a fresh memo of its identity reads. */
+export const withAdmissionReads = <A, E, R>(admission: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+  openAdmissionReads.pipe(Effect.flatMap((inAdmission) => inAdmission(admission)));
+
+/** Runs `effect` outside every admission: an Action called inside a Read's admission asks each question itself. */
+export const withoutAdmissionReads = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+  withExactly(Option.none(), effect);
+
+/**
+ * Runs the admission of one governed Read, which also asks each access scope once (`rememberedReadAdmissionRead`): the
+ * Read's own decision and its field groups' ask the same memberships of the same holders, each in a transaction of its
+ * own. An Action's admission never keeps them: its prepared authority must read intent after the fence it is held to.
+ */
+export const withReadAdmission = <A, E, R>(admission: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+  withAdmissionReads(admission.pipe(Effect.updateService(AdmissionOfRead, () => true)));
+
+/**
+ * Runs `reads` only inside an admission: outside one nothing would keep their answers. The caller hands them the
+ * transaction in which it installed the scope they read in.
+ */
 export const inAdmissionTransaction = <A, E, R>(reads: Effect.Effect<A, E, R>): Effect.Effect<void, E, R> =>
   AdmissionReadMemo.pipe(
     Effect.flatMap((memo) =>
@@ -63,6 +97,10 @@ export const inAdmissionTransaction = <A, E, R>(reads: Effect.Effect<A, E, R>): 
           ),
     ),
   );
+
+/** Installs a reader's scope in its transaction, unless the admission handed it the transaction it installed that scope in. */
+export const unlessAdmissionInstalled = <A, E, R>(install: Effect.Effect<A, E, R>): Effect.Effect<void, E, R> =>
+  AdmissionOwnsTransaction.pipe(Effect.flatMap((installed) => (installed ? Effect.void : Effect.asVoid(install))));
 
 /** Keeps an answer the admission already holds, so the question is not asked again. */
 export const rememberAdmissionAnswer = <A>(
@@ -101,4 +139,14 @@ export const rememberedAdmissionRead = <A, E, R>(
         }),
       );
     }),
+  );
+
+/** `read`, answered once per Read admission (`withReadAdmission`); in any other admission or outside one it is asked. */
+export const rememberedReadAdmissionRead = <A, E, R>(
+  question: AdmissionQuestion<A>,
+  parameters: readonly string[],
+  read: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> =>
+  AdmissionOfRead.pipe(
+    Effect.flatMap((ofRead) => (ofRead ? rememberedAdmissionRead(question, parameters, false, read) : read)),
   );

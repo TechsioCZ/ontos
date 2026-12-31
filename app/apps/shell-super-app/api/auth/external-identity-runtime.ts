@@ -1,6 +1,5 @@
 import {
   externalIdentityFailure,
-  TrustedAuthenticationAdmissionService,
   TrustedExternalSubjectAdmissionService,
 } from '@app/core-runtime/auth/external-identity-admission';
 import type { SessionSubjectVerifier } from '@app/core-runtime';
@@ -33,10 +32,6 @@ export const ExternalIdentityNotInstalledLive = Layer.mergeAll(
     grants: [],
     providerEndpointAudience: 'shell-super-app',
   }),
-  Layer.succeed(TrustedAuthenticationAdmissionService, {
-    verify: () =>
-      Effect.fail(externalIdentityFailure('identity_unavailable', 'External authentication is not installed')),
-  }),
   Layer.succeed(TrustedExternalSubjectAdmissionService, {
     admit: () =>
       Effect.fail(externalIdentityFailure('identity_unavailable', 'External subject admission is not installed')),
@@ -44,8 +39,5 @@ export const ExternalIdentityNotInstalledLive = Layer.mergeAll(
 );
 
 export type ExternalIdentityDeploymentLayer = Layer.Layer<
-  | SessionSubjectInstallation
-  | ExternalIdentityHttpConfigurationService
-  | TrustedAuthenticationAdmissionService
-  | TrustedExternalSubjectAdmissionService
+  SessionSubjectInstallation | ExternalIdentityHttpConfigurationService | TrustedExternalSubjectAdmissionService
 >;

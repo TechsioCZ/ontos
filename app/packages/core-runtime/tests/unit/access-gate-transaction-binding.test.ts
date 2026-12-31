@@ -381,9 +381,8 @@ it.effect('a joined intent read opens no transaction of its own, while the reque
       scope,
     ).readScope(query);
     const requestReads = statements.slice(requestBefore);
-    expect(
-      requestReads.some((statement) => statement.includes('set transaction isolation level repeatable read')),
-    ).toBe(true);
+    expect(requestReads[0]).toBe('BEGIN ISOLATION LEVEL REPEATABLE READ');
+    expect(requestReads.filter(opensOwnTransaction)).toHaveLength(1);
 
     const ownerReads = yield* executor.transaction((transaction) =>
       Effect.gen(function* readInsideOwner() {
@@ -397,7 +396,7 @@ it.effect('a joined intent read opens no transaction of its own, while the reque
     );
     // The joined read runs on the caller's snapshot: it neither opens a transaction nor claims an
     // isolation level, which is exactly the statement PostgreSQL refused after the owner fence query.
-    expect(ownerReads.some((statement) => statement.includes('set transaction isolation level'))).toBe(false);
+    expect(ownerReads.some((statement) => /isolation level/iu.test(statement))).toBe(false);
     expect(ownerReads.some(opensOwnTransaction)).toBe(false);
   }),
 );

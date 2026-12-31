@@ -1,9 +1,9 @@
 import { NodeCrypto } from '@effect/platform-node';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import type { PgTransactionConfig } from 'drizzle-orm/pg-core';
 import { Cause, Context, DateTime, Effect, Exit, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
+import { SqlClient } from 'effect/sql';
 import { expect, it } from 'effect-rstest';
 
 import type { AccessConfigureBasis } from '../../src/access/changes/authority.ts';
@@ -486,24 +486,24 @@ const seamTransaction = (scope: OperationalScope, statements: string[]): CoreTra
   });
 
 /**
- * A pool of one capability: it records the configuration of every transaction it is asked to open and
+ * A pool of one capability: it records the `BEGIN` every transaction it is asked to open asks for and
  * hands that body a transaction of its own, which is exactly what a request-scoped read does (O66).
  */
 const recordingPool = (scope: OperationalScope) => {
-  const opened: (PgTransactionConfig | undefined)[] = [];
+  const opened: (string | undefined)[] = [];
   const statements: string[] = [];
   const transaction = seamTransaction(scope, statements);
   const database: AccessIntentDatabase = Object.assign(Object.create(null), {
     enrollment: FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
     executor: Object.assign(Object.create(null), {
       $client: { transactionService: Context.Service<unknown>('test/RecordingPoolTransaction') },
-      transaction: <Value, Failure>(
-        body: (openedTransaction: CoreTransaction) => Effect.Effect<Value, Failure>,
-        config?: PgTransactionConfig,
-      ) => {
-        opened.push(config);
-        return body(transaction);
-      },
+      transaction: <Value, Failure>(body: (openedTransaction: CoreTransaction) => Effect.Effect<Value, Failure>) =>
+        SqlClient.BeginTransaction.pipe(
+          Effect.flatMap((begin) => {
+            opened.push(begin);
+            return body(transaction);
+          }),
+        ),
     }),
   });
   return { database, opened, statements, transaction };
@@ -614,12 +614,12 @@ it.layer(NodeCrypto.layer)('live approvals transaction binding', (suite) => {
         .pipe(Effect.orDie);
       expect(written).toBe(pool.transaction);
       expect(pool.opened).toStrictEqual([undefined]);
-      // A read asks for REPEATABLE READ, and the pool is the one that applies it (not the read).
+      // A read asks for REPEATABLE READ in its own `BEGIN`, so the level costs no statement of its own.
       const read = yield* transactions
         .scopedRead(jana, new Set<string>(), (given) => Effect.succeed(given))
         .pipe(Effect.orDie);
       expect(read).toBe(pool.transaction);
-      expect(pool.opened).toStrictEqual([undefined, { isolationLevel: 'repeatable read' }]);
+      expect(pool.opened).toStrictEqual([undefined, 'BEGIN ISOLATION LEVEL REPEATABLE READ']);
       // Each call installed and verified the request's scope on its own transaction in one statement.
       expect(pool.statements).toEqual([...scopeStatements, ...scopeStatements]);
       // A failure of the body reaches the caller unchanged, so a rolled-back read stays a failure.

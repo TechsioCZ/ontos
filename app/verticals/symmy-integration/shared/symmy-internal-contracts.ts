@@ -27,6 +27,7 @@ export {
   SymmyProductPriceGroupFactsSchema,
   SymmyKeptPriceTierSchema,
   SymmyKeptVariantSalesTermsSchema,
+  SymmyProductRowSchema,
   SymmyProductRowsSchema,
   SymmyVariantSalesTermsSchema,
   isSymmyBasePrice,

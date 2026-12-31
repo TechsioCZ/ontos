@@ -55,6 +55,11 @@ export interface ReadTestHarnessOptions extends Pick<
   /** The access gate's scripted answer for every protected Read (a v2 carrier decides here). */
   readonly access?: TestAccessOutcome | Readonly<Record<string, TestAccessOutcome>>;
   readonly compositionRevision?: string;
+  /**
+   * The database role the scripted connections log in with. By default the dedicated role enrolled for the scope's
+   * gateway audience, as that owner's own runtime connects, and the shared runtime when there is none.
+   */
+  readonly connectedRole?: string;
   readonly databaseIdentities?: DatabaseIdentityEnrollment;
   /** Explicit driver rows for owner SQL; unexpected statements must fail rather than supply empty. */
   readonly executeOwnerQuery: (query: ReadTestOwnerQuery) => Effect.Effect<readonly object[], SqlError>;
@@ -189,11 +194,11 @@ const governedOpenerRows = (
 const COMPOSITION_FENCE_SUBSCRIPTIONS: ReadonlyMap<string, { readonly subscriptionsJson: readonly never[] | null }> =
   new Map([
     [
-      'select "phase", "revision", null, "valid_until" > clock_timestamp() from "core"."application_composition_authority" where "core"."application_composition_authority"."authority_key" = $1',
+      'select "phase", "revision", null, "valid_until" > clock_timestamp(), statement_timestamp()::text from "core"."application_composition_authority" where "core"."application_composition_authority"."authority_key" = $1',
       { subscriptionsJson: null },
     ],
     [
-      'select "phase", "revision", "subscriptions_json", "valid_until" > clock_timestamp() from "core"."application_composition_authority" where "core"."application_composition_authority"."authority_key" = $1',
+      'select "phase", "revision", "subscriptions_json", "valid_until" > clock_timestamp(), statement_timestamp()::text from "core"."application_composition_authority" where "core"."application_composition_authority"."authority_key" = $1',
       { subscriptionsJson: [] },
     ],
   ]);
@@ -202,6 +207,15 @@ export const makeReadTestHarness = Effect.fn('ReadTestHarness.make')(function* m
   options: ReadTestHarnessOptions,
 ) {
   const databaseIdentities = options.databaseIdentities ?? defineDatabaseIdentityEnrollment([]);
+  const gatewayAssertion = readVerifiedGatewayScopeAssertion(options.scope);
+  const connectedRole =
+    options.connectedRole ??
+    (gatewayAssertion === undefined
+      ? SHARED_RUNTIME_IDENTITY.role
+      : Option.getOrElse(
+          gatewayScopeGrantRoleForAudience(databaseIdentities, gatewayAssertion.audience),
+          () => SHARED_RUNTIME_IDENTITY.role,
+        ));
   const stages: ReadRuntimeStage[] = [];
   const statements: string[] = [];
   const ownerQueries: ReadTestOwnerQuery[] = [];
@@ -225,13 +239,11 @@ export const makeReadTestHarness = Effect.fn('ReadTestHarness.make')(function* m
       }).pipe(Effect.andThen(Deferred.succeed(released, null))),
     );
     const scope = { legalEntityId: '', tenantId: '' };
-    // The connected role: the shared runtime until a gateway scope is established.
-    const connection = { role: SHARED_RUNTIME_IDENTITY.role };
     const installedReadScopeRows = (fencedScope: boolean) => {
       const installed = {
         legal_entity_id: scope.legalEntityId,
         operation_at: options.operationTime,
-        role: connection.role,
+        role: connectedRole,
         tenant_id: scope.tenantId,
       };
       return [fencedScope ? { ...installed, isolation: readCommittedIsolation } : installed];
@@ -249,7 +261,7 @@ export const makeReadTestHarness = Effect.fn('ReadTestHarness.make')(function* m
       }
       const opened = governedOpenerRows(text, {
         compositionRevision: options.compositionRevision,
-        role: connection.role,
+        role: connectedRole,
       });
       if (Option.isSome(opened)) {
         return opened.value;
@@ -266,10 +278,11 @@ export const makeReadTestHarness = Effect.fn('ReadTestHarness.make')(function* m
             revision: options.compositionRevision,
             subscriptionsJson: fence.subscriptionsJson,
             unexpired: true,
+            verifiedAt: options.operationTime,
           },
         ];
       }
-      const sessionScope = yield* sessionScopeRows(text, params, scope, connection.role, options.operationTime);
+      const sessionScope = yield* sessionScopeRows(text, params, scope, connectedRole, options.operationTime);
       if (Option.isSome(sessionScope)) {
         return sessionScope.value;
       }
@@ -278,31 +291,15 @@ export const makeReadTestHarness = Effect.fn('ReadTestHarness.make')(function* m
         "select established_tenant_id::text as tenant_id, coalesce(established_legal_entity_id::text, '') as legal_entity_id from trust.establish_gateway_scope($1)"
       ) {
         // Models a gateway grant that Shell registered for the harness scope.
-        const assertion = readVerifiedGatewayScopeAssertion(options.scope);
-        const role =
-          assertion === undefined
-            ? Option.none<string>()
-            : gatewayScopeGrantRoleForAudience(databaseIdentities, assertion.audience);
-        if (Option.isNone(role)) {
-          return yield* Effect.die('The Read test gateway audience has no enrolled database identity');
-        }
         scope.tenantId = options.scope.tenantId;
         scope.legalEntityId = options.scope.legalEntityId ?? '';
-        connection.role = role.value;
         return [{ legal_entity_id: scope.legalEntityId, tenant_id: scope.tenantId }];
       }
       if (
         text ===
         "select current_user::text as role, coalesce(trust.current_tenant_id()::text, '') as tenant_id, coalesce(trust.current_legal_entity_id()::text, '') as legal_entity_id"
       ) {
-        return [{ legal_entity_id: scope.legalEntityId, role: connection.role, tenant_id: scope.tenantId }];
-      }
-      // A gateway grant verified in the same statement as its transaction time (installOperationalScopeAt).
-      if (
-        text ===
-        "select current_user::text as role, coalesce(trust.current_tenant_id()::text, '') as tenant_id, coalesce(trust.current_legal_entity_id()::text, '') as legal_entity_id, transaction_timestamp() as operation_at"
-      ) {
-        return installedReadScopeRows(false);
+        return [{ legal_entity_id: scope.legalEntityId, role: connectedRole, tenant_id: scope.tenantId }];
       }
       if (
         text ===
@@ -329,15 +326,6 @@ export const makeReadTestHarness = Effect.fn('ReadTestHarness.make')(function* m
         scope.legalEntityId = legalEntityId;
         return installedReadScopeRows(fencedScope);
       }
-      // The lock statement installs/verifies scope but cannot serve the authority read: admission
-      // must use a separate post-lock snapshot. Match both exact native scope-authority protocols.
-      if (
-        text ===
-        "select current_user::text as role, coalesce(trust.current_tenant_id()::text, '') as tenant_id, coalesce(trust.current_legal_entity_id()::text, '') as legal_entity_id, transaction_timestamp() as operation_at, current_setting('transaction_isolation') as isolation, case when current_setting('transaction_isolation') = $1 then pg_advisory_xact_lock_shared(hashtextextended('ontos.application-composition-authority', 0)) end as publication_lock"
-      ) {
-        yield* Schema.decodeUnknownEffect(readFenceValuesSchema)(params).pipe(Effect.orDie);
-        return installedReadScopeRows(true);
-      }
       if (
         text ===
         "select current_user::text as role, coalesce(trust.current_tenant_id()::text, '') as tenant_id, coalesce(trust.current_legal_entity_id()::text, '') as legal_entity_id, statement_timestamp() as operation_at"
@@ -346,7 +334,7 @@ export const makeReadTestHarness = Effect.fn('ReadTestHarness.make')(function* m
           {
             legal_entity_id: scope.legalEntityId,
             operation_at: options.operationTime,
-            role: connection.role,
+            role: connectedRole,
             tenant_id: scope.tenantId,
           },
         ];

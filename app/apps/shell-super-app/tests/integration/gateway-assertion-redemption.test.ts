@@ -2,13 +2,14 @@ import { randomUUID } from 'node:crypto';
 
 import { loadDatabaseConnectionPair } from '@app/core-runtime';
 import { GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS } from '@app/shared-contracts';
-import { eq, inArray } from 'drizzle-orm';
-import { Clock, Duration, Effect, Exit, Predicate } from 'effect';
+import { eq, inArray, sql } from 'drizzle-orm';
+import { Clock, Deferred, Duration, Effect, Exit, Fiber, Predicate } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { makeAuthDatabase } from '../../api/auth/db/client.ts';
 import { gatewayAssertionRedemptions } from '../../api/auth/db/schema.ts';
 import { makeShellGatewayAssertionRedemption } from '../../api/auth/gateway-assertion-redemption.service.ts';
+import { pruneReplayLedger, replayLedgerCleanupLock } from '../../api/auth/replay-ledger-cleanup.service.ts';
 
 /*
  * The Shell host receives a delegated assertion for the Core operations it hosts (#1443). Its jti is consumed once,
@@ -76,10 +77,20 @@ it.live('refuses an expired assertion and cleans only fully expired evidence', (
       const forgottenJti = randomUUID();
       const inFlightJti = randomUUID();
       const freshJti = randomUUID();
+      const duringJti = randomUUID();
       yield* Effect.addFinalizer(() =>
         database.executor
           .delete(gatewayAssertionRedemptions)
-          .where(inArray(gatewayAssertionRedemptions.jti, [staleJti, liveJti, forgottenJti, freshJti]))
+          .where(
+            inArray(gatewayAssertionRedemptions.jti, [
+              staleJti,
+              liveJti,
+              forgottenJti,
+              inFlightJti,
+              freshJti,
+              duringJti,
+            ]),
+          )
           .pipe(Effect.orDie),
       );
       const redemption = makeShellGatewayAssertionRedemption(database.executor);
@@ -100,7 +111,7 @@ it.live('refuses an expired assertion and cleans only fully expired evidence', (
         redemption.consume({ audience, expiresAtEpochSeconds: now - 1, issuer, jti: liveJti }),
       );
       expect(Predicate.isTagged(again, 'GatewayAssertionReplayError')).toBe(true);
-      // Evidence that expired beyond the skew window is removed by the next redemption; the still-retained row is not.
+      // Evidence that expired beyond the skew window is removed by the background cleanup, never by a redemption.
       const longGone = new Date((now - GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS - 60) * 1000);
       yield* database.executor
         .insert(gatewayAssertionRedemptions)
@@ -112,11 +123,37 @@ it.live('refuses an expired assertion and cleans only fully expired evidence', (
         .insert(gatewayAssertionRedemptions)
         .values({ audience, expiresAt: justPast, issuer, jti: inFlightJti });
       yield* redemption.consume({ audience, expiresAtEpochSeconds: now + 300, issuer, jti: freshJti });
-      const remaining = yield* database.executor
+      const remaining = database.executor
         .select({ jti: gatewayAssertionRedemptions.jti })
         .from(gatewayAssertionRedemptions)
-        .where(inArray(gatewayAssertionRedemptions.jti, [liveJti, forgottenJti, freshJti, inFlightJti]));
-      expect(remaining.map((row) => row.jti).toSorted()).toEqual([liveJti, freshJti, inFlightJti].toSorted());
+        .where(inArray(gatewayAssertionRedemptions.jti, [liveJti, forgottenJti, freshJti, inFlightJti]))
+        .pipe(Effect.map((rows) => rows.map((row) => row.jti).toSorted()));
+      const prune = pruneReplayLedger(
+        database.executor,
+        'assertions',
+        new Date((now - GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS - 5) * 1000),
+      );
+      // While another process cleans, a cleanup returns at once without removing anything, and a redemption still passes.
+      const other = yield* makeAuthDatabase(connections.runtime);
+      const cleaning = yield* Deferred.make<boolean>();
+      const cleaned = yield* Deferred.make<boolean>();
+      const cleaner = yield* other.executor
+        .transaction((transaction) =>
+          transaction
+            .execute(sql`select pg_advisory_xact_lock(hashtextextended(${replayLedgerCleanupLock('assertions')}, 0))`)
+            .pipe(Effect.andThen(Deferred.succeed(cleaning, true)), Effect.andThen(Deferred.await(cleaned))),
+        )
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(cleaning);
+      yield* prune;
+      yield* redemption.consume({ audience, expiresAtEpochSeconds: now + 300, issuer, jti: duringJti });
+      expect(yield* remaining).toEqual([liveJti, forgottenJti, freshJti, inFlightJti].toSorted());
+      yield* Deferred.succeed(cleaned, true);
+      yield* Fiber.join(cleaner);
+      // Concurrent cleanups remove the expired row once and none of them fails.
+      yield* Effect.all([prune, prune, prune], { concurrency: 'unbounded' });
+      yield* prune;
+      expect(yield* remaining).toEqual([liveJti, freshJti, inFlightJti].toSorted());
     }),
   ),
 );
