@@ -841,7 +841,8 @@ const runSymmyStep = ({ args, kind, script }: SymmyStep) =>
         Duration.seconds(1),
       ),
     ),
-    Effect.timeoutOrElse({ duration: '15 seconds', orElse: () => Effect.fail(failure('timed out')) }),
+    // On STABLE one step took up to 16.6 s while an import ran (31 December 2026).
+    Effect.timeoutOrElse({ duration: '60 seconds', orElse: () => Effect.fail(failure('timed out')) }),
     timedBootStage(`host.symmy-demo.${kind}`),
   );
 
@@ -862,7 +863,7 @@ export const bootstrapStageSymmyDemo = Effect.gen(function* enrollSymmy() {
     }
     const result = yield* Effect.result(runSymmyStep(step));
     if (Result.isFailure(result)) {
-      yield* Console.error(`[app-host] ${step.kind} failed: ${result.failure.reason}`);
+      yield* Console.error(`[app-host] stage Symmy ${step.kind} failed: ${result.failure.reason}`);
       failed.push(step);
     }
   }

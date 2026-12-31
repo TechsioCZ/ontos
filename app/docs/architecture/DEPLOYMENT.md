@@ -46,7 +46,7 @@ Each owner's composition backend is its loopback `node-http` origin. The browser
 
 ### Composition and authority
 
-On opted-in stage boots, after access proof and before publication, the host attempts Symmy inventory authority, source policies, customer enrollment and exchange authority in order. Each gets 15 seconds plus one second of termination grace. Failure is logged, not a publication veto. Customer discovery, migrations, schema verification and access proof still gate startup.
+On opted-in stage boots, after access proof and before publication, the host attempts Symmy inventory authority, source policies, customer enrollment and exchange authority in order. Each gets 60 seconds plus one second of termination grace. Failure is logged, not a publication veto. Customer discovery, migrations, schema verification and access proof still gate startup.
 
 Only after readiness does the host seed tenant themes and, on that demo, settle dead Symmy imports. Each failed step alone retries after pauses of 1, 2, 5, 10 and 15 minutes. The host checks active authority before spawning background work and interrupts it on supersession. This is not a transaction fence inside the child. After exhaustion, check the named step and reason in the host log.
 
