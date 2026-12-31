@@ -128,6 +128,14 @@ The composition publisher reads the same list through `ONTOS_DEMO_VERTICALS`.
 Nothing is simulated: e-mails really go over SMTP. In the demo the SMTP server is Mailpit (container
 `ontos-demo-mailpit`), which captures every message instead of delivering it; open http://localhost:8025.
 
+V **Prodej → E-shopy → E-maily zákazníkům k objednávce** vyberte zprávy na kartě konkrétního e-shopu a uložte je.
+Nastavení je uložené pod `storefrontAppId` ověřeným při přijetí objednávky, nikoli podle firmy nebo trhu.
+AKROS a AKROS B2B mají každý vlastní výběr, oba začínají pouze přijetím objednávky. Případná platební oznámení
+navíc vyžadují původní aktivaci `akros_payments_since`. Expedice, dokončení, storno a doklady AKROSu zůstávají v ABŘE.
+ŠroubShop má původní výběr. Prázdný výběr vypíná všechny objednávkové zprávy. Změna nezapíná samotný transport.
+Při zpracování fronty se vypnuté zprávy a objednávky bez ověřeného e-shopu trvale přeskočí, ani po zapnutí se nedopošlou.
+Volba neovlivní přístupové zprávy, potvrzení odstoupení, interní oznámení ani samostatný test šablon.
+
 What is sent, exactly once per event (after the database commit, by `scripts/demo/email-dispatcher/main.mts`):
 
 - ŠroubShop e-shop orders (channel STOREFRONT): order received, then the status changes Zpracovává se

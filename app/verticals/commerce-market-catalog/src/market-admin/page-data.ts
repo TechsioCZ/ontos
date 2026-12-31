@@ -1,3 +1,4 @@
+import type { OrderEmailEvent } from '@app/shared-contracts/order-email-policy';
 // Page data of the staff E-shop screens (definePageData: prepared before the Shell reveals a page, kept per document,
 // revalidated after writes and live changes) and the one way they run Market Actions and merchandise commands.
 import type { AkrosOnlinePayment, AkrosParcelSettings } from '@app/merchandise-storefront-contracts/akros-shipping';
@@ -259,9 +260,15 @@ export const saveStorefrontCatalog = (
   warehouseDisplay?: WarehouseDisplay,
   parcelTariffs?: AkrosParcelSettings,
   onlinePaymentByShipping?: AkrosOnlinePayment,
+  orderEmails?: readonly OrderEmailEvent[],
 ) => {
-  const listing = { _tag: 'ConfigureStorefrontCatalog', mainSourceProductsOnly, storefrontAppId };
-  const delivery = parcelTariffs === undefined ? listing : { ...listing, parcelTariffs };
+  const listing = {
+    _tag: 'ConfigureStorefrontCatalog',
+    mainSourceProductsOnly,
+    storefrontAppId,
+  };
+  const shop = orderEmails === undefined ? listing : { ...listing, orderEmails };
+  const delivery = parcelTariffs === undefined ? shop : { ...shop, parcelTariffs };
   const command = onlinePaymentByShipping === undefined ? delivery : { ...delivery, onlinePaymentByShipping };
   return marketActionEffect(
     Schema.decodeUnknownEffect(ManageCatalogPayloadSchema)({

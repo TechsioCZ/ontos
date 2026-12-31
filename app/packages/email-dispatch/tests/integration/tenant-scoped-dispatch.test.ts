@@ -128,6 +128,7 @@ const DeliveryTestLive = Layer.effectContext(
         'create schema core',
         'create table core.legal_entities (tenant_id uuid not null, legal_entity_id uuid not null, legal_name text, primary key (tenant_id, legal_entity_id))',
         'create schema demo_merchandise',
+        'create table demo_merchandise.catalog_heads (tenant_id uuid not null, legal_entity_id uuid not null, storefront_catalog_settings jsonb not null, primary key (tenant_id,legal_entity_id))',
         'create table demo_merchandise.orders (tenant_id uuid not null, legal_entity_id uuid not null, id text not null, channel text not null, created_at timestamptz not null, document jsonb not null)',
         ...initialMigration,
         ...tenantMigration,
@@ -480,6 +481,7 @@ const storefrontOrder = (id: string, number: string, createdAt: string): AkrosOr
   lines: [{ productName: 'Šroub M6', quantity: 10, sku: 'M6', unitPriceMinor: 500, vatRate: 21 }],
   number,
   status: 'NEW',
+  storefrontAppId: 'akros-storefront',
   totalMinor: 5000,
   totalVatMinor: 868,
   updatedAt: createdAt,
@@ -504,6 +506,7 @@ it.layer(DeliveryTestLive, { excludeTestServices: true })(
             ]);
           });
           // Taken after the ledger began (enabled_since), but before this deployment served the company.
+          yield* admin`insert into demo_merchandise.catalog_heads values (${scopeB.tenantId}, ${scopeB.legalEntityId}, '{}'::jsonb)`;
           yield* insertOrder(storefrontOrder('earlier', 'OBJ-EARLIER', '2026-10-22T06:00:00.000Z'));
           const environment = {
             AKROS_CUSTOMER_ORDER_EMAIL_STOREFRONT_URL: 'https://akros.example.test',
@@ -592,10 +595,26 @@ it.layer(DeliveryTestLive, { excludeTestServices: true })(
             ...storefrontOrder('mock', 'OBJ-MOCK', paymentsSince),
             payment: { ...payment, provider: 'MOCK_HOSTED' },
           });
+          yield* admin`update demo_merchandise.catalog_heads set storefront_catalog_settings = '{"akros-b2b":{"orderEmails":["PAYMENT_CONFIRMED"]}}'::jsonb`;
+          yield* insertOrder({
+            ...storefrontOrder('b2b', 'OBJ-B2B', paymentsSince),
+            payment,
+            storefrontAppId: 'akros-b2b',
+          });
           yield* dispatchEmailBatchWith(transport, environment);
-          expect(yield* admin`select dedupe_key from demo_email.deliveries where event = 'PAYMENT_CONFIRMED'`).toEqual([
-            { dedupe_key: 'akros-order:after:PAYMENT_CONFIRMED' },
+          expect(
+            yield* admin`select dedupe_key, status from demo_email.deliveries where event = 'PAYMENT_CONFIRMED' order by dedupe_key`,
+          ).toEqual([
+            { dedupe_key: 'akros-order:after:PAYMENT_CONFIRMED', status: 'SKIPPED' },
+            { dedupe_key: 'akros-order:b2b:PAYMENT_CONFIRMED', status: 'SENT' },
           ]);
+          expect((yield* buyer('OBJ-B2B')).deliveries.map((row) => row.event)).toEqual(['PAYMENT_CONFIRMED']);
+          expect((yield* buyer('OBJ-AFTER')).deliveries.map((row) => row.event)).toEqual(['ORDER_CREATED']);
+          yield* admin`update demo_merchandise.catalog_heads set storefront_catalog_settings = '{"akros-storefront":{"orderEmails":[]}}'::jsonb`;
+          yield* insertOrder(storefrontOrder('off', 'OBJ-OFF', paymentsSince));
+          expect(yield* dispatchEmailBatchWith(transport, environment)).toMatchObject({ processed: 1, skipped: 1 });
+          yield* admin`update demo_merchandise.catalog_heads set storefront_catalog_settings = '{}'::jsonb`;
+          expect(yield* dispatchEmailBatchWith(transport, environment)).toMatchObject({ processed: 0 });
         }),
     );
   },

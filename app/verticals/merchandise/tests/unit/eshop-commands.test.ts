@@ -1,3 +1,11 @@
+import {
+  StorefrontAppIdSchema,
+  CatalogVariantIdReferenceSchema,
+  MediaAssetIdSchema,
+  OrderErpImportedSchema,
+  OrderErpRejectedSchema,
+  OrderShippingSchema,
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 import { defaultAkrosParcelSettings } from '@app/merchandise-storefront-contracts/akros-shipping';
 import { Array as EffectArray, DateTime, Effect, Match, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
@@ -17,13 +25,6 @@ import { orderErpDocumentFiled } from '../../src/services/order-erp-state.ts';
 import { amountRuleOf, goodsGrossMinor, lineGrossMinor } from '../../shared/domain/order-totals.ts';
 import { stockLevelsOf, toProductRecord } from '../../src/services/stock-levels.ts';
 import { isOrderQuantityValid, orderQuantityRules } from '@app/merchandise-storefront-contracts/order-quantity';
-import {
-  CatalogVariantIdReferenceSchema,
-  MediaAssetIdSchema,
-  OrderErpImportedSchema,
-  OrderErpRejectedSchema,
-  OrderShippingSchema,
-} from '@app/merchandise-storefront-contracts/merchandise-model';
 import { TEST_RATES, TEST_TAX, testTaxBook } from '../support/tax-fixtures.ts';
 
 const recordOf = (product: Parameters<typeof toProductRecord>[0], movements: Parameters<typeof stockLevelsOf>[0]) =>
@@ -120,6 +121,20 @@ const guestOrder = (overrides: Partial<PlaceStorefrontOrderInput> = {}): PlaceSt
   shippingMethod: 'PPL',
   ...overrides,
 });
+
+it.effect('stores the admitted storefront registration with the order', () =>
+  Effect.gen(function* originatingShop() {
+    const storefrontAppId = StorefrontAppIdSchema.make('akros-b2b');
+    const result = yield* evolveMerchandiseState(yield* seeded, decodeCommand(guestOrder()), {
+      actor,
+      now: t0,
+      resourceId: 'order-1',
+      storefrontAppId,
+      tax: TEST_TAX,
+    });
+    expect(result.state.orders[0]?.storefrontAppId).toBe(storefrontAppId);
+  }),
+);
 
 it.effect('the owner applies the dealer rate after the group net only for eligible ERP variants', () =>
   Effect.gen(function* dealerPrice() {

@@ -1,3 +1,5 @@
+import type { OrderEmailEvent } from '@app/shared-contracts/order-email-policy';
+import { OrderEmailSettings } from '../../../../market-admin/order-email-settings.tsx';
 import { FederatedI18nBoundary } from '@modern-js/plugin-i18n/runtime';
 import { useNavigate } from '@modern-js/plugin-tanstack/runtime';
 import { EmptyState, PageHeader, SectionCard, Toaster, useRecordDraft } from '@app/admin-ui';
@@ -6,6 +8,7 @@ import {
   akrosOnlinePaymentOf,
   akrosParcelSettingsOf,
   mainSourceProductsOnlyFor,
+  orderEmailsFor,
   WarehouseDisplaySchema,
   warehouseDisplayFor,
 } from '@app/merchandise-storefront-contracts/merchandise-model';
@@ -186,6 +189,7 @@ export const StorefrontListingSetting = ({
     {
       mainSourceProductsOnly: boolean;
       online: AkrosOnlinePayment | null;
+      orderEmails: readonly OrderEmailEvent[];
       parcels: ParcelDraft | null;
       warehouseDisplay: WarehouseDisplay;
     },
@@ -206,6 +210,7 @@ export const StorefrontListingSetting = ({
           ? parcelValue(value.parcels)
           : undefined,
         value.online !== null && !Equal.equals(value.online, confirmed.online) ? value.online : undefined,
+        Equal.equals(value.orderEmails, confirmed.orderEmails) ? undefined : value.orderEmails,
       ).pipe(
         Effect.map((outcome) => {
           if (!outcome.ok) {
@@ -225,6 +230,7 @@ export const StorefrontListingSetting = ({
     server: {
       mainSourceProductsOnly: mainSourceProductsOnlyFor(catalog, appId),
       online: appId === 'akros-storefront' ? akrosOnlinePaymentOf(catalog) : null,
+      orderEmails: orderEmailsFor(catalog, appId),
       parcels: appId === 'akros-storefront' ? parcelDraft(akrosParcelSettingsOf(catalog)) : null,
       warehouseDisplay: warehouseDisplayFor(catalog, appId),
     },
@@ -271,6 +277,12 @@ export const StorefrontListingSetting = ({
           </p>
         )}
       </FormRoot>
+      <OrderEmailSettings
+        appId={appId}
+        disabled={saving || settings.canManageCatalog !== true}
+        onChange={(orderEmails) => record.setDraft((draft) => ({ ...draft, orderEmails }))}
+        value={record.draft.orderEmails}
+      />
       {record.draft.online !== null && (
         <OnlinePaymentByShipping
           disabled={saving || settings.canManageCatalog !== true}

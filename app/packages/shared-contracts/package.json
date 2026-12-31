@@ -13,6 +13,7 @@
     "./bulk-owner-action-items": "./src/bulk-owner-action-items.ts",
     "./stock-quantity": "./src/stock-quantity.ts",
     "./currency-minor-digits": "./src/currency-minor-digits.ts",
+    "./order-email-policy": "./src/order-email-policy.ts",
     "./order-line-amounts": "./src/order-line-amounts.ts",
     "./browser-telemetry": "./src/browser-telemetry.ts",
     "./client-runtime": "./src/client-runtime.ts",

@@ -126,6 +126,10 @@ const placeOrder = Effect.fn('StorefrontOrdersIngress.place')(function* placeOrd
   acceptedCurrencies?: readonly string[],
 ) {
   const admitted = yield* admitCustomer(payload, request, channel);
+  // The registration comes from the authenticated channel, never the shopper's command or a market lookup.
+  const orderPayload = Schema.is(ApplyPlaceStorefrontOrderCommandSchema)(payload.command)
+    ? { ...payload, storefrontAppId: channel.storefrontAppId }
+    : payload;
   const answer = yield* forwardCustomerChange(
     channel,
     ownerJson(admitted, {
@@ -134,8 +138,8 @@ const placeOrder = Effect.fn('StorefrontOrdersIngress.place')(function* placeOrd
         acceptedCurrencies !== undefined &&
         Schema.is(ApplyPlaceStorefrontOrderCommandSchema)(payload.command) &&
         payload.command.marketId !== undefined
-          ? { ...payload, acceptedCurrencies }
-          : payload,
+          ? { ...orderPayload, acceptedCurrencies }
+          : orderPayload,
       idempotencyKey: channel.change.idempotencyKey,
       method: 'POST',
       owner: MERCHANDISE,

@@ -144,8 +144,9 @@ describe('Storefront orders (demo)', () => {
         const answer = yield* wire.send({ ...place({}, {}), body, path });
         expect(answer.status).toBe(200);
       }
-      const guarded = { ...body, acceptedCurrencies: ['CZK', 'EUR', 'PLN'] };
-      expect(wire.calls.map((call) => call.body)).toStrictEqual([guarded, body, guarded]);
+      const admitted = { ...body, storefrontAppId: 'shop-a' };
+      const guarded = { ...admitted, acceptedCurrencies: ['CZK', 'EUR', 'PLN'] };
+      expect(wire.calls.map((call) => call.body)).toStrictEqual([guarded, admitted, guarded]);
       for (const call of wire.calls) {
         expect(call.headers).toMatchObject({ 'idempotency-key': 'order-1' });
       }
@@ -294,7 +295,7 @@ describe('Storefront orders (demo)', () => {
       expect(decodeJson(answer.text)).toStrictEqual(placed);
       expect(wire.calls.map(({ pathname }) => pathname)).toStrictEqual([ACTION_PATH]);
       expect(wire.calls[0]?.headers).toMatchObject({ 'idempotency-key': 'order-1' });
-      expect(wire.calls[0]?.body).toStrictEqual({ command, expectedRevision: 3 });
+      expect(wire.calls[0]?.body).toStrictEqual({ command, expectedRevision: 3, storefrontAppId: 'shop-a' });
     }),
   );
 

@@ -235,6 +235,7 @@ export const AkrosOrderInputSchema = Schema.Struct({
     }),
   ),
   channel: Schema.optionalKey(Schema.String),
+  storefrontAppId: Schema.optionalKey(Schema.String.pipe(Schema.brand('EmailStorefrontAppId'))),
   /** The order's secret submission id: the proof its documents are downloaded with from the e-mail. */
   clientRequestId: Schema.optionalKey(Schema.String.pipe(Schema.brand('EmailOrderClientRequestId'))),
   contact: Schema.optionalKey(

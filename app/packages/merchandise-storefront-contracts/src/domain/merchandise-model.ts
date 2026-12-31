@@ -1,3 +1,4 @@
+import { OrderEmailsSchema, defaultOrderEmails } from '@app/shared-contracts/order-email-policy';
 // Merchandise catalog, pricing, inventory and order domain model.
 // Money is integer CZK minor units. Order lines snapshot name, sku, price and VAT at creation and never
 // re-read the current product afterwards (brief requirement 7d).
@@ -320,11 +321,17 @@ export const StorefrontCatalogSettingsSchema = Schema.Record(
     feedLocks: FeedLockSchema.pipe(Schema.Array, Schema.optionalKey),
     mainSourceProductsOnly: Schema.Boolean,
     onlinePaymentByShipping: Schema.optionalKey(AkrosOnlinePaymentSchema),
+    orderEmails: Schema.optionalKey(OrderEmailsSchema),
     parcelTariffs: Schema.optionalKey(AkrosParcelSettingsSchema),
     warehouseDisplay: Schema.optionalKey(WarehouseDisplayReadSchema),
   }),
 );
 export type StorefrontCatalogSettings = typeof StorefrontCatalogSettingsSchema.Type;
+export const orderEmailsFor = (settings: StorefrontCatalogSettings, appId: string) =>
+  Option.match(Schema.decodeUnknownOption(StorefrontAppIdSchema)(appId), {
+    onNone: () => [],
+    onSome: (id) => settings[id]?.orderEmails ?? defaultOrderEmails(id),
+  });
 const akrosShopId = StorefrontAppIdSchema.make('akros-storefront');
 export const akrosOnlinePaymentOf = (settings: StorefrontCatalogSettings) =>
   settings[akrosShopId]?.onlinePaymentByShipping ?? defaultAkrosOnlinePayment;
@@ -1055,6 +1062,7 @@ export const OrderSchema = Schema.Struct({
   /** Verified commerce-portal subject, supplied only by the trusted storefront server. */
   channel: Schema.optionalKey(OrderChannelSchema),
   customerAccountId: Schema.optionalKey(TextSchema(300)),
+  storefrontAppId: Schema.optionalKey(StorefrontAppIdSchema),
   /** Caller-supplied storefront submission id; one id maps to exactly one order. */
   clientRequestId: Schema.optionalKey(ClientRequestIdSchema),
   contact: Schema.optionalKey(OrderContactSchema),

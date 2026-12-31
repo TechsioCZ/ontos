@@ -21,6 +21,7 @@ export const showsProductWarehouses = (appId: string) =>
   appId === AKROS_STOREFRONT || appId === SHOP_STOREFRONT || appId === 'akros-b2b';
 const storefrontNames = new Map([
   [AKROS_STOREFRONT, 'AKROS e-shop'],
+  ['akros-b2b', 'AKROS B2B e-shop'],
   [KAVARNA_STOREFRONT, 'Kavárna doma e-shop'],
   [SHOP_STOREFRONT, 'ŠroubShop e-shop'],
 ]);

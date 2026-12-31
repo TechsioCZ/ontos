@@ -1,7 +1,13 @@
+import {
+  availableOrderEmails,
+  defaultOrderEmails,
+  OrderEmailEventSchema,
+  OrderEmailsSchema,
+} from '@app/shared-contracts/order-email-policy';
 // Committed-state readers. Which e-mails are due is decided once, by demo_email.pending_deliveries() (ids only, the
 // dispatcher's sole cross-tenant read). Content is read here, only inside inDeliveryScope (RLS) and only for those ids.
 import { PgClient } from '@effect/sql-pg';
-import { DateTime, Effect, Match, Schema } from 'effect';
+import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import type { AgendaRecipientInput, AkrosOrderInput, EmailDeliverySource, RentReminderInput } from './contract.ts';
 import {
   AKROS_LEGAL_ENTITY_ID,
@@ -126,6 +132,36 @@ export const parseDeliveryId = (deliveryId: string): ParsedDeliveryId | null => 
     Match.exhaustive,
   );
 };
+
+/** Resolve the original storefront, not the current market association or an inferred company default.
+ * Read at claim time, including on retries. A legacy order with no proven shop cannot borrow another shop's policy. */
+export const orderEmailEnabled = Effect.fn('EmailSources.orderEmailEnabled')(function* orderEmailEnabled(
+  scope: DeliveryScope,
+  orderId: string,
+  event: string,
+) {
+  const sql = yield* PgClient.PgClient;
+  const [row] = yield* sql<{ readonly appId: string | null; readonly events: string | null }>`
+    select o.document->>'storefrontAppId' as "appId",
+      (h.storefront_catalog_settings -> (o.document->>'storefrontAppId') -> 'orderEmails')::text as events
+    from demo_merchandise.orders o
+    join demo_merchandise.catalog_heads h using (tenant_id, legal_entity_id)
+    where o.tenant_id = ${scope.tenantId}::uuid and o.legal_entity_id = ${scope.legalEntityId}::uuid
+      and o.id = ${orderId} and o.channel = 'STOREFRONT'`;
+  if (
+    row === undefined ||
+    row.appId === null ||
+    !Schema.is(OrderEmailEventSchema)(event) ||
+    !availableOrderEmails(row.appId).includes(event)
+  ) {
+    return false;
+  }
+  if (row.events === null) {
+    return defaultOrderEmails(row.appId).includes(event);
+  }
+  const enabled = Schema.decodeUnknownOption(Schema.fromJsonString(OrderEmailsSchema))(row.events);
+  return Option.exists(enabled, (events) => events.includes(event));
+});
 
 /** Call inside inDeliveryScope(scope). The explicit predicates restate what RLS already enforces. */
 export const readAkrosOrders = Effect.fn('EmailSources.readAkrosOrders')(function* readOrders(

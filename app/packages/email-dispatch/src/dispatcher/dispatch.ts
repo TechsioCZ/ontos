@@ -32,6 +32,7 @@ import { planPersonInvitationEmail, readPersonInvitations } from './person-invit
 import type { PendingDelivery, StorefrontCompany } from './sources.ts';
 import {
   activateStorefrontOrders,
+  orderEmailEnabled,
   parseDeliveryId,
   readAgendaRecipients,
   readAkrosOrders,
@@ -358,6 +359,18 @@ const sumCounts = (counts: readonly DispatchCounts[]): DispatchCounts => {
   return { processed, skipped };
 };
 
+// Settle disabled messages in the claim transaction so they neither block the next page nor replay on enable.
+const claimForDelivery = Effect.fn('EmailDispatch.claimForDelivery')(function* claimForDelivery(email: OutgoingEmail) {
+  if (!(yield* claim(email))) {
+    return 'unclaimed' as const;
+  }
+  if (email.source === 'akros-order' && !(yield* orderEmailEnabled(email, email.subjectId, email.event))) {
+    yield* finish(email, { errorTag: 'disabled_by_storefront', status: 'SKIPPED' });
+    return 'disabled' as const;
+  }
+  return 'ready' as const;
+});
+
 const dispatchClaimedEmail = Effect.fn('EmailDispatch.dispatchClaimedEmail')(function* sendClaimedEmail(
   scope: DeliveryScope,
   email: OutgoingEmail,
@@ -365,7 +378,11 @@ const dispatchClaimedEmail = Effect.fn('EmailDispatch.dispatchClaimedEmail')(fun
   storefront: DeliveryScope | undefined,
 ) {
   // Each claim commits before submission. An interrupted attempt leaves at most one ambiguous SENDING row.
-  if (!(yield* inDeliveryScope(scope, claim(email)))) {
+  const decision = yield* inDeliveryScope(scope, claimForDelivery(email));
+  if (decision === 'disabled') {
+    return { processed: 1, skipped: 1 };
+  }
+  if (decision === 'unclaimed') {
     return { processed: 0, skipped: 0 };
   }
   const outcome = yield* submitEmail(email, transport, storefront);
