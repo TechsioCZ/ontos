@@ -1,3 +1,4 @@
+import { customerCartHeaders } from "@/features/account/header-session";
 import { OrderCutSnapshotSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
 import { Schema } from "effect";
 import type { CartItemSnapshot, CartLine } from "@/features/cart/cart-state";
@@ -81,7 +82,11 @@ const loadCutOffer = async (request: CutOfferRequest, signal: AbortSignal): Prom
     const response = await fetch("/api/ontos/cart", {
       body: JSON.stringify({ cart: { lines: [line], version: 3 } }),
       cache: "no-store",
-      headers: { "content-type": "application/json", ...marketRequestHeaders() },
+      headers: {
+        "content-type": "application/json",
+        ...marketRequestHeaders(),
+        ...customerCartHeaders(),
+      },
       method: "POST",
       signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
     });

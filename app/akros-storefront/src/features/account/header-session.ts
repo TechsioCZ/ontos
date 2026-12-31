@@ -2,6 +2,7 @@
 
 import { resetCustomerData } from "@/features/cart/reset-customer-data";
 import { admitFromCart } from "@/features/cart/account-carts";
+import { CUSTOMER_CART_HEADER } from "@/lib/opening-quote";
 import { useSyncExternalStore } from "react";
 import { Result, Schema } from "effect";
 
@@ -97,6 +98,10 @@ export const refreshHeaderSession = (fromCart = false) => {
   };
   return { accountId: load(), fromCart, signal };
 };
+
+/** Browser only: the header of a cart check made while the page shows a customer. */
+export const customerCartHeaders = (): Record<string, string> =>
+  current === "authenticated" ? { [CUSTOMER_CART_HEADER]: "1" } : {};
 
 /** The owner just refused this browser's session: a header still showing a customer asks again who is signed in. */
 export const recheckRefusedSession = () => {

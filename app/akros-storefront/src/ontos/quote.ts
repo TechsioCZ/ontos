@@ -786,12 +786,28 @@ const askEarlyDryRun = async (
   };
 };
 
+type QuoteOptions = OperationOptions & {
+  /** The cart is a signed-in customer's: a session refused while pricing it fails the check. */
+  customer?: boolean;
+};
+
+/** A refused session is priced as a guest's: never the total of a customer's cart. */
+const assertAdmitted = (
+  { sessionRefused }: ProductPage,
+  { customer = false }: QuoteOptions,
+  t: Dictionary,
+) => {
+  if (customer && sessionRefused === true) {
+    throw new RequestError(401, t.server.orders.signIn);
+  }
+};
+
 /** `t`: the request's dictionary; the line issues are worded in its language. */
 export const quoteCart = async <DeliveryId>(
   cart: CartState,
   deliveryId?: DeliveryId,
   t: Dictionary = cs,
-  options: OperationOptions = {},
+  options: QuoteOptions = {},
   paymentMethodId?: string,
 ): Promise<CartQuote> => {
   const standalone = options.operation === undefined && !hasRenderLifetime();
@@ -811,6 +827,7 @@ export const quoteCart = async <DeliveryId>(
       readChargedCartProducts(cart.lines, lifetime),
       askEarlyDryRun(cart, method, paymentMethod, t, lifetime),
     ]);
+    assertAdmitted(snapshot, options, t);
     const model = createCatalog(snapshot, { categories: [] });
     const quoted = cart.lines.map((line) => quoteLine(line, model, t, money));
     const lineIssues = quoted.flatMap((line) => line.issues);

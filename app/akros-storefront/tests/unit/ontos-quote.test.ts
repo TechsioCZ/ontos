@@ -24,7 +24,12 @@ import { clearCheckedUnits } from "@/ontos/catalog-server";
 import { clearSharedReads, createSharedReader } from "@/ontos/shared-read";
 import { POST as quoteRoute } from "@/app/api/ontos/cart/route";
 import { GET as cartsRoute } from "@/app/api/ontos/carts/route";
-import { FAILED_QUOTE, OPENING_QUOTE_HEADER, encodeChoices } from "@/lib/opening-quote";
+import {
+  CUSTOMER_CART_HEADER,
+  FAILED_QUOTE,
+  OPENING_QUOTE_HEADER,
+  encodeChoices,
+} from "@/lib/opening-quote";
 import { testMarket } from "../support/market-fixture";
 import { browserAt, serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
@@ -136,6 +141,8 @@ interface QuoteOwnerFixture {
 const variantId = "22222222-2222-4222-8222-222222222222";
 let priceGroupId: string | null = null;
 let returnedMarketId: string | null = null;
+/** Set: the portal refuses the session once the prices are asked for. */
+let sessionRefusal: 401 | 403 | null = null;
 /** Set: the full product read answers once the customer's prices were asked for (true), or gives up (false). */
 let pricesAsked: PromiseWithResolvers<boolean> | null = null;
 /** Set: the full product read answers once the owner was asked for its verdict (true), or gives up (false). */
@@ -221,6 +228,9 @@ beforeAll(async () => {
       const { variants } = decodePriceQuestion(await request.json());
       priceQuestions.push(variants.map((variant) => variant.variantId));
       pricesAsked?.resolve(true);
+      if (sessionRefusal !== null) {
+        return Response.json({ code: "CUSTOMER_SESSION_INVALID" }, { status: sessionRefusal });
+      }
       return Response.json({
         outcome: "PRICED",
         prices: variants.map((variant) => ({
@@ -271,6 +281,7 @@ beforeEach(async () => {
   expectedIds = { products: ["p"], variants: ["v"] };
   priceGroupId = null;
   returnedMarketId = null;
+  sessionRefusal = null;
   pricesAsked = null;
   verdictAsked = null;
   priceQuestions.length = 0;
@@ -555,6 +566,49 @@ describe("the one request of a cart page", () => {
     });
     expect(actionSent).toHaveLength(1);
   });
+
+  it.each([401, 403] as const)(
+    "never totals a customer's cart at a guest's prices once the session is refused (%i)",
+    async (status: 401 | 403) => {
+      stubErpOffers();
+      catalog.products = linkedTo(variantId);
+      sessionRefusal = status;
+      const [snapshot = "", quote = ""] = await readCarts({});
+      expect(JSON.parse(snapshot)).toMatchObject({ customerAccountId: "customer" });
+      expect(JSON.parse(quote)).toEqual(FAILED_QUOTE);
+      expect(priceQuestions).toEqual([[variantId]]);
+    },
+  );
+
+  it.each([
+    { customer: true, status: 401 },
+    { customer: false, status: 200 },
+  ])(
+    "answers a check with a refused session $status when the page shows a customer: $customer",
+    async ({ customer, status }: { customer: boolean; status: number }) => {
+      stubErpOffers();
+      catalog.products = linkedTo(variantId);
+      // An unfinished registration is quoted as a guest; the customer's page has to learn that the session ended.
+      sessionRefusal = 403;
+      const context = nextRequest(`${network.origin}/api/ontos/cart`, {
+        body: JSON.stringify({ cart: cart(1, 121) }),
+        headers: { "content-type": "application/json", "x-akros-market-locale": "cs" },
+        method: "POST",
+      });
+      const { headers } = context.request;
+      headers.set("cookie", "commerce-portal.session_token=fixture-only");
+      headers.set("host", new URL(network.origin).host);
+      headers.set("origin", network.origin);
+      if (customer) {
+        headers.set(CUSTOMER_CART_HEADER, "1");
+      }
+      const response = await context.run(() => quoteRoute(context.request));
+      await context.close();
+      await network.idle();
+      expect(response.status).toBe(status);
+      expect(actionSent).toHaveLength(customer ? 0 : 1);
+    },
+  );
 
   it("verifies nothing when the page did not ask or the active cart is empty", async () => {
     expect(await readCarts()).toHaveLength(1);
