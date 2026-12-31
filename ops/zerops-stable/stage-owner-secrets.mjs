@@ -15,8 +15,11 @@ const OWNER_SECRETS = 'ONTOS_OWNER_SECRETS_JSON';
 
 export const syncStageOwnerSecrets = async ({ desired, store, assertServices = assertProjectServices }) => {
   const config = STABLE_PORTAL_TARGET;
+  /** @type {{ key: string, content: string }[]} */
   const entries = await store.list(config.services.app);
   const owners = verifyStageOwners(entries, desired);
+  const installed = entries.find(entry => entry.key === OWNER_SECRETS);
+  if (installed === undefined) throw new Error('Missing installed owner map');
   return applySecrets({
     apply: true,
     assertServices,
@@ -27,7 +30,7 @@ export const syncStageOwnerSecrets = async ({ desired, store, assertServices = a
     },
     config,
     confirmRotation: true,
-    expectedOwnerMap: entries.find(entry => entry.key === OWNER_SECRETS).content,
+    expectedOwnerMap: installed.content,
     store,
   });
 };

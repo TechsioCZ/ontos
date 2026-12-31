@@ -260,7 +260,7 @@ export async function applySecrets({
   env = process.env,
   store,
   confirmRotation = false,
-  expectedOwnerMap,
+  expectedOwnerMap = /** @type {string | undefined} */ (undefined),
   addOnly = false,
   provisionStorefrontKeys = false,
 }) {

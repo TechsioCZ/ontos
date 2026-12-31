@@ -52,11 +52,13 @@ test('the next release accepts portal-owned grants absent from GitHub without le
   const store = fakeStore({ [OWNER_SECRETS]: JSON.stringify(held) });
   verifyStageOwners(await store.list(app), JSON.stringify(desired));
   const result = await sync(desired, store);
+  assert.equal(result.changes.length, 1);
+  assert.ok(result.changes[0]);
   assert.notEqual(result.changes[0].action, 'unchanged');
-  held.tax = live(store).tax;
-  assert.ok(held.tax.ONTOS_TAX_BUYER_VAT_STATUS_SOURCES);
-  assert.equal((await sync(desired, store)).changes[0].action, 'unchanged');
-  assert.deepEqual(live(store), held);
+  const tax = live(store).tax;
+  assert.ok(tax.ONTOS_TAX_BUYER_VAT_STATUS_SOURCES);
+  assert.equal((await sync(desired, store)).changes[0]?.action, 'unchanged');
+  assert.deepEqual(live(store), { ...held, tax });
 
   const extra = githubMap({ OTHER: 'not owned by the portal' });
   const unexpected = fakeStore({ [OWNER_SECRETS]: JSON.stringify(extra) });
@@ -64,7 +66,7 @@ test('the next release accepts portal-owned grants absent from GitHub without le
   await assert.rejects(sync(desired, unexpected), operationalError);
   assert.deepEqual(live(unexpected), extra);
   await assert.rejects(sync(githubMap({ ONTOS_PURCHASING_CONTEXT_KEY: Buffer.alloc(32, 3).toString('base64') }), store), operationalError);
-  assert.deepEqual(live(store), held);
+  assert.deepEqual(live(store), { ...held, tax });
 });
 
 test('a release keeps the portal settings the app already holds and takes every other setting from the GitHub map', () => {
@@ -129,6 +131,7 @@ const earlier = [
   { source: 'ERP_VIA_SYMMY', since: '2025-01-01T00:00:00Z' },
   { source: 'ONTOS_MANUAL', since: '2025-02-01T00:00:00Z' },
 ];
+/** @param {readonly unknown[]} rows */
 const withVat = rows => ({ ...githubMap(), tax: { [vatKey]: JSON.stringify(rows) } });
 
 test('STABLE appends one AKROS handover at sync, retaining installed history across stale GitHub releases', async () => {
@@ -144,7 +147,7 @@ test('STABLE appends one AKROS handover at sync, retaining installed history acr
     since, source: 'ERP_VIA_SYMMY', issuerId: 'symmy-akros', sourceNamespace: 'akros-erp',
     routeId: '5158ef08-7315-57e1-a9ed-b0fef8cd9ac1',
   }] }]);
-  assert.equal((await sync(withVat([old]), store)).changes[0].action, 'unchanged');
+  assert.equal((await sync(withVat([old]), store)).changes[0]?.action, 'unchanged');
 });
 
 test('STABLE refuses malformed, conflicting or future authority before writing, without showing values', async () => {

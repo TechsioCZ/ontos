@@ -12,6 +12,11 @@ const binding = {
 // The release runner has no application dependencies. Reject invalid histories before writing the owner map.
 const uuid =
   /^(?:[\da-f]{8}-[\da-f]{4}-[1-8][\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/i;
+/**
+ * @typedef {{ tenantId: string, handovers: Array<{ source: string, since: string } & Record<string, unknown>> }} VatHistory
+ * @typedef {Record<string, Record<string, string>>} OwnerMap
+ */
+/** @param {string} text @returns {VatHistory[]} */
 function history(text) {
   const rows = JSON.parse(text);
   if (!Array.isArray(rows) || rows.length > 1024 || new Set(rows.map((row) => row.tenantId)).size !== rows.length)
@@ -21,7 +26,7 @@ function history(text) {
       typeof row.tenantId !== 'string' ||
       !uuid.test(row.tenantId) ||
       !Array.isArray(row.handovers) ||
-      !row.handovers.length ||
+      row.handovers.length === 0 ||
       row.handovers.length > 64
     )
       throw new Error();
@@ -34,7 +39,7 @@ function history(text) {
       previous = Date.parse(change.since);
       for (const field of ['issuerId', 'routeId', 'sourceNamespace']) {
         const id = change[field];
-        if (id !== undefined && (typeof id !== 'string' || !id || id.length > 512 || id.trim() !== id))
+        if (id !== undefined && (typeof id !== 'string' || id === '' || id.length > 512 || id.trim() !== id))
           throw new Error();
       }
     }
@@ -43,6 +48,11 @@ function history(text) {
 }
 
 // Freeze the first sync instant in the installed map, not the build, preflight or each container boot.
+/**
+ * @param {readonly { key: string, content: string }[]} entries
+ * @param {OwnerMap} current
+ * @param {OwnerMap} next
+ */
 export function stageBuyerVat(entries, current, next, now = new Date()) {
   for (const map of [current, next]) {
     if (Object.entries(map).some(([owner, settings]) => owner !== 'tax' && VAT_SETTING in settings)) throw new Error();
@@ -50,12 +60,13 @@ export function stageBuyerVat(entries, current, next, now = new Date()) {
   const direct = entries.filter((entry) => entry.key === VAT_SETTING);
   if (direct.length > 1 || direct.some((entry) => typeof entry.content !== 'string')) throw new Error();
   // A stale release bundle may contain a prefix of the installed history, never a divergent branch.
+  /** @type {VatHistory[]} */
   const rows = [];
-  for (const text of [current.tax?.[VAT_SETTING], direct[0]?.content, next.tax?.[VAT_SETTING]]) {
+  for (const text of [current['tax']?.[VAT_SETTING], direct[0]?.content, next['tax']?.[VAT_SETTING]]) {
     if (text === undefined) continue;
     for (const row of history(text)) {
       const existing = rows.find((item) => item.tenantId === row.tenantId);
-      if (!existing) rows.push(row);
+      if (existing === undefined) rows.push(row);
       else {
         const length = Math.min(existing.handovers.length, row.handovers.length);
         if (!isDeepStrictEqual(existing.handovers.slice(0, length), row.handovers.slice(0, length))) throw new Error();
@@ -64,16 +75,16 @@ export function stageBuyerVat(entries, current, next, now = new Date()) {
     }
   }
   let akros = rows.find((row) => row.tenantId === tenantId);
-  if (!akros) {
+  if (akros === undefined) {
     akros = { tenantId, handovers: [] };
     rows.push(akros);
   }
   const last = akros.handovers.at(-1);
-  if (last && Date.parse(last.since) > now.getTime()) throw new Error();
+  if (last !== undefined && Date.parse(last.since) > now.getTime()) throw new Error();
   if (last?.source === binding.source) {
     if (Object.entries(binding).some(([key, value]) => last[key] !== value)) throw new Error();
   } else akros.handovers.push({ ...binding, since: now.toISOString() });
   const encoded = JSON.stringify(rows);
   history(encoded);
-  next.tax = { ...next.tax, [VAT_SETTING]: encoded };
+  next['tax'] = { ...next['tax'], [VAT_SETTING]: encoded };
 }
