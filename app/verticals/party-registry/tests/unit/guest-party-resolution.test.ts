@@ -1,10 +1,12 @@
-import { DateTime, Schema } from 'effect';
+import { DateTime, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
+import { makeTestDatabase } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { PartyEvidenceEvaluationSchema } from '../../shared/domain/identity-contracts.ts';
 import {
   classifyGuestPartyResolution,
   qualifyGuestIdentityDecision,
+  resolveGuestPartyEvidence,
 } from '../../src/services/guest-party-resolution.service.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
@@ -300,3 +302,179 @@ it('preserves authentic Create and exact-match precedents but never invents unre
     }),
   ).toEqual({ outcome: 'PARTY_OWNER_INDETERMINATE', retryable: true });
 });
+
+interface GuestAliasFixture {
+  readonly aliasPartyId: string;
+  readonly canonicalPartyId: string;
+  readonly tenantId: string;
+}
+
+interface GuestPartyFixture {
+  readonly archivedAt: Date | null;
+  readonly partyId: string;
+  readonly partyType: string;
+  readonly tenantId: string;
+}
+
+type GuestRows = ReadonlyMap<string, readonly object[]>;
+
+const guestEvidenceRows = (factPartyId: string): GuestRows =>
+  new Map([['party_fact_assertions', [{ partyId: factPartyId }]]]);
+
+/** Answers each read by its table, and Party and alias reads by the tenant and ids they are bound to. */
+const guestResolutionDatabase = Effect.fn('GuestPartyTest.database')(function* guestResolutionDatabase(
+  rowsFor: GuestRows,
+  aliases: readonly GuestAliasFixture[],
+  storedParties: readonly GuestPartyFixture[],
+) {
+  const reads: string[] = [];
+  const lookups: { readonly ids: readonly string[]; readonly table: string; readonly tenantId: string }[] = [];
+  const database = yield* makeTestDatabase((text, params) =>
+    Effect.sync(() => {
+      const table = /from "party"\."(?<table>\w+)"/u.exec(text)?.groups?.['table'] ?? text;
+      reads.push(table);
+      if (table !== 'party_aliases' && table !== 'parties') {
+        return [...(rowsFor.get(table) ?? [])];
+      }
+      const [queryTenantId, ...ids] = params.map(String);
+      lookups.push({ ids, table, tenantId: String(queryTenantId) });
+      return table === 'party_aliases'
+        ? aliases.filter((row) => row.tenantId === queryTenantId && ids.includes(row.aliasPartyId))
+        : storedParties
+            .filter((row) => row.tenantId === queryTenantId && ids.includes(row.partyId))
+            // Rows are read by position: the existence check selects the id alone.
+            .map(({ archivedAt, partyId: id, partyType }) =>
+              text.includes('"archived_at"') ? { archivedAt, id, partyType } : { id },
+            );
+    }),
+  );
+  return { database, lookups, reads };
+});
+
+it.effect('resolves every guest Party through one batch alias query instead of one alias chain per Party', () =>
+  Effect.gen(function* verifyGuestAliasBatch() {
+    const partyIds = Array.from(
+      { length: 12 },
+      (_, index) => `20000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+    );
+    const storedParties = partyIds.map((storedPartyId) => ({
+      archivedAt: null,
+      partyId: storedPartyId,
+      partyType: 'PERSON',
+      tenantId,
+    }));
+    const harness = yield* guestResolutionDatabase(
+      new Map([['party_fact_assertions', partyIds.map((factPartyId) => ({ partyId: factPartyId }))]]),
+      [],
+      storedParties,
+    );
+
+    const result = yield* resolveGuestPartyEvidence(harness.database, request);
+
+    expect(result.outcome).toBe('PARTY_OWNER_INDETERMINATE');
+    expect(harness.reads.filter((table) => table === 'party_aliases')).toHaveLength(1);
+    expect(harness.reads.filter((table) => table === 'parties')).toHaveLength(2);
+    expect(harness.reads).toHaveLength(8);
+  }),
+);
+
+it.effect('resolves Guest alias chains, duplicate evidence IDs and tenant-scoped lookups to the canonical Party', () =>
+  Effect.gen(function* verifyGuestAliasChain() {
+    const canonicalId = '20000000-0000-4000-8000-000000000010';
+    const middleId = '20000000-0000-4000-8000-000000000011';
+    const aliasId = '20000000-0000-4000-8000-000000000012';
+    // In column order, as the read selects the whole row.
+    const storedDecision = {
+      matchDecisionId: decision.matchDecisionId,
+      tenantId,
+      actionInvocationId: decision.actionInvocationId,
+      candidateFingerprint: decision.candidateFingerprint,
+      matchRuleVersion: decision.matchRuleVersion,
+      operation: 'MATCH',
+      committedCreateOutcome: null,
+      evidenceEvaluation: evaluation,
+      outcome: decision.outcome,
+      partyId: aliasId,
+      candidateCaseId: null,
+      evidenceExplanation: [],
+      decidedAt: decision.decidedAt.toISOString(),
+    };
+    const harness = yield* guestResolutionDatabase(
+      new Map<string, readonly object[]>([
+        ['party_contact_points', [{ partyId: canonicalId }]],
+        ['party_fact_assertions', [{ partyId: middleId }, { partyId: aliasId }]],
+        ['party_match_decisions', [storedDecision]],
+      ]),
+      [
+        { aliasPartyId: aliasId, canonicalPartyId: middleId, tenantId },
+        { aliasPartyId: middleId, canonicalPartyId: canonicalId, tenantId },
+      ],
+      [{ archivedAt: null, partyId: canonicalId, partyType: 'PERSON', tenantId }],
+    );
+
+    const result = yield* resolveGuestPartyEvidence(harness.database, request);
+
+    expect(result).toEqual({
+      outcome: 'EXISTING_PARTY_RESOLVED',
+      partyRef: {
+        moduleId: 'party.registry',
+        resourceId: canonicalId,
+        resourceType: 'party.registry.party',
+        tenantId,
+      },
+    });
+    const aliasLookups = harness.lookups.filter((lookup) => lookup.table === 'party_aliases');
+    expect(aliasLookups.length).toBeGreaterThan(1);
+    expect(aliasLookups[0]?.ids).toEqual([canonicalId, middleId, aliasId]);
+    for (const lookup of harness.lookups) {
+      expect(lookup.tenantId).toBe(tenantId);
+      expect(lookup.ids).toEqual([...new Set(lookup.ids)].toSorted());
+    }
+  }),
+);
+
+it.effect('fails closed for missing, cyclic and cross-tenant Guest Party aliases with tenant-scoped lookups', () =>
+  Effect.gen(function* verifyGuestAliasFailures() {
+    const canonicalId = '20000000-0000-4000-8000-000000000010';
+    const middleId = '20000000-0000-4000-8000-000000000011';
+    const aliasId = '20000000-0000-4000-8000-000000000012';
+    const missingId = '20000000-0000-4000-8000-000000000013';
+    const otherTenantId = '90000000-0000-4000-8000-000000000001';
+    const cases = [
+      {
+        cause: 'PartyAliasResolutionBrokenChain',
+        harness: yield* guestResolutionDatabase(guestEvidenceRows(missingId), [], []),
+      },
+      {
+        cause: 'PartyAliasResolutionCycle',
+        harness: yield* guestResolutionDatabase(
+          guestEvidenceRows(aliasId),
+          [
+            { aliasPartyId: aliasId, canonicalPartyId: middleId, tenantId },
+            { aliasPartyId: middleId, canonicalPartyId: aliasId, tenantId },
+          ],
+          [],
+        ),
+      },
+      {
+        cause: 'PartyAliasResolutionBrokenChain',
+        harness: yield* guestResolutionDatabase(
+          guestEvidenceRows(aliasId),
+          [{ aliasPartyId: aliasId, canonicalPartyId: canonicalId, tenantId: otherTenantId }],
+          [{ archivedAt: null, partyId: canonicalId, partyType: 'PERSON', tenantId }],
+        ),
+      },
+    ];
+
+    for (const { cause, harness } of cases) {
+      const failure = yield* resolveGuestPartyEvidence(harness.database, request).pipe(Effect.flip);
+
+      expect(failure).toMatchObject({ cause: { _tag: cause }, code: 'party_persistence_unavailable' });
+      expect(harness.lookups.length).toBeGreaterThan(0);
+      for (const lookup of harness.lookups) {
+        expect(lookup.tenantId).toBe(tenantId);
+        expect(lookup.ids).toEqual([...new Set(lookup.ids)].toSorted());
+      }
+    }
+  }),
+);

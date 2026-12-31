@@ -17,7 +17,7 @@ import {
 import type { PartyActorAttestation, PartyType } from '../../shared/domain/identity-contracts.ts';
 import { makeDuplicateCandidateCaseRef } from '../../shared/resources/duplicate-candidate-case.ts';
 import type { PartyTransaction } from '../db/types.ts';
-import { resolvePartyAlias } from '../merge/party-alias-resolution.service.ts';
+import { resolvePartyAliases } from '../merge/party-alias-resolution.service.ts';
 import {
   evaluatePartySubjectEvidence,
   partyGuestBindingFailure,
@@ -413,15 +413,13 @@ export const resolveGuestPartyEvidence = Effect.fn('GuestPartyResolutionService.
       ...decisionRows.flatMap(({ partyId }) => (partyId === null ? [] : [partyId])),
       ...caseRows.flatMap(({ selectedPartyId }) => (selectedPartyId === null ? [] : [selectedPartyId])),
     ];
-    const identities = yield* Effect.forEach(
+    const canonicalPartyIds = yield* resolvePartyAliases(
+      transaction,
+      input.legalEntityRef.tenantId,
       [...new Set(partyIds)].toSorted(),
-      (partyId) =>
-        resolvePartyAlias(transaction, input.legalEntityRef.tenantId, partyId).pipe(Effect.mapError(unavailable)),
-      { concurrency: 1 },
-    );
-    const canonicalId = (partyId: string) =>
-      identities.find((identity) => identity.requestedPartyId === partyId)?.canonicalPartyId ?? partyId;
-    const uniquePartyIds = [...new Set(identities.map(({ canonicalPartyId }) => canonicalPartyId))].toSorted();
+    ).pipe(Effect.mapError(unavailable));
+    const canonicalId = (partyId: string) => canonicalPartyIds.get(partyId) ?? partyId;
+    const uniquePartyIds = [...new Set(canonicalPartyIds.values())].toSorted();
     const identityProofs = decisionRows.flatMap((decision) => {
       const proof = qualifyGuestIdentityDecision(decision, caseRows, input);
       return proof === undefined ? [] : [{ ...proof, partyId: canonicalId(proof.partyId) }];
