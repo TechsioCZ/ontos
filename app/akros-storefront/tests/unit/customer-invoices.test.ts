@@ -85,6 +85,26 @@ it("refuses the entire overview if a later page contains a foreign order", async
   expect(offsets).toEqual([0, 1]);
 });
 
+it("reads the later order pages side by side, four at a time", async () => {
+  let running = 0;
+  let most = 0;
+  const offsets: number[] = [];
+  const read = async (_id?: string, offset = 0) => {
+    offsets.push(offset);
+    running += 1;
+    most = Math.max(most, running);
+    await Promise.resolve();
+    running -= 1;
+    return customerOrderPage(account, {
+      orders: [{ ...order, id: `order-${offset}` }],
+      totalOrders: 7,
+    });
+  };
+  await readCustomerInvoices(1, read);
+  expect(offsets).toEqual([0, 1, 2, 3, 4, 5, 6]);
+  expect(most).toBe(4);
+});
+
 const renderInvoice = (document: CustomerOrderDocument, orderId: string) =>
   renderToStaticMarkup(
     createElement(OrderDocument, {

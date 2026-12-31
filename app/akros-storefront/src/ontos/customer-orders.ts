@@ -5,6 +5,7 @@ import {
   OrderErpDocumentKindSchema,
   OrderShippingSchema,
 } from "@app/merchandise-storefront-contracts/merchandise-model";
+import { OWNER_WORK_LIMIT } from "@ontos/storefront-runtime";
 import type { OperationOptions } from "@ontos/storefront-runtime";
 import { Array as EffectArray, Schema } from "effect";
 import "server-only";
@@ -262,8 +263,7 @@ export const readCustomerInvoices = async (
   // A new order can shift the offsets between reads. Keep one snapshot per order.
   const byOrder = new Map<string, ReturnType<typeof invoicesOf>>();
   let customer: string | undefined;
-  const collect = async (offset: number): Promise<void> => {
-    const { orders, total } = await readOrders(undefined, offset);
+  const keep = (orders: readonly CustomerOrder[]) => {
     for (const order of orders) {
       customer ??= order.customerAccountId;
       if (order.customerAccountId !== customer) {
@@ -271,12 +271,32 @@ export const readCustomerInvoices = async (
       }
       byOrder.set(order.id, invoicesOf(order));
     }
-    const next = offset + orders.length;
-    if (next < total && orders.length > 0) {
-      await collect(next);
+  };
+  const first = await readOrders(undefined, 0);
+  keep(first.orders);
+  // The first page tells how many orders there are and how many a page holds: the later pages do not wait for each other.
+  const step = first.orders.length;
+  const collect = async (from: number, total: number): Promise<void> => {
+    const offsets = Array.from(
+      { length: OWNER_WORK_LIMIT },
+      (_, page) => from + page * step,
+    ).filter((offset) => offset < total);
+    if (offsets.length === 0) {
+      return;
+    }
+    const pages = await Promise.all(
+      offsets.map(async (offset) => await readOrders(undefined, offset)),
+    );
+    for (const { orders } of pages) {
+      keep(orders);
+    }
+    if (pages.every(({ orders }) => orders.length > 0)) {
+      await collect(from + offsets.length * step, Math.max(...pages.map((page) => page.total)));
     }
   };
-  await collect(0);
+  if (step > 0) {
+    await collect(step, first.total);
+  }
   const invoices = [...byOrder.values()].flat();
   const issued = ({ document }: (typeof invoices)[number]) =>
     document.issuedAt === undefined ? Number.NEGATIVE_INFINITY : Date.parse(document.issuedAt);
