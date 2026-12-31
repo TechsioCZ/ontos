@@ -305,12 +305,8 @@ export const ownerCredential = (
           }),
       ),
     );
-    const now = yield* DateTime.now;
-    if (
-      authority.compositionRevision !== compositionRevision ||
-      authority.expiresAt * 1000 <= DateTime.toEpochMillis(now)
-    ) {
-      return yield* unavailable('The owner assertion is not current');
+    if (authority.compositionRevision !== compositionRevision) {
+      return yield* unavailable('The owner assertion belongs to another composition');
     }
     return [
       authority.authorization,

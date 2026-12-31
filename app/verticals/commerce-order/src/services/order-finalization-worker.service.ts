@@ -2,7 +2,7 @@
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
 import { isVerifiedOutboxWorkerHandlerContext, trustedNow } from '@app/core-runtime';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
-import { Clock, Config, Context, DateTime, Effect, Layer, Option, Schema, Predicate } from 'effect';
+import { Config, Context, DateTime, Effect, Layer, Option, Schema, Predicate } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import type { OutboxPayload } from '../../shared/outbox/commerce-order-finalization-work.ts';
 import { OrderCommitmentRejected } from '../../shared/domain/order-commitment.ts';
@@ -138,11 +138,8 @@ export const OrderFinalizationWorkerLive = Layer.effect(
         },
         crypto,
       ).pipe(Effect.mapError(unavailable));
-      if (
-        issued.compositionRevision !== context.compositionRevision ||
-        issued.expiresAt * 1000 <= (yield* Clock.currentTimeMillis)
-      ) {
-        return yield* unavailable('Worker assertion is expired or belongs to another composition');
+      if (issued.compositionRevision !== context.compositionRevision) {
+        return yield* unavailable('Worker assertion belongs to another composition');
       }
       return {
         authorization: issued.authorization,

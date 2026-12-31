@@ -2,7 +2,7 @@ import { defineScopedRoutine, ReadHandlerUnavailable, ReadRuntime } from '@app/c
 import type { CatalogPageCustomer, CatalogPagePricesPage } from '@app/pricing-contracts/catalog-page-prices';
 import { executeCatalogPagePricesWithAuthorization } from '@app/pricing-contracts/catalog-page-prices/client';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
-import { DateTime, Effect, Schema } from 'effect';
+import { Effect, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import { PortalCounterpartySubjectsResponseSchema } from '../../../shared/apis/portal-counterparty-subjects.ts';
@@ -155,9 +155,6 @@ export const readCustomerOwnCatalogPagePrices = Effect.fn('CustomerOwnCatalogPag
           },
           crypto,
         ).pipe(Effect.mapError(unavailable));
-        if (issued.expiresAt * 1000 <= DateTime.toEpochMillis(yield* DateTime.now)) {
-          return yield* unavailable();
-        }
         return yield* executeCatalogPagePricesWithAuthorization(
           {
             ...page,

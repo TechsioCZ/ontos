@@ -28,7 +28,7 @@ import { executeCommitmentConfirmationVerificationWithAuthorization } from '@app
 import { executeQuotationVerificationWithAuthorization } from '@app/pricing-contracts/quotation-verification/client';
 import { CoreSearchResourceRefSchema } from '@app/core-runtime/search-contract';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
-import { Clock, Config, Context, DateTime, Effect, Layer, Option, Schema, Predicate } from 'effect';
+import { Config, Context, DateTime, Effect, Layer, Option, Schema, Predicate } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { OrderCommitmentRejected } from '../../shared/domain/order-commitment.ts';
 
@@ -225,11 +225,8 @@ export const OrderFinalizationPricingCartLive = Layer.effect(
         },
         crypto,
       ).pipe(Effect.mapError(unavailable));
-      if (
-        issued.compositionRevision !== active.composition.revision ||
-        issued.expiresAt * 1000 <= (yield* Clock.currentTimeMillis)
-      ) {
-        return yield* unavailable('The owner credential is expired or bound to a different active composition');
+      if (issued.compositionRevision !== active.composition.revision) {
+        return yield* unavailable('The owner credential is bound to a different active composition');
       }
       return {
         authorization: issued.authorization,

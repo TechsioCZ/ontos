@@ -22,7 +22,7 @@ import {
   CommittedOrderApprovalEvidenceResponseSchema,
 } from '@app/commerce-order-contracts/committed-order-approval-evidence';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
-import { Clock, Config, DateTime, Effect, Schema } from 'effect';
+import { Config, DateTime, Effect, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import type { ConsumeOrderPurchaseApprovalPayload } from '../../shared/actions/consume-order-purchase-approval.ts';
 import { ConsumeOrderPurchaseApprovalPayloadSchema } from '../../shared/actions/consume-order-purchase-approval.ts';
@@ -266,11 +266,8 @@ export const prepareOrderApprovalConsumptionService = Effect.fn('OrderApprovalCo
       },
       crypto,
     ).pipe(Effect.mapError(unavailable));
-    if (
-      assertion.compositionRevision !== active.composition.revision ||
-      assertion.expiresAt * 1000 <= (yield* Clock.currentTimeMillis)
-    ) {
-      return yield* unavailable('The gateway assertion is stale or does not match the active composition');
+    if (assertion.compositionRevision !== active.composition.revision) {
+      return yield* unavailable('The gateway assertion does not match the active composition');
     }
     const query = yield* Schema.decodeUnknownEffect(Schema.toType(CommittedOrderApprovalEvidenceRequestSchema))({
       finalBinding: payload.finalBinding,

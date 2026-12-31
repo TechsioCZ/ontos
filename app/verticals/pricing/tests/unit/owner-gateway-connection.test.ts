@@ -5,7 +5,7 @@ import {
   trustVerifiedGatewayPrincipalContext,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { GatewayDelegationSourceError } from '@app/shared-contracts/gateway-context-server';
-import { ConfigProvider, DateTime, Effect, Layer, Redacted, Schema } from 'effect';
+import { ConfigProvider, Effect, Layer, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -13,7 +13,6 @@ import { holdTestModuleCredentials } from '../../../../packages/core-runtime/tes
 import {
   acquireOwnerGatewayConnection,
   ownerConnectionForComposition,
-  ownerCredentialIsLive,
 } from '../../src/integrations/owner-gateway-connection.ts';
 
 const revision = 'a'.repeat(64);
@@ -53,14 +52,6 @@ it.effect('returns the owner connection when the credential belongs to the activ
     expect(Redacted.value(connection.credential)).toBe('Bearer owner-token');
   }),
 );
-
-it('treats an owner credential as live only before the Shell expiry instant', () => {
-  const now = DateTime.makeUnsafe('2026-10-24T12:00:00.000Z');
-  const expiry = Math.floor(DateTime.toEpochMillis(now) / 1000);
-  expect(ownerCredentialIsLive(expiry + 1, now)).toBe(true);
-  expect(ownerCredentialIsLive(expiry, now)).toBe(false);
-  expect(ownerCredentialIsLive(expiry - 1, now)).toBe(false);
-});
 
 it.effect('refuses a credential issued under a different composition revision', () =>
   Effect.gen(function* deniesOtherComposition() {

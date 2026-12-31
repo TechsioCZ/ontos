@@ -27,7 +27,7 @@ import {
 } from '@app/commerce-customer-context/api/consume-order-purchase-approval-action';
 import { executeConsumeOrderPurchaseApprovalWithAuthorization } from '@app/commerce-customer-context/api/consume-order-purchase-approval-action/client';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
-import { Clock, Config, Context, DateTime, Effect, Layer, Option, Schema } from 'effect';
+import { Config, Context, DateTime, Effect, Layer, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { OrderCommitmentRejected } from '../../shared/domain/order-commitment.ts';
 import type { OrderCommitmentState, PrepareOrderCommitmentInput } from '../../shared/domain/order-commitment.ts';
@@ -296,11 +296,8 @@ export const ApprovalOwnerGatewayLive = Layer.effect(
         },
         crypto,
       ).pipe(Effect.mapError(unavailable));
-      if (
-        assertion.compositionRevision !== active.composition.revision ||
-        assertion.expiresAt * 1000 <= (yield* Clock.currentTimeMillis)
-      ) {
-        return yield* unavailable('Shell returned an expired or mismatched gateway credential');
+      if (assertion.compositionRevision !== active.composition.revision) {
+        return yield* unavailable('Shell returned a mismatched gateway credential');
       }
       return {
         authorization: assertion.authorization,

@@ -12,7 +12,7 @@ import {
 } from '@app/core-runtime/auth/system-principal-context-provenance';
 import type { executeSelectionEvidenceWithAuthorization } from '@app/catalog/api/client';
 import type { CurrentMarketCatalogRequest } from '@app/commerce-market-catalog/api/client';
-import { DateTime, Effect, Redacted, Schema } from 'effect';
+import { Effect, Redacted, Schema } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 
 /**
@@ -65,10 +65,6 @@ export interface OwnerGatewayConnection {
   readonly baseUrl: URL;
   readonly credential: Redacted.Redacted;
 }
-
-/** A credential the Shell already expired is refused here rather than handed to the owner call. */
-export const ownerCredentialIsLive = (expiresAt: number, now: DateTime.Utc): boolean =>
-  expiresAt * 1000 > DateTime.toEpochMillis(now);
 
 export type OwnerGatewayConnectionAcquire = (
   input: OwnerGatewayConnectionInput,
@@ -164,19 +160,13 @@ export const acquireOwnerGatewayConnection = (
     ),
     Effect.mapError((cause) => new OwnerGatewayConnectionError({ cause, reason: 'Owner gateway is unavailable' })),
     Effect.flatMap((issued) =>
-      DateTime.now.pipe(
-        Effect.flatMap((now) =>
-          ownerCredentialIsLive(issued.expiresAt, now)
-            ? ownerConnectionForComposition(
-                {
-                  apiBaseUrl: issued.apiBaseUrl,
-                  compositionRevision: issued.compositionRevision,
-                  credential: Redacted.make(issued.authorization),
-                },
-                input.compositionRevision,
-              )
-            : Effect.fail(new OwnerGatewayConnectionError({ reason: 'Owner credential expired before use' })),
-        ),
+      ownerConnectionForComposition(
+        {
+          apiBaseUrl: issued.apiBaseUrl,
+          compositionRevision: issued.compositionRevision,
+          credential: Redacted.make(issued.authorization),
+        },
+        input.compositionRevision,
       ),
     ),
   );

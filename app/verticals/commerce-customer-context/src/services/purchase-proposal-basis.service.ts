@@ -296,10 +296,7 @@ const purchaseProposalBasisRemote = (scope: OperationalScope, compositionRevisio
           },
           crypto,
         ).pipe(Effect.mapError(unavailable));
-        if (
-          issued.compositionRevision !== compositionRevision ||
-          issued.expiresAt * 1000 <= DateTime.toEpochMillis(yield* DateTime.now)
-        ) {
+        if (issued.compositionRevision !== compositionRevision) {
           return yield* unavailable();
         }
         return {

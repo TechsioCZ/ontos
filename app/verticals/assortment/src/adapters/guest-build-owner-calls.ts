@@ -42,7 +42,8 @@ import type {
   OperationalScope,
 } from '@app/core-runtime';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
-import { DateTime, Effect, Match, Option, Result, Schema } from 'effect';
+import { Effect, Match, Option, Result, Schema } from 'effect';
+import type { DateTime } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import type { CoverageSlice } from '../services/coverage-audience.ts';
@@ -345,14 +346,9 @@ const issuer = (scope: OperationalScope, acquire: (typeof ownerPorts)['acquire']
       },
       crypto,
     ).pipe(Effect.mapError((cause) => unavailable('Could not acquire the delegated owner assertion', cause)));
-    const now = yield* DateTime.now;
     const expected = readVerifiedGatewayCompositionRevision(scope);
-    if (
-      expected === undefined ||
-      authority.compositionRevision !== expected ||
-      authority.expiresAt * 1000 <= DateTime.toEpochMillis(now)
-    ) {
-      return yield* unavailable('The delegated owner assertion is not current');
+    if (expected === undefined || authority.compositionRevision !== expected) {
+      return yield* unavailable('The delegated owner assertion belongs to another composition');
     }
     return [
       authority.authorization,

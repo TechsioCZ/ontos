@@ -22,7 +22,7 @@ import type {
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
-import { Clock, Config, DateTime, Effect, Layer, Option, Schema } from 'effect';
+import { Config, DateTime, Effect, Layer, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { Hex } from 'effect/encoding';
 
@@ -274,11 +274,8 @@ const delegatedOwnerContext = Effect.fn('ApplicationCompositionMarketReferenceOw
       },
       crypto,
     ).pipe(Effect.mapError((cause) => unavailable(`The ${audience} gateway context is unavailable`, cause)));
-    if (
-      delegation.compositionRevision !== compositionRevision ||
-      delegation.expiresAt * 1000 <= (yield* Clock.currentTimeMillis)
-    ) {
-      return yield* unavailable('Shell returned an expired or mismatched gateway credential');
+    if (delegation.compositionRevision !== compositionRevision) {
+      return yield* unavailable('Shell returned a mismatched gateway credential');
     }
     return { baseUrl: configuredBaseUrl.value, delegation };
   },

@@ -9,7 +9,7 @@ import { executeVerifyOrderCommitmentBindingWithAuthorization } from '@app/comme
 import { executeCommittedOrderApprovalEvidenceWithAuthorization } from '@app/commerce-order-contracts/committed-order-approval-evidence/client';
 import { VerifyOrderBindingInputSchema } from '@app/commerce-order-contracts/verify-order-commitment-binding';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
-import { Clock, Config, DateTime, Effect, Layer, Option, Schema } from 'effect';
+import { Config, DateTime, Effect, Layer, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { PurchaseApprovalFinalBindingAuthority } from '../../shared/domain/purchase-approval-currentness-port.ts';
 import type { PurchaseApprovalFinalBindingAuthorityService } from '../../shared/domain/purchase-approval-currentness-port.ts';
@@ -167,11 +167,8 @@ export const PurchaseApprovalFinalBindingAuthorityLive = Layer.effect(
         },
         crypto,
       ).pipe(Effect.mapError(unavailable));
-      if (
-        assertion.compositionRevision !== active.composition.revision ||
-        assertion.expiresAt * 1000 <= (yield* Clock.currentTimeMillis)
-      ) {
-        return yield* unavailable('Shell returned an expired or mismatched gateway credential');
+      if (assertion.compositionRevision !== active.composition.revision) {
+        return yield* unavailable('Shell returned a mismatched gateway credential');
       }
       if (request.mode === 'CONSUMPTION') {
         const committed = yield* executeCommittedOrderApprovalEvidenceWithAuthorization(

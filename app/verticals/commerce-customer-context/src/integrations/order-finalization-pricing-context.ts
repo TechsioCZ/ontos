@@ -80,12 +80,8 @@ const readOrderStorefrontCurrent = Effect.fn('OrderFinalizationPricingContext.re
         },
         crypto,
       ).pipe(Effect.mapError(unavailable));
-      const now = yield* DateTime.now;
-      if (
-        issued.compositionRevision !== compositionRevision ||
-        issued.expiresAt * 1000 <= DateTime.toEpochMillis(now)
-      ) {
-        return yield* unavailable('The owner credential is not current');
+      if (issued.compositionRevision !== compositionRevision) {
+        return yield* unavailable('The owner credential belongs to another composition');
       }
       return { baseUrl: new URL(issued.apiBaseUrl), credential: issued.authorization };
     });

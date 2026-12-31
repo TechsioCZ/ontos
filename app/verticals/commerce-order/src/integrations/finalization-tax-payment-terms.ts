@@ -14,7 +14,7 @@ import { PaymentTermDefinitionSnapshotSchema } from '@app/payment-term-catalog-c
 import { executeCurrentPaymentTermsWithAuthorization } from '@app/payment-term-catalog-contracts/current-payment-terms/client';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
 import { executeFinalizeOrderTaxWithAuthorization, executeFinalOrderTaxWithAuthorization } from '@app/tax/api/client';
-import { Clock, Config, Context, DateTime, Effect, Layer, Option, Schema, Predicate } from 'effect';
+import { Config, Context, DateTime, Effect, Layer, Option, Schema, Predicate } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { OrderCommitmentRejected } from '../../shared/domain/order-commitment.ts';
 import { delegationSubject } from '../services/order-module-call.ts';
@@ -133,11 +133,8 @@ export const FinalizationTaxPaymentTermsLive = Layer.effect(
         },
         crypto,
       ).pipe(Effect.mapError(unavailable));
-      if (
-        issued.compositionRevision !== active.composition.revision ||
-        issued.expiresAt * 1000 <= (yield* Clock.currentTimeMillis)
-      ) {
-        return yield* unavailable('The owner gateway credential is expired or bound to a different composition');
+      if (issued.compositionRevision !== active.composition.revision) {
+        return yield* unavailable('The owner gateway credential is bound to a different composition');
       }
       return {
         authorization: issued.authorization,

@@ -42,7 +42,7 @@ import type {
   ActionServicePreparationContext,
   ReadFinishContext,
 } from '@app/core-runtime';
-import { Clock, Config, DateTime, Effect, Option, Schema } from 'effect';
+import { Config, DateTime, Effect, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { PrincipalIdSchema } from '@app/core-runtime/auth/external-identity-contracts';
 import {
@@ -403,8 +403,8 @@ const orderApprovalFinalizationRemote = Effect.fn('OrderApprovalFinalization.rem
       },
       crypto,
     ).pipe(Effect.mapError(unavailable));
-    if (assertion.compositionRevision !== revision || assertion.expiresAt * 1000 <= (yield* Clock.currentTimeMillis)) {
-      return yield* unavailable('The owner gateway assertion is stale');
+    if (assertion.compositionRevision !== revision) {
+      return yield* unavailable('The owner gateway assertion does not match the active composition');
     }
     return { authorization: assertion.authorization, configured, revision };
   });
