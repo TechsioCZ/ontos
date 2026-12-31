@@ -1215,13 +1215,13 @@ No ABRA source is confirmed for \`VELKOOBCHOD\`. To send class prices separately
 
   | ABRA code | Shop unit | Quantity |
   | --- | --- | --- |
-  | \`ks\`, \`ks.\`, \`kss\`, \`St.\`, \`st\`, \`pcs\`, \`pc\` | \`ks\` | whole |
+  | \`ks\`, \`ks.\`, \`kss\`, \`St.\`, \`st\`, \`pcs\`, \`pc\` | \`ks\` | by the order multiple |
   | \`tab\`, \`tab.\` | \`tab\` (tabule) | whole |
   | \`rol\`, \`role\` | \`rol\` (role) | whole |
   | \`Pal.\` | \`Pal.\` (paleta) | whole |
   | \`m\`, \`bm\` | \`m\` | decimal |
   | \`m2\`, \`m3\`, \`cm\`, \`gr\`, \`kg\` | the same code | decimal |
-  | \`l\`, \`bal\`, \`bal.\`, \`pár\`, \`sada\`, \`set\`, \`sad\` | \`l\`, \`bal\`, \`pár\` or \`sada\` | as before |
+  | \`l\`, \`bal\`, \`bal.\`, \`pár\`, \`sada\`, \`set\`, \`sad\` | \`l\`, \`bal\`, \`pár\` or \`sada\` | by the order multiple |
 
   A code outside this list is never guessed: the product reports \`VariantUnitHint\` as an unsupported branch in
   \`GET /jobs/{id}\` and the rest of the product still imports. Left out, the shop keeps the unit it has. While ABRA sends a
