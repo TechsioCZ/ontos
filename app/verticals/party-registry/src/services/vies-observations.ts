@@ -1,3 +1,4 @@
+import { hasAbraAssertion } from '../../shared/domain/abra-register-enrichment.ts';
 import { OrganizationBusinessSourceIdentifierSchema } from '../../shared/apis/organization-record-facts.ts';
 import type { PartyCandidate } from '../../shared/domain/identity-contracts.ts';
 import { DateTime, Effect, Option, Schema } from 'effect';
@@ -13,6 +14,10 @@ export const candidateViesIdentifiers = (
     candidate.subjectEvidence?.some(({ kind }) => kind === 'CLIENT_SOURCE_ASSERTION') !== true
   ) {
     return candidate.officialIdentifiers;
+  }
+  // The AKROS ABRA customer feed must not spend a provider timeout per imported company.
+  if (hasAbraAssertion(candidate)) {
+    return [];
   }
   return candidate.partyType === 'ORGANIZATION'
     ? candidate.officialIdentifiers.filter(Schema.is(OrganizationBusinessSourceIdentifierSchema))

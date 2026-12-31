@@ -19,6 +19,7 @@ const canonicalLocations = SchemaGetter.transform((locations: readonly SourcePro
  * and the instant the provisioned correlations hold from are taken from that backend configuration.
  */
 export const DefineSourceProvisioningPolicyPayloadSchema = Schema.Struct({
+  additionalUnits: SourceProvisioningPolicySchema.fields.additionalUnits,
   customerConfigurationId: CustomerConfigurationIdSchema,
   externalScope: boundedText,
   locations: SourceProvisioningLocationsSchema.pipe(

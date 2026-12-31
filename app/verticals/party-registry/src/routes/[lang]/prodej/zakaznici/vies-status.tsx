@@ -1,8 +1,8 @@
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
-import { Effect, Fiber, Option, Schema } from 'effect';
+import { Effect, Fiber, Option } from 'effect';
 import { useEffect, useState } from 'react';
-import { ViesDicSchema } from '../../../../../shared/domain/vies.ts';
+import { companyDic } from '../../../../../shared/domain/abra-register-enrichment.ts';
 import type { ViesEvidence, ViesObservation } from '../../../../../shared/domain/vies.ts';
 import { isValidCzechIco } from '../../../../../shared/domain/identifier-contracts.ts';
 import { browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
@@ -48,7 +48,7 @@ export const ViesStatus = ({ aresName, compareIco, saved, value }: ViesStatusPro
     readonly evidence: ViesEvidence | undefined;
     readonly ico: string | undefined;
   }>();
-  const validFormat = Schema.is(ViesDicSchema)(dic);
+  const validFormat = companyDic(dic);
   useEffect(() => {
     const fiber =
       validFormat && saved === undefined

@@ -526,6 +526,7 @@ Send any number of groups. The answer is \`200\` with one result per group, in t
 \`kind: "ORGANIZATION"\` requires \`businessName\`; \`kind: "PERSON"\` requires \`firstName\` and \`lastName\`.
 Send every ABRA firm. Each \`customerId\` is its own customer: the same name, IČO or DIČ as another firm is not a reason
 for refusal and never joins two customers. OntOS staff see such firms as possible duplicates.
+OntOS fills a company’s missing registered address and DIČ from public registers without overwriting ABRA values; Symmy need not send anything extra.
 An IČO that is not valid (for example \`"0"\` or \`"-"\`) is not stored: the customer is imported and the job reports
 \`IdentifierHint\` as an unsupported part. Leave such a value out if you can.
 For each \`ORGANIZATION\`, copy ABRA \`vatpayor\` to \`customers[].vatPayer\` as JSON \`true\` or \`false\`. For AKROS, ABRA is
@@ -952,8 +953,11 @@ This is a read-only export, not invoice creation or an ABRA push.`,
 - \`quantity.amount\`: nonnegative decimal text (\`"0"\`, \`"2500"\`, \`"12.5"\`). Do not subtract reservations or open
   shop orders. Use physical quantity, not \`availablequantity\`. Send zero only for a confirmed zero total.
   If a branch read fails, retry the read instead of sending a partial balance.
-- \`quantity.unitRef\`: pieces (\`ks\`), as in the example. Stock of cards in another main unit (\`m\`, \`tab\`, \`m2\`,
-  \`kg\` and so on) cannot be sent yet. Leave those rows out and never label them as pieces.
+- Send either \`quantity.unitRef\` for pieces (\`ks\`), as below, or \`quantity.unitCode\` for the ABRA main unit, never both.
+  For 12.5 m send \`"quantity": { "amount": "12.5", "unitCode": "m" }\`.
+  Send the product with \`unitCode\` first. Wait for its job, then send the absolute balance in the same unit, including zeros.
+  For \`ITEM_UNIT_MISMATCH\`, check the card's main unit and resend in that unit. For \`STOCK_UNIT_CHANGE_BLOCKED\`,
+  ask OntOS staff to resolve the existing stock commitments before retrying the unit change.
 - \`revision\`: digits only, increasing with every new figure for the same \`itemKey\` and \`locationKey\` (for example
   the epoch milliseconds of the ABRA read). A lower revision answers \`stale\`; the same revision with another quantity,
   or a revision that is not digits only, cannot be ordered and is not applied.
@@ -973,9 +977,7 @@ The answer is \`200\` with one result per row, in the order sent. Send any numbe
 The source policy provisions stock for new ERP item keys. A row whose product OntOS does not have yet answers
 \`unresolved\` with \`ITEM_NOT_PROVISIONED\`; the other rows are applied. Send the product, wait for its job, then
 repeat the same request with the same \`idempotency-key\`: only the missing rows are applied. \`503\` means the whole
-request must be repeated; an unknown warehouse returns \`422\`. A row in a unit other than pieces is refused alone and
-the other rows are applied. These are source and dependency checks, not a
-per-SKU allowlist.`,
+request must be repeated; an unknown warehouse returns \`422\`.`,
     requestExamples: {
       stock: {
         summary: 'Physical balances for the quantity tiers and order multiple examples',

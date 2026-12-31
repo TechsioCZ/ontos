@@ -1,4 +1,5 @@
 import { InventorySourceAssertionProposalSchema } from '@app/inventory/source-assertion';
+import { SymmyStockRowSchema as InternalStockRow } from '@app/symmy-integration/symmy-internal-contracts';
 import { Schema } from 'effect';
 
 const boundedText = Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(1), Schema.isMaxLength(300));
@@ -14,7 +15,7 @@ const SymmyStockRowSchema = Schema.Struct({
   businessObservedAt: Schema.DateTimeUtcFromString,
   itemKey: StockItemKeySchema,
   locationKey: StockLocationKeySchema,
-  quantity: InventorySourceAssertionProposalSchema.fields.quantity,
+  quantity: InternalStockRow.fields.quantity,
   revision: boundedText,
   sourceReference: InventorySourceAssertionProposalSchema.fields.sourceReference,
 });

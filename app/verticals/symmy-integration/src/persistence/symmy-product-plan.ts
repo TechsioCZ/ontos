@@ -14,6 +14,7 @@ import type {
   SymmyProductRow,
   SymmyProductRows,
 } from '../../shared/domain/symmy-product-batch.ts';
+import { symmyStockUnit } from '../../shared/domain/symmy-stock-batch.ts';
 import { symmyShopUnitOf } from '../../shared/domain/symmy-variant-unit.ts';
 import { uuidFromDigest } from './derived-identity.ts';
 import { enrolledItem, instant, priceContextOf, priceOperation } from './symmy-price-list-plan.ts';
@@ -711,6 +712,32 @@ const productTextEffects = (
   }));
 
 /** One product: its item, the items of its variants and prices, and the unsupported groups it names. */
+const productReadiness = (row: SymmyProductRow, enrollment: Enrollment) => {
+  const { catalogReadiness, inventorySource } = enrollment;
+  if (inventorySource === undefined || catalogReadiness === undefined) {
+    return row.lifecycle === 'ACTIVE' ? catalogReadiness : undefined;
+  }
+  const unit = symmyStockUnit(inventorySource, { unitCode: row.variants[0]?.unitCode ?? 'ks' });
+  return row.lifecycle !== 'ACTIVE' || unit === undefined
+    ? undefined
+    : { ...catalogReadiness, divisible: unit.divisible, unitRef: unit.unitRef };
+};
+
+const stockIdentity = (
+  row: SymmyProductRow,
+  variant: PlannedVariant,
+  initial: boolean,
+  source: NonNullable<Enrollment['inventorySource']>,
+) => {
+  const unit = symmyStockUnit(source, { unitCode: variant.row.unitCode ?? 'ks' });
+  return unit === undefined
+    ? Option.none()
+    : Option.map(inventoryItemKey(row, variant, initial), (itemKey) => ({
+        itemKey,
+        ...present('unitRef', unit.unitRef.resourceId === source.unitRef.resourceId ? undefined : unit.unitRef),
+      }));
+};
+
 const buildProduct = Effect.fn('SymmyProductPlan.product')(function* buildProduct<Failure>(
   facts: ProductFacts<Failure>,
 ) {
@@ -740,7 +767,7 @@ const buildProduct = Effect.fn('SymmyProductPlan.product')(function* buildProduc
   // A field no intent writes (attributes, a Product Type) is reported as unsupported and never holds the product,
   // its readiness or its prices back.
   const updates = lifecycleUpdatesProduct(row.lifecycle);
-  const ready = row.lifecycle === 'ACTIVE' ? enrollment.catalogReadiness : undefined;
+  const ready = productReadiness(row, enrollment);
   const lifecycleDependency = Option.getOrUndefined(productLifecycleDependency(ready, updates, productItemKey));
   const variantItems = variants.map((variant, position) =>
     buildVariantItem({
@@ -872,8 +899,8 @@ const buildProduct = Effect.fn('SymmyProductPlan.product')(function* buildProduc
   let stockKeyMissing = false;
   if (enrollment.inventorySource !== undefined) {
     for (const [position, variant] of variants.entries()) {
-      const itemKey = inventoryItemKey(row, variant, position === 0);
-      if (Option.isNone(itemKey)) {
+      const identity = stockIdentity(row, variant, position === 0, enrollment.inventorySource);
+      if (Option.isNone(identity)) {
         stockKeyMissing = true;
         continue;
       }
@@ -883,7 +910,11 @@ const buildProduct = Effect.fn('SymmyProductPlan.product')(function* buildProduc
         intent: {
           _tag: 'CatalogProductDependentEffect',
           parent,
-          request: { _tag: 'ProvisionSourceStockItem', itemKey: itemKey.value, source: enrollment.inventorySource },
+          request: {
+            _tag: 'ProvisionSourceStockItem',
+            ...identity.value,
+            source: enrollment.inventorySource,
+          },
           ...present('variantParent', variantItems[position]?.created[0]),
         },
         operation: provisionStockItemOperation,

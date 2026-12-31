@@ -40,7 +40,12 @@ export const partyRegistryManifest: OntosModuleManifestInput = defineOntosModule
     supportedStates: ['inactive', 'active', 'read_only', 'suspended', 'quarantined', 'deprecated', 'archived'],
   },
   executorEnrollments: partyRegistryExecutorEnrollments,
-  internalWorkloads: ['party.registry.source-write', 'party.registry.source-read', 'party.registry.customer-export'],
+  internalWorkloads: [
+    'party.registry.source-write',
+    'party.registry.source-read',
+    'party.registry.customer-export',
+    'party.registry.register-enrichment',
+  ],
   originatorActions: partyRegistryOriginatorActions,
   publicSurface: {
     ...partyRegistryRuntimeManifest.publicSurface,

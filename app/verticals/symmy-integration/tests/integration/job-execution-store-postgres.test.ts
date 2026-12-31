@@ -1,3 +1,15 @@
+import { OutboxWorkerTenantScope, OutboxWorkerTenantScopeError } from '@app/core-runtime/outbox/worker';
+import { trustResolvedSystemPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
+import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
+import { FetchHttpClient } from 'effect/http';
+import { SymmyJobNotification } from '../../src/services/symmy-job-notification.service.ts';
+import { SymmyJobNotificationStore } from '../../src/services/symmy-job-notification-store.ts';
+import {
+  makeSymmyJobWorker,
+  SymmyEffectAdapters,
+  SymmyWorkerIdentity,
+  SymmyJobExecutionPersistence,
+} from '../../src/services/symmy-job-worker.service.ts';
 import {
   TrustedPrincipalContextSchema,
   ScopedRoutineInvocationError,
@@ -1992,16 +2004,134 @@ it.layer(NodeServices.layer)((suite) => {
   );
 });
 
-it.layer(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer), { excludeTestServices: true })((suite) => {
-  suite.effect(
-    'pins a product-dependent Inventory provisioning command once and resumes its exact target after interruption',
-    () =>
+const provisionAuthority = {
+  completionPublisher: { publish: () => Effect.die('Unexpected publication') },
+  readOriginalActionInvocation: () => Effect.succeedNone,
+  readWorkloadPrincipalEligibility: () => Effect.succeed(true),
+};
+const provisionTenantScope = (
+  runtime: DatabaseClient,
+  scope: OperationalScope,
+): OutboxWorkerTenantScope['Service'] => ({
+  run: (_context, observe) =>
+    runtime
+      .transaction((transaction) =>
+        Effect.gen(function* scopedWorker() {
+          const routineInvoker = yield* installOperationalScope(
+            transaction,
+            scope,
+            FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
+          );
+          yield* observe({
+            ...provisionAuthority,
+            routineInvoker,
+            tenantId: scope.tenantId,
+          });
+        }),
+      )
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new OutboxWorkerTenantScopeError({
+              cause,
+              code: 'outbox_worker_tenant_scope_unavailable',
+              reason: 'Fixture transaction failed',
+              retryable: true,
+            }),
+        ),
+      ),
+});
+
+// Use the worker's real claim, deferred resolution and settlement transactions. Only the owner reply is synthetic.
+const deliverProvision = (
+  runtime: DatabaseClient,
+  scope: OperationalScope,
+  jobId: string,
+  resolved: SymmyPinnedEffect,
+) =>
+  Effect.gen(function* deliverProvisionEffect() {
+    const { tenantId } = scope;
+    const worker = yield* makeSymmyJobWorker;
+    const context = attestOutboxWorkerHandlerContext({
+      actorPrincipalId: scope.principalId,
+      attemptNumber: 1,
+      claimId: 'owner:claim',
+      compositionRevision: 'c'.repeat(64),
+      consumerModuleKey: 'integration.symmy',
+      deliveryId: crypto.randomUUID(),
+      domainEventId: crypto.randomUUID(),
+      legalEntityScope: 'forbidden',
+      messageId: crypto.randomUUID(),
+      originatorInvocationId: crypto.randomUUID(),
+      producerModuleKey: 'integration.symmy',
+      tenantId,
+      tenantSequenceNo: 1n,
+      topic: 'integration.symmy.job-admitted.v1',
+      workerKey: 'integration.symmy.execute-symmy-job',
+    });
+    return yield* worker.execute({ jobId }, context).pipe(
+      Effect.provideService(SymmyEffectAdapters, {
+        adapters: [
+          {
+            execute: ({ recordResolvedEffect }) =>
+              recordResolvedEffect(resolved).pipe(
+                Effect.as({
+                  effectId: resolved.ref.effectId,
+                  owner: resolved.ref.operation.moduleId,
+                  status: 'accepted_change' as const,
+                }),
+              ),
+            operation: resolved.ref.operation,
+            recover: () => Effect.die('Unexpected recovery'),
+          },
+        ],
+      }),
+      Effect.provideService(SymmyWorkerIdentity, {
+        resolve: () =>
+          Effect.succeed(
+            trustResolvedSystemPrincipalContext({
+              authContextRef: 'job:fixture:run:1',
+              authMethod: 'system',
+              principalId: crypto.randomUUID(),
+              tenantId,
+            }),
+          ),
+      }),
+      Effect.provideService(SymmyJobExecutionPersistence, {
+        refreshStaffFor: () => Effect.void,
+        storeFor: symmyJobExecutionStore,
+      }),
+      Effect.provideService(OutboxWorkerTenantScope, provisionTenantScope(runtime, scope)),
+      Effect.provideService(SymmyJobNotification, { deliver: () => Effect.die('Unexpected delivery') }),
+      Effect.provideService(SymmyJobNotificationStore, {
+        claim: () => Effect.die('Unexpected callback'),
+        settle: () => Effect.die('Unexpected callback'),
+      }),
+      Effect.provideService(FetchHttpClient.RequestInit, { cache: 'no-store', redirect: 'manual' }),
+    );
+  });
+
+const provisionServices = Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, FetchHttpClient.layer);
+it.layer(provisionServices, { excludeTestServices: true })((suite) => {
+  for (const scenario of ['legacy', 'pieces', 'metre', 'unenrolled', 'resume']) {
+    suite.effect(`pins only admitted Inventory units and resumes the exact target: ${scenario}`, () =>
       Effect.gen(function* provisionResolution() {
-        const { admin, admit, lifecyclePolicy, routeId, scope, scoped, tenantId } =
+        const { admin, admit, lifecyclePolicy, routeId, runtime, scope, scoped, tenantId } =
           yield* makeResolutionFixture('provisioning-resolution');
         const inventoryRef = inventoryRefFor(tenantId);
         const policyRef = inventoryRef('source-provisioning-policy');
+        const metre = {
+          moduleId: 'commerce.catalog',
+          resourceId: crypto.randomUUID(),
+          resourceType: 'commerce.catalog.product-unit',
+          tenantId,
+        };
+        const selected = scenario === 'unenrolled' ? { ...metre, resourceId: crypto.randomUUID() } : metre;
+        const explicit = scenario === 'metre' || scenario === 'unenrolled' ? { unitRef: selected } : {};
+        const enrollment =
+          scenario === 'legacy' ? {} : { additionalUnits: [{ code: 'm', divisible: true, unitRef: metre }] };
         const source = {
+          ...enrollment,
           customerConfigurationId: 'provisioning-fixture',
           externalScope: 'source-scope',
           issuer: { backendId: 'fixture-backend', backendKind: 'external_business_system' },
@@ -2031,6 +2161,8 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer), { excludeTestServ
           tenantId,
         };
         const fixturePlan = yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
+          inventoryBackendId: source.issuer.backendId,
+          inventorySource: source,
           items: [
             {
               effects: [
@@ -2048,7 +2180,12 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer), { excludeTestServ
                   intent: {
                     _tag: 'CatalogProductDependentEffect',
                     parent: { effectKey: 'product-create', itemKey: 'product-0' },
-                    request: { _tag: 'ProvisionSourceStockItem', itemKey: 'unseen-SKU', source },
+                    request: {
+                      _tag: 'ProvisionSourceStockItem',
+                      itemKey: 'unseen-SKU',
+                      source,
+                      ...explicit,
+                    },
                   },
                   operation: {
                     entrypointKey: 'commerce.inventory.provision-source-stock-item',
@@ -2058,7 +2195,12 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer), { excludeTestServ
                 },
               ],
               itemKey: 'product-0',
-              source: { entityKind: 'PRODUCT', issuerId: 'fixture', sourceNamespace: 'fixture', sourceRecordId: 'sku' },
+              source: {
+                entityKind: 'PRODUCT',
+                issuerId: 'fixture',
+                sourceNamespace: 'fixture',
+                sourceRecordId: 'sku',
+              },
             },
           ],
         });
@@ -2083,6 +2225,20 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer), { excludeTestServ
         const parentClaim = yield* scoped((_admission, execution) =>
           execution.claim(job.jobId, parent.ref.effectId, parentToken),
         );
+        // A release between claim and settlement must not repin the running job or split its request key.
+        const units = [{ code: 'm', divisible: true, unitRef: { ...source.unitRef, resourceId: crypto.randomUUID() } }];
+        yield* admin.execute(sql`update symmy_integration.job_routes set fixture_plan=jsonb_set(fixture_plan,
+          '{inventorySource,additionalUnits}', ${JSON.stringify(units)}::jsonb) where route_id=${routeId}::uuid`);
+        const replay = yield* scoped((admission) =>
+          admission.admit({
+            fixtureId: 'provisioning-resolution',
+            idempotencyKey: 'provisioning-resolution',
+            routeKey: 'productsBatch',
+          }),
+        );
+        expect(replay).toMatchObject({ inserted: false, jobId: job.jobId });
+        const resumed = Option.getOrThrow(yield* scoped((_admission, execution) => execution.load(job.jobId)));
+        expect(resumed.plan).toEqual(job.plan);
         yield* scoped((_admission, execution) =>
           execution.settle(
             job.jobId,
@@ -2097,9 +2253,19 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer), { excludeTestServ
           ),
         );
         const token = crypto.randomUUID();
-        const claim = yield* scoped((_admission, execution) =>
-          execution.claim(job.jobId, provision.ref.effectId, token),
-        );
+        if (scenario !== 'legacy') {
+          yield* admin.transaction((transaction) =>
+            Effect.gen(function* oldWorkerClaim() {
+              yield* transaction.execute(sql`select set_config('ontos.tenant_id', ${tenantId}, true)`, 'objects');
+              const previous = yield* transaction.execute(
+                sql`select mode, version from symmy_integration.claim_symmy_job_effect(
+              ${tenantId}::uuid, ${job.jobId}::uuid, ${provision.ref.effectId}::uuid, ${token}::uuid, 1)`,
+                'objects',
+              );
+              expect(previous).toEqual([{ mode: 'waiting', version: 0 }]);
+            }),
+          );
+        }
         const native = {
           _tag: 'InventoryProvision',
           payload: yield* Schema.encodeEffect(ProvisionSourceStockItemPayloadSchema)(
@@ -2112,7 +2278,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer), { excludeTestServ
                 issuer: source.issuer,
                 locations: source.locations,
                 namespace: source.namespace,
-                unitRef: source.unitRef,
+                unitRef: explicit.unitRef ?? source.unitRef,
               },
               itemKey: 'unseen-SKU',
               policyRef,
@@ -2126,6 +2292,23 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer), { excludeTestServ
           'warehouse',
         ]);
         const resolved = pinnedWith(provision, native, policyRef);
+        if (scenario !== 'resume') {
+          const result = yield* Effect.result(deliverProvision(runtime, scope, job.jobId, resolved));
+          const after = Option.getOrThrow(yield* scoped((_admission, execution) => execution.load(job.jobId)));
+          const saved = after.effects.find(({ effect }) => effect.ref.effectId === provision.ref.effectId);
+          expect(Result.isSuccess(result)).toBe(scenario !== 'unenrolled');
+          if (scenario === 'unenrolled') {
+            expect(saved?.resolvedEffect).toEqual(Option.none());
+            expect(saved?.state).not.toBe('settled');
+          } else {
+            expect(saved?.state).toBe('settled');
+            expect(saved?.resolvedEffect).toEqual(Option.some(resolved));
+          }
+          return;
+        }
+        const claim = yield* scoped((_admission, execution) =>
+          execution.claim(job.jobId, provision.ref.effectId, token),
+        );
         const resolvedJson = yield* Schema.encodeEffect(SymmyPinnedEffectSchema)(resolved);
         const record = (effect: SymmyPinnedEffect) =>
           scoped((_admission, execution) =>
@@ -2190,7 +2373,8 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer), { excludeTestServ
           ref: { originalTarget: policyRef },
         });
       }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
-  );
+    );
+  }
 });
 
 it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
@@ -2490,6 +2674,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer), { excludeTestServ
               positionRef,
               stockItemRef: inventoryRef('stock-item'),
               stockLocationRef: locationRef,
+              unitRef,
             },
           },
         ]);

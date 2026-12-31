@@ -1638,8 +1638,10 @@ const productDependentIntent = Effect.fn('SymmyOwnerAdapters.productDependentInt
         return { evidence, intent: { _tag: 'CatalogReadinessUntyped', payload }, target: productRef };
       }),
     ),
-    Match.tag('ProvisionSourceStockItem', ({ itemKey, source }) =>
+    Match.tag('ProvisionSourceStockItem', ({ itemKey, source, unitRef = source.unitRef }) =>
       target === undefined &&
+      (sameRef(unitRef, source.unitRef) ||
+        source.additionalUnits?.some((unit) => sameRef(unitRef, unit.unitRef)) === true) &&
       input.canExecuteNewEffects &&
       source.policyRef.tenantId === productRef.tenantId &&
       input.inventoryBackendId === source.issuer.backendId
@@ -1651,7 +1653,7 @@ const productDependentIntent = Effect.fn('SymmyOwnerAdapters.productDependentInt
                 issuer: source.issuer,
                 locations: source.locations,
                 namespace: source.namespace,
-                unitRef: source.unitRef,
+                unitRef,
               }).pipe(
                 Effect.flatMap((expectedPolicy) =>
                   Schema.decodeUnknownEffect(ProvisionSourceStockItemPayloadSchema)({

@@ -17,10 +17,11 @@ import { workspaceRoot } from '../zerops/hosted-units.mts';
 import { n1StorefrontOrigin } from '../zerops/deployment-profile.mts';
 
 const INVENTORY_SCRIPT = 'scripts/demo/symmy-demo-inventory-authority.mts';
+const POLICY_SCRIPT = 'scripts/demo/symmy-demo-source-policies.mts';
 const DEAD_JOB_SCRIPT = 'scripts/demo/symmy-demo-dead-job-settlement.mts';
 const SCRIPTS = [
   [INVENTORY_SCRIPT],
-  ['scripts/demo/symmy-demo-source-policies.mts'],
+  [POLICY_SCRIPT],
   ['scripts/demo/symmy-demo-customer-authority.mts', '--mode', 'apply'],
   ['scripts/demo/symmy-demo-exchange-authority.mts'],
   [DEAD_JOB_SCRIPT],
@@ -170,7 +171,11 @@ it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
         if (command.args.length > 1) {
           Object.assign(expected, CUSTOMER_SETTINGS);
         }
-        if (command.args[0] === INVENTORY_SCRIPT || command.args[0] === DEAD_JOB_SCRIPT) {
+        if (
+          command.args[0] === INVENTORY_SCRIPT ||
+          command.args[0] === POLICY_SCRIPT ||
+          command.args[0] === DEAD_JOB_SCRIPT
+        ) {
           expected['DATABASE_URL'] = CUSTOMER_SETTINGS.DATABASE_URL;
         }
         expect(command.options.env).toEqual(expected);
@@ -265,9 +270,9 @@ it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
       const { calls, output, run } = yield* fixture();
       const problem = yield* run({ ...FIXTURES_ONLY, DATABASE_ADMIN_URL: ADMIN_URL }).pipe(Effect.flip);
       expect(problem).toBeInstanceOf(AppHostError);
-      // Only the two bootstraps that need no runtime URL start; those that do fail before a child starts.
-      expect(calls.map(({ args }) => args)).toEqual([SCRIPTS[1], SCRIPTS[3]]);
-      expect(yield* output.errorLines).toHaveLength(5);
+      // Only exchange authority can run without the runtime login.
+      expect(calls.map(({ args }) => args)).toEqual([SCRIPTS[3]]);
+      expect(yield* output.errorLines).toHaveLength(6);
       const logs = JSON.stringify([...(yield* output.logLines), ...(yield* output.errorLines)]);
       for (const secret of [ADMIN_URL, CUSTOMER_SETTINGS.DATABASE_URL, UNRELATED_SECRET, SQL_TEXT]) {
         expect(logs).not.toContain(secret);

@@ -330,6 +330,17 @@ const makeOwnerState = (selected: InventoryBackendConfiguration = configuration(
     positions: positionPersistence,
     receipts: {
       append: (receipt) => Effect.sync(() => receipts.push(receipt)).pipe(Effect.as(receipt)),
+      established: (input) =>
+        Effect.succeed(
+          Option.fromNullishOr(
+            receipts.findLast(
+              (r) =>
+                r.input.itemKey === input.itemKey &&
+                r.input.policyRef.resourceId === input.policyRef.resourceId &&
+                r.provisioning.stockItem.disposition === 'ESTABLISHED',
+            ),
+          ),
+        ),
       findByInvocation: (id) =>
         Effect.sync(() => Option.fromNullishOr(receipts.find((receipt) => receipt.actionInvocationId === id))),
     },
@@ -395,6 +406,7 @@ const makeOwnerState = (selected: InventoryBackendConfiguration = configuration(
       }),
     findPolicy: () => Effect.sync(() => Option.fromNullishOr(policies.get(policyId))),
     findPositions: (input) => positionPersistence.findForItems(input).pipe(Effect.orDie),
+    pendingUnits: () => Effect.succeed(new Map()),
   };
   return {
     bindings,
@@ -771,6 +783,21 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('Inventory source stoc
         invocation('1'),
         invocation('2'),
       ]);
+    }),
+  );
+
+  suite.effect('provisions an enrolled metre item and all its positions in metres, not pieces', () =>
+    Effect.gen(function* provisionMetres() {
+      const state = makeOwnerState();
+      const metre = unitRef(otherUnitId);
+      state.policies.set(policyId, { ...policy, additionalUnits: [{ code: 'm', divisible: true, unitRef: metre }] });
+      const input = provisionInput({ expectedPolicy: { ...expectedPolicy, unitRef: metre } });
+      const result = yield* state.provision('1', input);
+      expect(state.stockItems.get(result.stockItem.ref.resourceId)?.unitRef).toEqual(metre);
+      expect([...state.positions.values()].map((position) => position.scope.unitRef)).toEqual(
+        policy.locations.map(() => metre),
+      );
+      expect(yield* state.provision('1', input)).toEqual(result);
     }),
   );
 

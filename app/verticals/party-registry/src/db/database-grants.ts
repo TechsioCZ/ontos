@@ -44,6 +44,7 @@ const CONTACTS_PROFILE_TABLES = ['organization_engagement_profiles', 'person_eng
 /** Party tables read by src/services/party-search-projection-source.service.ts in the outbox worker. */
 export const PARTY_REGISTRY_WORKER_PARTY_TABLES = [
   'party.parties',
+  'party.party_register_enrichment',
   'party.party_aliases',
   'party.party_contact_points',
   'party.party_official_identifiers',
@@ -105,6 +106,11 @@ export const PARTY_REGISTRY_REQUEST_DATABASE_GRANTS: DatabaseRoleGrants = {
         privileges: ['select', 'insert', 'update', 'delete'] as const,
         reason: 'Party Registry services and Drizzle repositories own and maintain this table under gateway-scoped RLS',
       })),
+      {
+        table: 'party.party_register_enrichment',
+        privileges: ['select', 'insert', 'update'],
+        reason: 'Party source admission queues register evidence and the enrichment Action records outcomes',
+      },
       {
         table: 'party.party_create_source_receipts',
         privileges: ['select', 'insert'],

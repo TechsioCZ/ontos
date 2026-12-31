@@ -208,7 +208,20 @@ const order = (quantity: number): typeof MerchandiseCommandSchema.Encoded => ({
 
 it.effect('an ERP metre is ordered in decimals and the order line keeps the ERP unit', () =>
   Effect.gen(function* decimalMetres() {
-    const imported = yield* apply(empty, source, 'import');
+    const imported = yield* apply(
+      empty,
+      { ...source, variants: [{ ...sourceVariant, stockOnHand: 12.5, unit: 'm' }] },
+      'import',
+    );
+    const product = EffectArray.getUnsafe(imported.state.products, 0);
+    const record = toProductRecord(
+      product,
+      stockLevelsOf(imported.state.movements, product.id),
+      TEST_PRICING.rates,
+      TEST_PRICING.held,
+    );
+    expect(record).toMatchObject({ stockOnHand: 12.5, unit: 'm' });
+    expect(toStorefrontProduct(record, 'full')).toMatchObject({ stockOnHand: 12.5, unit: 'm' });
     const placed = yield* apply(imported.state, order(2.5), 'order-metres');
     expect(placed.storefrontOrder?.outcome).toBe('PLACED');
     expect(placed.state.orders[0]?.lines[0]).toMatchObject({ quantity: 2.5, unit: 'm' });
@@ -217,10 +230,15 @@ it.effect('an ERP metre is ordered in decimals and the order line keeps the ERP 
 
 it.effect('sheets and rolls are whole, measured stock can be ordered in fractions', () =>
   Effect.gen(function* salesUnits() {
-    for (const unit of ['tab', 'rol', 'm2', 'kg', 'm'] as const) {
-      const imported = yield* apply(empty, { ...source, variants: [{ ...sourceVariant, unit }] }, 'import');
+    const whole = new Set(['ks', 'tab', 'rol', 'sada', 'pár', 'bal', 'Pal.']);
+    for (const unit of [...whole, 'm2', 'kg', 'm', 'm3', 'l', 'cm', 'gr']) {
+      const imported = yield* apply(
+        empty,
+        { ...source, variants: [{ ...sourceVariant, stockOnHand: 3, unit }] },
+        'import',
+      );
       const fractional = yield* apply(imported.state, order(2.5), 'fraction');
-      if (unit === 'tab' || unit === 'rol') {
+      if (whole.has(unit)) {
         expect(fractional.storefrontOrder?.outcome).toBe('REJECTED');
         const placed = yield* apply(imported.state, order(3), 'whole');
         expect(placed.state.orders[0]?.lines[0]).toMatchObject({ quantity: 3, unit });

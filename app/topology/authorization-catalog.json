@@ -69,6 +69,7 @@
     "integration.symmy.source-organization-facts.read",
     "party.registry.customer-export",
     "party.registry.invitation-original-address-read",
+    "party.registry.register-enrichment",
     "party.registry.source-read",
     "party.registry.source-write",
     "payment.provider-notification-ingress",
@@ -30686,7 +30687,8 @@
                 "items.normalizedValue",
                 "items.originalInputDigits",
                 "items.externalEvidence",
-                "items.vies"
+                "items.vies",
+                "items.registerStatus"
               ],
               "key": "party.registry.official-identifier-value.read-history",
               "kind": "field_read",

@@ -1,0 +1,2 @@
+ALTER TABLE "inventory"."source_import_ledger" ADD COLUMN "superseded_position_id" uuid;--> statement-breakpoint
+ALTER TABLE "inventory"."source_import_ledger" ADD CONSTRAINT "inventory_source_import_ledger_superseded_position_fk" FOREIGN KEY ("tenant_id","superseded_position_id") REFERENCES "inventory"."stock_positions"("tenant_id","stock_position_id") ON DELETE RESTRICT;

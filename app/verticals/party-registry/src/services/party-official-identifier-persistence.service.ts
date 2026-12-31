@@ -10,7 +10,7 @@ import type {
   OfficialIdentifierAssertion,
 } from '../../shared/domain/identifier-contracts.ts';
 import { PartyPersistenceUnavailable, makePartyRef } from '../../shared/domain/identity-contracts.ts';
-import { parties, partyOfficialIdentifiers } from '../db/schema.ts';
+import { parties, partyOfficialIdentifiers, partyRegisterEnrichment } from '../db/schema.ts';
 import type { PartyTransaction } from '../db/types.ts';
 import { requireCanonicalPartyWriteTarget } from '../merge/party-alias-resolution.service.ts';
 import { lockTenantIdentityWrites } from './party-identifier-claim.service.ts';
@@ -360,10 +360,23 @@ export const listOfficialIdentifierHistory = (
   partyId: string,
 ) =>
   transaction
-    .select()
+    .select({ assertion: partyOfficialIdentifiers, status: partyRegisterEnrichment.status })
     .from(partyOfficialIdentifiers)
+    .leftJoin(
+      partyRegisterEnrichment,
+      and(
+        eq(partyRegisterEnrichment.tenantId, partyOfficialIdentifiers.tenantId),
+        eq(partyRegisterEnrichment.partyId, partyOfficialIdentifiers.partyId),
+        eq(partyRegisterEnrichment.identifier, partyOfficialIdentifiers.normalizedValue),
+        eq(partyOfficialIdentifiers.isCurrent, true),
+      ),
+    )
     .where(and(eq(partyOfficialIdentifiers.tenantId, tenantId), eq(partyOfficialIdentifiers.partyId, partyId)))
     .pipe(
       Effect.mapError(unavailable),
-      Effect.map((rows) => rows.map(identifierDto)),
+      Effect.map((rows) =>
+        rows.map(({ assertion, status }) =>
+          status === null ? identifierDto(assertion) : { ...identifierDto(assertion), registerStatus: status },
+        ),
+      ),
     );

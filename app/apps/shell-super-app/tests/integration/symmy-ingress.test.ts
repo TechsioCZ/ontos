@@ -2845,6 +2845,7 @@ const rowOwners = Effect.fn('SymmyIngressTest.rowOwners')(function* rowOwnersFix
           positionRef: inventoryRef('stock-position', '88888888-8888-4888-8888-888888888888'),
           stockItemRef: inventoryRef('stock-item', '77777777-7777-4777-8777-777777777777'),
           stockLocationRef: inventorySource.locations[0]?.stockLocationRef,
+          unitRef: stockUnitRef,
         }
       : { _tag: 'UNRESOLVED', reason };
   };

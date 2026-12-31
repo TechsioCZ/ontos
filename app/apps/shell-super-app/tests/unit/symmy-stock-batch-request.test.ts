@@ -30,6 +30,18 @@ describe('Symmy stock batch request', () => {
     expect(accepts({ stock: Array.from({ length: 500 }, () => row) })).toBe(true);
   });
 
+  it('accepts ABRA unit codes but never both unit selectors', () => {
+    expect(
+      accepts({
+        stock: [
+          { ...row, quantity: { amount: '12.5', unitCode: 'm' } },
+          { ...row, quantity: { amount: '3', unitCode: 'tab' } },
+        ],
+      }),
+    ).toBe(true);
+    expect(accepts({ stock: [{ ...row, quantity: { amount: '12.5', unitCode: 'm', unitRef } }] })).toBe(false);
+  });
+
   it('accepts canonical amounts', () => {
     for (const amount of ['0', '1', '12.5', '0.000000001', `${'9'.repeat(29)}.123456789`]) {
       expect(accepts({ stock: [{ ...row, quantity: { amount, unitRef } }] }), amount).toBe(true);

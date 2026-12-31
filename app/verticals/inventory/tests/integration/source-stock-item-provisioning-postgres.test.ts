@@ -1,3 +1,13 @@
+import { getReadServiceFactory } from '../../../../packages/core-runtime/src/reads/definition.ts';
+import { CatalogVariantOnHandPageRequestSchema } from '../../shared/apis/catalog-variant-on-hand-page.ts';
+import { readCatalogVariantOnHandPage } from '../../src/services/catalog-variant-on-hand-page.service.ts';
+import { catalogVariantOnHandPageRead } from '../../src/api/catalog-variant-on-hand-page.read.ts';
+import { findStockItemsByIds } from '../../src/persistence/stock-item-repository.ts';
+import { readLatestSourceAssertions } from '../../src/persistence/source-on-hand-evidence-repository.ts';
+import { inventorySourceImportService } from '../../src/services/inventory-source-import.service.ts';
+import { inventorySourceConflictPersistenceForScope } from '../../src/persistence/inventory-source-conflict-repository.ts';
+import { InventorySourceImportActionInvocationIdSchema } from '../../shared/domain/inventory-source-import-outcome.ts';
+import { InventorySourceAssertionProposalSchema } from '../../shared/domain/inventory-source-assertion.ts';
 import { generateKeyPairSync, sign } from 'node:crypto';
 
 import {
@@ -79,7 +89,10 @@ import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { stockPositionPersistenceForScope } from '../../src/persistence/stock-position-repository.ts';
 import { createStockLocationAction } from '../../src/actions/create-stock-location.action.ts';
 import { defineSourceProvisioningPolicyAction } from '../../src/actions/define-source-provisioning-policy.action.ts';
-import { provisionSourceStockItemAction } from '../../src/actions/provision-source-stock-item.action.ts';
+import {
+  provisionSourceStockItemAction,
+  sourceProvisioningPorts,
+} from '../../src/actions/provision-source-stock-item.action.ts';
 import { selectInventoryBackendAction } from '../../src/actions/select-inventory-backend.action.ts';
 import { executeCreateStockLocationWithAuthorization } from '../../src/api/create-stock-location-action-client.ts';
 import { executeDefineSourceProvisioningPolicyWithAuthorization } from '../../src/api/define-source-provisioning-policy-action-client.ts';
@@ -89,6 +102,9 @@ import { executeSourceStockItemProvisioningReceiptWithAuthorization } from '../.
 import { executeSourceStockPositionResolutionWithAuthorization } from '../../src/api/source-stock-position-resolution-client.ts';
 import {
   inventoryCatalogToStockBindings,
+  inventoryObligationAllocations,
+  inventoryObligations,
+  inventoryObligationRequirements,
   inventoryExternalStockCorrelations,
   inventoryStockItems,
   inventoryStockPositions,
@@ -256,7 +272,7 @@ const sourceStockItemProvisioningScenario = Effect.gen(function* sourceStockItem
         selection: {
           backend: issuer.backendKind,
           backendId: issuer.backendId,
-          exactReservationCapability: 'UNSUPPORTED',
+          exactReservationCapability: 'SUPPORTED',
           stockCorrectionCapability: 'UNSUPPORTED',
         },
       }),
@@ -300,6 +316,8 @@ const sourceStockItemProvisioningScenario = Effect.gen(function* sourceStockItem
     resourceType: 'commerce.inventory.inventory-backend-configuration',
     tenantId,
   } as const;
+  const metre = { ...unitRef, resourceId: yield* nextId };
+  const sheet = { ...unitRef, resourceId: yield* nextId };
   const definePolicy = Effect.fn('SourceProvisioningTest.definePolicy')(function* definePolicy(
     locations: readonly { readonly locationKey: string; readonly stockLocationRef: unknown }[],
   ) {
@@ -308,6 +326,10 @@ const sourceStockItemProvisioningScenario = Effect.gen(function* sourceStockItem
         DefineSourceProvisioningPolicyResultSchema,
         executeDefineSourceProvisioningPolicyWithAuthorization(
           yield* Schema.decodeUnknownEffect(DefineSourceProvisioningPolicyPayloadSchema)({
+            additionalUnits: [
+              { code: 'm', divisible: true, unitRef: metre },
+              { code: 'tab', divisible: false, unitRef: sheet },
+            ],
             customerConfigurationId,
             externalScope: 'erp-company:main',
             locations,
@@ -814,14 +836,17 @@ const sourceStockItemProvisioningScenario = Effect.gen(function* sourceStockItem
   ).toBe(true);
 
   // The stock import finds the Position from the ERP keys alone; an unknown location key is not resolved.
-  const resolve = Effect.fn('SourceProvisioningTest.resolve')(function* resolve(locationKey: string) {
+  const resolve = Effect.fn('SourceProvisioningTest.resolve')(function* resolve(
+    locationKey: string,
+    itemKey = 'SKU-1',
+  ) {
     return yield* run(
       executeSourceStockPositionResolutionWithAuthorization(
         yield* Schema.decodeUnknownEffect(SourceStockPositionResolutionRequestSchema)({
           customerConfigurationId,
           externalScope: 'erp-company:main',
           issuer,
-          itemKey: 'SKU-1',
+          itemKey,
           locationKey,
           namespace: 'erp-stock',
         }),
@@ -864,6 +889,207 @@ const sourceStockItemProvisioningScenario = Effect.gen(function* sourceStockItem
   expect(receipt.receipt.provisioning.positions.map(({ positionRef }) => positionRef)).toEqual(
     first.positions.map(({ positionRef }) => positionRef),
   );
+
+  for (const initial of ['37', '0', '1']) {
+    const variant = yield* nextId;
+    const card = yield* Schema.decodeUnknownEffect(ProvisionSourceStockItemPayloadSchema)({
+      ...input,
+      catalogSelection: {
+        ...input.catalogSelection,
+        variantRef: { ...input.catalogSelection.variantRef, resourceId: variant },
+      },
+      exactSelectionMeaning: { ...input.exactSelectionMeaning, id: `catalog-variant:${variant}` },
+      itemKey: `UNIT-${initial}`,
+    });
+    const old = yield* provision(card);
+    const positionRef = old.positions.find((p) => p.locationKey === 'WH-MAIN')?.positionRef;
+    assert(positionRef !== undefined);
+    const key = {
+      customerConfigurationId,
+      externalScope: 'erp-company:main',
+      issuer,
+      namespace: 'erp-stock',
+      tenantId,
+    };
+    const at = DateTime.formatIso(yield* DateTime.now);
+    const observation = Effect.fn('SourceProvisioningTest.observation')(function* observation(
+      amount: string,
+      unit: typeof metre,
+      revision: string,
+      destination: { readonly namespace?: string; readonly outlet?: typeof positionRef } = {},
+    ) {
+      const namespace = destination.namespace ?? key.namespace;
+      const target = destination.outlet ?? positionRef;
+      const proposal = yield* Schema.decodeUnknownEffect(InventorySourceAssertionProposalSchema)({
+        assertionId: yield* nextId,
+        businessObservedAt: at,
+        coverage: [],
+        customerConfigurationId,
+        factMeaning: 'ABSOLUTE_PHYSICAL_ON_HAND',
+        issuer,
+        itemExternalKey: { ...key, externalValue: card.itemKey, identifierKind: 'ITEM', namespace },
+        locationExternalKey: {
+          ...key,
+          externalValue: destination.outlet === undefined ? 'WH-MAIN' : 'WH-OUTLET',
+          identifierKind: 'LOCATION',
+          namespace,
+        },
+        orderingEvidence: { _tag: 'SOURCE_REVISION', revision },
+        ownerEvidenceRef: `test:${revision}`,
+        positionRef: target,
+        quantity: { amount, unitRef: unit },
+        receivedAt: at,
+        sourceReference: `erp:${revision}`,
+      });
+      const actionInvocationId = InventorySourceImportActionInvocationIdSchema.make(yield* nextId);
+      const base = { authorizationTargetRef: target, items: [proposal] };
+      const payload =
+        unit === unitRef || destination.outlet !== undefined ? base : { ...base, correctSourceUnit: true as const };
+      return {
+        run: fixture
+          .prepareOwner((tx, scope) =>
+            sourceProvisioningPorts(tx, scope, composition.composition.revision).pipe(
+              Effect.flatMap((correction) =>
+                inventorySourceImportService(tx, scope, {
+                  conflicts: inventorySourceConflictPersistenceForScope(tx, scope),
+                  correction,
+                }).importBatch({
+                  actionInvocationId,
+                  payload,
+                }),
+              ),
+            ),
+          )
+          .pipe(Effect.provideContext(ownerRuntime)),
+      };
+    });
+    expect((yield* (yield* observation(initial, unitRef, '1')).run).summary.accepted).toBe(1);
+    const fractional = { ...card, expectedPolicy: { ...card.expectedPolicy, unitRef: sheet } };
+    yield* provision(fractional);
+    expect((yield* (yield* observation('0.5', sheet, '2')).run).summary.rejected).toBe(1);
+    expect((yield* (yield* observation('12.5', metre, '2')).run).summary.rejected).toBe(1);
+    const updated = { ...card, expectedPolicy: { ...card.expectedPolicy, unitRef: metre } };
+    expect((yield* provision(updated)).stockItem.ref).toEqual(old.stockItem.ref);
+    expect(yield* resolve('WH-MAIN', card.itemKey)).toMatchObject({ pendingUnitRef: metre, positionRef, unitRef });
+    const { run: foreign } = yield* observation('12.5', metre, '2', { namespace: 'another-source' });
+    expect((yield* foreign).summary.rejected).toBe(1);
+    const { run: unenrolled } = yield* observation('12.5', { ...metre, resourceId: yield* nextId }, '2');
+    expect((yield* unenrolled).summary.rejected).toBe(1);
+    const { run: opening } = yield* observation('12.5', metre, '2');
+    if (initial === '1') {
+      const obligationId = yield* nextId;
+      yield* fixture
+        .prepareOwner((tx, scope) =>
+          Effect.gen(function* reserveOldItem() {
+            const [item] = yield* findStockItemsByIds(tx, scope.tenantId, [old.stockItem.ref.resourceId]);
+            assert(item !== undefined);
+            yield* tx.insert(inventoryObligations).values({
+              attemptId: obligationId,
+              authorityBackendId: issuer.backendId,
+              authorityBackendKind: issuer.backendKind,
+              authorityExactReservationCapability: 'SUPPORTED',
+              authoritySelectedAt: DateTime.toDateUtc(DateTime.makeUnsafe(configuration.selectedAt)),
+              authorityStockCorrectionCapability: 'UNSUPPORTED',
+              customerConfigurationId,
+              establishedAt: DateTime.toDateUtc(DateTime.makeUnsafe(at)),
+              lifecycleMeaning: 'PROVISIONAL_RESERVATION',
+              obligationId,
+              originKind: 'ORDER_COMMITMENT_ATTEMPT',
+              ownerConfigurationId: configuration.configurationId,
+              tenantId,
+            });
+            yield* tx.insert(inventoryObligationRequirements).values({
+              bindingId: old.binding.ref.resourceId,
+              catalogSelection: card.catalogSelection,
+              exactSelectionMeaningId: card.exactSelectionMeaning.id,
+              exactSelectionMeaningKind: card.exactSelectionMeaning.kind,
+              obligationId,
+              purchaseDemandOccurrenceId: obligationId,
+              requestedAmount: '1',
+              stockItemId: old.stockItem.ref.resourceId,
+              stockItemRevision: item.revision,
+              stockItemSnapshot: item,
+              tenantId,
+              unitModuleId: unitRef.moduleId,
+              unitResourceId: unitRef.resourceId,
+              unitResourceType: unitRef.resourceType,
+              unitTenantId: tenantId,
+            });
+            yield* tx.insert(inventoryObligationAllocations).values({
+              allocatedAmount: '1',
+              allocationId: obligationId,
+              obligationId,
+              purchaseDemandOccurrenceId: obligationId,
+              stockItemId: old.stockItem.ref.resourceId,
+              stockPositionId: positionRef.resourceId,
+              tenantId,
+              unitModuleId: unitRef.moduleId,
+              unitResourceId: unitRef.resourceId,
+              unitResourceType: unitRef.resourceType,
+              unitTenantId: tenantId,
+            });
+          }),
+        )
+        .pipe(Effect.provideContext(ownerRuntime));
+      const before = yield* observe();
+      expect(yield* resolve('WH-MAIN', card.itemKey)).toMatchObject({ reason: 'STOCK_UNIT_CHANGE_BLOCKED' });
+      expect((yield* opening).items[0]).toMatchObject({ reason: 'STOCK_UNIT_CHANGE_BLOCKED', status: 'REJECTED' });
+      expect(yield* observe()).toEqual(before);
+      continue;
+    }
+    const { run: concurrent } = yield* observation('12.5', metre, '3');
+    const [applied, other] = yield* Effect.all([opening, concurrent], { concurrency: 2 });
+    expect(other.summary.accepted).toBe(1);
+    expect(applied.summary.accepted + applied.summary.stale).toBe(1);
+    expect(yield* opening).toEqual(applied);
+    const current = yield* resolve('WH-MAIN', card.itemKey);
+    assert(Schema.is(SourceStockPositionResolutionResponseSchema.members[0])(current));
+    expect(current.unitRef).toEqual(metre);
+    expect(current.stockItemRef).not.toEqual(old.stockItem.ref);
+    const otherLocation = yield* resolve('WH-OUTLET', card.itemKey);
+    assert(Schema.is(SourceStockPositionResolutionResponseSchema.members[0])(otherLocation));
+    const { run: emptyOutlet } = yield* observation('0', metre, '4', { outlet: otherLocation.positionRef });
+    expect((yield* emptyOutlet).summary.accepted).toBe(1);
+    const request = yield* Schema.decodeUnknownEffect(CatalogVariantOnHandPageRequestSchema)({
+      customerConfigurationId,
+      variantRefs: [card.catalogSelection.variantRef],
+    });
+    const page = yield* fixture
+      .prepareOwner((tx, scope) =>
+        getReadServiceFactory(catalogVariantOnHandPageRead)(tx, scope, composition.composition.revision).pipe(
+          Effect.flatMap((services) => readCatalogVariantOnHandPage(request, services, scope)),
+        ),
+      )
+      .pipe(Effect.provideContext(ownerRuntime));
+    expect(page.items).toMatchObject([
+      {
+        outcome: 'ON_HAND',
+        stockItem: { stockItemRef: current.stockItemRef },
+        total: { amount: '12.5', unitRef: metre },
+      },
+    ]);
+    const history = yield* fixture
+      .prepareOwner((tx, scope) => {
+        const positions = stockPositionPersistenceForScope(tx, scope);
+        return Effect.all(
+          [
+            positions.read(positionRef),
+            positions.read(current.positionRef),
+            readLatestSourceAssertions(tx, scope, [positionRef, current.positionRef]),
+          ],
+          { concurrency: 1 },
+        );
+      })
+      .pipe(Effect.provideContext(ownerRuntime));
+    expect(Option.getOrUndefined(history[0])).toMatchObject({
+      lifecycle: 'HISTORICAL',
+    });
+    expect(Option.getOrUndefined(history[1])).toMatchObject({
+      lifecycle: 'CURRENT',
+    });
+    expect(history[2].get(positionRef.resourceId)?.quantity).toEqual({ amount: initial, unitRef });
+    expect(history[2].get(current.positionRef.resourceId)?.quantity).toEqual({ amount: '12.5', unitRef: metre });
+  }
   // Inventory names why a provisioned item has no usable Position at a location it may hold stock at.
   const admin = yield* Layer.build(
     PgClient.layer({ url: Redacted.make(connections.admin.connectionString) }).pipe(

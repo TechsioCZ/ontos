@@ -174,6 +174,12 @@ export const symmyDemoCustomerWorkloadRequirements = {
 export const symmyDemoCustomerInternalWorkloadDeclarations = [
   {
     appId: partyApp,
+    label: 'Party register enrichment',
+    moduleKey: partyModule,
+    workloadKey: 'party.registry.register-enrichment',
+  },
+  {
+    appId: partyApp,
     label: 'Party source write',
     moduleKey: partyModule,
     workloadKey: 'party.registry.source-write',
@@ -814,6 +820,9 @@ const PartyBindingKeySchema = Schema.fromJsonString(
     DemoRouteIdSchema,
   ]),
 );
+const RegisterEnrollmentJsonSchema = Schema.fromJsonString(
+  Schema.Struct({ legalEntityId: LegalEntityIdSchema, tenantId: TenantIdSchema }),
+);
 const PartyBindingsJsonSchema = Schema.fromJsonString(Schema.Array(PartyBindingSchema));
 
 /** Additive owner configuration. The parent publishes this to Party, never to another Tenant's owner scope. */
@@ -857,6 +866,9 @@ export const symmyDemoCustomerEnvironment = (
   return {
     ONTOS_COMMERCE_ERP_MEMBERSHIP_DECISION_KEY: erpMembershipDecisionKey,
     ONTOS_PARTY_CLIENT_SOURCE_BINDINGS: encodedBindings,
+    ONTOS_PARTY_REGISTER_ENRICHMENT: Result.getOrThrow(
+      Schema.encodeResult(RegisterEnrollmentJsonSchema)({ legalEntityId, tenantId }),
+    ),
     ONTOS_PRIVACY_SOURCE_SYNC_PROCESSING_ENABLED: 'true' as const,
   };
 };
@@ -1495,6 +1507,22 @@ export const bootstrapSymmyDemoCustomerAuthority = Effect.fn('SymmyDemoCustomerA
         Effect.flatMap(Schema.decodeUnknownEffect(StoredRetentionSchema)),
         Effect.map((stored) => stored.map(({ policy }) => policy)),
       );
+    // Both upgrades rotate the execution epoch. Check after locking the route so no admission
+    // can slip between this read and the update; an unchanged boot never needs to drain work.
+    const requireIdleRoute = (routeId: string) =>
+      Effect.gen(function* checkCustomerWork() {
+        const work = yield* sql`select 1 from symmy_integration.import_jobs j
+          join symmy_integration.job_effects e on e.tenant_id=j.tenant_id and e.job_id=j.job_id
+          where j.tenant_id=${tenantId} and j.route_id=${routeId} and e.state<>'settled'
+            and not exists(select 1 from symmy_integration.job_retention_tombstones t
+              where t.tenant_id=j.tenant_id and t.job_id=j.job_id)
+          union all select 1 from symmy_integration.sync_admissions a
+          where a.tenant_id=${tenantId} and a.route_id=${routeId} and a.retention_receipt is null limit 1`;
+        if (work.length > 0) {
+          return yield* fail(`Customer route ${routeId} has outstanding work; cannot replace its execution epoch`);
+        }
+        return yield* Effect.void;
+      });
     /**
      * Brings one group's internal-only membership route (enrolled by an earlier release of this bootstrap or
      * materialized by the database for a new group, with exactly that configuration) to its ERP membership route, in
@@ -1528,6 +1556,7 @@ export const bootstrapSymmyDemoCustomerAuthority = Effect.fn('SymmyDemoCustomerA
         if (stored === undefined) {
           return yield* Effect.void;
         }
+        yield* requireIdleRoute(routeId);
         const updated = yield* sql`update symmy_integration.job_routes
           set fixture_ids=${route.fixtureIds}::text[], fixture_plan=${sql.json(route.encoded)}
           where tenant_id=${tenantId} and route_id=${routeId} and change_token=${stored.changeToken} and active=true
@@ -1635,6 +1664,7 @@ export const bootstrapSymmyDemoCustomerAuthority = Effect.fn('SymmyDemoCustomerA
               Option.isSome(plannedConfiguration) &&
               symmyDemoRouteConfigurationExtends(storedConfiguration.value, plannedConfiguration.value)
             ) {
+              yield* requireIdleRoute(request.routeId);
               const updated = yield* sql`update symmy_integration.job_routes set fixture_plan=${sql.json(encoded)}
               where tenant_id=${tenantId} and route_id=${request.routeId} and change_token=${stored.changeToken}
                 and active=true
@@ -1831,6 +1861,7 @@ const EnvironmentOutputSchema = Schema.fromJsonString(
   Schema.Struct({
     ONTOS_COMMERCE_ERP_MEMBERSHIP_DECISION_KEY: Schema.String,
     ONTOS_PARTY_CLIENT_SOURCE_BINDINGS: Schema.String,
+    ONTOS_PARTY_REGISTER_ENRICHMENT: Schema.String,
     ONTOS_PRIVACY_SOURCE_SYNC_PROCESSING_ENABLED: Schema.Literal('true'),
   }),
 );

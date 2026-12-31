@@ -29,6 +29,7 @@ import { partyMatchRead } from './src/api/party-match.read.ts';
 import { acceptRetailEnrollmentEvidenceAction } from './src/actions/accept-retail-enrollment-evidence.action.ts';
 import { addContactPointAction } from './src/actions/add-contact-point.action.ts';
 import { addPartyOfficialIdentifierAction } from './src/actions/add-party-official-identifier.action.ts';
+import { applyRegisterEnrichmentAction } from './src/actions/apply-register-enrichment.action.ts';
 import { archiveOrganizationEngagementAction } from './src/actions/archive-organization-engagement.action.ts';
 import { archivePartyAction } from './src/actions/archive-party.action.ts';
 import { archivePersonEngagementAction } from './src/actions/archive-person-engagement.action.ts';
@@ -45,8 +46,6 @@ import { counterpartyCreateAction } from './src/actions/counterparty-create.acti
 import { CounterpartyCurrentApi } from '@app/party-registry-currentness-contracts/counterparty-current';
 import { counterpartyCurrentRead } from './src/api/counterparty-current.read.ts';
 import { counterpartyCustomerOnboardAction } from './src/actions/counterparty-customer-onboard.action.ts';
-import { createPartiesBulkAction } from './src/actions/create-parties-bulk.action.ts';
-import { onboardCounterpartyCustomersBulkAction } from './src/actions/onboard-counterparty-customers-bulk.action.ts';
 import { CounterpartyIdentitiesApi } from './shared/apis/counterparty-identities.ts';
 import { counterpartyIdentitiesRead } from './src/api/counterparty-identities.read.ts';
 import { CounterpartyMigrationCorrelationApi } from './shared/apis/counterparty-migration-correlation.ts';
@@ -58,6 +57,7 @@ import { counterpartyRoleAddAction } from './src/actions/counterparty-role-add.a
 import { counterpartyRoleEndAction } from './src/actions/counterparty-role-end.action.ts';
 import { CounterpartyRoleHistoryApi } from './shared/apis/counterparty-role-history.ts';
 import { createCrmClientPartyAction } from './src/actions/create-crm-client-party.action.ts';
+import { createPartiesBulkAction } from './src/actions/create-parties-bulk.action.ts';
 import { createPartyAction } from './src/actions/create-party.action.ts';
 import { createPartyRelationshipAction } from './src/actions/create-party-relationship.action.ts';
 import { CrmClientIntakeReviewApi } from './shared/apis/crm-client-intake-review.ts';
@@ -80,6 +80,7 @@ import { LegacyIcoInventoryApi } from './shared/apis/legacy-ico-inventory.ts';
 import { legacyIcoInventoryRead } from './src/api/legacy-ico-inventory.read.ts';
 import { markDuplicateCandidateNeedsEvidenceAction } from './src/actions/mark-duplicate-candidate-needs-evidence.action.ts';
 import { matchPartyAction } from './src/actions/match-party.action.ts';
+import { onboardCounterpartyCustomersBulkAction } from './src/actions/onboard-counterparty-customers-bulk.action.ts';
 import { OrganizationBusinessNameExportApi } from './shared/apis/organization-business-name-export.ts';
 import { organizationBusinessNameExportRead } from './src/api/organization-business-name-export.read.ts';
 import { OrganizationEngagementProfileApi } from './shared/apis/organization-engagement-profile.ts';
@@ -212,6 +213,7 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
       acceptRetailEnrollmentEvidenceAction,
       addContactPointAction,
       addPartyOfficialIdentifierAction,
+      applyRegisterEnrichmentAction,
       archiveOrganizationEngagementAction,
       archivePartyAction,
       archivePersonEngagementAction,

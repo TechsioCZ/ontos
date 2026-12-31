@@ -108,6 +108,10 @@ it.layer(platform, { excludeTestServices: true })((suite) => {
         const companyPartyId = randomUUID();
         const counterpartyId = randomUUID();
         const customerRoleId = randomUUID();
+        const otherCounterpartyId = randomUUID();
+        const otherRoleId = randomUUID();
+        const otherPartyId = randomUUID();
+        const profileParties = new Map<string, string>();
         let privacyDenied = false;
         let eligibilityChecks = 0;
         const seenOperations: string[] = [];
@@ -118,10 +122,11 @@ it.layer(platform, { excludeTestServices: true })((suite) => {
             make:
               () =>
               ({ counterpartyResourceId, tenantId }) =>
-                counterpartyResourceId === counterpartyId && tenantId === fixture.tenantId
+                (counterpartyResourceId === counterpartyId || counterpartyResourceId === otherCounterpartyId) &&
+                tenantId === fixture.tenantId
                   ? observedEligibleCounterpartyRole({
                       managedLegalEntityId: fixture.legalEntityId,
-                      roleResourceId: customerRoleId,
+                      roleResourceId: counterpartyResourceId === counterpartyId ? customerRoleId : otherRoleId,
                       roleResourceRevision: '2026-11-07T00:00:00.000Z',
                     })
                   : Effect.succeed({ outcome: 'INDETERMINATE' as const }),
@@ -154,7 +159,7 @@ it.layer(platform, { excludeTestServices: true })((suite) => {
                 outcome: 'NOT_APPLICABLE',
                 partyRef: {
                   moduleId: 'party.registry',
-                  resourceId: companyPartyId,
+                  resourceId: profileParties.get(input.profileRef.resourceId) ?? companyPartyId,
                   resourceType: 'party.registry.party',
                   tenantId: fixture.tenantId,
                 },
@@ -293,6 +298,24 @@ it.layer(platform, { excludeTestServices: true })((suite) => {
             Match.orElse(() => false),
           ),
         ).toBe(true);
+        // A second source customer can have the same IČO without sharing either the profile or its history.
+        const other = yield* runAction({
+          payload: {
+            ...createProfile,
+            subject: {
+              ...createProfile.subject,
+              counterpartyRef: { ...createProfile.subject.counterpartyRef, resourceId: otherCounterpartyId },
+            },
+          },
+          principal,
+          registration: createCounterpartyPurchasingProfileAction,
+          transport: transport(),
+        }).pipe(Effect.provideContext(context));
+        const otherProfileId = other.profileRef.resourceId;
+        profileParties.set(otherProfileId, otherPartyId);
+        expect(other.profileRef).not.toEqual(profileAck.profileRef);
+        const otherSet = yield* change({ ...set, effectId: randomUUID(), profileRef: other.profileRef });
+        expect(otherSet.assertion.normalizedValue).toBe(original.assertion.normalizedValue);
         const secondSet = yield* Schema.decodeUnknownEffect(ChangeOrganizationCustomerProfileIcoPayloadSchema)({
           ...set,
           effectId: randomUUID(),
@@ -397,12 +420,19 @@ it.layer(platform, { excludeTestServices: true })((suite) => {
         expect(yield* Effect.flip(read(request, foreign.manager))).toMatchObject({
           code: 'read_handler_unavailable',
         });
-        const rows = yield* admin.select().from(customerProfileIcoAssertions);
+        const otherRequest = { profileRef: other.profileRef };
+        expect(yield* read(otherRequest)).toMatchObject({ current: { normalizedValue: '00000019' }, revision: 1 });
+        expect(yield* Effect.flip(read(otherRequest, foreign.manager))).toMatchObject({
+          code: 'read_handler_unavailable',
+        });
+        const assertions = yield* admin.select().from(customerProfileIcoAssertions);
+        expect(assertions.filter((row) => row.customerProfileId === otherProfileId)).toHaveLength(1);
+        const rows = assertions.filter((row) => row.customerProfileId !== otherProfileId);
         expect(rows).toHaveLength(3);
         expect(rows.filter((row) => row.isCurrent)).toHaveLength(0);
         expect(rows.every((row) => row.customerProfileId === profileAck.profileRef.resourceId)).toBe(true);
         const profiles = yield* admin.select().from(customerProfiles);
-        expect(profiles).toHaveLength(1);
+        expect(profiles).toHaveLength(2);
         expect(profiles[0]?.profileKind).toBe('COUNTERPARTY');
         for (const response of [original, corrected, ended, receipt, current, afterEnd]) {
           const output = JSON.stringify(response);

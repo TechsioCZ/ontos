@@ -73,6 +73,9 @@ const originalDigitsIssue = (assertion: {
     : 'original ICO digits must normalize to the asserted canonical value';
 
 const officialIdentifierAssertionFields = {
+  registerStatus: Schema.Literals(['pending', 'filled', 'difference', 'no_difference', 'not_found', 'failed']).pipe(
+    Schema.optionalKey,
+  ),
   vies: Schema.optionalKey(ViesObservationSchema),
   externalEvidence: AresAppliedEvidenceSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded, Schema.optionalKey),
   identifierType: OfficialIdentifierTypeSchema,

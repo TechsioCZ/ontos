@@ -30,6 +30,7 @@ export const inventorySourceImportLedger = inventorySchema.table.withRLS(
     issuerBackendId: text('issuer_backend_id').notNull(),
     factMeaning: text('fact_meaning').notNull(),
     positionId: uuid('position_id').notNull(),
+    supersededPositionId: uuid('superseded_position_id'),
     sourceReference: text('source_reference').notNull(),
     orderingEvidenceKind: text('ordering_evidence_kind').notNull(),
     orderingEvidenceValue: text('ordering_evidence_value').notNull(),
@@ -86,6 +87,11 @@ export const inventorySourceImportLedger = inventorySchema.table.withRLS(
       columns: [table.tenantId, table.positionId],
       foreignColumns: [inventoryStockPositions.tenantId, inventoryStockPositions.stockPositionId],
       name: 'inventory_source_import_ledger_position_fk',
+    }).onDelete('restrict'),
+    foreignKey({
+      columns: [table.tenantId, table.supersededPositionId],
+      foreignColumns: [inventoryStockPositions.tenantId, inventoryStockPositions.stockPositionId],
+      name: 'inventory_source_import_ledger_superseded_position_fk',
     }).onDelete('restrict'),
     check('inventory_source_import_ledger_item_index_ck', sql`${table.itemIndex} >= 0`),
     check(
