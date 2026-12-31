@@ -150,7 +150,9 @@ const BULK_IMPORT_STATEMENTS: ReadonlySet<string> = new Set([
   'select pg_advisory_xact_lock(hashtextextended($1, 0))',
   "select set_config('statement_timeout', $1, true)",
   'set local statement_timeout to default',
+  'set local transaction_read_only to on',
 ]);
+const SAVEPOINT_CONTROL = /^(?:savepoint|release savepoint|rollback to savepoint) \w+$/iu;
 const SOURCE_EXECUTION_FENCE_SQL = 'select trust.lock_source_execution_fence($1::uuid, $2::uuid) as allowed';
 /** What a source write alone asks before its owner effects, each matched by its exact text. */
 const SOURCE_WRITE_STATEMENTS: ReadonlySet<string> = new Set([SOURCE_EXECUTION_FENCE_SQL, ...BULK_IMPORT_STATEMENTS]);
@@ -690,7 +692,9 @@ const actionTestHarness = Effect.fn('ActionTestHarness.make')(
         };
         pendingCommit = [];
         const execute = (query: string, values: readonly unknown[]) =>
-          executeTestQuery(scope, query, values).pipe(Effect.map(queryRows), Effect.mapError(sqlFailure));
+          SAVEPOINT_CONTROL.test(query)
+            ? Effect.succeed([])
+            : executeTestQuery(scope, query, values).pipe(Effect.map(queryRows), Effect.mapError(sqlFailure));
         return testSqlConnection(execute);
       });
     });

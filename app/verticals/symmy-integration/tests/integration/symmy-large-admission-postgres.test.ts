@@ -24,7 +24,12 @@ import {
   symmyRouteRetentionPolicies,
 } from '../../src/db/schema.ts';
 import { createPartyOperation } from '../../src/persistence/symmy-customer-plan.ts';
-import { symmyJobStoreFactory } from '../../src/persistence/symmy-job-store.ts';
+import {
+  confirmSymmyJobAdmission,
+  prepareSymmyJobAdmission,
+  symmyJobStoreFactory,
+} from '../../src/persistence/symmy-job-store.ts';
+import type { SymmyJobAdmissionRequest } from '../../src/persistence/symmy-job-store.ts';
 import { writeSymmyRetentionPolicy } from '../../src/persistence/symmy-route-settings-store.ts';
 import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
@@ -258,6 +263,25 @@ const membershipStatementsScenario = Effect.gen(function* membershipStatements()
   expect(many.sent).toEqual(one.sent);
 });
 
+/** One attempt of an admission; `meanwhile` commits between its preparation and the route lock. */
+const admitPrepared = Effect.fn('LargeAdmission.admitPrepared')(function* admitPrepared<Failure>(
+  transaction: ScopedTransactionExecutor,
+  scope: OperationalScope,
+  request: SymmyJobAdmissionRequest,
+  meanwhile: Effect.Effect<unknown, Failure>,
+) {
+  const prepared = Option.getOrThrow(yield* prepareSymmyJobAdmission({ select: transaction.select }, scope, request));
+  yield* meanwhile;
+  const sent: string[] = [];
+  const locked = counted(transaction, sent);
+  if (!(yield* confirmSymmyJobAdmission(locked, prepared))) {
+    return Option.none();
+  }
+  const store = yield* symmyJobStoreFactory(locked, scope);
+  const receipt = yield* store.admit(request, undefined, undefined, prepared);
+  return Option.some({ reads: sent.filter((name) => name === 'select').length, receipt });
+});
+
 it.layer(NodeServices.layer)((suite) => {
   suite.effect(
     'claims every effect of a job of 21,000 without reading its plan again',
@@ -306,6 +330,40 @@ it.layer(NodeServices.layer)((suite) => {
         expect((yield* planBlocksRead) - before).toBeLessThan(LARGE_JOB_EFFECTS);
       }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make), withStandInDatabaseClock),
     60_000,
+  );
+
+  suite.effect('admits what it planned before the lock, and nothing once the route it planned on has changed', () =>
+    Effect.gen(function* preparedAdmission() {
+      const { admin, run, scope, tenantId } = yield* callerFixture();
+      const items = 500;
+      yield* admin.insert(symmyJobRoutes).values({
+        active: true,
+        fixtureIds: ['INTERNAL_C14'],
+        fixturePlan: fixturePlanOf(items),
+        mappingVersion: 'mapping-1',
+        principalId: scope.principalId,
+        routeKey: 'productsBatch',
+        routeRevision: 'route-1',
+        tenantId,
+      });
+      const request = { idempotencyKey: 'prepared-job', routeKey: 'productsBatch' as const };
+      const attempt = <Failure>(meanwhile: Effect.Effect<unknown, Failure>) =>
+        run((transaction) => admitPrepared(transaction, scope, request, meanwhile));
+      const changed = yield* attempt(
+        admin.update(symmyJobRoutes).set({ mappingVersion: 'mapping-2' }).where(eq(symmyJobRoutes.tenantId, tenantId)),
+      );
+      expect(Option.isNone(changed)).toBe(true);
+      const jobs = admin.select().from(symmyImportJobs).where(eq(symmyImportJobs.tenantId, tenantId));
+      expect(yield* jobs).toEqual([]);
+
+      const { reads, receipt } = Option.getOrThrow(yield* attempt(Effect.void));
+      expect(receipt).toMatchObject({ executionReady: true, inserted: true });
+      // The saved key, and the request key with its lock: no route and no plan is read under the lock.
+      expect(reads).toBe(3);
+      expect(yield* jobs).toMatchObject([{ jobId: receipt.jobId, mappingVersion: 'mapping-2' }]);
+      const effects = yield* admin.select().from(symmyJobEffects).where(eq(symmyJobEffects.jobId, receipt.jobId));
+      expect(effects).toHaveLength(items);
+    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
   );
 
   suite.effect('stores no effect row that the plan of its job does not pin', () =>

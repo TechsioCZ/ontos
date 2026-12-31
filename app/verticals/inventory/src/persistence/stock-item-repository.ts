@@ -66,8 +66,8 @@ const toDomain = (row: typeof inventoryStockItems.$inferSelect) =>
     },
   }).pipe(Effect.mapError(unavailable));
 
-const findCurrentByMeaning = (
-  transaction: ScopedTransaction,
+export const findCurrentByMeaning = (
+  transaction: Pick<ScopedTransaction, 'select'>,
   tenantId: string,
   exactSelectionMeaningId: ExactCatalogSelectionMeaningId,
 ) =>

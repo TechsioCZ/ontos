@@ -45,7 +45,7 @@ const policyOf = (row: RetentionRow) => {
  * which `symmyRetentionPolicyMatchesRoute` matches to a route by its enrolled source.
  */
 export const readSymmyRetentionPolicies = Effect.fn('SymmyRouteSettings.readRetentionPolicies')(function* read(
-  transaction: ScopedTransactionExecutor,
+  transaction: Pick<ScopedTransactionExecutor, 'select'>,
   route: { readonly routeId: string; readonly tenantId: string },
 ) {
   const rows = yield* transaction

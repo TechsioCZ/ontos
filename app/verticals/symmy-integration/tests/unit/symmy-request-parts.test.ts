@@ -4,17 +4,22 @@ import { TrustedPrincipalContextSchema, defineDatabaseIdentityEnrollment } from 
 import { LegalEntityIdSchema } from '@app/core-runtime/access/ids';
 import type { OperationalScope } from '@app/core-runtime';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
-import { Effect, Option, Result, Schema } from 'effect';
+import { Effect, Layer, Option, Result, Schema } from 'effect';
+import { NodeCrypto } from '@effect/platform-node';
+import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { Base64Url } from 'effect/encoding';
 import { describe, expect, it } from 'effect-rstest';
 
 import { makeTestDatabase } from '../../../../packages/core-runtime/tests/support/database.ts';
+import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
 import type { SymmyExecutionEffectPhase } from '../../shared/domain/symmy-job-execution.ts';
 import { SymmyJobCursorSchema } from '../../shared/apis/symmy-job-status.ts';
 import type { SymmyJobCursor } from '../../shared/apis/symmy-job-status.ts';
 import { SYMMY_REQUEST_PAGE_PARTS, symmyRequestPhase } from '../../src/persistence/symmy-job-execution-store.ts';
 import { SymmyJobCursorRefused } from '../../src/persistence/symmy-job-cursor-refused.ts';
 import { symmyJobStoreFactory } from '../../src/persistence/symmy-job-store.ts';
+import { prepareSymmyJobAdmissionServices } from '../../src/auth/symmy-admission-operation-factory.ts';
+import type { SymmyAdmissionOperationServices } from '../../src/auth/symmy-admission-operation-factory.ts';
 
 const id = (suffix: number) => `00000000-0000-4000-8000-${String(suffix).padStart(12, '0')}`;
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -105,12 +110,17 @@ const factsOf = ({ job_id, states = [] }: JobRow) => {
 const statementKinds = [
   ['scope', "set_config('ontos.tenant_id'"],
   ['route-lock', 'lock_symmy_enrollment_snapshot'],
+  ['effects', 'insert into "symmy_integration"."job_effects"'],
   ['insert', 'insert into "symmy_integration"."import_jobs"'],
+  ['pin', 'pin_symmy_fixture_plan'],
+  ['policy', 'from "symmy_integration"."route_retention_policies"'],
   ['status', 'jsonb_path_exists(import_jobs.execution_plan'],
   ['progress', 'import_jobs.execution_plan is null or not exists'],
   ['poll', '"request_digest", "request_part", "request_parts"'],
   ['facts', 'jsonb_build_object('],
   ['accepted', '"intent_digest", "refusal", "request_body_digest"'],
+  ['admissions', `now() - interval '5 minutes'`],
+  ['named-job', 'select "job_id" from "symmy_integration"."import_jobs"'],
   ['request-key', 'from "symmy_integration"."import_jobs"'],
   ['route', 'from "symmy_integration"."job_routes"'],
 ] as const;
@@ -132,6 +142,42 @@ const routeRow = {
   routeRevision: 'route-1',
   tenantId,
 };
+
+const plannedItem = {
+  effects: [
+    {
+      effectKey: 'write',
+      operation: { entrypointKey: 'integration.symmy.write', moduleId: 'integration.symmy', schemaVersion: '1' },
+    },
+  ],
+  itemKey: 'customer-0',
+  source: {
+    entityKind: 'CUSTOMER',
+    issuerId: 'erp',
+    sourceNamespace: 'customers',
+    sourceRecordId: 'record-0',
+  },
+};
+/** The same route with an enrolled plan of one effect, which an admission pins. */
+const plannedRouteRow = {
+  ...routeRow,
+  fixturePlan: {
+    items: [plannedItem],
+  },
+};
+
+/** The plan the database pins for that route. */
+const { plan: pinnedPlan } = factsOf({
+  idempotency_digest: '',
+  intent_digest: '',
+  job_id: id(10),
+  principal_id: principalId,
+  request_body_digest: null,
+  request_digest: null,
+  request_part: null,
+  request_parts: null,
+  states: ['planned'],
+});
 
 /** The columns every job of these tests shares, as the statement predicates name them. */
 const sharedColumns = { route_id: routeId, route_key: 'customersBatch', tenant_id: tenantId };
@@ -210,9 +256,16 @@ interface TableState {
   /** The request a saved admission already holds the caller's key for, when there is one. */
   readonly holder?: { readonly body: string | null; readonly key: string | null; readonly parts: number | null };
   readonly jobs?: readonly JobRow[];
+  /** The route as stored; by default one that enrolls no plan. */
+  readonly route?: Omit<typeof routeRow, 'fixturePlan' | 'legalEntityId' | 'lifecyclePolicy'> & {
+    readonly fixturePlan: typeof plannedRouteRow.fixturePlan | null;
+    readonly legalEntityId: string | null;
+    readonly lifecyclePolicy: { readonly policyId: string; readonly revision: string } | null;
+  };
 }
 // The scripted client reads rows by position, so each answer lists its values in the select order of the store.
-const makeTable = ({ holder, jobs = [] }: TableState = {}) => {
+const makeTable = ({ holder, jobs = [], route = routeRow }: TableState = {}) => {
+  let current = route;
   const table = [...jobs];
   let company = '';
   const statements: { readonly kind: StatementKind; readonly params: readonly unknown[] }[] = [];
@@ -228,6 +281,8 @@ const makeTable = ({ holder, jobs = [] }: TableState = {}) => {
           requestDigest: row.request_digest,
           requestParts: row.request_parts,
         })),
+      admissions: () => [{ admissions: table.length }],
+      effects: () => [],
       facts: () =>
         selected()
           .toSorted((left, right) => (left.request_part ?? 0) - (right.request_part ?? 0))
@@ -242,6 +297,9 @@ const makeTable = ({ holder, jobs = [] }: TableState = {}) => {
         table.push(row);
         return [{ jobId: row.job_id, phase: 'admitted', plan: null }];
       },
+      'named-job': () => selected().map(({ job_id }) => ({ jobId: job_id })),
+      pin: () => [{ plan: pinnedPlan }],
+      policy: () => [],
       poll: () =>
         selected().map((row) => ({
           ...receipt(row),
@@ -267,8 +325,9 @@ const makeTable = ({ holder, jobs = [] }: TableState = {}) => {
         holder === undefined
           ? []
           : [{ requestBodyDigest: holder.body, requestDigest: holder.key, requestParts: holder.parts }],
-      route: () => [routeRow],
-      'route-lock': () => [{ allowed: true }],
+      route: () => [current],
+      // The database compares the whole row the caller read with the one it locks.
+      'route-lock': () => [{ allowed: JSON.stringify(params).includes(`"changeToken":${current.changeToken}`) }],
       scope: () => [{ legal_entity_id: company, role: 'ontos_runtime', tenant_id: tenantId }],
       status: () => [...new Set(selected().map(phaseOf))].map((phase) => ({ phase })),
     } satisfies Record<StatementKind, () => readonly object[]>;
@@ -298,14 +357,52 @@ const makeTable = ({ holder, jobs = [] }: TableState = {}) => {
       ),
     );
   });
+  /** Every statement but the one that installs the scope. */
+  const kindsOf = (sent: typeof statements) => sent.flatMap(({ kind }) => (kind === 'scope' ? [] : [kind]));
+  /** One attempt of the admitting Action as Core runs it; `meanwhile` commits between the preparation and the lock. */
+  const runPrepared = Effect.fnUntraced(function* runPreparedAdmission<A, E>(
+    payload: Parameters<typeof prepareSymmyJobAdmissionServices>[0],
+    use: (services: SymmyAdmissionOperationServices) => Effect.Effect<A, E>,
+    meanwhile: () => void = () => {},
+  ) {
+    const scope = scopeOf(principalId);
+    const database = yield* makeTestDatabase(execute);
+    const factory = yield* prepareSymmyJobAdmissionServices(payload);
+    const prepare = Option.getOrThrow(Option.fromUndefinedOr(factory.beforeTenantLock));
+    return yield* database.transaction((transaction) =>
+      Effect.gen(function* attempt() {
+        const executor = yield* installOperationalScope(transaction, scope, defineDatabaseIdentityEnrollment([]));
+        const locked = yield* prepare({ scope: executor.scope, select: executor.select }, scope, 'a'.repeat(64));
+        const beforeLock = statements.length;
+        meanwhile();
+        const confirmed = yield* locked(executor, scope, 'a'.repeat(64)).pipe(Effect.result);
+        const moved = Result.isFailure(confirmed);
+        // As Core does it: the owner that found its facts moved does the whole work in the same transaction.
+        const outcome = yield* (
+          moved ? factory(executor, scope, 'a'.repeat(64)) : Effect.succeed(confirmed.success)
+        ).pipe(Effect.flatMap(use), Effect.result);
+        return {
+          before: kindsOf(statements.slice(0, beforeLock)),
+          moved,
+          outcome,
+          under: kindsOf(statements.slice(beforeLock)),
+        };
+      }),
+    );
+  });
   return {
+    /** Another transaction changes the route. */
+    changeRoute: () => {
+      current = { ...current, changeToken: current.changeToken + 1 };
+    },
     count: (kind: StatementKind) => statements.filter((statement) => statement.kind === kind).length,
     /** Every statement after the scope is installed. */
-    kinds: () => statements.flatMap(({ kind }) => (kind === 'scope' ? [] : [kind])),
+    kinds: () => kindsOf(statements),
     reset: () => {
       statements.length = 0;
     },
     run,
+    runPrepared,
     statements,
     table,
   };
@@ -470,6 +567,137 @@ describe('admission of one part of a request', () => {
       const held = makeTable({ holder: { body: bodyDigest, key: digest(requestKey), parts: 3 } });
       yield* held.run(admit);
       expect(held.kinds()).toEqual(['route', 'route-lock', 'accepted', 'request-key', 'insert']);
+    }),
+  );
+});
+
+const staffWritersBoundary = Layer.mergeAll(NodeCrypto.layer, Layer.mock(CoreSearchStaffWriters, {}));
+
+it.layer(staffWritersBoundary)('an admission prepared before the Tenant lock', (suite) => {
+  const request = { fixtureId: 'fixture' as const, idempotencyKey: 'unit-key', routeKey: 'customersBatch' as const };
+  const admit = (services: SymmyAdmissionOperationServices) =>
+    services.admit(request, undefined, undefined, services.prepared);
+  /** An admission that prepared nothing, or in vain. */
+  const underTheLock = [
+    'route',
+    'route-lock',
+    'accepted',
+    'request-key',
+    'pin',
+    'route',
+    'request-key',
+    'insert',
+    'effects',
+  ];
+
+  suite.effect('pins the plan before the lock and only confirms its route and writes under it', () =>
+    Effect.gen(function* plansBeforeTheLock() {
+      const direct = makeTable({ route: plannedRouteRow });
+      yield* direct.run((store) => store.admit(request));
+      expect(direct.kinds()).toEqual(underTheLock);
+      const jobs = makeTable({ route: plannedRouteRow });
+      const { before, outcome, under } = yield* jobs.runPrepared(request, admit);
+      expect(Result.getOrUndefined(outcome)).toMatchObject({ executionReady: true, inserted: true });
+      expect(before).toEqual(['named-job', 'route', 'admissions', 'pin']);
+      expect(under).toEqual(['route-lock', 'admissions', 'accepted', 'route', 'request-key', 'insert', 'effects']);
+    }),
+  );
+
+  suite.effect('plans again under the lock when its route changed in between, and writes nothing on the old one', () =>
+    Effect.gen(function* routeChanged() {
+      const jobs = makeTable({ route: plannedRouteRow });
+      const { moved, outcome, under } = yield* jobs.runPrepared(request, admit, jobs.changeRoute);
+      expect(moved).toBe(true);
+      expect(Result.getOrUndefined(outcome)).toMatchObject({ inserted: true });
+      expect(under).toEqual(['route-lock', ...underTheLock]);
+      expect(jobs.table).toHaveLength(1);
+    }),
+  );
+
+  suite.effect('answers the job another call admitted for its key in between, and writes no second one', () =>
+    Effect.gen(function* keyTaken() {
+      const first = makeTable({ route: plannedRouteRow });
+      yield* first.run((store) => store.admit(request));
+      const jobs = makeTable({ route: plannedRouteRow });
+      const { moved, outcome } = yield* jobs.runPrepared(request, admit, () => {
+        jobs.table.push(...first.table);
+      });
+      expect(moved).toBe(true);
+      expect(Result.getOrUndefined(outcome)).toMatchObject({
+        inserted: false,
+        jobId: first.table[0]?.job_id,
+      });
+      expect(jobs.count('insert')).toBe(0);
+    }),
+  );
+
+  // A container of a release without the import queue takes the row between this preparation and this lock.
+  suite.effect(
+    'plans again under the lock when another job was admitted in between, so that it is received after that one',
+    () =>
+      Effect.gen(function* admittedBetween() {
+        const jobs = makeTable({ route: plannedRouteRow });
+        const { moved, outcome, under } = yield* jobs.runPrepared(request, admit, () => {
+          jobs.table.push(partOf(7, 8, ['planned']));
+        });
+        expect(moved).toBe(true);
+        expect(Result.getOrUndefined(outcome)).toMatchObject({ inserted: true });
+        expect(under).toEqual(['route-lock', 'admissions', ...underTheLock]);
+      }),
+  );
+
+  suite.effect('refuses private work whose retention policy is gone under the lock', () =>
+    Effect.gen(function* policyGone() {
+      const lifecyclePolicy = { policyId: 'retention', revision: 'v1' };
+      const jobs = makeTable({ route: { ...plannedRouteRow, lifecyclePolicy } });
+      const { itemKey, source } = plannedItem;
+      const plan = yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
+        items: [
+          {
+            effects: [],
+            itemKey,
+            source,
+            unsupportedBranches: [{ branchKey: 'stock', kind: 'StockProvisioningHint' }],
+          },
+        ],
+      });
+      const stated = { ...request, plan };
+      const { before, outcome, under } = yield* jobs.runPrepared(stated, (services) =>
+        services.admit(stated, undefined, undefined, services.prepared),
+      );
+      expect(before).toContain('pin');
+      expect(under.at(-1)).toBe('policy');
+      expect(Result.isFailure(outcome) && outcome.failure).toMatchObject({
+        code: 'route_denied',
+        refusal: 'route_not_enrolled',
+      });
+      expect(jobs.count('insert')).toBe(0);
+    }),
+  );
+
+  suite.effect('refuses a governed admission whose caller cannot prove the route, whatever it prepared', () =>
+    Effect.gen(function* unprovenRoute() {
+      // The route of a company, asked for by a caller whose request names none.
+      const jobs = makeTable({ route: { ...plannedRouteRow, legalEntityId: id(5) } });
+      const { outcome, under } = yield* jobs.runPrepared(request, (services) =>
+        services.admit(request, id(77), undefined, services.prepared),
+      );
+      expect(Result.isFailure(outcome) && outcome.failure).toMatchObject({
+        code: 'route_denied',
+        refusal: 'request_outside_route',
+      });
+      expect(under).toEqual(['route-lock', 'admissions']);
+    }),
+  );
+
+  suite.effect('plans nothing for a key that already names a job', () =>
+    Effect.gen(function* replay() {
+      const jobs = makeTable({ route: plannedRouteRow });
+      yield* jobs.run((store) => store.admit(request));
+      jobs.reset();
+      const { before, outcome } = yield* jobs.runPrepared(request, admit);
+      expect(before).toEqual(['named-job']);
+      expect(Result.getOrUndefined(outcome)).toMatchObject({ inserted: false });
     }),
   );
 });

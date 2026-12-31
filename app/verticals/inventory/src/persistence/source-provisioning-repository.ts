@@ -27,6 +27,7 @@ import {
 } from './source-provisioning-table.ts';
 
 type ScopedTransaction = Parameters<ReadServiceFactory<Readonly<Record<string, never>>>>[0];
+type Reader = Pick<ScopedTransaction, 'select'>;
 type PolicyRow = typeof inventorySourceProvisioningPolicies.$inferSelect;
 type Failure = SourceProvisioningUnavailable;
 
@@ -133,20 +134,51 @@ const decodePolicyRow = (row: PolicyRow) =>
     },
   }).pipe(Effect.mapError(sourceProvisioningUnavailable));
 
+const findPolicy = (reader: Reader, scope: OperationalScope, predicate: ReturnType<typeof and>) =>
+  reader
+    .select()
+    .from(inventorySourceProvisioningPolicies)
+    .where(and(eq(inventorySourceProvisioningPolicies.tenantId, scope.tenantId), predicate))
+    .limit(1)
+    .pipe(
+      Effect.mapError(sourceProvisioningUnavailable),
+      Effect.flatMap(([row]) => (row === undefined ? Effect.succeedNone : decodePolicyRow(row).pipe(Effect.asSome))),
+    );
+/** A policy never changes once it is stored: a trigger refuses every update and delete of its row. */
+export const findSourceProvisioningPolicy = (
+  reader: Reader,
+  scope: OperationalScope,
+  ref: SourceProvisioningPolicyRef,
+): ReturnType<SourceProvisioningPolicyPersistence['findByRef']> =>
+  ref.tenantId === scope.tenantId
+    ? findPolicy(reader, scope, and(eq(inventorySourceProvisioningPolicies.policyId, ref.resourceId)))
+    : Effect.succeedNone;
+/** Only the invocation itself writes its receipt, and Core holds the invocation for as long as the Action runs. */
+export const findSourceStockItemProvisioningReceipt = (
+  reader: Reader,
+  scope: OperationalScope,
+  actionInvocationId: SourceStockItemProvisioningInvocationId,
+): ReturnType<SourceStockItemProvisioningReceiptPersistence['findByInvocation']> =>
+  reader
+    .select()
+    .from(inventorySourceStockItemProvisionings)
+    .where(
+      and(
+        eq(inventorySourceStockItemProvisionings.tenantId, scope.tenantId),
+        eq(inventorySourceStockItemProvisionings.actionInvocationId, actionInvocationId),
+      ),
+    )
+    .limit(1)
+    .pipe(
+      Effect.mapError(sourceProvisioningUnavailable),
+      Effect.flatMap(([row]) => (row === undefined ? Effect.succeedNone : decodeReceiptRow(row).pipe(Effect.asSome))),
+    );
+
 export const sourceProvisioningPolicyPersistenceForScope = (
   transaction: ScopedTransaction,
   scope: OperationalScope,
 ): SourceProvisioningPolicyPersistence => {
-  const findOne = (predicate: ReturnType<typeof and>) =>
-    transaction
-      .select()
-      .from(inventorySourceProvisioningPolicies)
-      .where(and(eq(inventorySourceProvisioningPolicies.tenantId, scope.tenantId), predicate))
-      .limit(1)
-      .pipe(
-        Effect.mapError(sourceProvisioningUnavailable),
-        Effect.flatMap(([row]) => (row === undefined ? Effect.succeedNone : decodePolicyRow(row).pipe(Effect.asSome))),
-      );
+  const findOne = (predicate: ReturnType<typeof and>) => findPolicy(transaction, scope, predicate);
 
   const lockOwnerConfiguration: SourceProvisioningPolicyPersistence['lockOwnerConfiguration'] = (ownerId) =>
     transaction
@@ -187,9 +219,7 @@ export const sourceProvisioningPolicyPersistenceForScope = (
   };
 
   const findByRef: SourceProvisioningPolicyPersistence['findByRef'] = (ref) =>
-    ref.tenantId === scope.tenantId
-      ? findOne(and(eq(inventorySourceProvisioningPolicies.policyId, ref.resourceId)))
-      : Effect.succeedNone;
+    findSourceProvisioningPolicy(transaction, scope, ref);
 
   const findByOwnerConfiguration: SourceProvisioningPolicyPersistence['findByOwnerConfiguration'] = (
     ownerConfigurationId,
@@ -256,20 +286,7 @@ export const sourceStockItemProvisioningReceiptPersistenceForScope = (
   scope: OperationalScope,
 ): SourceStockItemProvisioningReceiptPersistence => {
   const findByInvocation: SourceStockItemProvisioningReceiptPersistence['findByInvocation'] = (actionInvocationId) =>
-    transaction
-      .select()
-      .from(inventorySourceStockItemProvisionings)
-      .where(
-        and(
-          eq(inventorySourceStockItemProvisionings.tenantId, scope.tenantId),
-          eq(inventorySourceStockItemProvisionings.actionInvocationId, actionInvocationId),
-        ),
-      )
-      .limit(1)
-      .pipe(
-        Effect.mapError(sourceProvisioningUnavailable),
-        Effect.flatMap(([row]) => (row === undefined ? Effect.succeedNone : decodeReceiptRow(row).pipe(Effect.asSome))),
-      );
+    findSourceStockItemProvisioningReceipt(transaction, scope, actionInvocationId);
 
   const append: SourceStockItemProvisioningReceiptPersistence['append'] = Effect.fn(
     'SourceStockItemProvisioningReceiptPersistence.append',

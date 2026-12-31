@@ -68,10 +68,12 @@ import { governedReadApiHandlersLive as merchandiseHandlersLive } from '../../ap
 import { merchandiseApi } from '../../shared/api.ts';
 import { ultramodernApiMarker as merchandiseMarker } from '../../shared/ultramodern-build.ts';
 import { executeApplyCommandWithAuthorization } from '../../src/api/apply-command-action-client.ts';
+import { executeImportSourceCatalogWithAuthorization } from '../../src/api/import-source-catalog-action-client.ts';
 import { executeManageCatalogWithAuthorization } from '../../src/api/manage-catalog-action-client.ts';
 import { executePlaceStorefrontOrderWithAuthorization } from '../../src/api/place-storefront-order-action-client.ts';
 import { executeRecordStockMovementWithAuthorization } from '../../src/api/record-stock-movement-action-client.ts';
 import { executeRecordsWithAuthorization } from '../../src/api/records-client.ts';
+import { ImportSourceCatalogPayloadSchema } from '../../shared/actions/import-source-catalog.ts';
 import { PlaceStorefrontOrderPayloadSchema } from '../../shared/actions/place-storefront-order.ts';
 import { ProductIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { merchandiseStaffSearchDeployment } from '../../src/staff-search.registrations.ts';
@@ -244,6 +246,7 @@ interface Person {
 interface Company {
   readonly author: Person;
   readonly companyId: string;
+  readonly importer: Person;
   readonly staff: Person;
   readonly storefront: Person;
   readonly tenantId: string;
@@ -255,7 +258,8 @@ const person = (kind: Person['kind']) =>
   );
 
 /**
- * One tenant with one company: an author, a staff member and the registered Storefront client (an API-key workload),
+ * One tenant with one company: an author, a staff member, the registered Storefront client and the registered catalog
+ * import (API-key workloads),
  * Merchandise installed and Tax installed only when `withTax`. Core retains access scopes, the identities its access
  * intent names and the bindings its evidence names; its module states and its Outbox queue are removed on close.
  */
@@ -268,6 +272,7 @@ const seedCompany = Effect.fn('MerchandiseTaxRoots.seedCompany')(function* seedC
     {
       author: person('human'),
       companyId: uuid,
+      importer: person('service'),
       staff: person('human'),
       storefront: person('service'),
       tenantId: uuid,
@@ -285,7 +290,7 @@ const seedCompany = Effect.fn('MerchandiseTaxRoots.seedCompany')(function* seedC
     "insert into core.tenants (tenant_id, name, slug, status, default_locale) values ($1, 'Merchandise and Tax', $2, 'active', 'cs')",
     [tenantId, `merchandise-tax-${tenantId}`],
   );
-  for (const member of [company.author, company.staff, company.storefront]) {
+  for (const member of [company.author, company.importer, company.staff, company.storefront]) {
     yield* admin.unsafe(
       "insert into core.principals (principal_id, tenant_id, kind, display_name, status) values ($1, $2, $3, $4, 'active')",
       [member.principalId, tenantId, member.kind, `Merchandise and Tax ${member.kind}`],
@@ -320,16 +325,21 @@ const seedCompany = Effect.fn('MerchandiseTaxRoots.seedCompany')(function* seedC
     snapshot,
     tenantId,
   });
-  // The Storefront client is a registered workload of this one company.
-  const workloadBindingId = yield* uuid;
-  yield* admin.unsafe(
-    "insert into core.access_workload_bindings (binding_id, incarnation, principal_id, status, tenant_id, workload_key) values ($1, $2, $3, 'active', $4, 'demo.storefront-client')",
-    [workloadBindingId, yield* uuid, company.storefront.principalId, tenantId],
-  );
-  yield* admin.unsafe(
-    "insert into core.access_workload_company_bindings (company_binding_id, created_at, incarnation, legal_entity_id, status, tenant_id, workload_binding_id) values ($1, now(), $2, $3, 'active', $4, $5)",
-    [yield* uuid, yield* uuid, companyId, tenantId, workloadBindingId],
-  );
+  // The Storefront client and the catalog import are registered workloads of this one company.
+  for (const [member, workloadKey] of [
+    [company.storefront, 'demo.storefront-client'],
+    [company.importer, 'demo.merchandise.symmy-catalog-import'],
+  ] as const) {
+    const workloadBindingId = yield* uuid;
+    yield* admin.unsafe(
+      "insert into core.access_workload_bindings (binding_id, incarnation, principal_id, status, tenant_id, workload_key) values ($1, $2, $3, 'active', $4, $5)",
+      [workloadBindingId, yield* uuid, member.principalId, tenantId, workloadKey],
+    );
+    yield* admin.unsafe(
+      "insert into core.access_workload_company_bindings (company_binding_id, created_at, incarnation, legal_entity_id, status, tenant_id, workload_binding_id) values ($1, now(), $2, $3, 'active', $4, $5)",
+      [yield* uuid, yield* uuid, companyId, tenantId, workloadBindingId],
+    );
+  }
   for (const scope of bootstrapScopesOf(TenantIdSchema.make(tenantId), [LegalEntityIdSchema.make(companyId)])) {
     const legalEntityId = Predicate.isTagged(scope, 'LegalEntity') ? scope.legalEntityId : null;
     yield* admin.unsafe(
@@ -856,6 +866,55 @@ const merchandiseTaxRootsScenario = Effect.scoped(
     expect(order?.shipping?.vatRate).toBe(21);
     // Net first: 100 Kč + 21 % and 2 × 50 Kč + 12 % (121 + 112 Kč), plus PPL's fixed 129 Kč.
     expect(order?.totalMinor).toBe(12_100 + 2 * 5600 + 12_900);
+
+    // The ERP imports products while customers order without a pause: every order moves the catalog head each import
+    // prepares on, and every import and every order is still saved, once.
+    const importProduct = Effect.fn('MerchandiseTaxRoots.importProduct')(function* importProduct(code: string) {
+      const payload = yield* Schema.decodeUnknownEffect(ImportSourceCatalogPayloadSchema)({
+        command: {
+          _tag: 'UpsertSourceProduct',
+          catalogProductId: `catalog-${code}`,
+          erpCode: code,
+          lifecycle: 'ACTIVE',
+          name: `Import ${code}`,
+          sourceRecordId: `product:erpId:${code}`,
+          variants: [{ catalogVariantId: `variant-${code}`, priceNetMinor: 10_000, sku: `${code}-V`, stockOnHand: 7 }],
+        },
+        expectedRevision: 0,
+        sourceRequestDigest: 'a'.repeat(64),
+      });
+      const imported = yield* through(
+        executeImportSourceCatalogWithAuthorization(
+          payload,
+          yield* assertion(seller.importer, seller, 'merchandise'),
+          yield* correlation,
+          yield* writeOptions,
+        ),
+      );
+      return 'proposalId' in imported ? undefined : imported.sourceUpsert?.outcome;
+    });
+    const importCodes = ['ERP-1', 'ERP-2', 'ERP-3', 'ERP-4'];
+    const [outcomes, besideImports] = yield* Effect.all(
+      [
+        Effect.forEach(importCodes, importProduct, { concurrency: 2 }),
+        Effect.forEach(
+          Arr.range(1, 8),
+          () => place(seller, [{ expectedUnitPriceMinor: 10_000, productId: coffee, quantity: 1 }]),
+          { concurrency: 2 },
+        ),
+      ],
+      { concurrency: 2 },
+    );
+    expect(outcomes).toEqual(importCodes.map(() => 'CREATED'));
+    expect(besideImports.map(({ outcome }) => outcome)).toEqual(besideImports.map(() => 'PLACED'));
+    expect(new Set(besideImports.map(({ orderId: placedId }) => placedId)).size).toBe(8);
+    const afterImports = yield* records(seller, { ordersLimit: 0, summary: true });
+    expect(
+      Arr.sort(
+        afterImports.products.map(({ name }) => name).filter((name) => name.startsWith('Import')),
+        Order.String,
+      ),
+    ).toEqual(importCodes.map((code) => `Import ${code}`));
 
     // Without Tax installed nothing can be sold: products save, the order is refused with a clear reason.
     const loose = yield* createProduct(taxless, 'BEZ-DANI', 'cz.vat.standard', 10_000);

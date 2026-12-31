@@ -120,6 +120,7 @@ const qualifiedKeys = (
 
 /** The owner correlation lifecycle's establishment, bound by the Action's service factory. */
 export interface SourceProvisioningCorrelationEstablishment {
+  /** Called after the key was read, in this transaction, to correlate to nothing. */
   readonly establish: (request: {
     readonly correlationResourceId: string;
     readonly input: EstablishExternalStockCorrelationInput;
@@ -132,6 +133,8 @@ export interface SourceProvisioningBindingEstablishment {
   readonly establishUnbound: (request: {
     readonly bindingId: string;
     readonly candidate: CatalogToStockBindingCandidate;
+    /** The candidate's Stock Item was registered in this transaction. */
+    readonly registered: boolean;
   }) => EffectType.Effect<CatalogToStockBinding, CatalogToStockBindingRejected | CatalogToStockBindingUnavailable>;
 }
 
@@ -506,18 +509,27 @@ const ensureStockItem = Effect.fn('SourceStockItemProvisioning.ensureStockItem')
 /** One Current Position of the Item at every allowed location: each existing one is adopted, the rest are created. */
 const ensurePositions = Effect.fn('SourceStockItemProvisioning.ensurePositions')(function* ensurePositions(
   ports: SourceStockItemProvisioningPorts,
-  request: { readonly item: StockItem; readonly policy: SourceProvisioningPolicy },
+  request: {
+    readonly item: StockItem;
+    readonly policy: SourceProvisioningPolicy;
+    /** This transaction registered the Item: it has no Position yet, and nobody else can see it. */
+    readonly registered: boolean;
+  },
 ): EffectType.fn.Return<SourceStockItemProvisioning['positions'], ProvisioningFailure, SecureRandom.SecureRandom> {
-  const { item, policy } = request;
+  const { item, policy, registered } = request;
   const stockLocationRefs = policy.locations.map(({ stockLocationRef }) => stockLocationRef);
   // The configuration is held already; the Item and the Locations are locked before the Positions are read, so a
   // concurrent provisioning of the same Item waits and then adopts.
-  yield* ports.positions.lockItemAndLocations({ stockItemRef: item.stockItemRef, stockLocationRefs });
-  const found = yield* ports.positions.findForItems({
-    customerConfigurationId: policy.customerConfigurationId,
-    stockItemIds: [item.stockItemRef.resourceId],
-    stockLocationIds: stockLocationRefs.map(({ resourceId }) => resourceId),
-  });
+  yield* registered
+    ? ports.positions.lockLocations(stockLocationRefs)
+    : ports.positions.lockItemAndLocations({ stockItemRef: item.stockItemRef, stockLocationRefs });
+  const found = registered
+    ? []
+    : yield* ports.positions.findForItems({
+        customerConfigurationId: policy.customerConfigurationId,
+        stockItemIds: [item.stockItemRef.resourceId],
+        stockLocationIds: stockLocationRefs.map(({ resourceId }) => resourceId),
+      });
   const current = new Map(
     found.flatMap((position) =>
       position.lifecycle === 'CURRENT' ? [[position.scope.stockLocationRef.resourceId, position] as const] : [],
@@ -576,9 +588,9 @@ const ensurePositions = Effect.fn('SourceStockItemProvisioning.ensurePositions')
 
 const ensureBinding = Effect.fn('SourceStockItemProvisioning.ensureBinding')(function* ensureBinding(
   ports: SourceStockItemProvisioningPorts,
-  request: { readonly input: ProvisionSourceStockItemInput; readonly item: StockItem },
+  request: { readonly input: ProvisionSourceStockItemInput; readonly item: StockItem; readonly registered: boolean },
 ): EffectType.fn.Return<SourceStockItemProvisioning['binding'], ProvisioningFailure, SecureRandom.SecureRandom> {
-  const { input, item } = request;
+  const { input, item, registered } = request;
   const current = yield* ports.bindings.findCurrentByExactSelectionMeaning(
     item.stockItemRef.tenantId,
     input.exactSelectionMeaning,
@@ -599,6 +611,7 @@ const ensureBinding = Effect.fn('SourceStockItemProvisioning.ensureBinding')(fun
       exactSelectionMeaning: input.exactSelectionMeaning,
       stockItem: item,
     },
+    registered,
   });
   return { disposition: 'ESTABLISHED', ref: binding.bindingRef };
 });
@@ -728,7 +741,8 @@ export const provisionSourceStockItem = Effect.fn('SourceStockItemProvisioning.p
       return pending;
     }
     const stockItem = yield* ensureStockItem(ports, { input, policy });
-    const positions = yield* ensurePositions(ports, { item: stockItem.item, policy });
+    const registered = stockItem.disposition === 'ESTABLISHED';
+    const positions = yield* ensurePositions(ports, { item: stockItem.item, policy, registered });
     const correlation = yield* ensureCorrelation(ports.correlations.lifecycle, {
       current: currentItem,
       effectiveFrom: request.correlationStart ?? policy.effectiveFrom,
@@ -738,7 +752,7 @@ export const provisionSourceStockItem = Effect.fn('SourceStockItemProvisioning.p
     if ('conflict' in correlation) {
       return yield* provisioningRejected('ITEM_CORRELATION_CONFLICT', correlation.conflict);
     }
-    const binding = yield* ensureBinding(ports, { input, item: stockItem.item });
+    const binding = yield* ensureBinding(ports, { input, item: stockItem.item, registered });
     const provisioning: SourceStockItemProvisioning = {
       binding,
       itemCorrelation: correlation,

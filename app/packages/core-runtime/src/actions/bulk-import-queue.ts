@@ -31,8 +31,9 @@ export const BULK_IMPORT_WORKLOADS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * How long one Action waits for its place, its turn and the Tenant row together. The caller must still get the
- * retryable 503: a Symmy route answers at 25 s and a host cuts a request off at 30 s with an answer nobody may retry.
+ * How long one Action waits for its place, its turn and the Tenant row, and prepares before the row, together. The
+ * caller must still get the retryable 503: a Symmy route answers at 25 s and a host cuts a request off at 30 s with an
+ * answer nobody may retry.
  *
  * Measured on STABLE (2026-12-31, 2,353 import writes): the transaction of a write took at most 4.1 s before it asked
  * for the row and 2.2 s after it got it, so one that waited 15 s ends about 21.3 s after it began. At most 15 writes
@@ -56,22 +57,41 @@ const waitedTooLong = (cause?: unknown) => {
   return failure;
 };
 
+/** The preparation of a transaction that has none. */
+export const NOTHING_TO_PREPARE = Option.none<Effect.Effect<never>>();
+
 /** What an Action's transactions do around the lock of the Tenant row. */
 export interface TenantWriteTurn {
   /** Runs a whole transaction, once its pool has a place for it. */
   readonly connect: <Value, Failure, Requirements>(
     transaction: Effect.Effect<Value, Failure, Requirements>,
   ) => Effect.Effect<Value, Failure | ModuleStateCheckUnavailableError, Requirements>;
-  /** Runs `lock`, the statements that lock the Tenant row and recheck it, when it is this write's turn. */
-  readonly lockTenant: <Value, Failure, Requirements>(
+  /**
+   * When it is this write's turn, runs `preparation`, if there is one, and then `lock`, the statements that lock the
+   * Tenant row and recheck it. Answers what was prepared.
+   */
+  readonly lockTenant: <Prepared, PreparationFailure, PreparationRequirements, Failure, Requirements>(
     transaction: Pick<CoreTransaction, 'execute'>,
-    lock: Effect.Effect<Value, Failure, Requirements>,
-  ) => Effect.Effect<Value, Failure | ModuleStateCheckUnavailableError, Requirements>;
+    preparation: Option.Option<Effect.Effect<Prepared, PreparationFailure, PreparationRequirements>>,
+    lock: Effect.Effect<void, Failure, Requirements>,
+  ) => Effect.Effect<
+    Option.Option<Prepared>,
+    Failure | ModuleStateCheckUnavailableError | PreparationFailure,
+    PreparationRequirements | Requirements
+  >;
 }
 
+/**
+ * Everybody else's write waits for no import and has no limit here. It may prepare too: a person who runs an import's
+ * Action does the same reads, a fixed number of them, each under the connection's own statement deadline.
+ */
 const straightToTheRow: TenantWriteTurn = {
   connect: (transaction) => transaction,
-  lockTenant: (_transaction, lock) => lock,
+  lockTenant: (_transaction, preparation, lock) =>
+    preparation.pipe(
+      Effect.transposeOption,
+      Effect.tap(() => lock),
+    ),
 };
 
 /**
@@ -108,13 +128,21 @@ const makeImportTurn = Effect.fn('BulkImportQueue.makeTurn')(function* makeImpor
     const limit = String(yield* remaining);
     yield* transaction.execute(sql`select set_config('statement_timeout', ${limit}, true)`, 'objects');
   });
+  /** A preparation of many statements ends at the limit too, whatever each statement may still take. */
+  const withinRemaining = Effect.fnUntraced(function* withinRemaining<Value, Failure, Requirements>(
+    preparation: Effect.Effect<Value, Failure, Requirements>,
+  ) {
+    const limit = yield* remaining;
+    const prepared = yield* waiting(preparation.pipe(Effect.timeoutOption(limit)));
+    return Option.isNone(prepared) ? yield* waitedTooLong() : prepared.value;
+  });
   const turn: TenantWriteTurn = {
     connect: Effect.fnUntraced(function* connectInTurn(transaction) {
       const limit = yield* remaining;
       const place = yield* waiting(places.take(tenantId).pipe(Effect.timeoutOption(limit)));
       return Option.isNone(place) ? yield* waitedTooLong() : yield* transaction;
     }, Effect.scoped),
-    lockTenant: Effect.fnUntraced(function* lockInTurn(transaction, lock) {
+    lockTenant: Effect.fnUntraced(function* lockInTurn(transaction, preparation, lock) {
       const queueKey = `core.bulk-import:${tenantId}`;
       yield* Effect.gen(function* waitForTurn() {
         yield* limitToRemaining(transaction);
@@ -123,12 +151,20 @@ const makeImportTurn = Effect.fn('BulkImportQueue.makeTurn')(function* makeImpor
         );
         yield* limitToRemaining(transaction);
       }).pipe(Effect.mapError((cause) => waitedTooLong(cause)));
-      const value = yield* waiting(lock);
+      const prepared = yield* preparation.pipe(
+        Option.map((reads) => withinRemaining(reads)),
+        Effect.transposeOption,
+      );
+      if (Option.isSome(prepared)) {
+        // The row gets what the preparation left.
+        yield* limitToRemaining(transaction).pipe(Effect.mapError((cause) => waitedTooLong(cause)));
+      }
+      yield* waiting(lock);
       // The import's own statements run under the connection's deadline again.
       yield* transaction
         .execute(sql`set local statement_timeout to default`, 'objects')
         .pipe(Effect.mapError((cause) => waitedTooLong(cause)));
-      return value;
+      return prepared;
     }),
   };
   return turn;

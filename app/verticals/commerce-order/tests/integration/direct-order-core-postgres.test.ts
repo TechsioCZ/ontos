@@ -17,7 +17,7 @@ import { CoreDatabase, testCoreDatabase } from '@app/core-runtime/testing/owner-
 import { writeTestTenantScopes } from '@app/core-runtime/testing/tenant-access';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
-import { Effect, Layer, Schema } from 'effect';
+import { Effect, Fiber, Layer, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -32,6 +32,9 @@ import {
 } from '../../../../packages/core-runtime/tests/unit/access-decision-support.ts';
 import { makeActionRepository } from '../../../../packages/core-runtime/src/actions/repository.ts';
 import { makeActionRuntime } from '../../../../packages/core-runtime/src/actions/runtime.ts';
+import { makeModuleEntrypointGateway } from '../../../../packages/core-runtime/src/modules/module-entrypoint-gateway.ts';
+import { makeModuleStateGate } from '../../../../packages/core-runtime/src/modules/module-state-gate.ts';
+import { makeTenantModuleStateService } from '../../../../packages/core-runtime/src/modules/tenant-module-state-service.ts';
 import { makeReadRuntime } from '../../../../packages/core-runtime/src/reads/runtime.ts';
 import { provisionOntosSearchStaffCorpus } from '../../../../packages/core-runtime/src/search/foundation/staff-provisioning.ts';
 import { testOperationalScopeResolver } from '../../../../packages/core-runtime/tests/fixtures/operational-scope.ts';
@@ -40,6 +43,11 @@ import {
   openActionRuntimeOptions,
 } from '../../../../packages/core-runtime/tests/support/action-runtime-options.ts';
 import { makeTestPgClient } from '../../../../packages/core-runtime/tests/support/database.ts';
+import {
+  PAUSED_IMPORT_MODULE,
+  awaitSessionBlockedBy,
+  startPausedImport,
+} from '../../../../packages/core-runtime/tests/support/paused-import.ts';
 import {
   CommitDirectSchema,
   DirectProofsSchema,
@@ -87,7 +95,11 @@ const denied = (reason: string) => ({
 // Gateway v3 keeps the calling module and the rights holder distinct. Only a human subject can
 // exercise Core grants. The service control must fail even when the fixture supplies cells.
 // The grants are fixed witnesses. The principal lookup, access decision and runtime fences are Core's.
-const orderFixture = Effect.fn('OrderTest.fixture')(function* orderFixture(scenario: 'card' | 'NET' | 'service') {
+const orderFixture = Effect.fn('OrderTest.fixture')(function* orderFixture(
+  scenario: 'card' | 'NET' | 'service',
+  /** `stored`: the production module state gate, which locks the Tenant row as every write of it does. */
+  moduleStates: 'open' | 'stored' = 'open',
+) {
   const snapshot = yield* makeOrderSnapshot();
   const isolated = yield* makeIsolatedNativeDatabaseFixture({
     compositionSnapshot: snapshot,
@@ -129,7 +141,17 @@ const orderFixture = Effect.fn('OrderTest.fixture')(function* orderFixture(scena
     ownerAuthorizationOverlay: orderAuthorizationOverlay,
     ownerRegistration: commerceOrderRegistration,
   };
-  const { moduleEntrypointGateway, moduleStateGate } = openActionRuntimeOptions;
+  if (moduleStates === 'stored') {
+    for (const activeModule of [moduleKey, PAUSED_IMPORT_MODULE]) {
+      yield* admin`insert into core.tenant_module_states(tenant_id,module_key,state)
+        values (${tenantId},${activeModule},'active')`;
+    }
+  }
+  const storedGate = makeModuleStateGate(makeTenantModuleStateService({ executor }));
+  const { moduleEntrypointGateway, moduleStateGate } =
+    moduleStates === 'open'
+      ? openActionRuntimeOptions
+      : { moduleEntrypointGateway: makeModuleEntrypointGateway(storedGate), moduleStateGate: storedGate };
   const repository = makeActionRepository(yield* SecureRandom.SecureRandom);
   const runtimeFor = (accessDecision: ReturnType<typeof bindFixedAccessGate>) =>
     makeActionRuntime(
@@ -269,7 +291,9 @@ const orderFixture = Effect.fn('OrderTest.fixture')(function* orderFixture(scena
     caller,
     commit,
     encodeCommit,
+    executor,
     granted,
+    owner,
     prepare,
     preparePayload,
     principal,
@@ -497,6 +521,33 @@ it.layer(Layer.merge(services, standInDatabaseClock), { excludeTestServices: tru
           },
         ]);
       }),
+  );
+
+  suite.effect('an order passes an import that prepares, and waits only for one that holds the company', () =>
+    Effect.gen(function* orderBesideImports() {
+      const { accept, actions, admin, commit, executor, owner, principal, provision, seed } = yield* orderFixture(
+        'card',
+        'stored',
+      );
+      const { legalEntityId, tenantId } = commit.binding;
+      const { principalId } = principal;
+      const importAt = (pausedAt: 'preparation' | 'tenant row') =>
+        startPausedImport({ executor, legalEntityId, pausedAt, principalId, tenantId });
+      yield* provision;
+
+      const preparing = yield* importAt('preparation');
+      yield* seed(actions);
+      const receipt = yield* accept('beside-preparation');
+      expect(yield* preparing.paused).toBe(true);
+      yield* preparing.finish;
+
+      const holding = yield* importAt('tenant row');
+      const waiting = yield* accept('beside-writing').pipe(Effect.forkScoped);
+      expect(yield* awaitSessionBlockedBy(owner, holding.backendPid)).toBe(true);
+      yield* holding.finish;
+      expect(yield* Fiber.join(waiting)).toEqual(receipt);
+      expect(yield* admin`select order_id from commerce_order.committed_orders`).toHaveLength(1);
+    }),
   );
 
   suite.effect(

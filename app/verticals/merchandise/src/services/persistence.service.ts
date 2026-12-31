@@ -207,7 +207,9 @@ import { PLAYGROUND_COMPANY, PLAYGROUND_TENANT } from '../../shared/domain/playg
 import { loadQuoteSnapshot } from './quote-snapshot.ts';
 import {
   EMPTY_CATALOG_HEAD,
+  encodeChange,
   loadHead,
+  loadHeadVersion,
   loadWorkingSet,
   lockHeadForWrite,
   persistChange,
@@ -221,7 +223,15 @@ import {
   storeMissingGrossPricesIfIdle,
   writeTaxRates,
 } from './merchandise-store.ts';
-import type { CatalogHead, StoreScope, WorkingSet, WorkingSetRequest } from './merchandise-store.ts';
+import type {
+  CatalogHead,
+  EncodedChange,
+  MerchandiseReader,
+  MerchandiseStoreFailure,
+  StoreScope,
+  WorkingSet,
+  WorkingSetRequest,
+} from './merchandise-store.ts';
 import {
   currentTaxRateBook,
   decideTaxRates,
@@ -6492,6 +6502,252 @@ const storefrontPageFields = (
 const withWithdrawals = (response: RecordsResponse, withdrawals: RecordsResponse['withdrawals']): RecordsResponse =>
   withdrawals === undefined ? response : { ...response, withdrawals };
 
+/** The commands of a source import: many native rows, or one product of the ERP. */
+type SourceImport = CommandOf<'ImportNativeRows' | 'UpsertSourceProduct'>;
+/** The command whose rates and revision guard an import runs under: its first row. */
+const firstImported = (command: SourceImport) =>
+  Predicate.isTagged(command, 'ImportNativeRows') ? command.rows[0] : command;
+
+/**
+ * The company's rates for a command: Tax's answer when it is in charge (`taxRates` is what the head row must store
+ * then, stored prices untouched), else the stored state (the migrated rates until Tax first prices the company, Tax's
+ * last answer while Tax is unreachable). A command that prices new order lines fails when no rates exist, except a
+ * storefront order, which states a refusal as issues on its lines. It reads and writes nothing.
+ */
+const commandTaxOf = Effect.fn('Merchandise.commandTax')(function* commandTaxOf(
+  answer: PreparedTax | undefined,
+  head: CatalogHead,
+  command: MerchandiseCommand,
+) {
+  const refused = answer?.refused === true;
+  const now = yield* DateTime.now;
+  const fetched = answer?.fetched;
+  const decision = decideTaxRates(head.taxRates, fetched === undefined ? { refused } : { fetched, refused }, now);
+  // An explicit sync reports a Tax that did not answer instead of keeping the stored rates silently.
+  if (Predicate.isTagged(command, 'SyncTaxRates') && fetched === undefined) {
+    return yield* refused ? conflict(TAX_REFUSED_REASON) : taxUnavailable();
+  }
+  const { pricing, refusal } = commandPricing(head.taxRates, decision, refused, command, now);
+  if (Option.isSome(refusal)) {
+    return yield* conflict(refusal.value);
+  }
+  const usable = pricing.usable ? pricing.book : undefined;
+  const rates = usable === undefined ? NO_SELLABLE_RATES : sellableRatesAt(usable, now);
+  const unreachable = usable === undefined && !refused && decision.book !== undefined;
+  const tax = { book: usable, held: pricing.held, rates, refused, unreachable } satisfies CommandTax;
+  /** Whether `other` works with these same rates and may enter its price at them. */
+  const pricesAlike = (other: MerchandiseCommand) => {
+    if (entersPrices(other) === entersPrices(command)) {
+      return true;
+    }
+    const otherwise = commandPricing(head.taxRates, decision, refused, other, now);
+    return Option.isNone(otherwise.refusal) && otherwise.pricing === pricing;
+  };
+  return { changed: decision.changed, pricesAlike, tax, taxRates: decision.materialise };
+});
+
+const cutConfiguration = Effect.fn('Merchandise.cutConfiguration')(function* cutConfiguration(
+  legalEntityId: string,
+  command: Exclude<MerchandiseCommand, AiCommand>,
+) {
+  const { canConfirmWholeBars, cutToLengthEnabled, environment } = yield* akrosCutAvailability(legalEntityId);
+  if (!Predicate.isTagged(command, 'PlaceStorefrontOrder') || !command.lines.some((line) => line.cut !== undefined)) {
+    return { canConfirmWholeBars };
+  }
+  const cutPilotEnabled =
+    legalEntityId === AKROS_LEGAL_ENTITY_ID &&
+    environment === 'development' &&
+    (yield* Config.String('ONTOS_AKROS_CUT_PILOT').pipe(Effect.orElseSucceed(() => ''))) === 'true';
+  return { canConfirmWholeBars, cutPilotEnabled, cutToLengthEnabled };
+});
+
+const commandInputOf = Effect.fn('Merchandise.commandInputOf')(function* commandInputOf(
+  {
+    legalEntityId,
+    scope,
+    vies,
+  }: Pick<MerchandiseCommandInput, 'vies'> & { readonly legalEntityId: string; readonly scope: OperationalScope },
+  command: Exclude<MerchandiseCommand, AiCommand>,
+  resolved: Pick<MerchandiseCommandInput, 'now' | 'resourceId' | 'tax'> & {
+    readonly market?: OrderMarketContext | undefined;
+  },
+) {
+  const { market, ...rest } = resolved;
+  const storefrontBrand = storefrontBrandOf(legalEntityId);
+  const cutting = yield* cutConfiguration(legalEntityId, command);
+  const baseInput = {
+    actor: { principalId: scope.principalId, tenantId: scope.tenantId },
+    akrosStorefront: (yield* storefrontKindOf(legalEntityId)) === 'akros',
+    ...cutting,
+    ...rest,
+    demoCardGateway: yield* demoCardGatewayEnabled,
+    vies,
+  } satisfies MerchandiseCommandInput;
+  const marketInput = market === undefined ? baseInput : { ...baseInput, market };
+  const commandInput: MerchandiseCommandInput =
+    storefrontBrand === undefined ? marketInput : { ...marketInput, storefrontBrand };
+  return commandInput;
+});
+
+const requireImportRevision = (command: SourceImport, head: CatalogHead, expectedRevision: number) =>
+  !ownRevisionGuard(firstImported(command)) && !revisionMatches(head, expectedRevision)
+    ? Effect.fail(revisionConflict())
+    : Effect.void;
+
+/**
+ * What an import makes of the catalog `head` belongs to: it reads the rows the import names and changes nothing. A
+ * native row that prices differently from the first (it enters a price while Tax is out) or whose text the database
+ * refuses is left to the next invocation, where it is first and gets its own answer.
+ */
+const evolveImport = Effect.fn('Merchandise.evolveImport')(function* evolveImport(
+  reader: MerchandiseReader,
+  company: { readonly legalEntityId: string; readonly scope: OperationalScope; readonly store: StoreScope },
+  { command, resourceId }: { readonly command: SourceImport; readonly resourceId: string },
+  {
+    head,
+    pricesAlike,
+    synced,
+    tax,
+  }: {
+    readonly head: CatalogHead;
+    readonly pricesAlike: (other: MerchandiseCommand) => boolean;
+    readonly synced: boolean;
+    readonly tax: CommandTax;
+  },
+) {
+  const { legalEntityId, scope, store } = company;
+  if (Predicate.isTagged(command, 'UpsertSourceProduct')) {
+    const working = yield* loadWorkingSet(reader, store, head, workingSetRequestOf(command, resourceId)).pipe(
+      Effect.mapError(unavailable),
+    );
+    const now = yield* DateTime.now;
+    const input = yield* commandInputOf({ legalEntityId, scope }, command, {
+      now,
+      resourceId,
+      tax,
+    });
+    const { entityIds, sourceUpsert, state } = yield* upsertSourceProduct(working.state, command, input);
+    return { advance: 1, answer: { entityIds: [...entityIds], sourceUpsert }, next: state, now, working };
+  }
+  const { rows } = command;
+  const end = rows.findIndex((row) => !pricesAlike(row) || !isStorableRow(row));
+  if (end === 0) {
+    return yield* unavailable();
+  }
+  const accepted = end === -1 ? rows : rows.slice(0, end);
+  const [working, { canConfirmWholeBars }] = yield* Effect.all(
+    [
+      loadWorkingSet(reader, store, head, nativeRowsWorkingSetOf(accepted, resourceId)).pipe(
+        Effect.mapError(unavailable),
+      ),
+      akrosCutAvailability(legalEntityId),
+    ],
+    { concurrency: 1 },
+  );
+  const { applied, revision, state } = yield* evolveNativeRows(
+    { revision: head.revision, state: working.state, synced },
+    accepted,
+    {
+      actor: { principalId: scope.principalId, tenantId: scope.tenantId },
+      canConfirmWholeBars,
+      resourceId,
+      tax,
+    },
+  );
+  return {
+    advance: revision - head.revision,
+    answer: { entityIds: applied.map(({ entityId }) => entityId), rows: applied },
+    next: state,
+    now: yield* DateTime.now,
+    working,
+  };
+});
+
+/** What a planned import writes. */
+interface PlannedImport {
+  /** The rows of the change, absent when the import changes nothing. */
+  readonly encoded: EncodedChange | undefined;
+  readonly evolved: Effect.Success<ReturnType<typeof evolveImport>>;
+  readonly synced: boolean;
+  readonly tax: CommandTax;
+  readonly taxRates: Effect.Success<ReturnType<typeof commandTaxOf>>['taxRates'];
+}
+type SourceImportFailure =
+  | Effect.Error<ReturnType<typeof commandTaxOf>>
+  | Effect.Error<ReturnType<typeof evolveImport>>
+  | Effect.Error<ReturnType<typeof requireImportRevision>>
+  | Exclude<Effect.Error<ReturnType<typeof encodeChange>>, MerchandiseStoreFailure>;
+export interface SourceImportPlan {
+  readonly outcome: Result.Result<PlannedImport, SourceImportFailure>;
+  /** The version of the head row the plan is good for. */
+  readonly rowVersion: string;
+}
+
+/**
+ * Works out a source import before the Tenant lock: the rates, the rows it reads, what it makes of them and the rows it
+ * will write. It holds no lock and writes nothing. The plan is good only for the head row version it names; a refusal
+ * is part of it, so the import is refused on facts confirmed under the lock too. Absent when the import has to write
+ * before it can read: the company's first head row, or a gross price that is missing.
+ */
+export const planSourceImport = Effect.fn('Merchandise.planSourceImport')(function* planSourceImport(
+  reader: MerchandiseReader,
+  scope: OperationalScope,
+  {
+    actionInvocationId: resourceId,
+    payload: { command, expectedRevision },
+    tax: answer,
+  }: { readonly actionInvocationId: string; readonly payload: MerchandiseCommandPayload; readonly tax: PreparedTax },
+) {
+  const { legalEntityId } = scope;
+  if (
+    legalEntityId === undefined ||
+    !(Predicate.isTagged(command, 'ImportNativeRows') || Predicate.isTagged(command, 'UpsertSourceProduct'))
+  ) {
+    return Option.none<SourceImportPlan>();
+  }
+  const store: StoreScope = { legalEntityId, tenantId: scope.tenantId };
+  const stored = isPlaygroundCatalog(store) ? Option.none() : yield* loadHeadVersion(reader, store);
+  if (Option.isNone(stored)) {
+    return Option.none<SourceImportPlan>();
+  }
+  const { head: current, rowVersion } = stored.value;
+  const priced = yield* requireImportRevision(command, current, expectedRevision).pipe(
+    Effect.andThen(commandTaxOf(answer, current, firstImported(command))),
+    Effect.result,
+  );
+  if (Result.isFailure(priced)) {
+    return Option.some<SourceImportPlan>({ outcome: Result.fail(priced.failure), rowVersion });
+  }
+  const { changed: synced, pricesAlike, tax, taxRates } = priced.success;
+  if (yield* missingGrossPricesExist(reader, store, tax.rates, tax.held)) {
+    return Option.none<SourceImportPlan>();
+  }
+  const head = taxRates === undefined ? current : { ...current, taxRates };
+  const outcome = yield* Effect.gen(function* planChange() {
+    const evolved = yield* evolveImport(
+      reader,
+      { legalEntityId, scope, store },
+      { command, resourceId },
+      { head, pricesAlike, synced, tax },
+    );
+    const { next, working } = evolved;
+    const encoded =
+      next === working.state
+        ? undefined
+        : yield* encodeChange(store, working, next, tax.rates, tax.held).pipe(
+            Effect.mapError((failure) =>
+              Predicate.isTagged(failure, 'MerchandiseStoreFailure') ? unavailable(failure) : failure,
+            ),
+          );
+    return { encoded, evolved, synced, tax, taxRates };
+  }).pipe(Effect.result);
+  // A read that failed ended this transaction: there is no catalog to confirm the failure on.
+  if (Result.isFailure(outcome) && Predicate.isTagged(outcome.failure, 'MerchandisePersistenceUnavailable')) {
+    return yield* outcome.failure;
+  }
+  return Option.some<SourceImportPlan>({ outcome, rowVersion });
+});
+
 export const persistenceService = Effect.fn('Merchandise.persistenceService')(
   function* makePersistence(
     transaction: ScopedTransactionExecutor,
@@ -6503,6 +6759,8 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       readonly prepared?: {
         readonly actionInvocationId: string;
         readonly payload: MerchandiseCommandPayload & { readonly acceptedCurrencies?: readonly string[] };
+        /** A source import worked out before the Tenant lock, on a catalog this transaction confirmed unchanged. */
+        readonly plan?: SourceImportPlan;
         /** What Tax answered before the transaction opened; absent when Tax could not be read. */
         readonly tax: PreparedTax;
         readonly vies?: MerchandiseCommandInput['vies'];
@@ -6530,60 +6788,22 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       }
       return yield* lockHeadForWrite(transaction, store, { aiChanges }).pipe(Effect.mapError(unavailable));
     });
-    /**
-     * The company's rates for this command: Tax's answer when it is in charge (materialised on the head row when it
-     * changed, stored prices untouched), else the stored state (the migrated rates until Tax first prices the company,
-     * Tax's last answer while Tax is unreachable). A command that prices new order lines fails when no rates exist,
-     * except a storefront order, which states a refusal as issues on its lines.
-     */
-    const commandTax = Effect.fn('Merchandise.commandTax')(function* commandTax(
-      head: CatalogHead,
-      command: MerchandiseCommand,
-    ) {
-      const refused = prepared?.tax.refused === true;
-      const now = yield* DateTime.now;
-      const fetched = prepared?.tax.fetched;
-      const decision = decideTaxRates(head.taxRates, fetched === undefined ? { refused } : { fetched, refused }, now);
-      // An explicit sync reports a Tax that did not answer instead of keeping the stored rates silently.
-      if (Predicate.isTagged(command, 'SyncTaxRates') && fetched === undefined) {
-        return yield* refused ? conflict(TAX_REFUSED_REASON) : taxUnavailable();
-      }
-      const { pricing, refusal } = commandPricing(head.taxRates, decision, refused, command, now);
-      if (Option.isSome(refusal)) {
-        return yield* conflict(refusal.value);
-      }
-      const usable = pricing.usable ? pricing.book : undefined;
-      const rates = usable === undefined ? NO_SELLABLE_RATES : sellableRatesAt(usable, now);
-      const unreachable = usable === undefined && !refused && decision.book !== undefined;
-      const tax = { book: usable, held: pricing.held, rates, refused, unreachable } satisfies CommandTax;
-      return { decision, now, pricing, refused, tax };
-    });
-    /** {@link commandTax} for a command holding the head lock, which also stores what it learned. */
+    /** {@link commandTaxOf} for a command holding the head lock, which also stores what it learned. */
     const syncTax = Effect.fn('Merchandise.syncTax')(function* syncTax(head: CatalogHead, command: MerchandiseCommand) {
-      const { decision, now, pricing, refused, tax } = yield* commandTax(head, command);
-      const { rates } = tax;
-      const taxRates = decision.materialise;
+      const { changed, pricesAlike, tax, taxRates } = yield* commandTaxOf(prepared?.tax, head, command);
+      const { held, rates } = tax;
       if (taxRates !== undefined) {
         yield* writeTaxRates(transaction, store, taxRates).pipe(Effect.mapError(unavailable));
       }
       // A price stored without its gross (its classification had no usable rate then) gets it as soon as one is
       // usable (a held product at its held rate), whether or not the rates changed now; a stored gross is never touched.
-      const { held } = pricing;
       const missing = yield* missingGrossPricesExist(transaction, store, rates, held).pipe(
         Effect.mapError(unavailable),
       );
       const filled = missing
         ? yield* storeMissingGrossPrices(transaction, store, rates, held).pipe(Effect.mapError(unavailable))
         : 0;
-      const synced = decision.changed || filled > 0;
-      /** Whether `other` works with these same rates and may enter its price at them. */
-      const pricesAlike = (other: MerchandiseCommand) => {
-        if (entersPrices(other) === entersPrices(command)) {
-          return true;
-        }
-        const otherwise = commandPricing(head.taxRates, decision, refused, other, now);
-        return Option.isNone(otherwise.refusal) && otherwise.pricing === pricing;
-      };
+      const synced = changed || filled > 0;
       return { head: taxRates === undefined ? head : { ...head, taxRates }, pricesAlike, synced, tax };
     });
     const persist = Effect.fn('Merchandise.persist')(function* persist(
@@ -6593,6 +6813,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       tax: CommandTax,
       synced: boolean,
       advance?: number,
+      encoded?: EncodedChange,
     ) {
       const unchanged = next === working.state;
       if (unchanged || onlyAbandonedChanged(working.state, next)) {
@@ -6611,7 +6832,17 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         );
         return advanced ?? (yield* revisionConflict());
       }
-      const revision = yield* persistChange(transaction, store, working, next, now, tax.rates, tax.held, advance).pipe(
+      const revision = yield* persistChange(
+        transaction,
+        store,
+        working,
+        next,
+        now,
+        tax.rates,
+        tax.held,
+        advance,
+        encoded,
+      ).pipe(
         Effect.mapError((failure) =>
           Predicate.isTagged(failure, 'MerchandiseStoreFailure') ? unavailable(failure) : failure,
         ),
@@ -6637,22 +6868,6 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       Predicate.isTagged(command, 'ChangeProductImages') &&
       Predicate.isTagged(command.change, 'Upload');
     const cutAvailability = akrosCutAvailability(legalEntityId);
-    const cutConfiguration = Effect.fn('Merchandise.cutConfiguration')(function* cutConfiguration(
-      command: Exclude<MerchandiseCommand, AiCommand>,
-    ) {
-      const { canConfirmWholeBars, cutToLengthEnabled, environment } = yield* cutAvailability;
-      if (
-        !Predicate.isTagged(command, 'PlaceStorefrontOrder') ||
-        !command.lines.some((line) => line.cut !== undefined)
-      ) {
-        return { canConfirmWholeBars };
-      }
-      const cutPilotEnabled =
-        legalEntityId === AKROS_LEGAL_ENTITY_ID &&
-        environment === 'development' &&
-        (yield* Config.String('ONTOS_AKROS_CUT_PILOT').pipe(Effect.orElseSucceed(() => ''))) === 'true';
-      return { canConfirmWholeBars, cutPilotEnabled, cutToLengthEnabled };
-    });
     /**
      * Files the PDF of one ERP document of an order (RecordOrderErpImport `DocumentFiled`): Core Media stores and links it
      * inside this transaction, then the order's ERP view takes it. The order's own updatedAt stays: an ERP document is not
@@ -6721,68 +6936,35 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       return market;
     });
     /**
-     * Applies the rows of a native import under one head lock, one rates sync, one read of the catalog and one save. A
-     * row that prices differently from the first (it enters a price while Tax is out) or whose text the database refuses
-     * is left to the next invocation, where it is first and gets its own answer.
+     * Applies a source import. What `planSourceImport` worked out before the Tenant lock is only written here: the
+     * factory of these services confirmed that the catalog it read is still the one under the lock. Without a plan the
+     * import has to write before it reads (the company's first head row, a missing gross price), all under one head lock.
      */
-    const applyNativeRows = Effect.fn('Merchandise.applyNativeRows')(function* applyNativeRows(
-      { rows }: CommandOf<'ImportNativeRows'>,
+    const applyImport = Effect.fn('Merchandise.applyImport')(function* applyImport(
+      command: SourceImport,
       expectedRevision: number,
       resourceId: string,
     ) {
+      if (prepared?.plan !== undefined) {
+        const { encoded, evolved, synced, tax, taxRates } = yield* Effect.fromResult(prepared.plan.outcome);
+        if (taxRates !== undefined) {
+          yield* writeTaxRates(transaction, store, taxRates).pipe(Effect.mapError(unavailable));
+        }
+        const { advance, answer, next, now, working } = evolved;
+        const revision = yield* persist(working, next, now, tax, synced, advance, encoded);
+        return { ...answer, revision };
+      }
       const locked = yield* lockedHead(false);
-      const [first] = rows;
-      if (!ownRevisionGuard(first) && !revisionMatches(locked, expectedRevision)) {
-        return yield* revisionConflict();
-      }
-      const { head, pricesAlike, synced, tax } = yield* syncTax(locked, first);
-      const end = rows.findIndex((row) => !pricesAlike(row) || !isStorableRow(row));
-      if (end === 0) {
-        return yield* unavailable();
-      }
-      const accepted = end === -1 ? rows : rows.slice(0, end);
-      const working = yield* loadWorkingSet(
+      yield* requireImportRevision(command, locked, expectedRevision);
+      const synced = yield* syncTax(locked, firstImported(command));
+      const { advance, answer, next, now, working } = yield* evolveImport(
         transaction,
-        store,
-        head,
-        nativeRowsWorkingSetOf(accepted, resourceId),
-      ).pipe(Effect.mapError(unavailable));
-      const { canConfirmWholeBars } = yield* cutAvailability;
-      const { applied, revision, state } = yield* evolveNativeRows(
-        { revision: head.revision, state: working.state, synced },
-        accepted,
-        {
-          actor: { principalId: scope.principalId, tenantId: scope.tenantId },
-          canConfirmWholeBars,
-          resourceId,
-          tax,
-        },
+        { legalEntityId, scope, store },
+        { command, resourceId },
+        synced,
       );
-      const saved = yield* persist(working, state, yield* DateTime.now, tax, synced, revision - head.revision);
-      return { entityIds: applied.map(({ entityId }) => entityId), revision: saved, rows: applied };
-    });
-    const preparedVies = prepared?.vies;
-    const commandInputOf = Effect.fn('Merchandise.commandInputOf')(function* commandInputOf(
-      command: Exclude<MerchandiseCommand, AiCommand>,
-      resolved: Pick<MerchandiseCommandInput, 'now' | 'resourceId' | 'tax'> & {
-        readonly market: OrderMarketContext | undefined;
-      },
-    ) {
-      const { market, ...rest } = resolved;
-      const storefrontBrand = storefrontBrandOf(legalEntityId);
-      const cutting = yield* cutConfiguration(command);
-      const baseInput = {
-        actor: { principalId: scope.principalId, tenantId: scope.tenantId },
-        akrosStorefront: (yield* storefrontKindOf(legalEntityId)) === 'akros',
-        ...cutting,
-        ...rest,
-        demoCardGateway: yield* demoCardGatewayEnabled,
-        vies: preparedVies,
-      } satisfies MerchandiseCommandInput;
-      const marketInput = market === undefined ? baseInput : { ...baseInput, market };
-      const commandInput: MerchandiseCommandInput =
-        storefrontBrand === undefined ? marketInput : { ...marketInput, storefrontBrand };
-      return commandInput;
+      const revision = yield* persist(working, next, now, synced.tax, synced.synced, advance);
+      return { ...answer, revision };
     });
     /**
      * A quote (`dryRun`): what the order would be answered now, from one committed snapshot and without the head lock.
@@ -6806,8 +6988,13 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       }
       const head = stored ?? EMPTY_CATALOG_HEAD;
       yield* admitCurrency(market?.market.pipe(Option.getOrUndefined)?.currency);
-      const { tax } = yield* commandTax(head, command);
-      const commandInput = yield* commandInputOf(command, { market, now: yield* DateTime.now, resourceId, tax });
+      const { tax } = yield* commandTaxOf(prepared?.tax, head, command);
+      const commandInput = yield* commandInputOf({ legalEntityId, scope, vies: prepared?.vies }, command, {
+        market,
+        now: yield* DateTime.now,
+        resourceId,
+        tax,
+      });
       const change = yield* evolveMerchandiseState(
         { ...state, storefrontCatalogSettings: head.storefrontCatalogSettings },
         command,
@@ -6818,7 +7005,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         : { entityIds: [], revision: head.revision, storefrontOrder: change.storefrontOrder };
     });
     const applyOnce = Effect.fn('Merchandise.applyOnce')(function* applyOnce(
-      command: Exclude<MerchandiseCommand, AiCommand | { readonly _tag: 'ImportNativeRows' }>,
+      command: Exclude<MerchandiseCommand, AiCommand | SourceImport>,
       expectedRevision: number,
       resourceId: string,
     ) {
@@ -6903,14 +7090,16 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
           ? { entityIds: [...gallery.entityIds], image: uploaded, revision, ...version }
           : { entityIds: [...gallery.entityIds], revision, ...version };
       }
-      const commandInput = yield* commandInputOf(command, { market, now, resourceId, tax });
+      const commandInput = yield* commandInputOf({ legalEntityId, scope, vies: prepared?.vies }, command, {
+        market,
+        now,
+        resourceId,
+        tax,
+      });
       const change = yield* evolveMerchandiseState(working.state, command, commandInput);
       // A replay can name a historical market snapshot rather than today's market.
       yield* admitCurrency(change.storefrontOrder?.market?.currency);
       const revision = yield* persist(working, change.state, now, tax, synced);
-      if (change.sourceUpsert !== undefined) {
-        return { entityIds: [...change.entityIds], revision, sourceUpsert: change.sourceUpsert };
-      }
       if (change.erpState !== undefined) {
         return { entityIds: [...change.entityIds], erpState: change.erpState, revision };
       }
@@ -7014,8 +7203,8 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       if (Predicate.isTagged(command, 'RecordOrderErpImport') && Predicate.isTagged(command.result, 'DocumentFiled')) {
         return yield* applyErpDocument(command, command.result, resourceId);
       }
-      if (Predicate.isTagged(command, 'ImportNativeRows')) {
-        return yield* applyNativeRows(command, expectedRevision, resourceId);
+      if (Predicate.isTagged(command, 'ImportNativeRows') || Predicate.isTagged(command, 'UpsertSourceProduct')) {
+        return yield* applyImport(command, expectedRevision, resourceId);
       }
       if (Predicate.isTagged(command, 'PlaceStorefrontOrder') && command.dryRun === true) {
         return yield* quoteOrder(command, resourceId);

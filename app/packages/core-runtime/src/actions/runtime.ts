@@ -1,6 +1,8 @@
 import { observeOperation } from './operation-telemetry.ts';
 import { lockRegisteredSourceExecutionFence } from '../access/workloads/source-execution-fence.ts';
-import { openBulkImportQueue } from './bulk-import-queue.ts';
+import { NOTHING_TO_PREPARE, openBulkImportQueue } from './bulk-import-queue.ts';
+import type { TenantWriteTurn } from './bulk-import-queue.ts';
+import { isPreparedFactsChanged, readOnlySavepoint } from './prepared-facts-changed.ts';
 import { bindScopedWorkloadAdmission } from '../access/enforcement/workload-admission.ts';
 import {
   isGenuineCoreAction,
@@ -95,6 +97,7 @@ import { CoreDatabase as CoreDatabaseService } from '../db/client.ts';
 import { DatabaseIdentityEnrollmentContext } from '../db/database-identities.ts';
 import type { DatabaseIdentityEnrollment } from '../db/database-identity-manifest.ts';
 import { installOperationalScope } from '../db/scoped-transaction.ts';
+import type { ScopedTransactionExecutor } from '../db/scoped-transaction.ts';
 import type { CoreDatabaseExecutor, CoreTransaction } from '../db/types.ts';
 import {
   ActiveApplicationCompositionService,
@@ -1424,6 +1427,8 @@ interface ActionAttemptState<Payload, Success, DomainError> {
   replayAllowed: boolean | undefined;
   revision: string | undefined;
   savedReply: ActionSavedReply<Success, DomainError> | undefined;
+  /** This request's place in the import queue; its one deadline covers every attempt. */
+  tenantWriteTurn: TenantWriteTurn | undefined;
 }
 
 // oxlint-disable-next-line effect-native/no-wide-factory-signature -- Trusted scope and the four resolved optional permission targets are cohesive authorization data for this Action run.
@@ -1757,6 +1762,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
       replayAllowed: undefined,
       revision: undefined,
       savedReply: undefined,
+      tenantWriteTurn: undefined,
     };
     /**
      * Records that this request met its committed invocation, then decodes the reply the invocation
@@ -3293,7 +3299,8 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
               )
           : undefined;
 
-      const tenantWriteTurn = yield* bulkImports(declaredCarrier.accessWorkload, scope);
+      const tenantWriteTurn = attempt.tenantWriteTurn ?? (yield* bulkImports(declaredCarrier.accessWorkload, scope));
+      attempt.tenantWriteTurn = tenantWriteTurn;
 
       /**
        * A short, composition-admitted SQL snapshot transaction for the owner's staged service
@@ -3327,6 +3334,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
                 yield* tenantWriteTurn
                   .lockTenant(
                     transaction,
+                    NOTHING_TO_PREPARE,
                     moduleStateGate.recheckWrite(
                       transaction,
                       scope.tenantId,
@@ -3679,28 +3687,69 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
         },
       );
 
-      /** The tenant-scope module state recheck the owner write depends on (step 3 of the lifecycle). */
-      const recheckModuleStateInTransaction = Effect.fn('ActionRuntime.recheckModuleState')(
-        function* recheckModuleStateEffect(transaction: CoreTransaction) {
-          const actionEntrypoint = input.registration.descriptor.entrypoint;
-          if (actionEntrypoint.scope === 'tenant') {
-            const tenantEntrypoint = Object.freeze({
-              ...actionEntrypoint,
-              scope: 'tenant' as const,
-            }) satisfies TenantModuleEntrypoint<'action', 'write', Owner>;
-            yield* tenantWriteTurn.lockTenant(
-              transaction,
-              moduleStateGate.recheckWrite(
-                transaction,
-                scope.tenantId,
-                tenantEntrypoint,
-                intrinsicDependencies.get(actionEntrypoint.moduleKey),
-              ),
-            );
-          }
+      /**
+       * The services under the Tenant lock on what the owner prepared before it. When a concurrent write moved that, the
+       * owner has written nothing and holds the lock: it does the whole work here, in the transaction and turn it has.
+       * Each of its statements reads what is committed when it starts (READ COMMITTED), so what moved is seen.
+       */
+      const onPreparedFacts =
+        (confirming: typeof serviceFactory): typeof serviceFactory =>
+        (...locked) =>
+          confirming(...locked).pipe(
+            Effect.catchIf(isPreparedFactsChanged, () =>
+              Effect.logInfo(
+                `Action ${input.registration.descriptor.actionKey} met changed facts after it prepared and does its work under the Tenant lock`,
+              ).pipe(Effect.andThen(serviceFactory(...locked))),
+            ),
+          );
+
+      /**
+       * The owner's preparation, then the Tenant lock with the module state recheck the owner write depends on (step 3
+       * of the lifecycle). Returns the service factory to use under the lock. A proposal runs no owner command, so it
+       * prepares none.
+       */
+      const prepareAndLockTenant = Effect.fn('ActionRuntime.prepareAndLockTenant')(function* prepareAndLockTenantEffect(
+        transaction: CoreTransaction,
+        scoped: ScopedTransactionExecutor,
+      ) {
+        const { beforeTenantLock } = serviceFactory;
+        const preparation =
+          beforeTenantLock === undefined || proposeIntent
+            ? Option.none()
+            : Option.some(
+                readOnlySavepoint(
+                  transaction,
+                  beforeTenantLock(
+                    Object.freeze({ scope: scoped.scope, select: scoped.select }),
+                    scope,
+                    admittedCompositionRevision,
+                  ),
+                ),
+              );
+        const actionEntrypoint = input.registration.descriptor.entrypoint;
+        if (actionEntrypoint.scope !== 'tenant') {
+          const prepared = yield* Effect.transposeOption(preparation);
           notifyStage('module_state_rechecked');
-        },
-      );
+          return Option.match(prepared, { onNone: () => serviceFactory, onSome: onPreparedFacts });
+        }
+        const tenantEntrypoint = Object.freeze({
+          ...actionEntrypoint,
+          scope: 'tenant' as const,
+        }) satisfies TenantModuleEntrypoint<'action', 'write', Owner>;
+        // Prepared in this write's turn: no other import commits between the preparation and the row.
+        const prepared = yield* tenantWriteTurn.lockTenant(
+          transaction,
+          preparation,
+          moduleStateGate.recheckWrite(
+            transaction,
+            scope.tenantId,
+            tenantEntrypoint,
+            intrinsicDependencies.get(actionEntrypoint.moduleKey),
+          ),
+        );
+        notifyStage('module_state_rechecked');
+        return Option.match(prepared, { onNone: () => serviceFactory, onSome: onPreparedFacts });
+      });
 
       /** O75: the mandate receipt commits with the owner success evidence, never after it. */
       const commitMandateInTransaction = Effect.fn('ActionRuntime.commitMandate')(function* commitMandateEffect(
@@ -3806,7 +3855,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
               yield* Ref.set(transactionBodyCompleted, true);
               return parked.value;
             }
-            yield* recheckModuleStateInTransaction(drizzleTransaction);
+            const lockedServiceFactory = yield* prepareAndLockTenant(drizzleTransaction, opening.executor);
             const { operationAt } = opening;
             const operationDate = DateTime.toDateUtc(operationAt);
             if (proposeIntent) {
@@ -3899,7 +3948,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
                 runningInvocation.actionInvocationId,
               ),
             );
-            const services = yield* serviceFactory(scopedTransaction, scope, admittedCompositionRevision);
+            const services = yield* lockedServiceFactory(scopedTransaction, scope, admittedCompositionRevision);
             const handler = resolveHandler(input.registration);
 
             const collector = createActionCollector(
@@ -4273,21 +4322,23 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
      */
     const { authorityReadyWait } = accessDecision ?? {};
     let writerRestarts = 0;
+    const startAttempt = () =>
+      Effect.suspend(() => {
+        Object.assign(attempt, {
+          commitObserved: false,
+          committedRejection: undefined,
+          disposition: 'unstarted' as const,
+          original: undefined,
+          replayAllowed: undefined,
+          revision: undefined,
+          savedReply: undefined,
+        });
+        return executeAttempt();
+      });
     const executeAttemptOnReadyAuthority = () =>
       authorityReadyWait === undefined
-        ? executeAttempt()
-        : Effect.suspend(() => {
-            Object.assign(attempt, {
-              commitObserved: false,
-              committedRejection: undefined,
-              disposition: 'unstarted' as const,
-              original: undefined,
-              replayAllowed: undefined,
-              revision: undefined,
-              savedReply: undefined,
-            });
-            return executeAttempt();
-          }).pipe(
+        ? startAttempt()
+        : startAttempt().pipe(
             Effect.retry({
               schedule: Schedule.spaced('250 millis').pipe(Schedule.upTo({ duration: authorityReadyWait })),
               while: (failure) => {

@@ -398,9 +398,35 @@ export type ActionServiceFactory<Services, Requirements = never> = ((
   scope: OperationalScope,
   compositionRevision: string,
 ) => Effect.Effect<Services, OperationContextUnavailable, Requirements>) & {
+  readonly beforeTenantLock?: ActionTenantLockPreparation<Services, Requirements>;
   /** Private test substitution provenance; never used for execution or authorization. */
   readonly [originalActionPreparationFactory]?: ActionServiceFactory<Services, Requirements>;
 };
+
+/**
+ * What an owner works out in its own write transaction before that takes the Tenant lock every other write of the
+ * Tenant waits for: reads, decoding, validation, plans. It writes nothing and locks nothing, and it decides nothing: a
+ * refusal it finds is kept for the handler. PostgreSQL holds it to that: it runs in a read-only savepoint. The factory
+ * it returns replaces this one under the lock, after Core decided module state, access and permission there. That
+ * factory first confirms every fact the preparation relied on, before it writes anything, and fails with
+ * `preparedFactsChanged` when one moved. The factory that carries this preparation then does the whole work under the
+ * lock, in the same transaction: it must read again whatever the preparation read.
+ *
+ * A bulk import prepares in its turn of the import queue, so no other import can move what it reads.
+ */
+export type ActionTenantLockPreparation<Services, Requirements = never> = (
+  transaction: Pick<ScopedTransactionExecutor, 'scope' | 'select'>,
+  scope: OperationalScope,
+  compositionRevision: string,
+) => Effect.Effect<
+  (
+    transaction: ScopedTransactionExecutor,
+    scope: OperationalScope,
+    compositionRevision: string,
+  ) => Effect.Effect<Services, OperationContextUnavailable, Requirements>,
+  OperationContextUnavailable,
+  Requirements
+>;
 
 /**
  * Resolve remote facts outside SQL, then return an invocation-local service factory that reloads and
