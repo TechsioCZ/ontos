@@ -18,8 +18,9 @@ import {
   normalizeCatalogSearchTerm,
 } from "@/lib/product-variant-search";
 import { describeVariantAvailability } from "@/lib/variant-availability";
+import { displayedAmounts } from "@/lib/product-price";
 import type { CatalogProductVariant } from "@/ontos/catalog-types";
-import { useDictionary, useFormatPrice } from "@/ontos/market-context";
+import { useDictionary, useMarket, useMoney } from "@/ontos/market-context";
 
 const CatalogRequest = ({
   loadFailed,
@@ -102,20 +103,46 @@ const SkuCell = ({ row }: CellContext<CatalogProductVariant>) => (
 
 const StockCell = ({ row }: CellContext<CatalogProductVariant>) => {
   const cs = useDictionary();
-  return <AvailabilityStatus {...describeVariantAvailability(cs, row.original)} showIcon={false} />;
+  const channel = useMarket();
+  return (
+    <AvailabilityStatus
+      {...describeVariantAvailability(cs, row.original, channel)}
+      showIcon={false}
+    />
+  );
 };
 
 const PriceCell = ({ row }: CellContext<CatalogProductVariant>) => {
   const cs = useDictionary();
-  const formatPrice = useFormatPrice();
+  const money = useMoney();
+  const channel = useMarket();
+  const variant = row.original;
+  if ((variant.priceUnavailableReason ?? "") !== "" || variant.priceMinor <= 0) {
+    return <span className="sf-favorites-price">{cs.product.priceUnavailable}</span>;
+  }
+  const net = variant.priceTiers.find(
+    (tier) => tier.priceMinor === variant.priceMinor,
+  )?.priceExcludingVatMinor;
+  const amounts = displayedAmounts(variant.priceMinor, net, channel, cs, money);
   return (
     <span className="sf-favorites-price">
-      {(row.original.priceUnavailableReason ?? "") !== "" || row.original.priceMinor <= 0
-        ? cs.product.priceUnavailable
-        : `${formatPrice(row.original.priceMinor)} / ${row.original.unit}`}
+      <span>
+        {amounts.primary} / {variant.unit}
+      </span>
+      {amounts.secondary !== null && (
+        <small className="block font-normal text-fg-secondary">{amounts.secondary}</small>
+      )}
     </span>
   );
 };
+
+const priceColumnHeader = (
+  cs: ReturnType<typeof useDictionary>,
+  channel: ReturnType<typeof useMarket>,
+) =>
+  channel?.brand === "akros" && channel.business === true
+    ? cs.product.priceExcludingVat
+    : cs.product.priceIncludingVat;
 
 export const VariantSelectionDialog = ({
   allowEmpty = false,
@@ -150,6 +177,7 @@ export const VariantSelectionDialog = ({
   title: string;
 }) => {
   const cs = useDictionary();
+  const channel = useMarket();
   const [catalog, setCatalog] = useState<FavoriteCatalogProduct>();
   const [selected, setSelected] = useState(() => new Set(initialSelection));
   const [query, setQuery] = useState("");
@@ -191,7 +219,11 @@ export const VariantSelectionDialog = ({
     { cell: VariantCell, header: cs.variants.variant, id: "variant" },
     { cell: SkuCell, header: cs.product.table.code, id: "sku" },
     { cell: StockCell, header: cs.product.table.availability, id: "stock" },
-    { cell: PriceCell, header: cs.product.priceIncludingVat, id: "price" },
+    {
+      cell: PriceCell,
+      header: priceColumnHeader(cs, channel),
+      id: "price",
+    },
   ];
   return (
     <Dialog

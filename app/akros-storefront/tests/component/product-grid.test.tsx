@@ -62,6 +62,36 @@ describe("ProductGrid", () => {
     },
   );
 
+  it.each([true, false])(
+    "shows the exact quantity on a product card only in B2B (%s)",
+    (business) => {
+      const available = {
+        ...item,
+        priceExcludingVatMinor: 10_000,
+        priceMinor: 12_100,
+        stock: {
+          kind: "quantity",
+          minimumQuantity: 10,
+          status: "in-stock",
+          stockCount: 284,
+          unit: "ks",
+        },
+      } as const;
+      render(
+        <MarketProvider market={{ ...testMarket, brand: "akros", business }}>
+          <ProductGrid action="detail" products={[available]} />
+        </MarketProvider>,
+      );
+      const card = screen.getByRole("article");
+      if (business) {
+        expect(card.textContent).toContain("Skladem 284 ks");
+      } else {
+        expect(card.textContent).toContain("Skladem");
+        expect(card.textContent).not.toContain("284");
+      }
+    },
+  );
+
   it("keeps labels on the right products and gives clearance priority over a promotion", () => {
     render(
       <ProductGrid
