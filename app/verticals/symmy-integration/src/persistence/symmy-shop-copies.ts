@@ -355,21 +355,13 @@ const recordKept = Effect.fn('SymmyShopCopies.recordKept')(function* recordKept(
   state: 'differs' | 'failed',
 ) {
   const { catalogProductId, codes, copyIds, reason, variants = 0 } = copy;
-  const replacedBy = (condition: SQL | undefined) =>
-    transaction
-      .delete(symmyShopCopies)
-      .where(and(inScope(scope), condition))
-      .returning({ createdAt: symmyShopCopies.createdAt, tries: symmyShopCopies.tries });
-  const answered = copyIds.length === 0 ? [] : yield* replacedBy(inArray(symmyShopCopies.copyId, [...copyIds]));
-  if (copyIds.length > 0 && answered.length === 0) {
-    // Nothing it was read from is left: another run settled it, or it was erased or asked for anew. What stands now is
-    // newer than this report, and an erased code must not come back with it.
-    return;
-  }
-  const replaced = [
-    ...answered,
-    ...(yield* replacedBy(and(eq(symmyShopCopies.state, state), naming([copy]), isNull(symmyShopCopies.jobId)))),
-  ];
+  const earlier = and(eq(symmyShopCopies.state, state), naming([copy]), isNull(symmyShopCopies.jobId));
+  const replaced = yield* transaction
+    .delete(symmyShopCopies)
+    .where(
+      and(inScope(scope), copyIds.length === 0 ? earlier : or(inArray(symmyShopCopies.copyId, [...copyIds]), earlier)),
+    )
+    .returning({ createdAt: symmyShopCopies.createdAt, tries: symmyShopCopies.tries });
   const tries = Math.max(0, ...replaced.map((row) => row.tries)) + 1;
   const [oldest] = replaced.map((row) => row.createdAt).toSorted((left, right) => left.getTime() - right.getTime());
   // Each reason has its own row, so none hides another.
@@ -390,6 +382,31 @@ const recordKept = Effect.fn('SymmyShopCopies.recordKept')(function* recordKept(
       tries,
     })),
   );
+});
+
+/**
+ * The reports of products that did not reach the shop whose due records are all still there, locked in one order before
+ * anything is replaced. When one is gone, another run settled it, or it was erased or asked for anew: what stands now is
+ * newer than the report, whose codes can be of the record that is gone. What is left of its records stays due.
+ */
+const stillDue = Effect.fn('SymmyShopCopies.stillDue')(function* stillDue(
+  transaction: ScopedTransactionExecutor,
+  scope: ShopCopyScope,
+  copies: readonly Copy[],
+) {
+  const reports = copies.filter(({ outcome }) => outcome === 'DIFFERS' || outcome === 'FAILED');
+  const copyIds = [...new Set(reports.flatMap((copy) => copy.copyIds))];
+  if (copyIds.length === 0) {
+    return reports;
+  }
+  const rows = yield* transaction
+    .select({ copyId: symmyShopCopies.copyId })
+    .from(symmyShopCopies)
+    .where(and(inScope(scope), inArray(symmyShopCopies.copyId, copyIds)))
+    .orderBy(symmyShopCopies.copyId)
+    .for('update');
+  const left = new Set<string>(rows.map(({ copyId }) => copyId));
+  return reports.filter((copy) => copy.copyIds.every((copyId) => left.has(copyId)));
 });
 
 /** Records the products a copy of every product found, except those that wait for a copy already. */
@@ -653,13 +670,8 @@ export const recordShopCopies = Effect.fn('SymmyShopCopies.record')(function* re
       .where(and(inScope(scope), inArray(symmyShopCopies.copyId, unfinished)));
   }
   yield* Effect.forEach(
-    copies,
-    (copy) => {
-      if (copy.outcome === 'FAILED') {
-        return recordKept(transaction, scope, copy, 'failed');
-      }
-      return copy.outcome === 'DIFFERS' ? recordKept(transaction, scope, copy, 'differs') : Effect.void;
-    },
+    yield* stillDue(transaction, scope, copies),
+    (copy) => recordKept(transaction, scope, copy, copy.outcome === 'FAILED' ? 'failed' : 'differs'),
     { concurrency: 1, discard: true },
   );
   const due = copies.filter(({ outcome }) => outcome === 'DUE');

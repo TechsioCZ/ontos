@@ -982,7 +982,7 @@ const ledgerOf = () => {
   const leave = (copy: LedgerCopy) => {
     const { codes, copyIds, differences, outcome, reason, variants = 0 } = copy;
     const state = outcome === 'FAILED' ? 'failed' : 'differs';
-    if (outcome !== 'COPIED' && copyIds.length > 0 && !rows.some((row) => copyIds.some((id) => id === row.copyId))) {
+    if (outcome !== 'COPIED' && !copyIds.every((id) => rows.some((row) => row.copyId === id))) {
       return;
     }
     const replaced = rows.filter(

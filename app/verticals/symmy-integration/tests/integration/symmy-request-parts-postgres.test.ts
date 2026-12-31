@@ -10,7 +10,7 @@ import { OutboxPayloadSchema } from '@app/pricing/outbox/commerce-pricing-base-p
 import { SymmyEffectIdSchema } from '@app/shared-contracts/symmy';
 import { NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
-import { and, eq, gt, inArray, isNotNull, lt, ne, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNotNull, lt, ne, sql } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { Clock, DateTime, Duration, Effect, FileSystem, Option, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
@@ -1031,9 +1031,20 @@ it.layer(NodeServices.layer)((suite) => {
           state: symmyShopCopies.state,
         })
         .from(symmyShopCopies)
-        .where(and(eq(symmyShopCopies.tenantId, tenantId), eq(symmyShopCopies.catalogProductId, known)));
-      const [before] = yield* knownRecords;
+        .where(and(eq(symmyShopCopies.tenantId, tenantId), eq(symmyShopCopies.catalogProductId, known)))
+        .orderBy(desc(symmyShopCopies.state));
+      yield* admin.insert(symmyShopCopies).values({
+        catalogProductId: known,
+        legalEntityId: caller.legalEntityId,
+        principalId: scope.principalId,
+        retryAt: sql`now() + interval '1 hour'`,
+        tenantId,
+      });
+      // The failed record names the code, the change of the price does not.
+      const [before, priced] = yield* knownRecords;
       assert.isDefined(before);
+      assert.isDefined(priced);
+      expect([before.state, priced.state]).toEqual(['failed', 'due']);
       yield* admin
         .update(symmyImportJobs)
         .set({
@@ -1048,15 +1059,21 @@ it.layer(NodeServices.layer)((suite) => {
       // The company of the import forgets the code. What another company was told of its own product stays.
       const elsewhere = { codes: ['P-0'], legalEntityId: otherCompany.legalEntityId };
       expect(yield* withCodes).toEqual([elsewhere]);
-      // A run that read the product before finds its record under a new id: it neither replaces it nor brings the code back.
-      const delayed = { catalogProductId: known, codes: ['P-0'], copyIds: [SymmyShopCopyIdSchema.make(before.copyId)] };
+      // A run that read the product before, together with a change of its price, finds one of the two records under a new
+      // id: it replaces neither and does not bring the code back.
+      const delayed = {
+        catalogProductId: known,
+        codes: ['P-0'],
+        copyIds: [before.copyId, priced.copyId].map((id) => SymmyShopCopyIdSchema.make(id)),
+      };
       yield* run(
         (store) =>
           store.recordCopies(copiesOf([{ ...delayed, outcome: 'DIFFERS', reason: 'NOT_IN_CATALOG', variants: 0 }])),
         caller,
       );
       expect(yield* withCodes).toEqual([elsewhere]);
-      const [after] = yield* knownRecords;
+      const [after, stillPriced] = yield* knownRecords;
+      expect(stillPriced).toEqual(priced);
       expect(after).toMatchObject({ codes: null, state: 'failed' });
       expect(after?.copyId).not.toBe(before.copyId);
       const { due } = yield* run((store) => store.recover(), caller).pipe(
