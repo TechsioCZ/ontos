@@ -37,7 +37,6 @@ import {
   applicationCompositionAuthority,
   outboxAttempts,
   outboxDeliveries,
-  outboxDeliveryResolutions,
   outboxMessages,
 } from '../packages/core-runtime/src/db/schema.ts';
 import { ApplicationCompositionSchema } from '../packages/core-runtime/src/modules/application-composition.ts';
@@ -534,21 +533,21 @@ export const DEMO_IMPORT_WORKER = 'integration.symmy.execute-symmy-job';
  * How long past its lease an interrupted import stays unclaimable: its handler, interrupted at the latest when that
  * lease ends, still has to stop.
  */
+const HANDLER_GRACE_MS = 10_000;
 const INTERRUPTED_HANDLER_STOP = sql`interval '10 seconds'`;
 
-// Only the demo may interrupt an in-flight Symmy import. The exclusive fence excludes new claims and owner
+// The atomic demo path interrupts an in-flight Symmy import without waiting for grace. The exclusive fence excludes new claims and owner
 // transactions. Revoke the old token and finish its attempt, never its job. A stale completion cannot win, and
 // the audit commits with the revocation. A failed atomic takeover rolls both back. In a mixed drain the job
 // remains pending under the old revision until transfer; if publication fails, the old worker can resume it.
 //
-// Only this worker is touched, because only a worker that declares `maxClaimDurationMs` learns that its claim is gone:
+// This renewable worker learns that its claim is gone at renewal:
 // its next renewal, a third of its lease away, finds no claim and stops the handler. A renewal that cannot reach the
 // database stops it before the lease ends. So nobody may run the job again before that lease would have ended anyway:
 // the instant a crashed worker's job is taken over, by when the two-minute lease of an owner call the handler left in
 // flight has ended too, and the next attempt recovers that call instead of repeating it.
 //
-// The release, not the job, ended the attempt, so it is refunded: any number of releases costs a job one attempt. It
-// keeps that one because a delivery that was tried carries over whether or not it is due, also after a redrive.
+// Refund even the first attempt. Its finished audit row proves a redrive ran.
 const interruptDemoImports = Effect.fn('ApplicationCompositionAuthority.interruptDemoImports')(
   function* interruptDemoImports(
     transaction: CoreTransaction,
@@ -563,7 +562,7 @@ const interruptDemoImports = Effect.fn('ApplicationCompositionAuthority.interrup
     const revoked = yield* transaction
       .update(outboxDeliveries)
       .set({
-        attemptsCount: sql`greatest(${outboxDeliveries.attemptsCount} - 1, 1)`,
+        attemptsCount: sql`${outboxDeliveries.attemptsCount} - 1`,
         availableAt: sql`${outboxDeliveries.claimExpiresAt} + ${INTERRUPTED_HANDLER_STOP}`,
         claimedAt: null,
         claimedBy: null,
@@ -594,9 +593,9 @@ const interruptDemoImports = Effect.fn('ApplicationCompositionAuthority.interrup
   },
 );
 
-// The publication fence excludes new claims and owner writes. Give running handlers the same ten
-// seconds as an interrupted import, then invalidate their tokens. Keep the old lease plus stop margin
+// The publication fence excludes new claims and owner writes. Keep the old lease plus stop margin
 // before a successor may run: an older host may not observe revocation until its process stops.
+// Claims won after the reservation snapshot still get grace on subsequent drain polls.
 const interruptTransferableWork = Effect.fn('ApplicationCompositionAuthority.interruptTransferableWork')(
   function* interruptTransferableWork(transaction: CoreTransaction, transferable: SQL) {
     const revoked = yield* transaction
@@ -610,8 +609,8 @@ const interruptTransferableWork = Effect.fn('ApplicationCompositionAuthority.int
         status: 'pending',
         updatedAt: sql`clock_timestamp()`,
       })
-      .where(sql`${outboxDeliveries.status} = 'processing' and ${outboxDeliveries.consumerModuleKey} <> 'integration.symmy'
-      and ${outboxDeliveries.claimedAt} + ${INTERRUPTED_HANDLER_STOP} <= clock_timestamp()
+      .where(sql`${outboxDeliveries.status} = 'processing'
+      and ${outboxDeliveries.claimedAt} <= clock_timestamp() - ${HANDLER_GRACE_MS} * interval '1 millisecond'
       and ${outboxDeliveries.attemptsCount} > 0 and ${transferable}`)
       .returning({ id: outboxDeliveries.outboxDeliveryId });
     for (const { id } of revoked) {
@@ -836,6 +835,11 @@ const drainStartRefusals = Effect.fn('ApplicationCompositionAuthority.drainStart
   ];
 });
 
+const unreadableOutbox = () =>
+  unavailable(
+    `${DRAIN_NOT_STARTED}: its pre-flight could not read the outstanding Outbox work. Durable admission is unchanged and the authority stays active, so the running release keeps serving.`,
+  );
+
 /**
  * The pre-flight of a drain, before durable admission closes. It fails CLOSED: a pre-flight that cannot be read is
  * not evidence that the drain is safe, and a drain that starts on unread work may stall with the running release
@@ -845,9 +849,7 @@ const drainStartRefusals = Effect.fn('ApplicationCompositionAuthority.drainStart
 const refuseUndrainableWork = Effect.fn('ApplicationCompositionAuthority.refuseUndrainableWork')(
   function* refuseUndrainableWorkEffect(window: DrainWindow, successor: readonly StoredOutboxSubscription[]) {
     const database = yield* CoreDatabase;
-    const unreadable = unavailable(
-      `${DRAIN_NOT_STARTED}: its pre-flight could not read the outstanding Outbox work. Durable admission is unchanged and the authority stays active, so the running release keeps serving.`,
-    );
+    const unreadable = unreadableOutbox();
     const assessment = yield* database.executor
       .transaction((transaction) => assessDrainStart(transaction, window, successor))
       .pipe(
@@ -1150,6 +1152,8 @@ interface CurrentApplicationCompositionAuthority {
 
 /** What a publication does, at every poll of its drain, with the retiring release's work the next release can take. */
 interface WorkHandover {
+  /** Release ordinary queue reservations if outstanding workflows still need the old host. */
+  readonly endGrace: Effect.Effect<void, ApplicationCompositionAuthorityError>;
   /** Takes back imports the retiring host is running, inside a transaction that holds the exclusive authority lock. */
   readonly interruptImports: (
     transaction: CoreTransaction,
@@ -1162,6 +1166,7 @@ interface WorkHandover {
 
 /** A drain that leaves every pending delivery to the retiring host until it claims or the drain ends. */
 const NO_WORK_HANDOVER: WorkHandover = {
+  endGrace: Effect.void,
   interruptImports: () => Effect.void,
   reserveCompletionWork: Effect.void,
   reserveWork: Effect.void,
@@ -1195,6 +1200,7 @@ const withWorkHandover = Effect.fn('ApplicationCompositionAuthority.withWorkHand
 >(
   connection: SqlConnection.Connection,
   successor: readonly StoredOutboxSubscription[],
+  grace: 'demo' | 'drain' | 'none',
   interruptImports: WorkHandover['interruptImports'],
   publish: (handover: WorkHandover) => Effect.Effect<Value, Failure, Requirements>,
 ) {
@@ -1208,11 +1214,7 @@ const withWorkHandover = Effect.fn('ApplicationCompositionAuthority.withWorkHand
     const query = executor
       .select({ id: outboxDeliveries.outboxDeliveryId })
       .from(outboxDeliveries)
-      .where(
-        sql`${outboxDeliveries.status} = 'pending' and ${transferable} and ${selected}
-        and (${outboxDeliveries.attemptsCount} > 0 or not exists (select 1 from ${outboxDeliveryResolutions}
-          where ${outboxDeliveryResolutions.outboxDeliveryId} = ${outboxDeliveries.outboxDeliveryId}))`,
-      )
+      .where(sql`${outboxDeliveries.status} = 'pending' and ${transferable} and ${selected}`)
       .for('key share', { of: outboxDeliveries, skipLocked: true })
       .toSQL();
     return connection.executeValues(query.sql, query.params).pipe(
@@ -1221,17 +1223,37 @@ const withWorkHandover = Effect.fn('ApplicationCompositionAuthority.withWorkHand
     );
   };
   const refundable = eligibleForCarryOverWhenPending(keys, true);
-  const graceEndsAt = (yield* Clock.currentTimeMillis) + 10_000;
+  // Reserve the existing queue while handlers finish, without closing admission. Release
+  // ordinary reservations before the durable drain: an admitted workflow may depend on them.
+  const finishRunning = Effect.gen(function* finishRunningClaims() {
+    if (refundable === undefined || grace === 'none') {
+      return;
+    }
+    const waitFor = grace === 'demo' ? sql`${outboxDeliveries.workerKey} <> ${DEMO_IMPORT_WORKER}` : sql`true`;
+    const running = executor
+      .select({ id: outboxDeliveries.outboxDeliveryId })
+      .from(outboxDeliveries)
+      .where(sql`${outboxDeliveries.status} = 'processing' and ${refundable} and ${waitFor}`)
+      .limit(1);
+    // Reserve under the fence even between claims: an empty sample does not stop the next claim.
+    yield* liveFenceTransaction(
+      executor,
+      reserve(sql`true`).pipe(Effect.mapError(() => unreadableOutbox())),
+      () => Effect.void,
+    );
+    const deadline = (yield* Clock.currentTimeMillis) + HANDLER_GRACE_MS;
+    while ((yield* Clock.currentTimeMillis) < deadline && (yield* running).length > 0) {
+      yield* Effect.sleep('100 millis');
+    }
+  });
   const handover: WorkHandover = {
+    endGrace: connection.executeValues('ROLLBACK TO SAVEPOINT before_grace', []).pipe(
+      Effect.asVoid,
+      Effect.mapError((cause) => unavailable('Could not release grace reservations', cause)),
+    ),
     interruptImports: (transaction) =>
       interruptImports(transaction).pipe(
-        Effect.andThen(
-          Effect.gen(function* stopAfterGrace() {
-            if (refundable !== undefined && (yield* Clock.currentTimeMillis) >= graceEndsAt) {
-              yield* interruptTransferableWork(transaction, refundable);
-            }
-          }),
-        ),
+        Effect.andThen(refundable === undefined ? Effect.void : interruptTransferableWork(transaction, refundable)),
       ),
     reserveCompletionWork: reserve(sql`exists (select 1 from ${outboxMessages}
       where ${outboxMessages.outboxMessageId} = ${outboxDeliveries.outboxMessageId}
@@ -1240,9 +1262,29 @@ const withWorkHandover = Effect.fn('ApplicationCompositionAuthority.withWorkHand
   };
   return yield* Effect.acquireUseRelease(
     connection.executeValues('BEGIN ISOLATION LEVEL READ COMMITTED', []),
-    () => publish(handover),
+    () =>
+      connection
+        .executeValues('SAVEPOINT before_grace', [])
+        .pipe(Effect.andThen(finishRunning), Effect.andThen(publish(handover))),
     () => connection.executeValues('ROLLBACK', []).pipe(Effect.orDie),
   );
+});
+
+const closeAndReserve = Effect.fn('ApplicationCompositionAuthority.closeAndReserve')(function* closeAndReserve(
+  transaction: CoreTransaction,
+  revision: string,
+  successor: readonly StoredOutboxSubscription[],
+  handover: WorkHandover,
+) {
+  yield* closeApplicationCompositionDurableAdmission(transaction, revision);
+  yield* handover.interruptImports(transaction);
+  // Keep the queue reserved across the fence unless a workflow may need ordinary work.
+  if (yield* isApplicationCompositionDurableWorkDrained(transaction, revision, successor)) {
+    yield* handover.reserveWork;
+  } else {
+    yield* handover.endGrace;
+    yield* handover.reserveCompletionWork;
+  }
 });
 
 const waitForDurablePublicationWork = Effect.fn('ApplicationCompositionAuthority.waitForDurableWork')(
@@ -1444,8 +1486,8 @@ const prepareApplicationCompositionDrain = Effect.fn('ApplicationCompositionAuth
           progressState.phase = 'close-admission';
           yield* withApplicationCompositionPublicationProgress(
             'close durable admission (authority fence)',
-            liveFenceTransaction(database.executor, handover.reserveCompletionWork, (transaction) =>
-              closeApplicationCompositionDurableAdmission(transaction, current.revision),
+            liveFenceTransaction(database.executor, Effect.void, (transaction) =>
+              closeAndReserve(transaction, current.revision, successor, handover),
             ),
           );
           // A worker can claim transferable debt between the durable poll and the fence. Recheck it
@@ -1885,6 +1927,7 @@ export const publishApplicationCompositionAuthoritySnapshot = Effect.fn(
     function* publishIndependentTransactions(connection: SqlConnection.Connection) {
       const [current] = yield* database.executor
         .select({
+          durableWorkAdmission: applicationCompositionAuthority.durableWorkAdmission,
           phase: applicationCompositionAuthority.phase,
           revision: applicationCompositionAuthority.revision,
           validUntil: applicationCompositionAuthority.validUntil,
@@ -1995,7 +2038,13 @@ export const publishApplicationCompositionAuthoritySnapshot = Effect.fn(
       return yield* (
         current.phase === 'migrated'
           ? promote(NO_WORK_HANDOVER)
-          : withWorkHandover(connection, successor, interruptImports, promote)
+          : withWorkHandover(
+              connection,
+              successor,
+              current.phase === 'active' && current.durableWorkAdmission === 'open' ? cutover : 'none',
+              interruptImports,
+              promote,
+            )
       ).pipe(restoringAuthorityOnFailure(current.revision));
     },
   );

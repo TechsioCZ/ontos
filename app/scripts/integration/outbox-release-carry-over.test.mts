@@ -6,7 +6,7 @@
  * release ships unchanged (and a versioned topic), it crosses the release boundary: the publication proceeds and the
  * next release's own Outbox host runs its next attempt, once, at `available_at`. Under a changed descriptor the
  * publication is still refused before durable admission closes, with the supported action named. A claimed delivery
- * is in flight on the retiring release and is drained exactly as before.
+ * blocks transfer until it finishes or publication revokes its claim.
  */
 import { createHash } from 'node:crypto';
 
@@ -37,6 +37,7 @@ import {
   domainEvents,
   outboxAttempts,
   outboxDeliveries,
+  outboxDeliveryResolutions,
   outboxMessages,
   tenantModuleStates,
   tenants,
@@ -91,6 +92,7 @@ const WORKER_KEY = `${consumer}.execute-job`;
 /** How a refusal names a tried delivery that cannot cross to the next release. */
 const SCHEDULED_BEYOND_BUDGET = 'scheduled-beyond-budget';
 /** The build marker of the release that replaces the retiring one. */
+const CARRIED = { blockers: 0, outcome: 'carry-over' } as const;
 const NEXT_BUILD = `${FIXTURE_NAME}-new`;
 /** Half an hour, as the Symmy job worker backs off: far beyond the five-minute drain budget. */
 const BACKOFF_MS = 1_800_000;
@@ -405,7 +407,7 @@ it.layer(services, { excludeTestServices: true })('a tenant-module delivery back
         const next = yield* releaseWith(NEXT_BUILD, [workerFor({ handle: succeeds })], 7200);
         const view = yield* drainView(f, next.snapshot);
         expect(view.sets.idleCarriedOverWorkerKeys).toContain(WORKER_KEY);
-        expect(view).toMatchObject({ blockers: 0, outcome: 'carry-over' });
+        expect(view).toMatchObject(CARRIED);
 
         yield* publishApplicationCompositionAuthoritySnapshot(next.snapshot, Effect.void, Effect.void).pipe(
           Effect.provideContext(f.context),
@@ -535,7 +537,7 @@ it.layer(services, { excludeTestServices: true })('a tenant-module delivery back
         .update(outboxDeliveries)
         .set({ attemptsCount: 0, availableAt: sql`clock_timestamp() - interval '1 hour'` })
         .where(eq(outboxDeliveries.outboxDeliveryId, queued.outboxDeliveryId));
-      expect(yield* drainView(f, next.snapshot)).toMatchObject({ blockers: 0, outcome: 'carry-over' });
+      expect(yield* drainView(f, next.snapshot)).toMatchObject(CARRIED);
     }),
   );
 
@@ -555,24 +557,54 @@ it.layer(services, { excludeTestServices: true })('a tenant-module delivery back
           .update(outboxDeliveries)
           .set({ availableAt: sql`clock_timestamp() - interval '1 second'` })
           .where(eq(outboxDeliveries.outboxMessageId, f.messageId));
+      const original = yield* f.delivery;
+      yield* f.admin.executor
+        .update(outboxDeliveries)
+        .set({ status: 'dead' })
+        .where(eq(outboxDeliveries.outboxDeliveryId, original.outboxDeliveryId));
+      yield* f.admin.executor.insert(outboxDeliveryResolutions).values({
+        action: 'redrive',
+        deadAttemptsCount: 1,
+        operatorName: 'fixture',
+        outboxDeliveryId: original.outboxDeliveryId,
+        outboxMessageId: f.messageId,
+        reason: 'run again',
+        tenantId: f.tenantId,
+        workerKey: original.workerKey,
+      });
+      expect(yield* f.delivery).toMatchObject({ attemptsCount: 0, status: 'pending' });
       yield* due();
       const running = yield* runHostCycle(f.runtime, { ...old, snapshot: f.retiring.snapshot }).pipe(
         Effect.exit,
         Effect.forkChild,
       );
       yield* Deferred.await(entered).pipe(Effect.timeout('5 seconds'));
-      yield* publishApplicationCompositionAuthoritySnapshot(next.snapshot, Effect.void, Effect.void).pipe(
-        Effect.provideContext(f.context),
-        Effect.timeout('20 seconds'),
-      );
+      const started = yield* Clock.currentTimeMillis;
+      const publication = yield* publishApplicationCompositionAuthoritySnapshot(
+        next.snapshot,
+        Effect.void,
+        Effect.void,
+      ).pipe(Effect.provideContext(f.context), Effect.timeout('20 seconds'), Effect.forkChild);
+      yield* Effect.sleep('2 seconds');
+      expect(yield* authorityRevision(f)).toMatchObject({ durableWorkAdmission: 'open', phase: 'active' });
+      yield* Fiber.join(publication);
+      const elapsed = (yield* Clock.currentTimeMillis) - started;
+      yield* Effect.logInfo(`Interrupted delivery takeover: ${String(elapsed)} ms`);
+      expect(elapsed).toBeLessThan(15_000);
       yield* Deferred.await(stopped).pipe(Effect.timeout('5 seconds'));
       yield* Fiber.join(running);
-      expect(yield* f.delivery).toMatchObject({ attemptRows: 2, attemptsCount: 1, claimedBy: null, status: 'pending' });
+      expect(yield* f.delivery).toMatchObject({ attemptRows: 2, attemptsCount: 0, claimedBy: null, status: 'pending' });
       yield* runHostCycle(f.runtime, next);
       expect(yield* f.delivery).toMatchObject({ attemptRows: 2, status: 'pending' });
       yield* due();
-      yield* runHostCycle(f.runtime, next);
-      expect(yield* f.delivery).toMatchObject({ attemptRows: 3, attemptsCount: 2, status: 'done' });
+      const third = yield* releaseWith(`${FIXTURE_NAME}-third`, [workerFor({ handle: succeeds })], 10_800);
+      expect(yield* drainView(f, third.snapshot)).toMatchObject(CARRIED);
+      yield* publishApplicationCompositionAuthoritySnapshot(third.snapshot, Effect.void, Effect.void).pipe(
+        Effect.provideContext(f.context),
+        Effect.timeout('5 seconds'),
+      );
+      yield* runHostCycle(f.runtime, third);
+      expect(yield* f.delivery).toMatchObject({ attemptRows: 3, attemptsCount: 1, status: 'done' });
     }),
   );
 
@@ -662,9 +694,9 @@ it.layer(services, { excludeTestServices: true })('a tenant-module delivery back
           phase: 'active',
           revision: next.snapshot.composition.revision,
         });
-        // The promote waited for the attempt the retiring host had begun, and both rows crossed idle.
+        // The late claim is refunded immediately, while the reserved row retains its earlier failure.
         const crossed = { attemptsCount: 1, claimedBy: null, status: 'pending' };
-        expect(yield* attemptsOf(yield* Ref.get(written))).toEqual([crossed]);
+        expect(yield* attemptsOf(yield* Ref.get(written))).toEqual([{ ...crossed, attemptsCount: 0 }]);
         expect(yield* f.delivery).toMatchObject({ ...crossed, attemptRows: 1 });
       }),
   );

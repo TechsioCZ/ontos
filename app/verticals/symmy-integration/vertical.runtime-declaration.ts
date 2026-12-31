@@ -21,6 +21,8 @@ import { SymmyCompanyRoutesApi } from './shared/apis/symmy-company-routes.ts';
 import { symmyCompanyRoutesRead } from './src/api/symmy-company-routes.read.ts';
 import { SymmyCompanyStockSourceApi } from './shared/apis/symmy-company-stock-source.ts';
 import { symmyCompanyStockSourceRead } from './src/api/symmy-company-stock-source.read.ts';
+import { SymmyCopyRecoveryApi } from './shared/apis/symmy-copy-recovery.ts';
+import { symmyCopyRecoveryRead } from './src/api/symmy-copy-recovery.read.ts';
 import { SymmyImportsApi } from './shared/apis/symmy-imports.ts';
 import { symmyImportsRead } from './src/api/symmy-imports.read.ts';
 import { SymmyJobDetailApi } from './shared/apis/symmy-job-detail.ts';
@@ -248,6 +250,7 @@ export const symmyIntegrationRuntimeManifest: VerticalRuntimeRegistrationInput['
       // <generated-module-manifest-apis>
       'symmy-company-routes': SymmyCompanyRoutesApi,
       'symmy-company-stock-source': SymmyCompanyStockSourceApi,
+      'symmy-copy-recovery': SymmyCopyRecoveryApi,
       'symmy-imports': SymmyImportsApi,
       'symmy-job-detail': SymmyJobDetailApi,
       'symmy-job-privacy-execution': SymmyJobPrivacyExecutionApi,
@@ -265,6 +268,12 @@ export const symmyIntegrationRuntimeManifest: VerticalRuntimeRegistrationInput['
         apiKey: 'symmy-company-routes',
         operationKey: 'symmyCompanyRoutes.execute',
         registration: symmyCompanyRoutesRead,
+      },
+      {
+        apiKey: 'symmy-copy-recovery',
+        integrationWorkloads: ['integration.symmy-poll'],
+        operationKey: 'symmyCopyRecovery.execute',
+        registration: symmyCopyRecoveryRead,
       },
       { apiKey: 'symmy-imports', operationKey: 'symmyImports.execute', registration: symmyImportsRead },
       { apiKey: 'symmy-job-detail', operationKey: 'symmyJobDetail.execute', registration: symmyJobDetailRead },
@@ -479,6 +488,7 @@ export const symmyIntegrationRuntimeDeclaration: VerticalRuntimeRegistrationInpu
     // <generated-module-registration-reads>
     symmyCompanyRoutesRead,
     symmyCompanyStockSourceRead,
+    symmyCopyRecoveryRead,
     symmyImportsRead,
     symmyJobDetailRead,
     symmyJobPrivacyExecutionRead,

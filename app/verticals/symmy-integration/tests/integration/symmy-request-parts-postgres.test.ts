@@ -1,3 +1,5 @@
+import { SymmyCopyRecoveryResponseSchema } from '../../shared/apis/symmy-copy-recovery.ts';
+import type { SymmyCopyRecoveryRequest } from '../../shared/apis/symmy-copy-recovery.ts';
 import { TrustedPrincipalContextSchema, loadDatabaseConnectionPair } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
@@ -11,7 +13,13 @@ import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
 
 import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
-import { symmyImportJobs, symmyIntegrationRelations, symmyJobEffects, symmyJobRoutes } from '../../src/db/schema.ts';
+import {
+  symmyImportJobs,
+  symmyIntegrationRelations,
+  symmyJobEffects,
+  symmyJobRoutes,
+  symmySyncAdmissions,
+} from '../../src/db/schema.ts';
 import type { SymmyJobCursor } from '../../shared/apis/symmy-job-status.ts';
 import {
   SYMMY_REQUEST_PAGE_PARTS,
@@ -72,6 +80,7 @@ const makeFixture = Effect.fn('RequestPartsFixture.make')(function* makeFixture(
       .where(eq(symmyJobEffects.tenantId, tenantId))
       .pipe(
         Effect.andThen(admin.delete(symmyImportJobs).where(eq(symmyImportJobs.tenantId, tenantId))),
+        Effect.andThen(admin.delete(symmySyncAdmissions).where(eq(symmySyncAdmissions.tenantId, tenantId))),
         Effect.andThen(admin.delete(symmyJobRoutes).where(eq(symmyJobRoutes.tenantId, tenantId))),
         Effect.orDie,
       ),
@@ -120,7 +129,7 @@ const makeFixture = Effect.fn('RequestPartsFixture.make')(function* makeFixture(
         Effect.map(Option.getOrThrow),
       ),
     );
-  return { admin, admit, other, run, staffFacts, tenantId };
+  return { admin, admit, other, run, scope, staffFacts, tenantId };
 });
 
 const outcomeSql = (status: string) =>
@@ -165,6 +174,96 @@ const verifyPagesScenario = Effect.gen(function* verifyPages() {
 });
 
 it.layer(NodeServices.layer)((suite) => {
+  suite.effect(
+    'recovers recent settlements of old imports and open products only in the trusted company and principal',
+    () =>
+      Effect.gen(function* verifyRecovery() {
+        const items = Array.from({ length: 203 }, (_, index) => {
+          const item = planItem(`product-${index}`);
+          return { ...item, source: { ...item.source, sourceRecordId: `product:erpId:P-${index}` } };
+        });
+        const { admin, admit, other, run, scope, tenantId } = yield* makeFixture(items);
+        const { jobId } = yield* admit('interrupted', 0, 1);
+        const legalEntityId = crypto.randomUUID();
+        const caller = { ...scope, legalEntityId };
+        yield* admin
+          .update(symmyImportJobs)
+          .set({ admittedAt: sql`now()-interval '6 hours'`, legalEntityId })
+          .where(eq(symmyImportJobs.jobId, jobId));
+        // An application already running at migration time updates state and outcome alone.
+        const settled = yield* admin
+          .update(symmyJobEffects)
+          .set({ outcome: outcomeSql('accepted_change'), state: 'settled' })
+          .where(eq(symmyJobEffects.jobId, jobId))
+          .returning({ at: symmyJobEffects.settledAt, itemId: symmyJobEffects.itemId });
+        expect(settled).toHaveLength(203);
+        expect(settled.every(({ at }) => at !== null)).toBe(true);
+        const [old, legacy, open] = yield* Schema.decodeUnknownEffect(
+          Schema.Tuple([Schema.String, Schema.String, Schema.String]),
+        )(settled.slice(0, 3).map(({ itemId }) => itemId));
+        yield* admin
+          .update(symmyJobEffects)
+          .set({ settledAt: sql`now()-interval '2 hours'` })
+          .where(eq(symmyJobEffects.itemId, old));
+        yield* admin.update(symmyJobEffects).set({ settledAt: null }).where(eq(symmyJobEffects.itemId, legacy));
+        yield* admin
+          .update(symmyJobEffects)
+          .set({ outcome: null, settledAt: null, state: 'planned' })
+          .where(eq(symmyJobEffects.itemId, open));
+        const stockRoute = crypto.randomUUID();
+        yield* admin.insert(symmyJobRoutes).values({
+          active: true,
+          fixtureIds: ['stock'],
+          legalEntityId,
+          mappingVersion: 'v1',
+          principalId: scope.principalId,
+          routeId: stockRoute,
+          routeKey: 'inventoryStockBatch',
+          routeRevision: 'v1',
+          tenantId,
+        });
+        const stockId = crypto.randomUUID();
+        yield* admin.insert(symmySyncAdmissions).values(
+          [0, 1].map((age) => ({
+            admissionId: age === 0 ? stockId : crypto.randomUUID(),
+            admittedAt: sql`now()-${age}::integer * interval '1 hour'`,
+            executionPlan: sql`'{"items":[{"effects":[{"intent":{"payload":{"items":[
+              {"itemExternalKey":{"externalValue":"stock-1"}}
+            ]}}}]}]}'::jsonb`,
+            idempotencyDigest: String(age).repeat(64),
+            intentDigest: 'a'.repeat(64),
+            legalEntityId,
+            mappingVersion: 'v1',
+            principalId: scope.principalId,
+            routeId: stockRoute,
+            routeKey: 'inventoryStockBatch' as const,
+            routeRevision: 'v1',
+            tenantId,
+          })),
+        );
+        const startedAt = Option.getOrThrow(Option.fromNullishOr(settled[0]?.at)).getTime() + 60_000;
+        const read = (as: OperationalScope, after?: SymmyCopyRecoveryRequest['after']) =>
+          run((store) => store.recover(after === undefined ? { startedAt } : { after, startedAt }), as);
+        const first = yield* read(caller);
+        expect(first).toHaveLength(200);
+        const { items: page } = yield* Schema.decodeUnknownEffect(SymmyCopyRecoveryResponseSchema)({ items: first });
+        const last = Option.getOrThrow(Option.fromUndefinedOr(page.at(-1)));
+        const all = [...first, ...(yield* read(caller, last))];
+        expect(all).toHaveLength(202);
+        expect(all).toContainEqual(
+          expect.objectContaining({ codes: ['stock-1'], id: stockId, route: 'inventoryStockBatch' }),
+        );
+        expect(all.filter((row) => Schema.is(Schema.Struct({ settledAt: Schema.Null }))(row))).toHaveLength(1);
+        for (const foreign of [
+          { ...other, legalEntityId },
+          { ...caller, legalEntityId: crypto.randomUUID() },
+          { ...caller, tenantId: crypto.randomUUID() },
+        ]) {
+          expect(yield* read(foreign)).toEqual([]);
+        }
+      }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+  );
+
   suite.effect(
     'answers a request cut into jobs from the job of its first part, and its key names no other request',
     () =>

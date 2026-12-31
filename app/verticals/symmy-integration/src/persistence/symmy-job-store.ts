@@ -1,3 +1,4 @@
+import type { SymmyCopyRecoveryRequest } from '../../shared/apis/symmy-copy-recovery.ts';
 import {
   currentCustomerSourceMatches,
   SymmyAdmissionRefusalSchema,
@@ -2250,11 +2251,11 @@ interface SymmyJobStore {
     admissionInvocationId?: string,
     beforeInsert?: BeforeJobInsert<R>,
   ) => Effect.Effect<SymmyJobAdmissionReceipt, SymmyJobStoreError, R>;
-
   readonly admitSync: (
     input: AdmitSymmySyncPayload,
     admissionId: string,
   ) => Effect.Effect<SymmySyncAdmissionReceipt, SymmyJobStoreError>;
+
   /** The status of a job. A finished request answers one page of its items, the page `cursor` names or the first. */
   readonly poll: (
     jobId: string,
@@ -2272,6 +2273,7 @@ interface SymmyJobStore {
     readonly { readonly salesTerms: SymmyKeptVariantSalesTerms; readonly variantId: string }[],
     SymmyJobStoreError
   >;
+  readonly recover: (input: SymmyCopyRecoveryRequest) => Effect.Effect<readonly unknown[], SymmyJobStoreError>;
   readonly routeContext: (input: {
     readonly code?: string;
     readonly replayIdempotencyKey?: string;
@@ -2959,6 +2961,69 @@ export const symmyJobStoreFactory = (
         return yield* unavailable();
       }
       return yield* readVariantSalesTerms(transaction, scope.tenantId, variantIds);
+    }),
+    recover: Effect.fn('SymmyJobStore.recover')(function* recover({ after, startedAt }: SymmyCopyRecoveryRequest) {
+      const { legalEntityId, principalId, tenantId } = scope;
+      if (
+        legalEntityId === undefined ||
+        transaction.scope.tenantId !== tenantId ||
+        transaction.scope.legalEntityId !== legalEntityId
+      ) {
+        return yield* unavailable();
+      }
+      const start = sql`to_timestamp(${startedAt}::double precision / 1000)`;
+      const window = sql`between ${start} - interval '30 minutes' and ${start}`;
+      const cursor =
+        after === undefined
+          ? sql`true`
+          : sql`(id, route, position) > (${after.id}::uuid, ${after.route}, ${after.index})`;
+      // Restrict the large effect ledger before expanding any compact plans. A variant or price effect
+      // identifies its parent by the same product-N prefix as the original product item.
+      return yield* transaction
+        .select({
+          codes: sql<readonly string[]>`page.codes`,
+          id: sql<string>`page.id`,
+          index: sql<number>`page.position`,
+          route: sql<string>`page.route`,
+          settledAt: sql<string | null>`to_char(page.settled_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
+        })
+        .from(sql`(
+        with touched as materialized (
+          select job_id, item_id, state, settled_at from symmy_integration.job_effects
+          where tenant_id = ${tenantId} and state <> 'settled'
+          union all
+          select job_id, item_id, state, settled_at from symmy_integration.job_effects
+          where tenant_id = ${tenantId} and settled_at ${window} and state = 'settled'
+        ), products as (
+          select j.job_id as id, j.route_key as route,
+            split_part(item->>'itemKey', '-', 2)::integer as position,
+            case when bool_or(t.state <> 'settled') then null else max(t.settled_at) end as settled_at,
+            array_agg(distinct code order by code) filter (where code is not null) as codes
+          from (select distinct job_id from touched) candidate
+          join symmy_integration.import_jobs j on j.job_id = candidate.job_id
+          cross join lateral jsonb_array_elements(j.execution_plan->'items') item
+          left join touched t on t.job_id = j.job_id and t.item_id = (item->>'itemId')::uuid
+          left join symmy_integration.job_effects e on e.tenant_id = j.tenant_id and e.job_id = j.job_id
+            and e.item_id = (item->>'itemId')::uuid
+          cross join lateral unnest(array[
+            substring(e.effect#>>'{ref,occurrence,record,sourceRecordId}' from '^(?:product|variant):[^:]+:(.+)$'),
+            substring(e.effect#>>'{intent,payload,sourceCorrelation,initialVariantRecordId}' from '^variant:[^:]+:(.+)$'),
+            case when e.effect#>>'{intent,request,_tag}' = 'AssignVariantSku' then e.effect#>>'{intent,request,payload,code}' end
+          ]) code
+          where j.tenant_id = ${tenantId} and j.legal_entity_id = ${legalEntityId} and j.principal_id = ${principalId}
+            and j.route_key = 'productsBatch' and item->>'itemKey' ~ '^product-[0-9]+(-|$)'
+          group by j.job_id, j.route_key, position having count(t.item_id) > 0
+        ), stock as (
+          select a.admission_id as id, a.route_key as route, (n-1)::integer as position, a.admitted_at as settled_at,
+            array[item#>>'{effects,0,intent,payload,items,0,itemExternalKey,externalValue}'] as codes
+          from symmy_integration.sync_admissions a
+          cross join lateral jsonb_array_elements(a.execution_plan->'items') with ordinality as i(item,n)
+          where a.tenant_id = ${tenantId} and a.legal_entity_id = ${legalEntityId} and a.principal_id = ${principalId}
+            and a.route_key = 'inventoryStockBatch' and a.admitted_at ${window}
+        ) select * from (select * from products union all select * from stock) copies
+          where ${cursor} and codes[1] is not null order by id, route, position limit 200
+      ) page`)
+        .pipe(Effect.mapError(unavailable));
     }),
     routeContext: Effect.fn('SymmyJobStore.routeContext')(function* routeContext(input: {
       readonly code?: string;

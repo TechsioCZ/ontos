@@ -6,6 +6,7 @@ import { PersistenceFailure } from '../../src/database/persistence-failure.ts';
 import { defineTenantModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
 import { defineOutboxWorker } from '../../src/outbox/definition.ts';
 import { OutboxClaimLostError } from '../../src/outbox/errors.ts';
+import { OutboxStopping } from '../../src/outbox/interruption.ts';
 import type { OutboxClaim, OutboxRepositoryService } from '../../src/outbox/repository.ts';
 import { makeOutboxRuntime } from '../../src/outbox/runtime.ts';
 
@@ -179,6 +180,29 @@ it.effect('rechecks after a database fault without stopping the handler', () =>
     yield* TestClock.adjust(5000);
     expect((yield* Fiber.join(running)).succeeded).toBe(1);
     expect(checks).toBe(2);
+  }),
+);
+
+it.effect('a planned stop leaves a full lease and stop margin for a renewable handler', () =>
+  Effect.gen(function* plannedStop() {
+    const { repository } = yield* oneDelivery();
+    const entered = yield* Deferred.make<true>();
+    const delay = yield* Deferred.make<number>();
+    const observing: OutboxRepositoryService = {
+      ...repository,
+      fail: (claim, reason, now, wakeAt) =>
+        Deferred.succeed(delay, (wakeAt?.getTime() ?? 0) - now.getTime()).pipe(
+          Effect.andThen(repository.fail(claim, reason, now, wakeAt)),
+        ),
+    };
+    const running = yield* cycle(
+      observing,
+      'worker',
+      Deferred.succeed(entered, true).pipe(Effect.andThen(Effect.never)),
+    ).pipe(Effect.provideService(OutboxStopping, Deferred.isDone(entered)), Effect.forkChild);
+    yield* Deferred.await(entered);
+    yield* Fiber.interrupt(running);
+    expect(yield* Deferred.await(delay)).toBe(LEASE_MS + 10_000);
   }),
 );
 
