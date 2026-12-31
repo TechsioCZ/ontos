@@ -59,6 +59,7 @@ import {
   StorefrontVariantPreviewSchema,
   VariantIdSchema,
   isRealVariant,
+  ProductRecordSchema,
   VariantSummarySchema,
   mainSourceProductsOnlyFor,
   StorefrontCatalogSettingsSchema,
@@ -772,10 +773,41 @@ export const DETAIL_VARIANT_BUDGET = 200;
 
 /**
  * Variants one page of a whole-catalogue walk (a storefront `full` read from an `offset`) may carry: about 2 MB of the
- * 4 MiB the Storefront API edge reads of one answer. Twice MAX_PRODUCT_VARIANTS, so a page always holds two products
- * and a walk can read the last product of a page again as the first of the next.
+ * AKROS catalogue. Longer texts end the page sooner, at {@link WALK_PAGE_BYTES}.
  */
 export const WALK_VARIANT_BUDGET = 2 * MAX_PRODUCT_VARIANTS;
+/** Bytes of products one walk page may carry; the Storefront API edge reads at most 4 MiB of the whole answer. */
+export const WALK_PAGE_BYTES = 3 * 1024 * 1024;
+
+/** How many leading products of these sizes fit `budget`; the first one always, so a walk advances. */
+export const countWithinBytes = (sizes: readonly number[], budget: number): number => {
+  let bytes = 0;
+  const end = sizes.findIndex((size, index) => {
+    bytes += size;
+    return index > 0 && bytes > budget;
+  });
+  return end === -1 ? sizes.length : end;
+};
+
+/** A whole-catalogue walk reads detail pages by offset. */
+const isWalk = (catalog: StorefrontCatalogQuery, detail: boolean) => detail && catalog.offset !== undefined;
+
+const encodeProduct = Schema.encodeEffect(Schema.fromJsonString(ProductRecordSchema));
+/** The products of a detail page as they travel; a walk page also ends by its size. */
+const withinPageBytes = Effect.fnUntraced(function* withinPageBytes(
+  records: readonly ProductRecord[],
+  walk: boolean,
+): Effect.fn.Return<readonly ProductRecord[], MerchandiseStoreFailure> {
+  if (!walk) {
+    return records;
+  }
+  const sizes = yield* Effect.forEach(
+    records,
+    (record) => encodeProduct(record).pipe(Effect.map((json) => Buffer.byteLength(json) + 1)),
+    { concurrency: 1 },
+  ).pipe(Effect.mapError(storedRowsFailure));
+  return records.slice(0, countWithinBytes(sizes, WALK_PAGE_BYTES));
+});
 
 /**
  * How many leading rows of a page a detail read takes: up to `limit`, and while their variants stay within `budget`.
@@ -1339,6 +1371,7 @@ export const storefrontProducts = Effect.fn('MerchandiseQueries.storefrontProduc
   // The budget always admits the first product, so a one-product page needs no counting pass.
   const detail =
     fields === 'full' && catalog.variantIds === undefined && pageSize > 1 && catalog.productIds?.length !== 1;
+  const walk = isWalk(catalog, detail);
   const readPage = (address?: SQL) =>
     storefrontPage(db, scope, {
       detail,
@@ -1348,7 +1381,7 @@ export const storefrontProducts = Effect.fn('MerchandiseQueries.storefrontProduc
       orderBy,
       pageSize,
       search: needle !== '',
-      variantBudget: catalog.offset === undefined ? DETAIL_VARIANT_BUDGET : WALK_VARIANT_BUDGET,
+      variantBudget: walk ? WALK_VARIANT_BUDGET : DETAIL_VARIANT_BUDGET,
     });
   const { slug } = catalog;
   // The Czech slug has an index; the other languages and former slugs live in the documents, so `productSlugIs` reads
@@ -1359,24 +1392,26 @@ export const storefrontProducts = Effect.fn('MerchandiseQueries.storefrontProduc
     return yield* new MerchandiseStoreFailure({ reason: CATALOG_NOT_INITIALIZED_REASON });
   }
   const matches = yield* currentSearchMatches(scope, result, needle, pricing);
+  const converted = result.products.map((record) => {
+    const product = storefrontProductOf(
+      variantIds === undefined || record.variantRecords === undefined
+        ? record
+        : { ...record, variantRecords: record.variantRecords.filter((variant) => variantIds.has(variant.id)) },
+      result,
+      fields,
+      pricing,
+    );
+    const match = matches.get(record.id);
+    // The singleton was converted separately from its canonical source exactly once; attach AFTER product conversion.
+    return match === undefined ? product : { ...product, searchMatch: match };
+  });
+  const shown = yield* withinPageBytes(converted, walk);
   return {
     head: result.head,
-    nextOffset: nextCatalogOffset(offset, result.products.length, result.total),
+    nextOffset: nextCatalogOffset(offset, shown.length, result.total),
     page,
     pageSize,
-    products: result.products.map((record) => {
-      const converted = storefrontProductOf(
-        variantIds === undefined || record.variantRecords === undefined
-          ? record
-          : { ...record, variantRecords: record.variantRecords.filter((variant) => variantIds.has(variant.id)) },
-        result,
-        fields,
-        pricing,
-      );
-      const match = matches.get(record.id);
-      // The singleton was converted separately from its canonical source exactly once; attach AFTER product conversion.
-      return match === undefined ? converted : { ...converted, searchMatch: match };
-    }),
+    products: shown,
     total: result.total,
   };
 });

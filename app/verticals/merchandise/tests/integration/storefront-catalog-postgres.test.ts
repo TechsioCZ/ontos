@@ -466,6 +466,39 @@ it.live('reads a walk in pages of a larger variant budget than one product detai
   );
 });
 
+it.live('ends a walk page of long texts by its size and reads on from there', () => {
+  const product = EffectArray.getUnsafe(catalogInput.products, 0);
+  const state = decodeState({
+    ...catalogInput,
+    movements: [],
+    orders: [],
+    products: Array.from({ length: 4 }, (_, index) => ({
+      ...product,
+      id: `long-${index}`,
+      sku: `long-${index}`,
+      slug: `long-${index}`,
+      variants: Array.from({ length: 200 }, (_entry, position) => ({
+        attributes: 'ř'.repeat(1000),
+        description: 'ž'.repeat(2000),
+        id: `long-${index}-${position}`,
+        name: `M8 × ${position}`,
+        priceMinor: 100,
+        sku: `long-${index}-${position}`,
+      })),
+    })),
+  });
+  return withMerchandise(state, (fixture) =>
+    Effect.gen(function* longTextPaging() {
+      const first = yield* catalogPage(fixture, { fields: 'full', offset: 0, pageSize: 250 });
+      expect(first.products.map(({ id }) => id)).toEqual(['long-0', 'long-1']);
+      expect(first.nextOffset).toBe(2);
+      const rest = yield* catalogPage(fixture, { fields: 'full', offset: 2, pageSize: 250 });
+      expect(rest.products.map(({ id }) => id)).toEqual(['long-2', 'long-3']);
+      expect(rest.nextOffset).toBeUndefined();
+    }),
+  );
+});
+
 it.live('retains card24 pagination and the variant-budget full page while projecting empty variant previews', () => {
   const state = decodeState({
     ...catalogInput,

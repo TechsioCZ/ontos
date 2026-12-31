@@ -4,6 +4,8 @@ import { getBrandId } from "@/brand/market-policy";
 import { inChannel } from "@/ontos/channel";
 import { resolveActiveStorefrontMarket } from "@/ontos/market";
 import { DEFAULT_MARKET_LOCALE } from "@/ontos/market-locale";
+import { inCatalogTurn, searchMemoryFilled } from "@/ontos/catalog-turn";
+import { walkCatalog } from "./catalog-walk";
 import type { FeedMarket } from "./catalog-walk";
 import { buildMarketFeeds, marketFeeds } from "./feed-cache";
 import type { FeedContext } from "./feed-format";
@@ -23,10 +25,16 @@ const contextOf = (origin: string, market: FeedMarket): FeedContext => {
   };
 };
 
+/** After a start the search memory goes first: a build waits for it, and requests meanwhile join that build. */
+const feedTurn = async <A>(walk: () => Promise<A>): Promise<A> => {
+  await searchMemoryFilled();
+  return await inCatalogTurn(walk);
+};
+
 /** The kept feeds of a market with links to `origin`. Call it in the B2C channel: feeds carry public prices only. */
 export const publicFeeds = (market: FeedMarket, origin: string) =>
   marketFeeds(`${origin} ${market.locale} ${market.marketId ?? ""} ${market.currency}`, () =>
-    buildMarketFeeds(market, contextOf(origin, market)),
+    buildMarketFeeds(market, contextOf(origin, market), walkCatalog, Date.now, feedTurn),
   );
 
 /** Starts a new build of the Czech AKROS feeds when the kept ones are due, so no crawler waits for the catalogue. */

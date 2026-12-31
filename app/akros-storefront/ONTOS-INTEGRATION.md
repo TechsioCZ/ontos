@@ -259,9 +259,10 @@ setting before serving even a conditional request. `<locale>` is `cs` (ŠroubSho
   (Heureka/Zboží `A | B`, Google `product_type` `A > B`); there is no mapping to the engines' taxonomies.
 - Performance (`src/feeds/`): one catalogue walk per market writes all three feeds gzip-compressed into memory
   (about 0.7 MB each). A walk is about ten owner reads for 19,000 offers, one after another: an owner read from an
-  `offset` holds up to 2,000 variants and 250 products. Each page starts at the last product of the one before; when
+  `offset` holds up to 2,000 variants, 250 products and 3 MiB. Each page starts at the last product of the one before; when
   that is another product, the catalogue moved and the walk starts again, so no offer is skipped.
-- The warm-up builds the Czech AKROS feeds after a start and again every four minutes, so prices and stock are usually
+- After a start the first build waits until the search memory is filled, at most until the process is four minutes old;
+  requests meanwhile join that build. The warm-up builds the Czech AKROS feeds after a start and again every four minutes, so prices and stock are usually
   under five minutes old. A copy is never served ten minutes after its prices were read. Only a request without a
   usable copy streams the build as it goes (`cache-control: no-store`, no `etag`); a build that fails breaks that
   answer off. The sitemap reads only the tree and listing cards, shared for an hour.

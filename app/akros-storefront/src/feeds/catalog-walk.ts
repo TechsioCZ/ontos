@@ -11,6 +11,7 @@ import type { StoreCurrency } from "@/lib/format";
 import { getProductDescriptionParagraphs } from "@/lib/product-description";
 import { projectCategories, projectProducts } from "@/ontos/catalog-projection";
 import { readCatalog } from "@/ontos/catalog-server";
+import type { CatalogFields, CatalogQuery } from "@/ontos/catalog-server";
 import type { CatalogCategory, CatalogProduct, CatalogProductVariant } from "@/ontos/catalog-types";
 import { isImagePlaceholder } from "@/ontos/media-path";
 import { storefrontRuntime } from "@/ontos/runtime";
@@ -339,6 +340,7 @@ const hiddenVariants = (page: Schema.JsonObject) => {
 
 /** Times a walk starts again when products moved between its pages. */
 const WALKS = 3;
+const WALK_PAGE = { fields: "full", pageSize: WALK_PAGE_SIZE } as const;
 
 /**
  * Every sellable offer of the market, handed to `emit` page by page (never the whole catalogue at once). The owner cuts
@@ -409,25 +411,38 @@ export const walkCatalog = async (
     return next;
   };
 
+  const readFrom = async (
+    offset: number,
+    query: Pick<CatalogQuery, "pageSize"> & { fields: CatalogFields },
+  ) =>
+    await ownerRead(
+      async (operation) =>
+        await readCatalog(marketId, { ...query, includeCategories: false, offset }, operation),
+    );
+
   /** One pass over every page; false when the rows moved under it. */
   const pass = async (): Promise<boolean> => {
     let last: string | undefined;
     let reached: number | undefined = 0;
     while (reached !== undefined) {
-      const from: number = Math.max(0, reached - 1);
-      const page =
-        // oxlint-disable-next-line no-await-in-loop -- the next offset is known only from the page before
-        await ownerRead(
-          async (operation) =>
-            await readCatalog(
-              marketId,
-              { fields: "full", includeCategories: false, offset: from, pageSize: WALK_PAGE_SIZE },
-              operation,
-            ),
-        );
-      const ids = productIds(page);
+      let from: number = Math.max(0, reached - 1);
+      // oxlint-disable-next-line no-await-in-loop -- the next offset is known only from the page before
+      let page = await readFrom(from, WALK_PAGE);
+      let ids = productIds(page);
       if (last !== undefined && ids[0] !== last) {
         return false;
+      }
+      if (last !== undefined && ids.length === 1 && page.productsNextOffset === reached) {
+        // The next product is too large to share a page: read it alone, then prove that nothing moved meanwhile.
+        from = reached;
+        // oxlint-disable-next-line no-await-in-loop -- the proof must follow the page
+        page = await readFrom(from, WALK_PAGE);
+        ids = productIds(page);
+        // oxlint-disable-next-line no-await-in-loop -- the proof must follow the page
+        const [before] = productIds(await readFrom(from - 1, { fields: "card", pageSize: 1 }));
+        if (before !== last) {
+          return false;
+        }
       }
       last = ids.at(-1);
       // oxlint-disable-next-line no-await-in-loop -- pages are written in order

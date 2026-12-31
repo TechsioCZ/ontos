@@ -10,10 +10,12 @@ import { RecordsViewSchema } from '../../shared/apis/records.ts';
 
 import {
   categoryTree,
+  countWithinBytes,
   DETAIL_VARIANT_BUDGET,
   rowsWithinVariantBudget,
   staffProducts,
   storefrontProducts,
+  WALK_PAGE_BYTES,
   WALK_VARIANT_BUDGET,
 } from '../../src/services/merchandise-queries.ts';
 
@@ -105,6 +107,20 @@ it('walks a catalogue of the AKROS size in about ten pages', () => {
   expect(pages.flat()).toEqual(rows.map((row) => row.id));
   expect(pages.length).toBeLessThanOrEqual(12);
   expect(pageThrough(rows, 250).length).toBeGreaterThan(80);
+});
+
+it('ends a walk page of long texts below the 4 MiB the edge reads', () => {
+  expect(WALK_PAGE_BYTES).toBeLessThan(4 * 1024 * 1024);
+  // 300 kB is one product of 50 variants with the longest Czech description and attributes a variant may have.
+  const sizes = Array.from({ length: 40 }, () => 300_000);
+  const pages: number[] = [];
+  for (let listed = 0; listed < sizes.length; listed += pages.at(-1) ?? 0) {
+    pages.push(countWithinBytes(sizes.slice(listed), WALK_PAGE_BYTES));
+  }
+  expect(pages).toEqual([10, 10, 10, 10]);
+  // A product larger than the whole page still goes alone.
+  expect(countWithinBytes([WALK_PAGE_BYTES + 1, 1], WALK_PAGE_BYTES)).toBe(1);
+  expect(countWithinBytes([], WALK_PAGE_BYTES)).toBe(0);
 });
 
 const scope = {

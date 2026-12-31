@@ -136,6 +136,29 @@ describe("feed cache", () => {
     expect(marketFeeds(key, build, FEED_TTL_MS + 2)).toBe(next);
   });
 
+  it("rests twice as long after each further failure, at most a quarter of an hour", async () => {
+    const key = "longer-rests";
+    let now = 0;
+    let latest = await startBuild(key, failingWalk, now);
+    const build = rstest.fn<() => MarketFeeds>(() => {
+      latest = buildMarketFeeds(market, context, failingWalk, () => now);
+      return latest;
+    });
+    const served = () => marketFeeds(key, build, now);
+    for (const minutes of [1, 2, 4, 8, 15, 15]) {
+      const calls = build.mock.calls.length;
+      const failedAt = now;
+      now = failedAt + minutes * 60_000 - 1;
+      expect(served).toThrow(Error);
+      expect(build).toHaveBeenCalledTimes(calls);
+      now += 1;
+      served();
+      expect(build).toHaveBeenCalledTimes(calls + 1);
+      // oxlint-disable-next-line no-await-in-loop -- each failure follows the one before
+      await latest.settled;
+    }
+  });
+
   it("never serves a copy whose prices were read ten minutes ago", async () => {
     const key = "too-old";
     await startBuild(key, goodWalk, 0);

@@ -236,6 +236,8 @@ let catalogReads: CatalogRead[];
 let pageMarket: typeof market | null;
 let pageProducts: readonly Schema.JsonObject[] | null;
 let beforeRead: () => void;
+/** Products the owner answers from an offset. */
+let pageLimit: (offset: number) => number;
 let locked: string;
 // Extra products with variants on the listing page, and how many owner product reads ran at once at most.
 let extraGroups: number;
@@ -325,7 +327,7 @@ const merchandiseRecords = (catalog: CatalogRead) => {
       ...Array.from({ length: extraGroups }, (_, index) => extraProduct(index)),
     ];
     const offset = catalog.offset ?? 0;
-    const products = all.slice(offset, offset + 2);
+    const products = all.slice(offset, offset + pageLimit(offset));
     const next = offset + products.length;
     const page = {
       market: pageMarket ?? selected,
@@ -347,7 +349,10 @@ const merchandiseRecords = (catalog: CatalogRead) => {
     market,
     page: 1,
     pageSize: 250,
-    products: [grouped, standalone, ...extra],
+    products:
+      catalog.offset === undefined
+        ? [grouped, standalone, ...extra]
+        : (pageProducts ?? []).slice(catalog.offset, catalog.offset + (catalog.pageSize ?? 1)),
     revision: 1,
     total: 2 + extraGroups,
   };
@@ -360,6 +365,9 @@ beforeEach(async () => {
   pageMarket = null;
   pageProducts = null;
   beforeRead = constVoid;
+  pageLimit = () => 2;
+  // The warm-up has filled the search memory.
+  globalThis.ontosLandingAnswered = true;
   locked = "public";
   extraGroups = 0;
   reading = 0;
@@ -401,6 +409,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  Reflect.deleteProperty(globalThis, "ontosLandingAnswered");
   try {
     await network.idle();
   } finally {
@@ -711,6 +720,33 @@ describe("feed route", () => {
     expect(offers.map((item) => item.ITEM_ID).toSorted()).toEqual(
       products.flatMap(({ variantRecords: rows }) => rows.map(({ id }) => id)).toSorted(),
     );
+  });
+
+  it("goes on when a product is too large to share a page", async () => {
+    const products = Array.from({ length: 6 }, (_, index) => extraProduct(index));
+    pageProducts = products;
+    // Neither of the products at 2 and 3 fits behind another one.
+    pageLimit = (offset) => (offset === 1 || offset === 2 ? 1 : 2);
+    const offers = await readOffers("cs", "heureka.xml");
+    expect(offers.map((item) => item.ITEM_ID).toSorted()).toEqual(
+      products.flatMap(({ variantRecords: rows }) => rows.map(({ id }) => id)).toSorted(),
+    );
+  });
+
+  it("waits for the search memory after a start and walks once for everyone who asked", async () => {
+    Reflect.deleteProperty(globalThis, "ontosLandingAnswered");
+    const { refreshAkrosFeeds } = await import("@/feeds/public-feeds");
+    const early = ["google.xml", "heureka.xml", "zbozi.xml"].map(
+      async (feed) => await readOffers("cs", feed),
+    );
+    await refreshAkrosFeeds();
+    await delay(700);
+    expect(catalogReads.filter((read) => read.fields === "full")).toEqual([]);
+    globalThis.ontosLandingAnswered = true;
+    for (const offers of await Promise.all(early)) {
+      expect(offers).toHaveLength(3);
+    }
+    expect(catalogReads.filter((read) => read.fields === "full")).toHaveLength(1);
   });
 
   it("breaks the feed off instead of ending it when the catalogue keeps moving", async () => {
