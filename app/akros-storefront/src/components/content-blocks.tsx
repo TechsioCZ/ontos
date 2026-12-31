@@ -225,14 +225,22 @@ const ResultBlock = ({ block }: { block: Extract<ArticleBlock, { type: "testResu
   </aside>
 );
 
-export const ArticleImage = ({ image }: { image: NonNullable<Article["coverImage"]> }) => (
+// Public company pages admit the original Content route, not a sessionless optimizer request.
+export const ArticleImage = async ({
+  image,
+  sizes,
+}: {
+  image: NonNullable<Article["coverImage"]>;
+  sizes?: string;
+}) => (
   <Image
     alt={image.alt}
     className="sf-article-image"
     height={image.height}
     loading="lazy"
+    sizes={sizes ?? `(max-width: ${image.width}px) 100vw, ${image.width}px`}
     src={image.path}
-    unoptimized
+    unoptimized={(await requestChannel()) === "B2B"}
     width={image.width}
   />
 );

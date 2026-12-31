@@ -14,6 +14,7 @@ import { ContentLink } from "@/components/content-link";
 import { ProductDetailActions } from "@/components/product-detail-actions";
 import { ProductDocuments } from "@/components/product-documents";
 import { OfferSlot, ProductOffers } from "@/components/product-offers";
+import { ProductGallery } from "@/components/product-gallery";
 import { ProductGrid } from "@/components/product-grid";
 import { ProductVariantDetail } from "@/components/product-variant-detail";
 import { StockLocations } from "@/components/stock-locations";
@@ -21,7 +22,7 @@ import { StorefrontBreadcrumbs } from "@/components/storefront-breadcrumbs";
 import { StorefrontShell } from "@/components/storefront-shell";
 import { StructuredData } from "@/components/structured-data";
 import { akrosProductDescription } from "@/lib/akros-product-description";
-import { isImagePlaceholder } from "@/ontos/media-path";
+import { isImagePlaceholder, needsMediaSession } from "@/ontos/media-path";
 import { CategoryBranch } from "@/ontos/category-branch";
 import { ProductPurchaseForm } from "@/features/cart/product-purchase-form";
 import { ProductVariantsProvider } from "@/features/cart/product-variants-context";
@@ -437,54 +438,6 @@ const getVariantStockLabel = (data: ProductPageData) => {
   }
   return cs.product.variantsOutOfStock;
 };
-const ProductGallery = ({ data }: { data: ProductPageData }) => {
-  const { cs, product } = data;
-  return (
-    <div className="sf-product-detail__gallery">
-      <Image
-        alt={product.imageAlt}
-        className="sf-product-detail__image sf-product-detail__image--primary"
-        height={824}
-        priority
-        sizes="(max-width: 760px) 100vw, 50vw"
-        src={product.imageSrc}
-        width={1000}
-      />
-      {(product.additionalImageSrcs?.length ?? 0) > 0 ? (
-        <div className="sf-product-detail__thumbnails">
-          {product.additionalImageSrcs?.map((src, index) => (
-            <Image
-              alt={`${product.name} – ${cs.product.imageNumber(index + 2)}`}
-              className="sf-product-detail__image sf-product-detail__image--thumbnail"
-              height={244}
-              key={src}
-              loading="lazy"
-              sizes="148px"
-              src={src}
-              width={296}
-            />
-          ))}
-        </div>
-      ) : (
-        product.secondaryImageSrc !== undefined &&
-        product.secondaryImageSrc !== "" && (
-          <div className="sf-product-detail__thumbnails">
-            <Image
-              alt={cs.product.technicalDrawing(product.name)}
-              className="sf-product-detail__image sf-product-detail__image--thumbnail"
-              height={244}
-              loading="lazy"
-              sizes="148px"
-              src={product.secondaryImageSrc}
-              width={296}
-            />
-          </div>
-        )
-      )}
-    </div>
-  );
-};
-
 const ProductHeading = ({ data }: { data: ProductPageData }) => {
   const { cs, hasMultipleVariants, product, singleVariant } = data;
   return (
@@ -947,6 +900,7 @@ const ProductPrintSheet = ({ data }: { data: ProductPageData }) => {
         loading="eager"
         sizes="(max-width: 760px) 100vw, 50vw"
         src={product.imageSrc}
+        unoptimized={needsMediaSession(product.imageSrc, data.channel.business)}
         width={1000}
       />
       <p>{cs.productPage.printSku(purchaseItem.sku)}</p>
@@ -1082,7 +1036,15 @@ const ProductPage = async (props: ProductPageProps) => {
           </div>
         )}
         <section aria-labelledby="product-title" className="sf-product-detail__overview">
-          <ProductGallery data={data} />
+          <ProductGallery
+            additionalImageSrcs={product.additionalImageSrcs}
+            business={data.channel.business}
+            imageAlt={product.imageAlt}
+            imageSrc={product.imageSrc}
+            key={product.id}
+            name={product.name}
+            secondaryImageSrc={product.secondaryImageSrc}
+          />
 
           <ProductSummary data={data} pending={pending} />
         </section>

@@ -123,6 +123,10 @@ overrides:
   'react-router@>=8.0.0 <8.5.3': 8.5.3
   'dompurify@>=3.0.0 <3.5.1': 3.5.1
 packageExtensions:
+  # The standalone storefront moves from glibc CI to musl and ships no native addons.
+  'sharp@0.35.6':
+    dependencies:
+      '@img/sharp-wasm32': 0.35.6
   '@rslib/core@1.0.7':
     peerDependencies:
       rsbuild-plugin-dts: 1.0.7

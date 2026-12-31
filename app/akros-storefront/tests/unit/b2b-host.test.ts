@@ -18,6 +18,18 @@ const run = async (path: string, headers: Record<string, string> = {}) => {
     await context.close();
   }
 };
+const optimized = (path: string) => `/_next/image?url=${encodeURIComponent(path)}&w=256&q=75`;
+const checkCompanyPhoto = async (path: string) => {
+  const [image, direct, retail] = await Promise.all([
+    run(optimized(path), { cookie }),
+    run(path, { cookie }),
+    run(optimized(path), { host: "retail.test" }),
+  ]);
+  expect(image.status).toBe(404);
+  expect(image.headers.get("cache-control")).toBe("private, no-store");
+  expect(direct.headers.get("x-middleware-next")).toBe("1");
+  expect(retail.headers.get("x-middleware-next")).toBe("1");
+};
 beforeEach(() => {
   rstest.stubEnv("AKROS_B2B_HOSTS", "partner.test, wholesale.test");
 });
@@ -117,6 +129,15 @@ it("keeps retail public and rechecks the live company grant on every B2B request
     approved = true;
     const allowed = await run(search, { cookie });
     expect(allowed.headers.get("x-middleware-next")).toBe("1");
+    await Promise.all(
+      [
+        "/obrazky/item/image",
+        "/novinky-z-erp/obrazky/item/image",
+        "/obrazky/clanky/article/full",
+      ].map(checkCompanyPhoto),
+    );
+    const banner = await run(optimized("/akros/home/carousel/banner.jpg"), { cookie });
+    expect(banner.headers.get("x-middleware-next")).toBe("1");
     // A staff operator or partially revoked buyer can still have access-management permissions.
     subject.permissions = ["counterparty.access.read"];
     const operator = await run(search, { cookie });

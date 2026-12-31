@@ -4,6 +4,7 @@ import type { NextRequest } from "next/server";
 import { portalCookie, portalRequest } from "./account";
 import { visibleCompanies } from "./company-account";
 import { isCompanyInfoImage, isCompanyInfoPage } from "./public-company-pages";
+import { needsMediaSession } from "./media-path";
 import { requestOrigin } from "./http";
 
 const login = "/cs/prihlaseni";
@@ -143,6 +144,13 @@ export const b2bGate = async (request: NextRequest) => {
     return new NextResponse(unavailable, { status: 503 });
   }
   if (state === "approved") {
+    // Even an approved session may not put company content into a host-independent cache.
+    if (/^\/_next\/image\/?$/u.test(pathname)) {
+      const sources = request.nextUrl.searchParams.getAll("url");
+      if (sources.length !== 1 || needsMediaSession(sources[0], true)) {
+        return new NextResponse(null, { status: 404 });
+      }
+    }
     if (pathname === login) {
       return NextResponse.redirect(new URL("/cs", requestOrigin(request)), 303);
     }

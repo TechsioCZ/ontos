@@ -41,23 +41,19 @@ const sourceRevisionFor = (phase: string) => {
 };
 
 // Zerops runs the storefront as a plain Node server from the self-contained standalone bundle
-// (.next/standalone/akros-storefront/server.js). The server serves image URLs as is.
+// (.next/standalone/akros-storefront/server.js).
 export default function akrosStorefrontConfig(phase: string): NextConfig {
   const nextConfig: NextConfig = {
     agentRules: false,
     env: {
       ONTOS_SOURCE_REVISION: sourceRevisionFor(phase),
     },
-    output: "standalone",
-    // Build-only tooling the workspace hoists next to Next.js; the server never loads it. Native
-    // binaries (@next/swc, sharp) also stay out: the runner builds on glibc, Zerops runs musl.
-    outputFileTracingExcludes: {
-      "*": [
-        "**/node_modules/.pnpm/{webpack,minimizer-webpack-plugin,cssnano*,postcss-*,clean-css,csso,css-tree,html-minifier-terser,terser,svgo,sass,lightningcss*,esbuild,@esbuild+*,@swc+core*,@next+swc-*,sharp,@img+*}@*/**",
-      ],
-    },
-    // Preserve loopback IP origins so the exact-origin request guard matches the browser.
     images: {
+      // Include card widths below Next's default 640px floor for responsive grids.
+      deviceSizes: [192, 256, 384, 480, 640, 750, 960, 1200, 1440, 1920],
+      formats: ["image/webp"],
+      imageSizes: [16, 32, 48, 64, 96, 128, 160],
+      maximumRedirects: 0,
       remotePatterns: [
         {
           hostname: "www.akros.cz",
@@ -70,8 +66,19 @@ export default function akrosStorefrontConfig(phase: string): NextConfig {
           protocol: "https" as const,
         })),
       ],
-      unoptimized: true,
     },
+    output: "standalone",
+    // Sharp loads the WASM binary by computed filename, which Next's dependency tracer cannot see.
+    // Keep the JS codec and its WASM payload, not the build machine's native glibc addons (Zerops uses musl).
+    outputFileTracingExcludes: {
+      "*": [
+        "**/node_modules/.pnpm/{webpack,minimizer-webpack-plugin,cssnano*,postcss-*,clean-css,csso,css-tree,html-minifier-terser,terser,svgo,sass,lightningcss*,esbuild,@esbuild+*,@swc+core*,@next+swc-*,@img+sharp-linux*,@img+sharp-darwin*,@img+sharp-libvips-*}@*/**",
+      ],
+    },
+    outputFileTracingIncludes: {
+      "/*": ["../node_modules/.pnpm/@img+sharp-wasm32@*/node_modules/@img/sharp-wasm32/lib/*.wasm"],
+    },
+    // Preserve loopback IP origins so the exact-origin request guard matches the browser.
     skipProxyUrlNormalize: true,
     // pnpm resolves dependencies through the workspace virtual store above this app.
     outputFileTracingRoot: path.resolve(process.cwd(), ".."),

@@ -102,9 +102,15 @@ export const SiteFooter = () => {
               </div>
               {brand.registration && (
                 <Footer.Text>
+                  {brand.registration.legalName}
+                  <br />
+                  Sídlo: {brand.registration.office}
+                  <br />
                   IČO: {brand.registration.companyId}
                   <br />
                   DIČ: {brand.registration.vatId}
+                  <br />
+                  {brand.registration.register}
                 </Footer.Text>
               )}
             </div>

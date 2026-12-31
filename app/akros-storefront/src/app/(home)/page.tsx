@@ -68,6 +68,7 @@ const homeStructuredData = async (brand: Brand) => {
       {
         ...publisher,
         "@type": "Organization",
+        address: brand.registration?.office,
         email: brand.contact.email,
         identifier: brand.registration?.companyId,
         legalName: brand.legalName,

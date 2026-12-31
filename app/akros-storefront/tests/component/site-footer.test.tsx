@@ -26,7 +26,10 @@ it("shows only confirmed AKROS identifiers and links to contacts and pickup", ()
   const { container } = renderFooter(akros);
   expect(container.textContent).toContain("IČO: 00536792");
   expect(container.textContent).toContain("DIČ: CZ00536792");
-  expect(container.textContent).not.toMatch(/ALXV|168195|obchodní rejstřík|sídlo/iu);
+  expect(container.textContent).toContain("AKROS, s.r.o.");
+  expect(container.textContent).toContain("Chřibská 207/41, Ďáblice, 182 00 Praha 8");
+  expect(container.textContent).toContain("Městský soud v Praze, sp. zn. C 168195");
+  expect(container.textContent).not.toMatch(/ALXV|2017\/41/iu);
   expect(href("Kontakty a osobní vyzvednutí")).toBe("/cs/kontakty");
   expect(screen.queryByRole("link", { name: "Náhradní plnění" })).toBeNull();
 });

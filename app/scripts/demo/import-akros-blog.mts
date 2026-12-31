@@ -2,6 +2,7 @@
 /** From app: node scripts/demo/import-akros-blog.mts --inventory /path/to/inventory --dry-run
  * For system pages add --pages and use akros-pages.json as posts.json. Save each URL as html/<slug>.html,
  * except FAQ: use fixtures/akros-faq.html (the former Czech shop FAQ; the source site has none).
+ * Page imports keep existing Czech selections and never replace saved page revisions.
  * Then run with --download-covers before publishing.
  * Remove --dry-run to publish on DEV with ONTOS_STAFF_PASSWORD. Inventory is posts.json + html/<slug>.html.
  * Other environments must explicitly supply all three of origin, tenant and company.
@@ -166,14 +167,14 @@ const actionRoute = (slug: string) => `/content/actions/${slug}`;
 const PUBLISH_REVISION = actionRoute('publish-revision');
 const SAVE_REVISION = actionRoute('save-revision');
 
-/** Every Tenant-scope determination of one article's use, whatever it names; one per language at most. */
-const determinationsOf = (call: ContentCall, slug: string, pages: boolean) =>
+/** Filter at the source so other languages cannot push the Czech selection off the first page. */
+const selectionOf = (call: ContentCall, slug: string, pages: boolean) =>
   call(
     '/reads/content-selection-list',
     ContentSelectionListRequestSchema,
-    { subjectKey: '', target: TENANT_SCOPE, useKey: articleUseKey(slug, pages) },
+    { language: 'cs', subjectKey: '', target: TENANT_SCOPE, useKey: articleUseKey(slug, pages) },
     ContentSelectionListResponseSchema,
-  ).pipe(Effect.map(({ selections }) => selections));
+  ).pipe(Effect.map(({ selections }) => selections[0]));
 
 const detailOf = (call: ContentCall, contentId: string) =>
   call(
@@ -205,6 +206,61 @@ const existingArticles = (call: ContentCall) =>
     return byName;
   });
 
+const kindOf = (slug: string, pages: boolean) => {
+  if (!pages) {
+    return 'ARTICLE' as const;
+  }
+  if (['obchodni-podminky', 'formular-pro-odstoupeni', 'gdpr'].includes(slug)) {
+    return 'LEGAL_PAGE' as const;
+  }
+  return ['kontakty', 'doprava-a-platba', 'reklamace', 'moznosti-vyroby'].includes(slug)
+    ? ('SERVICE_PAGE' as const)
+    : ('PAGE' as const);
+};
+
+export const resolveImportTarget = (
+  call: ContentCall,
+  slug: string,
+  pages: boolean,
+  byName: ReadonlyMap<string, string>,
+) =>
+  Effect.gen(function* resolveTarget() {
+    const internalName = `AKROS ${pages ? 'page' : 'blog'}: ${slug}`;
+    const selection = yield* selectionOf(call, slug, pages);
+    if (
+      pages &&
+      selection &&
+      (selection.choice !== 'VARIANT' || selection.contentId === undefined || selection.variantId === undefined)
+    ) {
+      return yield* fail(`${slug}: refusing to replace Czech page selection ${selection.choice}`);
+    }
+    const found = Option.fromNullishOr(selection?.contentId ?? byName.get(internalName));
+    const contentId = Option.isSome(found)
+      ? found.value
+      : (yield* call(
+          actionRoute('create-content'),
+          CreateContentPayloadSchema,
+          { internalName, kind: kindOf(slug, pages) },
+          CreateContentResultSchema,
+        )).contentId;
+    const detail = yield* detailOf(call, contentId);
+    if (detail.kind !== kindOf(slug, pages) || detail.subject !== undefined) {
+      return yield* fail(`${slug}: conflicting selection`);
+    }
+    const variant = detail.variants.find((v) => v.language === 'cs' && v.scope.kind === 'TENANT');
+    // A selected page still supplies its real id for incoming links, but is never queued for writes.
+    if (pages && selection) {
+      if (variant?.variantId !== selection.variantId) {
+        return yield* fail(`${slug}: conflicting page variant`);
+      }
+      return { contentId, keep: true, selection, variant };
+    }
+    if (pages && variant?.headRevisionId !== undefined) {
+      return yield* fail(`${slug}: unselected page ${contentId} already has a revision; review in Content`);
+    }
+    return { contentId, keep: false, selection, variant };
+  });
+
 const inventorySchema = Schema.fromJsonString(
   Schema.Array(
     Schema.Struct({ url: Schema.String.check(Schema.isPattern(/^https:\/\/www\.akros\.cz\/[a-z0-9-]+$/u)) }),
@@ -226,17 +282,6 @@ const command = Command.make(
     Effect.scoped(
       Effect.gen(function* run() {
         const { pages } = options;
-        const kindOf = (slug: string) => {
-          if (!pages) {
-            return 'ARTICLE' as const;
-          }
-          if (['obchodni-podminky', 'formular-pro-odstoupeni', 'gdpr'].includes(slug)) {
-            return 'LEGAL_PAGE' as const;
-          }
-          return ['kontakty', 'doprava-a-platba', 'reklamace', 'moznosti-vyroby'].includes(slug)
-            ? ('SERVICE_PAGE' as const)
-            : ('PAGE' as const);
-        };
         const fs = yield* FileSystem.FileSystem;
         const entries = yield* Schema.decodeUnknownEffect(inventorySchema)(
           yield* fs.readFileString(`${options.inventory}/posts.json`),
@@ -316,7 +361,7 @@ const command = Command.make(
           revisionId: string,
         ) {
           const confirmed = (yield* detailOf(call, contentId)).variants.find((v) => v.variantId === variantId);
-          const active = (yield* determinationsOf(call, slug, pages)).find((s) => s.language === 'cs');
+          const active = yield* selectionOf(call, slug, pages);
           if (
             confirmed?.publication.state !== 'PUBLISHED' ||
             confirmed.publication.publishedRevisionId !== revisionId ||
@@ -390,21 +435,12 @@ const command = Command.make(
           contentId: string;
           post: (typeof posts)[number];
           selection: (typeof ContentSelectionListResponseSchema.Type)['selections'][number] | undefined;
+          variant: (typeof ContentManagementDetailResponseSchema.Type)['variants'][number] | undefined;
         }[] = [];
         // Allocate identities first: even forward links and cycles must name real Content, never guessed ids.
         for (const post of posts) {
           const { slug } = post;
-          const internalName = `AKROS ${pages ? 'page' : 'blog'}: ${slug}`;
-          const selection = (yield* determinationsOf(call, slug, pages)).find((s) => s.language === 'cs');
-          const found = Option.fromNullishOr(selection?.contentId ?? byName.get(internalName));
-          const contentId = Option.isSome(found)
-            ? found.value
-            : (yield* call(
-                actionRoute('create-content'),
-                CreateContentPayloadSchema,
-                { internalName, kind: kindOf(slug) },
-                CreateContentResultSchema,
-              )).contentId;
+          const { contentId, keep, selection, variant } = yield* resolveImportTarget(call, slug, pages, byName);
           targets.set(slug, {
             contentRef: {
               moduleId: 'commerce.content',
@@ -415,18 +451,22 @@ const command = Command.make(
             type: 'content',
             useKey: articleUseKey(slug, pages),
           });
-          articles.push({ contentId, post, selection });
+          if (keep) {
+            yield* Console.log(`${slug}: kept existing page ${contentId}`);
+            continue;
+          }
+          articles.push({ contentId, post, selection, variant });
           yield* Console.log(`${slug}: ${contentId}`);
         }
         return yield* Effect.forEach(
           articles,
-          Effect.fn('AKROS.publish')(function* publish({ contentId, post, selection }: (typeof articles)[number]) {
+          Effect.fn('AKROS.publish')(function* publish({
+            contentId,
+            post,
+            selection,
+            variant,
+          }: (typeof articles)[number]) {
             const { slug } = post;
-            const detail = yield* detailOf(call, contentId);
-            if (detail.kind !== kindOf(slug) || detail.subject !== undefined) {
-              return yield* fail(`${slug}: conflicting selection`);
-            }
-            const variant = detail.variants.find((v) => v.language === 'cs' && v.scope.kind === 'TENANT');
             const variantId =
               variant?.variantId ??
               (yield* call(

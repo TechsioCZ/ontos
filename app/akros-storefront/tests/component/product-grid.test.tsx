@@ -47,11 +47,30 @@ describe("ProductGrid", () => {
     const images = page.querySelectorAll("article img");
     expect(images).toHaveLength(5);
     for (const [index, image] of images.entries()) {
+      expect(image.getAttribute("srcset")).toContain("/_next/image?");
+      expect(image.getAttribute("sizes")).toContain("234px");
       expect(image.getAttribute("alt")).toBe(products[index].imageAlt);
       expect(image.getAttribute("loading")).toBe(index < 4 ? "eager" : "lazy");
       expect(image.closest('.opacity-0, [data-image-state="loading"]')).toBeNull();
     }
   });
+
+  it.each([true, false])(
+    "keeps protected photos out of the public image cache (business: %s)",
+    (business) => {
+      const imageSrc = "/obrazky/product-123/0192f3a0-0000-7000-8000-000000000001";
+      render(
+        <MarketProvider market={{ ...testMarket, brand: "akros", business }}>
+          <ProductGrid products={[{ ...item, imageSrc }]} />
+        </MarketProvider>,
+      );
+      const img = screen.getByRole("article").querySelector("img");
+      expect(img?.hasAttribute("srcset")).toBe(!business);
+      expect(img?.getAttribute("src")).toContain(
+        business ? imageSrc : encodeURIComponent(imageSrc),
+      );
+    },
+  );
 
   it.each([true, false])(
     "shows the AKROS listing net first only in B2B (%s) and omits the amount for backorders",
