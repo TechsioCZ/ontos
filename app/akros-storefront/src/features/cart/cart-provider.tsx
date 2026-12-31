@@ -1,7 +1,11 @@
 "use client";
 
 import { CartDraftLineSchema } from "@app/merchandise-storefront-contracts/storefront-order";
-import { pendingInitialAdmission, useHeaderSession } from "@/features/account/header-session";
+import {
+  customerCartHeaders,
+  pendingInitialAdmission,
+  useHeaderSession,
+} from "@/features/account/header-session";
 import { loadAccountCarts, prepareAccountCarts } from "./account-carts";
 
 import { Result, Schema } from "effect";
@@ -454,7 +458,11 @@ const requestCartAddition = async (
     const response = await fetch("/api/ontos/cart", {
       body: JSON.stringify({ cart: proposed }),
       cache: "no-store",
-      headers: { "content-type": "application/json", ...marketRequestHeaders() },
+      headers: {
+        "content-type": "application/json",
+        ...marketRequestHeaders(),
+        ...customerCartHeaders(),
+      },
       // No browser deadline: the route answers within its own operation deadline, so a slow OntOS check ends in its
       // verdict or its outage message instead of an aborted request.
       method: "POST",

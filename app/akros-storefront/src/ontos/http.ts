@@ -17,7 +17,7 @@ import { storefrontRuntime } from "./runtime";
 const isJsonObject = Schema.is(Schema.JsonObject);
 const isError = Schema.is(Schema.instanceOf(Error));
 
-type RequestStatus = 400 | 403 | 404 | 409 | 413 | 415;
+type RequestStatus = 400 | 401 | 403 | 404 | 409 | 413 | 415;
 
 /** A request the BFF refuses on its own (not an OntOS outage): sent back with its own status. */
 export class RequestError extends Error {

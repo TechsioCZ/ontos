@@ -1,3 +1,4 @@
+import { customerCartHeaders } from "@/features/account/header-session";
 import { CartDraftLineSchema } from "@app/merchandise-storefront-contracts/storefront-order";
 import { flow, Option, Schema } from "effect";
 import type { CartImportReason, CartImportStatus } from "@/ontos/cart-import";
@@ -138,7 +139,11 @@ export const quoteCartImport = async (
   const response = await fetch("/api/ontos/cart", {
     body: JSON.stringify({ cart }),
     cache: "no-store",
-    headers: { "content-type": "application/json", ...marketRequestHeaders() },
+    headers: {
+      "content-type": "application/json",
+      ...marketRequestHeaders(),
+      ...customerCartHeaders(),
+    },
     method: "POST",
     signal,
   });

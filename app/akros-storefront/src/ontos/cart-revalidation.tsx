@@ -2,6 +2,7 @@
 import { createContext, useContext, useLayoutEffect, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import { Equal } from "effect";
+import { customerCartHeaders, recheckRefusedSession } from "@/features/account/header-session";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { closeOpeningQuote, openingQuoteFor } from "@/features/cart/account-carts";
 import { useCart } from "@/features/cart/cart-provider";
@@ -192,10 +193,19 @@ const readQuote = async (scope: QuotedScope, signal: AbortSignal): Promise<Quote
   const response = await fetch("/api/ontos/cart", {
     body: JSON.stringify(scope),
     cache: "no-store",
-    headers: { "content-type": "application/json", ...marketRequestHeaders() },
+    headers: {
+      "content-type": "application/json",
+      ...marketRequestHeaders(),
+      ...customerCartHeaders(),
+    },
     method: "POST",
     signal,
   });
+  if (response.status === 401) {
+    // The page still shows a customer whose session has ended: nothing is quoted until it knows who is here.
+    recheckRefusedSession();
+    return null;
+  }
   const body: unknown = await response.json();
   return response.ok && isCartQuote(body) ? body : null;
 };
