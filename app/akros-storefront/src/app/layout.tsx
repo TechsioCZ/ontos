@@ -161,6 +161,7 @@ const RootLayout = async ({ children }: Readonly<{ children: ReactNode }>) => {
       <body
         data-sf-cart-admission={hasPortalCookie && !path.startsWith("/kosik") ? "" : undefined}
         data-sf-cart-quote={hasPortalCookie && path.startsWith("/kosik") ? "" : undefined}
+        data-sf-guest={hasPortalCookie ? undefined : ""}
       >
         {themeSelector}
         <BrandProvider brand={toClientBrand(brand, market.locale)}>
