@@ -1,10 +1,7 @@
+import { AkrosStorefrontOriginSchema } from '@app/shared-contracts/akros-activation';
 import { DateTime, Duration, Option, Redacted, Schema } from 'effect';
 import { emailButton, emailLayout } from './email-layout.ts';
 
-export const AkrosStorefrontOriginSchema = Schema.String.check(
-  Schema.isPattern(/^https:\/\/[a-z0-9.-]+(?::\d{1,5})?$/u),
-  Schema.makeFilter((value) => URL.canParse(value) && new URL(value).origin === value),
-);
 const subject = 'AKROS: Nastavte si heslo pro nový e-shop';
 const lifetimeMs = Duration.toMillis(Duration.days(7));
 

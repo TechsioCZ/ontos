@@ -31,9 +31,6 @@
       "path": "../../packages/core-runtime"
     },
     {
-      "path": "../../packages/email-dispatch"
-    },
-    {
       "path": "../../packages/gateway-principal-verifier"
     },
     {

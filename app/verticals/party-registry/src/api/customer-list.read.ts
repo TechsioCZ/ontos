@@ -7,7 +7,7 @@ import {
 } from '@app/core-runtime';
 import type { ReadHandlerContext } from '@app/core-runtime';
 import { Config, Effect, Option } from 'effect';
-import { AkrosStorefrontOriginSchema } from '@app/email-dispatch/akros-activation';
+import { AkrosStorefrontOriginSchema } from '@app/shared-contracts/akros-activation';
 import { SourceSyncProcessingPolicySchema } from '@app/privacy-contracts/domain/source-sync-processing-policy';
 
 import {

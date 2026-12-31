@@ -146,6 +146,7 @@ it('publishes authentication, identity lifecycle, and gateway operations', () =>
     'issueDocumentGatewayContexts',
   ]);
   expect(Object.keys(ShellAuthenticationApi.groups.emailReceipts.endpoints)).toEqual(['list', 'provider']);
+  expect(Object.keys(ShellAuthenticationApi.groups.emailPreviews.endpoints)).toEqual(['akrosActivationPreview']);
   expect(identityEndpoints).toEqual([
     'changePrincipalStatus',
     'changeSystemWorkloadEnrollment',
@@ -188,6 +189,7 @@ it('publishes authentication, identity lifecycle, and gateway operations', () =>
     agentDecide: '/agent-platform/decide',
     agentQueue: '/agent-platform/queue',
     agentRevert: '/agent-platform/revert',
+    akrosActivationPreview: '/email/previews/akros-activation',
     assetCurrent: '/core/operations/asset-current',
     assignAccessRole: '/shell/access/people/assign',
     attachMedia: '/shell/resource/media-attachment',

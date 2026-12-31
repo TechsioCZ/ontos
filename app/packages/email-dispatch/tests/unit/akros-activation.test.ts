@@ -21,6 +21,9 @@ test('zpráva má stejný soukromý odkaz v obou verzích a sedm celých dní pl
   expect(Redacted.value(message.html)).toContain('href="https://obchod.example.cz/aktivace?x=1&amp;y=2"');
   expect(Redacted.value(message.html)).toContain('src="https://www.akros.cz/data/upload/images/assets/logo-1.png"');
   expect(Redacted.value(message.html)).not.toContain(`src="${origin}`);
+  // The preview is the delivered message with every link taken out, nothing else.
+  expect(Redacted.value(message.html).replaceAll(/ href="[^"]*"/gu, '')).toBe(akrosActivationPreview(sentAt).html);
+  expect(message.subject).toBe(akrosActivationPreview(sentAt).subject);
   expect(Redacted.value(message.text)).toContain(url);
   expect(Redacted.value(message.text)).toContain('11. 1. 2027');
   expect(JSON.stringify(message)).not.toContain('/aktivace?');

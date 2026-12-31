@@ -1,5 +1,10 @@
 import { EmailReceiptsProblemSchema, EmailReceiptsUnavailableProblemSchema } from '@app/email-dispatch/receipt-api';
 import type { EmailReceiptsProblem } from '@app/email-dispatch/receipt-api';
+import {
+  EmailPreviewProblemSchema,
+  EmailPreviewUnavailableProblemSchema,
+} from '@app/shared-contracts/akros-activation-preview';
+import type { EmailPreviewProblem } from '@app/shared-contracts/akros-activation-preview';
 import { Cause, Effect, Option, Schema } from 'effect';
 import { HttpServerResponse } from 'effect/http';
 
@@ -19,6 +24,26 @@ const providerUnavailable = EmailReceiptsUnavailableProblemSchema.make({
   title: 'Email provider status unavailable',
   type: 'https://ontos.dev/problems/email-provider-unavailable',
 });
+
+const previewUnavailable = EmailPreviewUnavailableProblemSchema.make({
+  detail: 'The e-mail preview is temporarily unavailable.',
+  error: 'email_unavailable',
+  retryable: true,
+  status: EmailPreviewUnavailableProblemSchema.fields.status.literal,
+  title: 'Email preview unavailable',
+  type: 'https://ontos.dev/problems/email-preview-unavailable',
+});
+
+export const recoverEmailPreviewFailure = (cause: Cause.Cause<unknown>): Effect.Effect<never, EmailPreviewProblem> => {
+  if (Cause.hasInterrupts(cause)) {
+    return Effect.interrupt;
+  }
+  const failure = cause.pipe(Cause.findErrorOption, Option.getOrUndefined);
+  if (Schema.is(EmailPreviewProblemSchema)(failure)) {
+    return Effect.fail(failure);
+  }
+  return Effect.logError('Email preview unavailable', cause).pipe(Effect.andThen(Effect.fail(previewUnavailable)));
+};
 
 export const recoverEmailReceiptFailure = (cause: Cause.Cause<unknown>): Effect.Effect<never, EmailReceiptsProblem> => {
   if (Cause.hasInterrupts(cause)) {
@@ -59,6 +84,10 @@ export const recoverEmailDispatchFailure = (cause: Cause.Cause<unknown>) => {
 export const withEmailReceiptFailure = <Value, Failure, Requirements>(
   program: Effect.Effect<Value, Failure, Requirements>,
 ) => program.pipe(Effect.catchCause(recoverEmailReceiptFailure));
+
+export const withEmailPreviewFailure = <Value, Failure, Requirements>(
+  program: Effect.Effect<Value, Failure, Requirements>,
+) => program.pipe(Effect.catchCause(recoverEmailPreviewFailure));
 
 export const withEmailProviderFailure = <Value, Failure, Requirements>(
   program: Effect.Effect<Value, Failure, Requirements>,

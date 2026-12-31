@@ -18,6 +18,7 @@ import {
 import { ApiKeyGatewayReadApiGroup, GatewayContextApiGroup } from '@app/shared-contracts';
 import { DocumentGatewayApiGroup } from './document-gateway-api.ts';
 import { OAuthConnectApiGroup } from './oauth-connect-api.ts';
+import { EmailPreviewsApi } from '@app/shared-contracts/akros-activation-preview';
 import { EmailReceiptsApi } from '@app/email-dispatch/receipt-api';
 import {
   accessAdminApprovalsGroup,
@@ -2204,6 +2205,7 @@ export const ShellAuthenticationApi = HttpApi.make('shellAuthenticationApi')
   .add(ShellDocumentContextApiGroup)
   .add(ExternalIdentityApiGroup)
   .add(EmailReceiptsApi.groups.emailReceipts)
+  .add(EmailPreviewsApi.groups.emailPreviews)
   .add(OAuthConnectApiGroup)
   .add(accessAdminRolesGroup)
   .add(accessAdminPeopleGroup)

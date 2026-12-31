@@ -293,7 +293,11 @@ import { dispatchEmailBatch } from '@app/email-dispatch/dispatcher';
 import { listDeliveries } from '@app/email-dispatch/deliveries';
 
 import { EmailRequestDatabaseLive } from './email/request-database.ts';
-import { EmailDeliveryRequests, ShellEmailReceiptHandlersLive } from './email/transport.ts';
+import {
+  EmailDeliveryRequests,
+  ShellEmailPreviewHandlersLive,
+  ShellEmailReceiptHandlersLive,
+} from './email/transport.ts';
 import type { EmailDeliveryQuery } from './email/transport.ts';
 import { DocumentHomeCorrelationId, resolveDocumentHome } from './modules/shell-document-home.ts';
 import {
@@ -6889,6 +6893,7 @@ export const makeShellAuthenticationApiRuntime = (
   );
   const apiHandlersLive = Layer.mergeAll(
     ShellEmailReceiptHandlersLive,
+    ShellEmailPreviewHandlersLive,
     authenticationGroupLive,
     identityGroupLive,
     tenantGroupLive,

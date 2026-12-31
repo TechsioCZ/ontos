@@ -1,6 +1,7 @@
 import { AccessDecisionGate, makeTestAccessDecision } from '@app/core-runtime/access/enforcement';
 // @rstest-environment node
 import { ContextAccess, LegalEntityContext, TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { akrosActivationPreview } from '@app/email-dispatch/akros-activation';
 import type { EmailDeliveryView } from '@app/email-dispatch/contract';
 import {
   EmailReceiptsAuthenticationProblemSchema,
@@ -8,12 +9,21 @@ import {
   EmailReceiptsInvalidProblemSchema,
   EmailReceiptsUnavailableProblemSchema,
 } from '@app/email-dispatch/receipt-api';
+import {
+  AkrosActivationPreviewSchema,
+  EmailPreviewAuthenticationProblemSchema,
+  EmailPreviewForbiddenProblemSchema,
+  EmailPreviewUnavailableProblemSchema,
+} from '@app/shared-contracts/akros-activation-preview';
+import { SourceSyncProcessingPolicySchema } from '@app/privacy-contracts/domain/source-sync-processing-policy';
 import { ConfigProvider, Context, Effect, Layer, Redacted, Schema } from 'effect';
 import { HttpRouter, HttpServer } from 'effect/http';
 import { ConnectionError, SqlError } from 'effect/sql/SqlError';
 import { describe, expect, it } from 'effect-rstest';
 import {
   EmailDeliveryRequests,
+  EmailPreviewHandlersLive,
+  EmailPreviewTransportLive,
   EmailReceiptTransportLive,
   EmailReceiptHandlersLive,
   isDispatchAuthorized,
@@ -82,8 +92,10 @@ const makeReceiptServer = (
   Effect.acquireRelease(
     Effect.sync(() =>
       HttpRouter.toWebHandler(
-        EmailReceiptTransportLive.pipe(
-          Layer.provide(EmailReceiptHandlersLive),
+        Layer.mergeAll(
+          EmailReceiptTransportLive.pipe(Layer.provide(EmailReceiptHandlersLive)),
+          EmailPreviewTransportLive.pipe(Layer.provide(EmailPreviewHandlersLive)),
+        ).pipe(
           Layer.provideMerge(
             Layer.mergeAll(
               Layer.succeed(
@@ -404,6 +416,106 @@ describe('email receipt HTTP boundary', () => {
       );
       expect(problem.error).toBe('email_unavailable');
       expect(problem.retryable).toBe(true);
+    }),
+  );
+});
+
+const body = (response: Response) => Effect.promise(() => response.json());
+
+describe('activation e-mail preview', () => {
+  const sentAt = 1_799_017_200_000;
+  const akros = SourceSyncProcessingPolicySchema.fields;
+  const akrosSession = authenticatedSession.pipe(
+    Effect.map((session): ShellContextResult =>
+      session.state === 'authenticated'
+        ? {
+            ...session,
+            identity: {
+              ...session.identity,
+              legalEntityId: akros.legalEntityId.literal,
+              tenantId: akros.tenantId.literal,
+            },
+          }
+        : session,
+    ),
+  );
+  const read = Effect.fn('PreviewTest.read')(function* read(
+    resolve: AuthenticationServiceContract['resolveShellContext'],
+    value = String(sentAt),
+  ) {
+    const server = yield* makeReceiptServer(resolve, () => Effect.die('A preview must not read the delivery ledger'));
+    return yield* Effect.promise(() =>
+      server.handler(
+        new Request(`https://shell.test/email/previews/akros-activation?sentAt=${value}`),
+        Context.empty(),
+      ),
+    );
+  });
+
+  it.live('shows a signed-in AKROS member the e-mail exactly as its owner renders it', () =>
+    Effect.gen(function* allowedPreview() {
+      const response = yield* read(() => akrosSession);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.getSetCookie()).toEqual([refreshedCookie]);
+      const { html, subject } = akrosActivationPreview(sentAt);
+      expect(
+        yield* body(response).pipe(Effect.flatMap(Schema.decodeUnknownEffect(AkrosActivationPreviewSchema))),
+      ).toEqual({ html, subject });
+    }),
+  );
+
+  it.live('refuses an anonymous caller', () =>
+    Effect.gen(function* anonymousPreview() {
+      const response = yield* read(() => Effect.succeed({ setCookieHeaders: [refreshedCookie], state: 'anonymous' }));
+      expect(response.status).toBe(401);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      const problem = yield* body(response).pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(EmailPreviewAuthenticationProblemSchema)),
+      );
+      expect(problem.error).toBe('authentication_required');
+    }),
+  );
+
+  it.live('refuses another tenant and another company of the AKROS tenant', () =>
+    Effect.gen(function* foreignPreview() {
+      const sameTenant = akrosSession.pipe(
+        Effect.map((session): ShellContextResult =>
+          session.state === 'authenticated'
+            ? { ...session, identity: { ...session.identity, legalEntityId } }
+            : session,
+        ),
+      );
+      for (const session of [authenticatedSession, sameTenant]) {
+        const response = yield* read(() => session);
+        expect(response.status).toBe(403);
+        expect(response.headers.get('cache-control')).toBe('no-store');
+        const problem = yield* body(response).pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(EmailPreviewForbiddenProblemSchema)),
+        );
+        expect(problem.error).toBe('forbidden');
+      }
+    }),
+  );
+
+  it.live('reports a failed session read as unavailable and never shows the e-mail', () =>
+    Effect.gen(function* unavailablePreview() {
+      const response = yield* read(() => Effect.die('Session store is down'));
+      expect(response.status).toBe(503);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      const problem = yield* body(response).pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(EmailPreviewUnavailableProblemSchema)),
+      );
+      expect(problem.retryable).toBe(true);
+    }),
+  );
+
+  it.live('refuses an unusable sending time before the session is read', () =>
+    Effect.gen(function* invalidPreview() {
+      for (const unusable of ['', 'zitra', '1.5', '-1', '8640000000000001']) {
+        const response = yield* read(() => Effect.die('The session must not be read'), unusable);
+        expect(response.status).toBe(400);
+      }
     }),
   );
 });

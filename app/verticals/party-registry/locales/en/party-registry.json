@@ -16,7 +16,9 @@
           "notice": "Pouze náhled. Tlačítko v e-mailu není aktivní a zákazníkům se nic neodešle.",
           "summary": "Vybráno: {{total}} · Aktivní s jedinečným e-mailem ve výběru: {{unique}} · Ke kontrole: {{excluded}}",
           "subject": "Předmět: {{subject}}",
-          "resize": "Změnit šířku náhledu"
+          "resize": "Změnit šířku náhledu",
+          "loading": "Loading the e-mail preview…",
+          "unavailable": "The e-mail preview could not be loaded. Close the panel and try again."
         },
         "bulk": {
           "edit": "Bulk edit",
