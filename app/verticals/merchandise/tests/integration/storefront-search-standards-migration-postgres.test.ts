@@ -4,10 +4,11 @@
 import { technicalSearchText } from '@app/merchandise-storefront-contracts/search-text';
 import { loadDatabaseConnectionPair } from '@app/core-runtime';
 import type { PgClient } from '@effect/sql-pg';
-import { Deferred, Effect, Fiber } from 'effect';
+import { Deferred, Effect, Fiber, Option } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { randomUUID } from 'node:crypto';
 
+import { findPostgresFailure } from '../../../../packages/core-runtime/src/database/postgres-failure.ts';
 import { makeTestPgClient } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { topLevelCommands } from '../../../../scripts/migration-convergence.mts';
 import { readMigrations } from '../../../../scripts/migration-reader.mts';
@@ -79,6 +80,35 @@ const migrate = (client: PgClient.PgClient) =>
     return (yield* seconds(client)) - locked;
   });
 
+/**
+ * The migration run by an account that owns the tables but is bound by their row-level security. All of it, the account
+ * included, rolls back. Answers the failure and the command it stopped at.
+ */
+const migrateBound = (client: PgClient.PgClient) =>
+  Effect.gen(function* boundMigration() {
+    const role = `search_standards_${randomUUID().replaceAll('-', '')}`;
+    let stoppedAt = '';
+    const failure = yield* client
+      .withTransaction(
+        Effect.gen(function* runCommandsBound() {
+          for (const command of [
+            `create role ${role} nosuperuser nobypassrls`,
+            `grant usage, create on schema demo_merchandise to ${role}`,
+            `alter table demo_merchandise.products owner to ${role}`,
+            `alter table demo_merchandise.product_variants owner to ${role}`,
+            `alter function demo_merchandise.storefront_search_text(jsonb, text, text) owner to ${role}`,
+            `set local role ${role}`,
+            ...commandsOf(position),
+          ]) {
+            stoppedAt = command;
+            yield* client.unsafe(command);
+          }
+        }),
+      )
+      .pipe(Effect.flip);
+    return { failure: Option.getOrUndefined(findPostgresFailure(failure)), stoppedAt };
+  });
+
 const database = Effect.gen(function* databaseBeforeMigration() {
   const { admin } = yield* loadDatabaseConnectionPair();
   const server = yield* makeTestPgClient(admin.connectionString, { maxConnections: 1 });
@@ -126,6 +156,13 @@ it.live(
         yield* client.unsafe('vacuum analyze demo_merchandise.products');
         yield* client.unsafe('vacuum analyze demo_merchandise.product_variants');
         const documents = yield* rowsOf(client, `''`);
+        const texts = yield* rowsOf(client, 'storefront_text');
+
+        // An administrator that cannot see every company's rows is told so and changes none of them.
+        const bound = yield* migrateBound(client);
+        expect(bound.failure).toMatchObject({ code: '42501' });
+        expect(bound.stoppedAt).toContain('DO $work$');
+        expect(yield* rowsOf(client, 'storefront_text')).toEqual(texts);
 
         // An import holds the variants until the migration waits for exactly them, then writes the products. The
         // migration must have let the products go by then, and must not only ever ask for the variants without waiting.
