@@ -119,10 +119,12 @@ const ownerCall = (overrides: Partial<typeof SymmyReleasedJobInvocationSchema.En
     actionInvocationId: invocationId,
     actionKey: 'commerce.catalog.confirm-variant-combination',
     authContextRef: null,
+    change: null,
     changed: false,
     effectId: id(1),
     idempotencyKey: id(1),
     noReply: false,
+    outcome: null,
     principalId: executor,
     requestHash: ownerRequest,
     status: 'succeeded',
@@ -287,5 +289,59 @@ describe('a released customer import whose owner calls carried several effects',
     ]) {
       expect(Option.isNone(releasedJobOwnerCalls([member(1)], [invocation]))).toBe(true);
     }
+  });
+});
+
+const answerOf = (outcome: string | null, change: string | null = null) => ({ change, changed: null, outcome });
+
+const statusOf = (actionKey: string, answer: ReturnType<typeof answerOf>) => {
+  const price = {
+    ...pinnedConfirm(null),
+    actionKey: Schema.decodeUnknownSync(SymmyReleasedJobEffectSchema.fields.actionKey)(actionKey),
+  };
+  return releasedJobOwnerCalls([price], [ownerCall({ actionKey, ...answer })]).pipe(
+    Option.flatMap(({ reconciled }) => Option.fromUndefinedOr(reconciled.get(id(1)))),
+    Option.map(({ status }) => status),
+    Option.getOrUndefined,
+  );
+};
+
+describe('a released job whose Prices Pricing answered', () => {
+  const ACCEPTED = 'PRICE_SOURCE_ASSERTION_CANONICAL_ACCEPTED';
+  it('settles a definition sent alone as what Pricing says it did, held and invalid ones too', () => {
+    const define = 'commerce.pricing.define-price';
+    expect(statusOf(define, answerOf(ACCEPTED, 'CREATED'))).toBe('accepted_change');
+    expect(statusOf(define, answerOf(ACCEPTED, 'REVISED'))).toBe('accepted_change');
+    expect(statusOf(define, answerOf(ACCEPTED, 'REUSED'))).toBe('accepted_no_change');
+    expect(statusOf(define, answerOf('PRICE_SOURCE_ASSERTION_UNRESOLVED_HELD'))).toBe('unresolved');
+    expect(statusOf(define, answerOf('PRICE_SOURCE_ASSERTION_KNOWN_INVALID'))).toBe('invalid');
+  });
+
+  it('settles a revision as what Pricing says it did', () => {
+    const revise = 'commerce.pricing.revise-price';
+    expect(statusOf(revise, answerOf('PRICE_REVISION_CREATED'))).toBe('accepted_change');
+    expect(statusOf(revise, answerOf('PRICE_REVISION_UNCHANGED'))).toBe('accepted_no_change');
+  });
+
+  it('leaves a reply that does not say what became of the Price to a person', () => {
+    const define = 'commerce.pricing.define-price';
+    for (const answer of [
+      // Pricing saved replies before they stated the change.
+      answerOf(ACCEPTED),
+      answerOf(ACCEPTED, 'SOMETHING_ELSE'),
+      answerOf('PRICE_SOURCE_ASSERTION_DEPENDENCY_UNAVAILABLE'),
+      answerOf(null, 'CREATED'),
+      answerOf(null),
+    ]) {
+      expect(statusOf(define, answer), JSON.stringify(answer)).toBeUndefined();
+    }
+    // Only Pricing names what it did this way.
+    expect(statusOf('commerce.catalog.update-product', answerOf(ACCEPTED, 'CREATED'))).toBeUndefined();
+  });
+
+  it('keeps what waited for a held Price from counting as accepted', () => {
+    const held = { ...pinnedConfirm(), state: 'settled', status: Option.some('unresolved') };
+    const settlement = releasedJobSettlement([held, effect(2, customer, 'after', [on('readiness-confirm')])], items);
+    expect(Object.fromEntries(settlement)).toEqual({ [id(2)]: 'unsupported' });
   });
 });
