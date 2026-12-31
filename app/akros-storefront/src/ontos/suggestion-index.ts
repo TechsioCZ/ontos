@@ -43,7 +43,10 @@ const recordSchema = Schema.Record(Schema.String, Schema.Unknown);
 const suggestionSchema = Schema.Struct({
   ...StorefrontSuggestionSchema.fields,
   /** The card as it travels: `projectProducts` reads the wire form, like every other catalogue answer. */
-  product: Schema.StructWithRest(Schema.Struct({ id: Schema.String }), [recordSchema]),
+  product: Schema.StructWithRest(
+    Schema.Struct({ id: Schema.String, sku: Schema.optionalKey(Schema.String) }),
+    [recordSchema],
+  ),
 });
 type IndexedProduct = typeof suggestionSchema.Type;
 const pageSchema = Schema.Struct({
@@ -768,4 +771,52 @@ export const searchSuggestions = async (
     page: searchCatalogue(catalogue, scope.locale, query, pageSize, requested),
     titles: (slot.titles && usable(slot.titles)?.value) ?? [],
   };
+};
+
+/** The one variant, or the product without variants, that a code names. */
+export interface CodeIdentity {
+  readonly productId: string;
+  readonly sku: string;
+  readonly variantId?: string;
+}
+
+/**
+ * What each code names, by equal SKU. A code that differs from the SKU only in how it spells a standard or a dimension
+ * names it too, unless another SKU is spelled like that as well. A code of several items names none of them.
+ */
+export const findCodes = async (
+  scope: SuggestionScope,
+  codes: readonly string[],
+  caller: Operation | undefined,
+): Promise<ReadonlyMap<string, CodeIdentity>> => {
+  const { products } = await joined(catalogueOf(slotOf(scope)), caller);
+  const asked = codes.map((code) => ({
+    code,
+    literal: foldSearchText(code),
+    spelled: technicalSearchText(code),
+  }));
+  const wanted = new Set(asked.flatMap(({ literal, spelled }) => [literal, spelled]));
+  const named = new Map<string, CodeIdentity[]>();
+  const add = (identity: CodeIdentity) => {
+    for (const key of new Set([foldSearchText(identity.sku), technicalSearchText(identity.sku)])) {
+      if (wanted.has(key)) {
+        named.set(key, [...(named.get(key) ?? []), identity]);
+      }
+    }
+  };
+  for (const { product, variants } of products) {
+    for (const variant of variants) {
+      add({ productId: product.id, sku: skuOf(variant), variantId: variant[0] });
+    }
+    if (variants.length === 0 && product.sku !== undefined) {
+      add({ productId: product.id, sku: product.sku });
+    }
+  }
+  return new Map(
+    asked.flatMap(({ code, literal, spelled }) => {
+      const equal = (named.get(literal) ?? []).filter(({ sku }) => foldSearchText(sku) === literal);
+      const [found, other] = equal.length > 0 ? equal : (named.get(spelled) ?? []);
+      return found === undefined || other !== undefined ? [] : [[code, found] as const];
+    }),
+  );
 };

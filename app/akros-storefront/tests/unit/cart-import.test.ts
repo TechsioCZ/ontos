@@ -5,7 +5,7 @@ import { readCartXlsx, toXlsx } from "@/features/cart/cart-xlsx";
 import { cs } from "@/i18n/cs";
 import { resolveCartImport } from "@/ontos/cart-import";
 import { projectProducts } from "@/ontos/catalog-projection";
-import type { readCartProducts as readCart, readProducts as search } from "@/ontos/catalog-server";
+import type { readCartProducts as readCart } from "@/ontos/catalog-server";
 import { assertCart } from "@/ontos/quote";
 
 const variant = (
@@ -32,7 +32,7 @@ const variant = (
   unit,
 });
 
-// Only the two catalogue reads are substituted. Search identifies a variant; the fresh read supplies its terms.
+// Only the search memory and the fresh read are substituted: one names a variant, the other supplies its terms.
 const catalog = (variants: ReturnType<typeof variant>[], fresh = variants) => {
   const product = {
     id: "family",
@@ -46,22 +46,24 @@ const catalog = (variants: ReturnType<typeof variant>[], fresh = variants) => {
     },
     vatRate: 21,
   };
-  const byCode = new Map(variants.map((item) => [item.sku, item]));
-  const readProducts = rstest.fn<typeof search>(async ({ q }) => {
-    const hit = byCode.get(q?.toUpperCase() ?? "");
-    if (!hit) {
-      return projectProducts({ products: [] });
-    }
-    const { priceTiers: _tiers, sourceOrderMultiple: _step, ...offer } = hit;
-    const searchMatch = { kind: "single", variant: { ...offer, currency: "CZK" } };
-    return projectProducts({ products: [{ ...product, searchMatch }] });
-  });
+  const bySku = new Map(variants.map((item) => [item.sku, item]));
+  const findCodes = rstest.fn(
+    async (codes: readonly string[]) =>
+      new Map(
+        codes.flatMap((code) => {
+          const hit = bySku.get(code.toUpperCase());
+          return hit === undefined
+            ? []
+            : [[code, { productId: product.id, sku: hit.sku, variantId: hit.id }] as const];
+        }),
+      ),
+  );
   const readCartProducts: typeof readCart = async (lines) => {
     const ids = new Set(lines.map((line) => line.variantId));
     const variantRecords = fresh.filter((item) => ids.has(item.id));
     return projectProducts({ products: [{ ...product, variantRecords }] });
   };
-  return { readCartProducts, readProducts };
+  return { findCodes, readCartProducts };
 };
 
 beforeEach(() => {
@@ -154,7 +156,7 @@ describe("AKROS cart import", () => {
       { code: "M", quantity: 0.3, status: "ok" },
       { code: "MISMATCH", limit: 100, quantity: 300, reason: "multiple", requested: 250 },
     ]);
-    expect(source.readProducts).toHaveBeenCalledTimes(5);
+    expect(source.findCodes).toHaveBeenCalledTimes(1);
   });
 
   it("isolates malformed rows and does not lose valid duplicates to fractional pieces", async () => {
