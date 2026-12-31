@@ -249,6 +249,7 @@
           "packages/**/tests/**",
           "scripts/**/*.{test,spec}.{mts,mjs}",
           "e2e/akros/acceptance/*.test.mjs",
+          "e2e/akros/page-times/*.test.mts",
           "tools/**/tests/*.test.mts"
         ],
         "globals": null,
