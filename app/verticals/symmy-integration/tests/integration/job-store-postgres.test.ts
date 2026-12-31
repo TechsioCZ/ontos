@@ -5,11 +5,11 @@ import {
   trustVerifiedGatewayPrincipalContext,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
-import { NodeServices } from '@effect/platform-node';
+import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
-import { eq, inArray } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Effect, Option, Predicate, Redacted, Schema } from 'effect';
+import { DateTime, Effect, Layer, Option, Predicate, Redacted, Result, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import type { SqlError } from 'effect/sql/SqlError';
 import { expect, it } from 'effect-rstest';
@@ -18,6 +18,7 @@ import { AdmitSymmyJobPayloadSchema } from '../../shared/actions/admit-symmy-job
 import { symmyRouteInventoryOf } from '../../src/ops/symmy-route-enrollment.ts';
 import { projectSymmyCustomerIntake } from '../../src/services/symmy-customer-intake-privacy.ts';
 import { SymmyFixtureExecutionPlanSchema, SymmyPinnedEffectSchema } from '../../shared/domain/symmy-job-execution.ts';
+import type { SymmyPinnedJobPlan } from '../../shared/domain/symmy-job-execution.ts';
 import {
   symmyImportJobs,
   symmyIntegrationRelations,
@@ -26,6 +27,18 @@ import {
 } from '../../src/db/schema.ts';
 import { SymmyJobStoreError, symmyJobStoreFactory } from '../../src/persistence/symmy-job-store.ts';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
+import { withTrustedClock } from '@app/core-runtime/testing/reads';
+import { unrecordedStaffContext } from '@app/core-runtime/testing/staff-writers';
+import {
+  isPreparedFactsChanged,
+  readOnlySavepoint,
+} from '../../../../packages/core-runtime/src/actions/prepared-facts-changed.ts';
+import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
+import {
+  makeTestDatabaseFromClient,
+  testDatabaseClients,
+} from '../../../../packages/core-runtime/tests/support/database.ts';
+import { prepareSymmyJobAdmissionServices } from '../../src/auth/symmy-admission-operation-factory.ts';
 import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const FIXTURE_DATABASE_IDENTITY_ENROLLMENT = defineDatabaseIdentityEnrollment([]);
@@ -77,7 +90,157 @@ const expectJobStoreError = (error: NativeStoreFailure, code: SymmyJobStoreError
   expect(error).toMatchObject({ code });
 };
 
-it.layer(NodeServices.layer)((suite) => {
+/** A customers route of one company with its retention, the caller's signed scope for it and one organization to send. */
+const customerIntake = Effect.gen(function* customerIntake() {
+  const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+  const admin = yield* openDatabase(connections.admin.connectionString);
+  const tenantId = crypto.randomUUID();
+  const principalId = crypto.randomUUID();
+  const legalEntityId = crypto.randomUUID();
+  const routeId = crypto.randomUUID();
+  const sourceRouteId = crypto.randomUUID();
+  const route = {
+    legalEntityId,
+    mappingVersion: 'mapping-v1',
+    principalId,
+    routeId,
+    routeKey: 'customersBatch' as const,
+    routeRevision: 'route-v1',
+    tenantId,
+  };
+  const scope = trustVerifiedGatewayPrincipalContext(
+    { ...fixtureScope(tenantId, principalId, legalEntityId), authenticationNamespaceId: 'internal.symmy.test' },
+    'a'.repeat(64),
+    undefined,
+    undefined,
+    undefined,
+    yield* Schema.decodeUnknownEffect(RegisteredGatewayRouteScopeSchema)({
+      ...route,
+      operations: [{ entrypointKey: 'integration.symmy.admit-symmy-job', schemaVersion: '1' }],
+      sourceMappingVersion: route.mappingVersion,
+      sourceRouteId,
+      sourceRouteRevision: route.routeRevision,
+    }),
+  );
+  const lifecyclePolicy = { policyId: 'customer-retention', revision: 'v1' };
+  const inventory = symmyRouteInventoryOf(route.routeKey);
+  if (!Option.isOption(inventory) || Option.isNone(inventory)) {
+    return yield* Effect.die('Missing customers inventory');
+  }
+  const fixturePlan = yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
+    items: [
+      {
+        effects: inventory.value.operations.map(({ entrypointKey, moduleId, schemaVersion }, index) => ({
+          effectKey: `operation-${index}`,
+          operation: { entrypointKey, moduleId, schemaVersion },
+        })),
+        itemKey: 'customer',
+        source: { entityKind: 'CUSTOMER', issuerId: 'issuer', sourceNamespace: 'customers', sourceRecordId: 'any' },
+      },
+    ],
+    sourceRouteId,
+  });
+  yield* admin
+    .insert(symmyJobRoutes)
+    .values({ ...route, active: true, fixtureIds: ['INTERNAL_C14'], fixturePlan, lifecyclePolicy });
+  yield* Effect.addFinalizer(() =>
+    admin.delete(symmyJobRoutes).where(eq(symmyJobRoutes.tenantId, tenantId)).pipe(Effect.orDie),
+  );
+  yield* admin.insert(symmyRouteRetentionPolicies).values({
+    ...lifecyclePolicy,
+    governanceLegalEntityId: legalEntityId,
+    retentionMs: 60_000,
+    routeId,
+    targetLegalEntityId: legalEntityId,
+    tenantId,
+  });
+  yield* Effect.addFinalizer(() =>
+    admin
+      .delete(symmyRouteRetentionPolicies)
+      .where(eq(symmyRouteRetentionPolicies.tenantId, tenantId))
+      .pipe(Effect.orDie),
+  );
+  const request = yield* Schema.decodeUnknownEffect(AdmitSymmyJobPayloadSchema)({
+    customers: [
+      {
+        addresses: [],
+        businessName: 'Testovaci firma s.r.o.',
+        contacts: [],
+        customerId: 'test-org-1',
+        kind: 'ORGANIZATION',
+        officialIdentifiers: [],
+      },
+    ],
+    idempotencyKey: 'public-organization',
+    routeKey: route.routeKey,
+  });
+  return { admin, connections, request, route, scope };
+});
+
+/**
+ * An admission whose facts move before it holds the lock, as Core runs it: the preparation, another admission that
+ * commits, the refused confirmation, then the whole work in the same transaction.
+ */
+const receivedAgainScenario = Effect.gen(function* receivedAgain() {
+  const { admin, request, route, scope } = yield* customerIntake;
+  const revision = 'a'.repeat(64);
+  const clients = yield* testDatabaseClients;
+  const runtime = yield* makeTestDatabaseFromClient(clients.runtime, coreRelations);
+  const factory = yield* prepareSymmyJobAdmissionServices(request);
+  const prepare = Option.getOrThrow(Option.fromUndefinedOr(factory.beforeTenantLock));
+  /** An admission of a release without the import queue. It is committed when the database states the time. */
+  const admitOther = Effect.gen(function* admitOther() {
+    yield* Effect.addFinalizer(() =>
+      admin.delete(symmyImportJobs).where(eq(symmyImportJobs.tenantId, route.tenantId)).pipe(Effect.orDie),
+    );
+    yield* admin.insert(symmyImportJobs).values({
+      ...route,
+      fixtureId: 'INTERNAL_C14',
+      idempotencyDigest: 'c'.repeat(64),
+      intentDigest: 'c'.repeat(64),
+      phase: 'admitted',
+    });
+    const [row] = yield* admin.execute<{ readonly at: Date }>(
+      sql`select clock_timestamp() as at from pg_sleep(0.01)`,
+      'objects',
+    );
+    return Option.getOrThrow(Option.fromUndefinedOr(row)).at;
+  });
+  /** The plans the store is about to insert. The admission ends there: it has no invocation to be recorded under. */
+  const plans: SymmyPinnedJobPlan[] = [];
+  const keepPlan = (plan: SymmyPinnedJobPlan) =>
+    Effect.sync(() => plans.push(plan)).pipe(
+      Effect.andThen(Effect.fail(new SymmyJobStoreError({ code: 'unavailable' }))),
+    );
+  const { committedAt, refused } = yield* runtime.transaction((transaction) =>
+    Effect.gen(function* actionTransaction() {
+      const owner = yield* installOperationalScope(transaction, scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT);
+      const confirming = yield* readOnlySavepoint(
+        transaction,
+        prepare({ scope: owner.scope, select: owner.select }, scope, revision),
+      );
+      const otherAt = yield* admitOther;
+      const confirmed = yield* confirming(owner, scope, revision).pipe(Effect.result);
+      expect(Result.isFailure(confirmed) && isPreparedFactsChanged(confirmed.failure)).toBe(true);
+      const services = yield* factory(owner, scope, revision);
+      const failure = yield* services
+        .admit(request, crypto.randomUUID(), keepPlan, services.prepared)
+        .pipe(Effect.flip, Effect.orDie);
+      return { committedAt: otherAt, refused: failure };
+    }).pipe(withTrustedClock(transaction)),
+  );
+  expectJobStoreError(refused, 'unavailable');
+  const intents = plans.flatMap(({ items }) => items.flatMap(({ effects }) => effects.map(({ intent }) => intent)));
+  const [created] = intents;
+  if (plans.length !== 1 || created === undefined || !Predicate.isTagged(created, 'PartyCreate')) {
+    return yield* Effect.die('Expected one plan that creates the Party');
+  }
+  const receivedAt = DateTime.toEpochMillis(DateTime.makeUnsafe(created.payload.candidate.validFrom));
+  expect(receivedAt).toBeGreaterThanOrEqual(committedAt.getTime());
+  return yield* Effect.void;
+});
+
+it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layer))((suite) => {
   suite.effect(
     'retains one exact scoped job across concurrent admission, lost response, and new database sessions',
     () =>
@@ -272,88 +435,7 @@ it.layer(NodeServices.layer)((suite) => {
 
   suite.effect('binds deferred organization names to the exact Party assertion pinned for public customers', () =>
     Effect.gen(function* organizationIntake() {
-      const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
-      const admin = yield* openDatabase(connections.admin.connectionString);
-      const tenantId = crypto.randomUUID();
-      const principalId = crypto.randomUUID();
-      const legalEntityId = crypto.randomUUID();
-      const routeId = crypto.randomUUID();
-      const sourceRouteId = crypto.randomUUID();
-      const route = {
-        legalEntityId,
-        mappingVersion: 'mapping-v1',
-        principalId,
-        routeId,
-        routeKey: 'customersBatch' as const,
-        routeRevision: 'route-v1',
-        tenantId,
-      };
-      const scope = trustVerifiedGatewayPrincipalContext(
-        { ...fixtureScope(tenantId, principalId, legalEntityId), authenticationNamespaceId: 'internal.symmy.test' },
-        'a'.repeat(64),
-        undefined,
-        undefined,
-        undefined,
-        yield* Schema.decodeUnknownEffect(RegisteredGatewayRouteScopeSchema)({
-          ...route,
-          operations: [{ entrypointKey: 'integration.symmy.admit-symmy-job', schemaVersion: '1' }],
-          sourceMappingVersion: route.mappingVersion,
-          sourceRouteId,
-          sourceRouteRevision: route.routeRevision,
-        }),
-      );
-      const lifecyclePolicy = { policyId: 'customer-retention', revision: 'v1' };
-      const inventory = symmyRouteInventoryOf(route.routeKey);
-      if (!Option.isOption(inventory) || Option.isNone(inventory)) {
-        return yield* Effect.die('Missing customers inventory');
-      }
-      const fixturePlan = yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
-        items: [
-          {
-            effects: inventory.value.operations.map(({ entrypointKey, moduleId, schemaVersion }, index) => ({
-              effectKey: `operation-${index}`,
-              operation: { entrypointKey, moduleId, schemaVersion },
-            })),
-            itemKey: 'customer',
-            source: { entityKind: 'CUSTOMER', issuerId: 'issuer', sourceNamespace: 'customers', sourceRecordId: 'any' },
-          },
-        ],
-        sourceRouteId,
-      });
-      yield* admin
-        .insert(symmyJobRoutes)
-        .values({ ...route, active: true, fixtureIds: ['INTERNAL_C14'], fixturePlan, lifecyclePolicy });
-      yield* Effect.addFinalizer(() =>
-        admin.delete(symmyJobRoutes).where(eq(symmyJobRoutes.tenantId, tenantId)).pipe(Effect.orDie),
-      );
-      yield* admin.insert(symmyRouteRetentionPolicies).values({
-        ...lifecyclePolicy,
-        governanceLegalEntityId: legalEntityId,
-        retentionMs: 60_000,
-        routeId,
-        targetLegalEntityId: legalEntityId,
-        tenantId,
-      });
-      yield* Effect.addFinalizer(() =>
-        admin
-          .delete(symmyRouteRetentionPolicies)
-          .where(eq(symmyRouteRetentionPolicies.tenantId, tenantId))
-          .pipe(Effect.orDie),
-      );
-      const request = yield* Schema.decodeUnknownEffect(AdmitSymmyJobPayloadSchema)({
-        customers: [
-          {
-            addresses: [],
-            businessName: 'Testovaci firma s.r.o.',
-            contacts: [],
-            customerId: 'test-org-1',
-            kind: 'ORGANIZATION',
-            officialIdentifiers: [],
-          },
-        ],
-        idempotencyKey: 'public-organization',
-        routeKey: route.routeKey,
-      });
+      const { connections, request, scope } = yield* customerIntake;
       const prepared = yield* withScopedStore(connections.runtime.connectionString, scope, (store) =>
         store.prepareIntake(request),
       );
@@ -403,5 +485,12 @@ it.layer(NodeServices.layer)((suite) => {
       }
       return yield* Effect.void;
     }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make), withStandInDatabaseClock),
+  );
+
+  suite.effect('receives a job it plans again under the lock after the admission that committed meanwhile', () =>
+    receivedAgainScenario.pipe(
+      Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+      Effect.provideContext(unrecordedStaffContext),
+    ),
   );
 });
