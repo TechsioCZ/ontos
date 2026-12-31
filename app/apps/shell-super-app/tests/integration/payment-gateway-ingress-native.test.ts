@@ -16,7 +16,8 @@ import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http';
 import type { HttpClientResponse } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
-import { allocateLoopbackPort, startCompiledSymmyShell } from '../support/server-owner-relay-native-fixture.ts';
+import { allocateLoopbackPort } from '../support/loopback-port.ts';
+import { startCompiledSymmyShell } from '../support/server-owner-relay-native-fixture.ts';
 
 /*
  * #1157 / #1159 level 3: the Payment gateway relay through the real Modern server. The compiled Shell

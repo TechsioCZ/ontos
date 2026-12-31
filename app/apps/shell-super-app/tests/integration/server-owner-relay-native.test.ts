@@ -156,8 +156,8 @@ import {
   TenantIdSchema,
   SignInResponseSchema,
 } from '../../shared/browser-api.ts';
+import { allocateLoopbackPort } from '../support/loopback-port.ts';
 import {
-  allocateLoopbackPort,
   PackagedOwnerStartupError,
   startPackagedApplication,
   runRegisteredPostalFactoryProbe,
