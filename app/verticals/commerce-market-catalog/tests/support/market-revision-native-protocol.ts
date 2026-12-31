@@ -32,6 +32,7 @@ export const MarketRevisionNativeCommandSchema = Schema.Union([
   Schema.Struct({ type: Schema.Literal('EVIDENCE') }),
   Schema.Struct({ input: MarketRevisionNativeIssueSchema, type: Schema.Literal('ISSUE') }),
   Schema.Struct({ state: customerContextStateSchema, type: Schema.Literal('SET_CCC_STATE') }),
+  Schema.Struct({ state: customerContextStateSchema, type: Schema.Literal('SET_CART_STATE') }),
 ]);
 export const MarketRevisionNativeReadySchema = Schema.Struct({
   after: Schema.DateTimeUtcFromString,
@@ -107,6 +108,7 @@ export const MarketRevisionNativeResponseSchema = Schema.Union([
   Schema.Struct({ type: Schema.Literals(['SELLER_DEFAULT_SET', 'STOREFRONT_CLOSED', 'STOPPED', 'UNAVAILABLE']) }),
   MarketRevisionNativeEvidenceSchema,
   Schema.Struct({ state: customerContextStateSchema, type: Schema.Literal('CCC_STATE_SET') }),
+  Schema.Struct({ state: customerContextStateSchema, type: Schema.Literal('CART_STATE_SET') }),
 ]);
 
 // Closed TEST transport for the owning Market process. No business facts are produced here.

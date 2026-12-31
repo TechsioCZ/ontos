@@ -204,7 +204,7 @@ export const makeMarketRetirementNativeReceiver = Effect.fn('MarketRetirementNat
         const source = ActiveApplicationCompositionSourceLive.pipe(Layer.provide(compositionHttp));
         const composition = ActiveApplicationCompositionConfigLive.pipe(Layer.provideMerge(source));
         const owners = applicationCompositionMarketReferenceOwnerDeploymentStateAuthorityLive.pipe(
-          Layer.provide(Layer.mergeAll(composition, NodeCrypto.layer)),
+          Layer.provide(Layer.mergeAll(composition, NodeCrypto.layer, states)),
         );
         const overlay = commerceCustomerContextOwnerAuthorizationOverlayLive;
         const common = Layer.mergeAll(

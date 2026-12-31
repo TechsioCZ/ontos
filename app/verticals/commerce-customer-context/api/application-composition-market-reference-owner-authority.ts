@@ -2,11 +2,13 @@ import type {
   ActiveApplicationCompositionLoad,
   ActiveApplicationCompositionSnapshot,
   OperationalScope,
+  TenantModuleStateServiceContract,
 } from '@app/core-runtime';
 import {
   ActiveApplicationCompositionService,
   loadActiveApplicationComposition,
   ReadHandlerUnavailable,
+  TenantModuleStateService,
 } from '@app/core-runtime';
 import { CartMarketAffectedUseSourceEvidenceSchema } from '@app/commerce-cart-finalization-contracts/market-affected-use';
 import { executeMarketAffectedUseWithAuthorization as executeCartMarketAffectedUse } from '@app/commerce-cart-finalization-contracts/market-affected-use/client';
@@ -44,7 +46,7 @@ export const marketReferenceOwnerSourceIds = {
  * owner code never existed nor that historical obligations ended. INSTALLED proves presence in the same
  * snapshot and is only valid next to that owner's own affected-use evidence.
  */
-export const CompositionStateSchema = Schema.Literals(['INSTALLED', 'UNIMPLEMENTED']);
+export const CompositionStateSchema = Schema.Literals(['INSTALLED', 'UNIMPLEMENTED', 'NOT_INSTALLED_FOR_TENANT']);
 export type CompositionState = typeof CompositionStateSchema.Type;
 
 /** What an installed owner answered; its evidence is in the encoded form both sides of the wire agree on. */
@@ -78,10 +80,16 @@ const unavailable = (reason: string, cause?: unknown): ReadHandlerUnavailable =>
 
 const compositionEvidence = (
   moduleId: MarketReferenceOwnerModuleId,
-  state: CompositionState,
+  proof:
+    | { readonly state: Exclude<CompositionState, 'NOT_INSTALLED_FOR_TENANT'> }
+    | { readonly state: 'NOT_INSTALLED_FOR_TENANT'; readonly tenantId: string },
   snapshot: ActiveApplicationCompositionSnapshot,
 ): Effect.Effect<MarketAffectedUseSourceEvidence, ReadHandlerUnavailable> => {
   const { revision } = snapshot.composition;
+  const { state } = proof;
+  const presence = state === 'INSTALLED' ? 'present' : 'absent';
+  const predicate = proof.state === 'NOT_INSTALLED_FOR_TENANT' ? `tenant-absent:${proof.tenantId}` : presence;
+  const binding = proof.state === 'NOT_INSTALLED_FOR_TENANT' ? `${state}\0${proof.tenantId}` : state;
   return Schema.decodeEffect(MarketAffectedUseSourceEvidenceSchema)({
     completenessEvidence: {
       nextApplicabilityBoundary: DateTime.formatIso(snapshot.validUntil),
@@ -90,11 +98,11 @@ const compositionEvidence = (
       scope: {
         declaredScopeRef: `application-composition:${revision}`,
         kind: 'SAFELY_BROADER_SCOPE',
-        predicateRef: `application-composition:module:${moduleId}:${state === 'INSTALLED' ? 'present' : 'absent'}`,
+        predicateRef: `application-composition:module:${moduleId}:${predicate}`,
       },
     },
     currentness: 'CURRENT',
-    digest: Hex.encode(sha256(utf8ToBytes(`${revision}\0${moduleId}\0${state}`))),
+    digest: Hex.encode(sha256(utf8ToBytes(`${revision}\0${moduleId}\0${binding}`))),
     generation: revision,
     ownerRevision: revision,
     sourceId: `application-composition:${moduleId}:${state}`,
@@ -139,10 +147,13 @@ const verifiedOwnerEvidence = (
   );
 };
 
+type ReadStates = TenantModuleStateServiceContract['getTenantModuleStates'];
+
 interface OwnerProofContext {
   readonly input: MarketAffectedUseAssessmentRequest;
   readonly legalEntityId: string;
   readonly ownerReads: MarketReferenceOwnerReads;
+  readonly readStates: ReadStates;
   readonly scope: OperationalScope;
   readonly snapshot: ActiveApplicationCompositionSnapshot;
 }
@@ -152,24 +163,43 @@ interface OwnerProof {
   readonly liveUse: MarketReferenceOwnerLiveUse | null;
 }
 
-/** An absent owner is proven by the Composition alone; an installed one only together with its own answer. */
+/** Composition absence, tenant absence and an owner answer are three distinct proofs. */
 const proveOwner = Effect.fn('ApplicationCompositionMarketReferenceOwnerAuthority.proveOwner')(function* proveOwner(
   moduleId: MarketReferenceOwnerModuleId,
   context: OwnerProofContext,
 ) {
   const { input, legalEntityId, ownerReads, scope, snapshot } = context;
   if (!snapshot.composition.modules.some((module) => module.moduleId === moduleId)) {
-    const absence = yield* compositionEvidence(moduleId, 'UNIMPLEMENTED', snapshot);
+    const absence = yield* compositionEvidence(moduleId, { state: 'UNIMPLEMENTED' }, snapshot);
     return { evidence: [absence], liveUse: null } satisfies OwnerProof;
+  }
+  // Core retains a row on deactivation and archival. Shell's refusal conflates those states with no row.
+  const states = yield* context
+    .readStates(input.tenantId, [moduleId])
+    .pipe(Effect.mapError((cause) => unavailable(`Cannot verify tenant installation of ${moduleId}`, cause)));
+  if (states.length === 0) {
+    const absence = yield* compositionEvidence(
+      moduleId,
+      { state: 'NOT_INSTALLED_FOR_TENANT', tenantId: input.tenantId },
+      snapshot,
+    );
+    return { evidence: [absence], liveUse: null } satisfies OwnerProof;
+  }
+  const [record] = states;
+  if (states.length !== 1 || record?.moduleKey !== moduleId) {
+    return yield* unavailable(`Contradictory tenant installation evidence for ${moduleId}`);
   }
   const answer = yield* ownerReads[moduleId](input, scope, snapshot.composition.revision).pipe(
     Effect.mapError((cause) =>
-      unavailable(`Market-reference owner ${moduleId} is installed but its affected use is unavailable`, cause),
+      unavailable(
+        `Market-reference owner ${moduleId} has tenant state ${record.state}; its affected use is unavailable`,
+        cause,
+      ),
     ),
   );
   const evidence = yield* Effect.all(
     [
-      compositionEvidence(moduleId, 'INSTALLED', snapshot),
+      compositionEvidence(moduleId, { state: 'INSTALLED' }, snapshot),
       verifiedOwnerEvidence(moduleId, answer, input, legalEntityId),
     ],
     { concurrency: 2 },
@@ -180,7 +210,7 @@ const proveOwner = Effect.fn('ApplicationCompositionMarketReferenceOwnerAuthorit
 
 export const makeApplicationCompositionMarketReferenceOwnerDeploymentStateAuthority = (
   load: ActiveApplicationCompositionLoad,
-  ownerReads: MarketReferenceOwnerReads,
+  { ownerReads, readStates }: Pick<OwnerProofContext, 'ownerReads' | 'readStates'>,
 ): MarketReferenceOwnerDeploymentStateAuthority => ({
   proveReferenceOwnerStates: Effect.fn(
     'ApplicationCompositionMarketReferenceOwnerDeploymentStateAuthority.proveReferenceOwnerStates',
@@ -192,7 +222,7 @@ export const makeApplicationCompositionMarketReferenceOwnerDeploymentStateAuthor
     const snapshot = yield* load.pipe(
       Effect.mapError((cause) => unavailable('Authoritative Application Composition evidence is unavailable', cause)),
     );
-    const context: OwnerProofContext = { input, legalEntityId, ownerReads, scope, snapshot };
+    const context: OwnerProofContext = { input, legalEntityId, ownerReads, readStates, scope, snapshot };
     const owners = yield* Effect.forEach(marketReferenceOwnerModuleIds, (moduleId) => proveOwner(moduleId, context), {
       concurrency: 1,
     });
@@ -334,14 +364,18 @@ export const applicationCompositionMarketReferenceOwnerDeploymentStateAuthorityL
   Effect.gen(function* marketReferenceOwnerAuthorityLayer() {
     const composition = yield* ActiveApplicationCompositionService;
     const crypto = yield* SecureRandom.SecureRandom;
+    const states = yield* TenantModuleStateService;
     const configured: Option.Option<{ readonly cart: URL; readonly order: URL }> = yield* ownerConfiguration.pipe(
       Effect.match({ onFailure: Option.none, onSuccess: Option.some }),
     );
     return makeApplicationCompositionMarketReferenceOwnerDeploymentStateAuthority(
       loadActiveApplicationComposition(composition),
       {
-        'commerce.cart': cartOwnerRead(configured.pipe(Option.map(({ cart }) => cart)), crypto),
-        'commerce.order': orderOwnerRead(configured.pipe(Option.map(({ order }) => order)), crypto),
+        ownerReads: {
+          'commerce.cart': cartOwnerRead(configured.pipe(Option.map(({ cart }) => cart)), crypto),
+          'commerce.order': orderOwnerRead(configured.pipe(Option.map(({ order }) => order)), crypto),
+        },
+        readStates: states.getTenantModuleStates,
       },
     );
   }),

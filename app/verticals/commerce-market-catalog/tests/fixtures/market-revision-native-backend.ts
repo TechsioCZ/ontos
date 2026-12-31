@@ -269,7 +269,7 @@ const makeScenario = Effect.fn('MarketRevisionNative.makeScenario')(function* ma
   const readOwnerContract = Effect.fn('MarketRevisionNative.readOwnerContract')(function* readOwnerContract(input: {
     readonly appId: string;
     readonly baseUrl: string;
-    readonly buildMarker: string;
+    readonly buildMarker?: string;
     readonly directory: string;
     readonly moduleId: string;
   }) {
@@ -281,7 +281,7 @@ const makeScenario = Effect.fn('MarketRevisionNative.makeScenario')(function* ma
     ).pipe(Effect.mapError((cause) => Object.defineProperty(unavailable(), 'cause', { value: cause })));
     if (
       contract.deployment.appId !== input.appId ||
-      contract.deployment.buildMarker !== input.buildMarker ||
+      (input.buildMarker !== undefined && contract.deployment.buildMarker !== input.buildMarker) ||
       contract.manifest.module.id !== input.moduleId
     ) {
       return yield* unavailable();
@@ -319,6 +319,18 @@ const makeScenario = Effect.fn('MarketRevisionNative.makeScenario')(function* ma
   const baseSnapshot = yield* deriveActiveApplicationCompositionSnapshot({
     environment: 'development',
     modules: [
+      yield* readOwnerContract({
+        appId: 'commerce-cart',
+        baseUrl: 'https://commerce-cart.example.test',
+        directory: path.resolve(process.cwd(), '../commerce-cart'),
+        moduleId: 'commerce.cart',
+      }),
+      yield* readOwnerContract({
+        appId: 'commerce-order',
+        baseUrl: 'https://commerce-order.example.test',
+        directory: path.resolve(process.cwd(), '../commerce-order'),
+        moduleId: 'commerce.order',
+      }),
       yield* readOwnerContract({
         appId: marketAppId,
         baseUrl: marketBaseUrl,
@@ -649,6 +661,13 @@ const makeScenario = Effect.fn('MarketRevisionNative.makeScenario')(function* ma
     relayBinding,
     revisedAt,
     sellerRef,
+    setCartState: (state: MarketRevisionNativeCustomerContextState) =>
+      admin.execute(
+        sql`insert into core.tenant_module_states (tenant_id, module_key, state)
+        values (${fixture.tenantId}::uuid, 'commerce.cart', ${state})
+        on conflict (tenant_id, module_key) do update set state = excluded.state`,
+        'objects',
+      ),
     setCustomerContextState: (state: MarketRevisionNativeCustomerContextState) =>
       fixture.setConfiguredModuleState(customerContextModuleId, state),
     setSellerDefault: setSellerDefault({
@@ -922,6 +941,7 @@ export const marketRevisionNativeBackend = Effect.fn('MarketRevisionNative.backe
       revisedAt: scenario.revisedAt,
       reviseR2,
       sellerRef: scenario.sellerRef,
+      setCartState: scenario.setCartState,
       setCustomerContextState: scenario.setCustomerContextState,
       setSellerDefault: () => scenario.setSellerDefault,
       snapshot: scenario.snapshot,

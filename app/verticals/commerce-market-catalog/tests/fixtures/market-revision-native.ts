@@ -388,6 +388,15 @@ export const spawnMarketRevisionNativeOwner = Effect.fn('MarketRevisionNativeLau
         }
         return response.result;
       }),
+      setCartState: Effect.fn('MarketRevisionNativeLauncher.setCartState')(function* setCartState(
+        state: MarketRevisionNativeCustomerContextState,
+      ) {
+        const response = yield* exchange({ state, type: 'SET_CART_STATE' });
+        if (response.type !== 'CART_STATE_SET' || response.state !== state) {
+          return yield* unavailable();
+        }
+        return yield* Effect.void;
+      }),
       setCustomerContextState: Effect.fn('MarketRevisionNativeLauncher.setCustomerContextState')(
         function* setCustomerContextState(state: MarketRevisionNativeCustomerContextState) {
           const response = yield* exchange({ state, type: 'SET_CCC_STATE' });
