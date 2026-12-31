@@ -14,7 +14,7 @@ import { PROCESS_PORT_STRIDE, balanceProcesses } from '../zerops/http-processes.
 const unitServedOn = (port: number): number => port - PROCESS_PORT_STRIDE;
 /** One process in each set, as on a host with one core. */
 const oneProcessEach = () => ({
-  owners: balanceProcesses(1),
+  copiedPorts: new Set<number>(),
   search: balanceProcesses(1),
   searchPorts: new Set<number>(),
   shell: balanceProcesses(1),

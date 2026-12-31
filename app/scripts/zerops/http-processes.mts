@@ -1,8 +1,8 @@
 /**
  * Split owners across at most two Node heaps. Each API bundle inlines workspace runtime and schema
- * code; duplicating the full set in both heaps cost nearly 2 GB private memory per process on STABLE.
- * Shards have disjoint ports, so every owner has one listener at replica zero and runs its own background
- * work. Callers need only the replica count, never the shard assignment. Pool budgets still span shards.
+ * code; duplicating the full set in both heaps cost nearly 2 GB private memory per process on STABLE, so
+ * only the few units that an import and the shop both need run in both (COPIED_UNIT_IDS). Every other owner has
+ * one listener, at copy zero. Pool budgets span the shards.
  */
 import os from 'node:os';
 
@@ -26,40 +26,91 @@ export const SEARCH_PROCESSES = 1;
 export const SHELL_PROCESSES = 1;
 
 /**
- * How much work each busy unit brings, in thousands of trace spans: three STABLE windows of 2026-12-30 (87 minutes, one
- * of them with a Catalog import running). Spans stand for CPU time here: the process with 74 % of the spans used 71 % of
- * the owners' CPU. Alternating in topology order had put Merchandise, Catalog, Party Registry and Storefront Registry on
- * one event loop, where an import held up shop pages (84 % of the spans during the import). An unlisted unit is quiet.
+ * The units both a bulk import and the shop use. With two owner processes each of them runs in both, and the calls are
+ * told apart by the work they do, not by the unit: a customer's price read must not wait for a price import. STABLE,
+ * 2026-12-31, 11 minutes of a product import: Pricing served 1,158 price writes and 23 reads for the shop, Market Catalog
+ * 1,160 reads for those writes and 36 for the shop. Loading the five a second time took about 200 MB (measured locally).
  */
-const UNIT_LOAD: ReadonlyMap<string, number> = new Map([
-  ['merchandise', 621],
-  ['catalog', 543],
-  ['party-registry', 279],
-  ['storefront-registry', 202],
-  ['symmy-integration', 146],
-  ['commerce-customer-context', 98],
-  ['commerce-market-catalog', 68],
-  ['tagging', 52],
-  ['pricing', 45],
-  ['privacy', 44],
-  ['inventory', 36],
-  ['content', 35],
-  ['tax', 28],
-  ['facility-operations', 20],
+const COPIED_UNIT_IDS: ReadonlySet<string> = new Set([
+  'commerce-customer-context',
+  'commerce-market-catalog',
+  'merchandise',
+  'party-registry',
+  'pricing',
 ]);
-const QUIET_UNIT_LOAD = 5;
-const loadOf = ({ id }: HostedUnit): number => UNIT_LOAD.get(id) ?? QUIET_UNIT_LOAD;
+/** The units only a bulk import keeps busy; the shop made no call to them in that time. */
+const IMPORT_UNIT_IDS: ReadonlySet<string> = new Set([
+  'assortment',
+  'catalog',
+  'inventory',
+  'price-group-catalog',
+  'symmy-integration',
+]);
+/** The units shop pages wait for and no product, price or stock import calls. */
+const SHOP_UNIT_IDS: ReadonlySet<string> = new Set(['content', 'storefront-registry', 'tax']);
 
-/** Splits the units into `count` shards of about equal load: the busiest first, each to the shard with the least so far. */
-const balancedShards = (units: readonly HostedUnit[], count: number): readonly (readonly HostedUnit[])[] => {
-  const loads = Array.from({ length: count }, () => 0);
-  const shardOf = new Map<HostedUnit, number>();
-  for (const unit of units.toSorted((left, right) => loadOf(right) - loadOf(left))) {
-    const lightest = loads.indexOf(Math.min(...loads));
-    loads[lightest] = (loads[lightest] ?? 0) + loadOf(unit);
-    shardOf.set(unit, lightest);
+/**
+ * The copy of a copied unit that serves a bulk import. It also holds the unit's shared port, so the Outbox Worker, which
+ * runs the imports and calls shared ports, needs no route. Every unit that runs once is its own copy 0.
+ */
+const IMPORT_COPY = 0;
+/** The copy that serves people: the shop, the administration and every other call of the Shell. */
+const SHOP_COPY = 1;
+
+/** The owner calls with which the Shell takes in an import of Symmy; its other calls are those of people. */
+const IMPORT_CALLS = [
+  '/merchandise/actions/import-source-catalog',
+  '/reads/customer-group-definition-source',
+  '/reads/customer-profile-source',
+  '/reads/customer-profile-source-parties',
+  '/reads/source-party-search',
+];
+const isImportCall = (path: string): boolean => {
+  const [pathname = path] = path.split('?');
+  return IMPORT_CALLS.some((call) => pathname.endsWith(call));
+};
+
+/** The copy of an owner that serves a call from outside the owner processes. */
+export const ownerCopyFor = (copied: boolean, path: string): number =>
+  copied && !isImportCall(path) ? SHOP_COPY : IMPORT_COPY;
+
+/**
+ * The units of the import's process and of the shop's. Every unit not named above is quiet and goes where fewer units
+ * are, which keeps the two heaps about equal. One process serves them all, once.
+ */
+const ownerShards = (
+  units: readonly HostedUnit[],
+  count: number,
+): readonly { readonly copy: number; readonly units: readonly HostedUnit[] }[] => {
+  if (count === 1) {
+    return [{ copy: IMPORT_COPY, units }];
   }
-  return loads.map((_, shard) => units.filter((unit) => shardOf.get(unit) === shard));
+  const imports = new Set(units.filter(({ id }) => IMPORT_UNIT_IDS.has(id) || COPIED_UNIT_IDS.has(id)));
+  const shop = new Set(units.filter(({ id }) => SHOP_UNIT_IDS.has(id) || COPIED_UNIT_IDS.has(id)));
+  for (const unit of units) {
+    if (!shop.has(unit) && !imports.has(unit)) {
+      (shop.size <= imports.size ? shop : imports).add(unit);
+    }
+  }
+  return [
+    { copy: IMPORT_COPY, units: units.filter((unit) => imports.has(unit)) },
+    { copy: SHOP_COPY, units: units.filter((unit) => shop.has(unit)) },
+  ];
+};
+
+export interface OwnerPorts {
+  /** The shared ports of the owners that run in both owner processes; none when one process serves every owner. */
+  readonly copiedPorts: ReadonlySet<number>;
+  readonly ownerPorts: ReadonlySet<number>;
+}
+
+export const ownerPortsOf = (units: readonly HostedUnit[], ownerProcesses: number): OwnerPorts => {
+  const owners = units.filter(({ id }) => id !== SHELL_ID && !SEARCH_UNIT_IDS.has(id));
+  const copied = ownerProcesses === 1 ? [] : owners.filter(({ id }) => COPIED_UNIT_IDS.has(id));
+  return {
+    copiedPorts: new Set(copied.map(({ port }) => port)),
+    ownerPorts: new Set(owners.map(({ port }) => port)),
+  };
 };
 
 /** cgroup v2 `cpu.max`: `<quota> <period>` in microseconds, or `max <period>` (no quota). */
@@ -75,23 +126,22 @@ export const parseCgroupCpuMax = (text: string): Option.Option<number> => {
  * most what memory allows; the storefront search set and the Shell stay at what the container fits.
  */
 export const httpProcessesFor = (cores: number) => ({
-  owners: 1,
-  ownerShards: Math.min(MAX_OWNER_PROCESSES, Math.max(1, cores - 1)),
+  owners: Math.min(MAX_OWNER_PROCESSES, Math.max(1, cores - 1)),
   search: SEARCH_PROCESSES,
   shell: SHELL_PROCESSES,
 });
 
 type HttpProcesses = ReturnType<typeof httpProcessesFor>;
 const MAX_HTTP_PROCESSES: HttpProcesses = {
-  owners: 1,
-  ownerShards: MAX_OWNER_PROCESSES,
+  owners: MAX_OWNER_PROCESSES,
   search: SEARCH_PROCESSES,
   shell: SHELL_PROCESSES,
 };
 
 export interface UnitProcess {
+  /** Its place in its set. The shop's owner process is 1: it serves copy 1 of the units both owner processes run. */
   readonly replica: number;
-  readonly role: Exclude<keyof HttpProcesses, 'ownerShards'>;
+  readonly role: keyof HttpProcesses;
   readonly units: readonly HostedUnit[];
 }
 
@@ -116,7 +166,9 @@ export const unitProcessPlan = (
       'search',
       units.filter(({ id }) => SEARCH_UNIT_IDS.has(id)),
     ),
-    ...balancedShards(owners, counts.ownerShards).flatMap((entries) => group('owners', entries)),
+    ...ownerShards(owners, counts.owners)
+      .filter(({ units: entries }) => entries.length > 0)
+      .map(({ copy, units: entries }) => ({ replica: copy, role: 'owners' as const, units: entries })),
   ];
 };
 
@@ -140,6 +192,24 @@ export const PROCESS_PORT_STRIDE = 10_000;
 
 /** The port on which process `replica` of its set alone serves the unit of `port`. */
 export const processPort = (port: number, replica: number): number => port + (replica + 1) * PROCESS_PORT_STRIDE;
+
+/** Which copy of the unit of `port` process `replica` of its set serves: an owner that runs once has only copy 0. */
+export const servedCopy = ({ copiedPorts, ownerPorts }: OwnerPorts, port: number, replica: number): number =>
+  ownerPorts.has(port) && !copiedPorts.has(port) ? IMPORT_COPY : replica;
+
+/**
+ * The ports process `replica` listens on for the unit of `port`: the shared one and its own. The shop's copy of an owner
+ * leaves the shared port to the import's, which alone answers the callers that know no copies.
+ */
+export const listenedPorts = (
+  owners: OwnerPorts,
+  port: number,
+  replica: number,
+  portOffset = 0,
+): readonly [number, ...number[]] => {
+  const own = processPort(port, servedCopy(owners, port, replica)) + portOffset;
+  return owners.copiedPorts.has(port) && replica === SHOP_COPY ? [own] : [port + portOffset, own];
+};
 
 /**
  * Which process of a set serves the next public request: the one with the fewest requests in flight, the ties taken in

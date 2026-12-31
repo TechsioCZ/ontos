@@ -156,7 +156,7 @@ it.effect('rejects credential URLs and native login POSTs at the public host bef
         makeHostRefusalLog(),
         makeSupersedeDrain(),
         {
-          owners: balanceProcesses(1),
+          copiedPorts: new Set<number>(),
           search: balanceProcesses(1),
           searchPorts: new Set(),
           shell: balanceProcesses(1),
@@ -192,7 +192,7 @@ it.effect('public readiness identifies only the serving checkout, never an unava
         makeHostRefusalLog(),
         makeSupersedeDrain(),
         {
-          owners: balanceProcesses(1),
+          copiedPorts: new Set<number>(),
           search: balanceProcesses(1),
           searchPorts: new Set(),
           shell: balanceProcesses(1),
@@ -370,7 +370,7 @@ const intent: ReleaseIntent = {
   modules: [{ appId: 'crm' }, { appId: 'pricing' }, { appId: PARTY_REGISTRY }, { appId: 'tax' }],
 };
 
-it.effect('waits for the last private owner even when every shared contract and the other replica serve', () =>
+it.effect("waits for the shop's copy of an owner even when every shared contract and the import's copy serve", () =>
   Effect.gen(function* privateListeners() {
     const units = [
       ...hostedUnits(topology, intent),
@@ -382,10 +382,10 @@ it.effect('waits for the last private owner even when every shared contract and 
     const http = HttpClient.make((request, url) => {
       const port = Number(url.port);
       seen.set(port, url.pathname);
-      const status = port === 24_125 && !serving ? 503 : 200;
+      const status = port === 24_102 && !serving ? 503 : 200;
       return Effect.succeed(HttpClientResponse.fromWeb(request, new Response('{}', { status })));
     });
-    const boot = yield* waitForReplicas(unitProcessPlan(units, { ...httpProcessesFor(4), owners: 2 })).pipe(
+    const boot = yield* waitForReplicas(unitProcessPlan(units, httpProcessesFor(4))).pipe(
       Effect.provideService(HttpClient.HttpClient, http),
       Effect.tap(() =>
         Effect.sync(() => {
@@ -396,14 +396,14 @@ it.effect('waits for the last private owner even when every shared contract and 
     );
     yield* TestClock.adjust(Duration.seconds(2));
     expect(ready).toBe(false);
-    expect(seen.get(24_125)).toBe('/.well-known/ontos-module-manifest.json');
+    expect(seen.get(24_102)).toBe('/.well-known/ontos-module-manifest.json');
     serving = true;
     yield* TestClock.adjust(Duration.seconds(1));
     yield* Fiber.join(boot);
     expect(ready).toBe(true);
     expect(seen.get(13_020)).toBe('/.well-known/ontos-shell-runtime.json');
     expect([...seen.keys()].toSorted((a, b) => a - b)).toEqual([
-      13_020, 14_102, 14_125, 14_200, 14_201, 14_202, 24_102, 24_125, 24_200, 24_201,
+      13_020, 14_102, 14_125, 14_200, 14_201, 14_202, 24_102, 24_200,
     ]);
   }),
 );
@@ -413,7 +413,7 @@ it.effect(
   () =>
     Effect.gen(function* observeAfterImports() {
       const units = hostedUnits(topology, intent);
-      const plan = unitProcessPlan(units, { ...httpProcessesFor(4), owners: 2 });
+      const plan = unitProcessPlan(units, httpProcessesFor(4));
       const probes = new Set<number>();
       const manifests: number[] = [];
       let loaded = false;
@@ -425,7 +425,7 @@ it.effect(
         } else {
           probes.add(port);
         }
-        const unavailable = (port === 24_125 && !loaded) || (port === 4125 && isManifest);
+        const unavailable = (port === 24_102 && !loaded) || (port === 4125 && isManifest);
         return Effect.succeed(
           HttpClientResponse.fromWeb(request, new Response('{}', { status: unavailable ? 503 : 200 })),
         );
@@ -437,7 +437,7 @@ it.effect(
       );
       yield* TestClock.adjust(Duration.seconds(12));
       expect(units.every(({ port }) => probes.has(port))).toBe(true);
-      expect(probes.has(24_125)).toBe(true);
+      expect(probes.has(24_102)).toBe(true);
       expect(manifests).toEqual([]);
       loaded = true;
       yield* TestClock.adjust(Duration.seconds(1));

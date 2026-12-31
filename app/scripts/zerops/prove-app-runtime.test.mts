@@ -282,7 +282,7 @@ it('proves split and single-process owner layouts without loading the Shell or t
   const tax = hostedUnit('tax', 'verticals/tax');
   const search = hostedUnit('commerce-search', 'verticals/commerce-search');
   const edge = hostedUnit('commerce-storefront-api', 'verticals/commerce-storefront-api');
-  expect(unitProcesses([shell, crm, search, tax, edge])).toEqual([[shell], [search, edge], [tax], [crm], [crm, tax]]);
+  expect(unitProcesses([shell, crm, search, tax, edge])).toEqual([[shell], [search, edge], [crm], [tax], [crm, tax]]);
   expect(unitProcesses([crm])).toEqual([[crm]]);
 });
 

@@ -28,8 +28,9 @@ import { ActiveApplicationCompositionConfigLive } from '../../packages/core-runt
 import { ActiveApplicationCompositionSourceLive } from '../../packages/core-runtime/src/modules/active-application-composition-source.node.ts';
 import { nodeHostBootWarmUp } from '../../packages/core-runtime/src/runtime/node-host-boot-warm-up.ts';
 
-import { SHELL_ID, SHELL_PORT, UNIT_ENTRY, readHostedUnits, workspaceRoot } from './hosted-units.mts';
-import { SEARCH_UNIT_IDS, processPort } from './http-processes.mts';
+import { SHELL_PORT, UNIT_ENTRY, readHostedUnits, workspaceRoot } from './hosted-units.mts';
+import { SEARCH_UNIT_IDS, listenedPorts, ownerPortsOf } from './http-processes.mts';
+import type { OwnerPorts } from './http-processes.mts';
 import type { HostedUnit } from './hosted-units.mts';
 import { keepConnectionsAlive } from './http-keep-alive.mts';
 import { drainAndDisposeHttpServer, httpShutdownPlugin } from './http-shutdown.mjs';
@@ -126,7 +127,7 @@ const startUnitServer = (
   unit: HostedUnit,
   start: (typeof UnitModuleSchema.Type)['start'],
   reusePort: boolean,
-  replica: Option.Option<number>,
+  privatePort: number | undefined,
   servers: Server[],
   stopAccepting: (() => void)[],
 ) =>
@@ -137,10 +138,9 @@ const startUnitServer = (
         unit.port,
         (server) => {
           servers.push(server);
-          return Option.match(replica, {
-            onNone: () => keepConnectionsAlive(server),
-            onSome: (own) => alsoServingOn(processPort(unit.port, own), stopAccepting)(server),
-          });
+          return privatePort === undefined
+            ? keepConnectionsAlive(server)
+            : alsoServingOn(privatePort, stopAccepting)(server);
         },
         reusePort,
         httpShutdownPlugin,
@@ -179,6 +179,7 @@ const holdUnitCredentials = (
 const serveUnit =
   (
     holders: HostedCredentialHolders,
+    owners: OwnerPorts,
     reusePort: boolean,
     replica: Option.Option<number>,
     portOffset: number,
@@ -190,8 +191,11 @@ const serveUnit =
       ownerWarmState.register(unit.id);
       const loaded = yield* loadUnitModule(unit);
       yield* holdUnitCredentials(holders, unit, loaded[ENTRY_CLAIM_EXPORT]);
-      const port = unit.port + portOffset;
-      yield* startUnitServer({ ...unit, port }, loaded.start, reusePort, replica, servers, stopAccepting);
+      const [port, privatePort] = Option.match(replica, {
+        onNone: (): readonly [number, ...number[]] => [unit.port + portOffset],
+        onSome: (own) => listenedPorts(owners, unit.port, own, portOffset),
+      });
+      yield* startUnitServer({ ...unit, port }, loaded.start, reusePort, privatePort, servers, stopAccepting);
       return yield* Console.log(`[serve-units] ${unit.id} on 127.0.0.1:${String(port)}`);
     });
 
@@ -277,11 +281,9 @@ const command = Command.make(
         Effect.mapError(() => new ServeUnitsError({ reason: 'ONTOS_PROCESS_REPLICA must be a whole number' })),
       );
       // Before any unit loads, so every unit call of this process takes its route (unit-call-routing.mts).
+      const owners = ownerPortsOf(units, ownerProcesses);
       installUnitCallRouting({
-        ownerPorts: new Set(
-          units.flatMap(({ id, port }) => (id === SHELL_ID || SEARCH_UNIT_IDS.has(id) ? [] : [port])),
-        ),
-        ownerProcesses,
+        ...owners,
         ownPorts: new Set(selected.flatMap((unit) => (unit === undefined ? [] : [unit.port]))),
         ownProcess: served === 'owners' ? Option.getOrNull(replica) : null,
         portOffset,
@@ -295,7 +297,7 @@ const command = Command.make(
       yield* Effect.addFinalizer(() => retireUnitServers(servers, stopAccepting));
       yield* Effect.forEach(
         selected.filter(Predicate.isNotUndefined),
-        serveUnit(holders, processes > 1, replica, portOffset, servers, stopAccepting),
+        serveUnit(holders, owners, processes > 1, replica, portOffset, servers, stopAccepting),
         { discard: true },
       );
       // The listening servers keep serving; this process ends when the host stops it, or when its module credential

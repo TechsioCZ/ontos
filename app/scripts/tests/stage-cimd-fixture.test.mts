@@ -141,7 +141,7 @@ describe('task-owned stage CIMD fixture', () => {
           makeHostRefusalLog(),
           makeSupersedeDrain(),
           {
-            owners: balanceProcesses(1),
+            copiedPorts: new Set<number>(),
             search: balanceProcesses(1),
             searchPorts: new Set(),
             shell: balanceProcesses(1),

@@ -23,8 +23,11 @@ import {
   SEARCH_UNIT_IDS,
   httpProcessesFor,
   balanceProcesses,
+  ownerCopyFor,
+  ownerPortsOf,
   processPort,
   readContainerCores,
+  servedCopy,
   sharedPoolCap,
   unitProcessPlan,
 } from './http-processes.mts';
@@ -1536,16 +1539,22 @@ const waitForUnits = (units: readonly HostedUnit[]) =>
  * A shared port can accept requests while its replicas are still importing other units. Probe each
  * process through its private ports, last units first, before any one-shot artifact observation.
  */
-export const waitForReplicas = (plan: readonly UnitProcess[]) =>
-  Effect.forEach(
+export const waitForReplicas = (plan: readonly UnitProcess[]) => {
+  const owners = ownerPortsOf(
+    plan.flatMap(({ units }) => units),
+    plan.filter(({ role }) => role === 'owners').length,
+  );
+  return Effect.forEach(
     plan,
     ({ replica, units }) =>
-      Effect.forEach(units.toReversed(), ({ id, port }) => waitForOwner({ id, port: processPort(port, replica) }), {
-        concurrency: 4,
-        discard: true,
-      }),
+      Effect.forEach(
+        units.toReversed(),
+        ({ id, port }) => waitForOwner({ id, port: processPort(port, servedCopy(owners, port, replica)) }),
+        { concurrency: 4, discard: true },
+      ),
     { concurrency: 'unbounded', discard: true },
   );
+};
 
 /**
  * Request headers this host answers itself and never passes on: the drain marker, and `Expect`, whose 100-continue
@@ -2119,7 +2128,8 @@ export const hostApplication = <Failure, Requirements>(
   refusals: HostRefusalLog,
   drain: SupersedeDrain,
   processes: {
-    readonly owners: ProcessBalancer;
+    /** The owners that run in both owner processes, by their shared port. */
+    readonly copiedPorts: ReadonlySet<number>;
     readonly search: ProcessBalancer;
     /** The units the storefront search set serves, by their shared port. */
     readonly searchPorts: ReadonlySet<number>;
@@ -2202,8 +2212,8 @@ export const hostApplication = <Failure, Requirements>(
           }),
         ),
       );
-    // A request goes to the process of its unit's set with the fewest in flight, on that process's own port
-    // (http-processes.mts).
+    // A Shell or storefront search request goes to the process of its set with the fewest in flight, a request for an
+    // owner to the copy that serves people, always on that process's own port (http-processes.mts).
     const relayTo = (port: number) =>
       relay(
         request,
@@ -2227,12 +2237,12 @@ export const hostApplication = <Failure, Requirements>(
               ),
         ),
       );
-    const owned = processes.searchPorts.has(unitPort) ? processes.search : processes.owners;
-    const set = unitPort === SHELL_PORT ? processes.shell : owned;
+    const searched = processes.searchPorts.has(unitPort) ? processes.search : undefined;
+    const set = unitPort === SHELL_PORT ? processes.shell : searched;
     const serveHere = Effect.acquireUseRelease(
-      Effect.sync(set.pick),
+      Effect.sync(() => set?.pick() ?? ownerCopyFor(processes.copiedPorts.has(unitPort), upstreamPath)),
       (replica) => relayTo(processPort(unitPort, replica)),
-      (replica) => Effect.sync(() => set.release(replica)),
+      (replica) => Effect.sync(() => set?.release(replica)),
     );
     const answer = yield* serveHere;
     // A unit can refuse before the authority watch saw the fence (its last reading is up to 100 ms old). A safe
@@ -2563,12 +2573,13 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
   const drain = yield* SupersedeDrains;
   yield* refusals.flush.pipe(Effect.repeat(Schedule.spaced(HOST_REFUSAL_LOG_WINDOW)), Effect.forkScoped);
   yield* HttpServer.serveEffect(hostControlApplication(ready, pointer.load, refusals));
-  // The owner and Shell processes for this container's cores (http-processes.mts); the public port balances the owners'.
+  // The owner and Shell processes for this container's cores (http-processes.mts).
   const cores = yield* readContainerCores;
   const httpProcesses = httpProcessesFor(cores);
   const plan = unitProcessPlan(units, httpProcesses);
+  const ownerPorts = ownerPortsOf(units, httpProcesses.owners);
   const processBalancers = {
-    owners: balanceProcesses(httpProcesses.owners),
+    copiedPorts: ownerPorts.copiedPorts,
     search: balanceProcesses(httpProcesses.search),
     searchPorts: new Set(units.flatMap(({ id, port }) => (SEARCH_UNIT_IDS.has(id) ? [port] : []))),
     shell: balanceProcesses(httpProcesses.shell),
@@ -2621,25 +2632,26 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
       ),
     );
 
-  // Shards split the pool budget, but a caller only chooses among replicas of the requested unit.
-  const ownerShards = plan.filter(({ role }) => role === 'owners').length;
   const ownerIds = units.flatMap(({ id }) => (id === SHELL_ID ? [] : [id]));
   const searchProcesses = plan.filter(({ role }) => role === 'search').length;
   const containerPoolCap = yield* Config.option(Config.Int('ONTOS_DATABASE_POOL_MAX_CONNECTIONS'));
-  const replicaEnvironment = (replica: number, processes: number, poolShare = processes): ChildEnvironment => ({
-    ONTOS_BACKGROUND_WORK: replica === 0 ? 'true' : 'false',
-    ONTOS_HTTP_PROCESSES: String(processes),
+  const replicaEnvironment = (role: UnitProcess['role'], replica: number): ChildEnvironment => ({
+    // Both owner processes run it: each has units the other lacks. The loops of the units in both take turns on their
+    // rows (an expiry sweep, a leased sweep), as those of two containers do during a release.
+    ONTOS_BACKGROUND_WORK: role === 'owners' || replica === 0 ? 'true' : 'false',
+    // How many processes share each port of this one; the two owner processes share none.
+    ONTOS_HTTP_PROCESSES: String(role === 'owners' ? 1 : httpProcesses[role]),
     ONTOS_OWNER_PROCESSES: String(httpProcesses.owners),
     ONTOS_PROCESS_REPLICA: String(replica),
     ONTOS_SEARCH_PROCESSES: String(Math.max(1, searchProcesses)),
     ONTOS_SHELL_PROCESSES: String(httpProcesses.shell),
     ...Option.match(containerPoolCap, {
       onNone: () => ({}),
-      onSome: (cap) => ({ ONTOS_DATABASE_POOL_MAX_CONNECTIONS: String(sharedPoolCap(cap, poolShare)) }),
+      onSome: (cap) => ({ ONTOS_DATABASE_POOL_MAX_CONNECTIONS: String(sharedPoolCap(cap, httpProcesses[role])) }),
     }),
   });
   yield* Console.log(
-    `[app-host] ${String(cores)} cores: ${String(ownerShards)} owner, ${String(searchProcesses)} storefront search and ${String(httpProcesses.shell)} Shell processes`,
+    `[app-host] ${String(cores)} cores: ${String(httpProcesses.owners)} owner, ${String(searchProcesses)} storefront search and ${String(httpProcesses.shell)} Shell processes`,
   );
   const shellEnvironment = processEnvironment([SHELL_ID], ownerSecrets, {
     ...derived,
@@ -2670,21 +2682,19 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
   // Every owner and storefront search process holds the keys of every hosted caller.
   const owners = yield* Effect.forEach(
     plan.filter(({ role }) => role !== 'shell'),
-    ({ replica, role, units: entries }) => {
-      const count = httpProcesses[role];
-      return makeCredentialHolder((channel) =>
+    ({ replica, role, units: entries }) =>
+      makeCredentialHolder((channel) =>
         startUnitProcess(
           entries.map(({ id }) => id),
           runtime,
           {
             ...ownersEnvironment.environment,
-            ...replicaEnvironment(replica, count, role === 'owners' ? ownerShards : count),
+            ...replicaEnvironment(role, replica),
           },
           memoryBytes,
           channel,
         ),
-      );
-    },
+      ),
     { concurrency: 1 },
   );
   // The owners run in the host's scope, as the Shell does, so a stop closes the public port and lets its requests in
@@ -2697,7 +2707,7 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
       startUnitProcess(
         entries.map(({ id }) => id),
         runtime,
-        { ...shellEnvironment.environment, ...replicaEnvironment(replica, httpProcesses.shell) },
+        { ...shellEnvironment.environment, ...replicaEnvironment('shell', replica) },
         memoryBytes,
       ),
     { concurrency: 1 },

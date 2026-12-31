@@ -3,8 +3,9 @@ import type { Scope } from 'effect';
 
 /**
  * Whether this process runs the deployment's background work: sweeps, relays, reconciliation and matching loops.
- * The app host serves HTTP from several processes of the same units (scripts/zerops/app-host.mts) and sets
- * `ONTOS_BACKGROUND_WORK=false` in all of them but one, so each loop runs exactly once; any other host runs it.
+ * The app host sets `ONTOS_BACKGROUND_WORK=false` in the further processes of a set that serves the same units
+ * (scripts/zerops/app-host.mts); any other process runs it. A unit that runs in both owner processes runs its loops
+ * twice there, as every unit does while two releases overlap, so a loop must claim its rows or only delete expired ones.
  */
 export const runsBackgroundWork = Config.Boolean('ONTOS_BACKGROUND_WORK').pipe(Config.withDefault(true));
 
