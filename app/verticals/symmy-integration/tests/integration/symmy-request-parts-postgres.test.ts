@@ -88,6 +88,18 @@ const productsDue = ({ due }: typeof SymmyCopyRecoveryResponseSchema.Type): Due 
 const changedFrom = (due: Due, code: string) =>
   due.filter(({ codes, kind }) => kind === 'CHANGED' && codes[0]?.startsWith(code) === true).length;
 
+const runStore = <A, E>(
+  database: Effect.Success<ReturnType<typeof openDatabase>>,
+  caller: OperationalScope,
+  use: (store: JobStore) => Effect.Effect<A, E>,
+) =>
+  database.transaction((transaction) =>
+    installOperationalScope(transaction, caller, defineDatabaseIdentityEnrollment([])).pipe(
+      Effect.flatMap((executor) => symmyJobStoreFactory(executor, caller)),
+      Effect.flatMap(use),
+    ),
+  );
+
 const makeFixture = Effect.fn('RequestPartsFixture.make')(function* makeFixture(
   items: readonly ReturnType<typeof planItem>[],
 ) {
@@ -121,13 +133,15 @@ const makeFixture = Effect.fn('RequestPartsFixture.make')(function* makeFixture(
       tenantId,
     })),
   );
-  const run = <A, E>(use: (store: JobStore) => Effect.Effect<A, E>, caller = scope) =>
-    runtime.transaction((transaction) =>
-      installOperationalScope(transaction, caller, defineDatabaseIdentityEnrollment([])).pipe(
-        Effect.flatMap((executor) => symmyJobStoreFactory(executor, caller)),
-        Effect.flatMap(use),
-      ),
-    );
+  const run = <A, E>(use: (store: JobStore) => Effect.Effect<A, E>, caller = scope) => runStore(runtime, caller, use);
+  /** The same in a session of its own: a client has one connection, so what shares it takes turns and never meets. */
+  const openRun = openDatabase(connections.runtime.connectionString).pipe(
+    Effect.map(
+      (database) =>
+        <A, E>(use: (store: JobStore) => Effect.Effect<A, E>, caller = scope) =>
+          runStore(database, caller, use),
+    ),
+  );
   /** Hands a message of Pricing to the company of the caller; how many records it left. */
   const announce = Effect.fn('RequestPartsFixture.announce')(function* announce(
     change: typeof OutboxPayloadSchema.Encoded,
@@ -183,7 +197,7 @@ const makeFixture = Effect.fn('RequestPartsFixture.make')(function* makeFixture(
         Effect.asVoid,
       ),
     );
-  return { admin, admit, announce, claimTogether, execute, other, run, scope, staffFacts, tenantId };
+  return { admin, admit, announce, claimTogether, execute, openRun, other, run, scope, staffFacts, tenantId };
 });
 
 /**
@@ -1192,15 +1206,16 @@ it.layer(NodeServices.layer)((suite) => {
 
   suite.effect('lets two runs keep writes while each forgets old ones the other is about to keep', () =>
     Effect.gen(function* verifyForgettingOrder() {
-      const { admin, run, scope, tenantId } = yield* makeFixture([planItem('product-0')]);
+      const { admin, openRun, run, scope, tenantId } = yield* makeFixture([planItem('product-0')]);
       const caller = { ...scope, legalEntityId: crypto.randomUUID() };
       const [firstHeld, secondHeld, oldest, later] = [1, 2, 11, 510].map(productOf);
       assert.isDefined(firstHeld);
       assert.isDefined(secondHeld);
       assert.isDefined(oldest);
       assert.isDefined(later);
-      const keep = (products: readonly (typeof ProductUuidSchema.Type)[], id: string) =>
-        run((store) => recordNow(store, writesOf(products, id)), caller).pipe(Effect.map(sentAs));
+      const runBeside = yield* openRun;
+      const keep = (products: readonly (typeof ProductUuidSchema.Type)[], id: string, session = run) =>
+        session((store) => recordNow(store, writesOf(products, id)), caller).pipe(Effect.map(sentAs));
       yield* keep([firstHeld, secondHeld], 'held');
       // Answered long ago: more than one call forgets. The oldest is in the first run's share, the 500th in the second's.
       yield* admin.execute(sql`insert into symmy_integration.shop_copies
@@ -1219,7 +1234,7 @@ it.layer(NodeServices.layer)((suite) => {
             and catalog_product_id in (${firstHeld}::uuid, ${secondHeld}::uuid) for update`);
           const first = yield* keep([firstHeld, later], 'first').pipe(Effect.forkIn(testScope));
           yield* blockedSessions(holder, 1);
-          const second = yield* keep([secondHeld, oldest], 'second').pipe(Effect.forkIn(testScope));
+          const second = yield* keep([secondHeld, oldest], 'second', runBeside).pipe(Effect.forkIn(testScope));
           yield* blockedSessions(holder, 2);
           return [first, second] as const;
         }),
