@@ -2235,7 +2235,6 @@ it.effect('signs only exact admission Actions and the approved v1 sync lookup fo
     const publicJwk = yield* Effect.promise(() => exportJWK(current.publicKey));
     const redeemed = yield* bindGatewayPrincipalVerifier(receiver.audience, symmyContract.deployment)
       .verifyAndRedeem(Redacted.make(`Bearer ${signed.token}`), {
-        currentTimeSeconds: Effect.succeed(1_700_000_001),
         environment: {
           ONTOS_GATEWAY_ISSUER: 'https://shell.test',
           ONTOS_GATEWAY_PUBLIC_JWKS: JSON.stringify({
