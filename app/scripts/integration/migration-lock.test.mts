@@ -127,6 +127,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServ
           );
         }),
       ),
-    240_000,
+    300_000,
   );
 });

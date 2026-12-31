@@ -238,13 +238,15 @@ const singleCommandChunks = (migration: MigrationMeta): MigrationMeta => ({
 const contentionCode = (code: string | undefined) =>
   code !== undefined && ['40P01', '55P03', '57014'].includes(code) ? code : undefined;
 
-class MigrationLockWait extends Schema.TaggedError<MigrationLockWait>()('MigrationLockWait', {
+export class MigrationLockWait extends Schema.TaggedError<MigrationLockWait>()('MigrationLockWait', {
   code: Schema.String,
   migration: Schema.String,
   owner: Schema.String,
 }) {
   override get message() {
-    return `${this.owner}/${this.migration}: migration lock budget exhausted (SQLSTATE ${this.code}); transaction rolled back, release stopped`;
+    // 57014 does not say what the statement did when it was stopped: it waited for a lock, or its own work took too long.
+    const cause = this.code === '57014' ? 'statement time limit or cancellation' : 'migration lock budget exhausted';
+    return `${this.owner}/${this.migration}: ${cause} (SQLSTATE ${this.code}); transaction rolled back, release stopped`;
   }
 }
 
@@ -313,7 +315,7 @@ const migrationTransaction = <A, E, R>(client: PgClient.PgClient, owner: string,
         return yield* Effect.fail(failure);
       }
       yield* Effect.logWarning(
-        `${owner}/${failure.migration}: lock contention (${failure.code}), rolled back; rechecking journal in ${pause}s`,
+        `${owner}/${failure.migration}: ${failure.code === '57014' ? 'statement time limit or cancellation' : 'lock contention'} (${failure.code}), rolled back; rechecking journal in ${pause}s`,
       );
       yield* Effect.sleep(Duration.seconds(pause));
     }
