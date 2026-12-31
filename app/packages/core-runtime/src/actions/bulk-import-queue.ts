@@ -31,8 +31,9 @@ export const BULK_IMPORT_WORKLOADS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * How long one Action waits for its place, its turn and the Tenant row, and prepares before the row, together. The caller must still get the
- * retryable 503: a Symmy route answers at 25 s and a host cuts a request off at 30 s with an answer nobody may retry.
+ * How long one Action waits for its place, its turn and the Tenant row, and prepares before the row, together. The
+ * caller must still get the retryable 503: a Symmy route answers at 25 s and a host cuts a request off at 30 s with an
+ * answer nobody may retry.
  *
  * Measured on STABLE (2026-12-31, 2,353 import writes): the transaction of a write took at most 4.1 s before it asked
  * for the row and 2.2 s after it got it, so one that waited 15 s ends about 21.3 s after it began. At most 15 writes
@@ -80,6 +81,10 @@ export interface TenantWriteTurn {
   >;
 }
 
+/**
+ * Everybody else's write waits for no import and has no limit here. It may prepare too: a person who runs an import's
+ * Action does the same reads, a fixed number of them, each under the connection's own statement deadline.
+ */
 const straightToTheRow: TenantWriteTurn = {
   connect: (transaction) => transaction,
   lockTenant: (_transaction, preparation, lock) =>
