@@ -20,6 +20,7 @@ import {
   SHELL_GATEWAY_ISSUER_IDENTITY,
   TenantModuleStateService,
   TrustedPrincipalContextSchema,
+  withTrustedClock,
 } from '@app/core-runtime';
 import {
   AccessDecisionGate,
@@ -855,7 +856,7 @@ const world = Effect.gen(function* relayPathWorld() {
         const domain = domainFor(postgresTemplateRevisionPort(scoped, { tenantId }));
         const prepared = yield* domain.prepare(approvedDraft({ language: 'cs' }));
         yield* domain.approve(prepared.revision.revisionId);
-      }),
+      }).pipe(withTrustedClock(transaction)),
     );
   });
   const approvePrivacy = Effect.gen(function* approve() {

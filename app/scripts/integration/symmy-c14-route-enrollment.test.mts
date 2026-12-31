@@ -1,7 +1,7 @@
 import { nativeHttpScenario } from './support/native-http-platform.mts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
-import { TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { TrustedPrincipalContextSchema, withTrustedClock } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
@@ -119,21 +119,23 @@ const enableRoute = Effect.fn('SymmyC14RouteEnrollment.enable')(function* enable
     Effect.provideService(PgClient.PgClient, input.runtime),
   );
   return yield* database.transaction((transaction) =>
-    installOperationalScope(transaction, input.administrator, defineDatabaseIdentityEnrollment([])).pipe(
-      Effect.flatMap((executor) => {
-        const attribution = { operatorRef, reason: 'INTERNAL_C14 enrolls the products routes of a fresh Tenant' };
-        return enableSymmyRoute(executor, {
-          attribution,
-          change: { kind: 'enroll' },
-          contracts: input.contracts,
-          grantExecutorWorkloads: (needed) =>
-            grantSymmyExecutorWorkloads(executor, { ...needed, attribution, scope: input.administrator }),
-          priceReadSource: Option.none(),
-          request,
-          retentionPolicy,
-        });
-      }),
-    ),
+    installOperationalScope(transaction, input.administrator, defineDatabaseIdentityEnrollment([]))
+      .pipe(
+        Effect.flatMap((executor) => {
+          const attribution = { operatorRef, reason: 'INTERNAL_C14 enrolls the products routes of a fresh Tenant' };
+          return enableSymmyRoute(executor, {
+            attribution,
+            change: { kind: 'enroll' },
+            contracts: input.contracts,
+            grantExecutorWorkloads: (needed) =>
+              grantSymmyExecutorWorkloads(executor, { ...needed, attribution, scope: input.administrator }),
+            priceReadSource: Option.none(),
+            request,
+            retentionPolicy,
+          });
+        }),
+      )
+      .pipe(withTrustedClock(transaction)),
   );
 });
 

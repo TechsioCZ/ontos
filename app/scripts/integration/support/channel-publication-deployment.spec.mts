@@ -176,6 +176,7 @@ import { publicGrossPriceRead } from '../../../verticals/tax/src/api/public-gros
 import { seedStandardVat } from '../../../verticals/tax/tests/support/public-gross-price.fixture.ts';
 import { taxRegistration } from '../../../verticals/tax/vertical.registration.ts';
 import { installOperationalScope } from '../../../packages/core-runtime/src/db/scoped-transaction.ts';
+import { withTrustedClock } from '../../../packages/core-runtime/src/operations/transaction-time.ts';
 import { RetentionClassificationResponseSchema } from '../../../packages/privacy-contracts/src/apis/retention-classification.ts';
 import {
   contentScopeOfCategory,
@@ -700,35 +701,39 @@ export const world = Effect.gen(function* admissionWorld() {
   yield* declareTaxCategory(catalogAdmin, offered, taxDefinitionId);
   const ownerRuntime = yield* makeTestDatabaseFromClient(runtime, coreRelations);
   yield* ownerRuntime.transaction((transaction) =>
-    installOperationalScope(transaction, sellerScope, SHELL_DATABASE_IDENTITY_ENROLLMENT).pipe(
-      Effect.flatMap((scoped) =>
-        Effect.gen(function* seedOffer() {
-          yield* setTaxCategory(scoped, sellerScope, offered, {
-            attributeDefinitionId: taxDefinitionId,
-            category: 'cz-standard-goods',
-          });
-          yield* seedStandardVat(scoped, sellerScope);
-          yield* seedStorefrontPrice(scoped, sellerScope, {
-            amount: '10.005',
-            currencyCode: 'CZK',
-            effectiveFrom: STARTS_AT,
-            marketId,
-            productId: offered.productId,
-            unitId: offered.unitId,
-            variantId: offered.variantId,
-          });
-        }),
-      ),
-      Effect.provide(cryptoServices),
-    ),
+    installOperationalScope(transaction, sellerScope, SHELL_DATABASE_IDENTITY_ENROLLMENT)
+      .pipe(
+        Effect.flatMap((scoped) =>
+          Effect.gen(function* seedOffer() {
+            yield* setTaxCategory(scoped, sellerScope, offered, {
+              attributeDefinitionId: taxDefinitionId,
+              category: 'cz-standard-goods',
+            });
+            yield* seedStandardVat(scoped, sellerScope);
+            yield* seedStorefrontPrice(scoped, sellerScope, {
+              amount: '10.005',
+              currencyCode: 'CZK',
+              effectiveFrom: STARTS_AT,
+              marketId,
+              productId: offered.productId,
+              unitId: offered.unitId,
+              variantId: offered.variantId,
+            });
+          }),
+        ),
+        Effect.provide(cryptoServices),
+      )
+      .pipe(withTrustedClock(transaction)),
   );
   yield* ownerRuntime.transaction((transaction) =>
-    installOperationalScope(transaction, ownerScope, SHELL_DATABASE_IDENTITY_ENROLLMENT).pipe(
-      Effect.flatMap((scoped) =>
-        seedStorefrontCurrency(scoped, ownerScope, { currencyCode: 'CZK', effectiveFrom: STARTS_AT }),
-      ),
-      Effect.provide(cryptoServices),
-    ),
+    installOperationalScope(transaction, ownerScope, SHELL_DATABASE_IDENTITY_ENROLLMENT)
+      .pipe(
+        Effect.flatMap((scoped) =>
+          seedStorefrontCurrency(scoped, ownerScope, { currencyCode: 'CZK', effectiveFrom: STARTS_AT }),
+        ),
+        Effect.provide(cryptoServices),
+      )
+      .pipe(withTrustedClock(transaction)),
   );
 
   // LABELLED TEST SETUP: a Variant the Catalog sells, produced by the Catalog's own persistence, and three pieces of it
@@ -743,16 +748,18 @@ export const world = Effect.gen(function* admissionWorld() {
   const sellableRuntime = yield* makeTestDatabaseFromClient(runtime, coreRelations);
   const producedAt = DateTime.toDateUtc(yield* DateTime.now);
   const sellable = yield* sellableRuntime.transaction((transaction) =>
-    installOperationalScope(transaction, sellableScope, SHELL_DATABASE_IDENTITY_ENROLLMENT).pipe(
-      Effect.flatMap((scoped) =>
-        // the pack of the Variant is one the merchant put together out of five identical pieces
-        produceCatalogSelection(scoped, sellableScope, integration, producedAt, undefined, false, {
-          pack: { amount: '5', definedBy: 'MERCHANT', identicalItemCount: 5 },
-        }),
-      ),
-      Effect.provide(cryptoServices),
-      withUnrecordedStaffWrites,
-    ),
+    installOperationalScope(transaction, sellableScope, SHELL_DATABASE_IDENTITY_ENROLLMENT)
+      .pipe(
+        Effect.flatMap((scoped) =>
+          // the pack of the Variant is one the merchant put together out of five identical pieces
+          produceCatalogSelection(scoped, sellableScope, integration, producedAt, undefined, false, {
+            pack: { amount: '5', definedBy: 'MERCHANT', identicalItemCount: 5 },
+          }),
+        ),
+        Effect.provide(cryptoServices),
+        withUnrecordedStaffWrites,
+      )
+      .pipe(withTrustedClock(transaction)),
   );
   const unitId = sellable.unitRef.resourceId;
   const [unit] = yield* admin<{ readonly code: string }>`select code from catalog.product_units

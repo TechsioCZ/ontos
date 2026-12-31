@@ -10,6 +10,7 @@ import { Reactivity } from 'effect/reactivity';
 
 import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
 import { installOperationalScope } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
+import { withTrustedClock } from '../../../../packages/core-runtime/src/operations/transaction-time.ts';
 import { layerTestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
 import type { TestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
 import {
@@ -118,22 +119,25 @@ export const seedDisplayPrices = Effect.fn(function* seedDisplayPrices(
   const effectiveFrom = DateTime.formatIso(DateTime.subtract(yield* DateTime.now, { minutes: 5 }));
   if (input.pricesOnly !== true) {
     yield* runtime.transaction((transaction) =>
-      installOperationalScope(transaction, scope, SHELL_DATABASE_IDENTITY_ENROLLMENT).pipe(
-        Effect.flatMap((scoped) => seedStorefrontCurrency(scoped, scope, { currencyCode, effectiveFrom })),
-      ),
+      installOperationalScope(transaction, scope, SHELL_DATABASE_IDENTITY_ENROLLMENT)
+        .pipe(Effect.flatMap((scoped) => seedStorefrontCurrency(scoped, scope, { currencyCode, effectiveFrom })))
+        .pipe(withTrustedClock(transaction)),
     );
   }
   const companyScope = { ...scope, legalEntityId };
   const witnesses = yield* runtime.transaction((transaction) =>
-    installOperationalScope(transaction, companyScope, SHELL_DATABASE_IDENTITY_ENROLLMENT).pipe(
-      Effect.flatMap((scoped) =>
-        Effect.forEach(
-          input.variants,
-          (variant) => seedStorefrontPrice(scoped, companyScope, { ...variant, currencyCode, effectiveFrom, marketId }),
-          { concurrency: 1 },
+    installOperationalScope(transaction, companyScope, SHELL_DATABASE_IDENTITY_ENROLLMENT)
+      .pipe(
+        Effect.flatMap((scoped) =>
+          Effect.forEach(
+            input.variants,
+            (variant) =>
+              seedStorefrontPrice(scoped, companyScope, { ...variant, currencyCode, effectiveFrom, marketId }),
+            { concurrency: 1 },
+          ),
         ),
-      ),
-    ),
+      )
+      .pipe(withTrustedClock(transaction)),
   );
   const revisePrice = (revise: (typeof witnesses)[number]['revise'], amount: string) =>
     runtime.transaction((transaction) =>
@@ -147,7 +151,7 @@ export const seedDisplayPrices = Effect.fn(function* seedDisplayPrices(
           return yield* Effect.die('Missing database clock');
         }
         return yield* revise(scoped, amount, clock.instant);
-      }),
+      }).pipe(withTrustedClock(transaction)),
     );
   return witnesses.map(({ priceId, revise, sourceAssertionId }) => ({
     priceId,

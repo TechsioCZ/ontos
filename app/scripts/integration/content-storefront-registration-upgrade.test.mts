@@ -19,6 +19,7 @@ import { findPostgresFailure } from '../../packages/core-runtime/src/database/po
 import { loadDatabaseConnectionPair } from '../../packages/core-runtime/src/db/config.ts';
 import { coreRelations } from '../../packages/core-runtime/src/db/schema.ts';
 import { installOperationalScope } from '../../packages/core-runtime/src/db/scoped-transaction.ts';
+import { withTrustedClock } from '../../packages/core-runtime/src/operations/transaction-time.ts';
 import type { ScopedTransactionExecutor } from '../../packages/core-runtime/src/db/scoped-transaction.ts';
 import {
   makeTestDatabaseFromClient,
@@ -270,7 +271,7 @@ const runtimeOf = Effect.fnUntraced(function* runtimeOf(client: PgClient.PgClien
         });
         const scope = { ...principal, correlationId: 'content-registration-upgrade' };
         return yield* program(yield* installOperationalScope(raw, scope, APP_DATABASE_IDENTITY_ENROLLMENT), scope);
-      }),
+      }).pipe(withTrustedClock(raw)),
     );
   /** Read every change, including the publication IDs a successor still receives before making a choice. */
   const told = (tenantId: string, target: ContentScope, storefrontApplicationId?: string) =>

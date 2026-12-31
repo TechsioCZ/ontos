@@ -15,6 +15,7 @@ import { customerConfigurationId } from '../../../apps/shell-super-app/tests/sup
 import { duringDiscoveryOutage } from './commerce-search-discovery-outage.mts';
 import { discoveryFailureOwners, discoveryFailureSummary } from './commerce-search-discovery-failure.mts';
 import { installOperationalScope } from '../../../packages/core-runtime/src/db/scoped-transaction.ts';
+import { withTrustedClock } from '../../../packages/core-runtime/src/operations/transaction-time.ts';
 import { guestVisibilityFixture } from '../../../verticals/assortment/tests/support/guest-visibility-fixture.ts';
 import {
   RequestSearchProjectionWorkPayloadSchema,
@@ -493,7 +494,7 @@ export const observeCatalog = (
         'objects',
       );
       return row?.observation ?? null;
-    }),
+    }).pipe(withTrustedClock(transaction)),
   );
 
 export interface Slice {

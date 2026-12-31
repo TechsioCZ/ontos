@@ -14,6 +14,7 @@ import {
   defineDatabaseIdentityEnrollment,
   loadDatabaseConnectionPair,
   makeActiveApplicationCompositionService,
+  withTrustedClock,
 } from '@app/core-runtime';
 import type { ActionServicePreparationContext, OperationalScope } from '@app/core-runtime';
 import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
@@ -201,15 +202,17 @@ const newReleaseWritesScenario = Effect.gen(function* newReleaseWrites() {
     });
     const tax = yield* Ref.get(taxAnswer);
     return yield* runtimeDb.transaction((tx) =>
-      installOperationalScope(tx, scope, defineDatabaseIdentityEnrollment([])).pipe(
-        Effect.flatMap((scoped) =>
-          persistenceService(scoped, {
-            prepared: { actionInvocationId: correlationId, payload, tax },
-            scope,
-          }),
-        ),
-        Effect.flatMap((services) => services.apply(payload.command, payload.expectedRevision, correlationId)),
-      ),
+      installOperationalScope(tx, scope, defineDatabaseIdentityEnrollment([]))
+        .pipe(
+          Effect.flatMap((scoped) =>
+            persistenceService(scoped, {
+              prepared: { actionInvocationId: correlationId, payload, tax },
+              scope,
+            }),
+          ),
+          Effect.flatMap((services) => services.apply(payload.command, payload.expectedRevision, correlationId)),
+        )
+        .pipe(withTrustedClock(tx)),
     );
   });
 
@@ -373,9 +376,9 @@ const newReleaseWritesScenario = Effect.gen(function* newReleaseWrites() {
       transaction: (readSnapshot) =>
         financeDb
           .transaction((tx) =>
-            installOperationalScope(tx, financeScope, defineDatabaseIdentityEnrollment([])).pipe(
-              Effect.flatMap(readSnapshot),
-            ),
+            installOperationalScope(tx, financeScope, defineDatabaseIdentityEnrollment([]))
+              .pipe(Effect.flatMap(readSnapshot))
+              .pipe(withTrustedClock(tx)),
           )
           .pipe(Effect.orDie),
     };
@@ -386,10 +389,12 @@ const newReleaseWritesScenario = Effect.gen(function* newReleaseWrites() {
       }),
     );
     return yield* financeDb.transaction((tx) =>
-      installOperationalScope(tx, financeScope, defineDatabaseIdentityEnrollment([])).pipe(
-        Effect.flatMap((scoped) => factory(scoped, financeScope, context.compositionRevision)),
-        Effect.flatMap((services) => services.save(services.prepared.transition.state, services.prepared.current)),
-      ),
+      installOperationalScope(tx, financeScope, defineDatabaseIdentityEnrollment([]))
+        .pipe(
+          Effect.flatMap((scoped) => factory(scoped, financeScope, context.compositionRevision)),
+          Effect.flatMap((services) => services.save(services.prepared.transition.state, services.prepared.current)),
+        )
+        .pipe(withTrustedClock(tx)),
     );
   });
   const revisionRef = (code: string) =>

@@ -39,6 +39,7 @@ import { stableUuid } from '../../packages/core-runtime/src/access/catalog/stabl
 import type { CoreTransaction } from '../../packages/core-runtime/src/db/types.ts';
 import { coreRelations } from '../../packages/core-runtime/src/db/schema.ts';
 import { installOperationalScope } from '../../packages/core-runtime/src/db/scoped-transaction.ts';
+import { withTrustedClock } from '../../packages/core-runtime/src/operations/transaction-time.ts';
 import { stageScopeOf } from '../../packages/core-runtime/src/install/stage-context-bootstrap.ts';
 import { DefineSourceProvisioningPolicyPayloadSchema } from '../../verticals/inventory/shared/actions/define-source-provisioning-policy.ts';
 import { ExternalStockCorrelationLifecycle } from '../../verticals/inventory/src/services/external-stock-correlation-lifecycle.service.ts';
@@ -821,7 +822,7 @@ const establishDemoOwnerPolicies = (
     // Route writes belong to the administrative enrollment login, never the owner runtime writer.
     yield* transaction.execute(sql`reset role`);
     return { inventory, inventorySource, prices };
-  });
+  }).pipe(withTrustedClock(transaction));
 
 const prepareDemoSourceRoute = (
   transaction: CoreTransaction,

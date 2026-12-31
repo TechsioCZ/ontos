@@ -14,6 +14,7 @@ import { Reactivity } from 'effect/reactivity';
 
 import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
 import { installOperationalScope } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
+import { withTrustedClock } from '../../../../packages/core-runtime/src/operations/transaction-time.ts';
 import { layerTestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
 import type { TestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
 import type { AccessAdminCase } from './access-admin-real-gate-fixture.ts';
@@ -141,7 +142,7 @@ export const seedSecondMarket = Effect.fn(function* seedSecondMarket(
           },
         ]),
       );
-    }),
+    }).pipe(withTrustedClock(transaction)),
   );
   if (Option.isNone(created)) {
     return yield* new ComposedFixtureFailure({ reason: 'Market Catalog create_market did not create the Market' });
@@ -169,7 +170,7 @@ export const seedSecondMarket = Effect.fn(function* seedSecondMarket(
           },
         ]),
       );
-    }),
+    }).pipe(withTrustedClock(transaction)),
   );
   if (Option.isNone(associated)) {
     return yield* new ComposedFixtureFailure({

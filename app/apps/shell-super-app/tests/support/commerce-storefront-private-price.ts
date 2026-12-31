@@ -2,6 +2,7 @@ import { SHELL_DATABASE_IDENTITY_ENROLLMENT } from '../../api/database-identity-
 import { randomUUID } from 'node:crypto';
 import type { OperationalScope } from '@app/core-runtime';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
+import { withTrustedClock } from '@app/core-runtime';
 import {
   assignStorefrontPriceGroup,
   storefrontAssignmentContract,
@@ -40,7 +41,7 @@ export const assignDiscoveryPrivatePrice = Effect.fn(function* assignDiscoveryPr
     Effect.gen(function* createGroup() {
       const scoped = yield* installOperationalScope(transaction, scope, SHELL_DATABASE_IDENTITY_ENROLLMENT);
       return yield* seedStorefrontPriceGroup(scoped, scope, storefrontAssignmentContract, at, reason);
-    }),
+    }).pipe(withTrustedClock(transaction)),
   );
   if (decision.kind !== 'USABLE') {
     return yield* Effect.fail(new Error('Private group is not compatible'));
@@ -60,6 +61,6 @@ export const assignDiscoveryPrivatePrice = Effect.fn(function* assignDiscoveryPr
         priceGroupId: priceGroupRef.resourceId,
       });
       return [priceId, priceGroupRef.resourceId, assignmentId];
-    }),
+    }).pipe(withTrustedClock(transaction)),
   );
 });

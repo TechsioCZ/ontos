@@ -25,6 +25,7 @@ import { withUnrecordedStaffWrites } from '../../../../verticals/catalog/tests/s
 import { allowUnrecordedAxisValue } from '../../../../verticals/catalog/tests/support/unrecorded-axis-value.fixture.ts';
 import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
 import { installOperationalScope } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
+import { withTrustedClock } from '../../../../packages/core-runtime/src/operations/transaction-time.ts';
 import { layerTestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
 import type { TestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { SHELL_DATABASE_IDENTITY_ENROLLMENT } from '../../api/database-identity-enrollment.ts';
@@ -113,7 +114,9 @@ export const seedCatalogProducts = Effect.fn(function* seedCatalogProducts(
         unitlessId = unitless ? next.selected.productRef.resourceId : unitlessId;
       }
       return { made, unitlessProductId: unitlessId };
-    }).pipe(withUnrecordedStaffWrites),
+    })
+      .pipe(withUnrecordedStaffWrites)
+      .pipe(withTrustedClock(transaction)),
   );
   const assigned = yield* accessCase.admin
     .unsafe<{ readonly category_id: string; readonly product_id: string }>(
@@ -143,28 +146,30 @@ export const nameCatalogProducts = Effect.fn(function* nameCatalogProducts(
     input.locales.map((locale) => ({ locale, name: `Fixture product ${index + 1} ${locale}`, productId })),
   );
   return yield* runtime.transaction((transaction) =>
-    installOperationalScope(transaction, scope, SHELL_DATABASE_IDENTITY_ENROLLMENT).pipe(
-      Effect.flatMap((scoped) =>
-        Effect.forEach(
-          names,
-          ({ locale, name, productId }) =>
-            nameProductInLocale(scoped, scope, {
-              actionInvocationId: globalThis.crypto.randomUUID(),
-              locale,
-              name,
-              principalId,
-              productId,
-            }),
-          { concurrency: 1 },
+    installOperationalScope(transaction, scope, SHELL_DATABASE_IDENTITY_ENROLLMENT)
+      .pipe(
+        Effect.flatMap((scoped) =>
+          Effect.forEach(
+            names,
+            ({ locale, name, productId }) =>
+              nameProductInLocale(scoped, scope, {
+                actionInvocationId: globalThis.crypto.randomUUID(),
+                locale,
+                name,
+                principalId,
+                productId,
+              }),
+            { concurrency: 1 },
+          ),
         ),
-      ),
-      Effect.flatMap((outcomes) =>
-        outcomes.every(({ kind }) => kind === 'CHANGED')
-          ? Effect.void
-          : Effect.die('Catalog did not record a localized name'),
-      ),
-      withUnrecordedStaffWrites,
-    ),
+        Effect.flatMap((outcomes) =>
+          outcomes.every(({ kind }) => kind === 'CHANGED')
+            ? Effect.void
+            : Effect.die('Catalog did not record a localized name'),
+        ),
+        withUnrecordedStaffWrites,
+      )
+      .pipe(withTrustedClock(transaction)),
   );
 });
 
@@ -177,9 +182,13 @@ export const allowUnrecordedVariantValue = Effect.fn(function* allowUnrecordedVa
   const principalId = globalThis.crypto.randomUUID();
   const scope = catalogJobScope(input.tenantId, principalId);
   return yield* runtime.transaction((transaction) =>
-    installOperationalScope(transaction, scope, SHELL_DATABASE_IDENTITY_ENROLLMENT).pipe(
-      Effect.flatMap((scoped) => allowUnrecordedAxisValue(scoped, scope, { principalId, productId: input.productId })),
-    ),
+    installOperationalScope(transaction, scope, SHELL_DATABASE_IDENTITY_ENROLLMENT)
+      .pipe(
+        Effect.flatMap((scoped) =>
+          allowUnrecordedAxisValue(scoped, scope, { principalId, productId: input.productId }),
+        ),
+      )
+      .pipe(withTrustedClock(transaction)),
   );
 });
 

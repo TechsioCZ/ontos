@@ -28,6 +28,7 @@ import {
   revokeRetailPortalProfileBindingForScope,
 } from '../../../../verticals/commerce-customer-context/tests/support/cart-world-owner-services.ts';
 import type { AccessAdminCase } from './access-admin-real-gate-fixture.ts';
+import { withTrustedClock } from '@app/core-runtime/testing/reads';
 import { grantTestTenantRoleAccess } from '@app/core-runtime/testing/tenant-access';
 import { loadSpiceDbConfig } from '@app/core-runtime/access/spicedb-config';
 
@@ -62,7 +63,10 @@ const ownerTransaction = Effect.fn(function* ownerTransaction<Value, Failure, Re
     Effect.map((built) => Context.get(built, RealRolesCoreDatabase)),
   );
   return yield* database.transaction((transaction) =>
-    installOperationalScope(transaction, scope, SHELL_DATABASE_IDENTITY_ENROLLMENT).pipe(Effect.flatMap(run)),
+    installOperationalScope(transaction, scope, SHELL_DATABASE_IDENTITY_ENROLLMENT).pipe(
+      Effect.flatMap(run),
+      withTrustedClock(transaction),
+    ),
   );
 });
 

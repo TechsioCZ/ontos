@@ -44,6 +44,7 @@ import {
   makeDatabaseIdentityEnrollmentLive,
   trustVerifiedGatewayPrincipalContext,
   validateActiveApplicationCompositionSnapshot,
+  withTrustedClock,
 } from '@app/core-runtime';
 import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
@@ -870,15 +871,17 @@ const vatDeploySequence = Effect.fn('VatDeploy.sequence')(function* vatDeploySeq
     const scope = yield* scopeIn(merchandiseModule, `vat-deploy-${clientRequestId}`);
     const prepared = yield* asModule(prepareCommandTax(payload.command, scope));
     const result = yield* runtimeDb.transaction((tx) =>
-      installOperationalScope(tx, scope, defineDatabaseIdentityEnrollment([])).pipe(
-        Effect.flatMap((scoped) =>
-          persistenceService(scoped, {
-            prepared: { actionInvocationId: scope.correlationId, payload, tax: prepared },
-            scope,
-          }),
-        ),
-        Effect.flatMap((services) => services.apply(payload.command, expectedRevision, scope.correlationId)),
-      ),
+      installOperationalScope(tx, scope, defineDatabaseIdentityEnrollment([]))
+        .pipe(
+          Effect.flatMap((scoped) =>
+            persistenceService(scoped, {
+              prepared: { actionInvocationId: scope.correlationId, payload, tax: prepared },
+              scope,
+            }),
+          ),
+          Effect.flatMap((services) => services.apply(payload.command, expectedRevision, scope.correlationId)),
+        )
+        .pipe(withTrustedClock(tx)),
     );
     const order = Predicate.hasProperty(result, 'storefrontOrder') ? result.storefrontOrder : undefined;
     return {

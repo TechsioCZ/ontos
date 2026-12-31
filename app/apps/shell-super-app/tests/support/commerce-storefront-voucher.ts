@@ -11,6 +11,7 @@ import { Reactivity } from 'effect/reactivity';
 
 import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
 import { installOperationalScope } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
+import { withTrustedClock } from '../../../../packages/core-runtime/src/operations/transaction-time.ts';
 import { layerTestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
 import type { TestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { seedCartVoucherOwner } from '../../../../verticals/promotion/tests/support/cart-voucher.fixture.ts';
@@ -52,8 +53,8 @@ export const seedCartVoucher = Effect.fn('StorefrontVoucher.seed')(function* see
     tenantId: input.tenantId,
   } satisfies OperationalScope;
   return yield* runtime.transaction((transaction) =>
-    installOperationalScope(transaction, scope, SHELL_DATABASE_IDENTITY_ENROLLMENT).pipe(
-      Effect.flatMap((scoped) => withFixtureStaffWriters(seedCartVoucherOwner(scoped, scope, input))),
-    ),
+    installOperationalScope(transaction, scope, SHELL_DATABASE_IDENTITY_ENROLLMENT)
+      .pipe(Effect.flatMap((scoped) => withFixtureStaffWriters(seedCartVoucherOwner(scoped, scope, input))))
+      .pipe(withTrustedClock(transaction)),
   );
 });

@@ -14,6 +14,7 @@ import { Reactivity } from 'effect/reactivity';
 
 import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
 import { installOperationalScope } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
+import { withTrustedClock } from '../../../../packages/core-runtime/src/operations/transaction-time.ts';
 import { layerTestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
 import type { TestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { reviseStorefrontPrice } from '../../../../verticals/pricing/tests/support/storefront-price.fixture.ts';
@@ -106,16 +107,18 @@ export const revisePriceNow = Effect.fn(function* revisePriceNow(
   const effectiveFrom = DateTime.formatIso(DateTime.subtract(yield* DateTime.now, { seconds: 1 }));
   const runtime = yield* revisionDatabase(accessCase.databases.runtime.connectionString);
   return yield* runtime.transaction((transaction) =>
-    installOperationalScope(transaction, scope, SHELL_DATABASE_IDENTITY_ENROLLMENT).pipe(
-      Effect.flatMap((scoped) =>
-        reviseStorefrontPrice(scoped, scope, {
-          amount,
-          effectiveFrom,
-          identityKey,
-          priceId: row.price_id,
-          supersededSourceAssertionId: previous.source_assertion_id,
-        }),
-      ),
-    ),
+    installOperationalScope(transaction, scope, SHELL_DATABASE_IDENTITY_ENROLLMENT)
+      .pipe(
+        Effect.flatMap((scoped) =>
+          reviseStorefrontPrice(scoped, scope, {
+            amount,
+            effectiveFrom,
+            identityKey,
+            priceId: row.price_id,
+            supersededSourceAssertionId: previous.source_assertion_id,
+          }),
+        ),
+      )
+      .pipe(withTrustedClock(transaction)),
   );
 }, Effect.orDie);

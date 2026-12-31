@@ -3,6 +3,7 @@ import { OntosStaffSearchRegistrationSchema } from '@app/core-runtime/modules/ma
 import { ontosSearchCorpusDeployment } from '@app/core-runtime/search/foundation/staff-corpus';
 import { makeInMemoryCoreSearchStaffCorpus } from '@app/core-runtime/search/structured/in-memory';
 import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
+import { withTrustedClock } from '@app/core-runtime/testing/reads';
 import { AccessChangesStoreLive } from '@app/core-runtime/access/changes/persistence/drizzle-store';
 import { CapabilityKeySchema, LegalEntityIdSchema, PrincipalIdSchema } from '@app/core-runtime/access/ids';
 import { AccessReleasePublicationStoreLive } from '@app/core-runtime/access/changes/persistence/publication-store';
@@ -570,7 +571,7 @@ const partySearch = Effect.fn('P14.partySearch')(function* partySearchEffect(
           release: ontosSearchRelease,
           releasedFieldPaths: makeReleasedSearchPaths({ executor: scoped }),
         }).prepare({ now: access.now, scope }, { query: title });
-      }),
+      }).pipe(withTrustedClock(transaction)),
     );
     if (admission.kind === 'answered') {
       return { answer: admission.response, suggestions: [] };
@@ -1084,7 +1085,7 @@ const writeAsMachine = Effect.fn('ProvenanceProof.write')(function* writeEffect(
           role: PORTAL_ROLE,
           source: SOURCE,
         });
-      }),
+      }).pipe(withTrustedClock(transaction)),
     )
     .pipe(Effect.orDie);
 }, Effect.scoped);

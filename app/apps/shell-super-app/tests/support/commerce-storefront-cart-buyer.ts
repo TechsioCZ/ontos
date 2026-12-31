@@ -21,6 +21,7 @@ import { PgClient } from '@effect/sql-pg';
 import { Reactivity } from 'effect/reactivity';
 
 import { installOperationalScope } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
+import { withTrustedClock } from '../../../../packages/core-runtime/src/operations/transaction-time.ts';
 import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
 import { layerTestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
 import type { TestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
@@ -145,23 +146,25 @@ export const declareBuyerVatStatus = Effect.fn(function* declareBuyerVatStatus(
     tenantId: input.tenantId,
   } satisfies OperationalScope;
   return yield* database.transaction((transaction) =>
-    installOperationalScope(transaction, scope, SHELL_DATABASE_IDENTITY_ENROLLMENT).pipe(
-      Effect.flatMap((scoped) =>
-        buyerVatStatusDeclarationsForScope(scoped, scope).declare({
-          _tag: 'declare',
-          actionInvocationId: randomUUID(),
-          actorPrincipalId: principalId,
-          counterpartyRef: input.counterpartyRef,
-          evidenceNoteRef: 'cart-acceptance:buyer-vat-status',
-          expectedCurrentRevision: 0,
-          legalEntityId: input.legalEntityId,
-          operationTime: DateTime.toDateUtc(DateTime.makeUnsafe('2026-02-01T00:00:00.000Z')),
-          status: input.status,
-          tenantId: input.tenantId,
-          validFrom: DateTime.makeUnsafe('2026-01-01T00:00:00.000Z'),
-        }),
-      ),
-    ),
+    installOperationalScope(transaction, scope, SHELL_DATABASE_IDENTITY_ENROLLMENT)
+      .pipe(
+        Effect.flatMap((scoped) =>
+          buyerVatStatusDeclarationsForScope(scoped, scope).declare({
+            _tag: 'declare',
+            actionInvocationId: randomUUID(),
+            actorPrincipalId: principalId,
+            counterpartyRef: input.counterpartyRef,
+            evidenceNoteRef: 'cart-acceptance:buyer-vat-status',
+            expectedCurrentRevision: 0,
+            legalEntityId: input.legalEntityId,
+            operationTime: DateTime.toDateUtc(DateTime.makeUnsafe('2026-02-01T00:00:00.000Z')),
+            status: input.status,
+            tenantId: input.tenantId,
+            validFrom: DateTime.makeUnsafe('2026-01-01T00:00:00.000Z'),
+          }),
+        ),
+      )
+      .pipe(withTrustedClock(transaction)),
   );
 });
 

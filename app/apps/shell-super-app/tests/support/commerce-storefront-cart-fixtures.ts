@@ -36,6 +36,7 @@ import {
 } from '../../../../verticals/catalog/tests/support/tax-category.fixture.ts';
 import { ApplicableTaxRuleSetRequestContractSchema } from '../../../../packages/tax-contracts/src/domain/tax-governed-read-contracts.ts';
 import { installOperationalScope } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
+import { withTrustedClock } from '../../../../packages/core-runtime/src/operations/transaction-time.ts';
 import { coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
 import { layerTestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
 import type { TestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
@@ -97,7 +98,9 @@ const inScope = <Value, Failure, Requirements>(
   operation: (transaction: ScopedTransactionExecutor) => Effect.Effect<Value, Failure, Requirements>,
 ) =>
   database.transaction((transaction) =>
-    installOperationalScope(transaction, scope, SHELL_DATABASE_IDENTITY_ENROLLMENT).pipe(Effect.flatMap(operation)),
+    installOperationalScope(transaction, scope, SHELL_DATABASE_IDENTITY_ENROLLMENT)
+      .pipe(Effect.flatMap(operation))
+      .pipe(withTrustedClock(transaction)),
   );
 
 /**
