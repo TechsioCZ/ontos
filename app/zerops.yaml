@@ -36,9 +36,9 @@ zerops:
   - setup: storefront
     deploy:
       temporaryShutdown: false
-      # A new container takes traffic once its landing answered the boot warm-up
-      # (akros-storefront/src/app/api/ontos/ready/route.ts), so no shopper meets the cold first render; /robots.txt
-      # answered before the warm-up and let the first visits of a new container pay 1-2 s.
+      # A new container takes traffic once its landing answered the boot warm-up, and its header search did or a
+      # minute passed (akros-storefront/src/app/api/ontos/ready/route.ts), so no shopper meets the cold first render;
+      # /robots.txt answered before the warm-up and let the first visits of a new container pay 1-2 s.
       readinessCheck:
         httpGet:
           port: 3070

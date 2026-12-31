@@ -23,6 +23,8 @@ const Featured = async () => {
     <>
       <RefusedSession refused={page.sessionRefused} />
       <FeaturedProductGrid products={page.products.map(toProductSummary)} />
+      {/* The page streams with status 200 also when this read fails: the warm-up (instrumentation.ts) looks for this. */}
+      <span data-catalog-answered="" hidden />
     </>
   );
 };

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "@rstest/core";
 import { inCatalogTurn, searchMemoryFilled, START_LIMIT_MS } from "@/ontos/catalog-turn";
 
 afterEach(() => {
-  Reflect.deleteProperty(globalThis, "ontosLandingAnswered");
+  Reflect.deleteProperty(globalThis, "ontosSearchAnswered");
 });
 
 describe("catalogue pages of one process", () => {

@@ -1,14 +1,12 @@
-import { landingAnswered } from "@/ontos/readiness";
+import { readyForShoppers } from "@/ontos/readiness";
 
-// Zerops' readiness probe (zerops.yaml deploy.readinessCheck, every 10 s): a new container takes traffic once its
-// landing has answered the boot warm-up (src/instrumentation.ts). An owner that never answers must not hold a deploy
-// (failureTimeout 3 min), so a container up for a minute is ready either way.
-const READY_WITHOUT_LANDING_S = 60;
-
+// Zerops' readiness probe (zerops.yaml deploy.readinessCheck, every 10 s for at most 3 min). A container whose landing
+// never rendered must not replace one that serves, so the deploy then fails and the old container stays. The search
+// memory is waited for only up to a minute (readiness.ts).
 export const dynamic = "force-dynamic";
 
 export const GET = () => {
-  const ready = landingAnswered() || process.uptime() > READY_WITHOUT_LANDING_S;
+  const ready = readyForShoppers(process.uptime());
   return new Response(ready ? "ready" : "warming", {
     headers: { "cache-control": "no-store", "content-type": "text/plain; charset=utf-8" },
     status: ready ? 200 : 503,

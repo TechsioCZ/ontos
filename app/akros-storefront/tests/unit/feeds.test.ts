@@ -381,7 +381,7 @@ beforeEach(async () => {
   beforeRead = constVoid;
   pageLimit = () => 2;
   // The warm-up has filled the search memory.
-  globalThis.ontosLandingAnswered = true;
+  globalThis.ontosSearchAnswered = true;
   locked = "public";
   extraGroups = 0;
   reading = 0;
@@ -423,7 +423,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  Reflect.deleteProperty(globalThis, "ontosLandingAnswered");
+  Reflect.deleteProperty(globalThis, "ontosSearchAnswered");
   try {
     await network.idle();
   } finally {
@@ -770,7 +770,7 @@ describe("feed route", () => {
   });
 
   it("waits for the search memory after a start and walks once for everyone who asked", async () => {
-    Reflect.deleteProperty(globalThis, "ontosLandingAnswered");
+    Reflect.deleteProperty(globalThis, "ontosSearchAnswered");
     const { refreshAkrosFeeds } = await import("@/feeds/public-feeds");
     const early = ["google.xml", "heureka.xml", "zbozi.xml"].map(
       async (feed) => await readOffers("cs", feed),
@@ -778,7 +778,7 @@ describe("feed route", () => {
     await refreshAkrosFeeds();
     await delay(700);
     expect(catalogReads.filter((read) => read.fields === "full")).toEqual([]);
-    globalThis.ontosLandingAnswered = true;
+    globalThis.ontosSearchAnswered = true;
     for (const offers of await Promise.all(early)) {
       expect(offers).toHaveLength(3);
     }

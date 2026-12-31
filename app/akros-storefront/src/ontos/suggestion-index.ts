@@ -32,6 +32,7 @@ import {
   startLiveChanges,
 } from "./live-changes";
 import { createMarketReadOperation, selectMarketEntry } from "./market";
+import { DEFAULT_MARKET_LOCALE } from "./market-locale";
 import { storefrontRuntime } from "./runtime";
 import { joined, MAX_STALE_MS } from "./shared-read";
 
@@ -614,11 +615,11 @@ const catalogueOf = async (slot: Slot): Promise<Catalogue> => {
   }
 };
 
-const fillChannel = async (channel: Channel) =>
+const fillChannel = async (channel: Channel, language: string) =>
   await inChannel(channel, async () => {
     const reads = createMarketReadOperation();
     try {
-      const selected = selectMarketEntry("cs", await reads.directory());
+      const selected = selectMarketEntry(language, await reads.directory());
       if (selected.kind === "live") {
         const { locale, marketId } = selected.market;
         const slot = slotOf({ channel, locale, marketId });
@@ -634,14 +635,14 @@ const fillChannel = async (channel: Channel) =>
   });
 
 /**
- * Reads the Czech index of every configured channel, so the first shopper of a new container finds it filled. A channel
+ * Reads one language's index of every configured channel, so the first shopper of a new container finds it filled. A channel
  * that cannot be read never holds back the other one: its own timer, the next warm-up or a shopper reads it again.
  */
-export const fillSuggestionIndexes = async (): Promise<void> => {
+export const fillSuggestionIndexes = async (language = DEFAULT_MARKET_LOCALE): Promise<void> => {
   // One after the other: the second one mostly finds its list read by the first.
-  await fillChannel("B2C");
+  await fillChannel("B2C", language);
   if ((process.env.AKROS_B2B_HOSTS?.trim() ?? "") !== "") {
-    await fillChannel("B2B");
+    await fillChannel("B2B", language);
   }
 };
 

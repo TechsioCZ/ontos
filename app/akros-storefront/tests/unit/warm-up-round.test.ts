@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { expect, it, rstest } from "@rstest/core";
+import { afterEach, expect, it, rstest } from "@rstest/core";
 import { register } from "@/instrumentation";
 import { createSharedReader } from "@/ontos/shared-read";
 import { activeMarketCatalog, catalogMarket } from "../support/active-market-catalog";
@@ -9,7 +9,12 @@ import { suggestionRow } from "../support/suggestion-fixture";
 
 const CATEGORIES = Array.from({ length: 12 }, (_, index) => `/cs/kategorie/skupina-${index}`);
 const links = CATEGORIES.map((path) => `<a href="${path}">x</a>`).join("");
-const LANDING = `<html>${links}</html>`;
+const LANDING = `<html>${links}<span data-catalog-answered="" hidden=""></span></html>`;
+
+afterEach(() => {
+  Reflect.deleteProperty(globalThis, "ontosLandingAnswered");
+  Reflect.deleteProperty(globalThis, "ontosSearchAnswered");
+});
 
 it("reads the stale answers of a round one at a time and opens a page only when the last one's reads ended", async () => {
   const owners = ownerDouble((owner) =>
@@ -140,7 +145,9 @@ it("warms the products but none of the texts in ŠroubShop, and says that its se
     await rstest.waitFor(() => expect(visited).toHaveLength(2 + 1 + CATEGORIES.length), {
       timeout: 20_000,
     });
-    expect(visited).toEqual(["/cs", "/cs", "/cs/novinky-a-akce", ...CATEGORIES]);
+    // The category opened before the shop took traffic is not opened again by the round.
+    const [first, ...others] = CATEGORIES;
+    expect(visited).toEqual(["/cs", first, "/cs", "/cs/novinky-a-akce", ...others]);
     expect(logged.mock.calls.flat().join(" ")).toContain(
       "AKROS warm-up could not search: status 503",
     );

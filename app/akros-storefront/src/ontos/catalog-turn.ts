@@ -1,6 +1,6 @@
 import "server-only";
 import { setTimeout as delay } from "node:timers/promises";
-import { landingAnswered } from "./readiness";
+import { searchAnswered } from "./readiness";
 
 // Reading the whole catalogue loads the owner process that also answers shoppers, so one process never reads two of its
 // pages at once. Turns are taken page by page: a walk of the feeds is ten pages long, and an edited product must not wait
@@ -50,7 +50,7 @@ const LOOK_EVERY_MS = 500;
 export const searchMemoryFilled = async (
   age: () => number = () => performance.now(),
 ): Promise<void> => {
-  if (landingAnswered() || age() >= START_LIMIT_MS) {
+  if (searchAnswered() || age() >= START_LIMIT_MS) {
     return;
   }
   await delay(LOOK_EVERY_MS, undefined, { ref: false });
