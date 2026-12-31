@@ -791,6 +791,12 @@ export const SourceUpsertResultSchema = Schema.Struct({
       'UNLINKED_BY_STAFF',
     ]),
   ),
+  /**
+   * The Catalog variants whose stated `stockOnHand` the shop took now or held already, also when a later shop order kept
+   * it from moving the stock. A stated figure of a variant not listed is not known to be held, and without the field none
+   * is: an answer saved before it existed proves nothing.
+   */
+  stockTaken: CatalogVariantIdReferenceSchema.pipe(Schema.NonEmptyArray, Schema.optionalKey),
 });
 export type SourceUpsertResult = typeof SourceUpsertResultSchema.Type;
 /** What a group did to one of its products, named by its source record. */

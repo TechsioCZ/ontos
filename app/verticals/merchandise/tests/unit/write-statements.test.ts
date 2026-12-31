@@ -546,7 +546,7 @@ it.live('a grouped product keeps every variant it was sent with: an unpriced one
       planned: true,
     });
     expect(Result.getOrThrow(outcome)).toMatchObject({
-      sourceUpserts: [{ outcome: 'CREATED' }, { outcome: 'CREATED' }],
+      sourceUpserts: [{ outcome: 'CREATED' }, { outcome: 'CREATED', stockTaken: ['multi-a', 'multi-b'] }],
     });
     expect(movementParams).toEqual(
       expect.arrayContaining(['import-1:0', 'symmy-multi-a', 'import-1:1', 'symmy-multi-b']),

@@ -456,7 +456,11 @@ it.effect('continues a confirmed ERP item in place without replenishing an inter
       changedTime,
     );
     const changed = yield* apply(ordered.state, confirmedReplacement, 'new-erp-identity', newerTime);
-    expect(changed.sourceUpsert).toEqual({ outcome: 'UPDATED', productId: before.id });
+    expect(changed.sourceUpsert).toEqual({
+      outcome: 'UPDATED',
+      productId: before.id,
+      stockTaken: ['replacement-variant'],
+    });
     expect(changed.state.orders).toBe(ordered.state.orders);
     expect(changed.state.movements.map(({ delta }) => delta)).toEqual([7, -2]);
     expect(changed.state.products).toHaveLength(1);

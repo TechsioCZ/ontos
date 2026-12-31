@@ -161,6 +161,7 @@ const orderScenario = Effect.gen(function* priceOrder() {
 
   expect(yield* copy({ priceNetMinor: 20_000, ...from(second, 2), termsStatedAt: first })).toMatchObject({
     outcome: 'CREATED',
+    stockTaken: [catalogVariantId],
   });
   const [record] = yield* taken;
   expect(record).toMatchObject({ catalogVariantId, priceId: priceA, priceMinor: 20_000, removed: false, revision: 2 });
