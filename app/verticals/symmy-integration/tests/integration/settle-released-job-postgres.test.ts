@@ -2,6 +2,7 @@
 // job are the real ones. What the owner answered is seeded in the form Core saves it; Pricing's own Action writes that
 // form in `define-prices-bulk-runtime-postgres.test.ts`.
 import { loadDatabaseConnectionPair } from '@app/core-runtime';
+import { bulkOwnerActionItemInvocationId } from '@app/shared-contracts/bulk-owner-action-items';
 import { NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { sql } from 'drizzle-orm';
@@ -15,6 +16,16 @@ import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-e
 import { SymmyProvisionCancellationError } from '../../src/administration/cancel-never-invoked-provision.ts';
 import { settleReleasedSymmyJob } from '../../src/administration/settle-released-job.ts';
 import { symmyIntegrationRelations } from '../../src/db/schema.ts';
+import {
+  createdAnswer,
+  createdBy,
+  creationRefused,
+  readinessAnswer,
+  readinessRefused,
+  skuAnswer,
+  stockAnswer,
+  stockRefused,
+} from '../support/catalog-inventory-answers.fixture.ts';
 
 const openDatabase = (connectionString: string) =>
   PgClient.makeClient({ url: Redacted.make(connectionString) }).pipe(
@@ -72,11 +83,16 @@ const planItem = (itemKey: string, effect: Schema.Json) => ({
   itemKey,
   source: { entityKind: 'PRICE', issuerId: 'erp', sourceNamespace: 'prices', sourceRecordId: itemKey },
 });
-const operationOf = (entrypointKey: string) => ({ entrypointKey, moduleId: 'commerce.pricing', schemaVersion: '2' });
+const operationOf = (entrypointKey: string) => ({
+  entrypointKey,
+  moduleId: entrypointKey.slice(0, entrypointKey.lastIndexOf('.')),
+  schemaVersion: '2',
+});
 
 interface Invocation {
   readonly actionKey: string;
   readonly authContextRef?: string;
+  readonly invocationId?: string;
   readonly key: string;
   readonly principalId?: string;
   readonly reply: Schema.Json | null;
@@ -139,8 +155,11 @@ const makeWorld = Effect.fn('SettleReleasedJobPostgres.world')(function* makeWor
     values (true,array['settlement'],${companyId}::uuid,'v1',${submitterId}::uuid,${routeId}::uuid,
       'priceListsBatchUpsert','r1',${tenantId}::uuid)`);
 
-  /** A job of Prices whose delivery is dead, each with a step that waits for it, and nothing sent yet. */
-  const job = Effect.fn('SettleReleasedJobPostgres.job')(function* deadJob(prices: readonly string[]) {
+  /** A job of Prices, or of what else is named here, whose delivery is dead; a step waits for each, nothing was sent. */
+  const job = Effect.fn('SettleReleasedJobPostgres.job')(function* deadJob(
+    prices: readonly string[],
+    actionOf?: ReadonlyMap<string, string>,
+  ) {
     const jobId = crypto.randomUUID();
     const admissionId = crypto.randomUUID();
     const eventId = crypto.randomUUID();
@@ -148,7 +167,7 @@ const makeWorld = Effect.fn('SettleReleasedJobPostgres.world')(function* makeWor
     const deliveryId = crypto.randomUUID();
     const plan = yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
       items: prices.flatMap((price) => [
-        planItem(price, { effectKey: 'price-define', operation: operationOf(SINGLE) }),
+        planItem(price, { effectKey: 'price-define', operation: operationOf(actionOf?.get(price) ?? SINGLE) }),
         planItem(`after-${price}`, {
           dependsOn: [{ effectKey: 'price-define', itemKey: price }],
           effectKey: 'price-revise',
@@ -223,7 +242,7 @@ const makeWorld = Effect.fn('SettleReleasedJobPostgres.world')(function* makeWor
       executor: Pick<Transaction, 'execute'>,
       { actionKey, key, reply, status = 'succeeded', ...other }: Invocation,
     ) {
-      const invocationId = crypto.randomUUID();
+      const invocationId = other.invocationId ?? crypto.randomUUID();
       const saved = reply === null ? null : encodeJson({ encoded: reply, kind: 'result' });
       yield* executor.execute(sql`insert into core.action_invocations
         (action_invocation_id,tenant_id,legal_entity_id,principal_id,action_key,status,request_hash,auth_context_ref,
@@ -293,6 +312,12 @@ type Job = Effect.Success<ReturnType<Effect.Success<ReturnType<typeof makeWorld>
 
 const provided = <Value, Failure, Requirements>(test: Effect.Effect<Value, Failure, Requirements>) =>
   Effect.scoped(test).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make));
+
+/** Leaves these effects as a worker that died holding them, with its claims run out. */
+const runOut = (admin: Database, ids: readonly string[]) =>
+  admin.execute(sql`update symmy_integration.job_effects set state='attempting',
+    claim_token=gen_random_uuid(),lease_until=clock_timestamp()-interval '1 minute'
+    where effect_id = any(${uuidArray(ids)}::uuid[])`);
 
 it.layer(NodeServices.layer)((suite) => {
   suite.effect('settles every Price by its own answer, whether it was sent alone, with others, or again', () =>
@@ -571,6 +596,139 @@ it.layer(NodeServices.layer)((suite) => {
         expect(ends.get('reused')).toEqual({ invocationId: secondId, status: 'accepted_no_change' });
         expect(ends.get('refused')?.status).toBe('denied');
         expect(ends.get('rolledBack')?.status).toBe('denied');
+      }),
+    ),
+  );
+
+  // The worker died after Catalog or Inventory committed and before it stored an answer, and its claims ran out.
+  const own = Symbol('the id of this item');
+  const catalogCalls = [
+    {
+      action: 'commerce.catalog.create-product',
+      answers: {
+        createdEarlier: { answer: createdBy(crypto.randomUUID()), status: 'duplicate' },
+        createdHere: { answer: own, status: 'accepted_change' },
+        creationRefused: { answer: creationRefused, status: 'conflict' },
+        creationRolledBack: { answer: { outcome: 'UNAVAILABLE' }, status: 'denied' },
+      },
+      bulk: 'commerce.catalog.create-products-bulk',
+    },
+    {
+      action: 'commerce.catalog.govern-variant-axes',
+      answers: {
+        axesChanged: { answer: readinessAnswer('AXES', true), status: 'accepted_change' },
+        axesRefused: { answer: readinessRefused, status: 'conflict' },
+        axesSame: { answer: readinessAnswer('AXES', false), status: 'accepted_no_change' },
+      },
+      bulk: 'commerce.catalog.prepare-source-products-bulk',
+    },
+    {
+      action: 'commerce.inventory.provision-source-stock-item',
+      answers: {
+        stockEstablished: { answer: stockAnswer(['position']), status: 'accepted_change' },
+        stockFound: { answer: stockAnswer([]), status: 'accepted_no_change' },
+        stockRefused: { answer: stockRefused, status: 'invalid' },
+      },
+      bulk: 'commerce.inventory.provision-source-stock-items-bulk',
+    },
+  ] as const;
+  const accepted = new Set(['accepted_change', 'accepted_no_change', 'duplicate']);
+
+  suite.effect('settles Products, readiness and stock of expired claims by what their owners say was done', () =>
+    provided(
+      Effect.gen(function* catalogJob() {
+        const { admin, job } = yield* makeWorld();
+        const actionOf = new Map(
+          catalogCalls.flatMap(({ action, answers }) => Object.keys(answers).map((name) => [name, action] as const)),
+        );
+        const names = [...actionOf.keys()];
+        const { effects, facts, idOf, invoke, pin, settle } = yield* job(names, actionOf);
+        const expected = new Map<string, { readonly invocationId: string | null; readonly status: string }>();
+        for (const { answers, bulk } of catalogCalls) {
+          const key = crypto.randomUUID();
+          const invocationId = crypto.randomUUID();
+          const items = Object.entries(answers);
+          yield* pin(
+            items.map(([name]) => name),
+            key,
+          );
+          yield* invoke(admin, {
+            actionKey: bulk,
+            invocationId,
+            key,
+            reply: {
+              items: items.map(([name, { answer }]) => ({
+                itemKey: idOf(name),
+                ...(answer === own ? createdBy(bulkOwnerActionItemInvocationId(invocationId, idOf(name))) : answer),
+              })),
+            },
+          });
+          for (const [name, { status }] of items) {
+            expected.set(name, { invocationId: accepted.has(status) ? invocationId : null, status });
+          }
+        }
+        yield* runOut(admin, names.map(idOf));
+        const before = yield* facts;
+        // Each step behind an accepted effect is withdrawn, as is the creation Catalog rolled back.
+        expect(yield* settle).toMatchObject({ denied: 7, reconciled: 6, refused: 3, unsupported: 4 });
+        const settled = yield* effects;
+        expect(settled.every(({ settledAt, state }) => settledAt && state === 'settled')).toBe(true);
+        const ends = endsOf(settled);
+        expect(new Map(names.map((name) => [name, ends.get(name)]))).toEqual(expected);
+        for (const name of names) {
+          const behind = accepted.has(expected.get(name)?.status ?? '') ? 'denied' : 'unsupported';
+          expect(ends.get(`after-${name}`)?.status, name).toBe(behind);
+        }
+        const [duplicate] = yield* admin.execute<{ readonly original: string }>(
+          sql`select outcome->>'originalStatus' as original from symmy_integration.job_effects
+            where effect_id=${idOf('createdEarlier')}::uuid`,
+          'objects',
+        );
+        expect(duplicate?.original).toBe('accepted_change');
+        expect(yield* facts).toMatchObject({ audits: 1, fence: 'cancelled', invocations: before.invocations });
+      }),
+    ),
+  );
+
+  suite.effect('leaves such a job alone when one answer does not prove what became of its effect', () =>
+    provided(
+      Effect.gen(function* unprovenAnswers() {
+        const { admin, job } = yield* makeWorld();
+        const [creation, axes, stock] = catalogCalls;
+        const sku = { action: 'commerce.catalog.assign-sku', bulk: 'commerce.catalog.assign-skus-bulk' };
+        const cases = [
+          { answer: createdAnswer({ initialVariantRevision: 1 }), call: creation, name: 'no original creation' },
+          {
+            answer: createdAnswer({ businessOriginalCreateInvocationId: crypto.randomUUID() }),
+            call: creation,
+            name: 'no first revision',
+          },
+          { answer: readinessAnswer('CONFIRM', true), call: axes, name: 'another step' },
+          { answer: stockAnswer([], { binding: null }), call: stock, name: 'a part without its disposition' },
+          { answer: skuAnswer({}), call: sku, name: 'a code without its change' },
+          { answer: readinessAnswer('AXES', true), authority: anotherRun(), call: axes, name: 'another authority' },
+          { answer: readinessRefused, authority: anotherRun(), call: axes, name: 'a refusal of another authority' },
+        ];
+        for (const { answer, authority, call, name } of cases) {
+          const dead = yield* job(['unproven'], new Map([['unproven', call.action]]));
+          const key = crypto.randomUUID();
+          yield* dead.pin(['unproven'], key);
+          const invocation = {
+            actionKey: call.bulk,
+            key,
+            reply: { items: [{ itemKey: dead.idOf('unproven'), ...answer }] },
+          };
+          yield* dead.invoke(
+            admin,
+            authority === undefined ? invocation : { ...invocation, authContextRef: authority },
+          );
+          yield* runOut(admin, [dead.idOf('unproven')]);
+          const effects = yield* dead.effects;
+          const facts = yield* dead.facts;
+          expect(yield* Effect.flip(dead.settle), name).toBeInstanceOf(SymmyProvisionCancellationError);
+          expect(yield* dead.effects, name).toEqual(effects);
+          expect(yield* dead.facts, name).toEqual(facts);
+        }
       }),
     ),
   );

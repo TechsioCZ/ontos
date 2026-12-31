@@ -121,6 +121,7 @@ const ownerCall = (overrides: Partial<typeof SymmyReleasedJobInvocationSchema.En
     actionInvocationId: invocationId,
     actionKey: 'commerce.catalog.confirm-variant-combination',
     authContextRef: null,
+    bulkAnswer: null,
     change: null,
     changed: false,
     effectId: id(1),
