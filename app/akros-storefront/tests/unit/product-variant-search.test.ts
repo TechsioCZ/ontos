@@ -1,6 +1,7 @@
 import { expect, it } from "@rstest/core";
 import {
   catalogSearchWords,
+  foldStandards,
   matchesProductVariantSearch,
   normalizeCatalogSearchTerm,
 } from "@/lib/product-variant-search";
@@ -34,4 +35,12 @@ it.each([
   ["M8 × 30", ["m8x30"]],
 ])("folds %s", (query, words) => {
   expect(catalogSearchWords(query)).toEqual(words);
+});
+
+it("folds a long row of standards that names none in one pass", () => {
+  const row = `${"din ".repeat(20_000)}x`;
+  const started = performance.now();
+  expect(foldStandards(row)).toBe(row);
+  // Quadratic work takes seconds here, one pass a few milliseconds.
+  expect(performance.now() - started).toBeLessThan(1000);
 });

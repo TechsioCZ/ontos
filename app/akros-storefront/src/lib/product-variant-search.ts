@@ -10,8 +10,8 @@ export const normalizeCatalogSearchTerm = (value: string) =>
 const formatCatalogParametersForSearch = (parameters: CatalogParameter[]) =>
   parameters.map(({ label, unit, value }) => `${label} ${value} ${unit}`).join(" ");
 
-const STANDARD_CHAIN =
-  /(?<![a-z0-9])(?:din|iso|csn|en)(?:[\s\-–]*(?:din|iso|csn|en))*[\s\-–]*(?=\d|$)/gu;
+/** Words of standards in a row. What follows is asked after the match: a lookahead would retry every word of a long row. */
+const STANDARD_CHAIN = /(?<![a-z0-9])(?:din|iso|csn|en)(?:[\s\-–]*(?:din|iso|csn|en))*[\s\-–]*/gu;
 /** A Czech standard's class and number: „ČSN 02 1101“. */
 const CZECH_NUMBER = /(?<![a-z0-9])(?<start>csn\d{2})[\s\-–]+(?=\d{4}(?!\d))/gu;
 
@@ -21,7 +21,11 @@ const CZECH_NUMBER = /(?<![a-z0-9])(?<start>csn\d{2})[\s\-–]+(?=\d{4}(?!\d))/g
  */
 export const foldStandards = (folded: string) =>
   folded
-    .replaceAll(STANDARD_CHAIN, (chain) => (chain.match(/din|iso|csn|en/gu) ?? []).join(" "))
+    .replaceAll(STANDARD_CHAIN, (chain: string, start: number) =>
+      /^\d?$/u.test(folded.charAt(start + chain.length))
+        ? (chain.match(/din|iso|csn|en/gu) ?? []).join(" ")
+        : chain,
+    )
     .replaceAll(CZECH_NUMBER, "$<start>");
 
 /** The fold of names, SKUs and queries: no case, no diacritics, one spelling of dimensions and standards. */
