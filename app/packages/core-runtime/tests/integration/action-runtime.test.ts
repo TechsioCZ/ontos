@@ -30,6 +30,7 @@ import { createDomainEventReference } from '../../src/actions/events.ts';
 import type { ActionPolicy } from '../../src/actions/policy.ts';
 import { defineGlobalPolicy, defineMicroverticalPolicy, denyPolicy } from '../../src/actions/policy.ts';
 import { makeActionRepository } from '../../src/actions/repository.ts';
+import type { ActionInvocationRecord } from '../../src/actions/repository.ts';
 import { OpenDatabaseTransaction, refuseInsideDatabaseTransaction } from '../../src/db/transaction-io-guard.ts';
 import { makeActionRuntime } from '../../src/actions/runtime.ts';
 import type { ActionRuntimeStage } from '../../src/actions/runtime.ts';
@@ -86,6 +87,7 @@ import {
 } from '../support/action-runtime-options.ts';
 import { DATABASE_POOLS, makeCoreDatabase } from '../../src/db/client.ts';
 import { injectStatementFaults } from '../support/database-faults.ts';
+import { makeObservedRecording, observeBlocked } from '../support/observed-recording.ts';
 import type { OperationalScopeResolverService } from '../../src/operations/context.ts';
 import { OperationAuthenticationRequired, OperationContextUnavailable } from '../../src/operations/errors.ts';
 import { fixtureActionAccess } from '../support/access-declaration-fixtures.ts';
@@ -488,6 +490,7 @@ type TestActionContext = ActionHandlerContext<typeof TestDomainEvents, TestActio
 interface RegistrationOptions {
   readonly actionKey: string;
   readonly completionGate?: Deferred.Deferred<null>;
+  readonly idempotency?: 'optional' | 'required';
   readonly mode?: 'commit-reject' | 'orphan-outbox' | 'reject' | 'success';
   readonly moduleStateKey: string;
   readonly onExecute?: (context: TestActionContext) => void;
@@ -498,6 +501,7 @@ interface RegistrationOptions {
 const makeRegistration = ({
   actionKey,
   completionGate,
+  idempotency = 'required',
   mode = 'success',
   moduleStateKey,
   onExecute,
@@ -525,7 +529,7 @@ const makeRegistration = ({
         moduleKey: 'core.shell',
         role: 'action',
       }),
-      idempotency: 'required',
+      idempotency,
       legalEntityScope: 'optional',
       owningModuleKey: 'core.shell',
       payloadSchema: Schema.Struct({ value: Schema.String }),
@@ -1641,6 +1645,155 @@ const testProgram10 = () =>
     }),
   );
 
+const keylessTransport = (name: string) => ({
+  correlationId: `integration-${name}`,
+  targetModuleKey: 'core.shell',
+  targetResourceId: 'primary',
+  targetResourceType: 'test-state',
+});
+
+const testKeylessInvocations = () =>
+  withDatabase(
+    Effect.fn(function* keylessInvocations(database) {
+      const { crypto, principal, principalId, tenantId } = yield* ActionRuntimeSuite;
+      const runtime = makeRegisteredTestActionRuntime(
+        database,
+        makeActionRepository(crypto),
+        allowedPermission,
+        testOperationalScopeResolver,
+        openActionRuntimeOptions,
+      );
+      const actionKey = 'core.shell.test.keyless';
+      const run = (name: string) =>
+        runtime.runAction({
+          payload: { value: 'same' },
+          principal,
+          registration: makeRegistration({
+            actionKey,
+            idempotency: 'optional',
+            moduleStateKey: `test.${name}.${tenantId}`,
+          }),
+          transport: keylessTransport(name),
+        });
+      const first = yield* run('keyless-first');
+      const second = yield* run('keyless-second');
+
+      // Without a key nothing is a retry: the same request runs again and is recorded again.
+      expect(first.value).toBe('same');
+      expect(second.stateId).not.toBe(first.stateId);
+      const invocations = yield* database.executor
+        .select()
+        .from(actionInvocations)
+        .where(and(eq(actionInvocations.tenantId, tenantId), eq(actionInvocations.actionKey, actionKey)));
+      expect(invocations).toHaveLength(2);
+      expect(new Set(invocations.map(({ correlationId }) => correlationId))).toEqual(
+        new Set(['integration-keyless-first', 'integration-keyless-second']),
+      );
+      for (const invocation of invocations) {
+        expect(invocation).toMatchObject({
+          committedReplyJson: null,
+          idempotencyKey: null,
+          principalId,
+          status: 'succeeded',
+          targetModuleKey: 'core.shell',
+          targetResourceId: 'primary',
+          targetResourceType: 'test-state',
+        });
+        expect(invocation.startedAt).toBeInstanceOf(Date);
+        expect(invocation.completedAt).toBeInstanceOf(Date);
+      }
+    }),
+  );
+
+const reportRecordedId =
+  (recorded: Deferred.Deferred<string>) =>
+  ({ actionInvocationId }: ActionInvocationRecord) =>
+    Deferred.succeed(recorded, actionInvocationId);
+
+const sessionWaitsFor = (database: ContextServiceContract, blocker: number, waiter: number) => () =>
+  database.executor
+    .execute<{ readonly blocked: boolean }>(
+      sql`select ${blocker}::integer = any(pg_blocking_pids(${waiter}::integer)) as blocked`,
+      'objects',
+    )
+    .pipe(Effect.map(([status]) => status?.blocked === true));
+
+const testUncommittedInvocationRace = () =>
+  withDatabase(
+    Effect.fn(function* uncommittedInvocationRace(database) {
+      const { crypto, principal, tenantId } = yield* ActionRuntimeSuite;
+      const repository = makeActionRepository(crypto);
+      const release = yield* Deferred.make<null>();
+      const key = 'uncommitted-invocation-race';
+      const moduleStateKey = `test.${key}.${tenantId}`;
+      let executions = 0;
+      const registration = makeRegistration({
+        actionKey: 'core.shell.test.uncommitted-invocation-race',
+        moduleStateKey,
+        onExecute: () => {
+          executions += 1;
+        },
+      });
+      /** Runs the Action, reports the session that records its invocation and may hold that session's commit. */
+      const attempt = Effect.fn(function* startAttempt(beforeCommit: Effect.Effect<unknown>) {
+        const recorded = yield* Deferred.make<string>();
+        const { observe, signalsOf } = yield* makeObservedRecording(beforeCommit);
+        const observedRepository: typeof repository = {
+          ...repository,
+          createOrResolveInvocation: (executor, input) =>
+            repository.createOrResolveInvocation(observe(executor), input).pipe(Effect.tap(reportRecordedId(recorded))),
+        };
+        const runtime = makeRegisteredTestActionRuntime(
+          database,
+          observedRepository,
+          allowedPermission,
+          testOperationalScopeResolver,
+          openActionRuntimeOptions,
+        );
+        const fiber = yield* runtime
+          .runAction({
+            payload: { value: 'same' },
+            principal,
+            registration,
+            savedReply: 'answer' as const,
+            transport: transport(key, moduleStateKey),
+          })
+          .pipe(Effect.forkScoped);
+        return { ...signalsOf(fiber), fiber, recorded: Deferred.await(recorded) };
+      });
+
+      yield* Effect.gen(function* raceTwoSessions() {
+        const winner = yield* attempt(release.pipe(Deferred.await));
+        yield* winner.inserted;
+        const loser = yield* attempt(Effect.void);
+        const [winnerPid, loserPid] = [yield* winner.session, yield* loser.session];
+        expect(loserPid).not.toBe(winnerPid);
+        const blocked = yield* observeBlocked(sessionWaitsFor(database, winnerPid, loserPid));
+        // The second insert waits for the uncommitted first one, which no lookup can see yet.
+        expect(blocked).toBe(true);
+        expect(executions).toBe(0);
+        expect(
+          yield* database.executor.select().from(actionInvocations).where(eq(actionInvocations.idempotencyKey, key)),
+        ).toEqual([]);
+
+        yield* Deferred.succeed(release, null);
+        const [winnerReply, loserReply] = yield* Effect.all([Fiber.join(winner.fiber), Fiber.join(loser.fiber)]);
+        expect(loserReply).toEqual(winnerReply);
+        expect(executions).toBe(1);
+        const [states, invocations, audits, , events] = yield* persistedActionEvidence(database, key, moduleStateKey);
+        expect(states).toHaveLength(1);
+        expect(invocations).toHaveLength(1);
+        expect(events).toHaveLength(1);
+        const winnerId = yield* winner.recorded;
+        expect(yield* loser.recorded).toBe(winnerId);
+        expect(invocations[0]).toMatchObject({ actionInvocationId: winnerId, status: 'succeeded' });
+        expect(
+          audits.filter((row) => row.actionInvocationId === winnerId && row.eventType === 'action.executed'),
+        ).toHaveLength(1);
+      }).pipe(Effect.ensuring(Deferred.succeed(release, null)));
+    }),
+  );
+
 const testProgram11 = () =>
   withDatabase(
     Effect.fn(function* integrationProgram20(database) {
@@ -2492,4 +2645,11 @@ it.layer(
   );
 
   suite.effect('persists no invocation or evidence for every non-writable business module state', testProgram13);
+
+  suite.effect('records every request without an idempotency key as its own invocation', testKeylessInvocations);
+
+  suite.effect(
+    'executes once when a same-key request meets an invocation that is inserted and not committed',
+    testUncommittedInvocationRace,
+  );
 });
