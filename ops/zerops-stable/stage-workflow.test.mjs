@@ -259,11 +259,13 @@ const runStep = (step, env, tools = {}, plan) => {
     }
     const runner = join(directory, 'runner');
     mkdirSync(runner);
+    if (tools.zcli) symlinkSync(new URL('../', import.meta.url), join(directory, 'ops'));
     if (plan) {
       mkdirSync(join(runner, 'zerops-delivery'));
       writeFileSync(join(runner, 'zerops-delivery', 'plan.json'), JSON.stringify(plan));
     }
     const result = spawnSync('bash', ['-eo', 'pipefail', '-c', step.run], {
+      timeout: tools.zcli ? 10000 : undefined,
       cwd: directory,
       encoding: 'utf8',
       env: {
@@ -277,35 +279,68 @@ const runStep = (step, env, tools = {}, plan) => {
       },
     });
     const read = (name) => (existsSync(join(directory, name)) ? readFileSync(join(directory, name), 'utf8') : '');
-    return { ...result, calls: read('calls'), lookups: Number(read('lookups')), runner, vpn: read('vpn').split('\0').slice(0, -1) };
+    return { ...result, calls: read('calls'), runner, state: readdirSync(runner) };
   } finally {
     rmSync(directory, { force: true, recursive: true });
   }
 };
 
-/** zcli, sudo and mktemp as the VPN join calls them; db18 resolves on the `resolvesAt`-th lookup (0: never). */
-const vpnTools = (resolvesAt) => ({
-  getent: `n=$(($(cat "$SCRATCH/lookups" 2>/dev/null || echo 0) + 1)); echo "$n" >"$SCRATCH/lookups"; [ "$1" = hosts ] && [ "$2" = db18 ] || exit 2; [ ${String(resolvesAt)} -gt 0 ] && [ "$n" -ge ${String(resolvesAt)} ]`,
-  mktemp: 'mkdir -p "$SCRATCH/vpn-state" && echo "$SCRATCH/vpn-state"',
+const joins = steps.filter((step) => ['vpn', 'portal-vpn'].includes(step.id));
+const stable = { ZEROPS_PROJECT_ID: 't1ljmn3DRDafgi8AuPvhdQ', ZEROPS_TOKEN: 'fake-token' };
+const vpnTools = {
   node: 'echo "$SCRATCH/bin/zcli"',
+  sudo: 'case "$1" in --preserve-env=*) shift;; esac; exec "$@"',
+  ip: 'test -f "$SCRATCH/tunnel"',
+  zcli: `echo "$2" >>"$SCRATCH/calls"
+    echo "$ZEROPS_TOKEN" >&2
+    case "$2" in
+      up) touch "$SCRATCH/tunnel" "$ZEROPS_WG_CONFIG_FILE_PATH";;
+      down|clear) rm -f "$SCRATCH/tunnel";;
+    esac`,
+  getent: `test "$1 $2" = 'hosts db18' || exit 1
+    case "$SCENARIO" in
+      retry) test "$(grep -c up "$SCRATCH/calls")" = 2;;
+      never) exit 1;;
+    esac`,
+  nc: `test "$*" = '-z -w 3 db18 5432' || exit 1
+    echo tcp >>"$SCRATCH/calls"
+    [ "$SCENARIO" != closed ] || [ "$(grep -c tcp "$SCRATCH/calls")" = 2 ]`,
   sleep: ':',
-  sudo: 'shift; [ "$1" = "$SCRATCH/bin/zcli" ] || exit 1; shift; printf "%s\\0" "$@" >"$SCRATCH/vpn"',
-  zcli: ':',
+  // Exercise actual timeouts, scaling only the two 75-second attempt budgets.
+  timeout: `PATH=$(echo "$PATH" | cut -d: -f2-)
+    real=$(command -v timeout); export PATH="$SCRATCH/bin:$PATH"
+    if [ "$3" = 75 ]; then shift 3; exec "$real" 1 "$@"; fi
+    exec "$real" "$@"`,
+};
+
+test('all three STABLE joins reconnect once when DNS is missing', () => {
+  assert.equal(joins.length, 3);
+  for (const step of joins) {
+    const result = runStep(step, { ...stable, SCENARIO: 'retry' }, vpnTools);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.calls, 'up\ndown\nup\ntcp\n');
+    assert.match(result.stderr, /resolver=.*db18=no db18.zerops=no tunnel=present/);
+    assert.doesNotMatch(result.stderr, /fake-token/);
+  }
 });
 
-test('every STABLE VPN join ends only when db18 resolves, and gives up after 30 s', () => {
-  const joins = steps.filter((step) => ['vpn', 'portal-vpn'].includes(step.id));
-  assert.ok(joins.length >= 2, 'the delivery joins the VPN for the logins and for the Commerce portal');
-  for (const join of joins) {
-    const env = { ZEROPS_PROJECT_ID: 't1ljmn3DRDafgi8AuPvhdQ', ZEROPS_TOKEN: 'token' };
-    const resolved = runStep(join, env, vpnTools(3));
-    assert.equal(resolved.status, 0, `${join.name}: ${resolved.stderr}`);
-    assert.deepEqual(resolved.vpn, ['vpn', 'up', '--project-id', env.ZEROPS_PROJECT_ID, '--mtu', '1350']);
-    assert.equal(resolved.lookups, 3);
-    const unresolved = runStep(join, env, vpnTools(0));
-    assert.notEqual(unresolved.status, 0, join.name);
-    assert.equal(unresolved.lookups, 60, join.name);
-  }
+test('DNS alone is not ready: wait for the database port', () => {
+  const result = runStep(joins[0], { ...stable, SCENARIO: 'closed' }, vpnTools);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.calls, 'up\ntcp\ntcp\n');
+});
+
+test('permanent DNS failure exhausts both budgets and removes VPN state', () => {
+  const result = runStep(joins[0], { ...stable, SCENARIO: 'never' }, vpnTools);
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.calls, 'up\ndown\nup\nclear\n');
+  assert.deepEqual(result.state, []);
+});
+
+test('the join refuses a different project before running zcli', () => {
+  const result = runStep(joins[0], { ...stable, ZEROPS_PROJECT_ID: 'other' }, vpnTools);
+  assert.equal(result.status, 1);
+  assert.equal(result.calls, '');
 });
 
 const mode = workflow.jobs['outbox-dead-delivery'];
