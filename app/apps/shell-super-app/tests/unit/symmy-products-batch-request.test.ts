@@ -1,7 +1,10 @@
-import { Result, Schema } from 'effect';
+import { Effect, Fiber, Ref, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
-import { SymmyProductsBatchRequestSchema } from '../../api/symmy/products-batch-request-contract.ts';
+import {
+  SymmyProductsBatchPayloadSchema,
+  SymmyProductsBatchRequestSchema,
+} from '../../api/symmy/products-batch-request-contract.ts';
 import { priceGroupRef, productRef, unitRef, variantRef } from './symmy-price-requests.fixtures.ts';
 import type { Json } from './symmy-price-requests.fixtures.ts';
 
@@ -368,4 +371,22 @@ describe('Symmy products batch request: variants', () => {
       expect(accepts(withVariant({ unitCode }))).toBe(false);
     }
   });
+
+  it.live('reads a large body in turns by time, not one for every few products', () =>
+    Effect.gen(function* largeBody() {
+      const turns = yield* Ref.make(0);
+      const neighbour = yield* Effect.yieldNow.pipe(
+        Effect.andThen(Ref.update(turns, (count) => count + 1)),
+        Effect.forever,
+        Effect.forkChild,
+      );
+      const body = yield* Schema.decodeUnknownEffect(SymmyProductsBatchPayloadSchema)({ products: products(4000) });
+      const during = yield* Ref.get(turns);
+      yield* Fiber.interrupt(neighbour);
+      expect(body.products).toHaveLength(4000);
+      expect(during).toBeGreaterThan(0);
+      // With a turn for every eight products the neighbour ran 250 times, and the body waited for each run.
+      expect(during).toBeLessThan(150);
+    }),
+  );
 });
