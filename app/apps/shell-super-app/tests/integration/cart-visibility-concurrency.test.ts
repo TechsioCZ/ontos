@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
 
+import { storefrontProblemCatalogue } from '@app/commerce-storefront-api-contracts/error-catalogue';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
-import { Effect, FileSystem, Layer } from 'effect';
+import { Array as Arr, Effect, FileSystem, Layer, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
+import { CartOwnerKeySchema } from '../../../../packages/commerce-cart-contracts/src/domain/cart-evaluation.ts';
 import { makeExternalIdentityProviderDeployment } from '../../api/auth/external-identity-provider-deployment.ts';
 import { makeAuthDatabase } from '../../api/auth/db/client.ts';
 import { makeGatewayIssuerLayer } from '../../api/auth/gateway-issuer.ts';
@@ -22,8 +24,19 @@ import {
 } from '../support/cart-visibility-world.ts';
 import type { Observed, Purchasable } from '../support/cart-visibility-world.ts';
 import { cartWorldOptions, seedGuestSession } from '../support/commerce-storefront-cart-fixtures.ts';
-import { makeWorld, signIn } from '../support/commerce-storefront-world.ts';
-import type { Answer, World } from '../support/commerce-storefront-world.ts';
+import {
+  assortment,
+  availability,
+  cart,
+  catalog,
+  customerContext,
+  during,
+  makeWorld,
+  pricing,
+  signIn,
+  tax,
+} from '../support/commerce-storefront-world.ts';
+import type { Answer, ShellInterceptor, World } from '../support/commerce-storefront-world.ts';
 import { makeAuthenticationServiceDouble } from '../support/impersonation-service-doubles.ts';
 
 /*
@@ -74,9 +87,9 @@ const total = (amounts: readonly number[]) => {
   return sum;
 };
 
-const expectTyped = (answers: readonly Answer[]) => {
+const expectTyped = (answers: readonly Answer[], diagnostic?: string) => {
   for (const answer of answers) {
-    expect(ALLOWED.has(answer.status), `${answer.status} ${answer.text}`).toBe(true);
+    expect(ALLOWED.has(answer.status), diagnostic ?? `${answer.status} ${answer.text}`).toBe(true);
   }
 };
 
@@ -162,31 +175,100 @@ const twoVisitors = (race: Race) =>
     expect(after.open - before.open).toBe(2);
   });
 
+// The first verification opens the read; the next judges the add. Never keep the receipt or the owner's reply.
+const decodeVerdict = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      owner: Schema.optionalKey(CartOwnerKeySchema),
+      status: Schema.Literals(['VERIFIED', 'CONFLICT', 'REJECTED', 'UNVERIFIABLE']),
+    }),
+  ),
+);
+const verdictOf = (response: Response) =>
+  Effect.tryPromise(() => response.clone().text()).pipe(
+    Effect.flatMap(decodeVerdict),
+    Effect.match({
+      onFailure: () => 'UNREADABLE',
+      onSuccess: ({ owner, status }) => (owner === undefined ? status : `${status}:${owner}`),
+    }),
+  );
+
+const retailLeg = () => ({ adds: 0, nonOk: new Set<string>(), verdicts: Arr.empty<string>() });
+const retailOwners = [cart, catalog, customerContext, assortment, availability, pricing, tax];
+const retailTrace = () => {
+  const first = retailLeg();
+  const second = retailLeg();
+  const legs = new Map([
+    ['retail-first', first],
+    ['retail-second', second],
+  ]);
+  const intercept: ShellInterceptor = (call, forward) => {
+    const owner = retailOwners.find((unit) => call.pathname.startsWith(`/module-api/${unit}/`));
+    const add = owner === cart && call.pathname.endsWith('/actions/add-cart-item');
+    if (owner === undefined || !(add || call.pathname.includes('/reads/'))) {
+      return forward;
+    }
+    const leg = legs.get(call.headers.get('x-correlation-id') ?? '');
+    if (leg === undefined) {
+      return forward;
+    }
+    const verify = owner === cart && call.pathname.endsWith('/reads/verify-purchase-candidate');
+    if (add) {
+      leg.adds += 1;
+    }
+    return forward.pipe(
+      Effect.tap(
+        Effect.fnUntraced(function* observe(response: Response) {
+          if (!response.ok) {
+            const hop = verify ? 'VERIFY' : owner;
+            leg.nonOk.add(`${add ? 'ADD' : hop}:${Math.floor(response.status / 100)}xx`);
+          } else if (verify) {
+            leg.verdicts.push(yield* verdictOf(response));
+          }
+        }),
+      ),
+    );
+  };
+  const summary = (leg: ReturnType<typeof retailLeg>) => ({ ...leg, nonOk: [...leg.nonOk] });
+  return { intercept, summary: () => ({ first: summary(first), second: summary(second) }) };
+};
+
 /** The signed-in scope: one Retail Customer, two overlapping first adds under two keys with the customer's own session. */
 const retailTwoKeys = (race: Race) =>
   Effect.gen(function* retail() {
     const { bearer, lines, market, observed, purchase, world } = race;
     const cookie = yield* signIn(world);
     const before = yield* cartCounts(world);
-    const send = (amount: string) =>
+    const trace = retailTrace();
+    const send = (amount: string, correlationId: string) =>
       world.storefrontCall({
         bearer,
         body: addBodyOf(purchase, amount),
         cookie,
+        correlationId,
         idempotencyKey: randomUUID(),
         path: lines,
       });
-    const answers = yield* Effect.all([send('2'), send('3')], { concurrency: 2 });
+    const answers = yield* during(
+      world,
+      trace.intercept,
+      Effect.all([send('2', 'retail-first'), send('3', 'retail-second')], { concurrency: 2 }),
+    );
     const after = yield* cartCounts(world);
-    observed['retailTwoKeys'] = { answers: answersOf(answers), cartsOpened: after.open - before.open };
-    expect(after.open - before.open, 'exactly one OPEN Cart for the signed-in scope').toBe(1);
-    expectTyped(answers);
+    const outcomes = answersOf(answers).map(({ code, status }) => ({
+      code: code === '' || Object.hasOwn(storefrontProblemCatalogue, code) ? code : 'UNKNOWN',
+      status,
+    }));
+    const diagnostic = JSON.stringify({ outcomes, ...trace.summary() });
+    observed['retailTwoKeys'] = { answers: outcomes, cartsOpened: after.open - before.open };
+    expect(after.open - before.open, `exactly one OPEN Cart for the signed-in scope: ${diagnostic}`).toBe(1);
+    expectTyped(answers, diagnostic);
     const added = addedBy(answers, [2, 3]);
-    expect(total(added)).toBeGreaterThan(0);
+    expect(total(added), diagnostic).toBeGreaterThan(0);
     const held = decodeHeldCart(
       (yield* world.storefrontCall({ bearer, cookie, path: `carts/current?${market}` })).text,
     );
-    expect(Number(held.lines?.[0]?.quantity.amount)).toBe(total(added));
+    expect(Number(held.lines?.[0]?.quantity.amount), diagnostic).toBe(total(added));
   });
 
 const concurrency = withAccessAdminCase((accessCase: AccessAdminCase) =>
