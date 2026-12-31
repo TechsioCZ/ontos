@@ -42,18 +42,20 @@ if [[ "$1" == clear ]]; then cleanup; exit 0; fi
 trap cleanup EXIT
 trap 'exit 1' INT TERM
 printf 'state-directory=%s\ncli-path=%s\n' "$VPN_STATE_DIRECTORY" "$VPN_CLI_PATH" >>"$GITHUB_OUTPUT"
+# Full names only: the VPN offers `zerops` as a search domain, which a runner's resolv.conf does not always carry, so a
+# bare `db18` can stay unknown while `db18.zerops` answers (run 52931731567).
 resolve() { timeout 2 getent hosts "$1" >/dev/null 2>&1 && echo yes || echo no; }
 for attempt in 1 2; do
   # Bound the entire attempt, including zcli, NSS and stalled TCP connects.
   if timeout -k 2 75 bash -c '
     "$@" >/dev/null 2>&1 || exit 1
-    until getent hosts db18 >/dev/null 2>&1 && nc -z -w 3 db18 5432 >/dev/null 2>&1; do sleep 1; done
+    until getent hosts db18.zerops >/dev/null 2>&1 && nc -z -w 3 db18.zerops 5432 >/dev/null 2>&1; do sleep 1; done
   ' bash "${vpn[@]}" up --project-id "$ZEROPS_PROJECT_ID" --mtu 1350; then
     trap - EXIT
     exit 0
   fi
-  printf 'STABLE VPN attempt %s: db18:5432 unavailable; resolver=%s db18=%s db18.zerops=%s tunnel=%s\n' \
-    "$attempt" "$(awk '$1 == "nameserver" {print $2; exit}' /etc/resolv.conf)" "$(resolve db18)" "$(resolve db18.zerops)" \
+  printf 'STABLE VPN attempt %s: db18.zerops:5432 unavailable; resolver=%s db18.zerops=%s tunnel=%s\n' \
+    "$attempt" "$(awk '$1 == "nameserver" {print $2; exit}' /etc/resolv.conf)" "$(resolve db18.zerops)" \
     "$(tunnel_present && echo present || echo absent)" >&2
   if (( attempt == 1 )); then disconnect; fi
 done

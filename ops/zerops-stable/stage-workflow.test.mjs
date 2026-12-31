@@ -297,12 +297,12 @@ const vpnTools = {
       up) touch "$SCRATCH/tunnel" "$ZEROPS_WG_CONFIG_FILE_PATH";;
       down|clear) rm -f "$SCRATCH/tunnel";;
     esac`,
-  getent: `test "$1 $2" = 'hosts db18' || exit 1
+  getent: `test "$1 $2" = 'hosts db18.zerops' || exit 1
     case "$SCENARIO" in
       retry) test "$(grep -c up "$SCRATCH/calls")" = 2;;
       never) exit 1;;
     esac`,
-  nc: `test "$*" = '-z -w 3 db18 5432' || exit 1
+  nc: `test "$*" = '-z -w 3 db18.zerops 5432' || exit 1
     echo tcp >>"$SCRATCH/calls"
     [ "$SCENARIO" != closed ] || [ "$(grep -c tcp "$SCRATCH/calls")" = 2 ]`,
   sleep: ':',
@@ -319,7 +319,7 @@ test('all three STABLE joins reconnect once when DNS is missing', () => {
     const result = runStep(step, { ...stable, SCENARIO: 'retry' }, vpnTools);
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.calls, 'up\ndown\nup\ntcp\n');
-    assert.match(result.stderr, /resolver=.*db18=no db18.zerops=no tunnel=present/);
+    assert.match(result.stderr, /db18\.zerops:5432 unavailable; resolver=\S* db18\.zerops=no tunnel=present/);
     assert.doesNotMatch(result.stderr, /fake-token/);
   }
 });

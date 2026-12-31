@@ -329,11 +329,12 @@ export const workloadsScript = (registrations, apply) =>
   ].join('\n');
 
 /**
- * `ssh app` over the project VPN; the script (with its secrets) is ssh's stdin, its output goes to this stderr. The
- * runner has no SSH identity of its own, so each call presents a fresh throwaway key. The script is POSIX sh: the
- * container's Alpine image guarantees `sh`, not bash. With `capture`, the script's stdout is also returned, for a
- * plan check. With `withhold`, nothing reaches this stderr: the exit status, stdout and stderr are returned, failed or
- * not, for a caller that prints into a public log only what it has read (outbox-dead-delivery.mjs).
+ * `ssh app.zerops` over the project VPN (the full name: a runner may lack the VPN's search domain); the script (with
+ * its secrets) is ssh's stdin, its output goes to this stderr. The runner has no SSH identity of its own, so each
+ * call presents a fresh throwaway key. The script is POSIX sh: the container's Alpine image guarantees `sh`, not
+ * bash. With `capture`, the script's stdout is also returned, for a plan check. With `withhold`, nothing reaches this
+ * stderr: the exit status, stdout and stderr are returned, failed or not, for a caller that prints into a public log
+ * only what it has read (outbox-dead-delivery.mjs).
  */
 export const runRemote = (script, { capture = false, run = spawnSync, withhold = false } = {}) => {
   const directory = mkdtempSync(path.join(tmpdir(), 'ontos-stable-ssh-'));
@@ -353,7 +354,7 @@ export const runRemote = (script, { capture = false, run = spawnSync, withhold =
         '-o', `UserKnownHostsFile=${path.join(directory, 'known_hosts')}`,
         '-o', 'ConnectTimeout=30',
         '-o', 'ServerAliveInterval=30',
-        'app',
+        'app.zerops',
         'sh -l -s',
       ],
       {

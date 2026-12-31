@@ -103,6 +103,19 @@ const stageAdmin = (adminUrl) => {
   return admin;
 };
 
+/**
+ * The same admin URL as reached through the project VPN. The secret names the project's own host, `db18`; the runner
+ * dials its full name, which resolves without the VPN's `zerops` search domain.
+ *
+ * @param {string} adminUrl
+ */
+export const vpnAdminUrl = (adminUrl) => {
+  stageAdmin(adminUrl);
+  const url = new URL(adminUrl);
+  url.hostname = 'db18.zerops';
+  return url.href;
+};
+
 export const ensureStageLogins = async ({ adminUrl, store, explicitRoles, roleSecrets, inspect, createMissing, verify }) => {
   const admin = stageAdmin(adminUrl);
   // Every login password read or made below joins the admin credentials in every cause this prints.
@@ -162,18 +175,19 @@ const main = async () => {
   const client = createZeropsClient({ token });
   await assertProjectServices({ projectId, services: { app, db18 } }, { client });
   assertAdminUrlOfProject(admin, await client.projectEnvFile(projectId));
-  await waitForDatabase(admin);
+  const connectionUrl = vpnAdminUrl(adminUrl);
+  await waitForDatabase(parseAdminUrl(connectionUrl));
   const { explicitRoles } = runDatabaseLauncher({ mode: 'roles' });
   const result = await ensureStageLogins({
     adminUrl,
     store: createSecretStore({ token }),
     explicitRoles,
     roleSecrets: roleSecretsOf(readFileSync(path.join(APP_ROOT, 'zerops.yaml'), 'utf8')),
-    inspect: () => runDatabaseLauncher({ mode: 'inspect', adminUrl }),
+    inspect: () => runDatabaseLauncher({ mode: 'inspect', adminUrl: connectionUrl }),
     createMissing: ({ database, passwords }) =>
-      runDatabaseLauncher({ mode: 'create-missing', adminUrl, database, passwords, marker: projectMarker({ projectId }) }),
+      runDatabaseLauncher({ mode: 'create-missing', adminUrl: connectionUrl, database, passwords, marker: projectMarker({ projectId }) }),
     verify: ({ database, passwords }) => {
-      const verified = runDatabaseLauncher({ mode: 'verify', adminUrl, database, passwords });
+      const verified = runDatabaseLauncher({ mode: 'verify', adminUrl: connectionUrl, database, passwords });
       if (Object.keys(passwords).some((role) => !verified.roles.includes(role))) refuse('Incomplete STABLE login readback');
     },
   });

@@ -244,7 +244,7 @@ test('app container steps carry secrets only on ssh stdin, never as an argument'
   const [keygen, ssh] = seen;
   // The runner has no SSH identity: each call presents the throwaway key it just made, and runs POSIX sh, not bash.
   assert.equal(ssh.args[ssh.args.indexOf('-i') + 1], keygen.args[keygen.args.indexOf('-f') + 1]);
-  assert.deepEqual(ssh.args.slice(-2), ['app', 'sh -l -s']);
+  assert.deepEqual(ssh.args.slice(-2), ['app.zerops', 'sh -l -s']);
   assert.deepEqual(remoteCalls(ssh.input), [
     ['scripts/bootstrap-stage-accounts.mts'], ['scripts/bootstrap-stage-accounts.mts', '--commit'],
     ['scripts/bootstrap-stage-accounts.mts'],

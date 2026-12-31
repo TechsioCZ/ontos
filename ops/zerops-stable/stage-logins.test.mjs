@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { inspect as render } from 'node:util';
 
-import { ensureStageLogins, redactor, waitForDatabase } from './stage-logins.mjs';
+import { ensureStageLogins, redactor, vpnAdminUrl, waitForDatabase } from './stage-logins.mjs';
 
 const stable = 't1ljmn3DRDafgi8AuPvhdQ';
 const dev = 'TMULOfPyTFWAKabzFcvANQ';
@@ -174,6 +174,13 @@ test('redaction replaces the URL, password, decoded password, a distinct user an
   const redact = redactor('postgresql://admin%2Bx:p%40ss@db18:5432/db', ['synthetic-token']);
   const sanitized = redact('postgresql://admin%2Bx:p%40ss@db18:5432/db p@ss p%40ss admin+x synthetic-token db18');
   for (const value of ['admin%2Bx', 'admin+x', 'p@ss', 'p%40ss', 'synthetic-token']) assert.ok(!sanitized.includes(value));
+});
+
+test('the runner dials the full VPN name with the credentials unchanged, and only for the STABLE admin URL', () => {
+  assert.equal(vpnAdminUrl('postgresql://db18:p%40ss@db18:5432/db'), 'postgresql://db18:p%40ss@db18.zerops:5432/db');
+  for (const other of ['db18.zerops', 'elsewhere', 'db18.zerops.example']) {
+    assert.throws(() => vpnAdminUrl(`postgresql://db18:p%40ss@${other}:5432/db`), /must target STABLE db18:5432\/db/u);
+  }
 });
 
 test('waits until db18 accepts a connection through the VPN, then goes on', async () => {
