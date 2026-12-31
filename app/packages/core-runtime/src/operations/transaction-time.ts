@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
-import { Cause, Clock, Context, DateTime, Duration, Effect, Exit, Option, Predicate, Schema } from 'effect';
+import { Cause, Clock, Context, DateTime, Duration, Effect, Exit, Option, Predicate, Ref, Schema } from 'effect';
 import type { CoreDbExecutor, CoreTransaction } from '../db/types.ts';
 import { OperationContextUnavailable } from './errors.ts';
 
@@ -142,6 +142,41 @@ export const trustedNowAtEarliest = Effect.gen(function* trustedNowAtEarliest() 
   }
   return DateTime.makeUnsafe(reached);
 });
+
+/** How far the two clocks may drift apart while an instant is reused; far more than a second of drift is. */
+const DRIFT_MILLIS = 1;
+
+const secondOf = (millis: number) => Math.floor(millis / 1000);
+
+/**
+ * The whole second a database is in, for a process that asks many times a second. One answer of `askMillis` (the
+ * database's epoch milliseconds) is reused for at most a second and only while it settles which second the database is
+ * in: where its bounds fall into two seconds, the database is asked again. So the result is the one the database would
+ * give, never a second behind or ahead of it.
+ */
+export const databaseSecondClock = <Failure>(askMillis: Effect.Effect<number, Failure>) => {
+  const kept = Ref.makeUnsafe(
+    Option.none<{ readonly answeredAtNanos: bigint; readonly askedAtNanos: bigint; readonly statedMillis: number }>(),
+  );
+  const ask = Effect.gen(function* askDatabase() {
+    const askedAtNanos = yield* Clock.monotonicTimeNanos;
+    const statedMillis = yield* askMillis;
+    const answeredAtNanos = yield* Clock.monotonicTimeNanos;
+    yield* Ref.set(kept, Option.some({ answeredAtNanos, askedAtNanos, statedMillis }));
+    return secondOf(statedMillis);
+  });
+  return Effect.fnUntraced(function* databaseSecond() {
+    const held = yield* Ref.get(kept);
+    if (Option.isNone(held)) {
+      return yield* ask;
+    }
+    const { answeredAtNanos, askedAtNanos, statedMillis } = held.value;
+    const now = yield* Clock.monotonicTimeNanos;
+    const earliest = secondOf(statedMillis + millisBetween(answeredAtNanos, now) - DRIFT_MILLIS);
+    const latest = secondOf(statedMillis + millisBetween(askedAtNanos, now) + DRIFT_MILLIS);
+    return now - askedAtNanos < TRUSTED_INSTANT_REUSE && earliest === latest ? latest : yield* ask;
+  });
+};
 
 /** Runs an owner step on the clock of `database`: its open transaction, or the pool where none is open. */
 export const withTrustedClock =

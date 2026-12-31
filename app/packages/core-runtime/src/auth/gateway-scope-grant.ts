@@ -12,6 +12,7 @@ import {
   SHELL_GATEWAY_ISSUER_IDENTITY,
 } from '../db/database-identities.ts';
 import type { DatabaseIdentityEnrollment } from '../db/database-identities.ts';
+import { databaseSecondClock } from '../operations/transaction-time.ts';
 import { DATABASE_POOLS, openDatabasePool } from '../db/pool-configuration.ts';
 import { verifySessionRoleOnFirstUse } from '../db/session-identity.ts';
 import { GatewayScopeGrantUnavailableError } from './gateway-scope-grant-unavailable-error.ts';
@@ -33,6 +34,7 @@ export interface GatewayScopeGrantRegistrarService {
   /**
    * The clock an assertion is issued on: the second the database of the grants is in now. The same database admits the
    * grant and every receiver's ledger judges the assertion on it, so the clock of the issuing process never enters it.
+   * One answer serves every issuance of this process for up to a second (`databaseSecondClock`).
    */
   readonly databaseTimeSeconds: () => Effect.Effect<number, GatewayScopeGrantUnavailableError>;
   readonly register: (input: GatewayScopeGrantInput) => Effect.Effect<void, GatewayScopeGrantUnavailableError>;
@@ -44,7 +46,7 @@ export class GatewayScopeGrantRegistrar extends Context.Service<
 >()('@app/core-runtime/auth/gateway-scope-grant/GatewayScopeGrantRegistrar') {}
 
 const decodeDatabaseTime = Schema.decodeUnknownEffect(
-  Schema.Tuple([Schema.Struct({ database_seconds: Schema.Finite.check(Schema.isInt()) })]),
+  Schema.Tuple([Schema.Struct({ database_millis: Schema.Finite })]),
 );
 
 const REGISTRATION_TIMEOUT = Duration.seconds(5);
@@ -75,29 +77,33 @@ const unavailableError = (cause?: unknown): GatewayScopeGrantUnavailableError =>
 export const makeGatewayScopeGrantRegistrar = (
   client: PgClient.PgClient,
   enrollment: DatabaseIdentityEnrollment,
-): GatewayScopeGrantRegistrarService => ({
-  databaseTimeSeconds: () =>
-    client`select floor(extract(epoch from clock_timestamp()))::double precision as database_seconds`.pipe(
+): GatewayScopeGrantRegistrarService => {
+  const databaseSecond = databaseSecondClock(
+    client`select (extract(epoch from clock_timestamp()) * 1000)::double precision as database_millis`.pipe(
       Effect.flatMap(decodeDatabaseTime),
       Effect.mapError(unavailableError),
-      Effect.map(([{ database_seconds: seconds }]) => seconds),
+      Effect.map(([{ database_millis: millis }]) => millis),
       Effect.timeoutOrElse({ duration: REGISTRATION_TIMEOUT, orElse: () => Effect.fail(unavailableError()) }),
     ),
-  register: Effect.fn('GatewayScopeGrantRegistrar.register')(function* registerGatewayScopeGrantEffect(
-    input: GatewayScopeGrantInput,
-  ) {
-    if (Option.isNone(gatewayScopeGrantRoleForAudience(enrollment, input.audience))) {
-      return;
-    }
-    yield* client`select trust.register_gateway_scope_grant(${Redacted.value(input.assertion)}, ${input.audience}, ${input.jti}::uuid, ${input.principalId}::uuid, ${input.tenantId}::uuid, ${input.legalEntityId ?? null}::uuid, to_timestamp(${input.expiresAtEpochSeconds}))`.pipe(
-      Effect.mapError(unavailableError),
-      Effect.timeoutOrElse({
-        duration: REGISTRATION_TIMEOUT,
-        orElse: () => Effect.fail(unavailableError()),
-      }),
-    );
-  }),
-});
+  );
+  return {
+    databaseTimeSeconds: databaseSecond,
+    register: Effect.fn('GatewayScopeGrantRegistrar.register')(function* registerGatewayScopeGrantEffect(
+      input: GatewayScopeGrantInput,
+    ) {
+      if (Option.isNone(gatewayScopeGrantRoleForAudience(enrollment, input.audience))) {
+        return;
+      }
+      yield* client`select trust.register_gateway_scope_grant(${Redacted.value(input.assertion)}, ${input.audience}, ${input.jti}::uuid, ${input.principalId}::uuid, ${input.tenantId}::uuid, ${input.legalEntityId ?? null}::uuid, to_timestamp(${input.expiresAtEpochSeconds}))`.pipe(
+        Effect.mapError(unavailableError),
+        Effect.timeoutOrElse({
+          duration: REGISTRATION_TIMEOUT,
+          orElse: () => Effect.fail(unavailableError()),
+        }),
+      );
+    }),
+  };
+};
 
 /**
  * The issuer's own `gatewayIssuer` pool on the `shell_gateway_issuer` login. It never reads

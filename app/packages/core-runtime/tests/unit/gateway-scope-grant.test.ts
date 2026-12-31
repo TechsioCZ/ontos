@@ -1,13 +1,15 @@
 import { PgClient } from '@effect/sql-pg';
-import { Cause, Context, Effect, Exit, Layer, Option, Predicate, Redacted, Schema } from 'effect';
+import { Cause, Clock, Context, Effect, Exit, Fiber, Layer, Option, Predicate, Redacted, Schema } from 'effect';
 import type { Effect as EffectType } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { Reactivity } from 'effect/reactivity';
 import { SqlClient } from 'effect/sql';
 import { ConnectionError, SqlError, UnknownError } from 'effect/sql/SqlError';
+import { TestClock } from 'effect/testing';
 
 import { makeGatewayScopeGrantRegistrar } from '../../src/auth/gateway-scope-grant.ts';
 import type { GatewayScopeGrantInput } from '../../src/auth/gateway-scope-grant.ts';
+import { databaseSecondClock } from '../../src/operations/transaction-time.ts';
 import { scriptedPgClientLayer } from '../../src/testing/scripted-pg-client.ts';
 import { testSqlConnection } from '../support/sql-connection.ts';
 import { FIXTURE_DATABASE_IDENTITY_ENROLLMENT } from '../support/database-identities.ts';
@@ -67,6 +69,71 @@ it.effect('scripted PostgreSQL clients retain native SQL identity and single-ses
     expect(Exit.isFailure(raw) && Cause.squash(raw.cause)).toBe(
       'Raw text results are unavailable on a scripted PostgreSQL client',
     );
+  }),
+);
+
+it.effect('one answer of the database clock serves every issuance until it no longer settles the second', () =>
+  Effect.gen(function* databaseSecondIsShared() {
+    let asked = 0;
+    // The application clock is five minutes ahead and never enters the answer; the database starts 200 ms into a second.
+    const applicationAhead = 300_000;
+    const databaseStart = 1_800_000_000_200;
+    yield* TestClock.setTime(databaseStart + applicationAhead);
+    const services = yield* Effect.succeed(
+      testSqlConnection(() =>
+        Clock.currentTimeMillis.pipe(
+          Effect.map((millis) => {
+            asked += 1;
+            return [{ database_millis: millis - applicationAhead }];
+          }),
+        ),
+      ),
+    ).pipe(scriptedPgClientLayer, Layer.provide(Reactivity.layer), Layer.build);
+    const registrar = makeGatewayScopeGrantRegistrar(
+      Context.get(services, PgClient.PgClient),
+      FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
+    );
+    // The exchanges of one signed-in page.
+    for (let exchange = 0; exchange < 20; exchange += 1) {
+      expect(yield* registrar.databaseTimeSeconds()).toBe(1_800_000_000);
+      yield* TestClock.adjust('30 millis');
+    }
+    expect(asked).toBe(1);
+    // Within a millisecond of the next second the held answer names two, so the database says which.
+    yield* TestClock.adjust('199 millis');
+    expect(yield* registrar.databaseTimeSeconds()).toBe(1_800_000_000);
+    expect(asked).toBe(2);
+    yield* TestClock.adjust('1 millis');
+    expect(yield* registrar.databaseTimeSeconds()).toBe(1_800_000_001);
+    expect(asked).toBe(3);
+    // Past a second nothing is reused.
+    yield* TestClock.adjust('1 second');
+    expect(yield* registrar.databaseTimeSeconds()).toBe(1_800_000_002);
+    expect(asked).toBe(4);
+  }),
+);
+
+it.effect('a slow answer of the database clock is never read as an earlier or a later second', () =>
+  Effect.gen(function* slowAnswer() {
+    // Stated at .700 and delivered 200 ms later: at any moment the database is up to 200 ms further than it seems.
+    let asked = 0;
+    const second = databaseSecondClock(
+      Effect.sync(() => {
+        asked += 1;
+        return 1_800_000_000_700;
+      }).pipe(Effect.delay('200 millis')),
+    );
+    const first = yield* Effect.forkChild(second());
+    yield* TestClock.adjust('200 millis');
+    expect(yield* Fiber.join(first)).toBe(1_800_000_000);
+    expect(yield* second()).toBe(1_800_000_000);
+    expect(asked).toBe(1);
+    yield* TestClock.adjust('99 millis');
+    // .799 or .999: still one second. One more millisecond and the bounds part.
+    const undecided = yield* Effect.forkChild(second());
+    yield* TestClock.adjust('200 millis');
+    yield* Fiber.join(undecided);
+    expect(asked).toBe(2);
   }),
 );
 
