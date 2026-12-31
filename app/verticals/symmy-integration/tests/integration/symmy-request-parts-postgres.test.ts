@@ -11,7 +11,7 @@ import { NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { and, eq, gt, inArray, isNotNull, lt, sql } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Clock, DateTime, Duration, Effect, Option, Redacted, Schema } from 'effect';
+import { Clock, DateTime, Duration, Effect, FileSystem, Option, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { TestClock } from 'effect/testing';
 import { assert, expect, it } from 'effect-rstest';
@@ -181,6 +181,54 @@ const makeFixture = Effect.fn('RequestPartsFixture.make')(function* makeFixture(
       ),
     );
   return { admin, admit, announce, claimTogether, execute, other, run, scope, staffFacts, tenantId };
+});
+
+/**
+ * Beside its first company the integration imports products into a second one, by a route it has twice, and no longer
+ * into a third; another integration imports into a fourth, and the same one in another tenant.
+ */
+const addProductRoutes = Effect.fn('RequestPartsFixture.addProductRoutes')(function* addProductRoutes(
+  admin: Effect.Success<ReturnType<typeof makeFixture>>['admin'],
+  { principalId, tenantId }: OperationalScope,
+  secondCompany: string,
+) {
+  const foreignTenant = crypto.randomUUID();
+  const route = {
+    active: true,
+    fixtureIds: ['internal-parts'],
+    legalEntityId: secondCompany,
+    mappingVersion: 'v1',
+    principalId,
+    routeKey: 'productsBatch' as const,
+    routeRevision: 'v1',
+    tenantId,
+  };
+  yield* Effect.addFinalizer(() =>
+    admin.delete(symmyJobRoutes).where(eq(symmyJobRoutes.tenantId, foreignTenant)).pipe(Effect.orDie),
+  );
+  yield* admin
+    .insert(symmyJobRoutes)
+    .values([
+      route,
+      { ...route, active: false },
+      { ...route, active: false, legalEntityId: crypto.randomUUID() },
+      { ...route, legalEntityId: crypto.randomUUID(), principalId: crypto.randomUUID() },
+      { ...route, legalEntityId: crypto.randomUUID(), tenantId: foreignTenant },
+    ]);
+});
+
+/** The statement of the stock migration that records what was accepted before it ran. */
+const stockBackfill = Effect.gen(function* readStockBackfill() {
+  const files = yield* FileSystem.FileSystem;
+  const migration = yield* files.readFileString(
+    new URL('../../drizzle/20261231154907_symmy-stock-copies/migration.sql', import.meta.url).pathname,
+  );
+  const statement =
+    migration
+      .split('--> statement-breakpoint')
+      .find((each) => each.includes('What the replaced process may still hold')) ?? '';
+  expect(statement).not.toBe('');
+  return statement;
 });
 
 const outcomeSql = (status: string) =>
@@ -698,7 +746,15 @@ it.layer(NodeServices.layer)((suite) => {
 
         // Once Catalog was read the product is one record by its id, whatever its codes are. The write that waits comes
         // back with it, also with a new change of the product, while the record itself is not due yet.
-        const attempt = { digest: 'a'.repeat(64), id: 'request-1' };
+        const attempt = {
+          digest: 'a'.repeat(64),
+          id: 'request-1',
+          observedAt: { [crypto.randomUUID()]: '2026-01-01T00:00:00.000Z' },
+        };
+        // Kept before it is sent, it settles nothing, and a run that ends without a word leaves it to the next one.
+        yield* record(first, { attempt, catalogProductId, codes: [digest], copyIds: [], outcome: 'SENT' });
+        expect(productsDue(yield* read(first))).toMatchObject([{ attempt, catalogProductId: null, copyIds }]);
+        expect((yield* read(first)).prices).toMatchObject({ differing: 0, failed: 0 });
         yield* record(first, { attempt, catalogProductId, codes: [], copyIds, outcome: 'FAILED', variants: 1 });
         expect(productsDue(yield* read(first))).toEqual([]);
         yield* record(first, { catalogProductId, codes: [], copyIds: [], outcome: 'DUE', variants: 1 });
@@ -771,7 +827,7 @@ it.layer(NodeServices.layer)((suite) => {
     () =>
       Effect.gen(function* verifyStockCopies() {
         const { admin, run, scope, tenantId } = yield* makeFixture([planItem('product-0')]);
-        const legalEntityId = crypto.randomUUID();
+        const [legalEntityId, secondCompany] = [crypto.randomUUID(), crypto.randomUUID()];
         const caller = { ...scope, legalEntityId };
         const [admissionId, effectId, routeId] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
         const requestHash = 'c'.repeat(64);
@@ -799,7 +855,8 @@ it.layer(NodeServices.layer)((suite) => {
         yield* admin.insert(symmyJobRoutes).values({
           active: true,
           fixtureIds: ['stock'],
-          legalEntityId,
+          // As every enabled stock route: Inventory is the tenant's, so it names no company.
+          legalEntityId: null,
           mappingVersion: 'v1',
           principalId: scope.principalId,
           routeId,
@@ -807,6 +864,7 @@ it.layer(NodeServices.layer)((suite) => {
           routeRevision: 'v1',
           tenantId,
         });
+        yield* addProductRoutes(admin, scope, secondCompany);
         const effect = {
           authContextRef: scope.authContextRef,
           executorPrincipalId: scope.principalId,
@@ -820,7 +878,7 @@ it.layer(NodeServices.layer)((suite) => {
           executionPlan: sql`${JSON.stringify({ items: [{ effects: [effect] }] })}::jsonb`,
           idempotencyDigest: 'd'.repeat(64),
           intentDigest: 'a'.repeat(64),
-          legalEntityId,
+          legalEntityId: null,
           mappingVersion: 'v1',
           principalId: scope.principalId,
           routeId,
@@ -833,7 +891,12 @@ it.layer(NodeServices.layer)((suite) => {
           invocationId: sql`gen_random_uuid()`,
           tenantId,
         });
-        const rows = admin.select().from(symmyShopCopies).where(eq(symmyShopCopies.tenantId, tenantId));
+        const allRows = admin.select().from(symmyShopCopies).where(eq(symmyShopCopies.tenantId, tenantId));
+        const rows = admin
+          .select()
+          .from(symmyShopCopies)
+          .where(and(eq(symmyShopCopies.tenantId, tenantId), eq(symmyShopCopies.legalEntityId, legalEntityId)));
+        const companies = allRows.pipe(Effect.map((all) => all.map((row) => row.legalEntityId).toSorted()));
         const readAs = (as: OperationalScope) =>
           run((store) => store.recover(), as).pipe(
             Effect.flatMap(Schema.decodeUnknownEffect(SymmyCopyRecoveryResponseSchema)),
@@ -846,17 +909,44 @@ it.layer(NodeServices.layer)((suite) => {
           .set({ retryAt: sql`now() - interval '1 second'` })
           .where(eq(symmyShopCopies.tenantId, tenantId));
 
-        // Recorded with the admission, as old as the admission, before Inventory was asked.
+        // What the migration finds: an old import, only because it was sent again lately.
+        const backfill = yield* stockBackfill;
+        const invocationId = crypto.randomUUID();
+        yield* admin.execute(sql.raw(backfill));
+        expect(yield* allRows).toEqual([]);
+        yield* admin.execute(sql`insert into core.action_invocations
+          (action_invocation_id, tenant_id, principal_id, action_key, status, request_hash, auth_context_ref, idempotency_key)
+          values (${invocationId}::uuid, ${tenantId}::uuid, ${scope.principalId}::uuid, 'integration.symmy.admit', 'running',
+            ${'e'.repeat(64)}, ${scope.authContextRef}, ${invocationId})`);
+        yield* admin.insert(symmySyncAdmissionAttempts).values({ admissionId, invocationId, tenantId });
+        yield* admin.delete(symmyShopCopies).where(eq(symmyShopCopies.tenantId, tenantId));
+        yield* admin.execute(sql.raw(backfill));
+        expect(yield* companies).toEqual([legalEntityId, secondCompany].toSorted());
+        yield* admin.delete(symmyShopCopies).where(eq(symmyShopCopies.tenantId, tenantId));
+
+        // Recorded with the admission, as old as the admission, before Inventory was asked: once for each company whose
+        // shop this integration fills, however many routes it has there, and for nobody else.
         yield* attempt;
+        expect(yield* companies).toEqual([legalEntityId, secondCompany].toSorted());
         const [asked, ...others] = yield* rows;
         expect(others).toEqual([]);
-        expect(asked).toMatchObject({ admissionId, codes: ['SKU-1'], effectId, prices: 0, state: 'due' });
-        const age = (asked?.askedAt?.getTime() ?? 0) - (asked?.createdAt.getTime() ?? 0);
+        expect(asked).toMatchObject({
+          admissionId,
+          askedEffectId: effectId,
+          codes: ['SKU-1'],
+          prices: 0,
+          state: 'due',
+        });
+        assert.isOk(asked);
+        const age = (asked.askedAt?.getTime() ?? 0) - asked.createdAt.getTime();
         expect(age).toBeGreaterThan(10_000_000);
         // Nothing to copy yet: it is put off, not settled, and another company sees none of it.
-        const waiting = { codes: [], copyIds: [asked?.copyId], kind: 'UNFINISHED' };
+        const waiting = { codes: [], copyIds: [asked.copyId], kind: 'UNFINISHED' };
         expect(yield* readAs(caller)).toMatchObject([waiting]);
         expect(yield* readAs({ ...caller, legalEntityId: crypto.randomUUID() })).toEqual([]);
+        const [elsewhere] = yield* readAs({ ...caller, legalEntityId: secondCompany });
+        expect(elsewhere).toMatchObject({ kind: 'UNFINISHED' });
+        expect(elsewhere).not.toMatchObject(waiting);
         yield* admin.execute(sql`insert into core.action_invocations
           (action_invocation_id, tenant_id, principal_id, action_key, status, request_hash, auth_context_ref, idempotency_key)
           values (gen_random_uuid(), ${tenantId}::uuid, ${scope.principalId}::uuid, ${actionKey}, 'running', ${requestHash},
@@ -872,7 +962,7 @@ it.layer(NodeServices.layer)((suite) => {
           sql`update core.action_invocations set status = 'succeeded' where idempotency_key = ${effectId}`,
         );
         const [stock] = yield* readAs(caller);
-        expect(stock).toMatchObject({ codes: ['SKU-1'], copyIds: [asked?.copyId], kind: 'STOCK' });
+        expect(stock).toMatchObject({ codes: ['SKU-1'], copyIds: [asked.copyId], kind: 'STOCK' });
         // The import is sent again while a copy runs: that copy settles nothing of it.
         yield* attempt;
         yield* record({ codes: ['SKU-1'], copyIds: stock?.copyIds ?? [], outcome: 'COPIED' });
@@ -882,12 +972,14 @@ it.layer(NodeServices.layer)((suite) => {
         yield* record({ codes: ['SKU-1'], copyIds: again?.copyIds ?? [], outcome: 'FAILED', variants: 1 });
         const kept = yield* rows;
         expect(kept).toHaveLength(1);
-        expect(kept[0]).toMatchObject({ createdAt: asked?.createdAt, state: 'failed' });
+        expect(kept[0]).toMatchObject({ createdAt: asked.createdAt, state: 'failed' });
         yield* dueAgain;
         const [last] = yield* readAs(caller);
         expect(last).toMatchObject({ codes: ['SKU-1'], kind: 'CHANGED' });
         yield* record({ codes: ['SKU-1'], copyIds: last?.copyIds ?? [], outcome: 'COPIED' });
         expect(yield* rows).toEqual([]);
+        // One company's shop took it; the other's still waits for it.
+        expect(yield* companies).toEqual([secondCompany]);
       }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
   );
 

@@ -850,6 +850,8 @@ const isSecond = (variant: string) => variant.startsWith('2');
 interface OwnerHooks {
   /** Runs before each call to an owner (its audience). */
   asked: (audience: string) => Effect.Effect<unknown>;
+  /** Whether Merchandise keeps the write of a product for approval, as Core does: 202, then a conflict. */
+  parks: (code: string) => boolean;
   /** The answer of a refused read or write. */
   refusal: () => Response;
   /** Whether the owner refuses a read (the last segment of its path) or the write of a product. */
@@ -861,7 +863,7 @@ interface OwnerHooks {
 
 type LedgerCopy = (typeof RecordSymmyCopiesPayloadSchema.Type)['copies'][number];
 interface LedgerRow {
-  /** The write Merchandise keeps waiting. */
+  /** The write the shop has not answered for. */
   readonly attempt?: LedgerCopy['attempt'];
   readonly catalogProductId: string | null;
   readonly codes: readonly string[];
@@ -882,6 +884,8 @@ interface LedgerRow {
 const ledgerOf = () => {
   let now = 0;
   let rows: readonly LedgerRow[] = [];
+  /** The writes kept before they were sent, by product. */
+  const sent = new Map<string, LedgerCopy>();
   let ids = 0;
   /** When a copy of every product is due, in the integration's own record; null: the company never had one. */
   let everyAt: number | null = Number.MAX_SAFE_INTEGER;
@@ -926,6 +930,10 @@ const ledgerOf = () => {
     }
     return listed ? ('UNCHANGED' as const) : ('CHANGED' as const);
   };
+  const sentOf = (row: LedgerRow) =>
+    [...sent].find(([catalogProductId, { codes }]) =>
+      row.catalogProductId === null ? overlaps(row, codes) : row.catalogProductId === catalogProductId,
+    )?.[1].attempt;
   return {
     counts: () => ({ differing: count('differs'), due: count('due'), failed: count('failed') }),
     /** An import changed the product: its record is written with the change. */
@@ -948,6 +956,7 @@ const ledgerOf = () => {
       everyAt = time;
     },
     names: () => rows.map(({ catalogProductId, codes }) => ({ catalogProductId, codes })),
+    now: () => now,
     /** Staff changed the price in Pricing: its message names the Catalog product and no source code. */
     priced: (catalogProductId: string, listed = false) => add({ catalogProductId, codes: [], listed }),
     read: () => {
@@ -960,7 +969,7 @@ const ledgerOf = () => {
       const due = ready
         .filter(({ unfinished }) => !unfinished)
         .map((row) => ({
-          attempt: row.attempt ?? null,
+          attempt: sentOf(row) ?? row.attempt ?? null,
           catalogProductId: row.catalogProductId,
           codes: row.codes,
           copyIds: [row.copyId],
@@ -996,6 +1005,12 @@ const ledgerOf = () => {
       for (const copy of copies) {
         const { attempt, codes, copyIds, nextPriceChange, outcome, reason, variants = 0 } = copy;
         const product = copy.catalogProductId ?? null;
+        if (product !== null && ['COPIED', 'DIFFERS', 'FAILED', 'SENT'].includes(outcome)) {
+          sent.delete(product);
+        }
+        if (outcome === 'SENT') {
+          sent.set(String(product), copy);
+        }
         if (nextPriceChange !== undefined) {
           const { at: moment, catalogProductId } = nextPriceChange;
           add({ catalogProductId, codes: [], retryAt: DateTime.toEpochMillis(moment) });
@@ -1009,7 +1024,7 @@ const ledgerOf = () => {
         if (outcome === 'UNFINISHED') {
           putOff(copyIds);
         }
-        if (outcome === 'LISTED' || outcome === 'DUE' || outcome === 'UNFINISHED') {
+        if (['DUE', 'LISTED', 'SENT', 'UNFINISHED'].includes(outcome)) {
           continue;
         }
         const state = outcome === 'FAILED' ? 'failed' : 'differs';
@@ -1049,6 +1064,8 @@ const ledgerOf = () => {
   };
 };
 
+const conflict = (code: string) =>
+  Response.json({ code, detail: code, status: 409, title: code, type: 'about:blank' }, { status: 409 });
 /**
  * Catalog, Pricing, Inventory, the integration's records and the shop over one set of products, counting what a copy
  * asks Catalog for.
@@ -1106,6 +1123,7 @@ const ownersOf = (
   const called = (name: string) => calls.get(name) ?? 0;
   const hooks: OwnerHooks = {
     asked: Effect.succeed,
+    parks: () => false,
     refusal: () => Response.json({ detail: 'Refused by the test' }, { status: 503 }),
     refusesRead: () => false,
     refusesWrite: () => false,
@@ -1182,7 +1200,7 @@ const ownersOf = (
       // As JSON carries it: what is undefined is absent.
       return [{ ended, nextChangeAt, variantId: variant }];
     }),
-    effectiveAt: at,
+    effectiveAt: DateTime.formatIso(DateTime.makeUnsafe(ledger.now())),
     prices: input.items.map((item) => {
       const amount = at0(item.catalogSelection.variantRef.resourceId)?.price;
       if (amount === 'ENDED' || amount === 'NEVER') {
@@ -1242,6 +1260,10 @@ const ownersOf = (
   });
   /** The idempotency keys of the writes, in order. */
   const keys: (string | null)[] = [];
+  /** The requests kept for approval: their content by their key. */
+  const parked = new Map<string, string>();
+  /** What such a request is answered with, whole. */
+  const replies = new Map<Request, Response>();
   const answer = async (request: Request) => {
     const { pathname } = new URL(request.url);
     const name = pathname.slice(pathname.lastIndexOf('/') + 1);
@@ -1282,7 +1304,26 @@ const ownersOf = (
     keys.push(request.headers.get('idempotency-key'));
     const [variant] = command.variants;
     assert.isOk(variant);
+    const key = request.headers.get('idempotency-key') ?? '';
+    const content = JSON.stringify(body);
+    const kept = parked.get(key);
+    if (kept !== undefined) {
+      replies.set(
+        request,
+        conflict(kept === content ? 'action_invocation_state_invalid' : 'action_request_hash_conflict'),
+      );
+      return null;
+    }
     if (hooks.refusesWrite(command.erpCode)) {
+      return null;
+    }
+    if (hooks.parks(command.erpCode)) {
+      parked.set(key, content);
+      const accepted = Response.json(
+        { _tag: 'ActionProposalAccepted', expiresAt: '2099-01-01T00:00:00.000Z', proposalId: uuidOf(1, parked.size) },
+        { status: 202 },
+      );
+      replies.set(request, accepted);
       return null;
     }
     hooks.wrote(variant);
@@ -1298,8 +1339,12 @@ const ownersOf = (
       ? { ...applied, sourceUpsert: { outcome: 'UNCHANGED', priceEndsUnknown: 1, productId: 'native' } }
       : { ...applied, sourceUpsert: { outcome: 'UPDATED', productId: 'native' } };
   };
-  const fakeFetch: typeof fetch = (input, init) =>
-    answer(new Request(input, init)).then((body) => (body === null ? hooks.refusal() : Response.json(body)));
+  const fakeFetch: typeof fetch = (input, init) => {
+    const request = new Request(input, init);
+    return answer(request).then(
+      (body) => replies.get(request) ?? (body === null ? hooks.refusal() : Response.json(body)),
+    );
+  };
   let identifiers = 0;
   const admission: SymmyIngressAdmission = {
     ...assertion('symmy-integration'),
@@ -1318,7 +1363,7 @@ const ownersOf = (
     copySymmyProductsToMerchandise(admission, new Set(codes)).pipe(
       Effect.provideService(FetchHttpClient.Fetch, fakeFetch),
     );
-  return { admission, called, catalogReads, copy, fakeFetch, hooks, keys, ledger, productIdOf, writes };
+  return { admission, called, catalogReads, copy, fakeFetch, hooks, keys, ledger, parked, productIdOf, writes };
 };
 
 it.effect('waits for complete sales terms before continuing an ERP record without blocking independent products', () =>
@@ -1879,14 +1924,14 @@ it.effect(
     return owners.copy(products.map(({ code }) => code)).pipe(
       Effect.andThen(
         Effect.sync(() => {
-          const observedAt = DateTime.makeUnsafe(at);
+          const observedAt = DateTime.makeUnsafe(owners.ledger.now());
           const priceKey = `cz|B2C|CZK|${uuidOf(5, 1)}|1`;
           const priceSource = { observedAt, priceId: uuidOf(7, 1), priceKey, revision: 1 };
           expect(taken.get(priced.sku)).toMatchObject({
             minimumQuantity: 5,
             priceNetMinor: 1000,
             priceSource,
-            termsStatedAt: observedAt,
+            termsStatedAt: DateTime.makeUnsafe(at),
           });
           expect(taken.get(ended.sku)).toMatchObject({ priceRemoved: true, priceSource });
           for (const field of ['priceNetMinor', 'priceRemoved', 'priceSource', 'termsStatedAt']) {
@@ -2299,13 +2344,11 @@ it.effect(
 );
 
 it.effect(
-  'repeats a write Merchandise keeps waiting as the same request, and another one after it as a new one',
+  'sends a write kept for approval again as the very same request while the clock moves, and a changed price as a new one',
   () => {
     const products = ownedProducts(3);
     const owners = ownersOf(products);
-    let waits = true;
-    owners.hooks.refusesWrite = () => waits;
-    owners.hooks.refusal = () => Response.json({ entityIds: [], revision: 1 });
+    owners.hooks.parks = () => true;
     return shellProcess(owners, () =>
       Effect.gen(function* waitingWrites() {
         for (const { code } of products) {
@@ -2313,27 +2356,72 @@ it.effect(
         }
         yield* recoverSymmyCopies(owners.admission);
         yield* seconds(200);
-        // Several runs, all of whose products wait: three requests, however often they are sent.
+        // Several runs, each reading the prices at another time: one proposal a product, however often it is sent.
         expect(owners.keys.length).toBeGreaterThan(3);
+        expect(owners.parked.size).toBe(3);
         expect(new Set(owners.keys).size).toBe(3);
         const [first] = products;
         assert.isOk(first);
         first.price = '11';
         yield* seconds(700);
+        expect(owners.parked.size).toBe(4);
+        // Prices that cannot be read send nothing, and what waits is still known after that.
+        owners.hooks.refusesRead = (name) => name === 'catalog-page-prices';
+        yield* minutes(61);
+        owners.hooks.refusesRead = () => false;
+        yield* minutes(61);
         expect(new Set(owners.keys).size).toBe(4);
         // Back to the first price: the first request must not answer for it.
         first.price = '10';
-        yield* minutes(60);
-        expect(new Set(owners.keys).size).toBe(5);
-        waits = false;
         yield* minutes(61);
-        expect(codesOf(owners.writes).toSorted()).toEqual(['P-0000', 'P-0001', 'P-0002']);
-        expect(owners.ledger.counts()).toEqual({ differing: 0, due: 0, failed: 0 });
+        expect(owners.parked.size).toBe(5);
+        expect(new Set(owners.keys).size).toBe(5);
+        expect(owners.writes).toEqual([]);
       }),
     );
   },
   LONG_TEST_MS,
 );
+
+it.effect(
+  'makes no second proposal when the run ends between the proposal and its record',
+  () => {
+    const products = ownedProducts(1);
+    const owners = ownersOf(products);
+    owners.hooks.parks = () => true;
+    owners.hooks.refusesRead = (name) => name === 'record-symmy-copies' && owners.parked.size > 0;
+    owners.ledger.due('P-0000');
+    return Effect.gen(function* endedRun() {
+      yield* shellProcess(owners, () => recoverSymmyCopies(owners.admission).pipe(Effect.andThen(seconds(3))));
+      expect(owners.parked.size).toBe(1);
+      expect(owners.ledger.counts()).toEqual({ differing: 0, due: 1, failed: 0 });
+      owners.hooks.refusesRead = () => false;
+      yield* shellProcess(owners, () => recoverSymmyCopies(owners.admission).pipe(Effect.andThen(seconds(60))));
+      expect(owners.keys.length).toBeGreaterThan(1);
+      expect(owners.parked.size).toBe(1);
+      expect(owners.ledger.counts()).toEqual({ differing: 0, due: 0, failed: 1 });
+    });
+  },
+  LONG_TEST_MS,
+);
+
+it.effect('sends no write it could not keep before', () => {
+  const owners = ownersOf(ownedProducts(1));
+  let keeps = false;
+  owners.hooks.refusesRead = (name) => name === 'record-symmy-copies' && !keeps;
+  owners.ledger.due('P-0000');
+  return shellProcess(owners, () =>
+    Effect.gen(function* unkeptWrite() {
+      yield* recoverSymmyCopies(owners.admission);
+      yield* seconds(20);
+      expect(owners.keys).toEqual([]);
+      keeps = true;
+      yield* seconds(60);
+      expect(codesOf(owners.writes)).toEqual(['P-0000']);
+      expect(owners.ledger.counts()).toEqual({ differing: 0, due: 0, failed: 0 });
+    }),
+  );
+});
 
 it.effect(
   'checks and copies a product whose source value is kept by its digest',

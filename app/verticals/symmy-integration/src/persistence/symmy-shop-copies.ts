@@ -1,5 +1,5 @@
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
-import { and, arrayOverlaps, eq, inArray, isNotNull, isNull, lte, ne, or, sql } from 'drizzle-orm';
+import { and, arrayOverlaps, eq, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { DateTime, Effect, Option } from 'effect';
 import { END_UNKNOWN_REASON, IMPRECISE_REASON, UNPRICED_REASON } from '../../shared/apis/symmy-copy-recovery.ts';
@@ -100,7 +100,7 @@ export const readDueStock = Effect.fn('SymmyShopCopies.dueStock')(function* dueS
     requestHash: sql<string | null>`stock.request_hash`,
   }).from(sql`(
       with waiting as materialized (
-        select copy_id, effect_id, admission_id, created_at, retry_at,
+        select copy_id, asked_effect_id as effect_id, admission_id, created_at, retry_at,
           asked_at <= clock_timestamp() - ${LONGEST_IMPORT} as overdue
         from symmy_integration.shop_copies
         where ${ownedBy(scope)}
@@ -248,7 +248,7 @@ export const readDueShopCopies = (
       )
       select * from (
         select found.*, (
-          select jsonb_build_object('digest', attempt_digest, 'id', attempt_id) from symmy_integration.shop_copies sent
+          select jsonb_build_object('digest', attempt_digest, 'id', attempt_id, 'observedAt', attempt_observed_at) from symmy_integration.shop_copies sent
           where ${owned} and attempt_id is not null and (sent.catalog_product_id = found.catalog_product_id
             or (found.catalog_product_id is null and sent.codes && found.codes))
           order by sent.created_at desc limit 1
@@ -338,6 +338,7 @@ const recordKept = Effect.fn('SymmyShopCopies.recordKept')(function* recordKept(
     ...scope,
     attemptDigest: attempt?.digest ?? null,
     attemptId: attempt?.id ?? null,
+    attemptObservedAt: attempt?.observedAt ?? null,
     catalogProductId: catalogProductId ?? null,
     codes: codes.length === 0 ? null : [...codes],
     createdAt: oldest ?? sql`clock_timestamp()`,
@@ -361,7 +362,7 @@ const recordDue = Effect.fn('SymmyShopCopies.recordDue')(function* recordDue(
     .where(
       and(
         inScope(scope),
-        ne(symmyShopCopies.state, 'differs'),
+        inArray(symmyShopCopies.state, ['due', 'failed']),
         naming(copies),
         // A price scheduled for later does not check the product now.
         sql`(check_only or state = 'failed' or retry_at <= clock_timestamp())`,
@@ -438,6 +439,52 @@ const recordListed = Effect.fn('SymmyShopCopies.recordListed')(function* recordL
 });
 
 /**
+ * Keeps each write before it is sent, in place of the one kept before. What the run then says of the product replaces
+ * it; a run that ends without a word leaves it, so the next one sends the same request again.
+ */
+const recordSent = Effect.fn('SymmyShopCopies.recordSent')(function* recordSent(
+  transaction: ScopedTransactionExecutor,
+  scope: ShopCopyScope,
+  copies: readonly Copy[],
+) {
+  const productIds = copies.flatMap(({ catalogProductId, outcome }) =>
+    catalogProductId !== undefined && ['COPIED', 'DIFFERS', 'FAILED', 'SENT'].includes(outcome)
+      ? [catalogProductId]
+      : [],
+  );
+  if (productIds.length > 0) {
+    yield* transaction
+      .delete(symmyShopCopies)
+      .where(
+        and(
+          inScope(scope),
+          eq(symmyShopCopies.state, 'sent'),
+          isNotNull(symmyShopCopies.attemptId),
+          inArray(symmyShopCopies.catalogProductId, productIds),
+        ),
+      );
+  }
+  const sent = copies.flatMap(({ attempt, catalogProductId, codes, outcome }) =>
+    outcome === 'SENT' && attempt !== undefined && catalogProductId !== undefined
+      ? [
+          {
+            ...scope,
+            attemptDigest: attempt.digest,
+            attemptId: attempt.id,
+            attemptObservedAt: attempt.observedAt,
+            catalogProductId,
+            codes: codes.length === 0 ? null : [...codes],
+            state: 'sent' as const,
+          },
+        ]
+      : [],
+  );
+  if (sent.length > 0) {
+    yield* transaction.insert(symmyShopCopies).values(sent);
+  }
+});
+
+/**
  * Records what a run left of each product. A copied product loses only the records the run read before it asked the
  * owners, and its earlier refusals; what was accepted since keeps its own record.
  */
@@ -446,6 +493,7 @@ export const recordShopCopies = Effect.fn('SymmyShopCopies.record')(function* re
   scope: ShopCopyScope,
   copies: readonly Copy[],
 ) {
+  yield* recordSent(transaction, scope, copies);
   const copied = copies.filter(({ outcome }) => outcome === 'COPIED' || outcome === 'LISTED');
   const copyIds = copied.flatMap((copy) => copy.copyIds);
   if (copyIds.length > 0) {
@@ -458,7 +506,7 @@ export const recordShopCopies = Effect.fn('SymmyShopCopies.record')(function* re
     // The shop took the product since: a write that waited before that is not repeated as the same request.
     yield* transaction
       .update(symmyShopCopies)
-      .set({ attemptDigest: null, attemptId: null })
+      .set({ attemptDigest: null, attemptId: null, attemptObservedAt: null })
       .where(and(inScope(scope), isNotNull(symmyShopCopies.attemptId), naming(copied)));
   }
   const unfinished = copies.flatMap((copy) => (copy.outcome === 'UNFINISHED' ? copy.copyIds : []));

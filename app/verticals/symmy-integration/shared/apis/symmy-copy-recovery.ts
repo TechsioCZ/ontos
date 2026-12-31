@@ -24,7 +24,7 @@ export const SymmyCopyRecoveryResponseSchema = Schema.Struct({
    */
   due: Schema.Array(
     Schema.Struct({
-      /** The write of the product that waits for an answer, whenever it is due itself. */
+      /** The write of the product the shop has not answered for, whenever the product is due itself. */
       attempt: SymmyCopyAttemptSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
       /** The Catalog product, when it is known: it names the product alone. Else its source codes name it. */
       catalogProductId: ProductUuidSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),

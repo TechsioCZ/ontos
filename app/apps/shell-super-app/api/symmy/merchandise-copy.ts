@@ -488,8 +488,9 @@ const withDigests = (codes: readonly string[]): readonly string[] =>
 /** The codes one Catalog read names: with every prefix, the most source records it accepts (600). */
 const CODES_PER_READ = 100;
 
-type SymmyCopyAttempt = NonNullable<(typeof RecordSymmyCopiesPayloadSchema.Type)['copies'][number]['attempt']>;
-/** A write Merchandise took without saying what became of it, by the names its product had then. */
+type CopyRecord = (typeof RecordSymmyCopiesPayloadSchema.Type)['copies'][number];
+type SymmyCopyAttempt = NonNullable<CopyRecord['attempt']>;
+/** A write the shop has not answered for, by the names its product had then. */
 interface WaitingWrite {
   readonly attempt: SymmyCopyAttempt;
   readonly catalogProductId: string | null;
@@ -927,6 +928,22 @@ const readInventorySource = Effect.fn('SymmyMerchandiseCopy.inventorySource')(fu
   return source;
 });
 
+/**
+ * What Merchandise says of a request that is over: it answers the same one no more, or always with the same refusal. The
+ * next copy sends a new one. After any other failure the request may still wait or have been taken: it is repeated.
+ */
+const REQUEST_ENDED: ReadonlySet<unknown> = new Set([
+  'action_already_committed',
+  'action_approval_required',
+  'action_permission_denied',
+  'action_policy_denied',
+  'action_request_hash_conflict',
+]);
+const endsItsRequest = (error: Effect.Error<ReturnType<typeof upsert>>): boolean =>
+  (Predicate.hasProperty(error, 'code') && REQUEST_ENDED.has(error.code)) ||
+  // A commit Core could not confirm: only a new request reaches the shop again, and it changes nothing twice.
+  (Predicate.hasProperty(error, 'resolution') && error.resolution === 'RESOLVE_COMMIT');
+
 /** What Merchandise answers when it read a write and this very write is what it cannot take. */
 const PRODUCT_REFUSAL_STATUSES: ReadonlySet<unknown> = new Set([400, 409, 413, 422, 500]);
 
@@ -1003,8 +1020,6 @@ interface Ledger {
   /** The price counts of the last answer, and when they were last logged (epoch ms). */
   counted: string;
   countedAt: number;
-  /** Whether the shop refused products, which a later copy of them may settle. */
-  differing: boolean;
   /** How many products a copy of every product recorded so far. */
   listed: number;
   /** When it is asked next, and when it was asked last (epoch ms). */
@@ -1139,7 +1154,7 @@ interface ProductName {
 
 /** What a run left of one product: whether the shop holds what the owners held when the run read them. */
 interface ProductCopy extends ProductName {
-  /** The write Merchandise keeps waiting. */
+  /** The write to repeat as the same request. */
   readonly attempt?: SymmyCopyAttempt;
   /** When a price of the product changes next by itself: the product is due again then. */
   readonly nextPriceChangeAt?: NonNullable<CatalogPageBaseState['nextChangeAt']>;
@@ -1149,30 +1164,59 @@ interface ProductCopy extends ProductName {
   readonly variants: number;
 }
 
-/**
- * The write of the command: the one the product waits with when it says the same, else a new one. Merchandise answers a
- * repeated one with what it did with the first, which is right only while nothing else was sent in between.
- */
-const attemptOf = (waiting: readonly WaitingWrite[], product: ProductName, command: UpsertCommand, runId: string) => {
-  const digest = computeCanonicalValueHash(command);
-  const last = waiting.find(({ catalogProductId, codes }) =>
+/** The write of the product the shop has not answered for. */
+const unansweredOf = (waiting: readonly WaitingWrite[], product: ProductName) =>
+  waiting.find(({ catalogProductId, codes }) =>
     catalogProductId === null
       ? codes.some((code) => product.codes.includes(code))
       : catalogProductId === product.productId,
   )?.attempt;
-  return last?.digest === digest
-    ? { attempt: last, repeated: true }
-    : { attempt: { digest, id: runId }, repeated: false };
-};
 
-/** A product whose write did not reach the shop, with that write while Merchandise keeps it waiting. */
-const notWritten = (
-  product: Omit<ProductCopy, 'outcome'>,
-  outcome: 'FAILED' | 'WAITS',
-  { attempt, repeated }: ReturnType<typeof attemptOf>,
-): ProductCopy => {
-  const failed = { ...product, outcome: 'FAILED', reason: 'NOT_WRITTEN' } as const;
-  return outcome === 'WAITS' || repeated ? { ...failed, attempt } : failed;
+/** The command with when Pricing said each of its prices as `timeOf` has it; a price it has no time of keeps its own. */
+const observedAs = (
+  command: UpsertCommand,
+  timeOf: (variantId: string) => PriceSource['observedAt'] | undefined,
+): UpsertCommand => ({
+  ...command,
+  variants: command.variants.map((variant) =>
+    variant.priceSource === undefined
+      ? variant
+      : {
+          ...variant,
+          priceSource: {
+            ...variant.priceSource,
+            observedAt: timeOf(variant.catalogVariantId) ?? variant.priceSource.observedAt,
+          },
+        },
+  ),
+});
+
+interface CopyRequest {
+  readonly attempt: SymmyCopyAttempt;
+  readonly command: UpsertCommand;
+  readonly repeated: boolean;
+}
+/**
+ * The write of the command. Every read of an unchanged price has a later time, so what the command says is compared
+ * without those times. When it says what the unanswered one does it is that one again, times included: the same key and
+ * the same content, which Merchandise answers with what it did with the first. That is right only while nothing else
+ * was sent in between.
+ */
+const requestOf = (unanswered: SymmyCopyAttempt | undefined, command: UpsertCommand, runId: string): CopyRequest => {
+  const digest = computeCanonicalValueHash(observedAs(command, () => ''));
+  if (unanswered?.digest === digest) {
+    return {
+      attempt: unanswered,
+      command: observedAs(command, (variantId) => unanswered.observedAt[variantId]),
+      repeated: true,
+    };
+  }
+  const observedAt = Object.fromEntries(
+    command.variants.flatMap(({ catalogVariantId, priceSource }) =>
+      priceSource === undefined ? [] : [[catalogVariantId, priceSource.observedAt] as const],
+    ),
+  );
+  return { attempt: { digest, id: runId, observedAt }, command, repeated: false };
 };
 
 /** Why the shop does not show a product whose command it took at the price Pricing holds. */
@@ -1206,6 +1250,18 @@ const pricedCopy = (
 };
 
 /**
+ * Whether the product is not sent at all: its price could not be read, or a figure of a product that continues another
+ * record could not. A partial update can keep known terms of the same record, never inherit them across an ERP handover.
+ */
+const isWithheld = (
+  { product, variantSources }: SourceProduct,
+  skipped: ReadonlySet<string>,
+  incomplete: ReadonlySet<string>,
+): boolean =>
+  skipped.has(product.productRef.resourceId) ||
+  (incomplete.has(product.productRef.resourceId) && variantSources[0]?.sourceContinuation !== undefined);
+
+/**
  * A write of Merchandise that takes this long shows it busy (its median is a third of a second): products that are only
  * checked wait then, and leave their owners to the customers.
  */
@@ -1218,10 +1274,12 @@ const BUSY_WRITE_MS = 2000;
  * retired route or import stops the run's writes. A run that only `checks` products no change is known of writes one at
  * a time and ends at the first sign of a `busy` owner: `unreached` holds the products it read and did not come to.
  */
-const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun(
+const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<RecordFailure>(
   admission: SymmyIngressAdmission,
   only: Selection,
   checks: boolean,
+  /** Keeps the writes before the first one is sent; nothing is sent when that fails. */
+  remember: (sent: readonly CopyRecord[]) => Effect.Effect<void, RecordFailure>,
 ) {
   const startedAt = yield* Clock.currentTimeMillis;
   const notEnrolled = {
@@ -1237,6 +1295,32 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun(
   }
   const { figures, incomplete, legalEntityId, priced, products, skipped, stocked, tenantId, unpriced } = plan;
   const readMs = (yield* Clock.currentTimeMillis) - startedAt;
+  const runId = yield* newRequestIdentifier(admission);
+  const requests = new Map<SourceProduct, CopyRequest>();
+  for (const item of products) {
+    const command = isWithheld(item, skipped, incomplete) ? undefined : symmyUpsertSourceProductCommand(item, figures);
+    if (command !== undefined) {
+      const productId = item.product.productRef.resourceId;
+      const unanswered = unansweredOf(only.attempts, { codes: codesNaming(item), productId });
+      requests.set(item, requestOf(unanswered, command, runId));
+    }
+  }
+  const sent = [...requests].flatMap(([item, { attempt, repeated }]): CopyRecord[] =>
+    repeated
+      ? []
+      : [
+          {
+            attempt,
+            catalogProductId: ProductUuidSchema.make(item.product.productRef.resourceId),
+            codes: codesNaming(item),
+            copyIds: [],
+            outcome: 'SENT',
+          },
+        ],
+  );
+  if (sent.length > 0) {
+    yield* remember(sent);
+  }
   // The writes are proved with the products import route, selected now: still enrolled, still the same company.
   const write = yield* selectRoute(admission, 'productsBatch');
   if (write.tenantId !== tenantId || write.legalEntityId !== legalEntityId || !enrolledForImport(write)) {
@@ -1255,7 +1339,6 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun(
   const refused: string[] = [];
   const identityRefusals: { readonly reason: SourceSkuRefusal; readonly sourceRecordId: string }[] = [];
   const withoutPrice: string[] = [];
-  const runId = yield* newRequestIdentifier(admission);
   const copies = yield* Effect.forEach(
     products,
     Effect.fn('SymmyMerchandiseCopy.copyOne')(function* copyOne(item): Effect.fn.Return<ProductCopy | null> {
@@ -1277,28 +1360,30 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun(
         yield* Console.error(`${LOG} ${item.source_record_id} refused: ${identityRefusal}`);
         return { ...product, outcome: 'DIFFERS', reason: identityRefusal, variants };
       }
-      // Partial updates can keep known terms of the same record, never inherit them across an ERP handover.
-      const partial = incomplete.has(resourceId);
-      if (skipped.has(resourceId) || (partial && item.variantSources[0]?.sourceContinuation !== undefined)) {
+      if (isWithheld(item, skipped, incomplete)) {
         pressure.busy = true;
         count('SKIPPED');
-        return { ...product, outcome: 'FAILED', reason: 'UNREADABLE', variants };
+        const failed = { ...product, outcome: 'FAILED', reason: 'UNREADABLE', variants } as const;
+        const attempt = unansweredOf(only.attempts, named);
+        return attempt === undefined ? failed : { ...failed, attempt };
       }
-      const command = symmyUpsertSourceProductCommand(item, figures);
-      const unpricedName = unpricedCode(code, command);
+      const request = requests.get(item);
+      const unpricedName = unpricedCode(code, request?.command);
       if (unpricedName !== undefined) {
         withoutPrice.push(unpricedName);
       }
-      if (command === undefined) {
+      if (request === undefined) {
         count('SKIPPED');
         return { ...product, outcome: 'DIFFERS', reason: 'NOT_REPRESENTABLE', variants };
       }
-      const request = attemptOf(only.attempts, named, command, runId);
+      const { attempt, command } = request;
+      let ended = false;
       const askedAt = yield* Clock.currentTimeMillis;
-      const result = yield* upsert({ ...write, legalEntityId }, admission, command, request.attempt).pipe(
+      const result = yield* upsert({ ...write, legalEntityId }, admission, command, attempt).pipe(
         Effect.tapError((error) =>
           Effect.sync(() => {
             failedForThemselves += failsForItsProduct(error) ? 1 : 0;
+            ended = endsItsRequest(error);
           }),
         ),
         orLogged(`${item.source_record_id} failed`, { outcome: 'FAILED', priceEndsUnknown: 0, reason: null }),
@@ -1313,9 +1398,10 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun(
         return { ...product, outcome: 'DIFFERS', reason, variants };
       }
       if (result.outcome === 'WAITS' || result.outcome === 'FAILED') {
-        return notWritten({ ...product, variants }, result.outcome, request);
+        const failed = { ...product, outcome: 'FAILED', reason: 'NOT_WRITTEN', variants } as const;
+        return ended ? failed : { ...failed, attempt };
       }
-      return partial
+      return incomplete.has(resourceId)
         ? { ...product, outcome: 'FAILED', reason: 'UNREADABLE', variants: unpriced.has(resourceId) ? variants : 0 }
         : pricedCopy(product, command, result.priceEndsUnknown);
     }),
@@ -1349,7 +1435,7 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun(
  * outcome; one product's failure is logged and the others still run.
  */
 export const copySymmyProductsToMerchandise = (admission: SymmyIngressAdmission, only: ReadonlySet<string>) =>
-  copyProducts(admission, { attempts: [], codes: only, productIds: new Set() }, false).pipe(
+  copyProducts(admission, { attempts: [], codes: only, productIds: new Set() }, false, () => Effect.void).pipe(
     Effect.map(({ result }) => result),
   );
 
@@ -1435,7 +1521,6 @@ const readLedger = Effect.fn('SymmyMerchandiseCopy.readLedger')(
   Effect.timeout(LEDGER_WAIT),
 );
 
-type CopyRecord = (typeof RecordSymmyCopiesPayloadSchema.Type)['copies'][number];
 const recordCopies = Effect.fn('SymmyMerchandiseCopy.recordCopies')(function* recordCopies(
   admission: SymmyIngressAdmission,
   company: Company,
@@ -1478,7 +1563,6 @@ const notePrices = Effect.fn('SymmyMerchandiseCopy.prices')(function* notePrices
   }: SymmyCopyRecoveryResponse['prices'],
   now: number,
 ) {
-  ledger.differing = differing > 0;
   yield* Effect.annotateCurrentSpan({
     differing,
     due,
@@ -1562,7 +1646,6 @@ const priceChangeOf = (catalogProductId: string, at: string) => ({ at: DateTime.
  * hold is not its to copy. Both are said only of a product Catalog was read for: one the run did not come to keeps its records.
  */
 const recordsOf = (
-  company: Company,
   due: readonly DueProduct[],
   { copies, unreached }: { readonly copies: readonly ProductCopy[]; readonly unreached: readonly ProductName[] },
 ): CopyRecord[] => {
@@ -1608,9 +1691,8 @@ const recordsOf = (
           },
         ];
       }
-      return copy.outcome === 'COPIED' && copyIds.length === 0 && !company.ledger.differing
-        ? []
-        : [{ ...copy, copyIds }];
+      // Also of a copied product no record asked for: its write is answered and no longer kept.
+      return [{ ...copy, copyIds }];
     }),
     ...unknown,
   ];
@@ -1722,7 +1804,7 @@ const copyAndRecord = Effect.fn('SymmyMerchandiseCopy.copyAndRecord')(function* 
     codes: new Set(due.flatMap(({ catalogProductId, codes }) => (catalogProductId === null ? codes : []))),
     productIds: new Set(due.flatMap(({ catalogProductId }) => (catalogProductId === null ? [] : [catalogProductId]))),
   };
-  const run = yield* copyProducts(admission, only, checks);
+  const run = yield* copyProducts(admission, only, checks, (sent) => recordCopies(admission, company, sent));
   const { failedForThemselves, result } = run;
   if ('skipped' in result) {
     return yield* Effect.die('the products import route is no longer enrolled for the shop');
@@ -1731,7 +1813,7 @@ const copyAndRecord = Effect.fn('SymmyMerchandiseCopy.copyAndRecord')(function* 
   if (!checks && FAILED > 1 && failedForThemselves === 0 && Object.values(others).every((count) => count === 0)) {
     return yield* Effect.die('Merchandise took none of its products');
   }
-  const records = recordsOf(company, due, run);
+  const records = recordsOf(due, run);
   if (records.some(({ outcome }) => outcome === 'FAILED')) {
     yield* Console.error(
       `${LOG} not copied whole, due again: [${records
@@ -1919,7 +2001,6 @@ const companyOf = Effect.fn('SymmyMerchandiseCopy.company')(function* companyOfR
       checkAt: 0,
       counted: '',
       countedAt: 0,
-      differing: false,
       listed: 0,
       lookAt: 0,
       readAt: 0,

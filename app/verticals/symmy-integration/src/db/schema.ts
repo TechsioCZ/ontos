@@ -613,9 +613,15 @@ export const symmyShopCopies = symmyIntegrationSchema.table.withRLS(
     /** The stock import that asked Inventory for the item, and when it last did: the shop waits for its answer. */
     admissionId: uuid('admission_id'),
     askedAt: timestamp('asked_at', { withTimezone: true }),
-    /** The request Merchandise took without saying what became of it: the same command is sent as the same request. */
+    /** The stock step that asked Inventory: one row a step in each company whose shop shows the stock. */
+    askedEffectId: uuid('asked_effect_id'),
+    /**
+     * The request the shop has not answered for, kept from before it is sent: while the product says the same it is
+     * sent as the same request, with the times Pricing said its prices then.
+     */
     attemptDigest: text('attempt_digest'),
     attemptId: text('attempt_id'),
+    attemptObservedAt: jsonb('attempt_observed_at').$type<Readonly<Record<string, string>>>(),
     /** The Catalog product, as a change in Pricing and every copy that read it name it. */
     catalogProductId: uuid('catalog_product_id'),
     /** No change waits for it: the product is only checked, behind every change and little at a time. */
@@ -638,7 +644,8 @@ export const symmyShopCopies = symmyIntegrationSchema.table.withRLS(
     retryAt: timestamp('retry_at', { withTimezone: true })
       .default(sql`clock_timestamp()`)
       .notNull(),
-    state: text('state', { enum: ['due', 'failed', 'differs'] })
+    /** `sent` is no copy that is due: it only keeps the request of a product while the shop has not answered it. */
+    state: text('state', { enum: ['due', 'failed', 'differs', 'sent'] })
       .default('due')
       .notNull(),
     tenantId: uuid('tenant_id').notNull(),
@@ -662,22 +669,29 @@ export const symmyShopCopies = symmyIntegrationSchema.table.withRLS(
     uniqueIndex('symmy_shop_copies_effect_uq')
       .on(table.tenantId, table.effectId)
       .where(sql`${table.effectId} is not null`),
+    uniqueIndex('symmy_shop_copies_stock_uq')
+      .on(table.tenantId, table.askedEffectId, table.legalEntityId)
+      .where(sql`${table.askedEffectId} is not null`),
     foreignKey({
       columns: [table.tenantId, table.jobId],
       foreignColumns: [symmyImportJobs.tenantId, symmyImportJobs.jobId],
       name: 'symmy_shop_copies_job_fk',
     }).onDelete('cascade'),
-    check('symmy_shop_copies_state_ck', sql`${table.state} in ('due', 'failed', 'differs')`),
+    check('symmy_shop_copies_state_ck', sql`${table.state} in ('due', 'failed', 'differs', 'sent')`),
     check('symmy_shop_copies_source_ck', sql`(${table.jobId} is null) = (${table.itemId} is null)`),
     check('symmy_shop_copies_product_ck', sql`${table.catalogProductId} is null or ${table.jobId} is null`),
     check(
       'symmy_shop_copies_attempt_ck',
-      sql`(${table.attemptId} is null) = (${table.attemptDigest} is null) and (${table.attemptId} is null or ${table.state} = 'failed')`,
+      sql`(${table.attemptId} is null) = (${table.attemptDigest} is null)
+        and (${table.attemptId} is null) = (${table.attemptObservedAt} is null)
+        and (${table.attemptId} is null or ${table.state} in ('failed', 'sent'))
+        and (${table.state} <> 'sent' or (${table.attemptId} is not null and ${table.catalogProductId} is not null))`,
     ),
     check(
       'symmy_shop_copies_stock_ck',
       sql`(${table.admissionId} is null) = (${table.askedAt} is null)
-        and (${table.askedAt} is null or (${table.effectId} is not null and ${table.codes} is not null and ${table.jobId} is null))`,
+        and (${table.askedEffectId} is null) = (${table.askedAt} is null)
+        and (${table.askedAt} is null or (${table.codes} is not null and ${table.jobId} is null))`,
     ),
     check('symmy_shop_copies_counts_ck', sql`${table.prices} >= 0 and ${table.tries} >= 0`),
     ...tenantRlsPolicies('symmy_shop_copies_tenant', table.tenantId),
