@@ -673,29 +673,31 @@ it.layer(Layer.merge(Layer.merge(NodeCrypto.layer, productionPorts), standInData
           status: 'ACTIVE',
           submitterPrincipalIds: [scope.principalId],
         });
-        // A provider sends its callback again until it is answered.
-        const callback = evidence.accept({
-          amount: { amountMinor: 100_000, currency: 'CZK' },
-          economicEffectKey: `gopay:payment:${collect.operationId}`,
-          factFamily: 'GATEWAY_OUTCOME',
-          factKind: 'COLLECTION_CONFIRMED',
-          operationId: collect.operationId,
-          paymentId: payment.paymentId,
-          source,
-          sourceOccurrenceId: `callback-${randomUUID()}`,
-          sourceRevision: 0,
-        });
+        // A provider sends its callback again until it is answered: the same occurrence in a new request.
+        const sourceOccurrenceId = `callback-${randomUUID()}`;
+        const sendCallback = () =>
+          evidence.accept({
+            amount: { amountMinor: 100_000, currency: 'CZK' },
+            economicEffectKey: `gopay:payment:${collect.operationId}`,
+            factFamily: 'GATEWAY_OUTCOME',
+            factKind: 'COLLECTION_CONFIRMED',
+            operationId: collect.operationId,
+            paymentId: payment.paymentId,
+            source,
+            sourceOccurrenceId,
+            sourceRevision: 0,
+          });
 
         const preparing = yield* importAt('preparation');
-        expect(yield* callback).toMatchObject({ acceptanceOutcome: 'ACCEPTED_OBSERVATION' });
+        expect(yield* sendCallback()).toMatchObject({ acceptanceOutcome: 'ACCEPTED_OBSERVATION' });
         expect(yield* preparing.paused).toBe(true);
         yield* preparing.finish;
 
         const holding = yield* importAt('tenant row');
-        const waiting = yield* callback.pipe(Effect.forkScoped);
+        const waiting = yield* sendCallback().pipe(Effect.forkScoped);
         expect(yield* awaitSessionBlockedBy(database.coreAdmin, holding.backendPid)).toBe(true);
         yield* holding.finish;
-        yield* Fiber.join(waiting);
+        expect(yield* Fiber.join(waiting)).toMatchObject({ acceptanceOutcome: 'DUPLICATE' });
         expect((yield* tenantFootprint(scenario)).observations).toEqual([{ rows: 1 }]);
       }),
   );
