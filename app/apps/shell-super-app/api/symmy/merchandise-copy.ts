@@ -19,7 +19,8 @@ import {
 import {
   ImportSourceCatalogPayloadSchema,
   QUANTITY_DECIMAL_PLACES,
-  SOURCE_UPSERT_GROUP_LIMIT,
+  SOURCE_UPSERT_GROUP_PRODUCTS,
+  SOURCE_UPSERT_GROUP_VARIANTS,
 } from '@app/merchandise/contracts/import-source-catalog';
 import { CatalogPagePricesApi, CatalogPagePricesRequestSchema } from '@app/pricing-contracts/catalog-page-prices';
 import type { CatalogPageBaseState } from '@app/pricing-contracts/catalog-page-prices';
@@ -1631,10 +1632,10 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
     const roots = new Set([rootOf(command)]);
     let held = command.variants.length;
     let together = 1;
-    while (together < SOURCE_UPSERT_GROUP_LIMIT.products) {
+    while (together < SOURCE_UPSERT_GROUP_PRODUCTS) {
       const next = newCommandOf(products[position + together]);
       held += next?.variants.length ?? 0;
-      if (next === undefined || held > SOURCE_UPSERT_GROUP_LIMIT.variants || roots.has(rootOf(next))) {
+      if (next === undefined || held > SOURCE_UPSERT_GROUP_VARIANTS || roots.has(rootOf(next))) {
         break;
       }
       roots.add(rootOf(next));

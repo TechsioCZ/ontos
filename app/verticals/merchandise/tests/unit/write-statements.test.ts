@@ -11,7 +11,8 @@ import { makeTestDatabase } from '../../../../packages/core-runtime/tests/suppor
 import {
   MerchandiseCommandPayloadSchema,
   MerchandiseCommandSchema,
-  SOURCE_UPSERT_GROUP_LIMIT,
+  SOURCE_UPSERT_GROUP_PRODUCTS,
+  SOURCE_UPSERT_GROUP_VARIANTS,
 } from '../../shared/actions/apply-command.ts';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
 import type { Product } from '@app/merchandise-storefront-contracts/merchandise-model';
@@ -261,7 +262,7 @@ const tieredVariant = (index: number, stockOnHand: number, priceNetMinor = 10_00
 });
 const tiered = (stockOf: (index: number) => number, priceOf?: (index: number) => number) => ({
   ...source,
-  variants: Array.from({ length: SOURCE_UPSERT_GROUP_LIMIT.variants }, (_, index) =>
+  variants: Array.from({ length: SOURCE_UPSERT_GROUP_VARIANTS }, (_, index) =>
     tieredVariant(index, stockOf(index), priceOf?.(index)),
   ),
 });
@@ -338,7 +339,7 @@ it.live('an import of stock with any other change rewrites the product whole', (
       const { catalogSteps, written } = yield* rewrite(state, input);
       expect(catalogSteps).toEqual(REWRITTEN);
       expect(written.get('insert product_variants')?.filter((value) => value === 909)).toHaveLength(
-        SOURCE_UPSERT_GROUP_LIMIT.variants,
+        SOURCE_UPSERT_GROUP_VARIANTS,
       );
     }
     // A variant kept in its product's document has no row to take the stock: the rewrite gives it one.
@@ -837,7 +838,7 @@ it('a group is small and names each product once', () => {
       sku: `${code}-${index}`,
     })),
   });
-  expect(acceptsGroup(products.slice(0, SOURCE_UPSERT_GROUP_LIMIT.products))).toBe(true);
+  expect(acceptsGroup(products.slice(0, SOURCE_UPSERT_GROUP_PRODUCTS))).toBe(true);
   expect(acceptsGroup(products)).toBe(false);
   expect(acceptsGroup([])).toBe(false);
   expect(acceptsGroup([variants('A', 60), variants('B', 40)])).toBe(true);

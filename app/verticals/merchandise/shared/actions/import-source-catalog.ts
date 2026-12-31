@@ -50,7 +50,8 @@ export { QUANTITY_DECIMAL_PLACES } from '@app/merchandise-storefront-contracts/o
 export {
   ApplyUpsertSourceProductCommandSchema,
   ImportNativeRowSchema,
-  SOURCE_UPSERT_GROUP_LIMIT,
+  SOURCE_UPSERT_GROUP_PRODUCTS,
+  SOURCE_UPSERT_GROUP_VARIANTS,
 } from './apply-command.ts';
 export type { ImportNativeRow } from './apply-command.ts';
 export { ImportImageUrlSchema } from '../domain/import-image-url.ts';

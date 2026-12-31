@@ -15,13 +15,16 @@ import { BULK_IMPORT_WAIT_MS } from '../../../../packages/core-runtime/src/actio
 import { tenants } from '../../../../packages/core-runtime/src/db/schema.ts';
 import { ActiveApplicationCompositionService } from '../../../../packages/core-runtime/src/modules/active-application-composition-service.ts';
 import { makeTestOperationOwner } from '../../../../packages/core-runtime/tests/support/action-runtime-options.ts';
-import { SOURCE_UPSERT_GROUP_LIMIT } from '../../shared/actions/import-source-catalog.ts';
+import {
+  SOURCE_UPSERT_GROUP_PRODUCTS,
+  SOURCE_UPSERT_GROUP_VARIANTS,
+} from '../../shared/actions/import-source-catalog.ts';
 import { products, stockMovements } from '../../src/database/schema.ts';
 import { whereScope } from '../../src/services/merchandise-store.ts';
 import { measuredImports } from '../support/measured-import.fixture.ts';
 
 /** Two full groups. */
-const PRODUCTS = 2 * SOURCE_UPSERT_GROUP_LIMIT.products;
+const PRODUCTS = 2 * SOURCE_UPSERT_GROUP_PRODUCTS;
 /**
  * Proposed before any result, for the decision to send groups at all: no group keeps the row, and no other writer waits
  * for it, longer than this. The project has no bound of its own for one hold; the longest single write seen on STABLE
@@ -46,12 +49,12 @@ const erpProduct = (code: string, variants: number) => ({
 });
 
 const FIRST_PRODUCTS = [erpProduct('FIRST', 1), erpProduct('RATES', 1), erpProduct('PROBE', 1)];
-const VARIANTS = [1, SOURCE_UPSERT_GROUP_LIMIT.variants / SOURCE_UPSERT_GROUP_LIMIT.products];
+const VARIANTS = [1, SOURCE_UPSERT_GROUP_VARIANTS / SOURCE_UPSERT_GROUP_PRODUCTS];
 
 const productsOf = (name: string, count: number, variants: number) =>
   Arr.makeBy(count, (index) => erpProduct(`${name}-${String(index)}`, variants));
 const groupsOf = (sent: readonly ReturnType<typeof erpProduct>[]) =>
-  Arr.chunksOf(sent, SOURCE_UPSERT_GROUP_LIMIT.products).map((group) => ({
+  Arr.chunksOf(sent, SOURCE_UPSERT_GROUP_PRODUCTS).map((group) => ({
     _tag: 'UpsertSourceProducts' as const,
     products: group,
   }));
@@ -245,11 +248,11 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, Reactivity.layer, unusedServices), { e
           blocked: true,
           seen: FIRST_PRODUCTS.length + 1,
         });
-        const [group] = groupsOf(productsOf('GROUP', SOURCE_UPSERT_GROUP_LIMIT.products, 1));
+        const [group] = groupsOf(productsOf('GROUP', SOURCE_UPSERT_GROUP_PRODUCTS, 1));
         expect(group && (yield* proveBlocked(group))).toEqual({
-          answer: { outcomes: Arr.replicate('CREATED', SOURCE_UPSERT_GROUP_LIMIT.products) },
+          answer: { outcomes: Arr.replicate('CREATED', SOURCE_UPSERT_GROUP_PRODUCTS) },
           blocked: true,
-          seen: FIRST_PRODUCTS.length + 1 + SOURCE_UPSERT_GROUP_LIMIT.products,
+          seen: FIRST_PRODUCTS.length + 1 + SOURCE_UPSERT_GROUP_PRODUCTS,
         });
       }),
     ),

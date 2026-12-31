@@ -733,18 +733,19 @@ export const ApplyUpsertSourceProductCommandSchema = Schema.TaggedStruct('Upsert
   ).check(Schema.isMinLength(1), Schema.isMaxLength(1000)),
 });
 /** One group is one transaction and one turn of the company, which every other write of the company waits for. */
-export const SOURCE_UPSERT_GROUP_LIMIT = { products: 4, variants: 100 } as const;
+export const SOURCE_UPSERT_GROUP_PRODUCTS = 4;
+export const SOURCE_UPSERT_GROUP_VARIANTS = 100;
 /**
  * Several `UpsertSourceProduct` in one transaction, one after another, each on what the one before it left. A product
  * that cannot be applied changes nothing and is answered as FAILED; the others are saved (result `sourceUpserts`).
  */
 export const ApplyUpsertSourceProductsCommandSchema = Schema.TaggedStruct('UpsertSourceProducts', {
   products: Schema.NonEmptyArray(ApplyUpsertSourceProductCommandSchema).check(
-    Schema.isMaxLength(SOURCE_UPSERT_GROUP_LIMIT.products),
+    Schema.isMaxLength(SOURCE_UPSERT_GROUP_PRODUCTS),
     Schema.makeFilter(
       (products) =>
-        products.reduce((count, { variants }) => count + variants.length, 0) <= SOURCE_UPSERT_GROUP_LIMIT.variants ||
-        `A group holds at most ${String(SOURCE_UPSERT_GROUP_LIMIT.variants)} variants`,
+        products.reduce((count, { variants }) => count + variants.length, 0) <= SOURCE_UPSERT_GROUP_VARIANTS ||
+        `A group holds at most ${String(SOURCE_UPSERT_GROUP_VARIANTS)} variants`,
     ),
     Schema.makeFilter(
       (products) =>
