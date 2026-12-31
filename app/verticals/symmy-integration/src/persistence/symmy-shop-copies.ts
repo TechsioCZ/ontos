@@ -564,24 +564,6 @@ const recordSent = Effect.fn('SymmyShopCopies.recordSent')(function* recordSent(
   if (wanted.size === 0) {
     return [];
   }
-  yield* transaction.delete(symmyShopCopies).where(
-    inArray(
-      symmyShopCopies.copyId,
-      transaction
-        .select({ copyId: symmyShopCopies.copyId })
-        .from(symmyShopCopies)
-        .where(
-          and(
-            inScope(scope),
-            eq(symmyShopCopies.state, 'answered'),
-            lte(symmyShopCopies.retryAt, sql`clock_timestamp()`),
-          ),
-        )
-        .orderBy(symmyShopCopies.retryAt)
-        .limit(FORGOTTEN)
-        .for('update', { skipLocked: true }),
-    ),
-  );
   const same = sql`${symmyShopCopies.attemptDigest} = excluded.attempt_digest`;
   const unansweredAt = sql`clock_timestamp() + ${UNANSWERED_FOR}`;
   const rows = yield* transaction
@@ -627,6 +609,26 @@ const recordSent = Effect.fn('SymmyShopCopies.recordSent')(function* recordSent(
       observedAt: symmyShopCopies.attemptObservedAt,
       sentId: symmyShopCopies.copyId,
     });
+  // Only now, and never waiting: a run that forgets first holds writes another run is about to keep, and the two could
+  // wait for each other. After this the record waits for nothing.
+  yield* transaction.delete(symmyShopCopies).where(
+    inArray(
+      symmyShopCopies.copyId,
+      transaction
+        .select({ copyId: symmyShopCopies.copyId })
+        .from(symmyShopCopies)
+        .where(
+          and(
+            inScope(scope),
+            eq(symmyShopCopies.state, 'answered'),
+            lte(symmyShopCopies.retryAt, sql`clock_timestamp()`),
+          ),
+        )
+        .orderBy(symmyShopCopies.retryAt)
+        .limit(FORGOTTEN)
+        .for('update', { skipLocked: true }),
+    ),
+  );
   return yield* Schema.decodeUnknownEffect(Schema.Array(SymmySentCopySchema))(
     rows.map(({ catalogProductId, digest, id, observedAt, sentId }) => ({
       attempt: { digest, id, observedAt },
