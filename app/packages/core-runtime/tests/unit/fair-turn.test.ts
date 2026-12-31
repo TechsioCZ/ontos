@@ -1,47 +1,26 @@
-import { Clock, Effect, Fiber, Ref } from 'effect';
+import { Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { FAIR_TURN_MS, forEachInTurns } from '../../src/runtime/fair-turn.ts';
+import { besideNeighbour } from '../support/neighbour-turns.ts';
 
-const busyFor = (milliseconds: number) =>
-  Clock.clockWith((clock) =>
-    Effect.sync(() => {
-      const until = clock.currentTimeMillisUnsafe() + milliseconds;
-      while (clock.currentTimeMillisUnsafe() < until) {
-        // Holds the event loop, as decoding does.
-      }
-    }),
-  );
+const items = Array.from({ length: 1000 }, (_, index) => index);
 
-const turnsOfNeighbourDuring = <Value>(work: Effect.Effect<Value>) =>
-  Effect.gen(function* countTurns() {
-    const turns = yield* Ref.make(0);
-    const neighbour = yield* Effect.yieldNow.pipe(
-      Effect.andThen(Ref.update(turns, (count) => count + 1)),
-      Effect.forever,
-      Effect.forkChild,
-    );
-    const value = yield* work;
-    const during = yield* Ref.get(turns);
-    yield* Fiber.interrupt(neighbour);
-    return { during, value };
-  });
-
-it.live('lets the neighbours run while a long loop works, and keeps the order of its results', () =>
+it.live('never holds the event loop longer than one turn, and keeps the order of its results', () =>
   Effect.gen(function* longLoop() {
-    const items = Array.from({ length: 20 }, (_, index) => index);
-    const { during, value } = yield* turnsOfNeighbourDuring(
-      forEachInTurns(items, (item) => busyFor(FAIR_TURN_MS).pipe(Effect.as(item * 2))),
+    const { longestHold, turns, value } = yield* besideNeighbour(1, () =>
+      forEachInTurns(items, (item) => Effect.succeed(item * 2)),
     );
     expect(value).toEqual(items.map((item) => item * 2));
-    expect(during).toBeGreaterThanOrEqual(5);
+    // The turn is over once its time has passed; the item that found that out is the last one.
+    expect(longestHold).toBeLessThanOrEqual(FAIR_TURN_MS + 1);
+    expect(turns).toBeLessThanOrEqual(items.length / FAIR_TURN_MS);
   }),
 );
 
-it.live('takes no turn per item: many quick items cost a busy process next to nothing', () =>
+it.live('takes no turn per item: items that take no time give none', () =>
   Effect.gen(function* quickLoop() {
-    const items = Array.from({ length: 5000 }, (_, index) => index);
-    const { during } = yield* turnsOfNeighbourDuring(forEachInTurns(items, (item) => Effect.succeed(item)));
-    expect(during).toBeLessThan(items.length / 10);
+    const { turns } = yield* besideNeighbour(0, () => forEachInTurns(items, (item) => Effect.succeed(item)));
+    expect(turns).toBeLessThanOrEqual(1);
   }),
 );
