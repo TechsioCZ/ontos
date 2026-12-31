@@ -109,9 +109,11 @@ import type { PrincipalManagementRepositoryService } from '../../src/auth/princi
 import { PrincipalManagementRepository } from '../../src/auth/principal-management.ts';
 import { supportRecoveryPrincipalContextResolverFromRepository } from '../../src/auth/support-recovery-principal-context.ts';
 import {
+  RegisteredGatewayRouteScopeSchema,
   RegisteredGatewayWorkloadSchema,
   preserveSystemPrincipalContextTrust,
   readVerifiedGatewayWorkload,
+  trustResolvedSystemPrincipalContext,
   trustVerifiedGatewayPrincipalContext,
 } from '../../src/auth/system-principal-context-provenance.ts';
 import { CoreDatabase } from '../../src/db/client.ts';
@@ -283,6 +285,12 @@ interface HistoricalPermissionCheckObservation {
   trustedStorefrontId?: string;
 }
 
+/** What a bulk import does around the lock of the Tenant row, by its exact statement. */
+const BULK_IMPORT_STEPS: ReadonlyMap<string, string> = new Map([
+  ['select pg_advisory_xact_lock(hashtextextended($1, 0))', 'import_queued'],
+  ["select set_config('statement_timeout', $1, true)", 'deadline'],
+  ['set local statement_timeout to default', 'deadline_restored'],
+]);
 const makeHarness = Effect.fn(function* makeHarness(options: HarnessOptions = {}) {
   const finalized: FinalizeActionPolicyDenialInput[] = [];
   const flushed: FlushActionSuccessInput[] = [];
@@ -543,8 +551,9 @@ const makeHarness = Effect.fn(function* makeHarness(options: HarnessOptions = {}
       rolledBackTransactionCount += 1;
       return [];
     }
-    if (text === 'select pg_advisory_xact_lock(hashtextextended($1, 0))') {
-      transactionSteps.push(`source_write_queued:${String(values[0])}`);
+    const importStep = BULK_IMPORT_STEPS.get(text);
+    if (importStep !== undefined) {
+      transactionSteps.push([importStep, ...values].join(':'));
       return [];
     }
     if (text.includes('pg_advisory_xact_lock_shared')) {
@@ -640,27 +649,28 @@ const makeHarness = Effect.fn(function* makeHarness(options: HarnessOptions = {}
         ),
       );
     },
-    recheckWrite: () => {
-      moduleStateRecheckCount += 1;
-      transactionSteps.push('tenant_row_locked');
-      if (options.lockedModuleState === 'denied') {
-        return Effect.fail(
-          new ModuleStateDeniedError({
-            code: 'module_state_denied',
-            reason: 'controlled locked denial',
-          }),
-        );
-      }
-      if (options.lockedModuleState === 'unavailable') {
-        return Effect.fail(
-          new ModuleStateCheckUnavailableError({
-            code: 'module_state_check_unavailable',
-            reason: 'controlled locked unavailable check',
-          }),
-        );
-      }
-      return Effect.void;
-    },
+    recheckWrite: () =>
+      Effect.suspend((): Effect.Effect<void, ModuleStateDeniedError | ModuleStateCheckUnavailableError> => {
+        moduleStateRecheckCount += 1;
+        transactionSteps.push('tenant_row_locked');
+        if (options.lockedModuleState === 'denied') {
+          return Effect.fail(
+            new ModuleStateDeniedError({
+              code: 'module_state_denied',
+              reason: 'controlled locked denial',
+            }),
+          );
+        }
+        if (options.lockedModuleState === 'unavailable') {
+          return Effect.fail(
+            new ModuleStateCheckUnavailableError({
+              code: 'module_state_check_unavailable',
+              reason: 'controlled locked unavailable check',
+            }),
+          );
+        }
+        return Effect.void;
+      }),
   } as const;
   const ownerAuthorizationOptions =
     options.omitOwnerAuthorizationOverlay === true
@@ -1992,40 +2002,137 @@ it.effect(
   }),
 );
 
-/** What a write transaction did after it locked its invocation. */
-const afterInvocation = (steps: readonly string[]) => steps.slice(steps.lastIndexOf('invocation_locked') + 1);
+/** The Tenant write of a machine: its Action declares the one workload that may run it. */
+const machineWrite = (owner: string, workload: string) =>
+  defineAction(
+    {
+      accessDeclaration: fixtureActionAccess(owner),
+      accessEvidencePolicy: { captureMode: 'metadata_only', policyKey: `${owner}.machine-write.v1` },
+      accessWorkload: { reason: 'The one machine that writes here', workloads: [workload] },
+      actionKey: `${owner}.machine-write`,
+      auditProfile: 'standard',
+      domainErrorSchema: Schema.Never,
+      domainEvents: {},
+      entrypoint: defineTenantModuleEntrypoint({
+        access: 'write',
+        authorization: { kind: 'protected' },
+        entrypointKey: `${owner}.machine-write`,
+        moduleKey: owner,
+        role: 'action',
+      }),
+      idempotency: 'required',
+      legalEntityScope: 'optional',
+      owningModuleKey: owner,
+      payloadSchema: Schema.Void,
+      policies: [],
+      resultSchema: Schema.Void,
+      schemaVersion: '1',
+    },
+    () => Effect.void,
+  );
 
-/** The verified principal of a source's delivery that may run `owner`'s fixture Action now. */
-const sourcePrincipal = Effect.fn('ActionRuntimeTest.sourcePrincipal')(function* sourcePrincipal(owner: string) {
-  const recovery = registeredGatewayRecoveryPrincipal({
-    declarationKey: `${owner}.write`,
-    entrypointKey: `${owner}.reserve-locked`,
-    principalId: principal.principalId,
-    requestHash: 'a'.repeat(64),
-    tenantId: principal.tenantId,
-    workloadKey: `${owner}.source-write`,
-  });
-  const { recovery: _historicalRecovery, ...fresh } = yield* Schema.decodeUnknownEffect(
-    RegisteredGatewayWorkloadSchema,
-  )(readVerifiedGatewayWorkload(recovery));
-  return trustVerifiedGatewayPrincipalContext(
-    yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
-      authContextRef: recovery.authContextRef,
+/** The production gate for a machine that is bound to the one workload its Action declares. */
+const machineGate = (workload: string) => {
+  const ports = {
+    ...inertAccessEnforcementPorts(),
+    principalKinds: { readKind: () => Effect.succeed(Option.some('integration' as const)) },
+    workloadBindings: {
+      readWorkloadAuthority: () =>
+        Effect.succeed({ activeCompanyIds: new Set<never>(), workloadKeys: new Set([workload]) }),
+    },
+  };
+  return bindAccessGate(
+    makeAccessDecisionService({
+      authorityFor: ports.intent.authorityFor,
+      check: ports.check,
+      decisionLog: ports.decisionLog,
+      legalEntities: ports.candidates,
+      principalKinds: ports.principalKinds,
+      workloadBindings: ports.workloadBindings,
+    }),
+    ports,
+  );
+};
+
+it.effect('only a bulk import takes its turn before it locks the Tenant row, never a payment or a person', () =>
+  Effect.gen(function* turnsBeforeTheRow() {
+    const identity = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+      authContextRef: 'job:machine-write:run:1',
       authMethod: 'system',
       principalId: principal.principalId,
       tenantId: principal.tenantId,
-    }),
-    approvedCompositionRevision,
-    undefined,
-    undefined,
-    yield* Schema.decodeUnknownEffect(RegisteredGatewayWorkloadSchema)({
-      ...fresh,
-      originalOwnerBindingIncarnation: '60000000-0000-4000-8000-000000000006',
-      originalWorkloadBindingIncarnation: '60000000-0000-4000-8000-000000000005',
-      originalWorkloadKey: 'integration.source-admit',
-    }),
-  );
-});
+    });
+    const machine = trustResolvedSystemPrincipalContext(identity);
+    const integrationKey = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+      authBindingId: principal.authBindingId,
+      authContextRef: 'better-auth-api-key:provider',
+      authenticationNamespaceId: 'test.staff.better-auth.v1',
+      authMethod: 'api_key',
+      principalId: principal.principalId,
+      tenantId: principal.tenantId,
+    });
+    /** A provider's notification as the Shell signs it: a route scope that names exactly its one operation. */
+    const notification = trustVerifiedGatewayPrincipalContext(
+      integrationKey,
+      approvedCompositionRevision,
+      undefined,
+      undefined,
+      undefined,
+      yield* Schema.decodeUnknownEffect(RegisteredGatewayRouteScopeSchema)({
+        operations: [{ entrypointKey: 'payment.core.machine-write', schemaVersion: '1' }],
+        principalId: principal.principalId,
+        routeId: '60000000-0000-4000-8000-000000000007',
+        routeKey: 'provider-binding-route',
+        routeRevision: '1',
+        sourceRouteId: '60000000-0000-4000-8000-000000000007',
+        sourceRouteRevision: '1',
+        tenantId: principal.tenantId,
+      }),
+    );
+    const stepsOf = Effect.fn(function* stepsOfWrite(
+      writer: typeof TrustedPrincipalContextSchema.Type,
+      write: ReturnType<typeof machineWrite>,
+      key: string,
+      workload?: string,
+    ) {
+      const options = {
+        lockedModuleState: 'denied',
+        resolvedScope: preserveSystemPrincipalContextTrust(writer, { ...writer, correlationId: key }),
+      } as const;
+      const harness = yield* makeHarness(
+        workload === undefined
+          ? { ...options, access: 'allowed' }
+          : { ...options, accessDecision: machineGate(workload) },
+      );
+      const failure = yield* Effect.flip(
+        harness.runtime.runAction({
+          payload: undefined,
+          principal: writer,
+          registration: write,
+          transport: transport(key),
+        }),
+      );
+      expect(Schema.is(ModuleStateDeniedError)(failure)).toBe(true);
+      return harness.transactionSteps.slice(harness.transactionSteps.lastIndexOf('invocation_locked') + 1);
+    });
+    const importWrite = machineWrite('commerce.inventory', 'commerce.inventory.source-write');
+    expect(yield* stepsOf(machine, importWrite, 'import', 'commerce.inventory.source-write')).toEqual([
+      'deadline:30000',
+      `import_queued:core.bulk-import:${principal.tenantId}`,
+      'deadline:30000',
+      'tenant_row_locked',
+      'rollback',
+    ]);
+    const straight = ['tenant_row_locked', 'rollback'];
+    expect(yield* stepsOf(principal, importWrite, 'person')).toEqual(straight);
+    const capture = machineWrite('payment.core', 'payment.provider-notification-ingress');
+    expect(yield* stepsOf(notification, capture, 'notification', 'payment.provider-notification-ingress')).toEqual(
+      straight,
+    );
+    const invoices = machineWrite('commerce.order', 'commerce.order.symmy-invoice-import');
+    expect(yield* stepsOf(machine, invoices, 'invoices', 'commerce.order.symmy-invoice-import')).toEqual(straight);
+  }),
+);
 
 it.effect(
   'distinguishes unavailable early checks and rolls back a denied locked recheck',
@@ -2097,26 +2204,6 @@ it.effect(
       transactionCount: 1,
       transitionCount: 0,
     });
-    // A person's write locks the Tenant row at once; the write of a source takes its turn among the sources first.
-    expect(afterInvocation(locked.transactionSteps)).toEqual(['tenant_row_locked', 'rollback']);
-    const source = yield* sourcePrincipal('inventory.stock');
-    const queued = yield* makeHarness({
-      lockedModuleState: 'denied',
-      resolvedScope: preserveSystemPrincipalContextTrust(source, { ...source, correlationId: 'source-turn' }),
-    });
-    yield* Effect.flip(
-      queued.runtime.runAction({
-        payload: undefined,
-        principal: source,
-        registration: action,
-        transport: transport('source-turn'),
-      }),
-    );
-    expect(afterInvocation(queued.transactionSteps)).toEqual([
-      `source_write_queued:core.source-write:${principal.tenantId}`,
-      'tenant_row_locked',
-      'rollback',
-    ]);
   }),
 );
 

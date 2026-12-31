@@ -6,7 +6,7 @@
 // - a tiered price without a stored gross (the AKROS shape) is filled with what its record shows (`shownGrossOf`), and
 //   one the shared function leaves without a price keeps an empty column, which the probe does not report.
 import { NodeCrypto } from '@effect/platform-node';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 
@@ -49,6 +49,19 @@ const productGrossOf = (
     .from(products)
     .where(and(whereScope(products, company), eq(products.id, id)))
     .pipe(Effect.map(([row]) => row?.gross));
+
+/** Rows and index entries the open transaction has read from the three catalogue tables so far. */
+const readSoFar = (transaction: Pick<AdminDb, 'execute'>) =>
+  transaction
+    .execute<{ readonly total: number }>(
+      sql`with tables(id) as (values (${'demo_merchandise.product_variants'}::regclass::oid),
+          (${'demo_merchandise.price_tiers'}::regclass::oid), (${'demo_merchandise.products'}::regclass::oid)),
+        relations(id) as (select id from tables
+          union all select indexrelid from pg_index join tables on indrelid = tables.id)
+        select sum(pg_stat_get_xact_tuples_returned(id))::integer as total from relations`,
+      'objects',
+    )
+    .pipe(Effect.map(([row]) => row?.total ?? Number.NaN));
 
 const base = {
   active: true,
@@ -285,6 +298,51 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
           }),
         );
         expect(shown).toEqual({ akros: 1210, 'discount-only': null, 'discount-variants': null });
+      }),
+    ),
+  );
+
+  suite.effect('a large catalogue is not read to find the few prices without a gross', () =>
+    Effect.scoped(
+      Effect.gen(function* largeCatalogue() {
+        const connections = yield* loadDatabaseConnectionPair();
+        const admin = yield* makeTestDatabaseFromClient(
+          yield* makeTestPgClient(connections.admin.connectionString, { maxConnections: 1 }),
+          merchandiseRelations,
+        );
+        const company = { legalEntityId: randomUUID(), tenantId: randomUUID() };
+        yield* Effect.addFinalizer(() =>
+          Effect.all(
+            [priceTiers, productVariants, stockMovements, products, catalogHeads].map((table) =>
+              admin.delete(table).where(whereScope(table, company)),
+            ),
+            { concurrency: 1 },
+          ).pipe(Effect.orDie),
+        );
+        yield* admin.transaction((tx) => replaceSnapshot(tx, company, tieredState, TEST_PRICING));
+        // As many variants as AKROS sells, each priced with its gross and one tier; none of them is a candidate.
+        yield* admin.execute(sql`insert into ${productVariants}
+          (tenant_id, legal_entity_id, product_id, position, variant_id, active, document, gross_price_minor, name,
+            price_minor, sku, stock_on_hand, unit)
+          select ${company.tenantId}::uuid, ${company.legalEntityId}::uuid, 'filler-' || (n % 1289), n, 'v-' || n, true,
+            '{}'::jsonb, 1210, 'v', 1000, 'FILLER-' || n, 0, 'ks'
+          from generate_series(1, 19000) n`);
+        yield* admin.execute(sql`insert into ${priceTiers}
+          (tenant_id, legal_entity_id, product_id, variant_position, position, minimum_quantity,
+            price_excluding_vat_minor, price_minor)
+          select ${company.tenantId}::uuid, ${company.legalEntityId}::uuid, 'filler-' || (n % 1289), n, 0, 1, 1000, 1210
+          from generate_series(1, 19000) n`);
+        yield* admin.execute(sql`analyze ${productVariants}, ${priceTiers}, ${products}`);
+        const rowsRead = yield* admin.transaction((tx) =>
+          Effect.gen(function* countedProbe() {
+            const before = yield* readSoFar(tx);
+            // The tiered prices without a base stay candidates for ever: every branch is asked about them.
+            expect(yield* missingGrossPricesExist(tx, company, TEST_RATES, { 'discount-only': 10 })).toBe(false);
+            return (yield* readSoFar(tx)) - before;
+          }),
+        );
+        expect(rowsRead).toBeGreaterThan(0);
+        expect(rowsRead).toBeLessThan(500);
       }),
     ),
   );

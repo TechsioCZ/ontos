@@ -1004,34 +1004,41 @@ const pricedGroups = (rates: SellableVatRates, held: HeldRates) => {
   }));
   return [...byClassification, ...byHeldRate];
 };
-/** Whether a variant's own product matches `which`: read by its key, only for a variant that is a candidate. */
-const productOfVariant = (db: MerchandiseDb, scope: StoreScope, which: SQL | undefined) =>
-  exists(
-    db
-      .select({ id: products.id })
-      .from(products)
-      .where(and(whereScope(products, scope), eq(products.id, productVariants.productId), which)),
-  );
+/**
+ * Whether `rows` finds a row for the candidate in hand, as a value and not as EXISTS: PostgreSQL may answer an EXISTS
+ * by reading and hashing its whole table once, all variants of the company. A single value is always looked up for the
+ * one candidate, by its key.
+ */
+const foundFor = (rows: SQL) => sql`coalesce((select true ${rows} limit 1), false)`;
+/** Whether a variant's own product matches `which`. */
+const productOfVariant = (which: SQL | undefined) =>
+  foundFor(sql`from ${products}
+    where ${products.tenantId} = ${productVariants.tenantId}
+      and ${products.legalEntityId} = ${productVariants.legalEntityId}
+      and ${products.id} = ${productVariants.productId}
+      and ${which}`);
 
 /** Whether `document` still carries an inline tier array (an older document); never NULL, so `not` stays exact. */
 const inlineTiersIn = (document: AnyPgColumn) =>
   sql`(case when jsonb_typeof(${document} -> 'priceTiers') = 'array'
     then jsonb_array_length(${document} -> 'priceTiers') > 0 else false end)`;
+const productTierRows = sql`from ${priceTiers}
+    where ${priceTiers.tenantId} = ${products.tenantId}
+      and ${priceTiers.legalEntityId} = ${products.legalEntityId}
+      and ${priceTiers.productId} = ${products.id}
+      and ${priceTiers.variantPosition} = -1`;
 /**
  * Whether a price has quantity tiers (rows, or the inline array of an older document). Its missing gross is what its
  * record shows (`shownGrossOf` through {@link productRowsOf}), not its net plus VAT ({@link tieredGrossFills}).
  */
-const productTiered = sql`(exists (select 1 from ${priceTiers}
-    where ${priceTiers.tenantId} = ${products.tenantId}
-      and ${priceTiers.legalEntityId} = ${products.legalEntityId}
-      and ${priceTiers.productId} = ${products.id}
-      and ${priceTiers.variantPosition} = -1)
+const productTiered = sql`(${foundFor(productTierRows)}
   or ${inlineTiersIn(products.document)})`;
-const variantTiered = sql`(exists (select 1 from ${priceTiers}
+const variantTierRows = sql`from ${priceTiers}
     where ${priceTiers.tenantId} = ${productVariants.tenantId}
       and ${priceTiers.legalEntityId} = ${productVariants.legalEntityId}
       and ${priceTiers.productId} = ${productVariants.productId}
-      and ${priceTiers.variantPosition} = ${productVariants.position})
+      and ${priceTiers.variantPosition} = ${productVariants.position}`;
+const variantTiered = sql`(${foundFor(variantTierRows)}
   or ${inlineTiersIn(productVariants.document)})`;
 
 /** No gross stored for this price: neither in its column nor in its document (older documents carry it only there). */
@@ -1044,15 +1051,12 @@ const variantGrossUnstored = and(
 );
 /** An untiered variant price stored without its gross: its gross is its net plus VAT. */
 const variantGrossMissing = and(variantGrossUnstored, sql`not ${variantTiered}`);
-/**
- * Whether the product has real variants, asked for each candidate by its key. A list of the company's real variants
- * would be read whole (19,000 at AKROS) as soon as one product keeps no gross, by every write under the company lock.
- */
-const hasRealVariant = sql`exists (select 1 from ${productVariants}
+/** Whether the product has real variants. */
+const hasRealVariant = foundFor(sql`from ${productVariants}
     where ${productVariants.tenantId} = ${products.tenantId}
       and ${productVariants.legalEntityId} = ${products.legalEntityId}
       and ${productVariants.productId} = ${products.id}
-      and ${productVariants.variantId} is not null)`;
+      and ${productVariants.variantId} is not null`);
 /** A product without real variants stored without its gross. */
 const productWithoutVariantsGrossMissing = and(productGrossMissing, sql`not ${hasRealVariant}`);
 /** An untiered product without real variants, stored without its gross: its gross is its net plus VAT. */
@@ -1210,7 +1214,7 @@ export const missingGrossPricesExist = Effect.fn('MerchandiseStore.missingGrossP
         db
           .select({ id: productVariants.productId })
           .from(productVariants)
-          .where(and(whereScope(productVariants, scope), variantGrossMissing, productOfVariant(db, scope, priced))),
+          .where(and(whereScope(productVariants, scope), variantGrossMissing, productOfVariant(priced))),
       ),
     ];
     const tiered = [
@@ -1263,9 +1267,7 @@ export const storeMissingGrossPrices = Effect.fn('MerchandiseStore.storeMissingG
               db
                 .update(productVariants)
                 .set({ grossPriceMinor: grossOfNet(productVariants.priceMinor, rate) })
-                .where(
-                  and(whereScope(productVariants, scope), productOfVariant(db, scope, priced), variantGrossMissing),
-                )
+                .where(and(whereScope(productVariants, scope), productOfVariant(priced), variantGrossMissing))
                 .returning({ id: productVariants.productId }),
               VARIANT_GROSS_NOT_STORED,
             ),

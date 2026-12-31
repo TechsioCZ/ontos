@@ -1,6 +1,6 @@
 import { observeOperation } from './operation-telemetry.ts';
 import { lockRegisteredSourceExecutionFence } from '../access/workloads/source-execution-fence.ts';
-import { queueSourceWrite } from './source-write-queue.ts';
+import { openBulkImportQueue } from './bulk-import-queue.ts';
 import { bindScopedWorkloadAdmission } from '../access/enforcement/workload-admission.ts';
 import {
   isGenuineCoreAction,
@@ -1457,6 +1457,7 @@ const SOURCE_EXECUTION_REFUSAL_REASON = 'The original source admission no longer
 export const makeActionRuntime = (...construction: ActionRuntimeConstruction): ActionRuntimeService => {
   const [database, repository, permission, operationalScopeResolver, options] = construction;
   const operationAuthority = options.expectedDeployment === undefined ? undefined : options.applicationComposition;
+  const bulkImports = openBulkImportQueue();
   const {
     accessDecision,
     authorizationPreflight,
@@ -3282,6 +3283,8 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
               )
           : undefined;
 
+      const tenantWriteTurn = yield* bulkImports(declaredCarrier.accessWorkload, scope);
+
       /**
        * A short, composition-admitted SQL snapshot transaction for the owner's staged service
        * preparation (D14). It never returns transaction-bound services, and it refuses remote I/O and
@@ -3289,7 +3292,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
        */
       const preparationTransaction: ActionOwnerTransaction = (snapshot) => {
         const settlement = trackTransactionSettlement();
-        return database.executor
+        const prepared = database.executor
           .transaction((transaction) =>
             Effect.gen(function* prepareOwnerSnapshot() {
               // The owner's write transaction opener: fence, post-lock authority, then the scope install.
@@ -3311,13 +3314,15 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
               );
               const { entrypoint } = input.registration.descriptor;
               if (entrypoint.scope === 'tenant') {
-                yield* queueSourceWrite(transaction, scope);
-                yield* moduleStateGate
-                  .recheckWrite(
+                yield* tenantWriteTurn
+                  .lockTenant(
                     transaction,
-                    scope.tenantId,
-                    { ...entrypoint, scope: 'tenant' as const },
-                    intrinsicDependencies.get(entrypoint.moduleKey),
+                    moduleStateGate.recheckWrite(
+                      transaction,
+                      scope.tenantId,
+                      { ...entrypoint, scope: 'tenant' as const },
+                      intrinsicDependencies.get(entrypoint.moduleKey),
+                    ),
                   )
                   .pipe(
                     Effect.mapError((cause) =>
@@ -3357,6 +3362,18 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
                     cause,
                   )
                 : cause,
+            ),
+          );
+        return tenantWriteTurn
+          .connect(prepared)
+          .pipe(
+            Effect.catchIf(Schema.is(ModuleStateCheckUnavailableError), (cause) =>
+              Effect.fail(
+                createActionTransactionErrorWithCause(
+                  { code: 'action_transaction_failed', reason: 'The Action preparation did not get its turn in time' },
+                  cause,
+                ),
+              ),
             ),
           );
       };
@@ -3658,12 +3675,14 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
               ...actionEntrypoint,
               scope: 'tenant' as const,
             }) satisfies TenantModuleEntrypoint<'action', 'write', Owner>;
-            yield* queueSourceWrite(transaction, scope);
-            yield* moduleStateGate.recheckWrite(
+            yield* tenantWriteTurn.lockTenant(
               transaction,
-              scope.tenantId,
-              tenantEntrypoint,
-              intrinsicDependencies.get(actionEntrypoint.moduleKey),
+              moduleStateGate.recheckWrite(
+                transaction,
+                scope.tenantId,
+                tenantEntrypoint,
+                intrinsicDependencies.get(actionEntrypoint.moduleKey),
+              ),
             );
           }
           notifyStage('module_state_rechecked');
@@ -4134,9 +4153,9 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
       );
       // A request that waited on the invocation lock while a concurrent first attempt committed meets
       // the committed invocation inside the owner transaction; it is decided after that rolled back.
-      return yield* executeTransactionAndHandleExit().pipe(
-        Effect.catchIf(Schema.is(ActionAlreadyCommitted), (committed) => decideReplay(committed.invocationId)),
-      );
+      return yield* tenantWriteTurn
+        .connect(executeTransactionAndHandleExit())
+        .pipe(Effect.catchIf(Schema.is(ActionAlreadyCommitted), (committed) => decideReplay(committed.invocationId)));
     });
     const classifyAttemptOutcome = Effect.fn('ActionRuntime.classifyPostAttemptOutcome')(
       function* classifyPostAttemptOutcome(
