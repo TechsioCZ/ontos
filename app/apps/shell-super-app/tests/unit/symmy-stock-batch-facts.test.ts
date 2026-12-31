@@ -437,6 +437,28 @@ describe('public Symmy stock fresh-admission facts and replay', () => {
     }),
   );
 
+  it.effect('admits only a declared replacement unit and refuses late pieces and blocked changes', () =>
+    Effect.gen(function* correctUnits() {
+      const metre = { ...resolved('new-A').unitRef, resourceId: '33333333-3333-4333-8333-333333333335' };
+      const enrolled = yield* Schema.decodeUnknownEffect(SymmyRouteContextResponseSchema)({
+        ...route,
+        inventorySource: { ...source, additionalUnits: [{ code: 'm', divisible: true, unitRef: metre }] },
+      });
+      const balances = yield* Schema.decodeUnknownEffect(SymmyStockRowsSchema)([
+        { ...row('new-A'), quantity: { amount: '12.5', unitCode: 'm' } },
+      ]);
+      const pending = harness({ response: { ...resolved('new-A'), pendingUnitRef: metre }, route: enrolled });
+      expect(yield* pending.apply(balances)).toEqual([acceptedItem]);
+      const switched = harness({ response: { ...resolved('new-A'), unitRef: metre }, route: enrolled });
+      const pieces = yield* Schema.decodeUnknownEffect(SymmyStockRowsSchema)([
+        { ...row('new-A'), quantity: { amount: '37', unitCode: 'ks' } },
+      ]);
+      expect(yield* switched.apply(pieces)).toMatchObject([{ effects: [{ reason: 'ITEM_UNIT_MISMATCH' }] }]);
+      const blocked = harness({ route: enrolled, unresolved: { 'new-A': 'STOCK_UNIT_CHANGE_BLOCKED' } });
+      expect(yield* blocked.apply(balances)).toMatchObject([{ effects: [{ reason: 'STOCK_UNIT_CHANGE_BLOCKED' }] }]);
+    }),
+  );
+
   it.effect('refuses a wrong, fractional or unknown unit only on its own row', () =>
     Effect.gen(function* units() {
       const metre = { ...unitRef, resourceId: '33333333-3333-4333-8333-333333333335' };

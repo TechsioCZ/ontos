@@ -62,6 +62,7 @@ const rowRefusalStatus = {
   POSITION_NOT_CURRENT: 'denied',
   POSITION_NOT_FOUND: 'unresolved',
   STOCK_ITEM_RETIRED: 'denied',
+  STOCK_UNIT_CHANGE_BLOCKED: 'denied',
 } as const satisfies Record<Exclude<UnresolvedReason, 'POLICY_NOT_FOUND'>, SymmyRowRefusal['status']>;
 
 /** What Inventory holds for the rows of a unit, and the rows it cannot take, each with its reason. */
@@ -204,7 +205,11 @@ export const readSymmyStockBatchFacts = Effect.fn('SymmyStockBatch.positionFacts
         }
         const answer = settled.get(symmyStockScopeKey(row));
         if (answer !== undefined && Result.isSuccess(answer)) {
-          const reason = symmyStockUnitFailure(source, row, answer.success.resolution.unitRef);
+          const reason = symmyStockUnitFailure(
+            source,
+            row,
+            answer.success.resolution.pendingUnitRef ?? answer.success.resolution.unitRef,
+          );
           if (reason !== undefined) {
             return [[index, { reason, status: 'denied' }] as const];
           }

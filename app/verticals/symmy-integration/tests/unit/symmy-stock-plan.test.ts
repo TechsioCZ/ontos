@@ -146,6 +146,31 @@ describe('Symmy stock from the public Inventory resolution contract', () => {
           ],
         })),
       );
+      const pending = yield* Schema.decodeUnknownEffect(SymmyStockPositionFactsSchema)(
+        factsOf('m', 'tab').map((fact, index) => ({
+          ...fact,
+          resolution: { ...fact.resolution, pendingUnitRef: units[index]?.unitRef },
+        })),
+      );
+      const correction = Option.getOrThrow(yield* build(rows, pending, selected));
+      expect(correction.items).toMatchObject(
+        units.map(({ code, unitRef: ref }) => ({
+          effects: [
+            {
+              intent: {
+                payload: {
+                  correctSourceUnit: true,
+                  items: [{ quantity: { amount: code === 'm' ? '12.5' : '3', unitRef: ref } }],
+                },
+              },
+            },
+          ],
+        })),
+      );
+      const fractionalSheet = yield* Schema.decodeUnknownEffect(SymmyStockRowsSchema)([
+        { ...row('tab'), quantity: { amount: '2.5', unitCode: 'tab' } },
+      ]);
+      expect(Option.isNone(yield* build(fractionalSheet, pending, selected))).toBe(true);
       expect(Option.getOrThrow(yield* build(rows, facts, selected))).toEqual(plan);
     }),
   );
