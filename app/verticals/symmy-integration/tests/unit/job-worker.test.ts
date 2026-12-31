@@ -1,6 +1,10 @@
 import { createHash } from 'node:crypto';
 
-import { OutboxWorkerDeferred, OutboxWorkerTenantScope } from '@app/core-runtime/outbox/worker';
+import {
+  OutboxWorkerDeferred,
+  OutboxWorkerTenantScope,
+  OutboxWorkerTenantScopeError,
+} from '@app/core-runtime/outbox/worker';
 import type { OutboxWorkerTenantScopeView } from '@app/core-runtime/outbox/worker';
 import { NodeCrypto } from '@effect/platform-node';
 import type { OutboxWorkerHandlerContext, ScopedRoutineInvoker } from '@app/core-runtime';
@@ -357,6 +361,15 @@ const harness = () => {
   let authorityReads = 0;
   let stateRefreshes = 0;
   let stateRefreshRows = 0;
+  /**
+   * What fails the first transaction that reads every state: the read itself, the commit after it, or only the answer to
+   * that commit, which the ledger did apply.
+   */
+  let refreshOutage: 'acknowledgement' | 'commit' | 'none' | 'read' = 'none';
+  /** How long a transaction that wrote something takes to commit. */
+  let commitDelay: Duration.Input = 0;
+  /** The effects still being attempted at each read of every state. */
+  const attemptingAtRefresh: number[] = [];
   let beforeNextRefresh: ((current: SymmyExecutionJob) => SymmyExecutionJob) | null = null;
   let transactions = 0;
   let statements = 0;
@@ -400,6 +413,9 @@ const harness = () => {
         return recover(effect);
       }),
   };
+  const holdsClaim = (heldId: string) =>
+    !lostClaims.has(heldId) &&
+    job.effects.some(({ effect, state }) => effect.ref.effectId === heldId && state === 'attempting');
   const bulkStore: Pick<ReturnType<typeof symmyJobExecutionStore>, 'answerCall' | 'claimCall' | 'pinCall'> = {
     answerCall: (_job, _token, proof, answers) =>
       Effect.gen(function* applyAnswers() {
@@ -408,6 +424,10 @@ const harness = () => {
           settleFails ||
           answers.some((answer) => !answer.release && Option.isSome(answer.receipt) && !receiptAccepted)
         ) {
+          return yield* new SymmyJobExecutionStoreError({ code: 'unavailable' });
+        }
+        // As the routine does: every answer needs the live claim of its effect, or the whole call is refused.
+        if (answers.some((answer) => !holdsClaim(answer.effectId))) {
           return yield* new SymmyJobExecutionStoreError({ code: 'unavailable' });
         }
         const byId = new Map(answers.map((answer) => [answer.effectId, answer]));
@@ -597,6 +617,9 @@ const harness = () => {
     ) =>
       Effect.sync(() => {
         statements += 1;
+        if (!holdsClaim(markedId)) {
+          return false;
+        }
         job = {
           ...job,
           effects: job.effects.map((entry) =>
@@ -642,6 +665,11 @@ const harness = () => {
         }
         stateRefreshes += 1;
         stateRefreshRows += jobPresent ? job.effects.length : 0;
+        attemptingAtRefresh.push(job.effects.filter(({ state }) => state === 'attempting').length);
+        if (refreshOutage === 'read') {
+          refreshOutage = 'none';
+          return Effect.fail(new SymmyJobExecutionStoreError({ code: 'unavailable' }));
+        }
         if (executed.length >= outageAfterExecutions) {
           return Effect.fail(new SymmyJobExecutionStoreError({ code: 'unavailable' }));
         }
@@ -809,7 +837,7 @@ const harness = () => {
       Effect.sync(() => {
         statements += 1;
         settleOrder.push(settledId);
-        if (settleFails || lostClaims.has(settledId)) {
+        if (settleFails || !holdsClaim(settledId)) {
           return false;
         }
         job = {
@@ -833,6 +861,8 @@ const harness = () => {
       transactions += 1;
       statements += scopeStatements;
       const before = job;
+      const refreshesBefore = stateRefreshes;
+      let applied = false;
       return observe({
         completionPublisher: { publish: () => Effect.die('Completion belongs to Core delivery') },
         readOriginalActionInvocation: (query) =>
@@ -854,9 +884,27 @@ const harness = () => {
         routineInvoker: unusedInvoker,
         tenantId,
       }).pipe(
+        Effect.tap(() => (job === before ? Effect.void : Effect.sleep(commitDelay))),
+        Effect.tap(() => {
+          if (
+            (refreshOutage !== 'commit' && refreshOutage !== 'acknowledgement') ||
+            stateRefreshes === refreshesBefore
+          ) {
+            return Effect.void;
+          }
+          applied = refreshOutage === 'acknowledgement';
+          refreshOutage = 'none';
+          return Effect.fail(
+            new OutboxWorkerTenantScopeError({
+              code: 'outbox_worker_tenant_scope_unavailable',
+              reason: 'The commit failed',
+              retryable: true,
+            }),
+          );
+        }),
         Effect.tapCause(() =>
           Effect.sync(() => {
-            if (atomic) {
+            if (atomic && !applied) {
               job = before;
             }
           }),
@@ -935,10 +983,14 @@ const harness = () => {
     atomic: (value: boolean) => {
       atomic = value;
     },
+    attemptingAtRefresh,
     beforeRefresh: (transition: (current: SymmyExecutionJob) => SymmyExecutionJob) => {
       beforeNextRefresh = transition;
     },
     claimed,
+    commitDelay: (value: Duration.Input) => {
+      commitDelay = value;
+    },
     effectReads: () => effectReads,
     execute: (value: typeof execute) => {
       execute = value;
@@ -983,6 +1035,9 @@ const harness = () => {
       recover = value;
     },
     recovered,
+    refreshOutage: (value: typeof refreshOutage) => {
+      refreshOutage = value;
+    },
     replaceJob: (value: SymmyExecutionJob) => {
       job = value;
     },
@@ -3425,8 +3480,9 @@ describe('Symmy bulk owner calls', () => {
       expect(group(16).map((_, index) => statusOf(fixture, index))).toEqual(
         Array.from({ length: 16 }, () => 'accepted_no_change'),
       );
-      // The claim and the outcomes are two transactions beside the four of every delivery. Before: 21.
-      expect(fixture.work().transactions).toBe(6);
+      // The claim and the outcomes, with the end of the wave, are two transactions beside load, system eligibility and
+      // staff entry. Before: 21, and 6 while the end of the wave was read in one of its own.
+      expect(fixture.work().transactions).toBe(5);
       expect(fixture.settleOrder).toEqual(group(16).map((_, index) => customerId(index)));
     }),
   );
@@ -3686,12 +3742,177 @@ describe('Symmy bulk owner calls', () => {
       const fixture = harness();
       fixture.replaceJob(customersJob(group(16)));
       yield* (yield* bulkOwner(fixture).worker).execute({ jobId }, context);
-      // Claim, pins, and proof with outcomes are three transactions beside the four of every delivery and one system read.
-      expect(fixture.work().transactions).toBe(7);
+      // Claim, pins, and proof with outcomes are three transactions beside load, system eligibility and staff entry. The
+      // last of them reads the end of the wave as well: a transaction of its own did, which made seven.
+      expect(fixture.work().transactions).toBe(6);
       const single = harness();
       single.replaceJob(customersJob(group(1)));
       yield* (yield* bulkOwner(single).worker).execute({ jobId }, context);
       expect(fixture.work().statements).toBe(single.work().statements);
+    }),
+  );
+
+  it.effect('reads the end of a wave with its last answers, and never while another call is open', () =>
+    Effect.gen(function* lastCallReads() {
+      const fixture = harness();
+      fixture.replaceJob(customersJob(group(32)));
+      const slow = new Set(group(16).map(({ ref }) => ref.effectId));
+      const owner = bulkOwner(fixture, [
+        {
+          bulkActionKey,
+          operation,
+          resolve: ({ effect }) => Effect.sleep(slow.has(effect.ref.effectId) ? '1 second' : 0).pipe(Effect.as(effect)),
+        },
+      ]);
+      const delivery = yield* Effect.forkChild((yield* owner.worker).execute({ jobId }, context));
+      yield* TestClock.adjust('10 seconds');
+      yield* Fiber.join(delivery);
+      expect(owner.sizes()).toEqual([16, 16]);
+      expect(fixture.attemptingAtRefresh).toEqual([0]);
+      expect(fixture.work().transactions).toBe(2 * 3 + 3);
+      expect(allAccepted(fixture)).toBe(true);
+    }),
+  );
+
+  it.effect('reads the end of a wave alone when its last two calls commit at the same time', () =>
+    Effect.gen(function* simultaneousCalls() {
+      for (const local of [false, true]) {
+        const fixture = harness();
+        fixture.commitDelay('1 second');
+        fixture.replaceJob(customersJob([...group(32), customer(32, [{ effectKey: 'step', itemKey: 'customer-31' }])]));
+        const owner = bulkOwner(fixture, local ? [noCallNeeded()] : undefined);
+        const delivery = yield* Effect.forkChild((yield* owner.worker).execute({ jobId }, context));
+        yield* TestClock.adjust('30 seconds');
+        yield* Fiber.join(delivery);
+        expect(owner.sizes()).toEqual(local ? [] : [16, 16, 1]);
+        // Neither call sees the other committed, so neither keeps a state that misses it.
+        expect(fixture.attemptingAtRefresh).toEqual([0, 0]);
+        const [callTransactions, lastWaveRead] = local ? [2, 1] : [3, 0];
+        expect(fixture.work().transactions).toBe(3 * callTransactions + 3 + 1 + lastWaveRead);
+        expect(fixture.job().effects.every(({ state }) => state === 'settled')).toBe(true);
+        expect(fixture.claimed).toHaveLength(33);
+      }
+    }),
+  );
+
+  it.effect('replays nothing when the ledger stored the last answers of a wave but its commit got no answer', () =>
+    Effect.gen(function* unknownCommit() {
+      for (const local of [false, true]) {
+        const fixture = harness();
+        fixture.atomic(true);
+        fixture.refreshOutage('acknowledgement');
+        fixture.replaceJob(customersJob(group(3)));
+        const owner = bulkOwner(fixture, local ? [noCallNeeded()] : undefined);
+        const worker = yield* owner.worker;
+        // Nothing proves the commit to this delivery, so it does not report the job as done.
+        expect(Result.isFailure(yield* Effect.result(worker.execute({ jobId }, context)))).toBe(true);
+        const stored = fixture.job();
+        expect(stored.effects.every(({ state }) => state === 'settled')).toBe(true);
+        yield* worker.execute({ jobId }, context);
+        expect(fixture.job()).toEqual(stored);
+        expect(fixture.claimed).toHaveLength(3);
+        expect(owner.sizes()).toEqual(local ? [] : [3]);
+        expect([...owner.ran.values()]).toEqual(local ? [] : [1, 1, 1]);
+      }
+    }),
+  );
+
+  it.effect('stores the other answers of a last call when one effect lost its lease, and fails the delivery', () =>
+    Effect.gen(function* lostLease() {
+      const fixture = harness();
+      fixture.atomic(true);
+      fixture.replaceJob(customersJob(group(3)));
+      fixture.lostClaims.add(customerId(1));
+      const owner = bulkOwner(fixture);
+      const delivery = yield* Effect.result((yield* owner.worker).execute({ jobId }, context));
+      expect(Result.isFailure(delivery)).toBe(true);
+      expect([0, 1, 2].map((index) => statusOf(fixture, index))).toEqual([
+        'accepted_change',
+        undefined,
+        'accepted_change',
+      ]);
+      expect(fixture.attemptingAtRefresh).toEqual([1]);
+      expect([...owner.ran.values()]).toEqual([1, 1, 1]);
+    }),
+  );
+
+  it.effect('takes over what another delivery settled or claimed by the end of the wave, and sends none of it', () =>
+    Effect.gen(function* otherDelivery() {
+      const child = customer(3, [{ effectKey: 'step', itemKey: 'customer-1' }]);
+      const planned = customersJob([...group(3), child]).effects.at(-1);
+      assert.isDefined(planned);
+      const outcome = Option.some(yield* defaultExecute(planned.effect));
+      for (const taken of ['settled', 'claimed'] as const) {
+        const fixture = harness();
+        fixture.replaceJob(customersJob([...group(3), child]));
+        if (taken === 'claimed') {
+          // Claimed after the state was read: the state is out of date, and the claim still refuses.
+          fixture.lineage(customerId(3), 'busy');
+        } else {
+          fixture.beforeRefresh((live) => ({
+            ...live,
+            effects: live.effects.map((saved) =>
+              saved.effect.ref.effectId === customerId(3)
+                ? { ...saved, outcome, state: 'settled' as const, version: saved.version + 2 }
+                : saved,
+            ),
+          }));
+        }
+        const owner = bulkOwner(fixture);
+        const delivery = yield* Effect.result((yield* owner.worker).execute({ jobId }, context));
+        expect(Result.isSuccess(delivery)).toBe(taken === 'settled');
+        expect(owner.sizes()).toEqual([3]);
+        expect(fixture.claimed).toHaveLength(taken === 'settled' ? 3 : 4);
+      }
+    }),
+  );
+
+  it.effect('settles locally again without the read of the end of the wave when that or its commit fails', () =>
+    Effect.gen(function* failedLocalWaveEnd() {
+      for (const outage of ['read', 'commit'] as const) {
+        const fixture = harness();
+        fixture.atomic(true);
+        fixture.refreshOutage(outage);
+        fixture.replaceJob(customersJob([...group(3), customer(3, [{ effectKey: 'step', itemKey: 'customer-1' }])]));
+        const owner = bulkOwner(fixture, [noCallNeeded()]);
+        yield* (yield* owner.worker).execute({ jobId }, context);
+        expect(owner.calls).toEqual([]);
+        expect([0, 1, 2, 3].map((index) => statusOf(fixture, index))).toEqual(
+          Array.from({ length: 4 }, () => 'accepted_no_change'),
+        );
+        expect(fixture.claimed).toHaveLength(4);
+      }
+    }),
+  );
+
+  it.effect('loses no answer when the read of the end of the wave or its commit fails', () =>
+    Effect.gen(function* failedWaveEnd() {
+      for (const outage of ['read', 'commit'] as const) {
+        const fixture = harness();
+        fixture.atomic(true);
+        fixture.refreshOutage(outage);
+        fixture.replaceJob(customersJob([...group(3), customer(3, [{ effectKey: 'step', itemKey: 'customer-1' }])]));
+        const parents: SymmyEffectAdapterInput['dependencies'][number][] = [];
+        const owner = bulkOwner(fixture, [
+          {
+            bulkActionKey,
+            operation,
+            resolve: ({ dependencies, effect }) =>
+              Effect.sync(() => {
+                parents.push(...dependencies);
+                return effect;
+              }),
+          },
+        ]);
+        yield* (yield* owner.worker).execute({ jobId }, context);
+        expect(owner.sizes()).toEqual([3, 1]);
+        expect([...owner.ran.values()]).toEqual([1, 1, 1, 1]);
+        expect(allAccepted(fixture)).toBe(true);
+        // The next wave starts from what was committed, with the pins and the invocation of the parent.
+        const committed = fixture.job().effects.find(({ effect }) => effect.ref.effectId === customerId(1));
+        expect(parents).toEqual([{ ...committed, itemKey: 'customer-1' }]);
+        expect(Option.getOrThrow(committed?.ownerInvocationId ?? Option.none())).toBe(invocationId);
+      }
     }),
   );
 

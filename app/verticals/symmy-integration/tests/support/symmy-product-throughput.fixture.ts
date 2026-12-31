@@ -6,6 +6,7 @@ import { TestClock } from 'effect/testing';
 import { assert, expect } from 'effect-rstest';
 
 import {
+  SYMMY_ADMISSION_UNIT_ITEMS,
   SYMMY_PRODUCT_UNIT_ITEMS,
   symmyAdmissionUnits,
   symmyProductPlanItems,
@@ -28,7 +29,7 @@ import {
   SymmyCatalogPricingInventoryAdapters,
   SymmyCatalogPricingInventoryAdaptersLive,
 } from '../../src/services/symmy-catalog-pricing-inventory-adapters.ts';
-import type { SymmyEffectAdapter } from '../../src/services/symmy-job-worker.service.ts';
+import type { SymmyBulkEffectAdapter, SymmyEffectAdapter } from '../../src/services/symmy-effect-adapters.service.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const routeId = '10000000-0000-4000-8000-000000000005';
@@ -129,6 +130,7 @@ interface OwnedOperation {
   readonly bulkActionKey: string | undefined;
   readonly bulkItemLimit: number | undefined;
   readonly operation: SymmyEffectAdapter['operation'];
+  readonly settleUnsent?: NonNullable<SymmyBulkEffectAdapter['settleUnsent']>;
 }
 interface Delivery {
   readonly bulk: number;
@@ -142,6 +144,39 @@ const now = TestClock.withLive(Clock.currentTimeMillis);
 type Run<E, R> = (job: SymmyExecutionJob, owned: readonly OwnedOperation[]) => Effect.Effect<Delivery, E, R>;
 const variants = ['identifier', 'sku', 'sku+gtin'] as const;
 type Variant = (typeof variants)[number];
+/** The cut every new request is admitted in, and the larger one a repeated request may still be saved in. */
+const cuts = [
+  { split: true, unitItems: SYMMY_ADMISSION_UNIT_ITEMS },
+  { split: false, unitItems: SYMMY_PRODUCT_UNIT_ITEMS },
+] as const;
+type Cut = (typeof cuts)[number];
+/** Load, system eligibility and staff entry. The end of a wave of bulk calls is read with its last answers. */
+const DELIVERY_TRANSACTIONS = 3;
+/** Claim, pins, and proof with answers. */
+const BULK_CALL_TRANSACTIONS = 3;
+/** Claim and outcomes of up to sixteen effects that need no call. */
+const LOCAL_GROUP_TRANSACTIONS = 2;
+/**
+ * The products of an import: ones the owners do not hold yet, or ones they hold unchanged. Of the latter only the
+ * creation and the prices are sent, and every other step of a bulk form ends without a call.
+ */
+const scenarios = [
+  ...variants.map((variant) => ({ existing: false, variant })),
+  { existing: true, variant: 'sku' as const },
+];
+type Scenario = (typeof scenarios)[number];
+const settleUnchanged: OwnedOperation['settleUnsent'] = ({ effect }) =>
+  Effect.succeed(
+    Option.some({
+      effectId: effect.ref.effectId,
+      owner: effect.ref.operation.moduleId,
+      status: 'accepted_no_change' as const,
+    }),
+  );
+const sentForExisting: ReadonlySet<string> = new Set([
+  createProductOperation.entrypointKey,
+  priceOperation.entrypointKey,
+]);
 
 const variantFields = Effect.fnUntraced(function* fields(variant: Variant, sku: string, index: number) {
   if (variant === 'identifier') {
@@ -158,7 +193,11 @@ const variantFields = Effect.fnUntraced(function* fields(variant: Variant, sku: 
   return { gtin: { candidateJson, effectiveAt: '2026-01-01T00:00:00.000Z' }, sku };
 });
 
-const ownedOperations = (job: SymmyExecutionJob, adapters: readonly SymmyEffectAdapter[]) => {
+const ownedOperations = (
+  job: SymmyExecutionJob,
+  adapters: readonly SymmyEffectAdapter[],
+  existing: boolean,
+): readonly OwnedOperation[] => {
   const operations = new Map(
     job.effects.map(({ effect }) => [effect.ref.operation.entrypointKey, effect.ref.operation] as const),
   );
@@ -171,12 +210,15 @@ const ownedOperations = (job: SymmyExecutionJob, adapters: readonly SymmyEffectA
     );
     expect(matches).toHaveLength(1);
     const bulk = matches[0]?.bulk;
-    return { bulkActionKey: bulk?.actionKey, bulkItemLimit: bulk?.itemLimit, operation };
+    const owned = { bulkActionKey: bulk?.actionKey, bulkItemLimit: bulk?.itemLimit, operation };
+    return existing && !sentForExisting.has(operation.entrypointKey)
+      ? { ...owned, settleUnsent: settleUnchanged }
+      : owned;
   });
 };
 
 /** Real admission split, planner, adapter registrations, scheduler and projection; simulated persistence and owner replies. */
-const measure = Effect.fnUntraced(function* measure<E, R>(run: Run<E, R>, variant: Variant) {
+const measure = Effect.fnUntraced(function* measure<E, R>(run: Run<E, R>, { existing, variant }: Scenario, cut: Cut) {
   const layer = SymmyCatalogPricingInventoryAdaptersLive.pipe(Layer.provide(NodeCrypto.layer));
   const { adapters } = Context.get(yield* Layer.build(layer), SymmyCatalogPricingInventoryAdapters);
   const receivedAt = yield* DateTime.now;
@@ -200,7 +242,7 @@ const measure = Effect.fnUntraced(function* measure<E, R>(run: Run<E, R>, varian
   );
   const rows = yield* Schema.decodeUnknownEffect(SymmyProductRowsSchema)(input);
   const jobs = yield* Effect.forEach(
-    symmyAdmissionUnits(rows, symmyProductPlanItems, SYMMY_PRODUCT_UNIT_ITEMS),
+    symmyAdmissionUnits(rows, symmyProductPlanItems, cut.unitItems),
     (unit, index) =>
       buildSymmyProductPlan({
         digest: (text) => Effect.succeed(createHash('sha256').update(text).digest('hex')),
@@ -215,13 +257,20 @@ const measure = Effect.fnUntraced(function* measure<E, R>(run: Run<E, R>, varian
       }).pipe(Effect.flatMap(Effect.fromOption), Effect.map(pinnedJob)),
     { concurrency: 1 },
   );
-  expect(jobs).toHaveLength(1);
+  expect(jobs.length > 1).toBe(cut.split);
   const planned = yield* now;
   const byOperation = new Map<string, { bulk: Set<string>; single: number }>();
   const completed = new Set<string>();
-  const work = { bulk: 0, single: 0, statements: 0, transactions: 0 };
+  const work = { bulk: 0, local: 0, single: 0, statements: 0, transactions: 0 };
   for (const job of jobs) {
-    const result = yield* run(job, ownedOperations(job, adapters));
+    const owned = ownedOperations(job, adapters, existing);
+    const result = yield* run(job, owned);
+    for (const { bulkItemLimit = 1, operation, settleUnsent } of owned) {
+      const effects = job.effects.filter(
+        ({ effect }) => effect.ref.operation.entrypointKey === operation.entrypointKey,
+      );
+      work.local += settleUnsent === undefined ? 0 : Math.ceil(effects.length / bulkItemLimit);
+    }
     for (const { effect, ownerCall } of result.job.effects) {
       const key = effect.ref.operation.entrypointKey;
       const calls = byOperation.get(key) ?? { bulk: new Set<string>(), single: 0 };
@@ -244,7 +293,7 @@ const measure = Effect.fnUntraced(function* measure<E, R>(run: Run<E, R>, varian
       const prices: string[] = [];
       let record: string | undefined;
       for (const outcome of item.effects) {
-        if (outcome.status !== 'accepted_change') {
+        if (outcome.status !== 'accepted_change' && !(existing && outcome.status === 'accepted_no_change')) {
           return yield* Effect.die('Unexpected synthetic outcome');
         }
         const effect = byId.get(outcome.effectId);
@@ -270,15 +319,22 @@ const measure = Effect.fnUntraced(function* measure<E, R>(run: Run<E, R>, varian
     }
   }
   expect(completed.size).toBe(rows.length);
+  if (work.single === 0) {
+    expect(work.transactions).toBe(
+      work.bulk * BULK_CALL_TRANSACTIONS + work.local * LOCAL_GROUP_TRANSACTIONS + jobs.length * DELIVERY_TRANSACTIONS,
+    );
+  }
   const summary = {
     benchmark: 'synthetic-product-worker',
     byOperation: Object.fromEntries(
       [...byOperation].map(([key, { bulk, single }]) => [key, { bulk: bulk.size, single }]),
     ),
     completedDistinct: completed.size,
+    existing,
     jobs: jobs.length,
     planMs: planned - started,
     simulated: work,
+    unitItems: cut.unitItems,
     variant,
     workerMs: (yield* now) - planned,
   };
@@ -289,7 +345,8 @@ const measure = Effect.fnUntraced(function* measure<E, R>(run: Run<E, R>, varian
 });
 
 export const measureProductThroughput = <E, R>(run: Run<E, R>) =>
-  Effect.forEach(variants, (variant) => measure(run, variant), {
-    concurrency: 1,
-    discard: true,
-  });
+  Effect.forEach(
+    cuts.flatMap((cut) => scenarios.map((scenario) => ({ cut, scenario }))),
+    ({ cut, scenario }) => measure(run, scenario, cut),
+    { concurrency: 1, discard: true },
+  );

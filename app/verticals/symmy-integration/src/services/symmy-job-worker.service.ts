@@ -247,6 +247,16 @@ export interface SymmyWaveSnapshot {
   readonly savedEffects: SavedEffects;
 }
 
+/** Lets the transaction with the last write of a wave also read the state the wave ended in. */
+interface WaveEnd {
+  readonly keep: (snapshot: Option.Option<SymmyWaveSnapshot>) => Effect.Effect<void>;
+  /** The state with `settled` just written, or none while another owner call of the wave is open. */
+  readonly read: (
+    store: SymmyJobExecutionStore,
+    settled: readonly string[],
+  ) => Effect.Effect<Option.Option<SymmyWaveSnapshot>, SymmyJobExecutionStoreError>;
+}
+
 const isEffectKey = Schema.is(Schema.String);
 const itemEffect = (itemKey: string, effectKey: string) => `${itemKey}\u0000${effectKey}`;
 const savedEffectsOf = (job: SymmyExecutionJob): SavedEffects =>
@@ -420,6 +430,41 @@ const makeClaimLedger = Effect.fn('SymmyJobWorker.makeClaimLedger')(function* cl
   };
   return ledger;
 });
+
+/**
+ * Commits a write that ends effects, `write` naming those it settles. When it is the last write of its wave, the state
+ * the wave ended in is read in the same transaction, and kept only once that committed. The read only saves a
+ * transaction: one that fails rolls the write back, which is then committed without it.
+ */
+const commitAtWaveEnd = <Failure>(
+  ledger: ClaimLedger,
+  waveEnd: Option.Option<WaveEnd>,
+  write: (
+    store: SymmyJobExecutionStore,
+    scope: OutboxWorkerTenantScopeView,
+  ) => Effect.Effect<readonly string[], Failure>,
+): Effect.Effect<void, SymmyJobWorkerError> =>
+  Option.match(waveEnd, {
+    onNone: () => ledger.transact(write).pipe(Effect.asVoid),
+    onSome: Effect.fnUntraced(function* commitWithRead({ keep, read }) {
+      const readFailed = yield* Ref.make(false);
+      const committed = yield* Effect.result(
+        ledger.transact(
+          Effect.fnUntraced(function* writeAndRead(store, scope) {
+            const settled = yield* write(store, scope);
+            return yield* read(store, settled).pipe(Effect.tapError(() => Ref.set(readFailed, true)));
+          }),
+        ),
+      );
+      if (Result.isSuccess(committed)) {
+        return yield* keep(committed.success);
+      }
+      // Any other failure, a commit without an answer too, says nothing of this read and is the caller's to judge.
+      return yield* (yield* Ref.get(readFailed))
+        ? commitAtWaveEnd(ledger, Option.none(), write)
+        : Effect.fail(committed.failure);
+    }),
+  });
 
 /** One effect this delivery holds the claim of. */
 interface EffectAttempt {
@@ -1021,10 +1066,12 @@ const endDecidedMember = ({ member, outcome }: DecidedMember) =>
 /**
  * Ends the decided effects of a call. The final ones settle in one transaction, locked in the order of their ids as a
  * claim locks them. Each keeps its own claim check: one the ledger refuses rolls all of them back, and each then ends
- * alone. An effect that is released for a later attempt, or still has facts to store, always ends alone.
+ * alone. An effect that is released for a later attempt, or still has facts to store, always ends alone. A call with
+ * nothing else to write names its `waveEnd`.
  */
 const endDecidedMembers = Effect.fn('SymmyJobWorker.endDecidedMembers')(function* endDecided(
   decided: readonly DecidedMember[],
+  waveEnd: Option.Option<WaveEnd>,
 ) {
   const settling = yield* Effect.forEach(
     decided,
@@ -1043,14 +1090,17 @@ const endDecidedMembers = Effect.fn('SymmyJobWorker.endDecidedMembers')(function
     final.length > 1 &&
     Result.isSuccess(
       yield* Effect.result(
-        first.member.attempt.ledger.transact((store) =>
-          Effect.forEach(
-            final.toSorted((left, right) =>
-              left.member.attempt.effect.ref.effectId < right.member.attempt.effect.ref.effectId ? -1 : 1,
-            ),
-            ({ member, outcome }) => settleInScope(store, member.attempt, outcome),
-            { concurrency: 1, discard: true },
-          ),
+        commitAtWaveEnd(
+          first.member.attempt.ledger,
+          final.length === decided.length ? waveEnd : Option.none(),
+          (store) =>
+            Effect.forEach(
+              final.toSorted((left, right) =>
+                left.member.attempt.effect.ref.effectId < right.member.attempt.effect.ref.effectId ? -1 : 1,
+              ),
+              ({ member, outcome }) => settleInScope(store, member.attempt, outcome),
+              { concurrency: 1, discard: true },
+            ).pipe(Effect.as(final.map(({ member }) => member.attempt.effect.ref.effectId))),
         ),
       ),
     );
@@ -1240,6 +1290,7 @@ const openCall = Effect.fn('SymmyJobWorker.openCall')(function* openNewCall(
   bulk: SymmyBulkEffectAdapter,
   held: readonly CallMember[],
   principal: SymmyEffectAdapterInput['principal'],
+  waveEnd: WaveEnd,
 ) {
   const resolved = yield* Effect.forEach(
     held,
@@ -1256,6 +1307,9 @@ const openCall = Effect.fn('SymmyJobWorker.openCall')(function* openNewCall(
     resolved.flatMap(({ result }) =>
       Result.isSuccess(result) && result.success.status === 'unsent' ? [result.success] : [],
     ),
+    resolved.every(({ result }) => Result.isSuccess(result) && result.success.status === 'unsent')
+      ? Option.some(waveEnd)
+      : Option.none(),
   );
   const failed = yield* Effect.forEach(
     resolved.flatMap(({ member, result }) => (Result.isFailure(result) ? [{ failure: result.failure, member }] : [])),
@@ -1421,43 +1475,48 @@ const storedMember = ({ answer, attempt: { context }, saved }: AnsweredMember): 
 const storeAnswers = (
   members: readonly AnsweredMember[],
   proof: CallProof,
+  waveEnd: Option.Option<WaveEnd>,
 ): Effect.Effect<readonly EndedMember[], never, WorkerRequirements> => {
   const [first] = members;
   if (first === undefined) {
     return Effect.succeed([]);
   }
-  return first.attempt.ledger
-    .transact(
-      Effect.fnUntraced(function* storeInScope(store, scope) {
-        const original = Option.getOrUndefined(yield* scope.readOriginalActionInvocation(proof));
-        if (original?.status !== 'succeeded') {
-          return yield* symmyJobWorkerUnavailable();
-        }
-        const invocationId = yield* Schema.decodeUnknownEffect(
-          SymmyExecutionEffectStateSchema.fields.ownerInvocationId,
-        )(original.actionInvocationId).pipe(Effect.mapError(symmyJobWorkerUnavailable));
-        const answers = yield* Effect.forEach(members, (member) => callAnswer(member, invocationId), {
-          concurrency: 1,
-        });
-        return yield* store.answerCall(first.attempt.job.jobId, first.attempt.claimToken, proof, answers);
-      }),
-    )
-    .pipe(
-      Effect.matchEffect({
-        onFailure: (failure) =>
-          members.length === 1
-            ? failMembers(members, failure)
-            : Effect.forEach(members, (member) => storeAnswers([member], proof), { concurrency: 1 }).pipe(
-                Effect.map((alone) => alone.flat()),
-              ),
-        onSuccess: () => Effect.succeed(members.map(storedMember)),
-      }),
-    );
+  return commitAtWaveEnd(
+    first.attempt.ledger,
+    waveEnd,
+    Effect.fnUntraced(function* storeInScope(store, scope) {
+      const original = Option.getOrUndefined(yield* scope.readOriginalActionInvocation(proof));
+      if (original?.status !== 'succeeded') {
+        return yield* symmyJobWorkerUnavailable();
+      }
+      const invocationId = yield* Schema.decodeUnknownEffect(SymmyExecutionEffectStateSchema.fields.ownerInvocationId)(
+        original.actionInvocationId,
+      ).pipe(Effect.mapError(symmyJobWorkerUnavailable));
+      const answers = yield* Effect.forEach(members, (member) => callAnswer(member, invocationId), {
+        concurrency: 1,
+      });
+      yield* store.answerCall(first.attempt.job.jobId, first.attempt.claimToken, proof, answers);
+      return answers.flatMap(({ effectId, release }) => (release ? [] : [effectId]));
+    }),
+  ).pipe(
+    Effect.matchEffect({
+      onFailure: (failure) =>
+        members.length === 1
+          ? failMembers(members, failure)
+          : Effect.forEach(members, (member) => storeAnswers([member], proof, Option.none()), { concurrency: 1 }).pipe(
+              Effect.map((alone) => alone.flat()),
+            ),
+      onSuccess: () => Effect.succeed(members.map(storedMember)),
+    }),
+  );
 };
 
 /** The owner refused the call itself and wrote nothing, which denies each of its effects as it denies a single call. */
-const denyMembers = (members: readonly CallMember[]) =>
-  endDecidedMembers(members.map((member) => ({ member, outcome: deniedEffect(member.attempt.effect) })));
+const denyMembers = (members: readonly CallMember[], waveEnd: WaveEnd) =>
+  endDecidedMembers(
+    members.map((member) => ({ member, outcome: deniedEffect(member.attempt.effect) })),
+    Option.some(waveEnd),
+  );
 
 /** Sends an opened call and ends every effect of it this delivery holds. */
 const sendCall = Effect.fn('SymmyJobWorker.sendCall')(function* sendOpenedCall(
@@ -1467,6 +1526,7 @@ const sendCall = Effect.fn('SymmyJobWorker.sendCall')(function* sendOpenedCall(
   opened: OpenedCall,
   /** The request once this delivery made it, matched any earlier pin and stored it, right before it is sent. */
   proven: Ref.Ref<Option.Option<CallProof>>,
+  waveEnd: WaveEnd,
 ): Effect.fn.Return<readonly EndedMember[], SymmyJobWorkerError, WorkerRequirements> {
   const { call, effects, members, original } = opened;
   const [first] = members;
@@ -1499,7 +1559,7 @@ const sendCall = Effect.fn('SymmyJobWorker.sendCall')(function* sendOpenedCall(
   const reply = yield* bulk.send(original === undefined ? scoped : { ...scoped, original });
   if (reply.status === 'refused') {
     // A refused resend says nothing of the request it repeats. Core records what that one ended as.
-    return original === undefined ? yield* denyMembers(members) : yield* symmyJobWorkerUnavailable();
+    return original === undefined ? yield* denyMembers(members, waveEnd) : yield* symmyJobWorkerUnavailable();
   }
   const proof = yield* Ref.get(proven).pipe(
     Effect.flatMap(Effect.fromOption),
@@ -1516,7 +1576,7 @@ const sendCall = Effect.fn('SymmyJobWorker.sendCall')(function* sendOpenedCall(
   if (answered.length !== members.length) {
     return yield* symmyJobWorkerUnavailable();
   }
-  return yield* storeAnswers(answered, proof);
+  return yield* storeAnswers(answered, proof, Option.some(waveEnd));
 });
 
 /** Runs the call of the effects this delivery holds, from their pins or as a new one. */
@@ -1526,10 +1586,11 @@ const runCall = Effect.fn('SymmyJobWorker.runCall')(function* runHeldCall(
   ready: ReadyCall,
   held: readonly CallMember[],
   readPrincipal: CachedSystemPrincipal,
+  waveEnd: WaveEnd,
 ): Effect.fn.Return<readonly EndedMember[], never, WorkerRequirements> {
   const send = Effect.fnUntraced(function* sendOpened(opened: OpenedCall) {
     const proven = yield* Ref.make(Option.none<CallProof>());
-    return yield* sendCall(context, job, ready.bulk, opened, proven).pipe(
+    return yield* sendCall(context, job, ready.bulk, opened, proven, waveEnd).pipe(
       Effect.catch((error) =>
         Ref.get(proven).pipe(Effect.flatMap((proof) => failMembers(opened.members, error, proof))),
       ),
@@ -1540,12 +1601,12 @@ const runCall = Effect.fn('SymmyJobWorker.runCall')(function* runHeldCall(
       Effect.andThen(reopenCall(ready.bulk, held, ready.call)),
       Effect.matchEffect({
         onFailure: (failure) => failMembers(held, failure),
-        onSuccess: (reopened) => (reopened.status === 'rejected' ? denyMembers(held) : send(reopened.opened)),
+        onSuccess: (reopened) => (reopened.status === 'rejected' ? denyMembers(held, waveEnd) : send(reopened.opened)),
       }),
     );
   }
   return yield* readPrincipal.pipe(
-    Effect.flatMap((principal) => openCall(ready.bulk, held, principal)),
+    Effect.flatMap((principal) => openCall(ready.bulk, held, principal, waveEnd)),
     Effect.matchEffect({
       onFailure: (failure) => failMembers(held, failure),
       onSuccess: ({ ended, opened }) =>
@@ -1562,6 +1623,7 @@ const processCall = Effect.fn('SymmyJobWorker.processCall')(function* processRea
   job: SymmyExecutionJob,
   call: ReadyCall,
   readPrincipal: CachedSystemPrincipal,
+  waveEnd: WaveEnd,
 ): Effect.fn.Return<readonly EndedMember[], never, WorkerRequirements> {
   // As for a single effect: read before the claim, and judged after it.
   yield* Effect.exit(readPrincipal);
@@ -1573,7 +1635,7 @@ const processCall = Effect.fn('SymmyJobWorker.processCall')(function* processRea
     }));
   }
   const { ended, held } = claimed.success;
-  return held.length === 0 ? ended : [...ended, ...(yield* runCall(context, job, call, held, readPrincipal))];
+  return held.length === 0 ? ended : [...ended, ...(yield* runCall(context, job, call, held, readPrincipal, waveEnd))];
 });
 
 const validDelivery = (context: OutboxWorkerHandlerContext) =>
@@ -1863,8 +1925,9 @@ const executeReadyCall = Effect.fn('SymmyJobWorker.executeReadyCall')(function* 
   call: ReadyCall,
   readPrincipal: CachedSystemPrincipal,
   retries: EffectRetries,
+  waveEnd: WaveEnd,
 ): Effect.fn.Return<readonly RanEffect[], never, WorkerRequirements> {
-  const ended = yield* processCall(context, current, call, readPrincipal);
+  const ended = yield* processCall(context, current, call, readPrincipal, waveEnd);
   const pause = yield* retryPause;
   return ended.map(({ effectId, result }) => ({
     effectId,
@@ -2118,36 +2181,55 @@ const executeWave = Effect.fn('SymmyJobWorker.executeWave')(function* wave(
     ready.map((saved) => ({ dependencies: dependenciesFor(links, savedEffects, saved.effect), saved })),
     now,
   );
+  const ended = yield* Ref.make<readonly (readonly RanEffect[])[]>([]);
+  const kept = yield* Ref.make(Option.none<SymmyWaveSnapshot>());
+  // An effect that is sent again stays among those the refresh reads in full.
+  const readWaveEnd = (store: SymmyJobExecutionStore, ran: readonly RanEffect[], settled: readonly string[]) =>
+    readRefreshedWave(
+      store,
+      state.current,
+      links,
+      savedEffects,
+      new Set([
+        ...state.attempted,
+        ...ran.flatMap(({ effectId, result }) => (Option.isNone(result.retry) ? [effectId] : [])),
+        ...settled,
+      ]),
+    );
+  const waveEnd: WaveEnd = {
+    keep: (snapshot) => Ref.set(kept, snapshot),
+    // Every other call has then committed its last write, so this one reads the same state as a transaction after it.
+    read: (store, settled) =>
+      Ref.get(ended).pipe(
+        Effect.flatMap((others) =>
+          others.length === units.length - 1 ? readWaveEnd(store, others.flat(), settled) : Effect.succeedNone,
+        ),
+      ),
+  };
+  const runUnit = (unit: ReadyUnit) => {
+    if (unit.kind === 'call') {
+      return executeReadyCall(context, state.current, unit.call, readPrincipal, state.retries, waveEnd);
+    }
+    const { dependencies, saved } = unit.ready;
+    const { effectId } = saved.effect.ref;
+    const previous = state.retries.get(effectId);
+    const run = executeReadyEffect(context, state.current, saved, dependencies, readPrincipal, previous).pipe(
+      Effect.map((result): readonly RanEffect[] => [{ effectId, result }]),
+    );
+    return priceGroupCreateAtCatalogHead(saved.effect.intent) ? catalogHeadTurns.withPermits(1)(run) : run;
+  };
   const results = yield* Effect.forEach(
     units,
-    (unit) => {
-      if (unit.kind === 'call') {
-        return executeReadyCall(context, state.current, unit.call, readPrincipal, state.retries);
-      }
-      const { dependencies, saved } = unit.ready;
-      const { effectId } = saved.effect.ref;
-      const previous = state.retries.get(effectId);
-      const run = executeReadyEffect(context, state.current, saved, dependencies, readPrincipal, previous).pipe(
-        Effect.map((result): readonly RanEffect[] => [{ effectId, result }]),
-      );
-      return priceGroupCreateAtCatalogHead(saved.effect.intent) ? catalogHeadTurns.withPermits(1)(run) : run;
-    },
+    (unit) => runUnit(unit).pipe(Effect.tap((ran) => Ref.update(ended, (others) => [...others, ran]))),
     { concurrency: READY_EFFECT_CONCURRENCY },
   );
   const ran = results.flat();
   const persistence = yield* SymmyJobExecutionPersistence;
-  // An effect that is sent again stays among those the refresh reads in full.
-  const finished = ran.flatMap(({ effectId, result }) => (Option.isNone(result.retry) ? [effectId] : []));
+  const read = yield* Ref.get(kept);
   const loaded = yield* Effect.result(
-    inScope(context, (scope) =>
-      readRefreshedWave(
-        persistence.storeFor(scope.routineInvoker, scope.tenantId),
-        state.current,
-        links,
-        savedEffects,
-        new Set([...state.attempted, ...finished]),
-      ),
-    ),
+    Option.isSome(read)
+      ? Effect.succeed(read)
+      : inScope(context, (scope) => readWaveEnd(persistence.storeFor(scope.routineInvoker, scope.tenantId), ran, [])),
   );
   if (Result.isFailure(loaded)) {
     const progress = waveProgress(state, ran, new Map());
