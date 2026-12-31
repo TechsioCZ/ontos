@@ -37,7 +37,7 @@ const nameStepOf = (target: BulkTarget, name: string, expectedRevision: number) 
   command: { ...textOf(target, name, expectedRevision), sourceProduct: target.creation },
   step: 'NAME',
 });
-const completionOf = (target: BulkTarget, label: string, sourceProduct: Payload) => ({
+export const completionOf = (target: BulkTarget, label: string, sourceProduct: Payload) => ({
   divisible: false,
   evidenceRefs: common.evidenceRefs,
   expectedProductRevision: 1,

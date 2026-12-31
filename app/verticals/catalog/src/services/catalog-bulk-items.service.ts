@@ -55,6 +55,36 @@ const answerUnavailable = (itemKey: BulkOwnerActionItemKey, failure: typeof Unav
     Effect.as({ itemKey, outcome: 'UNAVAILABLE' as const }),
   );
 
+/**
+ * Runs what the items of a call ask alike as one read, in a savepoint of its own. A read PostgreSQL fails is rolled back
+ * and leaves nothing: each item then asks for itself, so one bad item costs no other. A single item always does.
+ */
+export const readCatalogBulkItemsAhead = Effect.fn('CatalogBulkItems.readAhead')(function* readCatalogBulkItemsAhead<
+  Payload,
+  Failure,
+  Requirements,
+>(
+  items: readonly { readonly payload: Payload }[],
+  read: (payloads: readonly Payload[]) => Effect.Effect<void, Failure, Requirements>,
+) {
+  if (items.length < 2) {
+    return;
+  }
+  const { attemptEach } = yield* CatalogItemSavepoints;
+  const [ended] = yield* attemptEach([items.map(({ payload }) => payload)], read);
+  if (ended !== undefined && Result.isFailure(ended)) {
+    yield* Effect.logWarning('The items of a bulk Catalog command are read one by one').pipe(
+      Effect.annotateLogs({
+        items: items.length,
+        sqlState: Option.match(
+          findPostgresFailure(ended.failure, ({ code }) => isSqlState(code)),
+          { onNone: () => 'NONE', onSome: ({ code }) => code },
+        ),
+      }),
+    );
+  }
+});
+
 /** The parts of a call that differ between the bulk Catalog Actions. */
 interface CatalogBulkCommand<
   Payload,

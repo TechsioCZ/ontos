@@ -457,7 +457,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, UnrecordedStaffWritersLive))(
           ),
         );
         expectCost(statements, {
-          after: { locks: ['product_variants update'], statements: 12 },
+          after: { locks: ['product_variants update'], statements: 9 },
           before: { locks: ['commercial_sku_reservations update', 'product_variants update'], statements: 14 },
         });
         expect(appliedSkuRevision(value)).toBe(1);
@@ -508,7 +508,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, UnrecordedStaffWritersLive))(
         );
         const code = 'commercial_gtin_assignments update';
         expectCost(statements, {
-          after: { locks: [code, 'products update', 'product_variants update'], statements: 11 },
+          after: { locks: [code, 'products update', 'product_variants update'], statements: 8 },
           before: { locks: [code, 'product_variants update', 'products update'], statements: 11 },
         });
         expect(
@@ -602,11 +602,14 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, UnrecordedStaffWritersLive))(
           }),
         );
         expect(facts.value).toEqual({ kind: 'CHANGED', revision: 1 });
-        expect(facts.statements).toHaveLength(10);
+        expect(facts.statements).toHaveLength(7);
         expect(lockedRowsOf(facts.statements)).toEqual(['product_variants update', 'variant_localized_facts update']);
         // The names of the staff entry are read by the key that leads with the Product.
-        const names = facts.statements.findLast(({ table }) => table === 'variant_localized_facts');
-        expect(names?.params).toContain(productIdOf(1));
+        const entry = facts.statements.at(-1);
+        expect(entry?.table).toBe('product_variants');
+        expect(entry?.sql).toContain(
+          '"variant_localized_facts"."product_id" = "catalog"."product_variants"."product_id"',
+        );
       }).pipe(withStandInDatabaseClock),
     );
   },

@@ -13,7 +13,7 @@ import { makeTestDatabase } from '../../../../packages/core-runtime/tests/suppor
  * operation sends and which rows it asks to lock; what PostgreSQL answers is proved by the integration tests.
  */
 
-/* oxlint-disable anti-slop/no-unsafe-dictionary-type, anti-slop/no-known-value-widening, anti-slop/require-safety-comment-for-type-assertion, typescript/no-base-to-string, typescript/no-unsafe-type-assertion -- The ledger holds rows of any Catalog table by column name, and compares them to the scalar parameters Drizzle sends as PostgreSQL would, by their text. expires: 2027-03-31. */
+/* oxlint-disable anti-slop/no-unsafe-dictionary-type, anti-slop/require-safety-comment-for-type-assertion, typescript/no-base-to-string, typescript/no-unsafe-type-assertion -- The ledger holds rows of any Catalog table by column name, and compares them to the scalar parameters Drizzle sends as PostgreSQL would, by their text. expires: 2027-03-31. */
 
 type Cell = string | number | boolean | null | readonly string[] | object;
 export type LedgerRow = Readonly<Record<string, Cell>>;
@@ -91,6 +91,7 @@ const parameterOf = (text: string, params: readonly unknown[]): Cell | undefined
   return value === '{}' ? [] : value;
 };
 
+const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json));
 /** What a column the statement leaves to its default holds. */
 const defaultOf = (column: string): Cell => {
   if (column.endsWith('_at')) {
@@ -107,6 +108,22 @@ const mainTable = (sql: string): string => /"catalog"\."(?<table>\w+)"/u.exec(sq
 const fromTable = (sql: string): string =>
   /^ from "catalog"\."(?<table>\w+)"/u.exec(sql.slice('select '.length + selectList(sql).length))?.groups?.['table'] ??
   mainTable(sql);
+
+/** The unique keys of the SKU reservations, which decide an assignment: a code once, and one CURRENT code a Variant. */
+const reservationKeysOf = (row: LedgerRow): readonly string[] => [
+  `code ${String(row['normalized_code'])}`,
+  ...(row['state'] === 'CURRENT' && (row['package_definition_id'] ?? null) === null
+    ? [`variant ${String(row['variant_id'])}`]
+    : []),
+];
+/** The rows an `on conflict do nothing` insert adds beside the held ones. */
+const withoutConflicts = (table: string, held: readonly LedgerRow[], rows: readonly LedgerRow[]) => {
+  if (table !== 'commercial_sku_reservations') {
+    return rows;
+  }
+  const taken = new Set(held.flatMap(reservationKeysOf));
+  return rows.filter((row) => !reservationKeysOf(row).some((key) => taken.has(key)));
+};
 
 /** Whether a row meets the statement's equalities and lists on its main table; everything else is not decided here. */
 const meets = (sql: string, params: readonly unknown[], table: string, row: LedgerRow): boolean => {
@@ -195,15 +212,17 @@ class LedgerStore {
   }
 
   /** Joins to `row` the first row of each later table whose keys equal those of the rows joined before it. */
-  private join(alias: string, row: LedgerRow, steps: readonly JoinStep[]): Joined {
+  private join(alias: string, row: LedgerRow, steps: readonly JoinStep[], params: readonly unknown[]): Joined {
     const joined = new Map<string, LedgerRow | undefined>([[alias, row]]);
     for (const step of steps) {
       const keys = [...step.condition.matchAll(JOIN_KEYS)].map(({ groups }) => ({
         column: groups?.['column'] ?? '',
         value: joined.get(groups?.['other'] ?? '')?.[groups?.['otherColumn'] ?? ''] ?? null,
       }));
-      const match = (this.tables.get(step.table) ?? []).find((candidate) =>
-        keys.every(({ column, value }) => value !== null && candidate[column] === value),
+      const match = (this.tables.get(step.table) ?? []).find(
+        (candidate) =>
+          keys.every(({ column, value }) => value !== null && candidate[column] === value) &&
+          meets(` where ${step.condition}`, params, step.table, candidate),
       );
       joined.set(step.alias, match);
     }
@@ -232,28 +251,38 @@ class LedgerStore {
       this.tables.set(table, [...held, row]);
       return this.returned(sql, table, [row]);
     }
-    const rows = listItems(tuples).map((tuple): LedgerRow => {
+    const stated = listItems(tuples).map((tuple): LedgerRow => {
       const values = listItems(tuple.slice(1, -1));
       return Object.fromEntries(
-        names.map((name, index) => [name, parameterOf(values[index] ?? '', params) ?? defaultOf(name)]),
+        names.map((name, index) => {
+          const value = parameterOf(values[index] ?? '', params);
+          // A jsonb value goes in as its text and comes back decoded; only the kept result of an Action is read again.
+          return [name, (name === 'encoded_result' ? decodeJson(value) : value) ?? defaultOf(name)];
+        }),
       );
     });
+    const rows = sql.includes(' on conflict do nothing') ? withoutConflicts(table, held, stated) : stated;
     this.tables.set(table, [...held, ...rows]);
     return this.returned(sql, table, rows);
   }
 
   private update(sql: string, params: readonly unknown[], table: string) {
     const assignments = sql.split(' set ')[1]?.split(' where ')[0] ?? '';
-    const rows = (this.tables.get(table) ?? []).map((row): LedgerRow => {
+    const held = this.tables.get(table) ?? [];
+    const updated = new Map<LedgerRow, LedgerRow>();
+    for (const row of held.filter((candidate) => meets(sql, params, table, candidate))) {
       const changed = listItems(assignments).map((assignment) => {
         const [name = '', value = ''] = assignment.split(' = ');
         const column = name.replaceAll('"', '');
         return [column, value.endsWith(' + 1') ? Number(row[column] ?? 0) + 1 : (parameterOf(value, params) ?? null)];
       });
-      return { ...row, ...Object.fromEntries(changed) };
-    });
-    this.tables.set(table, rows);
-    return this.returned(sql, table, rows);
+      updated.set(row, { ...row, ...Object.fromEntries(changed) });
+    }
+    this.tables.set(
+      table,
+      held.map((row) => updated.get(row) ?? row),
+    );
+    return this.returned(sql, table, [...updated.values()]);
   }
 
   answer(sql: string, params: readonly unknown[]): readonly object[] {
@@ -289,7 +318,7 @@ class LedgerStore {
     if (first !== undefined) {
       return (this.tables.get(first.table) ?? [])
         .filter((row) => meets(` where ${first.condition}`, params, first.table, row))
-        .map((row) => this.join(first.alias, row, later))
+        .map((row) => this.join(first.alias, row, later, params))
         .map((rows) => positional(items.map((item) => this.joinedCell(item, first.table, rows))));
     }
     const rows = (this.tables.get(table) ?? []).filter((row) => meets(sql, params, table, row));
@@ -298,7 +327,7 @@ class LedgerStore {
     }
     const joins = leftJoins(sql);
     return rows
-      .map((row) => this.join(table, row, joins))
+      .map((row) => this.join(table, row, joins, params))
       .map((joined) =>
         positional(
           // A page joined to its keys carries the total of the feed in each of its rows.

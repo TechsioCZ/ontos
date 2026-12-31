@@ -1,5 +1,5 @@
 import type { ReadServiceFactory } from '@app/core-runtime';
-import { and, asc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import type { Column, SQL } from 'drizzle-orm';
 import { Effect } from 'effect';
 
@@ -57,33 +57,43 @@ const groupCodes = (rows: readonly { readonly code: string; readonly id: string 
   return new Map([...groups].map(([id, codes]) => [id, codes.toSorted()]));
 };
 
-/** The CURRENT SKUs of the Variants `ids` that name no Package Definition. */
-const variantSkus = (transaction: ScopedTransaction, tenantId: string, ids: readonly string[]) =>
-  transaction
-    .select({ code: commercialSkuReservations.displayCode, id: commercialSkuReservations.variantId })
-    .from(commercialSkuReservations)
-    .where(
-      and(
-        eq(commercialSkuReservations.tenantId, tenantId),
-        eq(commercialSkuReservations.state, CURRENT),
-        inArray(commercialSkuReservations.variantId, [...ids]),
-        isNull(commercialSkuReservations.packageDefinitionId),
-      ),
-    );
+/** Every row of `rows` as one jsonb list, `[]` when there is none. */
+const listOf = <Item>(item: SQL | Column, rows: SQL) =>
+  sql<readonly Item[]>`coalesce((select jsonb_agg(${item}) from ${rows}), '[]'::jsonb)`;
 
-/** The CONFIRMED GTINs of the Variants `ids` that name no Package Definition. */
-const variantGtins = (transaction: ScopedTransaction, tenantId: string, ids: readonly string[]) =>
-  transaction
-    .select({ code: commercialGtinAssignments.gtin, id: commercialGtinAssignments.variantId })
-    .from(commercialGtinAssignments)
-    .where(
-      and(
-        eq(commercialGtinAssignments.tenantId, tenantId),
-        eq(commercialGtinAssignments.state, CONFIRMED),
-        inArray(commercialGtinAssignments.variantId, [...ids]),
-        isNull(commercialGtinAssignments.packageDefinitionId),
-      ),
-    );
+/** The CURRENT SKUs of the Variant of the row that name no Package Definition. */
+const VARIANT_SKUS = listOf<string>(
+  commercialSkuReservations.displayCode,
+  sql`${commercialSkuReservations} where ${and(
+    eq(commercialSkuReservations.tenantId, productVariants.tenantId),
+    eq(commercialSkuReservations.variantId, productVariants.variantId),
+    eq(commercialSkuReservations.state, CURRENT),
+    isNull(commercialSkuReservations.packageDefinitionId),
+  )}`,
+);
+
+/** The CONFIRMED GTINs of the Variant of the row that name no Package Definition. */
+const VARIANT_GTINS = listOf<string>(
+  commercialGtinAssignments.gtin,
+  sql`${commercialGtinAssignments} where ${and(
+    eq(commercialGtinAssignments.tenantId, productVariants.tenantId),
+    eq(commercialGtinAssignments.variantId, productVariants.variantId),
+    eq(commercialGtinAssignments.state, CONFIRMED),
+    isNull(commercialGtinAssignments.packageDefinitionId),
+  )}`,
+);
+
+/** The current localized names of the Variant of the row, in locale order. The primary key leads with the Product. */
+const VARIANT_NAMES = listOf<CatalogSellableStaffRecord['names'][number]>(
+  sql`jsonb_build_object('locale', ${variantLocalizedFacts.locale}, 'name', ${variantLocalizedFacts.name}) order by ${variantLocalizedFacts.locale}`,
+  sql`${variantLocalizedFacts} where ${and(
+    eq(variantLocalizedFacts.tenantId, productVariants.tenantId),
+    eq(variantLocalizedFacts.productId, productVariants.productId),
+    eq(variantLocalizedFacts.variantId, productVariants.variantId),
+    eq(variantLocalizedFacts.state, SET),
+    isNotNull(variantLocalizedFacts.name),
+  )}`,
+);
 
 /** The CURRENT SKUs of the Package Definitions `ids`. */
 const packageSkus = (transaction: ScopedTransaction, tenantId: string, ids: readonly string[]) =>
@@ -119,9 +129,12 @@ const readVariantRows = Effect.fn('CatalogSellableStaffRows.variants')(function*
 ) {
   const variants = yield* transaction
     .select({
+      gtins: VARIANT_GTINS,
       id: productVariants.variantId,
       lifecycleState: productVariants.lifecycleState,
+      names: VARIANT_NAMES,
       productId: productVariants.productId,
+      skus: VARIANT_SKUS,
       staffEntryRevision: ENTRY_REVISION,
     })
     .from(productVariants)
@@ -135,51 +148,20 @@ const readVariantRows = Effect.fn('CatalogSellableStaffRows.variants')(function*
     .where(and(eq(productVariants.tenantId, tenantId), where))
     .orderBy(asc(productVariants.variantId))
     .limit(limit);
-  if (variants.length === 0) {
-    return [];
-  }
-  const ids = variants.map(({ id }) => id);
-  // One transaction connection: the reads run in order.
-  const [names, skus, gtins] = yield* Effect.all(
-    [
-      transaction
-        .select({
-          id: variantLocalizedFacts.variantId,
-          locale: variantLocalizedFacts.locale,
-          name: variantLocalizedFacts.name,
-        })
-        .from(variantLocalizedFacts)
-        .where(
-          and(
-            eq(variantLocalizedFacts.tenantId, tenantId),
-            // The primary key leads with the Product.
-            inArray(variantLocalizedFacts.productId, [...new Set(variants.map(({ productId }) => productId))]),
-            inArray(variantLocalizedFacts.variantId, ids),
-            eq(variantLocalizedFacts.state, SET),
-          ),
-        )
-        .orderBy(asc(variantLocalizedFacts.variantId), asc(variantLocalizedFacts.locale)),
-      variantSkus(transaction, tenantId, ids),
-      variantGtins(transaction, tenantId, ids),
-    ],
-    { concurrency: 1 },
+  return variants.map(
+    ({ gtins, id, lifecycleState, names, productId, skus, staffEntryRevision }): CatalogSellableStaffRow => ({
+      id,
+      record: {
+        gtins: gtins.toSorted(),
+        lifecycleState,
+        names,
+        productId,
+        revision: staffEntryRevision,
+        skus: skus.toSorted(),
+        variantId: id,
+      },
+    }),
   );
-  const skusOf = groupCodes(skus);
-  const gtinsOf = groupCodes(gtins);
-  return variants.map(({ id, lifecycleState, productId, staffEntryRevision }): CatalogSellableStaffRow => ({
-    id,
-    record: {
-      gtins: gtinsOf.get(id) ?? [],
-      lifecycleState,
-      names: names.flatMap((row) =>
-        row.id === id && row.name !== null ? [{ locale: row.locale, name: row.name }] : [],
-      ),
-      productId,
-      revision: staffEntryRevision,
-      skus: skusOf.get(id) ?? [],
-      variantId: id,
-    },
-  }));
 });
 
 const readPackageRows = Effect.fn('CatalogSellableStaffRows.packageDefinitions')(function* readPackageRows(

@@ -5,15 +5,17 @@ import { NodeCrypto } from '@effect/platform-node';
 import { eq, sql } from 'drizzle-orm';
 import { Array as EffectArray, Clock, Deferred, Effect, Fiber, Layer, Predicate, Schedule } from 'effect';
 import type { Schema } from 'effect';
-import { expect, it } from 'effect-rstest';
+import { assert, expect, it } from 'effect-rstest';
 import { randomUUID } from 'node:crypto';
 
 import { assignSkuAction } from '../../src/actions/assign-sku.action.ts';
+import { assignSkusBulkAction } from '../../src/actions/assign-skus-bulk.action.ts';
+import { completeSourceProductsBulkAction } from '../../src/actions/complete-source-products-bulk.action.ts';
 import { createProductAction } from '../../src/actions/create-product.action.ts';
 import { createProductUnitAction } from '../../src/actions/create-product-unit.action.ts';
 import { createProductsBulkAction } from '../../src/actions/create-products-bulk.action.ts';
 import { prepareSourceProductsBulkAction } from '../../src/actions/prepare-source-products-bulk.action.ts';
-import { catalogBulkCommands, skuOf } from '../support/catalog-bulk-commands.ts';
+import { catalogBulkCommands, completionOf, skuOf } from '../support/catalog-bulk-commands.ts';
 import type { BulkTarget } from '../support/catalog-bulk-commands.ts';
 import { importWorkload } from '../support/import-workload.fixture.ts';
 import { standInDatabaseClock } from '../support/trusted-clock.ts';
@@ -44,6 +46,11 @@ const variantRefOf = ({ productRef, variantId }: BulkTarget) => ({
   resourceId: variantId,
   resourceType: 'commerce.catalog.variant',
 });
+/** The command staff send for a code: it names no source. */
+const staffSkuOf = (target: BulkTarget, code: string) => {
+  const { sourceCorrelation: _source, ...command } = skuOf(target, code);
+  return command;
+};
 const activation = ({ productRef }: BulkTarget) => ({ expectedRevision: 1, productRef, targetLifecycle: 'ACTIVE' });
 
 const bulkFixture = Effect.fnUntraced(function* bulkFixture() {
@@ -315,6 +322,105 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
       );
     }
   }
+
+  suite.effect('decides SKUs with and without a source in one call as one call each does, by the unique keys', () =>
+    Effect.scoped(
+      Effect.gen(function* mixesCallers() {
+        const { admin, run, targetsFor, tenantId } = yield* bulkFixture();
+        const labels = ['SAME', 'RENAME', 'CONFLICT', 'OTHER'] as const;
+        /** The commands of four Variants of their own, whose codes begin with `name`. */
+        const commandsFor = Effect.fnUntraced(function* commandsFor(name: string) {
+          const targets = yield* targetsFor(labels.map((label) => `${name}-${label}`));
+          const [same, renamed, conflicting, other] = targets;
+          assert.ok(same && renamed && conflicting && other);
+          // Staff give a code to an active Variant only.
+          const completed = yield* run(completeSourceProductsBulkAction, {
+            items: targets.map((target, index) => ({
+              itemKey: `effect:${index}`,
+              payload: completionOf(target, `${name}-${index}`, target.creation),
+            })),
+          });
+          expect(outcomes(completed)).toEqual(labels.map(() => 'COMPLETED'));
+          return {
+            commands: [
+              staffSkuOf(same, `${name}-A`),
+              skuOf(same, `${name}-A`),
+              staffSkuOf(renamed, `${name}-B`),
+              skuOf(renamed, `${name}-C`),
+              // The unique key of the Variant's Current code refuses the second one, the key of the code the third.
+              skuOf(conflicting, `${name}-D`),
+              staffSkuOf(conflicting, `${name}-E`),
+              skuOf(other, `${name}-D`),
+              skuOf(conflicting, `${name}-D`),
+            ],
+            variantIds: targets.map(({ variantId }) => variantId),
+          };
+        });
+        /** The codes of these Variants and their history, without the prefix that keeps the two runs apart. */
+        const codesOf = Effect.fnUntraced(function* codesOf(variantIds: readonly string[]) {
+          const own = sql.join(
+            variantIds.map((id) => sql`${id}::uuid`),
+            sql`, `,
+          );
+          const position = sql`array_position(array[${own}], held.variant_id)`;
+          const code = sql`right(held.display_code, 1)`;
+          return {
+            reservations: yield* admin.execute(
+              sql`select ${position} as variant, ${code} as code, held.state, held.current_revision as revision
+                from catalog.commercial_sku_reservations held
+                where held.tenant_id = ${tenantId}::uuid and held.variant_id in (${own}) order by 1, 2`,
+              'objects',
+            ),
+            revisions: yield* admin.execute(
+              sql`select ${position} as variant, ${code} as code, held.change_kind as kind, held.state, held.revision
+                from catalog.commercial_sku_assignment_revisions held
+                where held.tenant_id = ${tenantId}::uuid and held.variant_id in (${own}) order by 1, 2, 5`,
+              'objects',
+            ),
+          };
+        });
+
+        const bulk = yield* commandsFor('BULK');
+        const { items } = yield* run(assignSkusBulkAction, {
+          items: bulk.commands.map((payload, index) => ({ itemKey: `effect:${index}`, payload })),
+        });
+        const answers = items.map((item) => {
+          if (item.outcome === 'COMPLETED') {
+            return item.result;
+          }
+          return item.outcome === 'REFUSED' ? item.refusal.code : item.outcome;
+        });
+        expect(answers).toEqual([
+          { revision: 1 },
+          { changed: false, revision: 1 },
+          { revision: 1 },
+          { changed: true, revision: 1 },
+          { changed: true, revision: 1 },
+          'sku_action_conflict',
+          'sku_action_conflict',
+          { changed: false, revision: 1 },
+        ]);
+        const single = yield* commandsFor('SINGLE');
+        const alone = yield* Effect.forEach(
+          single.commands,
+          (command) =>
+            run(assignSkuAction, command).pipe(
+              Effect.catchTag('SkuActionConflict', ({ code }) => Effect.succeed(code)),
+            ),
+          { concurrency: 1 },
+        );
+        expect(answers).toEqual(alone);
+        const stored = yield* codesOf(bulk.variantIds);
+        expect(stored).toEqual(yield* codesOf(single.variantIds));
+        expect(stored.reservations).toEqual([
+          { code: 'A', revision: 1, state: 'CURRENT', variant: 1 },
+          { code: 'B', revision: 2, state: 'HISTORICAL', variant: 2 },
+          { code: 'C', revision: 1, state: 'CURRENT', variant: 2 },
+          { code: 'D', revision: 1, state: 'CURRENT', variant: 3 },
+        ]);
+      }),
+    ),
+  );
 
   suite.effect('prepares several drafts to active Products, one call for each step of all of them', () =>
     Effect.scoped(

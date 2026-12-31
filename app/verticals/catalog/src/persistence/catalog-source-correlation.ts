@@ -45,6 +45,7 @@ import type { CatalogSourceProductsRequest } from '../../shared/apis/catalog-sou
 import { loadCurrentProducts, loadProductFacts } from './catalog-persistence.ts';
 import { catalogSelectionEvidenceForScope } from './catalog-selection-evidence-service.ts';
 import { catalogProductCreateFingerprint as fingerprint } from './catalog-source-product-intent.ts';
+import { sourceRecordKey, sourceRecordsWhere } from './catalog-source-record-lookup.ts';
 import { localizedFactsReadsForScope } from './localized-facts-reads.ts';
 
 const sourceCorrelationConflict = () =>
@@ -113,13 +114,48 @@ export const catalogSourceCorrelationForScope = (transaction: ScopedTransactionE
         ),
       )
       .pipe(Effect.mapError(unavailable));
+  /** What `readProductsAhead` found of each source record, or that it found none. */
+  const productsAhead = new Map<string, typeof catalogSourceCorrelations.$inferSelect | undefined>();
+  /**
+   * Reads the Product records of several creations in one statement. Each serves the first creation that asks for it; a
+   * second one of the same record asks PostgreSQL, because the first may have written it since. No other call writes
+   * one meanwhile: every governed write holds the Tenant row until it commits.
+   */
+  const readProductsAhead = Effect.fn('CatalogSourceCorrelation.readProductsAhead')(function* readProductsAhead(
+    payloads: readonly Pick<CreateProductPayload, 'sourceCorrelation'>[],
+  ) {
+    const sources = payloads.flatMap(({ sourceCorrelation }) =>
+      sourceCorrelation === undefined ? [] : [sourceCorrelation],
+    );
+    if (sources.length === 0) {
+      return;
+    }
+    const rows = yield* transaction
+      .select()
+      .from(catalogSourceCorrelations)
+      .where(sourceRecordsWhere(scope.tenantId, 'PRODUCT', sources))
+      .pipe(Effect.mapError(unavailable));
+    const found = new Map(rows.map((row) => [sourceRecordKey(row), row]));
+    for (const key of sources.map(sourceRecordKey)) {
+      productsAhead.set(key, found.get(key));
+    }
+  });
+  const findProduct = Effect.fnUntraced(function* findProduct(source: CatalogSourceCorrelation) {
+    const key = sourceRecordKey(source);
+    const ahead = productsAhead.get(key);
+    if (productsAhead.delete(key)) {
+      return ahead;
+    }
+    const [row] = yield* find(source, 'PRODUCT');
+    return row;
+  });
   const recoverProduct = Effect.fn('CatalogSourceCorrelation.recoverProduct')(function* recoverProduct(
     payload: CreateProductPayload,
   ) {
     if (payload.sourceCorrelation === undefined) {
       return null;
     }
-    const [row] = yield* find(payload.sourceCorrelation, 'PRODUCT');
+    const row = yield* findProduct(payload.sourceCorrelation);
     if (row === undefined) {
       return null;
     }
@@ -299,7 +335,15 @@ export const catalogSourceCorrelationForScope = (transaction: ScopedTransactionE
     }
     return { ...result, changed: false };
   });
-  return { bindInitialVariant, captureProduct, captureVariant, find, recoverProduct, recoverVariant };
+  return {
+    bindInitialVariant,
+    captureProduct,
+    captureVariant,
+    find,
+    readProductsAhead,
+    recoverProduct,
+    recoverVariant,
+  };
 };
 
 const sourceRecordPredicate = (input: CatalogSourceProductsRequest) => {

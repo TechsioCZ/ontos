@@ -9,6 +9,7 @@ import type { SkuTarget } from '../../shared/domain/commercial-code.ts';
 import type { CatalogSourceCorrelation } from '../../shared/domain/catalog-source-correlation.ts';
 import { SkuTargetSchema } from '../../shared/actions/assign-sku.ts';
 import type { CorrectSkuPayload } from '../../shared/actions/correct-sku.ts';
+import { sourceRecordKey, sourceRecordsWhere } from './catalog-source-record-lookup.ts';
 import { resolveEffectiveRevision } from './package-persistence.ts';
 import { lockProductOfVariant } from './variant-product-lock.ts';
 import {
@@ -509,6 +510,13 @@ const checkedPrevious = (
   return { reservation: existing };
 };
 
+const currentSkuColumns = {
+  currentRevision: commercialSkuReservations.currentRevision,
+  displayCode: commercialSkuReservations.displayCode,
+  normalizedCode: commercialSkuReservations.normalizedCode,
+};
+type CurrentSku = Pick<SkuReservation, keyof typeof currentSkuColumns>;
+
 /** Core owns the transaction and permissions. This owner service cannot open or commit one. */
 export const skuPersistenceForScope = (transaction: ScopedTransaction, scope: OperationalScope) => {
   const { tenantId } = scope;
@@ -754,8 +762,17 @@ export const skuPersistenceForScope = (transaction: ScopedTransaction, scope: Op
     });
   });
   /* oxlint-enable eslint/complexity */
+  /**
+   * The Current code of each Variant as `readSourcesAhead` found it, or that there is none, by the id PostgreSQL writes.
+   * It is true until a command of the same call may change the Variant's code, and is forgotten before that one starts.
+   */
+  const currentAhead = new Map<string, CurrentSku | undefined>();
+  const forgetCurrentSku = (target: SkuTarget) =>
+    Effect.sync(() => target.kind === 'VARIANT' && currentAhead.delete(target.variantId.toLowerCase()));
+  /** Every change of a code resolves its target here first, whoever asks for it. */
   const resolveChangeTarget = (target: SkuTarget, admission: SkuTargetAdmission = 'CURRENT') =>
-    resolveTarget(target, admission).pipe(
+    forgetCurrentSku(target).pipe(
+      Effect.andThen(resolveTarget(target, admission)),
       Effect.flatMap((resolution) =>
         Match.value(resolution).pipe(
           Match.tag('RESOLVED', ({ target: resolvedValue }) => Effect.succeed({ target: resolvedValue })),
@@ -862,6 +879,8 @@ export const skuPersistenceForScope = (transaction: ScopedTransaction, scope: Op
     ) {
       return { _tag: 'invalid', reason: 'Invalid documented SKU correction' } as const;
     }
+    // A correction takes the code from one record and gives it to another.
+    yield* forgetCurrentSku(input.previousTarget);
     const pair = input.sourceContinuation === undefined ? undefined : yield* sourcePair(transaction, tenantId, input);
     if (pair === null) {
       return { _tag: 'conflict' } as const;
@@ -1066,6 +1085,113 @@ export const skuPersistenceForScope = (transaction: ScopedTransaction, scope: Op
   });
   /* oxlint-enable eslint/complexity */
 
+  const sourceRecordColumns = {
+    actingPrincipalId: catalogSourceCorrelations.actingPrincipalId,
+    variantId: catalogSourceCorrelations.variantId,
+  };
+  type SourceRecordOwner = Pick<typeof catalogSourceCorrelations.$inferSelect, keyof typeof sourceRecordColumns>;
+  /** What `readSourcesAhead` found of each source record, or that there is none. */
+  const recordsAhead = new Map<string, SourceRecordOwner | undefined>();
+  /**
+   * Reads what several `assignFromSource` commands ask before they lock anything, in two statements. A source record is
+   * never changed. A Current code serves the first command of its Variant only, because that one may change it, with a
+   * source or without one. No other call changes either meanwhile: every governed write holds the Tenant row until it
+   * commits.
+   */
+  const readSourcesAhead = Effect.fn('SkuPersistence.readSourcesAhead')(function* readSourcesAhead(
+    commands: readonly {
+      readonly sourceCorrelation?: CatalogSourceCorrelation | undefined;
+      readonly target: SkuTarget;
+    }[],
+  ) {
+    const named = commands.flatMap(({ sourceCorrelation, target }) =>
+      sourceCorrelation === undefined || target.kind !== 'VARIANT'
+        ? []
+        : [
+            {
+              key: sourceRecordKey(sourceCorrelation),
+              source: sourceCorrelation,
+              variantId: target.variantId.toLowerCase(),
+            },
+          ],
+    );
+    if (named.length === 0) {
+      return;
+    }
+    const variantIds = [...new Set(named.map(({ variantId }) => variantId))];
+    const [records, reservations] = yield* Effect.all(
+      [
+        transaction
+          .select({
+            ...sourceRecordColumns,
+            issuerId: catalogSourceCorrelations.issuerId,
+            recordId: catalogSourceCorrelations.recordId,
+            recordNamespace: catalogSourceCorrelations.recordNamespace,
+            routeScope: catalogSourceCorrelations.routeScope,
+          })
+          .from(catalogSourceCorrelations)
+          .where(
+            sourceRecordsWhere(
+              tenantId,
+              'VARIANT',
+              named.map(({ source }) => source),
+            ),
+          ),
+        transaction
+          .select({ ...currentSkuColumns, variantId: commercialSkuReservations.variantId })
+          .from(commercialSkuReservations)
+          .where(
+            and(
+              eq(commercialSkuReservations.tenantId, tenantId),
+              inArray(commercialSkuReservations.variantId, variantIds),
+              isNull(commercialSkuReservations.packageDefinitionId),
+              eq(commercialSkuReservations.state, 'CURRENT'),
+            ),
+          ),
+      ],
+      { concurrency: 1 },
+    ).pipe(Effect.mapError(unavailable));
+    const recordByKey = new Map(records.map((record) => [sourceRecordKey(record), record]));
+    const currentByVariant = new Map(reservations.map((reservation) => [reservation.variantId, reservation]));
+    for (const { key, variantId } of named) {
+      recordsAhead.set(key, recordByKey.get(key));
+      currentAhead.set(variantId, currentByVariant.get(variantId));
+    }
+  });
+  const sourceRecordOf = Effect.fnUntraced(function* sourceRecordOf(source: CatalogSourceCorrelation) {
+    const key = sourceRecordKey(source);
+    if (recordsAhead.has(key)) {
+      return recordsAhead.get(key);
+    }
+    const [record] = yield* transaction
+      .select(sourceRecordColumns)
+      .from(catalogSourceCorrelations)
+      .where(sourceRecordsWhere(tenantId, 'VARIANT', [source]))
+      .limit(1)
+      .pipe(Effect.mapError(unavailable));
+    return record;
+  });
+  const currentSkuOf = Effect.fnUntraced(function* currentSkuOf(variantId: string) {
+    const ahead = currentAhead.get(variantId.toLowerCase());
+    if (currentAhead.delete(variantId.toLowerCase())) {
+      return ahead;
+    }
+    const [current] = yield* transaction
+      .select(currentSkuColumns)
+      .from(commercialSkuReservations)
+      .where(
+        and(
+          eq(commercialSkuReservations.tenantId, tenantId),
+          eq(commercialSkuReservations.variantId, variantId),
+          isNull(commercialSkuReservations.packageDefinitionId),
+          eq(commercialSkuReservations.state, 'CURRENT'),
+        ),
+      )
+      .limit(1)
+      .pipe(Effect.mapError(unavailable));
+    return current;
+  });
+
   /**
    * The code the source route that created a Variant sends for it. Catalog first proves the route: its qualified
    * source record names this Variant and was written by this same principal. The Variant may then be a draft: a first
@@ -1080,46 +1206,13 @@ export const skuPersistenceForScope = (transaction: ScopedTransaction, scope: Op
     if (target.kind !== 'VARIANT') {
       return { _tag: 'invalid', reason: 'A source SKU names a Variant' } as const;
     }
-    const [record] = yield* transaction
-      .select({
-        actingPrincipalId: catalogSourceCorrelations.actingPrincipalId,
-        variantId: catalogSourceCorrelations.variantId,
-      })
-      .from(catalogSourceCorrelations)
-      .where(
-        and(
-          eq(catalogSourceCorrelations.tenantId, tenantId),
-          eq(catalogSourceCorrelations.issuerId, source.issuerId),
-          eq(catalogSourceCorrelations.routeScope, source.routeScope),
-          eq(catalogSourceCorrelations.recordNamespace, source.recordNamespace),
-          eq(catalogSourceCorrelations.entityKind, 'VARIANT'),
-          eq(catalogSourceCorrelations.recordId, source.recordId),
-        ),
-      )
-      .limit(1)
-      .pipe(Effect.mapError(unavailable));
+    const record = yield* sourceRecordOf(source);
     if (record?.variantId !== target.variantId || record.actingPrincipalId !== input.principalId) {
       return { _tag: 'invalid', reason: 'The source record does not name this Variant for this principal' } as const;
     }
     // This read only chooses the operation. Taking the reservation here would invert the handover's lock order.
     // An actual rename locks the Variant first, then rechecks the reservation's target, state and revision under lock.
-    const [current] = yield* transaction
-      .select({
-        currentRevision: commercialSkuReservations.currentRevision,
-        displayCode: commercialSkuReservations.displayCode,
-        normalizedCode: commercialSkuReservations.normalizedCode,
-      })
-      .from(commercialSkuReservations)
-      .where(
-        and(
-          eq(commercialSkuReservations.tenantId, tenantId),
-          eq(commercialSkuReservations.variantId, target.variantId),
-          isNull(commercialSkuReservations.packageDefinitionId),
-          eq(commercialSkuReservations.state, 'CURRENT'),
-        ),
-      )
-      .limit(1)
-      .pipe(Effect.mapError(unavailable));
+    const current = yield* currentSkuOf(target.variantId);
     if (current === undefined) {
       return yield* assign(input, 'SOURCE_ROUTE');
     }
@@ -1134,5 +1227,5 @@ export const skuPersistenceForScope = (transaction: ScopedTransaction, scope: Op
     );
   });
 
-  return { assign, assignFromSource, correct, lookup, rename };
+  return { assign, assignFromSource, correct, lookup, readSourcesAhead, rename };
 };

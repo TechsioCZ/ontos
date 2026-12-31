@@ -21,7 +21,7 @@ import { setProductLocalizedFactsBulkAction } from '../../src/actions/set-produc
 import { setVariantLocalizedFactsAction } from '../../src/actions/set-variant-localized-facts.action.ts';
 import { setVariantLocalizedFactsBulkAction } from '../../src/actions/set-variant-localized-facts-bulk.action.ts';
 import { CatalogPersistenceUnavailable } from '../../src/persistence/errors.ts';
-import { runCatalogBulkItems } from '../../src/services/catalog-bulk-items.service.ts';
+import { readCatalogBulkItemsAhead, runCatalogBulkItems } from '../../src/services/catalog-bulk-items.service.ts';
 import { CatalogItemSavepoints } from '../../src/services/catalog-item-savepoints.service.ts';
 import { ledgerScope, recordStatements } from '../support/import-statement-ledger.ts';
 import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
@@ -136,6 +136,29 @@ it.effect('ends the whole call when the result of a completed item cannot be kep
   }),
 );
 
+it.effect('leaves every item to read for itself when the read of a call fails, and reads nothing ahead for one', () =>
+  Effect.gen(function* failedRead() {
+    const logged: string[] = [];
+    const logger = Logger.make(({ fiber, message }) => {
+      logged.push(JSON.stringify([message, fiber.getRef(References.CurrentLogAnnotations)]));
+    });
+    const asked: (readonly string[])[] = [];
+    const ahead = (payloads: readonly string[]) =>
+      readCatalogBulkItemsAhead(
+        payloads.map((payload) => ({ payload })),
+        (all) => Effect.sync(() => asked.push(all)).pipe(Effect.andThen(Effect.fail(outage()))),
+      );
+    yield* Effect.all([ahead(['one']), ahead(['one', 'two'])], { concurrency: 1 }).pipe(
+      Effect.provideService(CatalogItemSavepoints, { attemptEach: itemByItem }),
+      Effect.provideService(Logger.CurrentLoggers, new Set([logger])),
+    );
+    expect(asked).toEqual([['one', 'two']]);
+    expect(logged).toHaveLength(1);
+    expect(logged[0]).toContain('40001');
+    expect(logged[0]).not.toContain('SECRET-NAME');
+  }),
+);
+
 const cardOf = (index: number) => ({
   itemKey: itemKeyOf(`card-${index}`),
   payload: Schema.decodeUnknownSync(CreateProductPayloadSchema)({
@@ -160,15 +183,17 @@ const createCards = (count: number) => {
 };
 
 it.layer(Layer.merge(NodeCrypto.layer, UnrecordedStaffWritersLive), { excludeTestServices: true })((suite) => {
-  suite.effect('creates each Product of a call with the statements of a single creation', () =>
-    Effect.gen(function* cards() {
-      const one = yield* createCards(1);
-      const three = yield* createCards(3);
-      expect(three.value.items.map(({ outcome }) => outcome)).toEqual(['COMPLETED', 'COMPLETED', 'COMPLETED']);
-      // Six for the Product and one for the result the item keeps.
-      expect(one.statements).toHaveLength(7);
-      expect(three.statements).toHaveLength(21);
-    }).pipe(withStandInDatabaseClock),
+  suite.effect(
+    'creates each Product of a call with the writes of a single creation, and reads their source records once',
+    () =>
+      Effect.gen(function* cards() {
+        const one = yield* createCards(1);
+        const three = yield* createCards(3);
+        expect(three.value.items.map(({ outcome }) => outcome)).toEqual(['COMPLETED', 'COMPLETED', 'COMPLETED']);
+        // Six for the Product and one for the result the item keeps.
+        expect(one.statements).toHaveLength(7);
+        expect(three.statements).toHaveLength(19);
+      }).pipe(withStandInDatabaseClock),
   );
 });
 
