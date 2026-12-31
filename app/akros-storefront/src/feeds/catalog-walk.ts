@@ -13,6 +13,7 @@ import { projectCategories, projectProducts } from "@/ontos/catalog-projection";
 import { readCatalog } from "@/ontos/catalog-server";
 import type { CatalogFields, CatalogQuery } from "@/ontos/catalog-server";
 import type { CatalogCategory, CatalogProduct, CatalogProductVariant } from "@/ontos/catalog-types";
+import { inCatalogTurn } from "@/ontos/catalog-turn";
 import { isImagePlaceholder } from "@/ontos/media-path";
 import { storefrontRuntime } from "@/ontos/runtime";
 import { amount, plainText } from "./feed-format";
@@ -56,11 +57,6 @@ const CARD_PAGE_SIZE = 250;
 const WALK_PAGE_SIZE = 250;
 /** Products written in one go; between them the process answers shoppers. */
 const WRITE_PRODUCTS = 10;
-/**
- * Owner reads in flight for all feed walks and the sitemap of this process together. Each reads up to 250 products, and
- * nothing waits for them but a crawler: two at a time leave the owner to the shoppers.
- */
-export const FEED_READ_CONCURRENCY = 2;
 
 export interface WalkTotals {
   /** Offers written to the feeds (a product with variants counts once per sellable variant). */
@@ -70,39 +66,16 @@ export interface WalkTotals {
   variants: number;
 }
 
-let inFlight = 0;
-const queue: (() => void)[] = [];
-const release = () => {
-  const next = queue.shift();
-  if (next !== undefined) {
-    // The slot passes straight to the next waiter, so no new reader can take it in between.
-    next();
-    return;
-  }
-  inFlight -= 1;
-};
-const slot = async (): Promise<() => void> => {
-  if (inFlight < FEED_READ_CONCURRENCY) {
-    inFlight += 1;
-  } else {
-    const turn: PromiseWithResolvers<void> = Promise.withResolvers();
-    queue.push(turn.resolve);
-    await turn.promise;
-  }
-  return release;
-};
-
-/** One owner read of its own (default deadline per read), within the feed concurrency. */
-const ownerRead = async <A>(work: (operation: Operation) => Promise<A>): Promise<A> => {
-  const done = await slot();
-  const operation = storefrontRuntime.runSync(createOperation());
-  try {
-    return await work(operation);
-  } finally {
-    operation.dispose();
-    done();
-  }
-};
+/** One owner read in its turn; its own deadline starts only then. */
+const ownerRead = async <A>(work: (operation: Operation) => Promise<A>): Promise<A> =>
+  await inCatalogTurn("crawler", async () => {
+    const operation = storefrontRuntime.runSync(createOperation());
+    try {
+      return await work(operation);
+    } finally {
+      operation.dispose();
+    }
+  });
 
 const realImage = (src: string | undefined): string | undefined =>
   src === undefined || src === "" || isImagePlaceholder(src) ? undefined : src;
@@ -254,20 +227,6 @@ const feedItemsOf = (
   });
 };
 
-/** Work through `tasks` with the feed concurrency; the first failure stops the walk. */
-const each = async <T>(tasks: readonly T[], work: (task: T) => Promise<void>) => {
-  let next = 0;
-  const worker = async (): Promise<void> => {
-    while (next < tasks.length) {
-      const task = tasks[next];
-      next += 1;
-      // oxlint-disable-next-line no-await-in-loop -- one read after another per worker is the point
-      await work(task);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(FEED_READ_CONCURRENCY, tasks.length) }, worker));
-};
-
 /** The market's category tree (published categories, names and slugs in the market language). */
 export const readCategories = async ({
   locale,
@@ -301,14 +260,11 @@ export const eachCardPage = async (
     visit(read.products);
     return read.total;
   };
-  const total = await cards(1);
-  const pages = Array.from(
-    { length: Math.max(0, Math.ceil(total / CARD_PAGE_SIZE) - 1) },
-    (_, index) => index + 2,
+  const pages = Math.ceil((await cards(1)) / CARD_PAGE_SIZE);
+  // Each waits for its own turn (`ownerRead`), so they are read one after another.
+  await Promise.all(
+    Array.from({ length: Math.max(0, pages - 1) }, async (_, index) => await cards(index + 2)),
   );
-  await each(pages, async (page) => {
-    await cards(page);
-  });
 };
 
 /** The shared projection drops inactive variants but does not carry publication flags. */

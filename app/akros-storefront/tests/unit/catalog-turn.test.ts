@@ -5,7 +5,7 @@ afterEach(() => {
   Reflect.deleteProperty(globalThis, "ontosLandingAnswered");
 });
 
-describe("catalogue walks of one process", () => {
+describe("catalogue pages of one process", () => {
   it("run one after another, also behind one that failed", async () => {
     let running = 0;
     let most = 0;
@@ -20,10 +20,28 @@ describe("catalogue walks of one process", () => {
       return "done";
     };
     const results = await Promise.allSettled(
-      [false, true, false].map(async (fails) => await inCatalogTurn(async () => await walk(fails))),
+      [false, true, false].map(
+        async (fails) => await inCatalogTurn("crawler", async () => await walk(fails)),
+      ),
     );
     expect(results.map(({ status }) => status)).toEqual(["fulfilled", "rejected", "fulfilled"]);
     expect(most).toBe(1);
+  });
+
+  it("of the search go before every crawler page that waits", async () => {
+    const order: string[] = [];
+    const page = (reader: "crawler" | "search", name: string) =>
+      inCatalogTurn(reader, async () => {
+        await Promise.resolve();
+        order.push(name);
+      });
+    await Promise.all([
+      page("crawler", "feed 1"),
+      page("crawler", "feed 2"),
+      page("search", "search 1"),
+      page("search", "search 2"),
+    ]);
+    expect(order).toEqual(["feed 1", "search 1", "search 2", "feed 2"]);
   });
 
   it("wait for the search memory only up to the start limit", async () => {

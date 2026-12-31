@@ -1,8 +1,9 @@
 import { setImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { Schema } from "effect";
-import { fillSuggestionIndexes, suggestionIndexesFilled } from "@/ontos/suggestion-index";
+import { fillSuggestionIndexes } from "@/ontos/suggestion-index";
 import { POST } from "@/app/api/ontos/search/route";
+import { inCatalogTurn } from "@/ontos/catalog-turn";
 import { applyLiveFrame, setLiveConnected } from "@/ontos/live-changes";
 import { activeMarketCatalog, catalogMarket } from "../support/active-market-catalog";
 import { publishedArticle, publishedEntry } from "../support/content-fixture";
@@ -467,7 +468,7 @@ const pass = async (ms: number) => {
     // oxlint-disable-next-line no-await-in-loop -- Time passes step by step.
     await rstest.advanceTimersByTimeAsync(Math.min(500, left));
     // A step holds a whole chain of reads: the check, the pages, the tree.
-    for (let read = 0; read < 6; read += 1) {
+    for (let read = 0; read < 12; read += 1) {
       // oxlint-disable-next-line no-await-in-loop -- The reads of one step end before the next one.
       await network.idle();
       // oxlint-disable-next-line no-await-in-loop -- Lets the answered read be kept.
@@ -480,6 +481,12 @@ const edit = (name: string, moves = true) => {
   products = [{ id: name, name: `Vrut ${name}`, sku: name }];
   revision += moves ? 1 : 0;
   announce();
+};
+
+const oneSecond = async () => {
+  const over = Promise.withResolvers<null>();
+  setTimeout(() => over.resolve(null), 1000);
+  await over.promise;
 };
 
 describe("the owner's announcements", () => {
@@ -498,6 +505,31 @@ describe("the owner's announcements", () => {
     expect(await ids("vrut")).toEqual(["jeden"]);
     await pass(40_000);
     expect(reads("suggestions")).toHaveLength(1);
+  });
+
+  it("of one edit wait for one page of a running feed walk, never for the whole walk", async () => {
+    let feedPages = 0;
+    // A feed walk asks for its next page only after the one before it.
+    const feed = async (left: number): Promise<void> => {
+      if (left === 0) {
+        return;
+      }
+      await inCatalogTurn("crawler", async () => {
+        feedPages += 1;
+        mostAtOnce = Math.max(mostAtOnce, pagesNow + 1);
+        await oneSecond();
+      });
+      await feed(left - 1);
+    };
+    const walking = feed(20);
+    edit("jeden");
+    await pass(6000);
+    expect(await ids("vrut")).toEqual(["jeden"]);
+    expect(feedPages).toBeLessThan(10);
+    expect(mostAtOnce).toBe(1);
+    await pass(20_000);
+    await walking;
+    expect(feedPages).toBe(20);
   });
 
   it("of an import are folded: few whole reads, and the last change is shown", async () => {
@@ -555,7 +587,7 @@ describe("the owner's announcements", () => {
     await pass(3000);
     expect(reads("suggestions")).toHaveLength(1);
     expect(await ids("vrut")).toEqual(["prvni"]);
-    await pass(15_000);
+    await pass(18_000);
     expect(await ids("vrut")).toEqual(["treti"]);
     await pass(40_000);
     expect(reads("suggestions")).toHaveLength(2);
@@ -674,7 +706,7 @@ describe("a catalogue that changes while its pages are read", () => {
       await fillSuggestionIndexes();
       expect(offsets()).toEqual([undefined, 480, 960]);
       expect(await ids("sku-500-")).toEqual(["p500"]);
-      await pass(16_000);
+      await pass(20_000);
       expect(offsets()).toEqual([undefined, 480, 960, undefined, 480, 960]);
       expect(await ids("sku-10-")).toEqual([]);
       const { total } = await search("matice");
@@ -782,9 +814,7 @@ it("says that the search is unavailable until the whole list is there, never tha
   products = numbered(1289);
   pageSize = 500;
   refusedPage = (offset) => offset === 960;
-  expect(suggestionIndexesFilled()).toBe(false);
   await fillSuggestionIndexes();
-  expect(suggestionIndexesFilled()).toBe(false);
   const response = await ask({ q: "matice" });
   expect(response.status).toBe(503);
   expect(await response.json()).toEqual({ message: expect.any(String) });
@@ -830,7 +860,6 @@ describe("two channels", () => {
   it("read the catalogue once when both list the same", async () => {
     await fillSuggestionIndexes();
     expect(offsets()).toEqual([undefined, 2]);
-    expect(suggestionIndexesFilled()).toBe(true);
     expect(reads("categories", true)).toHaveLength(1);
     expect(await totals("vrut")).toEqual({ B2B: 1, B2C: 1 });
     expect(offsets()).toHaveLength(2);

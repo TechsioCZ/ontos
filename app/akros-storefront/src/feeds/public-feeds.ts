@@ -4,7 +4,7 @@ import { getBrandId } from "@/brand/market-policy";
 import { inChannel } from "@/ontos/channel";
 import { resolveActiveStorefrontMarket } from "@/ontos/market";
 import { DEFAULT_MARKET_LOCALE } from "@/ontos/market-locale";
-import { inCatalogTurn, searchMemoryFilled } from "@/ontos/catalog-turn";
+import { searchMemoryFilled } from "@/ontos/catalog-turn";
 import { walkCatalog } from "./catalog-walk";
 import type { FeedMarket } from "./catalog-walk";
 import { buildMarketFeeds, marketFeeds } from "./feed-cache";
@@ -28,7 +28,7 @@ const contextOf = (origin: string, market: FeedMarket): FeedContext => {
 /** After a start the search memory goes first: a build waits for it, and requests meanwhile join that build. */
 const feedTurn = async <A>(walk: () => Promise<A>): Promise<A> => {
   await searchMemoryFilled();
-  return await inCatalogTurn(walk);
+  return await walk();
 };
 
 /** The kept feeds of a market with links to `origin`. Call it in the B2C channel: feeds carry public prices only. */

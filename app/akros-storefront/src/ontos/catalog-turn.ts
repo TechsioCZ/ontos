@@ -2,22 +2,43 @@ import "server-only";
 import { setTimeout as delay } from "node:timers/promises";
 import { landingAnswered } from "./readiness";
 
-// Reading the whole catalogue loads the owner process that also answers shoppers, so one process never runs two such
-// walks at once. Route handlers and the instrumentation hook are separate bundles: the queue is process-wide.
+// Reading the whole catalogue loads the owner process that also answers shoppers, so one process never reads two of its
+// pages at once. Turns are taken page by page: a walk of the feeds is ten pages long, and an edited product must not wait
+// for all of them. Route handlers and the instrumentation hook are separate bundles: the queue is process-wide.
+interface Queue {
+  busy: boolean;
+  /** Pages of the feeds and the sitemap: only a crawler waits for them. */
+  readonly crawler: PromiseWithResolvers<null>[];
+  /** Pages of the header's search memory. */
+  readonly search: PromiseWithResolvers<null>[];
+}
 const QUEUE = Symbol.for("ontos.akros-storefront.catalog-turn");
 // SAFETY: this module alone initializes the process-wide QUEUE symbol with the declared type.
-const store = globalThis as typeof globalThis & { [QUEUE]?: Promise<void> };
+const store = globalThis as typeof globalThis & { [QUEUE]?: Queue };
+store[QUEUE] ??= { busy: false, crawler: [], search: [] };
+const queue = store[QUEUE];
 
-/** Runs `walk` after every walk that asked before it. Never call it inside another turn. */
-export const inCatalogTurn = async <A>(walk: () => Promise<A>): Promise<A> => {
-  const before = store[QUEUE];
-  const done: PromiseWithResolvers<void> = Promise.withResolvers();
-  store[QUEUE] = done.promise;
-  await before;
+/** Reads one page once no other one is being read; the search goes before every waiting crawler page. Never nest it. */
+export const inCatalogTurn = async <A>(
+  reader: "crawler" | "search",
+  page: () => Promise<A>,
+): Promise<A> => {
+  if (queue.busy) {
+    const turn: PromiseWithResolvers<null> = Promise.withResolvers();
+    queue[reader].push(turn);
+    await turn.promise;
+  }
+  queue.busy = true;
   try {
-    return await walk();
+    return await page();
   } finally {
-    done.resolve();
+    const next = queue.search.shift() ?? queue.crawler.shift();
+    if (next === undefined) {
+      queue.busy = false;
+    } else {
+      // The turn passes straight on: `busy` stays set, so no newcomer can take it in between.
+      next.resolve(null);
+    }
   }
 };
 

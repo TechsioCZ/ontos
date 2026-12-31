@@ -15,6 +15,7 @@ import {
 import { publishedTitles } from "./articles";
 import type { PublishedTitle } from "./articles";
 import { createCatalog } from "./catalog-model";
+import { inCatalogTurn } from "./catalog-turn";
 import { projectCategories, projectProducts } from "./catalog-projection";
 import type { ProductPage } from "./catalog-projection";
 import { inChannel } from "./channel";
@@ -89,9 +90,10 @@ export interface SuggestionScope {
 
 // ------------------------------------------------------------------------------------------------ owner reads
 
+type OwnerQuery = Readonly<Record<string, boolean | number | string>>;
 const readRecords = async (
   { channel, marketId }: SuggestionScope,
-  query: Readonly<Record<string, boolean | number | string>>,
+  query: OwnerQuery,
   operation: Operation,
 ) =>
   await storefrontRead(
@@ -121,10 +123,7 @@ const withFoldedTexts = (entry: IndexedProduct): IndexedProduct => ({
 });
 
 /** One owner read with a time limit of its own: a slow page does not use up the time of the next one. */
-const read = async (
-  scope: SuggestionScope,
-  query: Readonly<Record<string, boolean | number | string>>,
-) => {
+const read = async (scope: SuggestionScope, query: OwnerQuery) => {
   const operation = storefrontRuntime.runSync(createOperation());
   try {
     return await readRecords(scope, query, operation);
@@ -132,6 +131,10 @@ const read = async (
     operation.dispose();
   }
 };
+
+/** A read as heavy as a page of the catalogue waits for its turn; its time limit starts only then. */
+const readInTurn = async (scope: SuggestionScope, query: OwnerQuery) =>
+  await inCatalogTurn("search", async () => await read(scope, query));
 
 /** A walk over the owner's pages. After a failed page it stays, and the next attempt goes on from there. */
 interface Walk {
@@ -156,7 +159,7 @@ const finishWalk = async (scope: SuggestionScope, walk: Walk): Promise<void> => 
   const { held, next, overlap } = walk;
   const offset = next - overlap;
   const page = await decodePage(
-    await read(scope, {
+    await readInTurn(scope, {
       includeCategories: false,
       mode: "suggestions",
       ...(offset > 0 && { offset }),
@@ -268,7 +271,7 @@ const turnStore = globalThis as typeof globalThis & { [TURNS]?: Turns };
 turnStore[TURNS] ??= { latest: new Map(), tail: Promise.resolve(null) };
 const turns = turnStore[TURNS];
 
-/** One walk at a time in this process: reading the catalogue leaves the owner free for shoppers. */
+/** One walk of the search at a time in this process, so the second channel can take the list of the first. */
 const inTurn = async <A>(work: () => Promise<A>): Promise<A> => {
   const before = turns.tail;
   const turn = Promise.withResolvers<null>();
@@ -342,7 +345,7 @@ const readWhole = async (
   if (first === undefined) {
     throw new Error("OntOS suggestions have no page");
   }
-  const tree = await read(scope, { includeCategories: true, mode: "categories" });
+  const tree = await readInTurn(scope, { includeCategories: true, mode: "categories" });
   const categories = projectCategories(await decodeRecord(tree), scope.locale);
   delete reading.walk;
   delete pace.dueAt;
@@ -607,10 +610,6 @@ const catalogueOf = async (slot: Slot): Promise<Catalogue> => {
     clearTimeout(timer);
   }
 };
-
-/** Every search index asked for so far can answer: other walks over the catalogue wait for this after a start. */
-export const suggestionIndexesFilled = (): boolean =>
-  slots.size > 0 && [...slots.values()].every(({ catalogue }) => usable(catalogue) !== undefined);
 
 const fillChannel = async (channel: Channel) =>
   await inChannel(channel, async () => {
