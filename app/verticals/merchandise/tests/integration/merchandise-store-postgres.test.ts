@@ -120,6 +120,7 @@ const decodeWorkingCommand = (input: typeof MerchandiseCommandSchema.Encoded) =>
           'ResetDemoData',
           'SetMarketProductOffers',
           'SetProductMarketOffer',
+          'UpsertSourceProducts',
           () => Effect.die('This fixture only runs working-set commands'),
         ),
         Match.orElse((supported) => Effect.succeed(supported)),
