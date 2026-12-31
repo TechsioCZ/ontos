@@ -515,6 +515,7 @@ const fixtureRuntimeInventory = [
       'party_match_decisions',
       'party_merges',
       'party_official_identifiers',
+      'party_register_enrichment',
       'party_relationships',
       'privacy_measure_executions',
     ],

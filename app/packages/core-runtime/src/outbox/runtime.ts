@@ -17,15 +17,15 @@ import {
   validateOutboxWorkerSubscriptions,
 } from './definition.ts';
 import {
-  OutboxClaimLostError,
   OutboxHandlerExecutionError,
   OutboxPayloadDecodeError,
   OutboxWorkerDeferred,
   OutboxWorkerDescriptorError,
 } from './errors.ts';
+import type { OutboxClaimLostError } from './errors.ts';
 import { observeJob } from '../observability/runtime-jobs.ts';
 import type { PersistenceFailure } from '../database/persistence-failure.ts';
-import { OutboxStopping, PLANNED_STOP, PROVIDER_EFFECT_WORKERS, UNKNOWN_OUTCOME } from './interruption.ts';
+import { OutboxStopping, PLANNED_STOP } from './interruption.ts';
 import { withRenewedClaim } from './claim-renewal.ts';
 import { OUTBOX_DEFERRED_ATTEMPT_MESSAGE } from './outbox-worker-deferred.ts';
 import { OutboxRepository } from './repository.ts';
@@ -401,21 +401,14 @@ const processClaim = Effect.fnUntraced(function* processClaim<Registration exten
   const handlerExit =
     maxClaimDurationMs === undefined
       ? yield* Effect.exit(handling).pipe(
-          // Short handlers cost no additional query. Longer handlers observe a publication's revocation
-          // without extending their lease, and stop at expiry even if the database is unreachable.
+          // Expiry permits takeover; only the database can confirm revocation or a new owner.
           Effect.raceFirst(
-            Effect.sleep('2 seconds').pipe(Effect.andThen(repository.checkClaim(claim)), Effect.forever),
+            Effect.sleep('2 seconds').pipe(
+              Effect.andThen(repository.checkClaim(claim)),
+              Effect.catchTag('PersistenceFailure', () => logUnexpectedPersistence(claim)),
+              Effect.forever,
+            ),
           ),
-          Effect.timeoutOrElse({
-            duration: Math.max(0, claimedAtMs + leaseDurationMs - (yield* Clock.currentTimeMillis)),
-            orElse: () =>
-              Effect.fail(
-                new OutboxClaimLostError({
-                  code: 'outbox_claim_lost',
-                  reason: 'Outbox Worker exceeded its claim lease',
-                }),
-              ),
-          }),
         )
       : yield* withRenewedClaim(handling, {
           annotations: claimAnnotations(claim, 'claim_renewal_unconfirmed'),
@@ -431,6 +424,18 @@ const processClaim = Effect.fnUntraced(function* processClaim<Registration exten
             }),
           ),
         );
+  if (handlerExit === null) {
+    const now = execution.clockOverride ?? (yield* DateTime.nowAsDate);
+    return yield* failOutboxDelivery(
+      repository,
+      claim,
+      now,
+      claimedState,
+      'Worker reached claim duration; continuing',
+      'deferred',
+      now,
+    );
+  }
   if (Exit.isFailure(handlerExit)) {
     yield* Effect.annotateLogs(
       Effect.logError('Unexpected Outbox Worker handler defect'),
@@ -513,13 +518,10 @@ const processNextOutboxDelivery = Effect.fn('makeOutboxRuntime.processNextDelive
               return;
             }
             const now = execution.clockOverride ?? (yield* DateTime.nowAsDate);
-            const uncertain = PROVIDER_EFFECT_WORKERS.includes(claim.workerKey);
-            yield* repository
-              .fail(claim, uncertain ? UNKNOWN_OUTCOME : PLANNED_STOP, now, uncertain ? undefined : now, uncertain)
-              .pipe(
-                Effect.catchTag('OutboxClaimLostError', () => Effect.void),
-                Effect.catchTag('PersistenceFailure', () => logUnexpectedPersistence(claim)),
-              );
+            yield* repository.fail(claim, PLANNED_STOP, now, now).pipe(
+              Effect.catchTag('OutboxClaimLostError', () => Effect.void),
+              Effect.catchTag('PersistenceFailure', () => logUnexpectedPersistence(claim)),
+            );
           }),
         ),
       ),

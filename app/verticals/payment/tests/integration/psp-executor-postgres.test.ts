@@ -785,6 +785,30 @@ const confirmRefund = (harness: Harness, refund: OutboxPayload, rowId: number) =
 // ---------------------------------------------------------------------------------------------
 
 it.layer(executionStores, { excludeTestServices: true })((suite) => {
+  suite.effect('interruption before or after a GoPay send allows recovery without a second send', () =>
+    Effect.scoped(
+      Effect.gen(function* interruptedCollection() {
+        for (const phase of ['PREPARE_COLLECT', 'SEND'] as const) {
+          const harness = yield* harnessOf;
+          const { payload } = yield* collectionFor(harness, 'GOPAY');
+          const entered = yield* Deferred.make<null>();
+          harness.provider.holds.set(
+            `${phase}:${payload.operationId}`,
+            Deferred.succeed(entered, null).pipe(Effect.andThen(Effect.never)),
+          );
+          const running = yield* deliver(harness, payload).pipe(Effect.forkChild);
+          yield* Deferred.await(entered);
+          yield* Fiber.interrupt(running);
+          expect(callsOf(harness, 'SEND')).toBe(phase === 'SEND' ? 1 : 0);
+          harness.provider.holds.clear();
+          expect(Exit.isSuccess(yield* deliver(harness, payload))).toBe(true);
+          expect(callsOf(harness, 'SEND')).toBe(1);
+          expect(callsOf(harness, 'REPLAY')).toBe(0);
+        }
+      }),
+    ),
+  );
+
   suite.effect('#1158 Crash before durable handoff sends nothing', () =>
     Effect.scoped(
       Effect.gen(function* crashBeforeHandoff() {
