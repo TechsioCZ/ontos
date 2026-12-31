@@ -332,7 +332,7 @@ import {
 import { acquirePaymentRouteScopeProof, issuePaymentRouteScopeAssertion } from './auth/gateway-payment-route-scope.ts';
 import { SymmyGovernedDispatch, SymmyGovernedDispatchLive } from './symmy/governed-dispatch.ts';
 import { symmyOwnerReleaseFetchLive } from './symmy/owner-release-transport.ts';
-import { SymmyMerchandiseCopyLive } from './symmy/merchandise-copy.ts';
+import { recoverSymmyCopies, SymmyMerchandiseCopyLive } from './symmy/merchandise-copy.ts';
 
 import { ShellAuthenticationApi } from '../shared/api.ts';
 import {
@@ -3647,7 +3647,12 @@ export const SymmyIngressAuthenticationLive = Layer.effect(
     return {
       apiKey: (httpEffect, { credential, endpoint }) =>
         httpEffect.pipe(
-          Effect.provideServiceEffect(SymmyAdmittedCaller, admitSymmyCaller(ingress, credential, endpoint.identifier)),
+          Effect.provideServiceEffect(
+            SymmyAdmittedCaller,
+            admitSymmyCaller(ingress, credential, endpoint.identifier).pipe(
+              Effect.tap(({ admission }) => recoverSymmyCopies(admission)),
+            ),
+          ),
         ),
     };
   }),

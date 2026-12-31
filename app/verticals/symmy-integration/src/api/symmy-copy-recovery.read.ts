@@ -5,6 +5,7 @@ import {
   defineRead,
   defineTenantModuleEntrypoint,
 } from '@app/core-runtime';
+import { readVerifiedGatewayRouteScope } from '@app/core-runtime/auth/system-principal-context-provenance';
 import type { ReadHandlerContext } from '@app/core-runtime';
 import { Effect, Option, Schema } from 'effect';
 import {
@@ -40,6 +41,30 @@ const handleSymmyCopyRecovery = Effect.fn('SymmyCopyRecovery.handle')(function* 
     .readPrincipalKind()
     .pipe(Effect.catchTag('AccessDecisionUnavailable', unavailable));
   if (Option.getOrUndefined(kind) !== 'integration') {
+    return yield* denied();
+  }
+  const proof = readVerifiedGatewayRouteScope(context.scope);
+  if (
+    proof?.routeKey !== 'productsBatch' ||
+    proof.replayIdempotencyDigest !== undefined ||
+    proof.principalId !== context.scope.principalId ||
+    proof.tenantId !== context.scope.tenantId ||
+    proof.legalEntityId !== context.scope.legalEntityId
+  ) {
+    return yield* denied();
+  }
+  const current = yield* context.services
+    .routeContext({ routeKey: 'productsBatch' })
+    .pipe(Effect.mapError((error) => (error.code === 'route_denied' ? denied() : unavailable())));
+  if (
+    current.legalEntityId !== proof.legalEntityId ||
+    current.routeId !== proof.routeId ||
+    current.routeRevision !== proof.routeRevision ||
+    current.mappingVersion !== proof.mappingVersion ||
+    current.sourceRouteId !== proof.sourceRouteId ||
+    current.sourceRouteRevision !== proof.sourceRouteRevision ||
+    current.sourceMappingVersion !== proof.sourceMappingVersion
+  ) {
     return yield* denied();
   }
   const items = yield* context.services.recover(input).pipe(Effect.catchTag('SymmyJobStoreError', unavailable));
