@@ -7,7 +7,7 @@ import type {
 } from '@app/availability-contracts/current-availability-values';
 import { AvailabilityConsumerRequestSchema } from '@app/availability-contracts/current-availability-values';
 import type { OperationalScope, ReadHandlerUnavailable } from '@app/core-runtime';
-import { trustedNow } from '@app/core-runtime';
+import { trustedNowAtLatest } from '@app/core-runtime';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
 import type {
@@ -72,7 +72,7 @@ export const verifyCartAvailabilityEvidence = Effect.fn('AvailabilityCartEvidenc
   if (mismatch !== undefined) {
     return mismatch;
   }
-  const now = yield* trustedNow.pipe(Effect.orDie);
+  const now = yield* trustedNowAtLatest.pipe(Effect.orDie);
   if (DateTime.isGreaterThanOrEqualTo(now, binding.validUntil)) {
     return { status: 'STALE' };
   }

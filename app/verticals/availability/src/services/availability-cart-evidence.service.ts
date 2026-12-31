@@ -9,7 +9,7 @@ import type {
 import type { PurchasePurposeContextEvidence } from '@app/commerce-customer-context-contracts/domain/purchase-purpose-context';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
-import { trustedNow } from '@app/core-runtime';
+import { trustedNowAtEarliest } from '@app/core-runtime';
 import type { TransactionAborted } from '@app/core-runtime/sdk';
 import { DateTime, Effect, Option, Schema } from 'effect';
 
@@ -79,7 +79,7 @@ export const issueCartEvidence = Effect.fn('AvailabilityCartEvidence.issue')(fun
   ) {
     return Option.none();
   }
-  const issuedAt = yield* trustedNow.pipe(Effect.orDie);
+  const issuedAt = yield* trustedNowAtEarliest.pipe(Effect.orDie);
   const validUntil = validUntilOf(decision, verified, context.contextVerification.evidence.currentness.validTo);
   if (validUntil <= DateTime.toEpochMillis(issuedAt)) {
     return Option.none();

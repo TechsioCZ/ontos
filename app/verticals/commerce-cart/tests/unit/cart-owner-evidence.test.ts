@@ -1,3 +1,6 @@
+import { trustedNowAtEarliest, withTrustedClock } from '@app/core-runtime';
+import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
+import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/testing/scripted-pg-client';
 import { VerifyPurchaseEvidenceResponseSchema } from '@app/assortment-contracts/verify-purchase-evidence';
 import { VerifyCartAvailabilityEvidenceResponseSchema } from '@app/availability-contracts/verify-cart-availability-evidence';
 import { CartScopeSchema } from '@app/commerce-cart-contracts/domain/cart-scope';
@@ -5,7 +8,8 @@ import type { CartScope } from '@app/commerce-cart-contracts/domain/cart-scope';
 import { VerifyCurrencyEvidenceResponseSchema } from '@app/commerce-customer-context-contracts/verify-currency-evidence';
 import { VerifyPaymentTermsEvidenceResponseSchema } from '@app/commerce-customer-context-contracts/verify-payment-terms-evidence';
 import { VerifyQuantityEvidenceResponseSchema } from '@app/commerce-customer-context-contracts/verify-quantity-evidence';
-import { Effect, Schema } from 'effect';
+import { DateTime, Effect, Layer, Schema } from 'effect';
+import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
 
 import { assortmentSelectionIs, issuedToHolder, sumAmounts } from '../../src/services/cart-owner-evidence.ts';
@@ -439,3 +443,55 @@ it('reads no stock statement into an Availability outcome that is none (#1954)',
   expect(availabilityDecisionOf('INDETERMINATE')).toBe('INDETERMINATE');
   expect(availabilityDecisionOf('NOT_OFFERED')).toBe('INDETERMINATE');
 });
+
+it.effect.each([1, 20])('asks the database for the time once to verify a whole candidate of %i lines', (lines) =>
+  Effect.gen(function* oneClockQuestion() {
+    const databaseNow = DateTime.makeUnsafe('2026-12-31T10:00:00.000Z');
+    let statements = 0;
+    const connection = testSqlConnection(() =>
+      Effect.sync(() => {
+        statements += 1;
+        return [{ operation_at: DateTime.toDateUtc(databaseNow) }];
+      }),
+    );
+    const client = yield* Layer.build(
+      scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer)),
+    );
+    const database = yield* testCoreDatabase.pipe(Effect.provideContext(client));
+    const numbers = Array.from({ length: lines }, (_, index) => index + 1);
+    const candidate = request(numbers.map((line) => occurrenceOf(uuid(1000 + line), line, '2')));
+    const refs = numbers.map((line) => ({ evidenceRef: `assortment:purchase:${uuid(line)}` }));
+    const verifiers = verifiersOf(
+      {
+        assortment: ({ evidenceRef }) =>
+          ok(
+            assortmentCurrent({
+              evidenceRef,
+              selection: selectionJson(refs.findIndex((held) => held.evidenceRef === evidenceRef) + 1),
+            }),
+          ),
+      },
+      {
+        assortment: refs,
+        availability: numbers.map((line) => ({ evidenceRef: `availability:cart:${uuid(line)}` })),
+        currency: { evidenceRef: `ccc:currency:${uuid(4)}` },
+        paymentTerms: { evidenceRef: `ccc:payment-terms:${uuid(5)}` },
+        quantity: { evidenceRef: `ccc:quantity:${uuid(3)}` },
+      },
+    );
+    const answer = yield* Effect.gen(function* verifyWhole() {
+      const assortment = yield* verifiers.assortment(candidate);
+      yield* verifiers.availability(candidate);
+      yield* verifiers.quantity(candidate);
+      yield* verifiers.currency();
+      yield* verifiers.paymentTerms(candidate);
+      // What the Cart then writes takes its time from the same instant.
+      yield* trustedNowAtEarliest;
+      return assortment;
+    }).pipe(withTrustedClock(database));
+    expect(verdictsOf(answer)).toEqual(
+      numbers.map((line) => ({ occurrenceId: uuid(1000 + line), outcome: 'CURRENT', owner: 'ASSORTMENT' })),
+    );
+    expect(statements).toBe(1);
+  }),
+);

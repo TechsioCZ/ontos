@@ -1,5 +1,5 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
-import { trustedNow } from '@app/core-runtime';
+import { trustedNowAtEarliest } from '@app/core-runtime';
 import { and, eq } from 'drizzle-orm';
 import { DateTime, Effect, Schema } from 'effect';
 import { isDeepStrictEqual } from 'node:util';
@@ -182,7 +182,7 @@ const readSelectionBasis = Effect.fn('CatalogQuantityPreparation.readSelectionBa
     const packageRevision = effectiveQuantityContent(
       revisions,
       pack.currentRevision,
-      DateTime.toDateUtc(yield* trustedNow.pipe(Effect.mapError(unavailable))),
+      DateTime.toDateUtc(yield* trustedNowAtEarliest.pipe(Effect.mapError(unavailable))),
     );
     if (packageRevision === null) {
       return failure('INDETERMINATE', 'Package Content has no unambiguous effective revision');

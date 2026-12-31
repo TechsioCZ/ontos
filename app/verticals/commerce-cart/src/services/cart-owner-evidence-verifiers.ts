@@ -7,7 +7,7 @@
  * inside its validity. Anything else is a typed refusal in the Cart's own vocabulary, and nothing here is ever a pass
  * the owner did not state.
  */
-import { trustedNow } from '@app/core-runtime';
+import { trustedNowAtLatest } from '@app/core-runtime';
 import type { VerifyPurchaseEvidenceResponseSchema } from '@app/assortment-contracts/verify-purchase-evidence';
 import type { VerifyCartAvailabilityEvidenceResponse } from '@app/availability-contracts/verify-cart-availability-evidence';
 import type { VerifyCurrencyEvidenceResponse } from '@app/commerce-customer-context-contracts/verify-currency-evidence';
@@ -356,7 +356,7 @@ export const evidenceVerifiers = (
     if (refs === undefined || Option.isNone(claim)) {
       return unavailableAnswer;
     }
-    const now = yield* trustedNow.pipe(Effect.option);
+    const now = yield* trustedNowAtLatest.pipe(Effect.option);
     if (Option.isNone(now)) {
       return unavailableAnswer;
     }
@@ -379,7 +379,7 @@ export const evidenceVerifiers = (
     if (refs === undefined || Option.isNone(claim)) {
       return unavailableAnswer;
     }
-    const now = yield* trustedNow.pipe(Effect.option);
+    const now = yield* trustedNowAtLatest.pipe(Effect.option);
     if (Option.isNone(now)) {
       return unavailableAnswer;
     }
@@ -413,7 +413,7 @@ export const evidenceVerifiers = (
     if (ref === undefined || Option.isNone(claim)) {
       return unavailableAnswer;
     }
-    const now = yield* trustedNow.pipe(Effect.option);
+    const now = yield* trustedNowAtLatest.pipe(Effect.option);
     if (Option.isNone(now)) {
       return unavailableAnswer;
     }
@@ -431,7 +431,7 @@ export const evidenceVerifiers = (
     if (ref === undefined || Option.isNone(claim)) {
       return { status: 'UNAVAILABLE' } as const satisfies WholeAnswer;
     }
-    const now = yield* trustedNow.pipe(Effect.option);
+    const now = yield* trustedNowAtLatest.pipe(Effect.option);
     if (Option.isNone(now)) {
       return { status: 'UNAVAILABLE' } as const satisfies WholeAnswer;
     }
@@ -451,7 +451,7 @@ export const evidenceVerifiers = (
     if (ref === undefined || Option.isNone(claim)) {
       return { status: 'UNAVAILABLE' } as const satisfies WholeAnswer;
     }
-    const now = yield* trustedNow.pipe(Effect.option);
+    const now = yield* trustedNowAtLatest.pipe(Effect.option);
     if (Option.isNone(now)) {
       return { status: 'UNAVAILABLE' } as const satisfies WholeAnswer;
     }

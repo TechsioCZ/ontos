@@ -7,6 +7,7 @@ import {
   readVerifiedGatewayActor,
   TrustedPrincipalContextSchema,
   trustedNow,
+  trustedNowAtLatest,
 } from '@app/core-runtime';
 import type {
   ActionServiceFactory,
@@ -497,7 +498,7 @@ export const purchaseProposalBasisService = Effect.fn('PurchaseProposalBasis.pur
             }
             yield* verifyPreparedBasisMutationWindow(
               prepared.validUntil,
-              DateTime.toEpochMillis(yield* trustedNow.pipe(Effect.mapError(unavailable))),
+              DateTime.toEpochMillis(yield* trustedNowAtLatest.pipe(Effect.mapError(unavailable))),
             );
             yield* state({
               actionInvocationId: invocation,
@@ -512,7 +513,7 @@ export const purchaseProposalBasisService = Effect.fn('PurchaseProposalBasis.pur
             });
             yield* verifyPreparedBasisMutationWindow(
               prepared.validUntil,
-              DateTime.toEpochMillis(yield* trustedNow.pipe(Effect.mapError(unavailable))),
+              DateTime.toEpochMillis(yield* trustedNowAtLatest.pipe(Effect.mapError(unavailable))),
             );
             return basis;
           }),
@@ -557,7 +558,7 @@ export const purchaseProposalBasisService = Effect.fn('PurchaseProposalBasis.pur
             }
             yield* verifyPreparedBasisMutationWindow(
               prepared.validUntil,
-              DateTime.toEpochMillis(yield* trustedNow.pipe(Effect.mapError(unavailable))),
+              DateTime.toEpochMillis(yield* trustedNowAtLatest.pipe(Effect.mapError(unavailable))),
             );
             const ready = prepared.basis;
             yield* state({
@@ -574,7 +575,7 @@ export const purchaseProposalBasisService = Effect.fn('PurchaseProposalBasis.pur
             });
             yield* verifyPreparedBasisMutationWindow(
               prepared.validUntil,
-              DateTime.toEpochMillis(yield* trustedNow.pipe(Effect.mapError(unavailable))),
+              DateTime.toEpochMillis(yield* trustedNowAtLatest.pipe(Effect.mapError(unavailable))),
             );
             return ready;
           }),

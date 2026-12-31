@@ -8,7 +8,7 @@
  * classification, read for all of the Products at the first question about one.
  */
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
-import { trustedNow } from '@app/core-runtime';
+import { trustedNowAtEarliest } from '@app/core-runtime';
 import { and, asc, eq, inArray, or } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import type { PgColumn } from 'drizzle-orm/pg-core';
@@ -503,7 +503,7 @@ export const loadVariantQuantityRows = Effect.fn('CatalogSelectionRows.loadVaria
   ) {
     const productIds = unique(selections.map(({ productRef }) => productRef.resourceId));
     const variantIds = unique(selections.map(({ variantRef }) => variantRef.resourceId));
-    const observedAt = yield* trustedNow.pipe(Effect.mapError(unavailable));
+    const observedAt = yield* trustedNowAtEarliest.pipe(Effect.mapError(unavailable));
     const rows = yield* transaction
       .select({
         configuration: productConfigurationDefinitions,
@@ -617,7 +617,7 @@ export const loadCatalogSelectionRows = Effect.fn('CatalogSelectionRows.loadSele
     const loads = catalogRowLoads(tenantId);
     // A selection the rules refuse outright is not read at all.
     const own = requests.filter(({ purpose, selection }) => requestProblem(selection, purpose, tenantId) === null);
-    const observedAt = yield* trustedNow.pipe(Effect.mapError(unavailable));
+    const observedAt = yield* trustedNowAtEarliest.pipe(Effect.mapError(unavailable));
     const variantLockWait = variantLocks === 'TOGETHER' ? undefined : variantLocks;
     yield* load({ loads, tenantId, transaction }, own, variantLocks === 'TOGETHER');
     const productIds = unique(own.map(({ selection }) => selection.productRef.resourceId));
@@ -638,7 +638,7 @@ export const loadCatalogValueRows = Effect.fn('CatalogSelectionRows.loadRecorded
 ) {
   const { tenantId } = scope;
   const loads = catalogRowLoads(tenantId);
-  const observedAt = yield* trustedNow.pipe(Effect.mapError(unavailable));
+  const observedAt = yield* trustedNowAtEarliest.pipe(Effect.mapError(unavailable));
   yield* loadValues({ loads, tenantId, transaction }, identities([productId]));
   return loads.rows(observedAt);
 }, Effect.mapError(unavailable));
@@ -652,7 +652,7 @@ export const loadCatalogSummaryRows = Effect.fn('CatalogSelectionRows.loadSummar
 ) {
   const { tenantId } = scope;
   const loads = catalogRowLoads(tenantId);
-  const observedAt = yield* trustedNow.pipe(Effect.mapError(unavailable));
+  const observedAt = yield* trustedNowAtEarliest.pipe(Effect.mapError(unavailable));
   const ids = identities(productIds);
   const owners = yield* forKeys(ids, (present) =>
     transaction

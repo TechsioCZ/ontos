@@ -10,7 +10,7 @@ import type {
   selectionStockMeaningOperation,
 } from '@app/catalog-customer-product-contracts/selection-stock-meaning';
 import type { ReadHandlerUnavailable, ReadServiceFactory } from '@app/core-runtime';
-import { trustedNow } from '@app/core-runtime';
+import { trustedNow, trustedNowAtLatest } from '@app/core-runtime';
 import { callAnswer } from '@app/core-runtime/sdk';
 import type { DeclaredCall } from '@app/core-runtime/sdk';
 import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/read';
@@ -201,7 +201,7 @@ const statedMeaning = Effect.fn('StorefrontPurchase.statedMeaning')(function* st
   if (statement.outcome !== 'STATED') {
     return Option.none<Stated>();
   }
-  if (!liveAt(statement, yield* trustedNow.pipe(Effect.mapError(unverifiable)))) {
+  if (!liveAt(statement, yield* trustedNowAtLatest.pipe(Effect.mapError(unverifiable)))) {
     return yield* unavailable('Catalog did not provide a current Selection meaning');
   }
   return Option.some(statement);
@@ -396,7 +396,7 @@ const publishItem = Effect.fn('StorefrontPurchase.publishItem')(function* publis
     ],
     { concurrency: 1 },
   ).pipe(Effect.mapError(unverifiable));
-  const now = yield* trustedNow.pipe(Effect.mapError(unverifiable));
+  const now = yield* trustedNowAtLatest.pipe(Effect.mapError(unverifiable));
   return holds && liveAt(stated, now) && liveAt(final, now) ? goesOn({ item, record }) : HAS_CHANGED;
 });
 

@@ -16,7 +16,7 @@ import type {
   PurchasePurposeContextRequest,
   PurchasePurposeScope,
 } from '@app/commerce-customer-context-contracts/domain/purchase-purpose-context';
-import { ReadPermissionDenied, trustedNow } from '@app/core-runtime';
+import { ReadPermissionDenied, trustedNowAtLatest, trustedNowAtEarliest } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { readVerifiedGatewayActor } from '@app/core-runtime/auth/system-principal-context-provenance';
@@ -88,7 +88,7 @@ export const issueCandidateEvidence = Effect.fn('PurchaseCandidateEvidence.issue
   store: CandidateEvidenceStore,
   facts: CandidateEvidenceIssue,
 ): Effect.fn.Return<Option.Option<CandidateEvidence>> {
-  const clock = yield* trustedNow.pipe(Effect.option);
+  const clock = yield* trustedNowAtEarliest.pipe(Effect.option);
   if (Option.isNone(clock)) {
     return Option.none();
   }
@@ -227,7 +227,7 @@ export const verifyCandidateEvidence = Effect.fn('PurchaseCandidateEvidence.veri
   if (row.holderKind !== holder.kind || row.holderRef !== holder.ref) {
     return { reason: 'SUBJECT', status: 'MISMATCH' };
   }
-  const now = yield* trustedNow.pipe(Effect.option);
+  const now = yield* trustedNowAtLatest.pipe(Effect.option);
   if (Option.isNone(now)) {
     return UNAVAILABLE;
   }

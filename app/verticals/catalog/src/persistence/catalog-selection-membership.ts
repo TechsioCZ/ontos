@@ -1,5 +1,5 @@
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
-import { trustedNow } from '@app/core-runtime';
+import { trustedNowAtEarliest } from '@app/core-runtime';
 import { and, eq } from 'drizzle-orm';
 import { DateTime, Effect, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -79,7 +79,7 @@ export const catalogSelectionMembershipForScope = (transaction: ScopedTransactio
     const revision = yield* Schema.decodeEffect(CatalogRevisionNumberSchema)(variant.currentRevision).pipe(
       Effect.mapError(unavailable),
     );
-    const observedAt = DateTime.formatIso(yield* trustedNow.pipe(Effect.mapError(unavailable)));
+    const observedAt = DateTime.formatIso(yield* trustedNowAtEarliest.pipe(Effect.mapError(unavailable)));
     const crypto = yield* SecureRandom.SecureRandom;
     const attestationId = yield* crypto.uuidV4();
     const membership = yield* Schema.decodeEffect(CatalogSelectionMembershipSchema)({

@@ -14,7 +14,7 @@ import type {
   PurchasePurposePricingVerifiedSubject,
 } from '@app/pricing-contracts/domain/purchase-purpose-pricing';
 import type { ReadHandlerUnavailable } from '@app/core-runtime';
-import { trustedNow } from '@app/core-runtime';
+import { trustedNowAtLatest, trustedNowAtEarliest } from '@app/core-runtime';
 import {
   TaxGrossBasisStatedSchema,
   TAX_GROSS_BASIS_VALIDITY_SECONDS,
@@ -209,7 +209,7 @@ export const grossPurchasePurposeBasis = Effect.fn('PurchasePurposeGrossBasis.is
   if (Option.isNone(lines)) {
     return { ...digested, fact: 'REQUIRED_INPUT', status: 'MISSING_FACT' };
   }
-  const clock = yield* trustedNow.pipe(Effect.option);
+  const clock = yield* trustedNowAtEarliest.pipe(Effect.option);
   if (Option.isNone(clock)) {
     return { ...digested, retryable: true, source: 'TAX_STATE', status: 'UNAVAILABLE' };
   }
@@ -278,7 +278,7 @@ export const verifyGrossPurchasePurposeBasis = Effect.fn('PurchasePurposeGrossBa
   ) {
     return { reason: 'NOT_ISSUED_FOR_THIS', status: 'NOT_CURRENT' };
   }
-  const clock = yield* trustedNow.pipe(Effect.option);
+  const clock = yield* trustedNowAtLatest.pipe(Effect.option);
   if (Option.isNone(clock)) {
     return { retryable: true, status: 'UNAVAILABLE' };
   }

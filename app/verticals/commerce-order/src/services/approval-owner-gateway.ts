@@ -1,4 +1,4 @@
-import { trustedNow } from '@app/core-runtime';
+import { trustedNowAtLatest } from '@app/core-runtime';
 import type { OrderFinalizationCall } from './order-module-call.ts';
 import { delegationSubject } from './order-module-call.ts';
 import {
@@ -342,7 +342,7 @@ export const ApprovalOwnerGatewayLive = Layer.effect(
         }
         if (response.recovery === 'REQUEST_TERMINAL') {
           const { witness } = response;
-          const now = yield* trustedNow.pipe(Effect.mapError(unavailable), Effect.map(DateTime.toEpochMillis));
+          const now = yield* trustedNowAtLatest.pipe(Effect.mapError(unavailable), Effect.map(DateTime.toEpochMillis));
           if (!isTerminalWitnessExact(state, scope, witness, idempotencyKey, now)) {
             return yield* conflict();
           }

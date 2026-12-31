@@ -1,4 +1,4 @@
-import { trustedNow } from '@app/core-runtime';
+import { trustedNowAtLatest } from '@app/core-runtime';
 import { delegationSubject } from '../services/order-module-call.ts';
 import type { OrderFinalizationCall } from '../services/order-module-call.ts';
 import {
@@ -254,7 +254,7 @@ export const OrderFinalizationPricingCartLive = Layer.effect(
           scope.correlationId,
           authorization,
         ).pipe(Effect.mapError(unavailable));
-        const now = yield* trustedNow.pipe(Effect.mapError(unavailable), Effect.map(DateTime.toEpochMillis));
+        const now = yield* trustedNowAtLatest.pipe(Effect.mapError(unavailable), Effect.map(DateTime.toEpochMillis));
         if (Predicate.isTagged(result, 'EXPIRED')) {
           const expired = yield* Schema.decodeEffect(Schema.toType(PricingCommitmentConfirmationExpiredSchema))(
             result,
@@ -347,7 +347,7 @@ export const OrderFinalizationPricingCartLive = Layer.effect(
           const expired = yield* Schema.decodeEffect(Schema.toType(PricingCommitmentConfirmationExpiredSchema))(
             outcome,
           ).pipe(Effect.mapError(unavailable));
-          const now = yield* trustedNow.pipe(Effect.mapError(unavailable), Effect.map(DateTime.toEpochMillis));
+          const now = yield* trustedNowAtLatest.pipe(Effect.mapError(unavailable), Effect.map(DateTime.toEpochMillis));
           if (expiredOutcomeInconsistent(expired, expectedConfirmationRef, now)) {
             return yield* conflict();
           }
@@ -359,7 +359,7 @@ export const OrderFinalizationPricingCartLive = Layer.effect(
         const verified = yield* Schema.decodeEffect(Schema.toType(PricingCommitmentConfirmationVerifiedSchema))(
           outcome,
         ).pipe(Effect.mapError(unavailable));
-        const now = yield* trustedNow.pipe(Effect.mapError(unavailable), Effect.map(DateTime.toEpochMillis));
+        const now = yield* trustedNowAtLatest.pipe(Effect.mapError(unavailable), Effect.map(DateTime.toEpochMillis));
         if (
           verifiedOutcomeInconsistent(
             verified,
@@ -422,7 +422,7 @@ export const OrderFinalizationPricingCartLive = Layer.effect(
           scope.correlationId,
           authorization,
         ).pipe(Effect.mapError(unavailable));
-        const now = yield* trustedNow.pipe(Effect.mapError(unavailable), Effect.map(DateTime.toEpochMillis));
+        const now = yield* trustedNowAtLatest.pipe(Effect.mapError(unavailable), Effect.map(DateTime.toEpochMillis));
         if (verified.outcome === 'QUOTATION_EXPIRED') {
           // Only a fresh owner observation of this exact authentic Quotation is terminal.
           return expiredQuotationInconsistent(verified, input.quotationRef, now) ? yield* conflict() : verified;

@@ -8,7 +8,7 @@
  * operation, or gives no usable answer, is `UNAVAILABLE`, which is never a positive. What is left is judged by the same
  * `evaluateCandidate` and `decideAdmission` the write uses, and sealed for exactly this candidate.
  */
-import { trustedNow } from '@app/core-runtime';
+import { trustedNowAtLatest } from '@app/core-runtime';
 import type { CheckoutChoices } from '@app/commerce-cart-contracts/domain/checkout';
 import { collectCheckoutEvidence } from './checkout-choice-verification.ts';
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts';
@@ -207,7 +207,7 @@ export const verifyContextFor = Effect.fn('cartCandidateVerification.verifyConte
   }
   const verified = verifiedEvidence.value;
   const subject = verified.subjectAuthority;
-  const now = yield* trustedNow.pipe(Effect.option);
+  const now = yield* trustedNowAtLatest.pipe(Effect.option);
   if (Option.isNone(now)) {
     return contextOutcome({ status: 'UNAVAILABLE' });
   }
@@ -466,7 +466,7 @@ export const verifyingOwnerPorts = (
       // Terms Pricing issued to another holder, candidate or operation are no terms of this one.
       return { reason: 'CONTEXT_MISMATCH', status: 'REJECTED' } as const satisfies WholeCandidatePricingAnswer;
     }
-    const now = yield* trustedNow.pipe(Effect.option);
+    const now = yield* trustedNowAtLatest.pipe(Effect.option);
     if (Option.isNone(now)) {
       return unavailable;
     }

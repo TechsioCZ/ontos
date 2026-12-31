@@ -1,4 +1,9 @@
-import { ReadPermissionDenied, readVerifiedGatewayActor, trustedNow } from '@app/core-runtime';
+import {
+  ReadPermissionDenied,
+  readVerifiedGatewayActor,
+  trustedNowAtLatest,
+  trustedNowAtEarliest,
+} from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { COMMERCE_PORTAL_AUTHENTICATION_NAMESPACE_ID } from '@app/commerce-customer-context-contracts/portal-session';
 import type { AdmitPurchaseCandidateRequest } from '@app/assortment-contracts/admit-purchase-candidate';
@@ -49,7 +54,7 @@ export const admitPurchaseCandidate = Effect.fn('AssortmentPurchaseAdmission.adm
   { scope, transaction }: PurchaseAdmissionTransaction,
 ) {
   const admitted = yield* requirePortalCustomerAdmission(scope);
-  const now = yield* trustedNow;
+  const now = yield* trustedNowAtEarliest;
   const validUntil = DateTime.add(now, { seconds: PURCHASE_ADMISSION_SECONDS });
   yield* upsertPurchaseAdmission(
     transaction,
@@ -87,6 +92,6 @@ export const isPurchaseAdmitted = Effect.fn('AssortmentPurchaseAdmission.check')
       principalId: admitted.principalId,
       storefrontId: trustedStorefrontId,
     },
-    yield* trustedNow,
+    yield* trustedNowAtLatest,
   );
 });
