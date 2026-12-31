@@ -15,7 +15,7 @@ import type { InventorySourceAssertionProposal } from '../../shared/domain/inven
 import { inventoryStockPositions } from './stock-position-table.ts';
 import { inventorySourceImportLedger } from './inventory-source-import-ledger-table.ts';
 import { inventorySourceAssertions } from './inventory-source-assertion-table.ts';
-import { inventorySourceAssertionPersistenceForScope } from './inventory-source-assertion-repository.ts';
+import { hydrateInventorySourceAssertions } from './inventory-source-assertion-repository.ts';
 import {
   inventorySourceAssertionsClaimSameIdentityOrRevision,
   inventorySourceAssertionsHaveSameMaterialContent,
@@ -163,7 +163,11 @@ export const inventorySourceImportLedgerPersistenceForScope = (
       return [];
     }
     const rows = yield* transaction
-      .select({ entry: inventorySourceImportLedger })
+      .select({
+        assertionId: inventorySourceAssertions.assertionId,
+        assertionJson: inventorySourceAssertions.assertionJson,
+        entry: inventorySourceImportLedger,
+      })
       .from(inventorySourceImportLedger)
       .innerJoin(
         inventorySourceAssertions,
@@ -189,22 +193,39 @@ export const inventorySourceImportLedgerPersistenceForScope = (
         ),
       )
       .pipe(Effect.mapError(unavailable));
-    const assertions = inventorySourceAssertionPersistenceForScope(transaction, scope);
-    const readPersistedEntry = Effect.fn('InventorySourceImportLedger.readPersistedEntry')(function* readPersistedEntry(
-      row: (typeof rows)[number],
-    ) {
-      const entry = yield* decodeEntry(row.entry);
-      if (!inventorySourceAssertionsClaimSameIdentityOrRevision(proposal, entry.proposal)) {
-        return Option.none<InventorySourceImportLedgerEntry>();
-      }
-      const stored = yield* assertions.findById(entry.proposal.assertionId).pipe(Effect.mapError(unavailable));
-      if (Option.isNone(stored) || !inventorySourceAssertionsHaveSameMaterialContent(stored.value, entry.proposal)) {
+    const decoded = yield* Effect.forEach(
+      rows,
+      ({ assertionId, assertionJson, entry: row }) =>
+        decodeEntry(row).pipe(Effect.map((entry) => ({ assertionId, assertionJson, entry }))),
+      { concurrency: 1 },
+    );
+    const claimed = decoded.filter(({ entry }) =>
+      inventorySourceAssertionsClaimSameIdentityOrRevision(proposal, entry.proposal),
+    );
+    const [first] = claimed;
+    if (first === undefined) {
+      return [];
+    }
+    const stored = yield* hydrateInventorySourceAssertions(
+      transaction,
+      scope,
+      claimed,
+      first.entry.proposal.assertionId,
+    ).pipe(Effect.mapError(unavailable));
+    const entries: InventorySourceImportLedgerEntry[] = [];
+    for (const { assertionId, entry } of claimed) {
+      const assertion = stored.get(assertionId);
+      if (
+        entry.proposal.assertionId !== assertionId ||
+        entry.outcome.assertionId !== assertionId ||
+        assertion === undefined ||
+        !inventorySourceAssertionsHaveSameMaterialContent(assertion, entry.proposal)
+      ) {
         return yield* unavailable();
       }
-      return Option.some(entry);
-    });
-    const entries = yield* Effect.all(rows.map(readPersistedEntry), { concurrency: 1 });
-    return entries.flatMap((entry) => Option.toArray(entry));
+      entries.push(entry);
+    }
+    return entries;
   });
 
   const append: InventorySourceImportLedgerPersistence['append'] = Effect.fn('InventorySourceImportLedger.append')(

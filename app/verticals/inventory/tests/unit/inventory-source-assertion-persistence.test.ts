@@ -194,6 +194,7 @@ describe('Inventory Source Assertion persistence', () => {
         effectId: assertion.coverage[0]?.effectId,
         ownerEvidenceRef: assertion.coverage[0]?.ownerEvidenceRef,
         relation: assertion.coverage[0]?.relation,
+        tenantId,
       };
       const queuedRows = [[assertionRow], [coverageRow]];
       const transaction = { select: () => selectRows(queuedRows.shift() ?? []) };

@@ -4,6 +4,7 @@ import { and, eq, inArray } from 'drizzle-orm';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 
 import {
+  InventorySourceAssertionIdSchema,
   InventorySourceAssertionRejected,
   InventorySourceAssertionSchema,
   InventorySourceAssertionUnavailable,
@@ -12,6 +13,7 @@ import type {
   InventorySourceAssertion,
   InventorySourceAssertionId,
   InventorySourceAssertionPersistence,
+  SourceCoverageEvidence,
 } from '../../shared/domain/inventory-source-assertion.ts';
 import { inventorySourceAssertionCoverage, inventorySourceAssertions } from './inventory-source-assertion-table.ts';
 
@@ -105,39 +107,87 @@ const assertionValues = (assertion: InventorySourceAssertion) => ({
   unitTenantId: assertion.quantity.unitRef.tenantId,
 });
 
-const coverageMatches = (
-  expected: InventorySourceAssertion['coverage'],
-  actual: readonly (typeof inventorySourceAssertionCoverage.$inferSelect)[],
-) =>
-  expected.length === actual.length &&
-  expected.every((evidence) =>
-    actual.some(
-      (row) =>
-        row.assertionId === evidence.assertionId &&
-        row.effectId === evidence.effectId &&
-        row.ownerEvidenceRef === evidence.ownerEvidenceRef &&
-        row.relation === evidence.relation,
-    ),
-  );
+interface InventorySourceAssertionProjection {
+  readonly assertionId: string;
+  readonly assertionJson: unknown;
+}
 
-/** One stored assertion with the coverage its relational rows prove; a difference between the two is unavailable. */
+/** Validate JSON before accessing it, then rebuild coverage in relational order with an exact one-to-one match. */
 const decodeStored = Effect.fn('InventorySourceAssertionPersistence.decodeStored')(function* decodeStoredAssertion(
-  stored: InventorySourceAssertion,
+  row: InventorySourceAssertionProjection,
+  tenantId: string,
   coverage: readonly (typeof inventorySourceAssertionCoverage.$inferSelect)[],
 ) {
-  if (!coverageMatches(stored.coverage, coverage)) {
+  const stored = yield* Schema.decodeUnknownEffect(InventorySourceAssertionSchema)(row.assertionJson).pipe(
+    Effect.mapError((cause) =>
+      unavailable(Schema.is(InventorySourceAssertionIdSchema)(row.assertionId) ? row.assertionId : undefined, cause),
+    ),
+  );
+  if (
+    stored.assertionId !== row.assertionId ||
+    stored.positionRef.tenantId !== tenantId ||
+    stored.coverage.length !== coverage.length
+  ) {
     return yield* unavailable(stored.assertionId);
   }
-  return yield* Schema.decodeUnknownEffect(InventorySourceAssertionSchema)({
-    ...stored,
-    coverage: coverage.map(({ assertionId, effectId, ownerEvidenceRef, relation }) => ({
-      assertionId,
-      effectId,
-      ownerEvidenceRef,
-      relation,
-    })),
-  }).pipe(Effect.mapError((cause) => unavailable(stored.assertionId, cause)));
+  const remaining = new Map<string, SourceCoverageEvidence>(stored.coverage.map((item) => [item.effectId, item]));
+  const verified: SourceCoverageEvidence[] = [];
+  for (const evidence of coverage) {
+    const item = remaining.get(evidence.effectId);
+    if (
+      item === undefined ||
+      evidence.tenantId !== tenantId ||
+      evidence.assertionId !== item.assertionId ||
+      evidence.ownerEvidenceRef !== item.ownerEvidenceRef ||
+      evidence.relation !== item.relation
+    ) {
+      return yield* unavailable(stored.assertionId);
+    }
+    remaining.delete(evidence.effectId);
+    verified.push(item);
+  }
+  return { ...stored, coverage: verified };
 });
+
+/**
+ * Decodes assertion projections that were already selected with their tenant scope, reading the
+ * canonical coverage rows once for the whole set. The caller keeps its own transaction and lock
+ * boundaries; this function only adds the set-based coverage read.
+ */
+export const hydrateInventorySourceAssertions = Effect.fn('InventorySourceAssertionPersistence.hydrate')(
+  function* hydrateAssertions(
+    transaction: ScopedTransaction,
+    scope: Pick<OperationalScope, 'tenantId'>,
+    rows: readonly InventorySourceAssertionProjection[],
+    failureAssertionId?: InventorySourceAssertionId,
+  ) {
+    const unique = [...new Map(rows.map((row) => [row.assertionId, row] as const)).values()];
+    if (unique.length === 0) {
+      return new Map<string, InventorySourceAssertion>();
+    }
+    const assertionIds = unique.map(({ assertionId }) => assertionId);
+    const coverage = yield* transaction
+      .select()
+      .from(inventorySourceAssertionCoverage)
+      .where(
+        and(
+          eq(inventorySourceAssertionCoverage.tenantId, scope.tenantId),
+          inArray(inventorySourceAssertionCoverage.assertionId, assertionIds),
+        ),
+      )
+      .pipe(Effect.mapError((cause) => unavailable(failureAssertionId, cause)));
+    const coverageByAssertion = Map.groupBy(coverage, ({ assertionId }) => assertionId);
+    const assertions = yield* Effect.forEach(
+      unique,
+      (row) =>
+        decodeStored(row, scope.tenantId, coverageByAssertion.get(row.assertionId) ?? []).pipe(
+          Effect.map((assertion) => [row.assertionId, assertion] as const),
+        ),
+      { concurrency: 1 },
+    );
+    return new Map(assertions);
+  },
+);
 
 /** The set-based owner port: two statements, however many assertions are read. An unknown id is absent. */
 export interface InventorySourceAssertionSetPersistence {
@@ -157,7 +207,10 @@ export const inventorySourceAssertionPersistenceForScope = (
       return new Map();
     }
     const rows = yield* transaction
-      .select()
+      .select({
+        assertionId: inventorySourceAssertions.assertionId,
+        assertionJson: inventorySourceAssertions.assertionJson,
+      })
       .from(inventorySourceAssertions)
       .where(
         and(
@@ -166,29 +219,7 @@ export const inventorySourceAssertionPersistenceForScope = (
         ),
       )
       .pipe(Effect.mapError((cause) => unavailable(assertionIds[0], cause)));
-    if (rows.length === 0) {
-      return new Map();
-    }
-    const coverage = yield* transaction
-      .select()
-      .from(inventorySourceAssertionCoverage)
-      .where(
-        and(
-          eq(inventorySourceAssertionCoverage.tenantId, scope.tenantId),
-          inArray(inventorySourceAssertionCoverage.assertionId, [...assertionIds]),
-        ),
-      )
-      .pipe(Effect.mapError((cause) => unavailable(assertionIds[0], cause)));
-    const coverageByAssertion = Map.groupBy(coverage, ({ assertionId }) => assertionId);
-    const assertions = yield* Effect.forEach(
-      rows,
-      ({ assertionId, assertionJson }) =>
-        decodeStored(assertionJson, coverageByAssertion.get(assertionId) ?? []).pipe(
-          Effect.map((assertion) => [assertionId, assertion] as const),
-        ),
-      { concurrency: 1 },
-    );
-    return new Map(assertions);
+    return yield* hydrateInventorySourceAssertions(transaction, scope, rows, assertionIds[0]);
   });
 
   const findById: InventorySourceAssertionPersistence['findById'] = (assertionId) =>
