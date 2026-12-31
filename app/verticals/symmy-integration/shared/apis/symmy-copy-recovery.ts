@@ -4,7 +4,7 @@ import { moduleOperation } from '@app/core-runtime/sdk';
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
-import { SymmyCopyAttemptSchema, SymmyShopCopyIdSchema } from '../actions/record-symmy-copies.ts';
+import { SymmyShopCopyIdSchema } from '../actions/record-symmy-copies.ts';
 
 /** Why a product differs when Pricing never held a price of it under the company's price key. */
 export const UNPRICED_REASON = 'NO_PRICE';
@@ -24,8 +24,6 @@ export const SymmyCopyRecoveryResponseSchema = Schema.Struct({
    */
   due: Schema.Array(
     Schema.Struct({
-      /** The write of the product the shop has not answered for, whenever the product is due itself. */
-      attempt: SymmyCopyAttemptSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
       /** The Catalog product, when it is known: it names the product alone. Else its source codes name it. */
       catalogProductId: ProductUuidSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
       codes: CodesSchema,

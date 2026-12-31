@@ -1,4 +1,4 @@
-import type { RecordSymmyCopiesPayload } from '../../shared/actions/record-symmy-copies.ts';
+import type { RecordSymmyCopiesPayload, SymmySentCopy } from '../../shared/actions/record-symmy-copies.ts';
 import type { SymmyCopyRecoveryResponseSchema } from '../../shared/apis/symmy-copy-recovery.ts';
 import { readDueShopCopies, readDueStock, readShopPriceCounts, recordShopCopies } from './symmy-shop-copies.ts';
 import {
@@ -2458,7 +2458,9 @@ interface SymmyJobStore {
     SymmyJobStoreError
   >;
   /** Records what copies into the shop left; see `RecordSymmyCopiesPayloadSchema`. */
-  readonly recordCopies: (copies: RecordSymmyCopiesPayload['copies']) => Effect.Effect<void, SymmyJobStoreError>;
+  readonly recordCopies: (
+    copies: RecordSymmyCopiesPayload['copies'],
+  ) => Effect.Effect<readonly SymmySentCopy[], SymmyJobStoreError>;
   /** What the shop does not hold yet of the scope's company. */
   readonly recover: () => Effect.Effect<typeof SymmyCopyRecoveryResponseSchema.Encoded, SymmyJobStoreError>;
   readonly routeContext: (input: {
@@ -3170,7 +3172,7 @@ export const symmyJobStoreFactory = (
       copies: RecordSymmyCopiesPayload['copies'],
     ) {
       const company = yield* copyScope(transaction, scope);
-      yield* recordShopCopies(transaction, company, copies).pipe(Effect.mapError(unavailable));
+      return yield* recordShopCopies(transaction, company, copies).pipe(Effect.mapError(unavailable));
     }),
     recover: Effect.fn('SymmyJobStore.recover')(function* recover() {
       const company = yield* copyScope(transaction, scope);

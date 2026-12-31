@@ -2,7 +2,8 @@ SET LOCAL lock_timeout = '5s';--> statement-breakpoint
 SET LOCAL statement_timeout = '5s';--> statement-breakpoint
 -- A claim locks its effect and then writes the record of the shop copy, whose foreign key takes a key share lock of the
 -- job. The purge locked the job against that first and the effects after it, so the two could wait for each other. It
--- changes no key of the job: the weaker lock still keeps two purges apart and lets the record in. Nothing else changes.
+-- changes no key of the job: the weaker lock still keeps two purges apart and lets the record in. As before, the text a
+-- created product was given goes from its owner's receipt, which keeps the ids. Nothing else changes.
 CREATE OR REPLACE FUNCTION symmy_integration.purge_symmy_job_intents(p_tenant uuid,p_job uuid,p_policy jsonb,p_authority jsonb)
 RETURNS TABLE(status text) LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog,symmy_integration,pg_temp SET row_security=on AS $$
@@ -57,7 +58,7 @@ BEGIN
  FROM symmy_integration.membership_source_orders o
  WHERE e.tenant_id=p_tenant AND e.job_id=p_job AND (e.state IN ('planned','blocked','attempting','indeterminate'))
   AND o.tenant_id=e.tenant_id AND o.effect_id=e.effect_id;
- UPDATE symmy_integration.job_effects e SET effect=symmy_integration.erase_symmy_effect_payload(e.effect), resolved_effect=symmy_integration.erase_symmy_effect_payload(e.resolved_effect), effect_key='erased.'||e.effect_id::text WHERE e.tenant_id=p_tenant AND e.job_id=p_job;
+ UPDATE symmy_integration.job_effects e SET effect=symmy_integration.erase_symmy_effect_payload(e.effect), resolved_effect=symmy_integration.erase_symmy_effect_payload(e.resolved_effect), owner_receipt=CASE WHEN e.owner_receipt->>'_tag'='ProductCreated' THEN e.owner_receipt-'creation' ELSE e.owner_receipt END, effect_key='erased.'||e.effect_id::text WHERE e.tenant_id=p_tenant AND e.job_id=p_job;
  UPDATE symmy_integration.import_jobs j SET execution_plan=v_plan, fixture_id='ERASED', route_code=NULL,
   lifecycle_policy=coalesce(j.lifecycle_policy,jsonb_build_object('policyId',p_policy->>'policyId','revision',p_policy->>'revision')) WHERE j.tenant_id=p_tenant AND j.job_id=p_job;
  INSERT INTO symmy_integration.job_retention_tombstones(tenant_id,job_id,policy_id,policy_revision,authority_receipt_ref,authority_revision,retained_effect_ids)
@@ -66,32 +67,73 @@ BEGIN
  RETURN QUERY SELECT 'PURGED'::text;
 END; $$;
 --> statement-breakpoint
--- An erased job no longer names its products. What the shop still misses of them is found by one copy of every product.
--- One that is asked for already can be listing them just now, past those products: it gets a new id, which that list does
--- not settle, so another one follows.
+-- What an erased import named is forgotten here too, and nothing it left to copy is lost. Records that only it names go, and
+-- one copy of every product takes their place. A request for that copy that stands already can be listing the products just
+-- now, past those: it gets a new id, which that list does not settle, so another one follows. A record that names its
+-- Catalog product, or that has a code of another source, keeps that name alone.
+CREATE FUNCTION symmy_integration.forget_shop_copies(p_tenant uuid, p_principal uuid, p_source uuid, p_codes text[])
+RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, symmy_integration, pg_temp AS $$
+BEGIN
+  WITH unnamed AS (
+    DELETE FROM symmy_integration.shop_copies c
+    WHERE c.tenant_id = p_tenant AND c.principal_id = p_principal
+      AND (c.job_id = p_source OR c.admission_id = p_source
+        OR (c.job_id IS NULL AND c.asked_at IS NULL AND c.catalog_product_id IS NULL AND c.codes <@ p_codes))
+    RETURNING c.legal_entity_id
+  ), asking AS (
+    SELECT DISTINCT u.legal_entity_id FROM unnamed u
+  ), renewed AS (
+    UPDATE symmy_integration.shop_copies c SET copy_id = gen_random_uuid() FROM asking a
+    WHERE c.tenant_id = p_tenant AND c.principal_id = p_principal AND c.legal_entity_id = a.legal_entity_id
+      AND c.job_id IS NULL AND c.catalog_product_id IS NULL AND c.codes IS NULL AND c.state = 'due'
+      AND c.retry_at <= clock_timestamp()
+    RETURNING c.legal_entity_id
+  )
+  INSERT INTO symmy_integration.shop_copies (tenant_id, legal_entity_id, principal_id)
+  SELECT p_tenant, a.legal_entity_id, p_principal FROM asking a
+  WHERE NOT EXISTS (SELECT 1 FROM renewed r WHERE r.legal_entity_id = a.legal_entity_id);
+  -- Stock another import asked for keeps its code until that import is erased.
+  UPDATE symmy_integration.shop_copies c
+  SET codes = nullif(ARRAY(SELECT code FROM unnest(c.codes) code WHERE code <> ALL (p_codes)), '{}')
+  WHERE c.tenant_id = p_tenant AND c.principal_id = p_principal AND c.asked_at IS NULL AND c.codes && p_codes;
+END
+$$;
+--> statement-breakpoint
+REVOKE ALL ON FUNCTION symmy_integration.forget_shop_copies(uuid,uuid,uuid,text[]) FROM PUBLIC, ontos_runtime;
+--> statement-breakpoint
 CREATE OR REPLACE FUNCTION symmy_integration.requeue_erased_job_copies() RETURNS trigger
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, symmy_integration, pg_temp AS $$
 BEGIN
-  WITH unnamed AS (
-    DELETE FROM symmy_integration.shop_copies c WHERE c.tenant_id = NEW.tenant_id AND c.job_id = NEW.job_id
-    RETURNING c.tenant_id, c.legal_entity_id, c.principal_id
-  ), asking AS (
-    SELECT DISTINCT u.tenant_id, u.legal_entity_id, u.principal_id FROM unnamed u
-  ), renewed AS (
-    UPDATE symmy_integration.shop_copies c SET copy_id = gen_random_uuid() FROM asking a
-    WHERE c.tenant_id = a.tenant_id AND c.legal_entity_id = a.legal_entity_id AND c.principal_id = a.principal_id
-      AND c.job_id IS NULL AND c.catalog_product_id IS NULL AND c.codes IS NULL AND c.state = 'due'
-      AND c.retry_at <= clock_timestamp()
-    RETURNING c.legal_entity_id, c.principal_id
-  )
-  INSERT INTO symmy_integration.shop_copies (tenant_id, legal_entity_id, principal_id)
-  SELECT a.tenant_id, a.legal_entity_id, a.principal_id FROM asking a
-  WHERE NOT EXISTS (
-    SELECT 1 FROM renewed r WHERE r.legal_entity_id = a.legal_entity_id AND r.principal_id = a.principal_id
-  );
+  -- The codes as a copy reads them from the steps: a source value, or the whole record id when that is a digest.
+  PERFORM symmy_integration.forget_shop_copies(NEW.tenant_id, NEW.principal_id, NEW.job_id, ARRAY(
+    SELECT coalesce(substring(named.id FROM '^(?:product|variant):[^:]+:(.+)$'), named.id) FROM (
+      SELECT jsonb_path_query(OLD.execution_plan, '$.**.sourceRecordId') #>> '{}' AS id
+      UNION SELECT jsonb_path_query(OLD.execution_plan, '$.**.initialVariantRecordId') #>> '{}'
+    ) named WHERE named.id IS NOT NULL
+    UNION SELECT jsonb_path_query(OLD.execution_plan, '$.** ? (@._tag == "AssignVariantSku").payload.code ? (@.type() == "string")') #>> '{}'
+  ));
   RETURN NULL;
 END
 $$;
+--> statement-breakpoint
+CREATE FUNCTION symmy_integration.requeue_erased_stock_copies() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, symmy_integration, pg_temp AS $$
+BEGIN
+  PERFORM symmy_integration.forget_shop_copies(NEW.tenant_id, NEW.principal_id, NEW.admission_id, ARRAY(
+    SELECT item #>> '{effects,0,intent,payload,items,0,itemExternalKey,externalValue}'
+    FROM jsonb_array_elements(OLD.execution_plan -> 'items') item
+    WHERE item #>> '{effects,0,intent,payload,items,0,itemExternalKey,externalValue}' IS NOT NULL
+  ));
+  RETURN NULL;
+END
+$$;
+--> statement-breakpoint
+REVOKE ALL ON FUNCTION symmy_integration.requeue_erased_stock_copies() FROM PUBLIC, ontos_runtime;
+--> statement-breakpoint
+CREATE TRIGGER symmy_erased_stock_copies AFTER UPDATE OF retention_receipt ON symmy_integration.sync_admissions
+FOR EACH ROW WHEN (OLD.retention_receipt IS NULL AND NEW.retention_receipt IS NOT NULL
+  AND NEW.route_key = 'inventoryStockBatch')
+EXECUTE FUNCTION symmy_integration.requeue_erased_stock_copies();
 --> statement-breakpoint
 SET LOCAL statement_timeout TO DEFAULT;--> statement-breakpoint
 SET LOCAL lock_timeout TO DEFAULT;

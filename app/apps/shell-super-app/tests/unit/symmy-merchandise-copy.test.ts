@@ -16,10 +16,14 @@ import { CatalogPagePricesRequestSchema } from '@app/pricing-contracts/catalog-p
 import type { CatalogPageBaseState } from '@app/pricing-contracts/catalog-page-prices';
 import { exactHundredthsOf } from '@app/pricing-contracts/domain/exact-decimal';
 import { SymmyRouteContextResponseSchema } from '@app/symmy-integration/api/symmy-route-context';
-import { RecordSymmyCopiesPayloadSchema } from '@app/symmy-integration/api/record-symmy-copies-action';
+import {
+  RecordSymmyCopiesPayloadSchema,
+  SymmyShopCopyIdSchema,
+} from '@app/symmy-integration/api/record-symmy-copies-action';
+import type { SymmySentCopy } from '@app/symmy-integration/api/record-symmy-copies-action';
 import type { SymmyVariantSalesTermsResponse } from '@app/symmy-integration/api/symmy-variant-sales-terms';
 import { SymmyVariantSalesTermsRequestSchema } from '@app/symmy-integration/api/symmy-variant-sales-terms';
-import { Clock, Console, DateTime, Deferred, Effect, Layer, Redacted, Schema } from 'effect';
+import { Clock, Console, DateTime, Deferred, Effect, Latch, Layer, Redacted, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { assert, expect, it } from 'effect-rstest';
@@ -865,14 +869,14 @@ interface OwnerHooks {
   refusesWrite: (code: string) => boolean;
   /** Whether Inventory states the stock of any item. */
   stocks: () => boolean;
+  /** Whether the shop stores the stock the write of a product states, and says so. */
+  storesStock: (code: string) => boolean;
   /** Sees each variant the shop takes. */
   wrote: (variant: (typeof ApplyUpsertSourceProductCommandSchema.Type)['variants'][number]) => void;
 }
 
 type LedgerCopy = (typeof RecordSymmyCopiesPayloadSchema.Type)['copies'][number];
 interface LedgerRow {
-  /** The write the shop has not answered for. */
-  readonly attempt?: LedgerCopy['attempt'];
   readonly catalogProductId: string | null;
   readonly codes: readonly string[];
   readonly copyId: string;
@@ -892,8 +896,8 @@ interface LedgerRow {
 const ledgerOf = () => {
   let now = 0;
   let rows: readonly LedgerRow[] = [];
-  /** The writes kept before they were sent, by product. */
-  const sent = new Map<string, LedgerCopy>();
+  /** The one standing write of each product; a new `sentId` each time it is kept. */
+  const sent = new Map<string, SymmySentCopy>();
   let ids = 0;
   /** When a copy of every product is due, in the integration's own record; null: the company never had one. */
   let everyAt: number | null = Number.MAX_SAFE_INTEGER;
@@ -954,10 +958,62 @@ const ledgerOf = () => {
     }
     return listed ? ('UNCHANGED' as const) : ('CHANGED' as const);
   };
-  const sentOf = (row: LedgerRow) =>
-    [...sent].find(([catalogProductId, { codes }]) =>
-      row.catalogProductId === null ? overlaps(row, codes) : row.catalogProductId === catalogProductId,
-    )?.[1].attempt;
+  /** Keeps the write to send of a product: the standing one while it says the same. */
+  const send = ({ attempt, catalogProductId }: LedgerCopy) => {
+    assert.isOk(attempt);
+    assert.isDefined(catalogProductId);
+    const standing = sent.get(catalogProductId)?.attempt;
+    ids += 1;
+    const write = {
+      attempt: standing?.digest === attempt.digest ? standing : attempt,
+      catalogProductId,
+      sentId: SymmyShopCopyIdSchema.make(uuidOf(9, ids)),
+    };
+    sent.set(catalogProductId, write);
+    return write;
+  };
+  const stands = ({ sentIds }: LedgerCopy) =>
+    (sentIds ?? []).every((sentId) => [...sent.values()].some((write) => write.sentId === sentId));
+  /** A copied, differing or failed product: one record in place of those the run read. */
+  const leave = (copy: LedgerCopy) => {
+    const { codes, copyIds, differences, outcome, reason, variants = 0 } = copy;
+    const state = outcome === 'FAILED' ? 'failed' : 'differs';
+    const replaced = rows.filter(
+      (row) => copyIds.some((id) => id === row.copyId) || (row.state === state && names(row, copy)),
+    );
+    rows = rows.filter((row) => !replaced.includes(row));
+    if (outcome === 'COPIED') {
+      return;
+    }
+    const tries = Math.max(0, ...replaced.map((row) => row.tries)) + 1;
+    for (const difference of differences ?? [{ reason, variants }]) {
+      add({
+        catalogProductId: copy.catalogProductId ?? null,
+        codes,
+        reason: difference.reason,
+        retryAt: now + 5000 * 2 ** Math.min(tries, 10),
+        state,
+        tries,
+        variants: difference.variants,
+      });
+    }
+  };
+  const note = (copy: LedgerCopy) => {
+    const { catalogProductId = null, codes, copyIds, outcome, variants = 0 } = copy;
+    if (outcome === 'LISTED') {
+      finishList(copyIds);
+    } else if (outcome === 'UNFINISHED') {
+      putOff(copyIds);
+    } else if (outcome === 'KEPT') {
+      keep(copyIds);
+    } else if (outcome === 'DUE') {
+      if (!waits(copy)) {
+        add({ catalogProductId, codes, listed: true, variants });
+      }
+    } else if (outcome !== 'SENT') {
+      leave(copy);
+    }
+  };
   return {
     counts: () => ({ differing: count('differs'), due: count('due'), failed: count('failed') }),
     /** An import changed the product: its record is written with the change. */
@@ -996,7 +1052,6 @@ const ledgerOf = () => {
       const due = ready
         .filter(({ unfinished }) => !unfinished)
         .map((row) => ({
-          attempt: sentOf(row) ?? row.attempt ?? null,
           catalogProductId: row.catalogProductId,
           codes: row.codes,
           copyIds: [row.copyId],
@@ -1004,13 +1059,13 @@ const ledgerOf = () => {
         }));
       const every =
         everyAt === null || everyAt <= now
-          ? [{ attempt: null, catalogProductId: null, codes: [], copyIds: [everyId], kind: 'EVERY_PRODUCT' as const }]
+          ? [{ catalogProductId: null, codes: [], copyIds: [everyId], kind: 'EVERY_PRODUCT' as const }]
           : [];
       return {
         due: [
           ...(open.length === 0
             ? []
-            : [{ attempt: null, catalogProductId: null, codes: [], copyIds: open, kind: 'UNFINISHED' as const }]),
+            : [{ catalogProductId: null, codes: [], copyIds: open, kind: 'UNFINISHED' as const }]),
           ...due.filter(({ kind }) => kind === 'CHANGED' || kind === 'STOCK'),
           ...every,
           ...due.filter(({ kind }) => kind === 'UNCHANGED'),
@@ -1031,56 +1086,22 @@ const ledgerOf = () => {
       };
     },
     record: ({ copies }: typeof RecordSymmyCopiesPayloadSchema.Type) => {
+      const writes: SymmySentCopy[] = [];
       for (const copy of copies) {
-        const { attempt, codes, copyIds, differences, nextPriceChange, outcome, reason, variants = 0 } = copy;
-        const product = copy.catalogProductId ?? null;
-        if (product !== null && ['COPIED', 'DIFFERS', 'FAILED', 'KEPT', 'SENT'].includes(outcome)) {
-          sent.delete(product);
-        }
-        if (outcome === 'SENT' || (outcome === 'KEPT' && attempt !== undefined)) {
-          sent.set(String(product), copy);
-        }
-        if (nextPriceChange !== undefined) {
-          const { at: moment, catalogProductId } = nextPriceChange;
+        if (copy.nextPriceChange !== undefined) {
+          const { at: moment, catalogProductId } = copy.nextPriceChange;
           add({ catalogProductId, codes: [], retryAt: DateTime.toEpochMillis(moment) });
         }
-        if (outcome === 'LISTED') {
-          finishList(copyIds);
-        }
-        if (outcome === 'DUE' && !waits(copy)) {
-          add({ catalogProductId: product, codes, listed: true, variants });
-        }
-        if (outcome === 'UNFINISHED') {
-          putOff(copyIds);
-        }
-        if (outcome === 'KEPT') {
-          keep(copyIds);
-        }
-        if (['DUE', 'KEPT', 'LISTED', 'SENT', 'UNFINISHED'].includes(outcome)) {
-          continue;
-        }
-        const state = outcome === 'FAILED' ? 'failed' : 'differs';
-        const replaced = rows.filter(
-          (row) => copyIds.some((id) => id === row.copyId) || (row.state === state && names(row, copy)),
-        );
-        rows = rows.filter((row) => !replaced.includes(row));
-        if (outcome !== 'COPIED') {
-          const tries = Math.max(0, ...replaced.map((row) => row.tries)) + 1;
-          for (const difference of differences ?? [{ reason, variants }]) {
-            add({
-              attempt,
-              catalogProductId: product,
-              codes,
-              reason: difference.reason,
-              retryAt: now + 5000 * 2 ** Math.min(tries, 10),
-              state,
-              tries,
-              variants: difference.variants,
-            });
+        // Another run has sent the product since: nothing is settled, and what was due stays due.
+        if (stands(copy)) {
+          writes.push(...(copy.outcome === 'SENT' ? [send(copy)] : []));
+          note(copy);
+          if (copy.endsWrite === true && copy.catalogProductId !== undefined) {
+            sent.delete(copy.catalogProductId);
           }
         }
       }
-      return { recorded: copies.length };
+      return { recorded: copies.length, sent: writes };
     },
     /** Why products differ or failed. */
     reasons: () => rows.flatMap(({ reason }) => reason ?? []).toSorted(),
@@ -1167,6 +1188,7 @@ const ownersOf = (
     refusesRead: () => false,
     refusesWrite: () => false,
     stocks: () => true,
+    storesStock: () => true,
     wrote: () => {},
   };
   const ledger = ledgerOf();
@@ -1375,13 +1397,15 @@ const ownersOf = (
     };
     writes.push(variant.priceRemoved === undefined ? write : { ...write, removed: variant.priceRemoved });
     const applied = { entityIds: ['native'], revision: 1 };
+    const stated = command.variants.flatMap((each) => (each.stockOnHand === undefined ? [] : [each.catalogVariantId]));
+    const stock = hooks.storesStock(command.erpCode) && stated.length > 0 ? { stockTaken: stated } : {};
     const notApplied = hooks.leavesOut(command.erpCode);
     if (notApplied.length > 0) {
-      return { ...applied, sourceUpsert: { notApplied, outcome: 'UPDATED', productId: 'native' } };
+      return { ...applied, sourceUpsert: { ...stock, notApplied, outcome: 'UPDATED', productId: 'native' } };
     }
     return products.find(({ code }) => code === command.erpCode)?.endUnknown === true
-      ? { ...applied, sourceUpsert: { outcome: 'UNCHANGED', priceEndsUnknown: 1, productId: 'native' } }
-      : { ...applied, sourceUpsert: { outcome: 'UPDATED', productId: 'native' } };
+      ? { ...applied, sourceUpsert: { ...stock, outcome: 'UNCHANGED', priceEndsUnknown: 1, productId: 'native' } }
+      : { ...applied, sourceUpsert: { ...stock, outcome: 'UPDATED', productId: 'native' } };
   };
   const fakeFetch: typeof fetch = (input, init) => {
     const request = new Request(input, init);
@@ -2447,6 +2471,101 @@ it.effect(
       expect(owners.keys.length).toBeGreaterThan(1);
       expect(owners.parked.size).toBe(1);
       expect(owners.ledger.counts()).toEqual({ differing: 0, due: 0, failed: 1 });
+    });
+  },
+  LONG_TEST_MS,
+);
+
+it.effect(
+  'keeps one proposal of a product that is due by a code too long for a record id, across a restart',
+  () => {
+    const products = ownedProducts(2);
+    const [long, shared] = products;
+    assert.isOk(long);
+    assert.isOk(shared);
+    const code = 'x'.repeat(300);
+    const digest = createHash('sha256').update(`product:sku:${code}`).digest('hex');
+    long.recordId = `symmy-product:${digest}`;
+    const owners = ownersOf(products);
+    owners.hooks.parks = () => true;
+    owners.ledger.stock([code]);
+    // The other product is due by its code and by its id at once: both name one product, and it is proposed once.
+    owners.ledger.due(shared.code);
+    owners.ledger.priced(owners.productIdOf(1), true);
+    return Effect.gen(function* parkedRestart() {
+      for (const _ of ['first', 'after a restart']) {
+        yield* shellProcess(owners, () => recoverSymmyCopies(owners.admission).pipe(Effect.andThen(minutes(20))));
+      }
+      expect(owners.keys.length).toBeGreaterThan(4);
+      expect(owners.parked.size).toBe(2);
+      expect(new Set(owners.keys).size).toBe(2);
+    });
+  },
+  LONG_TEST_MS,
+);
+
+it.effect(
+  'settles nothing by an answer that comes after another Shell sent the product again',
+  () => {
+    const products = ownedProducts(1);
+    const [only] = products;
+    assert.isOk(only);
+    const owners = ownersOf(products);
+    const late = Latch.makeUnsafe();
+    let writes = 0;
+    owners.hooks.asked = (audience) => {
+      writes += audience === 'merchandise' ? 1 : 0;
+      return audience === 'merchandise' && writes === 1 ? late.await : Effect.void;
+    };
+    owners.ledger.due('P-0000');
+    const secondShell = shellProcess(owners, () =>
+      recoverSymmyCopies(owners.admission).pipe(Effect.andThen(seconds(8))),
+    );
+    return Effect.gen(function* twoShells() {
+      yield* shellProcess(owners, () =>
+        Effect.gen(function* firstShell() {
+          yield* recoverSymmyCopies(owners.admission);
+          yield* until(() => writes === 1);
+          only.price = '11';
+          owners.hooks.parks = () => true;
+          yield* secondShell;
+          expect(owners.parked.size).toBe(1);
+          owners.hooks.parks = () => false;
+          yield* late.open;
+          yield* until(() => owners.writes.length === 1);
+          yield* settle;
+        }),
+      );
+      // The late answer was of the old price. The product stays due, and the newer write stays the one to repeat.
+      expect(owners.writes[0]?.price).toBe(1000);
+      const { differing, due, failed } = owners.ledger.counts();
+      expect(differing).toBe(0);
+      expect(due + failed).toBe(1);
+      expect(new Set(owners.keys).size).toBe(2);
+    });
+  },
+  LONG_TEST_MS,
+);
+
+it.effect(
+  'keeps the stock of a product the shop does not hold due across a restart, until its first price brings it',
+  () => {
+    const owners = ownersOf(ownedProducts(1));
+    let holds = false;
+    owners.hooks.storesStock = () => holds;
+    owners.hooks.leavesOut = () =>
+      holds ? [] : [{ catalogVariantId: uuidOf(4, 0), figure: 'PRICE', reason: 'NOT_STORED' }];
+    owners.ledger.stock(['P-0000']);
+    return Effect.gen(function* stockBeforePrice() {
+      for (const _ of ['first', 'after a restart']) {
+        yield* shellProcess(owners, () => recoverSymmyCopies(owners.admission).pipe(Effect.andThen(minutes(5))));
+        expect(owners.ledger.waiting()).toContainEqual(['P-0000']);
+        expect(owners.ledger.stockFailed()).toBe(1);
+      }
+      expect(owners.ledger.reasons()).toEqual(['NOT_STORED']);
+      holds = true;
+      yield* shellProcess(owners, () => recoverSymmyCopies(owners.admission).pipe(Effect.andThen(minutes(61))));
+      expect(owners.ledger.waiting()).toEqual([]);
     });
   },
   LONG_TEST_MS,

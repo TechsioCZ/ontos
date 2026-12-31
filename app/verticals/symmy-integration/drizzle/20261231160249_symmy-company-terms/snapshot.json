@@ -3257,14 +3257,21 @@
           "asc": true,
           "nullsFirst": false,
           "opclass": null
+        },
+        {
+          "value": "catalog_product_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
         }
       ],
-      "isUnique": false,
-      "where": "\"attempt_id\" is not null",
+      "isUnique": true,
+      "where": "\"state\" = 'sent'",
       "with": "",
       "method": "btree",
       "concurrently": false,
-      "name": "symmy_shop_copies_attempt_ix",
+      "name": "symmy_shop_copies_sent_uq",
       "entityType": "indexes",
       "schema": "symmy_integration",
       "table": "shop_copies"
@@ -4210,7 +4217,7 @@
       "table": "shop_copies"
     },
     {
-      "value": "(\"attempt_id\" is null) = (\"attempt_digest\" is null)\n        and (\"attempt_id\" is null) = (\"attempt_observed_at\" is null)\n        and (\"attempt_id\" is null or \"state\" in ('failed', 'sent'))\n        and (\"state\" <> 'sent' or (\"attempt_id\" is not null and \"catalog_product_id\" is not null))",
+      "value": "(\"state\" = 'sent') = (\"attempt_id\" is not null)\n        and (\"state\" = 'sent') = (\"attempt_digest\" is not null)\n        and (\"state\" = 'sent') = (\"attempt_observed_at\" is not null)\n        and (\"state\" <> 'sent' or (\"catalog_product_id\" is not null and \"codes\" is null))",
       "name": "symmy_shop_copies_attempt_ck",
       "entityType": "checks",
       "schema": "symmy_integration",

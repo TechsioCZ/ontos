@@ -3,8 +3,6 @@
 SET LOCAL lock_timeout = '5s';--> statement-breakpoint
 SET LOCAL statement_timeout = '5s';--> statement-breakpoint
 CREATE TABLE "symmy_integration"."shop_copies" (
-	"attempt_digest" text,
-	"attempt_id" text,
 	"catalog_product_id" uuid,
 	"check_only" boolean DEFAULT false NOT NULL,
 	"codes" text[],
@@ -24,14 +22,12 @@ CREATE TABLE "symmy_integration"."shop_copies" (
 	CONSTRAINT "symmy_shop_copies_state_ck" CHECK ("state" in ('due', 'failed', 'differs')),
 	CONSTRAINT "symmy_shop_copies_source_ck" CHECK (("job_id" is null) = ("item_id" is null)),
 	CONSTRAINT "symmy_shop_copies_product_ck" CHECK ("catalog_product_id" is null or "job_id" is null),
-	CONSTRAINT "symmy_shop_copies_attempt_ck" CHECK (("attempt_id" is null) = ("attempt_digest" is null) and ("attempt_id" is null or "state" = 'failed')),
 	CONSTRAINT "symmy_shop_copies_counts_ck" CHECK ("prices" >= 0 and "tries" >= 0)
 );
 --> statement-breakpoint
 ALTER TABLE "symmy_integration"."shop_copies" ENABLE ROW LEVEL SECURITY;--> statement-breakpoint
 CREATE INDEX "symmy_shop_copies_due_ix" ON "symmy_integration"."shop_copies" ("tenant_id","legal_entity_id","principal_id","state","retry_at");--> statement-breakpoint
 CREATE INDEX "symmy_shop_copies_product_ix" ON "symmy_integration"."shop_copies" ("tenant_id","catalog_product_id") WHERE "catalog_product_id" is not null;--> statement-breakpoint
-CREATE INDEX "symmy_shop_copies_attempt_ix" ON "symmy_integration"."shop_copies" ("tenant_id","legal_entity_id","principal_id") WHERE "attempt_id" is not null;--> statement-breakpoint
 CREATE INDEX "symmy_shop_copies_job_ix" ON "symmy_integration"."shop_copies" ("tenant_id","job_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "symmy_shop_copies_effect_uq" ON "symmy_integration"."shop_copies" ("tenant_id","effect_id") WHERE "effect_id" is not null;--> statement-breakpoint
 ALTER TABLE "symmy_integration"."shop_copies" ADD CONSTRAINT "symmy_shop_copies_job_fk" FOREIGN KEY ("tenant_id","job_id") REFERENCES "symmy_integration"."import_jobs"("tenant_id","job_id") ON DELETE CASCADE;--> statement-breakpoint

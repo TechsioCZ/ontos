@@ -7,7 +7,12 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup, Schema } from '@modern-js/bff-e
 import { HttpApiMiddleware } from 'effect/http-api';
 import { RecordSymmyCopiesPayloadSchema, RecordSymmyCopiesResultSchema } from '../actions/record-symmy-copies.ts';
 
-export { RecordSymmyCopiesPayloadSchema, RecordSymmyCopiesResultSchema } from '../actions/record-symmy-copies.ts';
+export {
+  RecordSymmyCopiesPayloadSchema,
+  RecordSymmyCopiesResultSchema,
+  SymmyShopCopyIdSchema,
+} from '../actions/record-symmy-copies.ts';
+export type { SymmySentCopy } from '../actions/record-symmy-copies.ts';
 
 export const RecordSymmyCopiesActionInvalidProblemSchema = makeProblemDetailsSchema(
   'RecordSymmyCopiesActionInvalidProblem',

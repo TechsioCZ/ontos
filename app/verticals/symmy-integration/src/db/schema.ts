@@ -642,8 +642,9 @@ export const symmyShopCopies = symmyIntegrationSchema.table.withRLS(
     /** The stock step that asked Inventory: one row a step in each company whose shop shows the stock. */
     askedEffectId: uuid('asked_effect_id'),
     /**
-     * The request the shop has not answered for, kept from before it is sent: while the product says the same it is
-     * sent as the same request, with the times Pricing said its prices then.
+     * The one request of a product the shop has not answered for, kept from before it is sent: while the product says the
+     * same it is sent as the same request, with the times Pricing said its prices then. Each time it is kept the row gets
+     * a new id, by which its answer is known.
      */
     attemptDigest: text('attempt_digest'),
     attemptId: text('attempt_id'),
@@ -688,9 +689,9 @@ export const symmyShopCopies = symmyIntegrationSchema.table.withRLS(
     index('symmy_shop_copies_product_ix')
       .on(table.tenantId, table.catalogProductId)
       .where(sql`${table.catalogProductId} is not null`),
-    index('symmy_shop_copies_attempt_ix')
-      .on(table.tenantId, table.legalEntityId, table.principalId)
-      .where(sql`${table.attemptId} is not null`),
+    uniqueIndex('symmy_shop_copies_sent_uq')
+      .on(table.tenantId, table.legalEntityId, table.principalId, table.catalogProductId)
+      .where(sql`${table.state} = 'sent'`),
     index('symmy_shop_copies_job_ix').on(table.tenantId, table.jobId),
     uniqueIndex('symmy_shop_copies_effect_uq')
       .on(table.tenantId, table.effectId)
@@ -708,10 +709,10 @@ export const symmyShopCopies = symmyIntegrationSchema.table.withRLS(
     check('symmy_shop_copies_product_ck', sql`${table.catalogProductId} is null or ${table.jobId} is null`),
     check(
       'symmy_shop_copies_attempt_ck',
-      sql`(${table.attemptId} is null) = (${table.attemptDigest} is null)
-        and (${table.attemptId} is null) = (${table.attemptObservedAt} is null)
-        and (${table.attemptId} is null or ${table.state} in ('failed', 'sent'))
-        and (${table.state} <> 'sent' or (${table.attemptId} is not null and ${table.catalogProductId} is not null))`,
+      sql`(${table.state} = 'sent') = (${table.attemptId} is not null)
+        and (${table.state} = 'sent') = (${table.attemptDigest} is not null)
+        and (${table.state} = 'sent') = (${table.attemptObservedAt} is not null)
+        and (${table.state} <> 'sent' or (${table.catalogProductId} is not null and ${table.codes} is null))`,
     ),
     check(
       'symmy_shop_copies_stock_ck',

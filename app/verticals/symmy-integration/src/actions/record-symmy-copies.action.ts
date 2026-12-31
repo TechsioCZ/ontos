@@ -34,10 +34,10 @@ const handleRecordSymmyCopies = Effect.fn('SymmyCopies.record')(function* record
   if (Option.getOrUndefined(kind) !== 'integration') {
     return yield* rejected('symmy_copies_denied');
   }
-  yield* context.services
+  const sent = yield* context.services
     .recordCopies(copies)
     .pipe(Effect.mapError((cause) => rejected('symmy_copies_unavailable', cause)));
-  return { recorded: copies.length };
+  return { recorded: copies.length, sent };
 });
 
 export const recordSymmyCopiesAction = defineAction(

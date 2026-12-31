@@ -1,5 +1,5 @@
 import { SymmyCopyRecoveryResponseSchema } from '../../shared/apis/symmy-copy-recovery.ts';
-import type { RecordSymmyCopiesPayload } from '../../shared/actions/record-symmy-copies.ts';
+import type { RecordSymmyCopiesPayload, SymmySentCopy } from '../../shared/actions/record-symmy-copies.ts';
 import { ProductUuidSchema } from '@app/catalog/domain/product';
 import { TrustedPrincipalContextSchema, loadDatabaseConnectionPair } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
@@ -219,19 +219,40 @@ const addProductRoutes = Effect.fn('RequestPartsFixture.addProductRoutes')(funct
     ]);
 });
 
-/** The statement of the stock migration that records what was accepted before it ran. */
-const stockBackfill = Effect.gen(function* readStockBackfill() {
+/** The statement of a migration that brings over what was there before it, by its comment. */
+const backfillOf = Effect.fn('RequestPartsFixture.backfillOf')(function* backfillOf(name: string, comment: string) {
   const files = yield* FileSystem.FileSystem;
   const migration = yield* files.readFileString(
-    new URL('../../drizzle/20261231155520_symmy-stock-copies/migration.sql', import.meta.url).pathname,
+    new URL(`../../drizzle/${name}/migration.sql`, import.meta.url).pathname,
   );
-  const statement =
-    migration
-      .split('--> statement-breakpoint')
-      .find((each) => each.includes('What the replaced process may still hold')) ?? '';
+  const statement = migration.split('--> statement-breakpoint').find((each) => each.includes(comment)) ?? '';
   expect(statement).not.toBe('');
   return statement;
 });
+
+const onlySent = ([write]: readonly SymmySentCopy[]) => {
+  assert.isDefined(write);
+  return write;
+};
+/** The records of a run about to send the products, each saying something of its own. */
+const writesOf = (
+  products: readonly (typeof ProductUuidSchema.Type)[],
+  id: string,
+): RecordSymmyCopiesPayload['copies'] =>
+  products.map((catalogProductId, index) => ({
+    attempt: { digest: String(index).repeat(64), id: `${id}-${String(index)}`, observedAt: {} },
+    catalogProductId,
+    codes: [],
+    copyIds: [],
+    outcome: 'SENT',
+  }));
+/** The request each product is sent as. */
+const sentAs = (sent: readonly SymmySentCopy[]) =>
+  new Map(sent.map((write) => [write.catalogProductId, write.attempt.id] as const));
+const termsIn = <Terms>(entries: readonly { readonly salesTerms: Terms }[]) =>
+  entries.map(({ salesTerms }) => salesTerms);
+const asksForAll = ({ due }: typeof SymmyCopyRecoveryResponseSchema.Encoded) =>
+  due.filter(({ kind }) => kind === 'EVERY_PRODUCT');
 
 const outcomeSql = (status: string) =>
   sql`jsonb_build_object('effectId', effect_id, 'owner', 'integration.symmy', 'status', ${status}::text)`;
@@ -302,7 +323,7 @@ it.layer(NodeServices.layer)((suite) => {
         const rows = admin.select().from(symmyShopCopies).where(eq(symmyShopCopies.tenantId, tenantId));
 
         // A company without a record of a copy of every product never had one: its lack makes one due, whoever asks.
-        const every = { attempt: null, catalogProductId: null, codes: [], copyIds: [], kind: 'EVERY_PRODUCT' };
+        const every = { catalogProductId: null, codes: [], copyIds: [], kind: 'EVERY_PRODUCT' };
         expect((yield* read()).due).toEqual([every]);
         yield* record({ codes: [], copyIds: [], outcome: 'LISTED' });
         yield* record({ codes: [], copyIds: [], outcome: 'LISTED' });
@@ -359,8 +380,12 @@ it.layer(NodeServices.layer)((suite) => {
         const differingId = ProductUuidSchema.make(crypto.randomUUID());
         const named = { catalogProductId: differingId, codes: ['P-1'], copyIds: [] };
         const attempt = { digest: 'c'.repeat(64), id: 'request-1', observedAt: {} };
+        const send = record({ ...named, attempt, codes: [], outcome: 'SENT' }).pipe(
+          Effect.map(onlySent),
+          Effect.map(({ sentId }) => [sentId] as const),
+        );
         // Every reason counts for itself. A refusal recorded after a write was made is newer than its answer: it stays.
-        yield* record({ ...named, attempt, outcome: 'SENT' });
+        const earlier = yield* send;
         yield* record({
           ...named,
           differences: [
@@ -369,11 +394,11 @@ it.layer(NodeServices.layer)((suite) => {
           ],
           outcome: 'DIFFERS',
         });
-        yield* record({ ...named, outcome: 'COPIED' });
+        yield* record({ ...named, endsWrite: true, outcome: 'COPIED', sentIds: earlier });
         expect((yield* read()).prices).toMatchObject({ imprecise: 2, unpriced: 1 });
-        yield* record({ ...named, attempt, outcome: 'SENT' });
+        const afterwards = yield* send;
         yield* record(
-          { ...named, outcome: 'COPIED' },
+          { ...named, endsWrite: true, outcome: 'COPIED', sentIds: afterwards },
           ...again.due.map(({ codes, copyIds }) => ({ codes, copyIds, outcome: 'COPIED' as const })),
         );
         expect((yield* read()).prices).toMatchObject({ differing: 0, due: 0, failed: 0, oldestDueSeconds: 0 });
@@ -787,19 +812,29 @@ it.layer(NodeServices.layer)((suite) => {
         yield* record(second, { catalogProductId, codes: [digest], copyIds, outcome: 'COPIED' });
         expect(productsDue(yield* read(first))).toHaveLength(1);
 
-        // Once Catalog was read the product is one record by its id, whatever its codes are. The write that waits comes
-        // back with it, also with a new change of the product, while the record itself is not due yet.
+        // Once Catalog was read the product is one record by its id, whatever its codes are. Its write is kept before it is
+        // sent and settles nothing; a run that ends without a word leaves it, and the next one is told to send it again.
         const attempt = {
           digest: 'a'.repeat(64),
           id: 'request-1',
           observedAt: { [crypto.randomUUID()]: '2026-01-01T00:00:00.000Z' },
         };
-        // Kept before it is sent, it settles nothing, and a run that ends without a word leaves it to the next one.
-        yield* record(first, { attempt, catalogProductId, codes: [digest], copyIds: [], outcome: 'SENT' });
-        expect(productsDue(yield* read(first))).toMatchObject([{ attempt, catalogProductId: null, copyIds }]);
+        const send = (caller: OperationalScope, id: string, digestOf = attempt.digest) =>
+          record(caller, {
+            attempt: { digest: digestOf, id, observedAt: id === attempt.id ? attempt.observedAt : {} },
+            catalogProductId,
+            codes: [],
+            copyIds: [],
+            outcome: 'SENT',
+          }).pipe(Effect.map(onlySent));
+        expect(yield* send(first, 'request-1')).toMatchObject({ attempt, catalogProductId });
+        expect(productsDue(yield* read(first))).toMatchObject([{ catalogProductId: null, copyIds }]);
         expect((yield* read(first)).prices).toMatchObject({ differing: 0, failed: 0 });
-        yield* record(first, { attempt, catalogProductId, codes: [], copyIds, outcome: 'FAILED', variants: 1 });
+        yield* record(first, { catalogProductId, codes: [], copyIds, outcome: 'FAILED', variants: 1 });
         expect(productsDue(yield* read(first))).toEqual([]);
+        expect(yield* send(first, 'request-2')).toMatchObject({ attempt, catalogProductId });
+        // The other integration's write of the same product is its own.
+        expect((yield* send(second, 'request-3')).attempt.id).toBe('request-3');
         yield* record(first, { catalogProductId, codes: [], copyIds: [], outcome: 'DUE', variants: 1 });
         const currentAt = ['2026-01-01T00:00:00.000Z'] as const;
         const productRef = {
@@ -816,15 +851,63 @@ it.layer(NodeServices.layer)((suite) => {
           .where(and(eq(symmyShopCopies.tenantId, tenantId), eq(symmyShopCopies.state, 'due')));
         const [waiting, ...more] = productsDue(yield* read(first));
         expect(more).toEqual([]);
-        expect(waiting).toMatchObject({ attempt, catalogProductId, kind: 'CHANGED' });
+        expect(waiting).toMatchObject({ catalogProductId, kind: 'CHANGED' });
         const [foreign] = productsDue(yield* read(second));
-        expect(foreign).toMatchObject({ attempt: null, catalogProductId, kind: 'CHANGED' });
+        expect(foreign).toMatchObject({ catalogProductId, kind: 'CHANGED' });
         yield* record(second, { codes: [], copyIds: foreign?.copyIds ?? [], outcome: 'COPIED' });
         expect(productsDue(yield* read(second))).toEqual([]);
-        yield* record(first, { catalogProductId, codes: [], copyIds: waiting?.copyIds ?? [], outcome: 'COPIED' });
+        // Two runs send the product at once. The answer of the write that was replaced settles nothing: neither the newer
+        // write, nor what differs since, nor what is due.
+        const older = yield* send(first, 'request-4');
+        expect(older.attempt).toEqual(attempt);
+        const newer = yield* send(first, 'request-5', 'b'.repeat(64));
+        expect(newer.attempt.id).toBe('request-5');
+        const answer = { catalogProductId, codes: [], copyIds: waiting?.copyIds ?? [], endsWrite: true as const };
+        yield* record(first, { ...answer, outcome: 'COPIED', sentIds: [older.sentId] });
         yield* dueAgain;
-        // The shop took the product: what waited before is not repeated as the same request.
-        expect(productsDue(yield* read(first))).toMatchObject([{ attempt: null, catalogProductId }]);
+        expect(productsDue(yield* read(first))).toMatchObject([{ catalogProductId, copyIds: waiting?.copyIds }]);
+        const repeated = yield* send(first, 'request-6', 'b'.repeat(64));
+        expect(repeated.attempt.id).toBe('request-5');
+        // The same content sent again is a write of its own too: only the last one that was kept is answered.
+        yield* record(first, { ...answer, outcome: 'COPIED', sentIds: [newer.sentId] });
+        expect(productsDue(yield* read(first))).toHaveLength(1);
+        yield* record(first, { ...answer, outcome: 'COPIED', sentIds: [repeated.sentId] });
+        yield* dueAgain;
+        expect(productsDue(yield* read(first))).toEqual([]);
+        // The shop answered it, so the same content is a new request, also after another one in between.
+        expect((yield* send(first, 'request-7', 'b'.repeat(64))).attempt.id).toBe('request-7');
+        const [one, two] = yield* Effect.all([send(first, 'request-8'), send(first, 'request-9')], { concurrency: 2 });
+        expect(one.attempt.id).toBe(two.attempt.id);
+      }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+  );
+
+  suite.effect(
+    'keeps one write of a product however it is named: by a code too long for a record id, or by one of two products',
+    () =>
+      Effect.gen(function* verifyNames() {
+        const { admin, run, scope, tenantId } = yield* makeFixture([planItem('product-0')]);
+        const caller = { ...scope, legalEntityId: crypto.randomUUID() };
+        const record = (...copies: RecordSymmyCopiesPayload['copies']) =>
+          run((store) => store.recordCopies(copies), caller);
+        const long = 'x'.repeat(300);
+        const [longOne, left, right] = [1, 2, 3].map(() => ProductUuidSchema.make(crypto.randomUUID()));
+        assert.isDefined(longOne);
+        assert.isDefined(left);
+        assert.isDefined(right);
+        yield* admin.insert(symmyShopCopies).values(
+          [[long], ['SHARED']].map((codes) => ({
+            codes,
+            legalEntityId: caller.legalEntityId,
+            principalId: scope.principalId,
+            tenantId,
+          })),
+        );
+        const sendAll = (id: string) => record(...writesOf([longOne, left, right], id)).pipe(Effect.map(sentAs));
+        const parked = yield* sendAll('first');
+        expect(parked.size).toBe(3);
+        expect(new Set(parked.values()).size).toBe(3);
+        // Nobody answered, the process restarts: every product gets its own write back, no new one.
+        expect(yield* sendAll('second')).toEqual(parked);
       }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
   );
 
@@ -842,7 +925,14 @@ it.layer(NodeServices.layer)((suite) => {
         .update(symmyJobEffects)
         .set({ outcome: outcomeSql('accepted_change'), state: 'settled' })
         .where(eq(symmyJobEffects.tenantId, tenantId));
-      yield* run((store) => store.recordCopies([{ codes: [], copyIds: [], outcome: 'LISTED' }]), caller);
+      yield* run(
+        (store) =>
+          store.recordCopies([
+            { codes: [], copyIds: [], outcome: 'LISTED' },
+            { codes: ['P-0'], copyIds: [], outcome: 'DIFFERS', reason: 'NOT_IN_CATALOG', variants: 0 },
+          ]),
+        caller,
+      );
       yield* admin
         .update(symmyImportJobs)
         .set({
@@ -850,6 +940,9 @@ it.layer(NodeServices.layer)((suite) => {
           fixtureId: 'ERASED',
         })
         .where(inArray(symmyImportJobs.jobId, [one ?? '', two ?? '']));
+      expect(yield* admin.select().from(symmyShopCopies).where(isNotNull(symmyShopCopies.codes))).toEqual(
+        expect.not.arrayContaining([expect.objectContaining({ tenantId })]),
+      );
       const { due } = yield* run((store) => store.recover(), caller).pipe(
         Effect.flatMap(Schema.decodeUnknownEffect(SymmyCopyRecoveryResponseSchema)),
       );
@@ -899,24 +992,36 @@ it.layer(NodeServices.layer)((suite) => {
         const legalEntityId = crypto.randomUUID();
         const termsOf = (caller: OperationalScope) => run((store) => store.readVariantSalesTerms([variantId]), caller);
         const callers = [scope, other].map((caller) => ({ ...caller, legalEntityId }));
-        // As the release before writes them: one row a variant, whoever states it.
-        for (const [index, caller] of callers.entries()) {
-          const { jobId } = yield* admit(`terms-${String(index)}`, 0, 1, caller === callers[0] ? scope : other);
+        const stated = [{ orderMultiple: '2' }, { minimumQuantity: '5' }] as const;
+        // As the release before writes them: one row a variant, whoever states it, merged with what is there.
+        for (const [index, terms] of stated.entries()) {
+          const { jobId } = yield* admit(`terms-${String(index)}`, 0, 1, index === 0 ? scope : other);
           yield* admin.update(symmyImportJobs).set({ legalEntityId }).where(eq(symmyImportJobs.jobId, jobId));
-          const terms = { orderMultiple: String(index + 2) };
           yield* admin
             .insert(symmyVariantSalesTerms)
             .values({ jobId, tenantId, terms, variantId })
             .onConflictDoUpdate({
-              set: { jobId, terms },
+              set: { jobId, terms: sql`${symmyVariantSalesTerms.terms} || excluded.terms` },
               target: [symmyVariantSalesTerms.tenantId, symmyVariantSalesTerms.variantId],
             });
         }
-        const kept = yield* Effect.forEach(callers, termsOf, { concurrency: 1 });
-        expect(kept).toMatchObject([
-          [{ salesTerms: { orderMultiple: '2' }, variantId }],
-          [{ salesTerms: { orderMultiple: '3' }, variantId }],
-        ]);
+        const keptBy = Effect.forEach(callers, (caller) => termsOf(caller).pipe(Effect.map(termsIn)), {
+          concurrency: 1,
+        });
+        expect(yield* keptBy).toEqual(stated.map((terms) => [terms]));
+
+        // What the migration finds: of terms two integrations may have stated nobody can tell whose each is.
+        const backfill = yield* backfillOf('20261231160249_symmy-company-terms', 'What is kept already names only');
+        const forget = admin.delete(symmyVariantCompanyTerms).where(eq(symmyVariantCompanyTerms.tenantId, tenantId));
+        yield* forget;
+        yield* admin.execute(sql.raw(backfill));
+        expect(yield* keptBy).toEqual([[], []]);
+        yield* admin
+          .update(symmyImportJobs)
+          .set({ principalId: scope.principalId })
+          .where(eq(symmyImportJobs.tenantId, tenantId));
+        yield* admin.execute(sql.raw(backfill));
+        expect(yield* keptBy).toEqual([[{ minimumQuantity: '5', orderMultiple: '2' }], []]);
         expect(yield* termsOf({ ...scope, legalEntityId: crypto.randomUUID() })).toEqual([]);
       }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
   );
@@ -1009,7 +1114,10 @@ it.layer(NodeServices.layer)((suite) => {
           .where(eq(symmyShopCopies.tenantId, tenantId));
 
         // What the migration finds: an old import, only because it was sent again lately.
-        const backfill = yield* stockBackfill;
+        const backfill = yield* backfillOf(
+          '20261231155520_symmy-stock-copies',
+          'What the replaced process may still hold',
+        );
         const invocationId = crypto.randomUUID();
         yield* admin.execute(sql.raw(backfill));
         expect(yield* allRows).toEqual([]);
@@ -1080,6 +1188,39 @@ it.layer(NodeServices.layer)((suite) => {
         expect(yield* rows).toEqual([]);
         // One company's shop took it; the other's still waits for it.
         expect(yield* companies).toEqual([secondCompany]);
+
+        // The import is erased: its codes go from every record, also from what failed or differs, and a copy of every
+        // product takes the place of what only they named. An import that another record is of keeps its own.
+        const catalogProductId = ProductUuidSchema.make(crypto.randomUUID());
+        yield* attempt;
+        yield* record(
+          { codes: ['SKU-1'], copyIds: [], outcome: 'DIFFERS', reason: 'NOT_IN_CATALOG', variants: 0 },
+          { catalogProductId, codes: ['SKU-1', 'SKU-2'], copyIds: [], outcome: 'FAILED', variants: 1 },
+          { codes: [], copyIds: [], outcome: 'LISTED' },
+        );
+        const readBefore = (yield* readAs(caller)).find(({ kind }) => kind === 'STOCK');
+        assert.isOk(readBefore);
+        yield* admin
+          .update(symmySyncAdmissions)
+          .set({ executionPlan: sql`'{"items":[]}'::jsonb`, retentionReceipt: sql`'{"purgedAt":"2026-12-31"}'::jsonb` })
+          .where(eq(symmySyncAdmissions.admissionId, admissionId));
+        const named = yield* allRows;
+        expect(named.flatMap(({ codes }) => codes ?? [])).toEqual(['SKU-2']);
+        expect(named.find((row) => row.catalogProductId === catalogProductId)).toMatchObject({ state: 'failed' });
+        for (const company of [legalEntityId, secondCompany]) {
+          const left = yield* run((store) => store.recover(), { ...caller, legalEntityId: company });
+          expect(asksForAll(left)).toMatchObject([{ copyIds: [expect.any(String)] }]);
+        }
+        // A copy that read the stock before brings no erased code back, and neither does the import sent again.
+        yield* record({
+          codes: readBefore.codes,
+          copyIds: readBefore.copyIds,
+          outcome: 'DIFFERS',
+          reason: 'NOT_IN_CATALOG',
+          variants: 0,
+        });
+        yield* attempt;
+        expect((yield* allRows).flatMap(({ codes }) => codes ?? [])).toEqual(['SKU-2']);
       }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
   );
 

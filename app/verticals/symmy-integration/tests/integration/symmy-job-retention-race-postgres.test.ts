@@ -10,7 +10,7 @@ import type { OperationalScope } from '@app/core-runtime';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { Deferred, Duration, Effect, Fiber, Layer, Option, Redacted, Schedule, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
@@ -254,6 +254,39 @@ const claimDuringPurgeScenario = Effect.fn('RetentionRace.claimDuringPurge')(fun
     .from(symmyShopCopies)
     .where(eq(symmyShopCopies.tenantId, state.scope.tenantId));
   expect(records).toEqual([{ jobId: state.jobId }]);
+});
+
+const createdTextScenario = Effect.gen(function* createdText() {
+  const state = yield* fixture;
+  const native = {
+    _tag: 'ProductCreated',
+    actionInvocationId: crypto.randomUUID(),
+    initialVariantRef: { resourceId: crypto.randomUUID() },
+    productRef: { resourceId: crypto.randomUUID() },
+  };
+  const receipt = JSON.stringify({ ...native, creation: { description: 'Erased words', name: 'Erased name' } });
+  // Written past the routines that pin a receipt: only what the purge leaves of it is under test.
+  yield* state.adminDb.transaction((tx) =>
+    Effect.gen(function* settleCreated() {
+      yield* tx.execute(sql`set local session_replication_role = replica`);
+      yield* tx.execute(sql`update symmy_integration.job_effects set state = 'settled',
+        owner_receipt = ${receipt}::jsonb, outcome = jsonb_build_object('effectId', effect_id,
+          'owner', 'commerce.catalog', 'status', 'accepted_change')
+        where effect_id = ${state.effectId}`);
+    }),
+  );
+  const purge = state.secondDb.transaction((tx) =>
+    installOperationalScope(tx, state.governanceScope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT).pipe(
+      Effect.flatMap((executor) => symmyJobRetentionStore(executor).purge(state.purgeInput)),
+    ),
+  );
+  expect(yield* purge).toBe('PURGED');
+  const [left] = yield* state.adminDb
+    .select({ receipt: symmyJobEffects.ownerReceipt })
+    .from(symmyJobEffects)
+    .where(eq(symmyJobEffects.effectId, state.effectId));
+  expect(JSON.stringify(left?.receipt)).not.toContain('Erased');
+  expect(left).toEqual({ receipt: native });
 });
 
 const zeroEffectJobScenario = Effect.gen(function* zeroEffectJob() {
@@ -593,6 +626,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.la
       ),
     );
   }
+
+  suite.effect('erases the text a created product was given from its receipt, and keeps the ids of its owner', () =>
+    createdTextScenario.pipe(
+      Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+      withStandInDatabaseClock,
+    ),
+  );
 
   suite.effect(
     'erases an admitted job that pins no owner effect, and blocks one whose plan pins effects it never wrote',

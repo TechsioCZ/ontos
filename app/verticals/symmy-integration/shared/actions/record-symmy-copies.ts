@@ -18,13 +18,24 @@ export const SymmyCopyAttemptSchema = Schema.Struct({
 export type SymmyCopyAttempt = typeof SymmyCopyAttemptSchema.Type;
 
 /**
+ * The one standing write of a product, kept before it is sent. `sentId` is new each time it is kept, so an answer is told
+ * from one of a run whose write another run has replaced or repeated since.
+ */
+export const SymmySentCopySchema = Schema.Struct({
+  attempt: SymmyCopyAttemptSchema,
+  catalogProductId: ProductUuidSchema,
+  sentId: SymmyShopCopyIdSchema,
+});
+export type SymmySentCopy = typeof SymmySentCopySchema.Type;
+
+/**
  * What one copy into the shop left of one product. `copyIds` are the due records the copy read before it asked the
  * owners, so a change accepted meanwhile keeps its own record and is copied after it.
  */
 export const RecordSymmyCopiesPayloadSchema = Schema.Struct({
   copies: Schema.Array(
     Schema.Struct({
-      /** Of a SENT, KEPT or FAILED product: the write to repeat as the same request while the product says the same. */
+      /** Of a SENT product: the write about to be sent. The answer names the one to send in its place. */
       attempt: Schema.optionalKey(SymmyCopyAttemptSchema),
       /** The product, once Catalog was read: then this names its record, whatever its source codes are. */
       catalogProductId: Schema.optionalKey(ProductUuidSchema),
@@ -36,6 +47,8 @@ export const RecordSymmyCopiesPayloadSchema = Schema.Struct({
       /** Every source code that names the product; none for a due product the company's source does not hold. */
       codes: Schema.Array(CopyCodeSchema).check(Schema.isMaxLength(2000)),
       copyIds: Schema.Array(SymmyShopCopyIdSchema).check(Schema.isMaxLength(5000)),
+      /** With `sentIds`: the shop answered the product's write in full, so it is not repeated. */
+      endsWrite: Schema.optionalKey(Schema.Literal(true)),
       /**
        * A price of the product that Pricing has scheduled to start or end: the product is due again at that instant,
        * however long ago it was scheduled.
@@ -48,13 +61,19 @@ export const RecordSymmyCopiesPayloadSchema = Schema.Struct({
        * FAILED: it stays due and is copied again after a pause. DUE: a product a copy of every product is to check.
        * KEPT: stock the shop was not shown to take. Its records stay as they are and are due again after a pause that
        * grows as that of a FAILED product. With a product it says all a failed copy left of one only its stock asked for.
-       * SENT: a write of the product is about to be sent; it settles nothing, and a restart finds what was sent.
+       * SENT: a write of the product is about to be sent; it settles nothing. While the shop has not answered the standing
+       * write and the product says the same, that one is to be sent again; else this one takes its place.
        * LISTED: every product of the company is recorded, so the next copy of every product is due a day later.
        * UNFINISHED: the import still works on the products of these records; they are looked at again after a pause, or
        * as soon as their last step settles.
        */
       outcome: Schema.Literals(['COPIED', 'DIFFERS', 'DUE', 'FAILED', 'KEPT', 'LISTED', 'SENT', 'UNFINISHED']),
       reason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
+      /**
+       * The writes whose answers the record tells of. When one of them no longer stands, another run has sent the product
+       * since: nothing of the record is taken but the next price change, and what was due stays due.
+       */
+      sentIds: SymmyShopCopyIdSchema.pipe(Schema.NonEmptyArray, Schema.optionalKey),
       /** How many variants of the product a DUE record stands for. */
       variants: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
     }),
@@ -62,7 +81,11 @@ export const RecordSymmyCopiesPayloadSchema = Schema.Struct({
 });
 export type RecordSymmyCopiesPayload = typeof RecordSymmyCopiesPayloadSchema.Type;
 
-export const RecordSymmyCopiesResultSchema = Schema.Struct({ recorded: Schema.Int });
+export const RecordSymmyCopiesResultSchema = Schema.Struct({
+  recorded: Schema.Int,
+  /** The write to send of each SENT product. */
+  sent: Schema.Array(SymmySentCopySchema),
+});
 
 export class RecordSymmyCopiesRejected extends Schema.TaggedError<RecordSymmyCopiesRejected>()(
   'RecordSymmyCopiesRejected',

@@ -273,6 +273,7 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'erase_symmy_effect_payload',
     'erase_symmy_plan_payload',
     'find_symmy_media_asset',
+    'forget_shop_copies',
     'guard_route_enrollment_record',
     'guard_symmy_membership_route',
     'is_unit_extension',
@@ -312,6 +313,7 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'release_symmy_owner_call',
     'replace_symmy_media_asset',
     'requeue_erased_job_copies',
+    'requeue_erased_stock_copies',
     'require_membership_order_binding',
     'require_membership_order_reservation',
     'require_symmy_effect_pins',
@@ -335,6 +337,7 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'carry_variant_sales_terms',
     'erase_symmy_effect_payload',
     'erase_symmy_plan_payload',
+    'forget_shop_copies',
     'guard_route_enrollment_record',
     'guard_symmy_membership_route',
     'is_unit_extension',
@@ -350,6 +353,7 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'queue_shop_copy',
     'queue_stock_copy',
     'requeue_erased_job_copies',
+    'requeue_erased_stock_copies',
     'stamp_effect_settlement',
     'symmy_membership_ledger_namespace',
     'symmy_membership_lineage',
@@ -360,6 +364,7 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'compact_symmy_job_plan',
     'erase_symmy_effect_payload',
     'erase_symmy_plan_payload',
+    'forget_shop_copies',
     'guard_route_enrollment_record',
     'is_unit_extension',
     'pin_symmy_fixture_plan',
@@ -368,6 +373,7 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'queue_shop_copy',
     'queue_stock_copy',
     'requeue_erased_job_copies',
+    'requeue_erased_stock_copies',
     'stamp_effect_settlement',
     'symmy_job_effect_pin',
     'symmy_membership_ledger_namespace',
@@ -429,7 +435,12 @@ const verifySettlementTrigger = Effect.fn('SymmySchema.verifySettlementTrigger')
       where t.tgrelid = 'symmy_integration.sync_admission_attempts'::regclass and t.tgtype = 5
       and t.tgname = 'symmy_attempt_stock_copy' and t.tgenabled = 'O'
       and t.tgfoid = 'symmy_integration.queue_stock_copy()'::regprocedure) as installed`;
-  if (stock?.installed !== true) {
+  const [erasedStock] = yield* client<{ readonly installed: boolean }>`
+    select exists(select from pg_catalog.pg_trigger t
+      where t.tgrelid = 'symmy_integration.sync_admissions'::regclass and t.tgtype = 17
+      and t.tgname = 'symmy_erased_stock_copies' and t.tgenabled = 'O'
+      and t.tgfoid = 'symmy_integration.requeue_erased_stock_copies()'::regprocedure) as installed`;
+  if (stock?.installed !== true || erasedStock?.installed !== true) {
     yield* new SymmySchemaVerificationError({ reason: 'Symmy stock copy trigger is missing' });
   }
   const [terms] = yield* client<{ readonly installed: boolean }>`

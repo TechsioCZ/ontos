@@ -3,7 +3,7 @@
   "dialect": "postgres",
   "id": "015f8a44-b762-4f5d-ae5a-b3efb3c00ff9",
   "prevIds": [
-    "e000609c-023a-46df-b52f-b1e6b3bbdc71"
+    "356c76e4-1bf7-4256-9f8f-9406e0d99982"
   ],
   "ddl": [
     {
@@ -2115,32 +2115,6 @@
       "table": "route_retention_policies"
     },
     {
-      "type": "text",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "attempt_digest",
-      "entityType": "columns",
-      "schema": "symmy_integration",
-      "table": "shop_copies"
-    },
-    {
-      "type": "text",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "name": "attempt_id",
-      "entityType": "columns",
-      "schema": "symmy_integration",
-      "table": "shop_copies"
-    },
-    {
       "type": "uuid",
       "typeSchema": null,
       "notNull": false,
@@ -3096,41 +3070,6 @@
           "opclass": null
         },
         {
-          "value": "legal_entity_id",
-          "isExpression": false,
-          "asc": true,
-          "nullsFirst": false,
-          "opclass": null
-        },
-        {
-          "value": "principal_id",
-          "isExpression": false,
-          "asc": true,
-          "nullsFirst": false,
-          "opclass": null
-        }
-      ],
-      "isUnique": false,
-      "where": "\"attempt_id\" is not null",
-      "with": "",
-      "method": "btree",
-      "concurrently": false,
-      "name": "symmy_shop_copies_attempt_ix",
-      "entityType": "indexes",
-      "schema": "symmy_integration",
-      "table": "shop_copies"
-    },
-    {
-      "nameExplicit": true,
-      "columns": [
-        {
-          "value": "tenant_id",
-          "isExpression": false,
-          "asc": true,
-          "nullsFirst": false,
-          "opclass": null
-        },
-        {
           "value": "job_id",
           "isExpression": false,
           "asc": true,
@@ -4008,13 +3947,6 @@
     {
       "value": "\"catalog_product_id\" is null or \"job_id\" is null",
       "name": "symmy_shop_copies_product_ck",
-      "entityType": "checks",
-      "schema": "symmy_integration",
-      "table": "shop_copies"
-    },
-    {
-      "value": "(\"attempt_id\" is null) = (\"attempt_digest\" is null) and (\"attempt_id\" is null or \"state\" = 'failed')",
-      "name": "symmy_shop_copies_attempt_ck",
       "entityType": "checks",
       "schema": "symmy_integration",
       "table": "shop_copies"

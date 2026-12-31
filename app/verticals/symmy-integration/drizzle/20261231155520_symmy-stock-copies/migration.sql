@@ -5,18 +5,20 @@ SET LOCAL statement_timeout = '5s';--> statement-breakpoint
 ALTER TABLE "symmy_integration"."shop_copies" ADD COLUMN "admission_id" uuid;--> statement-breakpoint
 ALTER TABLE "symmy_integration"."shop_copies" ADD COLUMN "asked_at" timestamp with time zone;--> statement-breakpoint
 ALTER TABLE "symmy_integration"."shop_copies" ADD COLUMN "asked_effect_id" uuid;--> statement-breakpoint
+ALTER TABLE "symmy_integration"."shop_copies" ADD COLUMN "attempt_digest" text;--> statement-breakpoint
+ALTER TABLE "symmy_integration"."shop_copies" ADD COLUMN "attempt_id" text;--> statement-breakpoint
 ALTER TABLE "symmy_integration"."shop_copies" ADD COLUMN "attempt_observed_at" jsonb;--> statement-breakpoint
--- A request kept without the times of its prices cannot be sent again as the same one.
-UPDATE symmy_integration.shop_copies SET attempt_digest = NULL, attempt_id = NULL WHERE attempt_id IS NOT NULL;--> statement-breakpoint
 CREATE UNIQUE INDEX "symmy_shop_copies_stock_uq" ON "symmy_integration"."shop_copies" ("tenant_id","asked_effect_id","legal_entity_id") WHERE "asked_effect_id" is not null;--> statement-breakpoint
 ALTER TABLE "symmy_integration"."shop_copies" ADD CONSTRAINT "symmy_shop_copies_stock_ck" CHECK (("admission_id" is null) = ("asked_at" is null)
         and ("asked_effect_id" is null) = ("asked_at" is null)
         and ("asked_at" is null or ("codes" is not null and "job_id" is null)));--> statement-breakpoint
 ALTER TABLE "symmy_integration"."shop_copies" DROP CONSTRAINT "symmy_shop_copies_state_ck", ADD CONSTRAINT "symmy_shop_copies_state_ck" CHECK ("state" in ('due', 'failed', 'differs', 'sent'));--> statement-breakpoint
-ALTER TABLE "symmy_integration"."shop_copies" DROP CONSTRAINT "symmy_shop_copies_attempt_ck", ADD CONSTRAINT "symmy_shop_copies_attempt_ck" CHECK (("attempt_id" is null) = ("attempt_digest" is null)
-        and ("attempt_id" is null) = ("attempt_observed_at" is null)
-        and ("attempt_id" is null or "state" in ('failed', 'sent'))
-        and ("state" <> 'sent' or ("attempt_id" is not null and "catalog_product_id" is not null)));--> statement-breakpoint
+ALTER TABLE "symmy_integration"."shop_copies" ADD CONSTRAINT "symmy_shop_copies_attempt_ck" CHECK (("state" = 'sent') = ("attempt_id" is not null)
+        and ("state" = 'sent') = ("attempt_digest" is not null)
+        and ("state" = 'sent') = ("attempt_observed_at" is not null)
+        and ("state" <> 'sent' or ("catalog_product_id" is not null and "codes" is null)));--> statement-breakpoint
+-- A product has one standing write: two runs that send it meet in this row.
+CREATE UNIQUE INDEX "symmy_shop_copies_sent_uq" ON "symmy_integration"."shop_copies" ("tenant_id","legal_entity_id","principal_id","catalog_product_id") WHERE "state" = 'sent';--> statement-breakpoint
 CREATE FUNCTION symmy_integration.queue_stock_copy() RETURNS trigger
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, symmy_integration, pg_temp AS $$
 BEGIN
