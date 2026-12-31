@@ -2788,15 +2788,15 @@ describe('Symmy bulk owner calls', () => {
         const key = input.idempotencyKey;
         const effectIds = input.effects.map(({ ref }) => ref.effectId);
         const requestHash = Buffer.from(effectIds.join(',')).toString('hex').slice(-64);
-        if (input.original === undefined) {
-          yield* input.recordOwnerRequest({
-            authContextRef: 'fixture-owner-authorization',
-            executorPrincipalId: systemId,
-            requestHash,
-          });
-        } else {
-          expect(input.original.requestHash).toBe(requestHash);
+        // As the owner adapter does: a pin that is not the request it makes now is never sent.
+        if (input.original !== undefined && input.original.requestHash !== requestHash) {
+          return yield* symmyJobWorkerUnavailable();
         }
+        yield* input.recordOwnerRequest({
+          authContextRef: 'fixture-owner-authorization',
+          executorPrincipalId: systemId,
+          requestHash,
+        });
         const delivery = deliveries[calls.length] ?? 'answered';
         calls.push({ effectIds, key });
         if (delivery === 'request_lost') {
@@ -3191,6 +3191,58 @@ describe('Symmy bulk owner calls', () => {
         }
       }
     }),
+  );
+
+  it.effect('never ends an effect on the last attempt whose pin is not the request its call was sent as', () =>
+    Effect.gen(function* wrongPins() {
+      // One pin that differs from the others of the call, and a whole call of pins that agree and are all wrong.
+      for (const wrong of [[0], [0, 1, 2]]) {
+        for (const delivery of ['reply_lost', 'request_lost'] as const) {
+          const fixture = harness();
+          fixture.replaceJob(customersJob(group(3)));
+          const owner = bulkOwner(fixture);
+          owner.lostAs(undecidable);
+          owner.deliver(delivery);
+          yield* Effect.exit((yield* owner.worker).execute({ jobId }, context));
+          const left = fixture.job();
+          const tamper = Effect.fnUntraced(function* tamper(saved: (typeof left.effects)[number], index: number) {
+            const encoded = yield* Schema.encodeEffect(SymmyExecutionEffectStateSchema)(saved);
+            return yield* Schema.decodeUnknownEffect(SymmyExecutionEffectStateSchema)({
+              ...encoded,
+              ownerRequestHash: wrong.includes(index) ? 'b'.repeat(64) : encoded.ownerRequestHash,
+            });
+          });
+          const effects = yield* Effect.all(left.effects.map(tamper), { concurrency: 1 });
+          fixture.replaceJob({ ...left, effects });
+          // Core finds an original only by its exact request, and it has none of these.
+          fixture.readOriginal(() => Effect.succeed(Option.none()));
+          const exit = yield* Effect.exit((yield* owner.recoveryWorker).execute({ jobId }, lastContext));
+          expect(Exit.isSuccess(exit)).toBe(false);
+          expect(owner.calls).toHaveLength(1);
+          expect(fixture.executed).toEqual([]);
+          for (const { outcome, ownerCall, state } of fixture.job().effects) {
+            expect([state, Option.isNone(outcome)]).toEqual(['indeterminate', true]);
+            expect(Option.isSome(ownerCall ?? Option.none())).toBe(true);
+          }
+        }
+      }
+    }),
+  );
+
+  it.effect(
+    'ends a pinned call as unavailable on the last attempt once its exact request is known never to have arrived',
+    () =>
+      Effect.gen(function* neverArrived() {
+        const fixture = harness();
+        fixture.replaceJob(customersJob(group(2)));
+        const owner = bulkOwner(fixture);
+        owner.lostAs(undecidable);
+        owner.deliver('request_lost', 'request_lost');
+        yield* Effect.exit((yield* owner.worker).execute({ jobId }, context));
+        yield* (yield* owner.recoveryWorker).execute({ jobId }, lastContext);
+        expect(owner.calls).toHaveLength(2);
+        expect([0, 1].map((index) => statusOf(fixture, index))).toEqual(['unavailable', 'unavailable']);
+      }),
   );
 
   it.effect('finishes a job an earlier release left half sent: the call it made alone is recovered alone', () =>

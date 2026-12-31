@@ -458,6 +458,8 @@ const originalCallOf = (
   { authContextRef, executorPrincipalId, requestHash }: SymmyBulkOwnerRequestIdentity,
 ) => ({ actionKey, authContextRef, idempotencyKey, originalPrincipalId: executorPrincipalId, requestHash });
 
+type CallProof = ReturnType<typeof originalCallOf>;
+
 /** Only a declared dependency of a pinned effect may lend its original invocation, and only as stored now. */
 const dependencyOwnerRequest = Effect.fn('SymmyJobWorker.dependencyOwnerRequest')(function* dependencyRequest(
   store: SymmyJobExecutionStore,
@@ -996,12 +998,13 @@ const endMember = ({ attempt, saved }: CallMember, answered: Effect.Effect<Answe
     Effect.map((result): EndedMember => ({ effectId: saved.effect.ref.effectId, result })),
   );
 /**
- * Whether Core holds the bulk call an effect is pinned to and has not rejected it. The owner then wrote the effect, or
- * still may, whatever this delivery failed to learn of it.
+ * Whether the owner may have written an effect through the bulk call it is pinned to. Core's lookup finds only the exact
+ * request, so it says that a call never arrived only when asked about the request this delivery itself made and pinned,
+ * `proven`. A stored pin nobody could repeat may name a request Core never saw while the owner committed the real one.
  */
-const isCallHeld = Effect.fn('SymmyJobWorker.isCallHeld')(function* isPinnedCallHeld(
+const mayBeWritten = Effect.fn('SymmyJobWorker.mayBeWritten')(function* mayBeWrittenByCall(
   { context, effect, job }: EffectAttempt,
-  actionKey: string,
+  proven: Option.Option<CallProof>,
 ) {
   const persistence = yield* SymmyJobExecutionPersistence;
   return yield* inScope(
@@ -1009,36 +1012,37 @@ const isCallHeld = Effect.fn('SymmyJobWorker.isCallHeld')(function* isPinnedCall
     Effect.fnUntraced(function* readHeldCall(scope) {
       const store = persistence.storeFor(scope.routineInvoker, scope.tenantId);
       const stored = Option.getOrUndefined(yield* store.readEffect(job.jobId, effect.ref.effectId));
-      const call = Option.getOrUndefined(stored?.ownerCall ?? Option.none());
-      if (stored === undefined || call === undefined) {
+      if (Option.isNone(stored?.ownerCall ?? Option.none())) {
         return false;
       }
-      const { authContextRef, executorPrincipalId, requestHash } = ownerRequestOf(stored);
-      if (authContextRef === undefined || executorPrincipalId === undefined || requestHash === undefined) {
-        return false;
+      if (Option.isNone(proven)) {
+        return true;
       }
-      const identity = { authContextRef, executorPrincipalId, requestHash };
-      const original = yield* scope.readOriginalActionInvocation(originalCallOf({ actionKey }, call, identity));
+      const original = yield* scope.readOriginalActionInvocation(proven.value);
       return Option.exists(original, ({ status }) => status !== 'rejected');
     }),
   );
 });
 /**
  * What failed the call as a whole failed each of its effects, and leaves each as a failed single call would. On the
- * delivery's last attempt that settles an effect as unavailable, after which nobody looks at it again. One whose call
- * Core holds is left open under its pin instead: the delivery ends dead, and the operator who releases it settles the
+ * delivery's last attempt that settles an effect as unavailable, after which nobody looks at it again. One the owner may
+ * have written is left open under its pin instead: the delivery ends dead, and the operator who releases it settles the
  * effect from the owner's own reply.
  */
-const failMembers = (members: readonly CallMember[], failure: SymmyJobWorkerError, actionKey: string) =>
+const failMembers = (
+  members: readonly CallMember[],
+  failure: SymmyJobWorkerError,
+  proven: Option.Option<CallProof> = Option.none(),
+) =>
   Effect.forEach(
     members,
     Effect.fnUntraced(function* failMember(member) {
       const { attempt, saved } = member;
       // Core that cannot be asked proves nothing, so the effect is left open too.
-      const held = finalAttempt(attempt.context)
-        ? yield* Effect.result(isCallHeld(attempt, actionKey))
+      const written = finalAttempt(attempt.context)
+        ? yield* Effect.result(mayBeWritten(attempt, proven))
         : Result.succeed(false);
-      if (Result.isSuccess(held) && !held.success) {
+      if (Result.isSuccess(written) && !written.success) {
         return yield* endMember(member, Effect.fail(failure));
       }
       yield* attempt.ledger.abandon;
@@ -1306,7 +1310,6 @@ const storedMember = ({ answer, attempt: { context }, saved }: AnsweredMember): 
   result: answer.status === 'unavailable' && !finalAttempt(context) ? Result.fail(rolledBack()) : Result.void,
 });
 
-type CallProof = ReturnType<typeof originalCallOf>;
 /**
  * Stores the answers of a call in one transaction, which first reads that Core committed exactly the pinned request. An
  * answer the ledger does not take fails that transaction; the others are then stored without it, each alone.
@@ -1337,7 +1340,7 @@ const storeAnswers = (
       Effect.matchEffect({
         onFailure: (failure) =>
           members.length === 1
-            ? failMembers(members, failure, proof.actionKey)
+            ? failMembers(members, failure)
             : Effect.forEach(members, (member) => storeAnswers([member], proof), { concurrency: 1 }).pipe(
                 Effect.map((alone) => alone.flat()),
               ),
@@ -1362,15 +1365,18 @@ const sendCall = Effect.fn('SymmyJobWorker.sendCall')(function* sendOpenedCall(
   job: SymmyExecutionJob,
   bulk: SymmyBulkCallRecovery,
   opened: OpenedCall,
+  /** The request once this delivery made it, matched any earlier pin and stored it, right before it is sent. */
+  proven: Ref.Ref<Option.Option<CallProof>>,
 ): Effect.fn.Return<readonly EndedMember[], SymmyJobWorkerError, WorkerRequirements> {
   const { call, effects, members, original } = opened;
-  const pinned = yield* Ref.make(Option.fromUndefinedOr(original));
   const request = {
     context,
     effects,
     idempotencyKey: call.idempotencyKey,
     recordOwnerRequest: (identity: SymmyBulkOwnerRequestIdentity) =>
-      pinCall(opened, identity).pipe(Effect.andThen(Ref.set(pinned, Option.some(identity)))),
+      pinCall(opened, identity).pipe(
+        Effect.andThen(Ref.set(proven, Option.some(originalCallOf(bulk, call, identity)))),
+      ),
   };
   const legalEntityId = Option.getOrUndefined(job.legalEntityId);
   const scoped = legalEntityId === undefined ? request : { ...request, legalEntityId };
@@ -1379,7 +1385,7 @@ const sendCall = Effect.fn('SymmyJobWorker.sendCall')(function* sendOpenedCall(
     // A refused resend says nothing of the request it repeats. Core records what that one ended as.
     return original === undefined ? yield* denyMembers(members) : yield* symmyJobWorkerUnavailable();
   }
-  const identity = yield* Ref.get(pinned).pipe(
+  const proof = yield* Ref.get(proven).pipe(
     Effect.flatMap(Effect.fromOption),
     Effect.mapError(symmyJobWorkerUnavailable),
   );
@@ -1394,7 +1400,7 @@ const sendCall = Effect.fn('SymmyJobWorker.sendCall')(function* sendOpenedCall(
   if (answered.length !== members.length) {
     return yield* symmyJobWorkerUnavailable();
   }
-  return yield* storeAnswers(answered, originalCallOf(bulk, call, identity));
+  return yield* storeAnswers(answered, proof);
 });
 
 /** Runs the call of the effects this delivery holds, from their pins or as a new one. */
@@ -1405,18 +1411,19 @@ const runCall = Effect.fn('SymmyJobWorker.runCall')(function* runHeldCall(
   held: readonly CallMember[],
   readPrincipal: CachedSystemPrincipal,
 ): Effect.fn.Return<readonly EndedMember[], never, WorkerRequirements> {
-  const send = (opened: OpenedCall) =>
-    sendCall(context, job, ready.bulk, opened).pipe(
-      Effect.matchEffect({
-        onFailure: (failure) => failMembers(opened.members, failure, ready.bulk.actionKey),
-        onSuccess: Effect.succeed,
-      }),
+  const send = Effect.fnUntraced(function* sendOpened(opened: OpenedCall) {
+    const proven = yield* Ref.make(Option.none<CallProof>());
+    return yield* sendCall(context, job, ready.bulk, opened, proven).pipe(
+      Effect.catch((error) =>
+        Ref.get(proven).pipe(Effect.flatMap((proof) => failMembers(opened.members, error, proof))),
+      ),
     );
+  });
   if (ready.status === 'pinned') {
     return yield* readPrincipal.pipe(
       Effect.andThen(reopenCall(ready.bulk, held, ready.call)),
       Effect.matchEffect({
-        onFailure: (failure) => failMembers(held, failure, ready.bulk.actionKey),
+        onFailure: (failure) => failMembers(held, failure),
         onSuccess: (reopened) => (reopened.status === 'rejected' ? denyMembers(held) : send(reopened.opened)),
       }),
     );
@@ -1424,7 +1431,7 @@ const runCall = Effect.fn('SymmyJobWorker.runCall')(function* runHeldCall(
   return yield* readPrincipal.pipe(
     Effect.flatMap((principal) => openCall(ready.bulk, held, principal)),
     Effect.matchEffect({
-      onFailure: (failure) => failMembers(held, failure, ready.bulk.actionKey),
+      onFailure: (failure) => failMembers(held, failure),
       onSuccess: ({ ended, opened }) =>
         Option.match(opened, {
           onNone: () => Effect.succeed(ended),

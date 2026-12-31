@@ -30,6 +30,8 @@ const BULK = 'commerce.pricing.define-prices-bulk';
 const WORKER = 'integration.symmy.execute-symmy-job';
 const REQUEST = 'a'.repeat(64);
 const ACCEPTED = 'PRICE_SOURCE_ASSERTION_CANONICAL_ACCEPTED';
+/** The authority of a delivery other than the one under test. */
+const anotherRun = () => `job:${WORKER}:run:${crypto.randomUUID()}`;
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Json));
 
 /** What Pricing answers for one Price of a call. */
@@ -327,10 +329,10 @@ it.layer(NodeServices.layer)((suite) => {
           key: idOf('aloneHeld'),
           reply: answered.held.result,
         });
-        // The worker died holding the refused Price, and its claim ran out.
+        // The worker died holding Prices of the call, each with its own answer in the lost reply, and its claims ran out.
         yield* admin.execute(sql`update symmy_integration.job_effects set state='attempting',
           claim_token=gen_random_uuid(),lease_until=clock_timestamp()-interval '1 minute'
-          where effect_id=${idOf('refused')}::uuid`);
+          where effect_id = any(${uuidArray(['created', 'held', 'refused', 'rolledBack'].map(idOf))}::uuid[])`);
         const before = yield* facts;
 
         expect(yield* settle).toMatchObject({ denied: 7, reconciled: 7, uncommittedInvocations: 0, unsupported: 6 });
@@ -385,6 +387,12 @@ it.layer(NodeServices.layer)((suite) => {
           const { answers = pair, ...invocation } = other;
           yield* invoke(admin, { actionKey: BULK, key, reply: reply(answers), ...invocation });
         });
+        /** The worker's claim on the first Price, which ends the given time from now. */
+        const claimed = Effect.fnUntraced(function* claimed({ idOf }: Job, lease: string) {
+          yield* admin.execute(sql`update symmy_integration.job_effects set state='attempting',
+            claim_token=gen_random_uuid(),lease_until=clock_timestamp()+${lease}::interval
+            where effect_id=${idOf('first')}::uuid`);
+        });
         /** A call Core committed more than a week ago, whose Prices the worker has taken out of it. */
         const earlierCall = Effect.fnUntraced(function* earlierCall({ invoke }: Job, saved: Schema.Json | null) {
           const invocationId = yield* invoke(admin, { actionKey: BULK, key: crypto.randomUUID(), reply: saved });
@@ -398,6 +406,36 @@ it.layer(NodeServices.layer)((suite) => {
           { arrange: (dead) => committed(dead, { requestHash: 'b'.repeat(64) }), name: 'another request' },
           { arrange: (dead) => committed(dead, { principalId: submitterId }), name: 'another principal' },
           { arrange: (dead) => committed(dead, { actionKey: SINGLE }), name: 'another Action' },
+          { arrange: (dead) => committed(dead, { authContextRef: anotherRun() }), name: 'another authority' },
+          {
+            arrange: (dead) =>
+              committed(dead, {
+                answers: [
+                  ['first', 'rolledBack'],
+                  ['second', 'rolledBack'],
+                ],
+                authContextRef: anotherRun(),
+              }),
+            name: 'a rollback under another authority',
+          },
+          {
+            arrange: (dead) => committed(dead, { authContextRef: anotherRun(), reply: null, status: 'received' }),
+            name: 'an open call under another authority',
+          },
+          {
+            arrange: (dead) => committed(dead, {}).pipe(Effect.andThen(claimed(dead, '1 minute'))),
+            name: 'a claim that still stands',
+          },
+          {
+            arrange: (dead) =>
+              dead.pin(['first', 'second'], crypto.randomUUID()).pipe(Effect.andThen(claimed(dead, '-1 minute'))),
+            name: 'an expired claim whose call never arrived',
+          },
+          {
+            arrange: (dead) =>
+              committed(dead, { authContextRef: anotherRun() }).pipe(Effect.andThen(claimed(dead, '-1 minute'))),
+            name: 'an expired claim whose call another authority made',
+          },
           { arrange: (dead) => committed(dead, { answers: [['first', 'created']] }), name: 'an item without answer' },
           {
             arrange: (dead) =>
@@ -416,7 +454,7 @@ it.layer(NodeServices.layer)((suite) => {
                   ['first', 'created'],
                   ['second', 'refused'],
                 ],
-                authContextRef: `job:${WORKER}:run:${crypto.randomUUID()}`,
+                authContextRef: anotherRun(),
               }),
             name: 'a refusal under another authority',
           },

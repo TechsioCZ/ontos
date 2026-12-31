@@ -218,7 +218,7 @@ const lockUnfinishedEffects = Effect.fn('SymmyAdministration.lockUnfinishedEffec
     )
   ) {
     return yield* refused(
-      'No active claim or unfinished owner receipt may remain; expired attempts require exact rejection evidence',
+      'No active claim or unfinished owner receipt may remain; expired attempts require the exact answer of their owner',
     );
   }
   return { effects, items, unfinished };
@@ -227,7 +227,7 @@ const lockUnfinishedEffects = Effect.fn('SymmyAdministration.lockUnfinishedEffec
 /**
  * An owner invocation as one unfinished effect sees it. A bulk call is one invocation of several effects, so it stands
  * here once for each of them, with that effect's own answer: an item the owner completed is its committed result, an
- * item it refused is its rejection, and an item it rolled back is no invocation of the effect at all.
+ * item it refused is its rejection, and an item it rolled back says that it wrote nothing.
  */
 export const SymmyReleasedJobInvocationSchema = Schema.Struct({
   actionInvocationId: InvocationIdSchema,
@@ -246,6 +246,7 @@ export const SymmyReleasedJobInvocationSchema = Schema.Struct({
   outcome: Schema.OptionFromNullOr(Schema.String),
   principalId: Schema.OptionFromNullOr(uuid),
   requestHash: Schema.OptionFromNullOr(Schema.String),
+  /** What became of the effect in it: Core's status of the call, or `rejected` or `rolled_back` for a bulk item. */
   status: Schema.String,
   uncompleted: Schema.Boolean,
 });
@@ -317,6 +318,17 @@ const isDeniedByRefusal = ({ actionKey, dependsOn, effectKey }: SymmyReleasedJob
   actionKey === 'commerce.pricing.define-price' ||
   (actionKey === 'party.registry.create-party' && effectKey === 'party-create' && dependsOn.length === 0);
 
+/**
+ * Whether an invocation was made under the authority its effect pinned. A bulk call always pins one, and so did a worker
+ * that died holding its claim after it sent: there nothing but the exact request tells whose answer this is.
+ */
+const underPinnedAuthority = (effect: SymmyReleasedJobEffect, invocation: SymmyReleasedJobInvocation) =>
+  (Option.isNone(effect.bulkCallKey) && effect.state !== 'attempting') ||
+  (Option.isSome(effect.authContextRef) &&
+    effect.authContextRef.value === Option.getOrNull(invocation.authContextRef) &&
+    Option.isSome(effect.executorPrincipalId) &&
+    Option.isSome(effect.requestHash));
+
 /** Called only after matching the effect, its call key, executor and request hash in the same tenant. */
 const isTerminalRejection = (effect: SymmyReleasedJobEffect, invocation: SymmyReleasedJobInvocation) =>
   isDeniedByRefusal(effect) &&
@@ -335,25 +347,34 @@ const isTerminalRejection = (effect: SymmyReleasedJobEffect, invocation: SymmyRe
 
 /**
  * What the owner invocations of the unfinished effects allow. One made exactly as its effect recorded it (the
- * effect's Action, executor and request) that committed a reply stating what it did settles the effect as the worker's
+ * effect's Action, executor and request, and the authority of a bulk call) that committed a reply stating what it did settles the effect as the worker's
  * recovery would have. A terminal refusal of the pinned Party create or of a Price definition is a denial, even if the final worker died
  * holding its now expired claim. One still received and uncompleted stays behind the cancelled fence. Anything else
  * (a different, failed or second invocation, a committed reply that does not state it, a recorded invocation Core does not
- * hold) is none: its receipt must be reconciled by hand.
+ * hold) is none: its receipt must be reconciled by hand. So is an expired claim without the owner's own answer to it.
  */
 export const releasedJobOwnerCalls = (
   unfinished: readonly SymmyReleasedJobEffect[],
-  invocations: readonly SymmyReleasedJobInvocation[],
+  found: readonly SymmyReleasedJobInvocation[],
 ): Option.Option<ReleasedJobOwnerCalls> => {
   const effectOf = (invocation: SymmyReleasedJobInvocation) =>
     Option.fromNullishOr(unfinished.find(({ effectId }) => effectId === invocation.effectId)).pipe(
       Option.filter(
         (effect) =>
           sentUnder(effect, invocation) &&
+          sentToAction(effect, invocation) &&
+          underPinnedAuthority(effect, invocation) &&
           Option.getOrNull(invocation.principalId) === Option.getOrNull(effect.executorPrincipalId) &&
           Option.getOrNull(invocation.requestHash) === Option.getOrNull(effect.requestHash),
       ),
     );
+  // An item the pinned call rolled back is no invocation of its effect: the owner says it wrote nothing of it.
+  const isRolledBack = (invocation: SymmyReleasedJobInvocation) =>
+    invocation.status === 'rolled_back' && !invocation.uncompleted && Option.isSome(effectOf(invocation));
+  const rolledBack = new Set<string>(
+    found.flatMap((invocation) => (isRolledBack(invocation) ? [invocation.effectId] : [])),
+  );
+  const invocations = found.filter((invocation) => !isRolledBack(invocation));
   const committed = invocations.flatMap((invocation) =>
     Option.toArray(
       effectOf(invocation).pipe(
@@ -361,7 +382,6 @@ export const releasedJobOwnerCalls = (
           (effect) =>
             invocation.status === 'succeeded' &&
             !invocation.uncompleted &&
-            sentToAction(effect, invocation) &&
             Option.match(effect.ownerInvocationId, {
               onNone: () => true,
               onSome: (recorded) => recorded === invocation.actionInvocationId,
@@ -409,7 +429,10 @@ export const releasedJobOwnerCalls = (
     committed.every(({ effectId }) => callsUnder(effectId) === 1) &&
     unfinished.every(
       (effect) =>
-        (effect.state !== 'attempting' || rejected.has(effect.effectId)) &&
+        (effect.state !== 'attempting' ||
+          rejected.has(effect.effectId) ||
+          reconciled.has(effect.effectId) ||
+          rolledBack.has(effect.effectId)) &&
         (Option.isNone(effect.ownerInvocationId) || reconciled.has(effect.effectId)),
     )
     ? Option.some({
@@ -553,7 +576,7 @@ export const settleReleasedSymmyJob = Effect.fn('SymmyAdministration.settleRelea
       sql`
       select i.action_invocation_id as "actionInvocationId", i.action_key as "actionKey", i.idempotency_key as "idempotencyKey",
         e.effect_id as "effectId", i.principal_id::text as "principalId", i.request_hash as "requestHash",
-        case when answer.outcome = 'REFUSED' then 'rejected' else i.status end as status,
+        case answer.outcome when 'REFUSED' then 'rejected' when 'UNAVAILABLE' then 'rolled_back' else i.status end as status,
         i.auth_context_ref as "authContextRef",
         i.committed_reply_json is null or answer.outcome is not distinct from 'REFUSED' as "noReply",
         i.completed_at is null as uncompleted,
@@ -575,7 +598,6 @@ export const settleReleasedSymmyJob = Effect.fn('SymmyAdministration.settleRelea
       ) answer on true
       where e.tenant_id=${input.tenantId}::uuid and e.job_id=${input.jobId}::uuid
         and e.effect_id = any(${`{${effectIds.join(',')}}`}::uuid[])
-        and answer.outcome is distinct from 'UNAVAILABLE'
     `,
       'objects',
     )
