@@ -43,6 +43,7 @@ const commerceCustomerContextUpdateSavedAddress = 'commerce.customer-context.upd
 const commerceInventoryApiInventorySourceImportReceipt = 'commerce.inventory.api.inventory-source-import-receipt';
 const commerceInventoryImportSourceAssertion = 'commerce.inventory.import-source-assertion';
 const commerceInventoryInventorySourceImportReceiptRead = 'commerce.inventory.inventory-source-import-receipt.read';
+const commerceInventorySourceProvision = 'commerce.inventory.source-provision';
 const commerceInventorySourceRead = 'commerce.inventory.source-read';
 const commercePricingApiPriceSourceResultLookup = 'commerce.pricing.api.price-source-result-lookup';
 const commercePricingDefinePrice = 'commerce.pricing.define-price';
@@ -276,7 +277,7 @@ export const symmyIntegrationRegisteredWorkloadCalls = [
     legalEntityScope: 'forbidden',
     schemaVersion: '1',
     workerKey: integrationSymmyExecuteSymmyJob,
-    workloadKey: 'commerce.inventory.source-provision',
+    workloadKey: commerceInventorySourceProvision,
   },
   {
     allowHistoricalDeliveryRecovery: true,
@@ -291,7 +292,7 @@ export const symmyIntegrationRegisteredWorkloadCalls = [
     },
     schemaVersion: '1',
     workerKey: integrationSymmyExecuteSymmyJob,
-    workloadKey: 'commerce.inventory.source-provision',
+    workloadKey: commerceInventorySourceProvision,
   },
   // origin/main 5608aae1d: symmy-c14-customer-rules.mts — INTERNAL_C14 actual customer revisions and GET round-trip retain native targets under current Privacy; organization-source-customer-owner-fixture.mts — actual source Organization completes customer onboarding, memberships, company ICO and governed name roundtrip without future UUID policy seeds
   {
@@ -842,6 +843,68 @@ export const symmyIntegrationRegisteredWorkloadCalls = [
     schemaVersion: '1',
     workerKey: integrationSymmyExecuteSymmyJob,
     workloadKey: commercePricingSourceWrite,
+  },
+  // The bulk forms of the product steps. The job worker recovers a pinned call by the same call: the resend of its
+  // request under its key, which Core answers from the saved reply without a second write. It starts none.
+  {
+    audience: 'catalog',
+    declarationKey: 'commerce.catalog.product.create-bulk',
+    entrypointKey: 'commerce.catalog.create-products-bulk',
+    jobKey: integrationSymmyExecuteSymmyJob,
+    legalEntityScope: 'forbidden',
+    schemaVersion: '1',
+    workerKey: integrationSymmyExecuteSymmyJob,
+    workloadKey: commerceCatalogSymmyProductImport,
+  },
+  {
+    audience: 'catalog',
+    declarationKey: 'commerce.catalog.source-product.prepare-bulk',
+    entrypointKey: 'commerce.catalog.prepare-source-products-bulk',
+    jobKey: integrationSymmyExecuteSymmyJob,
+    legalEntityScope: 'forbidden',
+    schemaVersion: '1',
+    workerKey: integrationSymmyExecuteSymmyJob,
+    workloadKey: commerceCatalogSymmyProductImport,
+  },
+  {
+    audience: 'catalog',
+    declarationKey: 'commerce.catalog.product-localized-facts.set-bulk',
+    entrypointKey: 'commerce.catalog.set-product-localized-facts-bulk',
+    jobKey: integrationSymmyExecuteSymmyJob,
+    legalEntityScope: 'optional',
+    schemaVersion: '1',
+    workerKey: integrationSymmyExecuteSymmyJob,
+    workloadKey: commerceCatalogSymmyProductImport,
+  },
+  {
+    audience: 'catalog',
+    declarationKey: 'commerce.catalog.variant-localized-facts.set-bulk',
+    entrypointKey: 'commerce.catalog.set-variant-localized-facts-bulk',
+    jobKey: integrationSymmyExecuteSymmyJob,
+    legalEntityScope: 'optional',
+    schemaVersion: '1',
+    workerKey: integrationSymmyExecuteSymmyJob,
+    workloadKey: 'commerce.catalog.symmy-variant-localized-facts',
+  },
+  {
+    audience: 'catalog',
+    declarationKey: 'commerce.catalog.sku.assign-bulk',
+    entrypointKey: 'commerce.catalog.assign-skus-bulk',
+    jobKey: integrationSymmyExecuteSymmyJob,
+    legalEntityScope: 'optional',
+    schemaVersion: '1',
+    workerKey: integrationSymmyExecuteSymmyJob,
+    workloadKey: 'commerce.catalog.symmy-variant-sku',
+  },
+  {
+    audience: 'inventory',
+    declarationKey: 'commerce.inventory.source-stock-item.provision-bulk',
+    entrypointKey: 'commerce.inventory.provision-source-stock-items-bulk',
+    jobKey: integrationSymmyExecuteSymmyJob,
+    legalEntityScope: 'forbidden',
+    schemaVersion: '1',
+    workerKey: integrationSymmyExecuteSymmyJob,
+    workloadKey: commerceInventorySourceProvision,
   },
   // origin/main 5608aae1d: symmy-c14-product-owner-conformance.test.mts — INTERNAL_C14 actual Shell and durable worker create one Catalog Product with two Variants and recover the original committed effect; symmy-c14-pricing-routes-runtime.mts — INTERNAL_C14 Price List routes preserve real source Group identity, paging and current read authority
   {

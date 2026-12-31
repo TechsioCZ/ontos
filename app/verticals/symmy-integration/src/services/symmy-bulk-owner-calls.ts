@@ -1,3 +1,17 @@
+import { AssignSkusBulkPayloadSchema } from '@app/catalog/actions/assign-skus-bulk';
+import { CreateProductsBulkPayloadSchema } from '@app/catalog/actions/create-products-bulk';
+import { PrepareSourceProductsBulkPayloadSchema } from '@app/catalog/actions/prepare-source-products-bulk';
+import { SetProductLocalizedFactsBulkPayloadSchema } from '@app/catalog/actions/set-product-localized-facts-bulk';
+import { SetVariantLocalizedFactsBulkPayloadSchema } from '@app/catalog/actions/set-variant-localized-facts-bulk';
+import {
+  executeAssignSkusBulkWithAuthorization,
+  executeCreateProductsBulkWithAuthorization,
+  executePrepareSourceProductsBulkWithAuthorization,
+  executeSetProductLocalizedFactsBulkWithAuthorization,
+  executeSetVariantLocalizedFactsBulkWithAuthorization,
+} from '@app/catalog/api/client';
+import { ProvisionSourceStockItemsBulkPayloadSchema } from '@app/inventory/actions/provision-source-stock-items-bulk';
+import { executeProvisionSourceStockItemsBulkWithAuthorization } from '@app/inventory/api/client';
 import { CreateCounterpartyPurchasingProfilesBulkPayloadSchema } from '@app/commerce-customer-context/actions/create-counterparty-purchasing-profiles-bulk';
 import type { CreateCounterpartyPurchasingProfilesBulkResult } from '@app/commerce-customer-context/actions/create-counterparty-purchasing-profiles-bulk';
 import { EnsureRetailCustomerProfilesBulkPayloadSchema } from '@app/commerce-customer-context/actions/ensure-retail-customer-profiles-bulk';
@@ -20,7 +34,16 @@ import { Effect, Match, Option, Redacted, Schema } from 'effect';
 
 import type { SymmyBulkOwnerOperation } from '../../shared/domain/symmy-bulk-owner-operations.ts';
 import type { SymmyBulkOwnerItem } from '../../shared/domain/symmy-bulk-owner-request.ts';
+import type { SymmyCatalogPricingInventoryReceipt } from '../../shared/domain/symmy-catalog-pricing-inventory-intents.ts';
 import type { SymmyPartyCommerceOwnerReceiptSchema } from '../../shared/domain/symmy-party-commerce-intents.ts';
+import {
+  assignedSkuAnswer,
+  createdProductAnswer,
+  localizedFactsAnswer,
+  provisionedStockItemAnswer,
+  readinessStepAnswer,
+} from './symmy-catalog-inventory-bulk-answers.ts';
+import type { SymmyBulkCreatedProduct } from './symmy-catalog-inventory-bulk-answers.ts';
 
 /** What one owner answer of a command settles an effect as, whether it was asked alone or in a bulk call. */
 export type SymmyOwnerStatus = Exclude<
@@ -44,11 +67,13 @@ export type SymmyBulkOwnerItemAnswer =
       /** The owner completed the command; false for one it refused, which wrote nothing. */
       readonly completed: boolean;
       readonly itemKey: string;
-      readonly receipt: Option.Option<OwnerReceipt>;
+      readonly receipt: Option.Option<OwnerReceipt | SymmyCatalogPricingInventoryReceipt>;
       readonly refusalCode?: string;
       readonly settledAs: SymmyOwnerStatus;
       readonly status: 'settled';
     }
+  /** A creation settles by whose it is, which the invocation of the call and the plan of the job decide. */
+  | { readonly created: SymmyBulkCreatedProduct; readonly itemKey: string; readonly status: 'created' }
   | { readonly itemKey: string; readonly status: 'unavailable' };
 type ItemKey = SymmyBulkOwnerItemAnswer['itemKey'];
 
@@ -286,6 +311,85 @@ const sendDefinePrices = Effect.fn('SymmyBulkOwnerCalls.definePrices')(function*
   return 'items' in reply ? Option.some(reply.items.map(definedPrice)) : Option.none();
 });
 
+const sendCreateProducts = Effect.fn('SymmyBulkOwnerCalls.createProducts')(function* createProducts(
+  items: readonly SymmyBulkOwnerItem[],
+  { authorization, requestCorrelation, ...options }: SymmyBulkOwnerTransport,
+) {
+  const payload = yield* Schema.decodeUnknownEffect(CreateProductsBulkPayloadSchema)({ items });
+  const reply = yield* executeCreateProductsBulkWithAuthorization(
+    payload,
+    Redacted.value(authorization),
+    requestCorrelation,
+    options,
+  );
+  return 'items' in reply ? Option.some(reply.items.map(createdProductAnswer)) : Option.none();
+});
+const sendAssignSkus = Effect.fn('SymmyBulkOwnerCalls.assignSkus')(function* assignSkus(
+  items: readonly SymmyBulkOwnerItem[],
+  { authorization, requestCorrelation, ...options }: SymmyBulkOwnerTransport,
+) {
+  const payload = yield* Schema.decodeUnknownEffect(AssignSkusBulkPayloadSchema)({ items });
+  const reply = yield* executeAssignSkusBulkWithAuthorization(
+    payload,
+    Redacted.value(authorization),
+    requestCorrelation,
+    options,
+  );
+  return 'items' in reply ? Option.some(reply.items.map(assignedSkuAnswer)) : Option.none();
+});
+const sendSetProductFacts = Effect.fn('SymmyBulkOwnerCalls.setProductFacts')(function* setProductFacts(
+  items: readonly SymmyBulkOwnerItem[],
+  { authorization, requestCorrelation, ...options }: SymmyBulkOwnerTransport,
+) {
+  const payload = yield* Schema.decodeUnknownEffect(SetProductLocalizedFactsBulkPayloadSchema)({ items });
+  const reply = yield* executeSetProductLocalizedFactsBulkWithAuthorization(
+    payload,
+    Redacted.value(authorization),
+    requestCorrelation,
+    options,
+  );
+  return 'items' in reply ? Option.some(reply.items.map(localizedFactsAnswer)) : Option.none();
+});
+const sendSetVariantFacts = Effect.fn('SymmyBulkOwnerCalls.setVariantFacts')(function* setVariantFacts(
+  items: readonly SymmyBulkOwnerItem[],
+  { authorization, requestCorrelation, ...options }: SymmyBulkOwnerTransport,
+) {
+  const payload = yield* Schema.decodeUnknownEffect(SetVariantLocalizedFactsBulkPayloadSchema)({ items });
+  const reply = yield* executeSetVariantLocalizedFactsBulkWithAuthorization(
+    payload,
+    Redacted.value(authorization),
+    requestCorrelation,
+    options,
+  );
+  return 'items' in reply ? Option.some(reply.items.map(localizedFactsAnswer)) : Option.none();
+});
+const sendPrepareProducts = Effect.fn('SymmyBulkOwnerCalls.prepareProducts')(function* prepareProducts(
+  items: readonly SymmyBulkOwnerItem[],
+  { authorization, requestCorrelation, ...options }: SymmyBulkOwnerTransport,
+) {
+  const payload = yield* Schema.decodeUnknownEffect(PrepareSourceProductsBulkPayloadSchema)({ items });
+  const reply = yield* executePrepareSourceProductsBulkWithAuthorization(
+    payload,
+    Redacted.value(authorization),
+    requestCorrelation,
+    options,
+  );
+  return 'items' in reply ? Option.some(reply.items.map(readinessStepAnswer)) : Option.none();
+});
+const sendProvisionStockItems = Effect.fn('SymmyBulkOwnerCalls.provisionStockItems')(function* provisionStockItems(
+  items: readonly SymmyBulkOwnerItem[],
+  { authorization, requestCorrelation, ...options }: SymmyBulkOwnerTransport,
+) {
+  const payload = yield* Schema.decodeUnknownEffect(ProvisionSourceStockItemsBulkPayloadSchema)({ items });
+  const reply = yield* executeProvisionSourceStockItemsBulkWithAuthorization(
+    payload,
+    Redacted.value(authorization),
+    requestCorrelation,
+    options,
+  );
+  return 'items' in reply ? Option.some(reply.items.map(provisionedStockItemAnswer)) : Option.none();
+});
+
 /**
  * Sends one bulk call and reads its answers, each as the single command of the item would be read. None is a reply that
  * holds no answers: Core parked the call as a proposal, which this worker never asks for.
@@ -301,5 +405,18 @@ export const sendSymmyBulkOwnerCall = (
     Match.when('EnsureRetailProfile', () => sendEnsureRetailProfiles(items, transport)),
     Match.when('CreateCounterpartyProfile', () => sendCreateCounterpartyProfiles(items, transport)),
     Match.when('PriceDefine', () => sendDefinePrices(items, transport)),
+    Match.when('CatalogCreateProduct', () => sendCreateProducts(items, transport)),
+    Match.when('CatalogAssignVariantSku', () => sendAssignSkus(items, transport)),
+    Match.when('CatalogSetProductLocalizedFacts', () => sendSetProductFacts(items, transport)),
+    Match.when('CatalogSetVariantLocalizedFacts', () => sendSetVariantFacts(items, transport)),
+    Match.whenOr(
+      'CatalogReadinessAxes',
+      'CatalogReadinessConfirm',
+      'CatalogReadinessUnit',
+      'CatalogReadinessUntyped',
+      'CatalogUpdateProduct',
+      () => sendPrepareProducts(items, transport),
+    ),
+    Match.when('InventoryProvision', () => sendProvisionStockItems(items, transport)),
     Match.exhaustive,
   );

@@ -1385,11 +1385,27 @@ const sendCall = Effect.fn('SymmyJobWorker.sendCall')(function* sendOpenedCall(
   opened: OpenedCall,
 ): Effect.fn.Return<readonly EndedMember[], SymmyJobWorkerError, WorkerRequirements> {
   const { call, effects, members, original } = opened;
+  const [first] = members;
+  if (first === undefined) {
+    return yield* symmyJobWorkerUnavailable();
+  }
   const pinned = yield* Ref.make(Option.fromUndefinedOr(original));
   const request = {
+    acceptedPlan: job.plan,
     context,
     effects,
     idempotencyKey: call.idempotencyKey,
+    readInvocationId: (identity: SymmyBulkOwnerRequestIdentity) =>
+      first.attempt.ledger
+        .transact((_store, scope) => scope.readOriginalActionInvocation(originalCallOf(bulk, call, identity)))
+        .pipe(
+          Effect.map(Option.filter(({ status }) => status === 'succeeded')),
+          Effect.flatMap(Effect.fromOption),
+          Effect.mapBoth({
+            onFailure: symmyJobWorkerUnavailable,
+            onSuccess: ({ actionInvocationId }) => actionInvocationId,
+          }),
+        ),
     recordOwnerRequest: (identity: SymmyBulkOwnerRequestIdentity) =>
       pinCall(opened, identity).pipe(Effect.andThen(Ref.set(pinned, Option.some(identity)))),
   };

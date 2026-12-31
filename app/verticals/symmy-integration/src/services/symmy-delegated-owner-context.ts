@@ -28,6 +28,8 @@ export type OwnerCaller =
     >
   | Pick<Extract<SymmyEffectAdapterInput, { readonly admission: object }>, 'admission' | 'context' | 'legalEntityId'>;
 const audiences = new Map([
+  ['commerce.catalog', 'catalog'],
+  ['commerce.inventory', 'inventory'],
   [party, 'party-registry'],
   [pricing, 'pricing'],
   [tax, 'tax'],

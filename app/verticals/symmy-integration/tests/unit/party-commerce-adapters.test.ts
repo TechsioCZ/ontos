@@ -4916,10 +4916,14 @@ it.layer(NodeCrypto.layer)((suite) => {
     );
   };
   const sendOf = (sent: readonly BulkStep[], idempotencyKey: string): SymmyBulkOwnerCallInput => ({
+    acceptedPlan: Schema.decodeUnknownSync(SymmyPinnedJobPlanSchema)({
+      items: [{ effects: [effect], itemId: effect.itemId, itemKey: 'customer-1' }],
+    }),
     context,
     effects: sent,
     idempotencyKey,
     legalEntityId: sellingLegalEntityId,
+    readInvocationId: () => Effect.die('No customer step names an invocation of its call'),
     recordOwnerRequest: ({ authContextRef, requestHash }) =>
       Effect.sync(() => {
         peer.hashes.push({ authContextRef, hash: requestHash });

@@ -2869,6 +2869,8 @@ describe('Symmy bulk owner calls', () => {
     let item = completesEvery;
     let lost = ownerUnreachable;
     let minted = 0;
+    let namesItems = false;
+    const itemInvocations: string[] = [];
     const answer = ({ ref }: SymmyPinnedEffect): SymmyBulkOwnerAnswer => {
       const { effectId: id } = ref;
       const time = (ran.get(id) ?? 0) + 1;
@@ -2914,6 +2916,16 @@ describe('Symmy bulk owner calls', () => {
         const saved = replies.get(key);
         const answers = saved ?? Option.some(input.effects.map(answer));
         replies.set(key, answers);
+        if (namesItems) {
+          // It reads the invocation of exactly this call, which the ids of its items derive from.
+          const identity = input.original ?? {
+            authContextRef: 'fixture-owner-authorization',
+            executorPrincipalId: systemId,
+            requestHash,
+          };
+          itemInvocations.push(yield* input.readInvocationId(identity));
+        }
+        expect(input.acceptedPlan).toEqual(fixture.job().plan);
         if (delivery === 'worker_dies') {
           return yield* Effect.die('The worker stops here');
         }
@@ -2957,6 +2969,11 @@ describe('Symmy bulk owner calls', () => {
       },
       item: (value: ItemAnswer) => {
         item = value;
+      },
+      itemInvocations,
+      /** Makes the owner one whose answers are read under ids of its items, as Catalog's creations are. */
+      nameItems: () => {
+        namesItems = true;
       },
       /** What a lost request or reply fails as: by default one that may be sent again at once. */
       lostAs: (value: typeof ownerUnreachable) => {
@@ -3451,6 +3468,23 @@ describe('Symmy bulk owner calls', () => {
         expect(fixture.recovered).toEqual([]);
         expect(allAccepted(fixture)).toBe(true);
       }
+    }),
+  );
+
+  it.effect('gives an owner that names its items the one committed invocation of the recovered call', () =>
+    Effect.gen(function* namesItems() {
+      const fixture = harness();
+      fixture.replaceJob(customersJob(group(3)));
+      const owner = bulkOwner(fixture);
+      owner.lostAs(undecidable);
+      owner.deliver('reply_lost');
+      yield* Effect.exit((yield* owner.worker).execute({ jobId }, context));
+      expect(owner.itemInvocations).toEqual([]);
+      owner.nameItems();
+      yield* (yield* owner.recoveryWorker).execute({ jobId }, context);
+      expect(owner.itemInvocations).toEqual([invocationId]);
+      expect(owner.calls).toHaveLength(2);
+      expect(allAccepted(fixture)).toBe(true);
     }),
   );
 
