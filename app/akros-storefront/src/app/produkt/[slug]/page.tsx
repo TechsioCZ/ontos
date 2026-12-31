@@ -21,7 +21,7 @@ import { StorefrontBreadcrumbs } from "@/components/storefront-breadcrumbs";
 import { StorefrontShell } from "@/components/storefront-shell";
 import { StructuredData } from "@/components/structured-data";
 import { akrosProductDescription } from "@/lib/akros-product-description";
-import { isImagePlaceholder } from "@/ontos/media-path";
+import { isImagePlaceholder, needsMediaSession } from "@/ontos/media-path";
 import { CategoryBranch } from "@/ontos/category-branch";
 import { ProductPurchaseForm } from "@/features/cart/product-purchase-form";
 import { ProductVariantsProvider } from "@/features/cart/product-variants-context";
@@ -448,6 +448,7 @@ const ProductGallery = ({ data }: { data: ProductPageData }) => {
         priority
         sizes="(max-width: 760px) 100vw, 50vw"
         src={product.imageSrc}
+        unoptimized={needsMediaSession(product.imageSrc, data.channel.business)}
         width={1000}
       />
       {(product.additionalImageSrcs?.length ?? 0) > 0 ? (
@@ -461,6 +462,7 @@ const ProductGallery = ({ data }: { data: ProductPageData }) => {
               loading="lazy"
               sizes="148px"
               src={src}
+              unoptimized={needsMediaSession(src, data.channel.business)}
               width={296}
             />
           ))}
@@ -476,6 +478,7 @@ const ProductGallery = ({ data }: { data: ProductPageData }) => {
               loading="lazy"
               sizes="148px"
               src={product.secondaryImageSrc}
+              unoptimized={needsMediaSession(product.secondaryImageSrc, data.channel.business)}
               width={296}
             />
           </div>
@@ -947,6 +950,7 @@ const ProductPrintSheet = ({ data }: { data: ProductPageData }) => {
         loading="eager"
         sizes="(max-width: 760px) 100vw, 50vw"
         src={product.imageSrc}
+        unoptimized={needsMediaSession(product.imageSrc, data.channel.business)}
         width={1000}
       />
       <p>{cs.productPage.printSku(purchaseItem.sku)}</p>

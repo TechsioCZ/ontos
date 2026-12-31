@@ -87,7 +87,7 @@ export interface Brand {
     /** Page title and body per language. */
     pages: PerLocale<{ page: ReactNode; title: string }>;
   } | null;
-  registration?: { companyId: string; vatId: string };
+  registration?: { companyId: string; office: string; register: string; vatId: string };
 }
 
 /** Serializable brand chrome for client components (header, footer, sidebar, forms). */
@@ -104,5 +104,5 @@ export interface ClientBrand {
     path: string;
     sidebarLabel: string;
   } | null;
-  registration?: Brand["registration"];
+  registration?: Brand["registration"] & { legalName: string };
 }

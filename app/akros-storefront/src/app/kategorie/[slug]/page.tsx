@@ -13,6 +13,7 @@ import { ProductGrid } from "@/components/product-grid";
 import { StorefrontBreadcrumbs } from "@/components/storefront-breadcrumbs";
 import { StorefrontShell } from "@/components/storefront-shell";
 import { CategoryBranch } from "@/ontos/category-branch";
+import { requestChannel } from "@/ontos/channel";
 import { getDictionary } from "@/ontos/active-market";
 import {
   CATEGORY_PAGE_SIZE,
@@ -63,7 +64,12 @@ const listingOptions = (categorySlug: string, filters: Filters): CatalogQuery =>
 };
 
 const CategoryPage = async ({ params, searchParams }: CategoryPageProps) => {
-  const [{ slug }, query, cs] = await Promise.all([params, searchParams, getDictionary()]);
+  const [{ slug }, query, cs, channel] = await Promise.all([
+    params,
+    searchParams,
+    getDictionary(),
+    requestChannel(),
+  ]);
   const filters = parseCategoryFilters(query);
   const requested = catalogPageNumber(String(query.page ?? "1"));
   const filtersActive = filters.q !== "";
@@ -182,7 +188,7 @@ const CategoryPage = async ({ params, searchParams }: CategoryPageProps) => {
             <h1 id="category-title">{heading === "" ? category.name : heading}</h1>
             {description !== undefined && <p>{description}</p>}
           </div>
-          <CategoryGrid categories={childCategories} dictionary={cs} />
+          <CategoryGrid business={channel === "B2B"} categories={childCategories} dictionary={cs} />
         </section>
 
         <CustomerPriceSection label={cs.product.priceLoading}>

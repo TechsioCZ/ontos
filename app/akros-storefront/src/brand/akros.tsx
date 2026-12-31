@@ -137,5 +137,11 @@ export const akros: Brand = {
     externalUrl: "https://www.akroscz.cz/",
     pages: inCzech({ page: productionCs, title: "AKROS CZ výroba" }),
   },
-  registration: { companyId: "00536792", vatId: "CZ00536792" },
+  // Czech Commercial Register, IČO 00536792, current extract 2026-12-31. The pickup address is separate.
+  registration: {
+    companyId: "00536792",
+    office: "Chřibská 207/41, Ďáblice, 182 00 Praha 8",
+    register: "Městský soud v Praze, sp. zn. C 168195",
+    vatId: "CZ00536792",
+  },
 };

@@ -9,6 +9,11 @@ export const imagePlaceholder = "/storefront/products/image-unavailable.svg";
 export const isImagePlaceholder = (src: string | undefined): boolean =>
   src === imagePlaceholder || src === "/akros/products/image-unavailable.svg";
 
+// Next's image cache is shared across hosts and its internal fetch does not forward a session.
+// A business-only asset must be requested by the signed-in browser through the company gate.
+export const needsMediaSession = (src: string, business = false): boolean =>
+  business && (src.startsWith("/obrazky/") || src.startsWith("/novinky-z-erp/obrazky/"));
+
 /** Storefront address of an uploaded product photo; undefined for any other image reference. */
 export const productMediaPath = (productId: string, reference: string): string | undefined => {
   const assetId = MEDIA_REFERENCE.exec(reference)?.groups?.assetId;
