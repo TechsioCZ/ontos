@@ -79,7 +79,7 @@ find_symmy_media_asset record_symmy_media_asset replace_symmy_media_asset
   }));
 
 it('accepts the joined migration inventory including the private definer materialization trigger', () => {
-  expect(routines).toHaveLength(61);
+  expect(routines).toHaveLength(62);
   expect(symmyExecutionRoutineMismatches(routines)).toEqual([]);
 });
 
