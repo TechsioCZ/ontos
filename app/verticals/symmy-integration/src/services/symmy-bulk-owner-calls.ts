@@ -12,6 +12,9 @@ import {
   createPartiesBulkWithAuthorization,
   onboardCounterpartyCustomersBulkWithAuthorization,
 } from '@app/party-registry/api/client';
+import { DefinePricesBulkPayloadSchema } from '@app/pricing/actions/define-prices-bulk';
+import type { DefinePricesBulkResult } from '@app/pricing/actions/define-prices-bulk';
+import { executeDefinePricesBulkWithAuthorization } from '@app/pricing/api/client';
 import type { SymmyEffectOutcomeSchema } from '@app/shared-contracts/symmy';
 import { Effect, Match, Option, Redacted, Schema } from 'effect';
 
@@ -19,7 +22,7 @@ import type { SymmyBulkOwnerOperation } from '../../shared/domain/symmy-bulk-own
 import type { SymmyBulkOwnerItem } from '../../shared/domain/symmy-bulk-owner-request.ts';
 import type { SymmyPartyCommerceOwnerReceiptSchema } from '../../shared/domain/symmy-party-commerce-intents.ts';
 
-/** What one owner answer of a customer command settles an effect as, whether it was asked alone or in a bulk call. */
+/** What one owner answer of a command settles an effect as, whether it was asked alone or in a bulk call. */
 export type SymmyOwnerStatus = Exclude<
   (typeof SymmyEffectOutcomeSchema.Type)['status'],
   'duplicate' | 'unsupported' | 'unavailable'
@@ -251,6 +254,38 @@ const sendCreateCounterpartyProfiles = Effect.fn('SymmyBulkOwnerCalls.createCoun
   },
 );
 
+/** An assessment is Pricing's own answer to the one Price, a held or invalid one too; only an outage is none. */
+const definedPrice = (item: DefinePricesBulkResult['items'][number]): SymmyBulkOwnerItemAnswer => {
+  if (item.outcome === 'UNAVAILABLE') {
+    return unavailable(item.itemKey);
+  }
+  if (item.outcome === 'REFUSED') {
+    return refused(item.itemKey, 'denied', item.refusal.code);
+  }
+  return Match.value(item.result).pipe(
+    Match.discriminatorsExhaustive('outcome')({
+      PRICE_SOURCE_ASSERTION_CANONICAL_ACCEPTED: ({ change }) =>
+        completed(item.itemKey, changedStatus(change !== 'REUSED'), Option.none()),
+      PRICE_SOURCE_ASSERTION_DEPENDENCY_UNAVAILABLE: () => unavailable(item.itemKey),
+      PRICE_SOURCE_ASSERTION_KNOWN_INVALID: () => completed(item.itemKey, 'invalid', Option.none()),
+      PRICE_SOURCE_ASSERTION_UNRESOLVED_HELD: () => completed(item.itemKey, 'unresolved', Option.none()),
+    }),
+  );
+};
+const sendDefinePrices = Effect.fn('SymmyBulkOwnerCalls.definePrices')(function* definePrices(
+  items: readonly SymmyBulkOwnerItem[],
+  { authorization, requestCorrelation, ...options }: SymmyBulkOwnerTransport,
+) {
+  const payload = yield* Schema.decodeUnknownEffect(DefinePricesBulkPayloadSchema)({ items });
+  const reply = yield* executeDefinePricesBulkWithAuthorization(
+    payload,
+    Redacted.value(authorization),
+    requestCorrelation,
+    options,
+  );
+  return 'items' in reply ? Option.some(reply.items.map(definedPrice)) : Option.none();
+});
+
 /**
  * Sends one bulk call and reads its answers, each as the single command of the item would be read. None is a reply that
  * holds no answers: Core parked the call as a proposal, which this worker never asks for.
@@ -265,5 +300,6 @@ export const sendSymmyBulkOwnerCall = (
     Match.when('OnboardCounterpartyCustomer', () => sendOnboardCustomers(items, transport)),
     Match.when('EnsureRetailProfile', () => sendEnsureRetailProfiles(items, transport)),
     Match.when('CreateCounterpartyProfile', () => sendCreateCounterpartyProfiles(items, transport)),
+    Match.when('PriceDefine', () => sendDefinePrices(items, transport)),
     Match.exhaustive,
   );

@@ -37,6 +37,7 @@ import type {
 } from '../../shared/domain/symmy-job-execution.ts';
 import { SymmyEffectAdapters } from './symmy-effect-adapters.service.ts';
 import type {
+  SymmyBulkCallRecovery,
   SymmyBulkEffectAdapter,
   SymmyBulkOwnerAnswer,
   SymmyBulkOwnerRequestIdentity,
@@ -452,7 +453,7 @@ const sameIdentity = (left: SymmyBulkOwnerRequestIdentity, right: SymmyBulkOwner
   left.requestHash === right.requestHash;
 /** The one Core invocation a pinned bulk call may have. */
 const originalCallOf = (
-  { actionKey }: SymmyBulkEffectAdapter,
+  { actionKey }: SymmyBulkCallRecovery,
   { idempotencyKey }: SymmyOwnerCall,
   { authContextRef, executorPrincipalId, requestHash }: SymmyBulkOwnerRequestIdentity,
 ) => ({ actionKey, authContextRef, idempotencyKey, originalPrincipalId: executorPrincipalId, requestHash });
@@ -962,12 +963,11 @@ interface ReadyEffect {
   readonly saved: SavedEffect;
 }
 /** Ready effects of one operation with a bulk form, sent to their owner together. */
-interface ReadyCall {
-  readonly bulk: SymmyBulkEffectAdapter;
-  readonly members: readonly ReadyEffect[];
-  /** The call the effects are pinned to; none when they were not sent, or their owner rolled them back. */
-  readonly pinned: Option.Option<SymmyOwnerCall>;
-}
+type ReadyCall = { readonly members: readonly ReadyEffect[] } & (
+  | { readonly bulk: SymmyBulkEffectAdapter; readonly status: 'new' }
+  /** The call the effects are pinned to, which an earlier attempt or another release sent. */
+  | { readonly bulk: SymmyBulkCallRecovery; readonly call: SymmyOwnerCall; readonly status: 'pinned' }
+);
 /** One effect of a call this delivery holds the claim of. */
 interface CallMember {
   readonly attempt: EffectAttempt;
@@ -1143,7 +1143,7 @@ type ReopenedCall =
  * one once. A call Core has not committed is only sent while the job may still start new work.
  */
 const reopenCall = Effect.fn('SymmyJobWorker.reopenCall')(function* reopenPinnedCall(
-  bulk: SymmyBulkEffectAdapter,
+  bulk: SymmyBulkCallRecovery,
   held: readonly CallMember[],
   call: SymmyOwnerCall,
 ): Effect.fn.Return<ReopenedCall, SymmyJobWorkerError> {
@@ -1310,7 +1310,7 @@ const denyMembers = (members: readonly CallMember[]) =>
 const sendCall = Effect.fn('SymmyJobWorker.sendCall')(function* sendOpenedCall(
   context: OutboxWorkerHandlerContext,
   job: SymmyExecutionJob,
-  bulk: SymmyBulkEffectAdapter,
+  bulk: SymmyBulkCallRecovery,
   opened: OpenedCall,
 ): Effect.fn.Return<readonly EndedMember[], SymmyJobWorkerError, WorkerRequirements> {
   const { call, effects, members, original } = opened;
@@ -1354,20 +1354,20 @@ const sendCall = Effect.fn('SymmyJobWorker.sendCall')(function* sendOpenedCall(
 const runCall = Effect.fn('SymmyJobWorker.runCall')(function* runHeldCall(
   context: OutboxWorkerHandlerContext,
   job: SymmyExecutionJob,
-  { bulk, pinned }: ReadyCall,
+  ready: ReadyCall,
   held: readonly CallMember[],
   readPrincipal: CachedSystemPrincipal,
 ): Effect.fn.Return<readonly EndedMember[], never, WorkerRequirements> {
   const send = (opened: OpenedCall) =>
-    sendCall(context, job, bulk, opened).pipe(
+    sendCall(context, job, ready.bulk, opened).pipe(
       Effect.matchEffect({
         onFailure: (failure) => failMembers(opened.members, failure),
         onSuccess: Effect.succeed,
       }),
     );
-  if (Option.isSome(pinned)) {
+  if (ready.status === 'pinned') {
     return yield* readPrincipal.pipe(
-      Effect.andThen(reopenCall(bulk, held, pinned.value)),
+      Effect.andThen(reopenCall(ready.bulk, held, ready.call)),
       Effect.matchEffect({
         onFailure: (failure) => failMembers(held, failure),
         onSuccess: (reopened) => (reopened.status === 'rejected' ? denyMembers(held) : send(reopened.opened)),
@@ -1375,7 +1375,7 @@ const runCall = Effect.fn('SymmyJobWorker.runCall')(function* runHeldCall(
     );
   }
   return yield* readPrincipal.pipe(
-    Effect.flatMap((principal) => openCall(bulk, held, principal)),
+    Effect.flatMap((principal) => openCall(ready.bulk, held, principal)),
     Effect.matchEffect({
       onFailure: (failure) => failMembers(held, failure),
       onSuccess: ({ ended, opened }) =>
@@ -1714,35 +1714,52 @@ const executeReadyCall = Effect.fn('SymmyJobWorker.executeReadyCall')(function* 
 type ReadyUnit =
   | { readonly call: ReadyCall; readonly kind: 'call' }
   | { readonly kind: 'effect'; readonly ready: ReadyEffect };
+/** A call that takes ready effects as they come, and how many it takes. */
+interface OpenUnit {
+  readonly call: ReadyCall;
+  readonly key: string;
+  readonly limit: number;
+}
+/** The bulk call one ready effect goes in, or none when it is sent alone. */
+const callFor = (adapters: readonly SymmyEffectAdapter[], { saved }: ReadyEffect): Option.Option<OpenUnit> => {
+  const adapter = adapters.find(({ operation }) => sameOperation(operation, saved.effect.ref.operation));
+  const { bulk } = adapter ?? {};
+  const recovery = bulk ?? adapter?.bulkRecovery;
+  return Option.match(saved.ownerCall ?? Option.none<SymmyOwnerCall>(), {
+    onNone: () =>
+      bulk === undefined || hasOwnerRequest(saved)
+        ? Option.none()
+        : Option.some({ call: { bulk, members: [], status: 'new' }, key: bulk.actionKey, limit: bulk.itemLimit }),
+    onSome: (call) =>
+      Option.fromUndefinedOr(recovery).pipe(
+        Option.map((known): OpenUnit => ({
+          call: { bulk: known, call, members: [], status: 'pinned' },
+          key: call.idempotencyKey,
+          limit: call.effectIds.length,
+        })),
+      ),
+  });
+};
 /**
  * The owner calls the ready effects of a wave make. Effects of one operation with a bulk form go together, in the order
- * they became ready and up to the limit of a call. Effects pinned to a call go in that call and in no other. An effect
- * that was sent alone before operations had a bulk form is recovered alone, and one whose parent was rejected is
- * closed without its owner.
+ * they became ready and up to the limit of a call. Effects pinned to a call go in that call and in no other, whole,
+ * whether or not new calls of their operation are made. An effect that was sent alone is recovered alone, and one whose
+ * parent was rejected is closed without its owner.
  */
 const readyUnits = (adapters: readonly SymmyEffectAdapter[], ready: readonly ReadyEffect[]): readonly ReadyUnit[] => {
   const units: ReadyUnit[] = [];
   const open = new Map<string, ReadyEffect[]>();
   for (const entry of ready) {
-    const { dependencies, saved } = entry;
-    const bulk = adapters.find(({ operation }) => sameOperation(operation, saved.effect.ref.operation))?.bulk;
-    const pinned = saved.ownerCall ?? Option.none<SymmyOwnerCall>();
-    if (
-      bulk === undefined ||
-      !dependencies.every(settledDependencyAccepted) ||
-      (Option.isNone(pinned) && hasOwnerRequest(saved))
-    ) {
+    const unit = entry.dependencies.every(settledDependencyAccepted) ? callFor(adapters, entry) : Option.none();
+    if (Option.isNone(unit)) {
       units.push({ kind: 'effect', ready: entry });
     } else {
-      const key = Option.match(pinned, {
-        onNone: () => bulk.actionKey,
-        onSome: ({ idempotencyKey }) => idempotencyKey,
-      });
+      const { call, key, limit } = unit.value;
       const members = open.get(key);
-      if (members === undefined || members.length >= bulk.itemLimit) {
+      if (members === undefined || members.length >= limit) {
         const started = [entry];
         open.set(key, started);
-        units.push({ call: { bulk, members: started, pinned }, kind: 'call' });
+        units.push({ call: { ...call, members: started }, kind: 'call' });
       } else {
         members.push(entry);
       }

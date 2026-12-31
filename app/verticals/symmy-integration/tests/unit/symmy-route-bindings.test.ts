@@ -117,6 +117,11 @@ const receivingAction = (entrypointKey: string, sync = false) =>
     legalEntityScope: call.legalEntityScope,
     schemaVersion: call.schemaVersion,
   }));
+/** Pricing takes a price alone or with others in one call, and the job worker may send either. */
+const receivingPrices = [
+  ...receivingAction('commerce.pricing.define-price'),
+  ...receivingAction('commerce.pricing.define-prices-bulk'),
+];
 const receivingRead = (entrypointKey: string, sync = false) =>
   received(entrypointKey, sync)
     .slice(0, 1)
@@ -451,7 +456,7 @@ describe('Symmy route bindings', () => {
         'pricing',
         'commerce.pricing',
         {
-          actions: receivingAction('commerce.pricing.define-price'),
+          actions: receivingPrices,
           operationContracts: receivingRead('commerce.pricing.api.price-source-result-lookup'),
         },
         calls,
@@ -488,7 +493,7 @@ describe('Symmy route bindings', () => {
         'pricing',
         'commerce.pricing',
         {
-          actions: receivingAction('commerce.pricing.define-price'),
+          actions: receivingPrices,
           operationContracts: receivingRead('commerce.pricing.api.price-source-result-lookup'),
         },
         [],
@@ -755,7 +760,7 @@ describe('Symmy route bindings', () => {
 
   it('refuses a company-scoped call on a route that passes no company to it', () => {
     const pricing = contract('pricing', 'commerce.pricing', {
-      actions: receivingAction('commerce.pricing.define-price'),
+      actions: receivingPrices,
       operationContracts: receivingRead('commerce.pricing.api.price-source-result-lookup'),
     });
     const prices = (companyScoped: boolean) =>
@@ -766,7 +771,12 @@ describe('Symmy route bindings', () => {
         inventory: products(),
       }).refusals;
     expect(prices(true)).toEqual([]);
-    expect(prices(false).map(({ code }) => code)).toEqual(['company_scope_required', 'company_scope_required']);
+    // The price alone, the prices of one call, and the read that recovers them.
+    expect(prices(false).map(({ code }) => code)).toEqual([
+      'company_scope_required',
+      'company_scope_required',
+      'company_scope_required',
+    ]);
   });
 
   it('checks every binding by name and names the executor of each workload', () => {
@@ -979,7 +989,7 @@ describe('Symmy route bindings', () => {
     // Pricing's define and its recovery read are published for a company, so the executor needs both registered; the
     // job worker itself runs tenant-only. A Tenant-only route asks no registration at all.
     const pricing = contract('pricing', 'commerce.pricing', {
-      actions: receivingAction('commerce.pricing.define-price'),
+      actions: receivingPrices,
       operationContracts: receivingRead('commerce.pricing.api.price-source-result-lookup'),
     });
     const prices = (companyScoped: boolean) =>

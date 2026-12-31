@@ -119,6 +119,7 @@ import { SymmyPinnedEffectSchema } from '../../shared/domain/symmy-job-execution
 import { decodeSymmyGtinCandidate } from '../../shared/domain/symmy-gtin-candidate.ts';
 import type { SymmyExecutionOutcome, SymmyPinnedEffect } from '../../shared/domain/symmy-job-execution.ts';
 import type {
+  SymmyBulkCallRecovery,
   SymmyEffectAdapter,
   SymmyEffectAdapterInput,
   SymmyOriginalEffectRecovery,
@@ -129,6 +130,8 @@ import {
   symmyJobWorkerUnavailable,
 } from './symmy-job-worker-error.ts';
 import { readOriginalOwnerAttempt } from './symmy-owner-request-recovery.ts';
+import { symmyBulkOwnerOperationOf } from '../../shared/domain/symmy-bulk-owner-operations.ts';
+import { symmyBulkRecoveryOf } from './symmy-bulk-owner-adapter.ts';
 
 const committedEvidence = Schema.Struct({ invocationId: ProductActionInvocationIdSchema });
 const problemStatus = Schema.Struct({ status: Schema.Int });
@@ -3726,10 +3729,35 @@ const existingTargetOutcome = Effect.fn('SymmyOwnerAdapters.existingTargetOutcom
   return unchangedLocalizedText(input, intent, item) ? safeOutcome(input, 'accepted_no_change') : undefined;
 });
 
+/** The bulk calls of a contract whose owner has a bulk form: an effect found in one is ended by it. */
+const bulkRecoveryOf = (contract: AdapterContract, runtime: AdapterRuntime): Option.Option<SymmyBulkCallRecovery> =>
+  Option.fromUndefinedOr(symmyBulkOwnerOperationOf(contract.entrypointKey)).pipe(
+    Option.map((bulk) =>
+      symmyBulkRecoveryOf(runtime.crypto, {
+        bulk,
+        settle: (effect, { receipt, settledAs }) =>
+          Option.isSome(receipt)
+            ? Effect.fail(symmyJobWorkerUnavailable())
+            : Effect.succeed({
+                outcome: {
+                  effectId: effect.ref.effectId,
+                  owner: effect.ref.operation.moduleId,
+                  status: settledAs,
+                },
+                receipt: Option.none(),
+              }),
+      }),
+    ),
+  );
+
 const makeAdapter = (contract: AdapterContract, runtime: AdapterRuntime): SymmyEffectAdapter => {
   const { crypto } = runtime;
   const acceptsIntent = acceptsResolvedIntent(contract);
   return {
+    ...Option.match(bulkRecoveryOf(contract, runtime), {
+      onNone: () => ({}),
+      onSome: (bulkRecovery) => ({ bulkRecovery }),
+    }),
     execute: Effect.fn('SymmyOwnerAdapters.execute')(function* execute(originalInput) {
       const requested = yield* strictIntentOf(originalInput.effect);
       const invalidCandidate = yield* preflightDependentGtin(originalInput, requested);

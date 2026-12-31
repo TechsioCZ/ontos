@@ -831,6 +831,18 @@ export const symmyIntegrationRegisteredWorkloadCalls = [
     workerKey: integrationSymmyExecuteSymmyJob,
     workloadKey: commercePricingSourceWrite,
   },
+  // The bulk form of the call above. The job worker recovers a pinned one by the same call: the resend of its request
+  // under its key, which Core answers from the saved reply without a second write.
+  {
+    audience: 'pricing',
+    declarationKey: 'commerce.pricing.price.define-bulk',
+    entrypointKey: 'commerce.pricing.define-prices-bulk',
+    jobKey: integrationSymmyExecuteSymmyJob,
+    legalEntityScope: 'required',
+    schemaVersion: '1',
+    workerKey: integrationSymmyExecuteSymmyJob,
+    workloadKey: commercePricingSourceWrite,
+  },
   // origin/main 5608aae1d: symmy-c14-product-owner-conformance.test.mts — INTERNAL_C14 actual Shell and durable worker create one Catalog Product with two Variants and recover the original committed effect; symmy-c14-pricing-routes-runtime.mts — INTERNAL_C14 Price List routes preserve real source Group identity, paging and current read authority
   {
     allowHistoricalDeliveryRecovery: true,

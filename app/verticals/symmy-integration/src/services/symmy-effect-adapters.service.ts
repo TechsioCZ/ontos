@@ -119,10 +119,14 @@ export type SymmyBulkOwnerReply =
   | { readonly status: 'refused' }
   /** The call is committed and Core holds no reply for it any more. */
   | { readonly status: 'reply_lost' };
-/** The bulk form of an owner operation. */
-export interface SymmyBulkEffectAdapter {
+/** What it takes to end a bulk call that is pinned on its effects, whichever release pinned it. */
+export interface SymmyBulkCallRecovery {
   /** The bulk Action, as Core records the call. */
   readonly actionKey: string;
+  readonly send: (input: SymmyBulkOwnerCallInput) => Effect.Effect<SymmyBulkOwnerReply, SymmyJobWorkerError>;
+}
+/** The bulk form of an owner operation, which new calls are made in. */
+export interface SymmyBulkEffectAdapter extends SymmyBulkCallRecovery {
   /** The key and the effects of a new call of these claimed effects. */
   readonly call: (
     claimed: readonly { readonly effectId: string; readonly version: number }[],
@@ -130,11 +134,15 @@ export interface SymmyBulkEffectAdapter {
   readonly itemLimit: number;
   /** The command an effect is sent as, resolved and checked as the single call would. It calls no owner. */
   readonly resolve: (input: SymmyEffectAdapterInput) => Effect.Effect<SymmyPinnedEffect, SymmyJobWorkerError>;
-  readonly send: (input: SymmyBulkOwnerCallInput) => Effect.Effect<SymmyBulkOwnerReply, SymmyJobWorkerError>;
 }
 export interface SymmyEffectAdapter {
   /** An operation with a bulk form is always sent in it by the job worker; `execute` serves the other callers. */
   readonly bulk?: SymmyBulkEffectAdapter;
+  /**
+   * Recovers the pinned bulk calls of an operation the worker sends alone. An effect that leaves such a call is sent
+   * alone as well.
+   */
+  readonly bulkRecovery?: SymmyBulkCallRecovery;
   /** Invoke the exact governed owner Action with the registered system context. */
   readonly execute: (input: SymmyEffectAdapterInput) => Effect.Effect<SymmyExecutionOutcome, SymmyJobWorkerError>;
   readonly operation: SymmyPinnedEffect['ref']['operation'];

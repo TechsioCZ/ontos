@@ -2853,6 +2853,15 @@ describe('Symmy bulk owner calls', () => {
         lost = value;
       },
       ran,
+      /** The worker of the release that ends bulk calls it finds and starts none. */
+      recoveryWorker: fixture.makeWorker(
+        owned.map((each) => {
+          const adapter = { ...fixture.adapter, operation: each.operation };
+          return each.bulkActionKey === undefined
+            ? adapter
+            : { ...adapter, bulkRecovery: { actionKey: each.bulkActionKey, send } };
+        }),
+      ),
       sizes: () => calls.map(({ effectIds }) => effectIds.length),
       worker: fixture.makeWorker(
         owned.map((each) => {
@@ -3161,6 +3170,94 @@ describe('Symmy bulk owner calls', () => {
         expect(allAccepted(fixture)).toBe(delivery === 'reply_lost');
         expect(owner.writes.size).toBe(delivery === 'reply_lost' ? 2 : 0);
       }
+    }),
+  );
+
+  it.effect('ends every call a newer release left pinned, and starts none of its own', () =>
+    Effect.gen(function* rolledBackRelease() {
+      for (const delivery of ['request_lost', 'reply_lost', 'worker_dies'] as const) {
+        const fixture = harness();
+        fixture.replaceJob(customersJob(group(4)));
+        fixture.lineage(customerId(3), 'busy');
+        const owner = bulkOwner(fixture);
+        owner.lostAs(undecidable);
+        owner.deliver(delivery);
+        yield* Effect.exit((yield* owner.worker).execute({ jobId }, context));
+        expect(owner.calls.map(({ effectIds }) => effectIds)).toEqual([[0, 1, 2].map(customerId)]);
+        expect(fixture.job().effects.some(({ state }) => state === 'settled')).toBe(false);
+        fixture.lineage(customerId(3), 'free');
+        yield* (yield* owner.recoveryWorker).execute({ jobId }, context);
+        // The pinned call went out once more as it was, and what was never sent went alone.
+        expect(owner.calls).toHaveLength(2);
+        expect(owner.calls[1]).toEqual(owner.calls[0]);
+        expect([...owner.ran.values()]).toEqual([1, 1, 1]);
+        expect(fixture.executed.map(({ ref }) => ref.effectId)).toEqual([customerId(3)]);
+        expect(fixture.recovered).toEqual([]);
+        expect(allAccepted(fixture)).toBe(true);
+      }
+    }),
+  );
+
+  it.effect('leaves a call alone it cannot repeat exactly, and answers nothing for it', () =>
+    Effect.gen(function* otherRequest() {
+      const fixture = harness();
+      fixture.replaceJob(customersJob(group(2)));
+      const owner = bulkOwner(fixture);
+      owner.lostAs(undecidable);
+      owner.deliver('reply_lost');
+      yield* Effect.exit((yield* owner.worker).execute({ jobId }, context));
+      const left = fixture.job();
+      const [first, ...others] = left.effects;
+      assert.isDefined(first);
+      const moved = yield* Schema.decodeUnknownEffect(SymmyExecutionEffectStateSchema)({
+        ...(yield* Schema.encodeEffect(SymmyExecutionEffectStateSchema)(first)),
+        ownerRequestHash: 'b'.repeat(64),
+      });
+      fixture.replaceJob({ ...left, effects: [moved, ...others] });
+      yield* Effect.exit((yield* owner.recoveryWorker).execute({ jobId }, context));
+      expect(owner.calls).toHaveLength(1);
+      expect(fixture.executed).toEqual([]);
+      expect(fixture.job().effects.some(({ state }) => state === 'settled')).toBe(false);
+    }),
+  );
+
+  it.effect('sends alone what the owner rolled back in a recovered call, and what Core no longer answers for', () =>
+    Effect.gen(function* leavesTheCall() {
+      for (const { alone, forgotten } of [
+        { alone: [2], forgotten: false },
+        { alone: [0, 1, 2], forgotten: true },
+      ]) {
+        const fixture = harness();
+        fixture.replaceJob(customersJob(group(3)));
+        fixture.recover(() => Effect.succeed({ status: 'not_committed' }));
+        const owner = bulkOwner(fixture);
+        owner.lostAs(undecidable);
+        owner.deliver('reply_lost');
+        owner.item((id) => (id === customerId(2) ? 'unavailable' : 'completed'));
+        yield* Effect.exit((yield* owner.worker).execute({ jobId }, context));
+        if (forgotten) {
+          owner.forgetReplies();
+        }
+        const delivery = yield* Effect.forkChild((yield* owner.recoveryWorker).execute({ jobId }, context));
+        yield* TestClock.adjust('2 seconds');
+        yield* Fiber.join(delivery);
+        expect(owner.calls).toHaveLength(2);
+        expect(fixture.executed.map(({ ref }) => ref.effectId).toSorted()).toEqual(alone.map(customerId));
+        expect(allAccepted(fixture)).toBe(true);
+      }
+    }),
+  );
+
+  it.effect('sends every effect alone in the release that only recovers calls', () =>
+    Effect.gen(function* startsNone() {
+      const fixture = harness();
+      fixture.replaceJob(customersJob(group(20)));
+      const owner = bulkOwner(fixture);
+      yield* (yield* owner.recoveryWorker).execute({ jobId }, context);
+      expect(owner.calls).toEqual([]);
+      expect(fixture.executed).toHaveLength(20);
+      expect(fixture.job().effects.every(({ ownerCall }) => Option.isNone(ownerCall ?? Option.none()))).toBe(true);
+      expect(allAccepted(fixture)).toBe(true);
     }),
   );
 });

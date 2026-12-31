@@ -113,6 +113,7 @@ const ownerOperationProviders = [
     moduleId: 'commerce.pricing',
     requiredOperations: [
       { entrypointKey: 'commerce.pricing.define-price', schemaVersion: '2' },
+      { entrypointKey: 'commerce.pricing.define-prices-bulk', schemaVersion: '1' },
       { entrypointKey: 'commerce.pricing.revise-price', schemaVersion: '2' },
       { entrypointKey: 'commerce.pricing.api.price-source-result-lookup', schemaVersion: '1' },
       { entrypointKey: 'commerce.pricing.api.price-definition', schemaVersion: '1' },

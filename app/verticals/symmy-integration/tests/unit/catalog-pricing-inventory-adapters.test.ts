@@ -14,6 +14,8 @@ import { AssignSkuActionConflictProblemSchema } from '@app/catalog/api/assign-sk
 import { GovernVariantAxesActionConflictProblemSchema } from '@app/catalog/api/govern-variant-axes-action';
 import { PriceGroupResultLookupResponseSchema } from '@app/price-group-catalog/apis/price-group-result-lookup';
 import { DefinePriceResultSchema } from '@app/pricing/actions/define-price';
+import { DefinePricesBulkPayloadSchema } from '@app/pricing/actions/define-prices-bulk';
+import type { DefinePricesBulkResultSchema } from '@app/pricing/actions/define-prices-bulk';
 import { PriceSourceResultLookupResponseSchema } from '@app/pricing/apis/price-source-result-lookup';
 import { GatewayDelegatedContextRequestSchema, GatewayRegisteredRecoverySubjectSchema } from '@app/shared-contracts';
 import { NodeCrypto } from '@effect/platform-node';
@@ -28,6 +30,7 @@ import {
   Match,
   Option,
   References,
+  Result,
   Schema,
   Struct,
 } from 'effect';
@@ -5955,6 +5958,152 @@ it.layer(NodeCrypto.layer)('Price list requests', (suite) => {
         expect((yield* priced(next, priceGroupA, 6)).status).toBe('accepted_change');
         expect(h.events.filter((event) => event === 'owner-group-source-read')).toHaveLength(4);
       }),
+    );
+  });
+});
+
+type BulkPriceAnswer = (typeof DefinePricesBulkResultSchema.Encoded)['items'][number];
+type WithoutKey<Answer> = Answer extends unknown ? Omit<Answer, 'itemKey'> : never;
+
+const priceAt = (index: number) =>
+  Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+    ...priceDefinitionEffect(priceGroupA),
+    ref: { ...priceDefinitionEffect(priceGroupA).ref, effectId: `${effectId.slice(0, -2)}9${index}` },
+  });
+
+it.layer(NodeCrypto.layer)('Prices found in one call', (suite) => {
+  suite.effect('sends the commands the single calls would send and settles each Price as its single call would', () => {
+    const { sourceAssertionId } = definePriceIntent.payload.sourceAssertion;
+    const cases: readonly { readonly answer: WithoutKey<BulkPriceAnswer>; readonly settles: string }[] = [
+      { answer: { outcome: 'COMPLETED', result: definedPriceAssessment('CREATED') }, settles: 'accepted_change' },
+      { answer: { outcome: 'COMPLETED', result: definedPriceAssessment('REVISED') }, settles: 'accepted_change' },
+      { answer: { outcome: 'COMPLETED', result: definedPriceAssessment('REUSED') }, settles: 'accepted_no_change' },
+      { answer: { outcome: 'COMPLETED', result: negativePriceAssessment }, settles: 'invalid' },
+      {
+        answer: {
+          outcome: 'COMPLETED',
+          result: {
+            outcome: 'PRICE_SOURCE_ASSERTION_UNRESOLVED_HELD',
+            reason: 'DUPLICATE_CORRELATION_HELD',
+            sourceAssertionId,
+          },
+        },
+        settles: 'unresolved',
+      },
+      {
+        answer: {
+          outcome: 'REFUSED',
+          refusal: { _tag: 'DefinePriceRejected', code: 'define_price_scope_mismatch', reason: 'Another company' },
+        },
+        settles: 'denied',
+      },
+      { answer: { outcome: 'UNAVAILABLE' }, settles: 'unavailable' },
+    ];
+    const h = harness(false, priceDefinitionEffect(priceGroupA));
+    const context = deliveryOf();
+    const sent: (typeof DefinePricesBulkPayloadSchema.Type)[] = [];
+    const answerBulk: typeof globalThis.fetch = async (input, init) => {
+      const request = new Request(input, init);
+      if (!request.url.includes('/actions/define-prices-bulk')) {
+        return await h.fetch(request);
+      }
+      h.events.push('owner-bulk-write');
+      const body = Schema.decodeUnknownSync(Schema.fromJsonString(DefinePricesBulkPayloadSchema))(await request.text());
+      sent.push(body);
+      return Response.json({
+        items: body.items.flatMap(({ itemKey }, index) => {
+          const scripted = cases[index];
+          return scripted === undefined ? [] : [{ itemKey, ...scripted.answer }];
+        }),
+      });
+    };
+    return h.provide(
+      Effect.gen(function* oneCall() {
+        const bulk = yield* Effect.fromNullishOr((yield* h.adapter).bulkRecovery);
+        // Pricing has no new calls yet: this release ends the ones it finds.
+        expect((yield* h.adapter).bulk).toBeUndefined();
+        const effects = cases.map((_case, index) => priceAt(index));
+        const hashes: string[] = [];
+        const reply = yield* bulk.send({
+          context,
+          effects,
+          idempotencyKey: '10000000-0000-4000-8000-0000000000aa',
+          legalEntityId,
+          recordOwnerRequest: ({ requestHash }) =>
+            Effect.sync(() => {
+              h.events.push('pinned');
+              hashes.push(requestHash);
+            }),
+        });
+        expect(sent.map(({ items }) => items)).toEqual([
+          cases.map((_case, index) => ({ itemKey: priceAt(index).ref.effectId, payload: definePriceIntent.payload })),
+        ]);
+        expect(hashes).toEqual([expect.stringMatching(/^[a-f0-9]{64}$/u)]);
+        expect(h.events.indexOf('pinned')).toBeLessThan(h.events.indexOf('owner-bulk-write'));
+        expect(reply.status === 'answered' ? reply.answers : []).toMatchObject(
+          cases.map(({ answer, settles }) =>
+            settles === 'unavailable'
+              ? { status: 'unavailable' }
+              : { completed: answer.outcome === 'COMPLETED', outcome: { status: settles }, status: 'settled' },
+          ),
+        );
+      }).pipe(withClaim(context), Effect.provideService(FetchHttpClient.Fetch, answerBulk)),
+    );
+  });
+
+  suite.effect('sends a call whose reply was lost again as it was, and no call of other or reordered Prices', () => {
+    const h = harness(false, priceDefinitionEffect(priceGroupA));
+    const context = deliveryOf();
+    const sent: { readonly body: string; readonly key: string | null }[] = [];
+    const loseFirstReply: typeof globalThis.fetch = async (input, init) => {
+      const request = new Request(input, init);
+      if (!request.url.includes('/actions/define-prices-bulk')) {
+        return await h.fetch(request);
+      }
+      const body = await request.text();
+      sent.push({ body, key: request.headers.get('idempotency-key') });
+      if (sent.length === 1) {
+        throw new TypeError('The connection closed before the reply');
+      }
+      const { items } = Schema.decodeUnknownSync(Schema.fromJsonString(DefinePricesBulkPayloadSchema))(body);
+      return Response.json({
+        items: items.map(({ itemKey }) => ({
+          itemKey,
+          outcome: 'COMPLETED',
+          result: definedPriceAssessment('CREATED'),
+        })),
+      });
+    };
+    return h.provide(
+      Effect.gen(function* lostReply() {
+        const bulk = yield* Effect.fromNullishOr((yield* h.adapter).bulkRecovery);
+        const pinned: Parameters<Parameters<typeof bulk.send>[0]['recordOwnerRequest']>[0][] = [];
+        const call = {
+          context,
+          effects: [priceAt(0), priceAt(1)],
+          idempotencyKey: '10000000-0000-4000-8000-0000000000ab',
+          legalEntityId,
+          recordOwnerRequest: (request: (typeof pinned)[number]) =>
+            Effect.sync(() => {
+              pinned.push(request);
+            }),
+        };
+        expect(Result.isFailure(yield* Effect.result(bulk.send(call)))).toBe(true);
+        const [original] = pinned;
+        assert.isDefined(original);
+        for (const effects of [[priceAt(1), priceAt(0)], [priceAt(0)], [priceAt(0), priceAt(1), priceAt(2)]]) {
+          expect(Result.isFailure(yield* Effect.result(bulk.send({ ...call, effects, original })))).toBe(true);
+        }
+        expect(sent).toHaveLength(1);
+        const reply = yield* bulk.send({ ...call, original });
+        expect(reply).toMatchObject({
+          answers: [{ outcome: { status: 'accepted_change' } }, { outcome: { status: 'accepted_change' } }],
+          status: 'answered',
+        });
+        expect(sent).toHaveLength(2);
+        expect(sent[1]).toEqual(sent[0]);
+        expect(sent[0]?.key).toBe(call.idempotencyKey);
+      }).pipe(withClaim(context), Effect.provideService(FetchHttpClient.Fetch, loseFirstReply)),
     );
   });
 });
