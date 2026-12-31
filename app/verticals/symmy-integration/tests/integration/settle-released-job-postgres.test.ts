@@ -236,25 +236,26 @@ const makeWorld = Effect.fn('SettleReleasedJobPostgres.world')(function* makeWor
       items: answers.map(([price, answer]) => ({ itemKey: idOf(price), ...answered[answer] })),
     });
     /** What the operator command does: releases the dead delivery and settles the job in one transaction. */
-    const settle = admin.transaction((transaction) =>
-      transaction
-        .execute(
-          sql`insert into core.outbox_delivery_resolutions
+    const settleOn = (session: Database) =>
+      session.transaction((transaction) =>
+        transaction
+          .execute(
+            sql`insert into core.outbox_delivery_resolutions
             (tenant_id,outbox_message_id,outbox_delivery_id,worker_key,action,dead_attempts_count,operator_name,reason)
             values (${tenantId}::uuid,${messageId}::uuid,${deliveryId}::uuid,${WORKER},'release',0,'operator','test')`,
-        )
-        .pipe(
-          Effect.andThen(
-            settleReleasedSymmyJob(transaction, {
-              jobId,
-              operatorName: 'operator',
-              outboxMessageId: messageId,
-              reason: 'The delivery of this test is dead',
-              tenantId,
-            }),
+          )
+          .pipe(
+            Effect.andThen(
+              settleReleasedSymmyJob(transaction, {
+                jobId,
+                operatorName: 'operator',
+                outboxMessageId: messageId,
+                reason: 'The delivery of this test is dead',
+                tenantId,
+              }),
+            ),
           ),
-        ),
-    );
+      );
     const FactsSchema = Schema.Struct({
       audits: Schema.Int,
       delivery: Schema.String,
@@ -280,9 +281,11 @@ const makeWorld = Effect.fn('SettleReleasedJobPostgres.world')(function* makeWor
         Effect.flatMap(Schema.decodeUnknownEffect(Schema.Tuple([FactsSchema]))),
         Effect.map(([row]) => row),
       );
-    return { admissionId, authContextRef, effects, facts, idOf, invoke, pin, reply, settle };
+    return { admissionId, authContextRef, effects, facts, idOf, invoke, pin, reply, settle: settleOn(admin), settleOn };
   });
-  return { admin, job, submitterId, tenantId };
+  /** Another session of the administrator: `admin` is one connection, so what must overlap needs one each. */
+  const openSession = openDatabase(connections.admin.connectionString);
+  return { admin, job, openSession, submitterId, tenantId };
 });
 type Job = Effect.Success<ReturnType<Effect.Success<ReturnType<typeof makeWorld>>['job']>>;
 
@@ -382,6 +385,12 @@ it.layer(NodeServices.layer)((suite) => {
           const { answers = pair, ...invocation } = other;
           yield* invoke(admin, { actionKey: BULK, key, reply: reply(answers), ...invocation });
         });
+        /** A call Core committed more than a week ago, whose Prices the worker has taken out of it. */
+        const earlierCall = Effect.fnUntraced(function* earlierCall({ invoke }: Job, saved: Schema.Json | null) {
+          const invocationId = yield* invoke(admin, { actionKey: BULK, key: crypto.randomUUID(), reply: saved });
+          yield* admin.execute(sql`update core.action_invocations set started_at=started_at-interval '8 days',
+            completed_at=completed_at-interval '8 days' where action_invocation_id=${invocationId}::uuid`);
+        });
         const cases: readonly {
           readonly arrange: (dead: Job) => ReturnType<typeof committed>;
           readonly name: string;
@@ -418,6 +427,49 @@ it.layer(NodeServices.layer)((suite) => {
               dead.invoke(admin, { actionKey: BULK, key: crypto.randomUUID(), reply: null }).pipe(Effect.asVoid),
             name: 'a committed call the Prices have left',
           },
+          {
+            // Core answers with a saved reply for some days only; the reply itself stays stored.
+            arrange: (dead) => earlierCall(dead, dead.reply(pair)),
+            name: 'an expired call that wrote Prices which left it',
+          },
+          {
+            arrange: (dead) =>
+              earlierCall(
+                dead,
+                dead.reply([
+                  ['first', 'created'],
+                  ['second', 'rolledBack'],
+                ]),
+              ).pipe(Effect.andThen(dead.pin(['first', 'second'], crypto.randomUUID()))),
+            name: 'an expired call that wrote a Price now pinned to a call that never arrived',
+          },
+          {
+            arrange: Effect.fnUntraced(function* sentAgain(dead) {
+              yield* earlierCall(dead, dead.reply(pair));
+              const key = crypto.randomUUID();
+              yield* dead.pin(['first', 'second'], key);
+              yield* dead.invoke(admin, { actionKey: BULK, key, reply: null, status: 'received' });
+            }),
+            name: 'an expired call that wrote Prices now pinned to an open one',
+          },
+          {
+            arrange: (dead) =>
+              earlierCall(dead, null).pipe(Effect.andThen(dead.pin(['first', 'second'], crypto.randomUUID()))),
+            name: 'a call without its reply behind a second one that never arrived',
+          },
+          {
+            arrange: Effect.fnUntraced(function* anotherRequest(dead) {
+              yield* earlierCall(
+                dead,
+                dead.reply([
+                  ['first', 'rolledBack'],
+                  ['second', 'rolledBack'],
+                ]),
+              );
+              yield* committed(dead, { requestHash: 'b'.repeat(64) });
+            }),
+            name: 'a second call of another request',
+          },
         ];
         for (const { arrange, name } of cases) {
           const dead = yield* job(prices);
@@ -430,6 +482,33 @@ it.layer(NodeServices.layer)((suite) => {
           expect(yield* dead.facts, name).toEqual(facts);
           expect(facts, name).toMatchObject({ audits: 0, delivery: 'dead', fence: 'open', resolutions: 0 });
         }
+      }),
+    ),
+  );
+
+  suite.effect('denies a Price an earlier call wrote nothing of, and keeps what a later one says it did', () =>
+    provided(
+      Effect.gen(function* earlierCallWroteNothing() {
+        const { admin, job } = yield* makeWorld();
+        const { effects, invoke, pin, reply, settle } = yield* job(['refused', 'rolledBack', 'reused']);
+        // `reused` was written here; the call it was sent in again found it and says so.
+        yield* invoke(admin, {
+          actionKey: BULK,
+          key: crypto.randomUUID(),
+          reply: reply([
+            ['refused', 'refused'],
+            ['rolledBack', 'rolledBack'],
+            ['reused', 'created'],
+          ]),
+        });
+        const key = crypto.randomUUID();
+        yield* pin(['reused'], key);
+        const secondId = yield* invoke(admin, { actionKey: BULK, key, reply: reply([['reused', 'reused']]) });
+        expect(yield* settle).toMatchObject({ denied: 3, reconciled: 1, unsupported: 2 });
+        const ends = endsOf(yield* effects);
+        expect(ends.get('reused')).toEqual({ invocationId: secondId, status: 'accepted_no_change' });
+        expect(ends.get('refused')?.status).toBe('denied');
+        expect(ends.get('rolledBack')?.status).toBe('denied');
       }),
     ),
   );
@@ -452,13 +531,16 @@ it.layer(NodeServices.layer)((suite) => {
   suite.effect('waits for a call that is committing and settles its Prices by what it wrote', () =>
     provided(
       Effect.gen(function* committingCall() {
-        const { admin, job, tenantId } = yield* makeWorld();
-        const { admissionId, effects, invoke, pin, reply, settle } = yield* job(['first', 'second']);
+        const { job, openSession, tenantId } = yield* makeWorld();
+        const ownerSession = yield* openSession;
+        const settlementSession = yield* openSession;
+        const monitor = yield* openSession;
+        const { admissionId, effects, invoke, pin, reply, settleOn } = yield* job(['first', 'second']);
         const key = crypto.randomUUID();
         yield* pin(['first', 'second'], key);
         const holding = yield* Deferred.make<number>();
         const commit = yield* Deferred.make<true>();
-        const owner = yield* admin
+        const owner = yield* ownerSession
           .transaction((transaction) =>
             Effect.gen(function* ownerCall() {
               yield* transaction.execute(sql`select set_config('ontos.tenant_id',${tenantId},true)`);
@@ -483,8 +565,8 @@ it.layer(NodeServices.layer)((suite) => {
           )
           .pipe(Effect.forkScoped);
         const ownerPid = yield* Deferred.await(holding);
-        const settling = yield* Effect.result(settle).pipe(Effect.forkScoped);
-        yield* admin
+        const settling = yield* Effect.result(settleOn(settlementSession)).pipe(Effect.forkScoped);
+        yield* monitor
           .execute<{ readonly waits: boolean }>(
             sql`select exists (select 1 from pg_stat_activity w where ${ownerPid}::int = any(pg_blocking_pids(w.pid))) as waits`,
             'objects',

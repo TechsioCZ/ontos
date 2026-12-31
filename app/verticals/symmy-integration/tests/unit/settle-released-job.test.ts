@@ -2,8 +2,10 @@ import { Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
+  mayBeWrittenElsewhere,
   releasedJobOwnerCalls,
   releasedJobSettlement,
+  SymmyCommittedBulkAnswerSchema,
   SymmyReleasedJobEffectSchema,
   SymmyReleasedJobInvocationSchema,
   SymmyReleasedJobItemSchema,
@@ -386,5 +388,29 @@ describe('a released job whose Prices Pricing answered', () => {
     const held = { ...pinnedConfirm(), state: 'settled', status: Option.some('unresolved') };
     const settlement = releasedJobSettlement([held, effect(2, customer, 'after', [on('readiness-confirm')])], items);
     expect(Object.fromEntries(settlement)).toEqual({ [id(2)]: 'unsupported' });
+  });
+});
+
+describe('a released job whose effects left a committed bulk call', () => {
+  const answers = Schema.decodeUnknownSync(Schema.Array(SymmyCommittedBulkAnswerSchema));
+  const withdrawn = new Set([id(1), id(2)]);
+  const answer = (outcome: string | null, effectId: string | null = id(1)) => ({ effectId, outcome });
+
+  it('never withdraws an effect such a call completed, or may have', () => {
+    for (const answered of [answer('COMPLETED'), answer('SOMETHING_ELSE'), answer(null), answer(null, null)]) {
+      expect(
+        mayBeWrittenElsewhere(withdrawn, answers([answer('REFUSED', id(2)), answered])),
+        answered.outcome ?? 'none',
+      ).toBe(true);
+    }
+  });
+
+  it('withdraws one the call refused or rolled back, whatever it wrote of settled effects', () => {
+    const settledElsewhere = answer('COMPLETED', id(3));
+    expect(
+      mayBeWrittenElsewhere(withdrawn, answers([answer('REFUSED'), answer('UNAVAILABLE', id(2)), settledElsewhere])),
+    ).toBe(false);
+    expect(mayBeWrittenElsewhere(withdrawn, [])).toBe(false);
+    expect(mayBeWrittenElsewhere(new Set(), answers([answer(null, null)]))).toBe(false);
   });
 });
