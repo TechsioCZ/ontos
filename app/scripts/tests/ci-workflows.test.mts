@@ -920,6 +920,7 @@ const WHOLE_FILES = {
 const ROOT_FILES_ELSEWHERE = [
   'scripts/integration/siampark-demo-http.test.mts',
   'scripts/integration/migration-equivalence.test.mts',
+  'scripts/integration/migration-lock.test.mts',
 ];
 /**
  * Root integration files no demo row runs. The D23 Content acceptance needs the Core Media object store emulator,
