@@ -333,6 +333,7 @@ it.layer(NodeServices.layer)((suite) => {
           .set({ legalEntityId: caller.legalEntityId })
           .where(eq(symmyImportJobs.jobId, jobId));
         // Copies of the admitted job. Its plan and rows were checked when it was admitted; only their number matters.
+        // An effect names its own id in its document too, as the table requires.
         yield* admin.transaction((transaction) =>
           Effect.gen(function* fillQueue() {
             yield* transaction.execute(sql`set local session_replication_role = replica`);
@@ -344,8 +345,10 @@ it.layer(NodeServices.layer)((suite) => {
                 where j.job_id = ${jobId} returning job_id)
               insert into symmy_integration.job_effects
               select copy.* from copies cross join symmy_integration.job_effects e
+              cross join lateral (select md5(copies.job_id::text || e.effect_id::text)::uuid as effect_id) fresh
               cross join lateral jsonb_populate_record(e, jsonb_build_object('job_id', copies.job_id,
-                'effect_id', gen_random_uuid())) copy
+                'effect_id', fresh.effect_id,
+                'effect', jsonb_set(e.effect, '{ref,effectId}', to_jsonb(fresh.effect_id::text)))) copy
               where e.job_id = ${jobId}`);
           }),
         );
