@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
 import { assertProjectServices, createZeropsClient } from './maintenance.mjs';
@@ -42,21 +43,7 @@ const bounds = (period) => {
 };
 
 // Read the same governed directory and effective offers as AKROS, independently of /markets.
-const verifyAkros = async (active, token, fetchImpl, identity) => {
-  const read = async (path, body) => {
-    const response = await fetchImpl(`${shell}/commerce-storefront-api-api/storefront/v1/${path}`, {
-      body: JSON.stringify(body),
-      cache: 'no-store',
-      headers: { authorization: `Bearer ${token}`, 'ontos-channel': 'B2C', 'content-type': 'application/json' },
-      method: 'POST',
-      redirect: 'error',
-      signal: AbortSignal.timeout(20_000),
-    });
-    if (response.status !== 200) {
-      throw new Error();
-    }
-    return response.json();
-  };
+const verifyAkros = async (active, read, identity) => {
   const now = Date.now();
   const { associations, markets } = await read('catalog-reads/market-catalog', { at: new Date(now).toISOString() });
   if (!Array.isArray(markets) || !Array.isArray(associations)) {
@@ -184,7 +171,51 @@ const httpFailure = async (response, oauth = false) => {
   return (oauth ? oauthCodes : marketCodes).has(code) ? `HTTP ${status} (${code})` : `HTTP ${status}`;
 };
 
-export const verifyStageMarkets = async ({ env = process.env, fetchImpl = fetch } = {}) => {
+class ReadFailure extends Error {}
+
+const timeoutCodes = new Set(['ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT']);
+
+const ownerRead = (token, { fetchImpl, remaining, pause, log, budget }) => async (path, body) => {
+  const options = {
+    body: JSON.stringify(body),
+    cache: 'no-store',
+    headers: {
+      authorization: `Bearer ${token}`,
+      'ontos-channel': 'B2C',
+      ...(body && { 'content-type': 'application/json' }),
+    },
+    method: body ? 'POST' : 'GET',
+    redirect: 'error',
+  };
+  let last = 'deadline exceeded';
+  while (!budget.aborted && remaining() > 0) {
+    const signal = AbortSignal.any([budget, AbortSignal.timeout(20_000)]);
+    try {
+      const response = await fetchImpl(`${shell}/commerce-storefront-api-api/storefront/v1/${path}`, { ...options, signal });
+      if (response.status === 200) return await response.json();
+      last = await httpFailure(response);
+      if (![502, 503, 504].includes(response.status)) throw new ReadFailure(last);
+    } catch (error) {
+      if (error?.name !== 'TimeoutError' && !timeoutCodes.has(error?.cause?.code ?? error?.code)) throw error;
+      last = 'network timeout';
+    }
+    const delay = Math.min(3000, remaining());
+    if (delay > 0) await pause(delay);
+    if (remaining() > 0) log(`STABLE ${path}: ${last}; retrying`);
+  }
+  throw new ReadFailure(`deadline exceeded: ${last}`);
+};
+
+export const verifyStageMarkets = async ({
+  env = process.env,
+  fetchImpl = fetch,
+  now = Date.now,
+  pause = sleep,
+  log = console.warn,
+} = {}) => {
+  const deadline = now() + 180_000;
+  const remaining = () => Math.max(0, deadline - now());
+  const budget = AbortSignal.timeout(180_000);
   const { STAGE_DELIVERY_SCOPE: scope = 'all' } = env;
   if (scope !== 'all' && scope !== 'app-akros') {
     throw new Error('Invalid STABLE delivery scope');
@@ -204,7 +235,8 @@ export const verifyStageMarkets = async ({ env = process.env, fetchImpl = fetch 
     throw new Error('Expected the preserved STABLE project, services and origins');
   }
   const provider = {
-    fetchImpl: async (url, options) => fetchImpl(url, { ...options, redirect: 'error' }),
+    fetchImpl: async (url, options) =>
+      fetchImpl(url, { ...options, redirect: 'error', signal: AbortSignal.any([budget, options.signal]) }),
     token: env.ZEROPS_TOKEN,
   };
   try {
@@ -238,7 +270,7 @@ export const verifyStageMarkets = async ({ env = process.env, fetchImpl = fetch 
         },
         method: 'POST',
         redirect: 'error',
-        signal: AbortSignal.timeout(20_000),
+        signal: AbortSignal.any([budget, AbortSignal.timeout(20_000)]),
       });
       if (auth.status !== 200) {
         failures.push(`${phase}: ${await httpFailure(auth, true)}`);
@@ -251,18 +283,9 @@ export const verifyStageMarkets = async ({ env = process.env, fetchImpl = fetch 
       }
       phase = `${name} B2C markets`;
       // This is a server-to-server request with a workload token, not a browser registration check.
-      const response = await fetchImpl(`${shell}/commerce-storefront-api-api/storefront/v1/markets`, {
-        headers: { authorization: `Bearer ${token}`, 'ontos-channel': 'B2C' },
-        method: 'GET',
-        redirect: 'error',
-        signal: AbortSignal.timeout(20_000),
-      });
-      if (response.status !== 200) {
-        failures.push(`${phase}: ${await httpFailure(response)}`);
-        continue;
-      }
+      const read = ownerRead(token, { fetchImpl, remaining, pause, log, budget });
+      const { channel, markets } = await read('markets');
       phase += ': malformed response';
-      const { channel, markets } = await response.json();
       if (channel !== 'B2C' || !Array.isArray(markets) || !markets.every(market)) {
         throw new Error();
       }
@@ -273,11 +296,12 @@ export const verifyStageMarkets = async ({ env = process.env, fetchImpl = fetch 
           throw new Error();
         }
         phase = `${name} B2C markets: active directory or configured offer mismatch`;
-        await verifyAkros(active, token, fetchImpl, identity);
+        await verifyAkros(active, read, identity);
       }
-    } catch {
+    } catch (error) {
       // Only local labels may cross the boundary, never provider or parser errors.
-      failures.push(phase);
+      failures.push(error instanceof ReadFailure ? `${phase}: ${error.message}` : phase);
+      if (!remaining()) break;
     }
   }
   if (failures.length) {

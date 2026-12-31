@@ -215,7 +215,7 @@ test('requires a priced AKROS market and validates status, channel and market ro
     [6, { body: { channel: 'B2C', markets: [market] } }],
     [6, { body: { channel: 'B2C', markets: [{ ...priced, state: 'SUSPENDED' }] } }],
     [9, { status: 201 }],
-    [12, { status: 503 }],
+    [12, { status: 404 }],
     [12, { body: { channel: 'B2B', markets: [] } }],
     [12, { body: { channel: 'B2C', markets: {} } }],
     [12, { body: { channel: 'B2C', markets: [{ ...market, currencyCode: 'bad' }] } }],
@@ -229,7 +229,7 @@ test('requires a priced AKROS market and validates status, channel and market ro
 
 test('continues checking independent storefronts after a failure', async () => {
   const { replies, requests, run } = fixture();
-  Object.assign(replies[6], { body: { code: 'AUTHORIZATION_UNAVAILABLE', detail: 'secret-one' }, status: 503 });
+  Object.assign(replies[6], { body: { code: 'AUTHORIZATION_UNAVAILABLE', detail: 'secret-one' }, status: 403 });
   replies[9].raw = 'not JSON: token-two';
   replies[12].body.markets = [{ ...priced, currencyCode: 'tenant-private', state: 'RETIRED' }];
   await assert.rejects(run(), operationalError);
@@ -399,4 +399,71 @@ test('explicit all still verifies all three storefronts', async () => {
   const { requests, run } = fixture();
   await run({ STAGE_DELIVERY_SCOPE: 'all' });
   assert.equal(requests.length, 13);
+});
+
+const ownerProof = (answer, issued = [priced]) => {
+  const proof = fixture(issued);
+  const logs = [];
+  let elapsed = 0;
+  let attempts = 0;
+  const run = () => verifyStageMarkets({
+    env,
+    fetchImpl: async (url, options) => {
+      if (url.endsWith('/market-catalog')) {
+        const response = answer(++attempts);
+        if (response) return response;
+      }
+      return proof.fetchImpl(url, options);
+    },
+    now: () => elapsed,
+    pause: async (ms) => { elapsed += ms; },
+    log: (message) => logs.push(message),
+  });
+  return { run, logs, attempts: () => attempts, elapsed: () => elapsed };
+};
+
+const gatewayTimeout = () => Response.json({ code: 'OWNER_SERVICE_TIMEOUT' }, { status: 504 });
+
+test('cold owner read recovers after a 504 without replaying successful reads', async () => {
+  const proof = ownerProof((attempt) => attempt === 1 && gatewayTimeout());
+  await proof.run();
+  assert.equal(proof.attempts(), 2);
+  assert.equal(proof.logs.length, 1);
+  assert.match(proof.logs[0], /HTTP 504 \(OWNER_SERVICE_TIMEOUT\)/u);
+});
+
+test('persistent owner timeout reports the last answer at the shared deadline', async () => {
+  const proof = ownerProof(gatewayTimeout);
+  await assert.rejects(proof.run(), /HTTP 504 \(OWNER_SERVICE_TIMEOUT\)/u);
+  assert.equal(proof.elapsed(), 180_000);
+  assert.ok(proof.attempts() > 1);
+});
+
+test('wrong currency and forbidden reads never retry', async () => {
+  for (const proof of [ownerProof(() => null, [changed]), ownerProof(() => new Response(null, { status: 403 }))]) {
+    await assert.rejects(proof.run(), operationalError);
+    assert.equal(proof.attempts(), 1);
+    assert.deepEqual(proof.logs, []);
+  }
+});
+
+test('markets GET retries gateway failures and network timeouts within the same budget', async () => {
+  const proof = fixture();
+  let attempts = 0;
+  const logs = [];
+  await verifyStageMarkets({
+    env,
+    fetchImpl: async (url, options) => {
+      if (url.endsWith('/markets')) {
+        attempts++;
+        if (attempts === 1) throw new DOMException('private', 'TimeoutError');
+        if (attempts <= 3) return new Response('private', { status: 500 + attempts });
+      }
+      return proof.fetchImpl(url, options);
+    },
+    pause: async () => {},
+    log: (message) => logs.push(message),
+  });
+  assert.equal(logs.length, 3);
+  assert.doesNotMatch(logs.join(''), /private|\n/u);
 });
