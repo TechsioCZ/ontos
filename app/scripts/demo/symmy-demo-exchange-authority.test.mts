@@ -333,6 +333,7 @@ const fixture = Effect.fnUntraced(function* fixture(
         .filter((key) => bindings.has(key))
         .map((key) => ({
           legalEntityId: companies.has(key) ? legalEntityId : null,
+          ownedCompanyId: companies.has(key) ? legalEntityId : null,
           workloadKey: key,
         }));
     }

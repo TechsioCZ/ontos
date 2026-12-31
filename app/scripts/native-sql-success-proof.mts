@@ -20,6 +20,8 @@ const nativePgService = 'native-pg-root:PgClient.PgClient';
 const nativeLayerEffect = 'native-effect:Layer.effect';
 const nativeContextGet = 'native-effect:Context.get';
 const transactionIoGuardModule = 'transaction-io-guard.ts';
+/** How the pool client sends BEGIN with a transaction's first statement. */
+const transactionOpeningModule = 'transaction-opening.ts';
 const poolConfigurationModule = 'pool-configuration.ts';
 const word = /^[a-z_][a-z0-9_]*$/u;
 const unsafeAliases = new Set(['__proto__', 'prototype', 'constructor']);
@@ -343,11 +345,12 @@ const nativeIdentity = (
  * from Core's `db/client.ts` at `<workspace root>/packages/core-runtime/src/db/`, never by name or path suffix.
  */
 const coreDatabaseClient = 'client.ts';
+const databaseClientModule = 'database-client.ts';
 const coreDatabaseExports = new Map([
   ['configureDatabasePool', poolConfigurationModule],
   ['guardPoolAcquisition', transactionIoGuardModule],
   ['observeDatabasePool', poolConfigurationModule],
-  ['openDatabaseClient', 'database-client.ts'],
+  ['openDatabaseClient', databaseClientModule],
   ['refuseInsideDatabaseTransaction', transactionIoGuardModule],
   ['verifySessionRoleOnFirstUse', 'session-identity.ts'],
 ]);
@@ -358,10 +361,13 @@ const coreDatabaseExports = new Map([
  * and equally a reworded comment) fails closed until the guard is reviewed again and its digest updated here.
  */
 const reviewedCoreDatabaseGuardModules = new Map([
-  ['database-client.ts', 'd3b6bb9f46edb3e9cb6cb0ad47c3e27c37bf1df1fe4304e683fab49790fc0075'],
+  [databaseClientModule, 'ed55aade3944a13b75510b9b944a9be8a30faaeb53972b78d694d16996cd84ec'],
   ['session-identity.ts', 'ce3f96c2390a56dd536cfa69fa5aeebc5b881326071931185bbcdd72f8602674'],
   [transactionIoGuardModule, '319526bb3668184ccf6d9310540cacd7bd4c71323f283d5db9510cf68e0ae815'],
+  [transactionOpeningModule, 'd0795c8a9e784611466c207a2231981af360ec68aab7c7c0d937f65e14da03e3'],
 ]);
+/** Guard modules another one runs its statements through: that one is reviewed source only together with them. */
+const reviewedCoreDatabaseGuardDependencies = new Map([[databaseClientModule, transactionOpeningModule]]);
 /**
  * Security fence: guarded Core pool. Core's pool configuration decides every setting of the guarded pool (URL,
  * deadlines, sizes and the `startupParameters` sent in each connection's startup packet), so it is trusted only as
@@ -450,10 +456,17 @@ const coreDatabaseExport = (
     edge?.kind === 'module' && edge.file === `${directory}${declaredIn}`
       ? environment.modules.find((candidate) => candidate.file === edge.file)
       : undefined;
+  const dependency = reviewedCoreDatabaseGuardDependencies.get(declaredIn);
   const reviewed =
     module !== undefined &&
     (!reviewedCoreDatabaseModules.has(declaredIn) ||
-      isReviewedCoreDatabaseModule(module, environment.coreDatabaseDirectory));
+      isReviewedCoreDatabaseModule(module, environment.coreDatabaseDirectory)) &&
+    (dependency === undefined ||
+      environment.modules.some(
+        (candidate) =>
+          candidate.file === `${environment.coreDatabaseDirectory}${dependency}` &&
+          isReviewedCoreDatabaseModule(candidate, environment.coreDatabaseDirectory),
+      ));
   return module !== undefined && reviewed && declaresExportedConst(module, binding.origin.imported)
     ? binding.origin.imported
     : undefined;

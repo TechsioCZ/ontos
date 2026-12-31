@@ -56,18 +56,18 @@ class TransactionSession implements Connection {
 
   /** Sends a `BEGIN` still owed on its own, for a call that cannot share its round trip. */
   open(): Answer<void> {
-    return this.afterOpening(Effect.void, Effect.asVoid(this.withBegin([])));
+    return this.afterOpening(() => Effect.void, Effect.asVoid(this.withBegin([])));
   }
 
   execute(...[sql, params, transformRows]: Parameters<Connection['execute']>): Answer<Rows> {
     return this.afterOpening(
-      this.native.execute(sql, params, transformRows),
+      () => this.native.execute(sql, params, transformRows),
       this.firstRows(sql, params, transformRows),
     );
   }
 
   executeBatch(statements: Statements): Answer<readonly Rows[]> {
-    return this.afterOpening(batchOn(this.native, statements), this.withBegin(statements));
+    return this.afterOpening(() => batchOn(this.native, statements), this.withBegin(statements));
   }
 
   executeRaw(...[sql, params]: Parameters<Connection['executeRaw']>): ReturnType<Connection['executeRaw']> {
@@ -82,7 +82,7 @@ class TransactionSession implements Connection {
 
   executeUnprepared(...[sql, params, transformRows]: Parameters<Connection['executeUnprepared']>): Answer<Rows> {
     return this.afterOpening(
-      this.native.executeUnprepared(sql, params, transformRows),
+      () => this.native.executeUnprepared(sql, params, transformRows),
       this.firstRows(sql, params, transformRows),
     );
   }
@@ -97,10 +97,10 @@ class TransactionSession implements Connection {
     return this.separately(this.native.executeValuesUnprepared(sql, params));
   }
 
-  /** `alone` once the transaction is open; until then `first`, one caller at a time. */
-  private afterOpening<Value>(alone: Answer<Value>, first: Answer<Value>): Answer<Value> {
-    const opened = Effect.suspend(() => (MutableRef.get(this.state).owed ? this.confirming(first) : alone));
-    return Effect.suspend(() => (MutableRef.get(this.state).owed ? this.gate.withPermit(opened) : alone));
+  /** `alone`, asked of the driver only once the transaction is open; until then `first`, one caller at a time. */
+  private afterOpening<Value>(alone: () => Answer<Value>, first: Answer<Value>): Answer<Value> {
+    const opened = Effect.suspend(() => (MutableRef.get(this.state).owed ? this.confirming(first) : alone()));
+    return Effect.suspend(() => (MutableRef.get(this.state).owed ? this.gate.withPermit(opened) : alone()));
   }
 
   private confirming<Value>(first: Answer<Value>): Answer<Value> {
