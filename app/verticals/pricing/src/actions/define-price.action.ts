@@ -13,6 +13,7 @@ import {
   defineTenantModuleEntrypoint,
   preparedFactsChanged,
   trustedNow,
+  trustedNowAtLatest,
 } from '@app/core-runtime';
 import type { CatalogSelection } from '@app/catalog-selection-contracts/catalog-selection';
 import { PricingCurrencyCodeSchema } from '@app/pricing-contracts/current-supported-currencies';
@@ -21,7 +22,8 @@ import type {
   PriceSourceAssertionId,
 } from '@app/pricing-contracts/domain/price-source-provenance';
 import { PriceRefSchema } from '@app/pricing-contracts/resources/price';
-import { DateTime, Effect, Match, Option, Schema } from 'effect';
+import { Array as EffectArray, DateTime, Effect, Match, Option, Schema } from 'effect';
+import type { Result } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 
 import { DefinePricePayloadSchema, DefinePriceResultSchema } from '../../shared/actions/define-price.ts';
@@ -39,6 +41,7 @@ import {
   assessAuthorityOnPreparedCurrencySupport,
   prepareCurrencySupport,
 } from '../persistence/prepared-price-source-admission.ts';
+import type { PreparedCurrencySupport } from '../persistence/prepared-price-source-admission.ts';
 import { assertPreparedPricingScope } from '../integrations/commercial-fee-catalog-target-evidence.ts';
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
 import { PriceIdentityKeySchema, priceDecimalValuesEqual } from '@app/pricing-contracts/domain/price-definition';
@@ -48,6 +51,10 @@ import {
   requirePricingCommercialContextOperation,
 } from '../integrations/pricing-operation-requirements.ts';
 import type {
+  CatalogSelectionOperationRequirement,
+  CurrentMarketOperationRequirement,
+} from '../integrations/owner-gateway-connection.ts';
+import type {
   CatalogSelectionAssessmentPort,
   PricingCatalogSelectionPurpose,
 } from '../integrations/catalog-selection-evidence.ts';
@@ -56,7 +63,7 @@ import { PricingCommercialContextUnavailable } from '../../shared/domain/pricing
 import { commercialContextAssessmentPortFromEnvironment } from '../integrations/commercial-context-evidence.ts';
 import type { CommercialContextAssessmentPort } from '../integrations/commercial-context-evidence.ts';
 import { DefinePriceConflict } from './define-price-conflict.ts';
-import { DefinePriceRejected } from './define-price-rejected.ts';
+import { DefinePriceRejected } from '../../shared/actions/define-price-rejected.ts';
 import {
   acceptedPriceSourceProvenanceMatches,
   unchangedPriceSourceProvenanceMatches,
@@ -73,7 +80,7 @@ const DEFINE_PRICE_MARKET_REQUIREMENT = 'commerce.pricing.requirement.define-pri
  * A defined Price is asserted by an external source, which prices what it imports before anyone activates it: the
  * selection must name an existing, not retired Product and its Variant, not one ready for sale.
  */
-const DEFINE_PRICE_CATALOG_PURPOSE = 'PRICE_SOURCE_ASSERTION' satisfies PricingCatalogSelectionPurpose;
+export const DEFINE_PRICE_CATALOG_PURPOSE = 'PRICE_SOURCE_ASSERTION' satisfies PricingCatalogSelectionPurpose;
 
 const priceIdentityEquivalence = Schema.toEquivalence(PriceIdentityKeySchema);
 const definedPriceIdentityMatches = (
@@ -86,7 +93,7 @@ const definedPriceIdentityMatches = (
     expected,
   );
 
-export { DefinePriceRejected } from './define-price-rejected.ts';
+export { DefinePriceRejected } from '../../shared/actions/define-price-rejected.ts';
 
 export { DefinePricePayloadSchema, DefinePriceResultSchema } from '../../shared/actions/define-price.ts';
 export type { DefinePricePayload, DefinePriceResult } from '../../shared/actions/define-price.ts';
@@ -379,7 +386,7 @@ export const applyPriceDefinition = Effect.fn('DefinePriceAction.apply')(functio
  * its idempotency key, so a source that retries the same command would be told of the outage for good; a failure
  * leaves the invocation open and the retry runs.
  */
-const failOnDependencyOutage = <Assessment extends PriceSourceAssertionAssessment>(assessment: Assessment) => {
+export const failOnDependencyOutage = <Assessment extends PriceSourceAssertionAssessment>(assessment: Assessment) => {
   if (assessment.outcome !== 'PRICE_SOURCE_ASSERTION_DEPENDENCY_UNAVAILABLE') {
     return Effect.succeed(assessment);
   }
@@ -450,13 +457,55 @@ export const handleDefinePrice = Effect.fn('DefinePriceAction.handle')(function*
   return result;
 });
 
-/** The two owners answer independent questions about one Price, so neither waits for the other. */
-export const observeDefinePriceOwners = <Selection, SelectionError, Context, ContextError, R1, R2>(owners: {
-  readonly commercialContext: Effect.Effect<Context, ContextError, R1>;
-  readonly selection: Effect.Effect<Selection, SelectionError, R2>;
-}) =>
+const sameCatalogSelection = Schema.toEquivalence(CatalogSelectionSchema);
+const sameCommercialScope = Schema.toEquivalence(PriceIdentityKeySchema.fields.commercialScope);
+/** How many questions one command asks each owner at a time. */
+const OWNER_QUESTIONS_AT_ONCE = 2;
+type AnsweredByOwner<Question, Answer, Failure> = readonly {
+  readonly answer: Result.Result<Answer, Failure>;
+  readonly question: Question;
+}[];
+const askOwner = <Question, Answer, Failure, Requirements>(
+  questions: readonly Question[],
+  same: (left: Question, right: Question) => boolean,
+  ask: (question: Question) => Effect.Effect<Answer, Failure, Requirements>,
+): Effect.Effect<AnsweredByOwner<Question, Answer, Failure>, never, Requirements> =>
+  Effect.forEach(
+    EffectArray.dedupeWith(questions, same),
+    (question) => Effect.result(ask(question)).pipe(Effect.map((answer) => ({ answer, question }))),
+    { concurrency: OWNER_QUESTIONS_AT_ONCE },
+  );
+
+/**
+ * What Catalog and Market say of the Prices of one command. The two owners answer independent questions, so neither
+ * waits for the other, and what several Prices share is asked once.
+ */
+export const observeDefinePriceOwners = <Selection, SelectionError, Context, ContextError, R1, R2>(
+  payloads: readonly DefinePricePayload[],
+  assessSelection: (selection: CatalogSelection) => Effect.Effect<Selection, SelectionError, R2>,
+  assessContext: (request: {
+    readonly assessedAt: DateTime.Utc;
+    readonly commercialScope: DefinePricePayload['identityKey']['commercialScope'];
+  }) => Effect.Effect<Context, ContextError, R1>,
+) =>
   Effect.all(
-    { commercialContext: Effect.result(owners.commercialContext), selection: Effect.result(owners.selection) },
+    {
+      contexts: askOwner(
+        payloads.map(({ effectiveFrom, identityKey: { commercialScope } }) => ({
+          assessedAt: DateTime.makeUnsafe(effectiveFrom),
+          commercialScope,
+        })),
+        (left, right) =>
+          DateTime.toEpochMillis(left.assessedAt) === DateTime.toEpochMillis(right.assessedAt) &&
+          sameCommercialScope(left.commercialScope, right.commercialScope),
+        assessContext,
+      ),
+      selections: askOwner(
+        payloads.map(({ identityKey }) => identityKey.catalogSelection),
+        sameCatalogSelection,
+        assessSelection,
+      ),
+    },
     { concurrency: 2 },
   );
 
@@ -466,9 +515,9 @@ export const prepareDefinePriceOwnerPorts = Effect.fn('DefinePriceAction.prepare
     payloads: readonly DefinePricePayload[],
     context: ActionServicePreparationContext,
     requirements: {
-      readonly catalog: Parameters<typeof requirePricingCatalogOperation>[0];
+      readonly catalog: CatalogSelectionOperationRequirement;
       readonly catalogPurpose: PricingCatalogSelectionPurpose;
-      readonly market: Parameters<typeof requirePricingCommercialContextOperation>[0];
+      readonly market: CurrentMarketOperationRequirement;
     },
   ) {
     const { legalEntityId } = context.scope;
@@ -495,42 +544,28 @@ export const prepareDefinePriceOwnerPorts = Effect.fn('DefinePriceAction.prepare
       [
         catalogSelectionAssessmentPortFromEnvironment({
           ...environment,
-          operationRequirementKey: DEFINE_PRICE_CATALOG_REQUIREMENT,
+          operationRequirementKey: requirements.catalog,
           purpose: requirements.catalogPurpose,
         }),
         commercialContextAssessmentPortFromEnvironment({
           ...environment,
-          operationRequirementKey: DEFINE_PRICE_MARKET_REQUIREMENT,
+          operationRequirementKey: requirements.market,
         }),
       ],
       { concurrency: 2 },
     );
-    const observations = yield* Effect.forEach(
+    const { contexts, selections } = yield* observeDefinePriceOwners(
       payloads,
-      Effect.fn('DefinePriceAction.observeOwnerPorts')(function* observe(payload) {
-        const observed = yield* observeDefinePriceOwners({
-          commercialContext: requirePricingCommercialContextOperation(requirements.market).pipe(
-            Effect.andThen(() =>
-              market.assess({
-                assessedAt: DateTime.makeUnsafe(payload.effectiveFrom),
-                commercialScope: payload.identityKey.commercialScope,
-                tenantId: context.scope.tenantId,
-              }),
-            ),
-          ),
-          selection: requirePricingCatalogOperation(requirements.catalog).pipe(
-            Effect.andThen(() => catalog.assess(payload.identityKey.catalogSelection)),
-          ),
-        });
-        return { ...observed, payload };
-      }),
-      { concurrency: 1 },
+      (selection) =>
+        requirePricingCatalogOperation(requirements.catalog).pipe(Effect.andThen(() => catalog.assess(selection))),
+      ({ assessedAt, commercialScope }) =>
+        requirePricingCommercialContextOperation(requirements.market).pipe(
+          Effect.andThen(() => market.assess({ assessedAt, commercialScope, tenantId: context.scope.tenantId })),
+        ),
     );
     return {
       assessCatalogSelection: (selector) => {
-        const observed = observations.find(({ payload }) =>
-          Schema.toEquivalence(CatalogSelectionSchema)(payload.identityKey.catalogSelection, selector),
-        );
+        const observed = selections.find(({ question }) => sameCatalogSelection(question, selector));
         return observed === undefined
           ? Effect.fail(
               new PricingCatalogSelectionUnavailable({
@@ -540,10 +575,10 @@ export const prepareDefinePriceOwnerPorts = Effect.fn('DefinePriceAction.prepare
               }),
             )
           : Effect.gen(function* validatePreparedSelection() {
-              const assessment = yield* Effect.fromResult(observed.selection);
+              const assessment = yield* Effect.fromResult(observed.answer);
               if ('status' in assessment && assessment.status === 'VALID') {
                 const now = DateTime.toEpochMillis(
-                  yield* trustedNow.pipe(
+                  yield* trustedNowAtLatest.pipe(
                     Effect.mapError((cause) =>
                       Object.defineProperty(
                         new PricingCatalogSelectionUnavailable({
@@ -573,15 +608,11 @@ export const prepareDefinePriceOwnerPorts = Effect.fn('DefinePriceAction.prepare
             });
       },
       assessCommercialContext: (request) => {
-        const observed = observations.find(
-          ({ payload }) =>
+        const observed = contexts.find(
+          ({ question }) =>
             request.tenantId === context.scope.tenantId &&
-            DateTime.toEpochMillis(request.assessedAt) ===
-              DateTime.toEpochMillis(DateTime.makeUnsafe(payload.effectiveFrom)) &&
-            Schema.toEquivalence(PriceIdentityKeySchema.fields.commercialScope)(
-              payload.identityKey.commercialScope,
-              request.commercialScope,
-            ),
+            DateTime.toEpochMillis(request.assessedAt) === DateTime.toEpochMillis(question.assessedAt) &&
+            sameCommercialScope(question.commercialScope, request.commercialScope),
         );
         return observed === undefined
           ? Effect.fail(
@@ -591,7 +622,7 @@ export const prepareDefinePriceOwnerPorts = Effect.fn('DefinePriceAction.prepare
                 retryable: true,
               }),
             )
-          : Effect.fromResult(observed.commercialContext);
+          : Effect.fromResult(observed.answer);
       },
     } satisfies Pick<DefinePriceActionServices, 'assessCatalogSelection' | 'assessCommercialContext'>;
   },
@@ -607,7 +638,7 @@ export const defineSupersedingSameSource =
   (command) =>
     define({ ...command, onExactKeyBound: 'SUPERSEDE_SAME_SOURCE' });
 
-const definePriceServicesForScope: ActionServiceFactory<
+export const definePriceServicesForScope: ActionServiceFactory<
   DefinePriceHandlerServices,
   SecureRandom.SecureRandom | ExternalPriceInputBoundaryFactory
 > = (transaction, scope, compositionRevision) => {
@@ -662,7 +693,7 @@ const definePriceServicesForScope: ActionServiceFactory<
   });
 };
 
-const preparedPriceWrite = (
+export const preparedPriceWrite = (
   services: DefinePriceActionServices,
   owners: Pick<DefinePriceActionServices, 'assessCatalogSelection' | 'assessCommercialContext'>,
 ): DefinePriceActionServices['define'] =>
@@ -687,7 +718,7 @@ type DefinePriceServiceFactory = ActionServiceFactory<DefinePriceHandlerServices
   readonly beforeTenantLock: ActionTenantLockPreparation<DefinePriceHandlerServices, DefinePriceRequirements>;
 };
 
-const priceAdmissionUnavailable = (cause: unknown) =>
+export const priceAdmissionUnavailable = (cause: unknown) =>
   Object.defineProperty(
     new OperationContextUnavailable({
       code: 'operation_context_unavailable',
@@ -696,6 +727,17 @@ const priceAdmissionUnavailable = (cause: unknown) =>
     'cause',
     { enumerable: false, value: cause },
   );
+
+/** The currency support a command prepared, for the instants it prepared. */
+export const supportedOnPrepared =
+  (
+    { loadCurrencySupport }: Pick<DefinePriceActionServices, 'loadCurrencySupport'>,
+    { outcomeAt }: PreparedCurrencySupport,
+  ): DefinePriceActionServices['loadCurrencySupport'] =>
+  (request) => {
+    const prepared = outcomeAt.get(request.effectiveAt);
+    return prepared === undefined ? loadCurrencySupport(request) : Effect.succeed(prepared);
+  };
 
 /** The services of one definition whose Catalog and market answers are known; see `beforeTenantLock` for the rest. */
 export const definePriceServicesOnOwners = (
@@ -732,7 +774,7 @@ export const definePriceServicesOnOwners = (
     if (!priceAuthorityKeyInTenant(payload.identityKey, scope.tenantId)) {
       return factory;
     }
-    const found = yield* prepareCurrencySupport(reader, scope, payload.effectiveFrom).pipe(
+    const found = yield* prepareCurrencySupport(reader, scope, [payload.effectiveFrom]).pipe(
       Effect.mapError(priceAdmissionUnavailable),
     );
     if (Option.isNone(found)) {
@@ -747,19 +789,24 @@ export const definePriceServicesOnOwners = (
           transaction,
           { ...lockedScope, legalEntityId: payload.identityKey.commercialScope.sellingLegalEntityId },
           support,
-          {
-            exactIdentityKey: payload.identityKey,
-            sourceAssertion: payload.sourceAssertion,
-            tenantId: lockedScope.tenantId,
-            trustedOperationAt: DateTime.toDateUtc(yield* trustedNow.pipe(Effect.mapError(priceAdmissionUnavailable))),
-          },
+          [
+            {
+              exactIdentityKey: payload.identityKey,
+              sourceAssertion: payload.sourceAssertion,
+              tenantId: lockedScope.tenantId,
+              trustedOperationAt: DateTime.toDateUtc(
+                yield* trustedNow.pipe(Effect.mapError(priceAdmissionUnavailable)),
+              ),
+            },
+          ],
         ).pipe(Effect.mapError(priceAdmissionUnavailable));
-        return Option.isNone(authority)
+        const [assessment] = Option.getOrElse(authority, () => []);
+        return assessment === undefined
           ? yield* preparedFactsChanged()
           : {
               ...services,
-              assessExternalPriceInput: boundaries.make({ assess: () => Effect.succeed(authority.value) }).assess,
-              loadCurrencySupport: () => Effect.succeed(support.outcome),
+              assessExternalPriceInput: boundaries.make({ assess: () => Effect.succeed(assessment) }).assess,
+              loadCurrencySupport: supportedOnPrepared(services, support),
             };
       },
     );

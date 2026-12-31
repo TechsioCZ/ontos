@@ -34,7 +34,9 @@ import { CurrentSupportedCurrenciesApi } from '@app/pricing-contracts/current-su
 import { currentSupportedCurrenciesRead } from './src/api/current-supported-currencies.read.ts';
 import { defineCommercialFeeAction } from './src/actions/define-commercial-fee.action.ts';
 import { definePriceAction } from './src/actions/define-price.action.ts';
+import { definePricesBulkAction } from './src/actions/define-prices-bulk.action.ts';
 import { DefinePriceActionApi } from './shared/apis/define-price-action.ts';
+import { DefinePricesBulkActionApi } from './shared/apis/define-prices-bulk-action.ts';
 import { ExactPriceResolutionApi } from './shared/apis/exact-price-resolution.ts';
 import { exactPriceResolutionRead } from './src/api/exact-price-resolution.read.ts';
 import { ExternalPriceSourceScopesApi } from './shared/apis/external-price-source-scopes.ts';
@@ -96,6 +98,13 @@ import { pricingRegisteredWorkloadCalls } from './src/registered-workload-calls.
 
 const catalogModuleId = 'commerce.catalog';
 const marketCatalogModuleId = 'commerce.market-catalog';
+const newPriceDefinitionCondition = 'commerce.pricing.condition.new-price-definition';
+const catalogSelectionCurrentEvidence = 'commerce.pricing.evidence.price.catalog-selection-current';
+const priceExactTargetRevisionEvidence = 'commerce.pricing.evidence.price.exact-target-revision';
+const catalogSelectionEvidenceProviderEntrypoint = 'commerce.catalog.api.selection-evidence';
+const priceMarketCurrentEvidence = 'commerce.pricing.evidence.price.market-current';
+const priceSellingScopeEvidence = 'commerce.pricing.evidence.price.selling-scope-compatible';
+const currentMarketCatalogProviderEntrypoint = 'commerce.market-catalog.api.current-market-catalog';
 const productVariantSnapshotProviderEntrypoint = 'commerce.catalog.api.product-variant-snapshot';
 const commercialFeeCompleteCurrentTargetSetEvidence =
   'commerce.pricing.evidence.commercial-fee.complete-current-target-set';
@@ -273,6 +282,7 @@ export const pricingManifest: OntosModuleManifestInput = defineOntosModuleManife
       compensateCurrencySupportRecoveryAction,
       defineCommercialFeeAction,
       definePriceAction,
+      definePricesBulkAction,
       grantExternalPriceSourceAuthorityAction,
       manageCommitmentConfirmationAction,
       manageContractualDiscountAction,
@@ -303,6 +313,7 @@ export const pricingManifest: OntosModuleManifestInput = defineOntosModuleManife
       'current-pricing-decision': CurrentPricingDecisionApi,
       'current-supported-currencies': CurrentSupportedCurrenciesApi,
       'define-price-action': DefinePriceActionApi,
+      'define-prices-bulk-action': DefinePricesBulkActionApi,
       'exact-price-resolution': ExactPriceResolutionApi,
       'external-price-source-scopes': ExternalPriceSourceScopesApi,
       'owner-action-approvals': OwnerActionApprovalApi,
@@ -340,6 +351,11 @@ export const pricingManifest: OntosModuleManifestInput = defineOntosModuleManife
       { apiKey: 'catalog-page-prices', operationKey: 'catalogPagePrices.execute', registration: catalogPagePricesRead },
       { apiKey: 'price-definition', operationKey: 'priceDefinition.execute', registration: priceDefinitionRead },
       { apiKey: 'define-price-action', operationKey: 'definePriceAction.execute', registration: definePriceAction },
+      {
+        apiKey: 'define-prices-bulk-action',
+        operationKey: 'definePricesBulkAction.execute',
+        registration: definePricesBulkAction,
+      },
       { apiKey: 'revise-price-action', operationKey: 'revisePriceAction.execute', registration: revisePriceAction },
       {
         apiKey: 'commercial-fee-definition',
@@ -534,29 +550,45 @@ export const pricingManifest: OntosModuleManifestInput = defineOntosModuleManife
     intrinsic: [],
     operations: [
       {
-        condition: 'commerce.pricing.condition.new-price-definition',
+        condition: newPriceDefinitionCondition,
         entrypointKey: definePriceAction.descriptor.entrypoint.entrypointKey,
-        evidence: [
-          'commerce.pricing.evidence.price.catalog-selection-current',
-          'commerce.pricing.evidence.price.exact-target-revision',
-        ],
+        evidence: [catalogSelectionCurrentEvidence, priceExactTargetRevisionEvidence],
         key: 'commerce.pricing.requirement.define-price-catalog',
         provider: {
-          entrypointKey: 'commerce.catalog.api.selection-evidence',
+          entrypointKey: catalogSelectionEvidenceProviderEntrypoint,
           moduleId: catalogModuleId,
           schemaVersion: '1',
         },
       },
       {
-        condition: 'commerce.pricing.condition.new-price-definition',
+        condition: newPriceDefinitionCondition,
         entrypointKey: definePriceAction.descriptor.entrypoint.entrypointKey,
-        evidence: [
-          'commerce.pricing.evidence.price.market-current',
-          'commerce.pricing.evidence.price.selling-scope-compatible',
-        ],
+        evidence: [priceMarketCurrentEvidence, priceSellingScopeEvidence],
         key: 'commerce.pricing.requirement.define-price-market',
         provider: {
-          entrypointKey: 'commerce.market-catalog.api.current-market-catalog',
+          entrypointKey: currentMarketCatalogProviderEntrypoint,
+          moduleId: marketCatalogModuleId,
+          schemaVersion: '1',
+        },
+      },
+      {
+        condition: newPriceDefinitionCondition,
+        entrypointKey: definePricesBulkAction.descriptor.entrypoint.entrypointKey,
+        evidence: [catalogSelectionCurrentEvidence, priceExactTargetRevisionEvidence],
+        key: 'commerce.pricing.requirement.define-prices-bulk-catalog',
+        provider: {
+          entrypointKey: catalogSelectionEvidenceProviderEntrypoint,
+          moduleId: catalogModuleId,
+          schemaVersion: '1',
+        },
+      },
+      {
+        condition: newPriceDefinitionCondition,
+        entrypointKey: definePricesBulkAction.descriptor.entrypoint.entrypointKey,
+        evidence: [priceMarketCurrentEvidence, priceSellingScopeEvidence],
+        key: 'commerce.pricing.requirement.define-prices-bulk-market',
+        provider: {
+          entrypointKey: currentMarketCatalogProviderEntrypoint,
           moduleId: marketCatalogModuleId,
           schemaVersion: '1',
         },
@@ -564,13 +596,10 @@ export const pricingManifest: OntosModuleManifestInput = defineOntosModuleManife
       {
         condition: 'commerce.pricing.condition.bulk-define-price-target',
         entrypointKey: manageProductPricesBulkAction.descriptor.entrypoint.entrypointKey,
-        evidence: [
-          'commerce.pricing.evidence.price.catalog-selection-current',
-          'commerce.pricing.evidence.price.exact-target-revision',
-        ],
+        evidence: [catalogSelectionCurrentEvidence, priceExactTargetRevisionEvidence],
         key: 'commerce.pricing.requirement.manage-product-prices-bulk-catalog',
         provider: {
-          entrypointKey: 'commerce.catalog.api.selection-evidence',
+          entrypointKey: catalogSelectionEvidenceProviderEntrypoint,
           moduleId: catalogModuleId,
           schemaVersion: '1',
         },
@@ -578,13 +607,10 @@ export const pricingManifest: OntosModuleManifestInput = defineOntosModuleManife
       {
         condition: 'commerce.pricing.condition.bulk-define-price-target',
         entrypointKey: manageProductPricesBulkAction.descriptor.entrypoint.entrypointKey,
-        evidence: [
-          'commerce.pricing.evidence.price.market-current',
-          'commerce.pricing.evidence.price.selling-scope-compatible',
-        ],
+        evidence: [priceMarketCurrentEvidence, priceSellingScopeEvidence],
         key: 'commerce.pricing.requirement.manage-product-prices-bulk-market',
         provider: {
-          entrypointKey: 'commerce.market-catalog.api.current-market-catalog',
+          entrypointKey: currentMarketCatalogProviderEntrypoint,
           moduleId: marketCatalogModuleId,
           schemaVersion: '1',
         },

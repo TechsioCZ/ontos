@@ -20296,6 +20296,36 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "amountInput": "derived.highestMonetaryAmount",
+            "key": "commerce.pricing.price.define-bulk",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "prices",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.pricing.define-prices-bulk",
+            "moduleKey": "commerce.pricing",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.pricing.price.manage-bulk",
             "kind": "action",
             "modes": [

@@ -783,13 +783,16 @@ describe('Define Price Action', () => {
         retryable: true,
       });
 
-      const observed = yield* observeDefinePriceOwners({
-        commercialContext: answer('market').pipe(Effect.andThen(Effect.fail(outage))),
-        selection: answer('catalog'),
-      });
+      // Two Prices of one Variant and market ask each owner once.
+      const observed = yield* observeDefinePriceOwners(
+        [payload, payload],
+        () => answer('catalog'),
+        () => answer('market').pipe(Effect.andThen(Effect.fail(outage))),
+      );
 
       expect(mostRunning).toBe(2);
-      expect(observed).toEqual({ commercialContext: Result.fail(outage), selection: Result.succeed('catalog') });
+      expect(observed.contexts.map((each) => each.answer)).toEqual([Result.fail(outage)]);
+      expect(observed.selections.map((each) => each.answer)).toEqual([Result.succeed('catalog')]);
     }),
   );
 

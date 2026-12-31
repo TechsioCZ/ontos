@@ -15,6 +15,8 @@ export const pricingMcpContribution = defineOntosMcpContribution({
         en: 'Define a price',
       },
     },
+    // Integration engines carry their items' keys; an agent defines one price at a time.
+    'define-prices-bulk': 'hidden',
     'grant-external-price-source-authority': 'hidden',
     'manage-commitment-confirmation': 'hidden',
     'manage-contractual-discount': {

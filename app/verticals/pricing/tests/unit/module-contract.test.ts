@@ -22,6 +22,7 @@ describe('Pricing module contract', () => {
       'current-pricing-decision',
       'current-supported-currencies',
       'define-price-action',
+      'define-prices-bulk-action',
       'exact-price-resolution',
       'external-price-source-scopes',
       'owner-action-approvals',
