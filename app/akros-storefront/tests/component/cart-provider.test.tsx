@@ -1,6 +1,6 @@
-import { cleanup, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { StrictMode } from "react";
+import { StrictMode, useEffect } from "react";
 import { afterEach, describe, expect, it } from "@rstest/core";
 
 import { renderStorefront as render } from "../support/storefront";
@@ -8,7 +8,7 @@ import { browserAt, serveHttp } from "../support/http";
 
 import { AddToCartButton } from "@/features/cart/add-to-cart-button";
 import { MiniCart } from "@/features/cart/mini-cart";
-import { CartProvider } from "@/features/cart/cart-provider";
+import { CartProvider, useCart } from "@/features/cart/cart-provider";
 import { resetCustomerData } from "@/features/cart/reset-customer-data";
 
 import type { CartItemSnapshot, CartState } from "@/features/cart/cart-state";
@@ -42,6 +42,20 @@ afterEach(async () => {
   localStorage.clear();
   sessionStorage.clear();
 });
+
+/** What another tab stored, and the event this tab gets for it. */
+const storeInOtherTab = (value: string) => {
+  localStorage.setItem("akros-demo-cart-v3", value);
+  act(() => {
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key: "akros-demo-cart-v3",
+        newValue: value,
+        storageArea: localStorage,
+      }),
+    );
+  });
+};
 
 describe("CartProvider", () => {
   it("announces one line for repeated additions, keeping its price group and accumulating quantity without navigation", async () => {
@@ -146,5 +160,78 @@ describe("CartProvider", () => {
     expect(storage.getItem("akros-demo-cart-v3")).toBeNull();
     expect(storage.getItem("favorites")).toBe("kept");
     expect(Object.keys(sessionStorage)).toEqual(["unrelated"]);
+  });
+  it("hydrates the guest cart when another tab writes the same storage key", async () => {
+    render(
+      <CartProvider>
+        <MiniCart />
+      </CartProvider>,
+    );
+    expect(screen.getByRole("link", { name: "Košík, 0 položek" })).toBeTruthy();
+    const nextValue = JSON.stringify({
+      lines: [{ ...item, quantity: 2 }],
+      version: 3,
+    });
+    localStorage.setItem("akros-demo-cart-v3", nextValue);
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key: "akros-demo-cart-v3",
+        newValue: nextValue,
+        oldValue: null,
+        storageArea: localStorage,
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: "Košík, 1 položka" })).toBeTruthy(),
+    );
+  });
+
+  it("never writes back what another tab stored, so its sign-in cannot merge the guest cart twice", async () => {
+    render(
+      <CartProvider>
+        <MiniCart />
+      </CartProvider>,
+    );
+    await waitFor(() => expect(localStorage.getItem("akros-demo-cart-v3")).not.toBeNull());
+    // The other tab is signing in: its mark names the one merge attempt until the account confirms it.
+    const signingIn = JSON.stringify({
+      lines: [{ ...item, quantity: 2 }],
+      merge: "33333333-3333-4333-8333-333333333333",
+      version: 3,
+    });
+    storeInOtherTab(signingIn);
+    expect(await screen.findByRole("link", { name: "Košík, 1 položka" })).toBeTruthy();
+    expect(localStorage.getItem("akros-demo-cart-v3")).toBe(signingIn);
+  });
+
+  it("keeps its cart when another tab stores the same goods, and saves its own next change", async () => {
+    const seen: CartState[] = [];
+    const Watch = () => {
+      const { cart, dispatch } = useCart();
+      useEffect(() => {
+        seen.push(cart);
+      }, [cart]);
+      return (
+        <button
+          onClick={() => dispatch({ cart: { lines: [], version: 3 }, type: "revalidate" })}
+          type="button"
+        >
+          Empty
+        </button>
+      );
+    };
+    render(
+      <CartProvider>
+        <Watch />
+      </CartProvider>,
+    );
+    storeInOtherTab(JSON.stringify({ lines: [{ ...item, quantity: 2 }], version: 3 }));
+    const shown = seen.at(-1);
+    expect(shown?.lines).toHaveLength(1);
+    // The same goods with their fields in another order.
+    storeInOtherTab(JSON.stringify({ lines: [{ quantity: 2, ...item }], version: 3 }));
+    expect(seen.at(-1)).toBe(shown);
+    await userEvent.click(screen.getByRole("button", { name: "Empty" }));
+    expect(JSON.parse(localStorage.getItem("akros-demo-cart-v3") ?? "null").lines).toEqual([]);
   });
 });

@@ -8,7 +8,7 @@ import {
 } from "@/features/account/header-session";
 import { loadAccountCarts, prepareAccountCarts } from "./account-carts";
 
-import { Result, Schema } from "effect";
+import { Equal, Result, Schema } from "effect";
 
 import {
   createContext,
@@ -590,6 +590,7 @@ const useCartContextValue = (
   }
   const writer = useRef<((collection: CartCollection) => Promise<boolean>) | null>(null);
   const previous = useRef<CartCollection | null>(null);
+  const fromOtherTab = useRef<CartState | null>(null);
   useEffect(() => {
     const controller = new AbortController();
     const local = storage === undefined ? window.localStorage : storage;
@@ -636,6 +637,28 @@ const useCartContextValue = (
     return () => controller.abort();
   }, [accountBacked, backorders, storage, cartKey, commission, defaultName]);
 
+  useEffect(() => {
+    if (accountBacked !== false) {
+      const inactive = new AbortController();
+      return () => inactive.abort();
+    }
+    const local = storage === undefined ? window.localStorage : storage;
+    const syncGuestCart = (event: StorageEvent) => {
+      if (event.storageArea !== local || event.key !== cartKey) {
+        return;
+      }
+      const guest = parseStoredCart(event.newValue, backorders);
+      // The same goods keep their cart: a new one would be checked again and refuse an addition on its way.
+      if (stateRef.current.ready && Equal.equals(guest, stateRef.current.cart)) {
+        return;
+      }
+      fromOtherTab.current = guest;
+      providerDispatch({ collection: createGuestCart(guest, defaultName), type: "hydrate" });
+    };
+    window.addEventListener("storage", syncGuestCart);
+    return () => window.removeEventListener("storage", syncGuestCart);
+  }, [accountBacked, backorders, cartKey, defaultName, storage]);
+
   useEffect(
     () =>
       onCustomerDataReset(() => {
@@ -653,6 +676,11 @@ const useCartContextValue = (
       return;
     }
     if (!accountBacked) {
+      // The other tab has stored it. Writing it back could undo that tab's next change, or drop the mark that keeps
+      // its sign-in from merging the guest cart twice.
+      if (fromOtherTab.current === cart) {
+        return;
+      }
       const local = storage === undefined ? window.localStorage : storage;
       local?.setItem(cartKey, JSON.stringify(cart));
       return;
