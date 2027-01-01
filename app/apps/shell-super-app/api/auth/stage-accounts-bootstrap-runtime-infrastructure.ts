@@ -30,6 +30,7 @@ import { staffPasswordLimits } from './staff-password-policy.ts';
 import { AuthDatabase } from './db/client.ts';
 import { account, oauthAccessToken, oauthConsent, oauthRefreshToken, session, user } from './db/schema.ts';
 import type { AuthDatabaseExecutor } from './db/types.ts';
+import { setAuthWriteAttribution, withAuthWriteAttribution } from './db/write-attribution.ts';
 import {
   STAGE_ACCOUNTS_FILE_ENVIRONMENT_KEY,
   StageAccountsBootstrapError,
@@ -60,6 +61,10 @@ const bootstrapSdkTimeout = Effect.timeoutOrElse({
   orElse: () => Effect.fail(persistenceFailure()),
 });
 
+/** This operator tool serves no request, so its events name the tool in `database_application`. */
+const OPERATOR_APPLICATION = 'ontos-stage-accounts-bootstrap';
+const OPERATOR_ATTRIBUTION = { applicationName: OPERATOR_APPLICATION, requestEvidence: null };
+
 type AuthTransaction = Parameters<Parameters<AuthDatabaseExecutor['transaction']>[0]>[0];
 
 const replaceStagePassword = Effect.fn('StageAccountsBootstrap.replacePassword')(function* replacePassword(
@@ -69,6 +74,7 @@ const replaceStagePassword = Effect.fn('StageAccountsBootstrap.replacePassword')
   replacementHash: string,
   updatedAt: Date,
 ) {
+  yield* setAuthWriteAttribution(transaction, OPERATOR_ATTRIBUTION);
   const updated = yield* transaction
     .update(account)
     .set({ password: replacementHash, updatedAt })
@@ -235,7 +241,7 @@ const applyAuthUser = Effect.fn('StageAccountsBootstrap.applyAuthUser')(function
           password: Redacted.value(accountConfiguration.password),
         },
       }),
-  }).pipe(Effect.uninterruptible);
+  }).pipe(withAuthWriteAttribution(OPERATOR_APPLICATION), Effect.uninterruptible);
   return { status: 'created' as const, userId: created.user.id };
 });
 
@@ -311,6 +317,7 @@ export const loadStageAccountsConfiguration = Effect.fn('StageAccountsBootstrap.
  */
 const retireAuthUserTransaction = Effect.fn('StageAccountsBootstrap.retireAuthUserTransaction')(
   function* retireUserRows(transaction: AuthTransaction, email: string, updatedAt: Date) {
+    yield* setAuthWriteAttribution(transaction, OPERATOR_ATTRIBUTION);
     const users = yield* transaction
       .update(user)
       .set({ banned: true, banReason: 'Stage tenant retired', updatedAt })

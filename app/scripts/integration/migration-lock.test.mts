@@ -1,6 +1,8 @@
+import { fileURLToPath } from 'node:url';
+
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
-import { Config, Deferred, Effect, Fiber, FileSystem, Layer, Redacted, Schedule, Schema } from 'effect';
+import { Config, Deferred, Effect, Fiber, FileSystem, Layer, Redacted, Ref, Schedule, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -34,7 +36,32 @@ const ownDatabase = Effect.gen(function* acquireOwnDatabase() {
     importer: yield* makeTestPgSession(url.href),
     migrator: yield* makeTestPgSession(url.href),
     role: name,
+    url: url.href,
   };
+});
+
+const AUTH_HISTORY = fileURLToPath(new URL('../../apps/shell-super-app/drizzle-auth', import.meta.url));
+const CREDENTIAL_EVENTS = '20270101224205_staff-credential-events';
+
+/** The Auth database as the release finds it, with one signed-in person, and the migration still to come. */
+const authBeforeCredentialEvents = Effect.gen(function* authBeforeCredentialEvents() {
+  const connections = yield* ownDatabase;
+  const fs = yield* FileSystem.FileSystem;
+  const folder = yield* fs.makeTempDirectoryScoped();
+  yield* fs.copy(AUTH_HISTORY, folder, { overwrite: true });
+  yield* fs.remove(`${folder}/${CREDENTIAL_EVENTS}`, { recursive: true });
+  const migrate = (from: string) =>
+    migrateOwnerFolder(from, '__drizzle_migrations_auth').pipe(
+      Effect.provideService(PgClient.PgClient, connections.migrator),
+    );
+  yield* migrate(folder);
+  const { db } = connections;
+  yield* db`insert into auth."user" (id, name, email) values ('person', 'Person', 'person@example.test')`;
+  yield* db`insert into auth.account (id, account_id, provider_id, user_id, password, updated_at)
+    values ('credential', 'person', 'credential', 'person', 'hash', now())`;
+  yield* db`insert into auth.session (id, token, user_id, expires_at, updated_at)
+    values ('open', 'open', 'person', now() + interval '1 hour', now())`;
+  return { ...connections, migration: migrate(AUTH_HISTORY) };
 });
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServices: true })((suite) => {
@@ -128,5 +155,107 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServ
         }),
       ),
     300_000,
+  );
+
+  suite.effect(
+    'the staff credential migration waits for a session in use without taking what that session needs next',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* credentialMigrationOrder() {
+          const { db, importer, migration } = yield* authBeforeCredentialEvents;
+          const refreshed = yield* Deferred.make<boolean>();
+          const revoke = yield* Deferred.make<boolean>();
+          // A refresh locks the session; the revocation after it also writes the trail the migration alters.
+          const revocation = yield* importer
+            .withTransaction(
+              Effect.gen(function* refreshThenRevoke() {
+                yield* importer`update auth.session set updated_at = now() where id = 'open'`;
+                yield* Deferred.succeed(refreshed, true);
+                yield* Deferred.await(revoke);
+                yield* importer`delete from auth.session where id = 'open'`;
+              }),
+            )
+            .pipe(Effect.forkScoped);
+          yield* Deferred.await(refreshed);
+          const migrating = yield* migration.pipe(Effect.forkScoped);
+          yield* Effect.repeat(
+            db`select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`,
+            { schedule: Schedule.spaced('20 millis'), until: (rows) => rows.length > 0 },
+          ).pipe(Effect.timeout('5 seconds'));
+          // Signed-in people are still served while the migration waits.
+          yield* db`select id from auth.session where token = 'open'`.pipe(Effect.timeout('1 second'));
+          yield* Deferred.succeed(revoke, true);
+          yield* Fiber.join(revocation);
+          yield* Fiber.join(migrating);
+          expect(
+            yield* db`select pg_stat_force_next_flush()::text as flushed, deadlocks::int as n
+              from pg_stat_database where datname = current_database()`,
+          ).toMatchObject([{ n: 0 }]);
+          expect(yield* db`select kind from auth.staff_security_events where kind = 'session_deleted'`).toHaveLength(1);
+          yield* db`update auth.account set password = 'next' where id = 'credential'`;
+          expect(yield* db`select kind from auth.staff_security_events where kind = 'credential_changed'`).toHaveLength(
+            1,
+          );
+        }),
+      ),
+    60_000,
+  );
+
+  suite.effect(
+    'the staff credential migration goes through continuous sign-ins, refreshes and revocations',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* credentialMigrationUnderTraffic() {
+          const { db, migration, url } = yield* authBeforeCredentialEvents;
+          const done = yield* Ref.make(false);
+          const served = yield* Ref.make(0);
+          const traffic = yield* Effect.forEach(
+            Array.from({ length: 8 }, (_, worker) => worker),
+            Effect.fnUntraced(function* serve(worker) {
+              const client = yield* makeTestPgSession(url);
+              let turn = 0;
+              while (!(yield* Ref.get(done))) {
+                turn += 1;
+                const id = `${worker}-${turn}`;
+                yield* client.withTransaction(
+                  Effect.gen(function* signIn() {
+                    yield* client`select password from auth.account where id = 'credential' for share`;
+                    yield* client`insert into auth.session (id, token, user_id, expires_at, updated_at)
+                      values (${id}, ${id}, 'person', now() + interval '1 hour', now())`;
+                  }),
+                );
+                yield* client.withTransaction(
+                  Effect.gen(function* refreshAndRevoke() {
+                    yield* client`update auth.session set updated_at = now() where id = ${id}`;
+                    yield* client`delete from auth.session where id = ${id}`;
+                  }),
+                );
+                yield* Ref.update(served, (count) => count + 1);
+              }
+            }),
+            { concurrency: 'unbounded', discard: true },
+          ).pipe(Effect.forkScoped);
+          const progress = (turns: number) =>
+            Effect.repeat(Ref.get(served), {
+              schedule: Schedule.spaced('20 millis'),
+              until: (count) => count >= turns,
+            }).pipe(Effect.timeout('20 seconds'));
+          yield* progress(200);
+          yield* migration;
+          yield* progress((yield* Ref.get(served)) + 200);
+          yield* Ref.set(done, true);
+          // A deadlock or any other refused statement of a person would fail this join.
+          yield* Fiber.join(traffic);
+          const turns = yield* Ref.get(served);
+          expect(
+            yield* db`select kind, count(*)::int as n from auth.staff_security_events
+              where session_id <> 'open' group by kind order by kind`,
+          ).toEqual([
+            { kind: 'session_created', n: turns },
+            { kind: 'session_deleted', n: turns },
+          ]);
+        }),
+      ),
+    120_000,
   );
 });

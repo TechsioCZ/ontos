@@ -11,6 +11,7 @@ import {
   recordSupportImpersonationAction,
   SupportRecoveryPrincipalContextResolver,
 } from '@app/core-runtime';
+import { CurrentRequestEvidence } from '@app/core-runtime/http/request-evidence';
 import { betterAuth } from 'better-auth/minimal';
 import { isAPIError } from 'better-auth/api';
 import { parseCookies, SECURE_COOKIE_PREFIX } from 'better-auth/cookies';
@@ -39,6 +40,7 @@ import type { AuthConfigValue } from './config.ts';
 import { AuthDatabase } from './db/client.ts';
 import { session, supportImpersonationRecovery } from './db/schema.ts';
 import type { AuthDatabaseExecutor, BetterAuthDatabaseAdapter } from './db/types.ts';
+import { attributeSessionEnd, setAuthWriteAttribution, withAuthWriteAttribution } from './db/write-attribution.ts';
 import { AuthenticationInternalError, AuthenticationUnavailableError } from './errors.ts';
 import type { AuthenticationRuntimeError } from './errors.ts';
 import { AuthenticationService } from './service.ts';
@@ -105,7 +107,7 @@ const impersonationTimeout = Effect.timeoutOrElse({
   orElse: () => Effect.fail(timeoutFailure()),
 });
 const providerOperation = <Value>(operation: () => PromiseLike<Value>) =>
-  Effect.tryPromise({ catch: mapProviderError, try: operation }).pipe(impersonationTimeout);
+  Effect.tryPromise({ catch: mapProviderError, try: operation }).pipe(withAuthWriteAttribution(), impersonationTimeout);
 const databasePolicy = <Value, Failure>(operation: Effect.Effect<Value, Failure>) =>
   operation.pipe(Effect.mapError(unavailable), impersonationTimeout);
 
@@ -173,6 +175,16 @@ export const makeSupportAuthProvider = (
     },
     baseURL: configuration.baseUrl,
     database: databaseAdapter,
+    databaseHooks: {
+      session: {
+        delete: {
+          before: Fn.flow((...ending: Parameters<typeof attributeSessionEnd>) => {
+            attributeSessionEnd(...ending);
+            return (Promise.resolve<true>).bind(Promise, true);
+          }, Fn.apply({})),
+        },
+      },
+    },
     logger: { disabled: true },
     plugins: [
       admin({
@@ -243,6 +255,24 @@ export const makeSupportAuthProvider = (
   };
 };
 
+type AuthTransaction = Parameters<Parameters<AuthDatabaseExecutor['transaction']>[0]>[0];
+
+/** Only the supporter who began an impersonation ends it here, holding its cookie or their own restored one. */
+const endImpersonationSession = Effect.fn('SupportImpersonationStore.endSession')(function* endSession(
+  transaction: AuthTransaction,
+  sessionId: string,
+) {
+  const [ended] = yield* transaction
+    .select({ impersonatedBy: session.impersonatedBy })
+    .from(session)
+    .where(eq(session.id, sessionId));
+  yield* setAuthWriteAttribution(transaction, {
+    initiatorUserId: ended?.impersonatedBy ?? null,
+    requestEvidence: yield* CurrentRequestEvidence,
+  });
+  yield* transaction.delete(session).where(eq(session.id, sessionId));
+});
+
 export const makeSupportImpersonationStore = (database: AuthDatabaseExecutor): SupportImpersonationStore => ({
   deleteRecovery: (impersonationSessionId) =>
     databasePolicy(
@@ -251,7 +281,7 @@ export const makeSupportImpersonationStore = (database: AuthDatabaseExecutor): S
         .where(eq(supportImpersonationRecovery.impersonationSessionId, impersonationSessionId)),
     ).pipe(Effect.asVoid),
   deleteSession: (sessionId) =>
-    databasePolicy(database.delete(session).where(eq(session.id, sessionId))).pipe(Effect.asVoid),
+    databasePolicy(database.transaction((transaction) => endImpersonationSession(transaction, sessionId))),
   insertRecovery: (recovery) =>
     databasePolicy(database.insert(supportImpersonationRecovery).values(recovery).onConflictDoNothing()).pipe(
       Effect.asVoid,

@@ -22,6 +22,7 @@ import {
   session,
   supportImpersonationRecovery,
   user,
+  staffSecurityEvents,
 } from '../../api/auth/db/schema.ts';
 
 test('owns the exact Better Auth model inside the auth schema', () => {
@@ -66,6 +67,14 @@ test('owns the exact Better Auth model inside the auth schema', () => {
     'auth.staff_sign_in_limits',
     'auth.staff_security_events',
   ]);
+});
+
+test('stores an unknown cause of a staff security event as null', () => {
+  const { databaseApplication, databaseClient, databaseRole, initiatorUserId, requestEvidence } =
+    getColumns(staffSecurityEvents);
+  for (const column of [databaseApplication, databaseClient, databaseRole, initiatorUserId, requestEvidence]) {
+    expect(column.notNull).toBe(false);
+  }
 });
 
 test('declares every Better Auth OAuth provider and JWKS field', () => {

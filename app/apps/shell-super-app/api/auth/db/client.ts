@@ -25,6 +25,7 @@ import { AuthConfig } from '../config.ts';
 import { AuthDatabaseConnectionError } from './connection-error.ts';
 import { authDatabaseSchema, authRelations } from './schema.ts';
 import type { AuthDatabaseExecutor, BetterAuthDatabaseAdapter } from './types.ts';
+import { attributeAuthWrite } from './write-attribution.ts';
 
 export class AuthDatabase extends Context.Service<
   AuthDatabase,
@@ -89,6 +90,7 @@ export const makeAuthDatabase = Effect.fn('AuthDatabase.make')(function* makeDat
           verificationId: consumed.id,
         });
       }, Effect.orDie),
+      beforeWrite: attributeAuthWrite,
     }),
   );
   return { adapter, executor };

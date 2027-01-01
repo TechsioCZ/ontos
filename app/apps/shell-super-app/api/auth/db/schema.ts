@@ -4,6 +4,7 @@ import {
   boolean,
   check,
   index,
+  inet,
   integer,
   jsonb,
   pgSchema,
@@ -427,7 +428,19 @@ export const staffSecurityEvents = authSchema.table(
       .default(sql`clock_timestamp()`)
       .notNull(),
     kind: text('kind', {
-      enum: ['sign_in_succeeded', 'sign_in_failed', 'sign_out_requested', 'session_created', 'session_deleted'],
+      enum: [
+        'sign_in_succeeded',
+        'sign_in_failed',
+        'sign_out_requested',
+        'session_created',
+        'session_deleted',
+        'session_expired',
+        'sessions_truncated',
+        'credential_created',
+        'credential_changed',
+        'credential_removed',
+        'credentials_truncated',
+      ],
     }).notNull(),
     failureCode: text('failure_code'),
     subjectDigest: text('subject_digest'),
@@ -437,6 +450,12 @@ export const staffSecurityEvents = authSchema.table(
     impersonatorId: text('impersonator_id'),
     expiresAt: timestamp('expires_at', { withTimezone: true }),
     requestEvidence: jsonb('request_evidence').$type<RequestEvidence>(),
+    /** The Auth user who caused the event, as the application stated it. Null means unknown, never the system. */
+    initiatorUserId: text('initiator_user_id'),
+    /** The login, address and application name of the database connection that made the change. */
+    databaseRole: text('database_role'),
+    databaseClient: inet('database_client'),
+    databaseApplication: text('database_application'),
   },
   (table) => [
     index('auth_staff_security_events_session_idx').on(table.sessionId, table.occurredAt),

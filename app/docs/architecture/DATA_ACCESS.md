@@ -65,7 +65,18 @@ Read it as evidence, not identity:
 - `deviceId` is the digest of the HttpOnly `ontos-device` cookie that every Shell document gives a browser without one. It follows one browser profile across sessions, accounts and addresses for up to 400 days. Clearing cookies or a private window starts a new one.
 - The client states everything else and can forge it. Scripts usually lack `fetchMetadata` and `deviceId`.
 
-`auth.staff_security_events` holds the matching sign-in trail: `sign_in_succeeded`, `sign_in_failed` with its reason, `sign_out_requested`, and `session_created` and `session_deleted`, which a trigger writes for every session row, bulk revocations included. A session that only expires leaves no deletion event. An attempted login is stored as the keyed digest of `staff_sign_in_limits`, never as the typed address. Join the trail to data access on `auth_context_ref = 'better-auth-session:' || session_id`. The application may only insert into it; reading needs the database administrator.
+`auth.staff_security_events` holds the matching sign-in trail. The application writes `sign_in_succeeded`, `sign_in_failed` with its reason, and `sign_out_requested`. Triggers on `auth.session` and `auth.account` write the rest, so bulk revocations, cascades, operator tools and direct SQL leave it too:
+
+- `session_created`; `session_deleted` when a live session is ended; `session_expired` when a session that had already expired is cleaned up. Expiry itself leaves no event.
+- `credential_created`, `credential_changed` and `credential_removed` for a password. No password, hash or token is recorded.
+- `sessions_truncated` and `credentials_truncated`, one row for the whole `TRUNCATE`.
+
+Each trigger row says who caused it, in two independent ways:
+
+- `initiator_user_id` and `request_evidence` are what the application stated, through the transaction-local settings `ontos.initiator_user_id` and `ontos.request_evidence` (`apps/shell-super-app/api/auth/db/write-attribution.ts`). A null initiator means unknown. It is null for an invitation link, where nobody is signed in; the address and browser are still there. Never set these values for a whole session: a pooled connection would blame the next person. Evidence that is no JSON object is dropped, and the change still goes through.
+- `database_role` (the login, also under `SET ROLE`), `database_client` and `database_application` describe the database connection. The application name is stated by the client; `ontos-stage-accounts-bootstrap` marks that operator tool. A change under a login other than `ontos_runtime`, or without request evidence, points to an operator tool, a script or direct SQL.
+
+An attempted login is stored as the keyed digest of `staff_sign_in_limits`, never as the typed address. Join the trail to data access on `auth_context_ref = 'better-auth-session:' || session_id`. The application may only insert into it; reading needs the database administrator.
 
 ## PostgreSQL Isolation
 

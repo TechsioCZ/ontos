@@ -17,6 +17,7 @@ import { mcpResourceUrlOf } from '../../shared/mcp-resource.ts';
 import { fetchClientMetadataResource as fetchClientMetadataOnNode } from './cimd-transport.node.ts';
 import { fetchClientMetadataResource as fetchClientMetadataOnWorkerd } from './cimd-transport.workerd.ts';
 import { StaffSessionObserver } from './db/staff-security-events.ts';
+import { attributeSessionEnd, withAuthWriteAttribution } from './db/write-attribution.ts';
 import { AuthConfig } from './config.ts';
 import type { AuthConfigValue } from './config.ts';
 import { AUTH_OPERATION_TIMEOUT_MS, observeSignInPhase } from './observability.ts';
@@ -221,6 +222,13 @@ const makeShellBetterAuth = (configuration: AuthConfigValue, allowFixtureSignUp:
             const bindings = requestBindings();
             bindings.observeSession?.({ sessionId: session.id, userId: session.userId });
             return (bindings.runResolverEffect<
+              Effect.Success<typeof Effect.void>,
+              Effect.Error<typeof Effect.void>
+            >).bind(undefined, Effect.void);
+          }, Fn.apply({})),
+          before: Fn.flow((...ending: Parameters<typeof attributeSessionEnd>) => {
+            attributeSessionEnd(...ending);
+            return (requestBindings().runResolverEffect<
               Effect.Success<typeof Effect.void>,
               Effect.Error<typeof Effect.void>
             >).bind(undefined, Effect.void);
@@ -506,23 +514,25 @@ const makeBetterAuthFramework = Effect.fn('BetterAuthFramework.make')(function* 
   };
   const callAuth: BetterAuthDispatcher = (operation) => {
     const nativeOperation = () => operation(getAuth());
-    return Effect.withFiber((fiber) =>
-      Effect.callback(function dispatchNativeAuth(resume, signal) {
-        betterAuthRequest.run(
-          {
-            ...bindings,
-            observeSession: Context.get(fiber.context, StaffSessionObserver),
-            sessionCreation: { startedAt: null },
-          },
-          Effect.runCallbackWith(fiber.context),
-          Effect.suspend(nativeOperation),
-          {
-            onExit: resume,
-            scheduler: this,
-            signal,
-          },
-        );
-      }),
+    return withAuthWriteAttribution()(
+      Effect.withFiber((fiber) =>
+        Effect.callback(function dispatchNativeAuth(resume, signal) {
+          betterAuthRequest.run(
+            {
+              ...bindings,
+              observeSession: Context.get(fiber.context, StaffSessionObserver),
+              sessionCreation: { startedAt: null },
+            },
+            Effect.runCallbackWith(fiber.context),
+            Effect.suspend(nativeOperation),
+            {
+              onExit: resume,
+              scheduler: this,
+              signal,
+            },
+          );
+        }),
+      ),
     );
   };
   return { allowFixtureSignUp, callAuth, issuer: oauthIssuerFor(configuration.baseUrl) };
