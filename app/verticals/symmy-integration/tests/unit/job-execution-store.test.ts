@@ -1,7 +1,11 @@
 import { ScopedRoutineInvocationError } from '@app/core-runtime';
-import { summarizeSymmyItemOutcome, SymmyEffectOutcomeSchema } from '@app/shared-contracts/symmy';
+import {
+  summarizeSymmyItemOutcome,
+  SymmyEffectOutcomeSchema,
+  SymmyOwnerEffectRefSchema,
+} from '@app/shared-contracts/symmy';
 import { Effect, Option, Result, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { assert, describe, expect, it, rs } from 'effect-rstest';
 
 import {
   SymmyExecutionJobSchema,
@@ -99,6 +103,11 @@ const answering = (row: Readonly<Record<string, Schema.Json>>) =>
 
 const readingJob = (job: Schema.Json) => answering({ job, refusal: null, refused_items: null, state: 'FOUND' });
 type PinnedFixture = ReturnType<typeof pinnedEffect>;
+/** The effect naming where it stands, so that a check of it can be told from a check of its copy. */
+const inPlace = (effect: PinnedFixture, place: 'plan' | 'stored') => ({
+  ...effect,
+  ref: { ...effect.ref, mappingVersion: `${place} ${effect.effectKey}` },
+});
 
 describe('durable job execution projection', () => {
   it.effect('persists exhausted unavailability but never settles a pending or uncertain step', () =>
@@ -326,6 +335,49 @@ describe('durable job execution projection', () => {
         expect((yield* store.readEffectStates(id('1'), new Map()).pipe(Effect.flip)).code).toBe('unavailable');
         expect((yield* store.claim(id('1'), id('6'), id('9')).pipe(Effect.flip)).code).toBe('unavailable');
       }
+    }),
+  );
+
+  it.effect('checks the scope of every admitted and stored effect of a part once when its outcomes are read', () =>
+    Effect.gen(function* checksOnce() {
+      const job = {
+        effects: [first, second].map((effect) => ({
+          effect: inPlace(effect, 'stored'),
+          outcome: { ...outcome, effectId: effect.ref.effectId },
+          state: 'settled',
+          version: 2,
+        })),
+        jobId: id('1'),
+        legalEntityId: null,
+        mappingVersion: 'mapping-original',
+        originalPrincipalId: id('8'),
+        plan: {
+          items: [
+            { effects: [first, second].map((effect) => inPlace(effect, 'plan')), itemId: id('2'), itemKey: 'p-0' },
+          ],
+        },
+        routeId: id('4'),
+        routeRevision: 'route-original',
+      };
+      const [filter] = SymmyOwnerEffectRefSchema.ast.checks ?? [];
+      assert(filter !== undefined && 'run' in filter);
+      const check = filter.run;
+      const checked: string[] = [];
+      const isRef = Schema.is(Schema.Struct({ mappingVersion: Schema.String }));
+      const spy = rs.spyOn(filter, 'run').mockImplementation((ref: Schema.Json, ast, options) => {
+        if (isRef(ref)) {
+          checked.push(ref.mappingVersion);
+        }
+        return check(ref, ast, options);
+      });
+      const read = yield* Effect.suspend(() => readingJob(job).readOutcomes(SymmyJobIdSchema.make(id('1')))).pipe(
+        Effect.ensuring(Effect.sync(() => spy.mockRestore())),
+      );
+      expect(checked.toSorted()).toEqual(
+        ['plan', 'stored'].flatMap((place) => [first, second].map(({ effectKey }) => `${place} ${effectKey}`)),
+      );
+      expect(read.phase).toBe('completed_all');
+      expect(Option.getOrThrow(read.origin)).toMatchObject({ originalPrincipalId: id('8'), routeId: id('4') });
     }),
   );
 

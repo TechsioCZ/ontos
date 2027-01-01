@@ -138,6 +138,10 @@ const readRequest = defineScopedRoutine({
   resultSchema: Schema.Struct({ request: SymmyJobRequestSchema }),
   routineKey: 'symmy-job.read-request',
 });
+const partRefusalFields = {
+  refusal: Schema.OptionFromNullOr(SymmyPartRefusalSchema),
+  refused_items: Schema.OptionFromNullOr(Schema.Int),
+};
 const readOutcomes = defineScopedRoutine({
   ...routineBase,
   name: 'read_symmy_job_outcomes',
@@ -145,11 +149,11 @@ const readOutcomes = defineScopedRoutine({
     { source: 'tenantId', type: 'uuid' },
     { source: 'input', type: 'uuid' },
   ],
-  resultSchema: Schema.Struct({
-    job: Schema.OptionFromNullOr(SymmyExecutionJobSchema),
-    refusal: Schema.OptionFromNullOr(SymmyPartRefusalSchema),
-    refused_items: Schema.OptionFromNullOr(Schema.Int),
-  }),
+  // A part that was never planned has no job. An Option of it instead would check a whole job a second time.
+  resultSchema: Schema.Union([
+    Schema.Struct({ ...partRefusalFields, job: SymmyExecutionJobSchema }),
+    Schema.Struct({ ...partRefusalFields, job: Schema.Null }),
+  ]),
   routineKey: 'symmy-job.read-outcomes',
 });
 /**
@@ -769,8 +773,11 @@ export const symmyJobExecutionStore = (transaction: ScopedRoutineInvoker): Symmy
         phase: 'completed_none',
       };
     }
-    const job = yield* Effect.fromOption(row.job).pipe(Effect.mapError(unavailable));
-    return { ...(yield* projectSymmyExecutionJob(job)), origin: row.job };
+    const { job } = row;
+    if (job === null) {
+      return yield* unavailable();
+    }
+    return { ...(yield* projectSymmyExecutionJob(job)), origin: Option.some(job) };
   }),
   readRequest: Effect.fn('SymmyJobExecution.readRequest')(function* readRequestOf(jobId: string) {
     const [row] = yield* transaction.invoke(readRequest, [jobId]).pipe(Effect.mapError(unavailable));
