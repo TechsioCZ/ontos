@@ -2,7 +2,12 @@ import type { OrderEmailEvent } from '@app/shared-contracts/order-email-policy';
 // Page data of the staff E-shop screens (definePageData: prepared before the Shell reveals a page, kept per document,
 // revalidated after writes and live changes) and the one way they run Market Actions and merchandise commands.
 import type { AkrosOnlinePayment, AkrosParcelSettings } from '@app/merchandise-storefront-contracts/akros-shipping';
-import type { WarehouseDisplay } from '@app/merchandise-storefront-contracts/merchandise-model';
+import { mainSourceProductsOnlyFor } from '@app/merchandise-storefront-contracts/merchandise-model';
+import type {
+  StorefrontCatalogSettings,
+  WarehouseDisplay,
+} from '@app/merchandise-storefront-contracts/merchandise-model';
+import type { SearchRules } from '@app/merchandise-storefront-contracts/search-rules';
 import { ManageMarketsPayloadSchema } from '@app/merchandise/apis/manage-markets-action';
 import { ManageCatalogPayloadSchema } from '@app/merchandise/apis/manage-catalog-action';
 import { executeManageCatalog } from '@app/merchandise/apis/manage-catalog-action/client';
@@ -278,6 +283,21 @@ export const saveStorefrontCatalog = (
     executeManageCatalog,
   );
 };
+
+/** Replaces the company's AKROS search rules and leaves every other e-shop setting as it is. */
+export const saveSearchRules = (settings: StorefrontCatalogSettings, searchRules: SearchRules, revision: number) =>
+  marketActionEffect(
+    Schema.decodeUnknownEffect(ManageCatalogPayloadSchema)({
+      command: {
+        _tag: 'ConfigureStorefrontCatalog',
+        mainSourceProductsOnly: mainSourceProductsOnlyFor(settings, 'akros-storefront'),
+        searchRules,
+        storefrontAppId: 'akros-storefront',
+      },
+      expectedRevision: revision,
+    }),
+    executeManageCatalog,
+  );
 
 /** A merchandise command in its wire form (the screens build ConfigureMarket and SetProductMarketOffer). */
 export type MarketCommandInput = (typeof ManageMarketsPayloadSchema.Encoded)['command'];

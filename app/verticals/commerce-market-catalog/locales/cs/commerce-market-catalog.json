@@ -81,6 +81,38 @@
         "RETIRED": "Vyřazený"
       }
     },
+    "searchRules": {
+      "title": "Pravidla vyhledávání",
+      "description": "Synonyma a opravy překlepů pro vyhledávání v e-shopech AKROS (B2C i B2B). Změna se ve výsledcích projeví obvykle do dvou minut.",
+      "empty": "Zatím nemáte žádná pravidla",
+      "emptyHelp": "Přidejte slova se stejným významem nebo častý překlep a jeho opravu.",
+      "add": "Nové pravidlo",
+      "addTitle": "Nové pravidlo vyhledávání",
+      "edit": "Upravit",
+      "editOne": "Upravit pravidlo {{rule}}",
+      "editTitle": "Upravit pravidlo vyhledávání",
+      "remove": "Odstranit",
+      "removeOne": "Odstranit pravidlo {{rule}}",
+      "removeTitle": "Odstranit toto pravidlo?",
+      "removeDescription": "Vyhledávání přestane používat pravidlo „{{rule}}“.",
+      "removeConfirm": "Odstranit pravidlo",
+      "save": "Uložit pravidlo",
+      "saved": "Pravidlo vyhledávání je uloženo.",
+      "removed": "Pravidlo vyhledávání je odstraněno.",
+      "proposed": "Změna pravidel vyhledávání čeká na schválení.",
+      "kind": "Druh pravidla",
+      "kinds": {
+        "EQUIVALENT": "Synonyma",
+        "ONE_WAY": "Oprava překlepu"
+      },
+      "terms": "Výrazy se stejným významem",
+      "termsHelp": "Každý výraz napište na nový řádek, například vrut a šroub do dřeva. Hledání kteréhokoli z nich najde i výrobky s ostatními.",
+      "termsError": "Zadejte 2 až 8 různých výrazů, každý na nový řádek a nejvýše o 100 znacích. Velikost písmen a diakritika výrazy nerozlišují.",
+      "from": "Zákazník napíše",
+      "to": "Vyhledat jako",
+      "correctionHelp": "Například vrtu → vrut.",
+      "correctionError": "Vyplňte oba výrazy, každý nejvýše o 100 znacích. Musí se lišit i jinak než velikostí písmen nebo diakritikou."
+    },
     "market": {
       "lifecycle": {
         "ACTIVE": "Aktivní",

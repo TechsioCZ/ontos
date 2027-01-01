@@ -81,6 +81,38 @@
         "RETIRED": "Retired"
       }
     },
+    "searchRules": {
+      "title": "Search rules",
+      "description": "Synonyms and typo corrections for search in the AKROS e-shops (B2C and B2B). A change usually reaches the results within two minutes.",
+      "empty": "No search rules yet",
+      "emptyHelp": "Add words that mean the same, or a common typo and its correction.",
+      "add": "New rule",
+      "addTitle": "New search rule",
+      "edit": "Edit",
+      "editOne": "Edit rule {{rule}}",
+      "editTitle": "Edit search rule",
+      "remove": "Delete",
+      "removeOne": "Delete rule {{rule}}",
+      "removeTitle": "Delete this rule?",
+      "removeDescription": "Search will stop using the rule “{{rule}}”.",
+      "removeConfirm": "Delete rule",
+      "save": "Save rule",
+      "saved": "Search rule saved.",
+      "removed": "Search rule deleted.",
+      "proposed": "The search rule change is awaiting approval.",
+      "kind": "Rule type",
+      "kinds": {
+        "EQUIVALENT": "Synonyms",
+        "ONE_WAY": "Typo correction"
+      },
+      "terms": "Terms with the same meaning",
+      "termsHelp": "Write each term on a new line. Searching for any of them also finds products with the others.",
+      "termsError": "Enter 2 to 8 different terms, each on a new line and at most 100 characters long. Letter case and accents do not make terms different.",
+      "from": "Customer types",
+      "to": "Search as",
+      "correctionHelp": "For example vrtu → vrut.",
+      "correctionError": "Enter both terms, each at most 100 characters long. They must differ in more than letter case or accents."
+    },
     "market": {
       "lifecycle": {
         "ACTIVE": "Active",

@@ -9,6 +9,7 @@ import {
   searchRankOf,
   technicalSearchText,
 } from '@app/merchandise-storefront-contracts/search-text';
+import type { SearchRules } from '@app/merchandise-storefront-contracts/search-rules';
 import { MarketIdSchema } from '@app/merchandise-storefront-contracts/market-offers';
 import { StorefrontAppIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type {
@@ -22,10 +23,12 @@ import type {
 } from '@app/merchandise-storefront-contracts/merchandise-model';
 
 import { merchandiseMarketCommandSchemas } from '../../shared/actions/apply-command.ts';
+import { catalogHeads } from '../../src/database/schema.ts';
 import { applyMarketCommand } from '../../src/services/market-commands.ts';
 import { catalogMarketScope, loadMarket, NO_CATALOG_MARKET } from '../../src/services/market-store.ts';
 import type { CatalogMarketScope } from '../../src/services/market-store.ts';
 import { storefrontProducts } from '../../src/services/merchandise-queries.ts';
+import { whereScope } from '../../src/services/merchandise-store.ts';
 import { storefrontSuggestions } from '../../src/services/storefront-suggestions.ts';
 import type { MerchandiseFixture } from './support/merchandise-database.ts';
 import { at, catalogInput, decodeState, withMerchandise } from './support/merchandise-database.ts';
@@ -240,6 +243,35 @@ it.live('answers a header search as the storefront search does', () =>
       ] as const) {
         expect([q, yield* sameAnswer(fixture, memory.suggestions, q)]).toEqual([q, ids]);
       }
+    }),
+  ),
+);
+
+/** The products a search finds once the AKROS e-shop keeps exactly these search rules. */
+const foundWithRules = Effect.fn(function* foundWithRules(
+  fixture: MerchandiseFixture,
+  searchRules: SearchRules,
+  q: string,
+) {
+  yield* fixture.db
+    .update(catalogHeads)
+    .set({ storefrontCatalogSettings: { [storefrontAppId]: { mainSourceProductsOnly: true, searchRules } } })
+    .where(whereScope(catalogHeads, fixture.scope));
+  const { suggestions } = yield* readMemory(fixture);
+  return searchMemory(suggestions, q).map((hit) => String(hit.product.id));
+});
+
+it.live('finds by the saved search rules of the AKROS e-shop, and no longer once they are removed', () =>
+  withMerchandise(state, (fixture) =>
+    Effect.gen(function* ruledSearches() {
+      const rules: SearchRules = [
+        { from: 'vrtu', kind: 'ONE_WAY', to: 'vrut' },
+        { kind: 'EQUIVALENT', terms: ['závitová tyč', 'svorník'] },
+      ];
+      expect(yield* foundWithRules(fixture, [], 'vrtu M8 × 30')).toEqual([]);
+      expect(yield* foundWithRules(fixture, rules, 'vrtu M8 × 30')).toEqual(['vruty']);
+      expect(yield* foundWithRules(fixture, rules, 'svornik')).toEqual(['zavitova-tyc']);
+      expect(yield* foundWithRules(fixture, [], 'svornik')).toEqual([]);
     }),
   ),
 );

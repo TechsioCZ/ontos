@@ -5664,10 +5664,12 @@ const configureStorefrontCatalog = (
 ): Effect.Effect<MerchandiseChange, MerchandiseCommandError> => {
   const current = state.storefrontCatalogSettings?.[command.storefrontAppId];
   if (
-    (command.parcelTariffs !== undefined || command.onlinePaymentByShipping !== undefined) &&
+    (command.parcelTariffs !== undefined ||
+      command.onlinePaymentByShipping !== undefined ||
+      command.searchRules !== undefined) &&
     (input.akrosStorefront !== true || command.storefrontAppId !== 'akros-storefront')
   ) {
-    return Effect.fail(conflict('Nastavení dopravy a online plateb patří pouze e-shopu AKROS.'));
+    return Effect.fail(conflict('Nastavení dopravy, online plateb a pravidel vyhledávání patří pouze e-shopu AKROS.'));
   }
   if (
     command.orderEmails !== undefined &&
