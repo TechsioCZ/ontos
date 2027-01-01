@@ -6040,6 +6040,7 @@ export const workingSetRequestOf = (
           // The code too: a Symmy product of one variant links the shop variant holding its code as SKU.
           skus: [value.erpCode, ...value.variants.map((variant) => variant.sku)],
         },
+        productRows: true,
       }),
       // The category, its ancestors, and any subcategory or live product that still holds it.
       ChangeStorefrontPayment: (value): WorkingSetRequest => ({ orderIds: [value.orderId] }),
@@ -6149,6 +6150,7 @@ export const nativeRowsWorkingSetOf = (rows: readonly ImportNativeRow[], resourc
       slugPrefixes: keys.flatMap(({ slugPrefixes }) => slugPrefixes ?? []),
       slugs: keys.flatMap(({ slugs }) => slugs ?? []),
     },
+    productRows: true,
   } satisfies WorkingSetRequest;
   return requests.some(({ categoryIds }) => categoryIds !== undefined)
     ? { ...request, categoryIds: requests.flatMap(({ categoryIds }) => categoryIds ?? []) }
@@ -6174,6 +6176,7 @@ const sourceProductsWorkingSetOf = (values: readonly CommandOf<'UpsertSourceProd
       mintedSlugPrefixes: (stored) => values.flatMap((value) => sourceMintedSlugPrefixes(value, grouped)(stored)),
       skus: values.flatMap((value) => [value.erpCode, ...value.variants.map(({ sku }) => sku)]),
     },
+    productRows: true,
   };
 };
 

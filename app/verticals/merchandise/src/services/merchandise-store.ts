@@ -386,11 +386,29 @@ export const productRowsOf = Effect.fn('MerchandiseStore.productRowsOf')(functio
   return { row, stockDocument, tiers, variants };
 });
 
+const encodeRestocked = Schema.encodeEffect(
+  Schema.Struct({ symmyStock: ProductSchema.fields.symmyStock, updatedAt: ProductSchema.fields.updatedAt }),
+);
+/** What {@link productRowsOf} writes of a product an import only restocked; the rest of it stays as it is stored. */
+const restockedRowsOf = Effect.fn('MerchandiseStore.restockedRowsOf')(function* encodeRestockedRows(
+  product: Product,
+  stock: StockLevels,
+  rates: SellableVatRates,
+  held: HeldRates,
+) {
+  return {
+    row: { ...derivedColumns(product, stock, rates, held), id: product.id, updatedAt: date(product.updatedAt) },
+    stockDocument: { ...(yield* encodeRestocked(product)), vatRate: rollbackVatRateOf(product, rates, held) },
+  };
+});
+
 type StoredProduct = Pick<typeof products.$inferSelect, 'document' | 'grossPriceMinor' | 'id' | 'stockOnHand'>;
 type StoredVariant = Pick<
   typeof productVariants.$inferSelect,
   'document' | 'grossPriceMinor' | 'position' | 'productId' | 'stockOnHand' | 'variantId'
->;
+> &
+  /** What a variant row repeats of its document and its product; read only to tell a row that may stay. */
+  Partial<Pick<typeof productVariants.$inferSelect, 'active' | 'name' | 'priceMinor' | 'sku' | 'unit'>>;
 type StoredTier = Pick<
   typeof priceTiers.$inferSelect,
   'minimumQuantity' | 'position' | 'priceExcludingVatMinor' | 'priceMinor' | 'productId' | 'variantPosition'
@@ -402,8 +420,15 @@ const tierValue = (tier: StoredTier) => ({
   priceMinor: tier.priceMinor,
 });
 
+/** The variant and price-tier rows of one product as they were read. */
+export interface StoredProductRows {
+  readonly tiers: readonly StoredTier[];
+  readonly variants: readonly StoredVariant[];
+}
+
 export interface HydratedProduct {
   readonly product: Product;
+  readonly rows: StoredProductRows;
   readonly stock: StockLevels;
 }
 
@@ -451,6 +476,7 @@ const hydrateStoredProduct = Effect.fn('MerchandiseStore.hydrateProduct')(functi
   row: StoredProduct,
   variantRows: ReadonlyMap<string, readonly StoredVariant[]>,
   tiers: ReadonlyMap<string, readonly StoredTier[]>,
+  tierRows: readonly StoredTier[],
   turn: Effect.Effect<void>,
 ) {
   const variants = (variantRows.get(row.id) ?? []).toSorted((a, b) => a.position - b.position);
@@ -488,7 +514,11 @@ const hydrateStoredProduct = Effect.fn('MerchandiseStore.hydrateProduct')(functi
       levels.set(variant.variantId, normalizeQuantity(variant.stockOnHand));
     }
   }
-  return { product, stock: { total: normalizeQuantity(row.stockOnHand), variants: levels } };
+  return {
+    product,
+    rows: { tiers: tierRows, variants },
+    stock: { total: normalizeQuantity(row.stockOnHand), variants: levels },
+  };
 });
 
 /**
@@ -508,6 +538,7 @@ export const hydrateProducts = Effect.fn('MerchandiseStore.hydrateProducts')(fun
     variantsOf.set(variant.productId, bucket);
   }
   const tiersOf = new Map<string, StoredTier[]>();
+  const tiersOfProduct = Map.groupBy(tierRows, ({ productId }) => productId);
   for (const tier of tierRows) {
     const key = `${tier.productId}|${tier.variantPosition}`;
     const bucket = tiersOf.get(key) ?? [];
@@ -516,7 +547,8 @@ export const hydrateProducts = Effect.fn('MerchandiseStore.hydrateProducts')(fun
   }
   return yield* Effect.forEach(
     rows,
-    (row) => Effect.andThen(turn, hydrateStoredProduct(row, variantsOf, tiersOf, turn)),
+    (row) =>
+      Effect.andThen(turn, hydrateStoredProduct(row, variantsOf, tiersOf, tiersOfProduct.get(row.id) ?? [], turn)),
     { concurrency: 1 },
   );
 });
@@ -865,6 +897,15 @@ export const variantColumns = {
   stockOnHand: productVariants.stockOnHand,
   variantId: productVariants.variantId,
 };
+/** Every column a write of a variant gives its row. */
+const wholeVariantColumns = {
+  ...variantColumns,
+  active: productVariants.active,
+  name: productVariants.name,
+  priceMinor: productVariants.priceMinor,
+  sku: productVariants.sku,
+  unit: productVariants.unit,
+};
 export const tierColumns = {
   minimumQuantity: priceTiers.minimumQuantity,
   position: priceTiers.position,
@@ -896,6 +937,8 @@ export const loadProducts = Effect.fn('MerchandiseStore.loadProducts')(function*
     readonly offset?: number;
     readonly orderBy?: readonly SQL[];
     readonly variants?: boolean;
+    /** Read every column of the variant rows, to tell later which of them a rewritten product may keep. */
+    readonly wholeVariants?: boolean;
   } = {},
 ) {
   const base = db
@@ -916,7 +959,7 @@ export const loadProducts = Effect.fn('MerchandiseStore.loadProducts')(function*
       ? []
       : yield* query(
           db
-            .select(variantColumns)
+            .select(options.wholeVariants === true ? wholeVariantColumns : variantColumns)
             .from(productVariants)
             .where(and(whereScope(productVariants, scope), inArray(productVariants.productId, ids))),
           'Variants could not be read',
@@ -1599,11 +1642,15 @@ export interface WorkingSetRequest {
     readonly slugPrefixes?: readonly string[];
     readonly slugs?: readonly string[];
   };
+  /** An import that rewrites products: also read whole what it may leave of their variant and price-tier rows. */
+  readonly productRows?: boolean;
   readonly sourceCatalog?: boolean;
 }
 
 export interface WorkingSet {
   readonly revision: number;
+  /** The variant and tier rows of the products of an import as stored; a product without them is rewritten whole. */
+  readonly rows?: ReadonlyMap<string, StoredProductRows>;
   readonly state: MerchandiseState;
   /** Stock levels of the loaded products as stored. */
   readonly stock: ReadonlyMap<string, StockLevels>;
@@ -1900,6 +1947,15 @@ const loadSlugNeighbours = Effect.fn('MerchandiseStore.loadSlugNeighbours')(func
   return yield* loadProducts(db, scope, and(slugMatches([...new Set(prefixes.map(slugPrefixPattern))]), unnamed));
 });
 
+const withProductRows = (
+  working: WorkingSet,
+  { productRows }: WorkingSetRequest,
+  loaded: readonly HydratedProduct[],
+): WorkingSet =>
+  productRows === true
+    ? { ...working, rows: new Map(loaded.map(({ product, rows }) => [product.id, rows] as const)) }
+    : working;
+
 export const loadWorkingSet = Effect.fn('MerchandiseStore.loadWorkingSet')(function* loadWorkingSet(
   db: MerchandiseReader,
   scope: StoreScope,
@@ -1957,7 +2013,10 @@ export const loadWorkingSet = Effect.fn('MerchandiseStore.loadWorkingSet')(funct
   ];
   const keyFilters = productKeyFilters(db, scope, request.productKeys);
   const productFilters = [...(productIds.length === 0 ? [] : [inArray(products.id, productIds)]), ...keyFilters];
-  const named = productFilters.length === 0 ? [] : yield* loadProducts(db, scope, or(...productFilters));
+  const named =
+    productFilters.length === 0
+      ? []
+      : yield* loadProducts(db, scope, or(...productFilters), { wholeVariants: request.productRows === true });
   const loaded = [...named, ...(yield* loadSlugNeighbours(db, scope, request.productKeys, named))];
   const movementRows =
     request.movements === true && loaded.length > 0
@@ -2033,11 +2092,12 @@ export const loadWorkingSet = Effect.fn('MerchandiseStore.loadWorkingSet')(funct
     state = { ...state, sourceCatalog };
   }
   state = { ...state, ...(yield* loadAbandonedSubmission(db, scope, request.orderClientRequestId)) };
-  return {
+  const working: WorkingSet = {
     revision: head.revision,
     state,
     stock: new Map(loaded.map((entry) => [entry.product.id, entry.stock] as const)),
-  } satisfies WorkingSet;
+  };
+  return withProductRows(working, request, loaded);
 });
 
 // ------------------------------------------------------------------------------------------------ persisting
@@ -2126,15 +2186,63 @@ const stockChangesOf = Effect.fn('MerchandiseStore.stockChangesOf')(function* st
   return { changedProducts, newMovements, restocked, stock, stockAfter, stockOnly };
 });
 type StockChanges = Effect.Success<ReturnType<typeof stockChangesOf>>;
+type RestockedRows = Effect.Success<ReturnType<typeof restockedRowsOf>>;
+/** The rows of a product written anew, and which of them are stored like that already. */
+type RewrittenRows = ProductRows & { readonly kept: Readonly<Record<'tiers' | 'variants', boolean>> };
 
 const pricedByQuantity = (product: Product) =>
   hasTiers(product) || (product.variants ?? []).some((variant) => hasTiers(variant));
+
+const sameTier = (stored: StoredTier, next: TierRow) =>
+  stored.variantPosition === next.variantPosition &&
+  stored.position === next.position &&
+  Equal.equals(tierValue(stored), tierValue(next));
+
+/** Whether a stored variant row has in every column what a write would give it; one not read whole never has. */
+const sameVariant = (stored: StoredVariant, next: VariantRow) =>
+  stored.active === next.active &&
+  stored.grossPriceMinor === next.grossPriceMinor &&
+  stored.name === next.name &&
+  stored.position === next.position &&
+  stored.priceMinor === next.priceMinor &&
+  stored.sku === next.sku &&
+  stored.stockOnHand === next.stockOnHand &&
+  stored.unit === next.unit &&
+  stored.variantId === next.variantId &&
+  Equal.equals(stored.document, next.document);
+
+/**
+ * Which rows of a rewritten product already are what it would write, so that they stay: all its variants, all its price
+ * tiers. The search text of a variant row is generated from that row's own document, so it is right while the row
+ * stays. What a search reads of the product, its variants' names included, is in the product row, always written anew.
+ */
+const keptRowsOf = (stored: StoredProductRows | undefined, next: Pick<ProductRows, 'tiers' | 'variants'>) => {
+  if (stored === undefined) {
+    return { tiers: false, variants: false };
+  }
+  const variantAt = new Map(stored.variants.map((variant) => [variant.position, variant] as const));
+  const tierAt = new Map(stored.tiers.map((tier) => [`${tier.variantPosition}|${tier.position}`, tier] as const));
+  return {
+    tiers:
+      stored.tiers.length === next.tiers.length &&
+      next.tiers.every((tier) => {
+        const held = tierAt.get(`${tier.variantPosition}|${tier.position}`);
+        return held !== undefined && sameTier(held, tier);
+      }),
+    variants:
+      stored.variants.length === next.variants.length &&
+      next.variants.every((variant) => {
+        const held = variantAt.get(variant.position);
+        return held !== undefined && sameVariant(held, variant);
+      }),
+  };
+};
 
 const persistRewrittenProducts = Effect.fn('MerchandiseStore.persistRewrittenProducts')(
   function* persistProductDocuments(
     db: MerchandiseDb,
     scope: StoreScope,
-    rewritten: readonly ProductRows[],
+    rewritten: readonly RewrittenRows[],
     stored: readonly Product[],
   ) {
     if (rewritten.length === 0) {
@@ -2142,15 +2250,15 @@ const persistRewrittenProducts = Effect.fn('MerchandiseStore.persistRewrittenPro
     }
     // Only a stored product has rows to replace: tiers only when priced by quantity, variants only when it has some.
     const storedById = new Map<string, Product>(stored.map((product) => [product.id, product]));
-    const replaced = rewritten.flatMap(({ row, tiers }) => {
+    const replaced = rewritten.flatMap(({ kept, row, tiers }) => {
       const product = storedById.get(row.id);
       return product === undefined
         ? []
         : [
             {
               id: row.id,
-              tiered: tiers.length > 0 || pricedByQuantity(product),
-              varied: (product.variants?.length ?? 0) > 0,
+              tiered: !kept.tiers && (tiers.length > 0 || pricedByQuantity(product)),
+              varied: !kept.variants && (product.variants?.length ?? 0) > 0,
             },
           ];
     });
@@ -2184,12 +2292,12 @@ const persistRewrittenProducts = Effect.fn('MerchandiseStore.persistRewrittenPro
         ),
     );
     yield* writeBatches(
-      rewritten.flatMap((entry) => entry.variants),
+      rewritten.flatMap((entry) => (entry.kept.variants ? [] : entry.variants)),
       1500,
       (batch) => query(db.insert(productVariants).values([...batch]), 'Variants could not be written'),
     );
     return yield* writeBatches(
-      rewritten.flatMap((entry) => entry.tiers),
+      rewritten.flatMap((entry) => (entry.kept.tiers ? [] : entry.tiers)),
       2500,
       (batch) => query(db.insert(priceTiers).values([...batch]), 'Price tiers could not be written'),
     );
@@ -2200,7 +2308,7 @@ const persistRewrittenProducts = Effect.fn('MerchandiseStore.persistRewrittenPro
 const persistRestockedProducts = Effect.fn('MerchandiseStore.persistRestockedProducts')(function* persistRestocked(
   db: MerchandiseDb,
   scope: StoreScope,
-  restocked: readonly ProductRows[],
+  restocked: readonly RestockedRows[],
 ) {
   yield* writeBatches(restocked, 1000, (batch) => {
     const rows = sql.join(
@@ -2530,6 +2638,41 @@ export const onlyAbandonedChanged = (before: MerchandiseState, after: Merchandis
   return next.length === previous.size && next.every(([field, value]) => previous.get(field) === value);
 };
 
+/** The rows of the changed products a step touched: only the stock of a restocked one, every other one anew. */
+const encodeProducts = Effect.fn('MerchandiseStore.encodeProducts')(function* encodeProducts(
+  scope: StoreScope,
+  working: WorkingSet,
+  { changedProducts, restocked, stockAfter }: StockChanges,
+  rates: SellableVatRates,
+  held: HeldRates,
+  touched?: ReadonlySet<string>,
+) {
+  const step = touched === undefined ? changedProducts : changedProducts.filter(({ id }) => touched.has(id));
+  const rewrittenRows = Effect.fnUntraced(function* rewrittenRows(product: Product) {
+    const rows = yield* productRowsOf(scope, product, stockAfter(product.id), rates, held);
+    const kept = keptRowsOf(working.rows?.get(product.id), rows);
+    return { ...rows, kept } satisfies RewrittenRows;
+  });
+  return yield* query(
+    Effect.all(
+      {
+        restockedRows: Effect.forEach(
+          step.filter(({ id }) => restocked.has(id)),
+          (product) => restockedRowsOf(product, stockAfter(product.id), rates, held),
+          { concurrency: 1 },
+        ),
+        rewritten: Effect.forEach(
+          step.filter(({ id }) => !restocked.has(id)),
+          rewrittenRows,
+          { concurrency: 1 },
+        ),
+      },
+      { concurrency: 1 },
+    ),
+    'Changed products do not encode',
+  );
+});
+
 /** The rows of a command's change, encoded: everything `persistChange` can work out without the database. */
 export const encodeChange = Effect.fn('MerchandiseStore.encodeChange')(function* encodeChange(
   scope: StoreScope,
@@ -2539,14 +2682,8 @@ export const encodeChange = Effect.fn('MerchandiseStore.encodeChange')(function*
   held: HeldRates,
 ) {
   const changes = yield* stockChangesOf(working, after);
-  const { changedProducts, newMovements, stockAfter } = changes;
-  const rewritten = yield* query(
-    Effect.forEach(changedProducts, (product) => productRowsOf(scope, product, stockAfter(product.id), rates, held), {
-      concurrency: 1,
-    }),
-    'Changed products do not encode',
-  );
-  return { changes, movementRows: newMovements.map((movement) => movementRowOf(scope, movement)), rewritten };
+  const encoded = yield* encodeProducts(scope, working, changes, rates, held);
+  return { changes, movementRows: changes.newMovements.map((movement) => movementRowOf(scope, movement)), ...encoded };
 });
 export type EncodedChange = Effect.Success<ReturnType<typeof encodeChange>>;
 
@@ -2569,24 +2706,18 @@ export const encodeNextChange = Effect.fn('MerchandiseStore.encodeNextChange')(f
     after,
     known === undefined ? undefined : { changes: known.changes, state: previous.state },
   );
-  const { changedProducts, newMovements, stockAfter } = changes;
-  const addedMovements = newMovements.slice(known?.movementRows.length ?? 0);
+  const addedMovements = changes.newMovements.slice(known?.movementRows.length ?? 0);
   const touched = new Set<string>([
     ...changedEntities(previous.state.products, after.products).map(({ id }) => id),
     ...addedMovements.map(({ productId }) => productId),
   ]);
-  const added = yield* query(
-    Effect.forEach(
-      changedProducts.filter(({ id }) => touched.has(id)),
-      (product) => productRowsOf(scope, product, stockAfter(product.id), rates, held),
-      { concurrency: 1 },
-    ),
-    'Changed products do not encode',
-  );
+  const added = yield* encodeProducts(scope, working, changes, rates, held, touched);
+  const untouched = ({ row }: RestockedRows | RewrittenRows) => !touched.has(row.id);
   return {
     changes,
     movementRows: [...(known?.movementRows ?? []), ...addedMovements.map((movement) => movementRowOf(scope, movement))],
-    rewritten: [...(known?.rewritten ?? []).filter(({ row }) => !touched.has(row.id)), ...added],
+    restockedRows: [...(known?.restockedRows ?? []).filter(untouched), ...added.restockedRows],
+    rewritten: [...(known?.rewritten ?? []).filter(untouched), ...added.rewritten],
   } satisfies EncodedChange;
 });
 
@@ -2614,19 +2745,14 @@ export const persistChange = Effect.fn('MerchandiseStore.persistChange')(functio
     yield* persistAbandonedSubmissions(db, scope, before, after, now);
     return working.revision;
   }
-  const { changes, movementRows, rewritten } = encoded ?? (yield* encodeChange(scope, working, after, rates, held));
+  const { changes, movementRows, restockedRows, rewritten } =
+    encoded ?? (yield* encodeChange(scope, working, after, rates, held));
   const { changedProducts } = changes;
   yield* writeBatches(movementRows, 2500, (batch) =>
     query(db.insert(stockMovements).values([...batch]), 'Stock movements could not be written'),
   );
-  const isRestocked = ({ row }: ProductRows) => changes.restocked.has(row.id);
-  yield* persistRewrittenProducts(
-    db,
-    scope,
-    rewritten.filter((rows) => !isRestocked(rows)),
-    before.products,
-  );
-  yield* persistRestockedProducts(db, scope, rewritten.filter(isRestocked));
+  yield* persistRewrittenProducts(db, scope, rewritten, before.products);
+  yield* persistRestockedProducts(db, scope, restockedRows);
   yield* persistStockUpdates(db, scope, changes, rates, held);
   const changedOrders = yield* query(
     Effect.forEach(changedEntities(before.orders, after.orders), (order) => orderRowOf(scope, order), {

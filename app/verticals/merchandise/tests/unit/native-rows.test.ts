@@ -147,6 +147,7 @@ it('reads the catalog once for all rows and indexes every written product, never
     productCategoryMemberships: true,
     productIds: ['import-0', 'import-1', 'd'],
     productKeys: { skus: ['A', 'B', 'D-6'], slugPrefixes: ['sroub-b'], slugs: ['adresa'] },
+    productRows: true,
   });
   expect(merchandiseStaffTarget({ _tag: 'ImportNativeRows', rows }, ['import-0', 'import-1', 'c', 'd'])).toEqual({
     orderIds: [],

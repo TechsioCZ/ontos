@@ -5,6 +5,8 @@ import type { OperationalScope } from '@app/core-runtime';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { DateTime, Effect, Option, Predicate, Result, Schema } from 'effect';
+import { SQL, getColumns, is } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { loadModule, parseSync } from 'libpg-query';
 import { assert, expect, it } from 'effect-rstest';
 import { makeTestDatabase } from '../../../../packages/core-runtime/tests/support/database.ts';
@@ -15,6 +17,7 @@ import {
   SOURCE_UPSERT_GROUP_VARIANTS,
 } from '../../shared/actions/apply-command.ts';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
+import { ProductIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { Product } from '@app/merchandise-storefront-contracts/merchandise-model';
 import {
   EMPTY_CATALOG_HEAD,
@@ -25,7 +28,9 @@ import {
   missingGrossPricesExist,
   persistChange,
   productRowsOf,
+  productSearchText,
 } from '../../src/services/merchandise-store.ts';
+import { productVariants } from '../../src/database/schema.ts';
 import { stockLevelsOf } from '../../src/services/stock-levels.ts';
 import { handleApplyCommand } from '../../src/actions/command-execution.ts';
 import {
@@ -372,6 +377,300 @@ const restockedProduct = (code: string) => ({
   ...erpProduct(code),
   variants: erpProduct(code).variants.map((variant) => ({ ...variant, stockOnHand: 9 })),
 });
+
+type ProductRows = Effect.Success<ReturnType<typeof productRowsOf>>;
+interface StoredTables {
+  readonly price_tiers: readonly ProductRows['tiers'][number][];
+  readonly product_variants: readonly ProductRows['variants'][number][];
+  readonly products: readonly ProductRows['row'][];
+}
+const storedTables = Effect.fn('WriteStatementsTest.storedTables')(function* storedTables(state: MerchandiseState) {
+  const rows = yield* Effect.forEach(
+    state.products,
+    (product) => productRowsOf(scope, product, stockLevelsOf(state.movements, product.id), TEST_RATES, {}),
+    { concurrency: 1 },
+  );
+  return {
+    price_tiers: rows.flatMap(({ tiers }) => tiers),
+    product_variants: rows.flatMap(({ variants }) => variants),
+    products: rows.map(({ row }) => row),
+  } satisfies StoredTables;
+});
+/** The rows a working set reads with the statement `text`, their columns in the order Drizzle takes them. */
+const readRowsOf = (text: string, tables: StoredTables): readonly (readonly unknown[])[] | undefined => {
+  if (!text.startsWith('select')) {
+    return undefined;
+  }
+  if (text.includes(' from "demo_merchandise"."product_variants"')) {
+    const whole = text.includes('"unit"');
+    return tables.product_variants.map((row) => [
+      row.document,
+      row.grossPriceMinor,
+      row.position,
+      row.productId,
+      row.stockOnHand,
+      row.variantId,
+      ...(whole ? [row.active, row.name, row.priceMinor, row.sku, row.unit] : []),
+    ]);
+  }
+  if (text.includes(' from "demo_merchandise"."price_tiers"')) {
+    return tables.price_tiers.map((row) => [
+      row.minimumQuantity,
+      row.position,
+      row.priceExcludingVatMinor,
+      row.priceMinor,
+      row.productId,
+      row.variantPosition,
+    ]);
+  }
+  return text.includes(' from "demo_merchandise"."products"')
+    ? tables.products.map((row) => [row.document, row.grossPriceMinor, row.id, row.stockOnHand])
+    : undefined;
+};
+/** What an import of `input` writes over `state` as it is read from its rows, which `drift` may have changed. */
+const rewriteStored = Effect.fn('WriteStatementsTest.rewriteStored')(function* rewriteStored(
+  state: MerchandiseState,
+  inputs: readonly (typeof MerchandiseCommandSchema.Encoded)[],
+  drift: (tables: StoredTables) => StoredTables = (tables) => tables,
+  productRows = true,
+) {
+  yield* Effect.promise(() => loadModule());
+  const tables = drift(yield* storedTables(state));
+  const written = new Map<string, unknown[]>();
+  const steps: string[] = [];
+  const texts = new Map<string, string>();
+  const db = yield* makeTestDatabase((text, params) =>
+    Effect.sync(() => {
+      parseSync(text);
+      const read = readRowsOf(text, tables);
+      if (read !== undefined) {
+        return read;
+      }
+      const step = stepOf(text);
+      steps.push(step);
+      texts.set(step, text);
+      written.set(step, [...(written.get(step) ?? []), ...params]);
+      return [];
+    }),
+  );
+  const head = { ...EMPTY_CATALOG_HEAD, revision: 7 };
+  const loaded = yield* loadWorkingSet(db, scope, head, {
+    productIds: state.products.map(({ id }) => id),
+    productRows,
+  });
+  const working = { ...loaded, state: { ...loaded.state, movements: state.movements } };
+  const after = yield* Effect.reduce(
+    inputs,
+    () => working.state,
+    (reached, input, index) =>
+      apply(reached, input, `rewritten-${String(index)}`).pipe(Effect.map((change) => change.state)),
+  );
+  yield* persistChange(db, scope, working, after, now, TEST_RATES, {});
+  return {
+    after,
+    catalogSteps: steps.filter((step) => /products|product_variants|price_tiers|stock_movements/u.test(step)),
+    texts,
+    written,
+  };
+});
+const VARIANTS_REWRITTEN = ['delete product_variants', 'insert products', 'insert product_variants'];
+const TIERS_REWRITTEN = ['delete price_tiers', 'insert products', 'insert price_tiers'];
+const few = (change: (index: number) => object = () => ({})): ErpProduct => ({
+  ...source,
+  variants: [0, 1, 2].map((index) => ({ ...tieredVariant(index, 7), ...change(index) })),
+});
+
+it.live('a rewritten product keeps the variant and price-tier rows that already are what it would write', () =>
+  Effect.gen(function* keptRows() {
+    const { state } = yield* apply(empty, few(), 'first');
+    for (const [input, steps] of [
+      [{ ...few(), description: 'Nový popis', name: 'Jiný šroub' }, ['insert products']],
+      // One variant's name: every variant is written again, and no price tier.
+      [few((index) => (index === 1 ? { name: 'Jiná' } : {})), VARIANTS_REWRITTEN],
+      [few((index) => (index === 1 ? { priceNetMinor: 20_000 } : {})), VARIANTS_REWRITTEN],
+      [
+        { ...few((index) => (index === 1 ? { stockOnHand: 9 } : {})), name: 'Jiný šroub' },
+        ['insert stock_movements', ...VARIANTS_REWRITTEN],
+      ],
+      // A price for two and more is no part of the variant's own row.
+      [
+        few((index) => (index === 1 ? { priceTiers: [{ minimumQuantity: 2, priceNetMinor: 8000 }] } : {})),
+        TIERS_REWRITTEN,
+      ],
+      [
+        { ...few(), variants: [...few().variants, tieredVariant(3, 7)] },
+        ['insert stock_movements', ...TIERS_REWRITTEN.slice(0, 1), ...VARIANTS_REWRITTEN, ...TIERS_REWRITTEN.slice(2)],
+      ],
+    ] as const) {
+      expect((yield* rewriteStored(state, [input])).catalogSteps).toEqual(steps);
+    }
+  }),
+);
+
+/** The stored rows with the first variant's changed. */
+const variantDrift = (change: Partial<StoredTables['product_variants'][number]>) => (tables: StoredTables) => ({
+  ...tables,
+  product_variants: tables.product_variants.map((row, index) => (index === 0 ? { ...row, ...change } : row)),
+});
+/** The stored rows with a price tier of a variant the product does not have. */
+const withStrayTier = (tables: StoredTables) => ({
+  ...tables,
+  price_tiers: [
+    ...tables.price_tiers,
+    ...tables.price_tiers.slice(0, 1).map((tier) => ({ ...tier, variantPosition: 9 })),
+  ],
+});
+
+/** An edit of the shop's own product. */
+const nativeEdit = (unit: 'ks' | 'm') =>
+  ({
+    _tag: 'UpdateNativeProduct',
+    expectedUpdatedAt: '2026-11-20T10:00:00Z',
+    id: 'native-1',
+    patch: { lowStockThreshold: 3, unit },
+  }) as const satisfies typeof MerchandiseCommandSchema.Encoded;
+
+it.live('variants that take their unit from the product are written again when it changes', () =>
+  Effect.gen(function* productUnit() {
+    const { state } = yield* apply(empty, few(), 'first');
+    const id = ProductIdSchema.make('native-1');
+    const shopOwned: MerchandiseState = {
+      ...state,
+      movements: state.movements.map((movement) => ({ ...movement, productId: id })),
+      products: state.products.map((product) => ({ ...product, id })),
+    };
+    expect((yield* rewriteStored(shopOwned, [nativeEdit('ks')])).catalogSteps).toEqual(['insert products']);
+    expect((yield* rewriteStored(shopOwned, [nativeEdit('m')])).catalogSteps).toEqual(VARIANTS_REWRITTEN);
+  }),
+);
+
+/** The stored rows with every price tier one place further. */
+const withMovedTiers = (tables: StoredTables) => ({
+  ...tables,
+  price_tiers: tables.price_tiers.map((tier) => ({ ...tier, position: tier.position + 1 })),
+});
+
+it.live('a stored variant row that differs in any column from what would be written is written again', () =>
+  Effect.gen(function* driftedVariants() {
+    const { state } = yield* apply(empty, few(), 'first');
+    const renamed = { ...few(), name: 'Jiný šroub' };
+    for (const change of [
+      { active: false },
+      { document: { attributes: '', name: 'Starší vydání' } },
+      // Priced at another rate, or not priced yet.
+      { grossPriceMinor: 1 },
+      { grossPriceMinor: null },
+      { name: 'Ručně změněná' },
+      { priceMinor: 1 },
+      { priceMinor: null },
+      { sku: 'JINE-SKU' },
+      { sku: null },
+      // Finer than a quantity the shop keeps.
+      { stockOnHand: 7 + 1e-7 },
+      { unit: 'm' },
+      { variantId: null },
+      // Without stock to lose, only the id tells it apart.
+      { stockOnHand: 0, variantId: null },
+    ]) {
+      const drift = variantDrift(change);
+      const { catalogSteps, written } = yield* rewriteStored(state, [renamed], drift);
+      expect(catalogSteps).toEqual(VARIANTS_REWRITTEN);
+      // The repair is the one of a product written whole, as every import wrote it before.
+      const whole = yield* rewriteStored(state, [renamed], drift, false);
+      for (const step of VARIANTS_REWRITTEN) {
+        expect(written.get(step)).toEqual(whole.written.get(step));
+      }
+    }
+    // Every other command reads no more than before and writes its product whole.
+    expect((yield* rewriteStored(state, [renamed], undefined, false)).catalogSteps).toEqual([
+      ...TIERS_REWRITTEN.slice(0, 1),
+      ...VARIANTS_REWRITTEN,
+      ...TIERS_REWRITTEN.slice(2),
+    ]);
+  }),
+);
+
+it.live('a stored price tier that differs from what would be written is written again', () =>
+  Effect.gen(function* driftedTiers() {
+    const { state } = yield* apply(empty, few(), 'first');
+    const renamed = { ...few(), name: 'Jiný šroub' };
+    expect((yield* rewriteStored(state, [renamed])).catalogSteps).toEqual(['insert products']);
+    expect((yield* rewriteStored(state, [renamed], withStrayTier)).catalogSteps).toEqual(TIERS_REWRITTEN);
+    // The document of a variant repeats no tier: its rows are the only source, so what they hold is its price.
+    expect((yield* rewriteStored(state, [renamed], withMovedTiers)).catalogSteps).toEqual(TIERS_REWRITTEN);
+  }),
+);
+
+it.live('an edit of a product alone renews every search text that reads it', () =>
+  Effect.gen(function* searchTexts() {
+    const { state } = yield* apply(empty, { ...few(), name: 'Šroub DIN 933' }, 'first');
+    const { product_variants: before } = yield* storedTables(state);
+    const standard = {
+      ...few(),
+      description: 'Podle EN ISO 4017',
+      localized: { en: { name: 'Bolt DIN 934' } },
+      name: 'Šroub DIN 934',
+    };
+    const edited = yield* rewriteStored(state, [standard]);
+    expect(edited.catalogSteps).toEqual(['insert products']);
+    const [product] = edited.after.products;
+    assert.ok(product);
+    // The folded text of the product, its variants' names included, is a column the import writes.
+    const values = edited.written.get('insert products') ?? [];
+    const searchText = productSearchText(product);
+    expect(searchText).toContain('din 934');
+    expect(searchText).toContain('erp-v-2');
+    expect(values).toContain(searchText);
+    expect(values.map(String).join(' ')).toContain('"description":"Podle EN ISO 4017"');
+    // PostgreSQL generates the product's other text from the document and SKU, which the stored row takes as well.
+    const conflict = edited.texts.get('insert products')?.split(' do update set ')[1];
+    for (const column of ['document', 'search_text', 'sku']) {
+      expect(conflict).toContain(`"${column}" = excluded."${column}"`);
+    }
+    // A kept variant row is the row a whole rewrite would give it, so the text generated from it is the same too.
+    expect((yield* storedTables(edited.after)).product_variants).toEqual(before);
+    const generated = getColumns(productVariants).storefrontText.generated?.as;
+    assert.ok(is(generated, SQL));
+    const read = new PgDialect().sqlToQuery(generated).sql;
+    expect(new Set(read.match(/"[^"]+"/gu))).toEqual(
+      new Set(['"demo_merchandise"', '"storefront_search_text"', '"document"']),
+    );
+
+    // A variant's new name is in the text of its product as well as in its own row.
+    const named = yield* rewriteStored(state, [
+      { ...few((index) => (index === 1 ? { name: 'Matice DIN 985' } : {})), name: 'Šroub DIN 933' },
+    ]);
+    expect(named.catalogSteps).toEqual(VARIANTS_REWRITTEN);
+    expect(named.written.get('insert products')?.some((value) => String(value).includes('matice din 985'))).toBe(true);
+  }),
+);
+
+it.live('one import keeps the rows of one product and writes those of another', () =>
+  Effect.gen(function* keptBesideRewritten() {
+    const neighbour = (change?: (index: number) => object): ErpProduct => ({
+      ...few(),
+      ...NEIGHBOUR,
+      variants: few(change).variants.map((variant) => ({
+        ...variant,
+        catalogVariantId: `second-${variant.catalogVariantId}`,
+        sku: `SECOND-${variant.sku}`,
+      })),
+    });
+    let { state } = yield* apply(empty, few(), 'first');
+    ({ state } = yield* apply(state, neighbour(), 'second'));
+    const { catalogSteps, written } = yield* rewriteStored(state, [
+      { ...few(), name: 'Jiný šroub' },
+      neighbour((index) => (index === 1 ? { name: 'Jiná' } : {})),
+    ]);
+    expect(catalogSteps).toEqual(VARIANTS_REWRITTEN);
+    const named = (step: string) =>
+      new Set(written.get(step)?.filter((value) => String(value).startsWith('symmy-catalog-')));
+    expect(named('insert products')).toEqual(new Set(['symmy-catalog-1', 'symmy-catalog-2']));
+    for (const step of ['delete product_variants', 'insert product_variants']) {
+      expect(named(step)).toEqual(new Set(['symmy-catalog-2']));
+    }
+  }),
+);
 
 it.live('each step of a group judges a restock as the whole change does', () =>
   Effect.gen(function* groupedRestock() {
