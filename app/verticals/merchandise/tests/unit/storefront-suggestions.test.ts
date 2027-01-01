@@ -174,6 +174,59 @@ it.live('answers a page in one statement, as compact cards and positional varian
   }),
 );
 
+interface StoredFields {
+  readonly localized?: unknown;
+  readonly parameters?: unknown;
+}
+/** A variant as the search reads it, its folded text beside the fields, so only its fields can be at fault. */
+const searchedLeaf = (id: string, fields: StoredFields = {}) => ({
+  ...leaf(id),
+  attributes: '',
+  description: '',
+  parameters: [],
+  ...fields,
+});
+const searchOver = (variants: readonly object[], q: string) =>
+  Effect.gen(function* searchStoredRows() {
+    const row = { ...(yield* pageRow('p1', 1, [])), searchRows: variants };
+    const db = yield* makeTestDatabase(() => Effect.succeed([row]));
+    const page = yield* storefrontProducts(db, scope, { query: { fields: 'card', q } });
+    return page.products[0]?.searchMatch;
+  });
+
+it.live('prices no page of a search over malformed parameters or translations', () =>
+  Effect.gen(function* malformedEvidence() {
+    const sound = searchedLeaf('20');
+    // The code itself, one variant by its words, several variants, and the product alone.
+    const queries = ['SKU-20', 'M8x20', 'M8', 'šroub'];
+    const kinds = yield* Effect.forEach(queries, (q) => searchOver([sound, searchedLeaf('30')], q), { concurrency: 1 });
+    expect(kinds.map((match) => match?.kind)).toEqual(['single', 'single', 'multiple', 'product']);
+    for (const fields of [
+      { parameters: 'Délka 20 mm' },
+      { parameters: { label: 'Délka', unit: 'mm', value: '20' } },
+      { parameters: [{ label: 'Délka', unit: 'mm', value: 20 }] },
+      { parameters: [{ label: 'Délka' }] },
+      { parameters: [null] },
+      { localized: 'M8 × 20 bolt' },
+      { localized: { en: 'M8 × 20 bolt' } },
+      { localized: { sk: { name: 20 } } },
+    ]) {
+      // The variant the query names, and one beside it.
+      for (const variants of [[searchedLeaf('20', fields)], [sound, searchedLeaf('30', fields)]]) {
+        for (const q of queries) {
+          const answer = yield* searchOver(variants, q).pipe(
+            Effect.match({
+              onFailure: (failure) => ('reason' in failure ? failure.reason : failure),
+              onSuccess: (match) => match,
+            }),
+          );
+          expect({ answer, fields, q }).toEqual({ answer: 'Stored rows do not decode', fields, q });
+        }
+      }
+    }
+  }),
+);
+
 it.live('lists a variant without a price for its first order instead of failing the catalogue', () =>
   Effect.gen(function* unpricedVariant() {
     const priceTiers = [{ minimumQuantity: 100, priceExcludingVatMinor: 80, priceMinor: 97 }];

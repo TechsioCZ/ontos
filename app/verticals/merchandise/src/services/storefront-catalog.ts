@@ -24,18 +24,25 @@ type SearchLeaf = SearchFields & {
   readonly sku: Option.Option<string>;
 };
 
+/**
+ * Keeps fields apart in one fold: no step of the fold reads across it, as none reads past the end of a text. Half a
+ * surrogate pair, which UTF-8 cannot carry, so no stored field holds it.
+ */
+const FIELD_SEPARATOR = '\uD800';
+/** The separator alone: by code point, for U+10000 to U+103FF begin with the same half. */
+const FIELD_SEPARATORS = /\uD800/gu;
 const searchableText = (fields: SearchFields, sku: string, extra?: string) =>
-  [
-    fields.name,
-    fields.localized?.en?.name,
-    fields.localized?.sk?.name,
-    sku,
-    fields.description,
-    extra,
-    ...(fields.parameters ?? []).map(({ label, unit, value }) => `${label} ${value} ${unit}`),
-  ]
-    .map((text) => technicalSearchText(text ?? ''))
-    .join(' ');
+  technicalSearchText(
+    [
+      fields.name,
+      fields.localized?.en?.name,
+      fields.localized?.sk?.name,
+      sku,
+      fields.description,
+      extra,
+      ...(fields.parameters ?? []).map(({ label, unit, value }) => `${label} ${value} ${unit}`),
+    ].join(FIELD_SEPARATOR),
+  ).replaceAll(FIELD_SEPARATORS, ' ');
 
 /** Each leaf must satisfy every term not already covered by its parent. */
 export const attributeStorefrontSearch = <Row extends SearchLeaf>(
