@@ -58,6 +58,7 @@ const contactRow = (overrides: Readonly<Record<string, unknown>> = {}) => ({
   contactPointType: 'EMAIL',
   countryCode: null,
   displayValue: 'party@example.test',
+  emailUsage: null,
   endEvidenceRefs: null,
   endProvenanceMethod: null,
   endProvenanceSource: null,

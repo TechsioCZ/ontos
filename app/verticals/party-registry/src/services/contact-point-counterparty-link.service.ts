@@ -129,6 +129,10 @@ export const contactPointCounterpartyLink = Effect.fn('ContactPointCounterpartyL
   if (contactPoint === undefined || !contactPoint.current || contactPoint.state !== 'ACTIVE') {
     return NOT_TIED;
   }
+  // the e-mail for electronic documents is an invoice mailbox: nobody is invited through it
+  if (contactPoint.value.type === 'EMAIL' && contactPoint.value.usage !== undefined) {
+    return NOT_TIED;
+  }
   const organizationPartyId = counterparty.value.party.canonicalPartyRef.resourceId;
   const contactPartyId = contactPoint.partyRef.resourceId;
   // the contact's Party is the Counterparty's own or the person endpoint of the relationship: neither may be archived

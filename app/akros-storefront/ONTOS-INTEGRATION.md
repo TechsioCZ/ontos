@@ -332,7 +332,7 @@ Sequence:
    the mock start route: the secret submission id for a guest, the portal account for a customer). The route then creates
    the Comgate payment (`POST /v2.0/payment.json`, Basic authorization): `curr` = the order's market currency (with
    the matching Comgate `country`), `price` = the order total in minor units, `refId` = the order number, `email` and
-   `fullName` from the order, `method: "ALL"`, `test` from `AKROS_COMGATE_TEST`, and `url_paid` / `url_pending` /
+   `fullName` from the order, `method: "CARD_ALL"`, `test` from `AKROS_COMGATE_TEST`, and `url_paid` / `url_pending` /
    `url_cancelled` pointing at the shop's confirmation page (no payment state in the query). It stores the returned
    `transId` on the order's payment through the owner (`RecordStorefrontPayment` with outcome `PENDING`,
    `payment.provider: "COMGATE"`, `payment.providerRef: transId`) and answers the `redirect` URL to the shopper.

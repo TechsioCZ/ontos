@@ -710,8 +710,7 @@ export const cs = {
     },
     remove: "Odebrat",
     removeItem: (name: string) => `Odebrat ${name}`,
-    servicesNote:
-      "Aktuální způsoby a ceny dopravy se načítají z OntOS v dalším kroku. Online platba není dostupná.",
+    servicesNote: "Aktuální způsoby a ceny dopravy se načítají z OntOS v dalším kroku.",
     shipping: "Doprava",
     shippingPrice: "119 Kč",
     subtotal: "Mezisoučet",

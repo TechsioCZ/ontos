@@ -32,6 +32,7 @@ import {
   contactFieldsInvalid,
   customerContactEditable,
   customerContactFieldLabel,
+  customerContactTypeLabel,
   customerContactFields,
   customerContactRequiresAuthoritativeEdit,
   emptyCustomerContactFields,
@@ -279,7 +280,8 @@ const CustomerFacts = ({
       )}
       <h3 className="font-semibold">{t(`${CUSTOMER_DETAIL_KEY}.contacts`)}</h3>
       {snapshot.contacts.status === 'ready' ? (
-        detail.contactRows.map(({ existing, id, type }) => {
+        detail.contactRows.map((row) => {
+          const { existing, id, type } = row;
           const names = contactFieldNames(type);
           const keys = names.map((field) => contactDraftKey(id, field));
           const editable = customerContactEditable(existing, hasParty);
@@ -292,7 +294,7 @@ const CustomerFacts = ({
           return (
             <div className="flex flex-col gap-150" key={id}>
               <p className="font-medium">
-                {t(`${CUSTOMER_DETAIL_KEY}.contactTypes.${type}`)}{' '}
+                {t(customerContactTypeLabel(row))}{' '}
                 {existing === undefined ? t(`${CUSTOMER_DETAIL_KEY}.newContact`) : ''}
               </p>
               <div className="grid grid-cols-1 gap-150 md:grid-cols-2">
