@@ -1,4 +1,4 @@
-import { DateTime, Effect, Schema } from 'effect';
+import { DateTime, Effect, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import {
   MerchandiseCommandSchema,
@@ -1604,11 +1604,12 @@ it.effect('old JSONB products decode and metadata roundtrips and clears without 
   }),
 );
 
-it('metadata rejects negative, fractional and excessive measurements and unnamed variants', () => {
+it('metadata takes decimals and rejects negative and excessive measurements and unnamed variants', () => {
   const valid = Schema.is(MerchandiseCommandSchema);
   const base = { _tag: 'UpdateProduct', id: productIdOf('p') } as const;
-  for (const weightGrams of [-1, 0, 1.5, 1_000_000_001]) {
-    expect(valid({ ...base, patch: { weightGrams } })).toBe(false);
+  expect(valid({ ...base, patch: { weightGrams: Option.some(7.07) } })).toBe(true);
+  for (const weightGrams of [-1, 0, 1_000_000_001]) {
+    expect(valid({ ...base, patch: { weightGrams: Option.some(weightGrams) } })).toBe(false);
   }
   expect(valid({ ...base, patch: { variants: [{ attributes: '', name: '' }] } })).toBe(false);
   expect(valid({ ...base, patch: { description: 'x'.repeat(20_001) } })).toBe(false);

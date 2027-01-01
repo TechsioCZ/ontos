@@ -108,6 +108,8 @@ type TermsStatedAt = NonNullable<UpsertCommand['variants'][number]['termsStatedA
  */
 export interface SymmyVariantFigures {
   readonly discountsExcluded?: boolean;
+  /** The ERP's length of one piece in millimetres (decimal text), or null when it states none; absent when not stated. */
+  readonly lengthMm?: string | null;
   /** Minimum in the sales unit, independently of the order step and the physical pack. */
   readonly minimumQuantity?: string | null;
   /** When the price changes next by itself, as Pricing has it scheduled. */
@@ -133,6 +135,8 @@ export interface SymmyVariantFigures {
   readonly termsUnread?: true;
   /** The shop unit the ERP's unit code maps to; absent when the ERP states no mapped unit (the shop keeps its own). */
   readonly unit?: string;
+  /** The ERP's grams per sales unit (decimal text), or null when it states none; absent when it stated nothing. */
+  readonly weightGrams?: string | null;
 }
 
 /**
@@ -298,6 +302,7 @@ type SalesTermsFields = {
   -readonly [
     Term in
       | 'discountsExcluded'
+      | 'lengthMm'
       | 'minimumQuantity'
       | 'orderMultiple'
       | 'packageQuantity'
@@ -305,12 +310,14 @@ type SalesTermsFields = {
       | 'termsStatedAt'
       | 'termsUnread'
       | 'unit'
+      | 'weightGrams'
   ]?: UpsertCommand['variants'][number][Term];
 };
 
 /** The ERP's sales terms of one Variant as the command carries them; a term never stated is left out (kept). */
 const salesTermsFieldsOf = ({
   discountsExcluded,
+  lengthMm,
   minimumQuantity,
   orderMultiple,
   packageQuantity,
@@ -318,10 +325,15 @@ const salesTermsFieldsOf = ({
   termsStatedAt,
   termsUnread,
   unit,
+  weightGrams,
 }: SymmyVariantFigures) => {
   const fields: SalesTermsFields = {};
   if (discountsExcluded !== undefined) {
     fields.discountsExcluded = discountsExcluded;
+  }
+  if (lengthMm !== undefined) {
+    // The shop keeps whole millimetres; rounded up, a piece never looks shorter than it is.
+    fields.lengthMm = lengthMm === null ? null : Math.ceil(Number(lengthMm));
   }
   if (minimumQuantity !== undefined) {
     fields.minimumQuantity = termNumber(minimumQuantity);
@@ -343,6 +355,9 @@ const salesTermsFieldsOf = ({
   }
   if (unit !== undefined) {
     fields.unit = unit;
+  }
+  if (weightGrams !== undefined) {
+    fields.weightGrams = termNumber(weightGrams);
   }
   return fields;
 };

@@ -87,19 +87,28 @@ export const SymmyOrderQuantityTextSchema = Schema.String.check(
   ),
 );
 
+/** A weight or length the ERP states: a positive decimal text of at most six places. */
+const SymmyMeasurementTextSchema = Schema.String.check(
+  Schema.isPattern(/^(?:0|[1-9]\d{0,8})(?:\.\d{1,6})?$/u),
+  Schema.makeFilter((text) => Number(text) > 0 || 'A measurement must be above 0'),
+);
+
 /**
  * The sales terms the ERP owns on one variant. `orderMultiple` is the quantity a line must be a multiple of (Abra
  * `storeunits.x_indivisiblequantity`). A separate `minimumQuantity` sets the lower bound. `packageQuantity` is the pack the
  * shop sells as whole packs beside loose pieces. `null` states that the ERP holds none (no multiple: no step, any
  * quantity from 1; no pack): what the ERP set earlier goes, what staff set stays. A term left out is not stated: the
- * shop keeps what it has.
+ * shop keeps what it has. `weightGrams` is the weight of one sales unit (of one metre for goods sold by the metre) and
+ * `lengthMm` the longest side of one piece; the delivery limits read both, under the same `null` and left-out rule.
  */
 export const SymmyVariantSalesTermsSchema = Schema.Struct({
   discountsExcluded: Schema.optionalKey(Schema.Boolean),
   // An external codec on purpose: `null` (the ERP holds none) and a left-out key (not stated) mean different things.
+  lengthMm: SymmyMeasurementTextSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded, Schema.optionalKey),
   minimumQuantity: SymmyOrderQuantityTextSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded, Schema.optionalKey),
   orderMultiple: SymmyOrderQuantityTextSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded, Schema.optionalKey),
   packageQuantity: SymmyOrderQuantityTextSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded, Schema.optionalKey),
+  weightGrams: SymmyMeasurementTextSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded, Schema.optionalKey),
 });
 export type SymmyVariantSalesTerms = typeof SymmyVariantSalesTermsSchema.Type;
 

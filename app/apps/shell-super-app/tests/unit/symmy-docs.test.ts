@@ -50,6 +50,7 @@ describe('Symmy API documentation', () => {
   it('documents requests the routes accept as they stand', () => {
     const { customerGroupsBatch, inventoryStockBatch, priceListPricesBatch, priceListsBatchUpsert, productsBatch } =
       symmyDocumentedRoutes;
+    expect(accepted(SymmyProductsBatchRequestSchema, productsBatch.requestExamples.dimensions.value)).toBe(true);
     expect(accepted(SymmyProductsBatchRequestSchema, productsBatch.requestExamples.newProduct.value)).toBe(true);
     expect(accepted(SymmyProductsBatchRequestSchema, productsBatch.requestExamples.priceChange.value)).toBe(true);
     expect(accepted(SymmyProductsBatchRequestSchema, productsBatch.requestExamples.orderMultiple.value)).toBe(true);
