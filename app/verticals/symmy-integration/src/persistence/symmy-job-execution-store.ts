@@ -51,6 +51,7 @@ const unavailable = (cause?: unknown) => storeFailure('unavailable', cause);
 /** Every routine declares what its row decodes to, so the invoker checks a job or an effect once and not again here. */
 const routineBase = { ownerModuleKey: 'integration.symmy', schema: 'symmy_integration' } as const;
 const routineStateSchema = Schema.Literals(['FOUND', 'MISSING', 'UNAVAILABLE']);
+const absentStateSchema = Schema.Literals(['MISSING', 'UNAVAILABLE']);
 const readExecution = defineScopedRoutine({
   ...routineBase,
   name: 'read_symmy_job_execution',
@@ -75,7 +76,7 @@ const readEffectState = defineScopedRoutine({
   // Only a found effect has a state. An Option of it instead would check the decoded state a second time.
   resultSchema: Schema.Union([
     Schema.Struct({ effect_state: SymmyExecutionEffectStateSchema, state: Schema.Literal('FOUND') }),
-    Schema.Struct({ effect_state: Schema.Null, state: Schema.Literals(['MISSING', 'UNAVAILABLE']) }),
+    Schema.Struct({ effect_state: Schema.Null, state: absentStateSchema }),
   ]),
   routineKey: 'symmy-job.read-effect-state',
 });
@@ -100,10 +101,11 @@ const readEffectStates = defineScopedRoutine({
     { source: 'input', type: 'uuid' },
     { source: 'input', type: 'jsonb' },
   ],
-  resultSchema: Schema.Struct({
-    effects: SymmyExecutionEffectStateUpdateSchema.pipe(Schema.Array, Schema.OptionFromNullOr),
-    state: routineStateSchema,
-  }),
+  // As for one effect: only a found job has states, and each is checked once.
+  resultSchema: Schema.Union([
+    Schema.Struct({ effects: Schema.Array(SymmyExecutionEffectStateUpdateSchema), state: Schema.Literal('FOUND') }),
+    Schema.Struct({ effects: Schema.Null, state: absentStateSchema }),
+  ]),
   routineKey: 'symmy-job.read-effect-states',
 });
 /**
@@ -745,7 +747,7 @@ export const symmyJobExecutionStore = (transaction: ScopedRoutineInvoker): Symmy
     if (row === undefined || row.state === 'UNAVAILABLE') {
       return yield* unavailable();
     }
-    return row.effects;
+    return row.state === 'FOUND' ? Option.some(row.effects) : Option.none();
   }),
   readOutcomes: Effect.fn('SymmyJobExecution.readOutcomes')(function* readOutcomesOf(
     jobId: SymmyJobExecutionProjection['jobId'],

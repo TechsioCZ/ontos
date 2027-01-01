@@ -252,7 +252,7 @@ describe('durable job execution projection', () => {
       const effect = yield* store.readEffect(id('1'), effectId);
       expect(decoded.some((each) => each === Option.getOrThrow(effect))).toBe(true);
       const states = yield* store.readEffectStates(id('1'), new Map());
-      expect(decoded.some((each) => each === states)).toBe(true);
+      expect(decoded.some((each) => each === Option.getOrThrow(states))).toBe(true);
       const claimed = yield* store.claim(id('1'), effectId, id('9'));
       expect(decoded.some((each) => each === claimed)).toBe(true);
     }),
