@@ -16,7 +16,7 @@ import { Button } from '@techsio/ui-kit/atoms/button';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
 import { DataTable } from '@techsio/ui-kit/organisms/data-table';
 import type { CellContext, ColumnDef, DataTableTranslations, Row } from '@techsio/ui-kit/organisms/data-table';
-import { DateTime, Effect, Option, Random, Schema } from 'effect';
+import { DateTime, Effect, Option, Predicate, Random, Schema } from 'effect';
 import { useEffect, useEffectEvent, useState } from 'react';
 import { FormBuilder, FormReact, FormRoot, TextField, useAtomSet, useAtomValue } from '@app/core-runtime/ui/form';
 import { createCustomer, ensureCustomerEmailContact } from '../../../../api/customers-client.ts';
@@ -34,6 +34,7 @@ import {
 } from './b2b-request-panels.tsx';
 import {
   b2bRequestRows,
+  isBeingApproved,
   isPendingB2bRequest,
   parseB2bRequest,
   searchB2bRequests,
@@ -70,16 +71,67 @@ const loadRecords = Effect.fn('B2bRequests.load')(function* loadRecords() {
   return yield* executeRecords({ includeArchived: true }, id);
 });
 
-const approveRequest = Effect.fn('B2bRequests.approve')(function* approveRequest(
-  task: Task,
-  lead: B2bRequestDetails,
+/** Reads the request again, so one that somebody decided or is approving meanwhile is refused. */
+const readPendingRequest = Effect.fn('B2bRequests.readPending')(function* readPendingRequest(
+  requestId: B2bRequestRow['id'],
+) {
+  const records = yield* executeRecords({ includeArchived: true, resourceId: requestId }, yield* correlation);
+  const task = records.items.find((item) => item.ref.resourceId === requestId);
+  const lead = task === undefined ? null : parseB2bRequest(task);
+  if (task === undefined || lead === null || !isPendingB2bRequest(task.state)) {
+    return yield* new B2bDecisionRefused({ reason: 'notPending' });
+  }
+  if (isBeingApproved(task, yield* DateTime.now)) {
+    return yield* new B2bDecisionRefused({ reason: 'inProgress' });
+  }
+  return { lead, revision: records.revision, task };
+});
+
+const changeState = Effect.fn('B2bRequests.changeState')(function* changeState(
+  taskRef: Task['ref'],
+  state: Task['state'],
   revision: number,
 ) {
   const id = yield* correlation;
+  const changed = yield* executeApplyCommand(
+    { command: { _tag: 'ChangeTaskState', state, taskRef }, expectedRevision: revision },
+    id,
+    { idempotencyKey: `${id}:state` },
+  );
+  if (!('revision' in changed)) {
+    return yield* new B2bDecisionRefused({ reason: 'proposal' });
+  }
+  return changed.revision;
+});
+
+/**
+ * Takes the request for this approval before anything is created for the applicant. All tasks share one revision, so a
+ * conflict may come from an unrelated task: the request is read again and refused only when it was really decided.
+ */
+const claimRequest = Effect.fn('B2bRequests.claim')(
+  function* claimRequest(requestId: B2bRequestRow['id']) {
+    const { revision, task } = yield* readPendingRequest(requestId);
+    // An abandoned approval is still IN_PROGRESS, which Work Tasks can only enter again from WAITING.
+    const claimable = task.state === 'IN_PROGRESS' ? yield* changeState(task.ref, 'WAITING', revision) : revision;
+    return yield* changeState(task.ref, 'IN_PROGRESS', claimable);
+  },
+  Effect.retry({
+    times: 3,
+    while: (error) =>
+      Predicate.isTagged(error, 'ApplyCommandActionConflictProblem') && error.code === 'work_revision_conflict',
+  }),
+);
+
+/** Gives a failed approval's request back, so it can be decided again at once. */
+const releaseRequest = Effect.fn('B2bRequests.release')(function* releaseRequest(task: Task) {
+  const records = yield* executeRecords({ includeArchived: true, resourceId: task.ref.resourceId }, yield* correlation);
+  yield* changeState(task.ref, 'WAITING', records.revision);
+});
+
+const verifyCompany = Effect.fn('B2bRequests.verifyCompany')(function* verifyCompany(lead: B2bRequestDetails) {
   const ares = yield* lookupAres(lead.ico).pipe(
     Effect.mapError((cause) => new B2bDecisionRefused({ cause, reason: 'ares' })),
   );
-  const aresPrefill = prefillFromAres(ares);
   if (lead.dic !== undefined) {
     const vies = yield* lookupVies(lead.dic).pipe(
       Effect.mapError((cause) => new B2bDecisionRefused({ cause, reason: 'vies' })),
@@ -88,6 +140,17 @@ const approveRequest = Effect.fn('B2bRequests.approve')(function* approveRequest
       return yield* new B2bDecisionRefused({ reason: 'vies' });
     }
   }
+  return prefillFromAres(ares);
+});
+
+/** Everything an approval creates; it runs only on a request this approval has claimed. */
+const onboardApplicant = Effect.fn('B2bRequests.onboard')(function* onboardApplicant(
+  task: Task,
+  lead: B2bRequestDetails,
+  aresPrefill: Effect.Success<ReturnType<typeof verifyCompany>>,
+  revision: number,
+) {
+  const id = yield* correlation;
   const evidenceReference = `B2B žádost ${task.ref.resourceId}`;
   const customerInput: EditableCustomerInput = {
     companyId: lead.ico,
@@ -160,13 +223,14 @@ const approveRequest = Effect.fn('B2bRequests.approve')(function* approveRequest
   if (!('revision' in comment)) {
     return yield* new B2bDecisionRefused({ reason: 'proposal' });
   }
-  return yield* executeApplyCommand(
-    {
-      command: { _tag: 'ChangeTaskState', state: 'DONE', taskRef: task.ref },
-      expectedRevision: comment.revision,
-    },
-    id,
-    { idempotencyKey: `${id}:state` },
+  return yield* changeState(task.ref, 'DONE', comment.revision);
+});
+
+const approveRequest = Effect.fn('B2bRequests.approve')(function* approveRequest(task: Task, lead: B2bRequestDetails) {
+  const aresPrefill = yield* verifyCompany(lead);
+  const revision = yield* claimRequest(task.ref.resourceId);
+  return yield* onboardApplicant(task, lead, aresPrefill, revision).pipe(
+    Effect.tapError(() => Effect.ignore(releaseRequest(task))),
   );
 });
 
@@ -191,14 +255,7 @@ const rejectRequest = Effect.fn('B2bRequests.reject')(function* rejectRequest(
   if (!('revision' in comment)) {
     return yield* new B2bDecisionRefused({ reason: 'proposal' });
   }
-  return yield* executeApplyCommand(
-    {
-      command: { _tag: 'ChangeTaskState', state: 'CANCELLED', taskRef: task.ref },
-      expectedRevision: comment.revision,
-    },
-    id,
-    { idempotencyKey: `${id}:state` },
-  );
+  return yield* changeState(task.ref, 'CANCELLED', comment.revision);
 });
 
 type B2bDecision = { readonly kind: 'approve' } | { readonly kind: 'reject'; readonly reason: string };
@@ -208,19 +265,10 @@ const decideRequest = Effect.fn('B2bRequests.decideOne')(function* decideRequest
   requestId: B2bRequestRow['id'],
   decision: B2bDecision,
 ) {
-  const records = yield* executeRecords({ includeArchived: true, resourceId: requestId }, yield* correlation);
-  const task = records.items.find((item) => item.ref.resourceId === requestId);
-  const lead = task === undefined ? null : parseB2bRequest(task);
-  if (task === undefined || lead === null || !isPendingB2bRequest(task.state)) {
-    return yield* new B2bDecisionRefused({ reason: 'notPending' });
-  }
-  const decided = yield* decision.kind === 'approve'
-    ? approveRequest(task, lead, records.revision)
-    : rejectRequest(task, decision.reason, records.revision);
-  if (!('revision' in decided)) {
-    return yield* new B2bDecisionRefused({ reason: 'proposal' });
-  }
-  return decided;
+  const { lead, revision, task } = yield* readPendingRequest(requestId);
+  return yield* decision.kind === 'approve'
+    ? approveRequest(task, lead)
+    : rejectRequest(task, decision.reason, revision);
 });
 
 interface B2bDecisionOutcome {
@@ -311,8 +359,13 @@ const B2bRequestsContent = () => {
   const [rejecting, setRejecting] = useState<readonly B2bRequestRow[]>([]);
   const search = Option.match(useAtomValue(searchForm.values), { onNone: () => '', onSome: (draft) => draft.search });
   const setSearch = useAtomSet(searchForm.setValues);
-  // A new search shows other rows, so a selection made before it never leaks into a bulk decision.
-  const [selectionState, setSelectionState] = useState({ search, selection: noSelection });
+  const [selection, setSelection] = useState(noSelection);
+  const [selectionSearch, setSelectionSearch] = useState(search);
+  // A new search shows other rows, so it drops the selection for good: going back to the old search never revives it.
+  if (selectionSearch !== search) {
+    setSelectionSearch(search);
+    setSelection(noSelection);
+  }
 
   const refresh = loadRecords().pipe(
     Effect.match({
@@ -328,12 +381,8 @@ const B2bRequestsContent = () => {
   const busy = progress !== null;
   const rows = load.status === 'ready' ? load.rows : [];
   const visibleRows = searchB2bRequests(rows, search);
-  const selected = selectedPendingRequests(
-    visibleRows,
-    selectionState.search === search ? selectionState.selection : noSelection,
-  );
+  const selected = selectedPendingRequests(visibleRows, selection);
   const rowSelection: Selection = Object.fromEntries(selected.map((row) => [row.id, true] as const));
-  const setSelection = (selection: Selection) => setSelectionState({ search, selection });
   const detail = rows.find((row) => row.id === detailId);
 
   const decide = (requests: readonly B2bRequestRow[], decision: B2bDecision) => {

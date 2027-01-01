@@ -1,6 +1,6 @@
 import { matchesSearch } from '@app/admin-ui';
 import type { Task, TaskState } from '@app/work-tasks/contracts/records';
-import { Schema } from 'effect';
+import { DateTime, Duration, Schema } from 'effect';
 
 export const b2bRequestTitlePrefix = 'Žádost o B2B účet: ';
 
@@ -104,6 +104,13 @@ export const b2bRequestStatus = (state: TaskState): B2bRequestStatus => {
 };
 
 export const isPendingB2bRequest = (state: TaskState): boolean => b2bRequestStatus(state) === 'PENDING';
+
+/** An approval takes seconds; after this long, one that never finished (a closed browser) can be decided again. */
+const approvalClaimLifetime = Duration.minutes(2);
+
+/** An approval claims its request by moving it to IN_PROGRESS. Nobody else may decide it while the claim is fresh. */
+export const isBeingApproved = (task: Pick<Task, 'state' | 'updatedAt'>, now: DateTime.Utc): boolean =>
+  task.state === 'IN_PROGRESS' && DateTime.isLessThan(now, DateTime.addDuration(task.updatedAt, approvalClaimLifetime));
 
 /** One B2B request as the table shows it. */
 export interface B2bRequestRow extends B2bRequestDetails {

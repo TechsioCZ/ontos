@@ -334,7 +334,8 @@
           "invitation": "The company access invitation could not be created.",
           "proposal": "The request could not be saved as completed (approval is required).",
           "ares": "The company could not be verified in ARES.",
-          "notPending": "The request is no longer pending, nothing was changed."
+          "notPending": "The request is no longer pending, nothing was changed.",
+          "inProgress": "Somebody else is processing the request, nothing was changed. Try again in a moment."
         },
         "status": {
           "APPROVED": "Approved",

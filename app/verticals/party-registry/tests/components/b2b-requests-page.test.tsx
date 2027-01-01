@@ -7,6 +7,7 @@ import {
   serveApi,
   shellGatewayIssuer,
 } from '@app/shared-contracts/testing/http-double';
+import { makeProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { ApplyCommandPayloadSchema, ApplyCommandResultSchema } from '@app/work-tasks/contracts/apply-command';
 import { RecordsApi, RecordsResponseSchema } from '@app/work-tasks/contracts/records';
 import type { TaskState } from '@app/work-tasks/contracts/records';
@@ -21,6 +22,7 @@ import {
   AresLookupNotFoundProblemSchema,
   AresLookupResponseSchema,
 } from '../../shared/apis/ares-lookup.ts';
+import { CustomerListApi, CustomerListInternalProblemSchema } from '../../shared/apis/customer-list.ts';
 import { ViesLookupApi } from '../../shared/apis/vies-lookup.ts';
 import { B2bRequestsPage } from '../../src/routes/[lang]/prodej/b2b-zadosti/page.tsx';
 import { mountInRoute } from '../support/module-ui.ts';
@@ -28,6 +30,8 @@ import { mountInRoute } from '../support/module-ui.ts';
 const tenantId = '70000000-0000-4000-8000-000000000020';
 const actor = { principalId: '72000000-0000-4000-8000-000000000021', tenantId };
 const at = '2026-12-30T08:00:00.000Z';
+/** Later than any test run, so a claim made then never counts as abandoned. */
+const stillClaimedAt = '2999-01-01T00:00:00.000Z';
 const collectionRef = {
   moduleId: 'work.tasks',
   resourceId: 'tasks',
@@ -51,10 +55,14 @@ const leads = {
 const leadEntries: readonly (readonly [string, Lead])[] = Object.entries(leads);
 
 /** The Work Tasks owner's register: one revision for every task, as the real owner keeps it. */
-const register = { revision: 1, states: new Map<string, TaskState>() };
+const register = { revision: 1, states: new Map<string, TaskState>(), updatedAt: new Map<string, string>() };
+/** What somebody else does between this page's read and its next write. */
+const beforeNextCommand: (() => void)[] = [];
 const commands: (typeof ApplyCommandPayloadSchema.Encoded)[] = [];
 const aresLookups: string[] = [];
 const viesLookups: string[] = [];
+/** Every approval looks the customer up first, before it creates a customer, a profile or an invitation. */
+const customerLookups: unknown[] = [];
 
 const recordsFor = (resourceId: string | undefined) =>
   Schema.decodeUnknownSync(RecordsResponseSchema)({
@@ -83,7 +91,7 @@ const recordsFor = (resourceId: string | undefined) =>
         ref: { moduleId: 'work.tasks', resourceId: id, resourceType: 'work.tasks.task', tenantId },
         state: register.states.get(id),
         title: `Žádost o B2B účet: ${company}`,
-        updatedAt: at,
+        updatedAt: register.updatedAt.get(id) ?? at,
       })),
     principalNames: [],
     referenceDate: '2026-12-30',
@@ -111,11 +119,16 @@ const aresEvidence = (ico: string) =>
     },
   });
 
+const WorkConflictSchema = makeProblemDetailsSchema('ApplyCommandActionConflictProblem', 409, {
+  code: Schema.Literal('work_revision_conflict'),
+});
+
 /** The owner's command endpoint, served from its published payload and result contracts. */
 const WorkActionApi = HttpApi.make('B2bRequestsWorkCommandTestApi')
   .add(
     HttpApiGroup.make('applyCommandAction').add(
       HttpApiEndpoint.post('execute', '/work-tasks/actions/apply-command', {
+        error: WorkConflictSchema,
         payload: Schema.toEncoded(ApplyCommandPayloadSchema),
         success: ApplyCommandResultSchema,
       }),
@@ -125,15 +138,27 @@ const WorkActionApi = HttpApi.make('B2bRequestsWorkCommandTestApi')
 const WorkRecordsApi = RecordsApi.prefix('/work-tasks-api');
 const AresApi = AresLookupApi.prefix('/party-registry-api');
 const ViesApi = ViesLookupApi.prefix('/party-registry-api');
+const CustomersApi = CustomerListApi.prefix('/party-registry-api');
 const network = browserNetwork(
   shellGatewayIssuer({ 'party-registry': '/party-registry-api', 'work-tasks': '/work-tasks-api' }).application,
   serveApi(
     WorkActionApi,
     HttpApiBuilder.group(WorkActionApi, 'applyCommandAction', (group) =>
       group.handle('execute', ({ payload }) =>
-        Effect.sync(() => {
+        Effect.gen(function* applyCommand() {
+          beforeNextCommand.shift()?.();
+          if (payload.expectedRevision !== register.revision) {
+            return yield* Effect.fail(
+              WorkConflictSchema.make({
+                code: 'work_revision_conflict',
+                detail: 'Work changed',
+                status: 409,
+                title: 'Work changed',
+                type: 'urn:test:work-changed',
+              }),
+            );
+          }
           commands.push(payload);
-          expect(payload.expectedRevision).toBe(register.revision);
           register.revision += 1;
           const { command } = payload;
           if (Predicate.isTagged(command, 'ChangeTaskState')) {
@@ -166,6 +191,24 @@ const network = browserNetwork(
                 }),
               )
             : Effect.succeed(aresEvidence(payload.ico));
+        }),
+      ),
+    ),
+  ),
+  serveApi(
+    CustomersApi,
+    HttpApiBuilder.group(CustomersApi, 'customerList', (group) =>
+      group.handle('execute', ({ payload }) =>
+        Effect.suspend(() => {
+          customerLookups.push(payload);
+          return Effect.fail(
+            CustomerListInternalProblemSchema.make({
+              detail: 'Unavailable',
+              status: 500,
+              title: 'Unavailable',
+              type: 'urn:test:customers-unavailable',
+            }),
+          );
         }),
       ),
     ),
@@ -224,6 +267,14 @@ const openPage = Effect.gen(function* openPage() {
   yield* mountInRoute(<B2bRequestsPage />, { path: 'prodej/b2b-zadosti', url: '/cs/prodej/b2b-zadosti' });
   yield* waitUntil(() => text().includes('Delta'));
 });
+const search = (value: string) =>
+  acted(() => {
+    const field = document.querySelector('#b2b-requests-search');
+    if (field === null) {
+      throw new Error('missing search');
+    }
+    fireEvent.change(field, { target: { value } });
+  });
 const confirmReject = (reason: string) =>
   Effect.gen(function* confirm() {
     yield* waitUntil(() => document.querySelector('#b2b-reject-reason') !== null);
@@ -240,6 +291,9 @@ const confirmReject = (reason: string) =>
 beforeEach(() => {
   register.revision = 1;
   register.states = new Map(leadEntries.map(([id, { state }]) => [id, state]));
+  register.updatedAt.clear();
+  beforeNextCommand.length = 0;
+  customerLookups.length = 0;
   commands.length = 0;
   aresLookups.length = 0;
   viesLookups.length = 0;
@@ -333,6 +387,90 @@ it.layer(network, { excludeTestServices: true })('B2B requests page', (suite) =>
       expect(results()[1]).toContain('DIČ se nepodařilo ověřit ve VIES.');
       expect(commands).toEqual([]);
       expect(text()).toContain('Vybráno: 2');
+    }),
+  );
+
+  suite.effect('a selection dropped by a search does not come back when the search is cleared', () =>
+    Effect.gen(function* searchSelection() {
+      yield* openPage;
+      yield* click(checkboxOf('Alfa'));
+      expect(text()).toContain('Vybráno: 1');
+      yield* search('Čepy Beta');
+      yield* waitUntil(() => !text().includes('Alfa'));
+      expect(text()).not.toContain('Vybráno:');
+      yield* search('');
+      yield* waitUntil(() => text().includes('Alfa'));
+      expect(checkboxOf('Alfa').checked).toBe(false);
+      expect(text()).not.toContain('Vybráno:');
+
+      yield* click(checkboxOf('Delta'));
+      yield* click(buttons('Zamítnout vybrané')[0]);
+      yield* confirmReject('Duplicitní žádost');
+      yield* waitUntil(() => results().length === 1);
+      yield* networkIdle;
+      expect(decidedStates()).toEqual([['request-c', 'CANCELLED']]);
+    }),
+  );
+
+  suite.effect('an approval creates nothing when somebody else decides the request after it was read', () =>
+    Effect.gen(function* concurrentDecision() {
+      yield* openPage;
+      yield* click(checkboxOf('Delta'));
+      beforeNextCommand.push(() => {
+        register.states.set('request-c', 'CANCELLED');
+        register.revision += 1;
+      });
+      yield* click(buttons('Schválit vybrané')[0]);
+      yield* waitUntil(() => results().length === 1);
+      yield* networkIdle;
+      expect(aresLookups).toEqual(['45274649']);
+      expect(results()[0]).toContain('Žádost už není čekající');
+      expect(customerLookups).toEqual([]);
+      expect(commands).toEqual([]);
+      expect(register.states.get('request-c')).toBe('CANCELLED');
+    }),
+  );
+
+  suite.effect(
+    'an approval claims its request first, despite unrelated task changes, and gives it back on failure',
+    () =>
+      Effect.gen(function* failedApproval() {
+        yield* openPage;
+        beforeNextCommand.push(() => {
+          register.revision += 1;
+        });
+        yield* click(rowButton('Delta', 'Schválit'));
+        yield* waitUntil(() => results().length === 1);
+        yield* networkIdle;
+        expect(customerLookups).toHaveLength(1);
+        expect(decidedStates()).toEqual([
+          ['request-c', 'IN_PROGRESS'],
+          ['request-c', 'WAITING'],
+        ]);
+        expect(rowButton('Delta', 'Schválit')?.disabled).toBe(false);
+      }),
+  );
+
+  suite.effect('a request somebody else is approving cannot be decided until that approval is abandoned', () =>
+    Effect.gen(function* claimedRequest() {
+      yield* openPage;
+      register.states.set('request-c', 'IN_PROGRESS');
+      register.updatedAt.set('request-c', stillClaimedAt);
+      yield* click(rowButton('Delta', 'Zamítnout'));
+      yield* confirmReject('Neúplné údaje');
+      yield* waitUntil(() => results().length === 1);
+      yield* networkIdle;
+      expect(results()[0]).toContain('Žádost právě zpracovává někdo jiný');
+      expect(commands).toEqual([]);
+
+      register.updatedAt.set('request-c', at);
+      yield* click(rowButton('Delta', 'Schválit'));
+      yield* waitUntil(() => customerLookups.length === 1);
+      yield* networkIdle;
+      expect(decidedStates().slice(0, 2)).toEqual([
+        ['request-c', 'WAITING'],
+        ['request-c', 'IN_PROGRESS'],
+      ]);
     }),
   );
 });

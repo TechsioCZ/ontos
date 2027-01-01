@@ -336,7 +336,8 @@
           "invitation": "Pozvánku k firemnímu přístupu se nepodařilo vytvořit.",
           "proposal": "Žádost se nepodařilo uložit jako hotovou (vyžaduje schválení).",
           "ares": "Firmu se nepodařilo ověřit v ARES.",
-          "notPending": "Žádost už není čekající, nic se nezměnilo."
+          "notPending": "Žádost už není čekající, nic se nezměnilo.",
+          "inProgress": "Žádost právě zpracovává někdo jiný, nic se nezměnilo. Zkuste to za chvíli."
         },
         "status": {
           "APPROVED": "Schváleno",
