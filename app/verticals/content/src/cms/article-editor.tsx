@@ -21,7 +21,7 @@ import {
   slugOfVariant,
   withdrawVariant,
 } from './article-client.ts';
-import type { ArticleFailure, ArticleWorkspace, EditorData, SavedArticle } from './article-client.ts';
+import type { ArticleFailure, ArticleWorkspace, EditorData } from './article-client.ts';
 import { editorKey, failureKey } from './article-copy.ts';
 import { ArticleForm } from './article-form.tsx';
 import {
@@ -193,6 +193,7 @@ const MetadataRow = ({ children, label }: { readonly children: ReactNode; readon
 );
 
 const ArticleMetadata = ({
+  hasDraft,
   kind,
   language,
   lastChange,
@@ -201,6 +202,7 @@ const ArticleMetadata = ({
   status,
   uiLanguage,
 }: {
+  readonly hasDraft: boolean;
   readonly kind: ArticleWorkspace['kind'];
   readonly language: string;
   readonly lastChange: Option.Option<DateTime.Utc>;
@@ -215,6 +217,7 @@ const ArticleMetadata = ({
       <dl className="flex flex-col gap-150 text-sm">
         <MetadataRow label={t(editorKey('metadata.status'))}>
           <ArticleStatusBadge status={status} />
+          {hasDraft && <StatusText>{t('content.pages.system.draftSaved')}</StatusText>}
         </MetadataRow>
         <MetadataRow label={t(editorKey('metadata.language'))}>
           {t(`content.languages.${language}`, { defaultValue: language })}
@@ -272,22 +275,33 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
   const status = variant === null ? 'draft' : articleStatusOf([variant]);
   const blocked = articleDraftIssues(draft, pages).length > 0;
 
-  const canPublish =
-    !blocked && variant !== null && variant.headRevisionId !== null && state.savedDrafts[language] === draft;
-  const applySaved = (saved: SavedArticle, notice: string) =>
-    setState((current) => ({
-      ...current,
-      busy: null,
-      lastChange: Option.some(saved.savedAt),
-      notice: { kind: 'success', messageKey: pages ? `content.pages.system.${notice}` : editorKey(notice) },
-      savedDrafts: { ...current.savedDrafts, [language]: draft },
-      workspace: saved.workspace,
-    }));
+  const saved = state.savedDrafts[language] === draft;
+  const hasRevision = variant !== null && variant.headRevisionId !== null;
+  const canPublish = !blocked && hasRevision && (pages || saved);
+  const saveDraft = saveArticleDraft({ draft, language, workspace }).pipe(
+    Effect.tap((revision) =>
+      Effect.sync(() =>
+        patch({
+          lastChange: Option.some(revision.savedAt),
+          savedDrafts: { ...state.savedDrafts, [language]: draft },
+          workspace: revision.workspace,
+        }),
+      ),
+    ),
+  );
 
   const save = () => {
     patch({ submitted: true });
     if (!blocked) {
-      run('save', saveArticleDraft({ draft, language, workspace }), (saved) => applySaved(saved, 'actions.saved'));
+      run('save', saveDraft, () =>
+        patch({
+          busy: null,
+          notice: {
+            kind: 'success',
+            messageKey: pages ? 'content.pages.system.actions.saved' : editorKey('actions.saved'),
+          },
+        }),
+      );
     }
   };
 
@@ -296,21 +310,26 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
     if (!canPublish || workspace.contentId === null || variant === null) {
       return;
     }
-    run(
-      'publish',
-      publishArticle(workspace, workspace.contentId, variant, draft.slug.trim()),
-      ({ at, published, selections }) =>
-        setState((current) => ({
-          ...current,
-          busy: null,
-          lastChange: Option.some(at),
-          lastPublishedAt: Option.some(at),
-          notice: {
-            kind: 'success',
-            messageKey: pages ? 'content.pages.system.actions.published' : editorKey('actions.published'),
-          },
-          workspace: { ...workspace, selections, variants: upsertVariant(workspace.variants, published) },
-        })),
+    const slug = draft.slug.trim();
+    const work = saved
+      ? publishArticle(workspace, workspace.contentId, variant, slug)
+      : saveDraft.pipe(
+          Effect.flatMap((revision) =>
+            publishArticle(revision.workspace, revision.workspace.contentId, revision.variant, slug),
+          ),
+        );
+    run('publish', work, ({ at, published, selections }) =>
+      setState((current) => ({
+        ...current,
+        busy: null,
+        lastChange: Option.some(at),
+        lastPublishedAt: Option.some(at),
+        notice: {
+          kind: 'success',
+          messageKey: pages ? 'content.pages.system.actions.published' : editorKey('actions.published'),
+        },
+        workspace: { ...current.workspace, selections, variants: upsertVariant(current.workspace.variants, published) },
+      })),
     );
   };
 
@@ -399,6 +418,9 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
               />
             )}
             <ArticleMetadata
+              hasDraft={
+                pages && saved && hasRevision && variant.headRevisionId !== variant.publication.publishedRevisionId
+              }
               kind={workspace.kind}
               language={language}
               lastChange={state.lastChange}

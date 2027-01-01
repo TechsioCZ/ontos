@@ -170,6 +170,7 @@
         "kind": "Typ stránky",
         "PAGE": "Informační stránka",
         "SERVICE_PAGE": "Servisní stránka",
+        "draftSaved": "Změny jsou uložené v konceptu.",
         "LEGAL_PAGE": "Právní stránka",
         "slug": "Adresa stránky (slug)",
         "slugHelp": "Adresa na e-shopu: /{{slug}}. Jen malá písmena, číslice a pomlčky.",

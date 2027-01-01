@@ -170,6 +170,7 @@
         "kind": "Page type",
         "PAGE": "Information page",
         "SERVICE_PAGE": "Service page",
+        "draftSaved": "Changes are saved as a draft.",
         "LEGAL_PAGE": "Legal page",
         "slug": "Page address (slug)",
         "slugHelp": "Storefront address: /{{slug}}. Lowercase letters, numbers and hyphens only.",

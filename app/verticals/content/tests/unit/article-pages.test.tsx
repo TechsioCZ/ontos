@@ -5,6 +5,7 @@ import { preloadPage as preloadSystemPages, SystemPage } from '../../src/routes/
 // The staff article pages ("Články") run under the module's real i18n and router. Their clients reach the owner
 // contracts through in-process HTTP, so what is asserted is what Content's own Actions and reads receive.
 import { acted, buttons, text, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
+import { spanText } from '@app/content-contracts/document/inline';
 import { ArticleImageApi } from '@app/content-contracts/article-image';
 import { downloadImage } from '../../src/cms/media/media-client.ts';
 import { storeImage } from '../../src/cms/article-client.ts';
@@ -42,9 +43,15 @@ import { afterEach, beforeEach, expect, it } from 'effect-rstest';
 import { ChangeSelectionActionApi } from '../../shared/apis/change-selection-action.ts';
 import { CreateContentActionApi } from '../../shared/apis/create-content-action.ts';
 import { CreateVariantActionApi } from '../../shared/apis/create-variant-action.ts';
-import { PublishRevisionActionApi } from '../../shared/apis/publish-revision-action.ts';
+import {
+  PublishRevisionActionApi,
+  PublishRevisionActionForbiddenProblemSchema,
+} from '../../shared/apis/publish-revision-action.ts';
 import { RenameContentActionApi } from '../../shared/apis/rename-content-action.ts';
-import { SaveRevisionActionApi } from '../../shared/apis/save-revision-action.ts';
+import {
+  SaveRevisionActionApi,
+  SaveRevisionActionForbiddenProblemSchema,
+} from '../../shared/apis/save-revision-action.ts';
 import { WithdrawPublicationActionApi } from '../../shared/apis/withdraw-publication-action.ts';
 import { createContentActionSchemaErrorLive } from '../../api/create-content-action-problems.ts';
 import { createVariantActionSchemaErrorLive } from '../../api/create-variant-action-problems.ts';
@@ -57,7 +64,7 @@ import type { ChangeSelectionPayloadSchema } from '../../shared/actions/change-s
 import type { CreateContentPayloadSchema } from '../../shared/actions/create-content.ts';
 import type { CreateVariantPayloadSchema } from '../../shared/actions/create-variant.ts';
 import type { PublishRevisionPayloadSchema } from '../../shared/actions/publish-revision.ts';
-import type { SaveRevisionPayloadSchema } from '../../shared/actions/save-revision.ts';
+import { SaveRevisionPayloadSchema } from '../../shared/actions/save-revision.ts';
 import type { WithdrawPublicationPayloadSchema } from '../../shared/actions/withdraw-publication.ts';
 import { ArticleEditorPage, ArticleEditorRouteParams } from '../../src/routes/[lang]/obsah/clanky/[id]/page.tsx';
 import { NewArticlePage } from '../../src/routes/[lang]/obsah/clanky/novy/page.tsx';
@@ -99,6 +106,7 @@ const variantOf = (article: StoredArticle) => uuid(Number(article.contentId.slic
 
 let articles: StoredArticle[] = [];
 let listRefused = false;
+let refusedAction: 'save' | 'publish' | null = null;
 type RecordedPayload =
   | typeof UploadArticleImagePayloadSchema.Encoded
   | typeof ChangeSelectionPayloadSchema.Encoded
@@ -118,6 +126,7 @@ const resetFixtures = () => {
     { ...stored(3, 'Obchodní podmínky', 'obchodni-podminky', 'PUBLISHED', 3), kind: 'LEGAL_PAGE' },
   ];
   listRefused = false;
+  refusedAction = null;
   calls.length = 0;
 };
 
@@ -261,6 +270,18 @@ const refusal = Schema.decodeUnknownSync(ContentManagementListForbiddenProblemSc
   type: 'urn:test:forbidden',
 });
 
+const saveRefusal = Schema.decodeUnknownSync(SaveRevisionActionForbiddenProblemSchema)({
+  ...refusal,
+  _tag: 'SaveRevisionActionForbiddenProblem',
+  code: 'action_permission_denied',
+});
+
+const publishRefusal = Schema.decodeUnknownSync(PublishRevisionActionForbiddenProblemSchema)({
+  ...refusal,
+  _tag: 'PublishRevisionActionForbiddenProblem',
+  code: 'action_permission_denied',
+});
+
 const NEW_ARTICLE = uuid(70);
 const NEW_VARIANT = uuid(71);
 const NEW_REVISION = uuid(72);
@@ -369,8 +390,11 @@ const network = browserNetwork(
           }),
         )
         .handle('execute', ({ payload }) =>
-          Effect.sync(() => {
+          Effect.gen(function* saveRevision() {
             record('save-revision', payload);
+            if (refusedAction === 'save') {
+              return yield* Effect.fail(saveRefusal);
+            }
             return {
               contentId: payload.contentId,
               revisionId: NEW_REVISION,
@@ -396,8 +420,11 @@ const network = browserNetwork(
     PublishRevision,
     HttpApiBuilder.group(PublishRevision, 'publishRevisionAction', (group) =>
       group.handle('execute', ({ payload }) =>
-        Effect.sync(() => {
+        Effect.gen(function* publishRevision() {
           record('publish-revision', payload);
+          if (refusedAction === 'publish') {
+            return yield* Effect.fail(publishRefusal);
+          }
           const article = articleOf(payload.contentId);
           if (article !== undefined) {
             article.state = 'PUBLISHED';
@@ -795,11 +822,56 @@ it.live('publishes the new revision after editing only the body of a published p
     expect(publish?.disabled).toBe(false);
     yield* acted(() => publish?.click());
     yield* networkIdle;
-    expect(payloadOf('save-revision')).toMatchObject({
-      document: {
-        blocks: [{ spans: [{ text: 'Test ' }, { text: 'Perex: Obchodní podmínky' }] }, { text: 'Nadpis článku' }],
-      },
-    });
+    const { document } = yield* Schema.decodeUnknownEffect(SaveRevisionPayloadSchema)(payloadOf('save-revision'));
+    const [paragraph, heading] = document.blocks;
+    expect(paragraph?.type === 'paragraph' && spanText(paragraph.spans)).toBe('Test Perex: Obchodní podmínky');
+    expect(heading).toMatchObject({ text: 'Nadpis článku' });
     expect(found(uuid(3)).publishedRevision).toBe(NEW_REVISION);
+  }),
+);
+
+it.live('saving a draft leaves the published page unchanged', () =>
+  Effect.gen(function* saveOnly() {
+    yield* mountLegalPage;
+    yield* pasteText(0, 'Test ');
+    yield* acted(() => buttons(editor('actions.save'))[0]?.click());
+    yield* networkIdle;
+    expect(sent()).toEqual(['save-revision']);
+    expect(text()).toContain(t('content.pages.system.actions.saved'));
+  }),
+);
+
+it.live('a refused save stops publication even when a previous draft exists', () =>
+  Effect.gen(function* refuseSave() {
+    found(uuid(3)).publishedRevision = uuid(52);
+    refusedAction = 'save';
+    yield* mountLegalPage;
+    yield* pasteText(0, 'Test ');
+    yield* acted(() => buttons(editor('actions.publish'))[0]?.click());
+    yield* networkIdle;
+    expect(sent()).toEqual(['save-revision']);
+    expect(text()).toContain(editor('errors.forbidden'));
+  }),
+);
+
+it.live('a refused publication keeps the new draft for retry and the old revision live', () =>
+  Effect.gen(function* retryPublication() {
+    refusedAction = 'publish';
+    yield* mountLegalPage;
+    yield* pasteText(0, 'Test ');
+    yield* acted(() => buttons(editor('actions.publish'))[0]?.click());
+    yield* networkIdle;
+    expect(sent()).toEqual(['save-revision', 'publish-revision']);
+    expect(found(uuid(3)).publishedRevision).toBe(uuid(53));
+    expect(text()).toContain(editor('errors.forbidden'));
+    expect(text()).toContain(t('content.pages.system.draftSaved'));
+    expect(text()).not.toContain(t('content.pages.system.actions.published'));
+
+    refusedAction = null;
+    yield* acted(() => buttons(editor('actions.publish'))[0]?.click());
+    yield* networkIdle;
+    expect(sent().filter((action) => action === 'save-revision')).toHaveLength(1);
+    expect(found(uuid(3)).publishedRevision).toBe(NEW_REVISION);
+    expect(text()).not.toContain(t('content.pages.system.draftSaved'));
   }),
 );
