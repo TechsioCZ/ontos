@@ -703,7 +703,7 @@ export const sk: Dictionary = {
       priceChangedTitle: "Cena sa zmenila – prijať novú cenu",
       priceChangeLine: (quantity: string, unit: string) => `Za ${quantity} ${unit}:`,
       refreshFailed:
-        "Nové overenie v OntOS sa teraz nepodarilo. Ceny vyššie sú z posledného overenia; pred odoslaním objednávky ich OntOS overí znova.",
+        "Overenie sa nepodarilo. Zobrazené ceny sú z posledného overenia. Ak chcete pokračovať, skúste to znova.",
       retry: retryLabel,
       sectionLabel: "Overenie košíka v OntOS",
       unitPriceLine: (unit: string) => `Za ${unit}:`,
