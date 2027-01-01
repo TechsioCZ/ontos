@@ -8,6 +8,7 @@ import { LocalizedNamesSchema, LocalizedVariantNamesSchema } from '../domain/loc
 import { MarketCurrencySchema, MarketIdSchema } from '../domain/market-offers.ts';
 import {
   CatalogParameterSchema,
+  CatalogProductIdReferenceSchema,
   CatalogVariantIdReferenceSchema,
   CustomerAccountIdSchema,
   ImageRefSchema,
@@ -148,9 +149,24 @@ export const HomepageSectionsPreviewRequestSchema = Schema.Struct({
 });
 export type HomepageSectionsPreviewRequest = typeof HomepageSectionsPreviewRequestSchema.Type;
 
+/** A card for staff, with what a customer's own price of it depends on; the storefront answer never states it. */
+export const HomepageSectionPreviewCardSchema = Schema.Struct({
+  ...HomepageSectionCardSchema.fields,
+  /** Absent for a variant not linked to Catalog: every customer pays its `price`. */
+  ownPriceBasis: Schema.optionalKey(
+    Schema.Struct({
+      catalogProductId: CatalogProductIdReferenceSchema,
+      /** Whether the customer's discount applies to this variant. */
+      discountable: Schema.Boolean,
+      vatRate: Schema.Finite,
+    }),
+  ),
+});
+export type HomepageSectionPreviewCard = typeof HomepageSectionPreviewCardSchema.Type;
+
 export const HomepageSectionPreviewSchema = Schema.Struct({
   /** What a customer would see if the section were shown; may be empty. */
-  cards: Schema.Array(HomepageSectionCardSchema),
+  cards: Schema.Array(HomepageSectionPreviewCardSchema),
   id: HomepageSectionIdSchema,
   name: HomepageSectionNameSchema,
   omittedItems: Schema.Array(HomepageSectionOmittedItemSchema),

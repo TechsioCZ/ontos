@@ -9,11 +9,11 @@ import type {
 import type { HomepageSectionVariantSummary } from '@app/merchandise-storefront-contracts/homepage-sections/management';
 import { homepageSectionVariantPath } from '@app/merchandise-storefront-contracts/homepage-sections/resolution';
 import type {
-  HomepageSectionCard,
   HomepageSectionContext,
   HomepageSectionOmission,
   HomepageSectionOmittedItem,
   HomepageSectionPreview,
+  HomepageSectionPreviewCard,
   HomepageSectionsPreviewRequest,
   HomepageSectionsPreviewResponse,
   ResolvedHomepageSection,
@@ -44,7 +44,7 @@ const CANDIDATE_PAGES = 3;
 const SECTIONS_AT_ONCE = 4;
 
 type Judgement =
-  | { readonly card: HomepageSectionCard; readonly eligible: true }
+  | { readonly card: HomepageSectionPreviewCard; readonly eligible: true }
   | { readonly eligible: false; readonly omission: HomepageSectionOmission };
 
 const notVisible: HomepageSectionOmission = { reason: 'not-visible-on-domain' };
@@ -52,7 +52,11 @@ const unknownAvailability: HomepageSectionOmission = { reason: 'availability-unk
 const refused = (omission: HomepageSectionOmission): Judgement => ({ eligible: false, omission });
 const idOf = ({ variant }: HomepageVariant) => variant.variantId;
 
-const cardOf = (variant: HomepageVariant, productSlug: string, price: HomepageCardPrice): HomepageSectionCard => ({
+const cardOf = (
+  variant: HomepageVariant,
+  productSlug: string,
+  price: HomepageCardPrice,
+): HomepageSectionPreviewCard => ({
   ...Struct.pick(variant, [
     'catalogVariantId',
     'imageAlt',
@@ -67,6 +71,15 @@ const cardOf = (variant: HomepageVariant, productSlug: string, price: HomepageCa
   ]),
   detailPath: homepageSectionVariantPath(productSlug, variant.variant),
   price,
+  ...(variant.catalogProductId !== undefined &&
+    variant.catalogVariantId !== undefined &&
+    variant.vatRate !== undefined && {
+      ownPriceBasis: {
+        catalogProductId: variant.catalogProductId,
+        discountable: variant.discountable,
+        vatRate: variant.vatRate,
+      },
+    }),
 });
 
 /** Every rule a card must pass, on the exact variants: visible and sellable here, priced, and wholly in stock. */
@@ -396,7 +409,7 @@ const contentOf = Effect.fn('HomepageSections.content')(function* contentOf(
   const judged =
     selection.mode === 'automatic' ? [] : yield* judgedItems(ports, context, minimumStock, selection.items, manual);
   if (selection.mode === 'manual') {
-    const cards: HomepageSectionCard[] = [];
+    const cards: HomepageSectionPreviewCard[] = [];
     const omittedItems: HomepageSectionOmittedItem[] = [];
     for (const entry of judged) {
       if (!entry.judgement.eligible) {
@@ -410,7 +423,7 @@ const contentOf = Effect.fn('HomepageSections.content')(function* contentOf(
     return { cards, omittedItems };
   }
   // Every eligible pinned variant takes its own slot first, later slots included; the rest is filled left to right.
-  const pinned = new Map<number, HomepageSectionCard>();
+  const pinned = new Map<number, HomepageSectionPreviewCard>();
   const omittedItems: HomepageSectionOmittedItem[] = [];
   for (const entry of judged) {
     if (entry.judgement.eligible) {
@@ -484,7 +497,11 @@ export const resolveForStorefront = Effect.fn('HomepageSections.resolveForStoref
     read,
     ({ rows, section }) =>
       contentOf(ports, context, section, rows).pipe(
-        Effect.map(({ cards }): ResolvedHomepageSection => ({ cards, id: section.id, name: section.settings.name })),
+        Effect.map(({ cards }): ResolvedHomepageSection => ({
+          cards: cards.map((card) => Struct.omit(card, ['ownPriceBasis'])),
+          id: section.id,
+          name: section.settings.name,
+        })),
       ),
     { concurrency: SECTIONS_AT_ONCE },
   );

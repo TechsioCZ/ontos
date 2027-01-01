@@ -83,6 +83,7 @@ const variant = (index: number, minimumOrderableQuantity = 1): HomepageVariant =
   ...links({ catalogProductId: productOf(index), catalogVariantId: variantOf(index) }),
   categoryIds: [],
   createdAt: DateTime.makeUnsafe(NOON),
+  discountable: false,
   flags: [],
   inheritedParameters: [],
   minimumOrderableQuantity,

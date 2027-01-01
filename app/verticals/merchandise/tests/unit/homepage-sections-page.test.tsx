@@ -17,6 +17,10 @@ import type {
   HomepageSectionOmissionSchema,
   HomepageSectionsPreviewRequest,
 } from '@app/merchandise-storefront-contracts/homepage-sections/resolution';
+import { PriceGroupSourceAssociationsApi } from '@app/price-group-catalog/apis/price-group-source-associations';
+import { pricingApi } from '@app/pricing/api';
+import { CatalogPagePricesRequestSchema } from '@app/pricing-contracts/catalog-page-prices';
+import type { CatalogPagePrice, CatalogPagePriceItem } from '@app/pricing-contracts/catalog-page-prices';
 import {
   browserNetwork,
   networkIdle,
@@ -24,8 +28,10 @@ import {
   serveApi,
   shellGatewayIssuer,
 } from '@app/shared-contracts/testing/http-double';
+import { symmyIntegrationApi } from '@app/symmy-integration/api';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 import { Effect, Layer, Option, Schema } from 'effect';
+import { HttpRouter, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { afterEach, beforeEach, expect, it } from 'effect-rstest';
 import { manageHomepageSectionsActionSchemaErrorLive } from '../../api/manage-homepage-sections-action-problems.ts';
 import { HomepageSectionVariantsApi } from '../../shared/apis/homepage-section-variants.ts';
@@ -134,8 +140,121 @@ const LookupApi = HomepageSectionVariantsApi.prefix(prefix);
 const PreviewApi = HomepageSectionsPreviewApi.prefix(prefix);
 const ActionApi = ManageHomepageSectionsActionApi.prefix(prefix);
 const StaffRecordsApi = RecordsApi.prefix(prefix);
+/** The ERP price lists: one class, with a price, none, one finer than haléře and an undecided one. */
+const uuid = (number: number) => `50000000-0000-4000-8000-${String(number).padStart(12, '0')}`;
+const tenantId = '20000000-0000-4000-8000-000000000001';
+const instant = '2026-10-15T10:00:00.000Z';
+const fingerprint = 'a'.repeat(64);
+const erp = {
+  'price-group-catalog': '/price-group-catalog-api',
+  pricing: '/pricing-api',
+  'symmy-integration': '/symmy-integration-api',
+} as const;
+const priceGroupRef = {
+  moduleId: 'pricing.price-group-catalog',
+  resourceId: uuid(30),
+  resourceType: 'pricing.price-group-catalog.price-group',
+  tenantId,
+} as const;
+const priceList = {
+  group: {
+    businessCode: 'SYMMY_T26_TRIDA_3',
+    catalogRevision: 1,
+    definition: {
+      acceptedCatalogRevision: 1,
+      classificationPurpose: 'test',
+      compatibilityContracts: [{ contractId: 'test', version: 1 }],
+      created: { actionInvocationId: uuid(31), actorPrincipalId: uuid(32), reason: 'test', trustedAt: instant },
+      definitionRevisionId: uuid(33),
+      description: 'test',
+      displayName: 'SYMMY_T26_TRIDA_3',
+      effectivePeriod: { effectiveFrom: instant, effectiveTo: null },
+      meaningFingerprint: fingerprint,
+      previousDefinitionRevisionId: null,
+      priceGroupRef,
+      revisionNumber: 1,
+      semanticContinuity: null,
+    },
+    lifecycle: { activeFrom: instant, retiredAt: null, state: 'ACTIVE' },
+    meaningFingerprint: fingerprint,
+  },
+  priceGroupRef,
+  sourceCorrelation: {
+    issuer: 'symmy-akros',
+    mappingVersion: 'v1',
+    namespace: 'akros-erp',
+    recordKey: 'SYMMY-T26-TRIDA_3',
+    routeId: '9e355544-4242-4704-a9d3-0ef0832fc328',
+  },
+};
+const listAmounts = new Map([
+  [uuid(51), '1.05'],
+  [uuid(52), '1.05'],
+  [uuid(54), '1.055'],
+]);
+const listPriceOf = (item: CatalogPagePriceItem): CatalogPagePrice => {
+  const variantId = item.catalogSelection.variantRef.resourceId;
+  const amount = listAmounts.get(variantId);
+  if (amount === undefined) {
+    return variantId === uuid(53)
+      ? { ...item, _tag: 'NO_APPLICABLE_PRICE', retryable: false }
+      : { ...item, _tag: 'PRICING_INDETERMINATE', reason: 'OWNER_STATE_UNAVAILABLE', retryable: true };
+  }
+  return {
+    ...item,
+    _tag: 'PRICE_FOUND',
+    channelId: 'B2C',
+    priceGroupSelector: { kind: 'PRICE_GROUP', priceGroupRef },
+    priceRef: {
+      moduleId: 'commerce.pricing',
+      resourceId: uuid(34),
+      resourceType: 'commerce.pricing.price',
+      tenantId,
+    },
+    priceRevision: {
+      effectiveFrom: instant,
+      monetaryAmount: { amount, currencyCode: 'CZK' },
+      monetaryBoundary: 'PRE_TAX',
+      revision: 1,
+      revisionId: uuid(35),
+    },
+    quantityTiers: { _tag: 'QUANTITY_TIERS_UNAVAILABLE', retryable: true },
+  };
+};
+const listsEndpoint = PriceGroupSourceAssociationsApi.groups.priceGroupSourceAssociations.endpoints.execute.prefix(
+  erp['price-group-catalog'],
+);
+const sourceEndpoint = symmyIntegrationApi.groups.symmyCompanyStockSource.endpoints.execute.prefix(
+  erp['symmy-integration'],
+);
+const { catalogPagePrices, externalPriceSourceScopes } = pricingApi.prefix(erp.pricing).groups;
+const pricesEndpoint = catalogPagePrices.endpoints.execute;
+const scopesEndpoint = externalPriceSourceScopes.endpoints.execute;
+const answers = (body: Schema.Json) => Effect.succeed(HttpServerResponse.jsonUnsafe(body));
+
 const network = browserNetwork(
-  shellGatewayIssuer({ merchandise: prefix }).application,
+  shellGatewayIssuer({ merchandise: prefix, ...erp }).application,
+  HttpRouter.add(listsEndpoint.method, listsEndpoint.path, () =>
+    answers({ associations: [priceList], count: 1, limit: 100, offset: 0 }),
+  ),
+  HttpRouter.add(sourceEndpoint.method, sourceEndpoint.path, () => answers({ customerConfigurationIds: ['akros'] })),
+  HttpRouter.add(scopesEndpoint.method, scopesEndpoint.path, () =>
+    answers({
+      scopes: [{ channelId: 'B2C', currencyCode: 'CZK', marketId: 'cz', unitId: uuid(36), unitQuantity: '1' }],
+    }),
+  ),
+  HttpRouter.add(pricesEndpoint.method, pricesEndpoint.path, () =>
+    HttpServerRequest.schemaBodyJson(CatalogPagePricesRequestSchema).pipe(
+      Effect.orDie,
+      Effect.map((request) =>
+        HttpServerResponse.jsonUnsafe({
+          _tag: 'CATALOG_PAGE_PRICED',
+          effectiveAt: instant,
+          prices: request.priceGroupRef?.resourceId === uuid(30) ? request.items.map(listPriceOf) : [],
+        }),
+      ),
+    ),
+  ),
   serveApi(
     SectionsApi,
     HttpApiBuilder.group(SectionsApi, 'homepageSections', (group) =>
@@ -200,6 +319,20 @@ const tick = (label: string) =>
   acted(() => {
     const control = [...document.querySelectorAll('label')].find((entry) => entry.textContent?.includes(label));
     Option.getOrThrow(Option.fromNullishOr(control?.querySelector('input') ?? control)).click();
+  });
+const amounts = () =>
+  [...document.querySelectorAll('[data-testid="homepage-preview-cards"] > li > span:last-child')].map((cell) =>
+    (cell.textContent ?? '').replaceAll(/\s/gu, ' '),
+  );
+const choose = (name: string, value: string) =>
+  Effect.gen(function* chooseOption() {
+    const trigger = document
+      .querySelector(`select[name="${name}"]`)
+      ?.parentElement?.querySelector<HTMLButtonElement>('[data-part="trigger"]');
+    const selector = `[role="option"][data-value="${value}"]`;
+    yield* acted(() => trigger?.click());
+    yield* waitUntil(() => document.querySelector(selector) !== null);
+    yield* acted(() => element<HTMLElement>(selector).click());
   });
 const rows = (testId: string) =>
   [...document.querySelectorAll(`[data-testid="${testId}"] > li`)].map((row) => row.textContent ?? '');
@@ -413,11 +546,62 @@ it.live('S06 and S12: the preview shows the cards in order and why each saved va
     expect(unknown).toMatch(/KOD-E.*Dostupnost nelze ověřit/u);
     expect(hidden).toMatch(/KOD-F.*Na této doméně není/u);
     expect(over).toMatch(/KOD-G.*Nad limit/u);
+  }),
+);
+
+it.live('S09: a B2B company previews the same cards at its own prices without VAT first, never at the public one', () =>
+  Effect.gen(function* companyPreview() {
+    // One public price; the list answers each card differently.
+    const card = (name: string, number: number, discountable = true) => ({
+      ...variantOf(name, name),
+      catalogVariantId: uuid(number),
+      detailPath: '/produkt/sroub',
+      ownPriceBasis: { catalogProductId: uuid(50), discountable, vatRate: 21 },
+      price: { currency: 'CZK', grossMinor: 242, netMinor: 200, unit: 'ks' },
+    });
+    server.preview = decodePreview({
+      resolvedAt: '2027-01-01T09:00:00.000Z',
+      sections: [
+        {
+          cards: [
+            card('SLEVA', 51),
+            card('VYLOUCENO', 52, false),
+            card('BEZ-CENIKU', 53),
+            card('HALERE', 54),
+            card('NEZNAMA', 55),
+          ],
+          id: tips,
+          name: 'Tipy',
+          omittedItems: [],
+          visibility: 'shown',
+        },
+      ],
+    });
+    yield* open;
+    yield* click('Náhled: Tipy');
+    yield* waitUntil(() => rows('homepage-preview-cards').length === 5);
+    const shownCodes = () => rows('homepage-preview-cards').map((row) => /KOD-[A-Z-]+/u.exec(row)?.[0]);
+    const codes = shownCodes();
+    expect(amounts()).toEqual(Array.from({ length: 5 }, () => '2,42 Kč / ks'));
 
     yield* tick('Přihlášený zákazník nebo B2B firma');
-    yield* typeInto('homepage-preview-account', 'account-7');
-    yield* waitUntil(() => previews.length === 2);
-    expect(previews[1]?.context.customer).toEqual({ customerAccountId: 'account-7', kind: 'account' });
+    yield* waitUntil(() => document.querySelector('#homepage-preview-discount') !== null);
+    yield* choose('priceListId', uuid(30));
+    yield* typeInto('homepage-preview-discount', '45');
+    yield* waitUntil(() => amounts()[0]?.startsWith('0,58') === true);
+    expect(amounts()).toEqual([
+      '0,58 Kč bez DPH / ks0,70 Kč s DPH',
+      '1,05 Kč bez DPH / ks1,27 Kč s DPH',
+      '1,10 Kč bez DPH / ks1,33 Kč s DPH',
+      'Bez ceny',
+      'Bez ceny',
+    ]);
+    expect(shownCodes()).toEqual(codes);
+    expect(previews.every(({ context }) => context.customer.kind === 'guest')).toBe(true);
+
+    yield* typeInto('homepage-preview-discount', '100');
+    yield* waitUntil(() => text().includes('Zadejte slevu od 0 do 99,99 %.'));
+    expect(rows('homepage-preview-cards')).toEqual([]);
   }),
 );
 

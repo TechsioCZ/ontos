@@ -1,13 +1,14 @@
-// What one stored section shows on a domain to a guest or to one customer account, and why saved items are left out.
+// What one stored section shows on a domain to a guest or to a customer with a price list and a discount, and why saved
+// items are left out. The account itself is never asked for: staff may not read what a named customer pays.
 import { formatMoney, SectionCard } from '@app/admin-ui';
 import { MarketIdSchema } from '@app/merchandise-storefront-contracts/market-offers';
 import type { MarketSettings } from '@app/merchandise-storefront-contracts/market-offers';
-import { CustomerAccountIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { HomepageSectionDomainSchema } from '@app/merchandise-storefront-contracts/homepage-sections/configuration';
 import type { HomepageSection } from '@app/merchandise-storefront-contracts/homepage-sections/configuration';
 import type {
   HomepageSectionOmission,
   HomepageSectionPreview,
+  HomepageSectionPreviewCard,
   HomepageSectionsPreviewRequest,
 } from '@app/merchandise-storefront-contracts/homepage-sections/resolution';
 import {
@@ -26,7 +27,12 @@ import { StatusText } from '@techsio/ui-kit/atoms/status-text';
 import { Effect, Option, Schema } from 'effect';
 import { useMemo } from 'react';
 import { browserAtomRuntime } from '../../../../runtime/browser-effect-runtime.ts';
+import { priceListName } from '../../provoz/produkty/price-list-format.ts';
+import { readPriceGroups } from '../../provoz/produkty/price-list-reads.ts';
+import type { PriceGroups } from '../../provoz/produkty/price-list-reads.ts';
 import { useDebounced } from '../../provoz/produkty/product-reads.ts';
+import { discountBpsOf, readOwnPrices } from './section-own-prices.ts';
+import type { CustomerPriceTerms, OwnPrice } from './section-own-prices.ts';
 import { domainChoices, useSectionText, variantDetail, variantTitle } from './section-text.ts';
 import type { SectionText } from './section-text.ts';
 import { readMarkets, readPreview, useRead } from './sections-api.ts';
@@ -35,12 +41,19 @@ const loadingKey = 'preview.loading';
 
 const previewForm = FormReact.make(
   FormBuilder.empty
-    .addField('account', Schema.String)
     .addField('customer', Schema.String)
+    .addField('discount', Schema.String)
     .addField('domain', Schema.String)
-    .addField('marketId', Schema.String),
+    .addField('marketId', Schema.String)
+    .addField('priceListId', Schema.String),
   {
-    fields: { account: TextField, customer: RadioField, domain: ChoiceField, marketId: ChoiceField },
+    fields: {
+      customer: RadioField,
+      discount: TextField,
+      domain: ChoiceField,
+      marketId: ChoiceField,
+      priceListId: ChoiceField,
+    },
     onSubmit: () => Effect.void,
     runtime: browserAtomRuntime,
   },
@@ -52,7 +65,44 @@ const omissionText = (k: SectionText, omission: HomepageSectionOmission): string
     ? k('preview.reasons.insufficient-stock', { quantity: omission.neededQuantity, unit: omission.unit })
     : k(`preview.reasons.${omission.reason}`);
 
-const PreviewCards = ({ section }: { readonly section: HomepageSectionPreview }) => {
+/** The choice of a customer without a price list of their own. */
+const BASE_PRICES = 'base';
+
+/** Everybody's price with VAT, or the customer's own one without VAT first; never the former in place of the latter. */
+const CardPrice = ({
+  card,
+  own,
+}: {
+  readonly card: HomepageSectionPreviewCard;
+  readonly own: OwnPrice | undefined;
+}) => {
+  const k = useSectionText();
+  const { price } = card;
+  if (price === undefined || own === 'withheld') {
+    return k('preview.noPrice');
+  }
+  const { currency, unit } = price;
+  return own === undefined ? (
+    `${formatMoney(price.grossMinor, currency)} / ${unit}`
+  ) : (
+    <>
+      <span className="block font-medium">
+        {k('preview.netPrice', { price: formatMoney(own.netMinor, currency), unit })}
+      </span>
+      <span className="block text-fg-secondary">
+        {k('preview.grossPrice', { price: formatMoney(own.grossMinor, currency) })}
+      </span>
+    </>
+  );
+};
+
+const PreviewCards = ({
+  ownPrices,
+  section,
+}: {
+  readonly ownPrices: ReadonlyMap<string, OwnPrice>;
+  readonly section: HomepageSectionPreview;
+}) => {
   const k = useSectionText();
   return (
     <>
@@ -77,10 +127,8 @@ const PreviewCards = ({ section }: { readonly section: HomepageSectionPreview })
                 <span className="block font-medium">{variantTitle(card)}</span>
                 <span className="block text-fg-secondary">{variantDetail(card)}</span>
               </span>
-              <span className="whitespace-nowrap tabular-nums">
-                {card.price === undefined
-                  ? k('preview.noPrice')
-                  : `${formatMoney(card.price.grossMinor, card.price.currency)} / ${card.price.unit}`}
+              <span className="whitespace-nowrap text-right tabular-nums">
+                <CardPrice card={card} own={ownPrices.get(card.variant.variantId)} />
               </span>
             </li>
           ))}
@@ -113,9 +161,27 @@ const PreviewCards = ({ section }: { readonly section: HomepageSectionPreview })
   );
 };
 
-const PreviewResult = ({ request }: { readonly request: HomepageSectionsPreviewRequest }) => {
+/** The stored section in one context, with the prices of a customer on these terms; a guest has none. */
+const readPricedPreview = Effect.fn('HomepageSections.pricedPreview')(function* read(
+  request: HomepageSectionsPreviewRequest,
+  terms: CustomerPriceTerms | undefined,
+) {
+  const { sections } = yield* readPreview(request);
+  const section = sections.find(({ id }) => id === request.sectionId);
+  const ownPrices: ReadonlyMap<string, OwnPrice> =
+    terms === undefined || section === undefined ? new Map() : yield* readOwnPrices(section.cards, terms);
+  return { ownPrices, section };
+});
+
+const PreviewResult = ({
+  request,
+  terms,
+}: {
+  readonly request: HomepageSectionsPreviewRequest;
+  readonly terms: CustomerPriceTerms | undefined;
+}) => {
   const k = useSectionText();
-  const { answer, reading, reload } = useRead(useMemo(() => readPreview(request), [request]));
+  const { answer, reading, reload } = useRead(useMemo(() => readPricedPreview(request, terms), [request, terms]));
   if (answer === undefined) {
     return (
       <p aria-live="polite" className="text-fg-secondary text-sm">
@@ -123,16 +189,14 @@ const PreviewResult = ({ request }: { readonly request: HomepageSectionsPreviewR
       </p>
     );
   }
-  const section =
-    answer.status === 'ready' ? answer.value.sections.find(({ id }) => id === request.sectionId) : undefined;
   return (
     <>
-      {section === undefined ? (
+      {answer.status === 'error' || answer.value.section === undefined ? (
         <StatusText showIcon status="error">
           {k('preview.failed')}
         </StatusText>
       ) : (
-        <PreviewCards section={section} />
+        <PreviewCards ownPrices={answer.value.ownPrices} section={answer.value.section} />
       )}
       <div>
         <Button
@@ -151,20 +215,102 @@ const PreviewResult = ({ request }: { readonly request: HomepageSectionsPreviewR
   );
 };
 
+/** The cards are a guest's for everybody, so the context names no customer. */
 const requestOf = (
-  { account, customer, domain, marketId }: PreviewContext,
+  { domain, marketId }: Pick<PreviewContext, 'domain' | 'marketId'>,
   sectionId: HomepageSection['id'],
 ): Option.Option<HomepageSectionsPreviewRequest> =>
   Option.all({
-    customer:
-      customer === 'guest'
-        ? Option.some({ kind: 'guest' } as const)
-        : Schema.decodeOption(CustomerAccountIdSchema)(account.trim()).pipe(
-            Option.map((customerAccountId) => ({ customerAccountId, kind: 'account' }) as const),
-          ),
+    customer: Option.some({ kind: 'guest' } as const),
     domain: Schema.decodeOption(HomepageSectionDomainSchema)(domain),
     marketId: Schema.decodeOption(MarketIdSchema)(marketId),
   }).pipe(Option.map((context) => ({ context, sectionId })));
+
+/** None for a company without ERP price lists, whose customers all pay the base prices. */
+const priceGroups = readPriceGroups().pipe(
+  Effect.asSome,
+  Effect.catchIf(
+    (failure) => failure === 'notConfigured',
+    () => Effect.succeedNone,
+  ),
+);
+
+/** The customer's price list and discount, and the preview on those terms. */
+const CustomerPreview = ({
+  directory,
+  discount: typed,
+  priceListId,
+  request,
+}: {
+  readonly directory: PriceGroups;
+  readonly discount: string;
+  readonly priceListId: string;
+  readonly request: HomepageSectionsPreviewRequest;
+}) => {
+  const k = useSectionText();
+  const discountBps = discountBpsOf(useDebounced(typed));
+  const terms = useMemo(
+    () =>
+      discountBps === undefined
+        ? undefined
+        : { directory, discountBps, priceListId: priceListId === BASE_PRICES ? undefined : priceListId },
+    [directory, discountBps, priceListId],
+  );
+  return (
+    <>
+      <div className="grid grid-cols-1 gap-200 sm:grid-cols-2">
+        <previewForm.priceListId
+          items={[
+            { label: k('preview.basePrices'), value: BASE_PRICES },
+            ...directory.groups.flatMap((list) =>
+              list.retired ? [] : [{ label: priceListName(list, k('preview.priceClass')), value: list.id }],
+            ),
+          ]}
+          label={k('preview.priceList')}
+        />
+        <previewForm.discount
+          helpText={k('preview.termsHint')}
+          id="homepage-preview-discount"
+          label={k('preview.discount')}
+          maxLength={5}
+        />
+      </div>
+      {terms === undefined ? (
+        <p className="text-fg-secondary text-sm">{k('preview.discountInvalid')}</p>
+      ) : (
+        <PreviewResult request={request} terms={terms} />
+      )}
+    </>
+  );
+};
+
+const CustomerTerms = (props: Omit<Parameters<typeof CustomerPreview>[0], 'directory'>) => {
+  const k = useSectionText();
+  const { answer, reload } = useRead(priceGroups);
+  if (answer === undefined) {
+    return <p className="text-fg-secondary text-sm">{k(loadingKey)}</p>;
+  }
+  if (answer.status === 'ready') {
+    return Option.isSome(answer.value) ? (
+      <CustomerPreview {...props} directory={answer.value.value} />
+    ) : (
+      <>
+        <p className="text-fg-secondary text-sm">{k('preview.noPriceLists')}</p>
+        <PreviewResult request={props.request} terms={undefined} />
+      </>
+    );
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-100">
+      <StatusText showIcon status="error">
+        {k('preview.priceListsFailed')}
+      </StatusText>
+      <Button appearance="outline" onClick={reload} severity="secondary" size="sm" type="button">
+        {k('retry')}
+      </Button>
+    </div>
+  );
+};
 
 const PreviewFields = ({
   initial,
@@ -177,13 +323,12 @@ const PreviewFields = ({
 }) => {
   const k = useSectionText();
   const values = Option.getOrElse(useAtomValue(previewForm.values), () => initial);
-  const account = useDebounced(values.account);
-  const { customer, domain, marketId } = values;
+  const { customer, discount, domain, marketId, priceListId } = values;
   const { id, revision } = section;
   // A new revision of the section is a new preview.
   const request = useMemo(
-    () => ({ revision, value: requestOf({ account, customer, domain, marketId }, id) }),
-    [account, customer, domain, id, marketId, revision],
+    () => ({ revision, value: requestOf({ domain, marketId }, id) }),
+    [domain, id, marketId, revision],
   );
   return (
     <>
@@ -201,19 +346,13 @@ const PreviewFields = ({
         items={(['guest', 'account'] as const).map((value) => ({ label: k(`preview.customers.${value}`), value }))}
         label={k('preview.customer')}
       />
-      {customer === 'account' && (
-        <previewForm.account
-          helpText={k('preview.accountHint')}
-          id="homepage-preview-account"
-          label={k('preview.account')}
-          maxLength={300}
-        />
-      )}
-      {Option.isSome(request.value) ? (
-        <PreviewResult request={request.value.value} />
-      ) : (
-        <p className="text-fg-secondary text-sm">{k('preview.incomplete')}</p>
-      )}
+      {Option.isNone(request.value) && <p className="text-fg-secondary text-sm">{k('preview.incomplete')}</p>}
+      {Option.isSome(request.value) &&
+        (customer === 'guest' ? (
+          <PreviewResult request={request.value.value} terms={undefined} />
+        ) : (
+          <CustomerTerms discount={discount} priceListId={priceListId} request={request.value.value} />
+        ))}
     </>
   );
 };
@@ -225,10 +364,11 @@ export const SectionPreview = ({ section }: { readonly section: HomepageSection 
   const { answer, reload } = useRead(readMarkets);
   const markets = answer?.status === 'ready' ? answer.value : [];
   const initial: PreviewContext = {
-    account: '',
     customer: 'guest',
+    discount: '0',
     domain: section.settings.domains[0] ?? '',
     marketId: markets[0]?.marketId ?? '',
+    priceListId: BASE_PRICES,
   };
   return (
     <SectionCard title={k('preview.title')}>

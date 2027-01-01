@@ -32,6 +32,8 @@ export interface HomepageVariant extends Omit<HomepageSectionCard, 'detailPath' 
   /** Every category the product is in, with all their parents. */
   readonly categoryIds: readonly string[];
   readonly createdAt: DateTime.Utc;
+  /** Whether a customer's discount applies to the variant. */
+  readonly discountable: boolean;
   readonly flags: readonly HomepageSectionFlag[];
   /** The product's parameters the variant does not state itself; they only take part in the filters. */
   readonly inheritedParameters: HomepageSectionCard['parameters'];
@@ -45,6 +47,7 @@ export interface HomepageVariant extends Omit<HomepageSectionCard, 'detailPath' 
    */
   readonly shopPrice?: HomepageCardPrice;
   readonly unit: string;
+  readonly vatRate?: number;
 }
 
 /** In their configured order, inactive and expired ones included. */

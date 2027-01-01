@@ -115,23 +115,30 @@
           "manual": "Manual"
         },
         "preview": {
-          "account": "Customer account ID",
-          "accountHint": "A customer and a B2B company see the same cards in the same order as a visitor. The preview shows base prices; the e-shop works out the account’s own price.",
+          "basePrices": "No own price list (base prices)",
           "customer": "Customer",
           "customers": {
             "account": "Signed-in customer or B2B company",
             "guest": "Guest"
           },
+          "discount": "Customer discount (%)",
+          "discountInvalid": "Enter a discount from 0 to 99.99%.",
           "domain": "Domain",
           "failed": "The preview could not be loaded.",
+          "grossPrice": "{{price}} incl. VAT",
           "hint": "The preview shows the saved section, without unsaved changes.",
-          "incomplete": "Fill in the domain, the market and the customer.",
+          "incomplete": "Fill in the domain and the market.",
           "loading": "Loading preview…",
           "market": "Market",
+          "netPrice": "{{price}} excl. VAT / {{unit}}",
           "noCards": "The section has no card to show.",
           "noMarkets": "The company has no market configured, so there is no preview.",
           "noPrice": "No price",
+          "noPriceLists": "The company has no ERP price lists, so a signed-in customer sees the same prices as a visitor.",
           "omitted": "Omitted manual items",
+          "priceClass": "Class",
+          "priceList": "Customer price list",
+          "priceListsFailed": "The price lists could not be loaded.",
           "reasons": {
             "availability-unknown": "Availability cannot be verified",
             "insufficient-stock": "Not enough stock for the minimum order ({{quantity}} {{unit}} needed)",
@@ -144,6 +151,7 @@
             "no-sales": "There are no sales in the selected period.",
             "unavailable": "Sales data are unavailable, so the automatic selection is empty."
           },
+          "termsHint": "A customer and a B2B company see the same cards in the same order as a visitor. The company’s price list and discount are in ABRA.",
           "title": "Preview",
           "visibility": {
             "empty": "Not shown: empty",

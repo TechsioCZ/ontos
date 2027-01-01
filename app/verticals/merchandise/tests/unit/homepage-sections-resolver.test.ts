@@ -12,6 +12,10 @@ import {
 } from '@app/merchandise-storefront-contracts/homepage-sections/resolution';
 import type { HomepageSectionContext } from '@app/merchandise-storefront-contracts/homepage-sections/resolution';
 import type { VariantSalesRankingReader } from '@app/merchandise-storefront-contracts/homepage-sections/variant-sales-ranking';
+import {
+  CatalogProductIdReferenceSchema,
+  CatalogVariantIdReferenceSchema,
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 import { DateTime, Effect, Option, Predicate, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
@@ -36,6 +40,7 @@ const refOf = (id: string) =>
 const variant = (id: string, fields: Partial<HomepageVariant> = {}): HomepageVariant => ({
   categoryIds: ['srouby'],
   createdAt: DateTime.makeUnsafe(NOON),
+  discountable: true,
   flags: [],
   inheritedParameters: [],
   minimumOrderableQuantity: 1,
@@ -474,6 +479,22 @@ it.effect(
       const elsewhere = contextOf({ ...b2c, domain: 'unassigned-storefront' });
       expect(yield* shown(world, elsewhere)).toEqual([]);
     }),
+);
+
+it.effect('only the staff preview states what a customer’s own price depends on', () =>
+  Effect.gen(function* ownPriceBasis() {
+    const catalogProductId = CatalogProductIdReferenceSchema.make('6a000000-0000-4000-8000-0000000000c1');
+    const catalogVariantId = CatalogVariantIdReferenceSchema.make('6a000000-0000-4000-8000-0000000000c2');
+    const world = {
+      catalogue: [variant('A', { catalogProductId, catalogVariantId, discountable: false, vatRate: 21 })],
+      sections: stored(section(1, manual('A'))),
+    };
+    const staff = yield* resolveForPreview({ context: b2c }, portsOf(world));
+    expect(staff.sections[0]?.cards[0]?.ownPriceBasis).toEqual({ catalogProductId, discountable: false, vatRate: 21 });
+    const shop = yield* resolveForStorefront(b2c, portsOf(world));
+    expect(shop.sections[0]?.cards).toHaveLength(1);
+    expect(shop.sections[0]?.cards[0]).not.toHaveProperty('ownPriceBasis');
+  }),
 );
 
 it.effect('S11 a scheduled section shows only within its validity, and deactivation wins', () =>

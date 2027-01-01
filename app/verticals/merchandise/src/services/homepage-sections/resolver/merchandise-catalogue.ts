@@ -7,7 +7,7 @@ import type {
 import type { HomepageSectionContext } from '@app/merchandise-storefront-contracts/homepage-sections/resolution';
 import { convertGrossMinor, czkBoundsForMarket } from '@app/merchandise-storefront-contracts/market-offers';
 import type { MarketPriceBounds, MarketPricing } from '@app/merchandise-storefront-contracts/market-offers';
-import { VariantIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
+import { dealerDiscountAllowed, VariantIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { ProductRecord, VariantId, VariantRecord } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { firstOrderableQuantity } from '@app/merchandise-storefront-contracts/order-quantity';
 import { and, asc, desc, eq, inArray, or, sql } from 'drizzle-orm';
@@ -32,6 +32,8 @@ import type {
 
 /** Products read at once; the AKROS catalogue has about 15 variants a product. */
 const PAGE_PRODUCTS = 100;
+
+const AKROS_STOREFRONT = 'akros-storefront';
 
 const flagColumns = {
   action: products.isAction,
@@ -142,6 +144,7 @@ const ownLeafOf = (product: ProductRecord): VariantRecord => {
     ...Struct.pick(product, [
       'active',
       'catalogVariantId',
+      'discountsExcluded',
       'imageSrc',
       'minimumQuantity',
       'orderQuantityMode',
@@ -197,6 +200,7 @@ const variantsOf = (
   product: ProductRecord,
   listed: boolean,
   pricing: MarketPricingOption,
+  akros: boolean,
 ): readonly HomepageVariant[] => {
   const own = product.variantRecords === undefined || product.variantRecords.length === 0;
   const leaves = own ? [ownLeafOf(product)] : (product.variantRecords ?? []);
@@ -212,6 +216,7 @@ const variantsOf = (
         ...(product.categoryId === undefined ? [] : [product.categoryId]),
       ],
       createdAt: product.createdAt,
+      discountable: dealerDiscountAllowed(leaf, akros),
       flags: FLAGS.filter((flag) => (leaf[flagFields[flag]] ?? product[flagFields[flag]]) === true),
       inheritedParameters: productParameters.filter(({ label }) =>
         parameters.every((stated) => stated.label !== label),
@@ -250,6 +255,9 @@ const variantsOf = (
     const shopPrice = shopPriceOf(leaf, unit, pricing, product.vatRate);
     if (shopPrice !== undefined) {
       variant.shopPrice = shopPrice;
+    }
+    if (product.vatRate !== undefined) {
+      variant.vatRate = product.vatRate;
     }
     return variant;
   });
@@ -298,6 +306,7 @@ export const merchandiseCatalogue = Effect.fn('HomepageSections.merchandiseCatal
         storefrontProductOf(record, page, 'full', Option.none()),
         page.searchRows[index] === true,
         market.pricing,
+        domain === AKROS_STOREFRONT,
       ),
     );
   });
