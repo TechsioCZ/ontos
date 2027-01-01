@@ -249,6 +249,12 @@ const progressMessage = (progress: Progress, pending: boolean, copy: EnrollmentC
     case "ADMITTED": {
       return copy.admitted;
     }
+    case "IN_PROGRESS": {
+      return copy.intro;
+    }
+    case "RECONCILIATION_REQUIRED": {
+      return copy.reconciliation.text;
+    }
     case undefined:
     case null: {
       return copy.intro;
@@ -314,8 +320,10 @@ export const EnrollmentProgress = () => {
     void check.run(operation, false);
   };
 
+  const reconciliation = progress.state === "RECONCILIATION_REQUIRED";
   return (
     <div className="sf-auth-form">
+      {reconciliation && <h2 className="m-0 text-xl font-bold">{copy.reconciliation.title}</h2>}
       <output>{progressMessage(progress, pending, copy)}</output>
       {error && <p role="alert">{error}</p>}
       <Button
@@ -327,20 +335,20 @@ export const EnrollmentProgress = () => {
       >
         {busy ? copy.checking : copy.check}
       </Button>
-      {!terminal(progress.state) && Boolean(progress.state) && progress.state !== "ADMITTED" && (
-        <Button
-          data-sf-enrollment-reconcile={
-            progress.state === "RECONCILIATION_REQUIRED" ? "" : undefined
-          }
-          disabled={busy}
-          onClick={() => {
-            refresh("resume");
-          }}
-          severity="secondary"
-        >
-          {copy.resume}
-        </Button>
-      )}
+      {!terminal(progress.state) &&
+        Boolean(progress.state) &&
+        progress.state !== "ADMITTED" &&
+        progress.state !== "RECONCILIATION_REQUIRED" && (
+          <Button
+            disabled={busy}
+            onClick={() => {
+              refresh("resume");
+            }}
+            severity="secondary"
+          >
+            {copy.resume}
+          </Button>
+        )}
       {progress.state === "FAILED" && (
         <Button
           data-sf-enrollment-restart=""

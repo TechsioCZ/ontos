@@ -482,6 +482,10 @@ export const cs = {
       intro:
         "Registrace se po přihlášení dokončí sama, obvykle během několika sekund. Než se dokončí, účet ještě nemůže nakupovat. Tady vidíte její stav a můžete ji obnovit, kdyby se zastavila.",
       logIn: "Přihlásit se ověřeným účtem",
+      reconciliation: {
+        text: "Vaši registraci potřebujeme dodatečně ověřit. Jakmile bude ověření dokončeno, budeme vás informovat e-mailem.",
+        title: "Registrace čeká na ověření",
+      },
       restart: "Zahájit nové přijetí účtu",
       resume: "Obnovit registraci",
       subtitle: "Stav vašeho účtu v tomto obchodě",

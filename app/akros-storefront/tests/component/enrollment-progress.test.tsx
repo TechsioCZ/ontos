@@ -167,31 +167,77 @@ const observeStopped = async (milliseconds: number) => {
   await settle();
 };
 
-it("recovers pending registration after a reload and resumes only on explicit request", async () => {
+it("explains a registration awaiting verification and keeps the same message across manual checks", async () => {
   const fetchProgress = rstest.spyOn(globalThis, "fetch");
-  answer = () => Response.json({ revision: 10, state: "RECONCILIATION_REQUIRED" });
+  answer = () => Response.json({ revision: 6, state: "RECONCILIATION_REQUIRED" });
   const view = render(<EnrollmentProgress />);
-  const resume = await waitFor(recoveryButton);
+  await waitFor(() =>
+    expect(screen.getByRole("heading", { name: "Registrace čeká na ověření" })).toBeTruthy(),
+  );
+  const expected =
+    "Vaši registraci potřebujeme dodatečně ověřit. Jakmile bude ověření dokončeno, budeme vás informovat e-mailem.";
+  expect(screen.getByRole("status").textContent).toBe(expected);
+  expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([
+    "Ověřit stav",
+  ]);
+  expect(screen.queryByRole("button", { name: "Obnovit registraci" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Zahájit nové přijetí/u })).toBeNull();
   await settle();
   expect(progressRequests()).toHaveLength(1);
+  expect(progressRequests()[0]?.method).toBe("GET");
   expectNoAdmission();
-  fireEvent.click(resume);
+
+  fireEvent.click(checkButton());
   await waitFor(() => expect(progressRequests()).toHaveLength(2));
   await settle();
-  expect(progressRequests()[1]?.method).toBe("POST");
-  expect(await progressRequests()[1]?.text()).toBe("{}");
-  view.unmount();
-  render(<EnrollmentProgress />);
-  await waitFor(recoveryButton);
-  await settle();
-  expect(progressRequests()).toHaveLength(3);
-  expect(progressRequests()[2]?.method).toBe("GET");
-  // Admission status must be read from the owner, even on a reload after a write.
+  expect(progressRequests()[1]?.method).toBe("GET");
+  expect(screen.getByRole("heading", { name: "Registrace čeká na ověření" })).toBeTruthy();
+  expect(screen.getByRole("status").textContent).toBe(expected);
+  expect(screen.queryByRole("button", { name: "Obnovit registraci" })).toBeNull();
+  expectNoAdmission();
   expect(
     fetchProgress.mock.calls
       .filter(([url]) => url === "/api/ontos/enrollment")
       .map(([, init]) => init?.cache),
-  ).toEqual(["no-store", "no-store", "no-store"]);
+  ).toEqual(["no-store", "no-store"]);
+
+  view.unmount();
+  render(<EnrollmentProgress />);
+  await waitFor(() =>
+    expect(screen.getByRole("heading", { name: "Registrace čeká na ověření" })).toBeTruthy(),
+  );
+  await settle();
+  expect(progressRequests()).toHaveLength(3);
+  expect(progressRequests()[2]?.method).toBe("GET");
+});
+
+it("keeps the IN_PROGRESS wording distinct from a registration awaiting verification", async () => {
+  answer = () => Response.json({ revision: 6, state: "IN_PROGRESS" });
+  render(<EnrollmentProgress />);
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Obnovit registraci" })).toBeTruthy(),
+  );
+  expect(screen.getByRole("status").textContent).toContain(
+    "Registrace se po přihlášení dokončí sama",
+  );
+  expect(screen.queryByRole("heading", { name: "Registrace čeká na ověření" })).toBeNull();
+});
+
+it("opens the account after a manual check reports ADMITTED following reconciliation", async () => {
+  answers.push(
+    Response.json({ revision: 6, state: "RECONCILIATION_REQUIRED" }),
+    Response.json({ state: "ADMITTED" }),
+  );
+  render(<EnrollmentProgress />);
+  await waitFor(() =>
+    expect(screen.getByRole("heading", { name: "Registrace čeká na ověření" })).toBeTruthy(),
+  );
+  await settle();
+  fireEvent.click(checkButton());
+  await waitFor(() => expect(window.location.pathname).toBe("/muj-ucet"));
+  await settle();
+  expectAdmission();
+  expect(progressRequests().map((request) => request.method)).toEqual(["GET", "GET"]);
 });
 
 it.each(["FAILED", "TERMINATED", "COMPLETE"])(
@@ -458,7 +504,7 @@ it.each([
     expect(restartButton()).toBeTruthy();
   } else {
     expect(Boolean(screen.queryByRole("button", { name: "Obnovit registraci" }))).toBe(
-      state !== undefined && state !== "TERMINATED",
+      state !== undefined && state !== "TERMINATED" && state !== "RECONCILIATION_REQUIRED",
     );
   }
 });
@@ -661,10 +707,10 @@ it.each([401, 403, 503])(
   },
 );
 
-it("uses the same read-only rechecks after an explicit reconciliation resume", async () => {
+it("uses the same read-only rechecks after an explicit resume", async () => {
   startObservationClock();
   answers.push(
-    Response.json({ state: "RECONCILIATION_REQUIRED" }),
+    Response.json({ state: "SESSION_CREATED" }),
     Response.json({ state: "COMPLETE" }),
     Response.json({ state: "COMPLETE" }),
     Response.json({ state: "ADMITTED" }),
@@ -683,10 +729,10 @@ it("uses the same read-only rechecks after an explicit reconciliation resume", a
   ]);
 });
 
-it("observes accepted pending progress after an explicit reconciliation resume", async () => {
+it("observes accepted pending progress after an explicit resume", async () => {
   startObservationClock();
   answers.push(
-    Response.json({ state: "RECONCILIATION_REQUIRED" }),
+    Response.json({ state: "SESSION_CREATED" }),
     Response.json({ state: "IN_PROGRESS" }),
     Response.json({ state: "COMPLETE" }),
     Response.json({ state: "COMPLETE" }),
