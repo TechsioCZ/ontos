@@ -10,8 +10,9 @@ import { cs } from "@/i18n/cs";
 import { RequestError } from "./http";
 import { marketHref } from "./active-market";
 
+/** `PENDING`: this submission filed the request. `ALREADY_PENDING`: an earlier one did, and nothing new was filed. */
+export type B2bRequestState = "ALREADY_PENDING" | "PENDING";
 /** Public account transport; provider internals never reach the browser. */
-export type B2bRequestState = "PENDING";
 export type AccountSubmissionResponse =
   | {
       readonly b2bRequest?: B2bRequestState;

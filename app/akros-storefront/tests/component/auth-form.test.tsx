@@ -373,6 +373,25 @@ describe("real customer forms", () => {
     );
     await settleBrowser();
   });
+  it("answers a repeated pending B2B request only with its state, apart from the account error", async () => {
+    responses.push(
+      Response.json(
+        {
+          b2bRequest: "ALREADY_PENDING",
+          message: "Registraci se nepodařilo dokončit. Zkontrolujte údaje.",
+        },
+        { status: 403 },
+      ),
+    );
+    render(<RegistrationForm />);
+    await registerB2b();
+    const status = await screen.findByRole("status");
+    expect(status.textContent).toBe("Čeká na vyřízení.");
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Registraci se nepodařilo dokončit. Zkontrolujte údaje.",
+    );
+    await settleBrowser();
+  });
   it("does not confirm a B2B request when the staff lead could not be filed", async () => {
     responses.push(
       Response.json(

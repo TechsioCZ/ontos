@@ -21,7 +21,7 @@ import { prepareAccountCarts } from "@/features/cart/account-carts";
 import { resetCustomerData } from "@/features/cart/reset-customer-data";
 
 const accountResponseSchema = Schema.Struct({
-  b2bRequest: Schema.optionalKey(Schema.Literal("PENDING")),
+  b2bRequest: Schema.optionalKey(Schema.Literals(["ALREADY_PENDING", "PENDING"])),
   code: Schema.optionalKey(Schema.String),
   message: Schema.optionalKey(Schema.NullOr(Schema.String)),
   outcome: Schema.optionalKey(Schema.String),
@@ -166,7 +166,7 @@ const nonBlankPattern = String.raw`.*\S.*`;
 export const RegistrationForm = () => {
   const copy = useDictionary().auth;
   const [b2b, setB2b] = useState(false);
-  const [b2bRequestPending, setB2bRequestPending] = useState(false);
+  const [b2bRequest, setB2bRequest] = useState<typeof accountResponseSchema.Type.b2bRequest>();
   const [submitted, setSubmitted] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [pending, setPending] = useState(false);
@@ -192,10 +192,10 @@ export const RegistrationForm = () => {
     }
     setPending(true);
     setErrorMessage("");
-    setB2bRequestPending(false);
+    setB2bRequest(undefined);
     try {
       const result = await submitAccount(fields, "register", submission.current.requestId);
-      setB2bRequestPending(result.b2bRequest === "PENDING");
+      setB2bRequest(result.b2bRequest);
       if (!result.ok) {
         setErrorMessage(result.message ?? copy.accountUnavailable);
       } else if (result.outcome === "ENROLLMENT_STARTED") {
@@ -360,15 +360,16 @@ export const RegistrationForm = () => {
         {pending ? copy.creating : copy.create}
       </Button>
       {errorMessage && <p role="alert">{errorMessage}</p>}
-      {(submitted || b2bRequestPending) && (
+      {(submitted || b2bRequest !== undefined) && (
         <output className="sf-form-success">
           {submitted && <span>{copy.registrationAccepted}</span>}
-          {submitted && b2bRequestPending && <br />}
-          {b2bRequestPending && (
+          {submitted && b2bRequest !== undefined && <br />}
+          {b2bRequest === "PENDING" && (
             <span>
               {copy.b2bRequestAccepted} {copy.b2bRequestPending}
             </span>
           )}
+          {b2bRequest === "ALREADY_PENDING" && <span>{copy.b2bRequestPending}</span>}
         </output>
       )}
     </form>

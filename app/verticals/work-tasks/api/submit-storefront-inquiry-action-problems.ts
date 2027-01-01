@@ -125,9 +125,23 @@ export const submitStorefrontInquiryActionProblem = {
     }),
 } as const;
 
+const alreadyCommittedProblem = (invocationId: string) =>
+  SubmitStorefrontInquiryActionAlreadyCommittedProblemSchema.make({
+    code: 'action_already_committed',
+    detail: 'This Action is already committed. Refresh governed reads.',
+    invocationId,
+    resolution: 'REFRESH_GOVERNED_READS',
+    retryCommand: false,
+    status: problemStatus.conflict,
+    title: 'Action already committed',
+    type: 'https://ontos.dev/problems/action-already-committed',
+  });
+
 const mapDomainProblem = (error: DomainError): SubmitStorefrontInquiryActionProblem =>
   Match.value(error).pipe(
     Match.tags({
+      // A storefront task carries the identity of the invocation that filed it, so the pending one names its own commit.
+      B2bRequestAlreadyPending: ({ taskRef }) => alreadyCommittedProblem(taskRef.resourceId),
       WorkLifecycleConflict: () => submitStorefrontInquiryActionProblem.conflict('work_lifecycle_conflict'),
       WorkNotFound: () => submitStorefrontInquiryActionProblem.notFound('work_not_found'),
       WorkPersistenceUnavailable: () =>
@@ -143,17 +157,7 @@ const mapDomainProblem = (error: DomainError): SubmitStorefrontInquiryActionProb
 const mapCoreProblem = (error: ActionCoreError): SubmitStorefrontInquiryActionProblem =>
   Match.value(error).pipe(
     Match.tags({
-      ActionAlreadyCommitted: (failure) =>
-        SubmitStorefrontInquiryActionAlreadyCommittedProblemSchema.make({
-          code: failure.code,
-          detail: 'This Action is already committed. Refresh governed reads.',
-          invocationId: failure.invocationId,
-          resolution: 'REFRESH_GOVERNED_READS',
-          retryCommand: false,
-          status: problemStatus.conflict,
-          title: 'Action already committed',
-          type: 'https://ontos.dev/problems/action-already-committed',
-        }),
+      ActionAlreadyCommitted: (failure) => alreadyCommittedProblem(failure.invocationId),
       ActionCollectorError: submitStorefrontInquiryActionProblem.internal,
       ActionCommitIndeterminate: (failure) =>
         SubmitStorefrontInquiryActionCommitIndeterminateProblemSchema.make({

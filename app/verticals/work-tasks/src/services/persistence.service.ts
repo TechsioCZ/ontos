@@ -42,6 +42,7 @@ import type {
   SingleWorkCommand,
   WorkCommand,
 } from '../../shared/actions/apply-command.ts';
+import { B2bRequestAlreadyPending } from '../../shared/errors/b2b-request-already-pending.ts';
 import { ProjectIdSchema, WorkStateSchema } from '../../shared/apis/records.ts';
 import type {
   ContextRef,
@@ -59,6 +60,7 @@ import { legalTransitions } from '../../shared/actions/task-transitions.ts';
 import { corePrincipals } from '../database/core-principals-view.ts';
 import { workStates } from '../database/schema.ts';
 import { changedAssignmentTarget } from './assignment-policy.ts';
+import { pendingB2bRequest } from './b2b-request.ts';
 import { taskLookupAccess, unknownLookupAccess } from './task-lookup-access.ts';
 import { writeTaskStaffEntries } from './task-staff-index.service.ts';
 import { withHistory } from './work-history.ts';
@@ -1196,14 +1198,28 @@ export const persistenceService = Effect.fn('Work.persistenceService')(
     /**
      * A storefront inquiry carries no revision: it only adds a task, so it writes on top of the current row, locked
      * until commit. A repeated inquiry request id answers the task it already created, exactly as `CreateTask` does.
+     * A B2B request whose applicant already has one pending is refused under the same lock and writes nothing.
+     * The company's first inquiry finds no row to lock: when a simultaneous one inserts it first, the conflict leaves
+     * this one unwritten, and its second attempt reads and locks the row that won.
      */
-    const submitStorefrontInquiry = Effect.fn('Work.submitStorefrontInquiry')(function* submitStorefrontInquiry(
-      command: CreateTaskCommand & { readonly storefrontInquiry: StorefrontInquiry },
-      resourceId: string,
-    ) {
-      const snapshot = yield* load('for_update');
-      return yield* applySingleTo(snapshot, command, snapshot.revision, resourceId);
-    });
+    const submitStorefrontInquiry = Effect.fn('Work.submitStorefrontInquiry')(
+      function* submitStorefrontInquiry(
+        command: CreateTaskCommand & { readonly storefrontInquiry: StorefrontInquiry },
+        resourceId: string,
+      ) {
+        const snapshot = yield* load('for_update');
+        const pending = pendingB2bRequest(snapshot.state.tasks, command);
+        if (pending !== undefined) {
+          return yield* new B2bRequestAlreadyPending({
+            code: 'b2b_request_already_pending',
+            reason: 'The applicant already has a pending B2B request for this company',
+            taskRef: pending.ref,
+          });
+        }
+        return yield* applySingleTo(snapshot, command, snapshot.revision, resourceId);
+      },
+      Effect.retry({ times: 1, while: Predicate.isTagged('WorkRevisionConflict') }),
+    );
     const apply = Effect.fn('Work.apply')(function* apply(
       command: WorkCommand,
       expectedRevision: number,

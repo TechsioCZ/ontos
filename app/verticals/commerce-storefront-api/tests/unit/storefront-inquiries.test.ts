@@ -95,6 +95,29 @@ describe('Storefront inquiries (demo)', () => {
     }),
   );
 
+  it.live('answers a B2B request the owner already holds pending as already committed, never as filed', () =>
+    Effect.gen(function* alreadyPending() {
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, ({ pathname }) =>
+        pathname.endsWith(ACTION_PATH)
+          ? json(409, {
+              _tag: 'SubmitStorefrontInquiryActionAlreadyCommittedProblem',
+              code: 'action_already_committed',
+              detail: 'This Action is already committed. Refresh governed reads.',
+              invocationId: taskId,
+              resolution: 'REFRESH_GOVERNED_READS',
+              retryCommand: false,
+              status: 409,
+              title: 'Action already committed',
+              type: 'https://ontos.dev/problems/action-already-committed',
+            })
+          : undefined,
+      );
+      const answer = yield* wire.send(submit({ 'idempotency-key': 'inquiry-5', origin: STOREFRONT_ORIGIN }));
+      expect(answer.status).toBe(409);
+      expect(decodeJson(answer.text)).toMatchObject({ code: 'ACTION_ALREADY_COMMITTED', retryCommand: false });
+    }),
+  );
+
   it.live('answers the owner refusing the inquiry as its declared Action problem, never as filed', () =>
     Effect.gen(function* refusedByOwner() {
       const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, ({ pathname }) =>

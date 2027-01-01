@@ -5,7 +5,7 @@ import { createOperation } from "@ontos/storefront-runtime";
 import type { Operation } from "@ontos/storefront-runtime";
 import { randomUUID } from "node:crypto";
 import "server-only";
-import { storefrontAction } from "@/ontos/gateway";
+import { OntosError, storefrontAction } from "@/ontos/gateway";
 import { b2bRegistrationActionPayload } from "@/ontos/inquiry-model";
 import type { B2bRegistrationLead } from "@/ontos/inquiry-model";
 import { localizeHref } from "@/ontos/market-href";
@@ -254,7 +254,6 @@ interface AccountWrite {
   body?: Schema.JsonObject;
   idempotencyKey?: string;
   registration?: RegistrationEnrollment;
-  registrationRequestId?: string;
   route: PortalRoute;
 }
 
@@ -271,7 +270,6 @@ const accountWrite = (data: Schema.JsonObject, t: Dictionary): AccountWrite => {
       body: enrollmentBody(registration),
       idempotencyKey: `storefront-enrollment:${data.requestId}`,
       registration,
-      registrationRequestId: data.requestId,
       route: "enrollmentStart",
     };
   } else if (data.operation === "login") {
@@ -309,20 +307,19 @@ const decodeInquiryReceipt = Schema.decodeUnknownOption(
 /**
  * A B2B registration asks staff to verify the company and grant B2B access: its Work Tasks lead is filed before the
  * enrollment starts, so a successful B2B registration never exists without a request staff can follow up. The
- * registration id deduplicates a retry; the full company details stay on the enrollment.
+ * owner refuses a request whose e-mail and IČO already have one pending; the full company details stay on the enrollment.
+ * Every submission is a request of its own: the registration id would answer a retry with the task it filed before, even
+ * after staff decided it.
  */
 const fileB2bRegistrationLead = async (
   registration: RegistrationEnrollment | undefined,
-  requestId: string | undefined,
   operation: Operation,
 ): Promise<B2bRequestState | undefined> => {
-  if (registration === undefined || requestId === undefined) {
+  if (registration?.company === undefined) {
     return undefined;
   }
   const { company } = registration;
-  if (company === undefined) {
-    return undefined;
-  }
+  const requestId = randomUUID();
   const lead: B2bRegistrationLead = {
     companyName: company.name,
     contactName: registration.displayName,
@@ -341,12 +338,21 @@ const fileB2bRegistrationLead = async (
     throw new Error("B2B registration lead is not admissible");
   }
   const { storefrontInquiry, ...task } = payload;
-  const raw = await storefrontAction(
-    "/inquiries",
-    { ...task, inquiry: storefrontInquiry },
-    `sf-inquiry-${storefrontInquiry.requestId}-${randomUUID()}`,
-    { operation },
-  );
+  let raw: Schema.Json;
+  try {
+    raw = await storefrontAction(
+      "/inquiries",
+      { ...task, inquiry: storefrontInquiry },
+      `sf-inquiry-${storefrontInquiry.requestId}-${randomUUID()}`,
+      { operation },
+    );
+  } catch (error) {
+    // The Action key is new on every call, so only an earlier pending request can already be committed.
+    if (OntosError.is(error) && error.code === "ACTION_ALREADY_COMMITTED") {
+      return "ALREADY_PENDING";
+    }
+    throw error;
+  }
   const receipt = Option.getOrUndefined(decodeInquiryReceipt(raw));
   if (receipt?.requestId !== requestId) {
     throw new Error("B2B registration lead was not confirmed");
@@ -473,11 +479,8 @@ export const POST = async (request: Request) => {
         responseHeaders,
       });
     }
-    const { body, idempotencyKey, registration, registrationRequestId, route } = accountWrite(
-      data,
-      t,
-    );
-    b2bRequest = await fileB2bRegistrationLead(registration, registrationRequestId, lifetime);
+    const { body, idempotencyKey, registration, route } = accountWrite(data, t);
+    b2bRequest = await fileB2bRegistrationLead(registration, lifetime);
     const response = await portalRequest(
       route,
       origin,
