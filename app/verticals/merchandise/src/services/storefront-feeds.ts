@@ -6,6 +6,7 @@ import {
   FeedSettingsSchema,
   approvedFeedSourceDomains,
   defaultFeedSettings,
+  isInvalidFeedSettings,
   AKROS_PUBLIC_ORIGIN,
 } from '@app/merchandise-storefront-contracts/feed-settings';
 import type {
@@ -14,6 +15,7 @@ import type {
   FeedName,
   FeedSettings,
   FeedTarget,
+  InvalidFeedSettings,
   RecordFeedRunCommand,
 } from '@app/merchandise-storefront-contracts/feed-settings';
 import { and, eq, inArray, lte, sql } from 'drizzle-orm';
@@ -59,14 +61,21 @@ const settingsOf = (stored: FeedRow['settings'], storefrontAppId: string) =>
     ? Effect.succeed(defaultFeedSettings(storefrontAppId))
     : query(decodeSettings(stored), 'Stored feed settings do not decode');
 
-/** One feed from its row, or from the defaults while it has none. */
+/**
+ * One feed from its row, or from the defaults while it has none. What of the row does not decode is marked as invalid and
+ * fails neither the other feeds nor, when it is only the last run, this feed's settings.
+ */
 const feedOf = Effect.fn('Merchandise.feedOf')(function* feedOf(
   feed: FeedName,
   row: FeedRow | undefined,
   storefrontAppId: string,
   sourceDomains: FeedAdministration['sourceDomains'],
 ) {
-  const settings = yield* settingsOf(row?.settings, storefrontAppId);
+  const stored = yield* Effect.option(settingsOf(row?.settings, storefrontAppId));
+  if (Option.isNone(stored)) {
+    return { feed, settingsInvalid: true } satisfies InvalidFeedSettings;
+  }
+  const settings = stored.value;
   let view: FeedAdministration = { ...settings, feed, revision: row?.revision ?? 0, sourceDomains };
   const sourceOrigin = sourceDomains.find(({ domain }) => domain === settings.sourceDomain)?.origin;
   if (sourceOrigin !== undefined) {
@@ -76,7 +85,8 @@ const feedOf = Effect.fn('Merchandise.feedOf')(function* feedOf(
     view = { ...view, runRequestedAt: DateTime.fromDateUnsafe(row.runRequestedAt) };
   }
   if (row !== undefined && row.lastRun !== null) {
-    view = { ...view, lastRun: yield* query(decodeRun(row.lastRun), 'A stored feed run does not decode') };
+    const lastRun = yield* Effect.option(decodeRun(row.lastRun));
+    view = Option.isSome(lastRun) ? { ...view, lastRun: lastRun.value } : { ...view, lastRunInvalid: true };
   }
   const nextRunAt = nextFeedRunAt(settings, view.lastRun, view.runRequestedAt);
   return Option.isSome(nextRunAt) ? { ...view, nextRunAt: nextRunAt.value } : view;
@@ -110,13 +120,22 @@ export const readFeeds = Effect.fn('Merchandise.readFeeds')(function* readFeeds(
 });
 
 /** What the storefront that builds the feed needs; never the last run or the other choices. */
-export const effectiveFeedOf = ({
-  lastRun: _lastRun,
-  nextRunAt: _nextRunAt,
-  revision: _revision,
-  sourceDomains: _sourceDomains,
-  ...effective
-}: FeedAdministration): EffectiveFeedSettings => effective;
+export const effectiveFeedOf = (
+  feed: FeedAdministration | InvalidFeedSettings,
+): EffectiveFeedSettings | InvalidFeedSettings => {
+  if (isInvalidFeedSettings(feed)) {
+    return feed;
+  }
+  const {
+    lastRun: _lastRun,
+    lastRunInvalid: _lastRunInvalid,
+    nextRunAt: _nextRunAt,
+    revision: _revision,
+    sourceDomains: _sourceDomains,
+    ...effective
+  } = feed;
+  return effective;
+};
 
 /** The feed's row, created when it has none, held until the transaction ends. */
 const lockFeed = Effect.fn('Merchandise.lockFeed')(function* lockFeed(

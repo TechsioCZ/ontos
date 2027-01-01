@@ -13,6 +13,7 @@ import { FormInput } from '@app/admin-ui/form-controls';
 import { SelectTemplate } from '@app/admin-ui/select-template';
 import { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-proposal';
 import { FeedSettingsSchema, FeedSourceDomainSchema } from '@app/merchandise-storefront-contracts/feed-settings';
+import type { InvalidFeedSettings } from '@app/merchandise-storefront-contracts/feed-settings';
 import { useBlocker } from '@modern-js/plugin-tanstack/runtime';
 import { Badge } from '@techsio/ui-kit/atoms/badge';
 import { Button } from '@techsio/ui-kit/atoms/button';
@@ -28,7 +29,7 @@ import { feedsData, refreshAll, requestFeedRun, saveFeedSettings } from './page-
 import type { FeedTarget, WriteFailure } from './page-data.ts';
 
 type Feeds = Effect.Success<ReturnType<typeof feedsData.read>>;
-export type FeedAdministration = Feeds['feeds'][number];
+export type FeedAdministration = Exclude<Feeds['feeds'][number], InvalidFeedSettings>;
 type Text = ReturnType<typeof useMarketText>['text'];
 
 export interface FeedAdministrationProps {
@@ -59,6 +60,9 @@ const nextRunText = (
     (lastRun === undefined || DateTime.isGreaterThan(runRequestedAt, lastRun.startedAt))
   ) {
     return text('pages.feeds.status.nextRequested', { at: moment(runRequestedAt) });
+  }
+  if (lastRun?.result === 'FAILED') {
+    return text('pages.feeds.status.nextRetry');
   }
   if (nextRunAt === undefined) {
     return text('pages.feeds.status.nextUnknown');
@@ -105,7 +109,8 @@ const RunProblems = ({ run }: { readonly run: NonNullable<FeedAdministration['la
 
 const RunStatus = ({ feed, readAt }: Pick<FeedAdministrationProps, 'feed' | 'readAt'>) => {
   const { text } = useMarketText();
-  const { lastRun } = feed;
+  const { lastRun, lastRunInvalid } = feed;
+  const noRun = text(lastRunInvalid === true ? 'pages.feeds.status.lastRunInvalid' : 'pages.feeds.status.never');
   return (
     <div className="flex flex-col gap-100 text-sm">
       <p>
@@ -113,8 +118,7 @@ const RunStatus = ({ feed, readAt }: Pick<FeedAdministrationProps, 'feed' | 'rea
       </p>
       <div className="flex flex-wrap items-center gap-100">
         <span>
-          {text('pages.feeds.status.lastRun')}:{' '}
-          {lastRun === undefined ? text('pages.feeds.status.never') : moment(lastRun.finishedAt)}
+          {text('pages.feeds.status.lastRun')}: {lastRun === undefined ? noRun : moment(lastRun.finishedAt)}
         </span>
         {lastRun !== undefined && (
           <Badge severity={lastRun.result === 'SUCCEEDED' ? 'success' : 'danger'} size="sm">

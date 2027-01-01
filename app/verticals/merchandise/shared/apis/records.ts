@@ -9,7 +9,7 @@ import { EffectiveFeedsSchema, FeedMarketLookupSchema } from '@app/merchandise-s
 import { AgentHistoryRequestSchema } from '@app/shared-contracts/agent-proposals';
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { Schema } from 'effect';
-import { FeedAdministrationSchema } from '../domain/feed-administration.ts';
+import { FeedAdministrationsSchema } from '../domain/feed-administration.ts';
 import { MerchandiseAiSliceSchema } from '../domain/merchandise-ai.ts';
 import { PrincipalRefSchema } from '@app/core-runtime/permissions/principal-ref';
 import {
@@ -422,7 +422,7 @@ export const RecordsResponseSchema = Schema.Struct({
   categoryTrails: CategoryTrailSchema.pipe(Schema.Array, Schema.optionalKey),
   customerCarts: Schema.optionalKey(CartSnapshotSchema),
   /** Staff `feeds`: every feed of the market, in the order of `FEED_NAMES`. */
-  feeds: FeedAdministrationSchema.pipe(Schema.Array, Schema.optionalKey),
+  feeds: Schema.optionalKey(FeedAdministrationsSchema),
   hasCategoryTree: Schema.optionalKey(Schema.Boolean),
   homepageFeaturedProductIds: ProductIdReferenceSchema.pipe(Schema.Array, Schema.optionalKey),
   orderStatus: StorefrontOrderStatusSchema.pipe(Schema.OptionFromNullOr, Schema.optionalKey),

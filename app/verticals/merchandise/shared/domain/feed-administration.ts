@@ -8,6 +8,7 @@ import {
   FeedSettingsSchema,
   FeedSourceDomainSchema,
   FeedTargetSchema,
+  InvalidFeedSettingsSchema,
 } from '@app/merchandise-storefront-contracts/feed-settings';
 import type { FeedRun, FeedSettings } from '@app/merchandise-storefront-contracts/feed-settings';
 import { DateTime, Option, Schema, Struct } from 'effect';
@@ -32,7 +33,12 @@ export type RequestFeedRunCommand = typeof RequestFeedRunCommandSchema.Type;
 export const FeedAdministrationSchema = Schema.Struct({
   ...EffectiveFeedSettingsSchema.fields,
   lastRun: Schema.optionalKey(FeedRunSchema),
-  /** When the feed is due again; in the past: now. Absent for an inactive feed and before the first reported run. */
+  /** The stored last run does not decode; `lastRun` is absent then. */
+  lastRunInvalid: Schema.optionalKey(Schema.Literal(true)),
+  /**
+   * When the feed is due again; in the past: now. Absent for an inactive feed, before the first reported run and after
+   * a failed one, which the storefront retries on its own schedule.
+   */
   nextRunAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
   revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   /** The approved choices of `sourceDomain`, the default first. */
@@ -41,14 +47,18 @@ export const FeedAdministrationSchema = Schema.Struct({
   ),
 });
 export type FeedAdministration = typeof FeedAdministrationSchema.Type;
+export const FeedAdministrationsSchema = Schema.Array(
+  Schema.Union([FeedAdministrationSchema, InvalidFeedSettingsSchema]),
+);
 
-/** An interval after the last run started, or sooner when staff asked for a run since. */
+/** An interval after the last run started unless it failed, or sooner when staff asked for a run since. */
 export const nextFeedRunAt = (
   { active, refreshMinutes }: Pick<FeedSettings, 'active' | 'refreshMinutes'>,
-  lastRun: Pick<FeedRun, 'startedAt'> | undefined,
+  lastRun: Pick<FeedRun, 'result' | 'startedAt'> | undefined,
   runRequestedAt: DateTime.Utc | undefined,
 ): Option.Option<DateTime.Utc> => {
   const scheduled = Option.fromUndefinedOr(lastRun).pipe(
+    Option.filter(({ result }) => result === 'SUCCEEDED'),
     Option.map(({ startedAt }) => DateTime.add(startedAt, { minutes: refreshMinutes })),
   );
   const requested = Option.fromUndefinedOr(runRequestedAt).pipe(

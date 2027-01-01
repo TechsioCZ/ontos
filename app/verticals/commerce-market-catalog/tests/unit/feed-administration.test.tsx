@@ -19,6 +19,7 @@ import {
   shellGatewayIssuer,
 } from '@app/shared-contracts/testing/http-double';
 import { saveLabelsFor } from '@app/admin-ui';
+import type { InvalidFeedSettings } from '@app/merchandise-storefront-contracts/feed-settings';
 import { HttpApiBuilder, HttpApiMiddleware } from '@modern-js/bff-effect/effect-edge';
 import { toaster } from '@techsio/ui-kit/molecules/toast';
 import { Effect, Layer, Option, Predicate, Schema } from 'effect';
@@ -113,7 +114,8 @@ const storefronts = Schema.decodeUnknownSync(StorefrontApplicationsResponseSchem
 });
 
 type Answer = typeof RecordsResponseSchema.Encoded;
-type Feed = NonNullable<Answer['feeds']>[number];
+type AnsweredFeed = NonNullable<Answer['feeds']>[number];
+type Feed = Exclude<AnsweredFeed, InvalidFeedSettings>;
 const feedOf = (feed: Feed['feed'], revision: number): Feed => ({
   active: true,
   categoryMapping: [],
@@ -135,6 +137,8 @@ const initialFeeds = () => ({
   'zbozi.xml': feedOf('zbozi.xml', 9),
 });
 let feeds = initialFeeds();
+/** The feed Merchandise answers as one whose saved settings do not decode. */
+let invalidFeed: Feed['feed'] | null = null;
 type Locks = NonNullable<NonNullable<Answer['storefrontCatalogSettings']>[string]['feedLocks']>;
 let feedLocks: Locks = [];
 const CATALOG_REVISION = 17;
@@ -168,7 +172,9 @@ const answerRecords = ({ view }: RecordsRequest) => {
     canWrite: true,
     categoryMatches: [trail],
     categoryTrails: [trail],
-    feeds: Object.values(feeds),
+    feeds: Object.values(feeds).map((feed): AnsweredFeed =>
+      feed.feed === invalidFeed ? { feed: feed.feed, settingsInvalid: true } : feed,
+    ),
     markets: [],
     movements: [],
     orders: [],
@@ -264,7 +270,7 @@ const mount = Effect.gen(function* mountFeeds() {
   const { router } = yield* mountInRoute(<FeedsPage context={{ legalEntityId, principalId: 'user', tenantId }} />, {
     url: '/cs/prodej/feedy',
   });
-  yield* waitUntil(() => buttons(copy('run')).length === 3);
+  yield* waitUntil(() => buttons(copy('run')).length === (invalidFeed === null ? 3 : 2));
   yield* idle;
   return router;
 });
@@ -287,6 +293,7 @@ beforeEach(() => {
   feedReads = 0;
   feedLocks = [];
   feeds = initialFeeds();
+  invalidFeed = null;
   for (const store of [
     feedCategoryData,
     feedProductData,
@@ -416,13 +423,14 @@ it.live('requests a run of one feed and shows its result and problem items after
         result: 'FAILED',
         startedAt: '2026-12-01T10:01:00.000Z',
       },
-      nextRunAt: '2099-12-01T10:16:00.000Z',
     };
     yield* click(copy('refresh'));
     yield* waitUntil(() => text().includes(copy('status.FAILED')));
     expect(text()).toContain('Katalog se nepodařilo načíst celý.');
     expect(text()).toContain(`${copy('status.offers')}: 120`);
-    expect(text()).toContain('1. 12. 2099');
+    // Staff asked before this run, and the shop retries it sooner than the interval says.
+    expect(text()).toContain(copy('status.nextRetry'));
+    expect(text()).not.toContain('Co nejdříve, vyžádáno');
     yield* click(copy('problems.show', { total: 130 }));
     expect(text()).toContain('Matice B');
     expect(text()).toContain(copy('problems.NO_IMAGE'));
@@ -442,12 +450,27 @@ it.live('shows the notes of a successful run as warnings, never as its failure',
         result: 'SUCCEEDED',
         startedAt: '2026-12-01T10:01:00.000Z',
       },
+      nextRunAt: '2099-12-01T10:16:00.000Z',
     };
     yield* mount;
     expect(text()).toContain(copy('status.SUCCEEDED'));
+    expect(text()).toContain('1. 12. 2099');
+    expect(text()).not.toContain(copy('status.nextRetry'));
     expect(text()).toContain(copy('notes.SOURCE_DOMAIN_NOT_APPROVED'));
     expect(text()).not.toContain(copy('status.FAILED'));
     expect(text()).not.toContain(copy('notes.SETTINGS_NOT_VALID'));
+  }),
+);
+
+it.live('says which feed has unreadable settings and keeps the other two and every lock usable', () =>
+  Effect.gen(function* unreadableSettings() {
+    invalidFeed = 'zbozi.xml';
+    yield* mount;
+    expect(text()).toContain(copy('settingsInvalid'));
+    expect(text()).not.toContain(copy('loadFailed'));
+    expect(buttons(copy('settings.show'))).toHaveLength(2);
+    expect(buttons(copy('deactivate'))).toHaveLength(2);
+    expect(buttons(copy('lock'))).toHaveLength(3);
   }),
 );
 

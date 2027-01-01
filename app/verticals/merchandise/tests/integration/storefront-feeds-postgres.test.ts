@@ -9,8 +9,9 @@ import {
 } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
-import { defaultFeedSettings } from '@app/merchandise-storefront-contracts/feed-settings';
+import { defaultFeedSettings, isInvalidFeedSettings } from '@app/merchandise-storefront-contracts/feed-settings';
 import { NodeCrypto } from '@effect/platform-node';
+import { and, eq } from 'drizzle-orm';
 import { DateTime, Effect, Predicate, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
@@ -21,8 +22,8 @@ import {
 import { MerchandiseCommandPayloadSchema } from '../../shared/actions/apply-command.ts';
 import type { MerchandiseCommandSchema } from '../../shared/actions/apply-command.ts';
 import { RecordsRequestSchema } from '../../shared/apis/records.ts';
-import { merchandiseRelations } from '../../src/database/schema.ts';
-import { loadHead } from '../../src/services/merchandise-store.ts';
+import { merchandiseRelations, storefrontFeeds } from '../../src/database/schema.ts';
+import { loadHead, whereScope } from '../../src/services/merchandise-store.ts';
 import { persistenceService } from '../../src/services/persistence.service.ts';
 import { TEST_FETCHED_TAX } from '../support/tax-fixtures.ts';
 import { catalogState, withMerchandise } from './support/merchandise-database.ts';
@@ -182,13 +183,44 @@ const feedRuns = Effect.fn('StorefrontFeedsTest.feedRuns')(function* feedRuns(fi
     revision: 1,
   });
   expect(untouched).toMatchObject({ ...defaults, revision: 0 });
-  expect(untouched?.lastRun).toBeUndefined();
+  expect(untouched).not.toHaveProperty('lastRun');
 
   expect(yield* request('heureka.xml')).toBe(0);
   const [, requested] = yield* feeds();
-  expect(requested?.runRequestedAt).toBeDefined();
-  expect(requested?.nextRunAt).toEqual(requested?.runRequestedAt);
+  const requestedAt =
+    requested === undefined || isInvalidFeedSettings(requested) ? undefined : requested.runRequestedAt;
+  expect(requestedAt).toBeDefined();
+  expect(requested).toMatchObject({ nextRunAt: requestedAt });
   expect(Predicate.isTagged(yield* Effect.flip(request('zbozi.xml')), 'MerchandiseLifecycleConflict')).toBe(true);
+}, Effect.scoped);
+
+const corruptedRow = Effect.fn('StorefrontFeedsTest.corruptedRow')(function* corruptedRow(fixture: MerchandiseFixture) {
+  const { configure, feeds, records } = yield* ownerOf(fixture);
+  const shopFeeds = records({
+    storefront: true,
+    storefrontFeeds: { marketId: MARKET_ID, storefrontAppId: APP },
+  }).pipe(Effect.map((answer) => answer.storefrontFeeds ?? []));
+  const corrupt = (values: Partial<typeof storefrontFeeds.$inferInsert>) =>
+    fixture.db
+      .update(storefrontFeeds)
+      .set(values)
+      .where(and(whereScope(storefrontFeeds, fixture.scope), eq(storefrontFeeds.feed, 'heureka.xml')));
+  yield* configure({ excludedItems }, 0);
+  yield* configure({ refreshMinutes: 60 }, 0, 'heureka.xml');
+  yield* configure({ active: false }, 0, 'zbozi.xml');
+  const [staffGoogle, staffHeureka, staffZbozi] = yield* feeds();
+  const shop = yield* shopFeeds;
+  expect(shop).toMatchObject([{ excludedItems }, { refreshMinutes: 60 }, { active: false }]);
+
+  // An unreadable last run costs no feed its settings.
+  yield* corrupt({ lastRun: { result: 'UNKNOWN' } });
+  expect(yield* feeds()).toEqual([staffGoogle, { ...staffHeureka, lastRunInvalid: true }, staffZbozi]);
+  expect(yield* shopFeeds).toEqual(shop);
+
+  yield* corrupt({ settings: { ...defaults, refreshMinutes: 1 } });
+  const invalid = { feed: 'heureka.xml', settingsInvalid: true };
+  expect(yield* feeds()).toEqual([staffGoogle, invalid, staffZbozi]);
+  expect(yield* shopFeeds).toEqual([shop[0], invalid, shop[2]]);
 }, Effect.scoped);
 
 it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
@@ -197,5 +229,8 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
   );
   suite.effect('keeps the run that started last, and makes a feed due when staff ask for it', () =>
     withMerchandise(catalogState, feedRuns),
+  );
+  suite.effect('marks a feed whose stored row does not decode and answers the other two unchanged', () =>
+    withMerchandise(catalogState, corruptedRow),
   );
 });

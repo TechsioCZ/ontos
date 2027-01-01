@@ -1,6 +1,7 @@
 import { FederatedI18nBoundary } from '@modern-js/plugin-i18n/runtime';
 import { EmptyState, PageHeader, SectionCard, Toaster } from '@app/admin-ui';
 import { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-proposal';
+import { isInvalidFeedSettings } from '@app/merchandise-storefront-contracts/feed-settings';
 import { StorefrontAppIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { modulePagePreload, pageDataPending } from '@app/shared-contracts/page-data';
 import type { ModulePageProps } from '@app/shared-contracts/page-data';
@@ -48,6 +49,8 @@ interface FeedProps {
   readonly legalEntityId: string;
   readonly name: string;
   readonly revision: number;
+  /** The feed has saved settings that do not decode; `administration` is absent then. */
+  readonly settingsInvalid: boolean;
   readonly target: Parameters<typeof saveFeed>[0];
   readonly url: string;
 }
@@ -121,7 +124,17 @@ const DownloadNote = ({ active, url }: DownloadProps) => {
   return url === undefined ? <StatusText size="sm">{text('pages.feeds.downloadLocked')}</StatusText> : null;
 };
 
-const FeedRow = ({ administration, canManage, digest, legalEntityId, name, revision, target, url }: FeedProps) => {
+const FeedRow = ({
+  administration,
+  canManage,
+  digest,
+  legalEntityId,
+  name,
+  revision,
+  settingsInvalid,
+  target,
+  url,
+}: FeedProps) => {
   const { text } = useMarketText();
   const toaster = useToast();
   const [saving, setSaving] = useState(false);
@@ -193,6 +206,7 @@ const FeedRow = ({ administration, canManage, digest, legalEntityId, name, revis
           </Button>
         )}
       </div>
+      {settingsInvalid && <StatusText status="error">{text('pages.feeds.settingsInvalid')}</StatusText>}
       {administration !== undefined && (
         <FeedAdministrationPanel
           canManage={canManage}
@@ -239,10 +253,11 @@ const FeedRows = ({
 }) =>
   feeds.map(([feed, name]) => {
     const own = administration?.feeds.find((candidate) => candidate.feed === feed);
+    const settingsInvalid = isInvalidFeedSettings(own);
     return (
       <FeedRow
         administration={
-          administration === undefined || own === undefined || marketId === null
+          administration === undefined || own === undefined || settingsInvalid || marketId === null
             ? undefined
             : { feed: own, readAt: administration.readAt, target: { feed, marketId, storefrontAppId } }
         }
@@ -252,6 +267,7 @@ const FeedRows = ({
         legalEntityId={legalEntityId}
         name={name}
         revision={revision}
+        settingsInvalid={settingsInvalid}
         target={marketId === null ? { feed, storefrontAppId } : { feed, marketId, storefrontAppId }}
         url={`${base}/${feed}`}
       />

@@ -103,7 +103,16 @@ export const EffectiveFeedSettingsSchema = Schema.Struct({
   sourceOrigin: Schema.optionalKey(Schema.String),
 });
 export type EffectiveFeedSettings = typeof EffectiveFeedSettingsSchema.Type;
-export const EffectiveFeedsSchema = Schema.Array(EffectiveFeedSettingsSchema);
+/** A feed whose saved settings do not decode: only that they do not, so the other feeds keep theirs. */
+export const InvalidFeedSettingsSchema = Schema.Struct({
+  feed: FeedNameSchema,
+  settingsInvalid: Schema.Literal(true),
+});
+export type InvalidFeedSettings = typeof InvalidFeedSettingsSchema.Type;
+export const isInvalidFeedSettings = Schema.is(InvalidFeedSettingsSchema);
+export const EffectiveFeedsSchema = Schema.Array(
+  Schema.Union([EffectiveFeedSettingsSchema, InvalidFeedSettingsSchema]),
+);
 
 /** Why an offer is missing from the feed, or is in it incomplete. */
 export const FeedProblemReasonSchema = Schema.Literals([

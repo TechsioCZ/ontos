@@ -5,6 +5,7 @@ import {
   RecordFeedRunCommandSchema,
   defaultFeedSettings,
 } from '@app/merchandise-storefront-contracts/feed-settings';
+import type { FeedRun } from '@app/merchandise-storefront-contracts/feed-settings';
 import {
   StorefrontPublicRecordsRequestSchema,
   StorefrontRecordsRequestSchema,
@@ -88,10 +89,10 @@ it('keeps a reported run bounded and consistent', () => {
 });
 
 const at = DateTime.makeUnsafe;
-const dueAt = (active: boolean, startedAt?: string, requestedAt?: string) =>
+const dueAt = (active: boolean, startedAt?: string, requestedAt?: string, result: FeedRun['result'] = 'SUCCEEDED') =>
   nextFeedRunAt(
     { active, refreshMinutes: 30 },
-    startedAt === undefined ? undefined : { startedAt: at(startedAt) },
+    startedAt === undefined ? undefined : { result, startedAt: at(startedAt) },
     requestedAt === undefined ? undefined : at(requestedAt),
   ).pipe(Option.map(DateTime.formatIso), Option.getOrUndefined);
 
@@ -103,6 +104,14 @@ it('is due after its interval, at once when staff asked since the last run, and 
   expect(dueAt(true, started, '2027-01-01T09:59:00.000Z')).toBe('2027-01-01T10:30:00.000Z');
   expect(dueAt(true)).toBeUndefined();
   expect(dueAt(false, started, asked)).toBeUndefined();
+});
+
+it('names no time after a failed run, which the storefront retries sooner than the interval, unless staff asked since', () => {
+  const started = '2027-01-01T10:00:00.000Z';
+  const asked = '2027-01-01T10:05:00.000Z';
+  expect(dueAt(true, started, undefined, 'FAILED')).toBeUndefined();
+  expect(dueAt(true, started, '2027-01-01T09:59:00.000Z', 'FAILED')).toBeUndefined();
+  expect(dueAt(true, started, asked, 'FAILED')).toBe(asked);
 });
 
 it.effect('keeps settings to people and run records to the storefront relay', () =>
