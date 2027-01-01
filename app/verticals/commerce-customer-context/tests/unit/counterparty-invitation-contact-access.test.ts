@@ -117,6 +117,8 @@ it.effect('answers every refusal the same way, so none says whether the contact 
       { ...view, contactPointRef: { ...view.contactPointRef, resourceId: '7c000000-0000-4000-8000-0000000000c2' } },
       // the inviter reads the record but not contact values
       withoutValue,
+      // the company's e-mail for electronic documents
+      { ...view, value: { ...view.value, usage: 'DOCUMENTS' } },
       {
         ...view,
         value: {
