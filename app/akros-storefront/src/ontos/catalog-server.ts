@@ -677,6 +677,25 @@ export const getCategoryModel = cache(async (slug: string) =>
   ),
 );
 
+/**
+ * The navigation with the category `slug`. The shared tree leaves out a category without a listed product; its page
+ * still opens, as its parent's tiles link to it, from the category's own content read.
+ */
+const navigationTree = async (slug: string, options: OperationOptions = {}) => {
+  const tree = await getCategoryTree("", options);
+  const shared = createCatalog(
+    { homepageFeaturedProductIds: [], products: [] },
+    { categories: tree },
+  );
+  return shared.getCategoryBySlug(slug) === undefined ? await getCategoryTree(slug, options) : tree;
+};
+export const getNavigationModel = cache(async (slug: string) =>
+  createCatalog(
+    { homepageFeaturedProductIds: [], products: [] },
+    { categories: await navigationTree(slug) },
+  ),
+);
+
 const isFirstCategoryPage = (query: CatalogQuery) => {
   const { categorySlug, page = 1, pageSize, sort = "name", ...filters } = compact(query);
   return (
@@ -755,7 +774,7 @@ export const getCategoryBranch = async (
 ): Promise<CatalogCategory[]> => {
   const model = createCatalog(
     { homepageFeaturedProductIds: [], products: [] },
-    { categories: await getCategoryTree("", options) },
+    { categories: await navigationTree(activeSlug, options) },
   );
   const base = new Set(model.getSidebarCategories().map((category) => category.id));
   return model
