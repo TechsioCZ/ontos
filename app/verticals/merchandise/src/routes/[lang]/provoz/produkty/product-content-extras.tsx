@@ -5,9 +5,10 @@ import { Button } from '@techsio/ui-kit/atoms/button';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
 import { SectionCard } from '@app/admin-ui';
 import { Effect } from 'effect';
-import { useEffect, useState } from 'react';
-import type { CategoryTrail, ProductRecord } from '../../../../../shared/apis/records.ts';
+import { useEffect, useMemo, useState } from 'react';
+import type { CategoryTrail, ProductRecord, RecordsResponse } from '../../../../../shared/apis/records.ts';
 import { ProductIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
+import { automaticProductSeo, descriptionParagraphsOf } from '@app/merchandise-storefront-contracts/storefront-seo';
 import { browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { CategorySearchCombobox } from './category-search-combobox.tsx';
 import {
@@ -15,12 +16,15 @@ import {
   useUpdateAdditionalCategories,
   useUpdateContentDocuments,
   useSetRelatedProducts,
+  useSetSeoDescription,
+  useSetSeoTitle,
 } from './product-catalog-content-form.ts';
 import { documentUrlInvalid, featuredInvalid } from './product-content-extras-draft.ts';
 import type { ContentExtras } from './product-content-extras-draft.ts';
 import { fieldVerdict } from './product-form-validation.ts';
 import { readProductLabels } from './product-reads.ts';
 import { ProductSearchCombobox } from './product-search.tsx';
+import { SeoText } from './seo-text.tsx';
 
 export interface ContentExtrasSectionsProps {
   readonly canWrite: boolean;
@@ -30,6 +34,8 @@ export interface ContentExtrasSectionsProps {
   /** The primary category the draft has; additional ones need it. */
   readonly hasPrimaryCategory: boolean;
   readonly product: ProductRecord;
+  /** The company's storefront, whose automatic SEO the tab shows. */
+  readonly storefrontKind: RecordsResponse['storefrontKind'];
 }
 
 const moved = <T,>(items: readonly T[], index: number, offset: number): readonly T[] => {
@@ -261,10 +267,61 @@ const Documents = ({ canWrite, extras }: ContentExtrasSectionsProps) => {
   );
 };
 
+const ProductSeo = ({ canWrite, extras, product, storefrontKind }: ContentExtrasSectionsProps) => {
+  const { t } = useModernI18n();
+  const setTitle = useSetSeoTitle();
+  const setDescription = useSetSeoDescription();
+  const automatic = useMemo(
+    () =>
+      automaticProductSeo(
+        {
+          name: product.name,
+          paragraphs: descriptionParagraphsOf(product.description),
+          shortDescription: product.shortDescription ?? '',
+          sku: product.sku,
+          // The product page shows only active variants.
+          variants: (product.variantRecords ?? []).flatMap(({ active, id, name, parameters = [] }) =>
+            active ? [{ id, label: name, parameters }] : [],
+          ),
+        },
+        storefrontKind === 'akros',
+      ),
+    [product, storefrontKind],
+  );
+  return (
+    <SectionCard title={t('merchandise.ui.seo')}>
+      <div className="flex flex-col gap-200">
+        <SeoText
+          automatic={automatic.title}
+          disabled={!canWrite}
+          field={contentFields.seoTitle}
+          id="content-seo-title"
+          label={t('merchandise.ui.seoTitle')}
+          limit={200}
+          name="seoTitle"
+          onAutomatic={() => setTitle(null)}
+          value={extras.seoTitle}
+        />
+        <SeoText
+          automatic={automatic.description}
+          disabled={!canWrite}
+          field={contentFields.seoDescription}
+          id="content-seo-description"
+          label={t('merchandise.ui.seoDescription')}
+          limit={500}
+          name="seoDescription"
+          onAutomatic={() => setDescription(null)}
+          value={extras.seoDescription}
+        />
+      </div>
+    </SectionCard>
+  );
+};
+
 /** Additional categories, homepage order, brand, SEO, documents and related products. */
 export const ContentExtrasSections = (props: ContentExtrasSectionsProps) => {
   const { t } = useModernI18n();
-  const { canWrite, extras, hasCategoryTree, product } = props;
+  const { canWrite, extras, hasCategoryTree } = props;
   return (
     <>
       {hasCategoryTree ? <AdditionalCategories {...props} /> : null}
@@ -288,28 +345,7 @@ export const ContentExtrasSections = (props: ContentExtrasSectionsProps) => {
           />
         </div>
       </SectionCard>
-      <SectionCard title={t('merchandise.ui.seo')}>
-        <div className="flex flex-col gap-200">
-          <contentFields.seoTitle
-            disabled={!canWrite}
-            helpText={`${extras.seoTitle.trim().length} / 200 znaků. Prázdné = název produktu.`}
-            id="content-seo-title"
-            label={t('merchandise.ui.seoTitle')}
-            maxLength={200}
-            name="seoTitle"
-            placeholder={product.name}
-          />
-          <contentFields.seoDescription
-            disabled={!canWrite}
-            helpText={`${extras.seoDescription.trim().length} / 500 znaků. Prázdné = krátký popis.`}
-            id="content-seo-description"
-            label={t('merchandise.ui.seoDescription')}
-            maxLength={500}
-            name="seoDescription"
-            placeholder={product.shortDescription ?? ''}
-          />
-        </div>
-      </SectionCard>
+      <ProductSeo {...props} />
       <Documents {...props} />
       <RelatedProducts {...props} />
     </>

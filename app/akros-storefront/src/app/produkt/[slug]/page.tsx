@@ -22,18 +22,18 @@ import { StockLocations } from "@/components/stock-locations";
 import { StorefrontBreadcrumbs } from "@/components/storefront-breadcrumbs";
 import { StorefrontShell } from "@/components/storefront-shell";
 import { StructuredData } from "@/components/structured-data";
-import { akrosProductDescription } from "@/lib/akros-product-description";
+import { akrosProductDescription, productSeo } from "@/lib/akros-product-description";
 import { isImagePlaceholder, needsMediaSession } from "@/ontos/media-path";
 import { CategoryBranch } from "@/ontos/category-branch";
 import { ProductPurchaseForm } from "@/features/cart/product-purchase-form";
 import { ProductVariantsProvider } from "@/features/cart/product-variants-context";
 import { FavoriteButton } from "@/features/favorites/favorite-button";
 import { formatPrice, formatWeight, priceUnavailableText } from "@/lib/format";
-import { getProductDescriptionParagraphs } from "@/lib/product-description";
+import { getProductDescriptionParagraphs } from "@app/merchandise-storefront-contracts/storefront-seo";
 import { requestChannel } from "@/ontos/channel";
 import { displayedAmounts } from "@/lib/product-price";
 import { getProductStockStatus, itemStockLabel, showsWarehouseDetails } from "@/lib/product-stock";
-import { getVariantRangeFilters } from "@/lib/product-variant-filters";
+import { getVariantRangeFilters } from "@app/merchandise-storefront-contracts/variant-ranges";
 import { parseVariantIds, resolveVariantSelection } from "@/lib/product-variant-links";
 import { matchesProductVariantSearch } from "@/lib/product-variant-search";
 import { compareVariants, toFilterBounds, VARIANT_PAGE_SIZE } from "@/lib/product-variant-table";
@@ -80,13 +80,6 @@ const getProductDetail = cache(async (slug: string) => {
 });
 
 type Dictionary = Awaited<ReturnType<typeof getDictionary>>;
-const retailDescription = (product: CatalogProduct, cs: Dictionary) => {
-  const [summary] = akrosProductDescription(product);
-  return (
-    product.seoDescription ??
-    [product.name, summary ?? cs.productPage.printSku(product.sku)].join(". ")
-  );
-};
 const descriptionForPage = (
   product: CatalogProduct,
   channel: { brand: string; business: boolean },
@@ -106,14 +99,7 @@ export const generateMetadata = async ({ params }: ProductPageProps): Promise<Me
     return { title: cs.product.title };
   }
   const absolute = await absolutePageUrl();
-  const title =
-    product.seoTitle !== undefined && product.seoTitle !== "" ? product.seoTitle : product.name;
-  const retail = getBrand().id === "akros" && (await requestChannel()) === "B2C";
-  const description = retail
-    ? retailDescription(product, cs)
-    : ([product.seoDescription, product.detail.descriptionParagraphs[0]].find(
-        (text) => text !== undefined && text !== "",
-      ) ?? product.description);
+  const { description, title } = productSeo(product, getBrand().id === "akros");
   const canonical = absolute(await marketHref(productUrlPath(product.slug)));
   const alternates = await localizedAlternates(productUrlPath, product.alternateSlugs);
   return {
@@ -1002,7 +988,7 @@ const productSchema = async (
   data: ProductPageData,
   breadcrumbs: { href?: string; label: string }[],
 ) => {
-  const { cs, product, productPath } = data;
+  const { product, productPath } = data;
   const absolute = await absolutePageUrl();
   const url = absolute(productPath);
   const itemListElement = await Promise.all(
@@ -1020,7 +1006,7 @@ const productSchema = async (
       {
         "@type": "Product",
         brand: product.brand === undefined ? undefined : { "@type": "Brand", name: product.brand },
-        description: retailDescription(product, cs),
+        description: productSeo(product, true).description,
         image: isImagePlaceholder(product.imageSrc) ? undefined : absolute(product.imageSrc),
         name: product.name,
         sku: product.sku,

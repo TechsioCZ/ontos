@@ -8,7 +8,7 @@ import { Schema, Struct } from "effect";
 import { getBrandId } from "@/brand/market-policy";
 import { dictionaryFor } from "@/i18n";
 import type { StoreCurrency } from "@/lib/format";
-import { getProductDescriptionParagraphs } from "@/lib/product-description";
+import { getProductDescriptionParagraphs } from "@app/merchandise-storefront-contracts/storefront-seo";
 import { projectCategories, projectProducts } from "@/ontos/catalog-projection";
 import { readCatalog } from "@/ontos/catalog-server";
 import type { CatalogFields, CatalogQuery } from "@/ontos/catalog-server";
