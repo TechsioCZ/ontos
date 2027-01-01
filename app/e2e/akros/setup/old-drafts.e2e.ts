@@ -8,6 +8,8 @@ import { expect, test } from '../lib/fixtures.ts';
  * This is a test of its own: a failed cleanup is reported, and the others still run and give their own result.
  */
 test('old draft carts of this suite are removed from the shared account', async ({ shop, browser }) => {
+  // The width can be read only once a page is open.
+  await browser.goto('about:blank');
   test.skip(await browser.evaluate(() => innerWidth < 768), 'both targets share the account; desktop cleans it once');
   const { status } = await shop.signIn(required('AKROS_CUSTOMER_EMAIL'), required('AKROS_CUSTOMER_PASSWORD'));
   expect(status, 'sign-in of a verified customer').toBe(200);

@@ -1,5 +1,6 @@
 import type { Browser } from '@e2e-dev/web';
 import { expect } from 'e2e';
+import { cartsOf } from './carts-answer.ts';
 import { draftName } from './draft-name.ts';
 import type { Shop } from './shop.ts';
 
@@ -12,7 +13,7 @@ export async function withDraft(shop: Shop, browser: Browser, token: string, run
     shop.open('/cs/kosik'),
   ]);
   expect(snapshot.status, 'read the original account cart').toBe(200);
-  const { collection } = JSON.parse(await snapshot.text()) as { collection?: { activeCartId: string } };
+  const { collection } = cartsOf(snapshot.headers['content-type'], await snapshot.text());
   const original = collection?.activeCartId ?? 'default';
   const selector = browser.locator('body').getByRole('region', 'Vaše košíky');
   await selector.waitFor({ timeout: 30_000 });
