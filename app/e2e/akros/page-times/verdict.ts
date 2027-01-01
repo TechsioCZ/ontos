@@ -55,6 +55,27 @@ export function roundsOf(value: string | undefined): number {
   return rounds;
 }
 
+export interface PagePass {
+  pages: readonly PageKind[];
+  fromRound: number;
+  untilRound: number;
+}
+
+/**
+ * Cover the whole shop before repeating a page. Keep all cart rounds together so a signed-in shopper only needs
+ * one temporary draft. The last browsing rounds run after that draft is gone, never against its goods.
+ */
+export function pagePasses(audience: Audience, rounds: number) {
+  const pages: readonly PageKind[] = AUDIENCES[audience].pages;
+  const needsGoods = (page: PageKind) => page === 'cart' || page === 'checkout';
+  const plain = pages.filter((page) => !needsGoods(page));
+  return {
+    first: { pages: plain, fromRound: 0, untilRound: 1 },
+    withGoods: { pages: pages.filter(needsGoods), fromRound: 0, untilRound: rounds },
+    remaining: { pages: plain, fromRound: 1, untilRound: rounds },
+  } satisfies Record<string, PagePass>;
+}
+
 export interface Row {
   audience: Audience;
   page: PageKind;

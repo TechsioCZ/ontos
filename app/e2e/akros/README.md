@@ -42,7 +42,8 @@ ready to fill in. It covers guests, the B2C customer and (tag `akros-next`) the 
   single slow visit. Both produce warnings in GitHub Actions, never test failures. `*` marks the layout opened first.
 - **Required checks.** `… every page shows what the customer came for` fails if content does not appear on any visit.
   The `page-time` test checks coverage, not speed: every page must be measured on both layouts for first and repeat
-  visits. If the six-minute budget per audience expires, the report lists incomplete rounds and any unmeasured rows.
+  visits. The first round covers every page before further rounds. Cart and checkout rounds share one prepared cart;
+  remaining browsing rounds follow cleanup. If the six-minute budget per audience expires, the report lists incomplete rounds and any unmeasured rows.
 - **Import running.** The shop does not tell, so whoever starts the suite sets `AKROS_IMPORT_RUNNING` to `yes` or `no`;
   otherwise the table says `unknown`. A STABLE release takes it from its input `import_running`.
 - **A home that was not shown** says why, as far as its page's own markers prove it: no cards, still loading, prices
