@@ -33,6 +33,7 @@ import { getProductDescriptionParagraphs } from "@/lib/product-description";
 import { requestChannel } from "@/ontos/channel";
 import { displayedAmounts } from "@/lib/product-price";
 import { getProductStockStatus, itemStockLabel, showsWarehouseDetails } from "@/lib/product-stock";
+import { productStructuredOffers } from "@/lib/product-structured-offers";
 import { getVariantRangeFilters } from "@/lib/product-variant-filters";
 import { parseVariantIds, resolveVariantSelection } from "@/lib/product-variant-links";
 import { matchesProductVariantSearch } from "@/lib/product-variant-search";
@@ -1002,7 +1003,7 @@ const productSchema = async (
   data: ProductPageData,
   breadcrumbs: { href?: string; label: string }[],
 ) => {
-  const { cs, product, productPath } = data;
+  const { cs, initialVariantSearch, product, productPath, sharedIds } = data;
   const absolute = await absolutePageUrl();
   const url = absolute(productPath);
   const itemListElement = await Promise.all(
@@ -1013,7 +1014,6 @@ const productSchema = async (
       position: index + 1,
     })),
   );
-  // The card's in-stock minimum is not a price for every variant. Do not publish it as one.
   return {
     "@context": "https://schema.org",
     "@graph": [
@@ -1023,6 +1023,11 @@ const productSchema = async (
         description: retailDescription(product, cs),
         image: isImagePlaceholder(product.imageSrc) ? undefined : absolute(product.imageSrc),
         name: product.name,
+        // A shared selection or a variant search shows only some of the prices (or none); the canonical page shows them all.
+        offers:
+          sharedIds.length > 0 || initialVariantSearch !== undefined
+            ? undefined
+            : productStructuredOffers(product),
         sku: product.sku,
         url,
       },
