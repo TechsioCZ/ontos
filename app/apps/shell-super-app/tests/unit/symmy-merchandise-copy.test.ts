@@ -3859,6 +3859,53 @@ it.effect(
   LONG_TEST_MS,
 );
 
+it.effect(
+  'sends a product refused in a group again only when the shop knew newer figures of it, and no neighbour with it',
+  () => {
+    const products = ownedProducts(ALONE + 4);
+    const owners = ownersOf(products);
+    // What Merchandise answers of a SKU an archived shop product holds, and of a product staff unlinked: of the latter
+    // first for an older price than it took before, then for the current one.
+    const held = { outcome: 'REFUSED', productId: 'native', reason: 'SKU_HELD_BY_NATIVE_PRODUCT' };
+    const unlinked = { outcome: 'REFUSED', productId: 'native', reason: 'UNLINKED_BY_STAFF' };
+    const older = { catalogVariantId: uuidOf(4, 17), figure: 'PRICE', reason: 'OLDER' };
+    const outdated = { ...unlinked, notApplied: [older] };
+    const refusals = new Map<string, typeof held>([
+      ['product:erpId:P-0016', held],
+      ['product:erpId:P-0017', outdated],
+    ]);
+    owners.hooks.replies = (answer) =>
+      answer.sourceUpserts === undefined
+        ? { ...answer, ...(owners.sentTogether.at(-1)?.[0] === 'P-0017' && { sourceUpsert: unlinked }) }
+        : {
+            ...answer,
+            sourceUpserts: answer.sourceUpserts.map((each) => {
+              const { sourceRecordId } = each;
+              const refusal = refusals.get(sourceRecordId);
+              return refusal === undefined ? each : { ...refusal, sourceRecordId };
+            }),
+          };
+    return shellProcess(owners, () =>
+      Effect.gen(function* refusedInGroup() {
+        makeDue(owners, products);
+        yield* copySymmyProductsOnCommit(owners.admission);
+        yield* seconds(4);
+        const group = codesOf(products.slice(ALONE));
+        expect(owners.sentTogether).toHaveLength(ALONE + 1);
+        expect(owners.sentTogether.at(-1)).toEqual(group);
+        expect(owners.ledger.counts()).toEqual({ differing: 1, due: 0, failed: 1 });
+        expect(owners.ledger.reasons()).toEqual(['OUTDATED', 'SKU_HELD_BY_NATIVE_PRODUCT']);
+        // Long after every pause between two tries.
+        yield* minutes(20);
+        expect(owners.sentTogether.slice(ALONE)).toEqual([group, ['P-0017']]);
+        expect(owners.ledger.counts()).toEqual({ differing: 2, due: 0, failed: 0 });
+        expect(owners.ledger.reasons()).toEqual(['SKU_HELD_BY_NATIVE_PRODUCT', 'UNLINKED_BY_STAFF']);
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);
+
 it.effect('never writes one shop product twice in a group: a continued record goes after the one it continues', () =>
   Effect.gen(function* continuedInGroup() {
     const products = ownedProducts(ALONE + 4);
