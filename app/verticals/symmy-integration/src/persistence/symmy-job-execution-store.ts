@@ -72,10 +72,11 @@ const readEffectState = defineScopedRoutine({
     { source: 'input', type: 'uuid' },
     { source: 'input', type: 'uuid' },
   ],
-  resultSchema: Schema.Struct({
-    effect_state: Schema.OptionFromNullOr(SymmyExecutionEffectStateSchema),
-    state: routineStateSchema,
-  }),
+  // Only a found effect has a state. An Option of it instead would check the decoded state a second time.
+  resultSchema: Schema.Union([
+    Schema.Struct({ effect_state: SymmyExecutionEffectStateSchema, state: Schema.Literal('FOUND') }),
+    Schema.Struct({ effect_state: Schema.Null, state: Schema.Literals(['MISSING', 'UNAVAILABLE']) }),
+  ]),
   routineKey: 'symmy-job.read-effect-state',
 });
 const readStaffFacts = defineScopedRoutine({
@@ -732,7 +733,7 @@ export const symmyJobExecutionStore = (transaction: ScopedRoutineInvoker): Symmy
     if (row === undefined || row.state === 'UNAVAILABLE') {
       return yield* unavailable();
     }
-    return row.state === 'MISSING' ? Option.none() : row.effect_state;
+    return row.state === 'FOUND' ? Option.some(row.effect_state) : Option.none();
   }),
   readEffectStates: Effect.fn('SymmyJobExecution.readEffectStates')(function* readEffectStatesOf(
     jobId: string,

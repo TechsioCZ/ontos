@@ -250,7 +250,7 @@ describe('durable job execution projection', () => {
       });
       // Identity, not equality: a second decoding of the same row builds other objects.
       const effect = yield* store.readEffect(id('1'), effectId);
-      expect(decoded.some((each) => each === effect)).toBe(true);
+      expect(decoded.some((each) => each === Option.getOrThrow(effect))).toBe(true);
       const states = yield* store.readEffectStates(id('1'), new Map());
       expect(decoded.some((each) => each === states)).toBe(true);
       const claimed = yield* store.claim(id('1'), effectId, id('9'));
