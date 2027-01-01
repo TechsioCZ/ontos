@@ -36,9 +36,9 @@ const command = Command.make(
       yield* Console.log(
         yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Json, { space: 2 }))(report),
       );
-      if (!report.equal) {
-        yield* Effect.fail("Shop and owner reads did not establish parity");
-      }
+      return yield* report.equal
+        ? Effect.void
+        : Effect.fail("Shop and owner reads did not establish parity");
     }),
 );
 

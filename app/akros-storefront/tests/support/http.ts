@@ -12,13 +12,17 @@ declare global {
 }
 
 /** Real loopback HTTP. Browser requests use happy-dom's own fetch, never a replaced global. */
-export const serveHttp = async (answer: (request: Request) => Response | Promise<Response>) => {
+export const serveHttp = async (
+  answer: (request: Request) => Response | Promise<Response>,
+  prepare?: (outgoing: ReturnType<typeof NodeHttpServerRequest.toServerResponse>) => void,
+) => {
   const requests: Request[] = [];
   const aborts: Promise<void>[] = [];
   const pending = new Set<Promise<void>>();
   const handler = Effect.gen(function* handleRequest() {
     const incoming = yield* HttpServerRequest.HttpServerRequest;
     const outgoing = NodeHttpServerRequest.toServerResponse(incoming);
+    prepare?.(outgoing);
     const finished: PromiseWithResolvers<void> = Promise.withResolvers();
     const aborted: PromiseWithResolvers<void> = Promise.withResolvers();
     let answered = false;
