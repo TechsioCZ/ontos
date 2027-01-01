@@ -753,7 +753,8 @@ const readAs = (catalogue: Catalogue, titles: readonly PublishedTitle[], query: 
       return catalogue.vocabulary;
     },
     (word) => names.some((name) => name.includes(word)) || hasHit([word]),
-    hasHit,
+    products,
+    isHit,
   );
   return corrections === undefined
     ? query

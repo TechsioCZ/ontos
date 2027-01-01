@@ -414,6 +414,20 @@ describe("the owner's search, answered from memory", () => {
       expect(items[0].path).toBe("/produkt/podlozka?variant=podlozka+nerez#product-variants");
     });
 
+    it.each([
+      ["matku nerezz", ["nerez"]],
+      ["nerezz matku", ["nerez"]],
+      ["matku nerezz m6", ["nerez"]],
+      ["matku nerezz m8", []],
+    ])("reads %s by all its words, whatever their order", async (query, expected) => {
+      products = [
+        namedProduct("ocel", "Matky ocel M8"),
+        namedProduct("zinek", "Matky zinek M6"),
+        namedProduct("nerez", "Matka nerez M6"),
+      ];
+      expect(await ids(query)).toEqual(expected);
+    });
+
     it("takes a word that only a published text names as typed", async () => {
       await rstest.waitFor(async () => {
         // „Jak vybrat vrut“ is an article, „Výhrat“ a product.

@@ -88,22 +88,21 @@ const nearestWords = (vocabulary: SearchVocabulary, typed: string): string[] => 
     .map(({ word }) => word);
 };
 
-/** Each further guess looks through the whole catalogue once. */
 const MAX_TYPOS = 3;
-const MAX_GUESSES = 5;
 
 /**
  * The words of a query without a hit, with each word nothing holds replaced by the nearest one that gives the whole
  * query a hit. `undefined`: nothing to correct, or no correction helps.
  */
-export const correctedWords = (
+export const correctedWords = <Product>(
   words: readonly string[],
   vocabulary: () => SearchVocabulary,
   /** Whether anything of the shop holds the word as it was typed. */
   isKnown: (word: string) => boolean,
-  hasHit: (words: readonly string[]) => boolean,
+  products: readonly Product[],
+  isHit: (product: Product, words: readonly string[]) => boolean,
 ): ReadonlyMap<string, string> | undefined => {
-  const unknown = words.filter((word) => !isKnown(word));
+  const unknown = [...new Set(words)].filter((word) => !isKnown(word));
   if (
     unknown.length === 0 ||
     unknown.length > MAX_TYPOS ||
@@ -111,17 +110,31 @@ export const correctedWords = (
   ) {
     return undefined;
   }
-  const read = words.filter((word) => !unknown.includes(word));
-  const corrections = new Map<string, string>();
-  for (const typed of unknown) {
-    const found = nearestWords(vocabulary(), typed)
-      .slice(0, MAX_GUESSES)
-      .find((word) => hasHit([...read, word]));
-    if (found === undefined) {
-      return undefined;
-    }
-    read.push(found);
-    corrections.set(typed, found);
+  const known = words.filter((word) => !unknown.includes(word));
+  const hits = products.filter((product) => isHit(product, known));
+  if (hits.length === 0) {
+    return undefined;
   }
-  return corrections;
+  const guesses = unknown.map((typed) => nearestWords(vocabulary(), typed));
+  /** The guesses for the typos after `read`; one that leaves a later typo without a hit gives way to the next. */
+  const guessed = (
+    read: readonly string[],
+    among: readonly Product[],
+  ): readonly string[] | undefined => {
+    if (read.length === guesses.length) {
+      return read;
+    }
+    for (const word of guesses[read.length]) {
+      const next = [...read, word];
+      // Only what the words before it left is looked through.
+      const left = among.filter((product) => isHit(product, [...known, ...next]));
+      const found = left.length === 0 ? undefined : guessed(next, left);
+      if (found !== undefined) {
+        return found;
+      }
+    }
+    return undefined;
+  };
+  const found = guessed([], hits);
+  return found && new Map(unknown.map((typed, index) => [typed, found[index]]));
 };
