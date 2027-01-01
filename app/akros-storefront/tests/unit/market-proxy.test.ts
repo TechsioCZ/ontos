@@ -140,6 +140,9 @@ describe("market routing proxy", () => {
       ["/produkt/vrut?variant=m6", "/cs/produkt/vrut?variant=m6"],
       ["/nyty-trhaci-iso-15983-a2?x=1", "/cs/nyty-trhaci-iso-15983-a2?x=1"],
       ["/en/cart/summary?x=1", "/cs/kosik/shrnuti?x=1"],
+      ["/cs/foo/?x=1", "/cs/foo?x=1"],
+      ["/kosik/?x=1", "/cs/kosik?x=1"],
+      ["/en/cart/summary/?x=1", "/cs/kosik/shrnuti?x=1"],
       ["/robots.txt", "/robots.txt"],
       ["/api/feeds/cz/heureka?x=1", "/api/feeds/cz/heureka?x=1"],
     ])("moves www %s to its final address on the apex in one 301", async (path, target) => {
@@ -149,7 +152,26 @@ describe("market routing proxy", () => {
       expect(rewrite(response)).toBeNull();
     });
 
-    it.each(["//evil.com/x", String.raw`/\evil.com`, "/cs//evil.com"])(
+    it.each([
+      ["https://akros.cz", "/cs/kosik/?x=1", "/cs/kosik?x=1"],
+      ["https://akros.cz", "/kosik/?x=1", "/cs/kosik?x=1"],
+      ["https://ontos-stage-akros.web-revolution.cz", "/cs/", "/cs"],
+      ["https://ontos-stage-akros.web-revolution.cz", "/api/ontos/cart/", "/api/ontos/cart"],
+    ])("removes the trailing slash of %s%s in one 308", async (host, path, target) => {
+      const response = await run(`${host}${path}`);
+      expect(response.status).toBe(308);
+      expect(response.headers.get("location")).toBe(`${host}${target}`);
+      expect(rewrite(response)).toBeNull();
+    });
+
+    it("removes the trailing slash of a B2B address before its gate", async () => {
+      rstest.stubEnv("AKROS_B2B_HOSTS", "b2b.akros.cz");
+      const response = await run("https://b2b.akros.cz/cs/kosik/?x=1");
+      expect(response.status).toBe(308);
+      expect(response.headers.get("location")).toBe("https://b2b.akros.cz/cs/kosik?x=1");
+    });
+
+    it.each(["//evil.com/x", "//evil.com/", String.raw`/\evil.com`, "/cs//evil.com"])(
       "never moves www %s off the shop",
       async (path) => {
         const response = await run(`https://www.akros.cz${path}`);
