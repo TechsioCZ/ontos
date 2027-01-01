@@ -827,10 +827,10 @@ describe("feed route", () => {
   });
 });
 
-const readSitemap = async () => {
+const readSitemap = async (host = "shop.test") => {
   const { nextRequest } = await import("../support/next-request");
-  const request = nextRequest("https://shop.test/sitemap.xml", {
-    headers: { host: "shop.test", "x-forwarded-proto": "https" },
+  const request = nextRequest(`https://${host}/sitemap.xml`, {
+    headers: { host, "x-forwarded-proto": "https" },
   });
   const { default: sitemap } = await import("@/app/sitemap");
   try {
@@ -858,9 +858,12 @@ describe("sitemap", () => {
 
   it("lists an indexed shop at its public origin", async () => {
     rstest.stubEnv("STOREFRONT_INDEXING_ENABLED", "true");
-    const entries = await readSitemap();
+    const entries = await readSitemap("www.akros.cz");
     expect(entries.length).toBeGreaterThan(0);
     expect(entries.every(({ url }) => url.startsWith("https://akros.cz/cs"))).toBe(true);
+    const stage = await readSitemap();
+    expect(stage.length).toBeGreaterThan(0);
+    expect(stage.every(({ url }) => url.startsWith("https://shop.test/cs"))).toBe(true);
   });
 
   it("names a ŠroubShop page in each of its live markets", async () => {

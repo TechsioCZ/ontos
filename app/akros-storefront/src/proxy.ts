@@ -259,11 +259,12 @@ const route = async (request: NextRequest, b2b: boolean) => {
 };
 
 export const proxy = async (request: NextRequest) => {
-  const channel = channelFor(request.headers.get("host") ?? request.nextUrl.host);
+  const host = request.headers.get("host") ?? request.nextUrl.host;
+  const channel = channelFor(host);
   return await inChannel(channel, async () => {
     if (channel === "B2C") {
       const response = await route(request, false);
-      if (isIndexable(addressOf(request.nextUrl.pathname).rest)) {
+      if (isIndexable(addressOf(request.nextUrl.pathname).rest, host)) {
         // next.config.ts says noindex on every response, and a proxy can replace that header but not remove it.
         response.headers.set("x-robots-tag", "all");
       }

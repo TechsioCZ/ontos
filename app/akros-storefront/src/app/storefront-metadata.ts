@@ -12,11 +12,12 @@ export const generateMetadata = async (): Promise<Metadata> => {
     getStorePath(),
     headers(),
   ]);
+  const host = requestHeaders.get("host");
   const brand = getBrand();
   const base: Metadata = {
     description: brand.metadata.description[brandLocale(locale)],
     icons: { icon: { sizes: "any", type: "image/svg+xml", url: brand.metadata.icon } },
-    ...(!isIndexable(path) && { robots: { follow: false, index: false, nocache: true } }),
+    ...(!isIndexable(path, host) && { robots: { follow: false, index: false, nocache: true } }),
     title: {
       default: brand.metadata.defaultTitle[brandLocale(locale)],
       template: `%s | ${brand.name}`,
@@ -28,14 +29,13 @@ export const generateMetadata = async (): Promise<Metadata> => {
       ? await marketMetadata(path)
       : { alternates: { canonical: await marketHref(path) } }),
   };
-  const publicOrigin = indexedOrigin();
+  const publicOrigin = indexedOrigin(host);
   if (publicOrigin !== undefined) {
     metadata.metadataBase = new URL(publicOrigin);
     return metadata;
   }
   const [forwardedProtocol] = requestHeaders.get("x-forwarded-proto")?.split(",") ?? [];
   const protocol = forwardedProtocol?.trim() ?? "";
-  const host = requestHeaders.get("host");
   if (host !== null && host !== "") {
     metadata.metadataBase = new URL(`${protocol === "" ? "http" : protocol}://${host}`);
   }

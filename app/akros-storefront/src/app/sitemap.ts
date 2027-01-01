@@ -19,7 +19,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   if (host === null) {
     throw new Error("A sitemap request without a Host header");
   }
-  const origin = indexedOrigin() ?? `${protocol}://${host}`;
+  const origin = indexedOrigin(host) ?? `${protocol}://${host}`;
   return pages.map(({ alternates, path }) => ({
     ...(alternates !== undefined && {
       alternates: {

@@ -18,7 +18,7 @@ export const absolutePageUrl = async () => {
     host !== null && host !== ""
       ? `${requestHeaders.get("x-forwarded-proto") ?? "https"}://${host}`
       : undefined;
-  const origin = indexedOrigin() ?? requested;
+  const origin = indexedOrigin(host) ?? requested;
   return (path: string) => (origin === undefined ? path : new URL(path, origin).toString());
 };
 
