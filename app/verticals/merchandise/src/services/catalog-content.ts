@@ -65,6 +65,8 @@ const categoryFieldEntries = [
   ['position', 'Pořadí'],
   ['imageSrc', 'Obrázek'],
   ['imageAlt', 'Popis obrázku'],
+  ['seoTitle', 'SEO titulek'],
+  ['seoDescription', 'SEO popis'],
 ] as const;
 
 const MAX_HISTORY = 50;

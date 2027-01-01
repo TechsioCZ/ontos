@@ -7,8 +7,9 @@ import {
   FormBuilder,
   FormReact,
   FormRoot,
+  SuggestedTextAreaField,
+  SuggestedTextField,
   SwitchField,
-  TextAreaField,
   TextField,
   unrenderedField,
   useAtomSet,
@@ -76,8 +77,9 @@ const contentForm = FormReact.make(
       ),
     )
     .addField('related', Schema.Array(ProductIdReferenceSchema))
-    .addField('seoDescription', Schema.String)
-    .addField('seoTitle', Schema.String),
+    // No value is the automatic SEO text, which the field shows without holding it.
+    .addField('seoDescription', Schema.OptionFromNullOr(Schema.String))
+    .addField('seoTitle', Schema.OptionFromNullOr(Schema.String)),
   {
     fields: {
       // The categories and related products are picked in search comboboxes, which write these fields.
@@ -99,8 +101,8 @@ const contentForm = FormReact.make(
         value: TextField,
       },
       related: unrenderedField<readonly string[]>(),
-      seoDescription: TextAreaField,
-      seoTitle: TextField,
+      seoDescription: SuggestedTextAreaField,
+      seoTitle: SuggestedTextField,
     },
     onSubmit: () => Effect.void,
     runtime: browserAtomRuntime,
@@ -153,7 +155,8 @@ const contentDraftOfValues = (values: ContentValues): ContentDraft => ({
 /** The content as the form has it; none before it is initialized. */
 export const contentDraft = contentForm.values.pipe(Atom.map(Option.map(contentDraftOfValues)));
 type InputProps = FormReact.ExtractExtraProps<typeof TextField>;
-type TextareaProps = FormReact.ExtractExtraProps<typeof TextAreaField>;
+type SeoTextareaProps = FormReact.ExtractExtraProps<typeof SuggestedTextAreaField>;
+type SeoInputProps = FormReact.ExtractExtraProps<typeof SuggestedTextField>;
 type SwitchProps = FormReact.ExtractExtraProps<typeof SwitchField>;
 type RowItem = FC<{ readonly children: ReactNode; readonly index: number }>;
 
@@ -173,12 +176,14 @@ export const contentFields: {
     readonly unit: FC<InputProps>;
     readonly value: FC<InputProps>;
   };
-  readonly seoDescription: FC<TextareaProps>;
-  readonly seoTitle: FC<InputProps>;
+  readonly seoDescription: FC<SeoTextareaProps>;
+  readonly seoTitle: FC<SeoInputProps>;
 } = contentForm;
 
 const categoryField = contentForm.getFieldAtoms(contentForm.fields.category);
 const relatedField = contentForm.getFieldAtoms(contentForm.fields.related);
+const seoDescriptionField = contentForm.getFieldAtoms(contentForm.fields.seoDescription);
+const seoTitleField = contentForm.getFieldAtoms(contentForm.fields.seoTitle);
 
 type DocumentRows = readonly DocumentDraft[];
 type ParameterRows = readonly ParameterDraft[];
@@ -222,6 +227,9 @@ export const useUpdateContentParameters = (): ((update: (current: ParameterRows)
   const set = useAtomSet(contentUpdate);
   return (update) => set({ update: (values) => ({ ...values, parameters: update(values.parameters) }) });
 };
+/** A manual SEO text; null is the automatic one. */
+export const useSetSeoDescription = (): ((text: string | null) => void) => useAtomSet(seoDescriptionField.setValue);
+export const useSetSeoTitle = (): ((text: string | null) => void) => useAtomSet(seoTitleField.setValue);
 /** The related products in display order. */
 export const useSetRelatedProducts = (): ((related: readonly string[]) => void) => useAtomSet(relatedField.setValue);
 

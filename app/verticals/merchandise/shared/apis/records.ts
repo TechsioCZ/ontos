@@ -423,6 +423,8 @@ export const RecordsResponseSchema = Schema.Struct({
   paymentOrder: StorefrontPaymentOrderSchema.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
   /** Staff catalog editors: show additional names and slugs independently of the staff UI language. */
   showCatalogTranslations: Schema.optionalKey(Schema.Boolean),
+  /** Staff catalog editors: the company's storefront, whose automatic SEO they show. */
+  storefrontKind: Schema.optionalKey(Schema.Literals(['akros', 'sroubshop', 'other'])),
   storefrontOrigin: Schema.optionalKey(Schema.String),
   total: Schema.optionalKey(Schema.Int),
   totalOrders: Schema.optionalKey(Schema.Int),

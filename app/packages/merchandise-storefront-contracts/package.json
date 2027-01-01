@@ -17,7 +17,9 @@
     "./storefront-order": "./src/storefront-order.ts",
     "./storefront-records": "./src/storefront-records.ts",
     "./storefront-records-access": "./src/storefront-records-access.ts",
+    "./storefront-seo": "./src/domain/storefront-seo.ts",
     "./storefront-visibility": "./src/domain/storefront-visibility.ts",
+    "./variant-ranges": "./src/domain/variant-ranges.ts",
     "./withdrawal": "./src/withdrawal.ts"
   },
   "scripts": {

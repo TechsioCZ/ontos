@@ -269,6 +269,9 @@ export const CatalogCategorySchema = Schema.Struct({
   parentId: Schema.OptionFromNullOr(CatalogCategoryIdSchema),
   position: Schema.Finite,
   published: Schema.optionalKey(Schema.Boolean),
+  /** Manual SEO; absent or '' means automatic (`storefront-seo`). */
+  seoDescription: Schema.optionalKey(Schema.String),
+  seoTitle: Schema.optionalKey(Schema.String),
   slug: TextSchema(200),
 });
 export type CatalogCategory = typeof CatalogCategorySchema.Type;
@@ -291,6 +294,9 @@ export const CategoryNodeSchema = Schema.Struct({
   parentId: Schema.OptionFromNullOr(CatalogCategoryIdSchema),
   position: Schema.Finite,
   published: Schema.optionalKey(Schema.Boolean),
+  /** Manual SEO; absent or '' means automatic (`storefront-seo`). */
+  seoDescription: Schema.optionalKey(Schema.String),
+  seoTitle: Schema.optionalKey(Schema.String),
   slug: Schema.String,
 });
 export type CategoryNode = typeof CategoryNodeSchema.Type;
@@ -361,7 +367,7 @@ export const ProductMetadataSchema = Schema.Struct({
   categoryId: Schema.optionalKey(CatalogCategoryIdSchema),
   /** Brand / manufacturer shown by storefronts; '' means none (a patch cannot delete a key). */
   brand: Schema.optionalKey(Schema.Trim.check(Schema.isMaxLength(120))),
-  /** SEO overrides; '' means the storefront falls back to the name / short description. */
+  /** Manual SEO; absent or '' means automatic (`storefront-seo`). */
   seoDescription: Schema.optionalKey(Schema.Trim.check(Schema.isMaxLength(500))),
   seoTitle: Schema.optionalKey(Schema.Trim.check(Schema.isMaxLength(200))),
   /** Downloadable documents (datasheets, certificates); [] means none. */

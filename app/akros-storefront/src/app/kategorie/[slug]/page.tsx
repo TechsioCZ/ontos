@@ -15,7 +15,12 @@ import { StorefrontShell } from "@/components/storefront-shell";
 import { CategoryBranch } from "@/ontos/category-branch";
 import { toProductCard } from "@/ontos/catalog-model";
 import { requestChannel } from "@/ontos/channel";
-import { getDictionary } from "@/ontos/active-market";
+import { getDictionary, getStoreLocale } from "@/ontos/active-market";
+import { brandLocale, getBrand } from "@/brand";
+import {
+  automaticCategorySeo,
+  effectiveSeo,
+} from "@app/merchandise-storefront-contracts/storefront-seo";
 import {
   CATEGORY_PAGE_SIZE,
   readFeaturedSelection,
@@ -53,7 +58,9 @@ export const generateMetadata = async ({ params }: CategoryPageProps): Promise<M
     category.alternateSlugs === undefined
       ? undefined
       : await localizedAlternates(categoryPath, category.alternateSlugs);
-  return alternates === undefined ? { title: category.name } : { alternates, title: category.name };
+  const shopDescription = getBrand().metadata.description[brandLocale(await getStoreLocale())];
+  const seo = effectiveSeo(category, automaticCategorySeo(category, shopDescription));
+  return alternates === undefined ? seo : { alternates, ...seo };
 };
 
 const listingOptions = (categorySlug: string, filters: Filters): CatalogQuery => {

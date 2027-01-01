@@ -29,8 +29,8 @@ import {
   showsWarehouseDetails,
   stockStatusLabel,
 } from "@/lib/product-stock";
-import { getVariantRangeFilters } from "@/lib/product-variant-filters";
-import type { NumericRange } from "@/lib/product-variant-filters";
+import { getVariantRangeFilters } from "@app/merchandise-storefront-contracts/variant-ranges";
+import type { NumericRange } from "@app/merchandise-storefront-contracts/variant-ranges";
 import { useStockLimit } from "./stock-limit";
 import { VariantRangeFilter } from "./variant-range-filter";
 import { matchesProductVariantSearch } from "@/lib/product-variant-search";

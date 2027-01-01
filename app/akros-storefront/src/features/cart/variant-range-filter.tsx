@@ -8,7 +8,7 @@ import { Slider } from "@techsio/ui-kit/molecules/slider";
 import type {
   NumericRange,
   VariantRangeFilter as FilterDefinition,
-} from "@/lib/product-variant-filters";
+} from "@app/merchandise-storefront-contracts/variant-ranges";
 import { useDictionary } from "@/ontos/market-context";
 
 // The kit's numeric inputs parse Czech decimals (comma) in every market; a typed dot is normalized below.

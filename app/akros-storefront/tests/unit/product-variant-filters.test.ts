@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@rstest/core";
-import { getVariantRangeFilters } from "@/lib/product-variant-filters";
+import { getVariantRangeFilters } from "@app/merchandise-storefront-contracts/variant-ranges";
 import type { CatalogProductVariant } from "@/ontos/catalog-types";
 
 const product = { name: "VRUTY SE ZÁPUSTNOU HLAVOU S KŘÍŽOVOU DRÁŽKOU DIN 7997/A2" };

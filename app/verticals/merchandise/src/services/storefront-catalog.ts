@@ -4,6 +4,7 @@ import type { Order, OrderStatus, ProductRecord } from '@app/merchandise-storefr
 
 import { foldSearchText, holdsWords, technicalSearchText } from '@app/merchandise-storefront-contracts/search-text';
 import type { SearchQuery } from '@app/merchandise-storefront-contracts/search-text';
+import { descriptionParagraphsOf } from '@app/merchandise-storefront-contracts/storefront-seo';
 import { Option } from 'effect';
 
 export const DEFAULT_STOREFRONT_PAGE_SIZE = 24;
@@ -88,10 +89,7 @@ export const toStorefrontProduct = (record: ProductRecord, fields: 'card' | 'ful
   } else if (record.imageSrc !== undefined && record.imageSrc !== '') {
     gallery = [record.imageSrc];
   }
-  const descriptionParagraphs = (record.description ?? '')
-    .split(/\n\s*\n/u)
-    .map((part) => part.trim())
-    .filter((part) => part !== '');
+  const descriptionParagraphs = descriptionParagraphsOf(record.description);
   const full: ProductRecord = {
     ...rest,
     descriptionParagraphs,
