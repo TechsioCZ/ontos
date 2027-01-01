@@ -4,7 +4,8 @@ import { headers } from "next/headers";
 
 export type Channel = "B2C" | "B2B";
 const scope = new AsyncLocalStorage<Channel>();
-const hostname = (host: string) =>
+/** A Host header's name alone: lower case, without its port or trailing dot. */
+export const hostname = (host: string) =>
   host.trim().toLowerCase().replace(/:\d+$/u, "").replace(/\.$/u, "");
 
 /** Only the Host routed to this service selects a channel, never a forwarded or custom header. */

@@ -1,7 +1,7 @@
 import { channelFor, inChannel } from "@/ontos/channel";
 import { b2bGate } from "@/ontos/b2b";
-import { NextResponse } from "next/server";
-import type { NextRequest } from "next/server";
+import { onCanonicalHost } from "@/ontos/canonical-host";
+import { NextRequest, NextResponse } from "next/server";
 import {
   resolveThemeChoice,
   themePreviewEnabled,
@@ -10,6 +10,7 @@ import {
 } from "@/theme-preview/config";
 import { hasCredentialQuery } from "@/ontos/credential-url";
 import { requestOrigin } from "@/ontos/http";
+import { isIndexable } from "@/ontos/indexing";
 import { getBrandId, hasSeveralMarkets } from "@/brand/market-policy";
 import type { ResolutionOutcome } from "@/ontos/market";
 import { storefrontMarketKind } from "@/sroubshop/markets";
@@ -257,13 +258,57 @@ const route = async (request: NextRequest, b2b: boolean) => {
   return response;
 };
 
+/** The request for the same address without its trailing slash, or this request when it has none. */
+const withoutTrailingSlash = (request: NextRequest) => {
+  const url = new URL(request.url);
+  if (url.pathname === "/" || !url.pathname.endsWith("/")) {
+    return request;
+  }
+  url.pathname = url.pathname.slice(0, -1);
+  const { headers, method, signal } = request;
+  return new NextRequest(url, { headers, method, signal });
+};
+
+/** Permanently to the address of this request. Joined as text: a path like `//evil.com` would name another host. */
+const toAddressOf = (request: NextRequest) =>
+  NextResponse.redirect(
+    `${requestOrigin(request)}${request.nextUrl.pathname}${request.nextUrl.search}`,
+    308,
+  );
+
+/**
+ * The retail shop's answer. Next's own trailing-slash redirect is off (next.config.ts) because it runs before this proxy
+ * and would add a hop: an address that moves goes straight to its final one, any other page only loses its slash.
+ */
+const retailResponse = async (request: NextRequest) => {
+  const slashless = withoutTrailingSlash(request);
+  const response = await route(slashless, false);
+  const answered =
+    slashless === request || response.headers.has("location") || response.status === 404;
+  return onCanonicalHost(slashless, answered ? response : toAddressOf(slashless));
+};
+
+/** The B2B shop's answer: the slash goes before the gate, as the gate reads the address. */
+const companyResponse = async (request: NextRequest) => {
+  const slashless = withoutTrailingSlash(request);
+  return slashless === request
+    ? ((await b2bGate(request)) ?? (await route(request, true)))
+    : toAddressOf(slashless);
+};
+
 export const proxy = async (request: NextRequest) => {
-  const channel = channelFor(request.headers.get("host") ?? request.nextUrl.host);
+  const host = request.headers.get("host") ?? request.nextUrl.host;
+  const channel = channelFor(host);
   return await inChannel(channel, async () => {
     if (channel === "B2C") {
-      return await route(request, false);
+      const response = await retailResponse(request);
+      if (isIndexable(addressOf(request.nextUrl.pathname).rest, host)) {
+        // next.config.ts says noindex on every response, and a proxy can replace that header but not remove it.
+        response.headers.set("x-robots-tag", "all");
+      }
+      return response;
     }
-    const response = (await b2bGate(request)) ?? (await route(request, true));
+    const response = await companyResponse(request);
     response.headers.set(CACHE_CONTROL, PRIVATE);
     response.headers.set("x-robots-tag", "noindex, nofollow, noarchive");
     return response;
