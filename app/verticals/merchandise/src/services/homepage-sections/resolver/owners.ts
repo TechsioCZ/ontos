@@ -150,7 +150,7 @@ const coverages = {
 
 /**
  * The owners as the verified storefront client asks them: an anonymous visitor's view, which the product listings use
- * for a signed-in retail customer too.
+ * for a signed-in customer and a company's buyer too.
  */
 export const storefrontSectionOwners = Effect.fn('HomepageSections.storefrontOwners')(function* storefrontSectionOwners(
   call: CallCapability<{
@@ -256,7 +256,10 @@ export const storefrontSectionOwners = Effect.fn('HomepageSections.storefrontOwn
   };
 });
 
-/** The owners as staff may ask them: what the domain offers to anyone. No storefront purchasing context exists here. */
+/**
+ * The owners as staff may ask them: what the domain offers to anyone, a company's buyer included. No storefront
+ * purchasing context exists here.
+ */
 export const previewSectionOwners = Effect.fn('HomepageSections.previewOwners')(function* previewSectionOwners(
   call: CallCapability<{
     application: ApplicationCall;
@@ -265,15 +268,13 @@ export const previewSectionOwners = Effect.fn('HomepageSections.previewOwners')(
     products: ProductsCall;
   }>,
   scope: StoreScope,
-  { channel = CHANNEL, context }: HomepageSectionsPreviewRequest,
+  { context }: HomepageSectionsPreviewRequest,
 ): Effect.fn.Return<SectionOwners> {
   const { domain, marketId } = context;
   const application = (yield* retailApplication(call, scope, context)).pipe(
     Effect.map(
       Option.flatMap((answer) =>
-        channel === CHANNEL && answer.outcome === 'CURRENT'
-          ? Option.fromUndefinedOr(answer.storefrontApplicationId)
-          : Option.none(),
+        answer.outcome === 'CURRENT' ? Option.fromUndefinedOr(answer.storefrontApplicationId) : Option.none(),
       ),
     ),
   );

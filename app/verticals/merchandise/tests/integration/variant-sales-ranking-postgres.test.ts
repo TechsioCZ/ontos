@@ -108,13 +108,13 @@ it.live('leaves out other e-shops, staff and cancelled orders and fully credited
       order('kept', 1, [line('A')], erpDocuments(['INVOICE', 121], ['CREDIT_NOTE', 60])),
       order('returned', 1, [line('B')], erpDocuments(['INVOICE', 121], ['CREDIT_NOTE', 121])),
       order('cancelled', 1, [line('C')], { status: 'CANCELLED' }),
-      order('b2b', 1, [line('D')], { storefrontAppId: 'akros-b2b' }),
+      order('other-shop', 1, [line('D')], { storefrontAppId: 'sroubshop-storefront' }),
       withoutShop(order('staff', 1, [line('E')], { channel: 'STAFF' })),
     ],
     (fixture) =>
       Effect.gen(function* excluded() {
         expect(yield* rank(fixture)).toEqual(ranked(['A', 1]));
-        expect(yield* rank(fixture, { storefrontAppId: 'akros-b2b' })).toEqual(ranked(['D', 1]));
+        expect(yield* rank(fixture, { storefrontAppId: 'sroubshop-storefront' })).toEqual(ranked(['D', 1]));
       }),
   ),
 );
@@ -138,7 +138,7 @@ it.live('tells a period without sales from sales whose e-shop is unknown', () =>
     Effect.gen(function* availability() {
       expect(yield* rank(fixture, { period: lastDays(5) })).toEqual(ranked());
       expect(yield* rank(fixture, { candidateVariantIds: ['A'] })).toEqual(ranked());
-      const unknownShop = yield* rank(fixture, { storefrontAppId: 'akros-b2b' });
+      const unknownShop = yield* rank(fixture, { storefrontAppId: 'sroubshop-storefront' });
       expect(Schema.is(VariantSalesUnavailableSchema)(unknownShop)).toBe(true);
     }),
   ),

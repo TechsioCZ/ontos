@@ -47,8 +47,7 @@
         },
         "description": "Product sections on the shop homepage. One card is one stock variant.",
         "domains": {
-          "akros-b2b": "AKROS B2B",
-          "akros-storefront": "AKROS B2C"
+          "akros-storefront": "AKROS e-shop"
         },
         "editor": {
           "active": "Active – the section is shown while it is valid",
@@ -117,10 +116,10 @@
         },
         "preview": {
           "account": "Customer account ID",
-          "accountHint": "The preview uses the visibility and prices of this account.",
+          "accountHint": "A customer and a B2B company see the same cards in the same order as a visitor. The preview shows base prices; the e-shop works out the account’s own price.",
           "customer": "Customer",
           "customers": {
-            "account": "Signed-in customer",
+            "account": "Signed-in customer or B2B company",
             "guest": "Guest"
           },
           "domain": "Domain",

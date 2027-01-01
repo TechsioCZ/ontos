@@ -24979,6 +24979,11 @@
           "required": true,
           "type": "object"
         },
+        "200.configured": {
+          "enum": [],
+          "required": true,
+          "type": "boolean"
+        },
         "200.nextScheduleChangeAt": {
           "enum": [],
           "required": false,

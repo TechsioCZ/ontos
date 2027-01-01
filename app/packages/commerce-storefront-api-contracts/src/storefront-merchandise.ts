@@ -206,7 +206,7 @@ export const StorefrontMerchandiseChannelApi = HttpApi.make('StorefrontMerchandi
           ],
           positive: [edgeTest(TEST_FILE, 'RD-11')],
           purpose:
-            'The homepage sections of stock-variant cards this storefront application shows now in the market, in order, each with at least one card. Without `Ontos-Customer-Session` they are a guest’s; with one they are those of the account the Commerce Portal realm proves, and a session it does not admit is refused (`401` `CUSTOMER_SESSION_INVALID`), never answered as a guest. Resolved for each request: an answer is not shared between customers or reused.',
+            'The homepage sections of stock-variant cards this storefront application shows now in the market, in order, each with at least one card. Without `Ontos-Customer-Session` they are a guest’s; with one they are those of the account the Commerce Portal realm proves, a company’s buyer included, and a session it does not admit is refused (`401` `CUSTOMER_SESSION_INVALID`), never answered as a guest. The cards, their order and the stated price are the shop’s public ones for everybody; a signed-in customer’s own price is read from `/storefront/v1/portal-account/catalog-page-prices`. Resolved for each request: an answer is not shared between customers or reused.',
         }),
         media: publicRead({
           audience,

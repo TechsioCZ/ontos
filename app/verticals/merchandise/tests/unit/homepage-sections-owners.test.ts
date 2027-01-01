@@ -287,7 +287,9 @@ it.effect(
     Effect.gen(function* configured() {
       const none = yield* show(storeOf([], []));
       expect([none.result.configured, none.result.sections, none.calls]).toEqual([false, [], []]);
-      const elsewhere = yield* show(storeOf([section(1, manual(1), { domains: ['akros-b2b'] })], [variant(1)]));
+      const elsewhere = yield* show(
+        storeOf([section(1, manual(1), { domains: ['sroubshop-storefront'] })], [variant(1)]),
+      );
       expect(elsewhere.result.configured).toBe(false);
       const inactive = yield* show(storeOf([section(1, manual(1), {}, false)], [variant(1)]));
       expect([inactive.result.configured, inactive.result.sections, inactive.calls]).toEqual([false, [], []]);
@@ -378,18 +380,33 @@ it.effect('asks for no stock without a purchasing context and refuses the sectio
       atNoon(runResolvedHomepageSections(input, { ...standIn, scope: scope({ trustedStorefrontId }) }));
     expect((yield* read(SHOP)).result.sections).toEqual([]);
     expect(callsOf(standIn.steps)).toEqual(['application', 'visibility']);
-    expect(Schema.is(ReadPermissionDenied)(yield* Effect.flip(read('akros-b2b')))).toBe(true);
+    expect(Schema.is(ReadPermissionDenied)(yield* Effect.flip(read('sroubshop-storefront')))).toBe(true);
   }),
 );
 
-it.effect('shows a signed-in retail customer the same cards without a price', () =>
-  Effect.gen(function* signedIn() {
-    const { result } = yield* show(storeOf([section(1, manual(1))], [variant(1)]), storefrontAnswers(), {
-      customer: { customerAccountId: 'buyer', kind: 'account' },
-    });
-    expect(shown(result)).toEqual([['v1']]);
-    expect(result.sections[0]?.cards[0]).not.toHaveProperty('price');
-  }),
+const priced = (index: number, grossMinor: number): HomepageVariant => ({
+  ...variant(index),
+  shopPrice: { currency: 'CZK', grossMinor, netMinor: grossMinor, unit: 'ks' },
+});
+
+it.effect(
+  'S07 answers a signed-in customer or company exactly as a guest, filtered and sorted by the public price',
+  () =>
+    Effect.gen(function* signedIn() {
+      const cheap: Settings['selection'] = {
+        automatic: {
+          filters: { priceRange: { currency: 'CZK', maximumGrossMinor: 1000 } },
+          sort: { by: 'price-asc' },
+        },
+        mode: 'automatic',
+      };
+      const store = storeOf([section(1, cheap)], [priced(1, 900), priced(2, 2000), priced(3, 300)]);
+      const signedInAnswer = yield* show(store, storefrontAnswers(), {
+        customer: { customerAccountId: 'buyer', kind: 'account' },
+      });
+      expect(shown(signedInAnswer.result)).toEqual([['v3', 'v1']]);
+      expect(signedInAnswer.result).toEqual((yield* show(store)).result);
+    }),
 );
 
 const previewAnswers = (stock: Stock = {}): ExecutionStandInAnswers<typeof homepageSectionsPreviewCalls> => ({
@@ -421,17 +438,14 @@ const previewAnswers = (stock: Stock = {}): ExecutionStandInAnswers<typeof homep
   },
   products,
 });
-const previewed = (
-  answers: ExecutionStandInAnswers<typeof homepageSectionsPreviewCalls>,
-  asked: Partial<typeof HomepageSectionsPreviewRequestSchema.Encoded> = {},
-) => {
+const previewed = (answers: ExecutionStandInAnswers<typeof homepageSectionsPreviewCalls>) => {
   const catalogue = [variant(1), variant(2), variant(3, 10), variant(4), variant(5)];
   const standIn = makeExecutionStandIn(homepageSectionsPreviewCalls, {
     answers,
     operationAt: DateTime.makeUnsafe(NOON),
     services: () => ({ open: () => Effect.succeed(storeOf([section(1, manual(1, 2, 3, 4, 5))], catalogue)) }),
   });
-  return Schema.decodeEffect(HomepageSectionsPreviewRequestSchema)({ channel: 'B2C', context: guest, ...asked }).pipe(
+  return Schema.decodeEffect(HomepageSectionsPreviewRequestSchema)({ context: guest }).pipe(
     Effect.flatMap((input) => runHomepageSectionsPreview(input, { ...standIn, scope: scope({}) })),
     Effect.map(({ result }) => {
       const [only] = result.sections;
@@ -449,14 +463,13 @@ it.effect('tells staff why each manual variant of a shop has no card, without a 
     });
     const unknown = Array.from({ length: 5 }, () => 'availability-unknown');
     const refused = ['availability-unknown', 'availability-unknown', 'availability-unknown', 'not-visible-on-domain'];
-    for (const [answers, asked, told] of [
-      [{ application: silent }, {}, unknown],
-      [{ disclosure: silent }, {}, unknown],
-      [{ offer: silent }, {}, [...refused, 'availability-unknown']],
-      [{ products: silent }, {}, [...refused, 'availability-unknown']],
-      [{}, { channel: 'B2B' }, unknown],
+    for (const [answers, told] of [
+      [{ application: silent }, unknown],
+      [{ disclosure: silent }, unknown],
+      [{ offer: silent }, [...refused, 'availability-unknown']],
+      [{ products: silent }, [...refused, 'availability-unknown']],
     ] as const) {
-      expect(yield* previewed({ ...previewAnswers(), ...answers }, asked)).toEqual({ cards: [], reasons: told });
+      expect(yield* previewed({ ...previewAnswers(), ...answers })).toEqual({ cards: [], reasons: told });
     }
   }),
 );

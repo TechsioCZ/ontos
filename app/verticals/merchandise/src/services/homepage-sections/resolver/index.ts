@@ -8,7 +8,6 @@ import { variantSalesRanking } from '../../variant-sales-ranking.ts';
 import type { MerchandiseDb, MerchandiseStoreFailure, StoreScope } from '../../merchandise-store.ts';
 import { loadHomepageSections } from '../store/index.ts';
 import { merchandiseCatalogue } from './merchandise-catalogue.ts';
-import { shopPrices } from './ports.ts';
 import type { HomepageSectionResolverPorts, HomepageSectionStore } from './ports.ts';
 
 export { resolveForPreview, resolveForStorefront } from './resolve.ts';
@@ -58,12 +57,11 @@ export const homepageSectionStore =
       })),
     );
 
-/** The resolver's ports of one read: its transaction, the shop's prices and the owners that read may ask. */
+/** The resolver's ports of one read: its transaction and the owners that read may ask. */
 export const homepageSectionPorts = (
   transaction: TransactionCapability<{ readonly open: OpenHomepageSectionStore }>,
   owners: Pick<HomepageSectionResolverPorts, 'access' | 'stock'>,
 ): HomepageSectionResolverPorts => ({
   ...owners,
   inStore: (context, read) => transaction(({ open }) => open(context).pipe(Effect.flatMap(read))),
-  prices: shopPrices,
 });

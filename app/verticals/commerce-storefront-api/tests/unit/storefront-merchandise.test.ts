@@ -296,7 +296,7 @@ it.live(
       const contexts = wire.calls.filter(({ pathname }) => pathname === CONTEXT_PATH).map(({ body }) => body);
       expect(contexts).toStrictEqual(Array.from({ length: 3 }, () => ({ channel: 'B2C', marketId })));
       // Neither the customer nor the domain is the caller's to name, and a refused session is no guest.
-      expect((yield* read(null, `?marketId=${marketId}&domain=akros-b2b`)).status).toBe(400);
+      expect((yield* read(null, `?marketId=${marketId}&domain=other-shop`)).status).toBe(400);
       expect((yield* read('not-a-portal-cookie=1')).status).toBe(401);
       expect(asked()).toHaveLength(3);
     }),

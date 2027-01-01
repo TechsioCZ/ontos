@@ -16,7 +16,6 @@ import { DateTime, Effect, Option, Predicate, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
 
-import { shopPrices } from '../../src/services/homepage-sections/resolver/ports.ts';
 import type {
   HomepageSectionResolverPorts,
   HomepageSectionStore,
@@ -29,11 +28,8 @@ const NOON = '2026-12-30T12:00:00.000Z';
 const MARKET = '6a000000-0000-4000-8000-0000000000a1';
 const contextOf = Schema.decodeUnknownSync(HomepageSectionContextSchema);
 const b2c = contextOf({ customer: { kind: 'guest' }, domain: 'akros-storefront', marketId: MARKET });
-const b2b = contextOf({
-  customer: { customerAccountId: 'buyer', kind: 'account' },
-  domain: 'akros-b2b',
-  marketId: MARKET,
-});
+const buyer = contextOf({ ...b2c, customer: { customerAccountId: 'buyer', kind: 'account' } });
+const otherShop = contextOf({ ...b2c, domain: 'sroubshop-storefront' });
 const refOf = (id: string) =>
   Schema.decodeUnknownSync(HomepageSectionVariantRefSchema)({ productId: 'sroub', variantId: id });
 
@@ -146,7 +142,6 @@ const portsOf = ({
       sales,
       sections,
     }),
-  prices: shopPrices,
   stock: {
     batchSize: 30,
     cover: (_context, questions) =>
@@ -459,22 +454,26 @@ it.effect('S08 an empty section disappears from the storefront and stays in the 
   }),
 );
 
-it.effect('S09 one shared section answers each domain and customer by what they may see', () =>
-  Effect.gen(function* s09() {
-    const world = {
-      catalogue: [A, B],
-      hidden: (context: HomepageSectionContext, id: string) => context.customer.kind === 'guest' && id === 'B',
-      sections: stored(section(1, manual('A', 'B'), { domains: ['akros-storefront', 'akros-b2b'] })),
-    };
-    expect(yield* preview(world)).toMatchObject([
-      { cards: ['A'], omitted: [[2, 'B', { reason: 'not-visible-on-domain' }]] },
-    ]);
-    expect(yield* preview(world, b2b)).toMatchObject([{ cards: ['A', 'B'], omitted: [] }]);
-    expect(yield* shown(world)).toEqual([['A']]);
-    expect(yield* shown(world, b2b)).toEqual([['A', 'B']]);
-    const elsewhere = contextOf({ customer: { kind: 'guest' }, domain: 'sroubshop-storefront', marketId: MARKET });
-    expect(yield* shown(world, elsewhere)).toEqual([]);
-  }),
+it.effect(
+  'S09 one shared section answers each domain by what it offers, the same to a guest and a company’s buyer',
+  () =>
+    Effect.gen(function* s09() {
+      const world = {
+        catalogue: [A, B],
+        hidden: (context: HomepageSectionContext, id: string) => context.domain === b2c.domain && id === 'B',
+        sections: stored(section(1, manual('A', 'B'), { domains: ['akros-storefront', 'sroubshop-storefront'] })),
+      };
+      for (const context of [b2c, buyer]) {
+        expect(yield* preview(world, context)).toMatchObject([
+          { cards: ['A'], omitted: [[2, 'B', { reason: 'not-visible-on-domain' }]] },
+        ]);
+        expect(yield* shown(world, context)).toEqual([['A']]);
+      }
+      expect(yield* preview(world, otherShop)).toMatchObject([{ cards: ['A', 'B'], omitted: [] }]);
+      expect(yield* shown(world, otherShop)).toEqual([['A', 'B']]);
+      const elsewhere = contextOf({ ...b2c, domain: 'unassigned-storefront' });
+      expect(yield* shown(world, elsewhere)).toEqual([]);
+    }),
 );
 
 it.effect('S11 a scheduled section shows only within its validity, and deactivation wins', () =>

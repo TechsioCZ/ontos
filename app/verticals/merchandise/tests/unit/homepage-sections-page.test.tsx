@@ -233,8 +233,7 @@ it.live('creates a section with the default bestseller rules and the limit of 8 
     yield* typeInto('homepage-section-name', 'Nejprodávanější');
     expect(text()).toContain('Vyberte alespoň jednu doménu');
     expect(buttons(labels.save)[0]?.disabled).toBe(true);
-    yield* tick('AKROS B2C');
-    yield* tick('AKROS B2B');
+    yield* tick('AKROS e-shop');
     yield* save;
     yield* waitUntil(() => server.reads === 2);
     expect(commands).toEqual([
@@ -242,7 +241,7 @@ it.live('creates a section with the default bestseller rules and the limit of 8 
         _tag: 'CreateHomepageSection',
         active: false,
         settings: {
-          domains: ['akros-storefront', 'akros-b2b'],
+          domains: ['akros-storefront'],
           maximumCards: 8,
           name: 'Nejprodávanější',
           selection: {
@@ -402,7 +401,6 @@ it.live('S06 and S12: the preview shows the cards in order and why each saved va
     yield* waitUntil(() => rows('homepage-preview-cards').length === 2);
     expect(previews).toMatchObject([
       {
-        channel: 'B2C',
         context: { customer: { kind: 'guest' }, domain: 'akros-storefront', marketId },
         sectionId: tips,
       },
@@ -416,7 +414,7 @@ it.live('S06 and S12: the preview shows the cards in order and why each saved va
     expect(hidden).toMatch(/KOD-F.*Na této doméně není/u);
     expect(over).toMatch(/KOD-G.*Nad limit/u);
 
-    yield* tick('Přihlášený zákazník');
+    yield* tick('Přihlášený zákazník nebo B2B firma');
     yield* typeInto('homepage-preview-account', 'account-7');
     yield* waitUntil(() => previews.length === 2);
     expect(previews[1]?.context.customer).toEqual({ customerAccountId: 'account-7', kind: 'account' });

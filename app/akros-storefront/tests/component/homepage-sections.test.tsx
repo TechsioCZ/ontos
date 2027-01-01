@@ -56,6 +56,7 @@ const variantRecords = ["m6x20", "m6x40"].map((id) => ({
   availability: "IN_STOCK",
   catalogVariantId: catalogVariantId(id),
   currency: "CZK",
+  discountsExcluded: false,
   grossPriceMinor: 1210,
   id,
   name: id,
@@ -77,6 +78,8 @@ let asked: OwnerCall["query"][];
 let sessionAdmitted: boolean;
 /** The customer's net price of every variant in Kč; null while Pricing is out. */
 let ownPrice: string | null;
+/** The dealer discount of the customer's company, in hundredths of a percent. */
+let dealerDiscountBps: number;
 
 beforeEach(async () => {
   clearSharedReads();
@@ -85,6 +88,7 @@ beforeEach(async () => {
   testOver = Promise.withResolvers();
   sessionAdmitted = true;
   ownPrice = null;
+  dealerDiscountBps = 0;
   browser = new Window();
   const owners = ownerDouble((owner) => {
     if (owner.owner === "commerce-market-catalog") {
@@ -120,6 +124,7 @@ beforeEach(async () => {
     return ownPrice === null
       ? Response.json({ code: "OUTAGE" }, { status: 503 })
       : Response.json({
+          ...(dealerDiscountBps > 0 && { dealerDiscountBps }),
           outcome: "PRICED",
           prices: variantRecords.map((variant) => ({
             currencyCode: "CZK",
@@ -221,6 +226,25 @@ it("resolves the sections for every request and customer anew", async () => {
   };
   const account = { ...guest, customer: { customerAccountId: "account-1", kind: "account" } };
   expect(asked).toEqual([guest, guest, account, guest]);
+});
+
+it("shows a company's buyer the same cards at the price class less the discount, and the next guest the public price", async () => {
+  ownPrice = "1.05";
+  dealerDiscountBps = 4500;
+  answer = () => resolved([section(1, "Nejprodávanější", [card(20), card(40)])]);
+  const names = (cards: ReturnType<typeof cardsOf>) =>
+    cards.map((shown) => shown.querySelector(".sf-product-card__name-link")?.textContent);
+  const company = cardsOf(await home(customer));
+  for (const shown of company) {
+    expect(shown.textContent).toMatch(/0,58\sKč/u);
+    expect(shown.textContent).not.toMatch(/12,10\sKč/u);
+  }
+  const guest = cardsOf(await home());
+  expect(names(guest)).toEqual(names(company));
+  for (const shown of guest) {
+    expect(shown.textContent).toMatch(/12,10\sKč/u);
+    expect(shown.textContent).not.toMatch(/0,58/u);
+  }
 });
 
 it("shows a customer no amount while their own price cannot be read", async () => {

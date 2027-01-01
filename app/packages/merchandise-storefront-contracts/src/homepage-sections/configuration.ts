@@ -25,7 +25,7 @@ export type HomepageSectionId = typeof HomepageSectionIdSchema.Type;
 
 export const HomepageSectionNameSchema = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(120));
 
-/** A domain is the registered storefront application its host serves, e.g. `akros-storefront` or `akros-b2b`. */
+/** A domain is the registered storefront application its host serves, e.g. `akros-storefront`. */
 export const HomepageSectionDomainSchema = StorefrontAppIdSchema;
 export type HomepageSectionDomain = typeof HomepageSectionDomainSchema.Type;
 

@@ -43,7 +43,6 @@ const CANDIDATE_PAGES = 3;
 /** Sections that ask the owners at the same time. */
 const SECTIONS_AT_ONCE = 4;
 
-type Prices = ReadonlyMap<VariantId, HomepageCardPrice>;
 type Judgement =
   | { readonly card: HomepageSectionCard; readonly eligible: true }
   | { readonly eligible: false; readonly omission: HomepageSectionOmission };
@@ -53,28 +52,22 @@ const unknownAvailability: HomepageSectionOmission = { reason: 'availability-unk
 const refused = (omission: HomepageSectionOmission): Judgement => ({ eligible: false, omission });
 const idOf = ({ variant }: HomepageVariant) => variant.variantId;
 
-const cardOf = (
-  variant: HomepageVariant,
-  productSlug: string,
-  price: HomepageCardPrice | undefined,
-): HomepageSectionCard => {
-  const card = {
-    ...Struct.pick(variant, [
-      'catalogVariantId',
-      'imageAlt',
-      'imageSrc',
-      'localizedProductName',
-      'localizedVariantName',
-      'parameters',
-      'productName',
-      'variant',
-      'variantCode',
-      'variantName',
-    ]),
-    detailPath: homepageSectionVariantPath(productSlug, variant.variant),
-  };
-  return price === undefined ? card : { ...card, price };
-};
+const cardOf = (variant: HomepageVariant, productSlug: string, price: HomepageCardPrice): HomepageSectionCard => ({
+  ...Struct.pick(variant, [
+    'catalogVariantId',
+    'imageAlt',
+    'imageSrc',
+    'localizedProductName',
+    'localizedVariantName',
+    'parameters',
+    'productName',
+    'variant',
+    'variantCode',
+    'variantName',
+  ]),
+  detailPath: homepageSectionVariantPath(productSlug, variant.variant),
+  price,
+});
 
 /** Every rule a card must pass, on the exact variants: visible and sellable here, priced, and wholly in stock. */
 const judge = Effect.fn('HomepageSections.judge')(function* judge(
@@ -87,13 +80,9 @@ const judge = Effect.fn('HomepageSections.judge')(function* judge(
   if (offered.length === 0) {
     return new Map<VariantId, Judgement>();
   }
-  const [access, shown] = yield* Effect.all(
-    [ports.access.decide(context, offered), ports.prices.read(context, offered)],
-    { concurrency: 1 },
-  );
+  const access = yield* ports.access.decide(context, offered);
   const sellable = offered.filter(
-    (variant) =>
-      access.get(idOf(variant)) === 'allowed' && (shown.status === 'not-shown' || shown.prices.has(idOf(variant))),
+    (variant) => access.get(idOf(variant)) === 'allowed' && variant.shopPrice !== undefined,
   );
   const requiredOf = (variant: HomepageVariant) => Math.max(variant.minimumOrderableQuantity, minimumStock);
   const coverage =
@@ -104,18 +93,17 @@ const judge = Effect.fn('HomepageSections.judge')(function* judge(
           sellable.map((variant) => ({ requiredQuantity: requiredOf(variant), variant })),
         );
   const judgementOf = (variant: HomepageVariant): Judgement => {
-    const { productSlug } = variant;
+    const { productSlug, shopPrice } = variant;
     const decision = access.get(idOf(variant)) ?? 'unverifiable';
     if (decision === 'unverifiable') {
       return refused(unknownAvailability);
     }
-    const price = shown.status === 'shown' ? shown.prices.get(idOf(variant)) : undefined;
-    if (productSlug === undefined || decision === 'refused' || (shown.status === 'shown' && price === undefined)) {
+    if (productSlug === undefined || decision === 'refused' || shopPrice === undefined) {
       return refused(notVisible);
     }
     return Match.value<HomepageStockCoverage>(coverage?.get(idOf(variant)) ?? 'unverifiable').pipe(
       Match.withReturnType<Judgement>(),
-      Match.when('covered', () => ({ card: cardOf(variant, productSlug, price), eligible: true })),
+      Match.when('covered', () => ({ card: cardOf(variant, productSlug, shopPrice), eligible: true })),
       Match.when('insufficient', () =>
         refused({ neededQuantity: requiredOf(variant), reason: 'insufficient-stock', unit: variant.unit }),
       ),
@@ -146,20 +134,19 @@ const matches = (
   filters: HomepageSectionFilters,
   range: Option.Option<HomepageSectionPriceRange>,
   variant: HomepageVariant,
-  price: HomepageCardPrice | undefined,
 ) =>
   (filters.brands === undefined || (variant.brand !== undefined && filters.brands.includes(variant.brand))) &&
   (filters.categoryIds === undefined || filters.categoryIds.some((id) => variant.categoryIds.includes(id))) &&
   (filters.flags === undefined || filters.flags.some((flag) => variant.flags.includes(flag))) &&
   (filters.parameters ?? []).every((parameter) => holdsParameter(variant, parameter)) &&
-  (filters.onSale === undefined || (price !== undefined && discountOf(price) > 0)) &&
+  (filters.onSale === undefined || (variant.shopPrice !== undefined && discountOf(variant.shopPrice) > 0)) &&
   (filters.priceRange === undefined ||
     Option.exists(
       range,
       ({ currency, maximumGrossMinor, minimumGrossMinor }) =>
-        price?.currency === currency &&
-        price.grossMinor >= (minimumGrossMinor ?? 0) &&
-        price.grossMinor <= (maximumGrossMinor ?? Number.POSITIVE_INFINITY),
+        variant.shopPrice?.currency === currency &&
+        variant.shopPrice.grossMinor >= (minimumGrossMinor ?? 0) &&
+        variant.shopPrice.grossMinor <= (maximumGrossMinor ?? Number.POSITIVE_INFINITY),
     ));
 
 const compareText = (left: string, right: string) => {
@@ -175,33 +162,27 @@ const byCodeThenId = (
 
 type DirectSort = Exclude<HomepageSectionAutomaticRules['sort']['by'], 'bestselling'>;
 
-interface PricedVariant {
-  readonly price: HomepageCardPrice | undefined;
-  readonly variant: HomepageVariant;
-}
-
 /** The lower rank comes first; a variant without a price has no place in an order by price. */
-const rankOf = (by: Exclude<DirectSort, 'random'>, { price, variant }: PricedVariant): number | undefined => {
+const rankOf = (by: Exclude<DirectSort, 'random'>, { createdAt, shopPrice }: HomepageVariant): number | undefined => {
   if (by === 'newest') {
-    return -DateTime.toEpochMillis(variant.createdAt);
+    return -DateTime.toEpochMillis(createdAt);
   }
-  if (price === undefined) {
+  if (shopPrice === undefined) {
     return undefined;
   }
   if (by === 'discount-desc') {
-    return -discountOf(price);
+    return -discountOf(shopPrice);
   }
-  return by === 'price-asc' ? price.grossMinor : -price.grossMinor;
+  return by === 'price-asc' ? shopPrice.grossMinor : -shopPrice.grossMinor;
 };
 
-const sorted = (by: DirectSort, candidates: readonly PricedVariant[]) =>
+const sorted = (by: DirectSort, candidates: readonly HomepageVariant[]) =>
   by === 'random'
-    ? Random.shuffle(candidates.map(({ variant }) => variant))
+    ? Random.shuffle(candidates)
     : Effect.succeed(
         candidates
-          .flatMap((candidate) => {
-            const rank = rankOf(by, candidate);
-            const { variant } = candidate;
+          .flatMap((variant) => {
+            const rank = rankOf(by, variant);
             return rank === undefined
               ? []
               : [{ rank, variant, variantCode: variant.variantCode, variantId: idOf(variant) }];
@@ -316,20 +297,13 @@ const readSections = (
   );
 
 /** The candidates that pass the filters, in order; the eligibility is not checked yet. */
-const candidatesOf = Effect.fn('HomepageSections.candidates')(function* candidatesOf(
-  ports: HomepageSectionResolverPorts,
-  context: HomepageSectionContext,
+const candidatesOf = (
   { filters, sort }: HomepageSectionAutomaticRules,
   { candidates, priceRange }: NonNullable<SectionRows['automatic']>,
-) {
-  const answer = yield* ports.prices.read(context, candidates);
-  const prices: Prices = answer.status === 'shown' ? answer.prices : new Map();
-  const matching = candidates.flatMap((variant) => {
-    const price = prices.get(idOf(variant));
-    return matches(filters, priceRange, variant, price) ? [{ price, variant }] : [];
-  });
-  return sort.by === 'bestselling' ? matching.map(({ variant }) => variant) : yield* sorted(sort.by, matching);
-});
+) => {
+  const matching = candidates.filter((variant) => matches(filters, priceRange, variant));
+  return sort.by === 'bestselling' ? Effect.succeed(matching) : sorted(sort.by, matching);
+};
 
 /**
  * The first `limit` eligible candidates outside `placed`; a refused candidate only makes room for the next one, for as
@@ -445,7 +419,7 @@ const contentOf = Effect.fn('HomepageSections.content')(function* contentOf(
       omittedItems.push(omittedItem(entry, entry.judgement.omission));
     }
   }
-  const candidates = rows === undefined ? [] : yield* candidatesOf(ports, context, selection.automatic, rows);
+  const candidates = rows === undefined ? [] : yield* candidatesOf(selection.automatic, rows);
   const automatic = (yield* automaticCards(
     ports,
     context,
@@ -495,7 +469,7 @@ const nextScheduleChange = (
     .toSorted((left, right) => DateTime.toEpochMillis(left) - DateTime.toEpochMillis(right))
     .at(0);
 
-/** The sections one domain shows one customer now: in their order, none without cards. */
+/** The sections one domain shows now: in their order, none without cards, and the same ones to every customer. */
 export const resolveForStorefront = Effect.fn('HomepageSections.resolveForStorefront')(function* resolveForStorefront(
   context: ResolvedHomepageSectionsRequest,
   ports: HomepageSectionResolverPorts,

@@ -27,7 +27,7 @@ import { Effect, Option, Schema } from 'effect';
 import { useMemo } from 'react';
 import { browserAtomRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { useDebounced } from '../../provoz/produkty/product-reads.ts';
-import { channelOf, domainChoices, useSectionText, variantDetail, variantTitle } from './section-text.ts';
+import { domainChoices, useSectionText, variantDetail, variantTitle } from './section-text.ts';
 import type { SectionText } from './section-text.ts';
 import { readMarkets, readPreview, useRead } from './sections-api.ts';
 
@@ -164,7 +164,7 @@ const requestOf = (
           ),
     domain: Schema.decodeOption(HomepageSectionDomainSchema)(domain),
     marketId: Schema.decodeOption(MarketIdSchema)(marketId),
-  }).pipe(Option.map((context) => ({ channel: channelOf(domain), context, sectionId })));
+  }).pipe(Option.map((context) => ({ context, sectionId })));
 
 const PreviewFields = ({
   initial,

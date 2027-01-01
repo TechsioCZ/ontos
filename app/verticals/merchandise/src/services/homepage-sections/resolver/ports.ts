@@ -16,8 +16,8 @@ import type {
   VariantSalesRankingRequest,
 } from '@app/merchandise-storefront-contracts/homepage-sections/variant-sales-ranking';
 import type { Product, VariantId } from '@app/merchandise-storefront-contracts/merchandise-model';
-import { Effect, Schema } from 'effect';
-import type { DateTime, Option } from 'effect';
+import { Schema } from 'effect';
+import type { DateTime, Effect, Option } from 'effect';
 import type { TransactionAborted } from '@app/core-runtime/sdk';
 
 import type { MerchandiseStoreFailure } from '../../merchandise-store.ts';
@@ -39,7 +39,10 @@ export interface HomepageVariant extends Omit<HomepageSectionCard, 'detailPath' 
   readonly minimumOrderableQuantity: number;
   /** Absent when the shop of this domain and market does not offer the variant. */
   readonly productSlug?: string;
-  /** What the shop asks a guest in this market. */
+  /**
+   * What the shop asks a guest in this market. Filters, orders and eligibility rest on it for every customer; the
+   * storefront shows a signed-in customer or company their own amount instead. A variant without it cannot be bought.
+   */
   readonly shopPrice?: HomepageCardPrice;
   readonly unit: string;
 }
@@ -111,20 +114,6 @@ export interface HomepageStockCoverageReader {
   ) => Effect.Effect<ReadonlyMap<VariantId, HomepageStockCoverage>>;
 }
 
-/**
- * The prices of this customer. Where prices are shown, a variant without one cannot be bought. `not-shown` leaves the
- * cards without a price, and then no rule about a price selects anything.
- */
-export type HomepageVariantPrices =
-  | { readonly prices: ReadonlyMap<VariantId, HomepageCardPrice>; readonly status: 'shown' }
-  | { readonly status: 'not-shown' };
-export interface HomepageVariantPricesReader {
-  readonly read: (
-    context: HomepageSectionContext,
-    variants: readonly HomepageVariant[],
-  ) => Effect.Effect<HomepageVariantPrices>;
-}
-
 /** Missing sales are an answer; only an unreadable database fails. */
 export interface StoredVariantSalesReader {
   readonly rank: (request: VariantSalesRankingRequest) => Effect.Effect<VariantSalesRanking, MerchandiseStoreFailure>;
@@ -144,24 +133,6 @@ export interface HomepageSectionResolverPorts {
     context: HomepageSectionContext,
     read: (store: HomepageSectionStore) => Effect.Effect<Answer, MerchandiseStoreFailure>,
   ) => Effect.Effect<Answer, HomepageSectionStoreError>;
-  readonly prices: HomepageVariantPricesReader;
   readonly stock: HomepageStockCoverageReader;
 }
 export type HomepageSectionStoreError = MerchandiseStoreFailure | TransactionAborted;
-
-/** A guest pays the shop's own market price. A customer's own price is Pricing's, so a customer is shown none. */
-export const shopPrices: HomepageVariantPricesReader = {
-  read: ({ customer }, variants) =>
-    Effect.succeed(
-      customer.kind === 'guest'
-        ? {
-            prices: new Map(
-              variants.flatMap(({ shopPrice, variant }) =>
-                shopPrice === undefined ? [] : [[variant.variantId, shopPrice] as const],
-              ),
-            ),
-            status: 'shown',
-          }
-        : { status: 'not-shown' },
-    ),
-};

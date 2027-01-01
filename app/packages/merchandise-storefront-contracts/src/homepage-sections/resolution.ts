@@ -1,8 +1,7 @@
 /**
- * Homepage product sections (#2466): the sections one domain shows one customer at one time. The storefront answer
- * holds only sections with cards; the staff preview also says why a section or a manual item is not shown.
+ * Homepage product sections (#2466): the sections one domain shows at one time. The cards and their order never
+ * depend on the customer. The storefront answer holds only sections with cards; the staff preview also says why a section or a manual item is not shown.
  */
-import { PricingChannelIdSchema } from '@app/pricing-contracts/domain/pricing-commercial-scope';
 import { Schema } from 'effect';
 
 import { LocalizedNamesSchema, LocalizedVariantNamesSchema } from '../domain/localized-names.ts';
@@ -39,7 +38,7 @@ export const HomepageSectionContextSchema = Schema.Struct({
 });
 export type HomepageSectionContext = typeof HomepageSectionContextSchema.Type;
 
-/** Prices of one sales unit in this context. */
+/** What the shop asks a guest for one sales unit. A signed-in customer's own price is read apart, never stated here. */
 export const HomepageSectionCardPriceSchema = Schema.Struct({
   currency: MarketCurrencySchema,
   grossMinor: MinorAmountSchema,
@@ -143,8 +142,6 @@ export type HomepageSectionOmittedItem = typeof HomepageSectionOmittedItemSchema
 export const HomepageSectionsPreviewRequestSchema = Schema.Struct({
   /** The previewed moment; absent means now. */
   at: Schema.optionalKey(Schema.DateTimeUtcFromString),
-  /** The previewed sales channel of the domain; the staff preview always states it. */
-  channel: Schema.optionalKey(PricingChannelIdSchema),
   context: HomepageSectionContextSchema,
   /** One section, also one not assigned to this domain; absent means every section of the domain. */
   sectionId: Schema.optionalKey(HomepageSectionIdSchema),

@@ -33,7 +33,7 @@ const C = refOf({ productId: 'p3', variantId: 'p3' });
 const bestselling = { filters: {}, sort: { by: 'bestselling', salesPeriod: { days: 30, kind: 'last-days' } } };
 type Settings = typeof HomepageSectionSettingsSchema.Encoded;
 const manual = (name: string, ...variants: readonly (typeof A)[]): Settings => ({
-  domains: ['akros-b2b', 'akros-storefront'],
+  domains: ['akros-storefront', 'sroubshop-storefront'],
   maximumCards: 8,
   name,
   selection: { items: variants.map((variant, index) => ({ position: index + 1, variant })), mode: 'manual' },
@@ -72,7 +72,7 @@ it.live('gives a company the default section once, inactive, and never again aft
         return;
       }
       expect(yield* encodeSettings(section.settings)).toStrictEqual({
-        domains: ['akros-b2b', 'akros-storefront'],
+        domains: ['akros-storefront'],
         maximumCards: 8,
         name: 'Nejprodávanější',
         selection: { automatic: bestselling, mode: 'automatic' },
@@ -90,7 +90,7 @@ it.live('creates a section last, keeps all its settings and refuses a variant ou
     Effect.gen(function* create() {
       const sections = sectionsOf(fixture);
       const settings: Settings = {
-        domains: ['akros-b2b'],
+        domains: ['sroubshop-storefront'],
         maximumCards: 3,
         minimumStock: 2.5,
         name: 'Výběr',

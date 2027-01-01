@@ -14,10 +14,7 @@ export const useSectionText = () => {
 export type SectionText = ReturnType<typeof useSectionText>;
 
 /** The storefront applications a section can be shown on. */
-const SECTION_DOMAINS = ['akros-storefront', 'akros-b2b'] as const;
-
-/** The sales channel a domain sells in; the preview of a section is asked for both. */
-export const channelOf = (domain: string): 'B2B' | 'B2C' => (domain === 'akros-b2b' ? 'B2B' : 'B2C');
+const SECTION_DOMAINS = ['akros-storefront'] as const;
 
 export const domainName = (k: SectionText, domain: string): string =>
   SECTION_DOMAINS.some((known) => known === domain) ? k(`domains.${domain}`) : domain;

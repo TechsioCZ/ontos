@@ -87,8 +87,8 @@ CREATE FUNCTION "demo_merchandise"."add_default_homepage_section"(p_tenant_id uu
     RETURNING "id"
   )
   INSERT INTO "demo_merchandise"."homepage_section_domains" ("tenant_id", "legal_entity_id", "section_id", "domain")
-  SELECT p_tenant_id, p_legal_entity_id, section."id", shop."domain"
-  FROM section, (VALUES ('akros-storefront'), ('akros-b2b')) AS shop("domain")
+  SELECT p_tenant_id, p_legal_entity_id, section."id", 'akros-storefront'
+  FROM section
 $$;--> statement-breakpoint
 REVOKE ALL ON FUNCTION "demo_merchandise"."add_default_homepage_section"(uuid, uuid) FROM PUBLIC;--> statement-breakpoint
 GRANT EXECUTE ON FUNCTION "demo_merchandise"."add_default_homepage_section"(uuid, uuid) TO ontos_runtime;--> statement-breakpoint

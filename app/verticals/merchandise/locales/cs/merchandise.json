@@ -47,8 +47,7 @@
         },
         "description": "Produktové sekce na hlavní stránce e-shopu. Jedna karta je jedna skladová varianta.",
         "domains": {
-          "akros-b2b": "AKROS B2B",
-          "akros-storefront": "AKROS B2C"
+          "akros-storefront": "AKROS e-shop"
         },
         "editor": {
           "active": "Aktivní – sekce se zobrazuje v době platnosti",
@@ -117,10 +116,10 @@
         },
         "preview": {
           "account": "ID zákaznického účtu",
-          "accountHint": "Náhled použije viditelnost a ceny tohoto účtu.",
+          "accountHint": "Zákazník i B2B firma vidí stejné karty ve stejném pořadí jako návštěvník. Náhled ukazuje základní ceny, vlastní cenu účtu dopočítá e-shop.",
           "customer": "Zákazník",
           "customers": {
-            "account": "Přihlášený zákazník",
+            "account": "Přihlášený zákazník nebo B2B firma",
             "guest": "Nepřihlášený návštěvník"
           },
           "domain": "Doména",
