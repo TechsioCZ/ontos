@@ -434,11 +434,22 @@ export type AvailabilityConsumerResponse = typeof AvailabilityConsumerResponseSc
  */
 export const CURRENT_AVAILABILITY_SET_MAXIMUM = CATALOG_SEARCH_PRICING_TARGET_LIMIT;
 
-const setQuestion = Schema.Struct({
+const setSubject = Schema.Struct({
   selection: CatalogSelectionWithQuantitySchema.fields.selection,
   unitRef: ProductUnitRefSchema,
 });
-const sameSetQuestion = Schema.toEquivalence(setQuestion);
+const setQuestion = Schema.Struct({
+  ...setSubject.fields,
+  /**
+   * The whole quantity, in `unitRef`, that confirmed current stock has to cover (#2466): the larger of the Variant's
+   * first orderable quantity and any minimum of the caller's own. Its answer states `coverage`. Without it an item asks
+   * about one unit.
+   */
+  requiredAmount: Schema.optionalKey(
+    Schema.String.check(Schema.isMaxLength(80), Schema.isPattern(/^(?:0(?=\.\d*[1-9])|[1-9]\d*)(?:\.\d+)?$/u)),
+  ),
+});
+const sameSetQuestion = Schema.toEquivalence(setSubject);
 const distinctSetQuestions = Schema.makeFilter(
   (items: readonly (typeof setQuestion.Type)[]) =>
     items.every((item, index) => items.findIndex((other) => sameSetQuestion(item, other)) === index) ||
@@ -460,9 +471,26 @@ const stockAmount = Schema.Struct({
   unitRef: ProductUnitRefSchema,
 });
 
+/**
+ * Whether confirmed current stock covers the whole `requiredAmount`. `INSUFFICIENT` has some stock, stated in `available`,
+ * but less than required; `SOLD_OUT` has none. Goods that can only be ordered from a supplier have no stock: no owner
+ * states a supplier promise, so they are never `COVERED` and are not told apart from `SOLD_OUT`.
+ */
+export const AvailabilityStockCoverageSchema = Schema.Literals(['COVERED', 'INSUFFICIENT', 'SOLD_OUT', 'UNVERIFIABLE']);
+export type AvailabilityStockCoverage = typeof AvailabilityStockCoverageSchema.Type;
+
+const coverageStates = {
+  COVERED: 'IN_STOCK',
+  INSUFFICIENT: 'IN_STOCK',
+  SOLD_OUT: 'OUT_OF_STOCK',
+  UNVERIFIABLE: 'UNKNOWN',
+} as const satisfies Record<AvailabilityStockCoverage, string>;
+
 export const AvailabilitySetItemSchema = Schema.Struct({
   ...setQuestion.fields,
   available: Schema.optionalKey(stockAmount),
+  /** Present exactly when the item named a `requiredAmount`. */
+  coverage: Schema.optionalKey(AvailabilityStockCoverageSchema),
   state: Schema.Literals(['IN_STOCK', 'OUT_OF_STOCK', 'UNKNOWN']),
 }).check(
   Schema.makeFilter(
@@ -470,6 +498,12 @@ export const AvailabilitySetItemSchema = Schema.Struct({
       ((state === 'UNKNOWN') === (available === undefined) &&
         (available === undefined || sameUnit(available.unitRef, unitRef))) ||
       'Unknown state carries no available amount, and a proven state carries it in the requested Unit',
+  ),
+  Schema.makeFilter(
+    ({ coverage, requiredAmount, state }) =>
+      ((coverage === undefined) === (requiredAmount === undefined) &&
+        (coverage === undefined || coverageStates[coverage] === state)) ||
+      'Coverage answers exactly a required amount and agrees with the stated stock',
   ),
 );
 export type AvailabilitySetItem = typeof AvailabilitySetItemSchema.Type;

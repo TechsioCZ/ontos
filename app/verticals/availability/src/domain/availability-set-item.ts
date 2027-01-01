@@ -1,6 +1,7 @@
 import type {
   AvailabilitySetItem,
   AvailabilitySetRequest,
+  AvailabilityStockCoverage,
 } from '@app/availability-contracts/current-availability-values';
 import { BigDecimal, Match, Option } from 'effect';
 
@@ -33,11 +34,25 @@ const availableAmount = (decision: AvailabilityCurrentDecision['decision']): str
   return canonicalAmount(BigDecimal.sumAll(amounts));
 };
 
-const unknownItem = (question: SetQuestion): AvailabilitySetItem => ({ ...question, state: 'UNKNOWN' });
+const unknownItem = (question: SetQuestion): AvailabilitySetItem =>
+  question.requiredAmount === undefined
+    ? { ...question, state: 'UNKNOWN' }
+    : { ...question, coverage: 'UNVERIFIABLE', state: 'UNKNOWN' };
+
+const coverageOf = (
+  outcome: Exclude<AvailabilityCurrentDecision['decision']['outcome'], 'INDETERMINATE'>,
+  available: string,
+): AvailabilityStockCoverage => {
+  if (outcome === 'AVAILABLE') {
+    return 'COVERED';
+  }
+  return available === '0' ? 'SOLD_OUT' : 'INSUFFICIENT';
+};
 
 /**
  * Maps one currentness pipeline answer to the public set answer for its Selection and Unit. Only an owner-verified
- * current, determinate decision states stock; uncertainty carries no count. UNKNOWN also carries no amount.
+ * current, determinate decision states stock; uncertainty carries no count. UNKNOWN also carries no amount. An item with
+ * a required amount was decided for that whole amount, so too little stock is still stock: IN_STOCK, but INSUFFICIENT.
  */
 export const availabilitySetItem = (
   question: SetQuestion,
@@ -49,10 +64,13 @@ export const availabilitySetItem = (
       if (value.currentness !== 'OWNER_VERIFIED_CURRENT' || value.decision.outcome === 'INDETERMINATE') {
         return unknownItem(question);
       }
-      return {
-        ...question,
-        available: { amount: availableAmount(value.decision), unitRef: question.unitRef },
-        state: value.decision.outcome === 'AVAILABLE' ? 'IN_STOCK' : 'OUT_OF_STOCK',
-      };
+      const { outcome } = value.decision;
+      const amount = availableAmount(value.decision);
+      const available = { amount, unitRef: question.unitRef };
+      if (question.requiredAmount === undefined) {
+        return { ...question, available, state: outcome === 'AVAILABLE' ? 'IN_STOCK' : 'OUT_OF_STOCK' };
+      }
+      const coverage = coverageOf(outcome, amount);
+      return { ...question, available, coverage, state: coverage === 'SOLD_OUT' ? 'OUT_OF_STOCK' : 'IN_STOCK' };
     },
   });

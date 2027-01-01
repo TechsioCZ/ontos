@@ -40,6 +40,8 @@ export interface VariantFacts {
   readonly onHand: string | undefined;
   /** What Assortment decides about the Variant; ELIGIBLE when left out. */
   readonly purchase?: StorefrontPurchaseEligibilityAnswer['outcome'];
+  /** Inventory knows the Stock Item and proves it holds no Position anywhere, as of goods only ordered on demand. */
+  readonly unstocked?: true;
 }
 
 export interface SetWorld {
@@ -48,6 +50,8 @@ export interface SetWorld {
   readonly factsOf: (variant: number) => VariantFacts;
   /** Replaces an owner's answer, for refusals and outages. */
   readonly refuse?: (asked: OwnerAsked) => Option.Option<CallOutcome<never>>;
+  /** The whole quantity each item asks stock to cover; one unit when left out. */
+  readonly requiredAmount?: string;
 }
 
 const seller = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -137,10 +141,13 @@ const evidenceOf = (variant: number, amount: string) => {
   });
 };
 
-export const setOf = (variants: readonly number[]) =>
+export const setOf = (variants: readonly number[], requiredAmount?: string) =>
   Schema.decodeUnknownSync(AvailabilitySetRequestSchema)({
     contextResolutionRef: contextVerification.request.purchasingContext.contextRef,
-    items: variants.map((variant) => ({ selection: selectionOf(variant), unitRef })),
+    items: variants.map((variant) => {
+      const item = { selection: selectionOf(variant), unitRef };
+      return requiredAmount === undefined ? item : { ...item, requiredAmount };
+    }),
   });
 
 const outcomeOf = <Input, Answer>(
@@ -153,7 +160,7 @@ const outcomeOf = <Input, Answer>(
 export const answerSet = Effect.fnUntraced(
   function* answerSet(
     variants: readonly number[],
-    { beforeAnswer = () => Effect.void, factsOf, refuse = () => Option.none() }: SetWorld,
+    { beforeAnswer = () => Effect.void, factsOf, refuse = () => Option.none(), requiredAmount }: SetWorld,
   ) {
     const counts = new Map<OwnerCall, number>();
     const answering =
@@ -224,7 +231,8 @@ export const answerSet = Effect.fnUntraced(
                   },
                 },
                 outcome: 'COMPLETE',
-                positionRefs: [positionRefOf(variantOf(stockItemRef))],
+                positionRefs:
+                  factsOf(variantOf(stockItemRef)).unstocked === true ? [] : [positionRefOf(variantOf(stockItemRef))],
                 previousProof: previousCompleteness === undefined ? 'NOT_REQUESTED' : 'CURRENT',
                 sharingEligibility: 'NOT_EVALUATED',
                 verificationRule: 'OWNER_REVALIDATION_REQUIRED_AT_EACH_USE',
@@ -282,9 +290,11 @@ export const answerSet = Effect.fnUntraced(
       services: () => ({}),
     });
     const { ports, purchasingContext, rounds } = yield* availabilityOwnerPorts({ call: standIn.call, scope });
-    const response = yield* availabilitySetService(setOf(variants), { purchasingContext, rounds }, scope).pipe(
-      Effect.provideContext(ports),
-    );
+    const response = yield* availabilitySetService(
+      setOf(variants, requiredAmount),
+      { purchasingContext, rounds },
+      scope,
+    ).pipe(Effect.provideContext(ports));
     return { calls: Object.fromEntries(counts), response };
   },
   Effect.provideService(
