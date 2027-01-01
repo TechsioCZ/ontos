@@ -65,8 +65,6 @@ const definitionRevisionId = '44444444-4444-4444-8444-444444444444';
 const invocationId = '55555555-5555-4555-8555-555555555555';
 const fingerprint = 'a'.repeat(64);
 
-const accessScopeId = '88888888-8888-4888-8888-888888888888';
-
 const legalPrincipal = Schema.decodeSync(TrustedPrincipalContextSchema)({
   authBindingId: '99999999-9999-4999-8999-999999999999',
   authContextRef: 'better-auth-session:price-group-runtime',
@@ -373,9 +371,6 @@ const makeHarness = Effect.fn(function* makeHarness(options: HarnessOptions = {}
       // The shared access fence every Action transaction pins its authority to: one resolved access
       // scope for this tenant/company, locked through the routine and reported Ready, as the production
       // dispatch reads them.
-      if (sql.includes('access_scopes')) {
-        return Effect.succeed([{ scope_id: accessScopeId }]);
-      }
       if (sql.includes('lock_access_scope_fence')) {
         return Effect.succeed([{ state: 'Ready' }]);
       }

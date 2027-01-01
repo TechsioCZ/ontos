@@ -15,15 +15,15 @@ const RowsSchema = Schema.Array(FenceRowSchema);
 const tenantCondition = '("core"."access_scopes"."tenant_id" = $1)';
 const tenantScope = '("core"."access_scopes"."legal_entity_id" is null)';
 const companyScope = '("core"."access_scopes"."legal_entity_id" = $2)';
-const scopeSelect = 'select "scope_id" from "core"."access_scopes" where ';
+const scopeSelect =
+  'select trust.lock_access_scope_fence("core"."access_scopes"."tenant_id", "core"."access_scopes"."scope_id") as state from "core"."access_scopes" where ';
 const revisionSelect =
   'select "core"."access_scope_fences"."revision", "core"."access_scopes"."scope_id", "core"."access_scope_fences"."state" from "core"."access_scopes" inner join "core"."access_scope_fences" on (("core"."access_scope_fences"."tenant_id" = "core"."access_scopes"."tenant_id") and ("core"."access_scope_fences"."scope_id" = "core"."access_scopes"."scope_id")) where ';
 const readScopeTenant = `${scopeSelect}(${tenantCondition} and (${tenantScope}))`;
 const readScopeCompany = `${scopeSelect}(${tenantCondition} and ${companyScope})`;
 const readRevisionTenant = `${revisionSelect}(${tenantCondition} and (${tenantScope}))`;
 const readRevisionCompany = `${revisionSelect}(${tenantCondition} and (((${tenantScope}) or ${companyScope})))`;
-const lockFence = 'select trust.lock_access_scope_fence($1::uuid, $2::uuid) as state';
-const supported = new Set([readScopeTenant, readScopeCompany, readRevisionTenant, readRevisionCompany, lockFence]);
+const supported = new Set([readScopeTenant, readScopeCompany, readRevisionTenant, readRevisionCompany]);
 const strings = Schema.Array(Schema.String);
 const unavailable = (cause: unknown) => new SqlError({ reason: new ConnectionError({ cause }) });
 
@@ -70,20 +70,12 @@ export class ActionTestAccessFences {
     const [tenantId, selected] = query.params;
     if (
       tenantId !== query.scope.tenantId ||
-      (query.params.length !== 1 && query.params.length !== 2) ||
-      (query.sql !== lockFence && selected !== undefined && selected !== query.scope.legalEntityId)
+      query.params.length !== (query.sql === readScopeCompany || query.sql === readRevisionCompany ? 2 : 1) ||
+      (selected !== undefined && selected !== query.scope.legalEntityId)
     ) {
       return Effect.fail(unavailable('The fixture fence query does not match the installed native scope'));
     }
     const rows = this.#rows.filter((row) => row.tenantId === tenantId);
-    if (query.sql === lockFence) {
-      const row = rows.find(
-        (candidate) =>
-          candidate.scopeId === selected &&
-          (candidate.legalEntityId === undefined || candidate.legalEntityId === query.scope.legalEntityId),
-      );
-      return Effect.succeed(row === undefined ? [] : [{ state: row.state }]);
-    }
     if (query.sql === readRevisionTenant || query.sql === readRevisionCompany) {
       return Effect.succeed(
         rows
@@ -91,9 +83,7 @@ export class ActionTestAccessFences {
           .map((row) => ({ revision: row.revision, scopeId: row.scopeId, state: row.state })),
       );
     }
-    return Effect.succeed(
-      rows.filter((row) => row.legalEntityId === selected).map((row) => ({ scopeId: row.scopeId })),
-    );
+    return Effect.succeed(rows.filter((row) => row.legalEntityId === selected).map((row) => ({ state: row.state })));
   }
 }
 
