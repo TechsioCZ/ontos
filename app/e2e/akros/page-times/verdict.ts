@@ -108,13 +108,13 @@ export function rowsOf(audience: Audience, samples: readonly Sample[]): Row[] {
 }
 
 /**
- * The visits that also time the document's own response: a signed-in customer's list on a repeat visit, and the home a
- * guest opens first.
+ * The visits that also time the document's own response: a signed-in customer's product and cart, their list on a repeat
+ * visit, and the home a guest opens first.
  */
 export const asksDocumentEnd = ({ audience, page, visit }: Pick<Sample, 'audience' | 'page' | 'visit'>): boolean =>
   audience === 'guest'
     ? page === 'home' && visit === 'first'
-    : visit === 'repeat' && (page === 'category' || page === 'search');
+    : page === 'product' || page === 'cart' || (visit === 'repeat' && (page === 'category' || page === 'search'));
 
 export const seconds = (ms: number | null) => (ms === null ? 'not shown' : `${(ms / 1000).toFixed(2)} s`);
 

@@ -75,7 +75,8 @@ const NOTE =
 const DOCUMENT_HEADER = ['Customer', 'Page', 'Layout', 'Visit', 'First byte', 'Document response end', 'First visible'];
 const DOCUMENT_NOTE =
   'Visits in the order they were made, each from the start of its own navigation. The three times stand on their ' +
-  'own: they do not say which answer brought the prices, nor what took the time.';
+  'own: they do not say which answer brought the prices, nor what took the time. Unfinished: the response was still ' +
+  'arriving when the visit was read.';
 const eachOf = (times: readonly (number | null)[], absent: string): string =>
   times.map((ms) => (ms === null ? absent : seconds(ms))).join(' / ');
 
@@ -94,10 +95,11 @@ const documentLines = (rows: readonly Row[]): string[] => {
       samples.map(({ firstByteMs }) => firstByteMs),
       'unknown',
     ),
-    eachOf(
-      samples.map(({ documentEndMs }) => documentEndMs ?? null),
-      'unknown',
-    ),
+    samples
+      .map(({ documentEndMs, documentUnfinished }) =>
+        documentUnfinished ? 'unfinished' : eachOf([documentEndMs ?? null], 'unknown'),
+      )
+      .join(' / '),
     eachOf(
       samples.map(({ shownMs }) => shownMs),
       'not shown',

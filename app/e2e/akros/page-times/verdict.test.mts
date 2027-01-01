@@ -119,8 +119,8 @@ test('settings are refused rather than guessed', () => {
 
 const ADDRESS = 'https://shop.test/cs/vyhledavani?q=tajne-slovo';
 interface FakePage {
-  /** Milliseconds after the navigation began; 0 is the browser's own word for not yet. */
-  end: number;
+  /** Milliseconds after the navigation began; 0 is the browser's own word for not yet, null a page without the entry. */
+  end: number | null;
   /** Where the page is by now, when it moved without a new document. */
   href?: string;
   requests?: readonly string[];
@@ -130,7 +130,7 @@ interface FakePage {
 /** The clock's own reading code on a made-up page: no browser, the browser's timing entries as they would be. */
 const readFake = async (page: FakePage, withDocumentEnd = true) => {
   const began = performance.now();
-  const navigation = { name: ADDRESS, responseEnd: page.end === 0 ? 0 : began + page.end, responseStart: began + 200 };
+  const navigation = { name: ADDRESS, responseEnd: page.end ? began + page.end : 0, responseStart: began + 200 };
   const resources = (page.requests ?? []).map((name) => ({ decodedBodySize: 10, name, transferSize: 10 }));
   const akrosPageClock = {
     settled: page.shown !== null,
@@ -145,7 +145,7 @@ const readFake = async (page: FakePage, withDocumentEnd = true) => {
     Object.defineProperty(globalThis, name, { configurable: true, value });
   }
   const read = mock.method(performance, 'getEntriesByType', (type: string) =>
-    type === 'navigation' ? [navigation] : resources,
+    type === 'navigation' ? (page.end === null ? [] : [navigation]) : resources,
   );
   const calls: string[] = [];
   try {
@@ -195,6 +195,25 @@ void test('the end of the document is unknown when it has none or the page moved
   const moved = await readFake({ end: 250, href: 'https://shop.test/cs/jinam', shown: 300 });
   assert.equal(moved.visited.documentEndMs, null);
   isNear(moved.visited.shownMs, 300);
+});
+
+void test('a response still arriving is told from one without a time, and an older one is never 0', async () => {
+  const unfinished = await readFake({ end: 0, shown: 300 });
+  assert.deepEqual([unfinished.visited.documentEndMs, unfinished.visited.documentUnfinished], [null, true]);
+  for (const page of [
+    { end: null, shown: 300 },
+    { end: -40, shown: 300 },
+    { end: 0, href: 'https://shop.test/cs/jinam', shown: 300 },
+  ]) {
+    const { visited } = await readFake(page);
+    assert.equal(visited.documentEndMs, null);
+    assert.ok(!('documentUnfinished' in visited));
+    isNear(visited.shownMs, 300);
+  }
+  // Ended only after the content was there: the plain time, not "unfinished".
+  const ended = await readFake({ end: 950, shown: 300 });
+  isNear(ended.visited.documentEndMs, 950);
+  assert.ok(!('documentUnfinished' in ended.visited));
 });
 
 /** The same page read without the new time and with it. */
@@ -261,7 +280,45 @@ void test('a list fetched again meanwhile changes no time, and the report draws 
   assert.deepEqual([tooSlow(rows), notShown(rows)], [tooSlow(bare), notShown(bare)]);
 });
 
-void test('only signed-in lists on a repeat visit and a guest’s first home have the plain times', () => {
+void test('a signed-in product and cart show the end of their document and keep every verdict', async () => {
+  const pages = [
+    { end: 1450, shown: 2770 },
+    { end: 0, shown: 900 },
+    { end: null, shown: 4680 },
+  ];
+  const rowsWith = async (withDocumentEnd: boolean) => {
+    const samples: Sample[] = [];
+    for (const page of ['product', 'cart'] as const)
+      for (const visit of ['first', 'repeat'] as const)
+        for (const [round, fake] of pages.entries()) {
+          const { visited } = await readFake(fake, withDocumentEnd);
+          // The two readings differ by the computer's own moments; the verdicts must not.
+          samples.push({ ...listVisit({ shownMs: fake.shown }, round), ...visited, page, shownMs: fake.shown, visit });
+        }
+    return rowsOf('customer', samples);
+  };
+  const before = await rowsWith(false);
+  const after = await rowsWith(true);
+  assert.deepEqual(judgedOf(after), judgedOf(before));
+  assert.equal(
+    htmlOf({ ...summary([1, 1, 1]), rows: after }).length,
+    htmlOf({ ...summary([1, 1, 1]), rows: before }).length,
+  );
+  const text = markdownOf({ ...summary([1, 1, 1]), rows: after });
+  const times = text.slice(text.indexOf('### Document times'));
+  for (const label of ['Product: price', 'Cart: confirmed total'])
+    for (const visit of ['first', 'repeat'])
+      assert.match(
+        times,
+        new RegExp(
+          `\\| ${label} \\| mobile \\| ${visit} \\| .* \\| 1\\.4\\d s / unfinished / unknown \\| 2\\.77 s / 0\\.90 s / 4\\.68 s \\|`,
+          'u',
+        ),
+      );
+  assert.doesNotMatch(times, /shop\.test|tajne|0\.00 s/u);
+});
+
+void test('only signed-in products, carts and repeated lists and a guest’s first home have the plain times', () => {
   const asked = (['guest', 'customer', 'company'] as const).flatMap((audience) =>
     AUDIENCES[audience].pages.flatMap((page) =>
       (['first', 'repeat'] as const)
@@ -272,9 +329,17 @@ void test('only signed-in lists on a repeat visit and a guest’s first home hav
   assert.deepEqual(asked, [
     'guest home first',
     'customer category repeat',
+    'customer product first',
+    'customer product repeat',
     'customer search repeat',
+    'customer cart first',
+    'customer cart repeat',
     'company category repeat',
+    'company product first',
+    'company product repeat',
     'company search repeat',
+    'company cart first',
+    'company cart repeat',
   ]);
   const otherPages = guest([1, 1, 1]).filter(({ page }) => page !== 'home');
   assert.doesNotMatch(markdownOf({ ...summary([1, 1, 1]), rows: rowsOf('guest', otherPages) }), /Document times/u);
@@ -317,7 +382,7 @@ void test('a guest’s first home gains the end of its document and nothing else
 
   const text = markdownOf({ ...summary([1, 1, 1]), rows: after.rows });
   const times = text.slice(text.indexOf('### Document times'));
-  assert.match(times, /\| desktop \| first \| .* \| 1\.4\d s \/ 2\.4\d s \/ unknown \| .* \/ not shown \|/u);
+  assert.match(times, /\| desktop \| first \| .* \| 1\.4\d s \/ 2\.4\d s \/ unfinished \| .* \/ not shown \|/u);
   assert.match(times, /\| mobile \| first \| .* \| unknown \/ 1\.4\d s \/ 2\.4\d s \|/u);
   assert.doesNotMatch(times, /shop\.test|tajne|jinam|browser|server|network|because/iu);
 });

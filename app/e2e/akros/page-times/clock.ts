@@ -34,6 +34,8 @@ export interface Visit {
    * when that is unknown. It does not say what the content came with: the page may fetch the same content again meanwhile.
    */
   documentEndMs?: number | null;
+  /** The document's own response had not ended when the visit was read, so its end is not merely unknown. */
+  documentUnfinished?: true;
   /** From the start of the navigation until the content was on screen for good; null when it never was. */
   shownMs: number | null;
   firstByteMs: number | null;
@@ -184,6 +186,7 @@ const readClock = async (timeoutMs: number) => {
   const isSameAddress = navigation !== undefined && navigation.name === location.href;
   return {
     documentEndAt: isSameAddress && navigation.responseEnd > 0 ? performance.timeOrigin + navigation.responseEnd : null,
+    documentUnfinished: isSameAddress && navigation.responseEnd === 0,
     shownAt: clock?.settled ? clock.shownAt : null,
     firstByteAt: navigation && navigation.responseStart > 0 ? performance.timeOrigin + navigation.responseStart : null,
     requests: 1 + resources.filter((entry) => entry.transferSize > 0 || entry.decodedBodySize === 0).length,
@@ -223,7 +226,12 @@ export async function visit(
         firstByteMs: since(read.firstByteAt),
         requests: read.requests,
         ...(read.miss && { miss: read.miss }),
-        ...(withDocumentEnd && { documentEndMs: since(read.documentEndAt) }),
+        ...(withDocumentEnd && {
+          // An end from before this navigation belongs to another one; it must not read as 0 ms.
+          documentEndMs:
+            read.documentEndAt !== null && read.documentEndAt < startedAt ? null : since(read.documentEndAt),
+          ...(read.documentUnfinished && { documentUnfinished: true as const }),
+        }),
       };
     }
     await new Promise((resolve) => setTimeout(resolve, 50));
