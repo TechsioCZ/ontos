@@ -127,6 +127,8 @@ describe("market routing proxy", () => {
       ["/material-1.4404", "/cs/kategorie/armatury-1"],
       ["/nerezove-srouby", "/cs/blog/nerezove-srouby"],
       ["/zasady-ochrany-osobnich-udaju", "/cs/gdpr"],
+      // Kept its name.
+      ["/kontakty?a=1", "/cs/kontakty?a=1"],
     ])("moves the old shop's address %s in one 301", async (path, target) => {
       const response = await run(path);
       expect(response.status).toBe(301);

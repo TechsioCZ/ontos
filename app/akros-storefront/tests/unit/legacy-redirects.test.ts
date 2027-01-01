@@ -64,36 +64,25 @@ describe("legacy redirects", () => {
 
   it("falls back to the nearest open category, then to gone", () => {
     const { redirects } = build(
-      ["/kategorie/srouby"],
+      ["/kategorie/srouby", "/kontakty"],
       ["srouby-din-914", "sroub-m-6-x-10-imbus-din-914-a2", "drzak"],
-      ["srouby", "din-914", "drzaky", "prime-kontakty", "zrusena"],
+      ["srouby", "din-914", "drzaky", "prime-kontakty", "kontakty", "zrusena"],
     );
     expect(redirects).toEqual({
       categories: ["srouby srouby-din-914 sroub-m-6-x-10-imbus-din-914-a2 srouby din-914"],
       gone: ["drzak", "drzaky", "zrusena"],
-      pages: ["/kontakty prime-kontakty"],
+      pages: ["/kontakty prime-kontakty kontakty"],
       products: [],
     });
   });
 
-  it("knows every address of the old sitemap, except pages that kept their name", () => {
+  it("knows every address of the old sitemap", () => {
     rstest.stubEnv("STOREFRONT_BRAND", "akros");
     try {
       const unknown = [...sitemap.products, ...sitemap.texts].filter(
         (slug) => legacyAddress(`/${slug}`, "") === undefined,
       );
-      expect(unknown.toSorted()).toEqual([
-        "doprava-a-platba",
-        "formular-pro-odstoupeni",
-        "gdpr",
-        "kontakty",
-        "moznosti-vyroby",
-        "o-nas",
-        "obchodni-podminky",
-        "obchodni-podminky-rozcestnik",
-        "partnersky-program",
-        "reklamace",
-      ]);
+      expect(unknown).toEqual([]);
       expect(legacyAddress("/kosik", "")).toBeUndefined();
     } finally {
       rstest.unstubAllEnvs();

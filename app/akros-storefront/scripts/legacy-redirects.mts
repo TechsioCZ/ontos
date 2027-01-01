@@ -251,7 +251,10 @@ export const buildLegacyRedirects = (source: LegacySource) => {
     } else if (isLive(`/blog/${slug}`)) {
       count.pages += 1;
       add(pages, `/blog/${slug}`, slug);
-    } else if (!isLive(`/${slug}`)) {
+    } else if (isLive(`/${slug}`)) {
+      count.pages += 1;
+      add(pages, `/${slug}`, slug);
+    } else {
       gone.push(slug);
     }
   }
