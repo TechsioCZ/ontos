@@ -22,7 +22,7 @@ export const zboziItem = (item: FeedItem, context: FeedContext): string =>
     element("IMGURL", imageUrl(item, context)),
     element("PRICE_VAT", amount(item)),
     element("MANUFACTURER", item.brand),
-    element("CATEGORYTEXT", item.categoryTrail.join(" | ")),
+    element("CATEGORYTEXT", item.channelCategory ?? item.categoryTrail.join(" | ")),
     element("DELIVERY_DATE", item.inStock ? "0" : "-1"),
     item.groupId === undefined ? "" : element("ITEMGROUP_ID", feedId(item.groupId, ZBOZI_ID)),
     "</SHOPITEM>\n",

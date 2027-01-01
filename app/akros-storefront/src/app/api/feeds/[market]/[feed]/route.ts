@@ -3,13 +3,13 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { Schema } from "effect";
 import { FeedAccessSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
 import { inChannel } from "@/ontos/channel";
-import { getBrandId } from "@/brand/market-policy";
 import { getConfig } from "@/ontos/config";
 import { storefrontRead } from "@/ontos/gateway";
-import type { FeedName, FeedBody } from "@/feeds/feed-cache";
+import type { FeedName } from "@app/merchandise-storefront-contracts/feed-settings";
+import type { FeedBody } from "@/feeds/feed-cache";
 import { isFeedName } from "@/feeds/feed-cache";
 import { feedMarketOf } from "@/feeds/market-pages";
-import { AKROS_ORIGIN, publicFeeds } from "@/feeds/public-feeds";
+import { publicFeed } from "@/feeds/public-feeds";
 import { localeDictionary, problem, requestOrigin, RequestError } from "@/ontos/http";
 import { isLocaleSegment } from "@/ontos/market-locale";
 import { resolveActiveStorefrontMarket } from "@/ontos/market";
@@ -74,7 +74,7 @@ const respond = (request: Request, body: FeedBody): Response => {
 
 /**
  * Product feeds of the market (`/api/feeds/cs/heureka.xml`, `…/google.xml`, `…/zbozi.xml`): every published offer with a
- * known price and stock. Another locale names a market only in ŠroubShop.
+ * known price and stock, by the feed's own settings. A switched-off feed does not exist. Another locale names a market only in ŠroubShop.
  */
 export const GET = async (
   request: Request,
@@ -98,9 +98,11 @@ export const GET = async (
       if (!(await allowed(request, feed, market.marketId))) {
         throw new RequestError(404, t.server.market.unknown);
       }
-      const origin = getBrandId() === "akros" ? AKROS_ORIGIN : requestOrigin(request);
-      const feeds = publicFeeds(market, origin);
-      return respond(request, feeds.bodies[feed]);
+      const body = await publicFeed(market, feed, requestOrigin(request));
+      if (body === undefined) {
+        throw new RequestError(404, t.server.market.unknown);
+      }
+      return respond(request, body);
     } catch (error) {
       return problem(error, t.server.outage.catalog);
     }

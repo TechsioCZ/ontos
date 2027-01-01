@@ -246,7 +246,9 @@ setting before serving even a conditional request. `<locale>` is `cs` (ŠroubSho
 
 - One item per sellable variant (a product without variants is its own item), grouped by the product id. An offer
   whose price is unavailable or whose availability is unknown stays out; unpublished products are never read.
-  There is no per-product feed opt-out yet: publishing is the switch.
+- Each feed has its own settings in OntOS (`storefrontFeeds`, read on every request): switched off it answers 404 and is
+  not built; its refresh interval, source domain, excluded items and category mapping change that feed alone. After
+  every build the storefront reports the run with its counts and up to 100 problem items (`/merchandise/feed-runs`).
 - Prices are the public gross prices of the market in its currency (no customer group prices). A
   variant links to `/produkt/<slug>?variantDetail=<id>`.
 - An ID outside an engine's allowed length or alphabet (e.g. a 42-character Symmy ID on Heureka) is represented
@@ -256,15 +258,17 @@ setting before serving even a conditional request. `<locale>` is `cs` (ŠroubSho
 - Both [Heureka](https://sluzby.heureka.cz/napoveda/xml-feed/) and [Zboží](https://napoveda.zbozi.cz/xml-feed/specifikace/)
   use 0 for in stock. The catalog has no restock lead time: unknown delivery is empty for Heureka, -1 for Zboží.
 - OntOS holds no EAN/GTIN, so Google items say `identifier_exists` no. Categories are the shop's own path
-  (Heureka/Zboží `A | B`, Google `product_type` `A > B`); there is no mapping to the engines' taxonomies.
-- Performance (`src/feeds/`): one catalogue walk per market writes all three feeds gzip-compressed into memory
+  (Heureka/Zboží `A | B`, Google `product_type` `A > B`). A mapped category replaces it in `CATEGORYTEXT`; on Google it is
+  added as `google_product_category`.
+- Performance (`src/feeds/`): one catalogue walk writes every feed of the market that is due gzip-compressed into memory
   (about 0.7 MB each). A walk is about ten owner reads for 19,000 offers, one after another: an owner read from an
   `offset` holds up to 2,000 variants, 250 products and 3 MiB. Each page starts at the last product of the one before; when
   that is another product, the catalogue moved and the walk starts again, so no offer is skipped.
 - After a start the first build waits until the search memory is filled, at most until the process is four minutes old;
-  requests meanwhile join that build. The warm-up builds the Czech AKROS feeds after a start and again every four minutes, so prices and stock are usually
-  under five minutes old. A copy is never served ten minutes after its prices were read. Only a request without a
-  usable copy streams the build as it goes (`cache-control: no-store`, no `etag`); a build that fails breaks that
+  requests meanwhile join that build. The warm-up looks every four minutes which Czech AKROS feeds are due: older than
+  their interval (15 minutes to 24 hours), changed in their settings or requested by staff. A copy is served until it is
+  two intervals old, so a failed build leaves the last good one in place. Only a request without a usable copy streams
+  the build as it goes (`cache-control: no-store`, no `etag`); a build that fails breaks that
   answer off. The sitemap reads only the tree and listing cards, shared for an hour.
 - The copy lives only in process memory, per container. Show items with
   `curl -s --compressed <url> | head -c 4000`; a browser's XML viewer stalls on a feed of about 20 000 items.

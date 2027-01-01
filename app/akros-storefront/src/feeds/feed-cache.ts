@@ -1,13 +1,17 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import { createGzip } from "node:zlib";
-import type { Gzip } from "node:zlib";
-import { Console, Schema } from "effect";
+import type {
+  EffectiveFeedSettings,
+  FeedName,
+} from "@app/merchandise-storefront-contracts/feed-settings";
+import { Console, DateTime, Schema } from "effect";
 import { storefrontRuntime } from "@/ontos/runtime";
-import { MAX_STALE_MS } from "@/ontos/shared-read";
 import { walkCatalog } from "./catalog-walk";
-import type { FeedItem, FeedMarket } from "./catalog-walk";
+import type { FeedMarket, FeedOffer, WalkTotals } from "./catalog-walk";
 import type { FeedContext, FeedFormat } from "./feed-format";
+import { feedSelection } from "./feed-selection";
+import type { FeedRunReport } from "./feed-selection";
 import { google } from "./google";
 import { heureka } from "./heureka";
 import { zbozi } from "./zbozi";
@@ -17,27 +21,20 @@ export const FEEDS = {
   "google.xml": google,
   "heureka.xml": heureka,
   "zbozi.xml": zbozi,
-} as const satisfies Readonly<Record<string, FeedFormat>>;
-export type FeedName = keyof typeof FEEDS;
-const FEED_NAMES = Object.keys(FEEDS).filter((name): name is FeedName => name in FEEDS);
+} as const satisfies Readonly<Record<FeedName, FeedFormat>>;
 export const isFeedName = (name: string): name is FeedName => name in FEEDS;
 
 const isError = Schema.is(Schema.instanceOf(Error));
+const messageOf = (cause: unknown) => (isError(cause) ? cause.message : "unknown failure");
 
 /**
- * From this age a built feed is read again in the background, by the warm-up every four minutes (instrumentation.ts) or
- * by a request; meanwhile it is served up to MAX_STALE_MS, as every public catalogue answer. Not by the catalogue's
- * revision: market offers and VAT rates change prices without moving it, and an import moves it every second.
- */
-export const FEED_TTL_MS = 3 * 60_000;
-/**
  * After a failed build the next one starts no sooner than this, twice as long after each further failure (the last good
- * feed is served meanwhile).
+ * feed is served meanwhile). Only a run staff asked for since starts at once.
  */
 const RETRY_AFTER_FAILURE_MS = 60_000;
 const RETRY_LIMIT_MS = 15 * 60_000;
-/** Markets × origins kept: each holds every feed gzip-compressed (about 0.7 MB per feed of 19,000 offers). */
-const MAX_MARKETS = 6;
+/** Six markets × origins of three feeds are kept, each gzip-compressed (about 0.7 MB per feed of 19,000 offers). */
+const MAX_FEEDS = 18;
 /** A feed being built flushes what it has at most this often, so a client streaming it never waits idle long. */
 const FLUSH_EVERY_MS = 2000;
 
@@ -135,123 +132,190 @@ export class FeedBody {
   }
 }
 
-/** Every feed of one market and origin, built from one catalogue walk. */
-export interface MarketFeeds {
-  bodies: Readonly<Record<FeedName, FeedBody>>;
-  /** When the walk started: no price or stock in the feeds is older. */
-  readonly readAt: number;
-  /** Settles when the walk ended (never rejects). */
-  settled: Promise<void>;
+/** One feed of a market and what it is built with now. */
+export interface FeedPlan {
+  context: FeedContext;
+  feed: FeedName;
+  settings: EffectiveFeedSettings;
 }
 
-const writeAll = (
-  gzips: readonly (readonly [FeedName, Gzip])[],
-  text: (name: FeedName) => string,
-) => {
-  for (const [name, gzip] of gzips) {
-    const chunk = text(name);
-    if (chunk !== "") {
-      gzip.write(chunk);
-    }
-  }
-};
-
-const ended = async (gzip: Gzip) => {
-  const end: PromiseWithResolvers<void> = Promise.withResolvers();
-  gzip.once("end", end.resolve);
-  gzip.once("error", end.reject);
-  gzip.end();
-  await end.promise;
-};
+/** One build of one feed. */
+export interface FeedBuild {
+  body: FeedBody;
+  plan: FeedPlan;
+  /** Settles when the build ended (never rejects). */
+  settled: Promise<void>;
+  /** No price or stock in the feed is older, and no settings are. */
+  startedAt: number;
+}
 
 type Walk = typeof walkCatalog;
 /** Starts a walk when the owner may be loaded with it. */
 type Turn = <A>(walk: () => Promise<A>) => Promise<A>;
 const atOnce: Turn = async (walk) => await walk();
+type RecordRun = (feed: FeedName, run: FeedRunReport) => Promise<void>;
 
-/** Walk the market once and write every feed of it at the same time. */
-export const buildMarketFeeds = (
-  market: FeedMarket,
-  context: FeedContext,
-  walk: Walk = walkCatalog,
-  now: () => number = Date.now,
-  turn: Turn = atOnce,
-): MarketFeeds => {
-  const bodies = {
-    "google.xml": new FeedBody(),
-    "heureka.xml": new FeedBody(),
-    "zbozi.xml": new FeedBody(),
-  } satisfies Record<FeedName, FeedBody>;
-  const gzips = FEED_NAMES.map((name) => {
-    const gzip = createGzip();
-    gzip.on("data", (chunk: Buffer<ArrayBuffer>) => {
-      bodies[name].push(chunk);
-    });
-    return [name, gzip] as const;
+/** Writes one feed. What goes wrong here fails this feed alone. */
+const feedWriter = ({ context, feed, settings }: FeedPlan, now: () => number) => {
+  const startedAt = now();
+  const format = FEEDS[feed];
+  const body = new FeedBody();
+  const selection = feedSelection(settings);
+  const gzip = createGzip();
+  gzip.on("data", (chunk: Buffer<ArrayBuffer>) => {
+    body.push(chunk);
   });
-  let readAt = now();
-  let flushedAt = readAt;
-  const emit = (items: FeedItem[]) => {
-    writeAll(gzips, (name) => items.map((item) => FEEDS[name].item(item, context)).join(""));
-    if (now() - flushedAt >= FLUSH_EVERY_MS) {
-      flushedAt = now();
-      for (const [, gzip] of gzips) {
-        gzip.flush();
-      }
+  let flushedAt = startedAt;
+  const fail = (cause: unknown) => {
+    if (!body.done) {
+      gzip.destroy();
+      body.fail(cause, now());
     }
   };
-  const settled = (async () => {
-    try {
-      writeAll(gzips, (name) => FEEDS[name].head(context));
-      const totals = await turn(async () => {
-        readAt = now();
-        return await walk(market, emit);
-      });
-      writeAll(gzips, (name) => FEEDS[name].tail(context));
-      await Promise.all(gzips.map(async ([, gzip]) => await ended(gzip)));
-      for (const name of FEED_NAMES) {
-        bodies[name].finish(now());
-      }
-      storefrontRuntime.runSync(
-        Console.log(
-          "[AKROS] feed built",
-          `market=${market.marketId ?? "none"}`,
-          `locale=${context.locale}`,
-          `products=${totals.products}`,
-          `variants=${totals.variants}`,
-          `items=${totals.items}`,
-          `seconds=${((now() - readAt) / 1000).toFixed(1)}`,
-        ),
-      );
-    } catch (error) {
-      for (const [name, gzip] of gzips) {
-        gzip.destroy();
-        bodies[name].fail(error, now());
-      }
-      storefrontRuntime.runSync(
-        Console.error(
-          "[AKROS] feed build failed",
-          context.locale,
-          isError(error) ? error.message : "unknown failure",
-        ),
-      );
+  const write = (text: () => string) => {
+    if (body.done) {
+      return;
     }
-  })();
+    try {
+      const chunk = text();
+      if (chunk !== "") {
+        gzip.write(chunk);
+      }
+    } catch (error) {
+      fail(error);
+    }
+  };
+  write(() => format.head(context));
+  const end = async () => {
+    write(() => format.tail(context));
+    if (body.done) {
+      return;
+    }
+    const ended: PromiseWithResolvers<void> = Promise.withResolvers();
+    gzip.once("end", ended.resolve);
+    gzip.once("error", ended.reject);
+    gzip.end();
+    try {
+      await ended.promise;
+      body.finish(now());
+    } catch (error) {
+      fail(error);
+    }
+  };
   return {
-    bodies,
-    get readAt() {
-      return readAt;
+    add: (offers: readonly FeedOffer[]) => {
+      write(() =>
+        offers
+          .map((offer) => {
+            const item = selection.select(offer);
+            return item === undefined ? "" : format.item(item, context);
+          })
+          .join(""),
+      );
+      if (!body.done && now() - flushedAt >= FLUSH_EVERY_MS) {
+        flushedAt = now();
+        gzip.flush();
+      }
     },
-    settled,
+    body,
+    end,
+    fail,
+    /** The run for staff. A failed one published nothing, so it counts nothing. */
+    report: (totals: WalkTotals | undefined): FeedRunReport => {
+      const run = {
+        finishedAt: new Date(Math.max(startedAt, now())).toISOString(),
+        startedAt: new Date(startedAt).toISOString(),
+      };
+      return totals === undefined || body.failure !== undefined
+        ? {
+            ...run,
+            counts: { excluded: 0, offers: 0, problems: 0, products: 0 },
+            failure: messageOf(body.failure).slice(0, 500).toWellFormed(),
+            problems: [],
+            result: "FAILED",
+          }
+        : {
+            ...run,
+            counts: { ...selection.counts, products: totals.products },
+            problems: selection.problems(),
+            result: "SUCCEEDED",
+          };
+    },
+    startedAt,
   };
 };
 
+const recorded = async (feed: FeedName, run: FeedRunReport, record: RecordRun) => {
+  try {
+    await record(feed, run);
+  } catch (error) {
+    storefrontRuntime.runSync(
+      Console.error("[AKROS] feed run not recorded", feed, messageOf(error)),
+    );
+  }
+};
+
+/** Walk the market once and write every planned feed of it at the same time, each by its own settings. */
+export const buildFeeds = (
+  market: FeedMarket,
+  plans: readonly FeedPlan[],
+  {
+    now = Date.now,
+    record,
+    turn = atOnce,
+    walk = walkCatalog,
+  }: { now?: () => number; record: RecordRun; turn?: Turn; walk?: Walk },
+): FeedBuild[] => {
+  const writers = plans.map((plan) => ({ plan, writer: feedWriter(plan, now) }));
+  const walked = (async (): Promise<WalkTotals | undefined> => {
+    try {
+      return await turn(
+        async () =>
+          await walk(market, (offers) => {
+            for (const { writer } of writers) {
+              writer.add(offers);
+            }
+          }),
+      );
+    } catch (error) {
+      for (const { writer } of writers) {
+        writer.fail(error);
+      }
+      return undefined;
+    }
+  })();
+  return writers.map(({ plan, writer }) => {
+    const settled = (async () => {
+      const totals = await walked;
+      await writer.end();
+      const run = writer.report(totals);
+      const log = run.result === "FAILED" ? Console.error : Console.log;
+      storefrontRuntime.runSync(
+        log(
+          run.result === "FAILED" ? "[AKROS] feed build failed" : "[AKROS] feed built",
+          plan.feed,
+          `market=${market.marketId ?? "none"}`,
+          `locale=${market.locale}`,
+          `products=${run.counts.products}`,
+          `items=${run.counts.offers}`,
+          `problems=${run.counts.problems}`,
+          `seconds=${((now() - writer.startedAt) / 1000).toFixed(1)}`,
+          run.failure ?? "",
+        ),
+      );
+      void recorded(plan.feed, run, record);
+    })();
+    return { body: writer.body, plan, settled, startedAt: writer.startedAt };
+  });
+};
+
 interface Slot {
-  building: MarketFeeds | null;
-  current: MarketFeeds | null;
-  failedAt: number | null;
+  building: FeedBuild | null;
+  current: FeedBuild | null;
   /** Failed builds since the last good one. */
   failures: number;
+  /** The last build that ended, good or failed. */
+  last: FeedBuild | null;
 }
 // The feed route and the instrumentation hook are separate bundles of one process.
 const FEEDS_KEPT = Symbol.for("ontos.akros-storefront.market-feeds");
@@ -260,58 +324,101 @@ const store = globalThis as typeof globalThis & { [FEEDS_KEPT]?: Map<string, Slo
 store[FEEDS_KEPT] ??= new Map();
 const slots = store[FEEDS_KEPT];
 
-/** Every feed of a market is built and fails together: one body speaks for all. */
-const failed = (feeds: MarketFeeds) => feeds.bodies["heureka.xml"].failure !== undefined;
+/** One feed of one market with links to one origin. */
+const keyOf = (market: FeedMarket, { context, feed }: FeedPlan) =>
+  `${context.origin} ${market.locale} ${market.marketId ?? ""} ${market.currency} ${feed}`;
+
+const slotOf = (key: string): Slot => {
+  const slot = slots.get(key) ?? { building: null, current: null, failures: 0, last: null };
+  slots.delete(key);
+  slots.set(key, slot);
+  for (const old of slots.keys()) {
+    if (slots.size <= MAX_FEEDS) {
+      break;
+    }
+    slots.delete(old);
+  }
+  return slot;
+};
 
 const restMs = (failures: number) =>
   Math.min(RETRY_LIMIT_MS, RETRY_AFTER_FAILURE_MS * 2 ** (failures - 1));
 
-const settle = async (slot: Slot, started: MarketFeeds) => {
+const intervalMs = ({ settings }: FeedPlan) => settings.refreshMinutes * 60_000;
+
+/** The settings that change what is written, beside the origin. */
+const contentOf = ({ settings: { categoryMapping, excludedItems } }: FeedPlan) =>
+  JSON.stringify([categoryMapping, excludedItems]);
+
+const isDue = ({ building, current, failures, last }: Slot, plan: FeedPlan, now: number) => {
+  if (building !== null) {
+    return false;
+  }
+  const { runRequestedAt } = plan.settings;
+  if (
+    last !== null &&
+    runRequestedAt !== undefined &&
+    DateTime.toEpochMillis(runRequestedAt) > last.startedAt
+  ) {
+    return true;
+  }
+  if (last !== null && failures > 0) {
+    return now - last.body.failedAt >= restMs(failures);
+  }
+  return (
+    current === null ||
+    now - current.startedAt >= intervalMs(plan) ||
+    contentOf(current.plan) !== contentOf(plan)
+  );
+};
+
+const settle = async (slot: Slot, started: FeedBuild) => {
   await started.settled;
-  if (slot.building !== started) {
+  slot.building = null;
+  slot.last = started;
+  if (started.body.failure === undefined) {
+    slot.current = started;
+    slot.failures = 0;
+  } else {
+    slot.failures += 1;
+  }
+};
+
+/**
+ * Starts one build for the feeds that are due: never built, older than their own interval, changed in their settings or
+ * asked for by staff since their last run. The others stay as they are.
+ */
+export const refreshFeeds = (
+  market: FeedMarket,
+  plans: readonly FeedPlan[],
+  build: (due: readonly FeedPlan[]) => readonly FeedBuild[],
+  now: number = Date.now(),
+): void => {
+  const due = plans.filter((plan) => isDue(slotOf(keyOf(market, plan)), plan, now));
+  if (due.length === 0) {
     return;
   }
-  slot.building = null;
-  if (failed(started)) {
-    slot.failedAt = started.bodies["heureka.xml"].failedAt;
-    slot.failures += 1;
-  } else {
-    slot.current = started;
-    slot.failedAt = null;
-    slot.failures = 0;
+  for (const started of build(due)) {
+    const slot = slotOf(keyOf(market, started.plan));
+    slot.building = started;
+    void settle(slot, started);
   }
 };
 
 /**
  * The last good copy is served at once while a new one is built behind it. Without a usable copy the requests share one
- * streaming build. A failed build leaves the last good copy in place until it is too old to be true.
+ * streaming build. A failed build leaves the last good copy in place until it has missed a whole interval.
  */
-export const marketFeeds = (
-  key: string,
-  build: () => MarketFeeds,
+export const servedFeed = (
+  market: FeedMarket,
+  plan: FeedPlan,
   now: number = Date.now(),
-): MarketFeeds => {
-  const slot = slots.get(key) ?? { building: null, current: null, failedAt: null, failures: 0 };
-  slots.delete(key);
-  slots.set(key, slot);
-  for (const old of slots.keys()) {
-    if (slots.size <= MAX_MARKETS) {
-      break;
-    }
-    slots.delete(old);
-  }
-  const { current } = slot;
-  const age = current === null ? Infinity : now - current.readAt;
-  // After a failed walk no new walk starts for a while, with or without a last good copy to serve.
-  const resting = slot.failedAt !== null && now - slot.failedAt < restMs(slot.failures);
-  if (age >= FEED_TTL_MS && slot.building === null && !resting) {
-    const started = build();
-    slot.building = started;
-    void settle(slot, started);
-  }
-  const served = age < MAX_STALE_MS ? current : slot.building;
+): FeedBody => {
+  const { building, current } = slotOf(keyOf(market, plan));
+  const served =
+    current !== null && now - current.startedAt < 2 * intervalMs(plan) ? current : building;
   if (served === null) {
     throw new Error("The feed is not built yet; the last build failed");
   }
-  return served;
+  return served.body;
 };
