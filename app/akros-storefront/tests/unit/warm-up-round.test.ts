@@ -2,6 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, expect, it, rstest } from "@rstest/core";
 import { register } from "@/instrumentation";
 import { createSharedReader } from "@/ontos/shared-read";
+import { isWarmUpVisit, warmUpHeaders } from "@/ontos/shopper-requests";
 import { activeMarketCatalog, catalogMarket } from "../support/active-market-catalog";
 import { serveHttp } from "../support/http";
 import { ownerDouble, stubStorefrontClient } from "../support/owner-relay";
@@ -119,9 +120,13 @@ it("warms the products but none of the texts in ŠroubShop, and says that its se
     ),
   );
   const visited: string[] = [];
+  const recognised: boolean[] = [];
   let searches = 0;
   const network = await serveHttp(async (request) => {
     const { pathname } = new URL(request.url);
+    if (pathname === "/api/ontos/search" || pathname.startsWith("/cs")) {
+      recognised.push(isWarmUpVisit(request.headers));
+    }
     if (pathname === "/api/ontos/search") {
       searches += 1;
       return Response.json({ items: [], total: 0 }, { status: searches === 1 ? 503 : 200 });
@@ -148,6 +153,12 @@ it("warms the products but none of the texts in ŠroubShop, and says that its se
     // The category opened before the shop took traffic is not opened again by the round.
     const [first, ...others] = CATEGORIES;
     expect(visited).toEqual(["/cs", first, "/cs", "/cs/novinky-a-akce", ...others]);
+    // The hook is a copy of its own here, as its bundle is in the server: the pages still know its visits, and it never
+    // logs what they know them by.
+    expect(new Set(recognised)).toEqual(new Set([true]));
+    const marks = Object.entries(warmUpHeaders()).filter(([name]) => name !== "user-agent");
+    expect(marks).toHaveLength(1);
+    expect(logged.mock.calls.flat().join(" ")).not.toContain(marks[0]?.[1]);
     expect(logged.mock.calls.flat().join(" ")).toContain(
       "AKROS warm-up could not search: status 503",
     );

@@ -62,7 +62,7 @@ const linked = (html: string, prefix: string) => [
 let warming = false;
 const warmLanding = (
   runtime: ManagedRuntime.ManagedRuntime<InstrumentationServices, never>,
-  { behindShoppers, followShoppers, WARM_UP_AGENT: agent }: ShopperRequests,
+  { behindShoppers, followShoppers, internalOrigin, warmUpHeaders }: ShopperRequests,
 ) => {
   if (warming) {
     return;
@@ -72,12 +72,12 @@ const warmLanding = (
   const warn = (message: string) => {
     runtime.runFork(Effect.logWarning(message));
   };
-  const origin = `http://127.0.0.1:${process.env.PORT ?? "3000"}`;
+  const origin = internalOrigin();
   const warmPage = async (path: string, limit = 30_000) => {
     try {
       const page = await fetch(`${origin}${path}`, {
         cache: "no-store",
-        headers: { "user-agent": agent },
+        headers: warmUpHeaders(),
         signal: AbortSignal.timeout(limit),
       });
       await (page.ok ? page.arrayBuffer() : page.body?.cancel());
@@ -129,7 +129,7 @@ const warmLanding = (
       const { locale } = market;
       const landing = await fetch(`${origin}/${locale}`, {
         cache: "no-store",
-        headers: { "user-agent": agent },
+        headers: warmUpHeaders(),
         signal: AbortSignal.timeout(30_000),
       });
       let html = "";
@@ -170,8 +170,8 @@ const warmLanding = (
         cache: "no-store",
         headers: {
           "content-type": "application/json",
-          "user-agent": agent,
           "x-akros-market-locale": locale,
+          ...warmUpHeaders(),
         },
         method: "POST",
         signal: AbortSignal.timeout(30_000),

@@ -13,7 +13,7 @@ import {
   isWarmUpRequest,
 } from "@/ontos/customer-prices";
 import type { CustomerPriceAccountPort } from "@/ontos/customer-prices";
-import { WARM_UP_AGENT } from "@/ontos/shopper-requests";
+import { internalOrigin, WARM_UP_AGENT, warmUpHeaders } from "@/ontos/shopper-requests";
 import { nextRequest } from "../support/next-request";
 
 const portalRequest = rstest.fn<CustomerPriceAccountPort["portalRequest"]>();
@@ -249,8 +249,8 @@ const slowOwner = (full: ReturnType<typeof listing>["full"]) => {
   };
 };
 
-const asksAsWarmUp = async (host: string, agent: string) => {
-  const request = nextRequest(`http://${host}/cs`, { headers: { host, "user-agent": agent } });
+const asksAsWarmUp = async (host: string, sent: Readonly<Record<string, string>>) => {
+  const request = nextRequest(`http://${host}/cs`, { headers: { ...sent, host } });
   try {
     return await request.run(isWarmUpRequest);
   } finally {
@@ -316,9 +316,27 @@ describe("the variant records a listing's prices wait for", () => {
   });
 
   it("are read early only for the shop's own warm-up, never for a visitor who names its agent", async () => {
-    expect(await asksAsWarmUp("127.0.0.1:3000", WARM_UP_AGENT)).toBe(true);
-    expect(await asksAsWarmUp("shop.test", WARM_UP_AGENT)).toBe(false);
-    expect(await asksAsWarmUp("127.0.0.1:3000", "Mozilla/5.0")).toBe(false);
+    rstest.stubEnv("PORT", "4100");
+    const { host } = new URL(internalOrigin());
+    const own = warmUpHeaders();
+    const markHeader = Object.keys(own).find((name) => name !== "user-agent") ?? "";
+    expect(host).toBe("127.0.0.1:4100");
+    expect(await asksAsWarmUp(host, own)).toBe(true);
+    const elsewhere = [
+      "127.0.0.1:4101",
+      "127.0.0.1",
+      "127.0.0.1:41000",
+      "localhost:4100",
+      "shop.test",
+    ];
+    const answers = await Promise.all(
+      elsewhere.map(async (other) => await asksAsWarmUp(other, own)),
+    );
+    expect(answers).toEqual(elsewhere.map(() => false));
+    expect(await asksAsWarmUp(host, { "user-agent": WARM_UP_AGENT })).toBe(false);
+    expect(await asksAsWarmUp(host, { ...own, [markHeader]: "" })).toBe(false);
+    expect(await asksAsWarmUp(host, { ...own, [markHeader]: crypto.randomUUID() })).toBe(false);
+    expect(await asksAsWarmUp(host, { ...own, "user-agent": "Mozilla/5.0" })).toBe(false);
   });
 
   it("are not read for an ordinary guest, nor where the company has no customer prices", async () => {

@@ -31,7 +31,7 @@ import type {
 import { getConfig } from "./config";
 import { storefrontRuntime } from "./runtime";
 import { followed } from "./shared-read";
-import { WARM_UP_AGENT } from "./shopper-requests";
+import { isWarmUpVisit } from "./shopper-requests";
 
 export interface CustomerPriceAccountPort {
   /** The request is the shop's own warm-up, which visits the pages as a guest. */
@@ -879,14 +879,7 @@ export const createCustomerPriceReader =
     return changed ? { ...page, products: shown } : page;
   };
 
-/** Anyone can send the agent's name; only a request from inside this container is addressed to its loopback. */
-export const isWarmUpRequest = async () => {
-  const requestHeaders = await headers();
-  return (
-    requestHeaders.get("user-agent") === WARM_UP_AGENT &&
-    requestHeaders.get("host")?.startsWith("127.0.0.1:") === true
-  );
-};
+export const isWarmUpRequest = async () => isWarmUpVisit(await headers());
 const account = { isWarmUp: isWarmUpRequest, portalRequest, requestPortal };
 const loadCatalog = async () => await import("./catalog-server");
 export const startVariantRecords = createVariantRecordStarter(loadCatalog);

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { subscribe } from "node:diagnostics_channel";
 import { IncomingMessage, ServerResponse } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
@@ -8,6 +9,26 @@ import { Schema } from "effect";
 
 /** The warm-up's own requests, which never count as a shopper. */
 export const WARM_UP_AGENT = "ontos-akros-storefront-warmup";
+/** Where this server answers itself. */
+export const internalOrigin = () => `http://127.0.0.1:${process.env.PORT ?? "3000"}`;
+const WARM_UP_HEADER = "x-ontos-warm-up";
+// The instrumentation hook and the pages are separate bundles of one process: they find the same mark here. It is made
+// anew by every process and only ever sent to this server, so no visitor can know it.
+const MARK = Symbol.for("ontos.akros-storefront.warm-up-mark");
+// SAFETY: this module alone initializes the process-wide MARK symbol with the declared type.
+const store = globalThis as typeof globalThis & { [MARK]?: string };
+store[MARK] ??= randomUUID();
+const mark = store[MARK];
+
+/** What the warm-up sends with each of its visits. */
+export const warmUpHeaders = () => ({ "user-agent": WARM_UP_AGENT, [WARM_UP_HEADER]: mark });
+
+/** A visit of this process's own warm-up. Anyone can send its name or its address, so neither is enough. */
+export const isWarmUpVisit = (headers: Pick<Headers, "get">) =>
+  headers.get(WARM_UP_HEADER) === mark &&
+  headers.get("user-agent") === WARM_UP_AGENT &&
+  headers.get("host") === new URL(internalOrigin()).host;
+
 const LOOK_EVERY_MS = 100;
 /** A busy shop still gets its feeds and its next pages: a step waits at most this long. */
 const LONGEST_WAIT_MS = 5000;
@@ -23,7 +44,8 @@ const isRequestStart = Schema.is(
 export interface ShopperRequests {
   readonly behindShoppers: () => Promise<void>;
   readonly followShoppers: () => void;
-  readonly WARM_UP_AGENT: string;
+  readonly internalOrigin: () => string;
+  readonly warmUpHeaders: () => Readonly<Record<string, string>>;
 }
 const waiting = new Set<ServerResponse>();
 
