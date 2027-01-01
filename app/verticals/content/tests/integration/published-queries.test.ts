@@ -32,6 +32,7 @@ import {
 } from '../../../../packages/content-contracts/tests/support/document.fixture.ts';
 import { saveRevisionAction } from '../../src/actions/save-revision.action.ts';
 import { contentChangesRead } from '../../src/api/content-changes.read.ts';
+import { contentHistoryRead } from '../../src/api/content-history.read.ts';
 import { answerPublishedContentSet, publishedContentSetRead } from '../../src/api/published-content-set.read.ts';
 import { answerPublishedContent } from '../../src/api/published-content.read.ts';
 import { publishedContentQueryServiceForScope } from '../../src/services/published-content-query.service.ts';
@@ -1062,6 +1063,11 @@ it.layer(nativeServices, { excludeTestServices: true })('the statements of the p
         expect(withdrawn.entries).toMatchObject([{ outcome: 'SELECTED_WITHDRAWN' }]);
         expect(withdrawn.changePosition).toBe(yield* position);
         yield* model.publish(page, page.revisionId, 2);
+        const history = yield* model.actions.read(contentHistoryRead, { contentId: page.contentId });
+        const { value: republished } = yield* set([]);
+        expect(republished.entries).toMatchObject([
+          { outcome: 'PUBLISHED', publishedAt: history.events.at(-1)?.recordedAt, revisionId: page.revisionId },
+        ]);
 
         const { value: moving } = yield* model.queried((services) =>
           Effect.flip(
