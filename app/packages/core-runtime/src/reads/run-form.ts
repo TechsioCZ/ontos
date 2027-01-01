@@ -18,7 +18,7 @@ import { KernelSessions } from '../execution/kernel-sessions.ts';
 import { TransactionAborted } from '../sdk/index.ts';
 import type { RequestExecution } from '../sdk/index.ts';
 import type { AccessQuestions, ReadCalls, ReadRunContext } from '../sdk/read.ts';
-import { validateReadEvidenceMetadata } from './context.ts';
+import { readEvidenceTarget, validateReadEvidenceMetadata } from './context.ts';
 import type { ReadHandlerResult } from './context.ts';
 import {
   getReadCalls,
@@ -359,6 +359,7 @@ const executeRunFormReadEffect = Effect.fn('ReadRuntime.executeRunFormRead')(fun
   const readRow = (
     row: Pick<PersistReadEvidenceInput, 'outcome' | 'outcomeCode' | 'outcomeStage' | 'resultCount'> &
       Partial<Pick<PersistReadEvidenceInput, 'resultFingerprintHash' | 'resultFingerprintSchema'>>,
+    target = input.permissionTargetMetadata,
   ): PersistReadEvidenceInput =>
     withOptional(
       {
@@ -369,7 +370,7 @@ const executeRunFormReadEffect = Effect.fn('ReadRuntime.executeRunFormRead')(fun
         scope: input.scope,
         servingModuleKey: descriptor.owningModuleKey,
         ...row,
-        ...input.permissionTargetMetadata,
+        ...target,
       },
       'queryHash',
       input.queryHash,
@@ -475,6 +476,7 @@ const executeRunFormReadEffect = Effect.fn('ReadRuntime.executeRunFormRead')(fun
         'resultFingerprintSchema',
         evidence.resultFingerprintSchema,
       ),
+      readEvidenceTarget(input.permissionTargetMetadata, descriptor.owningModuleKey, evidence.targetResource),
     ),
   );
   // The complete payload was validated and its evidence committed above; the caller receives the

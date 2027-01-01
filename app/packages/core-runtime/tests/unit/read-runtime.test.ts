@@ -1565,6 +1565,50 @@ it.effect('persists the canonical permission target when a Policy denies the rea
     expect(values).toContain(target.resourceType);
   }),
 );
+it.effect('records the served asset on a module read without retaining the query or rendition', () =>
+  Effect.gen(function* servedAssetEvidence() {
+    const harness = yield* makeHarness({ permissionDecision: 'allowed' });
+    const asset = { resourceId: 'asset-1', resourceType: 'media_asset' };
+    const fingerprint = 'b'.repeat(64);
+    const read = defineRead(
+      {
+        ...registration().descriptor,
+        accessKind: 'detail',
+        evidencePolicy: { captureMode: 'hash_only', policyKey: 'core.shell.image.v1' },
+        inputSchema: Schema.Struct({ query: Schema.String }),
+        resultSchema: Schema.String,
+      },
+      () =>
+        Effect.succeed({
+          evidence: {
+            resultCount: 1,
+            resultFingerprintHash: fingerprint,
+            resultFingerprintSchema: 'core.media.rendition-sha256.v1',
+            targetResource: asset,
+          },
+          result: 'private-rendition',
+        }),
+      () => Effect.succeed({}),
+      () => ({ kind: 'module', moduleId: 'core.shell' }),
+    );
+    expect(
+      yield* harness.runtime.runRead({
+        input: { query: 'private-query' },
+        principal: scope,
+        registration: read,
+        transport: { correlationId: scope.correlationId },
+      }),
+    ).toBe('private-rendition');
+    expect(harness.evidence()).toBe(1);
+    const values = harness.evidenceParameterRows()[0] ?? [];
+    expect(values).toContain(asset.resourceId);
+    expect(values).toContain(asset.resourceType);
+    expect(values).toContain(fingerprint);
+    const recorded = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(values);
+    expect(recorded).not.toContain('private-query');
+    expect(recorded).not.toContain('private-rendition');
+  }),
+);
 it.effect('executes every governed access kind and computes hash-only query evidence inside Core', () =>
   Effect.all(
     (['detail', 'download', 'export', 'list', 'report', 'search'] as const).map((accessKind) =>

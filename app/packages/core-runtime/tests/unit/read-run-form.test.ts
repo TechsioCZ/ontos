@@ -342,6 +342,65 @@ it.effect('runs a { run } read with zero calls and one transaction and releases 
   ),
 );
 
+it.effect('binds only unbound { run } evidence to the returned record and leaves provider rows alone', () =>
+  Effect.scoped(
+    Effect.gen(function* runEvidenceTargets() {
+      const asset = { resourceId: 'asset-1', resourceType: 'media_asset' };
+      const read = runRead((input, context) =>
+        context
+          .call('restrictions', { subject: input.subject })
+          .pipe(
+            Effect.as(
+              readAnswer({ secret: 'private-rendition', state: 'CURRENT' }, { resultCount: 1, targetResource: asset }),
+            ),
+          ),
+      );
+      const base = {
+        accessKind: 'detail',
+        captureMode: 'metadata_only',
+        policyKey: descriptor().evidencePolicy.policyKey,
+        readKey: READ_KEY,
+        resultCount: 1,
+        scope,
+        servingModuleKey: MODULE,
+      };
+      const served = {
+        targetModuleKey: MODULE,
+        targetResourceId: asset.resourceId,
+        targetResourceType: asset.resourceType,
+      };
+      // A Content-style read authorizes a variant but serves a different media asset.
+      const variant = {
+        targetModuleKey: MODULE,
+        targetResourceId: 'variant-1',
+        targetResourceType: 'article-image.read',
+      };
+      const foreign = { targetModuleKey: 'test.other' };
+      const idOnly = { targetResourceId: 'record-1' };
+      const typeOnly = { targetResourceType: 'record' };
+      for (const [permissionTargetMetadata, expected] of [
+        [{}, served],
+        [variant, variant],
+        [foreign, foreign],
+        [idOnly, idOnly],
+        [typeOnly, typeOnly],
+      ] as const) {
+        const harness = yield* makeRunFormHarness();
+        expect(yield* harness.execute(read, { permissionTargetMetadata })).toEqual({
+          secret: 'private-rendition',
+          state: 'CURRENT',
+        });
+        expect(harness.settled.map(({ rows }) => rows)).toEqual([
+          [
+            { ...base, ...allowedRow, ...expected },
+            { ...base, ...callRow, targetResourceType: restrictionsOperation.provider.entrypointKey },
+          ],
+        ]);
+      }
+    }),
+  ),
+);
+
 it.effect('answers 403 for a { run } read with only calls when the owner rule denies, and sends no call', () =>
   Effect.scoped(
     Effect.gen(function* deniedBeforeCalls() {

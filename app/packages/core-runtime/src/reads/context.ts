@@ -2,6 +2,7 @@ import { Effect, Predicate, Schema } from 'effect';
 
 import type { AccessDecision } from '../access/decision/contract.ts';
 import type { ListAccessPredicate } from '../access/decision/list-access.ts';
+import type { ActionPolicyTarget } from '../actions/policy.ts';
 import type { ScopedTransactionExecutor } from '../db/scoped-transaction.ts';
 import type { OperationalScope } from '../operations/context.ts';
 import type { OperationContextUnavailable } from '../operations/errors.ts';
@@ -224,3 +225,24 @@ export const validateReadEvidenceMetadata = <Value>(
       );
     }),
   );
+
+/** A validated result can name an unbound owner record, never replace or complete a permission target. */
+export const readEvidenceTarget = (
+  permission: ActionPolicyTarget,
+  owningModuleKey: string,
+  resource: ReadEvidenceMetadata['targetResource'],
+): ActionPolicyTarget => {
+  if (
+    resource === undefined ||
+    permission.targetResourceId !== undefined ||
+    permission.targetResourceType !== undefined ||
+    (permission.targetModuleKey !== undefined && permission.targetModuleKey !== owningModuleKey)
+  ) {
+    return permission;
+  }
+  return {
+    targetModuleKey: owningModuleKey,
+    targetResourceId: resource.resourceId,
+    targetResourceType: resource.resourceType,
+  };
+};

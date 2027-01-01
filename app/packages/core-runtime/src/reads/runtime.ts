@@ -133,7 +133,7 @@ import type {
   OwnerAuthorizationInput,
   OwnerAuthorizationTarget,
 } from '../access/enforcement/owner-overlay.ts';
-import { validateReadEvidenceMetadata } from './context.ts';
+import { readEvidenceTarget, validateReadEvidenceMetadata } from './context.ts';
 import type { ReadOwnerTransaction } from './context.ts';
 import type {
   AtomicResolvedReadPermissionTarget,
@@ -2753,7 +2753,7 @@ const readRuntimeFromDependencies = <
               {
                 scope,
                 servingModuleKey: descriptor.owningModuleKey,
-                ...permissionTargetMetadata,
+                ...readEvidenceTarget(permissionTargetMetadata, descriptor.owningModuleKey, evidence.targetResource),
               },
             ),
             options.databaseIdentities,
