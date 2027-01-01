@@ -3,6 +3,7 @@ import {
   summarizeSymmyItemOutcome,
   SymmyEffectOutcomeSchema,
   SymmyOwnerEffectRefSchema,
+  SymmyPartRefusalSchema,
 } from '@app/shared-contracts/symmy';
 import { Effect, Option, Result, Schema } from 'effect';
 import { assert, describe, expect, it, rs } from 'effect-rstest';
@@ -396,6 +397,22 @@ describe('durable job execution projection', () => {
         expect((yield* storeOf(rows).readOutcomes(part).pipe(Effect.flip)).code).toBe('unavailable');
       }
       expect((yield* storeOf([]).readRequest(id('1')).pipe(Effect.flip)).code).toBe('unavailable');
+    }),
+  );
+
+  it.effect('checks the refusal of a part once when its outcomes are read', () =>
+    Effect.gen(function* checksRefusalOnce() {
+      const [filter] = SymmyPartRefusalSchema.ast.checks ?? [];
+      assert(filter !== undefined && 'run' in filter);
+      const spy = rs.spyOn(filter, 'run');
+      const refused = { job: null, refusal: { reason: 'route_not_enrolled', status: 'denied' }, refused_items: 2 };
+      const part = SymmyJobIdSchema.make(id('1'));
+      const read = yield* Effect.suspend(() => storeOf([refused]).readOutcomes(part)).pipe(
+        // Counted before the spy is restored, which forgets its calls.
+        Effect.map(({ items }) => ({ checks: spy.mock.calls.length, items: items.length })),
+        Effect.ensuring(Effect.sync(() => spy.mockRestore())),
+      );
+      expect(read).toEqual({ checks: 1, items: 2 });
     }),
   );
 

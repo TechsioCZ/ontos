@@ -138,10 +138,7 @@ const readRequest = defineScopedRoutine({
   resultSchema: Schema.Struct({ request: SymmyJobRequestSchema }),
   routineKey: 'symmy-job.read-request',
 });
-const partRefusalFields = {
-  refusal: Schema.OptionFromNullOr(SymmyPartRefusalSchema),
-  refused_items: Schema.OptionFromNullOr(Schema.Int),
-};
+const refusedItemsSchema = Schema.OptionFromNullOr(Schema.Int);
 const readOutcomes = defineScopedRoutine({
   ...routineBase,
   name: 'read_symmy_job_outcomes',
@@ -149,11 +146,16 @@ const readOutcomes = defineScopedRoutine({
     { source: 'tenantId', type: 'uuid' },
     { source: 'input', type: 'uuid' },
   ],
-  // A part that was never planned has no job. An Option of it instead would check a whole job a second time.
-  // That form is tried first and fails on `job` alone, so a refusal is never read twice.
+  // A refused part, one that was never planned, and a planned one. An Option of the refusal or the job instead would
+  // check it a second time. The forms without a job come first: a planned part fails them on `job` alone.
   resultSchema: Schema.Union([
-    Schema.Struct({ job: Schema.Null, ...partRefusalFields }),
-    Schema.Struct({ job: SymmyExecutionJobSchema, ...partRefusalFields }),
+    Schema.Struct({ job: Schema.Null, refusal: SymmyPartRefusalSchema, refused_items: refusedItemsSchema }),
+    Schema.Struct({ job: Schema.Null, refusal: Schema.Null, refused_items: refusedItemsSchema }),
+    Schema.Struct({
+      job: SymmyExecutionJobSchema,
+      refusal: Schema.OptionFromNullOr(SymmyPartRefusalSchema),
+      refused_items: refusedItemsSchema,
+    }),
   ]),
   routineKey: 'symmy-job.read-outcomes',
 });
@@ -762,12 +764,13 @@ export const symmyJobExecutionStore = (transaction: ScopedRoutineInvoker): Symmy
     if (row === undefined) {
       return yield* unavailable();
     }
-    if (Option.isSome(row.refusal)) {
+    const refusal = row.job === null ? Option.fromNullishOr(row.refusal) : row.refusal;
+    if (Option.isSome(refusal)) {
       return {
         items: symmyRefusedItems(
           jobId,
           Option.getOrElse(row.refused_items, () => 0),
-          row.refusal.value,
+          refusal.value,
         ),
         jobId,
         origin: Option.none(),
