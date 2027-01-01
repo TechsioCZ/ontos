@@ -23,6 +23,15 @@ const SIGN_IN_PAGES = [
 const isSignInPage = (path: string) =>
   SIGN_IN_PAGES.some((page) => path === page || path.startsWith(`${page}/`));
 
+/** `URL.parse` is missing in Safari 17 and other browsers before mid-2024, and the header calls this on every page. */
+const shopUrl = (value: string): URL | undefined => {
+  try {
+    return new URL(value, SHOP);
+  } catch {
+    return undefined;
+  }
+};
+
 const decoded = (path: string): string | undefined => {
   try {
     return decodeURIComponent(path);
@@ -43,8 +52,8 @@ export const returnAddress = (
   if (!Predicate.isString(value) || !/^\/(?!\/)/u.test(value) || UNSAFE.test(value)) {
     return undefined;
   }
-  const url = URL.parse(value, SHOP);
-  if (url === null || url.origin !== SHOP) {
+  const url = shopUrl(value);
+  if (url?.origin !== SHOP) {
     return undefined;
   }
   // Checked as resolved and decoded: `/x/..//host` and `/%2Fhost` name a host only then.
@@ -64,8 +73,8 @@ export const returnAddress = (
 export const withReturn = (href: string, address?: string): string =>
   address === undefined ? href : `${href}?${RETURN_PARAM}=${encodeURIComponent(address)}`;
 
-/** What a login link on this page (its internal path and query) remembers: the page, or what a sign-in page already does. */
-export const returnFrom = (path: string, search: string): string | undefined =>
+/** What a login link on this page (its internal path, query and fragment) remembers: the page, or what a sign-in page already does. */
+export const returnFrom = (path: string, search: string, hash = ""): string | undefined =>
   isSignInPage(path)
     ? returnAddress(new URLSearchParams(search).get(RETURN_PARAM))
-    : returnAddress(`${path}${search}`);
+    : returnAddress(`${path}${search}${hash}`);

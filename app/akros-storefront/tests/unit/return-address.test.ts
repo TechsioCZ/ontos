@@ -63,12 +63,25 @@ it("knows the page words of every ŠroubShop market", () => {
   expect(returnAddress("/en/cart/summary?x=1", storePath)).toBe("/kosik/shrnuti?x=1");
 });
 
+it("works in a browser without URL.parse", () => {
+  const native = Object.getOwnPropertyDescriptor(URL, "parse");
+  Reflect.deleteProperty(URL, "parse");
+  try {
+    expect(returnFrom("/produkt/vrut", "?a=1", "#z")).toBe("/produkt/vrut?a=1#z");
+  } finally {
+    if (native !== undefined) {
+      Object.defineProperty(URL, "parse", native);
+    }
+  }
+});
+
 it("keeps the address through the sign-in pages' own links", () => {
   const href = withReturn("/registrace", "/produkt/vrut?a=1&b=2#z");
   expect(href).toBe("/registrace?returnTo=%2Fprodukt%2Fvrut%3Fa%3D1%26b%3D2%23z");
   expect(returnFrom("/registrace", href.slice("/registrace".length))).toBe(
     "/produkt/vrut?a=1&b=2#z",
   );
+  expect(returnFrom("/prihlaseni", "?returnTo=%2Fkosik", "#x")).toBe("/kosik");
   expect(returnFrom("/prihlaseni", "")).toBeUndefined();
   expect(withReturn("/prihlaseni")).toBe("/prihlaseni");
 });

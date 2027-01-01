@@ -15,7 +15,13 @@ export const HeaderAccount = ({ block = false }: { readonly block?: boolean }) =
   const router = useRouter();
   const storeHref = useStoreHref();
   const session = useHeaderSession();
-  const returnTo = returnFrom(useStorePathname(), `?${useSearchParams()?.toString() ?? ""}`);
+  const [fragment, setFragment] = useState("");
+  const query = useSearchParams()?.toString() ?? "";
+  const returnTo = returnFrom(useStorePathname(), query === "" ? "" : `?${query}`, fragment);
+  // Only the browser knows the fragment, and a soft navigation changes it without an event: read as the link is used.
+  const readFragment = () => {
+    setFragment(window.location.hash);
+  };
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
 
@@ -31,6 +37,8 @@ export const HeaderAccount = ({ block = false }: { readonly block?: boolean }) =
         // Absent while it is not known who is here: only a known guest's cart is kept by a sign-in.
         data-sf-header-session={session ?? undefined}
         href={withReturn("/prihlaseni", returnTo)}
+        onFocus={readFragment}
+        onPointerDown={readFragment}
         severity="secondary"
         size="sm"
         {...look}

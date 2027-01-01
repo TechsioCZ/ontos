@@ -84,6 +84,36 @@ it.each([
   expect(screen.getByRole("link").getAttribute("href")).toBe(href);
 });
 
+it.each(["pointer", "keyboard"])(
+  "the sign-in link used by %s returns to the section the page shows now",
+  async (by) => {
+    accountState = "anonymous";
+    const user = userEvent.setup();
+    renderStorefront(header(false, "/cs/produkt/vrut", new URLSearchParams("variant=m6")));
+    const link = screen.getByRole("link");
+    const use = async () => {
+      if (by === "keyboard") {
+        // The page's only focusable element: the first Tab may leave it.
+        await user.tab();
+        if (document.activeElement !== link) {
+          await user.tab();
+        }
+      } else {
+        await user.pointer({ keys: "[MouseLeft>]", target: link });
+        await user.pointer({ keys: "[/MouseLeft]", target: document.body });
+      }
+    };
+    const product = "/cs/prihlaseni?returnTo=%2Fprodukt%2Fvrut%3Fvariant%3Dm6";
+    // A soft navigation within the page: no event, no new path or query.
+    window.history.pushState(null, "", "#product-variants");
+    await use();
+    expect(link.getAttribute("href")).toBe(`${product}%23product-variants`);
+    window.history.pushState(null, "", window.location.pathname);
+    await use();
+    expect(link.getAttribute("href")).toBe(product);
+  },
+);
+
 const sessionShown = () => screen.getByRole("link").dataset.sfHeaderSession;
 
 it("says at once that the visitor of a guest's document is a guest, without asking", () => {
