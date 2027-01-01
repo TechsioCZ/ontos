@@ -619,7 +619,16 @@ it.live('back-to-back deploys: a host drops a peer that is draining itself and r
     expect(releaseOf(yield* send(a.port, ECHO))).toBe('c');
     expect(releaseOf(yield* send(a.port, ECHO))).toBe('c');
     const counts = yield* a.drain.finish;
-    expect(counts).toEqual({ dropped: 1, failed: 0, forwarded: 2, held: 0, looped: 0, retried: 0 });
+    expect(counts).toEqual({
+      dropped: 1,
+      failed: 0,
+      forwarded: 2,
+      held: 0,
+      // The peers were given, so no name was looked up.
+      lookups: { empty: 0, failed: 0, peer: 0, self: 0, selfPartial: 0, timeout: 0, unsettled: 0 },
+      looped: 0,
+      retried: 0,
+    });
   }),
 );
 
