@@ -104,12 +104,13 @@ const seedInlineImage = Effect.fn('MigrationEquivalence.seedInlineImage')(functi
     where a.tenant_id = ${tenant} and a.media_asset_id = ${asset} order by r.rendition`;
   const before = yield* snapshot(true);
   expect(before).toHaveLength(2);
-  return Effect.gen(function* assertInlineImage() {
-    const journal = yield* client<{ name: string }>`select name from drizzle.__drizzle_migrations_core
+  return () =>
+    Effect.gen(function* assertInlineImage() {
+      const journal = yield* client<{ name: string }>`select name from drizzle.__drizzle_migrations_core
       where name > ${lastInlineMigration} order by id`;
-    expect(journal.map(({ name }) => name).filter((name) => imageMigrations.includes(name))).toEqual(imageMigrations);
-    expect(yield* snapshot(false)).toEqual(before);
-  });
+      expect(journal.map(({ name }) => name).filter((name) => imageMigrations.includes(name))).toEqual(imageMigrations);
+      expect(yield* snapshot(false)).toEqual(before);
+    });
 });
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServices: true })((suite) => {
@@ -190,7 +191,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServ
                     originals.set(table, yield* journalSnapshot(session, table));
                   }
                 }
-                const checkImage = lineage === 'demo' ? yield* seedInlineImage(session) : Effect.void;
+                const checkImage = lineage === 'demo' ? yield* seedInlineImage(session) : () => Effect.void;
                 let lockObserved = false;
                 const lockProbe = Effect.gen(function* inspectTransactionLock() {
                   const rows = yield* observer.unsafe<{ acquired: boolean }>(
@@ -208,7 +209,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServ
                   ),
                 ).pipe(Effect.provideService(PgClient.PgClient, session));
                 expect(lockObserved).toBe(true);
-                yield* checkImage;
+                yield* checkImage();
                 for (const [table, before] of originals) {
                   expect((yield* journalSnapshot(session, table)).slice(0, before.length)).toEqual(before);
                 }
@@ -230,7 +231,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServ
                   { concurrency: 1 },
                 );
                 expect(rerun).toEqual(after);
-                yield* checkImage;
+                yield* checkImage();
                 // The migration connection (the fixture admin role) inherits configured budgets, not new ceilings.
                 yield* admin.unsafe(`alter role current_user in database "${database}" set statement_timeout = '45s'`);
                 yield* admin.unsafe(`alter role current_user in database "${database}" set lock_timeout = '15s'`);
@@ -275,7 +276,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServ
                   { concurrency: 1 },
                 );
                 expect(afterCli).toEqual(after);
-                yield* checkImage;
+                yield* checkImage();
 
                 // Apply the existing production grant compiler, not a test reimplementation.
                 for (const entry of legacySharedEntries) {
