@@ -153,9 +153,20 @@ it("reloads a conflicting withdrawal without silently retrying an old grant", as
   const alert = await screen.findByRole("alert");
   expect(alert.textContent).toBe(copy.changed);
   expect(screen.getByRole<HTMLInputElement>("checkbox").checked).toBe(false);
-  expect(screen.getByText(`${copy.state} ${copy.withdrawn}.`)).toBeTruthy();
+  expect(screen.queryByText(/Stav v OntOS/u)).toBeNull();
   expect(screen.queryByText(copy.saved)).toBeNull();
   expect(requests.map(({ method }) => method)).toEqual(["GET", "POST", "GET"]);
+});
+
+it("shows the consent wording and acknowledgement in the details popover", async () => {
+  const user = userEvent.setup();
+  intercept(absent);
+  render(<CustomerNewsletterConsentForm />);
+  expect(await screen.findByRole("checkbox", { name: copy.label })).toBeTruthy();
+  expect(screen.queryByText(notice.wording)).toBeNull();
+  await user.click(screen.getByRole("button", { name: copy.detailsAction }));
+  expect(await screen.findByText(notice.wording)).toBeTruthy();
+  expect(screen.getByText(copy.acknowledgement)).toBeTruthy();
 });
 
 it("locks an unconfirmed withdrawal and retries the same intent only on another explicit click", async () => {

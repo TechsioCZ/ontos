@@ -3,8 +3,10 @@
 import { useReducer, useSyncExternalStore } from "react";
 import { Option, Schema } from "effect";
 import { identity } from "effect/Function";
-import { FormCheckbox } from "@techsio/ui-kit/molecules/form-checkbox";
 import { Button } from "@techsio/ui-kit/atoms/button";
+import { StatusText } from "@techsio/ui-kit/atoms/status-text";
+import { FormCheckbox } from "@techsio/ui-kit/molecules/form-checkbox";
+import { Popover } from "@techsio/ui-kit/molecules/popover";
 import { confirmsNewsletterChoice, isCustomerNewsletterConsent } from "@/ontos/consent-model";
 import type { CustomerNewsletterConsent } from "@/ontos/consent-model";
 import { staffSessionHeaders } from "@/lib/staff-session";
@@ -175,18 +177,14 @@ const useNewsletterConsent = (copy: NewsletterCopy) => {
 export const NewsletterConsentContent = () => {
   const copy = useDictionary().account.newsletter;
   const { choose, consent, error, pending, reload, saved } = useNewsletterConsent(copy);
-  const choices = { ABSENT: copy.notGranted, GRANTED: copy.granted, WITHDRAWN: copy.withdrawn };
   return (
     <>
       {consent ? (
         <>
-          <p className="whitespace-pre-wrap" lang={consent.notice.language}>
-            {consent.notice.wording}
-          </p>
-          <p>{copy.acknowledgement}</p>
           <FormCheckbox
             checked={consent.decision === "GRANTED"}
             disabled={pending}
+            helpText={copy.helpText}
             id="account-newsletter"
             label={copy.label}
             name="newsletterConsent"
@@ -195,26 +193,54 @@ export const NewsletterConsentContent = () => {
             }}
             size="sm"
           />
-          <p>
-            {copy.state} {choices[consent.decision]}.
-          </p>
+          <Popover border placement="bottom-start" shadow size="md">
+            <Popover.Trigger appearance="ghost" severity="secondary" size="sm">
+              {copy.detailsAction}
+            </Popover.Trigger>
+            <Popover.Positioner>
+              <Popover.Content>
+                <Popover.Title>{copy.detailsTitle}</Popover.Title>
+                <Popover.Description>
+                  <span className="block whitespace-pre-wrap" lang={consent.notice.language}>
+                    {consent.notice.wording}
+                  </span>
+                  <span className="mt-(--dimension-8) block text-(--sf-account-muted)">
+                    {copy.acknowledgement}
+                  </span>
+                </Popover.Description>
+                <Popover.CloseTrigger />
+              </Popover.Content>
+            </Popover.Positioner>
+          </Popover>
+          {saved && (
+            <StatusText size="sm" status="success">
+              {copy.saved}
+            </StatusText>
+          )}
         </>
       ) : (
-        <p>{pending ? copy.loading : copy.locked}</p>
+        <p className="text-(--sf-account-muted)">{pending ? copy.loading : copy.locked}</p>
       )}
-      {error && <p role="alert">{error}</p>}
+      {error && (
+        <StatusText size="sm" status="error">
+          {error}
+        </StatusText>
+      )}
       {!consent && !pending && (
-        <Button
-          onClick={() => {
-            void reload();
-          }}
-          size="sm"
-          type="button"
-        >
-          {copy.reload}
-        </Button>
+        <div>
+          <Button
+            appearance="outline"
+            onClick={() => {
+              void reload();
+            }}
+            severity="secondary"
+            size="sm"
+            type="button"
+          >
+            {copy.reload}
+          </Button>
+        </div>
       )}
-      {saved && <output>{copy.saved}</output>}
     </>
   );
 };

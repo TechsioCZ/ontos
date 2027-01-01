@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { Option, Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "@rstest/core";
 import { CustomerConsents } from "@/features/account/customer-consents";
+import { cs } from "@/i18n/cs";
 import type { CustomerNewsletterConsent } from "@/ontos/consent-model";
 import type { RetailConsent } from "@/ontos/retail-consent-model";
 import { renderStorefront as render } from "../support/storefront";
@@ -182,38 +183,44 @@ describe("customer consents UI", () => {
 
   it("shows and saves the newsletter consent when the consent list is forbidden", async () => {
     denied = true;
+    const newsletterCopy = cs.account.newsletter;
     const user = userEvent.setup();
     render(<CustomerConsents initial={{ state: "newsletter" }} />);
     expect(screen.getByRole("heading", { level: 2, name: "Souhlasy" })).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(await screen.findByText("Text newsletterového souhlasu.")).toBeTruthy();
-    expect(screen.getByText("Stav v OntOS: souhlas neudělen.")).toBeTruthy();
-    await user.click(
-      screen.getByRole("checkbox", {
-        checked: false,
-        name: "Souhlasím se zasíláním newsletteru e-mailem",
-      }),
-    );
-    await waitFor(() => expect(screen.getByText("Volba byla uložena v OntOS.")).toBeTruthy());
-    expect(screen.getByText("Stav v OntOS: souhlas udělen.")).toBeTruthy();
+    const checkbox = await screen.findByRole<HTMLInputElement>("checkbox", {
+      checked: false,
+      name: newsletterCopy.label,
+    });
+    expect(screen.queryByText("Text newsletterového souhlasu.")).toBeNull();
+    await user.click(checkbox);
+    await waitFor(() => expect(screen.getByText(newsletterCopy.saved)).toBeTruthy());
     expect(newsletter).toMatchObject({ decision: "GRANTED", revision: 1 });
+    await user.click(screen.getByRole("button", { name: newsletterCopy.detailsAction }));
+    expect(await screen.findByText("Text newsletterového souhlasu.")).toBeTruthy();
+    expect(screen.getByText(newsletterCopy.acknowledgement)).toBeTruthy();
     cleanup();
     render(<CustomerConsents initial={{ state: "newsletter" }} />);
-    const checkbox = await screen.findByRole<HTMLInputElement>("checkbox", {
+    const reloaded = await screen.findByRole<HTMLInputElement>("checkbox", {
       checked: true,
-      name: "Souhlasím se zasíláním newsletteru e-mailem",
+      name: newsletterCopy.label,
     });
-    expect(checkbox.checked).toBe(true);
+    expect(reloaded.checked).toBe(true);
   });
 
   it("falls back to the newsletter consent when the consent list becomes forbidden", async () => {
     denied = true;
+    const newsletterCopy = cs.account.newsletter;
     const user = userEvent.setup();
     render(<CustomerConsents initial={{ state: "unavailable" }} />);
     expect(screen.getByRole("alert").textContent).toContain("Souhlasy se teď nepodařilo načíst");
     await user.click(screen.getByRole("button", { name: "Zkusit znovu" }));
-    expect(await screen.findByText("Text newsletterového souhlasu.")).toBeTruthy();
+    const checkbox = await screen.findByRole<HTMLInputElement>("checkbox", {
+      checked: false,
+      name: newsletterCopy.label,
+    });
+    expect(checkbox.checked).toBe(false);
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.getByText("Stav v OntOS: souhlas neudělen.")).toBeTruthy();
+    expect(screen.queryByText("Text newsletterového souhlasu.")).toBeNull();
   });
 });
