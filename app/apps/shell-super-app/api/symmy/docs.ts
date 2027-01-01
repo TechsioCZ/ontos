@@ -670,6 +670,9 @@ category, VAT, unit, stock settings and image URLs can be edited. A supplied \`l
 include both to keep both. \`images\` replaces an external URL gallery only, subject to the create host rules.
 Use a category ID returned by your category import. Uploaded media is protected.
 
+\`seoTitle\` (at most 200 characters) and \`seoDescription\` (at most 500) replace the stored texts, also ones staff wrote.
+An empty text returns the page to the automatic one; a field you leave out keeps the stored text.
+
 \`patch.variants\` edits only the named native variant IDs of this parent. Omitted siblings, SKUs, links, prices and
 stock are preserved. Set \`active: false\` to retire a variant from sale. \`patch.addVariants\` appends new variants
 with new SKUs and initial prices; the owner assigns IDs. Read the parent again to get them. Never convert a linked
@@ -705,7 +708,12 @@ The response returns native category \`entityId\` values and the resulting catal
 These IDs are not engineered Catalog references.
 \`name\` and \`slug\` are Czech. Send \`localized.en\` and \`localized.sk\` with the category's English and Slovak
 \`name\` where the ERP holds them; the shop derives each language's \`slug\` from it unless you send one. A language you
-leave out shows the Czech name.`,
+leave out shows the Czech name.
+
+\`seoTitle\` (at most 200 characters) and \`seoDescription\` (at most 500) are the Czech title and meta description of
+the category page. \`null\` or an empty text returns the page to the automatic one. To change them later, send the same
+\`code\`, \`name\` and \`slug\` again with the SEO fields: only the SEO texts you send change, everything else of the
+existing category stays. An existing \`code\` sent without them is refused with \`409\`.`,
     requestExamples: {
       category: {
         summary: 'Create a native storefront category at the revision you just read',
@@ -716,6 +724,8 @@ leave out shows the Czech name.`,
               localized: { en: { name: 'Fasteners' } },
               name: 'Spojovací materiál',
               published: true,
+              seoDescription: 'Nerezové šrouby, matice, podložky a vruty skladem. Vyberte rozměr a objednejte online.',
+              seoTitle: 'Nerezový spojovací materiál',
               slug: 'spojovaci-material',
             },
           ],
@@ -1260,6 +1270,11 @@ No ABRA source is confirmed for \`VELKOOBCHOD\`. To send class prices separately
   unit, staff see it read-only, and the shop shows it on the product page, in the cart, on the order and in the order
   export (\`lines[].unit\`) in place of a storefront unit staff entered.
 
+- \`seoTitle\` (at most 200 characters) and \`seoDescription\` (at most 500), beside the product's \`name\`: the Czech
+  title and meta description of the product page in search engines. A sent text is stored and replaces the one the shop
+  has, also one staff wrote. \`null\` or an empty text returns the page to the automatic text made from the name,
+  dimensions, material and code. Left out, the shop keeps what it has. About 60 and 155 characters show in full.
+
 **To change** texts, the item number or the price, send the product again with the same identifiers and a new
 \`idempotency-key\`.
 
@@ -1304,6 +1319,8 @@ storefront categories or image bytes. Use \`POST /categories/batch\`, \`POST /ca
               identifier: { type: 'erpId', value: 'SYMMY-TEST-0001' },
               localized: [{ description: 'Zkušební produkt odeslaný ze Symmy.', locale: 'cs', name: testProductName }],
               name: testProductName,
+              seoDescription: 'Zkušební nerezový šroub M6 × 20. Skladem v e-shopu AKROS.',
+              seoTitle: 'Zkušební nerezový šroub M6 × 20',
               variants: [
                 {
                   identifier: { type: 'variantId', value: 'SYMMY-TEST-0001-V1' },

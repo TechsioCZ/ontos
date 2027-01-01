@@ -92,8 +92,23 @@ export const generateMetadata = async ({
           (categorySlug) => `${categoryPath(categorySlug)}${suffix}`,
           category.alternateSlugs,
         );
-  const shopDescription = getBrand().metadata.description[brandLocale(await getStoreLocale())];
-  const seo = effectiveSeo(category, automaticCategorySeo(category, shopDescription));
+  const brand = getBrand();
+  // The navigation tree carries no texts below its main categories: the category's own read, which the page makes too, does.
+  const content = category.seoDescription === undefined ? await getCategoryModel(slug) : catalog;
+  const automatic = automaticCategorySeo(
+    {
+      children: catalog.getChildCategories(category.id).map(({ name }) => name),
+      description: categoryDescription(content.getCategoryBySlug(slug)?.description),
+      name: category.name,
+      parents: catalog
+        .getCategoryTrail(category)
+        .slice(0, -1)
+        .map(({ name }) => name),
+    },
+    brand.id === "akros",
+    brand.metadata.description[brandLocale(await getStoreLocale())],
+  );
+  const seo = effectiveSeo(category, automatic);
   return alternates === undefined ? seo : { alternates, ...seo };
 };
 

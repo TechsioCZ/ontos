@@ -1,5 +1,4 @@
 import { activeMarketCatalog, catalogMarket } from "../support/active-market-catalog";
-import { AKROS_SHOP_DESCRIPTION } from "@app/merchandise-storefront-contracts/storefront-seo";
 import { Schema } from "effect";
 import { Window } from "happy-dom";
 import type { Document } from "happy-dom";
@@ -208,22 +207,23 @@ const renderCategory = async (compact: boolean) => {
       const snapshot = await getShellSnapshot();
       const shellNavigation = await navigationQueries();
       expect(shellNavigation).toEqual([navigationQuery]);
-      // Manual SEO wins; a field without it publishes the automatic value.
-      expect(
-        await generateMetadata({
-          params: Promise.resolve({ slug: "srouby" }),
-          searchParams: Promise.resolve({}),
-        }),
-      ).toMatchObject({
-        description: AKROS_SHOP_DESCRIPTION,
-        title: "Nerezové šrouby pro venkovní spoje",
-      });
       const page = await CategoryPage({
         params: Promise.resolve({ slug: "srouby" }),
         searchParams: Promise.resolve({}),
       });
       // The page can hand React its main and breadcrumb before cold content is ready.
       cards.resolve(true);
+      // A stored SEO text wins; without one the category's short description, which its own read carries, is published.
+      expect(
+        await generateMetadata({
+          params: Promise.resolve({ slug: "srouby" }),
+          searchParams: Promise.resolve({}),
+        }),
+      ).toMatchObject({
+        description:
+          "Šrouby z nerezové oceli pro venkovní spoje. Šrouby v e-shopu AKROS. Sortiment: Nerezový spojovací materiál. Ceny a skladová dostupnost online.",
+        title: "Nerezové šrouby pro venkovní spoje",
+      });
       const pageNavigation = await navigationQueries();
       expect(pageNavigation.slice(shellNavigation.length)).toEqual([]);
       const Component = () => (

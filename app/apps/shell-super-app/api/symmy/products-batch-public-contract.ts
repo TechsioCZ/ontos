@@ -128,6 +128,12 @@ const mapProduct = Effect.fn('SymmyProductsBatch.mapProduct')(function* mapProdu
   if (product.lifecycle !== undefined) {
     mapped.lifecycle = product.lifecycle;
   }
+  if (product.seoDescription !== undefined) {
+    mapped.seoDescription = product.seoDescription;
+  }
+  if (product.seoTitle !== undefined) {
+    mapped.seoTitle = product.seoTitle;
+  }
   const texts = (product.localized ?? []).filter(hasText);
   if (texts.length > 0) {
     mapped.localized = texts;

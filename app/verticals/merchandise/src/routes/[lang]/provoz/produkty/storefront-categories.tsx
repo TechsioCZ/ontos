@@ -21,6 +21,11 @@ import type { FailureReason } from './products-api.ts';
 
 const byStorefrontOrder = (a: CategoryNode, b: CategoryNode) =>
   a.position - b.position || a.name.localeCompare(b.name, 'cs') || a.id.localeCompare(b.id);
+const namesAbove = (categories: readonly CategoryNode[], category: CategoryNode): readonly string[] => {
+  const parentId = Option.getOrNull(category.parentId);
+  const parent = categories.find((row) => row.id === parentId);
+  return parent === undefined ? [] : [...namesAbove(categories, parent), parent.name];
+};
 const searchKey = (name: string) => name.normalize('NFD').replaceAll(/\p{M}/gu, '').toLocaleLowerCase('cs');
 const visibility = (node: CategoryNode) => (node.published === false ? 'hidden' : 'published');
 interface Tree {
@@ -265,6 +270,10 @@ const CategoryPanels = ({
         (tree.canEdit ? (
           <CategoryEditPanel
             category={category}
+            childNames={tree.categories
+              .filter((row) => row.published !== false && Option.getOrNull(row.parentId) === category.id)
+              .toSorted(byStorefrontOrder)
+              .map(({ name }) => name)}
             key={category.id}
             onBack={close}
             onDeleted={deleted}
@@ -272,7 +281,7 @@ const CategoryPanels = ({
               invalidateCategories();
               saved(next, revision);
             }}
-            parentName={tree.categories.find((row) => row.id === parent)?.name}
+            parentNames={namesAbove(tree.categories, category)}
             revision={tree.revision}
             showTranslations={tree.showTranslations}
             siblings={tree.categories
