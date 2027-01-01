@@ -212,8 +212,9 @@ touch emulation): it checks the narrow layout, not touch.
 - A draft stays behind when the shop is too slow or unavailable while a test removes it; that test fails and says so.
   `setup/old-drafts.e2e.ts` runs first and removes this suite's drafts older than an hour, recognised by their exact name
   (`lib/draft-name.ts`), and no other cart. If that fails it is its own failed test; the others still run.
-- The guest-cart test needs the header's read of who is signed in (`GET /api/ontos/account`) to have answered before it
-  signs in, because the storefront keeps the cart only for a browser it knows to be a guest's. It waits for that read.
+- The guest-cart test signs in only once the header knows that the visitor is a guest
+  (`data-sf-header-session="anonymous"`), because the storefront keeps the cart only for a browser it knows to be a
+  guest's. A guest's document says so itself, so there is no request to wait for.
 
 ## Safety
 

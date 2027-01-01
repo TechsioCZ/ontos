@@ -485,22 +485,11 @@ export class Shop {
   ): Promise<{ status: number; body: Record<string, unknown> }> {
     await this.open(LABELS.login);
     if (options.transferGuestCart) {
-      // The page's own resource timing lists the header's read once it has answered.
-      await expect
-        .poll(
-          () =>
-            this.ctx.browser.evaluate(() =>
-              performance
-                .getEntriesByType('resource')
-                .some(
-                  (entry) =>
-                    new URL(entry.name).pathname === '/api/ontos/account' &&
-                    (entry as PerformanceResourceTiming).responseEnd > 0,
-                ),
-            ),
-          { timeout: 30_000, message: "the header's read of who is signed in (GET /api/ontos/account)" },
-        )
-        .toBe(true);
+      // A guest's document already says so and asks nobody, so there may be no request to wait for.
+      await expect(
+        this.ctx.browser.locator('[data-sf-header-login][data-sf-header-session="anonymous"]'),
+        'the header to know that the visitor is a guest',
+      ).toHaveCount(1, { timeout: 30_000 });
     }
     await this.ctx.browser.locator('#login-email').fill(email);
     await this.ctx.browser.locator('#login-password').fill(password);

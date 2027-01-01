@@ -26,6 +26,8 @@ export const HeaderAccount = ({ block = false }: { readonly block?: boolean }) =
       <LinkButton
         as={StoreLink}
         data-sf-header-login
+        // Absent while it is not known who is here: only a known guest's cart is kept by a sign-in.
+        data-sf-header-session={session ?? undefined}
         href="/prihlaseni"
         severity="secondary"
         size="sm"

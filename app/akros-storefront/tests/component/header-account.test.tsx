@@ -67,6 +67,26 @@ it("offers sign-in to a visitor nobody signed in as", async () => {
   expect(screen.queryByRole("button")).toBeNull();
 });
 
+const sessionShown = () => screen.getByRole("link").dataset.sfHeaderSession;
+
+it("says at once that the visitor of a guest's document is a guest, without asking", () => {
+  accountState = "authenticated";
+  document.body.dataset.sfGuest = "";
+  renderStorefront(header());
+  expect(sessionShown()).toBe("anonymous");
+  expect(network.requests).toHaveLength(0);
+});
+
+it("never says that a visitor it could not read is a guest", async () => {
+  accountState = "unreadable";
+  renderStorefront(header());
+  expect(sessionShown()).toBeUndefined();
+  await waitFor(() => expect(network.requests).toHaveLength(1));
+  await network.idle();
+  expect(screen.getByRole("link").getAttribute("href")).toBe("/cs/prihlaseni");
+  expect(sessionShown()).toBeUndefined();
+});
+
 it("shows a signed-in person whose registration is not finished, and signs them out with their data", async () => {
   accountState = "enrollment";
   window.localStorage.setItem("akros-demo-cart-v3:cz", "[1]");
