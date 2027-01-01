@@ -10,6 +10,8 @@ import {
 import { nextRequest } from "../support/next-request";
 
 const origin = "https://store.test";
+/** `šroub M16 x 40,(imbus + hr.), ISO 4027/A2`, SKU 10091400160040. */
+const hexSocketId = "item-9476";
 const legalEntityId = "71000000-0000-4000-8000-000000000024";
 const appId = "akros-storefront";
 const effectivePeriod = { startsAt: "2000-01-01T00:00:00.000Z" };
@@ -108,6 +110,35 @@ describe("market routing proxy", () => {
       const image = await run("/data/upload/images/assets/logo-1.png");
       expect(rewrite(image)).toBe(`${origin}/akros/logo-akros.png`);
       expect(await relayedCalls(network.requests)).toHaveLength(0);
+    });
+
+    it.each([
+      [
+        "/srouby-se-sestihrannou-hlavou-din-933-a2?utm_source=x",
+        "/cs/produkt/srouby-se-sestihrannou-hlavou-din-933-a2?utm_source=x",
+      ],
+      // Its name says ISO 4027 now; the address still says DIN 914.
+      [
+        "/sroub-m16-x-40-imbus-hr-din-914-a2?a=1&b=%2F",
+        `/cs/produkt/srouby-staveci-s-vnitrnim-sestihranem-a-hrotem-din-914-a2?variantDetail=${hexSocketId}&a=1&b=%2F#product-variants`,
+      ],
+      ["/srouby-s-metrickym-zavitem/", "/cs/kategorie/srouby-s-metrickym-zavitem"],
+      // Ends like a file name; the category has no product, so its parent answers.
+      ["/material-1.4404", "/cs/kategorie/armatury-1"],
+      ["/nerezove-srouby", "/cs/blog/nerezove-srouby"],
+      ["/zasady-ochrany-osobnich-udaju", "/cs/gdpr"],
+    ])("moves the old shop's address %s in one 301", async (path, target) => {
+      const response = await run(path);
+      expect(response.status).toBe(301);
+      expect(response.headers.get("location")).toBe(`${origin}${target}`);
+      expect(await relayedCalls(network.requests)).toHaveLength(0);
+    });
+
+    it("answers 410 for an old address nothing replaced", async () => {
+      const response = await run("/paletovy-ram");
+      expect(response.status).toBe(410);
+      expect(response.headers.get("location")).toBeNull();
+      expect(await response.text()).toContain("Stránka už neexistuje");
     });
 
     it("serves the Czech pages without asking which markets there are", async () => {

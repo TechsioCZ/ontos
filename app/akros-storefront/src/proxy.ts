@@ -14,6 +14,7 @@ import { getBrandId, hasSeveralMarkets } from "@/brand/market-policy";
 import type { ResolutionOutcome } from "@/ontos/market";
 import { storefrontMarketKind } from "@/sroubshop/markets";
 import { Option, Schema } from "effect";
+import { legacyAddress } from "@/ontos/legacy-address";
 import { internalPath, localizeHref } from "@/ontos/market-href";
 import {
   DEFAULT_MARKET_LOCALE,
@@ -145,6 +146,30 @@ const fromRetiredMarket = async (
     : intoCzechMarket(request, withShownSlug(internal, item), request.nextUrl.search);
 };
 
+/** What a visitor of an old address reads when nothing in the shop replaced it. */
+const GONE_PAGE = `<!doctype html><html lang="cs"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Stránka už neexistuje | AKROS</title><h1>Stránka už neexistuje</h1><p>Tento obsah jsme z e-shopu odstranili. Pokračujte na <a href="/${DEFAULT_MARKET_LOCALE}">úvodní stránku</a>.</p></html>`;
+
+/** An address of the old akros.cz shop moves permanently, in one redirect, to what replaced it; a dropped one is gone. */
+const fromOldShop = (request: NextRequest) => {
+  const address = legacyAddress(request.nextUrl.pathname, request.nextUrl.search);
+  if (address?.kind === "gone") {
+    return new NextResponse(GONE_PAGE, {
+      headers: { "content-type": "text/html; charset=utf-8" },
+      status: 410,
+    });
+  }
+  return address === undefined
+    ? undefined
+    : NextResponse.redirect(
+        new URL(`/${DEFAULT_MARKET_LOCALE}${address.href}`, requestOrigin(request)),
+        301,
+      );
+};
+
+/** Answers that need no page. The old shop comes first: its address may end like a file name (`/material-1.4404`). */
+const withoutPage = (request: NextRequest, locale: string | undefined) =>
+  (locale === undefined ? fromOldShop(request) : undefined) ?? publicResponse(request, locale);
+
 /** An address that names no market: an old one of a retired AKROS market, or one from before the shop had `/cs`. */
 const withoutMarket = async (request: NextRequest, b2b: boolean) => {
   const { pathname, search } = request.nextUrl;
@@ -188,7 +213,7 @@ const route = async (request: NextRequest, b2b: boolean) => {
     response.headers.set("referrer-policy", "no-referrer");
     return response;
   }
-  const asset = publicResponse(request, locale);
+  const asset = withoutPage(request, locale);
   if (asset !== undefined) {
     return asset;
   }
