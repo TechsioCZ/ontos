@@ -1,10 +1,14 @@
+import { DateTime } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
   b2bRequestStatus,
   isPendingB2bRequest,
   parseB2bRequest,
+  searchB2bRequests,
+  selectedPendingRequests,
 } from '../../src/routes/[lang]/prodej/b2b-zadosti/b2b-requests-model.ts';
+import type { B2bRequestRow, B2bRequestStatus } from '../../src/routes/[lang]/prodej/b2b-zadosti/b2b-requests-model.ts';
 
 const task = {
   description: [
@@ -75,4 +79,45 @@ it('maps task states to request statuses', () => {
   expect(b2bRequestStatus('CANCELLED')).toBe('REJECTED');
   expect(isPendingB2bRequest('IN_PROGRESS')).toBe(true);
   expect(isPendingB2bRequest('DONE')).toBe(false);
+});
+
+const row = (id: string, status: B2bRequestStatus, lead: Partial<B2bRequestRow> = {}): B2bRequestRow => ({
+  claim: undefined,
+  comments: [],
+  companyName: id,
+  contactName: 'Jan',
+  createdAt: DateTime.makeUnsafe('2026-12-30T08:00:00.000Z'),
+  email: `${id}@example.cz`,
+  holder: 'NOBODY',
+  ico: '12345678',
+  // SAFETY: the model only compares ids; the fixture uses readable ones.
+  id: id as B2bRequestRow['id'],
+  status,
+  ...lead,
+});
+
+it('searches by company, IČO, e-mail and phone', () => {
+  const rows = [
+    row('a', 'PENDING', { companyName: 'Šrouby Plzeň', ico: '27082440' }),
+    row('b', 'PENDING', { email: 'nakup@beta.cz', phone: '+420 777 123 456' }),
+  ];
+  const found = (query: string) => searchB2bRequests(rows, query).map(({ id }) => id);
+  expect(found('srouby plzen')).toEqual(['a']);
+  expect(found('270 82 440')).toEqual(['a']);
+  expect(found('NAKUP@')).toEqual(['b']);
+  expect(found('777123456')).toEqual(['b']);
+  expect(found(' ')).toEqual(['a', 'b']);
+  expect(found('nic')).toEqual([]);
+});
+
+it('a bulk decision covers only selected pending requests nobody else is processing', () => {
+  const rows = [
+    row('a', 'PENDING', { holder: 'ME' }),
+    row('b', 'PENDING'),
+    row('c', 'APPROVED'),
+    row('d', 'REJECTED'),
+    row('e', 'PENDING', { holder: 'OTHER' }),
+  ];
+  expect(selectedPendingRequests(rows, { a: true, c: true, d: true, e: true }).map(({ id }) => id)).toEqual(['a']);
+  expect(selectedPendingRequests(rows, {})).toEqual([]);
 });

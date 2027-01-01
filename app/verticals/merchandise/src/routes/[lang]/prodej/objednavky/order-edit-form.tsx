@@ -37,6 +37,8 @@ import { constVoid } from 'effect/Function';
 import { createPortal } from 'react-dom';
 import type { Order, ProductRecord } from '../../../../../shared/apis/records.ts';
 import type { ProductId, ShippingMethod, VariantId } from '@app/merchandise-storefront-contracts/merchandise-model';
+import { AkrosPickupBranchSchema } from '@app/merchandise-storefront-contracts/akros-shipping';
+import type { AkrosPickupBranch } from '@app/merchandise-storefront-contracts/akros-shipping';
 import { convertGrossMinor, marketNetMinor } from '@app/merchandise-storefront-contracts/market-offers';
 import {
   orderCurrency,
@@ -53,6 +55,7 @@ import {
 } from '@app/merchandise-storefront-contracts/order-quantity';
 import { netForQuantity } from '../../../../../shared/domain/unit-price.ts';
 import { amountRuleOf, lineGrossMinor } from '../../../../../shared/domain/order-totals.ts';
+import type { pickupBranchesOf } from '../../../../../shared/domain/storefront-shipping.ts';
 import { MONEY_FORMAT, moneyInputText } from '../../../../form-number.ts';
 import { pendingFreight, shippingOptionsFor } from './order-eshop.ts';
 import {
@@ -61,6 +64,7 @@ import {
   draftOf,
   parseAmount,
   parseQuantity,
+  pickupBranchMissing,
   previewOrderTotals,
   shippingEdit,
 } from './order-edit-draft.ts';
@@ -69,6 +73,7 @@ import { useOrderEditDraft } from './order-edit-save.ts';
 import { activeVariants, lineClassification } from './order-line-draft.ts';
 import { loadProductRecord, readProductRecord } from '../../provoz/produkty/product-reads.ts';
 import type { ProductRecordState } from '../../provoz/produkty/product-reads.ts';
+import { fieldError } from '../../provoz/produkty/product-form-validation.ts';
 import { ProductSearchCombobox } from '../../provoz/produkty/product-search.tsx';
 import { rateAt, useTaxLabels } from '../../provoz/produkty/product-tax-classification.ts';
 import type { CompanyVat, TaxLabels } from '../../provoz/produkty/product-tax-classification.ts';
@@ -260,6 +265,7 @@ const orderEditForm = FormReact.make(
     .addField('name', Schema.String)
     .addField('note', Schema.String)
     .addField('phone', Schema.String)
+    .addField('pickupBranch', Schema.OptionFromNullOr(AkrosPickupBranchSchema))
     .addField('postalCode', Schema.String)
     .addField('reason', Schema.String)
     .addField('shippingAgreed', Schema.Boolean)
@@ -288,6 +294,7 @@ const orderEditForm = FormReact.make(
       name: TextField,
       note: TextAreaField,
       phone: TextField,
+      pickupBranch: unrenderedField<AkrosPickupBranch | null>(),
       postalCode: TextField,
       reason: TextField,
       shippingAgreed: CheckboxField,
@@ -303,6 +310,7 @@ type EditValues = typeof orderEditForm.schema.Encoded;
 type EditRow = EditValues['lines'][number];
 
 const linesField = orderEditForm.getFieldAtoms(orderEditForm.fields.lines);
+const pickupBranchField = orderEditForm.getFieldAtoms(orderEditForm.fields.pickupBranch);
 const shippingMethodField = orderEditForm.getFieldAtoms(orderEditForm.fields.shippingMethod);
 const shippingPriceField = orderEditForm.getFieldAtoms(orderEditForm.fields.shippingPrice);
 /** The form's lines, as a value of their own. */
@@ -373,6 +381,7 @@ const editValuesOf = (draft: Draft): EditValues => ({
   name: draft.name,
   note: draft.note,
   phone: draft.phone,
+  pickupBranch: draft.pickupBranch,
   postalCode: draft.postalCode,
   reason: draft.reason,
   shippingAgreed: draft.shippingAgreed ?? true,
@@ -392,6 +401,7 @@ const editDraftOf = (values: EditValues): Draft => ({
   name: values.name,
   note: values.note,
   phone: values.phone,
+  pickupBranch: values.pickupBranch,
   postalCode: values.postalCode,
   reason: values.reason,
   shippingAgreed: values.shippingAgreed,
@@ -469,6 +479,8 @@ interface OrderEditFormProps {
   readonly onCancel: () => void;
   readonly onSaved: (message: string) => void;
   readonly order: Order;
+  /** The branches personal pickup must name (`pickupBranchesOf`); left out where the e-shop has none. */
+  readonly pickupBranches?: ReturnType<typeof pickupBranchesOf>;
   /** The e-shop brand that names personal pickup of this company's orders (`shippingMethodFor`). */
   readonly pickupBrand?: string | undefined;
   /** Full records of the products on the order's lines. */
@@ -492,6 +504,7 @@ const useOrderEditForm = ({
   onCancel,
   onSaved,
   order,
+  pickupBranches,
   pickupBrand,
   products,
   revision,
@@ -586,6 +599,7 @@ const useOrderEditForm = ({
     const { invalid, needsAgreement, price: shippingPrice } = shippingEdit(value, confirmed);
     const shippingInvalid =
       invalid || (order.shipTogether !== undefined && value.shippingMethod === 'TOPTRANS' && shippingPrice === 0);
+    const branchMissing = pickupBranches !== undefined && pickupBranchMissing(value, confirmed);
     // An address or contact left as the server last confirmed it is not sent, so only an edited one has to be
     // complete. The order on the page is not that base: until the reload after the form's own save lands it still
     // shows the version before that save, and the edit is compared with the confirmed draft (`editCommandOf`).
@@ -593,13 +607,15 @@ const useOrderEditForm = ({
     const contactInvalid = contactIncomplete(value, confirmed);
     return {
       addressInvalid,
+      branchMissing,
       contactInvalid,
       linesInvalid,
       needsAgreement,
       parsedLines,
       shippingInvalid,
       shippingPrice,
-      valid: !linesInvalid && !shippingInvalid && !needsAgreement && !addressInvalid && !contactInvalid,
+      valid:
+        !linesInvalid && !shippingInvalid && !branchMissing && !needsAgreement && !addressInvalid && !contactInvalid,
     };
   };
   // The added lines whose price changed meanwhile, with the price they carry now; shown until the next save is sent.
@@ -631,6 +647,7 @@ const useOrderEditForm = ({
   const values = Option.getOrElse(useAtomValue(orderEditForm.values), () => editValuesOf(record.draft));
   const draft = editDraftOf(values);
   const setLines = useLinesUpdate();
+  const setPickupBranch = useAtomSet(pickupBranchField.setValue);
   const setShippingMethod = useAtomSet(shippingMethodField.setValue);
   const setShippingPrice = useAtomSet(shippingPriceField.setValue);
   /** Changes the line `key` of the form, as the draft line it stands for. */
@@ -658,8 +675,16 @@ const useOrderEditForm = ({
     },
     { immediate: false },
   );
-  const { addressInvalid, contactInvalid, linesInvalid, needsAgreement, parsedLines, shippingInvalid, shippingPrice } =
-    draftValidation(draft, record.confirmed);
+  const {
+    addressInvalid,
+    branchMissing,
+    contactInvalid,
+    linesInvalid,
+    needsAgreement,
+    parsedLines,
+    shippingInvalid,
+    shippingPrice,
+  } = draftValidation(draft, record.confirmed);
   const estimate = record.confirmed.shippingAgreed === false ? pendingFreight(order) : undefined;
   const shippingVatRate = rateAt(vat, CZ_VAT_STANDARD, DateTime.nowUnsafe())?.ratePercent ?? order.shipping?.vatRate;
   const preview = previewOrderTotals(order, parsedLines, draft.shippingMethod, shippingPrice, shippingVatRate);
@@ -719,6 +744,7 @@ const useOrderEditForm = ({
   const removeLine = (key: string) => setLines((rows) => rows.filter((row) => row.key !== key));
   const chooseShipping = (method: ShippingMethod) => {
     setShippingMethod(method);
+    setPickupBranch(record.confirmed.shippingMethod === method ? record.confirmed.pickupBranch : null);
     if (method === 'TOPTRANS' && order.shipTogether !== undefined) {
       setShippingPrice(
         numberTextOf(record.confirmed.shippingMethod === method ? record.confirmed.shippingPriceText : ''),
@@ -743,6 +769,7 @@ const useOrderEditForm = ({
   return {
     addLine,
     addressInvalid,
+    branchMissing,
     chooseShipping,
     contactInvalid,
     currencyUnit,
@@ -766,12 +793,14 @@ const useOrderEditForm = ({
     pickedVariantId,
     pickedVariants,
     pickProduct,
+    pickupBranches,
     preview,
     ratesConfirmation,
     record,
     removeLine,
     repriced,
     setPickedVariantId,
+    setPickupBranch,
     shippingChoices,
     shippingInvalid,
     shippingPrice,
@@ -822,16 +851,46 @@ const renderFreightConfirmation = ({
   </SectionCard>
 );
 
-const renderOrderShipping = ({
-  chooseShipping,
-  currencyUnit,
+const renderPickupBranch = ({
+  branchMissing,
   draft,
-  methodItems,
-  order,
-  shippingChoices,
-  shippingInvalid,
+  pickupBranches,
+  setPickupBranch,
   t,
-}: ReturnType<typeof useOrderEditForm>) => (
+}: ReturnType<typeof useOrderEditForm>) =>
+  pickupBranches !== undefined &&
+  draft.shippingMethod === 'OSOBNI_ODBER' && (
+    <SelectTemplate
+      items={pickupBranches.map(({ code, title }) => selectItem(code, title))}
+      label={t('merchandise.ui.pickupBranch')}
+      name="pickupBranch"
+      onValueChange={(details) => {
+        const branch = pickupBranches.find(({ code }) => code === details.value[0]);
+        if (branch !== undefined) {
+          setPickupBranch(branch.code);
+        }
+      }}
+      placeholder={t('merchandise.ui.selectPickupBranch')}
+      required
+      size="sm"
+      value={draft.pickupBranch === null ? [] : [draft.pickupBranch]}
+      {...fieldError(branchMissing, t('merchandise.ui.selectPickupBranch'))}
+    />
+  );
+
+const renderOrderShipping = (
+  {
+    chooseShipping,
+    currencyUnit,
+    draft,
+    methodItems,
+    order,
+    shippingChoices,
+    shippingInvalid,
+    t,
+  }: ReturnType<typeof useOrderEditForm>,
+  pickupBranch: ReturnType<typeof renderPickupBranch>,
+) => (
   <SectionCard title={t('merchandise.ui.shipping')}>
     <div className="grid grid-cols-1 gap-200 sm:grid-cols-[minmax(0,1fr)_10rem]">
       <SelectTemplate
@@ -860,6 +919,7 @@ const renderOrderShipping = ({
         size="sm"
         {...(shippingInvalid ? { helpText: 'Zadejte cenu', invalid: true } : {})}
       />
+      {pickupBranch}
     </div>
   </SectionCard>
 );
@@ -1036,8 +1096,14 @@ const StoredOrderLines = ({ order }: { readonly order: Order }) => {
   );
 };
 
-/** The shipping of an order stored gross first, as stored. */
-const StoredOrderShipping = ({ order }: { readonly order: Order }) => {
+/** The shipping of an order stored gross first, as stored; only the branch of its personal pickup can be chosen. */
+const StoredOrderShipping = ({
+  order,
+  pickupBranch,
+}: {
+  readonly order: Order;
+  readonly pickupBranch: ReturnType<typeof renderPickupBranch>;
+}) => {
   const { t } = useModernI18n();
   return (
     <SectionCard title={t('merchandise.ui.shipping')}>
@@ -1046,6 +1112,7 @@ const StoredOrderShipping = ({ order }: { readonly order: Order }) => {
           ? '—'
           : `${order.shipping.label} · ${pendingFreight(order) ?? formatMoney(order.shipping.priceMinor, orderCurrency(order))}`}
       </p>
+      {pickupBranch}
     </SectionCard>
   );
 };
@@ -1064,8 +1131,14 @@ const renderEditNotice = (model: ReturnType<typeof useOrderEditForm>) => {
   );
 };
 
-const renderShippingFields = (model: ReturnType<typeof useOrderEditForm>) =>
-  model.gross ? <StoredOrderShipping order={model.order} /> : renderOrderShipping(model);
+const renderShippingFields = (model: ReturnType<typeof useOrderEditForm>) => {
+  const pickupBranch = renderPickupBranch(model);
+  return model.gross ? (
+    <StoredOrderShipping order={model.order} pickupBranch={pickupBranch} />
+  ) : (
+    renderOrderShipping(model, pickupBranch)
+  );
+};
 
 const OrderEditFields = (props: OrderEditFormProps) => {
   const model = useOrderEditForm(props);

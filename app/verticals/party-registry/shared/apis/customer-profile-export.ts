@@ -6,6 +6,7 @@ import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
 import { CustomerProfileIcoRequestSchema } from '@app/commerce-customer-context/api/customer-profile-ico';
+import { EmailUsageSchema } from '../domain/contact-point.ts';
 import { PartyRefSchema } from '../resources/party.ts';
 
 /** Private Commerce-to-Party proof request. No claimed Party, recipient, consent or source identity is accepted. */
@@ -53,6 +54,8 @@ export const CustomerProfileExportAvailableSchema = Schema.Struct({
   contacts: Schema.Array(
     Schema.Struct({
       type: Schema.Literals(['EMAIL', 'PHONE']),
+      /** Present only on the e-mail for electronic documents. */
+      usage: Schema.optionalKey(EmailUsageSchema),
       value: Schema.String,
     }),
   ).check(Schema.isMaxLength(256)),

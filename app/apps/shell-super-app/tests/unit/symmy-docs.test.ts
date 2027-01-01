@@ -175,6 +175,18 @@ describe('Symmy API documentation', () => {
     }
   });
 
+  it('maps personal pickup to ABRA by its branch and never defaults a missing one', () => {
+    const guide = symmyOpenApiDocument.info.description ?? '';
+    for (const [branch, transport, code] of [
+      ['001', '2000000101', '01'],
+      ['011', '2700000101', 'oo'],
+      ['006', '9A00000101', 'ou'],
+    ]) {
+      expect(guide).toMatch(new RegExp(`\\| \`${branch}\` \\|[^|]+\\| \`${transport}\` \\| \`${code}\``, 'u'));
+    }
+    expect(guide).toContain('| missing | | none: report the order `rejected` | |');
+  });
+
   it('documents every batch array without a limit on its rows', () => {
     const batchArrays = [
       [SYMMY_ROUTES.productsBatch.path, 'products'],

@@ -67,7 +67,10 @@ const unavailable = (cause: unknown) =>
     { cause },
   );
 
-/** The address of exactly the named revision while it is the Current, active e-mail of its Contact Point. */
+/**
+ * The address of exactly the named revision while it is the Current, active e-mail of its Contact Point. The e-mail for
+ * electronic documents is an invoice mailbox and never the address of an invitation.
+ */
 const originalEmailOf = (
   input: ContactPointOriginalEmailRequest,
   tenantId: string,
@@ -80,7 +83,8 @@ const originalEmailOf = (
     !contactPoint.current ||
     contactPoint.state !== 'ACTIVE' ||
     contactPoint.revision !== input.revision ||
-    contactPoint.value.type !== 'EMAIL'
+    contactPoint.value.type !== 'EMAIL' ||
+    contactPoint.value.usage !== undefined
   ) {
     return { kind: 'NOT_CURRENT' };
   }

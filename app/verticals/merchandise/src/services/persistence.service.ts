@@ -4082,6 +4082,9 @@ const parcelForOrder = (
 };
 type ParcelQuote = ReturnType<typeof parcelForOrder>;
 
+/** Why personal pickup without a branch (or a branch on another shipping) is refused, at checkout and on a staff edit. */
+const PICKUP_BRANCH_REASON = 'Pro osobní odběr zvolte jednu z nabízených poboček.';
+
 /** The order's shipping, priced in the market currency for market orders. */
 const storefrontShippingOf = (
   value: CommandOf<'PlaceStorefrontOrder'>,
@@ -4101,7 +4104,7 @@ const storefrontShippingOf = (
   const pickup = input.akrosStorefront === true && value.shippingMethod === 'OSOBNI_ODBER';
   const branch = pickup ? akrosPickupBranches.find(({ code }) => code === value.pickupBranch) : undefined;
   if ((pickup && branch === undefined && value.dryRun !== true) || (!pickup && value.pickupBranch !== undefined)) {
-    return { issue: { code: 'SHIPPING_UNAVAILABLE', message: 'Pro osobní odběr zvolte jednu z nabízených poboček.' } };
+    return { issue: { code: 'SHIPPING_UNAVAILABLE', message: PICKUP_BRANCH_REASON } };
   }
   const method = shippingMethodFor(value.shippingMethod, pickupBrandOf(state, input));
   const vat = shippingVatResolution(input);
@@ -5422,6 +5425,44 @@ const reconciledOrderMovements = Effect.fn('Merchandise.reconcileOrderMovements'
   return [...state.movements, ...added];
 });
 
+type EditShippingRequest = NonNullable<CommandOf<'EditOrder'>['shipping']>;
+
+/** The branch of an edited pickup: the one the edit names, else the one the order already has. */
+const editedPickupBranch = (existing: Order, shipping: EditShippingRequest) => {
+  const kept = existing.shipping?.method === shipping.method ? existing.shipping.pickupBranch : undefined;
+  const chosen = shipping.pickupBranch ?? kept;
+  return shipping.method === 'OSOBNI_ODBER' ? akrosPickupBranches.find(({ code }) => code === chosen) : undefined;
+};
+
+/** AKROS pickup always names a branch: the ERP chooses its transport type by it. No other shipping has one. */
+const pickupBranchRefused = (
+  existing: Order,
+  { shipping }: CommandOf<'EditOrder'>,
+  input: MerchandiseCommandInput,
+): boolean => {
+  if (shipping === undefined) {
+    return false;
+  }
+  return input.akrosStorefront === true && shipping.method === 'OSOBNI_ODBER'
+    ? editedPickupBranch(existing, shipping) === undefined
+    : shipping.pickupBranch !== undefined;
+};
+
+/**
+ * The edit only names the branch of an order that already is AKROS personal pickup: same method, same price. It moves
+ * no amount, so neither a started payment nor stored gross-first amounts lock it; without it the ERP refuses the order.
+ */
+const isPickupBranchCorrection = (
+  existing: Order,
+  { shipping }: CommandOf<'EditOrder'>,
+  input: MerchandiseCommandInput,
+): boolean =>
+  input.akrosStorefront === true &&
+  shipping?.method === 'OSOBNI_ODBER' &&
+  shipping.pickupBranch !== undefined &&
+  existing.shipping?.method === shipping.method &&
+  existing.shipping.priceMinor === shipping.priceMinor;
+
 const editedOrderDetails = (
   state: MerchandiseState,
   existing: Order,
@@ -5434,16 +5475,18 @@ const editedOrderDetails = (
   const history: OrderHistoryEntry[] = [];
   const reason = value.reason === undefined || value.reason === '' ? {} : { reason: value.reason };
   if (value.shipping !== undefined) {
-    const method = shippingMethodFor(value.shipping.method, pickupBrandOf(state, input));
+    const branch = editedPickupBranch(existing, value.shipping);
+    const method = shippingMethodFor(value.shipping.method, branch?.title ?? pickupBrandOf(state, input));
     const unchanged = existing.shipping?.method === value.shipping.method ? existing.shipping : undefined;
     const { fromMinor: _estimate, ...retained } = unchanged ?? {};
-    const shipping = {
+    const priced: OrderShipping = {
       ...retained,
-      label: unchanged?.pickupBranch === undefined ? method.label : unchanged.label,
+      label: method.label,
       method: value.shipping.method,
       priceMinor: value.shipping.priceMinor,
       vatRate: shippingVatRate,
-    } as const;
+    };
+    const shipping = branch === undefined ? priced : { ...priced, pickupBranch: branch.code };
     const currency = currencyOf(existing.market);
     const before = describeShipping(existing.shipping, currency);
     const after = describeShipping(shipping, currency);
@@ -5495,9 +5538,11 @@ export const erpImportedOrderEditReason = (documentNumber: string) =>
  * totals. An order stored by the gross-first rule (before 2026-12-17) keeps its stored totals as facts: they are never
  * recomputed, so its lines, shipping and payment cannot be edited; its other details can.
  */
-const editedOrderAmounts = (existing: Order, edited: Order) => {
+const editedOrderAmounts = (existing: Order, edited: Order, branchCorrection: boolean) => {
   const amountsChanged =
-    edited.lines !== existing.lines || edited.shipping !== existing.shipping || edited.payment !== existing.payment;
+    edited.lines !== existing.lines ||
+    (edited.shipping !== existing.shipping && !branchCorrection) ||
+    edited.payment !== existing.payment;
   if (!amountsChanged) {
     return Effect.succeed(edited);
   }
@@ -5532,6 +5577,7 @@ const checkOrderEdit = (
   existing: StoredOrder,
   value: CommandOf<'EditOrder'>,
   input: MerchandiseCommandInput,
+  branchCorrection: boolean,
 ) => {
   if (
     existing.demoCleanup !== undefined ||
@@ -5543,7 +5589,7 @@ const checkOrderEdit = (
   }
   if (
     input.akrosStorefront === true &&
-    (value.lines !== undefined || value.shipping !== undefined) &&
+    (value.lines !== undefined || (value.shipping !== undefined && !branchCorrection)) &&
     hasPaymentCommitment(existing)
   ) {
     return conflict('Položky a dopravu po zahájení platby nelze měnit.');
@@ -5559,7 +5605,10 @@ const checkOrderEdit = (
   ) {
     return conflict('Potvrzená cena dopravy TOPTRANS musí být kladná.');
   }
-  return shippingPaymentMismatch(existing, value, onlinePaymentPolicy(state, input))
+  if (pickupBranchRefused(existing, value, input)) {
+    return conflict(PICKUP_BRANCH_REASON);
+  }
+  return !branchCorrection && shippingPaymentMismatch(existing, value, onlinePaymentPolicy(state, input))
     ? conflict(PAYMENT_SHIPPING_MISMATCH_REASON)
     : Effect.void;
 };
@@ -5573,7 +5622,8 @@ const editOrder = Effect.fn('Merchandise.editOrder')(function* editOrder(
   if (existing === undefined) {
     return yield* notFound(ORDER_NOT_FOUND_REASON);
   }
-  yield* checkOrderEdit(state, existing, value, input);
+  const branchCorrection = isPickupBranchCorrection(existing, value, input);
+  yield* checkOrderEdit(state, existing, value, input, branchCorrection);
   const history: OrderHistoryEntry[] = [];
   const reason = value.reason === undefined || value.reason === '' ? {} : { reason: value.reason };
   let order = existing;
@@ -5599,7 +5649,7 @@ const editOrder = Effect.fn('Merchandise.editOrder')(function* editOrder(
     }
   }
   const shippingVatRate =
-    value.shipping === undefined ? (existing.shipping?.vatRate ?? 0) : yield* shippingVatOf(input);
+    value.shipping === undefined || branchCorrection ? (existing.shipping?.vatRate ?? 0) : yield* shippingVatOf(input);
   const details = editedOrderDetails(state, existing, order, value, input, shippingVatRate);
   history.push(...details.history);
   const entity = yield* entityIdOf(existing.id);
@@ -5607,7 +5657,7 @@ const editOrder = Effect.fn('Merchandise.editOrder')(function* editOrder(
     return { entityIds: [entity], state };
   }
   const updated: Order = {
-    ...(yield* editedOrderAmounts(existing, details.order)),
+    ...(yield* editedOrderAmounts(existing, details.order, branchCorrection)),
     history: [...(existing.history ?? []), ...history],
     updatedAt: input.now,
   };

@@ -338,7 +338,11 @@ const readExportDetails = Effect.fn('CustomerProfileExport.details')(function* d
     contacts: Effect.fn('CustomerProfileExport.contacts')(function* contacts(types: readonly ('EMAIL' | 'PHONE')[]) {
       const now = DateTime.toDateUtc(yield* trustedNow.pipe(Effect.orDie));
       const rows = yield* transaction
-        .select({ type: partyContactPoints.contactPointType, value: partyContactPoints.normalizedValue })
+        .select({
+          type: partyContactPoints.contactPointType,
+          usage: partyContactPoints.emailUsage,
+          value: partyContactPoints.normalizedValue,
+        })
         .from(partyContactPoints)
         .where(
           and(
@@ -358,9 +362,9 @@ const readExportDetails = Effect.fn('CustomerProfileExport.details')(function* d
         .orderBy(partyContactPoints.contactPointId)
         .limit(257)
         .pipe(Effect.mapError(customerExportUnavailable));
-      return yield* Schema.decodeUnknownEffect(CustomerProfileExportAvailableSchema.fields.contacts)(rows).pipe(
-        Effect.mapError(customerExportUnavailable),
-      );
+      return yield* Schema.decodeUnknownEffect(CustomerProfileExportAvailableSchema.fields.contacts)(
+        rows.map(({ usage, ...contact }) => (usage === null ? contact : { ...contact, usage })),
+      ).pipe(Effect.mapError(customerExportUnavailable));
     }),
   });
   yield* assertCurrentDisclosurePermission(permission);

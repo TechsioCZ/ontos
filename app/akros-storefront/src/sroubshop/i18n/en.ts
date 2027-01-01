@@ -717,8 +717,7 @@ export const en: Dictionary = {
     },
     remove: "Remove",
     removeItem: (name: string) => `Remove ${name}`,
-    servicesNote:
-      "Current shipping methods and prices are loaded from OntOS in the next step. Online payment is not available.",
+    servicesNote: "Current shipping methods and prices are loaded from OntOS in the next step.",
     shipping: "Shipping",
     shippingPrice: "Depends on the shipping method",
     subtotal: "Subtotal",

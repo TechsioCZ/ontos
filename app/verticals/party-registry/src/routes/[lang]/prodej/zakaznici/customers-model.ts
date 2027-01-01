@@ -292,11 +292,9 @@ export const customerContactInput = (
   existing?: PartyContactPoint,
 ): ContactPointInput => {
   if (type === 'EMAIL') {
-    return {
-      preferred: existing?.value.type === 'EMAIL' ? existing.value.preferred : false,
-      type,
-      value: values['value'] ?? '',
-    };
+    const stored = existing?.value.type === 'EMAIL' ? existing.value : undefined;
+    const input = { preferred: stored?.preferred ?? false, type, value: values['value'] ?? '' };
+    return stored?.usage === undefined ? input : { ...input, usage: stored.usage };
   }
   if (type === 'PHONE') {
     return customerPhoneInput(values, existing);
@@ -406,6 +404,12 @@ export const customerContactRequiresAuthoritativeEdit = (existing: PartyContactP
 
 export const customerContactEditable = (existing: PartyContactPoint | undefined, hasParty: boolean): boolean =>
   hasParty && !customerContactRequiresAuthoritativeEdit(existing);
+
+/** The contact's heading: the e-mail for electronic documents is named apart from the main e-mail. */
+export const customerContactTypeLabel = ({ existing, type }: CustomerContactRow): string =>
+  `party-registry.pages.customers.detail.contactTypes.${
+    existing?.value.type === 'EMAIL' && existing.value.usage === 'DOCUMENTS' ? 'EMAIL_DOCUMENTS' : type
+  }`;
 
 export const customerContactFieldLabel = (type: CustomerContactRow['type'], field: string): string => {
   if (type === 'ADDRESS') {

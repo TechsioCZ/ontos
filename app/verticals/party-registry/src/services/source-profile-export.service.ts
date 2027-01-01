@@ -38,6 +38,10 @@ const unavailable = (cause?: unknown) =>
     { cause },
   );
 
+/** Only the e-mail for electronic documents states a usage; the database CHECK admits no other value. */
+const emailUsageOf = (usage: string | null): Pick<SourceProfileExportContact, 'usage'> =>
+  usage === 'DOCUMENTS' ? { usage } : {};
+
 type ExportTransaction = Pick<PartyTransaction, 'select'>;
 type SourceProfileExportItem = Exclude<SourceProfileExportResponse, { readonly outcome: 'SET' }>;
 /**
@@ -136,6 +140,7 @@ const exportSourceCorrelatedProfiles = Effect.fn('SourceProfileExport.exportCorr
         contactPointType: partyContactPoints.contactPointType,
         normalizedValue: partyContactPoints.normalizedValue,
         displayValue: partyContactPoints.displayValue,
+        emailUsage: partyContactPoints.emailUsage,
       })
       .from(partyContactPoints)
       .where(
@@ -217,6 +222,7 @@ const exportSourceCorrelatedProfiles = Effect.fn('SourceProfileExport.exportCorr
           type: row.contactPointType,
           normalizedValue: row.normalizedValue,
           displayValue: row.displayValue,
+          ...emailUsageOf(row.emailUsage),
           purposes: [
             ...new Set(
               partyPurposes
@@ -278,6 +284,7 @@ const exportSourceCorrelatedProfile = Effect.fn('SourceProfileExport.exportCorre
       contactPointType: partyContactPoints.contactPointType,
       normalizedValue: partyContactPoints.normalizedValue,
       displayValue: partyContactPoints.displayValue,
+      emailUsage: partyContactPoints.emailUsage,
     })
     .from(partyContactPoints)
     .where(
@@ -334,6 +341,7 @@ const exportSourceCorrelatedProfile = Effect.fn('SourceProfileExport.exportCorre
         type: row.contactPointType,
         normalizedValue: row.normalizedValue,
         displayValue: row.displayValue,
+        ...emailUsageOf(row.emailUsage),
         purposes: [
           ...new Set(
             purposes

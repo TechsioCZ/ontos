@@ -895,7 +895,8 @@ export const projectSymmySourcePriceLists: (
   const priceLists = yield* Effect.forEach(
     page.associations,
     (association) => projectPriceList(association, source, scope, query, admission, newRequestIdentifier),
-    { concurrency: 1 },
+    // Independent owner reads of the lists; one at a time a full page of lists outlives the answer deadline.
+    { concurrency: 4 },
   );
   return {
     contractVersion: 'INTERNAL_C14',
