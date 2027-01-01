@@ -190,14 +190,17 @@ describe("market routing proxy", () => {
       expect(rewrite(response)).toBeNull();
     });
 
-    it.each(["https://www.akros.cz", "https://b2b.akros.cz"])(
-      "answers 410 on %s for an old address nothing replaced",
-      async (host) => {
-        const response = await run(`${host}/paletovy-ram`);
-        expect(response.status).toBe(410);
-        expect(response.headers.get("location")).toBeNull();
-      },
-    );
+    it.each([
+      "https://www.akros.cz/paletovy-ram",
+      "https://www.akros.cz/paletovy-ram/",
+      "https://akros.cz/paletovy-ram/",
+      "https://b2b.akros.cz/paletovy-ram",
+      "https://b2b.akros.cz/paletovy-ram/",
+    ])("answers 410 at once on %s, an old address nothing replaced", async (address) => {
+      const response = await run(address);
+      expect(response.status).toBe(410);
+      expect(response.headers.get("location")).toBeNull();
+    });
 
     it.each([
       [

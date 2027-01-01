@@ -329,7 +329,10 @@ const retailResponse = async (request: NextRequest) => {
   const slashless = withoutTrailingSlash(request);
   const response = await route(slashless, false);
   const answered =
-    slashless === request || response.headers.has("location") || response.status === 404;
+    slashless === request ||
+    response.headers.has("location") ||
+    response.status === 404 ||
+    response.status === 410;
   return onCanonicalHost(slashless, answered ? response : toAddressOf(slashless));
 };
 
