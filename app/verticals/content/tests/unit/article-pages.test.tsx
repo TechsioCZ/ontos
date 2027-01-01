@@ -488,6 +488,37 @@ const rowButton = (title: string, label: string) => {
 
 beforeEach(resetFixtures);
 afterEach(unmountAll);
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aJxQAAAAASUVORK5CYII=';
+const chooseCover = Effect.gen(function* chooseCover() {
+  yield* acted(() => buttons('Vybrat obrázek')[0]?.click());
+  yield* waitUntil(() => buttons('Použít obrázek').length > 0);
+  const input = document.querySelector<HTMLInputElement>('input[type=file]');
+  expect(input).not.toBeNull();
+  yield* acted(() => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([Uint8Array.fromBase64(png)], 'foto.png', { type: 'image/png' }));
+    const picker = Option.getOrThrow(Option.fromNullOr(input));
+    picker.files = transfer.files;
+    picker.dispatchEvent(new Event('input', { bubbles: true }));
+    picker.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  yield* waitUntil(() => document.querySelector('[role=dialog] img') !== null);
+  expect(buttons('Použít obrázek')[0]?.disabled).toBe(true);
+  yield* typeInto('input[id$="-alt"]', 'Šroubek');
+  yield* acted(() => buttons('Použít obrázek')[0]?.click());
+  yield* waitUntil(() => document.querySelector('aside img[alt="Šroubek"]') !== null);
+});
+
+it.live('previews a new cover without writing media even when the editor is abandoned', () =>
+  Effect.gen(function* abandon() {
+    yield* Layer.build(network);
+    yield* mountNew;
+    yield* chooseCover;
+    unmountAll();
+    yield* networkIdle;
+    expect(sent()).toEqual([]);
+  }),
+);
 
 it.live('uploads to the saved variant and reads private bytes through its staff preview', () =>
   Effect.gen(function* articleImage() {
