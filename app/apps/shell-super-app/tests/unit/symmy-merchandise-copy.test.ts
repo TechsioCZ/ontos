@@ -2314,6 +2314,45 @@ it.effect(
   LONG_TEST_MS,
 );
 
+it.effect('brings a price that changes by itself during a slow write, without waiting as if nothing were due', () => {
+  const slowWriteMs = 3000;
+  const startsAt = 60_000;
+  const [product] = ownedProducts(1);
+  assert.isOk(product);
+  const owners = ownersOf([product]);
+  product.nextPriceChangeAt = DateTime.formatIso(DateTime.makeUnsafe(startsAt + slowWriteMs / 2));
+  owners.ledger.priced(owners.productIdOf(0), true);
+  let slow = true;
+  owners.hooks.asked = (audience) => {
+    if (audience !== 'merchandise' || !slow) {
+      return Effect.void;
+    }
+    slow = false;
+    // Pricing starts the scheduled price while the shop still writes the one before: no owner commits anything.
+    return Effect.sleep(slowWriteMs).pipe(
+      Effect.tap(() =>
+        Effect.sync(() => {
+          product.price = '20';
+          product.nextPriceChangeAt = DateTime.formatIso(DateTime.makeUnsafe(HOUR));
+        }),
+      ),
+    );
+  };
+  return shellProcess(owners, () =>
+    Effect.gen(function* changedMeanwhile() {
+      // Away from the clock's zero, which a Shell without any commit would take for a commit just made.
+      yield* advance(startsAt);
+      yield* recoverSymmyCopies(owners.admission);
+      yield* seconds(slowWriteMs / 1000 + 1);
+      expect(owners.writes.map(({ price }) => price)).toEqual([1000]);
+      // The slow write gives the checks a minute of rest. What is due keeps its next look: well before the half minute
+      // after which a Shell that knows of nothing due asks again.
+      yield* seconds(10);
+      expect(owners.writes.map(({ price }) => price)).toEqual([1000, 2000]);
+    }),
+  );
+});
+
 it.effect(
   'keeps the records of the products a busy run did not reach, however they are named',
   () => {
