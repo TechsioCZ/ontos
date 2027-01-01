@@ -6,6 +6,7 @@ import type {
 import { BigDecimal, Match, Option } from 'effect';
 
 import type { AvailabilityCurrentDecision } from '../../shared/domain/availability-currentness.ts';
+import type { AvailabilityOwnerQualification } from '../../shared/domain/availability-decision.ts';
 
 type SetQuestion = AvailabilitySetRequest['items'][number];
 
@@ -21,8 +22,8 @@ const canonicalAmount = (amount: BigDecimal.BigDecimal): string => {
 };
 
 /** Sum of proven reusable quantity over every Position that is not marked UNUSABLE, in canonical exact decimal. */
-const availableAmount = (decision: AvailabilityCurrentDecision['decision']): string => {
-  const amounts = decision.evidence.ownerQualification.positions.flatMap((position) =>
+export const availableAmount = (positions: AvailabilityOwnerQualification['positions']): string => {
+  const amounts = positions.flatMap((position) =>
     position.usability === 'UNUSABLE'
       ? []
       : Match.value(position.reusableQuantity).pipe(
@@ -39,7 +40,7 @@ const unknownItem = (question: SetQuestion): AvailabilitySetItem =>
     ? { ...question, state: 'UNKNOWN' }
     : { ...question, coverage: 'UNVERIFIABLE', state: 'UNKNOWN' };
 
-const coverageOf = (
+export const coverageOf = (
   outcome: Exclude<AvailabilityCurrentDecision['decision']['outcome'], 'INDETERMINATE'>,
   available: string,
 ): AvailabilityStockCoverage => {
@@ -65,7 +66,7 @@ export const availabilitySetItem = (
         return unknownItem(question);
       }
       const { outcome } = value.decision;
-      const amount = availableAmount(value.decision);
+      const amount = availableAmount(value.decision.evidence.ownerQualification.positions);
       const available = { amount, unitRef: question.unitRef };
       if (question.requiredAmount === undefined) {
         return { ...question, available, state: outcome === 'AVAILABLE' ? 'IN_STOCK' : 'OUT_OF_STOCK' };

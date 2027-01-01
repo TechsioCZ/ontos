@@ -4,6 +4,8 @@ import { moduleOperation } from '@app/core-runtime/sdk';
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
+import { AvailabilitySetItemSchema, AvailabilityStockCoverageSchema } from '../domain/current-availability.ts';
+import type { AvailabilityStockCoverage } from '../domain/current-availability.ts';
 
 /*
  * Whether anyone may get the exact selection of one public offer now (D27, #1722, #1731, #1745). The question names a
@@ -11,9 +13,9 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
  * cart. It rests on the Market association, the Catalog's selection meaning, Assortment's SHARED PURCHASE rules and
  * Inventory's stock, so it says nothing about what an identified subject may buy.
  *
- * Two callers ask it: the publication builder, and the Commerce Storefront API edge for the anonymous product page of
- * a Channel the Storefront Registry states public (D27, ADR-0038 proposed amendment), so the page and the published
- * feed rest on the same answer.
+ * Three callers ask it: the publication builder, the Commerce Storefront API edge for the anonymous product page of a
+ * Channel the Storefront Registry states public (D27, ADR-0038 proposed amendment), so the page and the published feed
+ * rest on the same answer, and Merchandise for the staff member who previews homepage sections (#2466).
  */
 
 const canonicalUuid = Schema.String.check(Schema.isUUID(), Schema.isLowercased());
@@ -43,11 +45,22 @@ export const PublicationAvailabilityRequestSchema = Schema.Struct({
 });
 export type PublicationAvailabilityRequest = typeof PublicationAvailabilityRequestSchema.Type;
 
+const outcomeOfCoverage = {
+  COVERED: 'AVAILABLE',
+  INSUFFICIENT: 'UNAVAILABLE',
+  SOLD_OUT: 'UNAVAILABLE',
+  UNVERIFIABLE: 'INDETERMINATE',
+} as const satisfies Record<AvailabilityStockCoverage, string>;
+
 /**
  * `INDETERMINATE` is no statement about stock and must never be read as one. `NOT_OFFERED` is an owner's confirmed
  * statement that nobody may get this offer in this context, whatever the stock.
  */
 export const PublicationAvailabilityResponseSchema = Schema.Struct({
+  /** The confirmed stock, in the Unit of the offer; absent when it could not be proved. */
+  available: AvailabilitySetItemSchema.fields.available,
+  /** The same coverage `current-availability-set` states for `requiredAmount`; absent when the offer is NOT_OFFERED. */
+  coverage: Schema.optionalKey(AvailabilityStockCoverageSchema),
   observedAt: Schema.DateTimeUtcFromString,
   outcome: Schema.Literals(['AVAILABLE', 'UNAVAILABLE', 'INDETERMINATE', 'NOT_OFFERED']),
   reason: Schema.Literals([
@@ -61,12 +74,24 @@ export const PublicationAvailabilityResponseSchema = Schema.Struct({
     'OWNER_INDETERMINATE',
     'OWNER_UNAVAILABLE',
   ]),
+  /** The whole amount asked about, which `coverage` answers. */
+  requiredAmount: Schema.optionalKey(amount),
   /**
    * The earliest instant at which an owner says one of the facts changes by the clock. Stock changes publish no
    * boundary, so its absence, or a later instant, is no promise that the answer still holds.
    */
   validUntil: Schema.optionalKey(Schema.DateTimeUtcFromString),
-});
+}).check(
+  Schema.makeFilter(
+    ({ available, coverage, outcome, requiredAmount }) =>
+      (coverage === undefined
+        ? available === undefined && requiredAmount === undefined
+        : outcomeOfCoverage[coverage] === outcome &&
+          requiredAmount !== undefined &&
+          (available === undefined) === (coverage === 'UNVERIFIABLE')) ||
+      'Coverage answers the required amount, agrees with the outcome and carries the amount it proved',
+  ),
+);
 export type PublicationAvailabilityResponse = typeof PublicationAvailabilityResponseSchema.Type;
 
 /** The typed operation reference a consumer passes to the Core SDK's `call`. */

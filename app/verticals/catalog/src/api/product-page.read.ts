@@ -345,8 +345,9 @@ const loadProductPage = (
 export const productPageRead = defineRead(
   {
     accessActor: {
-      callers: ['commerce-storefront-api'],
-      reason: 'The Storefront API reads an exact ACTIVE batch after Assortment disclosure for a Storefront Client.',
+      callers: ['commerce-storefront-api', 'merchandise'],
+      reason:
+        'The Storefront API reads an exact ACTIVE batch after Assortment disclosure for a Storefront Client, and Merchandise the Units of the Variants of its homepage sections.',
       subject: 'rights',
       subjectWorkloads: ['commerce.storefront-client'],
     },

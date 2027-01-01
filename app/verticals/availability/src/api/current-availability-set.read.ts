@@ -95,9 +95,9 @@ const currentAvailabilitySetEntrypoint = defineTenantModuleEntrypoint({
 export const currentAvailabilitySetRead = defineRead(
   {
     accessActor: {
-      callers: ['commerce-storefront-api'],
+      callers: ['commerce-storefront-api', 'merchandise'],
       reason:
-        'The Commerce Storefront API edge asks for the informational stock of the Selections of one listing page for its storefront.',
+        'The Commerce Storefront API edge asks for the informational stock of the Selections of one listing page for its storefront, and Merchandise for the stock coverage of the Variants of its homepage sections.',
       subject: 'rights',
       subjectWorkloads: ['commerce.storefront-client'],
     },
