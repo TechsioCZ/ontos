@@ -120,6 +120,30 @@ test.effect('documentSecurityHeaders keeps every person-rendered document out of
   }),
 );
 
+const openPage = (cookie: string, contentType = 'text/html') => {
+  const page = {
+    req: {
+      method: 'GET',
+      path: '/cs/zakaznici',
+      raw: new Request('http://127.0.0.1/cs/zakaznici', { headers: { cookie, 'x-forwarded-proto': 'https' } }),
+    },
+    res: new Response('', { headers: { 'content-type': contentType, 'set-cookie': 'kept=1' } }),
+  };
+  return documentSecurityHeaders(page, Effect.void).pipe(Effect.map(() => page.res.headers));
+};
+
+test.effect('documentSecurityHeaders identifies a new browser once and never on assets', () =>
+  Effect.gen(function* deviceIdentity() {
+    const first = yield* openPage('');
+    expect(first.get('accept-ch')).toContain('Sec-CH-UA-Platform-Version');
+    const [kept, device] = first.getSetCookie();
+    expect(kept).toBe('kept=1');
+    expect(device).toMatch(/^ontos-device=[^;]+;.*HttpOnly/u);
+    expect((yield* openPage(device?.split(';')[0] ?? '')).getSetCookie()).toEqual(['kept=1']);
+    expect((yield* openPage('', 'text/javascript')).getSetCookie()).toEqual(['kept=1']);
+  }),
+);
+
 interface FakeShellBff {
   readonly handleOAuthMetadata: (request: Request) => Effect.Effect<Response>;
   readonly handleRootRoute: (request: Request) => Effect.Effect<Response>;

@@ -38,6 +38,11 @@ export const SHARED_RUNTIME_REVOKED_SEQUENCES = ['catalog.search_source_impacts_
 
 export const SHARED_RUNTIME_TABLE_GRANT_EXCEPTIONS = [
   {
+    privileges: ['insert'],
+    reason: 'Only incident administrators may read staff security events; runtime only appends',
+    table: 'auth.staff_security_events',
+  },
+  {
     privileges: ['select', 'insert'],
     reason: 'Access write provenance is append-only evidence',
     table: 'core.access_write_provenance',

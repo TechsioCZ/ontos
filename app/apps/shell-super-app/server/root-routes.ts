@@ -1,5 +1,7 @@
+import { CLIENT_HINT_REQUEST, newDeviceCookie } from '@app/core-runtime/http/request-evidence';
 import { Deferred, Effect, Exit, Option, Ref } from 'effect';
 import type { Scope } from 'effect';
+import { Cookies } from 'effect/http';
 
 import { rootRouteTarget } from '../shared/mcp-resource.ts';
 import { oauthMetadataTarget } from '../shared/oauth-metadata-routes.ts';
@@ -109,7 +111,8 @@ const isHtmlDocument = (response: Response): boolean =>
 
 /**
  * Every Shell document is rendered for one person (its loaders read that person's session, companies and Shell reads
- * into the HTML), so no cache may keep it. OAuth pages also refuse to be framed.
+ * into the HTML), so no cache may keep it. OAuth pages also refuse to be framed. Each document also gives a browser
+ * without one its device ID and asks it for client hints, so audit evidence can tell devices apart from sign-in on.
  */
 export const documentSecurityHeaders = Effect.fn('Shell.documentSecurityHeaders')(function* pageSecurityHeaders<
   Failure,
@@ -122,6 +125,15 @@ export const documentSecurityHeaders = Effect.fn('Shell.documentSecurityHeaders'
   }
   const headers = new Headers(context.res.headers);
   headers.set('cache-control', 'no-store');
+  headers.set('accept-ch', CLIENT_HINT_REQUEST);
+  const requestHeaders = context.req.raw?.headers;
+  const device = newDeviceCookie(
+    Cookies.parseHeader(requestHeaders?.get('cookie') ?? ''),
+    requestHeaders?.get('x-forwarded-proto')?.split(',')[0]?.trim() === 'https',
+  );
+  if (device !== undefined) {
+    headers.append('set-cookie', Cookies.serializeCookie(device));
+  }
   if (oauthPage) {
     headers.set('content-security-policy', "frame-ancestors 'none'");
     headers.set('x-frame-options', 'DENY');

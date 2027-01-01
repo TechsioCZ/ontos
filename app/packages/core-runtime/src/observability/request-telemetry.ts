@@ -9,6 +9,7 @@ import {
   HttpServerResponse,
 } from 'effect/http';
 
+import { captureRequestEvidence, CurrentRequestEvidence } from '../http/request-evidence.ts';
 import { captureRoute, startSummary, RequestSummary, summaryFields } from './request-summary.ts';
 
 const withoutAmbientAttributes = Effect.updateService(Metric.CurrentMetricAttributes, () => ({}));
@@ -198,5 +199,13 @@ const observeRequest = Effect.fnUntraced(function* observeHttpRequest(
   );
 });
 
+/** Evidence covers every request, including those telemetry skips; it reaches durable audit rows, never a log. */
+const auditAndObserveRequest = Effect.fnUntraced(function* auditAndObserveHttpRequest(
+  next: Effect.Effect<HttpServerResponse.HttpServerResponse, Types.unhandled>,
+) {
+  const evidence = yield* captureRequestEvidence(yield* HttpServerRequest.HttpServerRequest);
+  return yield* observeRequest(next).pipe(Effect.updateService(CurrentRequestEvidence, () => evidence));
+});
+
 /** Register once at the native HTTP router boundary. */
-export const requestTelemetryMiddleware = HttpRouter.middleware(observeRequest, { global: true });
+export const requestTelemetryMiddleware = HttpRouter.middleware(auditAndObserveRequest, { global: true });

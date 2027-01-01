@@ -91,6 +91,7 @@ it('keeps every shared runtime exception within its exact owner privileges', () 
     return;
   }
   expect(entry.tableGrantExceptions?.map(({ privileges, table }) => ({ privileges, table }))).toEqual([
+    { privileges: ['insert'], table: 'auth.staff_security_events' },
     { privileges: ['select', 'insert'], table: 'core.access_write_provenance' },
     // An approval decides a proposal once; its frozen command and mandate are never rewritten.
     { privileges: ['select', 'insert', 'update'], table: 'core.access_proposals' },

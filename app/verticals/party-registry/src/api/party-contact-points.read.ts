@@ -11,6 +11,7 @@ import type { PartyContactPointsRequest, PartyContactPointsResponse } from '../.
 import type { PartyContactPointPersistenceUnavailable } from '../../shared/domain/contact-point-errors.ts';
 import { rowsVisibleToListAccess } from '../access/list-access-rows.ts';
 import { listPartyContactPointRecords } from '../services/party-contact-point-persistence.service.ts';
+import { contactPointListEvidence } from './list-result-evidence.ts';
 
 const partyContactPointsEntrypoint = defineTenantModuleEntrypoint({
   access: 'read',
@@ -61,8 +62,8 @@ export const partyContactPointsRead = defineRead(
     accessKind: 'list',
     entrypoint: partyContactPointsEntrypoint,
     evidencePolicy: {
-      captureMode: 'metadata_only',
-      policyKey: 'party.registry.api.party-contact-points.evidence.v1',
+      captureMode: 'hash_only',
+      policyKey: 'party.registry.api.party-contact-points.evidence.v2',
     },
     inputSchema: PartyContactPointsRequestSchema,
     legalEntityScope: 'optional',
@@ -83,7 +84,7 @@ export const partyContactPointsRead = defineRead(
           rows: listed,
         });
         return {
-          evidence: { resultCount: items.length },
+          evidence: contactPointListEvidence(items),
           result: { items },
         };
       }),

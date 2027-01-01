@@ -77,9 +77,18 @@ it.effect.each(['spent', 'unavailable'] as const)(
             : { _tag: 'AuthenticationUnavailableError', reason: 'database_unavailable' },
         );
       }
-      expect(queries).toHaveLength(2);
+      // Each refusal reserves nothing and leaves one audit row; an unavailable audit never changes the refusal.
+      expect(queries.map(({ statement }) => statement.includes('"auth"."staff_sign_in_limits"'))).toEqual([
+        true,
+        false,
+        true,
+        false,
+      ]);
+      expect(queries[1]?.statement).toContain('insert into "auth"."staff_security_events"');
+      expect(queries[1]?.params).toContain(
+        state === 'spent' ? 'StaffSignInThrottled' : 'AuthenticationUnavailableError',
+      );
       for (const { params, statement } of queries) {
-        expect(statement).toContain('"auth"."staff_sign_in_limits"');
         expect(params).toContain(staffSignInDigest(email, secret));
         expect([statement, ...params].join(' ')).not.toMatch(/staff@example|unit-test-only|short|192\.0\.2\./u);
       }
