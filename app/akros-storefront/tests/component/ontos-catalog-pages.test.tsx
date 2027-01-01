@@ -146,7 +146,11 @@ const renderPage = async (page: () => Promise<ReactNode>) =>
 describe("OntOS category pages", () => {
   it.each([
     { canonical: "/cs/kategorie/srouby", query: {} },
+    { canonical: "/cs/kategorie/srouby", query: { page: "1" } },
     { canonical: "/cs/kategorie/srouby?page=2", query: { page: "2" } },
+    // 100 products make five pages: past the end the listing shows the last one.
+    { canonical: "/cs/kategorie/srouby?page=5", query: { page: "5" } },
+    { canonical: "/cs/kategorie/srouby?page=5", query: { page: "999999" } },
     { canonical: "/cs/kategorie/srouby", query: { page: "2", q: "DIN" } },
   ])("names $canonical canonical for $query", async ({ canonical, query }) => {
     const metadata = await request.run(

@@ -1003,7 +1003,7 @@ const productSchema = async (
   data: ProductPageData,
   breadcrumbs: { href?: string; label: string }[],
 ) => {
-  const { cs, product, productPath, sharedIds } = data;
+  const { cs, initialVariantSearch, product, productPath, sharedIds } = data;
   const absolute = await absolutePageUrl();
   const url = absolute(productPath);
   const itemListElement = await Promise.all(
@@ -1023,8 +1023,11 @@ const productSchema = async (
         description: retailDescription(product, cs),
         image: isImagePlaceholder(product.imageSrc) ? undefined : absolute(product.imageSrc),
         name: product.name,
-        // A shared selection shows only some of the prices (or none); the canonical page shows them all.
-        offers: sharedIds.length > 0 ? undefined : productStructuredOffers(product),
+        // A shared selection or a variant search shows only some of the prices (or none); the canonical page shows them all.
+        offers:
+          sharedIds.length > 0 || initialVariantSearch !== undefined
+            ? undefined
+            : productStructuredOffers(product),
         sku: product.sku,
         url,
       },

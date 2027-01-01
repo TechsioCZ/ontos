@@ -748,6 +748,21 @@ describe("product detail page", () => {
     });
   });
 
+  it("publishes no offers while a variant search narrows the table", async () => {
+    const [{ sku }] = withVariants.detail.variants;
+    const narrowed = await renderPage(withVariants, { variant: sku });
+    expect(within(screen.getByRole("table")).getAllByRole("row").length).toBeLessThan(
+      withVariants.detail.variants.length + 1,
+    );
+    expect(offersOf(narrowed.container)).toBeUndefined();
+    cleanup();
+    // A search no variant matches leaves the whole table, and so its offers.
+    const whole = await renderPage(withVariants, { variant: "neexistuje" });
+    expect(offersOf(whole.container)).toMatchObject({
+      offerCount: withVariants.detail.variants.length,
+    });
+  });
+
   it("exposes every owner variant for purchase", async () => {
     const { container } = await renderPage(withVariants);
     const main = within(screen.getByRole("main"));
