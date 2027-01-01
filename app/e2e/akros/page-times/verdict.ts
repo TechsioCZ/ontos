@@ -1,5 +1,5 @@
 import type { Layout } from '../lib/layouts.ts';
-import type { HomeMiss, HomeMissReason, PageKind, Visit } from './clock.ts';
+import type { CategoryMissReason, HomeMiss, HomeMissReason, PageKind, Visit } from './clock.ts';
 
 /** The owner's goal for every page. It is the limit itself, not a value with a margin for the test. */
 export const LIMIT_MS = 2_000;
@@ -124,12 +124,16 @@ export const seconds = (ms: number | null) => (ms === null ? 'not shown' : `${(m
 
 const nameOf = (row: Row) => `${PAGE_LABELS[row.page]}, ${row.layout}, ${row.visit} visit`;
 
-const MISS_LABELS: Record<HomeMissReason, string> = {
+const MISS_LABELS: Record<CategoryMissReason | HomeMissReason, string> = {
   'no-cards': 'no cards',
   loading: 'still loading',
   'price-unavailable': 'prices unavailable',
   'price-hidden': 'prices hidden',
   'cards-replaced': 'cards replaced',
+  'no-price': 'no card has a price',
+  'no-ready-cards': 'no cards in a ready list',
+  'not-stable': 'prices not yet there for long enough',
+  'price-not-visible': 'a price absent, empty or hidden',
   unknown: 'unknown',
 };
 const MISS_COUNTS = [
@@ -141,10 +145,18 @@ const MISS_COUNTS = [
   'replaced',
 ] as const satisfies readonly (keyof HomeMiss)[];
 
-/** Why a home was not shown, from closed words and counts alone; empty for a shown visit and for every other page. */
+/**
+ * Why a home or a category was not shown, from closed words and a home's counts alone; empty for a shown visit and for
+ * every other page.
+ */
 export const missOf = ({ miss, page, shownMs }: Sample): string => {
-  if (page !== 'home' || shownMs !== null) return '';
+  if ((page !== 'home' && page !== 'category') || shownMs !== null) {
+    return '';
+  }
   if (!miss) return MISS_LABELS.unknown;
+  if (!('cards' in miss)) {
+    return MISS_LABELS[miss.reason];
+  }
   return `${MISS_LABELS[miss.reason]}: ${MISS_COUNTS.map((name) => `${miss[name]} ${name}`).join(', ')}`;
 };
 const missesOf = (row: Row) => {

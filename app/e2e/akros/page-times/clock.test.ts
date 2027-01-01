@@ -17,6 +17,7 @@ const slot = (html: string) => `document.querySelector('#slot').innerHTML = ${JS
 const amount = '<strong class="sf-variant-table__amount">2,55 Kč</strong>';
 const card = (price: string) => `<article><h3><a>x</a></h3><p data-sf-product-price>${price}</p></article>`;
 const unavailable = '<span class="sf-product-card__price-unavailable">Cena není dostupná</span>';
+const list = (content: string) => `<div data-testid="category-product-list">${content}</div>`;
 const grid = (cards: string) => `<div data-sf-product-listing="featured">${cards}</div>`;
 const home = (content: string) => `<section aria-labelledby="featured-title"><div id="slot">${content}</div></section>`;
 const summary = (status: string, total: string) =>
@@ -32,6 +33,24 @@ const PAGES: Record<string, string> = {
   '/product-moved': `<h1>x</h1>${later(700, "location.replace('/product-ready')")}`,
   '/product-ready': amount,
   '/category': `<div data-testid="category-product-list" id="slot">${card('2,55 Kč')}${card('')}</div>${later(700, slot(card('2,55 Kč') + card('Na objednávku')))}`,
+  '/category-empty-price': list(card('2,55 Kč') + card('')),
+  '/category-hidden': `<div hidden>${list(card('2,55 Kč'))}</div>`,
+  '/category-no-cards': list('<p>Žádné produkty</p>'),
+  '/category-no-list': '<output aria-busy="true">Načítáme ceny</output>',
+  '/category-no-price': list(card(unavailable) + card('Na objednávku')),
+  '/category-pending': `<div data-testid="category-product-list" data-pending="">${card('2,55 Kč')}</div>`,
+  // Gone at every look of the clock and back before anything else can run: always there to be seen, never for long.
+  '/category-restless': `<div id="slot">${list(card('2,55 Kč'))}</div><script>
+    const slot = document.querySelector('#slot');
+    const cards = slot.innerHTML;
+    const wait = window.setTimeout.bind(window);
+    window.setTimeout = (run, ms) => {
+      if (ms !== 16) return wait(run, ms);
+      if (slot.innerHTML !== '') return wait(() => { slot.innerHTML = ''; run(); }, ms);
+      slot.innerHTML = cards;
+      run();
+    };
+  </script>`,
   '/cart': `<div id="slot">${summary('ready', '0,00 Kč')}</div>
     ${later(200, slot(summary('checking', '—') + line('unverified')))}${later(700, slot(summary('ready', '61,71 Kč') + line('verified')))}`,
   '/orders': `<div id="slot">${orders('<output>Načítání</output>')}</div>${later(700, slot(orders('<output>Zobrazeno 0 z 0</output>')))}`,
@@ -139,11 +158,28 @@ for (const [name, path, miss] of [
   });
 }
 
+for (const [path, reason] of [
+  ['/category-no-list', 'no-ready-cards'],
+  ['/category-no-cards', 'no-ready-cards'],
+  ['/category-pending', 'no-ready-cards'],
+  ['/category-empty-price', 'price-not-visible'],
+  ['/category-hidden', 'price-not-visible'],
+  ['/category-no-price', 'no-price'],
+  ['/category-restless', 'not-stable'],
+] as const) {
+  test(`a category that is not shown, ${path}, tells of ${reason}`, async () => {
+    const [result] = await measured('category', path, 1, 1200);
+    assert.equal(result?.shownMs, null);
+    assert.deepEqual(result?.miss, { reason });
+  });
+}
+
 test('a home whose cards keep being replaced tells so', async () => {
   const [result] = await measured('home', '/home-replaced', 1, 1_500);
   assert.equal(result?.shownMs, null);
   assert.equal(result?.miss?.reason, 'cards-replaced');
-  assert.ok((result?.miss?.replaced ?? 0) > 1);
+  const miss = result?.miss;
+  assert.ok(miss !== undefined && 'replaced' in miss && miss.replaced > 1);
 });
 
 test('a home that is shown has no reason, also after one new render', async () => {

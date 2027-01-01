@@ -16,19 +16,22 @@ const retryButtonStyle = {
 
 /**
  * `storeName`: the brand's name, absent when the root layout itself failed (global error, no brand chrome).
+ * `pending`: what `reset` started is still on its way; the button keeps its focus and takes no second click.
  * `dictionary`: the chrome language when no market provider is mounted (global error); else the market's.
  */
 export const Unavailable = ({
   dictionary,
+  pending = false,
   reset,
   storeName,
 }: {
   dictionary?: Dictionary;
+  pending?: boolean;
   reset: () => void;
   storeName?: string;
 }) => {
   const marketDictionary = useDictionary();
-  const copy = (dictionary ?? marketDictionary).errorPages;
+  const { errorPages: copy, notifications } = dictionary ?? marketDictionary;
   return (
     <main
       style={{
@@ -69,9 +72,15 @@ export const Unavailable = ({
         <p style={{ color: "#4b5563", fontSize: 16, lineHeight: 1.6, marginBottom: 24 }}>
           {copy.unavailableText}
         </p>
-        <button onClick={reset} style={retryButtonStyle} type="button">
+        <button
+          aria-disabled={pending || undefined}
+          onClick={pending ? undefined : reset}
+          style={retryButtonStyle}
+          type="button"
+        >
           {copy.retry}
         </button>
+        {pending && <output style={{ marginLeft: 16 }}>{notifications.loading}</output>}
         <p style={{ color: "#6b7280", fontSize: 13, marginTop: 24 }}>{copy.demoNote}</p>
       </section>
     </main>

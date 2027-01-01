@@ -135,7 +135,7 @@ const cartPart =
   };
 
 const pricingPart =
-  (part: 'endMs' | 'startMs') =>
+  (part: 'endMs' | 'firstByteMs' | 'startMs') =>
   ({ pricingCall = null }: Sample): string => {
     if (pricingCall === null) {
       return 'unknown';
@@ -193,12 +193,13 @@ const visitParts = (rows: readonly Row[]): string[] => {
       asked.filter(({ page }) => page === 'product'),
       [
         ['Price request start', pricingPart('startMs')],
+        ['Reply first byte', pricingPart('firstByteMs')],
         ['Whole reply end', pricingPart('endMs')],
       ],
       "The page's own request for the signed-in prices. The recommended cards come in the same reply, so the price can " +
         'be visible earlier than its end. A request is listed only once its whole reply is over, so "none listed" does ' +
         'not say that none was sent, and one listed does not prove that only one was. Start to end is not the time the ' +
-        'server took for the prices.',
+        'server took for the prices, and the first byte of the reply does not say that a price was in it.',
     ),
     ...partLines(
       'Cart parts',

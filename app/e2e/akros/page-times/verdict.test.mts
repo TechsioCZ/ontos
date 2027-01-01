@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
 import { headlines, htmlOf, markdownOf } from './report.ts';
-import type { HomeMiss } from './clock.ts';
+import type { CategoryMiss, HomeMiss } from './clock.ts';
 import { visit as open } from './clock.ts';
 import type { Sample } from './verdict.ts';
 import { asksDocumentEnd, asksParts, AUDIENCES, importState, notShown, roundsOf, rowsOf, tooSlow } from './verdict.ts';
@@ -97,6 +97,37 @@ test('a home that was not shown says why, in closed words and counts', () => {
   }
 });
 
+/** The guest's desktop category, repeat visit, never shown in its last round. */
+const lostCategory = (miss?: CategoryMiss) =>
+  rowsOf(
+    'guest',
+    guest([1000, 1000, 1000]).map((sample): Sample =>
+      sample.page === 'category' && sample.layout === 'desktop' && sample.visit === 'repeat' && sample.round === 2
+        ? { ...sample, shownMs: null, ...(miss && { miss }) }
+        : sample,
+    ),
+  );
+
+void test('a category that was not shown says why in one closed word, and no verdict follows it', () => {
+  for (const [reason, words] of [
+    ['no-ready-cards', 'no cards in a ready list'],
+    ['price-not-visible', 'a price absent, empty or hidden'],
+    ['no-price', 'no card has a price'],
+    ['not-stable', 'prices not yet there for long enough'],
+    ['unknown', 'unknown'],
+    [undefined, 'unknown'],
+  ] as const) {
+    const rows = lostCategory(reason && { reason });
+    assert.deepEqual(notShown(rows), [`Category: prices, desktop, repeat visit (${words})`]);
+    assert.ok(markdownOf({ ...summary([1, 1, 1]), rows }).includes(`1.00 s / not shown* (${words}) |`));
+    assert.deepEqual(tooSlow(rows), []);
+    assert.deepEqual(
+      rows.map(({ medianMs, verdict }) => [medianMs, verdict]),
+      lostCategory().map(({ medianMs, verdict }) => [medianMs, verdict]),
+    );
+  }
+});
+
 test('a shown home and every other page read as before', () => {
   assert.deepEqual(notShown(rowsOf('guest', guest([null, 1_000, 1_000]))), ['Product: price, desktop, first visit']);
   assert.match(markdownOf(summary([null, 1_000, 1_000])), /\| not shown\* \/ 1\.00 s \/ 1\.00 s\* \|/u);
@@ -128,7 +159,17 @@ interface FakePage {
   href?: string;
   kind?: 'cart' | 'home' | 'product';
   /** Requests for the page's own address: start, end, status and who made them (the page's script unless said). */
-  own?: readonly { by?: string; end: number; from: number; status?: number | null; suffix?: string }[];
+  own?: readonly {
+    by?: string;
+    end: number;
+    /** The first byte; 0 is the browser's own word for withheld. */
+    first?: number;
+    from: number;
+    interim?: number;
+    sent?: number;
+    status?: number | null;
+    suffix?: string;
+  }[];
   /** null: the browser lists paints and has none; undefined: it does not list them. */
   paint?: number | null;
   requests?: readonly string[];
@@ -160,13 +201,17 @@ const resourcesOf = (page: FakePage, began: number) => {
       transferSize: 10,
     })),
   ];
-  for (const { by = 'fetch', end, from, status = 200, suffix = '' } of page.own ?? []) {
+  for (const { by = 'fetch', end, first = 0, from, interim, sent = from, status = 200, suffix = '' } of page.own ??
+    []) {
     resources.push({
       decodedBodySize: 10,
       initiatorType: by,
       name: `${ADDRESS}${suffix}`,
+      requestStart: sent === 0 ? 0 : began + sent,
       responseEnd: end === 0 ? 0 : began + end,
+      responseStart: first === 0 ? 0 : began + first,
       startTime: began + from,
+      ...(interim !== undefined && { firstInterimResponseStart: interim === 0 ? 0 : began + interim }),
       ...(status !== null && { responseStatus: status }),
       transferSize: 10,
     });
@@ -651,7 +696,7 @@ void test('only the page’s own price request counts', async () => {
     { by: 'img', end: 700, from: 100 },
     { end: 700, from: 100, suffix: '/jiny' },
   ];
-  const none = { endMs: null, failed: 0, listed: 0, startMs: null, unclear: 0 };
+  const none = { endMs: null, failed: 0, firstByteMs: null, listed: 0, startMs: null, unclear: 0 };
   assert.deepEqual(await callOf({ end: 250, kind: 'product', own: other, shown: 900 }), none);
   const call = await readableCallOf({
     end: 250,
@@ -664,7 +709,7 @@ void test('only the page’s own price request counts', async () => {
 });
 
 void test('a missing, repeated, failed, unclear or stale price request has no time', async () => {
-  const without = { endMs: null, startMs: null };
+  const without = { endMs: null, firstByteMs: null, startMs: null };
   const cases = [
     [undefined, { failed: 0, listed: 0, unclear: 0 }],
     [
@@ -736,13 +781,81 @@ void test('the report shows the price request and keeps every other word and ver
       .split('\n')
       .find((text) => text.includes('| mobile | repeat |')) ?? '';
   const cells = line.split(' | ').map((cell) => cell.replaceAll(/(?<tenth>\d\.\d)\d s/gu, '$<tenth> s'));
-  assert.deepEqual(cells.slice(3, 5), [
+  assert.deepEqual(cells.slice(3, 6), [
     '3.5 s / 0.3 s / ambiguous, 2 listed / failed / none listed',
+    'unknown / unknown / ambiguous, 2 listed / failed / none listed',
     '4.0 s / 4.0 s / ambiguous, 2 listed / failed / none listed',
   ]);
   assert.doesNotMatch(partsOf(after), /shop\.test|tajne|0\.00 s/u);
   assert.match(
     partsOf(after),
-    /one listed does not prove that only one was\. Start to end is not the time the server took for the prices\./u,
+    /one listed does not prove that only one was\. Start to end is not the time the server took for the prices, and the first byte of the reply does not say that a price was in it\./u,
   );
+});
+
+/** The same request from 300 to 4000 ms, told apart by its first byte alone. */
+const replyOf = async (times: Partial<NonNullable<FakePage['own']>[number]>) => {
+  const own = [{ end: 4000, from: 300, ...times }];
+  const call = (await callOf({ end: 250, kind: 'product', own, shown: 1050 })) ?? null;
+  assert.ok(call !== null && call !== 'incomplete');
+  return call;
+};
+
+void test('the first byte tells a reply that began late from one that went on for long', async () => {
+  const [late, long] = await inTurn([3900, 700], async (first) => await replyOf({ first }));
+  assert.ok(late !== undefined && long !== undefined);
+  isNear(late.firstByteMs, 3900);
+  isNear(long.firstByteMs, 700);
+  for (const call of [late, long]) {
+    isNear(call.startMs, 300);
+    isNear(call.endMs, 4000);
+    assert.deepEqual([call.listed, call.failed, call.unclear], [1, 0, 0]);
+  }
+});
+
+void test('a first byte that is withheld, out of order or only interim is no time, and the request keeps its own', async () => {
+  // The document's own first byte is known in every one of these pages, and never stands in.
+  const odd = [{}, { first: 200 }, { first: 4100 }, { first: 700, sent: 0 }, { first: 700, sent: 900 }];
+  await inTurn([...odd, { first: 700, interim: 700 }], async (times) => {
+    const call = await replyOf(times);
+    assert.equal(call.firstByteMs, null);
+    isNear(call.startMs, 300);
+    isNear(call.endMs, 4000);
+  });
+  const told = await replyOf({ first: 700, interim: 0 });
+  isNear(told.firstByteMs, 700);
+});
+
+void test('no first byte without a single good request of this navigation', async () => {
+  const good = { end: 4000, first: 700, from: 300 };
+  const pages = [
+    [good, good],
+    [{ ...good, status: 500 }],
+    [{ ...good, status: null }],
+    [{ ...good, end: 0 }],
+    [{ ...good, from: -40 }],
+    [],
+  ];
+  await inTurn(pages, async (own) => {
+    const call = (await callOf({ end: 250, kind: 'product', own, shown: 1050 })) ?? null;
+    assert.ok(call !== null && call !== 'incomplete');
+    assert.deepEqual([call.firstByteMs, call.startMs, call.endMs], [null, null, null]);
+  });
+});
+
+const repliesWith = async (firsts: readonly number[]) => {
+  const samples = await inTurn(firsts, async (first, round): Promise<Sample> => {
+    const pricingCall = await replyOf({ first });
+    return { ...listVisit({ shownMs: 1050 }, round), page: 'product', pricingCall };
+  });
+  return rowsOf('customer', samples);
+};
+
+void test('the report tells the first byte apart and no verdict follows it', async () => {
+  const told = await repliesWith([3900, 700, 0]);
+  const withheld = await repliesWith([0, 0, 0]);
+  assert.deepEqual(judgedOf(told), judgedOf(withheld));
+  assert.match(partsOf(told), /\| 0\.3\d s .* \| 3\.9\d s \/ 0\.7\d s \/ unknown \| 4\.0\d s/u);
+  assert.match(partsOf(withheld), /\| unknown \/ unknown \/ unknown \| 4\.0\d s/u);
+  assert.equal(htmlOf({ ...summary([1, 1, 1]), rows: told }), htmlOf({ ...summary([1, 1, 1]), rows: withheld }));
 });

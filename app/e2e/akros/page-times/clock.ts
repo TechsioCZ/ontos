@@ -28,6 +28,23 @@ export type HomeMiss = {
   replaced: number;
 };
 
+/** What the clock's last look at a category found wanting. */
+export type CategoryMissReason =
+  /** No card in a list that is ready: none at all, no list, or a list that is being renewed. */
+  | 'no-ready-cards'
+  /** A card whose price is absent, empty or hidden. */
+  | 'price-not-visible'
+  /** Every card has its say, but none of them a price. */
+  | 'no-price'
+  /** The prices were there, but not yet for long enough. */
+  | 'not-stable'
+  | 'unknown';
+
+/** One closed word about the clock's last look: no count, text, price, name or address. */
+export interface CategoryMiss {
+  reason: CategoryMissReason;
+}
+
 /**
  * The answers of one kind that the browser lists. It lists a request only once it is over and never with its method, so
  * none listed does not mean that none was sent.
@@ -64,6 +81,11 @@ export interface PricingCall {
   endMs: number | null;
   /** Refused, failed or given up. */
   failed: number;
+  /**
+   * When the reply began: not when a price arrived, nor the time the server took. Null also when the browser withholds
+   * it, when its order is impossible, or when it was only an interim answer.
+   */
+  firstByteMs: number | null;
   listed: number;
   /** Null unless exactly one is listed and it succeeded: of several, nothing says which brought the price. */
   startMs: number | null;
@@ -90,15 +112,15 @@ export interface Visit {
   firstByteMs: number | null;
   /** Requests that went to the network, the document included. Answers from the browser's own cache do not count. */
   requests: number;
-  /** Only for a home that was never shown, when its page could still be asked. */
-  miss?: HomeMiss;
+  /** Only for a home or a category that was never shown, when its page could still be asked. */
+  miss?: HomeMiss | CategoryMiss;
 }
 
 interface Clock {
   kind: PageKind;
   shownAt: number | null;
   settled: boolean;
-  miss?: () => HomeMiss;
+  miss?: () => HomeMiss | CategoryMiss;
 }
 
 /**
@@ -124,15 +146,20 @@ export function startPageClock(kind: PageKind): void {
   };
   const all = (selector: string) => [...document.querySelectorAll(selector)];
   const textOf = (element: Element) => element.textContent ?? '';
+  // What the last look found wanting: a failed visit tells this, and never looks at a page that may have changed since.
+  let unmet: CategoryMissReason | null = null;
   const pricedCards = (region: string) => {
     const cards = all(`${region} article`);
     const prices = cards.map((card) => card.querySelector('[data-sf-product-price]'));
     // A card can say "on order" or "price unavailable" instead, but an empty one is still waiting.
-    return (
-      cards.length > 0 &&
-      prices.every((cell) => visible(cell) && textOf(cell).trim() !== '') &&
-      prices.some((cell) => cell !== null && price.test(textOf(cell)))
-    );
+    if (cards.length === 0) {
+      unmet = 'no-ready-cards';
+    } else if (prices.every((cell) => visible(cell) && textOf(cell).trim() !== '')) {
+      unmet = prices.some((cell) => cell !== null && price.test(textOf(cell))) ? null : 'no-price';
+    } else {
+      unmet = 'price-not-visible';
+    }
+    return unmet === null;
   };
 
   const shown: Record<PageKind, () => boolean> = {
@@ -201,6 +228,10 @@ export function startPageClock(kind: PageKind): void {
   };
   if (kind === 'home') clock.miss = miss;
 
+  if (kind === 'category') {
+    clock.miss = (): CategoryMiss => ({ reason: clock.shownAt === null ? (unmet ?? 'unknown') : 'not-stable' });
+  }
+
   const look = () => {
     if (!shown[kind]()) {
       if (shownCard !== null && !shownCard.isConnected) replaced += 1;
@@ -225,7 +256,7 @@ interface ReadAnswers {
   unclear: number;
 }
 interface ReadPricing {
-  at: { end: number; start: number } | null;
+  at: { end: number; firstByte: number | null; start: number } | null;
   failed: number;
   listed: number;
   unclear: number;
@@ -237,7 +268,7 @@ const readClock = async (timeoutMs: number) => {
   const giveUpAt = performance.now() + timeoutMs;
   while (!(clock?.settled && document.readyState === 'complete') && performance.now() < giveUpAt)
     await new Promise((resolve) => setTimeout(resolve, 50));
-  let miss: HomeMiss | null = null;
+  let miss: HomeMiss | CategoryMiss | null = null;
   try {
     if (!clock?.settled) miss = clock?.miss?.() ?? null;
   } catch {
@@ -281,9 +312,20 @@ const readClock = async (timeoutMs: number) => {
       (entry) => entry.initiatorType === 'fetch' && entry.name.split('#', 1)[0] === page,
     );
     const [only] = asked.length === 1 ? good : [];
+    // The browser says 0 for a time it withholds, which breaks the order as well.
+    const hasFirstByte =
+      only !== undefined &&
+      only.startTime <= only.requestStart &&
+      only.requestStart <= only.responseStart &&
+      only.responseStart <= only.responseEnd &&
+      (!('firstInterimResponseStart' in only) || only.firstInterimResponseStart === 0);
     return {
       at: only
-        ? { end: performance.timeOrigin + only.responseEnd, start: performance.timeOrigin + only.startTime }
+        ? {
+            end: performance.timeOrigin + only.responseEnd,
+            firstByte: hasFirstByte ? performance.timeOrigin + only.responseStart : null,
+            start: performance.timeOrigin + only.startTime,
+          }
         : null,
       failed,
       listed: asked.length,
@@ -363,7 +405,12 @@ const pricingCallOf = (pricing: Read['pricing'], own: OwnTime): PricingCall | 'i
   const endMs = own(at?.end ?? null);
   // One stale or impossible time makes the other worthless too.
   const isOwn = at !== null && at.end >= at.start && startMs !== null && endMs !== null;
-  return { ...counts, endMs: isOwn ? endMs : null, startMs: isOwn ? startMs : null };
+  return {
+    ...counts,
+    endMs: isOwn ? endMs : null,
+    firstByteMs: isOwn ? own(at.firstByte) : null,
+    startMs: isOwn ? startMs : null,
+  };
 };
 
 /** What the page of this kind tells besides its times. */

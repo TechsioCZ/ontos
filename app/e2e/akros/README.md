@@ -50,6 +50,9 @@ ready to fill in. It covers guests, the B2C customer and (tag `akros-next`) the 
 - **A home that was not shown** says why, as far as its page's own markers prove it: no cards, still loading, prices
   unavailable, prices hidden or cards replaced, with counts alone; otherwise `unknown`. It is looked up once, after the
   visit has already failed.
+- **A category that was not shown** says in one word what the clock's last look found wanting: no cards in a ready list,
+  a price absent, empty or hidden, no card with a price, or prices not yet there for long enough; otherwise `unknown`. The
+  page is not looked at again for it.
 - **Data.** Only times and counts are stored. Signed-in pages open in browsers outside the runner, so no screenshot or
   trace can show them. The checkout is opened, never sent; its goods are in a draft that is removed again.
 
