@@ -5,7 +5,7 @@ import { expect, it } from 'effect-rstest';
 import { makePrincipalResolver } from '../../src/auth/principal-resolver.ts';
 import type { PrincipalResolutionError } from '../../src/auth/principal-resolver-errors.ts';
 import { DATABASE_POOLS, makeCoreDatabase } from '../../src/db/client.ts';
-import { loadDatabaseConfig } from '../../src/db/config.ts';
+import { loadDatabaseConfig, loadDatabaseConnectionPair } from '../../src/db/config.ts';
 import { SHARED_RUNTIME_IDENTITY } from '../../src/db/database-identities.ts';
 import { auditEvents, principalAuthBindings, principals, tenants } from '../../src/db/schema.ts';
 
@@ -23,6 +23,8 @@ const commerceAuthenticationNamespaceId = 'test.commerce.identity.v1';
 it.live('lists and selects multiple tenant-scoped principals and fails closed after access changes', () =>
   Effect.gen(function* principalResolverIntegration() {
     const configuration = yield* loadDatabaseConfig({ identity: SHARED_RUNTIME_IDENTITY });
+    const { admin } = yield* loadDatabaseConnectionPair();
+    const { executor: cleanupExecutor } = yield* makeCoreDatabase(admin, DATABASE_POOLS.operator);
     const { executor: database } = yield* makeCoreDatabase(configuration, DATABASE_POOLS.ownerRequest);
     const resolver = makePrincipalResolver(
       { executor: database },
@@ -30,7 +32,7 @@ it.live('lists and selects multiple tenant-scoped principals and fails closed af
     );
     const cleanup = Effect.gen(function* cleanPrincipalResolverFixtures() {
       // A rejected request of a disabled principal leaves its audited denial ahead of the binding.
-      yield* database.delete(auditEvents).where(inArray(auditEvents.tenantId, [tenantOne, tenantTwo]));
+      yield* cleanupExecutor.delete(auditEvents).where(inArray(auditEvents.tenantId, [tenantOne, tenantTwo]));
       yield* database.delete(principalAuthBindings).where(eq(principalAuthBindings.providerSubjectId, subject));
       yield* database.delete(principalAuthBindings).where(eq(principalAuthBindings.providerSubjectId, apiKeySubject));
       yield* database

@@ -96,6 +96,22 @@ export const SHARED_RUNTIME_TABLE_GRANT_EXCEPTIONS = [
     table: 'catalog.products',
   },
   {
+    columns: { update: ['committed_reply_json', 'completed_at', 'status'] },
+    privileges: ['select', 'insert', 'update'],
+    reason: 'Action settlement and media disposal may change only lifecycle state and the committed reply',
+    table: 'core.action_invocations',
+  },
+  {
+    privileges: ['select', 'insert'],
+    reason: 'Core audit evidence is append-only',
+    table: 'core.audit_events',
+  },
+  {
+    privileges: ['select', 'insert'],
+    reason: 'Core data access evidence is append-only',
+    table: 'core.data_access_events',
+  },
+  {
     privileges: ['select', 'insert'],
     reason: 'Append-only Search invalidation receipts fence delayed projection work',
     table: 'core.search_projection_invalidations',

@@ -42,7 +42,7 @@ import {
   AuthenticationNamespaceRegistry,
   makeAuthenticationNamespaceRegistry,
 } from '../../src/auth/external-identity/verifier.ts';
-import { loadDatabaseConfig } from '../../src/db/config.ts';
+import { loadDatabaseConfig, loadDatabaseConnectionPair } from '../../src/db/config.ts';
 import { SHARED_RUNTIME_IDENTITY } from '../../src/db/database-identities.ts';
 import {
   actionInvocations,
@@ -456,8 +456,10 @@ const prepareTestOwnerRows = Effect.fn(function* integrationProgram1(
 });
 const prepare = withDatabase(prepareTestOwnerRows);
 
-const cleanup = withDatabase(
-  Effect.fn(function* integrationProgram2(database) {
+const cleanup = Effect.scoped(
+  Effect.gen(function* cleanFixtures() {
+    const { admin } = yield* loadDatabaseConnectionPair();
+    const database = yield* makeCoreDatabase(admin, DATABASE_POOLS.operator);
     const { tenantId } = yield* ActionRuntimeSuite;
     yield* Effect.forEach(
       [

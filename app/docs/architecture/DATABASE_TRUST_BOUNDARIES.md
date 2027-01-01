@@ -175,6 +175,7 @@ It has CONNECT, USAGE on `trust`, and EXECUTE on `trust.register_gateway_scope_g
 - It loses every privilege and default privilege on `party` and `contacts`.
 - It gets no access to `trust`.
 - Its Core Search policies exclude `source_module_key = 'party.registry'`.
+- It can only SELECT and INSERT `core.audit_events` and `core.data_access_events`. On `core.action_invocations` it can also UPDATE `status`, `completed_at` and `committed_reply_json` for action settlement and media disposal. It cannot delete rows from any of the three tables.
 - It can only read `core.outbox_delivery_resolutions`, the operator ledger of dead-delivery redrives and releases. The migration administrator writes it.
 - `TEMPORARY` is revoked from PUBLIC on the application database and granted back to `ontos_runtime` only.
 - It executes the owners' staff search visibility functions (owner-published read functions, approved 11 December

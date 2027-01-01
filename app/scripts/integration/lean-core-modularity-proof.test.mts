@@ -573,6 +573,8 @@ it.layer(leanCoreServices, { excludeTestServices: true })((suite) => {
       const configuration = yield* loadAuthConfig();
       const coreClient = yield* makeTestPgClient(configuration.connectionString);
       const coreDatabase = yield* makeTestDatabaseFromClient(coreClient, coreRelations);
+      const adminClient = yield* makeTestPgClient(composition.adminUrl);
+      const coreAdmin = yield* makeTestDatabaseFromClient(adminClient, coreRelations);
       const authPersistence = yield* makeAuthDatabase(
         yield* parseDatabaseConfig({ DATABASE_URL: configuration.connectionString }),
       );
@@ -608,9 +610,9 @@ it.layer(leanCoreServices, { excludeTestServices: true })((suite) => {
         yield* purgeFixtureAccessIntent(composition.adminDatabase, tenantId);
         yield* purgeFixtureRows([
           authDatabase.delete(supportImpersonationRecovery).where(eq(supportImpersonationRecovery.tenantId, tenantId)),
-          coreDatabase.delete(dataAccessEvents).where(eq(dataAccessEvents.tenantId, tenantId)),
-          coreDatabase.delete(auditEvents).where(eq(auditEvents.tenantId, tenantId)),
-          coreDatabase.delete(actionInvocations).where(eq(actionInvocations.tenantId, tenantId)),
+          coreAdmin.delete(dataAccessEvents).where(eq(dataAccessEvents.tenantId, tenantId)),
+          coreAdmin.delete(auditEvents).where(eq(auditEvents.tenantId, tenantId)),
+          coreAdmin.delete(actionInvocations).where(eq(actionInvocations.tenantId, tenantId)),
           coreDatabase.delete(principalAuthBindings).where(eq(principalAuthBindings.tenantId, tenantId)),
           coreDatabase.delete(principals).where(eq(principals.tenantId, tenantId)),
           coreDatabase.delete(legalEntities).where(eq(legalEntities.legalEntityId, legalEntityId)),
