@@ -20,6 +20,7 @@
     "./apis/records/client": "./src/api/records-client.ts",
     "./apis/review-order-changes-action": "./shared/apis/review-order-changes-action.ts",
     "./apis/review-order-changes-action/client": "./src/api/review-order-changes-action-client.ts",
+    "./apis/variant-sales-ranking": "./shared/apis/variant-sales-ranking.ts",
     "./clients/place-storefront-order": "./src/api/place-storefront-order-action-client.ts",
     "./contracts/apply-command": "./shared/actions/apply-command.ts",
     "./contracts/place-storefront-order": "./shared/actions/place-storefront-order.ts",

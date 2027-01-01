@@ -82,6 +82,7 @@ import { recordsReadApiLive } from './records-read-server.ts';
 import { recordStockMovementActionApiLive } from './record-stock-movement-action-server.ts';
 import { resolvedHomepageSectionsReadApiLive } from './resolved-homepage-sections-read-server.ts';
 import { reviewOrderChangesActionApiLive } from './review-order-changes-action-server.ts';
+import { variantSalesRankingReadApiLive } from './variant-sales-ranking-read-server.ts';
 // </generated-governed-http-handler-imports>
 
 /** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
@@ -216,6 +217,7 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   recordStockMovementActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   resolvedHomepageSectionsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   reviewOrderChangesActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  variantSalesRankingReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   // </generated-governed-http-handler-layers>
 ).pipe(
   // <generated-governed-http-handler-support-layers>

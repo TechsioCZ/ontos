@@ -22,6 +22,7 @@ export const merchandiseRegistration = defineVerticalRuntimeRegistration({
       'product-detail': () => import('./src/api/product-detail-client.ts'),
       records: () => import('./src/api/records-client.ts'),
       'resolved-homepage-sections': () => import('./src/api/resolved-homepage-sections-client.ts'),
+      'variant-sales-ranking': () => import('./src/api/variant-sales-ranking-client.ts'),
       // </generated-module-registration-apis>
     },
     components: {

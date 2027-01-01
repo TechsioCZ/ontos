@@ -34,6 +34,7 @@ import { RecordsApi } from './apis/records.ts';
 import { RecordStockMovementActionApi } from './apis/record-stock-movement-action.ts';
 import { ResolvedHomepageSectionsApi } from './apis/resolved-homepage-sections.ts';
 import { ReviewOrderChangesActionApi } from './apis/review-order-changes-action.ts';
+import { VariantSalesRankingApi } from './apis/variant-sales-ranking.ts';
 // </generated-governed-http-api-imports>
 
 export type MerchandiseReadiness = MicroVerticalReadiness;
@@ -84,6 +85,7 @@ export const merchandiseApi = HttpApi.make('MerchandiseApi')
   .addHttpApi(RecordStockMovementActionApi)
   .addHttpApi(ResolvedHomepageSectionsApi)
   .addHttpApi(ReviewOrderChangesActionApi)
+  .addHttpApi(VariantSalesRankingApi)
   // </generated-governed-http-api-additions>
   .annotate(HttpApi.ParseOptions, { onExcessProperty: 'error' })
   .pipe(identity);

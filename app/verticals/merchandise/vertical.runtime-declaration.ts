@@ -48,6 +48,8 @@ import { recordStockMovementAction } from './src/actions/record-stock-movement.a
 import { ResolvedHomepageSectionsApi } from './shared/apis/resolved-homepage-sections.ts';
 import { resolvedHomepageSectionsRead } from './src/api/resolved-homepage-sections.read.ts';
 import { reviewOrderChangesAction } from './src/actions/review-order-changes.action.ts';
+import { VariantSalesRankingApi } from './shared/apis/variant-sales-ranking.ts';
+import { variantSalesRankingRead } from './src/api/variant-sales-ranking.read.ts';
 // </generated-module-manifest-imports>
 // <generated-module-registration-imports>
 // </generated-module-registration-imports>
@@ -109,6 +111,7 @@ export const merchandiseRuntimeManifest: VerticalRuntimeRegistrationInput['manif
       'product-detail': ProductDetailApi,
       records: RecordsApi,
       'resolved-homepage-sections': ResolvedHomepageSectionsApi,
+      'variant-sales-ranking': VariantSalesRankingApi,
       // </generated-module-manifest-apis>
     },
     operationContracts: [
@@ -163,6 +166,11 @@ export const merchandiseRuntimeManifest: VerticalRuntimeRegistrationInput['manif
         apiKey: 'resolved-homepage-sections',
         operationKey: 'resolvedHomepageSections.execute',
         registration: resolvedHomepageSectionsRead,
+      },
+      {
+        apiKey: 'variant-sales-ranking',
+        operationKey: 'variantSalesRanking.execute',
+        registration: variantSalesRankingRead,
       },
       // </generated-module-manifest-operation-contracts>
     ],
@@ -399,6 +407,7 @@ export const merchandiseRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     productDetailRead,
     recordsRead,
     resolvedHomepageSectionsRead,
+    variantSalesRankingRead,
     // </generated-module-registration-reads>
   ],
 };
