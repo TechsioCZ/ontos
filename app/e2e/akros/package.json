@@ -24,6 +24,7 @@
     "@e2e-dev/core": "0.26.1",
     "@e2e-dev/html-reporter": "0.0.4",
     "@e2e-dev/web": "0.17.2",
+    "@types/k6": "2.4.1",
     "@types/node": "26.6.12",
     "e2e": "0.26.1",
     "playwright-core": "1.65.1",

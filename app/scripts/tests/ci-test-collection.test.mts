@@ -268,6 +268,10 @@ const manual = new Map([
     `apps/storefront-reference/tests/live/${name}.spec.ts`,
     'Operator journeys on a deployed shop (test:live); each needs the inputs scripts/search-dev-proof/README.md names, which CI does not hold.',
   ]),
+  ...['browser', 'compare', 'compare-runs', 'matched', 'stop-monitor'].map((name): [string, string] => [
+    `e2e/akros/manual/${name}.test.ts`,
+    'Offline self-check of the operator-only AKROS performance tools; run node --test manual/*.test.ts in e2e/akros before a diagnostic window.',
+  ]),
   [
     'e2e/akros/page-times/clock.test.ts',
     "Drives a real Chromium with the E2E suite's own packages, which no CI row installs; run it with npm run test:page-times.",

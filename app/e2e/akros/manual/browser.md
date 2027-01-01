@@ -22,7 +22,7 @@ For a comparison run both layouts with `ABC` and `CBA`, one after another. `AKRO
 into the output. Exit codes: 0 verified, 1 failed or with findings, 2 wrong arguments.
 
 Checks without a browser or network: `node --test manual/browser.test.ts` and
-`npx tsc -p manual/browser.tsconfig.json`.
+`npx tsc -p manual/tsconfig.json`.
 
 ## Journeys
 

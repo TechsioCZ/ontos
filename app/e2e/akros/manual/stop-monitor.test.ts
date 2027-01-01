@@ -3,7 +3,8 @@ import { spawn } from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { createMonitor, LIMITS, watch } from './stop-monitor.mjs';
+import { createMonitor, LIMITS, watch } from './stop-monitor.ts';
+import type { Decision, LimitChanges } from './stop-monitor.ts';
 
 const EPOCH = 1_800_000_000_000;
 const IDLE = {
@@ -25,28 +26,33 @@ const IDLE = {
 };
 
 /** A monitor on a hand-moved clock. The "target" is only the numbers a test puts into a sample. */
-const fixture = (limits) => {
+const fixture = (limits?: LimitChanges) => {
   let now = 0;
-  const decisions = [];
+  const decisions: Decision[] = [];
+  const latest = (): Decision => {
+    const decision = decisions.at(-1);
+    assert.ok(decision);
+    return decision;
+  };
   const monitor = createMonitor({
     emit: (decision) => decisions.push(decision),
     limits,
     mono: () => now,
     wall: () => EPOCH + now,
   });
-  const sample = (change = {}, afterMs = 1000) => {
+  const sample = (change: Readonly<Record<string, unknown>> = {}, afterMs = 1000): Decision => {
     now += afterMs;
     monitor.accept(JSON.stringify({ ...IDLE, at: EPOCH + now, ...change }));
-    return decisions.at(-1);
+    return latest();
   };
-  const wait = (ms) => {
+  const wait = (ms: number): Decision => {
     now += ms;
     monitor.tick();
-    return decisions.at(-1);
+    return latest();
   };
   return { decisions, monitor, sample, wait };
 };
-const stopFor = (reason) => ({ decision: 'stop', reason });
+const stopFor = (reason: string): Decision => ({ decision: 'stop', reason });
 
 test('a fresh healthy sample permits work only until it goes stale', () => {
   const { sample } = fixture();
@@ -222,11 +228,11 @@ test('a drain that is late or unreadable is not proven', () => {
   unreadable.sample();
   unreadable.monitor.stop('operator');
   unreadable.monitor.accept('x');
-  assert.equal(unreadable.monitor.result().drained, false);
+  assert.equal(unreadable.monitor.result()?.drained, false);
 });
 
 test('a silent stream is stopped by the timer alone', async () => {
-  const decisions = [];
+  const decisions: Decision[] = [];
   const run = watch({
     emit: (decision) => decisions.push(decision),
     input: new PassThrough(),
@@ -245,15 +251,15 @@ test('an endless line is cut off', async () => {
 });
 
 test('the command permits, stops when its input closes and repeats no input', { timeout: 20_000 }, async () => {
-  const child = spawn(process.execPath, [fileURLToPath(new URL('stop-monitor.mjs', import.meta.url))], {
+  const child = spawn(process.execPath, [fileURLToPath(new URL('stop-monitor.ts', import.meta.url))], {
     env: {},
     stdio: ['pipe', 'pipe', 'inherit'],
   });
   let output = '';
-  child.stdout.on('data', (chunk) => {
-    output += chunk;
+  child.stdout.on('data', (chunk: Buffer) => {
+    output += chunk.toString();
   });
-  const closed = new Promise((resolve) => {
+  const closed = new Promise<number | null>((resolve) => {
     child.on('close', resolve);
   });
   child.stdin.write(`${JSON.stringify({ ...IDLE, at: Date.now() })}\n`);
@@ -262,7 +268,8 @@ test('the command permits, stops when its input closes and repeats no input', { 
   const [go, ...rest] = output
     .trim()
     .split('\n')
-    .map((line) => JSON.parse(line));
+    .map((line): unknown => JSON.parse(line));
+  assert.ok(typeof go === 'object' && go !== null && 'decision' in go);
   assert.equal(go.decision, 'go');
   assert.deepEqual(rest, [
     stopFor('target-not-inert'),

@@ -2,7 +2,7 @@
  * Manual k6 protocol run of the anonymous AKROS journeys A, B and C: one VU, one request at a time, no order.
  *
  *   cd app/e2e/akros
- *   mise x k6@2.4.0 -- k6 run --log-format raw -e AKROS_K6_HOST=ontos-stage-akros.web-revolution.cz manual/k6-guest.js
+ *   mise x k6@2.4.0 -- k6 run --log-format raw -e AKROS_K6_HOST=ontos-stage-akros.web-revolution.cz manual/k6-guest.ts
  *   ... -e AKROS_K6_JOURNEYS=CBA     other order, or a subset such as B (default ABC, each at most once)
  *
  * Not part of CI, not a load test and not evidence of what a shopper sees. It repeats the storefront's HTTP calls, not
@@ -18,11 +18,128 @@ import { check, sleep } from 'k6';
 import { randomBytes } from 'k6/crypto';
 import exec from 'k6/execution';
 import http from 'k6/http';
+import type { RefinedResponse } from 'k6/http';
+import type { Options } from 'k6/options';
 
 const HOST = 'ontos-stage-akros.web-revolution.cz';
 const ORIGIN = `https://${HOST}`;
 const SCENARIO = 'akros_manual';
 const PAUSE_SECONDS = 1;
+
+type Journey = 'A' | 'B' | 'C';
+type Kind = 'document' | 'rsc-as-document' | 'api' | 'input-only';
+type Page = RefinedResponse<undefined>;
+type Results = Record<string, boolean>;
+
+interface Product {
+  slug: string;
+  variantId: string;
+  sku: string;
+}
+
+interface Choice {
+  deliveryId: string;
+  paymentMethodId: string;
+}
+
+// The fields this run reads from the shop's answers. The types prove nothing: `inspect` checks the live values.
+interface PriceTier {
+  minimumQuantity: number;
+  priceMinor: number;
+  priceExcludingVatMinor: number;
+}
+
+interface SalesStep {
+  minimumQuantity: number;
+  quantityStep?: number | null;
+}
+
+interface LiveVariant extends SalesStep {
+  id: string;
+  sku: string;
+  label?: string;
+  unit?: string;
+  imageSrc?: string | null;
+  customerPrice?: unknown;
+  priceMinor: number;
+  priceUnavailableReason?: string | null;
+  priceTiers: PriceTier[];
+  vatRate: number;
+  availabilityUnknown?: boolean;
+  stockCount: number;
+  belowPackage?: { stockOnHand?: number | null } | null;
+  packageQuantity?: number | null;
+  sourceNetWeight?: number | null;
+}
+
+interface LiveProduct {
+  id: string;
+  slug: string;
+  name: string;
+  imageAlt?: string | null;
+  imageSrc?: string | null;
+}
+
+interface Selected {
+  product: LiveProduct;
+  variant: LiveVariant;
+}
+
+interface CartLine extends SalesStep {
+  productId: string;
+  variantId: string;
+  sku: string;
+  quantity: number;
+  vatRate: number;
+}
+
+interface Answers {
+  variants: { product: LiveProduct; variants: LiveVariant[]; sessionRefused?: boolean };
+  options: {
+    paymentMethods: { id: string; priceMinor: number; shippingMethodIds: string[] }[];
+    shippingMethods: { id: string; priceMinor: number; fromMinor?: number; pickupBranches: unknown[] }[];
+  };
+  recommendations: unknown;
+  quote: {
+    cart: { lines: CartLine[]; version: number };
+    totals: {
+      netMinor: number;
+      totalVatMinor: number;
+      totalMinor: number;
+      shippingMinor: number | null;
+      shippingFromMinor?: number;
+      paymentMinor?: number | null;
+    };
+    priceChanged: boolean;
+    canCheckout: boolean;
+    belowMinimum?: boolean;
+    issues: unknown[];
+  };
+}
+type ApiName = keyof Answers;
+
+interface Run {
+  journey: Journey | undefined;
+  live: Record<string, Selected>;
+  quotes: number;
+  requests: number;
+}
+
+interface SendInput {
+  action: string;
+  kind: Kind;
+  method?: 'GET' | 'POST';
+  path: string;
+  headers: Record<string, string>;
+  body?: string | null;
+  inspect: (response: Page) => Results;
+}
+
+interface ApiInput {
+  kind?: Kind;
+  product?: Product;
+  payload?: object;
+}
 
 if (__ENV.CI) throw new Error('The manual shopper does not run in CI');
 if (__ENV.AKROS_K6_HOST !== HOST) {
@@ -42,7 +159,7 @@ export const options = {
   thresholds: { checks: ['rate==1'] },
   // No URL or address in exported metrics.
   systemTags: ['check', 'error_code', 'method', 'name', 'scenario', 'status'],
-};
+} satisfies Options;
 
 const PRODUCTS = {
   A: {
@@ -60,12 +177,12 @@ const PRODUCTS = {
     variantId: 'item-28',
     sku: '10093300120085',
   },
-};
+} satisfies Record<Journey, Product>;
 const PICKUP = { deliveryId: 'OSOBNI_ODBER', paymentMethodId: 'CASH_AT_STORE' };
 const NO_CHOICE = { deliveryId: '', paymentMethodId: '' };
 
-const productPath = ({ slug }) => `/cs/produkt/${slug}`;
-const directPath = (product) => `${productPath(product)}?variantDetail=${product.variantId}`;
+const productPath = ({ slug }: Product) => `/cs/produkt/${slug}`;
+const directPath = (product: Product) => `${productPath(product)}?variantDetail=${product.variantId}`;
 
 /** Every page this run may open, with text the right page contains. */
 const PAGES = {
@@ -83,46 +200,55 @@ const PAGES = {
   delivery: ['/cs/kosik/doprava-platba', '<title>Doprava a platba'],
   address: ['/cs/kosik/dodaci-udaje', '<title>Dodací údaje'],
   review: ['/cs/kosik/shrnuti', '<title>Shrnutí objednávky'],
-};
+} satisfies Record<string, [path: string, ...texts: string[]]>;
 /** The only API calls this run can make. There is no order call, and POST goes to the quote alone. */
 const APIS = {
-  variants: (product) => `/api/ontos/product-variants/${product.slug}`,
+  variants: (product: Product) => `/api/ontos/product-variants/${product.slug}`,
   options: () => '/api/ontos/checkout',
   recommendations: () => '/api/ontos/checkout/recommendations',
   quote: () => '/api/ontos/cart',
 };
 /** Quote calls of one journey in the browser: additions, cart openings, a quantity change, the methods, the review. */
-const QUOTES = { A: 4, B: 8, C: 5 };
+const QUOTES: Record<Journey, number> = { A: 4, B: 8, C: 5 };
 const MAX_REQUESTS = 30;
 
-let run;
+let run: Run;
 
-const hex = (bytes) =>
+const hex = (bytes: number) =>
   Array.from(new Uint8Array(randomBytes(bytes)), (byte) => byte.toString(16).padStart(2, '0')).join('');
 
-const emit = (record) => console.log(JSON.stringify({ schema: 1, journey: run.journey, ...record }));
+const emit = (record: Record<string, unknown>) =>
+  console.log(JSON.stringify({ schema: 1, journey: run.journey, ...record }));
 
-const stop = (reason) => {
-  exec.test.abort(`AKROS journey ${run.journey} stopped: ${reason}`);
+const stop: (reason: string) => never = (reason) => {
+  return exec.test.abort(`AKROS journey ${run.journey} stopped: ${reason}`);
 };
 
-const cacheState = (response) => {
+/** Inside `inspect` a missing part fails the request as an unreadable answer. */
+const required = <T>(value: T | undefined, what: string): T => {
+  if (value === undefined) {
+    throw new Error(`Missing ${what}`);
+  }
+  return value;
+};
+
+const cacheState = (response: Page) => {
   const value = response.headers['X-Nextjs-Cache'];
-  return ['HIT', 'MISS', 'STALE', 'PRERENDER', 'REVALIDATED'].includes(value) ? value : null;
+  return value !== undefined && ['HIT', 'MISS', 'STALE', 'PRERENDER', 'REVALIDATED'].includes(value) ? value : null;
 };
 
 /**
  * Sends one request and stops the whole run unless every check holds. `inspect` returns named results; only the names
  * reach the output, never a body, an address or an upstream message.
  */
-const send = ({ action, kind, method = 'GET', path, headers, body = null, inspect }) => {
+const send = ({ action, kind, method = 'GET', path, headers, body = null, inspect }: SendInput): Page => {
   run.requests += 1;
   if (run.requests > MAX_REQUESTS) {
     stop('request limit reached');
   }
   const trace = hex(16);
   const at = new Date().toISOString();
-  const response = http.request(method, ORIGIN + path, body, {
+  const response = http.request<undefined>(method, ORIGIN + path, body, {
     headers: {
       'Accept-Encoding': 'gzip, br',
       'Accept-Language': 'cs-CZ,cs;q=0.9',
@@ -132,7 +258,7 @@ const send = ({ action, kind, method = 'GET', path, headers, body = null, inspec
     tags: { name: action },
     timeout: '30s',
   });
-  let results = { 'status 200': response.status === 200 };
+  let results: Results = { 'status 200': response.status === 200 };
   if (response.status === 200) {
     try {
       results = { ...results, ...inspect(response) };
@@ -146,6 +272,7 @@ const send = ({ action, kind, method = 'GET', path, headers, body = null, inspec
     at,
     action,
     kind,
+    plannedJourneys: JOURNEYS,
     method,
     status: response.status,
     errorCode: response.error_code || null,
@@ -165,42 +292,64 @@ const send = ({ action, kind, method = 'GET', path, headers, body = null, inspec
   return response;
 };
 
-const openPath = (action, kind, path, texts) =>
+const openPath = (action: string, kind: Kind, path: string, texts: readonly string[]) =>
   send({
     action,
     kind,
     path,
     headers: { Accept: 'text/html' },
-    inspect: ({ body }) => ({
-      'complete page': body.includes('</html>'),
-      'anonymous visitor': body.includes('data-sf-guest='),
-      'expected content': texts.every((text) => body.includes(text)),
-    }),
+    inspect: (response) => {
+      const body = required(response.body ?? undefined, 'page');
+      return {
+        'complete page': body.includes('</html>'),
+        'anonymous visitor': body.includes('data-sf-guest='),
+        'expected content': texts.every((text) => body.includes(text)),
+      };
+    },
   });
 
-const page = (name, kind = 'rsc-as-document') => {
+const page = (name: keyof typeof PAGES, kind: Kind = 'rsc-as-document') => {
   const [path, ...texts] = PAGES[name];
   return openPath(name, kind, path, texts);
 };
 
-const api = (action, name, inspect, { kind = 'api', product, payload } = {}) =>
-  send({
+const apiPath = (name: ApiName, product: Product | undefined) =>
+  name === 'variants' ? APIS.variants(required(product, 'product')) : APIS[name]();
+
+const answerOf = <N extends ApiName>(response: Page) => {
+  const answer: unknown = response.json();
+  return answer as Answers[N];
+};
+
+const api = <N extends ApiName>(
+  action: string,
+  name: N,
+  inspect: (answer: Answers[N]) => Results,
+  { kind = 'api', product, payload }: ApiInput = {},
+): Answers[N] => {
+  const response = send({
     action,
     kind,
     method: payload === undefined ? 'GET' : 'POST',
-    path: APIS[name](product),
+    path: apiPath(name, product),
     headers: {
       Accept: '*/*',
       'x-akros-market-locale': 'cs',
       ...(payload !== undefined && { 'Content-Type': 'application/json', Origin: ORIGIN }),
     },
     body: payload === undefined ? null : JSON.stringify(payload),
-    inspect: (response) => inspect(response.json()),
-  }).json();
+    inspect: (received) => inspect(answerOf<N>(received)),
+  });
+  return answerOf<N>(response);
+};
 
 /** The live product and variant the following quotes are built from and checked against. */
-const readVariant = (product, kind) => {
-  const find = (answer) => answer.variants.find(({ id }) => id === product.variantId);
+const readVariant = (product: Product, kind: Kind): Selected => {
+  const find = (answer: Answers['variants']) =>
+    required(
+      answer.variants.find(({ id }) => id === product.variantId),
+      'variant',
+    );
   const answer = api(
     'variants',
     'variants',
@@ -208,7 +357,7 @@ const readVariant = (product, kind) => {
       const variant = find(live);
       return {
         'expected product': live.product.slug === product.slug,
-        'expected variant': variant !== undefined && variant.sku === product.sku,
+        'expected variant': variant.sku === product.sku,
         'anonymous price': variant.customerPrice === undefined && live.sessionRefused !== true,
         'can be ordered':
           variant.priceMinor > 0 &&
@@ -229,17 +378,17 @@ const readVariant = (product, kind) => {
 };
 
 const SCALE = 1_000_000;
-const units = (quantity) => Math.round(quantity * SCALE);
-const stepOf = ({ minimumQuantity, quantityStep }) => quantityStep ?? minimumQuantity;
+const units = (quantity: number) => Math.round(quantity * SCALE);
+const stepOf = ({ minimumQuantity, quantityStep }: SalesStep) => quantityStep ?? minimumQuantity;
 
 /** „Koupit“: the smallest quantity that is a whole number of sales steps. */
-const minimumOrder = (variant) => {
+const minimumOrder = (variant: LiveVariant) => {
   const step = units(stepOf(variant));
   return (Math.ceil(units(variant.minimumQuantity) / step) * step) / SCALE;
 };
 
 /** „Koupit celé“: the fewest whole packages that also meet the minimum and the sales step. */
-const packageOrder = (variant) => {
+const packageOrder = (variant: LiveVariant) => {
   const step = units(stepOf(variant));
   const pack = units(variant.packageQuantity ?? variant.minimumQuantity);
   let [divisor, rest] = [step, pack];
@@ -251,15 +400,15 @@ const packageOrder = (variant) => {
   return (count * pack) / SCALE;
 };
 
-const tierFor = ({ priceTiers }, quantity) =>
+const tierFor = ({ priceTiers }: LiveVariant, quantity: number) =>
   priceTiers
     .filter(({ minimumQuantity }) => minimumQuantity <= quantity)
     .sort((left, right) => right.minimumQuantity - left.minimumQuantity)[0];
 
 /** The line the product page sends when the shopper buys: the storefront's own snapshot, without undefined fields. */
-const newLine = ({ product, variant }, quantity) => {
+const newLine = ({ product, variant }: Selected, quantity: number) => {
   const base = variant.priceTiers.find(({ priceMinor }) => priceMinor === variant.priceMinor);
-  const tier = tierFor(variant, quantity) ?? base;
+  const tier = required(tierFor(variant, quantity) ?? base, 'price tier');
   return {
     imageAlt: product.imageAlt,
     imageSrc: variant.imageSrc ?? product.imageSrc,
@@ -282,11 +431,11 @@ const newLine = ({ product, variant }, quantity) => {
 };
 
 /** Goods by the order rule: net per line, then VAT once per rate, rounded half up. */
-const goodsTotals = (lines) => {
-  const rates = new Map();
+const goodsTotals = (lines: readonly CartLine[]) => {
+  const rates = new Map<number, number>();
   for (const { variantId, quantity } of lines) {
-    const { variant } = run.live[variantId];
-    const net = Math.round(quantity * tierFor(variant, quantity).priceExcludingVatMinor);
+    const { variant } = required(run.live[variantId], 'live variant');
+    const net = Math.round(quantity * required(tierFor(variant, quantity), 'price tier').priceExcludingVatMinor);
     rates.set(variant.vatRate, (rates.get(variant.vatRate) ?? 0) + net);
   }
   let netMinor = 0;
@@ -299,7 +448,7 @@ const goodsTotals = (lines) => {
 };
 
 /** Asks the shop to verify the cart; nothing is stored. Returns the cart the shop answered with. */
-const quote = (action, lines, choice) => {
+const quote = (action: string, lines: readonly CartLine[], choice?: Choice) => {
   run.quotes += 1;
   const cart = { lines, version: 3 };
   const answer = api(
@@ -320,7 +469,7 @@ const quote = (action, lines, choice) => {
                 shown.variantId === line.variantId &&
                 shown.sku === line.sku &&
                 shown.quantity === line.quantity &&
-                shown.vatRate === run.live[line.variantId].variant.vatRate,
+                shown.vatRate === required(run.live[line.variantId], 'live variant').variant.vatRate,
             ),
           ),
         'price unchanged': result.priceChanged === false,
@@ -342,14 +491,21 @@ const quote = (action, lines, choice) => {
   return answer.cart.lines;
 };
 
-const add = (action, lines, selected, quantity) => quote(action, [...lines, newLine(selected, quantity)]);
+const add = (action: string, lines: readonly CartLine[], selected: Selected, quantity: number) =>
+  quote(action, [...lines, newLine(selected, quantity)]);
 
 /** Opening the cart reads the delivery offer, verifies the cart, then reads the recommendations. */
-const openCart = (action, lines) => {
+const openCart = (action: string, lines: readonly CartLine[]) => {
   page('cart', 'document');
   api('checkout-options', 'options', ({ paymentMethods, shippingMethods }) => {
-    const pickup = shippingMethods.find(({ id }) => id === PICKUP.deliveryId);
-    const cash = paymentMethods.find(({ id }) => id === PICKUP.paymentMethodId);
+    const pickup = required(
+      shippingMethods.find(({ id }) => id === PICKUP.deliveryId),
+      'pickup',
+    );
+    const cash = required(
+      paymentMethods.find(({ id }) => id === PICKUP.paymentMethodId),
+      'cash payment',
+    );
     return {
       'free pickup with a branch':
         pickup.priceMinor === 0 && pickup.fromMinor === undefined && pickup.pickupBranches.length > 0,
@@ -362,7 +518,7 @@ const openCart = (action, lines) => {
 };
 
 /** Pickup and cash, the address page and the review. The order button is where this run ends. */
-const checkout = (lines) => {
+const checkout = (lines: readonly CartLine[]) => {
   page('delivery');
   const verified = quote('quote-pickup-cash', lines, PICKUP);
   page('address');
@@ -402,11 +558,11 @@ const journeyC = () => {
   page('home', 'document');
   page('category');
   const { body } = page('category-page-2');
-  const comparison = /href="(\/cs\/produkt\/[a-z0-9-]+)"/.exec(body);
-  if (comparison === null) {
+  const comparison = /href="(\/cs\/produkt\/[a-z0-9-]+)"/.exec(body ?? '')?.[1];
+  if (comparison === undefined) {
     stop('category-page-2: no product to compare');
   }
-  openPath('comparison', 'rsc-as-document', comparison[1], ['sf-product-actions']);
+  openPath('comparison', 'rsc-as-document', comparison, ['sf-product-actions']);
   page('home', 'document');
   page('product-350');
   // Filtering the long table makes the browser read every variant.
@@ -421,7 +577,8 @@ const journeyC = () => {
 };
 
 export default function guest() {
-  const journey = JOURNEYS[exec.scenario.iterationInTest];
+  const planned = JOURNEYS[exec.scenario.iterationInTest];
+  const journey = planned === 'A' || planned === 'B' || planned === 'C' ? planned : undefined;
   run = { journey, live: {}, quotes: 0, requests: 0 };
   // Command-line --vus, --iterations, --duration and --stage replace the scenario above; refuse them before any request.
   if (exec.scenario.name !== SCENARIO || journey === undefined) {
