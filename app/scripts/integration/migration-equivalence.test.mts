@@ -52,6 +52,66 @@ const journalSnapshot = (client: PgClient.PgClient, table: string) =>
     `select to_jsonb(journal)::text as row from drizzle."${table}" as journal order by id`,
   );
 
+// Keep the demo journal at its last pre-R2 schema. The same convergence pass must now upgrade populated
+// tables; fresh and the older main prefix still exercise their original paths.
+const lastInlineMigration = '20261230174109_legal_vertigo';
+const imageMigrations = [
+  '20261231212000_media-rendition-objects',
+  '20261231215244_staged-images',
+  '20261231221154_stage-retention',
+  '20261231223638_proposal-images',
+  '20261231225918_proposal-protection',
+  '20261231230632_proposal-writer',
+];
+
+const seedInlineImage = Effect.fn('MigrationEquivalence.seedInlineImage')(function* seedInlineImage(
+  client: PgClient.PgClient,
+) {
+  expect(yield* client`select name from drizzle.__drizzle_migrations_core order by name desc limit 1`).toEqual([
+    { name: lastInlineMigration },
+  ]);
+  const crypto = yield* SecureRandom.SecureRandom;
+  const tenant = yield* crypto.uuidV4();
+  const asset = yield* crypto.uuidV4();
+  yield* client`insert into core.tenants (tenant_id, slug, name, status, default_locale)
+    values (${tenant}, 'inline-image', 'Image fixture', 'active', 'cs')`;
+  yield* client`insert into core.media_assets (tenant_id, media_asset_id, ingestion_source, storage_provider,
+      storage_key, display_filename, mime_type, byte_size, content_sha256, sealed_at, processing_status)
+    values (${tenant}, ${asset}, 'system', 'database', ${`media-asset/${asset}`}, 'fixture.jpg', 'image/jpeg', 4,
+      encode(sha256(decode('ffd8ff01','hex')), 'hex'), now(), 'ready')`;
+  yield* client`insert into core.media_asset_renditions
+      (tenant_id, media_asset_id, rendition, mime_type, byte_size, width, height, content_sha256, bytes)
+    select ${tenant}, ${asset}, kind, 'image/jpeg', octet_length(body), size, size, encode(sha256(body), 'hex'), body
+    from (values ('full', 2, decode('ffd8ff01','hex')), ('thumbnail', 1, decode('ffd8ff02','hex'))) v(kind, size, body)`;
+  yield* client`insert into core.media_links
+      (tenant_id, media_asset_id, link_source, target_module_key, target_resource_type, target_resource_id, link_kind)
+    values (${tenant}, ${asset}, 'system', 'fixture', 'product', 'item', 'gallery')`;
+  yield* client`insert into core.media_public_grants (tenant_id, media_asset_id, public_id)
+    values (${tenant}, ${asset}, gen_random_uuid())`;
+
+  // Compare whole rows, including bytea, IDs, timestamps, links and grants. Only the new defaults may differ.
+  const assetDefaults = client`jsonb_build_object('image_stage_provider', null, 'image_stage_owner', null,
+    'image_stage_thumbnail_sha256', null, 'image_stage_repeated', false, 'image_stage_writer_id', null,
+    'image_stage_invocation_id', null, 'image_stage_verified_at', null)`;
+  const renditionDefaults = client`jsonb_build_object('storage_provider', null, 'storage_key', null)`;
+  const snapshot = (legacy: boolean) => client<{ row: string }>`
+    select jsonb_build_array(
+      to_jsonb(a) || ${legacy ? assetDefaults : client`'{}'::jsonb`},
+      to_jsonb(r) || ${legacy ? renditionDefaults : client`'{}'::jsonb`}, l, g)::text as row
+    from core.media_assets a join core.media_asset_renditions r using (tenant_id, media_asset_id)
+    join core.media_links l using (tenant_id, media_asset_id)
+    join core.media_public_grants g using (tenant_id, media_asset_id)
+    where a.tenant_id = ${tenant} and a.media_asset_id = ${asset} order by r.rendition`;
+  const before = yield* snapshot(true);
+  expect(before).toHaveLength(2);
+  return Effect.gen(function* assertInlineImage() {
+    const journal = yield* client<{ name: string }>`select name from drizzle.__drizzle_migrations_core
+      where name > ${lastInlineMigration} order by id`;
+    expect(journal.map(({ name }) => name).filter((name) => imageMigrations.includes(name))).toEqual(imageMigrations);
+    expect(yield* snapshot(false)).toEqual(before);
+  });
+});
+
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServices: true })((suite) => {
   suite.effect(
     'PostgreSQL18 proves fresh/main/demo convergence, real locking, immutable rows, reruns and exact Party security',
@@ -106,6 +166,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServ
                         ? source.migrations.filter(
                             (migration) =>
                               !mainAliases.has(migration.name) &&
+                              (source.manifest.history !== 'core' || migration.name <= lastInlineMigration) &&
                               migration.name !== MIGRATION_MERGES[source.manifest.history],
                           )
                         : plan.migrations.filter(
@@ -129,6 +190,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServ
                     originals.set(table, yield* journalSnapshot(session, table));
                   }
                 }
+                const checkImage = lineage === 'demo' ? yield* seedInlineImage(session) : Effect.void;
                 let lockObserved = false;
                 const lockProbe = Effect.gen(function* inspectTransactionLock() {
                   const rows = yield* observer.unsafe<{ acquired: boolean }>(
@@ -146,6 +208,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServ
                   ),
                 ).pipe(Effect.provideService(PgClient.PgClient, session));
                 expect(lockObserved).toBe(true);
+                yield* checkImage;
                 for (const [table, before] of originals) {
                   expect((yield* journalSnapshot(session, table)).slice(0, before.length)).toEqual(before);
                 }
@@ -167,6 +230,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServ
                   { concurrency: 1 },
                 );
                 expect(rerun).toEqual(after);
+                yield* checkImage;
                 // The migration connection (the fixture admin role) inherits configured budgets, not new ceilings.
                 yield* admin.unsafe(`alter role current_user in database "${database}" set statement_timeout = '45s'`);
                 yield* admin.unsafe(`alter role current_user in database "${database}" set lock_timeout = '15s'`);
@@ -211,6 +275,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServ
                   { concurrency: 1 },
                 );
                 expect(afterCli).toEqual(after);
+                yield* checkImage;
 
                 // Apply the existing production grant compiler, not a test reimplementation.
                 for (const entry of legacySharedEntries) {
