@@ -1,17 +1,23 @@
 import { isDeepStrictEqual } from 'node:util';
 
-import { defineDatabaseIdentityEnrollment, TrustedPrincipalContextSchema } from '@app/core-runtime';
+import {
+  defineDatabaseIdentityEnrollment,
+  ScopedRoutineInvocationError,
+  TrustedPrincipalContextSchema,
+} from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { bindActionTestCommitTransaction, installOperationalScope } from '@app/core-runtime/testing/actions';
-import { Effect, Option, Schema } from 'effect';
+import { Effect, Option, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { makeTestDatabase } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { AdmitSymmySyncPayloadSchema } from '../../shared/actions/admit-symmy-sync.ts';
 import { SymmyFixtureExecutionPlanSchema, SymmyPinnedJobPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
 import type { SymmyFixtureExecutionPlan } from '../../shared/domain/symmy-job-execution.ts';
+import { SymmyJobIdSchema } from '../../shared/domain/symmy-job-identities.ts';
 import { admitSymmySyncAction } from '../../src/actions/admit-symmy-sync.action.ts';
 import { symmyImportsServices } from '../../src/api/symmy-imports.read.ts';
+import { symmyJobExecutionStore } from '../../src/persistence/symmy-job-execution-store.ts';
 import { symmyJobStoreFactory } from '../../src/persistence/symmy-job-store.ts';
 import { stockOperation } from '../../src/persistence/symmy-stock-plan.ts';
 import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
@@ -124,6 +130,10 @@ const pinnedStock = {
     routeRevision: 'route-1',
   },
 };
+const pinnedOnto = (target: Readonly<Record<string, string>>) => ({
+  ...pinnedStock,
+  ref: { ...pinnedStock.ref, originalTarget: { ...stockTarget, ...target } },
+});
 type PinnedStock = Omit<typeof pinnedStock, 'ref'> & { readonly ref: Schema.Json };
 /** What the database answers the status of that job from: the stored pin is named only when it is not the plan's. */
 const storedFacts = ({
@@ -556,6 +566,56 @@ describe('database work of the Symmy job store', () => {
       }),
     );
   }
+
+  it.effect('tells the callback of a job what its poll answers, whichever target its stored effect names', () =>
+    Effect.gen(function* pollsAsReported() {
+      // The plan's own target, two at fault, and another of the same owner: admission and execution refuse it, not a status.
+      for (const [stored, phase] of [
+        [pinnedStock, 'completed_all'],
+        [pinnedOnto({ resourceId: id(101) }), 'completed_all'],
+        [pinnedOnto({ tenantId: id(99) }), 'unavailable'],
+        [pinnedOnto({ moduleId: 'commerce.catalog' }), 'unavailable'],
+      ] as const) {
+        const facts = storedFacts({ outcome: settled, state: 'settled', stored });
+        const job = { ...facts, effects: [{ effect: stored, outcome: settled, state: 'settled', version: 1 }] };
+        const polled = yield* makeStore({ jobFacts: facts })
+          .run((store) => store.poll(jobId))
+          .pipe(Effect.map(Option.getOrThrow), Effect.result);
+        const reported = yield* symmyJobExecutionStore({
+          invoke: (routine) =>
+            Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))([
+              { job, refusal: null, refused_items: null },
+            ]).pipe(
+              Effect.mapError(
+                () =>
+                  new ScopedRoutineInvocationError({
+                    code: 'scoped_routine_result_invalid',
+                    constraint: Option.none(),
+                    ownerModuleKey: routine.ownerModuleKey,
+                    postgresCode: Option.none(),
+                    reason: 'fixture',
+                    routineKey: routine.routineKey,
+                  }),
+              ),
+            ),
+        })
+          .readOutcomes(SymmyJobIdSchema.make(jobId))
+          .pipe(
+            Effect.map(({ items, jobId: reportedJob, phase: reportedPhase }) => ({
+              items,
+              jobId: reportedJob,
+              phase: reportedPhase,
+            })),
+            Effect.result,
+          );
+        expect(Result.isSuccess(polled) ? polled.success.phase : polled.failure).toEqual(
+          phase === 'unavailable' ? expect.objectContaining({ code: phase }) : phase,
+        );
+        expect(Result.getOrNull(polled)).toEqual(Result.getOrNull(reported));
+        expect(JSON.stringify(polled)).not.toContain(id(101));
+      }
+    }),
+  );
 
   it.effect('answers no status for a job whose own scope or mapping cannot be read', () =>
     Effect.gen(function* faultyJob() {
