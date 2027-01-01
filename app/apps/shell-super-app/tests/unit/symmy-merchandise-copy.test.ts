@@ -18,6 +18,7 @@ import {
 } from '@app/merchandise/contracts/apply-command';
 import type { MerchandiseState } from '@app/merchandise/contracts/records';
 import { evolveMerchandiseState, TEST_TAX } from '@app/merchandise/testing/state-evolution';
+import type { TakenSourcePrice } from '@app/merchandise/testing/state-evolution';
 import { CatalogPagePricesRequestSchema } from '@app/pricing-contracts/catalog-page-prices';
 import type { CatalogPageBaseState } from '@app/pricing-contracts/catalog-page-prices';
 import { exactHundredthsOf } from '@app/pricing-contracts/domain/exact-decimal';
@@ -832,11 +833,13 @@ const UpsertWriteSchema = Schema.Struct({
 type WrittenProduct = typeof ApplyUpsertSourceProductCommandSchema.Type;
 /** What the shop answers a write: of its one product, or of each of a group. */
 type ShopReply = Pick<typeof ImportSourceCatalogResultSchema.Encoded, 'entityIds' | 'revision'> & {
-  readonly sourceUpsert?: { readonly outcome: string };
+  readonly sourceUpsert?: { readonly outcome: string; readonly productId?: string; readonly reason?: string };
   readonly sourceUpserts?: readonly { readonly outcome: string; readonly sourceRecordId: string }[];
 };
 interface OwnedProduct {
   readonly code: string;
+  /** Inventory counts it in metres: in pieces, unless it says so. */
+  countedIn?: 'm';
   /** The shop does not know that the price it stores is the one that ended. */
   endUnknown?: true;
   /** When Pricing has the price scheduled to change. */
@@ -889,8 +892,11 @@ interface OwnerHooks {
   parks: (code: string) => boolean;
   /** The answer of a refused read or write. */
   refusal: () => Response;
-  /** Whether the owner refuses a read (the last segment of its path) or the write of a product. */
-  refusesRead: (name: string) => boolean;
+  /**
+   * Whether the owner refuses a read (the last segment of its path; of the sales terms also the Variants asked for) or the
+   * write of a product.
+   */
+  refusesRead: (name: string, variantIds: readonly string[]) => boolean;
   refusesWrite: (code: string) => boolean;
   /** What becomes of an answer the shop gave: null when it is lost on its way. */
   replies: (answer: ShopReply) => ShopReply | null;
@@ -1238,6 +1244,7 @@ const ownersOf = (
     resourceType: 'commerce.catalog.product-unit',
     tenantId,
   };
+  const metreRef = { ...unitRef, resourceId: uuidOf(5, 2) };
   const inventoryRef = (kind: string, index: number) => ({
     moduleId: 'commerce.inventory',
     resourceId: uuidOf(6, index),
@@ -1247,6 +1254,7 @@ const ownersOf = (
   const enrolled = Schema.decodeUnknownSync(SymmyRouteContextResponseSchema)({
     ...Schema.encodeSync(SymmyRouteContextResponseSchema)(route),
     inventorySource: {
+      additionalUnits: [{ code: 'm', divisible: true, unitRef: metreRef }],
       customerConfigurationId: 'copy-configuration',
       externalScope: 'copy-scope',
       issuer: { backendId: 'copy-backend', backendKind: 'external_business_system' },
@@ -1402,7 +1410,8 @@ const ownersOf = (
     customerConfigurationId: input.customerConfigurationId,
     items: (hooks.stocks() ? input.variantRefs : []).map((variantRef) => {
       const product = at0(variantRef.resourceId);
-      const quantity = { amount: product?.stock, unitRef };
+      const countedIn = product?.countedIn === undefined ? unitRef : metreRef;
+      const quantity = { amount: product?.stock, unitRef: countedIn };
       return {
         outcome: 'ON_HAND',
         positions: [
@@ -1416,7 +1425,7 @@ const ownersOf = (
           bindingRef: inventoryRef('catalog-to-stock-binding', 1),
           exactSelectionMeaning: { id: variantRef.resourceId, kind: 'PRODUCT_VARIANT' },
           stockItemRef: inventoryRef('stock-item', 1),
-          unitRef,
+          unitRef: countedIn,
         },
         total: quantity,
         variantRef,
@@ -1463,7 +1472,11 @@ const ownersOf = (
     const name = pathname.slice(pathname.lastIndexOf('/') + 1);
     calls.set(name, called(name) + 1);
     const body: unknown = await request.json();
-    if (hooks.refusesRead(name)) {
+    const termsOf =
+      name === 'symmy-variant-sales-terms'
+        ? Schema.decodeUnknownSync(SymmyVariantSalesTermsRequestSchema)(body).variantIds
+        : [];
+    if (hooks.refusesRead(name, termsOf)) {
       return null;
     }
     if (pathname.endsWith('/reads/catalog-source-product-page')) {
@@ -1944,6 +1957,126 @@ it.effect(
 );
 
 const minutes = (count: number) => advance(1000).pipe(Effect.repeat({ times: count * 60 - 1 }), Effect.asVoid);
+
+const termsIn = (unit: 'ks' | 'm'): NonNullable<OwnedProduct['terms']> => ({
+  discountsExcluded: true,
+  minimumQuantity: '5',
+  orderMultiple: '5',
+  packageQuantity: null,
+  priceTiers: [{ minimumQuantity: '10', priceNetMinor: 900 }],
+  unit,
+});
+/** What the shop holds after the writes the copy sent, as Merchandise applies them, and its answers in turn. */
+const shopAfter = Effect.fnUntraced(function* shopAfter(sent: readonly WrittenProduct[]) {
+  const taken = new Map<string, TakenSourcePrice>();
+  const answers: unknown[] = [];
+  let state: MerchandiseState = { movements: [], orders: [], products: [] };
+  for (const [index, command] of sent.entries()) {
+    const change = yield* evolveMerchandiseState(state, command, {
+      actor: { principalId: uuidOf(9, 1), tenantId },
+      now: DateTime.add(DateTime.makeUnsafe(at), { hours: index }),
+      resourceId: `write-${String(index)}`,
+      takenSourcePrices: taken,
+      tax: TEST_TAX,
+    }).pipe(Effect.orDie);
+    ({ state } = change);
+    answers.push(change.sourceUpsert);
+    for (const row of change.takenSourcePrices ?? []) {
+      taken.set(row.catalogVariantId, row);
+    }
+  }
+  return { answers, products: new Map(state.products.map((product) => [product.erpCode, product])), state };
+});
+/** The writes as they were before the copy said that it could not read the terms. */
+const unmarked = (sent: readonly WrittenProduct[]): readonly WrittenProduct[] =>
+  sent.map((command) => ({
+    ...command,
+    variants: command.variants.map(({ termsUnread: _unread, ...variant }) => variant),
+  }));
+
+it.effect(
+  'a refused page of sales terms creates no product, and copies the products the shop has as ever',
+  () => {
+    const products = ownedProducts(4);
+    const [created, known, filler, readable] = products;
+    assert.isOk(created);
+    assert.isOk(known);
+    assert.isOk(filler);
+    assert.isOk(readable);
+    Object.assign(created, { terms: termsIn('m') });
+    Object.assign(known, { terms: termsIn('ks') });
+    // It fills the first page of 100 variants; the last product is read with the second.
+    Object.assign(filler, { terms: termsIn('ks'), variantCount: 98 });
+    Object.assign(readable, { terms: termsIn('ks') });
+    const owners = ownersOf(products);
+    const sent: WrittenProduct[] = [];
+    owners.hooks.saved = (command) => {
+      sent.push(command);
+    };
+    // The shop of this test answers as Merchandise does, which is checked below.
+    const refused = { outcome: 'REFUSED', productId: 'native', reason: 'SOURCE_FIGURES_INCOMPLETE' };
+    owners.hooks.replies = (answer) => {
+      const last = sent.at(-1);
+      const isUnread = last?.erpCode === created.code && last.variants.some((variant) => 'termsUnread' in variant);
+      return isUnread ? { ...answer, sourceUpsert: refused } : answer;
+    };
+    owners.hooks.refusal = () => Response.json({ detail: 'Refused by the test', status: 403 }, { status: 403 });
+    return shellProcess(owners, ({ commit }) =>
+      Effect.gen(function* refusedPage() {
+        owners.ledger.due(known.code, filler.code);
+        yield* copySymmyProductsOnCommit(owners.admission);
+        yield* seconds(8);
+        // What can be read carries no mark.
+        expect(sent.flatMap(({ variants }) => variants).some((variant) => 'termsUnread' in variant)).toBe(false);
+
+        for (const product of products) {
+          Object.assign(product, { price: '12', revision: 2, stock: '7' });
+        }
+        owners.hooks.refusesRead = (_name, variantIds) => variantIds.some((id) => id !== uuidOf(4, 3));
+        const before = sent.length;
+        for (const { code } of products) {
+          owners.ledger.due(code);
+        }
+        yield* commit;
+        yield* seconds(3);
+        // One write of each, the new product's included.
+        expect(codesOf(owners.writes.slice(before)).toSorted()).toEqual(products.map(({ code }) => code));
+        const during = yield* shopAfter(sent);
+        expect(during.products.has(created.code)).toBe(false);
+        expect(during.products.get(readable.code)).toMatchObject({ currentPriceMinor: 1200, minimumQuantity: 5 });
+        expect(during.answers).toContainEqual(
+          expect.objectContaining({ outcome: 'REFUSED', reason: 'SOURCE_FIGURES_INCOMPLETE' }),
+        );
+        // Every other product is what the very same writes made of it before.
+        const others = (from: readonly WrittenProduct[]) => from.filter(({ erpCode }) => erpCode !== created.code);
+        expect((yield* shopAfter(others(sent))).state).toEqual((yield* shopAfter(others(unmarked(sent)))).state);
+        expect(during.products.get(known.code)).toMatchObject({
+          currentPriceMinor: 1200,
+          minimumQuantity: 5,
+          unit: 'ks',
+        });
+        expect(owners.ledger.reasons()).toEqual(['UNREADABLE', 'UNREADABLE', 'UNREADABLE']);
+
+        // The pause between two tries grows; the records' own try then brings the product, in its unit.
+        const reads = owners.called('symmy-variant-sales-terms');
+        yield* minutes(10);
+        expect(owners.called('symmy-variant-sales-terms') - reads).toBeLessThanOrEqual(8);
+        owners.hooks.refusesRead = () => false;
+        created.countedIn = 'm';
+        yield* minutes(70);
+        const after = yield* shopAfter(sent);
+        expect(after.products.get(created.code)).toMatchObject({
+          minimumQuantity: 5,
+          sourceUnitOwned: true,
+          unit: 'm',
+        });
+        expect(after.products.size).toBe(4);
+        expect(owners.ledger.records()).toEqual([]);
+      }),
+    );
+  },
+  LONG_TEST_MS,
+);
 
 it.effect(
   'copies a price staff change or remove in Pricing within a minute, by its product alone',

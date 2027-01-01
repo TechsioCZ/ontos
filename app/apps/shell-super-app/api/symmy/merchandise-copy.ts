@@ -126,6 +126,8 @@ export interface SymmyVariantFigures {
   readonly stockUnit?: string;
   /** When the ERP last stated the sales terms and quantity breaks. */
   readonly termsStatedAt?: TermsStatedAt;
+  /** The ERP's sales terms could not be read: that none are here does not say that it stated none. */
+  readonly termsUnread?: true;
   /** The shop unit the ERP's unit code maps to; absent when the ERP states no mapped unit (the shop keeps its own). */
   readonly unit?: string;
 }
@@ -298,6 +300,7 @@ type SalesTermsFields = {
       | 'packageQuantity'
       | 'priceTiers'
       | 'termsStatedAt'
+      | 'termsUnread'
       | 'unit'
   ]?: UpsertCommand['variants'][number][Term];
 };
@@ -310,6 +313,7 @@ const salesTermsFieldsOf = ({
   packageQuantity,
   priceTiers,
   termsStatedAt,
+  termsUnread,
   unit,
 }: SymmyVariantFigures) => {
   const fields: SalesTermsFields = {};
@@ -330,6 +334,9 @@ const salesTermsFieldsOf = ({
   }
   if (termsStatedAt !== undefined) {
     fields.termsStatedAt = termsStatedAt;
+  }
+  if (termsUnread !== undefined) {
+    fields.termsUnread = termsUnread;
   }
   if (unit !== undefined) {
     fields.unit = unit;
@@ -839,7 +846,7 @@ const nextPriceChangeOf = (item: SourceProduct, figures: ReadonlyMap<string, Sym
  * reads at once). A product whose price page failed is left out of the answer (`skipped`): it is not copied in this
  * run rather than sent without a price, and stays recorded as failed. Without a price key every product is copied without a price (the upsert keeps
  * stored prices); without an Inventory source, or when an on-hand page fails, its Variants' stock stays untouched;
- * when a sales terms page fails, its Variants' order rules stay as the shop has them. A product any of whose pages
+ * when a sales terms page fails, its Variants' order rules stay as the shop has them, and the shop creates no product. A product any of whose pages
  * failed is `incomplete`: it is copied again.
  */
 const readVariantFigures = Effect.fn('SymmyMerchandiseCopy.figures')(function* collectFigures(
@@ -900,6 +907,9 @@ const readVariantFigures = Effect.fn('SymmyMerchandiseCopy.figures')(function* c
       }
       for (const [variantId, term] of terms ?? []) {
         figures.set(variantId, { ...figures.get(variantId), ...term });
+      }
+      for (const { variantRef } of terms === null ? page : []) {
+        figures.set(variantRef.resourceId, { ...figures.get(variantRef.resourceId), termsUnread: true });
       }
       return onHand !== null;
     }),
@@ -1302,11 +1312,18 @@ interface ReadyWrite {
 /** The product whose shop row a command writes: a group writes each row once. */
 const rootOf = ({ catalogProductId, sourceContinuation }: UpsertCommand) =>
   sourceContinuation?.rootProductId ?? catalogProductId;
-/** A refusal of figures the shop knows newer ones of is no word on the product as it is now. */
-const refusalOf = ({ notApplied, reason }: Pick<Upserted, 'notApplied' | 'reason'>) =>
-  notApplied.length > 0
-    ? ({ outcome: 'FAILED', reason: 'OUTDATED' } as const)
+/**
+ * A refusal of figures the shop knows newer ones of, or of ones this run could not read whole, is no word on the product
+ * as it is now.
+ */
+const refusalOf = ({ notApplied, reason }: Pick<Upserted, 'notApplied' | 'reason'>, unread: boolean) => {
+  if (notApplied.length > 0) {
+    return { outcome: 'FAILED', reason: 'OUTDATED' } as const;
+  }
+  return unread && reason === 'SOURCE_FIGURES_INCOMPLETE'
+    ? ({ outcome: 'FAILED', reason: 'UNREADABLE' } as const)
     : ({ outcome: 'DIFFERS', reason: reason ?? 'unknown' } as const);
+};
 
 /**
  * What a product is after the shop answered its command. The shop can still hold no price or not the one Pricing holds,
@@ -1518,7 +1535,7 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
     const variants = item.variantSources.length;
     count(result.outcome);
     if (result.outcome === 'REFUSED') {
-      const refusal = refusalOf(result);
+      const refusal = refusalOf(result, incomplete.has(resourceId));
       refused.push(`${symmySourceCode(item.source_record_id)}:${refusal.reason}`);
       report(item, { ...answered, ...refusal, variants });
       return;

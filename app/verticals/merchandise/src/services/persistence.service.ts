@@ -2287,6 +2287,16 @@ const upsertSourceProduct = Effect.fn('Merchandise.upsertSourceProduct')(functio
       state,
     } satisfies SourceUpsertChange;
   }
+  // No row of the shop, its own or a staff product of this SKU, is this product: created without what the ERP states, it
+  // would go on sale in a unit nobody stated. A row that exists is copied as ever.
+  if (created && value.variants.some(({ termsUnread }) => termsUnread === true)) {
+    yield* Console.log(`[merchandise-source-upsert] ${value.sourceRecordId} not created: sales terms unread`);
+    return {
+      entityIds: [entity],
+      sourceUpsert: { outcome: 'REFUSED', productId: id, reason: 'SOURCE_FIGURES_INCOMPLETE' },
+      state,
+    } satisfies SourceUpsertChange;
+  }
   const targets =
     single === undefined
       ? yield* Effect.forEach(

@@ -728,6 +728,11 @@ export const ApplyUpsertSourceProductCommandSchema = Schema.TaggedStruct('Upsert
       ).pipe(Schema.OptionFromNullOr, Schema.toEncoded, Schema.optionalKey),
       /** When the ERP last stated the terms and quantity breaks above: older ones than the shop took last are left out. */
       termsStatedAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
+      /**
+       * What the ERP states of the variant's sales could not be read, so its absence here says nothing: no product is
+       * created without it. A variant the ERP states nothing of carries neither this nor any term.
+       */
+      termsUnread: Schema.optionalKey(Schema.Literal(true)),
       unit: Schema.optionalKey(Schema.String),
     }),
   ).check(Schema.isMinLength(1), Schema.isMaxLength(1000)),
