@@ -23,7 +23,12 @@ import {
 import type { Dictionary } from "@/i18n";
 import { priceUnavailableText } from "@/lib/format";
 import { displayedAmounts } from "@/lib/product-price";
-import { getProductStockStatus, itemStockLabel, stockStatusLabel } from "@/lib/product-stock";
+import {
+  getProductStockStatus,
+  itemStockLabel,
+  showsWarehouseDetails,
+  stockStatusLabel,
+} from "@/lib/product-stock";
 import { getVariantRangeFilters } from "@/lib/product-variant-filters";
 import type { NumericRange } from "@/lib/product-variant-filters";
 import { useStockLimit } from "./stock-limit";
@@ -1252,6 +1257,7 @@ const VariantRow = ({
             mode="row"
             pending={item.pendingStockLocations}
             unit={item.unit}
+            visible={showsWarehouseDetails(channel)}
           />
         </div>
       </td>

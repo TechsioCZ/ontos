@@ -2,7 +2,12 @@ import { describe, expect, it } from "@rstest/core";
 
 import { cartReducer, createEmptyCart, stockSplit } from "@/features/cart/cart-state";
 import { cs } from "@/i18n/cs";
-import { getProductStockStatus, itemStockLabel, productStockTone } from "@/lib/product-stock";
+import {
+  getProductStockStatus,
+  itemStockLabel,
+  productStockTone,
+  showsWarehouseDetails,
+} from "@/lib/product-stock";
 import { createCatalog } from "@/ontos/catalog-model";
 import { projectProducts, purchaseProductOf, purchaseVariantOf } from "@/ontos/catalog-projection";
 import { cartPurchaseTerms } from "@/ontos/purchase-constraints";
@@ -99,6 +104,13 @@ const shown = (item: Parameters<typeof getProductStockStatus>[0] & { unit: strin
 
 describe("AKROS physical stock", () => {
   const business = { brand: "akros", business: true, formatLocale: "cs-CZ" } as const;
+
+  it("shows warehouse details and exact balances only to AKROS B2B", () => {
+    expect(showsWarehouseDetails({ brand: "akros", business: false })).toBe(false);
+    expect(showsWarehouseDetails({ brand: "akros", business: true })).toBe(true);
+    expect(showsWarehouseDetails({ brand: "sroubshop", business: false })).toBe(true);
+    expect(showsWarehouseDetails()).toBe(true);
+  });
 
   it("shows one balance per SKU and never describes a mixed-unit listing as a quantity", () => {
     // AKROS-SKLAD-1 arrives already summed: 001/011/006 hold 400/100/0, then 400/100/1.

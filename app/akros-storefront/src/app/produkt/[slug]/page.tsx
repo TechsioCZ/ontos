@@ -32,7 +32,7 @@ import { formatPrice, formatWeight, priceUnavailableText } from "@/lib/format";
 import { getProductDescriptionParagraphs } from "@/lib/product-description";
 import { requestChannel } from "@/ontos/channel";
 import { displayedAmounts } from "@/lib/product-price";
-import { getProductStockStatus, itemStockLabel } from "@/lib/product-stock";
+import { getProductStockStatus, itemStockLabel, showsWarehouseDetails } from "@/lib/product-stock";
 import { getVariantRangeFilters } from "@/lib/product-variant-filters";
 import { parseVariantIds, resolveVariantSelection } from "@/lib/product-variant-links";
 import { matchesProductVariantSearch } from "@/lib/product-variant-search";
@@ -720,6 +720,7 @@ const ProductBuying = ({ data }: { data: ProductPageData }) => {
 const ProductStock = ({ data, pending }: { data: ProductPageData; pending: boolean }) => {
   const {
     availableVariantCount,
+    channel,
     cs,
     hasMultipleVariants,
     invalidSingleSelection,
@@ -746,6 +747,7 @@ const ProductStock = ({ data, pending }: { data: ProductPageData; pending: boole
         mode="detail"
         pending={purchaseItem.pendingStockLocations}
         unit={purchaseItem.unit}
+        visible={showsWarehouseDetails(channel)}
       />
 
       {!invalidSingleSelection && (

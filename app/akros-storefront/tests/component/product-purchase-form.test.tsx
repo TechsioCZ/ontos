@@ -478,6 +478,35 @@ describe("ProductPurchaseForm", () => {
     expect(row.textContent).toMatch(/100,00\sKč bez DPH.*121,00\sKč s DPH/u);
   });
 
+  it.each([false, true])("shows AKROS warehouse rows only to B2B (business: %s)", (business) => {
+    const live = {
+      ...variants[0],
+      catalogVariantId: "11111111-1111-4111-8111-111111111111",
+      stockCount: 500,
+      stockLocations: [
+        { name: "Sklad Praha", quantity: "400" },
+        { name: "Sklad Ostrava", quantity: "100" },
+      ],
+    };
+    render(
+      <MarketProvider market={{ ...testMarket, brand: "akros", business }}>
+        <CartProvider storage={null}>
+          <ProductPurchaseForm product={product} variants={[live]} />
+        </CartProvider>
+      </MarketProvider>,
+    );
+    const row = rowFor(live);
+    expect(row.querySelector(".sf-variant-table__availability")?.textContent).toBe(
+      business ? "Skladem 500 ks" : "Skladem",
+    );
+    const button = within(row).queryByRole("button", { name: "Sklady" });
+    expect(Boolean(button)).toBe(business);
+    if (!business) {
+      expect(row.textContent).not.toContain("Sklad Praha");
+      expect(row.textContent).not.toContain("Ostrava");
+    }
+  });
+
   it("updates both unit prices and the net-first total at the selected pack's tier", async () => {
     const user = userEvent.setup();
     const live = {
