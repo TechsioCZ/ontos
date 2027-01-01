@@ -27117,6 +27117,33 @@
               "commerce.storefront-client"
             ]
           }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "demo.merchandise.variant-sales-ranking.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "merchandise",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "demo.merchandise.api.variant-sales-ranking",
+            "moduleKey": "demo.merchandise",
+            "role": "api",
+            "scope": "tenant"
+          }
         }
       ],
       "moduleId": "demo.merchandise",

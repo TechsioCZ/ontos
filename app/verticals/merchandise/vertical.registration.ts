@@ -18,6 +18,7 @@ export const merchandiseRegistration = defineVerticalRuntimeRegistration({
       'owner-action-approvals': () => import('@app/core-runtime/access/approvals/owner-api'),
       'product-detail': () => import('./src/api/product-detail-client.ts'),
       records: () => import('./src/api/records-client.ts'),
+      'variant-sales-ranking': () => import('./src/api/variant-sales-ranking-client.ts'),
       // </generated-module-registration-apis>
     },
     components: {

@@ -39,6 +39,8 @@ import { recordsRead } from './src/api/records.read.ts';
 import { recordOrderErpImportAction } from './src/actions/record-order-erp-import.action.ts';
 import { recordStockMovementAction } from './src/actions/record-stock-movement.action.ts';
 import { reviewOrderChangesAction } from './src/actions/review-order-changes.action.ts';
+import { VariantSalesRankingApi } from './shared/apis/variant-sales-ranking.ts';
+import { variantSalesRankingRead } from './src/api/variant-sales-ranking.read.ts';
 // </generated-module-manifest-imports>
 // <generated-module-registration-imports>
 // </generated-module-registration-imports>
@@ -93,6 +95,7 @@ export const merchandiseRuntimeManifest: VerticalRuntimeRegistrationInput['manif
       'owner-action-approvals': OwnerActionApprovalApi,
       'product-detail': ProductDetailApi,
       records: RecordsApi,
+      'variant-sales-ranking': VariantSalesRankingApi,
       // </generated-module-manifest-apis>
     },
     operationContracts: [
@@ -131,6 +134,11 @@ export const merchandiseRuntimeManifest: VerticalRuntimeRegistrationInput['manif
         apiKey: 'records',
         operationKey: 'records.execute',
         registration: recordsRead,
+      },
+      {
+        apiKey: 'variant-sales-ranking',
+        operationKey: 'variantSalesRanking.execute',
+        registration: variantSalesRankingRead,
       },
       // </generated-module-manifest-operation-contracts>
     ],
@@ -316,6 +324,7 @@ export const merchandiseRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     orderDetailRead,
     productDetailRead,
     recordsRead,
+    variantSalesRankingRead,
     // </generated-module-registration-reads>
   ],
 };
