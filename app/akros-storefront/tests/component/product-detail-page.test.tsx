@@ -267,6 +267,11 @@ afterEach(async () => {
   }
 });
 
+const offersOf = (container: HTMLElement) =>
+  JSON.parse(container.querySelector('script[type="application/ld+json"]')?.textContent ?? "{}")[
+    "@graph"
+  ][0].offers;
+
 const createSearchParams = (params: ConstructorParameters<typeof URLSearchParams>[0]) =>
   new URLSearchParams(params);
 
@@ -716,6 +721,31 @@ describe("product detail page", () => {
       "3–6 mm",
     );
     expect(container.querySelectorAll("h1")).toHaveLength(1);
+  });
+
+  it("publishes the prices the page shows a guest as offers", async () => {
+    const group = await renderPage(withVariants);
+    const shown = Array.from(
+      group.container.querySelectorAll(".sf-variant-table__amount"),
+      (amount) =>
+        Number(amount.textContent.split("Kč")[0].replaceAll(/\s/gu, "").replace(",", ".")),
+    );
+    expect(shown).toHaveLength(withVariants.detail.variants.length);
+    expect(offersOf(group.container)).toEqual({
+      "@type": "AggregateOffer",
+      availability: "https://schema.org/InStock",
+      highPrice: Math.max(...shown).toFixed(2),
+      lowPrice: Math.min(...shown).toFixed(2),
+      offerCount: shown.length,
+      priceCurrency: "CZK",
+    });
+    cleanup();
+    const single = await renderPage(plain);
+    expect(offersOf(single.container)).toMatchObject({
+      "@type": "Offer",
+      price: (plain.priceMinor / 100).toFixed(2),
+      priceCurrency: "CZK",
+    });
   });
 
   it("exposes every owner variant for purchase", async () => {

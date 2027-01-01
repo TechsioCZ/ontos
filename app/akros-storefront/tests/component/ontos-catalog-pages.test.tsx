@@ -7,7 +7,7 @@ import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared
 import { adaptForAppRouterInstance } from "next/dist/shared/lib/router/adapters";
 import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 
-import CategoryPage from "@/app/kategorie/[slug]/page";
+import CategoryPage, { generateMetadata } from "@/app/kategorie/[slug]/page";
 import { CartProvider } from "@/features/cart/cart-provider";
 import type { CatalogQuery } from "@/ontos/catalog-server";
 import type { CatalogProduct } from "@/ontos/catalog-types";
@@ -144,6 +144,20 @@ const renderPage = async (page: () => Promise<ReactNode>) =>
   });
 
 describe("OntOS category pages", () => {
+  it.each([
+    { canonical: "/cs/kategorie/srouby", query: {} },
+    { canonical: "/cs/kategorie/srouby?page=2", query: { page: "2" } },
+    { canonical: "/cs/kategorie/srouby", query: { page: "2", q: "DIN" } },
+  ])("names $canonical canonical for $query", async ({ canonical, query }) => {
+    const metadata = await request.run(
+      async () =>
+        await generateMetadata({
+          params: Promise.resolve({ slug: "srouby" }),
+          searchParams: Promise.resolve(query),
+        }),
+    );
+    expect(metadata.alternates?.canonical).toBe(canonical);
+  });
   it("shows the requested category page for a search in default name order", async () => {
     const document = await renderPage(() =>
       CategoryPage({

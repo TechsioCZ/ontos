@@ -242,7 +242,7 @@ setting before serving even a conditional request. `<locale>` is `cs` (ŠroubSho
 | `/api/feeds/<locale>/heureka.xml` | Heureka (`SHOP/SHOPITEM`): ITEM_ID, PRODUCTNAME, PRODUCT, DESCRIPTION, URL, IMGURL, PRICE_VAT, MANUFACTURER, CATEGORYTEXT, DELIVERY_DATE, ITEMGROUP_ID                                  |
 | `/api/feeds/<locale>/zbozi.xml`   | Zboží.cz (`http://www.zbozi.cz/ns/offer/1.0`), same fields; DELIVERY_DATE -1 when out of stock                                                                                          |
 | `/api/feeds/<locale>/google.xml`  | Google Merchant Center RSS 2.0 (`g:`): id, title, description, link, image_link, availability, price with currency, condition, brand, identifier_exists no, item_group_id, product_type |
-| `/sitemap.xml`                    | homepage, information pages, categories and products (ŠroubShop: of every live market, with hreflang)                                                                                   |
+| `/sitemap.xml`                    | homepage, information pages, blog, categories and products (ŠroubShop: of every live market, with hreflang)                                                                             |
 
 - One item per sellable variant (a product without variants is its own item), grouped by the product id. An offer
   whose price is unavailable or whose availability is unknown stays out; unpublished products are never read.

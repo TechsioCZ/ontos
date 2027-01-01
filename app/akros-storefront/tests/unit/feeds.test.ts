@@ -413,17 +413,26 @@ beforeEach(async () => {
     }
   });
   const page = publishedArticle({ kind: "PAGE", useKey: "page-o-nas" });
+  const article = publishedArticle({
+    contentId: "77777777-7777-4777-8777-777777777777",
+    useKey: "blog-venkovni-srouby",
+  });
   network = await serveHttp(async (request) => {
     const { pathname } = new URL(request.url);
     if (pathname === `${STOREFRONT_API_PREFIX}/contents`) {
       return Response.json({
         changePosition: 42,
         complete: true,
-        entries: [publishedEntry(page.useKey, "cs", page.contentId)],
+        entries: [page, article].map(({ contentId, useKey }) =>
+          publishedEntry(useKey, "cs", contentId),
+        ),
       });
     }
     if (pathname === `${STOREFRONT_API_PREFIX}/contents/${page.useKey}`) {
       return Response.json(page);
+    }
+    if (pathname === `${STOREFRONT_API_PREFIX}/contents/${article.useKey}`) {
+      return Response.json(article);
     }
     return await owners(request);
   });
@@ -841,10 +850,12 @@ const readSitemap = async () => {
 };
 
 describe("sitemap", () => {
-  it("lists the Czech homepage, published pages, categories and products", async () => {
+  it("lists the Czech homepage, published pages, the blog, categories and products", async () => {
     const entries = await readSitemap();
     expect(entries.map((entry) => entry.url).toSorted()).toEqual([
       "https://shop.test/cs",
+      "https://shop.test/cs/blog",
+      "https://shop.test/cs/blog/venkovni-srouby",
       "https://shop.test/cs/kategorie/din-933",
       "https://shop.test/cs/kategorie/srouby",
       "https://shop.test/cs/o-nas",

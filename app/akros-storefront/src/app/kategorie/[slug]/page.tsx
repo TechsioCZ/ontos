@@ -39,9 +39,13 @@ interface CategoryPageProps {
 
 const productsPerPage = CATEGORY_PAGE_SIZE;
 
-export const generateMetadata = async ({ params }: CategoryPageProps): Promise<Metadata> => {
-  const [{ slug }, catalog, cs] = await Promise.all([
+export const generateMetadata = async ({
+  params,
+  searchParams,
+}: CategoryPageProps): Promise<Metadata> => {
+  const [{ slug }, query, catalog, cs] = await Promise.all([
     params,
+    searchParams,
     getCategoryModel(""),
     getDictionary(),
   ]);
@@ -49,10 +53,16 @@ export const generateMetadata = async ({ params }: CategoryPageProps): Promise<M
   if (category === undefined) {
     return { title: cs.catalog.title };
   }
+  // Each page of the listing holds other products, so it is its own canonical; a filtered one is the category's.
+  const page = catalogPageNumber(String(query.page ?? "1"));
+  const suffix = page > 1 && parseCategoryFilters(query).q === "" ? `?page=${page}` : "";
   const alternates =
     category.alternateSlugs === undefined
       ? undefined
-      : await localizedAlternates(categoryPath, category.alternateSlugs);
+      : await localizedAlternates(
+          (categorySlug) => `${categoryPath(categorySlug)}${suffix}`,
+          category.alternateSlugs,
+        );
   return alternates === undefined ? { title: category.name } : { alternates, title: category.name };
 };
 
