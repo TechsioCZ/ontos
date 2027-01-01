@@ -1,4 +1,4 @@
-/** The confirmation query parameter carrying the placement's signed gateway session, used once. */
+/** The confirmation query parameter carrying the placement's gateway session, used once: signed for the demo gateway. */
 export const PAYMENT_SESSION_PARAM = "payment";
 
 /**
@@ -7,10 +7,11 @@ export const PAYMENT_SESSION_PARAM = "payment";
  */
 export const placedOrderHref = (orderId: string, paymentRedirectUrl?: string) => {
   const query = new URLSearchParams({ order: orderId });
-  const token =
+  const target =
     paymentRedirectUrl === undefined
-      ? null
-      : new URL(paymentRedirectUrl, window.location.origin).searchParams.get("token");
+      ? undefined
+      : new URL(paymentRedirectUrl, window.location.origin).searchParams;
+  const token = target?.get("token") ?? target?.get(PAYMENT_SESSION_PARAM) ?? null;
   if (token !== null && token !== "") {
     query.set(PAYMENT_SESSION_PARAM, token);
   }

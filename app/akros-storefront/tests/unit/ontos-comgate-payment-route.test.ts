@@ -116,7 +116,9 @@ let network: Awaited<ReturnType<typeof serveHttp>>;
 let startRoute: (
   request: Request,
   createPayment?: typeof createComgatePayment,
+  readStatus?: typeof readComgateStatus,
 ) => Promise<Response>;
+let statusRoute: (request: Request, readStatus?: typeof readComgateStatus) => Promise<Response>;
 let changeRoute: (request: Request) => Promise<Response>;
 const confirmation = {
   expectedPaymentPriceMinor: 4000,
@@ -287,8 +289,8 @@ const ask = async (path: string, init: RequestInit) => {
   return response;
 };
 
-const start = async (body: StartBody) =>
-  await ask("/api/ontos/payments/comgate/start", {
+const start = async (body: StartBody, step: "start" | "status" = "start") =>
+  await ask(`/api/ontos/payments/comgate/${step}`, {
     body: JSON.stringify(body),
     headers: {
       "content-type": "application/json",
@@ -422,7 +424,8 @@ beforeEach(async () => {
   nextTransId = 0;
   createRefusal = null;
   ({ POST: changeRoute } = await import("@/app/api/ontos/payments/comgate/change/route"));
-  ({ startComgatePayment: startRoute } = await import("@/ontos/comgate-start"));
+  ({ checkComgatePayment: statusRoute, startComgatePayment: startRoute } =
+    await import("@/ontos/comgate-start"));
   ({ handleComgateNotification: notifyRoute } = await import("@/ontos/comgate-notify"));
   const createPayment: typeof createComgatePayment = (config, input) =>
     createComgatePayment(config, input, network.origin);
@@ -533,6 +536,7 @@ beforeEach(async () => {
     if (
       url.pathname === "/api/ontos/payments/comgate/change" ||
       url.pathname === "/api/ontos/payments/comgate/start" ||
+      url.pathname === "/api/ontos/payments/comgate/status" ||
       url.pathname === "/api/ontos/payments/comgate/notify"
     ) {
       const context = nextRequest(request.url, {
@@ -545,8 +549,11 @@ beforeEach(async () => {
           if (url.pathname.endsWith("/change")) {
             return changeRoute(context.request);
           }
+          if (url.pathname.endsWith("/status")) {
+            return statusRoute(context.request, readStatus);
+          }
           return url.pathname.endsWith("/start")
-            ? startRoute(context.request, createPayment)
+            ? startRoute(context.request, createPayment, readStatus)
             : notifyRoute(context.request, readStatus);
         });
       } finally {
@@ -980,12 +987,71 @@ describe("Comgate online card payment", () => {
         status: "PENDING",
       },
     };
+    comgateStatuses.set("CG-9", statusOf("CG-9", "PENDING"));
     const response = await start({ clientRequestId, orderId });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
       paymentRedirectUrl: "https://payments.comgate.cz/CG-9",
     });
     expect(comgateCreateRequests).toEqual([]);
+    expect(recordCommands).toEqual([]);
+  });
+
+  it("a payment cancelled at the gateway is paid again without any notification", async () => {
+    await expect(start({ clientRequestId, orderId })).resolves.toMatchObject({ status: 200 });
+    comgateStatuses.set("CG-1", statusOf("CG-1", "CANCELLED"));
+    const retry = await start({ clientRequestId, orderId });
+    expect(await retry.json()).toEqual({
+      paymentRedirectUrl: "https://payments.comgate.cz/client/instructions/index?id=CG-2",
+    });
+    expect(held.history).toEqual(["PENDING->PENDING", "PENDING->CANCELLED", "CANCELLED->PENDING"]);
+    expect(held.payment).toMatchObject({ providerRef: "CG-2", status: "PENDING" });
+    // The first payment's notification arrives only now.
+    await expect(notify(push("CG-1", "CANCELLED"))).resolves.toMatchObject({ status: 200 });
+    expect(held.payment).toMatchObject({ providerRef: "CG-2", status: "PENDING" });
+    expect(paymentWrites).toBe(3);
+  });
+
+  it("records a payment without notification once; a late notification and a retry change nothing", async () => {
+    await expect(start({ clientRequestId, orderId })).resolves.toMatchObject({ status: 200 });
+    comgateStatuses.set("CG-1", statusOf("CG-1", "PAID"));
+    const checked = await start({ clientRequestId, orderId }, "status");
+    expect(await checked.json()).toEqual({ paymentStatus: "PAID" });
+    expect(held.payment).toMatchObject({ providerRef: "CG-1", status: "PAID" });
+    await expect(notify(push("CG-1", "PAID"))).resolves.toMatchObject({ status: 200 });
+    await expect(start({ clientRequestId, orderId })).resolves.toMatchObject({ status: 409 });
+    expect(paidCommands()).toHaveLength(1);
+    expect(comgateCreateRequests).toHaveLength(1);
+  });
+
+  it("continuing a payment that was paid meanwhile records it and opens nothing", async () => {
+    await expect(start({ clientRequestId, orderId })).resolves.toMatchObject({ status: 200 });
+    comgateStatuses.set("CG-1", statusOf("CG-1", "PAID"));
+    await expect(start({ clientRequestId, orderId })).resolves.toMatchObject({ status: 409 });
+    expect(held.payment.status).toBe("PAID");
+    expect(comgateCreateRequests).toHaveLength(1);
+  });
+
+  it.each([undefined, "UNKNOWN"])(
+    "creates no second payment when Comgate's status is %s",
+    async (status) => {
+      await expect(start({ clientRequestId, orderId })).resolves.toMatchObject({ status: 200 });
+      if (status !== undefined) {
+        comgateStatuses.set("CG-1", statusOf("CG-1", status));
+      }
+      await expect(start({ clientRequestId, orderId })).resolves.toMatchObject({ status: 503 });
+      expect(comgateCreateRequests).toHaveLength(1);
+      expect(held.payment).toMatchObject({ providerRef: "CG-1", status: "PENDING" });
+    },
+  );
+
+  it("checks an order only for the shopper who placed it", async () => {
+    await expect(start({ clientRequestId, orderId })).resolves.toMatchObject({ status: 200 });
+    comgateStatuses.set("CG-1", statusOf("CG-1", "PAID"));
+    const foreign = { clientRequestId: "sf-00000000-0000-4000-8000-000000000000", orderId };
+    await expect(start(foreign, "status")).resolves.toMatchObject({ status: 404 });
+    expect(comgateStatusRequests).toEqual([]);
+    expect(held.payment.status).toBe("PENDING");
   });
 });
 

@@ -5,7 +5,7 @@ import "server-only";
 import { createHash } from "node:crypto";
 import { getBrandId } from "@/brand/market-policy";
 import { MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
-import { onlinePaymentRedirectUrl } from "@/ontos/mock-payment";
+import { placedPaymentRedirectUrl } from "@/ontos/mock-payment";
 import { isConfirmedOrder } from "@/ontos/order-answer";
 import {
   guard,
@@ -366,7 +366,7 @@ export const POST = async (request: Request) => {
     ) {
       throw new Error(ORDER_UNCONFIRMED);
     }
-    const redirectUrl = onlinePaymentRedirectUrl(order, {
+    const redirectUrl = placedPaymentRedirectUrl(order, {
       currency: market.currency,
       locale: request.headers.get(MARKET_LOCALE_HEADER),
     });

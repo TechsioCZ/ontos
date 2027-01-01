@@ -2,27 +2,41 @@
 import { StorefrontPaymentAlternativeSchema } from "@app/merchandise-storefront-contracts/storefront-order";
 import type { StorefrontPaymentAlternative } from "@app/merchandise-storefront-contracts/storefront-order";
 import { Schema } from "effect";
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { StatusText } from "@techsio/ui-kit/atoms/status-text";
 import { useDictionary, useFormatPrice } from "@/ontos/market-context";
 import { marketRequestHeaders } from "@/ontos/market-locale";
+import { COMGATE_PAYMENT_START } from "@/ontos/order-model";
 import { PAYMENT_SESSION_PARAM } from "./placed-order";
 
-/**
- * Leaves the confirmation for the gateway once: the session is first dropped from this history entry, so Back and
- * Cancel return to the confirmation without opening the gateway again.
- */
+/** Drops the placement's gateway session from this history entry, so a return never opens the gateway again. */
+const dropPaymentSession = () => {
+  const here = new URL(window.location.href);
+  here.searchParams.delete(PAYMENT_SESSION_PARAM);
+  window.history.replaceState(window.history.state, "", here);
+};
+
+/** True once for a confirmation opened by a placement whose Comgate payment is to be started. */
+const takeComgateStart = () => {
+  const session = new URL(window.location.href).searchParams.get(PAYMENT_SESSION_PARAM);
+  if (session !== COMGATE_PAYMENT_START) {
+    return false;
+  }
+  dropPaymentSession();
+  return true;
+};
+
+/** Leaves the confirmation for the demo gateway once; Back and Cancel return to the confirmation. */
 export const GatewayForward = ({ href }: { href: string }) => {
   useEffect(() => {
-    const here = new URL(window.location.href);
-    here.searchParams.delete(PAYMENT_SESSION_PARAM);
-    window.history.replaceState(window.history.state, "", here);
+    dropPaymentSession();
     window.location.assign(href);
   }, [href]);
   return null;
 };
 
+const isChecked = Schema.is(Schema.Struct({ paymentStatus: Schema.String }));
 const isStarted = Schema.is(Schema.Struct({ paymentRedirectUrl: Schema.String }));
 const isOffer = Schema.is(
   Schema.Struct({
@@ -71,6 +85,13 @@ export const OnlinePaymentDue = ({
   const busy = opening || checking;
   const payLabel = pending ? copy.continuePayment : copy.pay;
   const [error, setError] = useState("");
+  const refresh = () => {
+    if (onChanged === undefined) {
+      window.location.reload();
+    } else {
+      onChanged();
+    }
+  };
   const change = async (confirmation?: StorefrontPaymentAlternative) => {
     setChecking(true);
     setError("");
@@ -104,11 +125,7 @@ export const OnlinePaymentDue = ({
         receipt.changed.expectedTotalMinor === confirmation.expectedTotalMinor
       ) {
         setChanged(true);
-        if (onChanged === undefined) {
-          window.location.reload();
-        } else {
-          onChanged();
-        }
+        refresh();
         return;
       }
       setError(!response.ok && isMessage(receipt) ? receipt.message : copy.changeUnavailable);
@@ -149,6 +166,48 @@ export const OnlinePaymentDue = ({
     }
     setOpening(false);
   };
+  /** A shopper back from Comgate: the server asks it how the payment ended; a failed check changes nothing shown. */
+  const check = async () => {
+    try {
+      const response = await fetch("/api/ontos/payments/comgate/status", {
+        body: JSON.stringify(proof),
+        cache: "no-store",
+        headers: { "content-type": "application/json", ...marketRequestHeaders() },
+        method: "POST",
+      });
+      const receipt: unknown = await response.json();
+      if (response.ok && isChecked(receipt) && receipt.paymentStatus !== paymentStatus) {
+        refresh();
+      }
+    } catch {
+      // The shopper can still continue the payment, which asks Comgate again.
+    }
+  };
+  const open = useEffectEvent(() => {
+    if (gateway === "comgate" && takeComgateStart()) {
+      void pay();
+    } else if (pending) {
+      void check();
+    }
+  });
+  // Back from the gateway may restore this very page with its button still "opening".
+  const restore = useEffectEvent((event: PageTransitionEvent) => {
+    if (event.persisted) {
+      setOpening(false);
+      if (pending) {
+        void check();
+      }
+    }
+  });
+  useEffect(() => {
+    // Deferred, so an effect React discards at once (Strict Mode) never starts a payment.
+    const opened = window.setTimeout(open, 0);
+    window.addEventListener("pageshow", restore);
+    return () => {
+      window.clearTimeout(opened);
+      window.removeEventListener("pageshow", restore);
+    };
+  }, []);
   if (changed) {
     return <output>{copy.paymentChanged}</output>;
   }
