@@ -1,0 +1,2 @@
+ALTER TABLE "party"."party_contact_points" ADD COLUMN "email_usage" text;--> statement-breakpoint
+ALTER TABLE "party"."party_contact_points" ADD CONSTRAINT "party_contact_points_email_usage_ck" CHECK ("email_usage" is null or ("contact_point_type" = 'EMAIL' and "email_usage" = 'DOCUMENTS' and not "preferred"));

@@ -312,7 +312,11 @@ export const ensureCustomerEmailContact = Effect.fn('CustomersClient.ensureCusto
       yield* requestId('customer-contacts'),
     );
     const existing = contacts.items.find(
-      (item) => item.current && item.value?.type === 'EMAIL' && item.value.displayValue.toLowerCase() === normalized,
+      (item) =>
+        item.current &&
+        item.value?.type === 'EMAIL' &&
+        item.value.usage === undefined &&
+        item.value.displayValue.toLowerCase() === normalized,
     );
     if (existing !== undefined) {
       return { contactPointRef: existing.contactPointRef, revision: existing.revision };

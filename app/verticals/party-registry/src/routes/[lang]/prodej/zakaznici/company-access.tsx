@@ -133,7 +133,7 @@ export const CompanyAccess = ({
     );
   };
   const emails = contacts.flatMap(({ existing }) =>
-    existing?.value.type === 'EMAIL'
+    existing?.value.type === 'EMAIL' && existing.value.usage === undefined
       ? [
           {
             email: existing.value.displayValue,

@@ -22,7 +22,8 @@ export type ContactPointCounterpartyLinkRequest = typeof ContactPointCounterpart
 /**
  * `TIED` only for an ACTIVE, Current Contact Point whose Party, after alias and merge resolution, is the Counterparty's
  * own Party or has a Current ACTIVE `CONTACT_PERSON_OF` relationship to it. `NOT_TIED` for every other reason alike:
- * unknown, of another Tenant, of another company, unrelated, ended, replaced, retracted. The address is never answered.
+ * unknown, of another Tenant, of another company, unrelated, ended, replaced, retracted, or the e-mail for electronic
+ * documents, which nobody is invited through. The address is never answered.
  */
 export const ContactPointCounterpartyLinkResponseSchema = Schema.Union([
   Schema.Struct({

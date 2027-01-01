@@ -54,11 +54,28 @@ const EmailValueSchema = Schema.Trim.check(
   Schema.isPattern(/^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/u),
 );
 
+/**
+ * `DOCUMENTS` is the company's separate e-mail for electronic documents (invoices), ABRA `ElectronicAddress_ID.EMail`.
+ * It is a contact point of its own, so it may hold the same address as the main e-mail. A Party has at most one.
+ */
+export const EmailUsageSchema = Schema.Literals(['DOCUMENTS']);
+export type EmailUsage = typeof EmailUsageSchema.Type;
 export const EmailContactPointInputSchema = Schema.Struct({
   preferred: Schema.Boolean,
   type: Schema.Literal('EMAIL'),
+  usage: Schema.optionalKey(
+    EmailUsageSchema.annotate({
+      description:
+        'DOCUMENTS: the e-mail for electronic documents (ABRA ElectronicAddress_ID.EMail), with preferred false. ' +
+        'Omit for every other e-mail.',
+    }),
+  ),
   value: EmailValueSchema,
-});
+}).check(
+  Schema.makeFilter(({ preferred, usage }) =>
+    usage !== undefined && preferred ? 'The DOCUMENTS e-mail is never the preferred contact e-mail' : undefined,
+  ),
+);
 
 const PhoneValueSchema = Schema.Trim.check(
   Schema.isMinLength(3),
@@ -158,6 +175,7 @@ const EmailContactPointValueSchema = Schema.Struct({
   lookupValue: EmailValueSchema,
   preferred: Schema.Boolean,
   type: Schema.Literal('EMAIL'),
+  usage: Schema.optionalKey(EmailUsageSchema),
 });
 const PhoneContactPointValueSchema = Schema.Struct({
   countryCode: Schema.Union([CountryCodeSchema, Schema.Null]),
@@ -320,11 +338,10 @@ export const normalizeContactPointInput = (input: ContactPointInput): Normalized
         purposes: address.purposes,
         type: 'ADDRESS' as const,
       }),
-      EMAIL: (email) => ({
-        ...normalizeEmail(email.value),
-        preferred: email.preferred,
-        type: 'EMAIL' as const,
-      }),
+      EMAIL: (email) => {
+        const normalized = { ...normalizeEmail(email.value), preferred: email.preferred, type: 'EMAIL' as const };
+        return email.usage === undefined ? normalized : { ...normalized, usage: email.usage };
+      },
       PHONE: (phone) => {
         const normalized = {
           ...normalizePhone(phone.value, phone.countryCode, phone.extension),

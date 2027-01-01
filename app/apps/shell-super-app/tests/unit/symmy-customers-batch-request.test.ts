@@ -170,6 +170,17 @@ describe('Symmy customers batch request: official identifiers', () => {
 });
 
 describe('Symmy customers batch request: contacts', () => {
+  it('accepts one e-mail for electronic documents, also at the address of the main e-mail', () => {
+    const main = { preferred: true, type: 'EMAIL', value: 'firma@example.cz' };
+    const documents = { ...main, preferred: false, usage: 'DOCUMENTS' };
+    const body = { ...organization, contacts: [main, documents] };
+    const decode = Schema.decodeUnknownSync(SymmyCustomersBatchRequestSchema, { onExcessProperty: 'error' });
+    expect(mapSymmyCustomersBatchRequest(decode(withCustomer(body)))[0]?.contacts).toEqual([main, documents]);
+    expect(accepts(withContacts([documents, { ...documents, value: 'druhy@example.cz' }]))).toBe(false);
+    expect(accepts(withContacts([{ ...documents, preferred: true }]))).toBe(false);
+    expect(accepts(withContacts([{ ...documents, value: 'a@example.cz;b@example.cz' }]))).toBe(false);
+  });
+
   it('accepts email and phone contacts', () => {
     for (const contact of [
       { preferred: true, type: 'EMAIL', value: 'a@b.cz' },

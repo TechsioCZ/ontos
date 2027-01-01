@@ -400,6 +400,7 @@ const loadContacts = (
       and(
         eq(partyContactPoints.tenantId, tenantId),
         inArray(partyContactPoints.partyId, [...partyIds]),
+        isNull(partyContactPoints.emailUsage),
         ne(partyContactPoints.privacyClassification, 'PERSONAL'),
         eq(partyContactPoints.state, 'ACTIVE'),
         eq(partyContactPoints.isCurrent, true),
@@ -550,7 +551,7 @@ const customerListStats = Effect.fn('CustomerListPersistenceService.stats')(func
       archived: sql<number>`count(*) filter (where ${archivedCustomerSql})::int`,
       newLast30Days: sql<number>`count(*) filter (where ${activeCustomerSql} and ${counterparties.createdAt} >= ${threshold})::int`,
       total: sql<number>`count(*)::int`,
-      withEmail: sql<number>`count(*) filter (where ${activeCustomerSql} and exists (select 1 from ${partyContactPoints} where ${partyContactPoints.tenantId} = ${canonicalParty.tenantId} and ${partyContactPoints.partyId} = ${canonicalParty.partyId} and ${partyContactPoints.contactPointType} = 'EMAIL' and ${partyContactPoints.privacyClassification} <> 'PERSONAL' and ${partyContactPoints.state} = 'ACTIVE' and ${partyContactPoints.isCurrent} = true and ${partyContactPoints.validFrom} <= ${now} and (${partyContactPoints.validTo} is null or ${partyContactPoints.validTo} > ${now})))::int`,
+      withEmail: sql<number>`count(*) filter (where ${activeCustomerSql} and exists (select 1 from ${partyContactPoints} where ${partyContactPoints.tenantId} = ${canonicalParty.tenantId} and ${partyContactPoints.partyId} = ${canonicalParty.partyId} and ${partyContactPoints.contactPointType} = 'EMAIL' and ${partyContactPoints.emailUsage} is null and ${partyContactPoints.privacyClassification} <> 'PERSONAL' and ${partyContactPoints.state} = 'ACTIVE' and ${partyContactPoints.isCurrent} = true and ${partyContactPoints.validFrom} <= ${now} and (${partyContactPoints.validTo} is null or ${partyContactPoints.validTo} > ${now})))::int`,
     })
     .from(counterparties)
     .leftJoin(partyAliases, aliasJoin)
