@@ -1,6 +1,6 @@
 import { NodeSocketServer } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
-import { Cause, ConfigProvider, Deferred, Effect, Exit, Fiber, Layer, Redacted, Schema } from 'effect';
+import { Cause, ConfigProvider, Deferred, Effect, Exit, Fiber, Layer, Logger, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { Headers, HttpEffect, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { NetAddress } from 'effect/net';
@@ -331,6 +331,46 @@ const expectSettlementDefect = (cause: Cause.Cause<unknown>) => {
   expect(cause.reasons.filter((reason) => Cause.isDieReason(reason) && isSqlError(reason.defect))).toHaveLength(1);
 };
 
+const capturedLoggers = (entries: string[]) =>
+  new Set([
+    Logger.make((options) => {
+      entries.push(JSON.stringify(Logger.formatStructured.log(options)));
+    }),
+  ]);
+
+/** The boundary reported this many defects, each under its request and none with what failed or where. */
+const expectReportedDefects = (entries: readonly string[], count: number) => {
+  const defects = entries.filter((entry) => entry.includes('Unexpected governed-read HTTP defect'));
+  expect(defects).toHaveLength(count);
+  for (const defect of defects) {
+    expect(defect).toContain('"correlationId":"cancellation"');
+  }
+  expect(entries.join('\n')).not.toMatch(/scripted failure|private defect detail|XX000|secret|party_registry_runtime/u);
+};
+
+const runRead = () => Effect.die(new Error('private defect detail'));
+
+it.effect('reports a defect once when the stated deadline has not passed', () =>
+  Effect.gen(function* defectBeforeDeadline() {
+    const logEntries: string[] = [];
+    const exit = yield* handler({
+      payload: {},
+      request: { headers: Headers.fromInput({ 'x-correlation-id': 'cancellation', 'x-ontos-deadline-ms': '250' }) },
+    }).pipe(
+      Effect.exit,
+      // SAFETY: This double exercises only the handler's runRead call, which never returns a result.
+      Effect.provideService(ReadRuntime, { runRead } as ReadRuntimeService),
+      Effect.provideService(
+        HttpServerRequest.HttpServerRequest,
+        HttpServerRequest.fromWeb(new Request('https://ontos.test/reads/fixture')),
+      ),
+      Effect.provideService(Logger.CurrentLoggers, capturedLoggers(logEntries)),
+    );
+    expect(Cause.squash(causeOf(exit))).toStrictEqual(problems.internal());
+    expectReportedDefects(logEntries, 1);
+  }),
+);
+
 for (const pooling of ['private', 'shared'] as const) {
   for (const cancel of ['confirmed', 'late'] as const) {
     const title = `${cancel} cancellation on a ${pooling} pool`;
@@ -400,7 +440,10 @@ for (const pooling of ['private', 'shared'] as const) {
       Effect.gen(function* ownDeadline() {
         const server = yield* scriptedPostgres({ cancel: 'confirmed', held: HELD, rollback });
         const reads = yield* governedReads(server.url, 1);
-        const late = yield* reads.read(HELD, { 'x-ontos-deadline-ms': '250' }).pipe(Effect.forkChild);
+        const logEntries: string[] = [];
+        const late = yield* reads
+          .read(HELD, { 'x-ontos-deadline-ms': '250' })
+          .pipe(Effect.provideService(Logger.CurrentLoggers, capturedLoggers(logEntries)), Effect.forkChild);
         yield* server.reached;
         yield* TestClock.adjust('250 millis');
         const exit = yield* Fiber.await(late);
@@ -414,7 +457,31 @@ for (const pooling of ['private', 'shared'] as const) {
         } else {
           expectSettlementDefect(settlement);
         }
+        // The 503 cannot carry that defect, so the log must.
+        expectReportedDefects(logEntries, rollback === 'refused' ? 1 : 0);
         expect(yield* reads.read(NEXT)).toEqual({ ok: true });
+      }).pipe(withPooling(pooling)),
+    );
+
+    it.live(`logs a defect of a Read left before its deadline: ${rollback} ROLLBACK, ${pooling} pool`, () =>
+      Effect.gen(function* abandonedBeforeDeadline() {
+        const server = yield* scriptedPostgres({ cancel: 'confirmed', held: HELD, rollback });
+        const reads = yield* governedReads(server.url, 1);
+        const logEntries: string[] = [];
+        const abandoned = yield* reads
+          .read(HELD, { 'x-ontos-deadline-ms': '60000' })
+          .pipe(Effect.provideService(Logger.CurrentLoggers, capturedLoggers(logEntries)), Effect.forkChild);
+        yield* server.reached;
+        yield* Fiber.interrupt(abandoned);
+
+        expect(reads.settlements).toHaveLength(1);
+        const settlement = causeOf(reads.settlements[0]);
+        if (rollback === 'accepted') {
+          expectOnlyInterruption(settlement);
+        } else {
+          expectSettlementDefect(settlement);
+        }
+        expectReportedDefects(logEntries, rollback === 'refused' ? 1 : 0);
       }).pipe(withPooling(pooling)),
     );
   }
