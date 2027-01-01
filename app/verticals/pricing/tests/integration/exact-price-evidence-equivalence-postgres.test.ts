@@ -704,7 +704,9 @@ const declaredExternal1279 = Effect.fn('test.1279.declaredExternal')(function* d
   const at = decision.operationTime;
   const { requestedAt } = attempt.snapshot;
   const nativeClock = yield* Clock.Clock;
-  const validatedAt = DateTime.formatIso(DateTime.makeUnsafe(yield* nativeClock.currentTimeMillis));
+  const validatedInstant = DateTime.makeUnsafe(yield* nativeClock.currentTimeMillis);
+  const validatedAt = DateTime.formatIso(validatedInstant);
+  const validThrough = validatedInstant.pipe(DateTime.add({ hours: 1 }), DateTime.formatIso);
   const validation = makePricingExternalOwnerEvidenceValidationService();
   const [line] = decision.lines;
   if (line === undefined) {
@@ -896,7 +898,7 @@ const declaredExternal1279 = Effect.fn('test.1279.declaredExternal')(function* d
       effectiveAt: at,
       observedAt: validatedAt,
       status: 'CURRENT',
-      validThrough: '2027-01-01T00:00:00.000Z',
+      validThrough,
     },
     currentnessEvidence: {
       effectiveAt: at,
@@ -904,7 +906,7 @@ const declaredExternal1279 = Effect.fn('test.1279.declaredExternal')(function* d
       observedAt: validatedAt,
       predicateRef: 'native-1279:declared-equivalence-predicate',
       revalidatedAt: validatedAt,
-      validThrough: '2027-01-01T00:00:00.000Z',
+      validThrough,
       verificationMode: 'OWNER_CURRENT_QUANTITY_REVALIDATED',
     },
     evidence: {
@@ -917,7 +919,7 @@ const declaredExternal1279 = Effect.fn('test.1279.declaredExternal')(function* d
       ownerRevision: 'native-1279:declared-equivalence-owner',
       purpose: 'PRICING',
       status: 'CONFIRMED',
-      validThrough: '2027-01-01T00:00:00.000Z',
+      validThrough,
     },
     generation: 'native-1279:declared-equivalence-generation',
     outcome: 'CATALOG_EQUIVALENCE_CONFIRMED',
@@ -967,14 +969,14 @@ const declaredExternal1279 = Effect.fn('test.1279.declaredExternal')(function* d
           ...source.completeness,
           completenessEvidence: {
             ...source.completeness.completenessEvidence,
-            nextApplicabilityBoundary: '2027-01-01T00:00:00.000Z',
+            nextApplicabilityBoundary: validThrough,
           },
-          temporal: { ...source.completeness.temporal, nextMaterialBoundary: '2027-01-01T00:00:00.000Z' },
+          temporal: { ...source.completeness.temporal, nextMaterialBoundary: validThrough },
         },
         currentFacts: source.currentFacts.map((fact) => ({
           ...fact,
-          effectivePeriod: { ...fact.effectivePeriod, effectiveTo: '2027-01-01T00:00:00.000Z' },
-          temporal: { ...fact.temporal, nextMaterialBoundary: '2027-01-01T00:00:00.000Z' },
+          effectivePeriod: { ...fact.effectivePeriod, effectiveTo: validThrough },
+          temporal: { ...fact.temporal, nextMaterialBoundary: validThrough },
         })),
       }),
     ),
@@ -1347,6 +1349,11 @@ const nativeWhole1279 = Effect.fn('test.1279.nativeWhole')(function* nativeWhole
   // Establish the independent ZERO_FLOOR owner's genuine set head through governance.
   // No floor authorization is created or consumed by this positive-price scenario.
   const floors = yield* zeroFloorAuthorizationPersistenceForScope(transaction, scope);
+  const nativeClock = yield* Clock.Clock;
+  const floorWindowEnd = DateTime.makeUnsafe(yield* nativeClock.currentTimeMillis).pipe(
+    DateTime.add({ hours: 1 }),
+    DateTime.formatIso,
+  );
   expect(
     yield* floors.manage({
       actingPrincipalId: scope.principalId,
@@ -1364,7 +1371,7 @@ const nativeWhole1279 = Effect.fn('test.1279.nativeWhole')(function* nativeWhole
         coveredMeaning: { audienceRefs: [], materialRevisionRefs: ['native-1279:unused-floor-material'] },
         currencyCode: key.currencyCode,
         economicCoverage: { maximumFloorAdjustment: '1', minimumRawAmount: '-1' },
-        effectivePeriod: { endsAt: '2027-01-01T00:00:00.000Z', startsAt: operationTime },
+        effectivePeriod: { endsAt: floorWindowEnd, startsAt: operationTime },
         governanceEvidence: {
           approvalEvidenceRef: 'native-1279:floor-prerequisite',
           approvedByPrincipalRef: scope.principalId,
@@ -1376,7 +1383,7 @@ const nativeWhole1279 = Effect.fn('test.1279.nativeWhole')(function* nativeWhole
       reason: 'Initialize independent floor authority for native whole evaluation',
       requestCorrelationId: 'native-1279:floor-prerequisite',
       trustedOperationAt: operationTime,
-      validityPeriod: { endsAt: '2027-01-01T00:00:00.000Z', startsAt: operationTime },
+      validityPeriod: { endsAt: floorWindowEnd, startsAt: operationTime },
     }),
   ).toMatchObject({ outcome: 'ZERO_FLOOR_GOVERNANCE_APPROVAL_RECORDED' });
   ordinals.length = 0;

@@ -331,6 +331,16 @@ const readFloor = Effect.fn('test.actualNativeFloorReader')(function* readFloor(
   return { composition: boundComposition, evaluated, read: first, set: first.authorizationSet };
 });
 
+// The governance proof compares an approval's end with the database clock, so the window is anchored to the
+// database instant at which this composition observed its native Price. Approve and create share that end.
+const floorWindowEnd = (composition: Composition) => {
+  const { path } = firstRawLine(composition.lines).unitPriceCalculation.input.exactPrice;
+  if (!('usedPrice' in path)) {
+    throw new Error('Expected native exact Price observation');
+  }
+  return DateTime.makeUnsafe(path.usedPrice.evidence.observedAt).pipe(DateTime.add({ hours: 1 }), DateTime.formatIso);
+};
+
 const approvalFor = (composition: Composition, scope: OperationalScope) => {
   const [template] = authorizationSetFor(firstRawLine(composition.lines)).authorizations;
   if (template === undefined) {
@@ -338,7 +348,7 @@ const approvalFor = (composition: Composition, scope: OperationalScope) => {
   }
   return {
     ...template,
-    effectivePeriod: { endsAt: '2027-01-01T00:00:00.000Z', startsAt: composition.decision.operationTime },
+    effectivePeriod: { endsAt: floorWindowEnd(composition), startsAt: composition.decision.operationTime },
     governanceEvidence: { ...template.governanceEvidence, approvedByPrincipalRef: scope.principalId },
   };
 };
@@ -349,7 +359,7 @@ const approve = Effect.fn('test.approveNativeFloor')(function* approve(
   scope: OperationalScope,
   expectedSetGeneration = 1,
   approvalRevision = 'native-1277:approval:r1',
-  validityEndsAt = '2027-01-01T00:00:00.000Z',
+  validityEndsAt = floorWindowEnd(composition),
 ) {
   const authorization = approvalFor(composition, scope);
   const command = {
