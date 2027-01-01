@@ -1,58 +1,33 @@
 // The stored homepage sections of one company (#2466): what staff configure and the resolver reads.
-import type {
-  HomepageSection,
-  HomepageSectionVariantRef,
-} from '@app/merchandise-storefront-contracts/homepage-sections/configuration';
-import type {
-  HomepageSectionVariantSummary,
-  HomepageSectionVariantsRequest,
-  ManageHomepageSectionsCommand,
-  ManageHomepageSectionsResult,
-} from '@app/merchandise-storefront-contracts/homepage-sections/management';
+import { HomepageSectionIdSchema } from '@app/merchandise-storefront-contracts/homepage-sections/configuration';
+import type { ManageHomepageSectionsCommand } from '@app/merchandise-storefront-contracts/homepage-sections/management';
 import { OperationContextUnavailable } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
-import { Effect } from 'effect';
-import type { ManageHomepageSectionsError } from '../../../../shared/actions/homepage-sections-contract.ts';
-import { MerchandisePersistenceUnavailable } from '../../../../shared/errors/merchandise-persistence-unavailable.ts';
-import type { MerchandiseDb, MerchandiseStoreFailure, StoreScope } from '../../merchandise-store.ts';
+import { Effect, Schema } from 'effect';
+import { applyHomepageSectionsCommand } from './commands.ts';
 
-/** Every section of the company in `position` order, inactive and expired ones included. */
-export const loadHomepageSections = (
-  _db: MerchandiseDb,
-  _scope: StoreScope,
-): Effect.Effect<readonly HomepageSection[], MerchandiseStoreFailure> => Effect.succeed([]);
+export { loadHomepageSections, manualVariantsOf } from './sections.ts';
+export { findHomepageSectionVariants, loadHomepageSectionVariants } from './variants.ts';
 
-/** What staff tell these variants apart by; a variant no longer in the catalogue is left out. */
-export const loadHomepageSectionVariants = (
-  _db: MerchandiseDb,
-  _scope: StoreScope,
-  _variants: readonly HomepageSectionVariantRef[],
-): Effect.Effect<readonly HomepageSectionVariantSummary[], MerchandiseStoreFailure> => Effect.succeed([]);
-
-/** Variants whose name or code contains the query; an exact code comes first. */
-export const findHomepageSectionVariants = (
-  _db: MerchandiseDb,
-  _scope: StoreScope,
-  _request: HomepageSectionVariantsRequest,
-): Effect.Effect<readonly HomepageSectionVariantSummary[], MerchandiseStoreFailure> => Effect.succeed([]);
+const sectionIdOf = Schema.decodeEffect(HomepageSectionIdSchema);
 
 export const homepageSectionsService = Effect.fn('Merchandise.homepageSectionsService')(
   function* homepageSectionsService(transaction: ScopedTransactionExecutor, scope: OperationalScope) {
-    if (scope.legalEntityId === undefined || transaction.scope.legalEntityId !== scope.legalEntityId) {
+    const { legalEntityId, tenantId } = scope;
+    if (legalEntityId === undefined || transaction.scope.legalEntityId !== legalEntityId) {
       return yield* new OperationContextUnavailable({
         code: 'operation_context_unavailable',
         reason: 'A scoped company transaction is required',
       });
     }
     return {
-      apply: (
-        _command: ManageHomepageSectionsCommand,
-      ): Effect.Effect<ManageHomepageSectionsResult, ManageHomepageSectionsError> =>
-        Effect.fail(
-          new MerchandisePersistenceUnavailable({
-            code: 'merchandise_persistence_unavailable',
-            reason: 'Homepage sections are not stored yet',
-          }),
+      /** A section the command adds takes the id of the Action's invocation. */
+      apply: (command: ManageHomepageSectionsCommand, actionInvocationId: string) =>
+        sectionIdOf(actionInvocationId).pipe(
+          Effect.orDie,
+          Effect.flatMap((newId) =>
+            applyHomepageSectionsCommand(transaction, { legalEntityId, tenantId }, command, newId),
+          ),
         ),
     };
   },

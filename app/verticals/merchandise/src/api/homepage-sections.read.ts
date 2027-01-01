@@ -6,7 +6,11 @@ import type { HomepageSectionsResponse } from '@app/merchandise-storefront-contr
 import { Effect } from 'effect';
 import { HomepageSectionsRequestSchema, HomepageSectionsResponseSchema } from '../../shared/apis/homepage-sections.ts';
 import { manageHomepageSectionsAction } from '../actions/manage-homepage-sections.action.ts';
-import { loadHomepageSections, loadHomepageSectionVariants } from '../services/homepage-sections/store/index.ts';
+import {
+  loadHomepageSections,
+  loadHomepageSectionVariants,
+  manualVariantsOf,
+} from '../services/homepage-sections/store/index.ts';
 
 const unavailable = (cause?: unknown) =>
   Object.defineProperty(
@@ -31,9 +35,7 @@ const services: ReadServiceFactory<HomepageSectionsServices> = (transaction, sco
       }
       const store = { legalEntityId, tenantId };
       const sections = yield* loadHomepageSections(transaction, store).pipe(Effect.mapError(unavailable));
-      const selected = sections.flatMap(({ settings: { selection } }) =>
-        selection.mode === 'automatic' ? [] : selection.items.map(({ variant }) => variant),
-      );
+      const selected = sections.flatMap(({ settings }) => manualVariantsOf(settings));
       const variants = yield* loadHomepageSectionVariants(transaction, store, selected).pipe(
         Effect.mapError(unavailable),
       );

@@ -13,6 +13,9 @@ import { ProductIdSchema } from '@app/merchandise-storefront-contracts/merchandi
 import {
   catalogHeads,
   categories,
+  homepageSectionDomains,
+  homepageSectionItems,
+  homepageSections,
   marketProductOffers,
   marketSettings,
   merchandiseRelations,
@@ -42,6 +45,9 @@ const TABLES = [
   'abandoned_submissions',
   'customer_carts',
   'withdrawals',
+  'homepage_sections',
+  'homepage_section_domains',
+  'homepage_section_items',
 ] as const;
 const CatalogSchema = Schema.Struct({
   bootstrap_checkpoint: Schema.Boolean,
@@ -174,6 +180,9 @@ const verification = Effect.fn('Merchandise.verifyDatabase')(function* verifyOwn
     marketSettings,
     marketProductOffers,
     withdrawals,
+    homepageSections,
+    homepageSectionDomains,
+    homepageSectionItems,
   ];
   const countVisible = (tenantId: string, legalEntityId: string) =>
     client.withTransaction(

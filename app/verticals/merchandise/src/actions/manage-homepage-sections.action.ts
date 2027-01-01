@@ -44,7 +44,7 @@ export const manageHomepageSectionsAction = defineAction(
     resultSchema: ManageHomepageSectionsResultSchema,
     schemaVersion: '1',
   },
-  ({ command }: ManageHomepageSectionsPayload, context) => context.services.apply(command),
+  ({ command }: ManageHomepageSectionsPayload, context) => context.services.apply(command, context.actionInvocationId),
   homepageSectionsService,
 );
 

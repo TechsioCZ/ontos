@@ -15,6 +15,7 @@ import {
   customerCarts,
   catalogHeads,
   categories,
+  homepageSections,
   marketProductOffers,
   marketSettings,
   merchandiseRelations,
@@ -58,6 +59,7 @@ const deleteScope = (db: MerchandiseTestDatabase, scope: StoreScope) =>
       yield* transaction.delete(abandonedSubmissions).where(whereScope(abandonedSubmissions, scope));
       yield* transaction.delete(customerCarts).where(whereScope(customerCarts, scope));
       yield* transaction.delete(categories).where(whereScope(categories, scope));
+      yield* transaction.delete(homepageSections).where(whereScope(homepageSections, scope));
       yield* transaction.delete(catalogHeads).where(whereScope(catalogHeads, scope));
     }),
   );

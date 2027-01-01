@@ -139,7 +139,7 @@ const wordsOf = (text: string | undefined) =>
   foldSearchText(text ?? '')
     .split(/\s+/u)
     .filter((word) => word !== '');
-const containsAll = (column: SQL | AnyPgColumn, words: readonly string[]) =>
+export const containsAll = (column: SQL | AnyPgColumn, words: readonly string[]) =>
   words.map((word) => like(column, `%${likeEscape(word)}%`));
 const textArray = (values: readonly string[]) =>
   values.length === 0
