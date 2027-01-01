@@ -1,9 +1,10 @@
 /* oxlint-disable effect-native/no-native-timers -- The test waits for real PostgreSQL backends and measures how long they hold a row; expires: 2027-03-31. */
 import { BULK_IMPORT_WAIT_MS } from '../../../../packages/core-runtime/src/actions/bulk-import-queue.ts';
 import { tenants } from '../../../../packages/core-runtime/src/db/schema.ts';
+import { findPostgresFailure } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
 import { eq, sql } from 'drizzle-orm';
-import { Array as EffectArray, Clock, Deferred, Effect, Fiber, Layer, Predicate, Schedule } from 'effect';
+import { Array as EffectArray, Clock, Deferred, Effect, Fiber, Layer, Option, Predicate, Schedule } from 'effect';
 import type { Schema } from 'effect';
 import { assert, expect, it } from 'effect-rstest';
 import { randomUUID } from 'node:crypto';
@@ -52,6 +53,59 @@ const staffSkuOf = (target: BulkTarget, code: string) => {
   return command;
 };
 const activation = ({ productRef }: BulkTarget) => ({ expectedRevision: 1, productRef, targetLifecycle: 'ACTIVE' });
+
+type Workload = Effect.Success<ReturnType<typeof importWorkload>>;
+/**
+ * The read after a statement PostgreSQL failed in the same transaction, which then refuses every other one until a
+ * rollback. `codes` takes what PostgreSQL answered the read.
+ */
+const inFailedTransaction = <Requirements>(
+  executor: Workload['executor'],
+  read: Effect.Effect<void, Error, Requirements>,
+  codes: string[],
+) =>
+  executor.execute(sql`select 1 / 0`, 'objects').pipe(
+    Effect.ignore,
+    Effect.andThen(read),
+    Effect.tapError((failure) =>
+      Effect.sync(() => {
+        codes.push(
+          ...findPostgresFailure(failure, () => true)
+            .pipe(Option.toArray)
+            .map(({ code }) => code),
+        );
+      }),
+    ),
+  );
+/** The Tenant and those of these Variants another connection can lock now, each by its id. */
+const rowsNobodyHolds = (admin: Workload['admin'], tenantId: string, targets: readonly BulkTarget[]) => {
+  const variantIds = sql.join(
+    targets.map(({ variantId }) => sql`${variantId}::uuid`),
+    sql`, `,
+  );
+  return admin
+    .transaction((transaction) =>
+      Effect.all(
+        [
+          transaction.execute<{ id: string }>(
+            sql`select tenant_id as id from core.tenants
+              where tenant_id = ${tenantId}::uuid for no key update skip locked`,
+            'objects',
+          ),
+          transaction.execute<{ id: string }>(
+            sql`select variant_id as id from catalog.product_variants
+              where tenant_id = ${tenantId}::uuid and variant_id in (${variantIds}) for update skip locked`,
+            'objects',
+          ),
+        ],
+        { concurrency: 1 },
+      ),
+    )
+    .pipe(
+      Effect.map((rows) => rows.flat().map(({ id }) => id)),
+      Effect.orDie,
+    );
+};
 
 const bulkFixture = Effect.fnUntraced(function* bulkFixture() {
   const workload = yield* importWorkload();
@@ -420,6 +474,58 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
         ]);
       }),
     ),
+  );
+
+  suite.effect(
+    'keeps the transaction, its locks and every valid item when PostgreSQL fails what they read together',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* failedReadAhead() {
+          const { admin, executor, run, targetsFor, tenantId } = yield* bulkFixture();
+          const [held, first, refused, last, untouched] = yield* targetsFor(['HELD', 'FIRST', 'TAKEN', 'LAST', 'FREE']);
+          assert.ok(held && first && refused && last && untouched);
+          yield* run(assignSkuAction, skuOf(held, held.variantId));
+          const readFailures: string[] = [];
+          const lockable: string[] = [];
+          const { items } = yield* run(
+            assignSkusBulkAction,
+            {
+              items: [
+                { itemKey: 'effect:FIRST', payload: skuOf(first, 'SKU-FIRST') },
+                { itemKey: 'effect:TAKEN', payload: skuOf(refused, held.variantId) },
+                { itemKey: 'effect:LAST', payload: skuOf(last, 'SKU-LAST') },
+              ],
+            },
+            {
+              itemSavepoints: (live) => ({
+                attemptEach: Effect.fnUntraced(function* attemptAfterFailure(asked, attempt, ahead) {
+                  assert.ok(ahead);
+                  const ended = yield* live.attemptEach(
+                    asked,
+                    attempt,
+                    inFailedTransaction(executor, ahead, readFailures),
+                  );
+                  // The Action's own transaction is still open.
+                  lockable.push(...(yield* rowsNobodyHolds(admin, tenantId, [first, last, untouched])));
+                  return ended;
+                }),
+              }),
+            },
+          );
+          expect(readFailures).toEqual(['25P02']);
+          expect(outcomes({ items })).toEqual(['COMPLETED', 'REFUSED', 'COMPLETED']);
+          expect(lockable).toEqual([untouched.variantId]);
+          const stored = yield* admin.execute(
+            sql`select display_code as code, variant_id as variant from catalog.commercial_sku_reservations
+            where tenant_id = ${tenantId}::uuid and variant_id <> ${held.variantId}::uuid order by display_code`,
+            'objects',
+          );
+          expect(stored).toEqual([
+            { code: 'SKU-FIRST', variant: first.variantId },
+            { code: 'SKU-LAST', variant: last.variantId },
+          ]);
+        }),
+      ),
   );
 
   suite.effect('prepares several drafts to active Products, one call for each step of all of them', () =>

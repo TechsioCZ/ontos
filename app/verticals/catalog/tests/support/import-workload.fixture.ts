@@ -52,6 +52,8 @@ import { recordingStaffWriters } from '../support/recording-staff-writers.ts';
 interface RunOptions {
   readonly actor?: typeof TrustedPrincipalContextSchema.Type | undefined;
   readonly idempotencyKey?: string | undefined;
+  /** Stands around the production savepoints of this one call. */
+  readonly itemSavepoints?: (live: CatalogItemSavepoints['Service']) => CatalogItemSavepoints['Service'];
   /** What the Action HTTP runner asks for: the committed reply again, for a caller that lost it. */
   readonly savedReply?: 'answer' | undefined;
 }
@@ -172,7 +174,7 @@ export const importWorkload = Effect.fnUntraced(function* importWorkload() {
   >(
     registration: ActionRegistration<Payload, Value, DomainError, Events, Owner, Services, Requirements>,
     payload: typeof Schema.Json.Type,
-    { actor = principal, idempotencyKey = randomUUID(), savedReply }: RunOptions = {},
+    { actor = principal, idempotencyKey = randomUUID(), itemSavepoints = (live) => live, savedReply }: RunOptions = {},
   ) =>
     runtime
       .runAction({
@@ -184,7 +186,7 @@ export const importWorkload = Effect.fnUntraced(function* importWorkload() {
       })
       .pipe(
         Effect.provideService(CoreSearchStaffWriters, recordingStaffWriters(staffWrites)),
-        Effect.provideService(CatalogItemSavepoints, savepoints),
+        Effect.provideService(CatalogItemSavepoints, itemSavepoints(savepoints)),
         // What the deployment's Cart bridge attests: no open selection holds any of these Variants.
         Effect.provideService(CartOpenSelectionPopulationService, {
           read: () =>
