@@ -1,3 +1,5 @@
+import type { RequestEvidence } from '../http/request-evidence.ts';
+import { CurrentRequestEvidence } from '../http/request-evidence.ts';
 import { readVerifiedGatewayRecovery } from '../auth/system-principal-context-provenance.ts';
 import { and, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
 import { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
@@ -336,7 +338,11 @@ const sameIdempotencyIdentity = (input: PrepareActionInvocationInput, idempotenc
  * transaction that is running the original: `on conflict` alone would wait for its uncommitted update.
  * No row at all means a concurrent same-key insert committed after this statement's snapshot.
  */
-const recordInvocationOnce = (transaction: CoreTransaction, input: PrepareActionInvocationInput) => {
+const recordInvocationOnce = (
+  transaction: CoreTransaction,
+  input: PrepareActionInvocationInput,
+  requestEvidence: RequestEvidence | null,
+) => {
   const existing = transaction
     .$with('existing')
     .as(
@@ -364,6 +370,10 @@ const recordInvocationOnce = (transaction: CoreTransaction, input: PrepareAction
             ),
             legalEntityId: uuidValue(actionInvocations.legalEntityId, input.principal.legalEntityId),
             principalId: uuidValue(actionInvocations.principalId, input.principal.principalId),
+            requestEvidence:
+              sql<RequestEvidence | null>`${sql.param(requestEvidence, actionInvocations.requestEvidence)}::jsonb`.as(
+                actionInvocations.requestEvidence.name,
+              ),
             requestHash: textValue(actionInvocations.requestHash, input.requestHash),
             status: textValue(actionInvocations.status, 'received'),
             targetModuleKey: textValue(actionInvocations.targetModuleKey, input.transport.targetModuleKey),
@@ -554,7 +564,7 @@ export const makeActionRepository = (crypto: SecureRandom.SecureRandom['Service'
     const transactionBody = Effect.fn('createOrResolveInvocation.transactionBody')(function* createOrResolveTransaction(
       transaction: CoreTransaction,
     ) {
-      const [recorded] = yield* recordInvocationOnce(transaction, input).pipe(
+      const [recorded] = yield* recordInvocationOnce(transaction, input, yield* CurrentRequestEvidence).pipe(
         Effect.mapError((cause) => persistenceFailure(failureReason, cause)),
       );
       if (recorded !== undefined) {
@@ -953,6 +963,7 @@ export const makeActionRepository = (crypto: SecureRandom.SecureRandom['Service'
         .pipe(Effect.mapError((cause) => transactionFailure(failureReason, cause)));
 
       if (input.evidence.dataAccessEvents.length > 0) {
+        const requestEvidence = yield* CurrentRequestEvidence;
         yield* transaction
           .insert(dataAccessEvents)
           .values(
@@ -974,6 +985,7 @@ export const makeActionRepository = (crypto: SecureRandom.SecureRandom['Service'
               principalId: input.principal.principalId,
               queryHash: event.queryHash,
               redactionProfile: event.redactionProfile,
+              requestEvidence,
               resultCount: event.resultCount,
               resultFingerprintHash: event.resultFingerprintHash,
               resultFingerprintSchema: event.resultFingerprintSchema,

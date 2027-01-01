@@ -6,7 +6,7 @@ import { expect, it } from 'effect-rstest';
 
 import type { CoreDatabase } from '../../src/db/client.ts';
 import { DATABASE_POOLS, makeCoreDatabase } from '../../src/db/client.ts';
-import { loadDatabaseConfig } from '../../src/db/config.ts';
+import { loadDatabaseConfig, loadDatabaseConnectionPair } from '../../src/db/config.ts';
 import { SHARED_RUNTIME_IDENTITY } from '../../src/db/database-identities.ts';
 import {
   actionInvocations,
@@ -185,6 +185,8 @@ const concurrentGateFixture = Effect.gen(function* concurrentGateFixtureEffect()
   const moduleKey = `gate.concurrent-${tenantId}`;
   const configuration = yield* loadDatabaseConfig({ identity: SHARED_RUNTIME_IDENTITY });
   // Distinct one-connection pools make each transaction's physical connection explicit.
+  const { admin } = yield* loadDatabaseConnectionPair();
+  const { executor: cleanupExecutor } = yield* makeCoreDatabase(admin, DATABASE_POOLS.operator);
   const observer = yield* makeCoreDatabase(configuration, { ...DATABASE_POOLS.ownerRequest, maxConnections: 1 });
   const writer = yield* makeCoreDatabase(configuration, { ...DATABASE_POOLS.ownerRequest, maxConnections: 1 });
   const transition = yield* makeCoreDatabase(configuration, { ...DATABASE_POOLS.ownerRequest, maxConnections: 1 });
@@ -199,7 +201,7 @@ const concurrentGateFixture = Effect.gen(function* concurrentGateFixtureEffect()
         principals,
         tenants,
       ]) {
-        yield* observer.executor.delete(table).where(eq(table.tenantId, tenantId));
+        yield* cleanupExecutor.delete(table).where(eq(table.tenantId, tenantId));
       }
     }).pipe(Effect.orDie),
   );

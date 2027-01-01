@@ -1,11 +1,11 @@
 // @effect-diagnostics globalConsole:off processEnv:off -- Existing compatibility boundary; expires: 2026-12-31.
 import { DatabaseConfigLive } from '@app/core-runtime';
-import { sql } from 'drizzle-orm';
+import { getColumns, sql } from 'drizzle-orm';
 import { Effect, Layer, Schema } from 'effect';
 
 import { compareAuthCatalog } from '../api/auth/db/catalog.ts';
 import { AuthDatabase, AuthDatabaseFromDatabaseConfigLive } from '../api/auth/db/client.ts';
-import { AUTH_SCHEMA_NAME, AUTH_TABLES } from '../api/auth/db/schema.ts';
+import { AUTH_SCHEMA_NAME, AUTH_TABLES, staffSecurityEvents } from '../api/auth/db/schema.ts';
 
 class AuthDatabaseVerificationError extends Schema.TaggedError<AuthDatabaseVerificationError>()(
   'AuthDatabaseVerificationError',
@@ -14,22 +14,44 @@ class AuthDatabaseVerificationError extends Schema.TaggedError<AuthDatabaseVerif
   },
 ) {}
 
+const typedVerificationFailed = () =>
+  new AuthDatabaseVerificationError({
+    reason: `Typed verification failed for one ${AUTH_SCHEMA_NAME} table`,
+  });
+const SECURITY_TRAIL = `${AUTH_SCHEMA_NAME}.staff_security_events`;
+
 const verification = Effect.gen(function* verifyAuthDatabase() {
   const database = yield* AuthDatabase;
 
   for (const table of AUTH_TABLES) {
-    yield* database.executor
-      .select()
-      .from(table)
-      .limit(0)
-      .pipe(
-        Effect.mapError(
-          () =>
-            new AuthDatabaseVerificationError({
-              reason: `Typed verification failed for one ${AUTH_SCHEMA_NAME} table`,
-            }),
-        ),
-      );
+    if (table !== staffSecurityEvents) {
+      yield* database.executor.select().from(table).limit(0).pipe(Effect.mapError(typedVerificationFailed));
+    }
+  }
+
+  // The runtime only appends to the security trail, so its columns are proved by an insert of no row.
+  const columns = Object.values(getColumns(staffSecurityEvents));
+  const names = sql.join(
+    columns.map(({ name }) => sql.identifier(name)),
+    sql`, `,
+  );
+  const values = sql.join(
+    columns.map((column) => sql`null::${sql.raw(column.getSQLType())}`),
+    sql`, `,
+  );
+  yield* database.executor
+    .execute(sql`insert into ${staffSecurityEvents} (${names}) select ${values} where false`, 'objects')
+    .pipe(Effect.mapError(typedVerificationFailed));
+  const [access] = yield* database.executor
+    .execute<{ readonly append_only: boolean }>(
+      sql`select not has_table_privilege(${SECURITY_TRAIL}, 'select, update, delete, truncate') as append_only`,
+      'objects',
+    )
+    .pipe(Effect.mapError(typedVerificationFailed));
+  if (access?.append_only !== true) {
+    return yield* new AuthDatabaseVerificationError({
+      reason: 'The runtime role must not read, change or delete staff security events',
+    });
   }
 
   const catalog = yield* database.executor

@@ -912,6 +912,34 @@ it.effect('CreateProduct generates a public, unique slug without extra storefron
   }),
 );
 
+it.effect('UpdateProduct swaps outside photos next to uploads but never adds, drops or reorders an upload', () =>
+  Effect.gen(function* mixedGallery() {
+    const state = yield* seeded;
+    const [first, second, other] = ['1', '2', '3'].map((n) => `media:00000000-0000-4000-8000-00000000000${n}`);
+    const old = 'https://www.akros.cz/data/product/a.jpg';
+    const cdn = 'https://cdn.example.com/images/a.jpg';
+    const mixed: MerchandiseState = {
+      ...state,
+      products: state.products.map((product) => ({
+        ...product,
+        images: [old, `${first}`, `${second}`],
+        imageSrc: old,
+      })),
+    };
+    const save = (images: readonly string[]) =>
+      apply(mixed, { _tag: 'UpdateProduct', id: 'p1', patch: { images } }, 'u2');
+    const saved = yield* save([cdn, `${first}`, `${second}`]);
+    expect(saved.state.products[0]).toMatchObject({ images: [cdn, first, second], imageSrc: cdn });
+    for (const images of [
+      [cdn, `${first}`],
+      [cdn, `${second}`, `${first}`],
+      [`${first}`, `${second}`, `${other}`],
+    ]) {
+      expect(isConflict(yield* Effect.flip(save(images)))).toBe(true);
+    }
+  }),
+);
+
 it.effect('generated slugs stay URL-safe and bounded even for punctuation or long names', () =>
   Effect.gen(function* safeSlugs() {
     const state = yield* seeded;

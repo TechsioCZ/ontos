@@ -1,3 +1,4 @@
+// @rstest-environment node
 import { SessionSubjectVerifier } from '@app/core-runtime';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime/actions/principal-context';
 import type { ExternalSubjectAdmissionMatch } from '@app/core-runtime/auth/external-identity-admission';
@@ -25,7 +26,7 @@ import type {
 } from '@app/core-runtime/auth/external-identity-provider';
 import { Clock, Context, DateTime, Effect, Layer, Option, Redacted, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { FetchHttpClient } from 'effect/http';
+import { FetchHttpClient, HttpServerRequest } from 'effect/http';
 import { inspect } from 'node:util';
 
 import { makeModuleContractFixture } from '../../../../packages/core-runtime/src/testing/module-contract.ts';
@@ -70,6 +71,7 @@ import {
 } from '../../api/modules/installed-module-catalog.ts';
 import type { ShellInstalledModuleCatalogService } from '../../api/modules/installed-module-catalog.ts';
 import { makeCompositionSnapshot, sealComposition } from '../fixtures/application-composition.ts';
+import { expectPerson, personRequest } from '../support/person-request.ts';
 
 const PROVIDER_NAMESPACE = 'ontos.example.portal.v1';
 const PROVIDER_APP_ID = 'example-portal';
@@ -625,6 +627,7 @@ it.effect('routes the production deployment client to the verification path the 
   Effect.gen(function* productionDeploymentClient() {
     const outboundUrls: string[] = [];
     const outboundAssertions: string[] = [];
+    const outboundHeaders: Headers[] = [];
     const outboundOperations: string[] = [];
     const workloadAuthorization: ExternalIdentityWorkloadAuthorizationService = {
       authenticate: () => Effect.succeed(workloadPrincipal),
@@ -654,6 +657,7 @@ it.effect('routes the production deployment client to the verification path the 
     const fakeFetch: typeof fetch = (input, init) => {
       const outboundRequest = new Request(input, init);
       outboundUrls.push(outboundRequest.url);
+      outboundHeaders.push(outboundRequest.headers);
       outboundAssertions.push(outboundRequest.headers.get('authorization') ?? '');
       // The native Effect JSON encoder sends UTF-8 bytes to the Fetch adapter.
       const rawBody = new TextDecoder().decode(Schema.decodeUnknownSync(Schema.Uint8Array)(init?.body));
@@ -698,12 +702,14 @@ it.effect('routes the production deployment client to the verification path the 
       Effect.provideService(GatewayIssuer, issuer),
       Effect.provideService(Clock.Clock, fixedClock),
       Effect.provideService(FetchHttpClient.Fetch, fakeFetch),
+      Effect.provideService(HttpServerRequest.HttpServerRequest, HttpServerRequest.fromWeb(personRequest())),
     );
     yield* run;
 
     expect(outboundUrls).toEqual([`${PROVIDER_RELEASE_ORIGIN}example-portal-api/portal/internal/verify`]);
     expect(outboundOperations).toEqual([declaration.verification.operation]);
     expect(outboundAssertions).toEqual(['Bearer provider-workload-token']);
+    expectPerson(outboundHeaders[0]);
   }),
 );
 

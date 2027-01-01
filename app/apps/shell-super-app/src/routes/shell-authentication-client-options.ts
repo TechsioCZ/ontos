@@ -1,7 +1,9 @@
 import { Config, Effect, Option, Schema } from 'effect';
+import { Headers as HttpHeaders } from 'effect/http';
 
 import { shellAuthenticationApiContract } from '../../shared/browser-api.ts';
 import type { ShellAuthenticationClientOptions } from '../api/auth-client.ts';
+import { clientHeadersOf } from '../module-api/client-description.ts';
 
 /** Server rendering has no browser document; its BFF reads carry the visitor's cookie and share no browser cache. */
 export const isServerRender = (): boolean => !('document' in globalThis);
@@ -63,7 +65,10 @@ export const shellAuthenticationClientOptionsFromRequest = (request: Request) =>
       const baseUrl = new URL(shellAuthenticationApiContract.apiPrefix, origin);
       const cookie = request.headers.get('cookie');
       const targetSourcePath = new URL(request.url).pathname;
-      return cookie === null ? { baseUrl, targetSourcePath } : { baseUrl, cookie, targetSourcePath };
+      // Without these the BFF would see server rendering itself as the client; a browser sends its own.
+      const clientHeaders = isServerRender() ? clientHeadersOf(HttpHeaders.fromInput(request.headers)) : {};
+      const options = { baseUrl, clientHeaders, targetSourcePath };
+      return cookie === null ? options : { ...options, cookie };
     }),
   );
 

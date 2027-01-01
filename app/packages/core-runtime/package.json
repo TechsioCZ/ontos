@@ -69,6 +69,7 @@
     "./http/action-runner": "./src/http/http-instrumentation-seam.ts",
     "./http/governed-read": "./src/http/governed-read.ts",
     "./http/principal-authentication": "./src/http/principal-authentication.ts",
+    "./http/request-evidence": "./src/http/request-evidence.ts",
     "./install/stage-accounts-file": "./src/install/stage-accounts-file.ts",
     "./install/stage-context-bootstrap": "./src/install/stage-context-bootstrap.ts",
     "./media/document-contract": "./src/media/media-document-contract.ts",

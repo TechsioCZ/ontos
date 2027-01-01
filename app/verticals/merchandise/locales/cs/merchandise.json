@@ -951,6 +951,7 @@
           "stock": "Množství převyšuje zásobu na skladě.",
           "tooLong": "Zadejte nejvýše {{max}} znaků.",
           "measurement": "Zadejte celé číslo od 1 do 1 000 000 000 nebo ponechte prázdné.",
+          "weight": "Zadejte kladné číslo nejvýše 1 000 000 000 nebo ponechte prázdné.",
           "metadata": "Zkontrolujte popisy, názvy variant a rozměry."
         },
         "selectPlaceholder": "Vyberte…",

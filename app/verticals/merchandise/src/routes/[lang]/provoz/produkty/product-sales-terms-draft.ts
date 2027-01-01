@@ -166,6 +166,9 @@ export const erpOrderMultipleHelp =
 /** Why a pack the ERP owns (`sourcePackaging`) is shown but cannot be edited here. */
 export const erpPackageHelp = 'Velikost balení určuje ERP (Abra). Změňte ji v ERP.';
 
+/** Why a weight or length the ERP owns (`sourceWeight`, `sourceLength`) is shown but cannot be edited here. */
+export const erpMeasurementHelp = 'Hodnotu určuje ERP (Abra). Změňte ji v ERP.';
+
 /** Why tiers the ERP owns (`sourcePriceTiers`) are shown but cannot be edited here. */
 export const erpTiersHelp = 'Množstevní ceny určuje ERP (Abra). Změňte je v ERP.';
 

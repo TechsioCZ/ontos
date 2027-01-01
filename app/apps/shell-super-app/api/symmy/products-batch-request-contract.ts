@@ -175,6 +175,7 @@ const VariantSchema = Schema.Struct({
    * `storeunits.x_indivisiblequantity` of the main unit) is the step from zero. `minimumQuantity` is the independent minimum.
    * `packageQuantity`: the pieces in one pack, sold as whole packs beside loose pieces. `null` states there is none
    * (no step forced; what the ERP set earlier goes). A term left out keeps what the shop has.
+   * `weightGrams` and `lengthMm` are the measurements the delivery limits are checked with, under the same rule.
    */
   packaging: Schema.optionalKey(SymmyVariantSalesTermsSchema),
   prices: Schema.optionalKey(

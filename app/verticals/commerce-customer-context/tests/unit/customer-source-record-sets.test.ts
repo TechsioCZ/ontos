@@ -452,12 +452,16 @@ describe('the customers a source bound its records to', () => {
         ...answeredCustomer('current-0'),
         furtherResults: recordIds.slice(1).map(answeredCustomer),
       });
-      expect(evidence).toEqual({ resultCount: (UNIT * 3) / 8 });
+      expect(evidence).toMatchObject({ resultCount: (UNIT * 3) / 8 });
       expect(owners.widest()).toBe(4);
 
       const single = ownerDatabase(storedCustomer);
       expect(yield* readCustomers(['current-0'], single)).toEqual({
-        evidence: { resultCount: 1 },
+        evidence: {
+          resultCount: 1,
+          resultFingerprintHash: '568b9d3e12c9986cc3eee2693d2931e41d202075901cea0d36966455d90be977',
+          resultFingerprintSchema: 'commerce.customer-context.customer-profile-source.ordered-ids.v1',
+        },
         result: answeredCustomer('current-0'),
       });
       expect(single.statements).toEqual(owner.statements);

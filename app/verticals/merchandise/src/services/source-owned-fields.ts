@@ -1,6 +1,6 @@
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import type { Product } from '@app/merchandise-storefront-contracts/merchandise-model';
-import { Predicate } from 'effect';
+import { Option, Predicate } from 'effect';
 
 /** Both signs of zero are the same amount of money. */
 const amount = (minor: number | undefined) => (minor === 0 ? 0 : minor);
@@ -27,6 +27,10 @@ const sourceOwnedFields = (product: Product): readonly unknown[] => [
   product.sourceOrderMultiple,
   product.packageQuantity,
   product.sourcePackaging,
+  Option.getOrUndefined(product.lengthMm ?? Option.none()),
+  product.sourceLength,
+  Option.getOrUndefined(product.weightGrams ?? Option.none()),
+  product.sourceWeight,
   product.sku,
   product.erpCode,
   product.catalogProductId,
@@ -56,6 +60,10 @@ const sourceOwnedFields = (product: Product): readonly unknown[] => [
     variant.sourceOrderMultiple,
     variant.packageQuantity,
     variant.sourcePackaging,
+    variant.lengthMm,
+    variant.sourceLength,
+    variant.weightGrams,
+    variant.sourceWeight,
   ]),
 ];
 

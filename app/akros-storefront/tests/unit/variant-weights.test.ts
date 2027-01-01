@@ -74,6 +74,11 @@ describe("source unit weights", () => {
   });
 });
 
+const named = (name: string, unit: string, extra = {}) => ({
+  ...variantRecord(name, unit),
+  ...extra,
+});
+
 const measuredProduct = {
   currency: "CZK",
   id: "profile-group",
@@ -142,6 +147,33 @@ describe("owner parcel measurements", () => {
       stockCount: 0,
       unit: "m",
     });
+  });
+
+  it("measures a variant by its own length and an uncut metre line by its metres, except coils", () => {
+    const [group, chain] = projectProducts({
+      products: [
+        {
+          ...measuredProduct,
+          variantRecords: [
+            named("tyč 1000", "ks", { lengthMm: 1000, weightGrams: 7.07 }),
+            named("tyč plochá 30x12", "m", { lengthMm: 12 }),
+            named("lanko 4.0", "m"),
+          ],
+          variantSummary: { count: 3, minGrossPriceMinor: 121, units: ["ks", "m"] },
+        },
+        {
+          ...measuredProduct,
+          name: "ŘETĚZY NEREZOVÉ",
+          variantRecords: [named("3.0", "m")],
+        },
+      ],
+    }).products;
+    const [rod, bar, rope] = group.detail.variants;
+    expect(rod).toMatchObject({ lengthMm: 1000, parcelWeightGrams: 7.07 });
+    expect(rod).not.toHaveProperty("straightMetres");
+    expect(bar.straightMetres).toBe(true);
+    expect(rope).not.toHaveProperty("straightMetres");
+    expect(chain.detail.variants[0]).not.toHaveProperty("straightMetres");
   });
 
   it("keeps per-unit grams independent of pack size, metre stock and cutting stock length", () => {

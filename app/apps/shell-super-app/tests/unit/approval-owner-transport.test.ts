@@ -1,3 +1,4 @@
+// @rstest-environment node
 import type { ApplicationCompositionModule } from '@app/core-runtime';
 import {
   OWNER_ACTION_APPROVAL_PATH,
@@ -7,6 +8,7 @@ import {
 import { CommandDigestSchema } from '@app/core-runtime/access/ids';
 import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
 import { Effect, Predicate, Result, Schema } from 'effect';
+import { HttpServerRequest } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
 import { ApprovalOwnerIdentity, requireApprovalOwnerIdentity } from '../../api/access-admin/approval-owner-identity.ts';
@@ -32,6 +34,7 @@ import {
   approvalOwnerTenantScope,
 } from '../fixtures/approval-owner.ts';
 import { makeCompositionSnapshot } from '../fixtures/application-composition.ts';
+import { expectPerson, personRequest } from '../support/person-request.ts';
 
 const deployment = { appId: 'approval-owner-fixture', buildMarker: 'approved-owner.1' };
 const request = {
@@ -228,6 +231,16 @@ it.effect('routes only to the published owner release and transports no browser 
     expect(encoded).not.toContain('salary');
     expect(encoded).not.toContain('record-1');
     expect(encoded).not.toContain('actionAuthority');
+  }),
+);
+
+it.effect('describes the approving person to the owner without their credentials', () =>
+  Effect.gen(function* describesApprover() {
+    const test = yield* fixture();
+    yield* test.transport
+      .approve(approvalOwnerTenantScope, request)
+      .pipe(Effect.provideService(HttpServerRequest.HttpServerRequest, HttpServerRequest.fromWeb(personRequest())));
+    expectPerson(test.sent[0]?.request.headers);
   }),
 );
 

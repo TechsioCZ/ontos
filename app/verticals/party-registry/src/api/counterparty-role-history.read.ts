@@ -1,3 +1,4 @@
+import { orderedRecordEvidence } from './ordered-record-evidence.ts';
 import type { ReadHandlerContext } from '@app/core-runtime';
 import { defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { Effect } from 'effect';
@@ -35,8 +36,8 @@ export const counterpartyRoleHistoryRead = defineRead(
     accessKind: 'detail',
     entrypoint: counterpartyRoleHistoryEntrypoint,
     evidencePolicy: {
-      captureMode: 'metadata_only',
-      policyKey: 'party.registry.api.counterparty-role-history.evidence.v1',
+      captureMode: 'hash_only',
+      policyKey: 'party.registry.api.counterparty-role-history.evidence.v2',
     },
     inputSchema: CounterpartyRoleHistoryRequestSchema,
     legalEntityScope: 'optional',
@@ -61,7 +62,10 @@ export const counterpartyRoleHistoryRead = defineRead(
       'Counterparty Role history is temporarily unavailable',
     ).pipe(
       Effect.map((value) => ({
-        evidence: { resultCount: value.length },
+        evidence: orderedRecordEvidence(
+          'party.registry.api.counterparty-role-history.ordered-ids.v1',
+          value.map((row) => row.rolePeriodRef.resourceId),
+        ),
         result: { counterpartyRef: input.counterpartyRef, roles: value },
       })),
     ),

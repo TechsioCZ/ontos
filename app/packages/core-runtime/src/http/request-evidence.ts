@@ -1,0 +1,156 @@
+import { Context, Duration, Effect, Option, Result, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
+import { Cookies } from 'effect/http';
+import type { HttpServerRequest } from 'effect/http';
+
+import { computeCanonicalValueHash } from '../actions/canonical-value-hash.ts';
+
+/**
+ * Restricted audit data about the client of one HTTP request, stored only beside durable evidence and never in
+ * telemetry. Every value but `requestId` and `peerIp` is stated by the client or a proxy: it supports an
+ * investigation, and is no identity and no input to authorization or throttling.
+ */
+export interface RequestEvidence {
+  readonly acceptLanguage: string | null;
+  readonly browser: string | null;
+  readonly clientHints: Readonly<Record<string, string>>;
+  /** Digest of the long-lived device cookie: the same browser profile across sessions, accounts and addresses. */
+  readonly deviceId: string | null;
+  /** How the browser says it made the request; scripts usually send none of it. */
+  readonly fetchMetadata: Readonly<Record<string, string>>;
+  /** Digest of the user agent, client hints and languages: the same browser build and settings, not one device. */
+  readonly fingerprint: string | null;
+  /** The `x-forwarded-for` chain, left to right. Only the hops our own proxies appended are trustworthy. */
+  readonly forwardedFor: readonly string[];
+  readonly method: string;
+  readonly path: string;
+  readonly peerIp: string | null;
+  readonly platform: string | null;
+  /** `x-real-ip`: the address that connected to the balancer, which overwrites anything the client sent. */
+  readonly realIp: string | null;
+  readonly refererPath: string | null;
+  readonly requestId: string;
+  readonly userAgent: string | null;
+  readonly version: 1;
+}
+
+export const CurrentRequestEvidence = Context.Reference<RequestEvidence | null>(
+  '@app/core-runtime/http/CurrentRequestEvidence',
+  { defaultValue: () => null },
+);
+
+/** Ask browsers for the hints that tell two devices with the same user agent apart. */
+export const CLIENT_HINT_REQUEST =
+  'Sec-CH-UA-Platform-Version, Sec-CH-UA-Full-Version-List, Sec-CH-UA-Arch, Sec-CH-UA-Bitness, Sec-CH-UA-Model';
+const CLIENT_HINTS = [
+  'sec-ch-ua',
+  'sec-ch-ua-mobile',
+  'sec-ch-ua-platform',
+  'sec-ch-ua-platform-version',
+  'sec-ch-ua-full-version-list',
+  'sec-ch-ua-arch',
+  'sec-ch-ua-bitness',
+  'sec-ch-ua-model',
+] as const;
+const FETCH_METADATA = ['sec-fetch-site', 'sec-fetch-mode', 'sec-fetch-dest', 'sec-fetch-user'] as const;
+
+const DEVICE_COOKIE = 'ontos-device';
+const isDevice = Schema.is(Schema.String.check(Schema.isUUID(4)));
+const deviceOf = (cookies: Readonly<Record<string, string>>) => {
+  const device = cookies[DEVICE_COOKIE];
+  return device !== undefined && isDevice(device) ? device : undefined;
+};
+
+/** The cookie that gives a browser its device ID, or none when it already has one. Browsers cap the age at 400 days. */
+export const newDeviceCookie = (
+  cookies: Readonly<Record<string, string>>,
+  secure: boolean,
+): Cookies.Cookie | undefined =>
+  deviceOf(cookies) === undefined
+    ? Cookies.makeCookieUnsafe(DEVICE_COOKIE, SecureRandom.uuidV4Unsafe(), {
+        httpOnly: true,
+        maxAge: Duration.days(400),
+        path: '/',
+        sameSite: 'lax',
+        secure,
+      })
+    : undefined;
+
+const parseIp = Schema.decodeUnknownResult(Schema.IpAddressFromString);
+const MAX_ADDRESS_LENGTH = 45;
+const MAX_HOPS = 8;
+const address = (value: string | undefined) => {
+  const candidate = value?.trim();
+  return candidate !== undefined && candidate.length <= MAX_ADDRESS_LENGTH && Result.isSuccess(parseIp(candidate))
+    ? candidate
+    : null;
+};
+/** Our proxies append the last hops, so keeping the end means a long forged prefix cannot push them out. */
+const addressChain = (value: string | undefined) =>
+  (value ?? '')
+    .split(',')
+    .slice(-MAX_HOPS)
+    .flatMap((hop) => address(hop) ?? []);
+
+const bounded = (value: string | undefined, maximum: number) =>
+  value === undefined || value === '' ? null : value.slice(0, maximum);
+const present = (headers: Readonly<Record<string, string>>, names: readonly string[]) =>
+  Object.fromEntries(
+    names.flatMap((name) => {
+      const value = bounded(headers[name], 256);
+      return value === null ? [] : [[name, value] as const];
+    }),
+  );
+/** Paths name the record and the screen. Queries and fragments can carry customer text, so they are dropped. */
+const pathOf = (url: string) => (url.split(/[?#]/u, 1)[0] ?? '').slice(0, 512);
+const ORIGIN = /^[a-z]+:\/\/[^/?#]*/iu;
+
+// Prefer specific tokens over compatibility tokens (Edge also advertises Chrome and Safari).
+const browsers = [
+  /\b(?:Edg|EdgA|EdgiOS)\/\d{1,4}\b/u,
+  /\b(?:OPR|SamsungBrowser|HeadlessChrome)\/\d{1,4}\b/u,
+  /\b(?:Chrome|CriOS|Firefox|FxiOS)\/\d{1,4}\b/u,
+  /\bVersion\/\d{1,4}\b(?=.*Safari\/)/u,
+];
+const platforms = ['Android', 'iPhone', 'iPad', 'Windows', 'CrOS', 'Macintosh', 'Linux'];
+const browserOf = (agent: string) => {
+  for (const pattern of browsers) {
+    const token = pattern.exec(agent)?.[0];
+    if (token !== undefined) {
+      return token.replace('Version/', 'Safari/');
+    }
+  }
+  return null;
+};
+
+export const captureRequestEvidence = (
+  request: Pick<HttpServerRequest.HttpServerRequest, 'cookies' | 'method' | 'peerAddress' | 'url'> & {
+    readonly headers: Readonly<Record<string, string>>;
+  },
+) =>
+  Effect.sync((): RequestEvidence => {
+    const { headers } = request;
+    const userAgent = bounded(headers['user-agent'], 512);
+    const acceptLanguage = bounded(headers['accept-language'], 256);
+    const clientHints = present(headers, CLIENT_HINTS);
+    const device = deviceOf(request.cookies);
+    const anonymous = userAgent === null && acceptLanguage === null && Object.keys(clientHints).length === 0;
+    return {
+      acceptLanguage,
+      browser: browserOf(userAgent ?? ''),
+      clientHints,
+      deviceId: device === undefined ? null : computeCanonicalValueHash(device),
+      fetchMetadata: present(headers, FETCH_METADATA),
+      fingerprint: anonymous ? null : computeCanonicalValueHash({ acceptLanguage, clientHints, userAgent }),
+      forwardedFor: addressChain(headers['x-forwarded-for']),
+      method: request.method,
+      path: pathOf(request.url.replace(ORIGIN, '')),
+      peerIp: request.peerAddress.pipe(Option.getOrUndefined, address),
+      platform: platforms.find((name) => userAgent?.includes(name) === true) ?? null,
+      realIp: address(headers['x-real-ip']),
+      refererPath: bounded(pathOf((headers['referer'] ?? '').replace(ORIGIN, '')), 512),
+      requestId: SecureRandom.uuidV4Unsafe(),
+      userAgent,
+      version: 1,
+    };
+  });

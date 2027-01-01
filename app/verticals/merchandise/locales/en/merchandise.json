@@ -947,6 +947,7 @@
           "stock": "The quantity exceeds the stock on hand.",
           "tooLong": "Enter at most {{max}} characters.",
           "measurement": "Enter a whole number from 1 to 1,000,000,000, or leave blank.",
+          "weight": "Enter a positive number up to 1,000,000,000, or leave blank.",
           "metadata": "Check descriptions, variant names and measurements."
         },
         "selectPlaceholder": "Select…",

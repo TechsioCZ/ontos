@@ -1,3 +1,5 @@
+import type { RequestEvidence } from '../http/request-evidence.ts';
+import { CurrentRequestEvidence } from '../http/request-evidence.ts';
 import { Array as Arr, Duration, Effect } from 'effect';
 
 import { recoverSqlTransactionError } from '../actions/repository.ts';
@@ -47,7 +49,7 @@ const readEvidencePersistenceFailure = (cause: unknown): ReadEvidencePersistence
   });
 };
 
-const eventRow = (input: PersistReadEvidenceInput) => ({
+const eventRow = (input: PersistReadEvidenceInput, requestEvidence: RequestEvidence | null) => ({
   accessKind: accessKind(input.accessKind),
   authBindingId: input.scope.authBindingId,
   authContextRef: input.scope.authContextRef,
@@ -61,6 +63,7 @@ const eventRow = (input: PersistReadEvidenceInput) => ({
   outcomeStage: input.outcomeStage,
   principalId: input.scope.principalId,
   queryHash: input.queryHash,
+  requestEvidence,
   resultCount: input.resultCount,
   resultFingerprintHash: input.resultFingerprintHash,
   resultFingerprintSchema: input.resultFingerprintSchema,
@@ -73,13 +76,13 @@ const eventRow = (input: PersistReadEvidenceInput) => ({
 
 /**
  * Rows per insert statement. One PostgreSQL statement accepts at most 65,535 bind parameters and
- * `eventRow` binds at most 21 values per row, so 3,000 rows bind at most 3,000 x 21 = 63,000 <= 65,535.
+ * `eventRow` binds at most 22 values per row, including request evidence.
  */
-export const READ_EVIDENCE_ROWS_PER_STATEMENT = 3000;
+export const READ_EVIDENCE_ROWS_PER_STATEMENT = Math.floor(65_535 / 22);
 
 /**
  * Writes every row of one read's evidence in the order given, on the caller's executor and so inside the
- * caller's one transaction: one multi-row insert statement per 3,000 rows, one after another, all of them
+ * caller's one transaction: one multi-row insert statement per chunk, one after another, all of them
  * or none. No row is ever dropped or capped to fit the bind-parameter limit; one timeout bounds the whole
  * write.
  */
@@ -87,11 +90,14 @@ export const persistReadEvidenceRows = (
   executor: CoreDbExecutor,
   rows: ReadEvidenceRows,
 ): Effect.Effect<void, ReadEvidencePersistenceError> =>
-  Effect.forEach(
-    Arr.chunksOf(rows, READ_EVIDENCE_ROWS_PER_STATEMENT),
-    (chunk) => executor.insert(dataAccessEvents).values(chunk.map(eventRow)),
-    { concurrency: 1, discard: true },
-  ).pipe(
+  Effect.service(CurrentRequestEvidence).pipe(
+    Effect.flatMap((evidence) =>
+      Effect.forEach(
+        Arr.chunksOf(rows, READ_EVIDENCE_ROWS_PER_STATEMENT),
+        (chunk) => executor.insert(dataAccessEvents).values(chunk.map((row) => eventRow(row, evidence))),
+        { concurrency: 1, discard: true },
+      ),
+    ),
     Effect.mapError(readEvidencePersistenceFailure),
     Effect.timeoutOrElse({
       duration: READ_EVIDENCE_PERSISTENCE_TIMEOUT,

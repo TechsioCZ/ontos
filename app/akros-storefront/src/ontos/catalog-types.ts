@@ -119,6 +119,10 @@ export const CatalogProductVariantSchema = Schema.Struct({
   quantityStep: Schema.optional(Schema.Number),
   sku: Schema.String,
   sourceId: Schema.String,
+  /** Length of one piece of the variant; without it the product's length holds. */
+  lengthMm: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThan(0))),
+  /** Sold by the metre and not coiled: an uncut line is one piece as long as its metres. */
+  straightMetres: Schema.optionalKey(Schema.Literal(true)),
   /** kg per sales unit (kg/ks or kg/m) from the AKROS source feed index (`src/ontos/variant-weights.ts`); absent = unknown. */
   parcelWeightGrams: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThan(0))),
   sourceNetWeight: Schema.optional(Schema.Number),
@@ -244,8 +248,8 @@ export interface CatalogProduct extends PendingStock {
   priceMinor: number;
   /** Set when the OntOS price is missing, zero or in an unsupported currency: „cena není dostupná“ + reason. */
   priceUnavailableReason?: string;
-
   quantityStep?: number;
+
   /** Staff-picked related products, in the stored order. */
   relatedProductIds?: string[];
   /** Present on nonblank owner search responses; absent on unrelated catalog reads. */
@@ -257,6 +261,8 @@ export interface CatalogProduct extends PendingStock {
   slug: string;
   stockCount: number;
   stockLocations?: CatalogStockLocation[];
+  /** Sold by the metre and not coiled: an uncut line is one piece as long as its metres. */
+  straightMetres?: true;
   unit: string;
   variantSummary: CatalogVariantSummary;
   vatRate?: number;
