@@ -58,12 +58,14 @@ import { SourceCounterpartyAdmissionApi } from './apis/source-counterparty-admis
 import { SourcePartySearchApi } from './apis/source-party-search.ts';
 import { SourcePersonAdmissionApi } from './apis/source-person-admission.ts';
 import { SourceProfileExportApi } from './apis/source-profile-export.ts';
+import { StorefrontCompanyApi } from './apis/storefront-company.ts';
 import { UpdateRetailCustomerProfileActionApi } from './apis/update-retail-customer-profile-action.ts';
 import { ViesLookupApi } from './apis/vies-lookup.ts';
 // </generated-governed-http-api-imports>
 import { partyRegistryCommandRecoveryApi, partyRegistryCommandsApi } from './command-api.ts';
 import { organizationEngagementMutationApi, personEngagementMutationApi } from './engagement-profile-api.ts';
 
+export type { StorefrontCompanyRequest, StorefrontCompanyResponse } from './apis/storefront-company.ts';
 export {
   RetailCustomerProfileAttestationSchema,
   RetailCustomerProfileDetailsSchema,
@@ -686,6 +688,7 @@ export const partyRegistryApi = HttpApi.make('PartyRegistryApi')
   .addHttpApi(SourcePartySearchApi)
   .addHttpApi(SourcePersonAdmissionApi)
   .addHttpApi(SourceProfileExportApi)
+  .addHttpApi(StorefrontCompanyApi)
   .addHttpApi(UpdateRetailCustomerProfileActionApi)
   .addHttpApi(ViesLookupApi)
   // </generated-governed-http-api-additions>

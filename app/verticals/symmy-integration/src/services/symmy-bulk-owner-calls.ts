@@ -269,12 +269,13 @@ const sendCreateCounterpartyProfiles = Effect.fn('SymmyBulkOwnerCalls.createCoun
         if (item.outcome === 'REFUSED') {
           return refused(item.itemKey, profileRefusalStatus(item.refusal), item.refusal.code);
         }
-        const { outcome, profileRef } = item.result;
+        const { outcome, profileRef, revision } = item.result;
         const receipt = Option.fromUndefinedOr(subjects.get(item.itemKey)).pipe(
           Option.map(({ counterpartyRef }): OwnerReceipt => ({
             _tag: 'CounterpartyProfileCreated',
             counterpartyRef,
             profileRef,
+            revision,
           })),
         );
         return completed(item.itemKey, changedStatus(outcome === 'PROFILE_CREATED'), receipt);

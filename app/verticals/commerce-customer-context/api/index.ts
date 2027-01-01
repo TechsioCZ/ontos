@@ -221,6 +221,7 @@ import { CommercePortalAuthSessionLifecycleLive } from './portal-auth/session/li
 import { CommercePortalAuthSessionProviderLive } from './portal-auth/session/provider.ts';
 import { CommercePortalAuthSessionStoreLive } from '../src/portal-auth/persistence/portal-auth-session-store.ts';
 import { CommercePortalAuthServiceLive, portalAuthSessionApiLive } from './portal-auth/session/http.ts';
+import { commerceSessionCompanyLive } from './portal-auth/session/session-company.ts';
 import {
   commerceCustomerAuthorityLive,
   commerceCustomerAuthorityUnavailableLive,
@@ -1631,6 +1632,7 @@ export const makeCommerceCustomerContextApiRuntime = (
   ).pipe(Layer.provideMerge(activeApplicationCompositionLive));
   const apiHandlerGroupsLive = Layer.mergeAll(
     portalAuthSessionApiLive.pipe(
+      GovernedReadLayer.provide(Layer.mergeAll(commerceSessionCompanyLive, deploymentVerifiedAddressLive)),
       GovernedReadLayer.provide(portalOwnerServicesLive),
       GovernedReadLayer.provide(governedReadRuntimeLive),
     ),

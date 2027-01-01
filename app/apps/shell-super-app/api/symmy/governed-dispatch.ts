@@ -29,7 +29,7 @@ import { nameSymmyRefusedRows, symmyRefusedUnitItems } from './unit-rows.ts';
 import type { SymmyRefusedRows } from './unit-rows.ts';
 import { readSymmyCustomerGroupDefinitionFacts } from './customer-group-batch-facts.ts';
 import { readSymmyPriceBatchFacts } from './price-batch-facts.ts';
-import { namedPriceGroupCodes, readSymmyProductPriceGroupFacts } from './product-batch-facts.ts';
+import { namedCustomerPriceGroupCodes, namedPriceGroupCodes, readSymmyPriceGroupFacts } from './product-batch-facts.ts';
 import { projectSymmyCustomerExport } from './customer-export-projections.ts';
 import {
   acquireSymmyReadAssertion,
@@ -214,17 +214,22 @@ const membershipReader = (admission: SymmyIngressAdmission, part: { readonly ind
         Effect.map(({ assertion }) => ({ ...admission, assertion })),
       );
 
+/** The price group codes the rows of a request name; only products and companies name any. */
+const requestPriceGroupCodes = (request: Parameters<SymmyIngressDispatch['submit']>[0]['request']) => {
+  if ('products' in request) {
+    return namedPriceGroupCodes(request.products);
+  }
+  return 'customers' in request ? namedCustomerPriceGroupCodes(request.customers) : [];
+};
 const needsListCreator = (request: Parameters<SymmyIngressDispatch['submit']>[0]['request']) =>
-  'products' in request &&
-  !('refusal' in request && request.refusal !== undefined) &&
-  namedPriceGroupCodes(request.products).length > 0;
+  !('refusal' in request && request.refusal !== undefined) && requestPriceGroupCodes(request).length > 0;
 
 /**
  * What a durable job carries besides its key and route. The price lists carry nothing more: the adapter reads the
  * catalog head right before each create. The price batch is authorized here (403 for a list the key may not write to) and carries what the owner holds
  * about each REVISE price, which the owner admission uses on the first admission only. The products carry the price
- * list each price group code names, read the same way. The customers carry nothing more: the route enrollment and
- * the route scope the owner admission reads give it the source and the selling legal entity.
+ * list each price group code names, read the same way, and so do the customers whose price class names one: the route
+ * enrollment and the route scope the owner admission reads give it the source and the selling legal entity.
  */
 const submitSource = Effect.fn('SymmyGovernedDispatch.submitSource')(function* submitSource(
   request: Parameters<SymmyIngressDispatch['submit']>[0]['request'],
@@ -234,7 +239,20 @@ const submitSource = Effect.fn('SymmyGovernedDispatch.submitSource')(function* s
   newRequestIdentifier: Effect.Effect<string, typeof symmyUnavailableProblem>,
 ) {
   if ('customers' in request) {
-    return { customers: request.customers };
+    const named = requestPriceGroupCodes(request);
+    if (named.length === 0) {
+      return { customers: request.customers };
+    }
+    if (selected === undefined) {
+      return yield* unavailable();
+    }
+    return {
+      customers: request.customers,
+      priceGroupFacts: yield* readSymmyPriceGroupFacts(
+        { admission, listScope, named, routeScope: selected.route },
+        newRequestIdentifier,
+      ),
+    };
   }
   if ('groupCustomers' in request) {
     if (selected === undefined) {
@@ -260,8 +278,8 @@ const submitSource = Effect.fn('SymmyGovernedDispatch.submitSource')(function* s
       return yield* unavailable();
     }
     return {
-      priceGroupFacts: yield* readSymmyProductPriceGroupFacts(
-        { admission, listScope, products: request.products, routeScope: selected.route },
+      priceGroupFacts: yield* readSymmyPriceGroupFacts(
+        { admission, listScope, named: requestPriceGroupCodes(request), routeScope: selected.route },
         newRequestIdentifier,
       ),
       products: request.products,

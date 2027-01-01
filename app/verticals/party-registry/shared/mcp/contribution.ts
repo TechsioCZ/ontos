@@ -187,6 +187,8 @@ export const partyRegistryMcpContribution = defineOntosMcpContribution({
     'party-source-effect-receipt': OntosMcpHidden,
     'person-engagement-profile': { title: { cs: 'Profil spolupráce s osobou', en: 'Person engagement profile' } },
     'retail-customer-profile': OntosMcpHidden,
+    // The Commerce portal's own question about its signed-in customer, never an agent tool.
+    'storefront-company': OntosMcpHidden,
     'privacy-measure-execution': {
       title: { cs: 'Stav opatření ochrany osobních údajů', en: 'Privacy measure execution status' },
     },

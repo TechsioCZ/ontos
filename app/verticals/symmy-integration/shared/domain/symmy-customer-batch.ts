@@ -4,6 +4,8 @@ import { OfficialIdentifierInputSchema } from '@app/party-registry/domain/identi
 import { AddContactPointPayloadSchema, CreatePartyPayloadSchema } from '@app/party-registry/api';
 import { Schema } from 'effect';
 
+import { SymmyPriceListCodeSchema } from './symmy-price-list-batch.ts';
+
 /**
  * What every Symmy customer write states about itself. The caller never supplies these values: they are the values
  * the conformance fixtures proved against the owners, named once and owned by the Symmy integration.
@@ -134,12 +136,15 @@ export const SymmyCustomerRowSchema = Schema.Union([
     firstName: personName,
     kind: Schema.Literal('PERSON'),
     lastName: candidate.lastName.schema,
+    priceGroupCode: Schema.optionalKey(Schema.Never),
     vatPayer: Schema.optionalKey(Schema.Never),
   }),
   Schema.Struct({
     ...shared,
     businessName: candidate.businessName.schema,
     kind: Schema.Literal('ORGANIZATION'),
+    /** The list code of the company's price class. Its profile is assigned to that price group. */
+    priceGroupCode: Schema.optionalKey(SymmyPriceListCodeSchema),
     vatPayer: Schema.optionalKey(Schema.Boolean),
   }),
 ]);
@@ -149,6 +154,7 @@ interface SizedCustomer {
   readonly addresses?: readonly unknown[] | undefined;
   readonly contacts?: readonly unknown[] | undefined;
   readonly kind: 'PERSON' | 'ORGANIZATION';
+  readonly priceGroupCode?: string;
   readonly vatPayer?: boolean;
 }
 
@@ -158,10 +164,15 @@ interface SizedCustomer {
  * one source record to one address of a profile, so each contact and each address is an item of its own with a
  * source record derived from the customer and the contact or the address.
  */
-export const symmyCustomerPlanSize = ({ addresses, contacts, kind, vatPayer }: SizedCustomer) => {
+export const symmyCustomerPlanSize = ({ addresses, contacts, kind, priceGroupCode, vatPayer }: SizedCustomer) => {
   const addressCount = addresses?.length ?? 0;
   return {
-    effects: (kind === 'PERSON' ? 2 : 4) + (vatPayer === undefined ? 0 : 1) + (contacts?.length ?? 0) + addressCount,
+    effects:
+      (kind === 'PERSON' ? 2 : 4) +
+      (vatPayer === undefined ? 0 : 1) +
+      (priceGroupCode === undefined ? 0 : 1) +
+      (contacts?.length ?? 0) +
+      addressCount,
     items: (kind === 'PERSON' ? 1 : 2) + (contacts?.length ?? 0) + addressCount,
   };
 };

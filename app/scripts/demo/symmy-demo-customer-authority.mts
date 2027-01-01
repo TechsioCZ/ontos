@@ -597,6 +597,9 @@ export const symmyDemoCustomerOperations = [
   // route plans no organization row and every company customer is refused as `symmy_job_route_denied`.
   operation(partyModule, 'party.registry.update-party'),
   operation('commerce.tax', 'commerce.tax.import-buyer-vat-status'),
+  // A company's price class: the list its code names, and the assignment of its profile to that list.
+  operation(commerceModule, 'commerce.customer-context.assign-counterparty-price-group'),
+  operation('pricing.price-group-catalog', 'pricing.price-group-catalog.api.price-group-source-associations'),
 ];
 const customerReadOperations = [
   operation(commerceModule, 'commerce.customer-context.api.customer-profile-source-page'),

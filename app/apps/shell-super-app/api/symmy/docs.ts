@@ -562,9 +562,31 @@ A refused part of a customer may carry \`reasonCode\`, a fixed code of the refus
 customer again after a correction on either side, use a new \`idempotency-key\`: the old key returns the old result.
 v1.1: Optional \`customers[].dealerDiscountBps\` is the effective firm discount in hundredths of a percent
 (integer 0–9999; 1250 = 12.50%). Send the ABRA dealer discount applicable to a new e-shop order, not a price list,
-quantity break or an inactive default. Zero clears the rate; omission removes this profile’s assertion. B2C uses the signed-in personal profile; B2B uses the single authorized company profile used to price the page.
+quantity break or an inactive default. Zero clears the rate; omission removes this profile’s assertion. A signed-in buyer of a company gets the company's rate, every other customer the rate of their own record.
 Volitelné \`dealerDiscountBps\` je účinná dealerská sleva firmy v setinách procenta (1250 = 12,50 %).
-Nula slevu ruší, vynechání odstraní údaj profilu. B2C používá osobní profil, B2B profil jediné oprávněné firmy. Nepřičítejte množstevní slevy ani rozdíl proti běžnému ceníku.
+Nula slevu ruší, vynechání odstraní údaj profilu. Přihlášený nákupčí firmy má slevu své firmy, ostatní zákazníci slevu svého záznamu. Nepřičítejte množstevní slevy ani rozdíl proti běžnému ceníku.
+\`customers[].priceGroupCode\`, companies only: the OntOS list code of the firm's ABRA price class. OntOS assigns the
+company's purchasing profile to that list and replaces the earlier one; repeating the same code changes nothing and
+omission keeps the current list. The company pays the class price less its \`dealerDiscountBps\`; a card with
+\`discountsExcluded: true\` keeps the whole class price, and a card without a price on the list keeps the base price.
+
+| ABRA \`firms.price_id\` | Price class | \`priceGroupCode\` |
+| --- | --- | --- |
+| \`2500000101\` | 0. prodejní cena | \`TRIDA_0\` |
+| \`3200000101\` or empty | 1. prodejní cena (base) | \`TRIDA_1\` |
+| \`2100000101\` | 2. prodejní cena | \`SYMMY-T26-TRIDA_2\` |
+| \`3100000101\` | 3. prodejní cena | \`SYMMY-T26-TRIDA_3\` |
+
+The shop is one: a person whose verified sign-in e-mail equals the \`EMAIL\` contact sent with \`preferred: true\` for exactly
+one company buys as that company from the next sign-in, with no step by staff. Send the firm's main ABRA e-mail
+(\`firms.electronicaddress_id.email\`) so. The \`DOCUMENTS\` e-mail never opens a company's prices, and neither does an
+e-mail two companies share.
+
+Create \`TRIDA_1\` once with \`POST /price-lists/batch-upsert\` and send no prices to it: its companies then pay the base
+price. In a full import leave the code out for class 1; send \`TRIDA_1\` when a firm's class changes back to 1.
+A code no list answers to imports the customer without it and reports \`PriceHint\` in \`GET /jobs/{id}\`.
+Example: class 3 at 1.05 CZK with \`dealerDiscountBps: 4500\` is 0.5775 CZK per piece. The shop shows 0.58 and rounds
+once per line: 100 pieces cost 57.75 CZK.
 For a new profile correction, keep the same \`customerId\` and send the current profile (including any applicable
 \`dealerDiscountBps\`). You can omit unchanged \`contacts\` and \`addresses\`; omission does not delete them.
 A later batch that repeats the same active, unmodified address from the same source, including its label and
@@ -586,6 +608,7 @@ The answer is \`202\`; read \`GET /jobs/{id}\` for item outcomes.`,
               customerId: exampleCustomerId,
               dealerDiscountBps: 1250,
               kind: 'ORGANIZATION',
+              priceGroupCode: 'SYMMY-T26-TRIDA_3',
               vatPayer: true,
             },
           ],
@@ -1091,8 +1114,9 @@ Send every card with a price on that list, then send changes as they occur.
 \`202\` means received, not applied. Read every page of \`GET /jobs/{id}\` after completion. On \`429\`, \`500\`, \`503\`
 or a timeout, retry the same body, including \`effectiveFrom\`, with the same \`idempotency-key\`.
 
-A signed-in shop customer who is assigned the list's price group sees this price as „Vaše cena“. A price group is not a
-customer group, and this API cannot yet assign a price group to a customer.`,
+A signed-in shop customer who is assigned the list's price group sees this price as „Vaše cena“. There is one
+shop for everybody: send each price once, in the scope of the example. Assign a company with \`priceGroupCode\` in
+\`POST /customers/batch\`. A price group is not a customer group.`,
     requestExamples: {
       price: {
         summary: 'A wholesale price for AKROS-10001-V1 (replace effectiveFrom with the time of the run)',
@@ -1133,8 +1157,8 @@ customer group, and this API cannot yet assign a price group to a customer.`,
   },
   priceListsBatchUpsert: {
     description: `Creates a price list: a second set of prices under its own price group (\`priceGroupRef\`). A price
-group is not a customer group: customer groups carry no price, and this API cannot yet assign a price group to a
-customer.
+group is not a customer group: customer groups carry no price. Assign a company to a list with \`priceGroupCode\` in
+\`POST /customers/batch\`.
 
 \`effectiveFrom\` must be in the future, one or two minutes ahead is enough. A start in the past is refused. A list is
 only ever created; it has no end date.

@@ -453,6 +453,8 @@ it.effect('enrolls a complete PERSON and ORGANIZATION plan with real contact/add
       'commerce.customer-context.change-organization-customer-profile-ico',
       'party.registry.update-party',
       'commerce.tax.import-buyer-vat-status',
+      'commerce.customer-context.assign-counterparty-price-group',
+      'pricing.price-group-catalog.api.price-group-source-associations',
     ]);
     for (const route of routes) {
       const inventory = symmyRouteInventoryOf(route.routeKey);
@@ -535,6 +537,7 @@ it.effect('the bootstrap customers route plans a company, a person and a name-on
         digest: (value) => Effect.succeed(createHash('sha256').update(value).digest('hex')),
         idempotencyKey: `symmy-${customer}`,
         legalEntityId: route.legalEntityId,
+        priceGroups: [],
         receivedAt: DateTime.makeUnsafe('2026-12-17T12:00:00.000Z'),
         rows,
         template,

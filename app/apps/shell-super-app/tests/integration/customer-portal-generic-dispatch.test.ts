@@ -8,14 +8,15 @@ import { deriveOntosModuleRelease } from '../../../../scripts/generate-ontos-mod
 /*
  * The storefront customer's own profile, consents and password are served only by their portal routes, to the
  * registered storefront client. This pins the release Customer Context publishes: no generic surface addresses the
- * five carriers. MCP read/execute resolve a tool of the module's tool catalog, and the catalog names none of them (its
- * contribution publishes nothing else MCP can address); and the three Actions on the module
+ * carriers. MCP read/execute resolve a tool of the module's tool catalog, and the catalog names none of them (its
+ * contribution publishes nothing else MCP can address); and the Actions on the module
  * surface (which the agent platform resolves by slug) are workload-only, so any person, agent, API key, OAuth or
  * delegated module call is refused by the gate (the Shell's real-gate carriers test decides each).
  */
 
 const OPERATIONS: readonly string[] = Object.values(PORTAL_OWN_OPERATION);
 const SLUGS = [
+  'claim-company-by-verified-email',
   'change-own-customer-password',
   'update-own-customer-consent',
   'update-own-customer-profile',
@@ -24,7 +25,7 @@ const SLUGS = [
 ];
 
 it.layer(NodeServices.layer)('the published Customer Context release', (suite) => {
-  suite.effect('offers no generic dispatch of the five portal carriers: no MCP tool, only workload-only Actions', () =>
+  suite.effect('offers no generic dispatch of the portal carriers: no MCP tool, only workload-only Actions', () =>
     Effect.gen(function* releaseSurface() {
       const { contract, mcpToolCatalog } = yield* deriveOntosModuleRelease({ vertical: 'commerce-customer-context' });
       const tools = mcpToolCatalog ?? '';
@@ -37,6 +38,7 @@ it.layer(NodeServices.layer)('the published Customer Context release', (suite) =
       const carriers = surface.actions.filter(({ actionKey }) => OPERATIONS.includes(actionKey));
       expect(carriers.map(({ actionKey }) => actionKey).toSorted()).toEqual(
         [
+          PORTAL_OWN_OPERATION.claimCompany,
           PORTAL_OWN_OPERATION.credentialChange,
           PORTAL_OWN_OPERATION.updateConsent,
           PORTAL_OWN_OPERATION.updateProfile,

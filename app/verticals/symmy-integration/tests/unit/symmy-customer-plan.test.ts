@@ -26,6 +26,10 @@ const routeId = '33333333-3333-4333-8333-333333333333';
 const authority = { mappingRevision: 'mapping-1', routeId, routeRevision: 'route-1' };
 const operations = {
   address: { entrypointKey: 'commerce.customer-context.add-saved-address', moduleId: 'commerce.customer-context' },
+  assignPriceGroup: {
+    entrypointKey: 'commerce.customer-context.assign-counterparty-price-group',
+    moduleId: 'commerce.customer-context',
+  },
   buyerVat: { entrypointKey: 'commerce.tax.import-buyer-vat-status', moduleId: 'commerce.tax' },
   contact: { entrypointKey: 'party.registry.add-contact-point', moduleId: 'party.registry' },
   counterpartyProfile: {
@@ -102,6 +106,12 @@ const addressesOf = (count: number) =>
   }));
 const rowsOf = (...rows: readonly unknown[]) => Schema.decodeUnknownSync(SymmyCustomerRowsSchema)(rows);
 const digest = (value: string) => Effect.succeed(createHash('sha256').update(value).digest('hex'));
+const classThree = {
+  moduleId: 'pricing.price-group-catalog',
+  resourceId: '44444444-4444-4444-8444-444444444444',
+  resourceType: 'pricing.price-group-catalog.price-group',
+  tenantId,
+} as const;
 const receivedAt = DateTime.makeUnsafe('2026-11-16T10:00:00.000Z');
 /** A route without a selling legal entity. */
 const noLegalEntity = Option.getOrUndefined(Option.none<string>());
@@ -116,6 +126,7 @@ const build = (rows: ReturnType<typeof rowsOf>, options: BuildOptions = {}) =>
     digest,
     idempotencyKey: options.idempotencyKey ?? 'customer-key-1',
     legalEntityId: options.withoutLegalEntity === true ? noLegalEntity : legalEntityId,
+    priceGroups: [{ code: 'SYMMY-T26-TRIDA_3', priceGroupRef: classThree }],
     receivedAt,
     rows,
     template: options.template ?? fullTemplate,
@@ -366,6 +377,43 @@ describe('Symmy customer plan from the public rows', () => {
       }
       const omitted = Option.getOrThrow(yield* build(rowsOf(organization()), { template }));
       expect(omitted.items[0]?.effects.map(({ effectKey }) => effectKey)).not.toContain('buyer-vat-status');
+    }),
+  );
+
+  it.effect('assigns the price class of a company to the profile the same job returns', () =>
+    Effect.gen(function* planPriceClass() {
+      const rows = rowsOf({ ...organization(), dealerDiscountBps: 4500, priceGroupCode: 'SYMMY-T26-TRIDA_3' });
+      const template = templateWith(...Object.values(operations).filter((op) => op !== operations.assignPriceGroup));
+      expect(Option.isNone(yield* build(rows, { template }))).toBe(true);
+      const plan = Option.getOrThrow(yield* build(rows));
+      const assign = plan.items[0]?.effects.find(({ effectKey }) => effectKey === 'price-group-assign');
+      expect(assign).toMatchObject({
+        dependsOn: ['counterparty-onboard', 'counterparty-profile'],
+        intent: {
+          _tag: 'AssignCounterpartyPriceGroupFromProfileEffect',
+          fromProfileEffect: { effectKey: 'counterparty-profile', itemKey: 'customer-0' },
+          payload: { priceGroupRef: classThree, source: { recordId: 'company-1' } },
+        },
+        operation: { ...operations.assignPriceGroup, schemaVersion: '1' },
+      });
+      expect(
+        plan.items[0]?.effects.find(({ effectKey }) => effectKey === 'counterparty-profile')?.intent,
+      ).toMatchObject({ payload: { dealerDiscountBps: 4500 } });
+      expect(plan.items[0]?.unsupportedBranches).toBeUndefined();
+    }),
+  );
+
+  it.effect('reports a price class no price list answers to and still imports the company', () =>
+    Effect.gen(function* unknownClass() {
+      const plan = Option.getOrThrow(yield* build(rowsOf({ ...organization(), priceGroupCode: 'TRIDA_99' })));
+      expect(plan.items[0]?.effects.map(({ effectKey }) => effectKey)).toEqual([
+        'party-create',
+        'counterparty-onboard',
+        'counterparty-profile',
+      ]);
+      expect(plan.items[0]?.unsupportedBranches).toEqual([{ branchKey: 'price-group', kind: 'PriceHint' }]);
+      const decode = Schema.decodeUnknownOption(SymmyCustomerRowsSchema);
+      expect(Option.isNone(decode([{ ...person(), priceGroupCode: 'SYMMY-T26-TRIDA_3' }]))).toBe(true);
     }),
   );
 

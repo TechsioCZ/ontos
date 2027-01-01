@@ -3146,6 +3146,7 @@ const requestedCustomerJobs = Effect.fnUntraced(function* requestedJobs(
         digest: requestDigest,
         idempotencyKey: 'customers-request',
         legalEntityId: '10000000-0000-4000-8000-000000000009',
+        priceGroups: [],
         receivedAt: DateTime.makeUnsafe('2026-11-16T10:00:00.000Z'),
         rows: unit,
         template,

@@ -68,6 +68,7 @@ import type {
 import { CommercePortalAuthSessionEvidenceRejected, CommercePortalAuthSessionInvalidRequest } from './errors.ts';
 import { CommercePortalAuthSessionLifecycle } from './lifecycle.ts';
 import { CommerceCustomerAuthority, CustomerAuthorityRejected } from './customer-authority.ts';
+import { CommerceSessionCompany } from './session-company.ts';
 import type { RetailPortalPermissionCode } from '../../../shared/domain/profile-contracts.ts';
 import type { CommercePortalAuthSessionEvidenceFailure, CommercePortalAuthSessionFailure } from './lifecycle.ts';
 
@@ -736,10 +737,54 @@ export const admitCustomerAccount = Effect.fn('CommercePortalAuthSessionHttp.adm
   },
 );
 
+/** The admitted session as the owner's own reads take it. */
+const ownPortalScopeOf = Effect.fnUntraced(function* ownPortalScopeOf(
+  current: Extract<Effect.Success<ReturnType<typeof admitCustomerAccount>>, { readonly state: 'authenticated' }>,
+) {
+  const { legalEntityId } = current.workloadPrincipal;
+  if (legalEntityId === undefined) {
+    return yield* Effect.fail(unavailableProblem());
+  }
+  return {
+    authority: current.customerAuthority,
+    legalEntityId,
+    providerSubjectId: current.session.providerSubjectId,
+    sessionRef: current.session.sessionRef,
+    tenantId: current.account.tenantId,
+    workloadPrincipal: current.workloadPrincipal,
+  };
+});
+
 const getCustomerAccount = Effect.fn('CommercePortalAuthSessionHttp.getCustomerAccount')(
   function* getCustomerAccountEffect(request: HttpServerRequest.HttpServerRequest) {
     const current = yield* admitCustomerAccount(request);
-    return current.state === 'anonymous' ? current : ({ account: current.account, state: 'authenticated' } as const);
+    if (current.state === 'anonymous') {
+      return current;
+    }
+    const companies = yield* CommerceSessionCompany;
+    const session = yield* companies
+      .of(yield* ownPortalScopeOf(current))
+      .pipe(Effect.catchTag('ReadHandlerUnavailable', answerUnavailable()));
+    const { account } = current;
+    if (session.state === 'NONE') {
+      return { account, state: 'authenticated' } as const;
+    }
+    if (session.state === 'UNUSABLE') {
+      return { account: { ...account, company: { state: 'UNAVAILABLE' } }, state: 'authenticated' } as const;
+    }
+    const { companyId, counterpartyRef, name, partyRef, permissions, profileRef } = session.company;
+    const company = {
+      counterpartyId: counterpartyRef.resourceId,
+      name,
+      partyId: partyRef.resourceId,
+      permissions,
+      profileId: profileRef.resourceId,
+      state: 'ACTIVE',
+    } as const;
+    return {
+      account: { ...account, company: companyId === undefined ? company : { ...company, companyId } },
+      state: 'authenticated',
+    } as const;
   },
 );
 
@@ -776,17 +821,9 @@ const getCustomerAddressBook = Effect.fn('CommercePortalAuthSessionHttp.getCusto
       yield* logCustomerAddressBookBoundaryFailure('provider_session', 'session_absent');
       return yield* Effect.fail(authenticationProblem('authentication_failed'));
     }
-    const { legalEntityId } = current.workloadPrincipal;
-    if (legalEntityId === undefined) {
-      return yield* Effect.fail(unavailableProblem());
-    }
-    return yield* readCustomerOwnAddressBook({
-      authority: current.customerAuthority,
-      legalEntityId,
-      sessionRef: current.session.sessionRef,
-      tenantId: current.account.tenantId,
-      workloadPrincipal: current.workloadPrincipal,
-    }).pipe(Effect.mapError(addressBookReadProblem));
+    return yield* readCustomerOwnAddressBook(yield* ownPortalScopeOf(current)).pipe(
+      Effect.mapError(addressBookReadProblem),
+    );
   },
 );
 
@@ -801,26 +838,12 @@ const changeCustomerAddressBook = Effect.fn('CommercePortalAuthSessionHttp.chang
     if (current.state === 'anonymous') {
       return yield* Effect.fail(authenticationProblem('authentication_failed'));
     }
-    const { legalEntityId } = current.workloadPrincipal;
-    if (legalEntityId === undefined) {
-      return yield* Effect.fail(unavailableProblem());
-    }
-    yield* changeCustomerOwnAddressBook(
-      {
-        authority: current.customerAuthority,
-        legalEntityId,
-        sessionRef: current.session.sessionRef,
-        tenantId: current.account.tenantId,
-        workloadPrincipal: current.workloadPrincipal,
-      },
-      input,
-      {
-        authentication: () => authenticationProblem('authentication_failed'),
-        forbidden: () => forbiddenProblem('account_disabled'),
-        invalid: invalidProblem,
-        unavailable: unavailableProblem,
-      },
-    );
+    yield* changeCustomerOwnAddressBook(yield* ownPortalScopeOf(current), input, {
+      authentication: () => authenticationProblem('authentication_failed'),
+      forbidden: () => forbiddenProblem('account_disabled'),
+      invalid: invalidProblem,
+      unavailable: unavailableProblem,
+    });
     return { outcome: 'SAVED' } as const;
   },
 );
@@ -850,18 +873,8 @@ const getCustomerCatalogPagePrices = Effect.fn('CommercePortalAuthSessionHttp.ge
     if (current.state !== 'authenticated') {
       return yield* Effect.fail(authenticationProblem('authentication_failed'));
     }
-    const { legalEntityId } = current.workloadPrincipal;
-    if (legalEntityId === undefined) {
-      return yield* Effect.fail(unavailableProblem());
-    }
     return yield* readCustomerOwnCatalogPagePrices(
-      {
-        authority: current.customerAuthority,
-        legalEntityId,
-        sessionRef: current.session.sessionRef,
-        tenantId: current.account.tenantId,
-        workloadPrincipal: current.workloadPrincipal,
-      },
+      yield* ownPortalScopeOf(current),
       page,
       catalogPagePricesUseOf(request, current.workloadPrincipal),
     ).pipe(Effect.catch(answerUnavailable()));

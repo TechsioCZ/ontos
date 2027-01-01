@@ -33,6 +33,9 @@ describe('Symmy customers batch request: customers', () => {
     expect(accepts(withCustomer({ ...organization, vatPayer: null }))).toBe(false);
     expect(accepts(withCustomer({ ...organization, vatPayer: 'false' }))).toBe(false);
     expect(accepts(withCustomer({ ...person, vatPayer: false }))).toBe(false);
+    expect(accepts(withCustomer({ ...organization, priceGroupCode: 'SYMMY-T26-TRIDA_3' }))).toBe(true);
+    expect(accepts(withCustomer({ ...organization, priceGroupCode: 3 }))).toBe(false);
+    expect(accepts(withCustomer({ ...person, priceGroupCode: 'SYMMY-T26-TRIDA_3' }))).toBe(false);
   });
 
   it('takes exact hundredths of a percent for either profile, never a free or negative price', () => {

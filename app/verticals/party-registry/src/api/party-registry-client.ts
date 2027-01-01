@@ -298,6 +298,7 @@ export {
   executeRetailCustomerProfileWithAuthorization,
 } from './retail-customer-profile-client.ts';
 export type { RetailCustomerProfileClientOptions } from './retail-customer-profile-client.ts';
+export { executeStorefrontCompanyWithAuthorization } from './storefront-company-client.ts';
 export {
   executeOwnedRetailPartyResult,
   executeOwnedRetailPartyResultWithAuthorization,

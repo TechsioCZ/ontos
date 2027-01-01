@@ -142,6 +142,7 @@ export const commerceCustomerContextMcpContribution = defineOntosMcpContribution
         en: 'Change a retail customer payment term preference',
       },
     },
+    'claim-company-by-verified-email': 'hidden',
     'claim-counterparty-access-invitation': {
       title: {
         cs: 'Přijmout pozvánku partnera',
