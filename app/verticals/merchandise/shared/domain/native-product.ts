@@ -67,6 +67,8 @@ export const UpdateNativeProductCommandSchema = Schema.TaggedStruct('UpdateNativ
   expectedUpdatedAt: Schema.DateTimeUtcFromString,
   id: ProductIdSchema.check(Schema.isTrimmed()),
   patch: NativeProductPatchSchema,
+  /** Migration only: a filled SEO title or description is otherwise refused, never replaced. */
+  replaceSeo: Schema.optionalKey(Schema.Literal(true)),
 });
 
 export const NativeProductLookupSchema = Schema.Struct({

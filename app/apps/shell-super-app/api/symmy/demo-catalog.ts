@@ -292,11 +292,10 @@ export const executeSymmyDemoProductUpdates = Effect.fn('SymmyDemoCatalog.update
     context,
     request.products.map(({ patch }) => patch),
   );
-  const rows = request.products.map(({ expectedUpdatedAt, patch, productId }) => ({
+  const rows = request.products.map(({ productId, ...edit }) => ({
+    ...edit,
     _tag: 'UpdateNativeProduct' as const,
-    expectedUpdatedAt,
     id: productId,
-    patch,
   }));
   const { items, revision } = yield* writeRows(
     context,

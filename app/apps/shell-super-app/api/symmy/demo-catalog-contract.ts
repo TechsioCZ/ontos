@@ -89,6 +89,7 @@ export const SymmyDemoProductUpdatesSchema = Schema.Struct({
       expectedUpdatedAt: update.expectedUpdatedAt,
       patch: update.patch,
       productId: update.id,
+      replaceSeo: update.replaceSeo,
     }),
   ).check(
     Schema.makeFilter(

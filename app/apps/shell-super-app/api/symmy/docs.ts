@@ -640,6 +640,10 @@ category, VAT, unit, stock settings and image URLs can be edited. A supplied \`l
 include both to keep both. \`images\` replaces an external URL gallery only, subject to the create host rules.
 Use a category ID returned by your category import. Uploaded media is protected.
 
+\`seoTitle\` and \`seoDescription\` fill an empty value only. An edit that would change or clear a value the product
+already has is refused whole with 409 \`merchandise_lifecycle_conflict\`, because staff may have written it. Leave both
+fields out of regular updates. Only a one-off migration sends \`replaceSeo: true\` beside \`patch\` to replace them.
+
 \`patch.variants\` edits only the named native variant IDs of this parent. Omitted siblings, SKUs, links, prices and
 stock are preserved. Set \`active: false\` to retire a variant from sale. \`patch.addVariants\` appends new variants
 with new SKUs and initial prices; the owner assigns IDs. Read the parent again to get them. Never convert a linked

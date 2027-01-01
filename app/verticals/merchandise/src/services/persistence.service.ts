@@ -2520,6 +2520,13 @@ const updateProduct = Effect.fn('Merchandise.updateProduct')(function* updatePro
   return { entityIds: [entity], state: withProduct(state, updated) };
 });
 
+/** Whether an edit that is no migration would change or clear an SEO text the product has; filling an empty one is allowed. */
+const replacesKeptSeo = (product: Product, { patch, replaceSeo }: CommandOf<'UpdateNativeProduct'>) =>
+  replaceSeo !== true &&
+  (['seoTitle', 'seoDescription'] as const).some(
+    (field) => patch[field] !== undefined && (product[field] ?? '') !== '' && patch[field] !== product[field],
+  );
+
 /** Symmy edits identified variants in place. Never interpret a partial card list as a replacement. */
 const updateNativeProduct = Effect.fn('Merchandise.updateNativeProduct')(function* updateNativeProduct(
   state: MerchandiseState,
@@ -2529,6 +2536,9 @@ const updateNativeProduct = Effect.fn('Merchandise.updateNativeProduct')(functio
   const product = yield* findProduct(state.products, command.id);
   if (product.demoArchive !== undefined || product.id.startsWith('symmy-')) {
     return yield* conflict('Only unarchived native products can be edited here');
+  }
+  if (replacesKeptSeo(product, command)) {
+    return yield* conflict('The product already has its own SEO texts; only an edit with replaceSeo replaces them');
   }
   const { addVariants, variants: edits, ...patch } = command.patch;
   const update = { _tag: 'UpdateProduct' as const, id: product.id, patch };
