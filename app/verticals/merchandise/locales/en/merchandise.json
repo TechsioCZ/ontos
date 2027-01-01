@@ -28,9 +28,208 @@
     "widgetBody": "Owns a vertical route surface.",
     "pages": {
       "homepageSections": {
-        "description": "Product sections on the shop homepage.",
+        "active": "Active",
+        "close": "Close",
+        "columns": {
+          "actions": "Actions",
+          "domains": "Domains",
+          "maximumCards": "Max. cards",
+          "mode": "Selection",
+          "name": "Name",
+          "validity": "Validity"
+        },
+        "copyName": "{{name}} (copy)",
+        "create": "New section",
+        "delete": {
+          "confirm": "Delete",
+          "description": "The section and its saved selection disappear from the shop homepage. This cannot be undone.",
+          "title": "Delete section “{{name}}”?"
+        },
+        "description": "Product sections on the shop homepage. One card is one stock variant.",
+        "domains": {
+          "akros-b2b": "AKROS B2B",
+          "akros-storefront": "AKROS B2C"
+        },
+        "editor": {
+          "active": "Active – the section is shown while it is valid",
+          "create": "New section",
+          "display": "Display",
+          "domains": "Domains",
+          "errors": {
+            "date": "Enter a valid date and time",
+            "dateOrder": "The validity must end after it starts",
+            "days": "Enter a whole number from 1 to 3650",
+            "domains": "Select at least one domain",
+            "maximumCards": "Enter a whole number from 1 to 48",
+            "minimumStock": "Enter a number above 0 or leave the field empty",
+            "nameRequired": "Enter the section name",
+            "nameTooLong": "The name can have at most 120 characters",
+            "parameters": "Each parameter needs a name and at least one value",
+            "positions": "Each variant needs its own position from 1 to the maximum number of cards",
+            "price": "Enter the price as a number, for example 1234.50",
+            "priceOrder": "The highest price must not be below the lowest price"
+          },
+          "maximumCards": "Maximum number of cards",
+          "maximumCardsHint": "An upper limit. Fewer cards are shown when not enough variants qualify.",
+          "minimumStock": "Minimum stock",
+          "minimumStockHint": "Applies to manual items too. The minimum order of a variant must always be in stock.",
+          "mode": "Selection mode",
+          "name": "Name",
+          "validFrom": "Valid from",
+          "validUntil": "Valid until",
+          "validityHint": "Time zone {{zone}}. The start is included, the end is the first moment outside. An empty field means no limit."
+        },
         "empty": "No sections yet",
-        "title": "Homepage sections"
+        "emptyHint": "Create the first section, for example Bestsellers.",
+        "failures": {
+          "conflict": "The sections changed in the meantime. The current state is loaded; check it and repeat the action.",
+          "denied": "You are not allowed to make this change.",
+          "failed": "The change failed. Try again.",
+          "missing": "Someone deleted the section in the meantime.",
+          "proposed": "The change is waiting for approval and has not been applied yet.",
+          "rejected": "The change is not possible: a selected variant is no longer in the catalogue, or the company has the maximum number of sections (100).",
+          "reload-required": "A new version of the application was deployed. Reload the page."
+        },
+        "inactive": "Inactive",
+        "items": {
+          "combinedHint": "A variant holds its position. While it is unavailable, the automatic selection fills the place.",
+          "manualHint": "Cards are shown in this order. An unavailable variant is skipped and keeps its place in the list.",
+          "moveDown": "Move down: {{name}}",
+          "moveUp": "Move up: {{name}}",
+          "noResults": "No variant matches the search.",
+          "position": "Position",
+          "positionOf": "Position: {{name}}",
+          "remove": "Remove: {{name}}",
+          "search": "Add a variant",
+          "searchFailed": "The search failed.",
+          "searchHint": "Start typing the name or code of a variant.",
+          "searchPlaceholder": "Variant name or exact code",
+          "searching": "Searching…",
+          "title": "Manual selection ({{total}})",
+          "unknown": "The variant is no longer in the catalogue"
+        },
+        "loadFailed": "The sections could not be loaded.",
+        "loading": "Loading sections…",
+        "modes": {
+          "automatic": "Automatic",
+          "combined": "Combined",
+          "manual": "Manual"
+        },
+        "preview": {
+          "account": "Customer account ID",
+          "accountHint": "The preview uses the visibility and prices of this account.",
+          "customer": "Customer",
+          "customers": {
+            "account": "Signed-in customer",
+            "guest": "Guest"
+          },
+          "domain": "Domain",
+          "failed": "The preview could not be loaded.",
+          "hint": "The preview shows the saved section, without unsaved changes.",
+          "incomplete": "Fill in the domain, the market and the customer.",
+          "loading": "Loading preview…",
+          "market": "Market",
+          "noCards": "The section has no card to show.",
+          "noMarkets": "The company has no market configured, so there is no preview.",
+          "noPrice": "No price",
+          "omitted": "Omitted manual items",
+          "reasons": {
+            "availability-unknown": "Availability cannot be verified",
+            "insufficient-stock": "Not enough stock for the minimum order ({{quantity}} {{unit}} needed)",
+            "not-visible-on-domain": "Not visible or not sellable to the customer on this domain",
+            "over-limit": "Over the card limit",
+            "sold-out": "Sold out"
+          },
+          "refresh": "Refresh preview",
+          "salesData": {
+            "no-sales": "There are no sales in the selected period.",
+            "unavailable": "Sales data are unavailable, so the automatic selection is empty."
+          },
+          "title": "Preview",
+          "visibility": {
+            "empty": "Not shown: empty",
+            "expired": "Not shown: expired",
+            "inactive": "Not shown: inactive",
+            "not-on-domain": "Not shown: not on this domain",
+            "not-started": "Not shown: not valid yet",
+            "shown": "Shown"
+          }
+        },
+        "retry": "Try again",
+        "rowActions": {
+          "activate": "Activate",
+          "activateOf": "Activate: {{name}}",
+          "deactivate": "Deactivate",
+          "deactivateOf": "Deactivate: {{name}}",
+          "delete": "Delete",
+          "deleteOf": "Delete: {{name}}",
+          "duplicate": "Duplicate",
+          "duplicateOf": "Duplicate: {{name}}",
+          "edit": "Edit",
+          "editOf": "Edit: {{name}}",
+          "moveDown": "Move down",
+          "moveDownOf": "Move down: {{name}}",
+          "moveUp": "Move up",
+          "moveUpOf": "Move up: {{name}}",
+          "preview": "Preview",
+          "previewOf": "Preview: {{name}}"
+        },
+        "rules": {
+          "addParameter": "Add parameter",
+          "brands": "Manufacturers and brands",
+          "brandsHint": "One brand per line, exactly as on the products.",
+          "categories": "Categories",
+          "categoriesFailed": "The categories could not be loaded.",
+          "categoriesHint": "A category includes its subcategories.",
+          "categoriesLoading": "Loading categories…",
+          "categoriesMore": "Showing {{shown}} of {{total}} categories. Refine the search.",
+          "categoriesNone": "No category matches the search.",
+          "categoriesPlaceholder": "Search categories",
+          "currency": "Currency",
+          "days": "Number of days",
+          "filters": "Filters",
+          "filtersHint": "Different filters must all hold; within one filter a single value is enough. Stock is always checked.",
+          "flagNames": {
+            "action": "Special offer",
+            "new": "New",
+            "recommended": "Recommended",
+            "sale": "Clearance"
+          },
+          "flags": "Flags",
+          "maximumPrice": "Price to (with VAT)",
+          "minimumPrice": "Price from (with VAT)",
+          "onSale": "Discounted goods only",
+          "parameterLabel": "Parameter",
+          "parameterUnit": "Unit",
+          "parameterValues": "Values",
+          "parameterValuesPlaceholder": "M6; M8",
+          "parameters": "Variant parameters",
+          "parametersHint": "Type the name, unit and values exactly as on the variants. Separate more values with a semicolon.",
+          "period": "Sales period",
+          "periods": {
+            "last-days": "Last N days",
+            "whole-history": "Whole history"
+          },
+          "removeCategory": "Remove category {{name}}",
+          "removeParameter": "Remove parameter {{position}}",
+          "sort": "Sort",
+          "sorts": {
+            "bestselling": "Bestselling",
+            "discount-desc": "Highest discount",
+            "newest": "Newest",
+            "price-asc": "Cheapest",
+            "price-desc": "Most expensive",
+            "random": "Random order"
+          },
+          "title": "Automatic selection"
+        },
+        "title": "Homepage sections",
+        "validity": {
+          "between": "{{from}} – {{until}}",
+          "from": "From {{from}}",
+          "unlimited": "No limit",
+          "until": "Until {{until}}"
+        }
       },
       "orders": {
         "actions": {
