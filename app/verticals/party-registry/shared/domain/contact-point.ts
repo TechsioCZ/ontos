@@ -66,8 +66,7 @@ export const EmailContactPointInputSchema = Schema.Struct({
   usage: Schema.optionalKey(
     EmailUsageSchema.annotate({
       description:
-        'DOCUMENTS: the e-mail for electronic documents (ABRA ElectronicAddress_ID.EMail), with preferred false. ' +
-        'Omit for every other e-mail.',
+        'DOCUMENTS: the e-mail for electronic documents (ABRA ElectronicAddress_ID.EMail), with preferred false. Omit for every other e-mail.',
     }),
   ),
   value: EmailValueSchema,

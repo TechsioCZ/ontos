@@ -1,5 +1,4 @@
-import { APIError } from 'better-auth';
-import { isAPIError } from 'better-auth/api';
+import { APIError, isAPIError } from 'better-auth/api';
 import { getCookies } from 'better-auth/cookies';
 import { HttpApiBuilder, HttpApiMiddleware, Layer } from '@modern-js/bff-effect/effect-edge';
 import { DateTime, Duration, Effect, Match, Option, Redacted, Result, Schema } from 'effect';

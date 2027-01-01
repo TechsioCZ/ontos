@@ -5,6 +5,7 @@ import { FetchHttpClient } from 'effect/http';
 import { OtlpResource, OtlpSerialization } from 'effect/observability';
 
 import { defineScopedRoutine, scopedRoutineInvokerFromTransaction } from '../../src/db/scoped-routine.ts';
+import { describeStatement } from '../../src/observability/database-routines.ts';
 import { projectOtlp, safeOtlpSerialization } from '../../src/observability/otlp-projection.ts';
 import { makeTelemetryLive } from '../../src/observability/telemetry.ts';
 import { makeTestDatabase } from '../support/database.ts';
@@ -148,7 +149,7 @@ it.live('ignores a routine label a caller puts on a span itself', () =>
   }),
 );
 
-const payload = (value: OtlpResource.AnyValue, name = 'postgres') => ({
+const payload = (value: OtlpResource.AnyValue, name = 'postgres', key = attributeKey) => ({
   resourceSpans: [
     {
       resource: OtlpResource.make({ serviceName: 'test-db' }),
@@ -159,7 +160,7 @@ const payload = (value: OtlpResource.AnyValue, name = 'postgres') => ({
             {
               attributes: [
                 { key: 'db.system.name', value: { stringValue: 'postgresql' } },
-                { key: attributeKey, value },
+                { key, value },
               ],
               droppedAttributesCount: 0,
               droppedEventsCount: 0,
@@ -207,5 +208,110 @@ it.effect('admits only known names on database spans, never from a browser', () 
     expect(projectOtlp('traces', payload(known))).toEqual({ resourceSpans: [] });
     const page = yield* Schema.decodeUnknownEffect(Traces)(projectOtlp('traces', payload(known, 'ui.action')));
     expect(page.resourceSpans[0]?.scopeSpans[0]?.spans).toStrictEqual([{ attributes: [], name: 'ui.action' }]);
+  }),
+);
+
+it('names the phase of each statement shape from a closed vocabulary', () => {
+  const phases = [
+    [`select set_config('ontos.tenant_id', $1, true) as tenant_id`, 'select', 'scope'],
+    ['select coalesce(trust.current_tenant_id()::text, $1) as tenant_id', 'select', 'scope'],
+    ['select tenant_id from trust.establish_gateway_scope($1)', 'select', 'scope'],
+    [
+      `select set_config('ontos.tenant_id', $1, true), case when true then pg_advisory_xact_lock_shared($2) end`,
+      'select',
+      'scope_lock',
+    ],
+    ['select pg_advisory_xact_lock(hashtextextended($1, 0))', 'select', 'advisory_lock'],
+    ['select pg_try_advisory_lock(hashtextextended($1, 0))', 'select', 'advisory_lock'],
+    ['select "id" from "core"."principals" where "id" = $1 for update', 'select', 'row_lock'],
+    ['select "id" from "owner"."heads" for no key update skip locked', 'select', 'row_lock'],
+    ['select trust.lock_access_scope_fence($1)', 'select', 'routine_lock'],
+    ['select "id" from "core"."principals" where "id" = $1', 'select', 'authorization'],
+    ['select exists(select 1 from "core"."access_assignments")', 'select', 'authorization'],
+    ['insert into "core"."action_invocations" ("id") values ($1)', 'insert', 'invocation'],
+    ['update "core"."action_invocations" set "status" = $1', 'update', 'invocation'],
+    ['insert into "core"."audit_events" ("id") values ($1)', 'insert', 'evidence'],
+    ['select (select count(*) from "owner"."rows") from (values (1)) as quote_snapshot(value)', 'select', 'snapshot'],
+    ['select * from core.search_structured_candidates($1)', 'select', 'routine'],
+    ['select a is distinct from b, (select 1) from "owner"."rows"', 'select', 'state_read'],
+    ['with picked as (select 1) select * from picked', 'with', 'state_read'],
+    ['with gone as (delete from "owner"."rows" returning 1) select * from gone', 'with', 'state_write'],
+    ['DELETE FROM "owner"."rows"', 'delete', 'state_write'],
+    // The scan limit cuts this one in the middle of a bind.
+    [`insert into "owner"."rows12" values ${'($1),'.repeat(8000)}($1)`, 'insert', 'state_write'],
+  ] as const;
+  for (const [text, operation, phase] of phases) {
+    expect(describeStatement(text), text.slice(0, 120)).toMatchObject({ operation, phase });
+  }
+});
+
+it('leaves out the phase of a statement it cannot prove', () => {
+  const unclear = [
+    'select 1',
+    'select * from private_schema.private_routine($1)',
+    'select private_schema.private_routine($1)',
+    `select set_config('statement_timeout', $1, true)`,
+    `select 'pg_advisory_xact_lock(', 'for update', 'from core.principals'`,
+    'select other.pg_advisory_xact_lock(1)',
+    'select pg_advisory_unlock(1)',
+    'select (1',
+    `select "id" from "owner"."rows" where "id" in (${'$1,'.repeat(12_000)}$1) for update`,
+    'select 1 from "owner"."rows"; delete from "owner"."rows"',
+    'select 1 from "owner"."rows" -- for update',
+    'select 1 from "owner"."rows" /* for update */',
+    'set local transaction_read_only to on',
+    'private_verb "owner"."rows"',
+    '',
+  ];
+  for (const text of unclear) {
+    expect(describeStatement(text).phase, text.slice(0, 120)).toBeUndefined();
+  }
+  expect(describeStatement('select 1 from a; delete from b').operation).toBeUndefined();
+  expect(describeStatement('private_verb a').operation).toBeUndefined();
+});
+
+it.live('exports operation and phase labels without tables, settings, aliases or arguments', () =>
+  Effect.gen(function* exportedLabels() {
+    const { json, statements } = yield* exported((db) =>
+      Effect.forEach(
+        [
+          sql`select set_config('ontos.tenant_id', ${tenantId}, true) as private_alias`,
+          sql`select private_column from core.principals where private_column = ${'private-argument'} for update`,
+          sql`update private_schema.private_table set private_column = 'private-literal'`,
+        ],
+        (statement) => db.execute(statement),
+        { discard: true },
+      ),
+    );
+    expect(statements).toHaveLength(3);
+    for (const label of ['"scope"', '"row_lock"', '"state_write"', '"select"', '"update"']) {
+      expect(json).toContain(`{"stringValue":${label}}`);
+    }
+    expect(json).not.toMatch(/private[_-]|principals|set_config|tenant_id|ontos_scope/u);
+    expect(json).not.toContain(tenantId);
+  }),
+);
+
+it.effect('the exporter rejects labels outside the operation, phase and connection vocabularies', () =>
+  Effect.gen(function* rejectedLabels() {
+    const encode = yield* Layer.build(safeOtlpSerialization).pipe(
+      Effect.map(Context.get(OtlpSerialization.OtlpSerialization)),
+    );
+    const native = (key: string, value: OtlpResource.AnyValue) => {
+      const body = encode.traces(payload(value, 'postgres', key));
+      return Predicate.isTagged(body, 'Uint8Array') ? new TextDecoder().decode(body.body) : '';
+    };
+    for (const [key, known] of [
+      ['ontos.db.operation', 'select'],
+      ['ontos.db.phase', 'commit'],
+      ['ontos.db.connection', 'pool'],
+    ] as const) {
+      expect(native(key, { stringValue: known })).toContain(`{"key":"${key}","value":{"stringValue":"${known}"}}`);
+      for (const value of [{ stringValue: 'private' }, { stringValue: `${known} private` }, { intValue: 1 }]) {
+        const text = native(key, value);
+        expect(text).toContain('"name":"postgres"');
+        expect(text).not.toContain(key);
+      }
+    }
   }),
 );

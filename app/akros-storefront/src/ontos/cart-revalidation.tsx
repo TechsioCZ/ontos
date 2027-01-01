@@ -32,7 +32,7 @@ export interface CartQuoteState {
   blockedReason: string;
   /**
    * true only when OntOS confirmed the exact cart (price, availability, quantities and totals) and no newer check of it
-   * is on its way: while one is, the shopper waits for its answer instead of acting on the previous one.
+   * is pending or failed. A previous amount may still be displayed, but cannot authorize checkout.
    */
   canContinue: boolean;
   /** A quote of the current cart, delivery and payment is on its way; `quote` is still the previous answer. */
@@ -443,11 +443,18 @@ const useCartQuoteValue = (): CartQuoteState => {
   const quote = !pendingCut && verified?.fingerprint === fingerprint ? verified.quote : null;
   const currentError = pendingCut ? cs.product.cutting.offerUnavailable : error;
   const status = getQuoteStatus(quote, currentError);
-  const canContinue = !enabled || (!checking && quote?.canCheckout === true);
+  const pending = checking || !choiceReady;
+  const canContinue = !enabled || (!pending && currentError === "" && quote?.canCheckout === true);
+  const gateStatus = currentError === "" ? status : "error";
   return {
     blockedReason: pendingCut
       ? currentError
-      : getBlockedReason(canContinue, checking ? "checking" : status, quote, cs.cart.quote.blocked),
+      : getBlockedReason(
+          canContinue,
+          pending ? "checking" : gateStatus,
+          quote,
+          cs.cart.quote.blocked,
+        ),
     canContinue,
     checking: enabled && checking,
     enabled,
@@ -566,8 +573,8 @@ const QuoteDetails = ({
   if (quote.priceChanged) {
     confirmation = <QuotePriceChanges checking={checking} quote={quote} />;
   } else if (quote.canCheckout) {
-    // The previous confirmation is not claimed while the cart is being checked again.
-    confirmation = <QuoteStatus checking={checking} />;
+    // A previous confirmation is no longer authoritative after a failed refresh.
+    confirmation = checking || error === "" ? <QuoteStatus checking={checking} /> : null;
   } else if (quote.issues.length === 0) {
     confirmation = (
       <div className="grid gap-3" role="alert">
@@ -621,7 +628,7 @@ export const CartRevalidation = () => {
     content = (
       <>
         <QuoteDetails checking={checking} error={error} quote={quote} retry={retry} />
-        {error !== "" && quote.canCheckout && (
+        {!checking && error !== "" && quote.canCheckout && (
           <div className="grid gap-3" data-sf-cart-quote-refresh="failed">
             <p>{cs.cart.quote.refreshFailed}</p>
             <Button className="w-fit" onClick={retry} severity="secondary" size="sm" type="button">

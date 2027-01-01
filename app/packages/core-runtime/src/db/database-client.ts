@@ -205,6 +205,9 @@ const clientOnSharedPool = Effect.fnUntraced(function* clientOnSharedPool(
       transactionSessionOf(connection).pipe(Effect.flatMap((session) => session.end(commitUnlessAborted))),
     compiler: PgClient.makeCompiler(),
     driver: 'pg',
+    // As with queryTextValues, the transaction session carries the reserved driver's connection. When a late
+    // cancellation retired it, there is nothing to roll back. A live session still has to complete ROLLBACK.
+    isTransaction: PgClient.isTransaction,
     prepareTransactionControls: true,
     releaseSavepoint: (name) => `RELEASE SAVEPOINT ${name}`,
     rollback: (connection) =>

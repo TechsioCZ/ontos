@@ -219,3 +219,65 @@ it.effect('a private reserved session traces exactly the lock and finalizer unlo
     }
   }),
 );
+
+const value = (span: OtlpTracer.OtlpSpan, key: string) =>
+  span.attributes.find((attribute) => attribute.key === key)?.value.stringValue;
+
+it.effect('tells a pool checkout from a borrowed connection and labels controls apart from statements', () =>
+  Effect.gen(function* verifyLifecycle() {
+    const { spans, tracer } = recording();
+    const calls: string[] = [];
+    const db = yield* makeTestDatabase((text) => {
+      calls.push(text);
+      return Effect.succeed([]);
+    });
+    const { $client: client } = db;
+    const read = client.unsafe('select id from core.principals');
+    const nested = client.withTransaction(read.pipe(Effect.withSpan('owner.step')));
+    yield* read.pipe(
+      Effect.andThen(client.withTransaction(nested)),
+      Effect.withTracer(tracer),
+      Effect.provideService(Statement.SpanPropagationEnabled, true),
+    );
+    const labels = spans
+      .filter((span) => span.kind === 3)
+      .map((span) => [value(span, 'ontos.db.phase'), value(span, 'ontos.db.connection')]);
+    expect(labels).toStrictEqual([
+      ['authorization', 'pool'],
+      ['begin', undefined],
+      ['savepoint', undefined],
+      ['authorization', 'transaction'],
+      ['savepoint', undefined],
+      ['commit', undefined],
+    ]);
+    const transactions = spans.filter((span) => span.name === 'sql.transaction');
+    // The savepoint ends first and checks nothing out.
+    expect(transactions.map((span) => value(span, 'ontos.db.connection'))).toStrictEqual([undefined, 'pool']);
+    // Labels come from the driver's own spans: no statement was added.
+    expect(calls).toHaveLength(6);
+  }),
+);
+
+it.effect('ignores derived labels a caller sets, even when their values are known', () =>
+  Effect.gen(function* verifyForgedLabels() {
+    const { spans, tracer } = recording();
+    yield* Effect.void.pipe(
+      Effect.withSpan('postgres', {
+        attributes: {
+          'db.stored_procedure.name': 'trust.establish_gateway_scope',
+          'db.system.name': 'postgresql',
+          'effect.sql.method': 'execute',
+          'ontos.db.connection': 'pool',
+          'ontos.db.operation': 'select',
+          'ontos.db.phase': 'commit',
+        },
+        kind: 'client',
+      }),
+      Effect.withTracer(tracer),
+    );
+    expect(spans[0]?.attributes.map(({ key }) => key).toSorted()).toStrictEqual([
+      'db.system.name',
+      'effect.sql.method',
+    ]);
+  }),
+);

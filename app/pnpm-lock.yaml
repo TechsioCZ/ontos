@@ -343,6 +343,7 @@ patchedDependencies:
   '@bleedingdev/modern-js-app-tools-extensions@3.17.0-ultramodern.5': f1382711490a048ac663388adfd4901dcdfe80dc8efc9c4f793ccc31f26bab63
   '@bleedingdev/modern-js-code-tools@3.17.0-ultramodern.5': 19496c365b3fc2da8ff7b308958fe02c6e12b7e4a82aea976f79b4719b0be91f
   '@bleedingdev/modern-js-ultramodern-create@3.17.0-ultramodern.5': 7fca71af3b62dc507069b4bbcfb3fae912f0c268b5312c2eed7b49a27ba925a6
+  '@effect/sql-pg@4.2.2': 5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c
   '@rstest/core': 93e1cce0ded4d1d0ca24fedbacdf6ec93a6f85adfb3033b2e16b0ecee71a2527
   drizzle-orm@1.0.0-rc.5-ab785fc: ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379
   ndepe@0.1.13: 563a940a997bdc9ea40de49c60fbab7fabddca51be92fde6bbaba73a7073ace2
@@ -454,13 +455,13 @@ importers:
         version: 1.6.1
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       better-auth:
         specifier: 1.7.23
-        version: 1.7.23(@opentelemetry/api@1.10.0)(drizzle-kit@1.0.0-rc.5-ab785fc)(drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.109.0))(pg@8.22.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5)
+        version: 1.7.23(@opentelemetry/api@1.10.0)(drizzle-kit@1.0.0-rc.5-ab785fc)(drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.109.0))(pg@8.22.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       libpg-query:
         specifier: 18.3.0
         version: 18.3.0
@@ -831,22 +832,22 @@ importers:
         version: 1.6.1
       '@better-auth/api-key':
         specifier: 1.7.23
-        version: 1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.5)(kysely@0.29.6)(nanostores@1.5.4))(@better-auth/utils@0.5.1)(better-auth@1.7.23(@opentelemetry/api@1.10.0)(drizzle-kit@1.0.0-rc.5-ab785fc)(drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.109.0))(pg@8.22.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5))(better-call@1.4.5(zod@4.6.7))
+        version: 1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.5)(kysely@0.29.6)(nanostores@1.5.4))(@better-auth/utils@0.5.1)(better-auth@1.7.23(@opentelemetry/api@1.10.0)(drizzle-kit@1.0.0-rc.5-ab785fc)(drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.109.0))(pg@8.22.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5))(better-call@1.4.5(zod@4.6.7))
       '@better-auth/cimd':
         specifier: 1.7.23
-        version: 1.7.23(651cf6a661c47624eef183ff003bfcca)
+        version: 1.7.23(c6c3330b8eda6bd964c295ee6699cac1)
       '@better-auth/mcp':
         specifier: 1.7.23
-        version: 1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.5)(kysely@0.29.6)(nanostores@1.5.4))(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-auth@1.7.23(@opentelemetry/api@1.10.0)(drizzle-kit@1.0.0-rc.5-ab785fc)(drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.109.0))(pg@8.22.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5))(better-call@1.4.5(zod@4.6.7))
+        version: 1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.5)(kysely@0.29.6)(nanostores@1.5.4))(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-auth@1.7.23(@opentelemetry/api@1.10.0)(drizzle-kit@1.0.0-rc.5-ab785fc)(drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.109.0))(pg@8.22.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5))(better-call@1.4.5(zod@4.6.7))
       '@better-auth/oauth-provider':
         specifier: 1.7.23
-        version: 1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.5)(kysely@0.29.6)(nanostores@1.5.4))(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-auth@1.7.23(@opentelemetry/api@1.10.0)(drizzle-kit@1.0.0-rc.5-ab785fc)(drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.109.0))(pg@8.22.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5))(better-call@1.4.5(zod@4.6.7))
+        version: 1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.5)(kysely@0.29.6)(nanostores@1.5.4))(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-auth@1.7.23(@opentelemetry/api@1.10.0)(drizzle-kit@1.0.0-rc.5-ab785fc)(drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.109.0))(pg@8.22.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5))(better-call@1.4.5(zod@4.6.7))
       '@effect/opentelemetry':
         specifier: 4.2.2
         version: 4.2.2(@opentelemetry/api@1.10.0)(@opentelemetry/resources@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.45.0)(effect@4.2.2)
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@modelcontextprotocol/server':
         specifier: 2.3.1
         version: 2.3.1
@@ -900,10 +901,10 @@ importers:
         version: 0.74.2(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5)(tailwindcss@4.3.5)
       better-auth:
         specifier: 1.7.23
-        version: 1.7.23(@opentelemetry/api@1.10.0)(drizzle-kit@1.0.0-rc.5-ab785fc)(drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.109.0))(pg@8.22.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5)
+        version: 1.7.23(@opentelemetry/api@1.10.0)(drizzle-kit@1.0.0-rc.5-ab785fc)(drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.109.0))(pg@8.22.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -1332,10 +1333,10 @@ importers:
     dependencies:
       better-auth:
         specifier: 1.7.23
-        version: 1.7.23(@opentelemetry/api@1.10.0)(drizzle-kit@1.0.0-rc.5-ab785fc)(drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.109.0))(pg@8.22.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5)
+        version: 1.7.23(@opentelemetry/api@1.10.0)(drizzle-kit@1.0.0-rc.5-ab785fc)(drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.109.0))(pg@8.22.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -1672,7 +1673,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(redis@6.3.0(@opentelemetry/api@1.10.0))
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@lucas-barake/effect-form':
         specifier: 'catalog:'
         version: 1.1.1(effect@4.2.2)
@@ -1687,7 +1688,7 @@ importers:
         version: 0.74.2(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5)(tailwindcss@4.3.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -1836,7 +1837,7 @@ importers:
         version: link:../shared-contracts
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -2329,7 +2330,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(redis@6.3.0(@opentelemetry/api@1.10.0))
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@modern-js/backend-federation-contracts':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.5'
@@ -2377,7 +2378,7 @@ importers:
         version: https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -2489,7 +2490,7 @@ importers:
         version: 4.2.2(@opentelemetry/api@1.10.0)(@opentelemetry/resources@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-logs@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-metrics@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/sdk-trace@3.2.0(@opentelemetry/api@1.10.0))(@opentelemetry/semantic-conventions@1.45.0)(effect@4.2.2)
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@modern-js/backend-federation-contracts':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.5'
@@ -2513,7 +2514,7 @@ importers:
         version: '@bleedingdev/mf-runtime@2.9.5'
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -2592,7 +2593,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(redis@6.3.0(@opentelemetry/api@1.10.0))
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@modern-js/backend-federation-contracts':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.5'
@@ -2643,7 +2644,7 @@ importers:
         version: 0.74.2(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5)(tailwindcss@4.3.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -2761,7 +2762,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(redis@6.3.0(@opentelemetry/api@1.10.0))
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@modern-js/backend-federation-contracts':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.5'
@@ -2779,7 +2780,7 @@ importers:
         version: '@bleedingdev/mf-runtime@2.9.5'
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -2879,7 +2880,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(redis@6.3.0(@opentelemetry/api@1.10.0))
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@modern-js/backend-federation-contracts':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.5'
@@ -2903,7 +2904,7 @@ importers:
         version: 2.2.0
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -3051,7 +3052,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(redis@6.3.0(@opentelemetry/api@1.10.0))
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@modern-js/backend-federation-contracts':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.5'
@@ -3078,10 +3079,10 @@ importers:
         version: 2.2.0
       better-auth:
         specifier: 1.7.23
-        version: 1.7.23(@opentelemetry/api@1.10.0)(drizzle-kit@1.0.0-rc.5-ab785fc)(drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.109.0))(pg@8.22.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5)
+        version: 1.7.23(@opentelemetry/api@1.10.0)(drizzle-kit@1.0.0-rc.5-ab785fc)(drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.109.0))(pg@8.22.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -3175,7 +3176,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(redis@6.3.0(@opentelemetry/api@1.10.0))
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@modern-js/backend-federation-contracts':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.5'
@@ -3226,7 +3227,7 @@ importers:
         version: 0.74.2(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5)(tailwindcss@4.3.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -3338,7 +3339,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(redis@6.3.0(@opentelemetry/api@1.10.0))
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@modern-js/backend-federation-contracts':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.5'
@@ -3359,7 +3360,7 @@ importers:
         version: 2.2.0
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -3435,7 +3436,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(redis@6.3.0(@opentelemetry/api@1.10.0))
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@modern-js/backend-federation-contracts':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.5'
@@ -3453,7 +3454,7 @@ importers:
         version: '@bleedingdev/mf-runtime@2.9.5'
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -3653,7 +3654,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(redis@6.3.0(@opentelemetry/api@1.10.0))
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@modern-js/backend-federation-contracts':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.5'
@@ -3671,7 +3672,7 @@ importers:
         version: '@bleedingdev/mf-runtime@2.9.5'
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -3738,7 +3739,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(redis@6.3.0(@opentelemetry/api@1.10.0))
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@modern-js/backend-federation-contracts':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.5'
@@ -3819,7 +3820,7 @@ importers:
         version: 3.35.3
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -3907,7 +3908,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(redis@6.3.0(@opentelemetry/api@1.10.0))
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@modern-js/backend-federation-contracts':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.5'
@@ -3955,7 +3956,7 @@ importers:
         version: 0.74.2(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5)(tailwindcss@4.3.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -4049,7 +4050,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(redis@6.3.0(@opentelemetry/api@1.10.0))
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@modern-js/backend-federation-contracts':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.5'
@@ -4097,7 +4098,7 @@ importers:
         version: 0.74.2(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5)(tailwindcss@4.3.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -4188,7 +4189,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(redis@6.3.0(@opentelemetry/api@1.10.0))
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@modern-js/backend-federation-contracts':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.5'
@@ -4239,7 +4240,7 @@ importers:
         version: 0.74.2(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5)(tailwindcss@4.3.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -4342,7 +4343,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(redis@6.3.0(@opentelemetry/api@1.10.0))
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@modern-js/backend-federation-contracts':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.5'
@@ -4390,7 +4391,7 @@ importers:
         version: 0.74.2(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5)(tailwindcss@4.3.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -4511,7 +4512,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(redis@6.3.0(@opentelemetry/api@1.10.0))
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@internationalized/date':
         specifier: ^3.12.4
         version: 3.12.4
@@ -4565,7 +4566,7 @@ importers:
         version: 0.74.2(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5)(tailwindcss@4.3.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -4662,7 +4663,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(redis@6.3.0(@opentelemetry/api@1.10.0))
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@modern-js/backend-federation-contracts':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.5'
@@ -4710,7 +4711,7 @@ importers:
         version: https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -4816,7 +4817,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(redis@6.3.0(@opentelemetry/api@1.10.0))
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@modern-js/backend-federation-contracts':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.5'
@@ -4864,7 +4865,7 @@ importers:
         version: 0.74.2(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5)(tailwindcss@4.3.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -4982,7 +4983,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(redis@6.3.0(@opentelemetry/api@1.10.0))
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@modern-js/backend-federation-contracts':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.5'
@@ -5030,7 +5031,7 @@ importers:
         version: 0.74.2(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5)(tailwindcss@4.3.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -5139,7 +5140,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(redis@6.3.0(@opentelemetry/api@1.10.0))
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@modern-js/backend-federation-contracts':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.5'
@@ -5190,7 +5191,7 @@ importers:
         version: 0.74.2(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5)(tailwindcss@4.3.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -5299,7 +5300,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(redis@6.3.0(@opentelemetry/api@1.10.0))
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@modern-js/backend-federation-contracts':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.5'
@@ -5320,7 +5321,7 @@ importers:
         version: 2.2.0
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -5384,7 +5385,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(redis@6.3.0(@opentelemetry/api@1.10.0))
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@modern-js/backend-federation-contracts':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.5'
@@ -5405,7 +5406,7 @@ importers:
         version: 2.2.0
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -5466,7 +5467,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(redis@6.3.0(@opentelemetry/api@1.10.0))
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@modern-js/backend-federation-contracts':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.5'
@@ -5490,7 +5491,7 @@ importers:
         version: '@bleedingdev/mf-runtime@2.9.5'
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -5575,7 +5576,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(redis@6.3.0(@opentelemetry/api@1.10.0))
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@modern-js/backend-federation-contracts':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.5'
@@ -5596,7 +5597,7 @@ importers:
         version: 2.2.0
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -5687,7 +5688,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(redis@6.3.0(@opentelemetry/api@1.10.0))
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@modern-js/backend-federation-contracts':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.5'
@@ -5735,7 +5736,7 @@ importers:
         version: https://github.com/ultramodernjs/ultramodern.js/releases/download/native-renderers-0b3f7ad610d8acc0b939402ba9a87d094c8576ff-44553146814-1/tanstack-router-core-1.171.39.tgz
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -5829,7 +5830,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(redis@6.3.0(@opentelemetry/api@1.10.0))
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@modern-js/backend-federation-contracts':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.5'
@@ -5877,7 +5878,7 @@ importers:
         version: 0.74.2(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5)(tailwindcss@4.3.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -5968,7 +5969,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(redis@6.3.0(@opentelemetry/api@1.10.0))
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@modern-js/backend-federation-contracts':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.5'
@@ -5989,7 +5990,7 @@ importers:
         version: 2.2.0
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -6071,7 +6072,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(redis@6.3.0(@opentelemetry/api@1.10.0))
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@modern-js/backend-federation-contracts':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.5'
@@ -6119,7 +6120,7 @@ importers:
         version: 0.74.2(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5)(tailwindcss@4.3.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -6219,7 +6220,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(redis@6.3.0(@opentelemetry/api@1.10.0))
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@modern-js/backend-federation-contracts':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.5'
@@ -6267,7 +6268,7 @@ importers:
         version: 0.74.2(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5)(tailwindcss@4.3.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -6370,7 +6371,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(redis@6.3.0(@opentelemetry/api@1.10.0))
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@internationalized/date':
         specifier: 3.12.4
         version: 3.12.4
@@ -6421,7 +6422,7 @@ importers:
         version: 0.74.2(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5)(tailwindcss@4.3.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -6524,7 +6525,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(redis@6.3.0(@opentelemetry/api@1.10.0))
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@modern-js/backend-federation-contracts':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.5'
@@ -6572,7 +6573,7 @@ importers:
         version: 0.74.2(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5)(tailwindcss@4.3.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -6657,7 +6658,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(redis@6.3.0(@opentelemetry/api@1.10.0))
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@modern-js/backend-federation-contracts':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.5'
@@ -6675,7 +6676,7 @@ importers:
         version: '@bleedingdev/mf-runtime@2.9.5'
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -6781,7 +6782,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(redis@6.3.0(@opentelemetry/api@1.10.0))
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@modern-js/backend-federation-contracts':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.5'
@@ -6832,7 +6833,7 @@ importers:
         version: 0.74.2(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5)(tailwindcss@4.3.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -6920,7 +6921,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(redis@6.3.0(@opentelemetry/api@1.10.0))
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@modern-js/backend-federation-contracts':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.5'
@@ -6968,7 +6969,7 @@ importers:
         version: 0.74.2(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5)(tailwindcss@4.3.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -7059,7 +7060,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(redis@6.3.0(@opentelemetry/api@1.10.0))
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@modern-js/backend-federation-contracts':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.5'
@@ -7080,7 +7081,7 @@ importers:
         version: 2.2.0
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -7165,7 +7166,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(redis@6.3.0(@opentelemetry/api@1.10.0))
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@internationalized/date':
         specifier: ^3.12.4
         version: 3.12.4
@@ -7216,7 +7217,7 @@ importers:
         version: 0.74.2(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5)(tailwindcss@4.3.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -7304,7 +7305,7 @@ importers:
         version: 4.2.2(effect@4.2.2)(redis@6.3.0(@opentelemetry/api@1.10.0))
       '@effect/sql-pg':
         specifier: 4.2.2
-        version: 4.2.2(effect@4.2.2)
+        version: 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@modern-js/backend-federation-contracts':
         specifier: catalog:ultramodern
         version: '@bleedingdev/modern-js-backend-federation-contracts@3.17.0-ultramodern.5'
@@ -7352,7 +7353,7 @@ importers:
         version: 0.74.2(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5)(tailwindcss@4.3.5)
       drizzle-orm:
         specifier: 1.0.0-rc.5-ab785fc
-        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+        version: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       effect:
         specifier: 4.2.2
         version: 4.2.2
@@ -18061,19 +18062,19 @@ snapshots:
       '@babel/helper-string-parser': 8.1.8
       '@babel/helper-validator-identifier': 8.1.8
 
-  '@better-auth/api-key@1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.5)(kysely@0.29.6)(nanostores@1.5.4))(@better-auth/utils@0.5.1)(better-auth@1.7.23(@opentelemetry/api@1.10.0)(drizzle-kit@1.0.0-rc.5-ab785fc)(drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.109.0))(pg@8.22.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5))(better-call@1.4.5(zod@4.6.7))':
+  '@better-auth/api-key@1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.5)(kysely@0.29.6)(nanostores@1.5.4))(@better-auth/utils@0.5.1)(better-auth@1.7.23(@opentelemetry/api@1.10.0)(drizzle-kit@1.0.0-rc.5-ab785fc)(drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.109.0))(pg@8.22.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5))(better-call@1.4.5(zod@4.6.7))':
     dependencies:
       '@better-auth/core': 1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.5)(kysely@0.29.6)(nanostores@1.5.4)
       '@better-auth/utils': 0.5.1
-      better-auth: 1.7.23(@opentelemetry/api@1.10.0)(drizzle-kit@1.0.0-rc.5-ab785fc)(drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.109.0))(pg@8.22.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5)
+      better-auth: 1.7.23(@opentelemetry/api@1.10.0)(drizzle-kit@1.0.0-rc.5-ab785fc)(drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.109.0))(pg@8.22.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5)
       better-call: 1.4.5(zod@4.6.7)
       zod: 4.6.7
 
-  '@better-auth/cimd@1.7.23(651cf6a661c47624eef183ff003bfcca)':
+  '@better-auth/cimd@1.7.23(c6c3330b8eda6bd964c295ee6699cac1)':
     dependencies:
       '@better-auth/core': 1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.5)(kysely@0.29.6)(nanostores@1.5.4)
-      '@better-auth/oauth-provider': 1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.5)(kysely@0.29.6)(nanostores@1.5.4))(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-auth@1.7.23(@opentelemetry/api@1.10.0)(drizzle-kit@1.0.0-rc.5-ab785fc)(drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.109.0))(pg@8.22.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5))(better-call@1.4.5(zod@4.6.7))
-      better-auth: 1.7.23(@opentelemetry/api@1.10.0)(drizzle-kit@1.0.0-rc.5-ab785fc)(drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.109.0))(pg@8.22.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5)
+      '@better-auth/oauth-provider': 1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.5)(kysely@0.29.6)(nanostores@1.5.4))(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-auth@1.7.23(@opentelemetry/api@1.10.0)(drizzle-kit@1.0.0-rc.5-ab785fc)(drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.109.0))(pg@8.22.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5))(better-call@1.4.5(zod@4.6.7))
+      better-auth: 1.7.23(@opentelemetry/api@1.10.0)(drizzle-kit@1.0.0-rc.5-ab785fc)(drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.109.0))(pg@8.22.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5)
       better-call: 1.4.5(zod@4.6.7)
 
   '@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.5)(kysely@0.29.6)(nanostores@1.5.4)':
@@ -18089,12 +18090,12 @@ snapshots:
     optionalDependencies:
       '@opentelemetry/api': 1.10.0
 
-  '@better-auth/drizzle-adapter@1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.5)(kysely@0.29.6)(nanostores@1.5.4))(@better-auth/utils@0.5.1)(drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7))':
+  '@better-auth/drizzle-adapter@1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.5)(kysely@0.29.6)(nanostores@1.5.4))(@better-auth/utils@0.5.1)(drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7))':
     dependencies:
       '@better-auth/core': 1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.5)(kysely@0.29.6)(nanostores@1.5.4)
       '@better-auth/utils': 0.5.1
     optionalDependencies:
-      drizzle-orm: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+      drizzle-orm: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
 
   '@better-auth/kysely-adapter@1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.5)(kysely@0.29.6)(nanostores@1.5.4))(@better-auth/utils@0.5.1)(kysely@0.29.6)':
     dependencies:
@@ -18103,11 +18104,11 @@ snapshots:
     optionalDependencies:
       kysely: 0.29.6
 
-  '@better-auth/mcp@1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.5)(kysely@0.29.6)(nanostores@1.5.4))(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-auth@1.7.23(@opentelemetry/api@1.10.0)(drizzle-kit@1.0.0-rc.5-ab785fc)(drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.109.0))(pg@8.22.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5))(better-call@1.4.5(zod@4.6.7))':
+  '@better-auth/mcp@1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.5)(kysely@0.29.6)(nanostores@1.5.4))(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-auth@1.7.23(@opentelemetry/api@1.10.0)(drizzle-kit@1.0.0-rc.5-ab785fc)(drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.109.0))(pg@8.22.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5))(better-call@1.4.5(zod@4.6.7))':
     dependencies:
       '@better-auth/core': 1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.5)(kysely@0.29.6)(nanostores@1.5.4)
-      '@better-auth/oauth-provider': 1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.5)(kysely@0.29.6)(nanostores@1.5.4))(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-auth@1.7.23(@opentelemetry/api@1.10.0)(drizzle-kit@1.0.0-rc.5-ab785fc)(drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.109.0))(pg@8.22.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5))(better-call@1.4.5(zod@4.6.7))
-      better-auth: 1.7.23(@opentelemetry/api@1.10.0)(drizzle-kit@1.0.0-rc.5-ab785fc)(drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.109.0))(pg@8.22.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5)
+      '@better-auth/oauth-provider': 1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.5)(kysely@0.29.6)(nanostores@1.5.4))(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-auth@1.7.23(@opentelemetry/api@1.10.0)(drizzle-kit@1.0.0-rc.5-ab785fc)(drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.109.0))(pg@8.22.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5))(better-call@1.4.5(zod@4.6.7))
+      better-auth: 1.7.23(@opentelemetry/api@1.10.0)(drizzle-kit@1.0.0-rc.5-ab785fc)(drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.109.0))(pg@8.22.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5)
       better-call: 1.4.5(zod@4.6.7)
       jose: 6.2.5
     transitivePeerDependencies:
@@ -18124,12 +18125,12 @@ snapshots:
       '@better-auth/core': 1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.5)(kysely@0.29.6)(nanostores@1.5.4)
       '@better-auth/utils': 0.5.1
 
-  '@better-auth/oauth-provider@1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.5)(kysely@0.29.6)(nanostores@1.5.4))(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-auth@1.7.23(@opentelemetry/api@1.10.0)(drizzle-kit@1.0.0-rc.5-ab785fc)(drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.109.0))(pg@8.22.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5))(better-call@1.4.5(zod@4.6.7))':
-    dependencies:
+  ? '@better-auth/oauth-provider@1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.5)(kysely@0.29.6)(nanostores@1.5.4))(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(better-auth@1.7.23(@opentelemetry/api@1.10.0)(drizzle-kit@1.0.0-rc.5-ab785fc)(drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.109.0))(pg@8.22.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5))(better-call@1.4.5(zod@4.6.7))'
+  : dependencies:
       '@better-auth/core': 1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.5)(kysely@0.29.6)(nanostores@1.5.4)
       '@better-auth/utils': 0.5.1
       '@better-fetch/fetch': 1.3.3
-      better-auth: 1.7.23(@opentelemetry/api@1.10.0)(drizzle-kit@1.0.0-rc.5-ab785fc)(drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.109.0))(pg@8.22.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5)
+      better-auth: 1.7.23(@opentelemetry/api@1.10.0)(drizzle-kit@1.0.0-rc.5-ab785fc)(drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.109.0))(pg@8.22.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5)
       better-call: 1.4.5(zod@4.6.7)
       jose: 6.2.5
       zod: 4.6.7
@@ -20030,7 +20031,7 @@ snapshots:
       - bufferutil
       - utf-8-validate
 
-  '@effect/sql-pg@4.2.2(effect@4.2.2)':
+  '@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)':
     dependencies:
       effect: 4.2.2
 
@@ -23967,10 +23968,10 @@ snapshots:
 
   baseline-browser-mapping@2.11.43: {}
 
-  better-auth@1.7.23(@opentelemetry/api@1.10.0)(drizzle-kit@1.0.0-rc.5-ab785fc)(drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.109.0))(pg@8.22.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5):
+  better-auth@1.7.23(@opentelemetry/api@1.10.0)(drizzle-kit@1.0.0-rc.5-ab785fc)(drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.109.0))(pg@8.22.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(solid-js@2.0.5):
     dependencies:
       '@better-auth/core': 1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.5)(kysely@0.29.6)(nanostores@1.5.4)
-      '@better-auth/drizzle-adapter': 1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.5)(kysely@0.29.6)(nanostores@1.5.4))(@better-auth/utils@0.5.1)(drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7))
+      '@better-auth/drizzle-adapter': 1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.5)(kysely@0.29.6)(nanostores@1.5.4))(@better-auth/utils@0.5.1)(drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7))
       '@better-auth/kysely-adapter': 1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.5)(kysely@0.29.6)(nanostores@1.5.4))(@better-auth/utils@0.5.1)(kysely@0.29.6)
       '@better-auth/memory-adapter': 1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.5)(kysely@0.29.6)(nanostores@1.5.4))(@better-auth/utils@0.5.1)
       '@better-auth/mongo-adapter': 1.7.23(@better-auth/core@1.7.23(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.10.0)(better-call@1.4.5(zod@4.6.7))(jose@6.2.5)(kysely@0.29.6)(nanostores@1.5.4))(@better-auth/utils@0.5.1)
@@ -23988,7 +23989,7 @@ snapshots:
       zod: 4.6.7
     optionalDependencies:
       drizzle-kit: 1.0.0-rc.5-ab785fc
-      drizzle-orm: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
+      drizzle-orm: 1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7)
       next: 16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.10.0)(@playwright/test@1.61.0)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sass@1.109.0)
       pg: 8.22.0
       react: 19.3.1
@@ -24673,10 +24674,10 @@ snapshots:
       get-tsconfig: 4.14.3
       jiti: 2.7.0
 
-  drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7):
+  drizzle-orm@1.0.0-rc.5-ab785fc(patch_hash=ebd0dc4e279210ebdb0e0ec8246b3ee9203e4dfc8252a3b5318b228d49f71379)(@cloudflare/workers-types@5.20260923.1)(@effect/sql-pg@4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2))(@opentelemetry/api@1.10.0)(@sinclair/typebox@0.34.52)(@types/pg@8.20.0)(bun-types@1.5.0)(effect@4.2.2)(pg@8.22.0)(zod@4.6.7):
     optionalDependencies:
       '@cloudflare/workers-types': 5.20260923.1
-      '@effect/sql-pg': 4.2.2(effect@4.2.2)
+      '@effect/sql-pg': 4.2.2(patch_hash=5ea4249191ff103aecf002cd8a9a81cdab4c120ff7ecc62e2549cb1babea122c)(effect@4.2.2)
       '@opentelemetry/api': 1.10.0
       '@sinclair/typebox': 0.34.52
       '@types/pg': 8.20.0

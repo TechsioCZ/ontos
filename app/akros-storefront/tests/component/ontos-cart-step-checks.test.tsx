@@ -4,7 +4,9 @@ import { afterEach, expect, it } from "@rstest/core";
 import { publishHeaderSession } from "@/features/account/header-session";
 import { CartProvider, useCart } from "@/features/cart/cart-provider";
 import type { CartState } from "@/features/cart/cart-state";
+import { CUSTOMER_CART_HEADER } from "@/lib/opening-quote";
 import { CartQuoteProvider, useCartQuote } from "@/ontos/cart-revalidation";
+import { MARKET_LOCALE_HEADER } from "@/ontos/market-locale";
 import { settleBrowser } from "../support/browser";
 import { browserAt, serveHttp } from "../support/http";
 import { NextRouter } from "../support/router";
@@ -32,6 +34,7 @@ const CART = "/cs/kosik";
 const DELIVERY = "/cs/kosik/doprava-platba";
 const ADDRESS = "/cs/kosik/dodaci-udaje";
 const RECAP = "/cs/kosik/shrnuti";
+type Verdict = "fail" | "ok" | "refused";
 
 const Probe = () => {
   const state = useCartQuote();
@@ -40,6 +43,7 @@ const Probe = () => {
   return (
     <>
       <data data-testid="continue" value={String(state.canContinue)} />
+      <data data-testid="checking" value={String(state.checking)} />
       <data data-testid="error" value={state.error} />
       <button
         onClick={() => dispatch({ ...cart.lines[0], quantity: 2, type: "set-quantity" })}
@@ -72,10 +76,7 @@ afterEach(async () => {
 });
 
 /** Opens the checkout at `path`; `answer` decides each check by its order (1 is the opening one). */
-const open = async (
-  path: string,
-  answer: (check: number) => Promise<"fail" | "ok"> | "fail" | "ok",
-) => {
+const open = async (path: string, answer: (check: number) => Promise<Verdict> | Verdict) => {
   publishHeaderSession("anonymous");
   const posted: CartState[] = [];
   network = await serveHttp(async (request) => {
@@ -84,15 +85,19 @@ const open = async (
     }
     const body: { cart: CartState } = await request.json();
     posted.push(body.cart);
-    if ((await answer(posted.length)) === "fail") {
+    const verdict = await answer(posted.length);
+    if (verdict === "fail") {
       return new Response("owner unavailable", { status: 503 });
     }
     return Response.json({
-      canCheckout: true,
+      canCheckout: verdict === "ok",
       cart: body.cart,
-      issues: [],
+      issues: verdict === "ok" ? [] : ["Test product: není skladem."],
       priceChanged: false,
-      totals: { netMinor: 100, shippingMinor: null, totalMinor: 121, totalVatMinor: 21 },
+      totals:
+        verdict === "ok"
+          ? { netMinor: 100, shippingMinor: null, totalMinor: 121, totalVatMinor: 21 }
+          : null,
     });
   });
   browserAt(`${network.origin}${path}`);
@@ -162,6 +167,7 @@ it("checks on the address step when the latest check failed", async () => {
   await confirmedAfter(posted, 1);
   returnToTab();
   await waitFor(() => expect(screen.getByTestId<HTMLDataElement>("error").value).not.toBe(""));
+  expect(canContinue()).toBe("false");
   await go(ADDRESS);
   await confirmedAfter(posted, 3);
 });
@@ -186,3 +192,65 @@ it.each(["authenticated", "enrollment", null] as const)(
     await confirmedAfter(posted, 3);
   },
 );
+
+const sentHeaders = (name: string) => network?.requests.map(({ headers }) => headers.get(name));
+
+// The answer belongs to whoever asked, not to whoever is signed in when it arrives.
+it.each([
+  { asked: "anonymous", claims: [null, null, "1"], now: "authenticated" },
+  { asked: "authenticated", claims: [null, "1", null], now: "anonymous" },
+] as const)(
+  "does not carry a check asked as $asked into a step entered as $now",
+  async ({ asked, claims, now }) => {
+    const held = Promise.withResolvers<"ok">();
+    const posted = await open(DELIVERY, async (check) => (check === 2 ? await held.promise : "ok"));
+    try {
+      await confirmedAfter(posted, 1);
+      act(() => publishHeaderSession(asked));
+      returnToTab();
+      await waitFor(() => expect(posted).toHaveLength(2));
+      act(() => publishHeaderSession(now));
+    } finally {
+      held.resolve("ok");
+    }
+    await confirmedAfter(posted, 2);
+    await go(ADDRESS);
+    await confirmedAfter(posted, 3);
+    expect(sentHeaders(CUSTOMER_CART_HEADER)).toEqual(claims);
+  },
+);
+
+it("does not carry a confirmation into another market, nor back from it", async () => {
+  const posted = await open(CART, () => "ok");
+  await confirmedAfter(posted, 1);
+  await go("/sk/kosik/doprava-platba");
+  await confirmedAfter(posted, 2);
+  await go(ADDRESS);
+  await confirmedAfter(posted, 3);
+  expect(sentHeaders(MARKET_LOCALE_HEADER)).toEqual(["cs", "sk", "cs"]);
+});
+
+it("keeps the next step blocked after a refusal until OntOS confirms the cart", async () => {
+  const held = Promise.withResolvers<"ok">();
+  const posted = await open(DELIVERY, async (check) => {
+    if (check === 3) {
+      return await held.promise;
+    }
+    return check === 1 ? "ok" : "refused";
+  });
+  try {
+    await confirmedAfter(posted, 1);
+    returnToTab();
+    await waitFor(() => expect(posted).toHaveLength(2));
+    await waitFor(() =>
+      expect(screen.getByTestId<HTMLDataElement>("checking").value).toBe("false"),
+    );
+    expect(canContinue()).toBe("false");
+    await go(ADDRESS);
+    await waitFor(() => expect(posted).toHaveLength(3));
+    expect(canContinue()).toBe("false");
+  } finally {
+    held.resolve("ok");
+  }
+  await confirmedAfter(posted, 3);
+});

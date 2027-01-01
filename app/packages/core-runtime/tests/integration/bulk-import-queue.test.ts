@@ -27,6 +27,7 @@ import { expect, it } from 'effect-rstest';
 
 import { allowOwnerAuthorizationOverlay } from '../../src/access/enforcement/owner-overlay.ts';
 import { PrincipalIdSchema } from '../../src/access/ids.ts';
+import { BULK_IMPORT_WAIT_MS } from '../../src/actions/bulk-import-queue.ts';
 import type { TrustedPrincipalContext } from '../../src/actions/context.ts';
 import { defineAction } from '../../src/actions/definition.ts';
 import type { ActionTenantLockPreparation } from '../../src/actions/definition.ts';
@@ -89,6 +90,8 @@ import { makeNativeOutboxWorkerFixture } from '../support/outbox-worker-native-f
 import { cell, makeAuthority, makeCheck, principalHolder } from '../unit/access-decision-support.ts';
 
 const REVISION = 'a'.repeat(64);
+/** The limit as a test's own clock may measure it: the server's timer need not agree with it to the millisecond. */
+const SHORTEST_FULL_WAIT_MS = BULK_IMPORT_WAIT_MS - 500;
 const IMPORT = { owner: 'commerce.inventory', workload: 'commerce.inventory.source-write' } as const;
 const ORDER = { owner: 'demo.merchandise', workload: 'demo.storefront-client' } as const;
 const PAYMENT = { owner: 'payment.core', workload: 'payment.provider-notification-ingress' } as const;
@@ -423,6 +426,25 @@ const fixture = Effect.gen(function* bulkImportFixture() {
     }
     expect(waiting).toBe(count);
   });
+  /** Expects that no session still holds a turn or a lock on the Tenants, and that no other transaction is open. */
+  const expectNothingHeld = Effect.gen(function* expectNothingHeld() {
+    const held = yield* observer.execute<{ readonly mode: string }>(
+      sql`select held.mode from pg_locks held
+        left join pg_class relation on relation.oid = held.relation
+        where held.database = (select oid from pg_database where datname = current_database())
+          and held.pid <> pg_backend_pid()
+          and (held.locktype = 'advisory' or (relation.relname = 'tenants' and held.mode = 'RowShareLock'))`,
+      'objects',
+    );
+    expect(held).toEqual([]);
+    const open = yield* observer.execute<{ readonly state: string }>(
+      sql`select state from pg_stat_activity
+        where datname = current_database() and pid <> pg_backend_pid()
+          and backend_type = 'client backend' and xact_start is not null`,
+      'objects',
+    );
+    expect(open).toEqual([]);
+  });
   const register = Effect.gen(function* registerWorkload() {
     return yield* runtimeWith({}).runAction({
       payload: { principalId: partnerId, workloadKeys: [PARTNER_ADMISSION_WORKLOAD] },
@@ -449,6 +471,7 @@ const fixture = Effect.gen(function* bulkImportFixture() {
     callers,
     connections: isolated.connections,
     deadlines,
+    expectNothingHeld,
     machinePrincipalId,
     observer,
     partnerId,
@@ -734,6 +757,70 @@ it.layer(nativeServices, { excludeTestServices: true })('bulk import queue', (su
     }),
   );
 
+  suite.effect('imports of several processes get the turn in the order they asked, past one that was interrupted', () =>
+    Effect.gen(function* turnsInOrder() {
+      const { awaitWaiting, callers, expectNothingHeld, start, started } = yield* fixture;
+      const running = yield* start(IMPORT, 'running', callers.own, { process: 0 });
+      yield* running.reached;
+      const interrupted = yield* start(IMPORT, 'interrupted', callers.own, { process: 1 });
+      yield* awaitWaiting(1);
+      const second = yield* start(IMPORT, 'second', callers.own, { process: 2 });
+      yield* awaitWaiting(2);
+      yield* interrupted.interrupt;
+      yield* awaitWaiting(1);
+      // The process of the interrupted import has its place back, and its next import goes to the end.
+      const third = yield* start(IMPORT, 'third', callers.own, { process: 1 });
+      yield* awaitWaiting(2);
+      yield* running.release;
+      yield* second.reached;
+      yield* awaitWaiting(1);
+      yield* second.release;
+      yield* third.reached;
+      yield* third.release;
+      for (const write of [running, second, third]) {
+        expect(Exit.isSuccess(yield* write.done)).toBe(true);
+      }
+      expect(started).toEqual(['running', 'second', 'third']);
+      yield* expectNothingHeld;
+    }),
+  );
+
+  suite.effect(
+    'an import whose turn never comes ends at the limit, and its process imports again under the usual deadline',
+    () =>
+      Effect.gen(function* turnNeverComes() {
+        const { awaitWaiting, callers, deadlines, expectNothingHeld, start, started } = yield* fixture;
+        const running = yield* start(IMPORT, 'running', callers.own, { process: 0 });
+        yield* running.reached;
+        const startedAt = yield* Clock.currentTimeMillis;
+        const late = yield* start(IMPORT, 'late', callers.own, { process: 1 });
+        yield* awaitWaiting(1);
+        // The running import holds the turn all along, so only the limit can end this wait.
+        expect(failsWith(yield* late.done, 'ModuleStateCheckUnavailableError')).toBe(true);
+        const waited = (yield* Clock.currentTimeMillis) - startedAt;
+        expect(waited).toBeGreaterThanOrEqual(SHORTEST_FULL_WAIT_MS);
+        expect(waited).toBeLessThan(25_000);
+        yield* awaitWaiting(0);
+        const next = yield* start(IMPORT, 'next', callers.own, { process: 1 });
+        yield* awaitWaiting(1);
+        yield* running.release;
+        yield* next.reached;
+        yield* next.release;
+        for (const write of [running, next]) {
+          expect(Exit.isSuccess(yield* write.done)).toBe(true);
+        }
+        // An order never has an import's limit set, so its deadline is the connection's own.
+        const order = yield* start(ORDER, 'order', callers.own, { process: 1 });
+        yield* order.reached;
+        yield* order.release;
+        expect(Exit.isSuccess(yield* order.done)).toBe(true);
+        expect(started).toEqual(['running', 'next', 'order']);
+        expect(deadlines.get('next')).toBe(deadlines.get('order'));
+        yield* expectNothingHeld;
+      }),
+    60_000,
+  );
+
   suite.effect(
     'an import waits 15 seconds for its turn and the row together, not for each',
     () =>
@@ -751,7 +838,9 @@ it.layer(nativeServices, { excludeTestServices: true })('bulk import queue', (su
         yield* running.release;
         yield* order.reached;
         expect(failsWith(yield* late.done, 'ModuleStateCheckUnavailableError')).toBe(true);
-        expect((yield* Clock.currentTimeMillis) - startedAt).toBeLessThan(25_000);
+        const waited = (yield* Clock.currentTimeMillis) - startedAt;
+        expect(waited).toBeGreaterThanOrEqual(SHORTEST_FULL_WAIT_MS);
+        expect(waited).toBeLessThan(25_000);
         yield* order.release;
         expect(Exit.isSuccess(yield* order.done)).toBe(true);
         expect(started).toEqual(['running', 'order']);

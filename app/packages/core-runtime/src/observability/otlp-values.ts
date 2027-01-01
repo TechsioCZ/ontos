@@ -1,7 +1,15 @@
 import { Array as Arr, Option, Predicate, Schema } from 'effect';
 import type { OtlpResource } from 'effect/observability';
 
-import { knownRoutine, ROUTINE_ATTRIBUTE } from './database-routines.ts';
+import {
+  CONNECTION_ATTRIBUTE,
+  knownRoutine,
+  OPERATION_ATTRIBUTE,
+  PHASE_ATTRIBUTE,
+  ROUTINE_ATTRIBUTE,
+  STATEMENT_OPERATIONS,
+  STATEMENT_PHASES,
+} from './database-routines.ts';
 import { knownModule, knownOperation, knownRoute } from './request-summary.ts';
 
 // Read only bounded prefixes. Never call array methods, iterators or toJSON supplied by the sender.
@@ -164,9 +172,12 @@ const database = {
   ...commonFields,
   ...dbFields,
   ...diagnostics,
+  [CONNECTION_ATTRIBUTE]: vocabulary('pool', 'transaction'),
   'db.client.connection.connect_time_ms': milliseconds,
   'db.client.connection.wait_time_ms': milliseconds,
   'db.operation.batch.size': count,
+  [OPERATION_ATTRIBUTE]: vocabulary(...STATEMENT_OPERATIONS),
+  [PHASE_ATTRIBUTE]: vocabulary(...STATEMENT_PHASES, 'begin', 'commit', 'rollback', 'savepoint'),
   [ROUTINE_ATTRIBUTE]: knownRoutine,
 };
 const catalog = {
@@ -188,6 +199,8 @@ export const browserSpans = {
 export const nativeSpans = {
   ...browserSpans,
   action: operation,
+  'BulkImportQueue.waitAdvisory': {},
+  'BulkImportQueue.waitPermit': {},
   'db.connect': database,
   'http.client': http,
   'http.server': http,
