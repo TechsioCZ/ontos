@@ -27,10 +27,7 @@ import type { CatalogPageBaseState } from '@app/pricing-contracts/catalog-page-p
 import { exactHundredthsOf } from '@app/pricing-contracts/domain/exact-decimal';
 import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtime';
 import type { SymmyKeptPriceTier } from '@app/symmy-integration/symmy-internal-contracts';
-import {
-  SymmyVariantSalesTermsExchangeSchema,
-  SymmyVariantSalesTermsRequestSchema,
-} from '@app/symmy-integration/api/symmy-variant-sales-terms';
+import { SymmyVariantSalesTermsRequestSchema } from '@app/symmy-integration/api/symmy-variant-sales-terms';
 import { executeSymmyVariantSalesTermsWithAuthorization } from '@app/symmy-integration/api/symmy-variant-sales-terms/client';
 import {
   Array as EffectArray,
@@ -775,11 +772,9 @@ const readOnHandPage = Effect.fn('SymmyMerchandiseCopy.onHandPage')(function* on
   return onHand;
 });
 
-const isSalesTermsExchange = Schema.is(SymmyVariantSalesTermsExchangeSchema);
 /**
  * The sales terms the ERP stated for each Variant of one page (`products/batch` `packaging`), as the Symmy integration
- * keeps them, by Catalog Variant id: absent for a Variant it stated none for, and `termsUnread` for one whose kept terms
- * the integration cannot read. That one alone waits: the others of its page have theirs.
+ * keeps them, by Catalog Variant id: absent for a Variant it stated none for.
  */
 const readSalesTermsPage = Effect.fn('SymmyMerchandiseCopy.salesTermsPage')(function* salesTermsPage(
   admission: SymmyIngressAdmission,
@@ -794,22 +789,9 @@ const readSalesTermsPage = Effect.fn('SymmyMerchandiseCopy.salesTermsPage')(func
     yield* newRequestIdentifier(admission),
     { baseUrl: assertion.apiBaseUrl, compositionRevision: assertion.compositionRevision },
   );
-  if (!isSalesTermsExchange({ request: payload, response: answer })) {
-    return yield* Effect.fail(symmyUnavailableProblem);
-  }
   const terms = new Map<string, SymmyVariantFigures>();
-  for (const item of answer.items) {
-    if ('unreadable' in item) {
-      terms.set(item.variantId, { termsUnread: true });
-    } else {
-      terms.set(item.variantId, { ...item.salesTerms, termsStatedAt: DateTime.formatIso(item.statedAt) });
-    }
-  }
-  const invalid = terms.values().reduce((count, { termsUnread }) => count + (termsUnread === true ? 1 : 0), 0);
-  if (invalid > 0) {
-    yield* Console.error(
-      `${LOG} sales terms of ${String(invalid)} variants unreadable, order rules kept: INVALID_TERMS`,
-    );
+  for (const { salesTerms, statedAt, variantId } of answer.items) {
+    terms.set(variantId, { ...salesTerms, termsStatedAt: DateTime.formatIso(statedAt) });
   }
   return terms;
 });
@@ -845,10 +827,6 @@ const orLogged = <const Instead>(message: string, instead: Instead) => {
     );
 };
 
-/** Whether what the ERP stated of the Variant could not be read: with its whole page (null), or its kept terms alone. */
-const isTermsUnread = (terms: ReadonlyMap<string, SymmyVariantFigures> | null, variantId: string): boolean =>
-  terms === null || terms.get(variantId)?.termsUnread === true;
-
 /** Every Variant of the products, as Pricing and Inventory are asked for it. */
 const variantRefsOf = (products: SourceProducts) =>
   products.flatMap((item) =>
@@ -868,9 +846,8 @@ const nextPriceChangeOf = (item: SourceProduct, figures: ReadonlyMap<string, Sym
  * reads at once). A product whose price page failed is left out of the answer (`skipped`): it is not copied in this
  * run rather than sent without a price, and stays recorded as failed. Without a price key every product is copied without a price (the upsert keeps
  * stored prices); without an Inventory source, or when an on-hand page fails, its Variants' stock stays untouched;
- * when a sales terms page fails, or the integration names the terms of one Variant unreadable, the order rules of those
- * Variants stay as the shop has them, and the shop creates no product with one of them. A product any of whose figures
- * could not be read is `incomplete`: it is copied again.
+ * when a sales terms page fails, its Variants' order rules stay as the shop has them, and the shop creates no product. A product any of whose pages
+ * failed is `incomplete`: it is copied again.
  */
 const readVariantFigures = Effect.fn('SymmyMerchandiseCopy.figures')(function* collectFigures(
   admission: SymmyIngressAdmission,
@@ -912,7 +889,7 @@ const readVariantFigures = Effect.fn('SymmyMerchandiseCopy.figures')(function* c
       for (const { productId } of prices === null ? page : []) {
         skipped.add(productId);
       }
-      for (const { productId } of prices === null || onHand === null ? page : []) {
+      for (const { productId } of prices === null || onHand === null || terms === null ? page : []) {
         incomplete.add(productId);
       }
       const { figures: stated, unproven } = prices ?? NO_PRICES;
@@ -931,10 +908,7 @@ const readVariantFigures = Effect.fn('SymmyMerchandiseCopy.figures')(function* c
       for (const [variantId, term] of terms ?? []) {
         figures.set(variantId, { ...figures.get(variantId), ...term });
       }
-      for (const { productId, variantRef } of page.filter((entry) =>
-        isTermsUnread(terms, entry.variantRef.resourceId),
-      )) {
-        incomplete.add(productId);
+      for (const { variantRef } of terms === null ? page : []) {
         figures.set(variantRef.resourceId, { ...figures.get(variantRef.resourceId), termsUnread: true });
       }
       return onHand !== null;

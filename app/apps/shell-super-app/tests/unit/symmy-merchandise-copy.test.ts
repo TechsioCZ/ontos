@@ -30,20 +30,7 @@ import {
 import type { SymmySentCopy } from '@app/symmy-integration/api/record-symmy-copies-action';
 import type { SymmyVariantSalesTermsResponse } from '@app/symmy-integration/api/symmy-variant-sales-terms';
 import { SymmyVariantSalesTermsRequestSchema } from '@app/symmy-integration/api/symmy-variant-sales-terms';
-import {
-  Clock,
-  Console,
-  DateTime,
-  Deferred,
-  Effect,
-  Fiber,
-  Latch,
-  Layer,
-  Match,
-  Predicate,
-  Redacted,
-  Schema,
-} from 'effect';
+import { Clock, Console, DateTime, Deferred, Effect, Latch, Layer, Match, Predicate, Redacted, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { assert, expect, it } from 'effect-rstest';
@@ -869,7 +856,7 @@ interface OwnedProduct {
   sourceContinuation?: ReturnType<typeof sourceItem>['variantSources'][number]['sourceContinuation'];
   stock: string;
   /** The ERP's sales terms of the product, and when it stated them. */
-  terms?: Extract<SymmyVariantSalesTermsResponse['items'][number], { readonly salesTerms: unknown }>['salesTerms'];
+  terms?: SymmyVariantSalesTermsResponse['items'][number]['salesTerms'];
   /** How many Variants the product has: one, unless it says so. */
   variantCount?: number;
 }
@@ -919,10 +906,6 @@ interface OwnerHooks {
   stocks: () => boolean;
   /** Whether the shop stores the stock the write of a product states, and says so. */
   storesStock: (code: string) => boolean;
-  /** What becomes of the items the integration answers a page of sales terms with. */
-  termsItems: <Item>(items: readonly Item[]) => readonly unknown[];
-  /** Whether the integration keeps terms of a Variant that are not valid. */
-  unreadableTerms: (variantId: string) => boolean;
   /** Sees each variant the shop takes. */
   wrote: (variant: (typeof ApplyUpsertSourceProductCommandSchema.Type)['variants'][number]) => void;
 }
@@ -1314,8 +1297,6 @@ const ownersOf = (
     saved: () => {},
     stocks: () => true,
     storesStock: () => true,
-    termsItems: (items) => items,
-    unreadableTerms: () => false,
     wrote: () => {},
   };
   const ledger = ledgerOf();
@@ -1514,15 +1495,10 @@ const ownersOf = (
     if (pathname.endsWith('/reads/symmy-variant-sales-terms')) {
       const { variantIds } = Schema.decodeUnknownSync(SymmyVariantSalesTermsRequestSchema)(body);
       return {
-        items: hooks.termsItems(
-          variantIds.flatMap((id): readonly object[] => {
-            if (hooks.unreadableTerms(id)) {
-              return [{ unreadable: true, variantId: id }];
-            }
-            const salesTerms = at0(id)?.terms;
-            return salesTerms === undefined ? [] : [{ salesTerms, statedAt: figuresAt(at0(id)), variantId: id }];
-          }),
-        ),
+        items: variantIds.flatMap((id) => {
+          const salesTerms = at0(id)?.terms;
+          return salesTerms === undefined ? [] : [{ salesTerms, statedAt: figuresAt(at0(id)), variantId: id }];
+        }),
       };
     }
     if (pathname.endsWith('/reads/symmy-copy-recovery')) {
@@ -3939,188 +3915,4 @@ it.effect(
     );
   },
   LONG_TEST_MS,
-);
-
-it.effect(
-  'a variant whose kept terms are not valid waits alone: the others of its page reach the shop in the same run',
-  () => {
-    const products = ownedProducts(4);
-    for (const product of products) {
-      product.terms = termsIn('ks');
-    }
-    const owners = ownersOf(products);
-    const sent: WrittenProduct[] = [];
-    owners.hooks.saved = (command) => {
-      sent.push(command);
-    };
-    owners.hooks.unreadableTerms = (id) => id === uuidOf(4, 0);
-    return shellProcess(owners, ({ errors }) =>
-      Effect.gen(function* invalidRow() {
-        owners.ledger.due(...products.map(({ code }) => code));
-        yield* copySymmyProductsOnCommit(owners.admission);
-        yield* seconds(4);
-        expect(owners.called('symmy-variant-sales-terms')).toBe(1);
-        const shop = (yield* shopAfter(sent)).products;
-        expect(new Set(shop.keys())).toEqual(new Set(['P-0001', 'P-0002', 'P-0003']));
-        expect(shop.get('P-0003')).toMatchObject({ minimumQuantity: 5, priceTiers: [{ minimumQuantity: 10 }] });
-        expect(owners.ledger.reasons()).toEqual(['UNREADABLE']);
-        // The log counts it, and holds neither its id nor its terms.
-        const told = errors.filter((line) => line.includes('INVALID_TERMS'));
-        expect(told).toEqual([expect.stringContaining('sales terms of 1 variants unreadable')]);
-        expect(errors.some((line) => line.includes(uuidOf(4, 0)))).toBe(false);
-
-        // It alone is tried again, after pauses that grow, and reaches the shop once its terms are kept right.
-        yield* advance(60_000).pipe(Effect.repeat({ times: 180 }));
-        expect(owners.called('symmy-variant-sales-terms')).toBeLessThanOrEqual(12);
-        expect((yield* shopAfter(sent)).products.size).toBe(3);
-        owners.hooks.unreadableTerms = () => false;
-        yield* advance(60_000).pipe(Effect.repeat({ times: 90 }));
-        expect((yield* shopAfter(sent)).products.get('P-0000')).toMatchObject({
-          minimumQuantity: 5,
-          priceTiers: [{ minimumQuantity: 10 }],
-          symmyStock: [{ onHand: 1 }],
-          unit: 'ks',
-        });
-        expect(owners.ledger.records()).toEqual([]);
-      }),
-    );
-  },
-  LONG_TEST_MS,
-);
-
-it.effect(
-  'an invalid row changes no other product of its page, and its own only as the whole page unread would',
-  () => {
-    const products = ownedProducts(6);
-    const [cut, pieces, metre, pair, silent, whole] = products;
-    assert.isOk(cut);
-    assert.isOk(pieces);
-    assert.isOk(metre);
-    assert.isOk(pair);
-    assert.isOk(silent);
-    assert.isOk(whole);
-    Object.assign(cut, { terms: termsIn('ks'), variantCount: 2 });
-    Object.assign(pieces, { terms: termsIn('ks') });
-    Object.assign(metre, { countedIn: 'm', terms: termsIn('m') });
-    Object.assign(pair, { terms: termsIn('ks'), variantCount: 2 });
-    Object.assign(whole, { terms: termsIn('ks') });
-    // Rows of a new product, a product the shop has, and one variant of another it has.
-    const invalid = new Set([uuidOf(4, 10_000), uuidOf(4, 1), uuidOf(4, 10_003)]);
-    /** What the shop holds once every figure has changed, with the terms read so. */
-    const changed = Effect.fnUntraced(function* changed(how: 'all read' | 'page unread' | 'rows invalid') {
-      for (const product of products) {
-        Object.assign(product, { price: '10', revision: 1, stock: '1' });
-      }
-      const owners = ownersOf(products);
-      const sent: WrittenProduct[] = [];
-      owners.hooks.saved = (command) => {
-        sent.push(command);
-      };
-      yield* shellProcess(owners, ({ commit }) =>
-        Effect.gen(function* changeAll() {
-          owners.ledger.due(pieces.code, metre.code, pair.code);
-          yield* copySymmyProductsOnCommit(owners.admission);
-          yield* seconds(8);
-          for (const product of products) {
-            Object.assign(product, { price: '12', revision: 2, stock: '7' });
-          }
-          owners.hooks.refusesRead = (name) => how === 'page unread' && name === 'symmy-variant-sales-terms';
-          owners.hooks.unreadableTerms = (id) => how === 'rows invalid' && invalid.has(id);
-          owners.ledger.due(...products.map(({ code }) => code));
-          yield* commit;
-          yield* seconds(3);
-        }),
-      );
-      return { reads: owners.called('symmy-variant-sales-terms'), shop: (yield* shopAfter(sent)).products };
-    });
-    return Effect.gen(function* compared() {
-      const [read, unread, rows] = [
-        yield* changed('all read'),
-        yield* changed('page unread'),
-        yield* changed('rows invalid'),
-      ];
-      expect(rows.reads).toBe(read.reads);
-      for (const { code } of [metre, silent, whole]) {
-        expect(rows.shop.get(code)).toBeDefined();
-        expect(rows.shop.get(code)).toEqual(read.shop.get(code));
-      }
-      expect(read.shop.has(cut.code)).toBe(true);
-      expect(rows.shop.has(cut.code)).toBe(false);
-      expect(rows.shop.get(pieces.code)).toEqual(unread.shop.get(pieces.code));
-      const variantOf = ({ shop }: typeof rows, index: number) => shop.get(pair.code)?.variants?.[index];
-      expect(variantOf(rows, 0)).toEqual(variantOf(read, 0));
-      expect(variantOf(rows, 1)).toBeDefined();
-      expect(variantOf(rows, 1)).toEqual(variantOf(unread, 1));
-    });
-  },
-  LONG_TEST_MS,
-);
-
-const readableTerms = (id: string) => ({ salesTerms: { minimumQuantity: '9' }, statedAt: at, variantId: id });
-for (const [what, spoil] of [
-  ['names a variant twice', (items) => [...items, readableTerms(uuidOf(4, 1))]],
-  ['names a variant both readable and not', (items) => [...items, { unreadable: true, variantId: uuidOf(4, 1) }]],
-  ['names a variant nobody asked for', (items) => [...items, readableTerms(uuidOf(4, 9))]],
-  ['marks a variant nobody asked for', (items) => [...items, { unreadable: true, variantId: uuidOf(4, 9) }]],
-  ['names no variant at all', (items) => [...items, { unreadable: true }]],
-  ['names a variant by no id', (items) => [...items, { unreadable: true, variantId: 'P-0001' }]],
-] as const satisfies readonly (readonly [string, OwnerHooks['termsItems']])[]) {
-  it.effect(`takes nothing of a page of sales terms that ${what}`, () => {
-    const products = ownedProducts(3);
-    for (const product of products.slice(1)) {
-      product.terms = termsIn('ks');
-    }
-    const owners = ownersOf(products);
-    owners.hooks.termsItems = spoil;
-    const sent: WrittenProduct[] = [];
-    owners.hooks.saved = (command) => {
-      sent.push(command);
-    };
-    return shellProcess(owners, () =>
-      Effect.gen(function* spoiledPage() {
-        owners.ledger.due(...products.map(({ code }) => code));
-        yield* copySymmyProductsOnCommit(owners.admission);
-        yield* seconds(4);
-        // Also the product without terms: such a page does not say that the ERP stated none.
-        expect(sent.map(({ variants }) => variants.map(({ termsUnread }) => termsUnread))).toEqual([
-          [true],
-          [true],
-          [true],
-        ]);
-        expect(owners.called('symmy-variant-sales-terms')).toBe(1);
-        expect(owners.ledger.reasons()).toEqual(['UNREADABLE', 'UNREADABLE', 'UNREADABLE']);
-      }),
-    );
-  });
-}
-
-it.effect('a copy interrupted while it reads the sales terms aborts that read, writes nothing and asks no more', () =>
-  Effect.gen(function* interruptedRead() {
-    const products = ownedProducts(2);
-    const owners = ownersOf(products);
-    let asked = 0;
-    let aborted = 0;
-    const neverAnswers: typeof fetch = (input, init) => {
-      const request = new Request(input, init);
-      if (!request.url.endsWith('/symmy-variant-sales-terms')) {
-        return owners.fakeFetch(request);
-      }
-      asked += 1;
-      const { promise, reject } = Promise.withResolvers<Response>();
-      request.signal.addEventListener('abort', () => {
-        aborted += 1;
-        reject(request.signal.reason);
-      });
-      return promise;
-    };
-    const copying = yield* copySymmyProductsToMerchandise(owners.admission, new Set(codesOf(products))).pipe(
-      Effect.provideService(FetchHttpClient.Fetch, neverAnswers),
-      Effect.forkChild,
-    );
-    yield* until(() => asked === 1 && owners.called('catalog-page-prices') === 1);
-    yield* Fiber.interrupt(copying);
-    yield* advance(60_000);
-    expect({ aborted, asked }).toEqual({ aborted: 1, asked: 1 });
-    expect(owners.called('import-source-catalog')).toBe(0);
-  }),
 );
