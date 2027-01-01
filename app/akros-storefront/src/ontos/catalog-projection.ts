@@ -21,7 +21,10 @@ import { priceUnavailableCode } from "@/lib/format";
 import type { MoneyFormat, StoreCurrency } from "@/lib/format";
 import { imagePlaceholder, isImagePlaceholder, productMediaPath } from "./media-path";
 import { purchaseConstraints } from "./purchase-constraints";
-import { variantParcelWeightGrams } from "@app/merchandise-storefront-contracts/akros-shipping";
+import {
+  isStraightMetreGoods,
+  variantParcelWeightGrams,
+} from "@app/merchandise-storefront-contracts/akros-shipping";
 import { sourceUnitWeightKg } from "./variant-weights";
 import { assertCategoryForest } from "@app/merchandise/domain/category-forest";
 import { firstOrderableQuantity } from "@app/merchandise-storefront-contracts/order-quantity";
@@ -775,6 +778,14 @@ const variantOf = (
   if (description !== undefined) {
     variant.description = description;
   }
+  const lengthMm = positive(v.lengthMm);
+  if (lengthMm !== undefined) {
+    variant.lengthMm = lengthMm;
+  }
+  // By the Czech names: the request language may not say "lanko" or "řetěz".
+  if (isStraightMetreGoods(unit, [p.name, v.name])) {
+    variant.straightMetres = true;
+  }
   // The legacy display index is not evidence for a carrier's eligibility check.
   if (grams !== undefined) {
     variant.parcelWeightGrams = grams;
@@ -950,6 +961,9 @@ const addProductOffer = (
     product.priceUnavailableReason = price.issue;
   }
   if (summary.count === 0 && product.detail.variants.length === 0) {
+    if (isStraightMetreGoods(product.unit, [p.name])) {
+      product.straightMetres = true;
+    }
     const grams = positive(p.weightGrams);
     if (grams !== undefined) {
       product.parcelWeightGrams = grams;

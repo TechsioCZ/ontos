@@ -1,12 +1,26 @@
 #!/usr/bin/env node
 import { NodeServices } from '@effect/platform-node';
-import { Config, Console, Effect, Exit, FileSystem, Layer, Schema } from 'effect';
+import { Config, Console, Duration, Effect, Exit, FileSystem, Layer, Schema } from 'effect';
 import { Command, Flag } from 'effect/cli';
 import { FetchHttpClient } from 'effect/http';
 import { buildAkrosEncoded } from '../../verticals/merchandise/scripts/akros-catalog.mts';
+import {
+  cdnConfig,
+  downloadPhotos,
+  planPhotoDownload,
+  proveNoOldPhotos,
+  publishCatalogPhotos,
+  readLivePhotos,
+} from './akros-media-cdn.mts';
 import { correctAkrosCategoryLabels } from './akros-category-labels.mts';
 import { akrosCopyDestination } from './akros-playground-copy.mts';
-import { checkPhotoExport, importProductMedia, linkCategory, PhotoSelection } from './import-akros-media.mts';
+import {
+  checkPhotoExport,
+  importProductMedia,
+  linkCategory,
+  photoSourcesOf,
+  PhotoSelection,
+} from './import-akros-media.mts';
 import { connectSeedClient, DemoSeedError, validateSeedTarget } from './seed-client.mts';
 import { seedCheckpointDirectory, seedWriteCheckpoint } from './seed-checkpoint.mts';
 
@@ -69,9 +83,56 @@ const photosCommand = Command.make(
     }).pipe(Effect.scoped),
 );
 
-const cli = Command.make('prepare-akros-catalog').pipe(
-  Command.withSubcommands([checkCommand, photosCommand, labelsCommand]),
+const fetchCommand = Command.make(
+  'fetch-export',
+  {
+    apply: Flag.Boolean('apply').pipe(Flag.withDefault(false)),
+    directory: Flag.String('directory'),
+    intervalSeconds: Flag.Int('interval-seconds').pipe(Flag.withDefault(15)),
+    live: Flag.Boolean('live').pipe(Flag.withDefault(false)),
+  },
+  ({ apply, directory, intervalSeconds, live }) =>
+    Effect.gen(function* fetchExport() {
+      if (intervalSeconds < 1) {
+        return yield* new DemoSeedError({ reason: 'Use an interval of at least one second.' });
+      }
+      // The sign-in ends before the download, which takes hours.
+      const catalog = live
+        ? yield* staff.pipe(Effect.flatMap(readLivePhotos), Effect.scoped)
+        : yield* buildAkrosEncoded();
+      const { pending, ...plan } = yield* planPhotoDownload(directory, photoSourcesOf(catalog));
+      const hours = Number(((pending.length * intervalSeconds) / 3600).toFixed(1));
+      yield* Console.log({ apply, ...plan, hours, toDownload: pending.length });
+      if (apply) {
+        yield* Console.log({ downloaded: yield* downloadPhotos(pending, Duration.seconds(intervalSeconds)) });
+      }
+      return yield* Effect.void;
+    }),
 );
+const publishCommand = Command.make(
+  'publish-cdn',
+  { apply: Flag.Boolean('apply').pipe(Flag.withDefault(false)), directory: Flag.String('directory') },
+  ({ apply, directory }) =>
+    Effect.gen(function* publish() {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.realPath(directory);
+      const config = apply ? yield* cdnConfig : undefined;
+      const client = yield* staff;
+      const live = yield* readLivePhotos(client);
+      const result = yield* publishCatalogPhotos(client, root, live, photoSourcesOf(live), config);
+      yield* Console.log(yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({ apply, ...result }));
+      if (apply) {
+        yield* Console.log({ leftOnOldShop: yield* proveNoOldPhotos(client) });
+      }
+      return yield* Effect.void;
+    }).pipe(Effect.scoped),
+);
+
+const cli = Command.make('prepare-akros-catalog').pipe(
+  Command.withSubcommands([checkCommand, fetchCommand, publishCommand, photosCommand, labelsCommand]),
+);
+// Photos and bucket credentials go only to the address that was asked for.
+const noRedirects = Layer.succeed(FetchHttpClient.RequestInit, { redirect: 'error' });
 if (import.meta.main) {
   const runtime = Layer.effectDiscard(
     Command.run(cli, { version: '1.0.0' }).pipe(
@@ -79,7 +140,7 @@ if (import.meta.main) {
         Console.error(Schema.is(DemoSeedError)(e) ? e.reason : `AKROS catalog preparation stopped (${e._tag})`),
       ),
     ),
-  ).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer)));
+  ).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer, noRedirects)));
   const exit = await Effect.runPromiseExit(Effect.scoped(Layer.build(runtime)));
   process.exitCode = Exit.isFailure(exit) ? 1 : 0;
 }

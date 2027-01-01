@@ -3,6 +3,7 @@ import {
   isQuantityMultipleOf,
   isStockQuantity,
 } from "@app/merchandise-storefront-contracts/order-quantity";
+import { straightMetreLengthMm } from "@app/merchandise-storefront-contracts/akros-shipping";
 import { getBrandId } from "@/brand/market-policy";
 import {
   OrderCutRequestSchema,
@@ -570,7 +571,11 @@ const applyCatalogMeasurements = (
   if (item.parcelWeightGrams !== undefined) {
     result.parcelWeightGrams = item.parcelWeightGrams;
   }
-  const lengthMm = result.cut?.cutLengthMm ?? product.lengthMm;
+  const pieceLengthMm =
+    item.straightMetres === true
+      ? straightMetreLengthMm(result.quantity)
+      : (variant?.lengthMm ?? product.lengthMm);
+  const lengthMm = result.cut?.cutLengthMm ?? pieceLengthMm;
   if (lengthMm !== undefined && Number.isFinite(lengthMm) && lengthMm > 0) {
     result.lengthMm = lengthMm;
   }

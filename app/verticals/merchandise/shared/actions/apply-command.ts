@@ -52,6 +52,7 @@ import { MerchandiseReferenceIneligible } from '../errors/merchandise-reference-
 import { MerchandisePermissionDenied } from '../errors/merchandise-permission-denied.ts';
 import { MerchandiseNotImplemented } from '../errors/merchandise-not-implemented.ts';
 import {
+  DimensionMmSchema,
   CatalogCategoryIdSchema,
   CatalogProductIdReferenceSchema,
   CatalogVariantIdReferenceSchema,
@@ -76,6 +77,7 @@ import {
   OrderPaymentStatusSchema,
   OrderStatusSchema,
   PartyIdSchema,
+  PositiveGramsSchema,
   ProductIdSchema,
   ProductMetadataSchema,
   FeedNameSchema,
@@ -710,6 +712,8 @@ export const ApplyUpsertSourceProductCommandSchema = Schema.TaggedStruct('Upsert
        * forced; a rule the ERP set goes and one staff set stays. Left out, the stored rule stays.
        */
       discountsExcluded: Schema.optionalKey(Schema.Boolean),
+      /** The ERP's length of one piece; `null` and a left-out value work as for the pack. */
+      lengthMm: DimensionMmSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded, Schema.optionalKey),
       minimumQuantity: SourceOrderQuantitySchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded, Schema.optionalKey),
       orderMultiple: SourceOrderQuantitySchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded, Schema.optionalKey),
       /**
@@ -770,6 +774,8 @@ export const ApplyUpsertSourceProductCommandSchema = Schema.TaggedStruct('Upsert
        */
       termsUnread: Schema.optionalKey(Schema.Literal(true)),
       unit: Schema.optionalKey(Schema.String),
+      /** The ERP's weight of one sales unit (one metre for metre goods); `null` and left out as for the pack. */
+      weightGrams: PositiveGramsSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded, Schema.optionalKey),
     }),
   ).check(Schema.isMinLength(1), Schema.isMaxLength(1000)),
 });

@@ -20222,6 +20222,13 @@
           "required": false,
           "type": "string"
         },
+        "200.products[].sourceLength": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
         "200.products[].sourceLocales": {
           "enum": [],
           "required": false,
@@ -20265,6 +20272,13 @@
           "type": "string"
         },
         "200.products[].sourceUnitOwned": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
+        "200.products[].sourceWeight": {
           "enum": [
             "true"
           ],
@@ -20606,6 +20620,11 @@
           "required": false,
           "type": "boolean"
         },
+        "200.products[].variantRecords[].lengthMm": {
+          "enum": [],
+          "required": false,
+          "type": "number"
+        },
         "200.products[].variantRecords[].localized": {
           "enum": [],
           "required": false,
@@ -20909,6 +20928,11 @@
           "required": false,
           "type": "boolean"
         },
+        "200.products[].variants[].lengthMm": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
         "200.products[].variants[].localized": {
           "enum": [],
           "required": false,
@@ -21067,6 +21091,13 @@
           "required": false,
           "type": "string"
         },
+        "200.products[].variants[].sourceLength": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
         "200.products[].variants[].sourceOrderMultiple": {
           "enum": [],
           "required": false,
@@ -21098,6 +21129,13 @@
           "required": false,
           "type": "boolean"
         },
+        "200.products[].variants[].sourceWeight": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
         "200.products[].variants[].unit": {
           "enum": [],
           "required": false,
@@ -21106,7 +21144,7 @@
         "200.products[].variants[].weightGrams": {
           "enum": [],
           "required": false,
-          "type": "integer"
+          "type": "number"
         },
         "200.products[].variantSummary": {
           "enum": [],
@@ -21156,7 +21194,7 @@
         "200.products[].weightGrams": {
           "enum": [],
           "required": false,
-          "type": "integer|null"
+          "type": "null|number"
         },
         "200.products[].widthMm": {
           "enum": [],
@@ -23805,6 +23843,13 @@
           "required": false,
           "type": "string"
         },
+        "200.products[].sourceLength": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
         "200.products[].sourceLocales": {
           "enum": [],
           "required": false,
@@ -23848,6 +23893,13 @@
           "type": "string"
         },
         "200.products[].sourceUnitOwned": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
+        "200.products[].sourceWeight": {
           "enum": [
             "true"
           ],
@@ -24189,6 +24241,11 @@
           "required": false,
           "type": "boolean"
         },
+        "200.products[].variantRecords[].lengthMm": {
+          "enum": [],
+          "required": false,
+          "type": "number"
+        },
         "200.products[].variantRecords[].localized": {
           "enum": [],
           "required": false,
@@ -24492,6 +24549,11 @@
           "required": false,
           "type": "boolean"
         },
+        "200.products[].variants[].lengthMm": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
         "200.products[].variants[].localized": {
           "enum": [],
           "required": false,
@@ -24650,6 +24712,13 @@
           "required": false,
           "type": "string"
         },
+        "200.products[].variants[].sourceLength": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
         "200.products[].variants[].sourceOrderMultiple": {
           "enum": [],
           "required": false,
@@ -24681,6 +24750,13 @@
           "required": false,
           "type": "boolean"
         },
+        "200.products[].variants[].sourceWeight": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
         "200.products[].variants[].unit": {
           "enum": [],
           "required": false,
@@ -24689,7 +24765,7 @@
         "200.products[].variants[].weightGrams": {
           "enum": [],
           "required": false,
-          "type": "integer"
+          "type": "number"
         },
         "200.products[].variantSummary": {
           "enum": [],
@@ -24739,7 +24815,7 @@
         "200.products[].weightGrams": {
           "enum": [],
           "required": false,
-          "type": "integer|null"
+          "type": "null|number"
         },
         "200.products[].widthMm": {
           "enum": [],
@@ -27792,6 +27868,13 @@
           "required": false,
           "type": "string"
         },
+        "200.products[].sourceLength": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
         "200.products[].sourceLocales": {
           "enum": [],
           "required": false,
@@ -27835,6 +27918,13 @@
           "type": "string"
         },
         "200.products[].sourceUnitOwned": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
+        "200.products[].sourceWeight": {
           "enum": [
             "true"
           ],
@@ -28176,6 +28266,11 @@
           "required": false,
           "type": "boolean"
         },
+        "200.products[].variantRecords[].lengthMm": {
+          "enum": [],
+          "required": false,
+          "type": "number"
+        },
         "200.products[].variantRecords[].localized": {
           "enum": [],
           "required": false,
@@ -28479,6 +28574,11 @@
           "required": false,
           "type": "boolean"
         },
+        "200.products[].variants[].lengthMm": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
         "200.products[].variants[].localized": {
           "enum": [],
           "required": false,
@@ -28637,6 +28737,13 @@
           "required": false,
           "type": "string"
         },
+        "200.products[].variants[].sourceLength": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
         "200.products[].variants[].sourceOrderMultiple": {
           "enum": [],
           "required": false,
@@ -28668,6 +28775,13 @@
           "required": false,
           "type": "boolean"
         },
+        "200.products[].variants[].sourceWeight": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
         "200.products[].variants[].unit": {
           "enum": [],
           "required": false,
@@ -28676,7 +28790,7 @@
         "200.products[].variants[].weightGrams": {
           "enum": [],
           "required": false,
-          "type": "integer"
+          "type": "number"
         },
         "200.products[].variantSummary": {
           "enum": [],
@@ -28726,7 +28840,7 @@
         "200.products[].weightGrams": {
           "enum": [],
           "required": false,
-          "type": "integer|null"
+          "type": "null|number"
         },
         "200.products[].widthMm": {
           "enum": [],
@@ -31603,6 +31717,13 @@
           "required": false,
           "type": "string"
         },
+        "200.products[].sourceLength": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
         "200.products[].sourceLocales": {
           "enum": [],
           "required": false,
@@ -31646,6 +31767,13 @@
           "type": "string"
         },
         "200.products[].sourceUnitOwned": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
+        "200.products[].sourceWeight": {
           "enum": [
             "true"
           ],
@@ -31987,6 +32115,11 @@
           "required": false,
           "type": "boolean"
         },
+        "200.products[].variantRecords[].lengthMm": {
+          "enum": [],
+          "required": false,
+          "type": "number"
+        },
         "200.products[].variantRecords[].localized": {
           "enum": [],
           "required": false,
@@ -32290,6 +32423,11 @@
           "required": false,
           "type": "boolean"
         },
+        "200.products[].variants[].lengthMm": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
         "200.products[].variants[].localized": {
           "enum": [],
           "required": false,
@@ -32448,6 +32586,13 @@
           "required": false,
           "type": "string"
         },
+        "200.products[].variants[].sourceLength": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
         "200.products[].variants[].sourceOrderMultiple": {
           "enum": [],
           "required": false,
@@ -32479,6 +32624,13 @@
           "required": false,
           "type": "boolean"
         },
+        "200.products[].variants[].sourceWeight": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
         "200.products[].variants[].unit": {
           "enum": [],
           "required": false,
@@ -32487,7 +32639,7 @@
         "200.products[].variants[].weightGrams": {
           "enum": [],
           "required": false,
-          "type": "integer"
+          "type": "number"
         },
         "200.products[].variantSummary": {
           "enum": [],
@@ -32537,7 +32689,7 @@
         "200.products[].weightGrams": {
           "enum": [],
           "required": false,
-          "type": "integer|null"
+          "type": "null|number"
         },
         "200.products[].widthMm": {
           "enum": [],

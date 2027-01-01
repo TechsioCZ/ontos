@@ -40486,6 +40486,18 @@
                           "discountsExcluded": {
                             "type": "boolean"
                           },
+                          "sourceLength": {
+                            "type": "boolean",
+                            "enum": [
+                              true
+                            ]
+                          },
+                          "sourceWeight": {
+                            "type": "boolean",
+                            "enum": [
+                              true
+                            ]
+                          },
                           "sourcePackaging": {
                             "type": "boolean",
                             "enum": [
@@ -40939,8 +40951,13 @@
                                 "description": {
                                   "type": "string"
                                 },
-                                "weightGrams": {
+                                "lengthMm": {
                                   "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 1000000000
+                                },
+                                "weightGrams": {
+                                  "type": "number",
                                   "minimum": 0,
                                   "maximum": 1000000000
                                 },
@@ -41053,6 +41070,18 @@
                                 "discountsExcluded": {
                                   "type": "boolean"
                                 },
+                                "sourceLength": {
+                                  "type": "boolean",
+                                  "enum": [
+                                    true
+                                  ]
+                                },
+                                "sourceWeight": {
+                                  "type": "boolean",
+                                  "enum": [
+                                    true
+                                  ]
+                                },
                                 "sourcePackaging": {
                                   "type": "boolean",
                                   "enum": [
@@ -41083,8 +41112,8 @@
                           "weightGrams": {
                             "anyOf": [
                               {
-                                "type": "integer",
-                                "minimum": 1,
+                                "type": "number",
+                                "exclusiveMinimum": 0,
                                 "maximum": 1000000000
                               },
                               {
@@ -41696,6 +41725,9 @@
                                 },
                                 "description": {
                                   "type": "string"
+                                },
+                                "lengthMm": {
+                                  "type": "number"
                                 },
                                 "weightGrams": {
                                   "type": "number"
@@ -44786,6 +44818,18 @@
                           "discountsExcluded": {
                             "type": "boolean"
                           },
+                          "sourceLength": {
+                            "type": "boolean",
+                            "enum": [
+                              true
+                            ]
+                          },
+                          "sourceWeight": {
+                            "type": "boolean",
+                            "enum": [
+                              true
+                            ]
+                          },
                           "sourcePackaging": {
                             "type": "boolean",
                             "enum": [
@@ -45239,8 +45283,13 @@
                                 "description": {
                                   "type": "string"
                                 },
-                                "weightGrams": {
+                                "lengthMm": {
                                   "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 1000000000
+                                },
+                                "weightGrams": {
+                                  "type": "number",
                                   "minimum": 0,
                                   "maximum": 1000000000
                                 },
@@ -45353,6 +45402,18 @@
                                 "discountsExcluded": {
                                   "type": "boolean"
                                 },
+                                "sourceLength": {
+                                  "type": "boolean",
+                                  "enum": [
+                                    true
+                                  ]
+                                },
+                                "sourceWeight": {
+                                  "type": "boolean",
+                                  "enum": [
+                                    true
+                                  ]
+                                },
                                 "sourcePackaging": {
                                   "type": "boolean",
                                   "enum": [
@@ -45383,8 +45444,8 @@
                           "weightGrams": {
                             "anyOf": [
                               {
-                                "type": "integer",
-                                "minimum": 1,
+                                "type": "number",
+                                "exclusiveMinimum": 0,
                                 "maximum": 1000000000
                               },
                               {
@@ -45988,6 +46049,9 @@
                                 },
                                 "description": {
                                   "type": "string"
+                                },
+                                "lengthMm": {
+                                  "type": "number"
                                 },
                                 "weightGrams": {
                                   "type": "number"
@@ -51747,6 +51811,18 @@
                           "discountsExcluded": {
                             "type": "boolean"
                           },
+                          "sourceLength": {
+                            "type": "boolean",
+                            "enum": [
+                              true
+                            ]
+                          },
+                          "sourceWeight": {
+                            "type": "boolean",
+                            "enum": [
+                              true
+                            ]
+                          },
                           "sourcePackaging": {
                             "type": "boolean",
                             "enum": [
@@ -52200,8 +52276,13 @@
                                 "description": {
                                   "type": "string"
                                 },
-                                "weightGrams": {
+                                "lengthMm": {
                                   "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 1000000000
+                                },
+                                "weightGrams": {
+                                  "type": "number",
                                   "minimum": 0,
                                   "maximum": 1000000000
                                 },
@@ -52314,6 +52395,18 @@
                                 "discountsExcluded": {
                                   "type": "boolean"
                                 },
+                                "sourceLength": {
+                                  "type": "boolean",
+                                  "enum": [
+                                    true
+                                  ]
+                                },
+                                "sourceWeight": {
+                                  "type": "boolean",
+                                  "enum": [
+                                    true
+                                  ]
+                                },
                                 "sourcePackaging": {
                                   "type": "boolean",
                                   "enum": [
@@ -52344,8 +52437,8 @@
                           "weightGrams": {
                             "anyOf": [
                               {
-                                "type": "integer",
-                                "minimum": 1,
+                                "type": "number",
+                                "exclusiveMinimum": 0,
                                 "maximum": 1000000000
                               },
                               {
@@ -52957,6 +53050,9 @@
                                 },
                                 "description": {
                                   "type": "string"
+                                },
+                                "lengthMm": {
+                                  "type": "number"
                                 },
                                 "weightGrams": {
                                   "type": "number"
@@ -55789,6 +55885,18 @@
                           "discountsExcluded": {
                             "type": "boolean"
                           },
+                          "sourceLength": {
+                            "type": "boolean",
+                            "enum": [
+                              true
+                            ]
+                          },
+                          "sourceWeight": {
+                            "type": "boolean",
+                            "enum": [
+                              true
+                            ]
+                          },
                           "sourcePackaging": {
                             "type": "boolean",
                             "enum": [
@@ -56242,8 +56350,13 @@
                                 "description": {
                                   "type": "string"
                                 },
-                                "weightGrams": {
+                                "lengthMm": {
                                   "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 1000000000
+                                },
+                                "weightGrams": {
+                                  "type": "number",
                                   "minimum": 0,
                                   "maximum": 1000000000
                                 },
@@ -56356,6 +56469,18 @@
                                 "discountsExcluded": {
                                   "type": "boolean"
                                 },
+                                "sourceLength": {
+                                  "type": "boolean",
+                                  "enum": [
+                                    true
+                                  ]
+                                },
+                                "sourceWeight": {
+                                  "type": "boolean",
+                                  "enum": [
+                                    true
+                                  ]
+                                },
                                 "sourcePackaging": {
                                   "type": "boolean",
                                   "enum": [
@@ -56386,8 +56511,8 @@
                           "weightGrams": {
                             "anyOf": [
                               {
-                                "type": "integer",
-                                "minimum": 1,
+                                "type": "number",
+                                "exclusiveMinimum": 0,
                                 "maximum": 1000000000
                               },
                               {
@@ -56991,6 +57116,9 @@
                                 },
                                 "description": {
                                   "type": "string"
+                                },
+                                "lengthMm": {
+                                  "type": "number"
                                 },
                                 "weightGrams": {
                                   "type": "number"

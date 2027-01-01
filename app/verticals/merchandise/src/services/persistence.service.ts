@@ -200,7 +200,9 @@ import {
   TOPTRANS_FROM_MINOR,
   akrosParcelCodMinor,
   akrosPickupBranches,
+  isStraightMetreGoods,
   quoteAkrosShipping,
+  straightMetreLengthMm,
   variantParcelWeightGrams,
 } from '@app/merchandise-storefront-contracts/akros-shipping';
 import type {
@@ -938,11 +940,13 @@ const carriedVariantTiers = (
 /** The sales terms the ERP states for one product or variant: a value sets, `null` states none, `undefined` keeps. */
 interface SourceSalesTerms {
   readonly discountsExcluded?: boolean | undefined;
+  readonly lengthMm?: number | null | undefined;
   readonly minimumQuantity?: number | null | undefined;
   readonly orderMultiple?: number | null | undefined;
   readonly packageQuantity?: number | null | undefined;
   /** The ERP's quantity breaks of the shop's base price table: undefined keeps the stored ones, [] states none. */
   readonly priceTiers?: readonly { readonly minimumQuantity: number; readonly priceNetMinor: number }[] | undefined;
+  readonly weightGrams?: number | null | undefined;
 }
 
 /** The order rule and pack of one product or variant. */
@@ -1011,15 +1015,60 @@ const statesNothing = (terms: SourceSalesTerms) =>
   terms.orderMultiple === undefined &&
   terms.packageQuantity === undefined;
 
+/** A measurement as a plain number: a product keeps it as an Option, a variant bare. */
+const measurementNumber = (value: Option.Option<number> | number | undefined) =>
+  Predicate.isNumber(value) ? value : Option.getOrUndefined(value ?? Option.none());
+
 /** What staff cannot change on a row whose terms the ERP owns: they stay as stored. */
 const storedSourceTerms = (stored: Product | ProductVariant | undefined): SourceSalesTerms => ({
   discountsExcluded: stored?.discountsExcluded,
+  lengthMm: stored?.sourceLength === true ? measurementNumber(stored.lengthMm) : undefined,
   minimumQuantity: stored?.sourceOrderMultiple === undefined ? undefined : stored.minimumQuantity,
   orderMultiple: stored?.sourceOrderMultiple,
   packageQuantity: stored?.sourcePackaging === true ? stored.packageQuantity : undefined,
+  weightGrams: stored?.sourceWeight === true ? measurementNumber(stored.weightGrams) : undefined,
 });
 
-const productWithSourceTerms = (product: Product, terms: SourceSalesTerms): Product => {
+/** A stated measurement becomes the ERP's; `null` removes only one the ERP set; left out, the stored one stays. */
+const productWithSourceMeasurements = (product: Product, { lengthMm, weightGrams }: SourceSalesTerms): Product => {
+  let next = product;
+  if (lengthMm === null && next.sourceLength === true) {
+    const { lengthMm: _length, sourceLength: _owned, ...rest } = next;
+    next = rest;
+  } else if (Predicate.isNumber(lengthMm)) {
+    next = { ...next, lengthMm: Option.some(lengthMm), sourceLength: true };
+  }
+  if (weightGrams === null && next.sourceWeight === true) {
+    const { sourceWeight: _owned, weightGrams: _weight, ...rest } = next;
+    next = rest;
+  } else if (Predicate.isNumber(weightGrams)) {
+    next = { ...next, sourceWeight: true, weightGrams: Option.some(weightGrams) };
+  }
+  return next;
+};
+
+const variantWithSourceMeasurements = (
+  variant: ProductVariant,
+  { lengthMm, weightGrams }: SourceSalesTerms,
+): ProductVariant => {
+  let next = variant;
+  if (lengthMm === null && next.sourceLength === true) {
+    const { lengthMm: _length, sourceLength: _owned, ...rest } = next;
+    next = rest;
+  } else if (Predicate.isNumber(lengthMm)) {
+    next = { ...next, lengthMm, sourceLength: true };
+  }
+  if (weightGrams === null && next.sourceWeight === true) {
+    const { sourceWeight: _owned, weightGrams: _weight, ...rest } = next;
+    next = rest;
+  } else if (Predicate.isNumber(weightGrams)) {
+    next = { ...next, sourceWeight: true, weightGrams };
+  }
+  return next;
+};
+
+const productWithSourceTerms = (stored: Product, terms: SourceSalesTerms): Product => {
+  const product = productWithSourceMeasurements(stored, terms);
   if (statesNothing(terms)) {
     return product;
   }
@@ -1034,7 +1083,8 @@ const productWithSourceTerms = (product: Product, terms: SourceSalesTerms): Prod
   return { ...rest, ...ruledOrderTerms(product, terms) };
 };
 
-const variantWithSourceTerms = (variant: ProductVariant, terms: SourceSalesTerms): ProductVariant => {
+const variantWithSourceTerms = (stored: ProductVariant, terms: SourceSalesTerms): ProductVariant => {
+  const variant = variantWithSourceMeasurements(stored, terms);
   if (statesNothing(terms)) {
     return variant;
   }
@@ -1159,9 +1209,11 @@ const withStoredVariantSource = (variant: ProductVariant, previous: ProductVaria
   const {
     catalogVariantId: _clientCatalogVariant,
     discountsExcluded: _clientExcluded,
+    sourceLength: _clientLengthOwned,
     sourceOrderMultiple: _clientOrderMultiple,
     sourcePackaging: _clientPackaging,
     sourceUnitOwned: _clientUnitOwned,
+    sourceWeight: _clientWeightOwned,
     ...withoutSource
   } = variant;
   const sourced =
@@ -2385,10 +2437,12 @@ const keepsSourceTerms = ({
   sourceOrderMultiple,
   sourcePackaging,
   sourcePriceTiers,
+  sourceWeight,
 }: Product | ProductVariant): boolean =>
   (sourcePriceTiers === true && (priceTiers ?? []).length > 0) ||
   sourceOrderMultiple !== undefined ||
-  sourcePackaging === true;
+  sourcePackaging === true ||
+  sourceWeight === true;
 
 /** The rows whose unit the ERP owns, by their Catalog variant; a linked staff product keeps its own and is none. */
 const sourceRowIn =
@@ -2465,11 +2519,16 @@ const updateProductKeysOf = (
   return Object.keys(keys).length === 0 ? undefined : keys;
 };
 
-// Linked Core Media assets may only be changed through ChangeProductImages.
-const replacesUploadedGallery = (product: Product, images: readonly string[] | undefined) =>
-  images !== undefined &&
-  [...(product.images ?? []), ...images].some(isMediaImageReference) &&
-  (images.length !== (product.images ?? []).length || images.some((image, index) => image !== product.images?.[index]));
+// Linked Core Media assets may only be changed through ChangeProductImages. Outside addresses next to them may change
+// while every upload stays, in the same order.
+const replacesUploadedGallery = (product: Product, images: readonly string[] | undefined) => {
+  if (images === undefined) {
+    return false;
+  }
+  const before = (product.images ?? []).filter(isMediaImageReference);
+  const after = images.filter(isMediaImageReference);
+  return after.length !== before.length || after.some((image, index) => image !== before[index]);
+};
 
 /** The row as staff put it on sale or took it off: the choice is kept, whatever the ERP or a price does later. */
 const withStaffPublication = (
@@ -4057,8 +4116,12 @@ const parcelMeasurement = (
   cutLengthMm: number | undefined,
   quantity: number,
 ): AkrosShipment['lines'][number] => {
-  const lengthMm = cutLengthMm ?? Option.getOrUndefined(product.lengthMm ?? Option.none());
-  const productGrams = Option.getOrUndefined(product.weightGrams ?? Option.none());
+  const unit = variant?.sourceUnit ?? variant?.unit ?? product.sourceUnit ?? product.unit;
+  const pieceLengthMm = isStraightMetreGoods(unit, [product.name, variant?.name])
+    ? straightMetreLengthMm(quantity)
+    : (variant?.lengthMm ?? measurementNumber(product.lengthMm));
+  const lengthMm = cutLengthMm ?? pieceLengthMm;
+  const productGrams = measurementNumber(product.weightGrams);
   const unitWeightGrams =
     variant === undefined
       ? productGrams

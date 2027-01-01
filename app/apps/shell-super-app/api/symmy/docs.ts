@@ -1249,6 +1249,17 @@ No ABRA source is confirmed for \`VELKOOBCHOD\`. To send class prices separately
   \`orderMultiple\`, else of 1), so send no pack for a card sold in fractions (metres). Send \`null\` when ABRA holds
   no pack: a pack the ERP sent earlier is removed, one staff entered stays. While the ERP's pack is in force staff see
   it read-only; left out, the shop keeps what it has.
+- \`variants[].packaging.weightGrams\`: the weight of one sales unit in grams, as a decimal text with at most 6 decimals,
+  for example \`"7.07"\`. Read \`storeunits.weight\` of the card's main unit: with \`weightunit\` 0 it is grams already,
+  with 1 it is kilograms, so multiply by 1000 (\`1.92\` kg is \`"1920"\`). For a card in \`m\` it is the weight of one metre,
+  for \`tab\` of one sheet.
+- \`variants[].packaging.lengthMm\`: the longest side of one piece in millimetres, as a decimal text, for example
+  \`"1000"\`; the shop rounds it up to whole millimetres. Read the e-shop parameter \`dimension_b\` for threaded rods, studs and screws, and \`dimension_c\` for sheets.
+  Never send it for cards in \`m\`: there \`dimension_b\` is a side of the profile. OntOS takes an uncut line of 3 m as one
+  piece 3 m long, a cut line by its cut length, and never measures coiled ropes and chains.
+- \`weightGrams\` and \`lengthMm\` decide whether PPL and DPD are offered, in the cart and again when the order is placed.
+  When ABRA holds 0, nothing or the text \`NULL\`, send \`null\`: a value the ERP sent earlier is removed, one staff entered
+  stays. Left out, the shop keeps what it has. \`"0"\` is refused (\`400\`). Staff see an ERP value read-only.
 - On the isolated UAT-AKROS cards only, read the \`UAT-AKROS-minimumQuantity\` parameter through
   \`eshop_storecard_parameter.x_es_value_id.x_es_value\`. The main unit is \`ks\` at rate 1; the secondary
   \`bal\` unit's \`unitrate\` gives the pack size where present. Never use a warehouse reorder point as the minimum.
@@ -1311,6 +1322,39 @@ This route writes engineered Catalog products. Its \`categories\` and \`media\` 
 storefront categories or image bytes. Use \`POST /categories/batch\`, \`POST /catalog/products/batch\`, \`POST /catalog/products/update-batch\` and
 \`POST /products/media\` for the native Merchandise storefront catalog.`,
     requestExamples: {
+      dimensions: {
+        summary: 'A threaded rod sold by the piece and a bar sold by the metre, with weights and a length',
+        value: {
+          products: [
+            {
+              identifier: { type: 'erpId', value: 'SYMMY-TEST-ROD' },
+              lifecycle: 'ACTIVE',
+              name: 'Zkušební závitová tyč M16 × 1000',
+              variants: [
+                {
+                  identifier: { type: 'variantId', value: 'SYMMY-TEST-ROD-V' },
+                  packaging: { lengthMm: '1000', weightGrams: '1330' },
+                  sku: 'SYMMY-TEST-ROD',
+                  unitCode: 'ks',
+                },
+              ],
+            },
+            {
+              identifier: { type: 'erpId', value: 'SYMMY-TEST-BAR' },
+              lifecycle: 'ACTIVE',
+              name: 'Zkušební tyč plochá 30 × 8',
+              variants: [
+                {
+                  identifier: { type: 'variantId', value: 'SYMMY-TEST-BAR-V' },
+                  packaging: { weightGrams: '1920' },
+                  sku: 'SYMMY-TEST-BAR',
+                  unitCode: 'm',
+                },
+              ],
+            },
+          ],
+        },
+      },
       newProduct: {
         summary: 'A new product with texts and an item number',
         value: {
@@ -1433,7 +1477,7 @@ storefront categories or image bytes. Use \`POST /categories/batch\`, \`POST /ca
       },
     },
     responseExample: queuedJob,
-    summary: 'Send products, texts, item numbers, prices, quantity tiers, order multiples, packs and units',
+    summary: 'Send products, texts, item numbers, prices, quantity tiers, order multiples, packs, units and dimensions',
     tag: 'Products',
   },
 } satisfies Partial<Readonly<Record<SymmyRouteKey | keyof typeof demoRoutes, DocumentedRoute>>>;

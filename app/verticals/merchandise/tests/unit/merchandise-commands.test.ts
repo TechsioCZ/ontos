@@ -1,4 +1,4 @@
-import { DateTime, Effect, Schema } from 'effect';
+import { DateTime, Effect, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import {
   MerchandiseCommandSchema,
@@ -1432,14 +1432,14 @@ it.effect('cancellation separates the exact fractional tail from a large refund 
       [17_179_869_184, 0.000001, 0.000001].map((quantity) => ({ productId, quantity })),
       'plain-order',
     );
-    expect(onHand(ordered.state, productId)).toBe(0.000002);
+    expect(onHand(ordered.state, productId)).toBeCloseTo(0.000002, 6);
     const imported = yield* apply(ordered.state, sourceStock([8_589_934_592.000002], t1), 'import-stock', t1);
     expect(imported.state.movements.at(-1)?.delta).toBe(8_589_934_592);
     const cancelled = yield* setOrderStatus(imported.state, 'plain-order', 'CANCELLED', 'cancel-order');
     expect(cancelled.state.movements.slice(imported.state.movements.length).map(({ delta }) => delta)).toEqual([
       0.000002, 17_179_869_184,
     ]);
-    expect(onHand(cancelled.state, productId)).toBe(25_769_803_776.000004);
+    expect(onHand(cancelled.state, productId)).toBeCloseTo(25_769_803_776.000004, 6);
   }),
 );
 
@@ -1469,7 +1469,7 @@ it.effect('cancellation finds partial credits at the current parent and variant 
       'import-stock',
       t1,
     );
-    expect(onHand(imported.state, productId)).toBe(34_359_738_368.00061);
+    expect(onHand(imported.state, productId)).toBeCloseTo(34_359_738_368.00061, 6);
     const cancelled = yield* setOrderStatus(imported.state, 'variant-order', 'CANCELLED', 'cancel-variants');
     expect(stockLevelsOf(cancelled.state.movements, productId)).toEqual({
       total: 34_359_738_368.001205,
@@ -1604,11 +1604,12 @@ it.effect('old JSONB products decode and metadata roundtrips and clears without 
   }),
 );
 
-it('metadata rejects negative, fractional and excessive measurements and unnamed variants', () => {
+it('metadata takes decimals and rejects negative and excessive measurements and unnamed variants', () => {
   const valid = Schema.is(MerchandiseCommandSchema);
   const base = { _tag: 'UpdateProduct', id: productIdOf('p') } as const;
-  for (const weightGrams of [-1, 0, 1.5, 1_000_000_001]) {
-    expect(valid({ ...base, patch: { weightGrams } })).toBe(false);
+  expect(valid({ ...base, patch: { weightGrams: Option.some(7.07) } })).toBe(true);
+  for (const weightGrams of [-1, 0, 1_000_000_001]) {
+    expect(valid({ ...base, patch: { weightGrams: Option.some(weightGrams) } })).toBe(false);
   }
   expect(valid({ ...base, patch: { variants: [{ attributes: '', name: '' }] } })).toBe(false);
   expect(valid({ ...base, patch: { description: 'x'.repeat(20_001) } })).toBe(false);

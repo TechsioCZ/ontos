@@ -67,7 +67,8 @@ zerops:
         # „Novinky z ERP“ per company: each brand service takes the entry of its ONTOS_STOREFRONT_LEGAL_ENTITY_ID, none is off.
         ONTOS_STOREFRONT_ERP_OFFERS: '{"c0c78a3e-6e2a-57e0-9d0d-86253499fee7":{"customerConfigurationId":"akros","channelId":"B2C","marketId":"e57c614d-3911-5a52-941e-29168b1db5e4","currencyCode":"CZK","unitId":"43d5c797-2b36-4877-85ad-caac3a674d9c","unitQuantity":"1"}}'
         PORT: '3070'
-        STOREFRONT_IMAGE_HOSTS: ''
+        # Public R2 images behind the CDN. build-storefront.sh bakes the same host into the image optimizer.
+        STOREFRONT_IMAGE_HOSTS: cdn.ontos-stage.web-revolution.cz
       healthCheck:
         httpGet:
           port: 3070

@@ -67,7 +67,16 @@ const priceLeftOut = (
 
 /** Why the variant's terms and quantity prices are left out: undated ones also when only a dated price is known. */
 const termsLeftOut = (
-  { discountsExcluded, minimumQuantity, orderMultiple, packageQuantity, priceTiers, termsStatedAt }: SourceVariant,
+  {
+    discountsExcluded,
+    lengthMm,
+    minimumQuantity,
+    orderMultiple,
+    packageQuantity,
+    priceTiers,
+    termsStatedAt,
+    weightGrams,
+  }: SourceVariant,
   last: TakenSourcePrice | undefined,
 ): SourceNotApplied['reason'] | undefined => {
   if (last === undefined) {
@@ -78,15 +87,22 @@ const termsLeftOut = (
       ? 'OLDER'
       : undefined;
   }
-  const stated = [discountsExcluded, minimumQuantity, orderMultiple, packageQuantity, priceTiers].some(
-    (term) => term !== undefined,
-  );
+  const stated = [
+    discountsExcluded,
+    lengthMm,
+    minimumQuantity,
+    orderMultiple,
+    packageQuantity,
+    priceTiers,
+    weightGrams,
+  ].some((term) => term !== undefined);
   return stated && (last.termsStatedAt !== null || last.observedAt !== null) ? 'UNDATED' : undefined;
 };
 
 /** The variant without what the ERP stated of its sales: its row keeps the terms and quantity prices it has. */
 const withoutTerms = ({
   discountsExcluded: _discounts,
+  lengthMm: _length,
   minimumQuantity: _minimum,
   orderMultiple: _multiple,
   packageQuantity: _package,
@@ -95,6 +111,7 @@ const withoutTerms = ({
   seoTitle: _seoTitle,
   termsStatedAt: _statedAt,
   unit: _unit,
+  weightGrams: _weight,
   ...rest
 }: SourceVariant): SourceVariant => rest;
 

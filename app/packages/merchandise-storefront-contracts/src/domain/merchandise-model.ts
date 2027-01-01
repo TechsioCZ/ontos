@@ -180,6 +180,13 @@ export const ProfileCuttingSchema = Schema.Struct({
 );
 export type ProfileCutting = typeof ProfileCuttingSchema.Type;
 
+export const DimensionMmSchema = Schema.Int.check(Schema.isBetween({ maximum: 1_000_000_000, minimum: 1 }));
+/** A weight in grams; the ERP holds decimals (7.07 g). */
+export const PositiveGramsSchema = Schema.Finite.check(
+  Schema.isGreaterThan(0),
+  Schema.isLessThanOrEqualTo(1_000_000_000),
+);
+
 export const ProductVariantSchema = Schema.Struct({
   ...CatalogFieldsSchema.fields,
   ...CatalogFlagsSchema.fields,
@@ -188,8 +195,10 @@ export const ProductVariantSchema = Schema.Struct({
   cutting: Schema.optionalKey(ProfileCuttingSchema),
   /** Variant description for the storefront variant detail; '' means none. */
   description: Schema.optionalKey(Schema.Trim.check(Schema.isMaxLength(2000))),
-  /** Variant weight in grams; 0 means none. */
-  weightGrams: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ maximum: 1_000_000_000, minimum: 0 }))),
+  /** Length of one piece of the variant; without it the product's own length holds. */
+  lengthMm: Schema.optionalKey(DimensionMmSchema),
+  /** Variant weight in grams per sales unit; 0 means none. */
+  weightGrams: Schema.optionalKey(Schema.Finite.check(Schema.isBetween({ maximum: 1_000_000_000, minimum: 0 }))),
   /**
    * The stored gross unit price (VAT included) when the variant has no tiers: set by the server when the price is
    * entered, at the rate Tax gives the classification then. A later rate change never moves it; a value a client sends
@@ -213,6 +222,9 @@ export const ProductVariantSchema = Schema.Struct({
   sourceOrderMultiple: Schema.optionalKey(Schema.Finite),
   /** ABRA storecards.discountsexcluded. Only an explicit false allows dealer discounts. */
   discountsExcluded: Schema.optionalKey(Schema.Boolean),
+  /** Server-owned: `lengthMm` / `weightGrams` is the ERP's; a staff edit keeps it. A client value is ignored. */
+  sourceLength: Schema.optionalKey(Schema.Literal(true)),
+  sourceWeight: Schema.optionalKey(Schema.Literal(true)),
   /** Server-owned: `packageQuantity` is the ERP's pack; a staff edit keeps it. A client value is ignored. */
   sourcePackaging: Schema.optionalKey(Schema.Literal(true)),
   /** Server-owned: the ERP owns `unit` (and the storefront unit is cleared); a staff edit keeps both. A client value is ignored. */
@@ -240,9 +252,7 @@ export type Availability = typeof AvailabilitySchema.Type;
 export const ImageRefSchema = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(500));
 
 /** Optional keys preserve old JSONB snapshots; null and empty values explicitly clear metadata. */
-const MeasurementSchema = Schema.OptionFromNullOr(
-  Schema.Int.check(Schema.isBetween({ maximum: 1_000_000_000, minimum: 1 })),
-);
+const MeasurementSchema = Schema.OptionFromNullOr(DimensionMmSchema);
 /** One audited catalog-content change; `fields` are Czech field labels, `before`/`after` Czech summaries. */
 export const CatalogChangeSchema = Schema.Struct({
   actor: PrincipalRefSchema,
@@ -414,7 +424,7 @@ export const ProductMetadataSchema = Schema.Struct({
   /** `false` means stock is not tracked here, so availability is reported as UNKNOWN („nelze ověřit“). */
   stockTracked: Schema.optionalKey(Schema.Boolean),
   variants: Schema.optionalKey(Schema.Array(ProductVariantSchema).check(Schema.isMaxLength(1000))),
-  weightGrams: Schema.optionalKey(MeasurementSchema),
+  weightGrams: PositiveGramsSchema.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
   widthMm: Schema.optionalKey(MeasurementSchema),
 });
 export type ProductMetadata = typeof ProductMetadataSchema.Type;
@@ -461,6 +471,9 @@ export const ProductSchema = Schema.Struct({
   sourceOrderMultiple: Schema.optionalKey(Schema.Finite),
   /** ABRA storecards.discountsexcluded. Only an explicit false allows dealer discounts. */
   discountsExcluded: Schema.optionalKey(Schema.Boolean),
+  /** Server-owned: `lengthMm` / `weightGrams` of a product sold without variants is the ERP's; a staff edit keeps it. */
+  sourceLength: Schema.optionalKey(Schema.Literal(true)),
+  sourceWeight: Schema.optionalKey(Schema.Literal(true)),
   /** Server-owned: `packageQuantity` of a product sold without variants is the ERP's pack; a staff edit keeps it. */
   sourcePackaging: Schema.optionalKey(Schema.Literal(true)),
   /** Server-owned: the ERP owns the unit of a product sold without variants (`unit`); a staff edit keeps it. */
@@ -537,6 +550,7 @@ export const VariantRecordSchema = Schema.Struct({
   availability: AvailabilitySchema,
   cutting: Schema.optionalKey(ProfileCuttingSchema),
   description: Schema.optionalKey(Schema.String),
+  lengthMm: Schema.optionalKey(Schema.Finite),
   weightGrams: Schema.optionalKey(Schema.Finite),
   /** Absent when the product's classification is not sellable now (staff reads only). */
   grossPriceMinor: Schema.optionalKey(MinorAmountSchema),

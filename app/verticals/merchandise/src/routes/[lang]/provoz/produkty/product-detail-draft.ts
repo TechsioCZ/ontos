@@ -48,6 +48,12 @@ export const measurementInvalid = (value: string): boolean => {
   return number !== null && (!Number.isInteger(number) || number < 1 || number > 1_000_000_000);
 };
 
+/** The ERP states weights in decimals of a gram, so staff may too. */
+export const weightInvalid = (value: string): boolean => {
+  const number = measurementOf(value);
+  return number !== null && (!Number.isFinite(number) || number <= 0 || number > 1_000_000_000);
+};
+
 const legacyVariantDraftsOf = (product: ProductRecord): DetailDraft['variants'] => {
   const variants: DetailDraft['variants'][number][] = [];
   for (const variant of product.variants ?? []) {
@@ -195,7 +201,8 @@ export const detailDraftInvalid = (draft: DetailDraft): boolean =>
     (variant) =>
       variant.name.trim() === '' || variant.name.trim().length > 100 || variant.attributes.trim().length > 1000,
   ) ||
-  [draft.weightGrams, draft.lengthMm, draft.widthMm, draft.heightMm].some(measurementInvalid);
+  weightInvalid(draft.weightGrams) ||
+  [draft.lengthMm, draft.widthMm, draft.heightMm].some(measurementInvalid);
 
 /** The price including VAT the product editor shows: the stored one, or a preview of what saving an edit stores. */
 export interface DetailGross {

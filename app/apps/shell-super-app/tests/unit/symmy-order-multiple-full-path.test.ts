@@ -65,7 +65,7 @@ const body = {
       variants: [
         {
           identifier: { type: 'variantId', value: 'OC60000101' },
-          packaging: { discountsExcluded: false, orderMultiple: '10' },
+          packaging: { discountsExcluded: false, lengthMm: '1000', orderMultiple: '10', weightGrams: '7.07' },
           sku,
         },
       ],
@@ -139,7 +139,13 @@ it.effect('a variant sent with order multiple 10 is refused at 2 pieces and orde
     const kept = yield* symmyProductVariantSalesTerms({ digest, prices: Option.none(), rows, tenantId });
     const [term] = kept;
     assert.isDefined(term);
-    expect(term.salesTerms).toEqual({ discountsExcluded: false, orderMultiple: '10', seoTitle: 'Titulek z ABRY' });
+    expect(term.salesTerms).toEqual({
+      discountsExcluded: false,
+      lengthMm: '1000',
+      orderMultiple: '10',
+      seoTitle: 'Titulek z ABRY',
+      weightGrams: '7.07',
+    });
     const { variantId } = term;
 
     // 3. The copy into the shop reads Catalog's product and the kept terms, and writes the shop row it links by SKU.
@@ -250,10 +256,12 @@ it.effect('a variant sent with order multiple 10 is refused at 2 pieces and orde
       {
         catalogVariantId: variantId,
         discountsExcluded: false,
+        lengthMm: 1000,
         orderMultiple: 10,
         seoTitle: { statedAt: seoTitleStatedAt, text: 'Titulek z ABRY' },
         sku,
         termsStatedAt: DateTime.formatIso(statedAt),
+        weightGrams: 7.07,
       },
     ]);
     const written = yield* apply(before, command, 'copy');
@@ -262,10 +270,12 @@ it.effect('a variant sent with order multiple 10 is refused at 2 pieces and orde
     expect(shop.products[0]).toMatchObject({
       discountsExcluded: false,
       id: 'native',
+      lengthMm: Option.some(1000),
       minimumQuantity: 10,
       orderQuantityMode: 'MINIMUM_MULTIPLE',
       seoTitle: 'Titulek z ABRY',
       sourceOrderMultiple: 10,
+      weightGrams: Option.some(7.07),
     });
 
     // 4. The storefront: the cart check (dry run) and the order itself refuse 2 pieces and take 10.
