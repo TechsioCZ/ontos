@@ -12,6 +12,7 @@ import {
   LIMIT_MS,
   missOf,
   PAGE_LABELS,
+  roundsOf,
   rowsOf,
   seconds,
   tooSlow,
@@ -23,6 +24,8 @@ export const TIME_TAG = 'page-time';
 export interface Summary {
   functional: { passed: number; failed: number };
   importRunning: ImportState;
+  /** How often every page should have been opened. */
+  rounds: number;
   /** Rows of the measured audiences only. */
   rows: Row[];
   unmeasured: Audience[];
@@ -35,7 +38,16 @@ const MARKS: Record<Row['verdict'], string> = {
   missing: '🔴 NOT MEASURED',
 };
 
-export function headlines({ functional, importRunning, rows, unmeasured }: Summary): string[] {
+/** A run that was cut short: its rows may rest on fewer visits than the rule asks for. Silent about a complete one. */
+const coverageOf = (rows: readonly Row[], rounds: number): string[] =>
+  [...new Set(rows.map(({ audience }) => audience))].flatMap((audience) => {
+    const own = rows.filter((row) => row.audience === audience);
+    const made = own.reduce((sum, { samples }) => sum + samples.length, 0);
+    const due = own.length * rounds;
+    return made < due ? [`${AUDIENCES[audience].label}: only ${made} of ${due} visits measured`] : [];
+  });
+
+export function headlines({ functional, importRunning, rounds, rows, unmeasured }: Summary): string[] {
   const slow = tooSlow(rows).length;
   const outliers = rows.filter(({ verdict }) => verdict === 'outlier').length;
   const times =
@@ -47,6 +59,7 @@ export function headlines({ functional, importRunning, rows, unmeasured }: Summa
     `Functional result: ${functional.failed === 0 ? 'PASS' : 'FAIL'}: ${functional.passed} passed, ${functional.failed} failed`,
     `Page times: ${times}`,
     `Import running: ${importRunning}`,
+    ...coverageOf(rows, rounds),
     ...unmeasured.map((audience) => `${AUDIENCES[audience].label}: not measured in this run`),
   ];
 }
@@ -285,6 +298,7 @@ function summaryOf(run: FinishedRun): Summary | undefined {
       failed: functional.filter(({ status }) => status !== 'passed' && status !== 'skipped').length + errors.length,
     },
     importRunning: importState(process.env.AKROS_IMPORT_RUNNING),
+    rounds: roundsOf(process.env.AKROS_PAGE_TIME_ROUNDS),
     rows: measured.flatMap(({ audience, samples }) => (samples.length === 0 ? [] : rowsOf(audience, samples))),
     unmeasured: measured.flatMap(({ audience, samples }) => (samples.length === 0 ? [audience] : [])),
   };

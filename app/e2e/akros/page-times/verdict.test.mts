@@ -34,6 +34,7 @@ const productRow = (product: (number | null)[]) =>
 const summary = (product: (number | null)[]) => ({
   functional: { failed: 0, passed: 28 },
   importRunning: 'unknown' as const,
+  rounds: 3,
   rows: rowsOf('guest', guest(product)),
   unmeasured: ['customer' as const],
 });
@@ -138,6 +139,18 @@ test('a page nobody measured never passes', () => {
   assert.equal(tooSlow(rowsOf('customer', [])).length, 32);
   assert.ok(headlines({ ...summary([1, 1, 1]), rows: [] }).includes('Page times: NOT MEASURED'));
   assert.ok(headlines(summary([1, 1, 1])).includes('Signed in (B2C): not measured in this run'));
+});
+
+const headOf = (samples: readonly Sample[]) =>
+  headlines({ ...summary([1, 1, 1]), rows: rowsOf('guest', samples), unmeasured: [] });
+
+void test('a run that was cut short says how many visits it rests on, and no verdict follows it', () => {
+  const all = guest([1000, 1000, 1000]);
+  const complete = headOf(all);
+  assert.doesNotMatch(complete.join('\n'), /visits measured/u);
+  const cut = all.filter(({ round }) => round === 0);
+  assert.deepEqual(headOf(cut), [...complete, 'Guest: only 24 of 72 visits measured']);
+  assert.deepEqual(tooSlow(rowsOf('guest', cut)), []);
 });
 
 test('settings are refused rather than guessed', () => {
