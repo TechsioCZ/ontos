@@ -6,7 +6,6 @@ import type {
 } from '@app/commerce-storefront-api-contracts/storefront-merchandise';
 import type { StorefrontProblemCause } from '@app/commerce-storefront-api-contracts';
 import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
-import { RESOLVED_HOMEPAGE_SECTIONS_READ } from '@app/merchandise-storefront-contracts/homepage-sections/management';
 import {
   ResolvedHomepageSectionsRequestSchema,
   ResolvedHomepageSectionsResponseSchema,
@@ -228,7 +227,7 @@ const homepageSections = Effect.fn('StorefrontMerchandiseIngress.homepageSection
       body,
       method: 'POST',
       owner: MERCHANDISE,
-      path: RESOLVED_HOMEPAGE_SECTIONS_READ.path,
+      path: '/reads/resolved-homepage-sections',
     }),
     readCause({ code: 'STOREFRONT_NOT_PERMITTED' }),
   );

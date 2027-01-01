@@ -10,7 +10,6 @@ import { CartSnapshotSchema } from '@app/merchandise-storefront-contracts/storef
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-import { RESOLVED_HOMEPAGE_SECTIONS_READ } from '@app/merchandise-storefront-contracts/homepage-sections/management';
 import {
   HomepageSectionContextSchema,
   ResolvedHomepageSectionsResponseSchema,
@@ -203,7 +202,7 @@ export const StorefrontMerchandiseChannelApi = HttpApi.make('StorefrontMerchandi
           ownerOperations: [
             PORTAL_CUSTOMER_ACCOUNT,
             STOREFRONT_PURCHASING_CONTEXT,
-            RESOLVED_HOMEPAGE_SECTIONS_READ.key,
+            'demo.merchandise.api.resolved-homepage-sections',
           ],
           positive: [edgeTest(TEST_FILE, 'RD-11')],
           purpose:

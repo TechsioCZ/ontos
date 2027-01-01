@@ -401,7 +401,11 @@ it.live('S06 and S12: the preview shows the cards in order and why each saved va
     yield* click('Náhled: Tipy');
     yield* waitUntil(() => rows('homepage-preview-cards').length === 2);
     expect(previews).toMatchObject([
-      { context: { customer: { kind: 'guest' }, domain: 'akros-storefront', marketId }, sectionId: tips },
+      {
+        channel: 'B2C',
+        context: { customer: { kind: 'guest' }, domain: 'akros-storefront', marketId },
+        sectionId: tips,
+      },
     ]);
     expect(rows('homepage-preview-cards')[0]).toContain('KOD-C');
     expect(rows('homepage-preview-cards')[1]).toContain('KOD-B');
