@@ -3,6 +3,7 @@ import { headers } from "next/headers";
 import { brandLocale, getBrand } from "@/brand";
 import { hasSeveralMarkets } from "@/brand/market-policy";
 import { getStoreLocale, getStorePath, marketHref } from "@/ontos/active-market";
+import { indexedOrigin, isIndexable } from "@/ontos/indexing";
 import { marketMetadata } from "@/sroubshop/market-metadata";
 
 export const generateMetadata = async (): Promise<Metadata> => {
@@ -15,7 +16,7 @@ export const generateMetadata = async (): Promise<Metadata> => {
   const base: Metadata = {
     description: brand.metadata.description[brandLocale(locale)],
     icons: { icon: { sizes: "any", type: "image/svg+xml", url: brand.metadata.icon } },
-    robots: { follow: false, index: false, nocache: true },
+    ...(!isIndexable(path) && { robots: { follow: false, index: false, nocache: true } }),
     title: {
       default: brand.metadata.defaultTitle[brandLocale(locale)],
       template: `%s | ${brand.name}`,
@@ -27,6 +28,11 @@ export const generateMetadata = async (): Promise<Metadata> => {
       ? await marketMetadata(path)
       : { alternates: { canonical: await marketHref(path) } }),
   };
+  const publicOrigin = indexedOrigin();
+  if (publicOrigin !== undefined) {
+    metadata.metadataBase = new URL(publicOrigin);
+    return metadata;
+  }
   const [forwardedProtocol] = requestHeaders.get("x-forwarded-proto")?.split(",") ?? [];
   const protocol = forwardedProtocol?.trim() ?? "";
   const host = requestHeaders.get("host");

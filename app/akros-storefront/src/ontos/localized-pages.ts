@@ -4,16 +4,21 @@ import { permanentRedirect } from "next/navigation";
 import { hasSeveralMarkets } from "@/brand/market-policy";
 import { localizedHrefsFor } from "@/sroubshop/localized-hrefs";
 import { getMarketResolution, marketHref } from "./active-market";
+import { indexedOrigin } from "./indexing";
 import type { LocaleSlugs } from "./catalog-types";
 
-/** Canonical and sharing URLs use the same routed Host that selects the storefront channel. */
+/**
+ * Canonical and sharing URLs use the same routed Host that selects the storefront channel, or the one public origin
+ * of an indexed shop.
+ */
 export const absolutePageUrl = async () => {
   const requestHeaders = await headers();
   const host = requestHeaders.get("host");
-  const origin =
+  const requested =
     host !== null && host !== ""
       ? `${requestHeaders.get("x-forwarded-proto") ?? "https"}://${host}`
       : undefined;
+  const origin = indexedOrigin() ?? requested;
   return (path: string) => (origin === undefined ? path : new URL(path, origin).toString());
 };
 

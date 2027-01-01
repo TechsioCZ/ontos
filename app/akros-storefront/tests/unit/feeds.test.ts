@@ -856,6 +856,13 @@ describe("sitemap", () => {
     expect(catalogReads.filter((read) => read.fields === "full")).toEqual([]);
   });
 
+  it("lists an indexed shop at its public origin", async () => {
+    rstest.stubEnv("STOREFRONT_INDEXING_ENABLED", "true");
+    const entries = await readSitemap();
+    expect(entries.length).toBeGreaterThan(0);
+    expect(entries.every(({ url }) => url.startsWith("https://akros.cz/cs"))).toBe(true);
+  });
+
   it("names a ŠroubShop page in each of its live markets", async () => {
     rstest.stubEnv("STOREFRONT_BRAND", "sroubshop");
     const entries = await readSitemap();

@@ -10,6 +10,7 @@ import {
 } from "@/theme-preview/config";
 import { hasCredentialQuery } from "@/ontos/credential-url";
 import { requestOrigin } from "@/ontos/http";
+import { isIndexable } from "@/ontos/indexing";
 import { getBrandId, hasSeveralMarkets } from "@/brand/market-policy";
 import type { ResolutionOutcome } from "@/ontos/market";
 import { storefrontMarketKind } from "@/sroubshop/markets";
@@ -261,7 +262,12 @@ export const proxy = async (request: NextRequest) => {
   const channel = channelFor(request.headers.get("host") ?? request.nextUrl.host);
   return await inChannel(channel, async () => {
     if (channel === "B2C") {
-      return await route(request, false);
+      const response = await route(request, false);
+      if (isIndexable(addressOf(request.nextUrl.pathname).rest)) {
+        // next.config.ts says noindex on every response, and a proxy can replace that header but not remove it.
+        response.headers.set("x-robots-tag", "all");
+      }
+      return response;
     }
     const response = (await b2bGate(request)) ?? (await route(request, true));
     response.headers.set(CACHE_CONTROL, PRIVATE);

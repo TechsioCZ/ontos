@@ -1,6 +1,6 @@
 import "server-only";
 import { brandLocale, getBrand } from "@/brand";
-import { getBrandId } from "@/brand/market-policy";
+import { AKROS_ORIGIN, getBrandId } from "@/brand/market-policy";
 import { inChannel } from "@/ontos/channel";
 import { resolveActiveStorefrontMarket } from "@/ontos/market";
 import { DEFAULT_MARKET_LOCALE } from "@/ontos/market-locale";
@@ -10,9 +10,6 @@ import type { FeedMarket } from "./catalog-walk";
 import { buildMarketFeeds, marketFeeds } from "./feed-cache";
 import type { FeedContext } from "./feed-format";
 import { feedMarketOf } from "./market-pages";
-
-/** The AKROS feeds name the public shop, whichever host answers them. */
-export const AKROS_ORIGIN = "https://akros.cz";
 
 const contextOf = (origin: string, market: FeedMarket): FeedContext => {
   const brand = getBrand();

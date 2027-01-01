@@ -15,5 +15,8 @@ export const getBrandId = (): BrandId => {
   return brand;
 };
 
+/** The public AKROS shop, whichever host answers: its feeds, and its canonical and sitemap URLs once indexed. */
+export const AKROS_ORIGIN = "https://akros.cz";
+
 /** AKROS sells only in Czechia. ŠroubShop serves every market its owners list, with the code in `src/sroubshop`. */
 export const hasSeveralMarkets = () => getBrandId() === "sroubshop";
