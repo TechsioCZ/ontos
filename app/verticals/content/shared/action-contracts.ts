@@ -1,3 +1,4 @@
+import { boundedText } from '@app/content-contracts/text';
 import {
   ChangePositionSchema,
   ContentInternalNameSchema,
@@ -49,17 +50,19 @@ export const CreateVariantResultSchema = Schema.Struct({
   variantId: ContentIdSchema,
 });
 
+const ArticleUpload = MediaImageUploadSchema.check(
+  Schema.makeFilter(({ full }) => full.width !== undefined && full.height !== undefined),
+);
 export const UploadArticleImagePayloadSchema = Schema.Struct({
   contentId: ContentIdSchema,
-  image: MediaImageUploadSchema.check(
-    Schema.makeFilter(({ full }) => full.width !== undefined && full.height !== undefined),
-  ),
+  image: ArticleUpload,
   variantId: ContentIdSchema,
 });
 export const UploadArticleImageResultSchema = Schema.Struct({ mediaAssetRef: MediaAssetRefSchema });
 
 export const SaveRevisionPayloadSchema = Schema.Struct({
   contentId: ContentIdSchema,
+  coverUpload: Schema.optionalKey(Schema.Struct({ alt: boundedText(1000), image: ArticleUpload })),
   document: ContentDocumentSchema,
   editorialNote: Schema.optionalKey(EditorialNoteSchema),
   /** The head the draft was written over; absent for the first revision of a variant. */
@@ -68,6 +71,7 @@ export const SaveRevisionPayloadSchema = Schema.Struct({
 });
 export const SaveRevisionResultSchema = Schema.Struct({
   contentId: ContentIdSchema,
+  coverAssetRef: Schema.optionalKey(MediaAssetRefSchema),
   revisionId: ContentIdSchema,
   sequence: version,
   variantId: ContentIdSchema,

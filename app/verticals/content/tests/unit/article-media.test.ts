@@ -9,7 +9,7 @@ import { Effect, Option, Result } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { assetRef } from '../../../../packages/content-contracts/tests/support/document.fixture.ts';
 import { describePlacement, placementNode, placementOf } from '../../src/cms/media/placement.ts';
-import { uploadImage } from '../../src/cms/media/upload.ts';
+import { prepareImage, uploadImage } from '../../src/cms/media/upload.ts';
 import { Base64 } from 'effect/encoding';
 
 const ref = assetRef();
@@ -42,6 +42,8 @@ describe('Article image placements', () => {
 
 const bytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0]);
 const measure = () => Effect.succeed({ height: 120, width: 320 });
+const sizedPhoto = (length: number) =>
+  new File([bytes, new Uint8Array(length - bytes.length)], 'foto.jpg', { type: 'image/jpeg' });
 const photo = new File([bytes], 'foto.jpg', { type: 'image/jpeg' });
 describe('Article image upload', () => {
   it.effect('hands the exact bytes to Content and waits for the committed link', () =>
@@ -62,6 +64,13 @@ describe('Article image upload', () => {
       );
       expect(result).toEqual(ref);
       expect(stages).toEqual(['reading', 'uploading', 'ready']);
+    }),
+  );
+  it.effect('accepts a 5 MB image and rejects a single byte more before decoding', () =>
+    Effect.gen(function* sizeLimit() {
+      const limit = 5 * 1024 * 1024;
+      expect((yield* prepareImage(sizedPhoto(limit), measure)).image.filename).toBe('foto.jpg');
+      expect(yield* Effect.flip(prepareImage(sizedPhoto(limit + 1), measure))).toBe('too-large');
     }),
   );
   it.effect('rejects disguised files before storage and never marks a refused link ready', () =>

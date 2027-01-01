@@ -39,14 +39,15 @@ const dimensions = (src: string) =>
       image.src = '';
     });
   }).pipe(Effect.timeout('30 seconds'));
-/** The Content action owns both storage and the link. No reference is insertable until it commits. */
-export const uploadImage = Effect.fn('ArticleMedia.upload')(function* uploadImage<E, R>(
+export interface PreparedImage {
+  readonly image: MediaImageUpload;
+  readonly src: string;
+}
+
+export const prepareImage = Effect.fn('ArticleMedia.prepare')(function* prepareImage(
   file: File,
-  store: (image: MediaImageUpload) => Effect.Effect<MediaAssetRef, E, R>,
-  progress: (stage: UploadStage) => void,
   measure: typeof dimensions = dimensions,
 ) {
-  yield* Effect.sync(() => progress('reading'));
   if (file.size > articleImageConstraints.maxFileSize) {
     return yield* Effect.fail('too-large');
   }
@@ -57,11 +58,23 @@ export const uploadImage = Effect.fn('ArticleMedia.upload')(function* uploadImag
     return yield* Effect.fail('unsupported-image');
   }
   const contentBase64 = Base64.encode(bytes);
-  const size = yield* measure(`data:${mime};base64,${contentBase64}`);
+  const src = `data:${mime};base64,${contentBase64}`;
+  const size = yield* measure(src);
   const image = yield* Schema.decodeUnknownEffect(MediaImageUploadSchema)({
     filename: file.name,
     full: { ...size, contentBase64 },
   });
+  return { image, src } satisfies PreparedImage;
+});
+
+export const uploadImage = Effect.fn('ArticleMedia.upload')(function* uploadImage<E, R>(
+  file: File,
+  store: (image: MediaImageUpload) => Effect.Effect<MediaAssetRef, E, R>,
+  progress: (stage: UploadStage) => void,
+  measure: typeof dimensions = dimensions,
+) {
+  yield* Effect.sync(() => progress('reading'));
+  const { image } = yield* prepareImage(file, measure);
   yield* Effect.sync(() => progress('uploading'));
   const asset = yield* store(image);
   yield* Effect.sync(() => progress('ready'));

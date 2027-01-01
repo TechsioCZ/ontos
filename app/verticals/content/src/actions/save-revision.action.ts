@@ -90,6 +90,23 @@ const requireStorable = Effect.fn('SaveRevisionAction.requireStorable')(function
   return yield* Effect.void;
 });
 
+const linkImage = Effect.fn('SaveRevisionAction.linkImage')(function* linkImage(
+  variantId: string,
+  image: typeof UploadArticleImagePayloadSchema.Type.image,
+  context: Handled,
+) {
+  const assetId = context.actionInvocationId;
+  yield* context.services
+    .stageArticleImage(variantId, assetId, image)
+    .pipe(Effect.catchTag('MediaUploadRejected', () => Effect.fail(new ImageRejected({}))));
+  return {
+    moduleId: 'core.media' as const,
+    resourceId: assetId,
+    resourceType: 'core.media.asset' as const,
+    tenantId: context.scope.tenantId,
+  };
+});
+
 const handleSaveRevision = Effect.fn('SaveRevisionAction.handle')(function* saveRevision(
   command: typeof Command.Type,
   context: Handled,
@@ -99,31 +116,32 @@ const handleSaveRevision = Effect.fn('SaveRevisionAction.handle')(function* save
   if (Option.isNone(variant)) {
     return yield* new ContentRecordNotFound({ code: 'content_record_not_found' });
   }
-  if (Schema.is(UploadArticleImagePayloadSchema)(command)) {
+  if ('image' in command) {
     if (!isLinkableKind(variant.value.kind)) {
       return yield* new ImageRejected({});
     }
-    const assetId = context.actionInvocationId;
-    yield* context.services
-      .stageArticleImage(variantId, assetId, command.image)
-      .pipe(Effect.catchTag('MediaUploadRejected', () => Effect.fail(new ImageRejected({}))));
-    yield* context.recordAuditEvidence({ assetId, contentId, outcome: 'APPLIED', variantId });
-    return {
-      mediaAssetRef: {
-        moduleId: 'core.media' as const,
-        resourceId: assetId,
-        resourceType: 'core.media.asset' as const,
-        tenantId: context.scope.tenantId,
-      },
-    };
+    const mediaAssetRef = yield* linkImage(variantId, command.image, context);
+    yield* context.recordAuditEvidence({ assetId: mediaAssetRef.resourceId, contentId, outcome: 'APPLIED', variantId });
+    return { mediaAssetRef };
   }
-  const { document, editorialNote, expectedHeadRevisionId } = command;
+  const { coverUpload, editorialNote, expectedHeadRevisionId } = command;
   const { headRevisionId } = variant.value;
   const base = expectedHeadRevisionId === undefined ? {} : { baseRevisionId: expectedHeadRevisionId };
   if (headRevisionId !== (expectedHeadRevisionId ?? null)) {
     yield* context.recordAuditEvidence({ ...base, contentId, outcome: 'STALE', variantId });
     return commitActionThenReject(new StaleRevision({ code: 'stale_revision' }));
   }
+  if (coverUpload !== undefined && !isLinkableKind(variant.value.kind)) {
+    return yield* new ImageRejected({});
+  }
+  const coverImage =
+    coverUpload === undefined
+      ? undefined
+      : {
+          alt: coverUpload.alt,
+          assetRef: yield* linkImage(variantId, coverUpload.image, context),
+        };
+  const document = coverImage === undefined ? command.document : { ...command.document, coverImage };
   // A schema failure prints the values it refused, so only whether the document encodes is taken from it.
   const encoded = encodeDocument(document);
   if (Option.isNone(encoded)) {
@@ -142,15 +160,24 @@ const handleSaveRevision = Effect.fn('SaveRevisionAction.handle')(function* save
     sequence,
     variantId,
   });
-  yield* context.recordAuditEvidence({ ...base, contentId, outcome: 'APPLIED', revisionId, sequence, variantId });
-  return { contentId, revisionId, sequence, variantId };
+  yield* context.recordAuditEvidence({
+    ...base,
+    ...(coverImage && { assetId: coverImage.assetRef.resourceId }),
+    contentId,
+    outcome: 'APPLIED',
+    revisionId,
+    sequence,
+    variantId,
+  });
+  return { contentId, ...(coverImage && { coverAssetRef: coverImage.assetRef }), revisionId, sequence, variantId };
 });
 
 const prepareRevision = Effect.fn('SaveRevisionAction.prepare')(function* prepareRevision(
   command: typeof Command.Type,
   context: ActionServicePreparationContext,
 ) {
-  if (!Schema.is(UploadArticleImagePayloadSchema)(command)) {
+  const upload = 'image' in command ? command.image : command.coverUpload?.image;
+  if (upload === undefined) {
     return contentAuthoringService;
   }
   if (context.authorizeMediaStage === undefined) {
@@ -169,12 +196,20 @@ const prepareRevision = Effect.fn('SaveRevisionAction.prepare')(function* prepar
   if (!isLinkableKind(variant.value.kind)) {
     return yield* new ImageRejected({});
   }
+  if ('document' in command) {
+    if (command.document.coverImage !== undefined) {
+      return yield* new ImageRejected({});
+    }
+    if (variant.value.headRevisionId !== (command.expectedHeadRevisionId ?? null)) {
+      return yield* new StaleRevision({ code: 'stale_revision' });
+    }
+  }
   const prepared = yield* prepareLinkedMediaImage({
     legalEntityId: context.scope.legalEntityId,
     mediaAssetId: context.actionInvocationId,
     target: articleImageTarget(command.variantId),
     tenantId: context.scope.tenantId,
-    upload: command.image,
+    upload,
   }).pipe(
     Effect.mapError((error) =>
       Predicate.isTagged(error, 'MediaUploadRejected') ? new ImageRejected({}) : contentPersistenceUnavailable(),

@@ -33,6 +33,7 @@ import {
   draftFromDocument,
   emptyArticleDraft,
   formatContentDate,
+  withArticleImage,
 } from './article-model.ts';
 import type { ArticleDraft, ArticleStatus, ArticleVariantState } from './article-model.ts';
 import { ArticleStatusBadge } from './article-status-badge.tsx';
@@ -275,14 +276,28 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
   const canPublish =
     !blocked && variant !== null && variant.headRevisionId !== null && state.savedDrafts[language] === draft;
   const applySaved = (saved: SavedArticle, notice: string) =>
-    setState((current) => ({
-      ...current,
-      busy: null,
-      lastChange: Option.some(saved.savedAt),
-      notice: { kind: 'success', messageKey: pages ? `content.pages.system.${notice}` : editorKey(notice) },
-      savedDrafts: { ...current.savedDrafts, [language]: draft },
-      workspace: saved.workspace,
-    }));
+    setState((current) => {
+      const currentDraft = current.drafts[language];
+      let next = currentDraft ?? saved.draft;
+      if (currentDraft === draft) {
+        next = saved.draft;
+      } else if (
+        draft.pendingCover !== null &&
+        currentDraft?.pendingCover === draft.pendingCover &&
+        saved.draft.extra.coverImage !== undefined
+      ) {
+        next = withArticleImage(currentDraft, 'coverImage', saved.draft.extra.coverImage);
+      }
+      return {
+        ...current,
+        busy: null,
+        drafts: { ...current.drafts, [language]: next },
+        lastChange: Option.some(saved.savedAt),
+        notice: { kind: 'success', messageKey: pages ? `content.pages.system.${notice}` : editorKey(notice) },
+        savedDrafts: { ...current.savedDrafts, [language]: saved.draft },
+        workspace: saved.workspace,
+      };
+    });
 
   const save = () => {
     patch({ submitted: true });

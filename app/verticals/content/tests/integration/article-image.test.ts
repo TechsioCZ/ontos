@@ -1,9 +1,11 @@
+import { crc32 } from 'node:zlib';
+import { ContentRevisionPreviewResponseSchema } from '@app/content-contracts/content-revision-preview';
 import { ArticleImageResponseSchema } from '@app/content-contracts/article-image';
-import { Effect, Layer, Match } from 'effect';
+import { Effect, Layer, Match, Option } from 'effect';
 import { HttpClient, HttpClientResponse } from 'effect/http';
 import { it, expect } from 'effect-rstest';
 import { makeContentApiRuntime } from '../../api/index.ts';
-import { UploadArticleImageResultSchema } from '../../shared/action-contracts.ts';
+import { SaveRevisionResultSchema, UploadArticleImageResultSchema } from '../../shared/action-contracts.ts';
 import { acceptedBody, nativeServices } from '../support/production-http.fixture.ts';
 import { publishedTenant } from '../support/published.fixture.ts';
 
@@ -53,7 +55,62 @@ const imageBucket = () => {
   };
 };
 
+// A valid PNG with a text chunk brings the replacement to the size reported on a saved draft.
+const largePng = (png: string) => {
+  const bytes = Buffer.from(png, 'base64');
+  const chunk = Buffer.alloc(2_190_000, 65);
+  chunk.writeUInt32BE(chunk.length - 12);
+  chunk.write('tEXtTitle\0', 4);
+  chunk.writeUInt32BE(crc32(chunk.subarray(4, -4)), chunk.length - 4);
+  return Buffer.concat([bytes.subarray(0, -12), chunk, bytes.subarray(-12)]).toString('base64');
+};
+
 it.layer(nativeServices, { excludeTestServices: true })('article image delivery', (suite) => {
+  const contentBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNg+A8AAQIBAEK+vGgAAAAASUVORK5CYII=';
+  suite.effect(
+    'saves a cover with each revision and keeps the previous image readable',
+    () =>
+      Effect.gen(function* covers() {
+        const bucket = imageBucket();
+        const site = yield* bucket.mount();
+        const variant = yield* site.newVariant('ARTICLE');
+        const save = (alt: string, bytes: string, expectedHeadRevisionId?: string) =>
+          site.post(site.editor, 'save-revision', {
+            ...variant,
+            ...(expectedHeadRevisionId !== undefined && { expectedHeadRevisionId }),
+            coverUpload: { alt, image: { filename: 'foto.png', full: { contentBase64: bytes, height: 1, width: 1 } } },
+            document: { blocks: [], title: 'Novinky' },
+          });
+        const replacement = largePng(contentBase64);
+        const first = yield* acceptedBody(SaveRevisionResultSchema, yield* save('Šroub', contentBase64));
+        const second = yield* acceptedBody(
+          SaveRevisionResultSchema,
+          yield* save('Matice', replacement, first.revisionId),
+        );
+        expect((yield* save('Zastaralý', contentBase64, first.revisionId)).status).toBe(409);
+        expect(bucket.objects.size).toBe(2);
+        for (const [saved, alt, bytes] of [
+          [first, 'Šroub', contentBase64],
+          [second, 'Matice', replacement],
+        ] as const) {
+          const { coverAssetRef, revisionId } = saved;
+          const preview = yield* site.read(site.editor, 'content-revision-preview', { ...variant, revisionId });
+          const { revision } = yield* acceptedBody(ContentRevisionPreviewResponseSchema, preview);
+          expect(revision.document.coverImage).toEqual({ alt, assetRef: coverAssetRef });
+          const image = yield* site.read(site.editor, 'article-image', {
+            assetId: Option.getOrThrow(Option.fromUndefinedOr(coverAssetRef)).resourceId,
+            preview: true,
+            rendition: 'full',
+            variantId: variant.variantId,
+          });
+          expect(yield* acceptedBody(ArticleImageResponseSchema, image)).toEqual({
+            contentBase64: bytes,
+            mimeType: 'image/png',
+          });
+        }
+      }),
+    300_000,
+  );
   for (const kind of ['ARTICLE', 'SERVICE_PAGE'] as const) {
     suite.effect(
       `serves only linked images of a selected ${kind} publication, never a staged, foreign or withdrawn asset`,
@@ -62,8 +119,6 @@ it.layer(nativeServices, { excludeTestServices: true })('article image delivery'
           const bucket = imageBucket();
           const site = yield* bucket.mount();
           const variant = yield* site.newVariant(kind);
-          const contentBase64 =
-            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aJxQAAAAASUVORK5CYII=';
           const upload = Effect.fnUntraced(function* upload() {
             const response = yield* site.post(site.editor, 'upload-article-image', {
               ...variant,

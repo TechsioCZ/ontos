@@ -30,6 +30,7 @@ import {
   articleUseKey,
   prefixFor,
   documentFromDraft,
+  withArticleImage,
   latestInstant,
 } from './article-model.ts';
 import type { ArticleDraft, ArticleSelectionState, ArticleStatus, ArticleVariantState } from './article-model.ts';
@@ -327,6 +328,7 @@ export interface SaveArticleDraftInput {
 }
 
 export interface SavedArticle {
+  readonly draft: ArticleDraft;
   readonly savedAt: DateTime.Utc;
   readonly variant: ArticleVariantState;
   readonly workspace: ArticleWorkspace & { readonly contentId: string };
@@ -400,19 +402,20 @@ const saveRevision = Effect.fn('ArticleClient.saveRevision')(function* saveRevis
   contentId: string,
   variant: ArticleVariantState,
   document: ContentDocument,
+  pending: ArticleDraft['pendingCover'],
 ) {
   const auth = yield* actionAuth('save-revision');
-  const saved = yield* executeSaveRevision(
+  return yield* executeSaveRevision(
     {
       contentId,
       document,
+      ...(pending && { coverUpload: { alt: pending.alt, image: pending.image } }),
       ...Record.getSomes({ expectedHeadRevisionId: Option.fromNullOr(variant.headRevisionId) }),
       variantId: variant.variantId,
     },
     auth.requestCorrelation,
     { idempotencyKey: auth.idempotencyKey },
   ).pipe(Effect.flatMap(committed));
-  return { ...variant, headRevisionId: saved.revisionId } satisfies ArticleVariantState;
 });
 
 const unsetSelection = Effect.fn('ArticleClient.unsetSelection')(function* unsetSelectionOf(
@@ -492,9 +495,18 @@ export const saveArticleDraft = Effect.fn('ArticleClient.saveArticleDraft')(func
   const content = yield* ensureContent(workspace, title);
   const existing = Arr.findFirst(workspace.variants, (variant) => variant.language === language);
   const created = yield* ensureVariant(content.contentId, language, Option.getOrNull(existing));
-  const variant = yield* saveRevision(content.contentId, created, document);
+  const saved = yield* saveRevision(content.contentId, created, document, draft.pendingCover);
+  const variant = { ...created, headRevisionId: saved.revisionId };
+  let savedDraft = draft;
+  if (draft.pendingCover !== null) {
+    if (saved.coverAssetRef === undefined) {
+      return yield* Effect.fail({ status: 503 });
+    }
+    savedDraft = withArticleImage(draft, 'coverImage', { alt: draft.pendingCover.alt, assetRef: saved.coverAssetRef });
+  }
   const savedAt = yield* DateTime.now;
   return {
+    draft: savedDraft,
     savedAt,
     variant,
     workspace: {

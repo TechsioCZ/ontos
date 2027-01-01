@@ -4,6 +4,7 @@ import { preloadPage as preloadSystemPages, SystemPage } from '../../src/routes/
 // The staff article pages ("Články") run under the module's real i18n and router. Their clients reach the owner
 // contracts through in-process HTTP, so what is asserted is what Content's own Actions and reads receive.
 import { acted, buttons, text, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
+import type { ArticleImageRequest } from '@app/content-contracts/article-image';
 import { ArticleImageApi } from '@app/content-contracts/article-image';
 import { downloadImage } from '../../src/cms/media/media-client.ts';
 import { storeImage } from '../../src/cms/article-client.ts';
@@ -96,6 +97,7 @@ const variantOf = (article: StoredArticle) => uuid(Number(article.contentId.slic
 
 let articles: StoredArticle[] = [];
 let listRefused = false;
+const previews: ArticleImageRequest[] = [];
 type RecordedPayload =
   | typeof UploadArticleImagePayloadSchema.Encoded
   | typeof ChangeSelectionPayloadSchema.Encoded
@@ -115,6 +117,7 @@ const resetFixtures = () => {
     { ...stored(3, 'Obchodní podmínky', 'podminky', 'NEVER_PUBLISHED', 0), kind: 'PAGE' },
   ];
   listRefused = false;
+  previews.length = 0;
   calls.length = 0;
 };
 
@@ -260,6 +263,12 @@ const refusal = Schema.decodeUnknownSync(ContentManagementListForbiddenProblemSc
 const NEW_ARTICLE = uuid(70);
 const NEW_VARIANT = uuid(71);
 const NEW_REVISION = uuid(72);
+const coverAssetRef = {
+  moduleId: 'core.media',
+  resourceId: uuid(73),
+  resourceType: 'core.media.asset',
+  tenantId: uuid(74),
+} as const;
 
 const record = (action: string, payload: RecordedPayload) => {
   calls.push({ action, payload });
@@ -272,7 +281,7 @@ const network = browserNetwork(
     HttpApiBuilder.group(ImageApi, 'articleImage', (group) =>
       group.handle('execute', ({ payload }) =>
         Effect.sync(() => {
-          expect(payload).toEqual({ assetId: uuid(73), preview: true, rendition: 'full', variantId: NEW_VARIANT });
+          previews.push(payload);
           return { contentBase64: '/9j/', mimeType: 'image/jpeg' as const };
         }),
       ),
@@ -346,20 +355,19 @@ const network = browserNetwork(
         .handle('uploadArticleImage', ({ payload }) =>
           Effect.sync(() => {
             record('upload-article-image', payload);
-            return {
-              mediaAssetRef: {
-                moduleId: 'core.media',
-                resourceId: uuid(73),
-                resourceType: 'core.media.asset',
-                tenantId: uuid(74),
-              },
-            } as const;
+            return { mediaAssetRef: coverAssetRef };
           }),
         )
         .handle('execute', ({ payload }) =>
           Effect.sync(() => {
             record('save-revision', payload);
-            return { contentId: NEW_ARTICLE, revisionId: NEW_REVISION, sequence: 1, variantId: NEW_VARIANT };
+            return {
+              ...(payload.coverUpload && { coverAssetRef }),
+              contentId: payload.contentId,
+              revisionId: NEW_REVISION,
+              sequence: 1,
+              variantId: payload.variantId,
+            };
           }),
         ),
     ).pipe(Layer.provide(saveRevisionActionSchemaErrorLive)),
@@ -488,35 +496,74 @@ const rowButton = (title: string, label: string) => {
 
 beforeEach(resetFixtures);
 afterEach(unmountAll);
-const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aJxQAAAAASUVORK5CYII=';
-const chooseCover = Effect.gen(function* chooseCover() {
-  yield* acted(() => buttons('Vybrat obrázek')[0]?.click());
-  yield* waitUntil(() => buttons('Použít obrázek').length > 0);
-  const input = document.querySelector<HTMLInputElement>('input[type=file]');
-  expect(input).not.toBeNull();
-  yield* acted(() => {
-    const transfer = new DataTransfer();
-    transfer.items.add(new File([Uint8Array.fromBase64(png)], 'foto.png', { type: 'image/png' }));
-    const picker = Option.getOrThrow(Option.fromNullOr(input));
-    picker.files = transfer.files;
-    picker.dispatchEvent(new Event('input', { bubbles: true }));
-    picker.dispatchEvent(new Event('change', { bubbles: true }));
+
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNg+A8AAQIBAEK+vGgAAAAASUVORK5CYII=';
+const chooseCover = (method: 'browse' | 'drop') =>
+  Effect.gen(function* selectCover() {
+    yield* acted(() => buttons('Vybrat obrázek')[0]?.click());
+    yield* waitUntil(() => buttons('Použít obrázek').length > 0);
+    yield* acted(() => {
+      const file = new File([Uint8Array.fromBase64(png)], 'foto.png', { type: 'image/png' });
+      if (method === 'drop') {
+        for (const type of ['dragover', 'drop']) {
+          const drop = Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
+            dataTransfer: {
+              items: [{ getAsFile: () => file, kind: 'file', webkitGetAsEntry: () => ({ isFile: true }) }],
+              types: ['Files'],
+            },
+          });
+          document.querySelector('[data-part="dropzone"]')?.dispatchEvent(drop);
+        }
+        return;
+      }
+      const transfer = new DataTransfer();
+      transfer.items.add(file);
+      const picker = Option.getOrThrow(Option.fromNullOr(document.querySelector<HTMLInputElement>('input[type=file]')));
+      picker.files = transfer.files;
+      picker.dispatchEvent(new Event('input', { bubbles: true }));
+      picker.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    yield* waitUntil(() => document.querySelector('[role=dialog] img') !== null);
+    expect(buttons('Použít obrázek')[0]?.disabled).toBe(true);
+    yield* typeInto('input[id$="-alt"]', 'Šroubek');
+    yield* acted(() => buttons('Použít obrázek')[0]?.click());
+    yield* waitUntil(() => document.querySelector('aside img[alt="Šroubek"]') !== null);
   });
-  yield* waitUntil(() => document.querySelector('[role=dialog] img') !== null);
-  expect(buttons('Použít obrázek')[0]?.disabled).toBe(true);
-  yield* typeInto('input[id$="-alt"]', 'Šroubek');
-  yield* acted(() => buttons('Použít obrázek')[0]?.click());
-  yield* waitUntil(() => document.querySelector('aside img[alt="Šroubek"]') !== null);
-});
 
 it.live('previews a new cover without writing media even when the editor is abandoned', () =>
   Effect.gen(function* abandon() {
     yield* Layer.build(network);
     yield* mountNew;
-    yield* chooseCover;
+    yield* chooseCover('browse');
+    yield* acted(() => buttons('Upravit nebo nahradit')[0]?.click());
+    yield* typeInto('input[id$="-alt"]', 'Nepoužívat');
+    yield* acted(() => buttons('Zavřít')[0]?.click());
+    yield* waitUntil(() => document.querySelector('[role=dialog]') === null);
+    expect(document.querySelector('aside img')?.getAttribute('alt')).toBe('Šroubek');
     unmountAll();
     yield* networkIdle;
     expect(sent()).toEqual([]);
+  }),
+);
+
+it.live('previews locally on a saved draft and attaches the cover to its current revision on save', () =>
+  Effect.gen(function* savedCover() {
+    yield* Layer.build(network);
+    yield* mountEdit(uuid(2));
+    yield* waitUntil(() => text().includes('Perex: Nerez'));
+    yield* chooseCover('browse');
+    expect(sent()).toEqual([]);
+    expect(previews).toEqual([]);
+    yield* acted(() => buttons(editor('actions.save'))[0]?.click());
+    yield* networkIdle;
+    yield* waitUntil(() => previews.length > 0);
+    expect(previews[0]).toEqual({ assetId: uuid(73), preview: true, rendition: 'full', variantId: uuid(102) });
+    expect(payloadOf('save-revision')).toMatchObject({
+      contentId: uuid(2),
+      coverUpload: { alt: 'Šroubek', image: { full: { contentBase64: png } } },
+      expectedHeadRevisionId: uuid(52),
+      variantId: uuid(102),
+    });
   }),
 );
 
@@ -530,6 +577,7 @@ it.live('uploads to the saved variant and reads private bytes through its staff 
     const ref = yield* storeImage(owner, image);
     expect(payloadOf('upload-article-image')).toEqual({ ...owner, image });
     const preview = yield* downloadImage(owner.variantId, ref.resourceId);
+    expect(previews[0]).toEqual({ assetId: uuid(73), preview: true, rendition: 'full', variantId: NEW_VARIANT });
     expect(preview.type).toBe('image/jpeg');
     expect(preview.size).toBe(3);
   }),
@@ -660,6 +708,7 @@ it.live('saving a new article creates the Content, its Tenant variant, the revis
     yield* typeInto('#article-slug', 'novy-clanek-o-roubech');
     yield* pasteText(0, 'Krátký úvod článku.');
     yield* pasteText(1, 'Text prvního odstavce.');
+    yield* chooseCover('drop');
     yield* acted(() => buttons(editor('actions.save'))[0]?.click());
     yield* networkIdle;
     yield* waitUntil(() => buttons(editor('actions.publish'))[0]?.disabled === false);
@@ -668,6 +717,10 @@ it.live('saving a new article creates the Content, its Tenant variant, the revis
     expect(payloadOf('create-variant')).toEqual({ contentId: NEW_ARTICLE, language: 'cs', scope: TENANT });
     expect(payloadOf('save-revision')).toMatchObject({
       contentId: NEW_ARTICLE,
+      coverUpload: {
+        alt: 'Šroubek',
+        image: { filename: 'foto.png', full: { contentBase64: png, height: 1, width: 1 } },
+      },
       document: {
         blocks: [
           { spans: [{ text: 'Krátký úvod článku.', type: 'text' }], type: 'paragraph' },
@@ -677,6 +730,13 @@ it.live('saving a new article creates the Content, its Tenant variant, the revis
       },
       variantId: NEW_VARIANT,
     });
+    yield* acted(() => buttons(editor('actions.save'))[0]?.click());
+    yield* networkIdle;
+    expect(calls.at(-1)?.payload).toMatchObject({
+      document: { coverImage: { alt: 'Šroubek', assetRef: coverAssetRef } },
+      expectedHeadRevisionId: NEW_REVISION,
+    });
+    expect(calls.at(-1)?.payload).not.toHaveProperty('coverUpload');
   }),
 );
 

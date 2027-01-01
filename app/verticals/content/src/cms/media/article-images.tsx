@@ -19,7 +19,7 @@ export const ArticleImages = ({ draft, onChange }: Props) => {
   return (
     <>
       {ImageFieldSchema.literals.map((field) => {
-        const image = draft.extra[field];
+        const image = field === 'coverImage' ? (draft.pendingCover ?? draft.extra.coverImage) : draft.extra.ogImage;
         const sharing = field === 'ogImage';
         const pickLabel = sharing ? 'Vybrat jiný obrázek' : 'Vybrat obrázek';
         return (
@@ -35,7 +35,11 @@ export const ArticleImages = ({ draft, onChange }: Props) => {
               )
             ) : (
               <>
-                <Preview alt={image.alt} asset={image.assetRef} key={image.assetRef.resourceId} />
+                <Preview
+                  alt={image.alt}
+                  asset={'assetRef' in image ? image.assetRef : image}
+                  key={'assetRef' in image ? image.assetRef.resourceId : 'local'}
+                />
                 <p className="text-fg-secondary break-words max-w-full">{image.alt}</p>
               </>
             )}
@@ -55,6 +59,15 @@ export const ArticleImages = ({ draft, onChange }: Props) => {
       {editing !== null && (
         <MediaDialog
           metadataTitle={titles[editing]}
+          {...(editing === 'coverImage' && {
+            cover: {
+              apply: (pendingCover) => {
+                onChange({ ...withArticleImage(draft, 'coverImage', null), pendingCover });
+                setEditing(null);
+              },
+              pending: draft.pendingCover,
+            },
+          })}
           {...(original !== undefined && { original })}
           existing={draft.body.filter((block) => block.type === 'mediaPlacement')}
           onApply={({ alt, assetRef }) => {

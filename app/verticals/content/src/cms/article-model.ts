@@ -1,3 +1,4 @@
+import type { PreparedImage } from './media/upload.ts';
 import { SecureRandom } from 'effect/crypto';
 import type { EditorialKind, PublicationState } from '@app/content-contracts/content';
 import type { ContentDocument } from '@app/content-contracts/document';
@@ -28,10 +29,15 @@ type SeoEntry = Seo['entries'][number];
 
 type Paragraph = Extract<ContentBlock, { type: 'paragraph' }>;
 
+export interface PendingCover extends PreparedImage {
+  readonly alt: string;
+}
+
 export interface ArticleDraft {
   readonly body: readonly ContentBlock[];
   /** What the document carries beside title, blocks and SEO (attribution, legal context): saved back as it was. */
   readonly extra: Omit<ContentDocument, 'blocks' | 'seo' | 'title'>;
+  readonly pendingCover: PendingCover | null;
   readonly perex: Paragraph;
   readonly perexIndex: number;
   readonly seoDescription: string;
@@ -52,6 +58,7 @@ export interface ArticleDraftIssue {
 export const emptyArticleDraft = (): ArticleDraft => ({
   body: [],
   extra: {},
+  pendingCover: null,
   perex: { blockId: 'perex', spans: [], type: 'paragraph' },
   perexIndex: 0,
   seoDescription: '',
@@ -80,6 +87,7 @@ export const draftFromDocument = (document: ContentDocument, kind: EditorialKind
   return {
     body,
     extra,
+    pendingCover: null,
     perex,
     perexIndex: Math.max(0, perexIndex),
     seoDescription: entryText('description'),
@@ -272,8 +280,13 @@ export type ImageField = typeof ImageFieldSchema.Type;
 
 export const withArticleImage = (draft: ArticleDraft, field: ImageField, image: ArticleImage | null): ArticleDraft => {
   const { [field]: _previous, ...rest } = draft.extra;
-  return { ...draft, extra: image === null ? rest : { ...rest, [field]: image } };
+  return {
+    ...draft,
+    extra: image === null ? rest : { ...rest, [field]: image },
+    pendingCover: field === 'coverImage' ? null : draft.pendingCover,
+  };
 };
 
 // An absent override follows the cover, including after a replacement or removal.
-export const sharingImage = ({ extra }: ArticleDraft) => extra.ogImage ?? extra.coverImage;
+export const sharingImage = ({ extra, pendingCover }: ArticleDraft) =>
+  extra.ogImage ?? pendingCover ?? extra.coverImage;
