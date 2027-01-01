@@ -240,14 +240,15 @@ export const buildLegacyRedirects = (source: LegacySource) => {
   for (const slug of source.sitemap.texts) {
     const page = source.pages.get(slug);
     const category = categoriesBySlug.get(slug);
-    if (isLive(`/kategorie/${slug}`)) {
+    // A target chosen by hand wins over the old category itself, which may still open without any product.
+    if (page !== undefined) {
+      count.pages += 1;
+      add(pages, page, slug);
+    } else if (isLive(`/kategorie/${slug}`)) {
       count.categories += 1;
       add(categories, slug, slug);
     } else if (category !== undefined) {
       toCategory(slug, category.id);
-    } else if (page !== undefined) {
-      count.pages += 1;
-      add(pages, page, slug);
     } else if (isLive(`/blog/${slug}`)) {
       count.pages += 1;
       add(pages, `/blog/${slug}`, slug);

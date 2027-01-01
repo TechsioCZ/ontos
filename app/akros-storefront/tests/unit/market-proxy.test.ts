@@ -123,8 +123,10 @@ describe("market routing proxy", () => {
         `/cs/produkt/srouby-staveci-s-vnitrnim-sestihranem-a-hrotem-din-914-a2?variantDetail=${hexSocketId}&a=1&b=%2F#product-variants`,
       ],
       ["/srouby-s-metrickym-zavitem/", "/cs/kategorie/srouby-s-metrickym-zavitem"],
-      // Ends like a file name; the category has no product, so its parent answers.
-      ["/material-1.4404", "/cs/kategorie/armatury-1"],
+      // Ends like a file name; the category opens without a listed product too.
+      ["/material-1.4404", "/cs/kategorie/material-1.4404"],
+      // Chosen by hand: the old category is closed.
+      ["/an-9809", "/cs/kategorie/an-9809-category-3689"],
       ["/nerezove-srouby", "/cs/blog/nerezove-srouby"],
       ["/zasady-ochrany-osobnich-udaju", "/cs/gdpr"],
       // Kept its name.

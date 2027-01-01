@@ -1,7 +1,18 @@
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it, rstest } from "@rstest/core";
 import { legacyAddress } from "@/ontos/legacy-address";
+import { Schema } from "effect";
 import { buildLegacyRedirects } from "../../scripts/legacy-redirects.mts";
-import sitemap from "../../scripts/akros-legacy-sitemap.json";
+
+const sitemapFile = fileURLToPath(
+  new URL("../../scripts/akros-legacy-sitemap.json", import.meta.url),
+);
+const decodeSitemap = Schema.decodeUnknownPromise(
+  Schema.fromJsonString(
+    Schema.Struct({ products: Schema.Array(Schema.String), texts: Schema.Array(Schema.String) }),
+  ),
+);
 
 const build = (live: string[], products: string[], texts: string[] = []) =>
   buildLegacyRedirects({
@@ -76,7 +87,14 @@ describe("legacy redirects", () => {
     });
   });
 
-  it("knows every address of the old sitemap", () => {
+  it("prefers a target chosen by hand to the old category itself", () => {
+    const { redirects } = build(["/kategorie/prime-kontakty"], [], ["prime-kontakty"]);
+    expect(redirects.categories).toEqual([]);
+    expect(redirects.pages).toEqual(["/kontakty prime-kontakty"]);
+  });
+
+  it("knows every address of the old sitemap", async () => {
+    const sitemap = await decodeSitemap(await readFile(sitemapFile, "utf-8"));
     rstest.stubEnv("STOREFRONT_BRAND", "akros");
     try {
       const unknown = [...sitemap.products, ...sitemap.texts].filter(

@@ -36,6 +36,8 @@ const PAGES = new Map(
       "zasady-ochrany-osobnich-udaju-registrace",
       "zpracovani-osobnich-udaju-kosik",
     ],
+    "/kategorie/an-9809-category-3689": ["an-9809", "a-2-261"],
+    "/kategorie/an-9825-category-3695": ["an-9825", "a-2-284"],
     "/kategorie/nerezovy-hutni-material": ["hutni-material"],
     "/kategorie/nerezovy-spojovaci-material": ["produkty", "spojovaci-material"],
     "/kategorie/ostatni-spojovaci-material-category-3682": [
@@ -44,6 +46,7 @@ const PAGES = new Map(
     "/kategorie/pasty-brusne-a-lestici": ["brusne-a-lestici-pasty"],
     "/kategorie/plechy": ["plechy-nerezove"],
     "/kategorie/rouna-brusna-a-lestici": ["rouna-cistici-nebrusne"],
+    "/kategorie/zavitove-vruty": ["zavitove-vruty-category-3656", "an-9803", "a-2-category-3658"],
     "/kontakty": ["potrebujete-poradit", "prime-kontakty"],
     "/moznosti-vyroby": [
       "bysprint",
