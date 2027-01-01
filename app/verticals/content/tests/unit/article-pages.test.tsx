@@ -27,6 +27,7 @@ import {
 } from '@app/content-contracts/content-revision-preview';
 import {
   ContentSelectionListApi,
+  ContentSelectionListForbiddenProblemSchema,
   ContentSelectionListResponseSchema,
 } from '@app/content-contracts/content-selection-list';
 import {
@@ -106,7 +107,7 @@ const variantOf = (article: StoredArticle) => uuid(Number(article.contentId.slic
 
 let articles: StoredArticle[] = [];
 let listRefused = false;
-let refusedAction: 'save' | 'publish' | null = null;
+let refusedOperation: 'save' | 'publish' | 'selection' | null = null;
 type RecordedPayload =
   | typeof UploadArticleImagePayloadSchema.Encoded
   | typeof ChangeSelectionPayloadSchema.Encoded
@@ -126,7 +127,7 @@ const resetFixtures = () => {
     { ...stored(3, 'Obchodní podmínky', 'obchodni-podminky', 'PUBLISHED', 3), kind: 'LEGAL_PAGE' },
   ];
   listRefused = false;
-  refusedAction = null;
+  refusedOperation = null;
   calls.length = 0;
 };
 
@@ -282,6 +283,11 @@ const publishRefusal = Schema.decodeUnknownSync(PublishRevisionActionForbiddenPr
   code: 'action_permission_denied',
 });
 
+const selectionRefusal = Schema.decodeUnknownSync(ContentSelectionListForbiddenProblemSchema)({
+  ...refusal,
+  _tag: 'ContentSelectionListForbiddenProblem',
+});
+
 const NEW_ARTICLE = uuid(70);
 const NEW_VARIANT = uuid(71);
 const NEW_REVISION = uuid(72);
@@ -338,7 +344,11 @@ const network = browserNetwork(
     SelectionApi,
     HttpApiBuilder.group(SelectionApi, 'contentSelectionList', (group) =>
       group.handle('execute', () =>
-        Effect.succeed(Schema.decodeUnknownSync(ContentSelectionListResponseSchema)({ events: [], selections: [] })),
+        refusedOperation === 'selection'
+          ? Effect.fail(selectionRefusal)
+          : Effect.succeed(
+              Schema.decodeUnknownSync(ContentSelectionListResponseSchema)({ events: [], selections: [] }),
+            ),
       ),
     ),
   ),
@@ -392,7 +402,7 @@ const network = browserNetwork(
         .handle('execute', ({ payload }) =>
           Effect.gen(function* saveRevision() {
             record('save-revision', payload);
-            if (refusedAction === 'save') {
+            if (refusedOperation === 'save') {
               return yield* Effect.fail(saveRefusal);
             }
             return {
@@ -422,7 +432,7 @@ const network = browserNetwork(
       group.handle('execute', ({ payload }) =>
         Effect.gen(function* publishRevision() {
           record('publish-revision', payload);
-          if (refusedAction === 'publish') {
+          if (refusedOperation === 'publish') {
             return yield* Effect.fail(publishRefusal);
           }
           const article = articleOf(payload.contentId);
@@ -844,7 +854,7 @@ it.live('saving a draft leaves the published page unchanged', () =>
 it.live('a refused save stops publication even when a previous draft exists', () =>
   Effect.gen(function* refuseSave() {
     found(uuid(3)).publishedRevision = uuid(52);
-    refusedAction = 'save';
+    refusedOperation = 'save';
     yield* mountLegalPage;
     yield* pasteText(0, 'Test ');
     yield* acted(() => buttons(editor('actions.publish'))[0]?.click());
@@ -856,7 +866,7 @@ it.live('a refused save stops publication even when a previous draft exists', ()
 
 it.live('a refused publication keeps the new draft for retry and the old revision live', () =>
   Effect.gen(function* retryPublication() {
-    refusedAction = 'publish';
+    refusedOperation = 'publish';
     yield* mountLegalPage;
     yield* pasteText(0, 'Test ');
     yield* acted(() => buttons(editor('actions.publish'))[0]?.click());
@@ -867,11 +877,32 @@ it.live('a refused publication keeps the new draft for retry and the old revisio
     expect(text()).toContain(t('content.pages.system.draftSaved'));
     expect(text()).not.toContain(t('content.pages.system.actions.published'));
 
-    refusedAction = null;
+    refusedOperation = null;
     yield* acted(() => buttons(editor('actions.publish'))[0]?.click());
     yield* networkIdle;
     expect(sent().filter((action) => action === 'save-revision')).toHaveLength(1);
     expect(found(uuid(3)).publishedRevision).toBe(NEW_REVISION);
     expect(text()).not.toContain(t('content.pages.system.draftSaved'));
+  }),
+);
+
+it.live('a failed address check after publication retries the address without republishing the revision', () =>
+  Effect.gen(function* retryAddress() {
+    refusedOperation = 'selection';
+    yield* mountLegalPage;
+    yield* pasteText(0, 'Test ');
+    yield* acted(() => buttons(editor('actions.publish'))[0]?.click());
+    yield* networkIdle;
+    expect(found(uuid(3)).publishedRevision).toBe(NEW_REVISION);
+    expect(text()).not.toContain(t('content.pages.system.draftSaved'));
+    expect(text()).not.toContain(t('content.pages.system.actions.published'));
+    expect(text()).toContain(editor('errors.address'));
+    expect(text()).toContain(editor('errors.forbidden'));
+
+    refusedOperation = null;
+    yield* acted(() => buttons(editor('actions.publish'))[0]?.click());
+    yield* networkIdle;
+    expect(sent()).toEqual(['save-revision', 'publish-revision', 'change-selection']);
+    expect(text()).toContain(t('content.pages.system.actions.published'));
   }),
 );

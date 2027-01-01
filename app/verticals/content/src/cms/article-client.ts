@@ -548,14 +548,18 @@ export const publishArticle = Effect.fn('ArticleClient.publishArticle')(function
   slug: string,
 ) {
   const published = yield* publishVariant(contentId, variant);
-  const selection = yield* selectEditorialUse(workspace, published, slug).pipe(Effect.mapError(failureOf));
+  const at = yield* DateTime.now;
+  const selection = yield* Effect.result(selectEditorialUse(workspace, published, slug));
+  if (Result.isFailure(selection)) {
+    return { addressFailure: failureOf(selection.failure), at, published, selections: workspace.selections };
+  }
   const selections = [
     ...workspace.selections.filter(
       (item) => item.language !== variant.language || !item.useKey.startsWith(prefixFor(workspace.kind)),
     ),
-    selection,
+    selection.success,
   ];
-  return { at: yield* DateTime.now, published, selections };
+  return { addressFailure: null, at, published, selections };
 });
 
 /** Withdraws the variant from the shop; a variant that is not published is left as it is. */

@@ -124,6 +124,7 @@
           "withdrawn": "Článek byl stažen z e-shopu."
         },
         "errors": {
+          "address": "Revize je publikovaná, ale adresu na e-shopu se nepodařilo potvrdit.",
           "forbidden": "K této akci nemáte oprávnění.",
           "conflict": "Článek mezitím změnil někdo jiný. Načtěte aktuální stav a zkuste to znovu.",
           "invalid": "Zkontrolujte vyplněná pole a zkuste to znovu.",

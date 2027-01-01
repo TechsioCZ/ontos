@@ -41,6 +41,7 @@ const BusySchema = Schema.Literals(['save', 'publish', 'withdraw']);
 type Busy = typeof BusySchema.Type;
 
 interface Notice {
+  readonly detailKey?: string;
   readonly kind: 'error' | 'success';
   readonly messageKey: string;
 }
@@ -318,16 +319,19 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
             publishArticle(revision.workspace, revision.workspace.contentId, revision.variant, slug),
           ),
         );
-    run('publish', work, ({ at, published, selections }) =>
+    run('publish', work, ({ addressFailure, at, published, selections }) =>
       setState((current) => ({
         ...current,
         busy: null,
         lastChange: Option.some(at),
         lastPublishedAt: Option.some(at),
-        notice: {
-          kind: 'success',
-          messageKey: pages ? 'content.pages.system.actions.published' : editorKey('actions.published'),
-        },
+        notice:
+          addressFailure === null
+            ? {
+                kind: 'success',
+                messageKey: pages ? 'content.pages.system.actions.published' : editorKey('actions.published'),
+              }
+            : { detailKey: failureKey(addressFailure), kind: 'error', messageKey: editorKey('errors.address') },
         workspace: { ...current.workspace, selections, variants: upsertVariant(current.workspace.variants, published) },
       })),
     );
@@ -388,6 +392,7 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
       {state.notice === null ? null : (
         <StatusText aria-live="polite" showIcon status={state.notice.kind}>
           {t(state.notice.messageKey)}
+          {state.notice.detailKey !== undefined && ` ${t(state.notice.detailKey)}`}
         </StatusText>
       )}
       <div className="grid grid-cols-1 items-start gap-300 lg:grid-cols-3">

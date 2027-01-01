@@ -124,6 +124,7 @@
           "withdrawn": "Article was withdrawn from the storefront."
         },
         "errors": {
+          "address": "The revision is published, but the storefront address could not be confirmed.",
           "forbidden": "You do not have permission for this action.",
           "conflict": "Someone else changed the article in the meantime. Load the current state and try again.",
           "invalid": "Check the filled-in fields and try again.",
