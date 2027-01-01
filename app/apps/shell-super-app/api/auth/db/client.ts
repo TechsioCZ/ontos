@@ -23,6 +23,7 @@ import { Reactivity } from 'effect/reactivity';
 import { BetterAuthNativeAdapter } from '../better-auth-native-adapter.ts';
 import { AuthConfig } from '../config.ts';
 import { AuthDatabaseConnectionError } from './connection-error.ts';
+import { endImpersonationsBy, ownCredential } from './credential-sessions.ts';
 import { authDatabaseSchema, authRelations } from './schema.ts';
 import type { AuthDatabaseExecutor, BetterAuthDatabaseAdapter } from './types.ts';
 import { attributeAuthWrite } from './write-attribution.ts';
@@ -84,6 +85,9 @@ export const makeAuthDatabase = Effect.fn('AuthDatabase.make')(function* makeDat
             value: Schema.String,
           }),
         )({ expiresAt: row['expiresAt'], id: row['id'], value: row['value'] });
+        yield* ownCredential(transaction, consumed.value);
+        // Better Auth ends the person's own sessions next; its hooks also revoke the OAuth tokens tied to them.
+        yield* endImpersonationsBy(transaction, consumed.value);
         yield* acceptPersonInvitationFromTransaction(transaction, {
           expiresAt: consumed.expiresAt,
           providerSubjectId: consumed.value,

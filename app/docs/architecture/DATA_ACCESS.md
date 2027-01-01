@@ -68,7 +68,7 @@ Read it as evidence, not identity:
 `auth.staff_security_events` holds the matching sign-in trail. The application writes `sign_in_succeeded`, `sign_in_failed` with its reason, and `sign_out_requested`. Triggers on `auth.session` and `auth.account` write the rest, so bulk revocations, cascades, operator tools and direct SQL leave it too:
 
 - `session_created`; `session_deleted` when a live session is ended; `session_expired` when a session that had already expired is cleaned up. Expiry itself leaves no event.
-- `credential_created`, `credential_changed` and `credential_removed` for a password. No password, hash or token is recorded.
+- `credential_created`, `credential_changed` and `credential_removed` for a password. No password, hash or token is recorded. Replacing a password, through an invitation link or the operator tool, ends every session of that account and every impersonation it opened, in the same transaction: if a session cannot be ended, the old password stays. A sign-in checks the password it verified again in the transaction that creates its session, and is refused as invalid credentials when it was replaced meanwhile. `apps/shell-super-app/api/auth/db/credential-sessions.ts` owns this and the lock order of these tables. Connected apps with offline access and API keys stay.
 - `sessions_truncated` and `credentials_truncated`, one row for the whole `TRUNCATE`.
 
 Each trigger row says who caused it, in two independent ways:

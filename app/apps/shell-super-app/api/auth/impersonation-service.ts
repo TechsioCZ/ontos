@@ -40,7 +40,12 @@ import type { AuthConfigValue } from './config.ts';
 import { AuthDatabase } from './db/client.ts';
 import { session, supportImpersonationRecovery } from './db/schema.ts';
 import type { AuthDatabaseExecutor, BetterAuthDatabaseAdapter } from './db/types.ts';
-import { attributeSessionEnd, setAuthWriteAttribution, withAuthWriteAttribution } from './db/write-attribution.ts';
+import {
+  attributeSessionEnd,
+  grantSession,
+  setAuthWriteAttribution,
+  withAuthWriteAttribution,
+} from './db/write-attribution.ts';
 import { AuthenticationInternalError, AuthenticationUnavailableError } from './errors.ts';
 import type { AuthenticationRuntimeError } from './errors.ts';
 import { AuthenticationService } from './service.ts';
@@ -177,6 +182,12 @@ export const makeSupportAuthProvider = (
     database: databaseAdapter,
     databaseHooks: {
       session: {
+        create: {
+          before: Fn.flow((...creation: Parameters<typeof grantSession>) => {
+            grantSession(...creation);
+            return (Promise.resolve<true>).bind(Promise, true);
+          }, Fn.apply({})),
+        },
         delete: {
           before: Fn.flow((...ending: Parameters<typeof attributeSessionEnd>) => {
             attributeSessionEnd(...ending);

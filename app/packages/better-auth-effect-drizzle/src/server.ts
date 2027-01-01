@@ -1,6 +1,6 @@
 import { AsyncResource } from 'node:async_hooks';
 
-import type { BetterAuthOptions, DBPrimitive, JoinConfig } from 'better-auth';
+import type { APIError, BetterAuthOptions, DBPrimitive, JoinConfig } from 'better-auth';
 import { createAdapterFactory } from 'better-auth/adapters';
 import type {
   AdapterFactoryConfig,
@@ -62,7 +62,7 @@ type WriteRunner = <Value, Failure>(
   operation: EffectDrizzleAuthWrite,
   model: string,
   write: (executor: Executor) => Effect.Effect<Value, Failure>,
-) => Effect.Effect<Value, EffectDrizzleQueryError | Failure | SqlError>;
+) => Effect.Effect<Value, APIError | EffectDrizzleQueryError | Failure | SqlError>;
 type FieldName = Parameters<AdapterFactoryCustomizeAdapterCreator>[0]['getFieldName'];
 
 interface ModelTable {
@@ -303,7 +303,9 @@ const makeOperations =
       }) {
         const target = yield* resolve(query.model);
         const { id, rows } = yield* firstMatchingId(target, query.where);
-        const [row] = yield* executor.delete(target.table).where(inArray(id, rows)).returning();
+        const [row] = yield* runWrite('consumeOne', query.model, (writer) =>
+          writer.delete(target.table).where(inArray(id, rows)).returning(),
+        );
         if (row !== undefined && afterConsume !== undefined) {
           yield* afterConsume(query.model, yield* Schema.decodeEffect(ConsumedRowSchema)(row));
         }
@@ -521,7 +523,7 @@ export const makeEffectDrizzleAuthAdapter = Effect.fn('EffectDrizzleAuthAdapter.
   const run = Effect.runPromiseWith(yield* Effect.context());
   const hooks = Option.getOrUndefined(yield* Effect.serviceOption(EffectDrizzleAuthTransactionHooks));
   const runWrite: WriteRunner = (operation, model, write) => {
-    const prepare = hooks?.beforeWrite?.(operation, model);
+    const prepare = operation === 'consumeOne' ? undefined : hooks?.beforeWrite?.(operation, model);
     return prepare === undefined
       ? write(database)
       : database.transaction((transaction) => Effect.andThen(prepare(transaction), write(transaction)));

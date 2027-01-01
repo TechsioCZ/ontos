@@ -7,13 +7,23 @@ import { captureRequestEvidence, CurrentRequestEvidence } from '@app/core-runtim
 import { requestTelemetryMiddleware } from '@app/core-runtime/observability/request-telemetry';
 import { NodeCrypto } from '@effect/platform-node';
 import { and, asc, eq, gt, inArray, or, sql } from 'drizzle-orm';
-import { Context, Effect, Layer, Option, Redacted } from 'effect';
+import { Context, Deferred, Effect, Exit, Fiber, Layer, Option, Redacted } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { HttpRouter } from 'effect/http';
 
 import { AuthConfig, loadAuthConfig } from '../../api/auth/config.ts';
 import { AuthDatabase, makeAuthDatabase } from '../../api/auth/db/client.ts';
-import { account, session, staffSecurityEvents, user, verification } from '../../api/auth/db/schema.ts';
+import {
+  account,
+  oauthAccessToken,
+  oauthClient,
+  oauthRefreshToken,
+  session,
+  staffSecurityEvents,
+  user,
+  verification,
+} from '../../api/auth/db/schema.ts';
+import { staffSignInDigest } from '../../api/auth/db/staff-sign-in-throttle.ts';
 import { setAuthWriteAttribution } from '../../api/auth/db/write-attribution.ts';
 import { makeSupportAuthProvider, makeSupportImpersonationStore } from '../../api/auth/impersonation-service.ts';
 import { InvitationTransportLive } from '../../api/auth/invitation/transport.ts';
@@ -43,6 +53,11 @@ const from = (path: string, realIp: string) =>
   });
 const inOneHour = sql<Date>`now() + interval '1 hour'`;
 
+type Person = Readonly<Record<'email' | 'id' | 'password', string>>;
+interface SessionPause {
+  beforeSession: Effect.Effect<void>;
+}
+
 /** The real service, provider, adapter and triggers; only the resolution of a principal is a double. */
 const world = Effect.gen(function* credentialWorld() {
   const connections = yield* loadDatabaseConnectionPair();
@@ -56,6 +71,7 @@ const world = Effect.gen(function* credentialWorld() {
     principalKind: 'human' as const,
     tenantId: randomUUID(),
   };
+  const pause: SessionPause = { beforeSession: Effect.void };
   const auth = yield* shellTestAuthentication({ allowFixtureSignUp: true }).pipe(
     Effect.provideService(AuthConfig, config),
     Effect.provideService(AuthDatabase, persistence),
@@ -64,7 +80,8 @@ const world = Effect.gen(function* credentialWorld() {
       PrincipalResolver,
       makePrincipalResolverDouble({
         resolveBetterAuthUserForTenant: () => Effect.succeed(principal),
-        resolveDefaultBetterAuthUser: () => Effect.succeed(principal),
+        // Better Auth resolves the principal after it verified the password and before it opens the session's transaction.
+        resolveDefaultBetterAuthUser: () => Effect.suspend(() => pause.beforeSession).pipe(Effect.as(principal)),
       }),
     ),
   );
@@ -85,8 +102,7 @@ const world = Effect.gen(function* credentialWorld() {
     userIds.push(id);
     return { email, id, password };
   });
-  const signIn = (who: Effect.Success<typeof newUser>) =>
-    auth.signIn(who.email, who.password, new Headers()).pipe(Effect.map(cookieOf));
+  const signIn = (who: Person) => auth.signIn(who.email, who.password, new Headers()).pipe(Effect.map(cookieOf));
   const signedIn = (cookie: string) =>
     auth.currentSession(new Headers({ cookie })).pipe(
       Effect.map(({ identity }) => identity !== null),
@@ -168,12 +184,220 @@ const world = Effect.gen(function* credentialWorld() {
     config,
     connections,
     newUser,
+    pause,
     persistence,
     setPasswordByInvitation,
     signedIn,
     signIn,
     trailOf,
   };
+});
+
+type World = Effect.Success<typeof world>;
+
+/** Both deployed ways to replace a staff password. */
+const replacements = {
+  invitation: ({ setPasswordByInvitation }: World, person: Person, password: string) =>
+    setPasswordByInvitation(person.id, password).pipe(
+      Effect.tap((status) => Effect.sync(() => expect(status).toBe(200))),
+      Effect.asVoid,
+    ),
+  operator: ({ config, persistence }: World, person: Person, password: string) =>
+    ensureStageAccountAuthUser(
+      { authBaseUrl: config.baseUrl, authSecret: config.secret },
+      { displayName: 'Audited', email: person.email, password: Redacted.make(password) },
+    ).pipe(
+      Effect.provideService(AuthDatabase, persistence),
+      Effect.tap(({ status }) => Effect.sync(() => expect(status).toBe('password-reset'))),
+      Effect.asVoid,
+    ),
+};
+
+/** Stops every transaction at its first audit event: its locks are taken and its changes made, but not committed. */
+const holdTrail = Effect.fnUntraced(function* holdTrail({ admin }: World) {
+  const held = yield* Deferred.make<boolean>();
+  const release = yield* Deferred.make<boolean>();
+  const holder = yield* admin
+    .transaction((transaction) =>
+      transaction
+        .execute(sql`lock table ${staffSecurityEvents} in share mode`, 'objects')
+        .pipe(Effect.andThen(Deferred.succeed(held, true)), Effect.andThen(Deferred.await(release))),
+    )
+    .pipe(Effect.forkScoped);
+  yield* Deferred.await(held);
+  return Deferred.succeed(release, true).pipe(Effect.andThen(Fiber.join(holder)));
+});
+/** Waits, in the database, until exactly this many of its connections wait for a lock. */
+const untilWaiting = ({ admin }: World, connections: 1 | 2) =>
+  admin.execute(
+    sql`do $$ begin
+      for attempt in 1..1000 loop
+        perform pg_stat_clear_snapshot();
+        if (select count(*) from pg_stat_activity
+            where datname = current_database() and wait_event_type = 'Lock') = ${sql.raw(String(connections))} then
+          return;
+        end if;
+        perform pg_sleep(0.01);
+      end loop;
+      raise exception 'the expected connections never waited for a lock';
+    end $$`,
+    'objects',
+  );
+const sessionsOf = ({ admin }: World, person: Person) =>
+  admin.$count(session, or(eq(session.userId, person.id), eq(session.impersonatedBy, person.id)));
+type Replace = (typeof replacements)[keyof typeof replacements];
+const prepared = Effect.gen(function* preparedCase() {
+  const here = yield* world;
+  const person = yield* here.newUser;
+  yield* here.admin.delete(session).where(eq(session.userId, person.id));
+  return { here, next: `Aa1!${randomUUID()}`, person };
+});
+/** A sign-in that verified the old password and stops right before it opens its session. */
+const verifiedSignIn = Effect.fnUntraced(function* verifiedSignIn(here: World, person: Person) {
+  const verified = yield* Deferred.make<boolean>();
+  const proceed = yield* Deferred.make<boolean>();
+  here.pause.beforeSession = Deferred.succeed(verified, true).pipe(Effect.andThen(Deferred.await(proceed)));
+  const attempt = yield* here.signIn(person).pipe(Effect.exit, Effect.forkScoped);
+  yield* Deferred.await(verified);
+  here.pause.beforeSession = Effect.void;
+  return { attempt, proceed: Deferred.succeed(proceed, true) };
+});
+
+const sessionAfterReplacement = (replace: Replace) =>
+  Effect.gen(function* sessionAfterReplacementCase() {
+    const { here, next, person } = yield* prepared;
+    const { attempt, proceed } = yield* verifiedSignIn(here, person);
+    yield* replace(here, person, next);
+    const digest = staffSignInDigest(person.email, Redacted.make(here.config.secret));
+    const refusals = here.admin.$count(
+      staffSecurityEvents,
+      and(
+        eq(staffSecurityEvents.subjectDigest, digest),
+        eq(staffSecurityEvents.failureCode, 'InvalidCredentialsError'),
+      ),
+    );
+    expect(yield* refusals).toBe(0);
+    yield* proceed;
+    const exit = yield* Fiber.join(attempt);
+    expect(Exit.isFailure(exit)).toBe(true);
+    expect(yield* sessionsOf(here, person)).toBe(0);
+    expect(yield* refusals).toBe(1);
+    yield* here.admin.delete(staffSecurityEvents).where(eq(staffSecurityEvents.subjectDigest, digest));
+    expect(yield* here.signedIn(yield* here.signIn({ ...person, password: next }))).toBe(true);
+  });
+
+const sessionDuringReplacement = (replace: Replace) =>
+  Effect.gen(function* sessionDuringReplacementCase() {
+    const { here, next, person } = yield* prepared;
+    const { attempt, proceed } = yield* verifiedSignIn(here, person);
+    // The old sessions are to end, so there is one: the replacement stops at an event with its changes uncommitted.
+    yield* here.addSession(person.id);
+    const releaseTrail = yield* holdTrail(here);
+    const replacement = yield* replace(here, person, next).pipe(Effect.forkScoped);
+    yield* untilWaiting(here, 1);
+    yield* proceed;
+    yield* untilWaiting(here, 2);
+    yield* releaseTrail;
+    yield* Fiber.join(replacement);
+    expect(Exit.isFailure(yield* Fiber.join(attempt))).toBe(true);
+    expect(yield* sessionsOf(here, person)).toBe(0);
+  });
+
+const sessionBeforeReplacement = (replace: Replace) =>
+  Effect.gen(function* sessionBeforeReplacementCase() {
+    const { here, next, person } = yield* prepared;
+    const { attempt, proceed } = yield* verifiedSignIn(here, person);
+    const releaseTrail = yield* holdTrail(here);
+    yield* proceed;
+    // The session is inserted but not committed, so the replacement cannot see it. It has to wait for it.
+    yield* untilWaiting(here, 1);
+    const replacement = yield* replace(here, person, next).pipe(Effect.forkScoped);
+    yield* untilWaiting(here, 2);
+    yield* releaseTrail;
+    yield* Fiber.join(replacement);
+    yield* Fiber.join(attempt);
+    expect(yield* sessionsOf(here, person)).toBe(0);
+  });
+
+const impersonationOfReplacedSupporter = Effect.gen(function* impersonationOfReplacedSupporterCase() {
+  const { here, next, person: supporter } = yield* prepared;
+  const person = yield* here.newUser;
+  const { api } = makeSupportAuthProvider({ ...here.config, supportUserIds: [supporter.id] }, here.persistence.adapter);
+  const cookie = yield* here.signIn(supporter);
+  const impersonate = api.impersonateUser({
+    body: { userId: person.id },
+    headers: new Headers({ cookie, origin: here.config.baseUrl }),
+    returnHeaders: true,
+  });
+  yield* impersonate;
+  expect(yield* sessionsOf(here, supporter)).toBe(2);
+  const releaseTrail = yield* holdTrail(here);
+  const replacement = yield* replacements.invitation(here, supporter, next).pipe(Effect.forkScoped);
+  yield* untilWaiting(here, 1);
+  const late = yield* impersonate.pipe(Effect.exit, Effect.forkScoped);
+  yield* untilWaiting(here, 2);
+  yield* releaseTrail;
+  yield* Fiber.join(replacement);
+  expect(Exit.isFailure(yield* Fiber.join(late))).toBe(true);
+  expect(yield* sessionsOf(here, supporter)).toBe(0);
+});
+
+const replacementsTogether = Effect.gen(function* replacementsTogetherCase() {
+  const { here, next, person } = yield* prepared;
+  yield* here.addSession(person.id);
+  // Each stops at its first event. Taking account and session in opposite orders, they would now hold one each.
+  const releaseTrail = yield* holdTrail(here);
+  const invitation = yield* replacements.invitation(here, person, next).pipe(Effect.forkScoped);
+  yield* untilWaiting(here, 1);
+  const operator = yield* replacements.operator(here, person, `${next}-later`).pipe(Effect.forkScoped);
+  yield* untilWaiting(here, 2);
+  yield* releaseTrail;
+  yield* Fiber.join(invitation);
+  yield* Fiber.join(operator);
+  expect(yield* sessionsOf(here, person)).toBe(0);
+  expect(yield* here.signedIn(yield* here.signIn({ ...person, password: `${next}-later` }))).toBe(true);
+});
+
+const replacementsUnderLoad = Effect.gen(function* replacementsUnderLoadCase() {
+  const here = yield* world;
+  const deadlocks = here.admin
+    .execute<{ readonly n: number }>(
+      sql`select pg_stat_force_next_flush(), deadlocks::int as n from pg_stat_database where datname = current_database()`,
+      'objects',
+    )
+    .pipe(Effect.map(([row]) => row?.n));
+  const before = yield* deadlocks;
+  let signedInBefore = 0;
+  yield* Effect.forEach(
+    Array.from({ length: 24 }, (_, round) => round),
+    Effect.fnUntraced(function* raceOnce(round) {
+      const person = yield* here.newUser;
+      yield* here.admin.delete(session).where(eq(session.userId, person.id));
+      const attempts = Effect.all(
+        [0, 15, 30, 45].map((delay) =>
+          here.admin
+            .execute(sql`select pg_sleep(${(delay + (round % 5) * 20) / 1000})`, 'objects')
+            .pipe(Effect.andThen(here.signIn(person)), Effect.exit),
+        ),
+        { concurrency: 4 },
+      );
+      // Both paths at once: in different lock orders they would deadlock.
+      const [outcomes] = yield* Effect.all(
+        [
+          attempts,
+          replacements.invitation(here, person, `Aa1!${randomUUID()}`),
+          replacements.operator(here, person, `Aa1!${randomUUID()}`),
+        ],
+        { concurrency: 3 },
+      );
+      signedInBefore += outcomes.filter(Exit.isSuccess).length;
+      expect(yield* sessionsOf(here, person)).toBe(0);
+    }),
+    { concurrency: 3, discard: true },
+  );
+  expect(signedInBefore).toBeGreaterThan(0);
+  expect(signedInBefore).toBeLessThan(96);
+  expect(yield* deadlocks).toBe(before);
 });
 
 const RUNTIME = { databaseClient: expect.stringMatching(/^(?:127\.0\.0\.1|::1|[\d.:a-f]+)(?:\/\d+)?$/u) };
@@ -199,6 +423,82 @@ const invitationPassword = Effect.gen(function* invitationPasswordCase() {
   for (const secret of [next, stored?.hash ?? '']) {
     expect(JSON.stringify(trail)).not.toContain(secret);
   }
+});
+
+const passwordEndsSessions = Effect.gen(function* passwordEndsSessionsCase() {
+  const { admin, newUser, setPasswordByInvitation, signedIn, signIn, trailOf } = yield* world;
+  const [victim, bystander] = [yield* newUser, yield* newUser];
+  yield* admin.delete(session).where(inArray(session.userId, [victim.id, bystander.id]));
+  const old = [yield* signIn(victim), yield* signIn(victim)];
+  const other = yield* signIn(bystander);
+  const [tied] = yield* admin.select({ id: session.id }).from(session).where(eq(session.userId, victim.id)).limit(1);
+  const clientId = randomUUID();
+  yield* Effect.acquireRelease(
+    admin.insert(oauthClient).values({ clientId, id: clientId, redirectUris: ['https://app.example.test/callback'] }),
+    () => admin.delete(oauthClient).where(eq(oauthClient.clientId, clientId)).pipe(Effect.orDie),
+  );
+  const token = { clientId, expiresAt: inOneHour, sessionId: tied?.id ?? null, userId: victim.id };
+  yield* admin.insert(oauthRefreshToken).values([
+    { ...token, id: `browser-${clientId}`, scopes: ['openid'], token: randomUUID() },
+    { ...token, id: `offline-${clientId}`, scopes: ['openid', 'offline_access'], token: randomUUID() },
+  ]);
+  yield* admin.insert(oauthAccessToken).values({ ...token, id: clientId, scopes: ['openid'], token: randomUUID() });
+
+  const password = randomUUID();
+  const trail = yield* trailOf(
+    Effect.tap(setPasswordByInvitation(victim.id, password), (status) => Effect.sync(() => expect(status).toBe(200))),
+  );
+  for (const cookie of old) {
+    expect(yield* signedIn(cookie)).toBe(false);
+  }
+  expect(yield* signedIn(other)).toBe(true);
+  expect(yield* signedIn(yield* signIn({ ...victim, password }))).toBe(true);
+
+  expect(trail.map(({ kind }) => kind)).toEqual(['session_deleted', 'session_deleted', 'credential_changed']);
+  for (const event of trail) {
+    expect(event).toMatchObject({ initiatorUserId: null, userId: victim.id });
+    expect(event.requestEvidence).toEqual(trail[0]?.requestEvidence);
+  }
+  expect(trail[0]?.requestEvidence).toMatchObject({ browser: 'Edg/159', realIp: '203.0.113.66' });
+
+  // What was tied to the browser session ends with it. A connected app holds offline access of its own and stays.
+  const [access] = yield* admin.select().from(oauthAccessToken).where(eq(oauthAccessToken.clientId, clientId));
+  expect(access?.revoked).toBeInstanceOf(Date);
+  const refresh = yield* admin
+    .select()
+    .from(oauthRefreshToken)
+    .where(eq(oauthRefreshToken.clientId, clientId))
+    .orderBy(asc(oauthRefreshToken.id));
+  expect(refresh.map(({ revoked, sessionId }) => ({ ended: revoked !== null, sessionId }))).toEqual([
+    { ended: true, sessionId: null },
+    { ended: false, sessionId: null },
+  ]);
+});
+
+const passwordKeptWhenSessionsStay = Effect.gen(function* passwordKeptWhenSessionsStayCase() {
+  const { admin, newUser, setPasswordByInvitation, signedIn, signIn, trailOf } = yield* world;
+  const victim = yield* newUser;
+  const cookie = yield* signIn(victim);
+  const trigger = sql.identifier(`refuse_end_${randomBytes(6).toString('hex')}`);
+  expect(victim.id).toMatch(/^[A-Za-z0-9]+$/u);
+  const quotedId = `'${victim.id}'`;
+  // This built-in trigger function raises on any DELETE, so ending this one user's sessions fails.
+  const refuseToEndSessions = sql`create trigger ${trigger} before delete on auth.session for each row when (old.user_id = ${sql.raw(quotedId)}) execute function suppress_redundant_updates_trigger()`;
+  const password = randomUUID();
+  const trail = yield* trailOf(
+    Effect.acquireUseRelease(
+      admin.execute(refuseToEndSessions, 'objects'),
+      () =>
+        Effect.tap(setPasswordByInvitation(victim.id, password), (status) =>
+          Effect.sync(() => expect(status).toBeGreaterThanOrEqual(500)),
+        ),
+      () => admin.execute(sql`drop trigger ${trigger} on auth.session`, 'objects').pipe(Effect.orDie),
+    ),
+  );
+  expect(trail).toEqual([]);
+  expect(yield* signedIn(cookie)).toBe(true);
+  expect(yield* signedIn(yield* signIn(victim))).toBe(true);
+  expect(Exit.isFailure(yield* Effect.exit(signIn({ ...victim, password })))).toBe(true);
 });
 
 const endedSessions = Effect.gen(function* endedSessionsCase() {
@@ -466,6 +766,30 @@ const pooledConnection = Effect.gen(function* pooledConnectionCase() {
 it.layer(NodeCrypto.layer, { excludeTestServices: true })('staff credential events', (live) => {
   live.effect('records a password set by invitation with the address and browser, and without a password', () =>
     Effect.scoped(invitationPassword),
+  );
+  live.effect('ends every session of an account whose password is set, and nobody else’s', () =>
+    Effect.scoped(passwordEndsSessions),
+  );
+  live.effect('keeps the old password when its sessions cannot be ended', () =>
+    Effect.scoped(passwordKeptWhenSessionsStay),
+  );
+  for (const [name, replace] of Object.entries(replacements)) {
+    live.effect(`refuses a session for the old password after the ${name} replaced it`, () =>
+      Effect.scoped(sessionAfterReplacement(replace)),
+    );
+    live.effect(`refuses a session for the old password while the ${name} replaces it`, () =>
+      Effect.scoped(sessionDuringReplacement(replace)),
+    );
+    live.effect(`ends a session still being committed when the ${name} replaces the password`, () =>
+      Effect.scoped(sessionBeforeReplacement(replace)),
+    );
+  }
+  live.effect('ends and refuses impersonations of a supporter whose password is replaced', () =>
+    Effect.scoped(impersonationOfReplacedSupporter),
+  );
+  live.effect('never deadlocks an invitation with the operator tool', () => Effect.scoped(replacementsTogether));
+  live.effect('leaves no old session and no deadlock when sign-ins and both replacements race', () =>
+    Effect.scoped(replacementsUnderLoad),
   );
   live.effect('names who ended a session: sign-out, bulk revocation, support and expiry', () =>
     Effect.scoped(endedSessions),

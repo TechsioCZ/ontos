@@ -28,7 +28,8 @@ import { Config, DateTime, Effect, Option, Redacted } from 'effect';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { staffPasswordLimits } from './staff-password-policy.ts';
 import { AuthDatabase } from './db/client.ts';
-import { account, oauthAccessToken, oauthConsent, oauthRefreshToken, session, user } from './db/schema.ts';
+import { endSessionsOf, ownCredential } from './db/credential-sessions.ts';
+import { account, oauthAccessToken, oauthConsent, oauthRefreshToken, user } from './db/schema.ts';
 import type { AuthDatabaseExecutor } from './db/types.ts';
 import { setAuthWriteAttribution, withAuthWriteAttribution } from './db/write-attribution.ts';
 import {
@@ -75,6 +76,7 @@ const replaceStagePassword = Effect.fn('StageAccountsBootstrap.replacePassword')
   updatedAt: Date,
 ) {
   yield* setAuthWriteAttribution(transaction, OPERATOR_ATTRIBUTION);
+  yield* ownCredential(transaction, userId);
   const updated = yield* transaction
     .update(account)
     .set({ password: replacementHash, updatedAt })
@@ -86,7 +88,7 @@ const replaceStagePassword = Effect.fn('StageAccountsBootstrap.replacePassword')
       reason: 'The existing stage account credential changed during password replacement',
     });
   }
-  yield* transaction.delete(session).where(eq(session.userId, userId));
+  yield* endSessionsOf(transaction, userId);
   return yield* Effect.void;
 });
 
@@ -327,13 +329,9 @@ const retireAuthUserTransaction = Effect.fn('StageAccountsBootstrap.retireAuthUs
       users,
       ({ id }) =>
         transaction
-          .delete(session)
-          .where(eq(session.userId, id))
-          .pipe(
-            Effect.andThen(
-              transaction.delete(account).where(and(eq(account.userId, id), eq(account.providerId, 'credential'))),
-            ),
-          ),
+          .delete(account)
+          .where(and(eq(account.userId, id), eq(account.providerId, 'credential')))
+          .pipe(Effect.andThen(endSessionsOf(transaction, id))),
       { concurrency: 1, discard: true },
     );
     return users.length;
