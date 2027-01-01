@@ -5,6 +5,7 @@ import type { SubmitEvent } from "react";
 import { Option, Predicate, Result, Schema } from "effect";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { FormInput, FormTextarea } from "@/components/form-controls";
+import StoreLink from "@/components/store-link";
 import { useBrand } from "@/brand/brand-context";
 import type { Dictionary } from "@/i18n";
 import type { InquiryKind, InquirySubmission } from "@/ontos/inquiry-model";
@@ -233,13 +234,9 @@ export const ContactForm = ({
             />
             <label>
               <input name="consent" required type="checkbox" /> {complaint.consent}{" "}
-              <a
-                href="https://www.akros.cz/souhlas-o-zpracovani-osobnich-udaju-pro-reklamaci"
-                rel="noopener noreferrer"
-                target="_blank"
-              >
+              <StoreLink href="/gdpr" target="_blank">
                 &gt;&gt;
-              </a>
+              </StoreLink>
             </label>
             <p>{copy.complaintNote}</p>
           </>

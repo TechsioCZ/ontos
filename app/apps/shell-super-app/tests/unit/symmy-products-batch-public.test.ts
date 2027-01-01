@@ -307,6 +307,18 @@ describe('Symmy products batch public mapping', () => {
     }),
   );
 
+  it.effect('carries the SEO texts of a product to the admission, null included, and none it was not sent', () =>
+    Effect.gen(function* seoTexts() {
+      const rows = yield* map([
+        product({ seoDescription: null, seoTitle: 'Nerezové šrouby' }, [{}]),
+        product({}, [{}]),
+      ]);
+      expect(rows[0]).toMatchObject({ seoDescription: null, seoTitle: 'Nerezové šrouby', unsupported: [] });
+      expect(rows[1]).not.toHaveProperty('seoTitle');
+      expect(rows[1]).not.toHaveProperty('seoDescription');
+    }),
+  );
+
   it('refuses an order multiple that is not a positive decimal text of at most six places', () => {
     const decode = Schema.decodeUnknownResult(SymmyProductsBatchRequestSchema, { onExcessProperty: 'error' });
     for (const orderMultiple of ['10', '0.5', '2.000001', '1000000', null]) {

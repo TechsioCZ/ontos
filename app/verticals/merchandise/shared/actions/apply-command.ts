@@ -4,6 +4,8 @@ import {
   AkrosParcelSettingsSchema,
   AkrosPickupBranchSchema,
 } from '@app/merchandise-storefront-contracts/akros-shipping';
+import { RecordFeedRunCommandSchema } from '@app/merchandise-storefront-contracts/feed-settings';
+import { ConfigureFeedSettingsCommandSchema, RequestFeedRunCommandSchema } from '../domain/feed-administration.ts';
 import { ImportImageUrlSchema } from '../domain/import-image-url.ts';
 import { NativeNewVariantsSchema, UpdateNativeProductCommandSchema } from '../domain/native-product.ts';
 import {
@@ -11,6 +13,11 @@ import {
   MAX_QUANTITY,
   QUANTITY_DECIMAL_PLACES,
 } from '@app/merchandise-storefront-contracts/order-quantity';
+import {
+  isUsableSearchRule,
+  searchRulesProblem,
+  SearchRulesSchema,
+} from '@app/merchandise-storefront-contracts/search-rules';
 import { CzVatClassificationCodeSchema } from '@app/shared-contracts/cz-vat-classifications';
 import { MediaDocumentUploadSchema } from '@app/core-runtime/media/document-contract';
 import { MediaImageUploadSchema } from '@app/core-runtime/media/image-contract';
@@ -154,6 +161,8 @@ export const CategoryPatchSchema = Schema.Struct({
   parentId: CatalogCategoryIdSchema.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
   position: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   published: Schema.optionalKey(Schema.Boolean),
+  seoDescription: ProductMetadataSchema.fields.seoDescription,
+  seoTitle: ProductMetadataSchema.fields.seoTitle,
   slug: Schema.optionalKey(
     Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(200), Schema.isPattern(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u)),
   ),
@@ -331,6 +340,9 @@ export const ApplyCreateCategoryCommandSchema = Schema.TaggedStruct('CreateCateg
   parentId: Schema.OptionFromNullOr(CatalogCategoryIdSchema.check(Schema.isMinLength(1), Schema.isMaxLength(300))),
   position: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   published: Schema.optionalKey(Schema.Boolean),
+  /** Sent for a category that exists, the SEO texts are all that changes; without them it is refused. */
+  seoDescription: ProductMetadataSchema.fields.seoDescription,
+  seoTitle: ProductMetadataSchema.fields.seoTitle,
   slug: Schema.Trim.check(
     Schema.isMinLength(1),
     Schema.isMaxLength(200),
@@ -596,6 +608,12 @@ const ApplyConfigureStorefrontCatalogCommandSchema = Schema.TaggedStruct('Config
   onlinePaymentByShipping: Schema.optionalKey(AkrosOnlinePaymentSchema),
   orderEmails: Schema.optionalKey(OrderEmailsSchema),
   parcelTariffs: Schema.optionalKey(AkrosParcelSettingsSchema),
+  /** The whole list; it replaces the stored one. */
+  searchRules: Schema.optionalKey(
+    SearchRulesSchema.check(
+      Schema.makeFilter((rules) => rules.every(isUsableSearchRule) && searchRulesProblem(rules) === undefined),
+    ),
+  ),
   storefrontAppId: StorefrontAppIdSchema,
   warehouseDisplay: Schema.optionalKey(WarehouseDisplaySchema),
 });
@@ -612,6 +630,13 @@ export const SourceLocalizedNamesSchema = sourceNamesSchema(Schema.Struct({ name
 export type SourceLocalizedNames = typeof SourceLocalizedNamesSchema.Type;
 export const SourceLocalizedVariantNamesSchema = sourceNamesSchema(LocalizedVariantNameSchema);
 export type SourceLocalizedVariantNames = typeof SourceLocalizedVariantNamesSchema.Type;
+
+/** An SEO text with when the ERP stated it. The shop takes a statement once, so a later copy never undoes a staff edit. */
+const sourceSeoTextSchema = (maximum: number) =>
+  Schema.Struct({
+    statedAt: Schema.DateTimeUtcFromString,
+    text: Schema.Trim.check(Schema.isMaxLength(maximum)).pipe(Schema.OptionFromNullOr),
+  });
 
 /** A positive quantity of at most six decimal places, no larger than one order line takes. */
 const SourceOrderQuantitySchema = Schema.Finite.check(
@@ -726,6 +751,9 @@ export const ApplyUpsertSourceProductCommandSchema = Schema.TaggedStruct('Upsert
         Schema.Array,
         Schema.optionalKey,
       ),
+      /** The product's SEO texts as the ERP stated them last; `null` or a blank text returns to the automatic one. */
+      seoDescription: Schema.optionalKey(sourceSeoTextSchema(500)),
+      seoTitle: Schema.optionalKey(sourceSeoTextSchema(200)),
       sku: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
       stockObservations: Schema.optionalKey(StockObservationsSchema),
       stockOnHand: Schema.Finite.check(
@@ -839,6 +867,10 @@ export type GroupedSourceUpsertResult = typeof GroupedSourceUpsertResultSchema.T
 export const MerchandiseCommandSchema = Schema.Union([
   UpdateNativeProductCommandSchema,
   ConfigureFeedCommandSchema,
+  ConfigureFeedSettingsCommandSchema,
+  RequestFeedRunCommandSchema,
+  /** Storefront: the last build of one product feed. */
+  RecordFeedRunCommandSchema,
   ApplyConfigureStorefrontCatalogCommandSchema,
   ApplyUpsertSourceProductCommandSchema,
   ApplyUpsertSourceProductsCommandSchema,
@@ -957,6 +989,8 @@ export const ApplyCommandPayloadSchema = Schema.Struct({
 export const ManageCatalogPayloadSchema = Schema.Struct({
   command: Schema.Union([
     ConfigureFeedCommandSchema,
+    ConfigureFeedSettingsCommandSchema,
+    RequestFeedRunCommandSchema,
     ApplyConfigureStorefrontCatalogCommandSchema,
     ApplyUpdateProductCommandSchema,
     ApplyChangePriceCommandSchema,

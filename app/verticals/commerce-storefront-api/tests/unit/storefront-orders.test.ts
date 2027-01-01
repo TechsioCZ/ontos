@@ -425,3 +425,54 @@ it.live(
       expect(decodeJson(invalid.text)).toMatchObject({ code: 'ACTION_COMMIT_UNCONFIRMED' });
     }),
 );
+
+const feedRun = {
+  feed: 'google.xml',
+  marketId: '50000000-0000-4000-8000-000000000001',
+  run: {
+    counts: { excluded: 2, offers: 18_450, problems: 1, products: 6210 },
+    finishedAt: '2027-01-01T10:01:30.000Z',
+    problems: [{ name: 'Šroub M8', productId: 'product-1', reason: 'NO_PUBLIC_PRICE' }],
+    result: 'SUCCEEDED',
+    startedAt: '2027-01-01T10:00:00.000Z',
+  },
+} as const;
+const reportRun = (changes: Partial<Sent> = {}): Sent => ({
+  body: feedRun,
+  channel: 'B2C',
+  headers: { 'idempotency-key': 'feed-run-1', origin: STOREFRONT_ORIGIN },
+  method: 'POST',
+  path: '/merchandise/feed-runs',
+  ...changes,
+});
+
+it.live('ACT-11 records a feed run with Merchandise as the authenticated storefront', () =>
+  Effect.gen(function* feedRunRecorded() {
+    const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, ({ pathname }) =>
+      pathname === ACTION_PATH ? json(200, { entityIds: [], revision: 0 }) : undefined,
+    );
+    const named = yield* wire.send(reportRun({ body: { ...feedRun, storefrontAppId: 'another-storefront' } }));
+    expect(named.status).toBe(400);
+    expect(wire.calls).toStrictEqual([]);
+    const answer = yield* wire.send(reportRun());
+    expect(decodeJson(answer.text)).toStrictEqual({ recorded: true });
+    expect(wire.calls.map(({ pathname }) => pathname)).toStrictEqual([ACTION_PATH]);
+    expect(wire.calls[0]?.headers).toMatchObject({ 'idempotency-key': 'feed-run-1' });
+    expect(wire.calls[0]?.body).toStrictEqual({
+      command: { _tag: 'RecordFeedRun', ...feedRun, storefrontAppId: 'shop-a' },
+      expectedRevision: 0,
+    });
+  }),
+);
+
+it.live('ID-03 ID-04 RD-08 refuses a feed run without a token, from a foreign origin or outside B2C', () =>
+  Effect.gen(function* refusedFeedRun() {
+    const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
+    const { headers } = reportRun();
+    const missing = yield* wire.send(reportRun({ headers: { ...headers, authorization: null } }));
+    const foreign = yield* wire.send(reportRun({ headers: { ...headers, origin: 'https://evil.example' } }));
+    const business = yield* wire.send(reportRun({ channel: 'B2B' }));
+    expect([missing.status, foreign.status, business.status]).toStrictEqual([401, 403, 403]);
+    expect(wire.calls).toStrictEqual([]);
+  }),
+);

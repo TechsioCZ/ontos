@@ -11,7 +11,7 @@ import { CartNotifications } from "@/features/cart/cart-notifications";
 import { CartProvider, useCart } from "@/features/cart/cart-provider";
 import { ProductPurchaseForm } from "@/features/cart/product-purchase-form";
 import { ProductVariantsProvider } from "@/features/cart/product-variants-context";
-import { getVariantRangeFilters } from "@/lib/product-variant-filters";
+import { getVariantRangeFilters } from "@app/merchandise-storefront-contracts/variant-ranges";
 import { toFilterBounds } from "@/lib/product-variant-table";
 import { createCatalog } from "@/ontos/catalog-model";
 import type { CatalogProduct, CatalogProductVariant } from "@/ontos/catalog-types";

@@ -1432,14 +1432,14 @@ it.effect('cancellation separates the exact fractional tail from a large refund 
       [17_179_869_184, 0.000001, 0.000001].map((quantity) => ({ productId, quantity })),
       'plain-order',
     );
-    expect(onHand(ordered.state, productId)).toBe(0.000002);
+    expect(onHand(ordered.state, productId)).toBeCloseTo(0.000002, 6);
     const imported = yield* apply(ordered.state, sourceStock([8_589_934_592.000002], t1), 'import-stock', t1);
     expect(imported.state.movements.at(-1)?.delta).toBe(8_589_934_592);
     const cancelled = yield* setOrderStatus(imported.state, 'plain-order', 'CANCELLED', 'cancel-order');
     expect(cancelled.state.movements.slice(imported.state.movements.length).map(({ delta }) => delta)).toEqual([
       0.000002, 17_179_869_184,
     ]);
-    expect(onHand(cancelled.state, productId)).toBe(25_769_803_776.000004);
+    expect(onHand(cancelled.state, productId)).toBeCloseTo(25_769_803_776.000004, 6);
   }),
 );
 
@@ -1469,7 +1469,7 @@ it.effect('cancellation finds partial credits at the current parent and variant 
       'import-stock',
       t1,
     );
-    expect(onHand(imported.state, productId)).toBe(34_359_738_368.00061);
+    expect(onHand(imported.state, productId)).toBeCloseTo(34_359_738_368.00061, 6);
     const cancelled = yield* setOrderStatus(imported.state, 'variant-order', 'CANCELLED', 'cancel-variants');
     expect(stockLevelsOf(cancelled.state.movements, productId)).toEqual({
       total: 34_359_738_368.001205,

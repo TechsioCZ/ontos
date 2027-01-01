@@ -22,7 +22,7 @@ const order = {
   shippingMethod: 'OSOBNI_ODBER',
 } as const;
 
-it('announces an order, but neither its quote nor a saved cart', () => {
+it('announces an order, but neither its quote nor a saved cart nor a feed run', () => {
   expect(announces(order)).toBe(true);
   expect(announces({ ...order, dryRun: false })).toBe(true);
   expect(announces({ ...order, dryRun: true })).toBe(false);
@@ -32,6 +32,21 @@ it('announces an order, but neither its quote nor a saved cart', () => {
       collection: { activeCartId: 'first', carts: [{ cart: { lines: [], version: 3 }, id: 'first', name: 'Košík 1' }] },
       customerAccountId: id,
       marketId: id,
+    }),
+  ).toBe(false);
+  expect(
+    announces({
+      _tag: 'RecordFeedRun',
+      feed: 'google.xml',
+      marketId: id,
+      run: {
+        counts: { excluded: 0, offers: 1, problems: 0, products: 1 },
+        finishedAt: '2027-01-01T10:01:00.000Z',
+        problems: [],
+        result: 'SUCCEEDED',
+        startedAt: '2027-01-01T10:00:00.000Z',
+      },
+      storefrontAppId: 'akros-storefront',
     }),
   ).toBe(false);
 });

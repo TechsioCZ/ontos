@@ -5,9 +5,11 @@ import {
   StorefrontPaymentOutcomeSchema,
 } from '@app/merchandise-storefront-contracts/storefront-order';
 import { SellerVatRegimeSchema, TaxRateViewSchema } from '@app/shared-contracts/cz-vat-classifications';
+import { EffectiveFeedsSchema, FeedMarketLookupSchema } from '@app/merchandise-storefront-contracts/feed-settings';
 import { AgentHistoryRequestSchema } from '@app/shared-contracts/agent-proposals';
 import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { Schema } from 'effect';
+import { FeedAdministrationsSchema } from '../domain/feed-administration.ts';
 import { MerchandiseAiSliceSchema } from '../domain/merchandise-ai.ts';
 import { PrincipalRefSchema } from '@app/core-runtime/permissions/principal-ref';
 import {
@@ -221,12 +223,16 @@ export const RecordsViewSchema = Schema.Struct({
   totals: RecordsTotalSchema.pipe(Schema.Array, Schema.optionalKey),
   /** Staff catalog administration: also return the per-storefront listing settings. */
   storefrontCatalogSettings: Schema.optionalKey(Schema.Boolean),
+  /** Staff catalog administration: only the market's product feeds, their settings and last runs, as `feeds`. */
+  feeds: Schema.optionalKey(FeedMarketLookupSchema),
   /** Staff records: also return the company's latest withdrawal statements, newest first. */
   withdrawals: Schema.optionalKey(Schema.Boolean),
   /** Trusted storefront server supplies the verified portal subject, never a browser-supplied identity. */
   storefrontCheckout: Schema.optionalKey(Schema.Boolean),
   storefrontCustomerCarts: Schema.optionalKey(CartLookupSchema),
   storefrontCustomerOrders: Schema.optionalKey(StorefrontCustomerOrdersLookupSchema),
+  /** Storefront: only the settings in force of every product feed of the market, as `storefrontFeeds`. */
+  storefrontFeeds: Schema.optionalKey(FeedMarketLookupSchema),
   /** Storefront catalog page; response adds total/page/pageSize/categories/homepageFeaturedProductIds. */
   storefrontCatalog: Schema.optionalKey(StorefrontCatalogQuerySchema),
   /** Storefront order status; response `orderStatus` (null when not found) and `products: []`. */
@@ -415,6 +421,8 @@ export const RecordsResponseSchema = Schema.Struct({
   categoryMatchTotal: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   categoryTrails: CategoryTrailSchema.pipe(Schema.Array, Schema.optionalKey),
   customerCarts: Schema.optionalKey(CartSnapshotSchema),
+  /** Staff `feeds`: every feed of the market, in the order of `FEED_NAMES`. */
+  feeds: Schema.optionalKey(FeedAdministrationsSchema),
   hasCategoryTree: Schema.optionalKey(Schema.Boolean),
   homepageFeaturedProductIds: ProductIdReferenceSchema.pipe(Schema.Array, Schema.optionalKey),
   orderStatus: StorefrontOrderStatusSchema.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
@@ -423,6 +431,10 @@ export const RecordsResponseSchema = Schema.Struct({
   paymentOrder: StorefrontPaymentOrderSchema.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
   /** Staff catalog editors: show additional names and slugs independently of the staff UI language. */
   showCatalogTranslations: Schema.optionalKey(Schema.Boolean),
+  /** Storefront `storefrontFeeds`: the same feeds as the storefront that builds them reads them. */
+  storefrontFeeds: Schema.optionalKey(EffectiveFeedsSchema),
+  /** Staff catalog editors: the company's storefront, whose automatic SEO they show. */
+  storefrontKind: Schema.optionalKey(Schema.Literals(['akros', 'sroubshop', 'other'])),
   storefrontOrigin: Schema.optionalKey(Schema.String),
   total: Schema.optionalKey(Schema.Int),
   totalOrders: Schema.optionalKey(Schema.Int),

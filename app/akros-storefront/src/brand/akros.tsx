@@ -1,5 +1,6 @@
 // AKROS brand (default, `STOREFRONT_BRAND=akros` or unset): based on Kai Uwe's Czech content.
 import "server-only";
+import { AKROS_SHOP_DESCRIPTION } from "@app/merchandise-storefront-contracts/storefront-seo";
 import StoreLink from "@/components/store-link";
 import { akrosCopy } from "./akros-copy";
 import { inCzech } from "./in-czech";
@@ -104,9 +105,7 @@ export const akros: Brand = {
   logo: { footer: "/akros/logo-akros.svg", header: "/akros/logo-akros.svg" },
   metadata: {
     defaultTitle: inCzech("AKROS | Nerezový a spojovací materiál"),
-    description: inCzech(
-      "AKROS nabízí nerezový spojovací a hutní materiál. Vyberte si šrouby, matice, vruty, plechy, trubky a tyče pro svůj projekt.",
-    ),
+    description: inCzech(AKROS_SHOP_DESCRIPTION),
     icon: "/akros/icon.svg",
   },
   name: "AKROS",

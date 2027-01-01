@@ -65,6 +65,8 @@ const categoryFieldEntries = [
   ['position', 'Pořadí'],
   ['imageSrc', 'Obrázek'],
   ['imageAlt', 'Popis obrázku'],
+  ['seoTitle', 'SEO titulek'],
+  ['seoDescription', 'SEO popis'],
 ] as const;
 
 const MAX_HISTORY = 50;
@@ -426,10 +428,13 @@ export const createCategoryCommand = Effect.fn('Merchandise.createCategoryComman
     published: value.published ?? true,
     slug: value.slug,
   };
+  const titled: CatalogCategory = value.seoTitle === undefined ? unnamed : { ...unnamed, seoTitle: value.seoTitle };
+  const described: CatalogCategory =
+    value.seoDescription === undefined ? titled : { ...titled, seoDescription: value.seoDescription };
   const created =
     value.localized === undefined
-      ? unnamed
-      : withCategoryNames(unnamed, yield* localizedCategoryNames(categories, unnamed, value.localized));
+      ? described
+      : withCategoryNames(described, yield* localizedCategoryNames(categories, described, value.localized));
   const entity = yield* Schema.decodeEffect(EntityIdSchema)(created.id).pipe(Effect.orDie);
   const parentUpdated = parent !== undefined && !parent.hasChildren ? { ...parent, hasChildren: true } : undefined;
   const parentEntity =
@@ -450,6 +455,21 @@ export const createCategoryCommand = Effect.fn('Merchandise.createCategoryComman
     },
   };
 });
+
+/** The SEO texts a category that exists is sent again with: they are all that changes. */
+const resentCategorySeo = (
+  state: MerchandiseState,
+  { id, seoDescription, seoTitle }: CreateCategoryCommand,
+): UpdateCategoryCommand | undefined => {
+  if (
+    (seoDescription === undefined && seoTitle === undefined) ||
+    !(state.categories ?? []).some((category) => category.id === id)
+  ) {
+    return undefined;
+  }
+  const titled: UpdateCategoryCommand['patch'] = seoTitle === undefined ? {} : { seoTitle };
+  return { _tag: 'UpdateCategory', id, patch: seoDescription === undefined ? titled : { ...titled, seoDescription } };
+};
 
 type DeleteCategoryCommand = Extract<MerchandiseCommand, { readonly _tag: 'DeleteCategory' }>;
 
@@ -528,7 +548,12 @@ export const categoryCommand = (
 ): Effect.Effect<MerchandiseChange, MerchandiseCommandError> =>
   Match.value(value).pipe(
     Match.tagsExhaustive({
-      CreateCategory: (command) => createCategoryCommand(state, command),
+      CreateCategory: (command) => {
+        const update = resentCategorySeo(state, command);
+        return update === undefined
+          ? createCategoryCommand(state, command)
+          : updateCategoryCommand(state, update, input);
+      },
       DeleteCategory: (command) => deleteCategoryCommand(state, command),
       UpdateCategory: (command) => updateCategoryCommand(state, command, input),
     }),

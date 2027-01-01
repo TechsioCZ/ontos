@@ -35,7 +35,7 @@ import {
 } from '@app/core-runtime/ui/form';
 import { Effect, Equal, Option, Schema } from 'effect';
 import { Atom } from 'effect/reactivity';
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { commerceMarketCatalogI18nResources } from '../../../../i18n/resources.ts';
 import { useCompanyData } from '../../../../market-admin/use-company-data.ts';
@@ -67,8 +67,11 @@ import {
 } from '../../../../market-admin/parcel-tariffs.tsx';
 import type { ParcelDraft } from '../../../../market-admin/parcel-tariffs.tsx';
 import type { WriteFailure } from '../../../../market-admin/page-data.ts';
+import { SearchRulesSection } from '../../../../market-admin/search-rules.tsx';
 import { browserAtomRuntime, browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { UltramodernRouteHead } from '../../../ultramodern-route-head';
+
+const AKROS_STOREFRONT = 'akros-storefront';
 
 /** The page's signed-in company, absent outside the Shell. */
 interface PageContextProps {
@@ -229,9 +232,9 @@ export const StorefrontListingSetting = ({
     },
     server: {
       mainSourceProductsOnly: mainSourceProductsOnlyFor(catalog, appId),
-      online: appId === 'akros-storefront' ? akrosOnlinePaymentOf(catalog) : null,
+      online: appId === AKROS_STOREFRONT ? akrosOnlinePaymentOf(catalog) : null,
       orderEmails: orderEmailsFor(catalog, appId),
-      parcels: appId === 'akros-storefront' ? parcelDraft(akrosParcelSettingsOf(catalog)) : null,
+      parcels: appId === AKROS_STOREFRONT ? parcelDraft(akrosParcelSettingsOf(catalog)) : null,
       warehouseDisplay: warehouseDisplayFor(catalog, appId),
     },
   });
@@ -422,19 +425,20 @@ const EshopsPageContent = ({ context }: PageContextProps) => {
       )}
       {storefronts.state === 'ready' && overview.eshops.length === 0 && <EmptyState title={text('eshops.noEshops')} />}
       {overview.eshops.map((card) => (
-        <EshopCardView
-          card={card}
-          key={`${legalEntityId}:${card.appId}`}
-          onOpenMarket={(chip) => openMarket(chip.marketId)}
-        >
-          {settingsValue !== undefined && (
-            <StorefrontListingSetting
-              appId={card.appId}
-              refresh={marketSettingsData.refresh(legalEntityId)}
-              settings={settingsValue}
-            />
+        <Fragment key={`${legalEntityId}:${card.appId}`}>
+          <EshopCardView card={card} onOpenMarket={(chip) => openMarket(chip.marketId)}>
+            {settingsValue !== undefined && (
+              <StorefrontListingSetting
+                appId={card.appId}
+                refresh={marketSettingsData.refresh(legalEntityId)}
+                settings={settingsValue}
+              />
+            )}
+          </EshopCardView>
+          {settingsValue !== undefined && card.appId === AKROS_STOREFRONT && (
+            <SearchRulesSection refresh={marketSettingsData.refresh(legalEntityId)} settings={settingsValue} />
           )}
-        </EshopCardView>
+        </Fragment>
       ))}
       <SectionCard title={text('eshops.unassigned.title')}>
         {overview.unassigned.length === 0 ? (

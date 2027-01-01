@@ -23,6 +23,7 @@ import {
 import { currencyOf, MarketCurrencySchema, MarketIdSchema, OrderMarketSchema } from './market-offers.ts';
 import type { MarketCurrency } from './market-offers.ts';
 import { PRODUCT_PHOTO_LIBRARY_LIMIT } from './product-images.ts';
+import { SearchRulesSchema } from './search-rules.ts';
 import { StorefrontVisibilitySchema } from './storefront-visibility.ts';
 
 /** A dealer discount needs a positive ERP opt-in. AKROS metal stock is never discountable, even on a misflagged card. */
@@ -279,6 +280,9 @@ export const CatalogCategorySchema = Schema.Struct({
   parentId: Schema.OptionFromNullOr(CatalogCategoryIdSchema),
   position: Schema.Finite,
   published: Schema.optionalKey(Schema.Boolean),
+  /** Manual SEO; absent or '' means automatic (`storefront-seo`). */
+  seoDescription: Schema.optionalKey(Schema.String),
+  seoTitle: Schema.optionalKey(Schema.String),
   slug: TextSchema(200),
 });
 export type CatalogCategory = typeof CatalogCategorySchema.Type;
@@ -301,6 +305,9 @@ export const CategoryNodeSchema = Schema.Struct({
   parentId: Schema.OptionFromNullOr(CatalogCategoryIdSchema),
   position: Schema.Finite,
   published: Schema.optionalKey(Schema.Boolean),
+  /** Manual SEO; absent or '' means automatic (`storefront-seo`). */
+  seoDescription: Schema.optionalKey(Schema.String),
+  seoTitle: Schema.optionalKey(Schema.String),
   slug: Schema.String,
 });
 export type CategoryNode = typeof CategoryNodeSchema.Type;
@@ -333,6 +340,7 @@ export const StorefrontCatalogSettingsSchema = Schema.Record(
     onlinePaymentByShipping: Schema.optionalKey(AkrosOnlinePaymentSchema),
     orderEmails: Schema.optionalKey(OrderEmailsSchema),
     parcelTariffs: Schema.optionalKey(AkrosParcelSettingsSchema),
+    searchRules: Schema.optionalKey(SearchRulesSchema),
     warehouseDisplay: Schema.optionalKey(WarehouseDisplayReadSchema),
   }),
 );
@@ -348,6 +356,8 @@ export const akrosOnlinePaymentOf = (settings: StorefrontCatalogSettings) =>
 /** Both AKROS channels use the company's current CZK parcel settings. */
 export const akrosParcelSettingsOf = (settings: StorefrontCatalogSettings) =>
   settings[akrosShopId]?.parcelTariffs ?? defaultAkrosParcelSettings;
+/** Both AKROS channels search by the same rules. */
+export const akrosSearchRulesOf = (settings: StorefrontCatalogSettings) => settings[akrosShopId]?.searchRules ?? [];
 /** Both stage shops sell the imported AKROS source catalogue, so they list only its main products by default. */
 const MAIN_SOURCE_PRODUCTS_ONLY_STOREFRONTS: ReadonlySet<string> = new Set([
   'akros-storefront',
@@ -371,7 +381,7 @@ export const ProductMetadataSchema = Schema.Struct({
   categoryId: Schema.optionalKey(CatalogCategoryIdSchema),
   /** Brand / manufacturer shown by storefronts; '' means none (a patch cannot delete a key). */
   brand: Schema.optionalKey(Schema.Trim.check(Schema.isMaxLength(120))),
-  /** SEO overrides; '' means the storefront falls back to the name / short description. */
+  /** Manual SEO; absent or '' means automatic (`storefront-seo`). */
   seoDescription: Schema.optionalKey(Schema.Trim.check(Schema.isMaxLength(500))),
   seoTitle: Schema.optionalKey(Schema.Trim.check(Schema.isMaxLength(200))),
   /** Downloadable documents (datasheets, certificates); [] means none. */

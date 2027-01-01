@@ -11,7 +11,7 @@ import { useProductVariants } from "@/features/cart/product-variants-context";
 import { FavoriteButton } from "@/features/favorites/favorite-button";
 import { buildVariantDetailHref } from "@/lib/product-variant-links";
 import { formatWeight, priceUnavailableText } from "@/lib/format";
-import { getProductDescriptionParagraphs } from "@/lib/product-description";
+import { getProductDescriptionParagraphs } from "@app/merchandise-storefront-contracts/storefront-seo";
 import { displayedAmounts } from "@/lib/product-price";
 import { showsWarehouseDetails } from "@/lib/product-stock";
 import { describeVariantAvailability } from "@/lib/variant-availability";

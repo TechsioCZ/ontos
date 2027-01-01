@@ -18,6 +18,8 @@ const sourceOwnedFields = (product: Product): readonly unknown[] => [
   product.sourceLocales,
   product.category,
   product.description,
+  product.seoDescription,
+  product.seoTitle,
   product.unit,
   product.sourceUnit,
   product.sourceUnitOwned,

@@ -23,6 +23,7 @@ import {
   productVariants,
   products,
   stockMovements,
+  storefrontFeeds,
   withdrawals,
 } from '../../../src/database/schema.ts';
 import { replaceSnapshot, whereScope } from '../../../src/services/merchandise-store.ts';
@@ -57,6 +58,7 @@ const deleteScope = (db: MerchandiseTestDatabase, scope: StoreScope) =>
       yield* transaction.delete(orders).where(whereScope(orders, scope));
       yield* transaction.delete(abandonedSubmissions).where(whereScope(abandonedSubmissions, scope));
       yield* transaction.delete(customerCarts).where(whereScope(customerCarts, scope));
+      yield* transaction.delete(storefrontFeeds).where(whereScope(storefrontFeeds, scope));
       yield* transaction.delete(categories).where(whereScope(categories, scope));
       yield* transaction.delete(catalogHeads).where(whereScope(catalogHeads, scope));
     }),

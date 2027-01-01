@@ -13,8 +13,8 @@ const clip = (value: string, max: number) => (value.length <= max ? value : valu
 /**
  * Google Merchant Center product data in RSS 2.0 with the `g:` namespace. The price carries the market currency
  * (`123.45 CZK`, `5.10 EUR`). OntOS holds no GTIN and no manufacturer part number, so every item says
- * `identifier_exists` no; `product_type` is the shop's own category path. google_product_category is left to Google,
- * which assigns it from the title and the product type.
+ * `identifier_exists` no; `product_type` is the shop's own category path. google_product_category is the mapped category
+ * of the feed's settings; without one it is left to Google, which assigns it from the title and the product type.
  */
 const availabilityOf = (item: FeedItem) => {
   if (item.inStock) {
@@ -38,6 +38,7 @@ export const googleItem = (item: FeedItem, context: FeedContext): string => {
     element("g:brand", item.brand),
     element("g:identifier_exists", "no"),
     item.groupId === undefined ? "" : element("g:item_group_id", feedId(item.groupId, GOOGLE_ID)),
+    element("g:google_product_category", item.channelCategory),
     element("g:product_type", item.categoryTrail.join(" > ")),
     "</item>\n",
   ].join("");

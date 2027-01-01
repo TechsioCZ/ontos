@@ -112,6 +112,19 @@ it('does not overwrite an existing non-empty imageAlt', () => {
   expect(mergeSeed(current, seed).products[0]?.imageAlt).toEqual('Vlastní alt');
 });
 
+it('a full catalogue re-import keeps the SEO texts of a product and the texts of a category staff edited', () => {
+  const seo = { seoDescription: 'Ruční SEO popis', seoTitle: 'Ruční SEO titulek' };
+  const edited = { ...category('c1'), description: 'Ruční popis', heading: 'Ruční nadpis', position: 10 };
+  const current = state({ categories: [edited], products: [product('p1', seo)] });
+  const seed = state({
+    categories: [{ ...category('c1'), description: 'Popis z feedu', name: 'Název z feedu' }],
+    products: [product('p1', { name: 'Název z feedu', seoDescription: 'Z feedu', seoTitle: 'Z feedu' })],
+  });
+  const merged = mergeSeed(current, seed);
+  expect(merged.products[0]).toMatchObject(seo);
+  expect(merged.categories).toEqual(current.categories);
+});
+
 it('fills a missing isSale flag on an existing variant from the seed', () => {
   const current = state({ products: [product('p1', { variants: [variant()] })] });
   const seed = state({ products: [product('p1', { variants: [variant({ isSale: true })] })] });

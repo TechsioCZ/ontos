@@ -606,6 +606,8 @@ export const categoryRowOf = Effect.fn('MerchandiseStore.categoryRowOf')(functio
     parentId: Option.getOrNull(category.parentId),
     position: category.position,
     published: category.published ?? null,
+    seoDescription: category.seoDescription ?? null,
+    seoTitle: category.seoTitle ?? null,
     slug: category.slug,
   } satisfies CategoryRow;
 });
@@ -627,7 +629,9 @@ export const decodeCategoryRow = (row: typeof categories.$inferSelect) => {
   const published = row.published === null ? document : { ...document, published: row.published };
   const named = row.localized === null ? published : { ...published, localized: row.localized };
   const former = row.formerSlugs === null ? named : { ...named, formerSlugs: row.formerSlugs };
-  return decodeCategory(row.history === null ? former : { ...former, history: row.history });
+  const titled = row.seoTitle === null ? former : { ...former, seoTitle: row.seoTitle };
+  const described = row.seoDescription === null ? titled : { ...titled, seoDescription: row.seoDescription };
+  return decodeCategory(row.history === null ? described : { ...described, history: row.history });
 };
 
 type MovementRow = typeof stockMovements.$inferInsert;

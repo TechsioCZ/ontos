@@ -66,6 +66,7 @@ it.effect('only the configured AKROS hides translations even without a public UR
 it.effect('keeps the local storefront fixtures without deployment mappings', () =>
   Effect.gen(function* fixtureStorefronts() {
     expect(yield* resolve(AKROS_PLAYGROUND_LEGAL_ENTITY_ID, {})).toEqual({
+      kind: 'akros',
       shop: { origin: 'https://akros.example.test/cs', storefrontAppId: 'akros-storefront' },
       showCatalogTranslations: false,
     });
@@ -76,6 +77,7 @@ it.effect('keeps the local storefront fixtures without deployment mappings', () 
         ),
       ).toBe('sroubshop');
       expect(yield* resolve(AKROS_LEGAL_ENTITY_ID, env)).toEqual({
+        kind: 'sroubshop',
         shop: { origin: 'https://shop.example.test/cs', storefrontAppId: 'sroubshop-storefront' },
         showCatalogTranslations: true,
       });

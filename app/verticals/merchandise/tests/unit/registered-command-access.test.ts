@@ -216,6 +216,13 @@ it.layer(unusedRuntimeDependencies)((suite) => {
     feed: 'google.xml',
     storefrontAppId: 'akros-storefront',
   });
+  const feedTarget = {
+    feed: 'google.xml',
+    marketId: '50000000-0000-4000-8000-000000000001',
+    storefrontAppId: 'akros-storefront',
+  } as const;
+  commandTests(manageCatalogAction, { _tag: 'ConfigureFeedSettings', ...feedTarget, settings: { active: false } });
+  commandTests(manageCatalogAction, { _tag: 'RequestFeedRun', ...feedTarget });
   commandTests(manageCatalogAction, {
     _tag: 'ConfigureStorefrontCatalog',
     mainSourceProductsOnly: false,
