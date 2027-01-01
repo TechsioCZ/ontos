@@ -101,20 +101,22 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layer), { excludeTestService
               ),
             ),
           );
-          yield* fixture.prepareOwner(
-            (transaction) =>
-              Effect.gen(function* seedProducts() {
-                const part = {
-                  movements: [],
-                  orders: [],
-                  products: photoProducts,
-                };
-                yield* insertSnapshotPart(transaction, scope, part, TEST_PRICING.rates, TEST_PRICING.held);
-                const taxRates = yield* Schema.encodeEffect(CompanyTaxRatesSchema)(TEST_COMPANY_TAX_RATES);
-                yield* transaction.insert(catalogHeads).values({ ...scope, revision: 1, taxRates });
-              }),
-            'required',
-          );
+          yield* fixture
+            .prepareOwner(
+              (transaction) =>
+                Effect.gen(function* seedProducts() {
+                  const part = {
+                    movements: [],
+                    orders: [],
+                    products: photoProducts,
+                  };
+                  yield* insertSnapshotPart(transaction, scope, part, TEST_PRICING.rates, TEST_PRICING.held);
+                  const taxRates = yield* Schema.encodeEffect(CompanyTaxRatesSchema)(TEST_COMPANY_TAX_RATES);
+                  yield* transaction.insert(catalogHeads).values({ ...scope, revision: 1, taxRates });
+                }),
+              'required',
+            )
+            .pipe(Effect.provideContext(services));
           const key = randomUUID();
           const upload = () =>
             Context.get(services, ActionRuntime)
