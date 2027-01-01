@@ -161,23 +161,23 @@ const createConsentStore = (copy: NewsletterCopy) => {
   };
 };
 
-/** Only an actual owner projection reveals the control; unavailable authorization never becomes a default choice. */
-export const CustomerNewsletterConsentForm = () => {
-  const copy = useDictionary().account.newsletter;
+const useNewsletterConsent = (copy: NewsletterCopy) => {
   const [store] = useReducer(
     identity<ReturnType<typeof createConsentStore>>,
     copy,
     createConsentStore,
   );
-  const { consent, error, pending, saved } = useSyncExternalStore(
-    store.subscribe,
-    store.getSnapshot,
-    store.getSnapshot,
-  );
+  const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+  return { ...snapshot, choose: store.choose, reload: store.reload };
+};
+
+/** Only an actual owner projection reveals the control; unavailable authorization never becomes a default choice. */
+export const NewsletterConsentContent = () => {
+  const copy = useDictionary().account.newsletter;
+  const { choose, consent, error, pending, reload, saved } = useNewsletterConsent(copy);
   const choices = { ABSENT: copy.notGranted, GRANTED: copy.granted, WITHDRAWN: copy.withdrawn };
   return (
-    <section aria-labelledby="newsletter-consent-heading" className="sf-auth-form">
-      <h2 id="newsletter-consent-heading">{copy.title}</h2>
+    <>
       {consent ? (
         <>
           <p className="whitespace-pre-wrap" lang={consent.notice.language}>
@@ -191,7 +191,7 @@ export const CustomerNewsletterConsentForm = () => {
             label={copy.label}
             name="newsletterConsent"
             onCheckedChange={(checked) => {
-              void store.choose(checked);
+              void choose(checked);
             }}
             size="sm"
           />
@@ -206,7 +206,7 @@ export const CustomerNewsletterConsentForm = () => {
       {!consent && !pending && (
         <Button
           onClick={() => {
-            void store.reload();
+            void reload();
           }}
           size="sm"
           type="button"
@@ -215,6 +215,16 @@ export const CustomerNewsletterConsentForm = () => {
         </Button>
       )}
       {saved && <output>{copy.saved}</output>}
+    </>
+  );
+};
+
+export const CustomerNewsletterConsentForm = () => {
+  const copy = useDictionary().account.newsletter;
+  return (
+    <section aria-labelledby="newsletter-consent-heading" className="sf-auth-form">
+      <h2 id="newsletter-consent-heading">{copy.title}</h2>
+      <NewsletterConsentContent />
     </section>
   );
 };
