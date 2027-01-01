@@ -127,6 +127,8 @@ const catalogCategoryRow = (id: string, parentId: string | null, published = tru
   parentId,
   position: 0,
   published,
+  seoDescription: null,
+  seoTitle: null,
   slug: id,
 });
 const catalogCategoryRows = [

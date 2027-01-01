@@ -1114,6 +1114,8 @@ export const projectCategories = (input: CatalogInput, locale?: string): Catalog
         name,
         parentId: text(c.parentId) || null,
         position: c.position ?? 0,
+        seoDescription: filled(c.seoDescription),
+        seoTitle: filled(c.seoTitle),
         slug: slugOf({ localized, slug: text(c.slug) }, locale),
       },
     ];

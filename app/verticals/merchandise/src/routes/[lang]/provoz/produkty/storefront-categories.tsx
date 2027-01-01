@@ -9,6 +9,7 @@ import { useToast } from '@techsio/ui-kit/molecules/toast';
 import type { ColumnDef } from '@techsio/ui-kit/organisms/data-table';
 import { Effect, Option } from 'effect';
 import { useEffect, useMemo, useState } from 'react';
+import type { RecordsResponse } from '../../../../../shared/apis/records.ts';
 import { browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { CatalogLink, CatalogSearch, CatalogSelect, CatalogTable } from './catalog-table.tsx';
 import { boundedPage, catalogHref, directorySizes, pageOf, useCatalogUrl } from './catalog-url.ts';
@@ -27,6 +28,7 @@ interface Tree {
   readonly categories: readonly CategoryNode[];
   readonly revision: number;
   readonly showTranslations: boolean;
+  readonly storefrontKind: RecordsResponse['storefrontKind'];
 }
 const useCategoryPage = (id: string | undefined) => {
   const [attempt, setAttempt] = useState(0);
@@ -50,6 +52,7 @@ const useCategoryPage = (id: string | undefined) => {
                 categories: response.categories ?? [],
                 revision: response.revision,
                 showTranslations: response.showCatalogTranslations === true,
+                storefrontKind: response.storefrontKind,
               },
             }),
         }),
@@ -275,6 +278,7 @@ const CategoryPanels = ({
             siblings={tree.categories
               .filter((row) => row.id !== category.id && Option.getOrNull(row.parentId) === parent)
               .toSorted(byStorefrontOrder)}
+            storefrontKind={tree.storefrontKind}
           />
         ) : (
           <SidePanel

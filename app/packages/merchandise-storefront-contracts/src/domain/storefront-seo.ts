@@ -59,6 +59,16 @@ export const automaticProductSeo = (product: DescribedProduct, akros: boolean): 
   return { description: `${product.name}. ${summary}`, title: product.name };
 };
 
+/** The AKROS shop's own description, which its pages without another one publish. */
+export const AKROS_SHOP_DESCRIPTION =
+  'AKROS nabízí nerezový spojovací a hutní materiál. Vyberte si šrouby, matice, vruty, plechy, trubky a tyče pro svůj projekt.';
+
+/** What the storefront publishes for a category without manual SEO. */
+export const automaticCategorySeo = (category: { readonly name: string }, shopDescription: string): PageSeo => ({
+  description: shopDescription,
+  title: category.name,
+});
+
 const filledOr = (manual: string | undefined, automatic: string): string => {
   const text = manual?.trim() ?? '';
   return text === '' ? automatic : text;

@@ -269,6 +269,9 @@ export const CatalogCategorySchema = Schema.Struct({
   parentId: Schema.OptionFromNullOr(CatalogCategoryIdSchema),
   position: Schema.Finite,
   published: Schema.optionalKey(Schema.Boolean),
+  /** Manual SEO; absent or '' means automatic (`storefront-seo`). */
+  seoDescription: Schema.optionalKey(Schema.String),
+  seoTitle: Schema.optionalKey(Schema.String),
   slug: TextSchema(200),
 });
 export type CatalogCategory = typeof CatalogCategorySchema.Type;
@@ -291,6 +294,9 @@ export const CategoryNodeSchema = Schema.Struct({
   parentId: Schema.OptionFromNullOr(CatalogCategoryIdSchema),
   position: Schema.Finite,
   published: Schema.optionalKey(Schema.Boolean),
+  /** Manual SEO; absent or '' means automatic (`storefront-seo`). */
+  seoDescription: Schema.optionalKey(Schema.String),
+  seoTitle: Schema.optionalKey(Schema.String),
   slug: Schema.String,
 });
 export type CategoryNode = typeof CategoryNodeSchema.Type;

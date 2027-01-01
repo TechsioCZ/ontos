@@ -1,5 +1,5 @@
 // @rstest-environment happy-dom
-// The SEO fields of a product show what the e-shop publishes, automatic or manual, and only a manual
+// The SEO fields of a product and a category show what the e-shop publishes, automatic or manual, and only a manual
 // value is ever saved. Real clients, translations and router run against in-process HTTP contracts.
 import { saveLabelsFor } from '@app/admin-ui';
 import { acted, text, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
@@ -10,7 +10,8 @@ import {
   serveApi,
   shellGatewayIssuer,
 } from '@app/shared-contracts/testing/http-double';
-import { ProductRecordSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
+import { CategoryNodeSchema, ProductRecordSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
+import { AKROS_SHOP_DESCRIPTION } from '@app/merchandise-storefront-contracts/storefront-seo';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 import { Effect, Layer, Option, Schema } from 'effect';
 import { constVoid } from 'effect/Function';
@@ -19,6 +20,7 @@ import { manageCatalogActionSchemaErrorLive } from '../../api/manage-catalog-act
 import { ManageCatalogResultSchema } from '../../shared/actions/manage-catalog.ts';
 import type { ManageCatalogPayloadSchema } from '../../shared/actions/manage-catalog.ts';
 import { ManageCatalogActionApi } from '../../shared/apis/manage-catalog-action.ts';
+import { CategoryEditPanel } from '../../src/routes/[lang]/provoz/produkty/category-admin-panel.tsx';
 import { CatalogContentPanel } from '../../src/routes/[lang]/provoz/produkty/product-catalog-content.tsx';
 import { mountInRoute } from '../support/module-ui.ts';
 
@@ -92,6 +94,30 @@ const mountProduct = (seo: { readonly seoDescription?: string; readonly seoTitle
       onReload={constVoid}
       product={Schema.decodeSync(ProductRecordSchema)({ ...rivets, ...seo })}
       revision={4}
+      storefrontKind="akros"
+    />,
+    { path: 'provoz/produkty', url: '/cs/provoz/produkty' },
+  );
+
+const mountCategory = (seo: { readonly seoDescription?: string; readonly seoTitle?: string } = {}) =>
+  mountInRoute(
+    <CategoryEditPanel
+      category={Schema.decodeSync(CategoryNodeSchema)({
+        hasChildren: false,
+        id: 'srouby',
+        name: 'Šrouby',
+        parentId: null,
+        position: 1,
+        slug: 'srouby',
+        ...seo,
+      })}
+      onBack={constVoid}
+      onDeleted={constVoid}
+      onSaved={constVoid}
+      parentName={undefined}
+      revision={4}
+      showTranslations={false}
+      siblings={[]}
       storefrontKind="akros"
     />,
     { path: 'provoz/produkty', url: '/cs/provoz/produkty' },
@@ -171,5 +197,36 @@ it.live('a manual product value wins and clearing it restores the automatic one'
     yield* click(labels.save);
     yield* waitUntil(() => commands.length === 1);
     expect(sentPatch()).toMatchObject({ seoDescription: '', seoTitle: '' });
+  }),
+);
+
+it.live('a category shows its automatic SEO, and saves only a manual value', () =>
+  Effect.gen(function* categorySeo() {
+    yield* Layer.build(network);
+    yield* pinTestDocument;
+    yield* mountCategory({ seoDescription: '' });
+    expect(field('category-seo-title').value).toBe('Šrouby');
+    expect(field('category-seo-description').value).toBe(AKROS_SHOP_DESCRIPTION);
+    expect(state('category-seo-description')).toBe('Automaticky');
+    expect(button(labels.save)?.disabled).toBe(true);
+    yield* type('category-seo-title', 'Nerezové šrouby');
+    expect(state('category-seo-title')).toBe('Ručně');
+    yield* click(labels.save);
+    yield* waitUntil(() => commands.length === 1);
+    expect(sentPatch()).toEqual({ seoTitle: 'Nerezové šrouby' });
+  }),
+);
+
+it.live('clearing a manual category value restores the automatic one', () =>
+  Effect.gen(function* clearedCategory() {
+    yield* Layer.build(network);
+    yield* pinTestDocument;
+    yield* mountCategory({ seoTitle: 'Nerezové šrouby' });
+    yield* type('category-seo-title', '');
+    yield* leaveFor('category-name');
+    expect(field('category-seo-title').value).toBe('Šrouby');
+    yield* click(labels.save);
+    yield* waitUntil(() => commands.length === 1);
+    expect(sentPatch()).toEqual({ seoTitle: '' });
   }),
 );

@@ -269,6 +269,9 @@ export const categories = merchandiseSchema.table.withRLS(
     parentId: text('parent_id'),
     position: doublePrecision('position').notNull(),
     published: boolean('published'),
+    /** Manual SEO; null or '' means automatic. */
+    seoDescription: text('seo_description'),
+    seoTitle: text('seo_title'),
     slug: text('slug').notNull(),
   },
   (table) => [
