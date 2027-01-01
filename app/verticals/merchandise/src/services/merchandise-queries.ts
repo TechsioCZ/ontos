@@ -1038,8 +1038,10 @@ const IN_STOCK = ['IN_STOCK', 'LOW_STOCK'];
 
 /**
  * Hides orphan source variants from the storefront's listings when its saved policy says so, read in the same
- * snapshot as the filtered count and page. Exact reads still resolve them for saved links and carts. The few orphans
- * come from their partial index, so a listing opens no product's document.
+ * snapshot as the filtered count and page. An orphan whose category sells no main product stays listed: nothing else
+ * there leads to it, and hiding it would empty the category. Exact reads still resolve hidden ones for saved links and
+ * carts. The few orphans come from their partial index, so a listing opens no product's document. `is true` and `not in`
+ * keep both lists hashed and read once; as joins PostgreSQL may repeat them for every orphan (seconds, not milliseconds).
  */
 const mainSourceListingFilter = (
   scope: StoreScope,
@@ -1052,7 +1054,13 @@ const mainSourceListingFilter = (
         ${mainSourceProductsOnlyFor({}, catalog.storefrontAppId)})
       or not exists (select 1 from ${products} orphan
         where orphan.tenant_id = ${scope.tenantId}::uuid and orphan.legal_entity_id = ${scope.legalEntityId}::uuid
-          and orphan.id = ${outerProductId} and orphan.document->>'sourceBaseProduct' = 'false'))`;
+          and orphan.id = ${outerProductId} and orphan.document->>'sourceBaseProduct' = 'false'
+          and (orphan.category_id in (select main.category_id from ${products} main
+            where main.tenant_id = ${scope.tenantId}::uuid and main.legal_entity_id = ${scope.legalEntityId}::uuid
+              and main.active and main.published and not main.archived
+              and main.id not in (select mark.id from ${products} mark
+                where mark.tenant_id = ${scope.tenantId}::uuid and mark.legal_entity_id = ${scope.legalEntityId}::uuid
+                  and mark.document->>'sourceBaseProduct' = 'false'))) is true))`;
 
 const storefrontFilters = (catalog: StorefrontCatalogQuery, featuredIds: SQL, categoryId: SQL | undefined) => [
   eq(products.archived, false),
