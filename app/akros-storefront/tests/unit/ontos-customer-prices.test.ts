@@ -591,6 +591,133 @@ describe("products that stand on their own", () => {
   });
 });
 
+const groupUnitId = (group: number, index: number) =>
+  `${group}${String(index).padStart(7, "0")}${productId.slice(8)}`;
+const priceEveryUnit = () => {
+  portalRequest.mockImplementation(async (...request) => pricedAnswer(askedVariants(request)));
+};
+const askedUnits = () => portalRequest.mock.calls.flatMap(askedVariants);
+
+describe("a search hit that stands for one variant of a large group", () => {
+  const SIZE = 350;
+  const groups = [1, 2].map((group) => ({
+    catalogProductId: groupUnitId(group, 9999),
+    id: `group-${group}`,
+    slug: `group-${group}`,
+    variantSummary: { count: SIZE, minGrossPriceMinor: 121 },
+    vatRate: 21,
+  }));
+  const recordsOf = (group: number) =>
+    Array.from({ length: SIZE }, (_, index) => ({
+      catalogVariantId: groupUnitId(group, index),
+      grossPriceMinor: 121,
+      id: `v-${group}-${index}`,
+      name: `M${index}`,
+      priceMinor: 100,
+      sku: `S-${group}-${index}`,
+    }));
+  const single = {
+    kind: "single",
+    variant: {
+      availability: "IN_STOCK",
+      currency: "CZK",
+      grossPriceMinor: 121,
+      id: "v-1-7",
+      name: "M7",
+      priceMinor: 100,
+      sku: "S-1-7",
+      stockOnHand: 5,
+      unit: "ks",
+    },
+  };
+  /** The first hit names one variant; the second is the whole group. */
+  const hits = () =>
+    projectProducts({
+      products: [
+        { ...groups[0], searchMatch: single },
+        { ...groups[1], searchMatch: { kind: "product" } },
+      ],
+      revision: 1,
+    });
+  /** As the owner answers a full read: the asked products, and with `variantIds` only those variants. */
+  const ownerRead = async ({ productIds = [], variantIds }: Parameters<typeof catalogRead>[0]) =>
+    projectProducts({
+      products: groups.flatMap((product, index) =>
+        productIds.includes(product.id)
+          ? [
+              {
+                ...product,
+                variantRecords: recordsOf(index + 1).filter(
+                  ({ id }) => variantIds?.includes(id) ?? true,
+                ),
+              },
+            ]
+          : [],
+      ),
+      revision: 1,
+    });
+  it("reads and prices that one variant alone, and every variant of a group shown as a whole", async () => {
+    readProducts.mockImplementation(ownerRead);
+    priceEveryUnit();
+    const priced = await readShown(hits());
+    expect(readProducts.mock.calls.map(([query]) => query)).toEqual([
+      { offset: 0, pageSize: 1, productIds: ["group-2"] },
+      { pageSize: 1, productIds: ["group-1"], variantIds: ["v-1-7"] },
+    ]);
+    // Before: 700 variants in two price pages.
+    expect(askedUnits()).toHaveLength(1 + SIZE);
+    expect(askedUnits().filter((id) => id.startsWith("1"))).toEqual([groupUnitId(1, 7)]);
+    expect(portalRequest).toHaveBeenCalledTimes(1);
+    const [hit, group] = priced.products;
+    expect(hit?.searchMatch).toMatchObject({
+      kind: "single",
+      variant: { id: "v-1-7", priceExcludingVatMinor: 80, priceMinor: 97 },
+    });
+    expect(hit?.customerPrice).toMatchObject({ catalogVariantId: groupUnitId(1, 7), netMinor: 80 });
+    expect(hit?.variantSummary.count).toBe(SIZE);
+    expect(group?.priceMinor).toBe(97);
+  });
+
+  it("shows no amount, never the public one, when that variant is undecided or no longer sold", async () => {
+    readProducts.mockImplementation(ownerRead);
+    portalRequest.mockImplementation(async (...request) =>
+      Response.json({
+        outcome: "PRICED",
+        prices: askedVariants(request).map((id) => ({
+          outcome: "PRICING_CONFLICT",
+          variantId: id,
+        })),
+      }),
+    );
+    const undecided = await readShown(hits());
+    readProducts.mockImplementation(async (query) => {
+      const page = await ownerRead(query);
+      return query.variantIds === undefined ? page : { ...page, products: [] };
+    });
+    priceEveryUnit();
+    const gone = await readShown(hits());
+    for (const { products } of [undecided, gone]) {
+      expect(products[0]?.searchMatch).toMatchObject({
+        variant: { priceMinor: 0, priceUnavailableReason: "missing-price" },
+      });
+    }
+    expect(gone.products[1]?.priceMinor).toBe(97);
+  });
+
+  it("keeps the other hits' prices when one of the two reads fails", async () => {
+    readProducts.mockImplementation(async (query) => {
+      if (query.variantIds === undefined) {
+        throw new Error("unavailable");
+      }
+      return await ownerRead(query);
+    });
+    priceEveryUnit();
+    const { products } = await readShown(hits());
+    expect(products[0]?.searchMatch).toMatchObject({ variant: { priceMinor: 97 } });
+    expect(products[1]).toMatchObject({ priceMinor: 0, priceUnavailableReason: "missing-price" });
+  });
+});
+
 it("asks the prices of a 350-variant product in one question", async () => {
   const { ids, page } = largeProduct(350);
   portalRequest.mockImplementation(async (...request) => pricedAnswer(askedVariants(request)));

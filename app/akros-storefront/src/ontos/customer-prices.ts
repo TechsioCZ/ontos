@@ -682,10 +682,39 @@ const startGroups = async (
   }
 };
 
+/** The one variant a search hit stands for: its card shows that variant's price and no other of the group. */
+const matchedVariantId = ({ searchMatch }: CatalogProduct): string | undefined =>
+  searchMatch?.kind === "single" ? searchMatch.variant.id : undefined;
+
+/** The public record of exactly the variant each of these hits stands for, in one read, into `details`. */
+const readMatchedRecords = async (
+  catalog: LoadCatalog,
+  hits: readonly CatalogProduct[],
+  operation: Operation,
+  details: Map<string, CatalogProduct["detail"]>,
+): Promise<void> => {
+  const { readProducts } = await catalog();
+  const { products } = await readProducts(
+    {
+      pageSize: hits.length,
+      productIds: hits.map(({ id }) => id),
+      variantIds: hits.flatMap((hit) => matchedVariantId(hit) ?? []),
+    },
+    "full",
+    false,
+    // A search term's own selection: nobody is served by reading it again at every catalogue change.
+    { operation, renewable: false, shared: true },
+  );
+  for (const { detail, id } of products) {
+    details.set(id, detail);
+  }
+};
+
 /**
  * Listing cards carry no variant records, so a Symmy-linked group's variants (and their Catalog variants) are read
  * in full for a signed-in visitor before Pricing is asked: the shared answer (`shared`: no customer prices, never
- * personalised itself). A guest reads nothing more; a failed read leaves the cards without an amount.
+ * personalised itself). Of a search hit that stands for one variant only that one is read, and so priced. A guest reads
+ * nothing more; a failed read leaves the cards without an amount.
  */
 const withVariantRecords = async (
   catalog: LoadCatalog,
@@ -703,8 +732,19 @@ const withVariantRecords = async (
     return products;
   }
   const details = new Map<string, CatalogProduct["detail"]>();
+  const matched = groups.filter((group) => matchedVariantId(group) !== undefined);
+  const whole = groups.filter((group) => matchedVariantId(group) === undefined);
   try {
-    await readVariantRecords(catalog, groups, operation, details);
+    // Both settle, so a read that fails leaves the other one's cards their prices.
+    const reads = await Promise.allSettled([
+      whole.length > 0 && readVariantRecords(catalog, whole, operation, details),
+      matched.length > 0 && readMatchedRecords(catalog, matched, operation, details),
+    ]);
+    for (const read of reads) {
+      if (read.status === "rejected") {
+        throw read.reason;
+      }
+    }
   } catch (error) {
     operation.check();
     if (charged && isOperationError(error)) {
