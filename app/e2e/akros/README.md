@@ -148,7 +148,7 @@ earlier results remain in `ledger.sqlite`. Joint approvals come last and are inv
 | ------------------------------------------------- | ------------------------- | ---------------------------------------------------------- |
 | `AKROS_URL`                                       | STABLE storefront         | AKROS storefront under test                                |
 | `AKROS_BLOOD_URL`                                 | required for `run:parity` | Distinct Blood AKROS storefront origin                     |
-| `AKROS_B2B_TEST_EMAIL`, `AKROS_B2B_TEST_PASSWORD` | B2B checks only           | dedicated, enrolled and company-approved test buyer        |
+| `AKROS_B2B_TEST_EMAIL`, `AKROS_B2B_TEST_PASSWORD` | B2B checks only           | buyer of a company in price class 3 with 45 % discount     |
 | `AKROS_STAFF_URL`                                 | STABLE back office        | OntOS back office of the same environment                  |
 | `AKROS_N1_URL`                                    | STABLE N1 storefront      | N1 storefront of the same environment                      |
 | `AKROS_STAFF_EMAIL`                               | `eshop@akros.demo`        | edits AKROS articles                                       |
@@ -178,6 +178,8 @@ article editor and anonymous blog publication lifecycle (`tests/article.e2e.ts`)
   with over 10,000 offers each and a working product link.
 - `tests/account.e2e.ts`: invoices and a saved cart reopened in a second isolated session and removed in `finally`.
 - `tests/staff.e2e.ts`: direct access to Stránky and Feedy for e-shop staff and refusal for `expedice@akros.demo`.
+- `tests/company.e2e.ts`: a company's buyer on the normal address: own price, excluded card, warehouses, cart and recap
+  of 100 pieces for 57,75 Kč net (never sent), then a guest and a retail account who get none of it.
 - `tests/vies.e2e.ts`: Czech DIČ field feedback and recovery after an intercepted VIES refusal, not a live VAT lookup.
 
 DEV runs it

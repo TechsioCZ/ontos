@@ -165,6 +165,27 @@ export class Shop {
     };
   }
 
+  /** Opens a product with its variant table narrowed to one code, which a long table otherwise has on a later page. */
+  openVariant({ slug, code }: { slug: string; code: string }): Promise<void> {
+    return this.open(`/cs/produkt/${slug}?variant=${encodeURIComponent(code)}`);
+  }
+
+  /** The headline price of a variant row, as shown: retail reads it with VAT, a company's buyer without. */
+  async variantPrice(code: string): Promise<{ minor: number; net: boolean; own: boolean }> {
+    const row = this.variantSelector(code);
+    const text = await this.ctx.browser.locator(`${row} .sf-variant-table__amount`).textContent();
+    if (!text?.includes('DPH')) throw new Error(`Missing unit price for ${code}`);
+    return {
+      minor: parseCzk(text),
+      net: text.includes('bez DPH'),
+      own: (await this.ctx.browser.locator(`${row} [data-sf-your-price]`).count()) === 1,
+    };
+  }
+
+  variantStock(code: string): Locator {
+    return this.ctx.browser.locator(`${this.variantSelector(code)} .sf-variant-table__stock-cell`);
+  }
+
   private variantSelector(code: string): string {
     return `table[aria-rowcount] tr[aria-rowindex]:has(> td[aria-label="${code}"])`;
   }
@@ -307,6 +328,12 @@ export class Shop {
 
   async startGuestCheckout(): Promise<void> {
     await this.ctx.browser.locator('[aria-labelledby="checkout-choice"] button[data-sf-checkout-action]').click();
+    await this.ctx.browser.waitForURL(/\/cs\/kosik\/doprava-platba(?:[/?#]|$)/u, { timeout: 20_000 });
+  }
+
+  /** A signed-in customer is not asked about guest checkout. */
+  async startAccountCheckout(): Promise<void> {
+    await this.ctx.browser.locator('[data-sf-cart-navigation] a[href$="/kosik/doprava-platba"]').click();
     await this.ctx.browser.waitForURL(/\/cs\/kosik\/doprava-platba(?:[/?#]|$)/u, { timeout: 20_000 });
   }
 
@@ -504,7 +531,6 @@ export class Shop {
     return { status: answer.status, body: JSON.parse(await answer.text()) as Record<string, unknown> };
   }
 
-  /** The company host has its own admission page, not retail registration or enrollment. */
   /** A company's buyer signs in where everyone does; the account then shows the company without a reload. */
   async signInCompany(email: string, password: string): Promise<void> {
     const { status } = await this.signIn(email, password);
