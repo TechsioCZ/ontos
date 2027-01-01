@@ -411,9 +411,15 @@ const readAllListed = async (
   return listed;
 };
 
-/** Read full article bodies only for the requested page. */
+const publicationTime = (entry: PublishedEntry) =>
+  entry.publishedAt?.epochMilliseconds ?? Number.MIN_SAFE_INTEGER;
+
+/** Equal publication times keep cursor order. Read full bodies only for the requested page. */
 export const listArticles = async (language: string, requested: number) => {
-  const published = await publishedUses(ARTICLE_USE_PREFIX, { language });
+  const articles = await publishedUses(ARTICLE_USE_PREFIX, { language });
+  const published = articles.toSorted(
+    (left, right) => publicationTime(right) - publicationTime(left),
+  );
   const page = Math.min(requested, Math.max(1, Math.ceil(published.length / ARTICLE_PAGE_SIZE)));
   const uses = published.slice((page - 1) * ARTICLE_PAGE_SIZE, page * ARTICLE_PAGE_SIZE);
   const listed = await readAllListed(uses, renderOperation());

@@ -469,7 +469,7 @@ const projectEntry = (entry: PublishedContentSetEntry, shown: ShownCatalog): rea
   if (entry.outcome === 'PUBLISHED') {
     return [
       {
-        ...key,
+        ...withField(key, 'publishedAt', entry.publishedAt),
         contentId: entry.contentId,
         dependencies: {
           ...entry.dependencies,
@@ -529,7 +529,9 @@ export const answerList = Effect.fn('ContentsIngress.list')(function* list(
   // and a page has fewer of them than the visibility budget holds.
   const decided = yield* decideProducts(channel, query.marketId, [
     ...answer.entries.flatMap((entry) => [...namedCatalog(entry.use).productIds]),
-    ...answer.entries.flatMap((entry) => [...namedCatalog(entry).productIds]),
+    ...answer.entries.flatMap((entry) =>
+      entry.outcome === 'PUBLISHED' ? [...namedCatalog(entry.dependencies).productIds] : [],
+    ),
   ]);
   const shown = shownProducts(decided);
   // A Variant use is left out of every page, because no owner states the Product of a Variant. Such a set is not

@@ -91,6 +91,7 @@ export const StorefrontContentEntrySchema = Schema.Union([
     ...determined,
     dependencies: PublishedDependenciesSchema,
     outcome: Schema.Literal('PUBLISHED'),
+    publishedAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
     revisionId: contentId,
   }),
   Schema.Struct({ ...determined, outcome: Schema.Literals(['SELECTED_NOT_PUBLISHED', 'SELECTED_WITHDRAWN']) }),

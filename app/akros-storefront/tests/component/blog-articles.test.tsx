@@ -238,7 +238,7 @@ describe("blog articles from OntOS Content", () => {
       const BlogPage = runtime.listPage.default;
       const newestFirst = Array.from({ length: 59 }, (_, index) =>
         publishedArticle({
-          publishedAt: new Date(Date.UTC(2027, 0, 1, 0, 0, -Math.ceil(index / 2))).toISOString(),
+          publishedAt: new Date(Date.UTC(2027, 0, 1, 12, 0, -Math.ceil(index / 2))).toISOString(),
           title: `Článek ${index}`,
           useKey: `blog-clanek-${index}`,
         }),
