@@ -35,6 +35,7 @@ Server environment:
 | `ONTOS_COMPOSITION_REVISION`               | Optional fallback if publisher unavailable                         |
 | `STOREFRONT_IMAGE_HOSTS`                   | Optional comma-separated extra https image hosts (build AND start) |
 | `ONTOS_STOREFRONT_ERP_OFFERS`              | Optional JSON by company; enables „Novinky z ERP“ (see below)      |
+| `STOREFRONT_INDEXING_ENABLED`              | `true` opens the public AKROS host to search engines; else off     |
 
 A commented template is in `.env.example`.
 
@@ -294,9 +295,13 @@ pagination. Filter submit resets pagination; **Vymazat filtry** clears the compl
 A grouped product uses its displayed lowest/from price and the owner's availability of its variants.
 No query parameter changes backend authorization or company.
 
-The storefront is nonproduction: all pages inherit robots `noindex, nofollow`, every response has
+Without `STOREFRONT_INDEXING_ENABLED=true` the storefront is nonproduction: all pages inherit robots `noindex, nofollow`, every response has
 `X-Robots-Tag: noindex, nofollow, noarchive`, and `/robots.txt` disallows all crawlers. This is
-indexing guidance, not authentication or access control.
+indexing guidance, not authentication or access control. With it, `akros.cz`
+opens and any other host stays closed as above: robots.txt names the sitemap, canonical and sitemap
+URLs use `https://akros.cz`, and only the private pages (`src/ontos/indexing.ts`) stay noindex.
+With or without it, `www.akros.cz` answers every address with one 301 to its final address on `https://akros.cz`
+(`src/ontos/canonical-host.ts`).
 
 Staff: `eshop@sroubarna.demo`, the e-shop administrator of company `71000000-0000-4000-8000-000000000024`, at `http://localhost:3020/cs/provoz/produkty`. `eshop@akros.demo` is a stage login of the AKROS tenant only.
 Edit a product name, description, image, label, category or variant net price, save, wait at most

@@ -80,6 +80,8 @@ export default function akrosStorefrontConfig(phase: string): NextConfig {
     },
     // Preserve loopback IP origins so the exact-origin request guard matches the browser.
     skipProxyUrlNormalize: true,
+    // src/proxy.ts removes a trailing slash itself, in the same redirect that moves the address.
+    skipTrailingSlashRedirect: true,
     // pnpm resolves dependencies through the workspace virtual store above this app.
     outputFileTracingRoot: path.resolve(process.cwd(), ".."),
     reactStrictMode: true,

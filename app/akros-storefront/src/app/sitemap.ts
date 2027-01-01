@@ -1,6 +1,7 @@
 import type { MetadataRoute } from "next";
 import { headers } from "next/headers";
 import { readSitemap } from "@/feeds/sitemap";
+import { indexedOrigin } from "@/ontos/indexing";
 
 /** Read at request time: the market and its catalogue come from OntOS, never from the build. */
 export const dynamic = "force-dynamic";
@@ -18,7 +19,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   if (host === null) {
     throw new Error("A sitemap request without a Host header");
   }
-  const origin = `${protocol}://${host}`;
+  const origin = indexedOrigin(host) ?? `${protocol}://${host}`;
   return pages.map(({ alternates, path }) => ({
     ...(alternates !== undefined && {
       alternates: {

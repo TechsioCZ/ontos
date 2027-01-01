@@ -65,6 +65,7 @@ it("sends the original complaint details only to the governed inquiry endpoint",
     }
     fireEvent.change(screen.getByRole("combobox"), { target: { value: "přijato od zákazníka" } });
     expect(screen.getByRole("spinbutton").getAttribute("min")).toBe("0");
+    expect(screen.getByRole("link").getAttribute("href")).toBe("/cs/gdpr");
     const send = screen.getByRole("button");
     expect(send.closest("form")?.checkValidity()).toBe(false);
     fireEvent.click(screen.getByRole("checkbox"));
