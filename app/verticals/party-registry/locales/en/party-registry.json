@@ -335,7 +335,8 @@
           "proposal": "The request could not be saved as completed (approval is required).",
           "ares": "The company could not be verified in ARES.",
           "notPending": "The request is no longer pending, nothing was changed.",
-          "inProgress": "Somebody else is processing the request, nothing was changed. Try again in a moment."
+          "inProgress": "Somebody else is processing the request, nothing was changed. Take it over to decide it yourself.",
+          "claimLost": "Somebody else took over or decided the request meanwhile. The remaining steps stopped and its state was not changed."
         },
         "status": {
           "APPROVED": "Approved",
@@ -362,7 +363,16 @@
         "retry": "Try again",
         "progress": "Processing request {{current}} of {{total}}…",
         "results": "Request processing results",
-        "comments": "Request history"
+        "comments": "Request history",
+        "takeOver": "Take over",
+        "release": "Release",
+        "takenOver": "You took the request over and can approve or reject it.",
+        "released": "The request is free for others again.",
+        "processedBy": "Processed by {{name}}",
+        "holder": {
+          "ME": "Processed by you",
+          "OTHER": "Processed by somebody else"
+        }
       }
     },
     "selectPlaceholder": "Select…",

@@ -337,7 +337,8 @@
           "proposal": "Žádost se nepodařilo uložit jako hotovou (vyžaduje schválení).",
           "ares": "Firmu se nepodařilo ověřit v ARES.",
           "notPending": "Žádost už není čekající, nic se nezměnilo.",
-          "inProgress": "Žádost právě zpracovává někdo jiný, nic se nezměnilo. Zkuste to za chvíli."
+          "inProgress": "Žádost zpracovává někdo jiný, nic se nezměnilo. Pokud ji chcete vyřídit vy, převezměte ji.",
+          "claimLost": "Žádost mezitím převzal nebo vyřídil někdo jiný. Další kroky se zastavily a stav žádosti se nezměnil."
         },
         "status": {
           "APPROVED": "Schváleno",
@@ -364,7 +365,16 @@
         "retry": "Zkusit znovu",
         "progress": "Zpracovávám žádost {{current}} z {{total}}…",
         "results": "Výsledek zpracování žádostí",
-        "comments": "Průběh žádosti"
+        "comments": "Průběh žádosti",
+        "takeOver": "Převzít",
+        "release": "Uvolnit",
+        "takenOver": "Žádost jste převzali, můžete ji schválit nebo zamítnout.",
+        "released": "Žádost je uvolněná pro ostatní.",
+        "processedBy": "Zpracovává {{name}}",
+        "holder": {
+          "ME": "Zpracováváte vy",
+          "OTHER": "Zpracovává někdo jiný"
+        }
       }
     },
     "selectPlaceholder": "Vyberte…",

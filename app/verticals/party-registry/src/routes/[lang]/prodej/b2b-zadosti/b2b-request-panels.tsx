@@ -18,12 +18,23 @@ const statusTone = (status: B2bRequestStatus) =>
     Match.orElse(() => 'warning' as const),
   );
 
-export const B2bRequestStatusBadge = ({ status }: { readonly status: B2bRequestStatus }) => {
+/** The state of a request and, while somebody is processing it, who that is. */
+export const B2bRequestStatusBadge = ({ request }: { readonly request: B2bRequestRow }) => {
   const { t } = useModernI18n();
+  const name = request.claim?.actorDisplayName;
   return (
-    <Badge severity={statusTone(status)} size="sm">
-      {t(`${key}.status.${status}`)}
-    </Badge>
+    <>
+      <Badge severity={statusTone(request.status)} size="sm">
+        {t(`${key}.status.${request.status}`)}
+      </Badge>
+      {request.holder !== 'NOBODY' && (
+        <span className="block truncate text-fg-secondary text-xs">
+          {request.holder === 'OTHER' && name !== undefined
+            ? t(`${key}.processedBy`, { name })
+            : t(`${key}.holder.${request.holder}`)}
+        </span>
+      )}
+    </>
   );
 };
 
@@ -32,11 +43,39 @@ interface B2bRequestActionsProps {
   readonly loading: boolean;
   readonly onApprove: () => void;
   readonly onReject: () => void;
+  readonly onRelease: () => void;
+  readonly onTakeOver: () => void;
+  readonly request: B2bRequestRow;
 }
 
-/** Approve and reject for exactly one pending request, in its row and in its detail. */
-export const B2bRequestActions = ({ busy, loading, onApprove, onReject }: B2bRequestActionsProps) => {
+/**
+ * The actions of exactly one pending request, in its row and in its detail. One that somebody else is processing can
+ * only be taken over; the operator who holds it can decide it or give it back.
+ */
+export const B2bRequestActions = ({
+  busy,
+  loading,
+  onApprove,
+  onReject,
+  onRelease,
+  onTakeOver,
+  request,
+}: B2bRequestActionsProps) => {
   const { t } = useModernI18n();
+  if (request.holder === 'OTHER') {
+    return (
+      <Button
+        appearance="outline"
+        disabled={busy}
+        isLoading={loading}
+        onClick={onTakeOver}
+        severity="secondary"
+        size="sm"
+      >
+        {t(`${key}.takeOver`)}
+      </Button>
+    );
+  }
   return (
     <div className="flex gap-100">
       <Button disabled={busy} isLoading={loading} onClick={onApprove} severity="primary" size="sm">
@@ -45,6 +84,11 @@ export const B2bRequestActions = ({ busy, loading, onApprove, onReject }: B2bReq
       <Button appearance="outline" disabled={busy} onClick={onReject} severity="secondary" size="sm">
         {t(`${key}.reject`)}
       </Button>
+      {request.holder === 'ME' && (
+        <Button appearance="outline" disabled={busy} onClick={onRelease} severity="secondary" size="sm">
+          {t(`${key}.release`)}
+        </Button>
+      )}
     </div>
   );
 };
@@ -74,7 +118,7 @@ export const B2bRequestDetail = ({ actions, onClose, request }: B2bRequestDetail
       <div className="flex flex-col gap-200 py-200">
         <DetailList
           items={[
-            { label: t(`${key}.fields.status`), value: <B2bRequestStatusBadge status={request.status} /> },
+            { label: t(`${key}.fields.status`), value: <B2bRequestStatusBadge request={request} /> },
             { label: t(`${key}.fields.createdAt`), value: formatDateTime(request.createdAt.pipe(DateTime.formatIso)) },
             { label: t(`${key}.fields.ico`), value: request.ico },
             { label: t(`${key}.fields.dic`), value: request.dic ?? '—' },

@@ -2,6 +2,7 @@ import { executeCreateCounterpartyAccessInvitation } from '@app/commerce-custome
 import { executeCreateCounterpartyPurchasingProfile } from '@app/commerce-customer-context/api/create-counterparty-purchasing-profile-action/client';
 import { executeApplyCommand } from '@app/work-tasks/clients/apply-command';
 import { executeRecords } from '@app/work-tasks/clients/records';
+import type { ApplyCommandPayload } from '@app/work-tasks/contracts/apply-command';
 import type { Task } from '@app/work-tasks/contracts/records';
 import { FederatedI18nBoundary, useModernI18n } from '@modern-js/plugin-i18n/runtime';
 import {
@@ -33,9 +34,12 @@ import {
   b2bRequestsKey as key,
 } from './b2b-request-panels.tsx';
 import {
+  b2bRequestClaim,
+  b2bRequestHolder,
   b2bRequestRows,
-  isBeingApproved,
+  canDecideB2bRequest,
   isPendingB2bRequest,
+  isSameClaim,
   parseB2bRequest,
   searchB2bRequests,
   selectedPendingRequests,
@@ -71,62 +75,95 @@ const loadRecords = Effect.fn('B2bRequests.load')(function* loadRecords() {
   return yield* executeRecords({ includeArchived: true }, id);
 });
 
-/** Reads the request again, so one that somebody decided or is approving meanwhile is refused. */
+const readTask = Effect.fn('B2bRequests.readTask')(function* readTask(requestId: B2bRequestRow['id']) {
+  const { actorPrincipalRef, items, revision } = yield* executeRecords(
+    { includeArchived: true, resourceId: requestId },
+    yield* correlation,
+  );
+  return { actor: actorPrincipalRef, revision, task: items.find((item) => item.ref.resourceId === requestId) };
+});
+
+/** Reads the request again, so one that somebody decided meanwhile is refused. */
 const readPendingRequest = Effect.fn('B2bRequests.readPending')(function* readPendingRequest(
   requestId: B2bRequestRow['id'],
 ) {
-  const records = yield* executeRecords({ includeArchived: true, resourceId: requestId }, yield* correlation);
-  const task = records.items.find((item) => item.ref.resourceId === requestId);
+  const { actor, revision, task } = yield* readTask(requestId);
   const lead = task === undefined ? null : parseB2bRequest(task);
   if (task === undefined || lead === null || !isPendingB2bRequest(task.state)) {
     return yield* new B2bDecisionRefused({ reason: 'notPending' });
   }
-  if (isBeingApproved(task, yield* DateTime.now)) {
-    return yield* new B2bDecisionRefused({ reason: 'inProgress' });
-  }
-  return { lead, revision: records.revision, task };
+  return { holder: b2bRequestHolder(task, actor), lead, revision, task };
 });
 
-const changeState = Effect.fn('B2bRequests.changeState')(function* changeState(
-  taskRef: Task['ref'],
-  state: Task['state'],
-  revision: number,
+const applyWork = Effect.fn('B2bRequests.applyWork')(function* applyWork(
+  command: ApplyCommandPayload['command'],
+  expectedRevision: number,
 ) {
   const id = yield* correlation;
-  const changed = yield* executeApplyCommand(
-    { command: { _tag: 'ChangeTaskState', state, taskRef }, expectedRevision: revision },
-    id,
-    { idempotencyKey: `${id}:state` },
-  );
-  if (!('revision' in changed)) {
+  const applied = yield* executeApplyCommand({ command, expectedRevision }, id, { idempotencyKey: `${id}:command` });
+  if (!('revision' in applied)) {
     return yield* new B2bDecisionRefused({ reason: 'proposal' });
   }
-  return changed.revision;
+  return applied;
 });
+
+/** All tasks share one revision, so a conflict may come from an unrelated task: the request is read and checked again. */
+const isWorkConflict = <E,>(error: E): boolean =>
+  Predicate.isTagged(error, 'ApplyCommandActionConflictProblem') &&
+  Predicate.hasProperty(error, 'code') &&
+  error.code === 'work_revision_conflict';
 
 /**
- * Takes the request for this approval before anything is created for the applicant. All tasks share one revision, so a
- * conflict may come from an unrelated task: the request is read again and refused only when it was really decided.
+ * Takes the request for this operator. One that somebody else holds is refused, unless the operator takes over exactly
+ * the claim the page shows. Every call makes a new claim, so an older approval of the same request stops, whoever runs it.
  */
 const claimRequest = Effect.fn('B2bRequests.claim')(
-  function* claimRequest(requestId: B2bRequestRow['id']) {
-    const { revision, task } = yield* readPendingRequest(requestId);
-    // An abandoned approval is still IN_PROGRESS, which Work Tasks can only enter again from WAITING.
-    const claimable = task.state === 'IN_PROGRESS' ? yield* changeState(task.ref, 'WAITING', revision) : revision;
-    return yield* changeState(task.ref, 'IN_PROGRESS', claimable);
+  function* claimRequest(requestId: B2bRequestRow['id'], takeOver?: Pick<B2bRequestRow, 'claim'>) {
+    const { holder, revision, task } = yield* readPendingRequest(requestId);
+    if (holder === 'OTHER' && (takeOver === undefined || !isSameClaim(b2bRequestClaim(task), takeOver.claim))) {
+      return yield* new B2bDecisionRefused({ reason: 'inProgress' });
+    }
+    // Work Tasks enters IN_PROGRESS again only from WAITING.
+    const free =
+      task.state === 'IN_PROGRESS'
+        ? yield* applyWork({ _tag: 'ChangeTaskState', state: 'WAITING', taskRef: task.ref }, revision)
+        : { revision };
+    const claimed = yield* applyWork(
+      { _tag: 'ChangeTaskState', state: 'IN_PROGRESS', taskRef: task.ref },
+      free.revision,
+    );
+    return claimed.task === undefined ? undefined : b2bRequestClaim(claimed.task);
   },
-  Effect.retry({
-    times: 3,
-    while: (error) =>
-      Predicate.isTagged(error, 'ApplyCommandActionConflictProblem') && error.code === 'work_revision_conflict',
-  }),
+  Effect.retry({ times: 3, while: isWorkConflict }),
 );
 
-/** Gives a failed approval's request back, so it can be decided again at once. */
-const releaseRequest = Effect.fn('B2bRequests.release')(function* releaseRequest(task: Task) {
-  const records = yield* executeRecords({ includeArchived: true, resourceId: task.ref.resourceId }, yield* correlation);
-  yield* changeState(task.ref, 'WAITING', records.revision);
+/** Reads the request again and refuses to go on once `claim` no longer holds it. */
+const readClaimed = Effect.fn('B2bRequests.readClaimed')(function* readClaimed(
+  requestId: B2bRequestRow['id'],
+  claim: B2bRequestRow['claim'],
+) {
+  const { revision, task } = yield* readTask(requestId);
+  if (task === undefined || claim === undefined || !isSameClaim(b2bRequestClaim(task), claim)) {
+    return yield* new B2bDecisionRefused({ reason: 'claimLost' });
+  }
+  return { revision, task };
 });
+
+/** Writes to the request only while `claim` still holds it. */
+const writeClaimed = Effect.fn('B2bRequests.writeClaimed')(
+  function* writeClaimed(
+    claim: B2bRequestRow['claim'],
+    command: Extract<ApplyCommandPayload['command'], { readonly _tag: 'AddTaskComment' | 'ChangeTaskState' }>,
+  ) {
+    const { revision } = yield* readClaimed(command.taskRef.resourceId, claim);
+    return yield* applyWork(command, revision);
+  },
+  Effect.retry({ times: 3, while: isWorkConflict }),
+);
+
+/** Gives the request back, so anybody can decide it again at once. */
+const releaseRequest = (taskRef: Task['ref'], claim: B2bRequestRow['claim']) =>
+  writeClaimed(claim, { _tag: 'ChangeTaskState', state: 'WAITING', taskRef });
 
 const verifyCompany = Effect.fn('B2bRequests.verifyCompany')(function* verifyCompany(lead: B2bRequestDetails) {
   const ares = yield* lookupAres(lead.ico).pipe(
@@ -143,12 +180,46 @@ const verifyCompany = Effect.fn('B2bRequests.verifyCompany')(function* verifyCom
   return prefillFromAres(ares);
 });
 
-/** Everything an approval creates; it runs only on a request this approval has claimed. */
+/**
+ * Sends the access invitation once per request. The key belongs to the request, so a repeated approval gets the first
+ * answer; the owner also keeps one pending invitation per contact, whoever asks.
+ */
+const inviteApplicant = Effect.fn('B2bRequests.invite')(function* inviteApplicant(
+  requestId: B2bRequestRow['id'],
+  counterpartyRef: Effect.Success<ReturnType<typeof createCustomer>>['counterpartyRef'],
+  deliveryReference: string,
+) {
+  const id = yield* correlation;
+  const invite = (idempotencyKey: string) =>
+    executeCreateCounterpartyAccessInvitation(
+      {
+        counterpartyRef,
+        deliveryMethod: 'VERIFIED_CONTACT_POINT',
+        deliveryReference,
+        intendedPermissions: [...permissions],
+        reason: invitationReason,
+        scope,
+      },
+      id,
+      { idempotencyKey },
+    );
+  return yield* invite(`b2b-request:${requestId}:invite:${deliveryReference}`).pipe(
+    Effect.catchTags({
+      // Sent by an earlier approval whose saved answer is gone.
+      CreateCounterpartyAccessInvitationActionAlreadyCommittedProblem: () => Effect.void,
+      // Core closes a key for good when it refuses the permission; nothing was sent and the permission may be granted now.
+      CreateCounterpartyAccessInvitationActionConflictProblem: () => invite(`${id}:invite`),
+    }),
+    Effect.mapError((cause) => new B2bDecisionRefused({ cause, reason: 'invitation' })),
+  );
+});
+
+/** Everything an approval creates; it runs only on a request this approval has claimed and is safe to repeat. */
 const onboardApplicant = Effect.fn('B2bRequests.onboard')(function* onboardApplicant(
   task: Task,
   lead: B2bRequestDetails,
   aresPrefill: Effect.Success<ReturnType<typeof verifyCompany>>,
-  revision: number,
+  claim: B2bRequestRow['claim'],
 ) {
   const id = yield* correlation;
   const evidenceReference = `B2B žádost ${task.ref.resourceId}`;
@@ -193,82 +264,81 @@ const onboardApplicant = Effect.fn('B2bRequests.onboard')(function* onboardAppli
   if (!('state' in profile) || profile.state !== 'ACTIVE') {
     return yield* new B2bDecisionRefused({ reason: 'profile' });
   }
-  const invitation = yield* executeCreateCounterpartyAccessInvitation(
-    {
-      counterpartyRef: customer.counterpartyRef,
-      deliveryMethod: 'VERIFIED_CONTACT_POINT',
-      deliveryReference: `${contact.contactPointRef.resourceId}:${contact.revision}`,
-      intendedPermissions: [...permissions],
-      reason: invitationReason,
-      scope,
-    },
-    id,
-    { idempotencyKey: `${id}:invite` },
+  // Nobody who lost the request may still invite its applicant.
+  yield* readClaimed(task.ref.resourceId, claim);
+  return yield* inviteApplicant(
+    task.ref.resourceId,
+    customer.counterpartyRef,
+    `${contact.contactPointRef.resourceId}:${contact.revision}`,
   );
-  if (invitation.outcome !== 'CREATED' && invitation.outcome !== 'ALREADY_PENDING') {
-    return yield* new B2bDecisionRefused({ reason: 'invitation' });
-  }
-  const comment = yield* executeApplyCommand(
-    {
-      command: {
-        _tag: 'AddTaskComment',
-        taskRef: task.ref,
-        text: `B2B účet schválen. Ověřeno ARES${lead.dic === undefined ? '' : ' a VIES'}; přístup byl pozván na ${lead.email}.`,
-      },
-      expectedRevision: revision,
-    },
-    id,
-    { idempotencyKey: `${id}:comment` },
-  );
-  if (!('revision' in comment)) {
-    return yield* new B2bDecisionRefused({ reason: 'proposal' });
-  }
-  return yield* changeState(task.ref, 'DONE', comment.revision);
 });
 
-const approveRequest = Effect.fn('B2bRequests.approve')(function* approveRequest(task: Task, lead: B2bRequestDetails) {
+/** Finishes a claimed approval. Its comment follows the invitation, so a request that has it is already onboarded. */
+const finishApproval = Effect.fn('B2bRequests.finishApproval')(function* finishApproval(
+  taskRef: Task['ref'],
+  lead: B2bRequestDetails,
+  aresPrefill: Effect.Success<ReturnType<typeof verifyCompany>>,
+  claim: B2bRequestRow['claim'],
+) {
+  const { task } = yield* readClaimed(taskRef.resourceId, claim);
+  const text = `B2B účet schválen. Ověřeno ARES${lead.dic === undefined ? '' : ' a VIES'}; přístup byl pozván na ${lead.email}.`;
+  if (task.comments?.some((comment) => comment.text === text) !== true) {
+    yield* onboardApplicant(task, lead, aresPrefill, claim);
+    yield* writeClaimed(claim, { _tag: 'AddTaskComment', taskRef, text });
+  }
+  yield* writeClaimed(claim, { _tag: 'ChangeTaskState', state: 'DONE', taskRef });
+});
+
+const approveRequest = Effect.fn('B2bRequests.approve')(function* approveRequest(
+  taskRef: Task['ref'],
+  lead: B2bRequestDetails,
+) {
   const aresPrefill = yield* verifyCompany(lead);
-  const revision = yield* claimRequest(task.ref.resourceId);
-  return yield* onboardApplicant(task, lead, aresPrefill, revision).pipe(
-    Effect.tapError(() => Effect.ignore(releaseRequest(task))),
+  const claim = yield* claimRequest(taskRef.resourceId);
+  yield* finishApproval(taskRef, lead, aresPrefill, claim).pipe(
+    Effect.onError(() => Effect.ignore(releaseRequest(taskRef, claim))),
   );
 });
 
 const rejectRequest = Effect.fn('B2bRequests.reject')(function* rejectRequest(
-  task: Task,
+  taskRef: Task['ref'],
   rejectionReason: string,
   revision: number,
 ) {
-  const id = yield* correlation;
-  const comment = yield* executeApplyCommand(
-    {
-      command: {
-        _tag: 'AddTaskComment',
-        taskRef: task.ref,
-        text: `B2B účet zamítnut: ${rejectionReason}`,
-      },
-      expectedRevision: revision,
-    },
-    id,
-    { idempotencyKey: `${id}:comment` },
+  const comment = yield* applyWork(
+    { _tag: 'AddTaskComment', taskRef, text: `B2B účet zamítnut: ${rejectionReason}` },
+    revision,
   );
-  if (!('revision' in comment)) {
-    return yield* new B2bDecisionRefused({ reason: 'proposal' });
-  }
-  return yield* changeState(task.ref, 'CANCELLED', comment.revision);
+  yield* applyWork({ _tag: 'ChangeTaskState', state: 'CANCELLED', taskRef }, comment.revision);
 });
 
-type B2bDecision = { readonly kind: 'approve' } | { readonly kind: 'reject'; readonly reason: string };
+type B2bDecision =
+  | { readonly kind: 'approve' | 'release' | 'takeOver' }
+  | { readonly kind: 'reject'; readonly reason: string };
 
-/** Decides one request on a fresh read, so a request somebody decided meanwhile is refused and never decided twice. */
+const successKeys = {
+  approve: `${key}.approved`,
+  reject: `${key}.rejected`,
+  release: `${key}.released`,
+  takeOver: `${key}.takenOver`,
+} as const satisfies Record<B2bDecision['kind'], string>;
+
+/** Decides one request on a fresh read, so a request somebody decided or holds is refused and never decided twice. */
 const decideRequest = Effect.fn('B2bRequests.decideOne')(function* decideRequest(
-  requestId: B2bRequestRow['id'],
+  request: B2bRequestRow,
   decision: B2bDecision,
 ) {
-  const { lead, revision, task } = yield* readPendingRequest(requestId);
-  return yield* decision.kind === 'approve'
-    ? approveRequest(task, lead)
-    : rejectRequest(task, decision.reason, revision);
+  if (decision.kind === 'takeOver') {
+    return yield* claimRequest(request.id, request);
+  }
+  const { holder, lead, revision, task } = yield* readPendingRequest(request.id);
+  if (holder === 'OTHER') {
+    return yield* new B2bDecisionRefused({ reason: 'inProgress' });
+  }
+  if (decision.kind === 'reject') {
+    return yield* rejectRequest(task.ref, decision.reason, revision);
+  }
+  return yield* decision.kind === 'release' ? releaseRequest(task.ref, request.claim) : approveRequest(task.ref, lead);
 });
 
 interface B2bDecisionOutcome {
@@ -290,7 +360,7 @@ const decideRequests = (
     requests,
     (request, index) =>
       Effect.sync(() => onStart(request, index)).pipe(
-        Effect.andThen(decideRequest(request.id, decision)),
+        Effect.andThen(decideRequest(request, decision)),
         Effect.match({
           onFailure: (error): B2bDecisionOutcome => ({
             decided: false,
@@ -301,7 +371,7 @@ const decideRequests = (
           }),
           onSuccess: (): B2bDecisionOutcome => ({
             decided: true,
-            messageKey: decision.kind === 'approve' ? `${key}.approved` : `${key}.rejected`,
+            messageKey: successKeys[decision.kind],
             request,
           }),
         }),
@@ -335,7 +405,7 @@ const textCell = (info: CellContext<B2bRequestRow>) => (
   <span className="block truncate">{info.getValue<string | undefined>() ?? '—'}</span>
 );
 const dateCell = (info: CellContext<B2bRequestRow>) => formatDate(info.getValue<string>());
-const statusCell = (info: CellContext<B2bRequestRow>) => <B2bRequestStatusBadge status={info.row.original.status} />;
+const statusCell = (info: CellContext<B2bRequestRow>) => <B2bRequestStatusBadge request={info.row.original} />;
 
 /** The search only filters the loaded rows; it is never submitted. */
 const searchForm = FormReact.make(FormBuilder.empty.addField('search', Schema.String), {
@@ -370,7 +440,8 @@ const B2bRequestsContent = () => {
   const refresh = loadRecords().pipe(
     Effect.match({
       onFailure: (cause) => setLoad({ cause, status: 'error' }),
-      onSuccess: (records) => setLoad({ rows: b2bRequestRows(records.items), status: 'ready' }),
+      onSuccess: (records) =>
+        setLoad({ rows: b2bRequestRows(records.items, records.actorPrincipalRef), status: 'ready' }),
     }),
   );
   const startLoad = useEffectEvent(() => {
@@ -405,6 +476,19 @@ const B2bRequestsContent = () => {
     setDetailId(null);
     setRejecting(requests);
   };
+
+  const requestActions = (request: B2bRequestRow) =>
+    request.status === 'PENDING' ? (
+      <B2bRequestActions
+        busy={busy}
+        loading={progress?.activeId === request.id}
+        onApprove={() => approve([request])}
+        onReject={() => openReject([request])}
+        onRelease={() => decide([request], { kind: 'release' })}
+        onTakeOver={() => decide([request], { kind: 'takeOver' })}
+        request={request}
+      />
+    ) : null;
 
   const columns: ColumnDef<B2bRequestRow>[] = [
     {
@@ -535,7 +619,7 @@ const B2bRequestsContent = () => {
         )}
       </div>
       <DataTable
-        canSelectRow={(row) => row.original.status === 'PENDING'}
+        canSelectRow={(row) => canDecideB2bRequest(row.original)}
         columnPinning={pinning}
         columns={columns}
         data={[...visibleRows]}
@@ -552,16 +636,7 @@ const B2bRequestsContent = () => {
         pageSizeOptions={[50, 100, 200]}
         paginationProps={{ translations: paginationTranslations }}
         renderEmpty={renderEmpty}
-        renderRowActions={({ original }) =>
-          original.status === 'PENDING' ? (
-            <B2bRequestActions
-              busy={busy}
-              loading={progress?.activeId === original.id}
-              onApprove={() => approve([original])}
-              onReject={() => openReject([original])}
-            />
-          ) : null
-        }
+        renderRowActions={({ original }) => requestActions(original)}
         rowSelection={rowSelection}
         size="sm"
         stickyHeader
@@ -570,20 +645,7 @@ const B2bRequestsContent = () => {
         translations={translations}
       />
       {detail !== undefined && (
-        <B2bRequestDetail
-          actions={
-            detail.status === 'PENDING' ? (
-              <B2bRequestActions
-                busy={busy}
-                loading={progress?.activeId === detail.id}
-                onApprove={() => approve([detail])}
-                onReject={() => openReject([detail])}
-              />
-            ) : undefined
-          }
-          onClose={() => setDetailId(null)}
-          request={detail}
-        />
+        <B2bRequestDetail actions={requestActions(detail)} onClose={() => setDetailId(null)} request={detail} />
       )}
       {rejecting.length > 0 && (
         <B2bRejectPanel

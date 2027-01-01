@@ -82,11 +82,13 @@ it('maps task states to request statuses', () => {
 });
 
 const row = (id: string, status: B2bRequestStatus, lead: Partial<B2bRequestRow> = {}): B2bRequestRow => ({
+  claim: undefined,
   comments: [],
   companyName: id,
   contactName: 'Jan',
   createdAt: DateTime.makeUnsafe('2026-12-30T08:00:00.000Z'),
   email: `${id}@example.cz`,
+  holder: 'NOBODY',
   ico: '12345678',
   // SAFETY: the model only compares ids; the fixture uses readable ones.
   id: id as B2bRequestRow['id'],
@@ -108,8 +110,14 @@ it('searches by company, IČO, e-mail and phone', () => {
   expect(found('nic')).toEqual([]);
 });
 
-it('a bulk decision covers only selected pending requests', () => {
-  const rows = [row('a', 'PENDING'), row('b', 'PENDING'), row('c', 'APPROVED'), row('d', 'REJECTED')];
-  expect(selectedPendingRequests(rows, { a: true, c: true, d: true }).map(({ id }) => id)).toEqual(['a']);
+it('a bulk decision covers only selected pending requests nobody else is processing', () => {
+  const rows = [
+    row('a', 'PENDING', { holder: 'ME' }),
+    row('b', 'PENDING'),
+    row('c', 'APPROVED'),
+    row('d', 'REJECTED'),
+    row('e', 'PENDING', { holder: 'OTHER' }),
+  ];
+  expect(selectedPendingRequests(rows, { a: true, c: true, d: true, e: true }).map(({ id }) => id)).toEqual(['a']);
   expect(selectedPendingRequests(rows, {})).toEqual([]);
 });

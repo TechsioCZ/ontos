@@ -7,13 +7,17 @@ import {
   serveApi,
   shellGatewayIssuer,
 } from '@app/shared-contracts/testing/http-double';
+import {
+  CreateCounterpartyPurchasingProfilePayloadSchema,
+  CreateCounterpartyPurchasingProfileResultSchema,
+} from '@app/commerce-customer-context/actions/create-counterparty-purchasing-profile';
 import { makeProblemDetailsSchema } from '@app/shared-contracts/problem-details';
 import { ApplyCommandPayloadSchema, ApplyCommandResultSchema } from '@app/work-tasks/contracts/apply-command';
 import { RecordsApi, RecordsResponseSchema } from '@app/work-tasks/contracts/records';
-import type { TaskState } from '@app/work-tasks/contracts/records';
+import type { TaskSchema, TaskState } from '@app/work-tasks/contracts/records';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 import { fireEvent } from '@testing-library/react';
-import { Effect, Predicate, Schema } from 'effect';
+import { DateTime, Effect, Predicate, Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { afterEach, beforeEach, expect, it } from 'effect-rstest';
 
@@ -22,7 +26,12 @@ import {
   AresLookupNotFoundProblemSchema,
   AresLookupResponseSchema,
 } from '../../shared/apis/ares-lookup.ts';
-import { CustomerListApi, CustomerListInternalProblemSchema } from '../../shared/apis/customer-list.ts';
+import {
+  CustomerListApi,
+  CustomerListInternalProblemSchema,
+  CustomerListResponseSchema,
+} from '../../shared/apis/customer-list.ts';
+import { PartyContactPointsApi, PartyContactPointsResponseSchema } from '../../shared/apis/party-contact-points.ts';
 import { ViesLookupApi } from '../../shared/apis/vies-lookup.ts';
 import { B2bRequestsPage } from '../../src/routes/[lang]/prodej/b2b-zadosti/page.tsx';
 import { mountInRoute } from '../support/module-ui.ts';
@@ -30,8 +39,7 @@ import { mountInRoute } from '../support/module-ui.ts';
 const tenantId = '70000000-0000-4000-8000-000000000020';
 const actor = { principalId: '72000000-0000-4000-8000-000000000021', tenantId };
 const at = '2026-12-30T08:00:00.000Z';
-/** Later than any test run, so a claim made then never counts as abandoned. */
-const stillClaimedAt = '2999-01-01T00:00:00.000Z';
+const colleague = { principalId: '72000000-0000-4000-8000-000000000022', tenantId };
 const collectionRef = {
   moduleId: 'work.tasks',
   resourceId: 'tasks',
@@ -54,8 +62,36 @@ const leads = {
 
 const leadEntries: readonly (readonly [string, Lead])[] = Object.entries(leads);
 
+type StoredTask = Pick<typeof TaskSchema.Encoded, 'comments' | 'history'> & { readonly state: TaskState };
 /** The Work Tasks owner's register: one revision for every task, as the real owner keeps it. */
-const register = { revision: 1, states: new Map<string, TaskState>(), updatedAt: new Map<string, string>() };
+const register = { revision: 1, tasks: new Map<string, StoredTask>() };
+const stored = (id: string): StoredTask => register.tasks.get(id) ?? { state: 'NEW' };
+/** Changes a task as the owner does: a new state is recorded with its actor and time in the same write. */
+const store = (id: string, state: TaskState, who = actor) => {
+  const { history = [], ...task } = stored(id);
+  register.revision += 1;
+  register.tasks.set(id, {
+    ...task,
+    history: [
+      ...history,
+      {
+        action: 'updated',
+        actorDisplayName: who === actor ? 'Petr Svoboda' : 'Jana Nováková',
+        actorPrincipalRef: who,
+        at: DateTime.formatIso(DateTime.makeUnsafe(Date.parse(at) + register.revision * 1000)),
+        changes: [{ after: state, before: task.state, field: 'state' }],
+      },
+    ],
+    state,
+  });
+};
+const unrelatedChange = () => {
+  register.revision += 1;
+};
+const colleagueTakesOver = (id: string) => {
+  store(id, 'WAITING', colleague);
+  store(id, 'IN_PROGRESS', colleague);
+};
 /** What somebody else does between this page's read and its next write. */
 const beforeNextCommand: (() => void)[] = [];
 const commands: (typeof ApplyCommandPayloadSchema.Encoded)[] = [];
@@ -63,6 +99,13 @@ const aresLookups: string[] = [];
 const viesLookups: string[] = [];
 /** Every approval looks the customer up first, before it creates a customer, a profile or an invitation. */
 const customerLookups: unknown[] = [];
+/** What happens while an approval is onboarding its applicant, and whether the customer register answers. */
+const nothing = (): void => {};
+const onboarding = { during: nothing, reachable: false };
+/** Every invitation the owner was asked for, by its idempotency key; it refuses a key it has closed. */
+const invitationKeys: (string | undefined)[] = [];
+const closedKeys = new Set<string>();
+const invitationKey = 'b2b-request:request-c:invite:74000000-0000-4000-8000-000000000003:1';
 
 const recordsFor = (resourceId: string | undefined) =>
   Schema.decodeUnknownSync(RecordsResponseSchema)({
@@ -89,14 +132,80 @@ const recordsFor = (resourceId: string | undefined) =>
         description: `Firma: ${company}\nIČO: ${ico}\nDIČ: ${dic ?? 'neuvedeno'}\nE-mail: ${id}@example.cz`,
         priority: 'NORMAL',
         ref: { moduleId: 'work.tasks', resourceId: id, resourceType: 'work.tasks.task', tenantId },
-        state: register.states.get(id),
+        ...stored(id),
         title: `Žádost o B2B účet: ${company}`,
-        updatedAt: register.updatedAt.get(id) ?? at,
+        updatedAt: at,
       })),
     principalNames: [],
     referenceDate: '2026-12-30',
     revision: register.revision,
   });
+
+const commentOf = (comment: string) => ({
+  authorPrincipalRef: actor,
+  createdAt: at,
+  id: `comment-${register.revision}`,
+  text: comment,
+});
+
+const partyRef = (resourceType: 'counterparty' | 'party' | 'party-contact-point', resourceId: string) => ({
+  moduleId: 'party.registry',
+  resourceId,
+  resourceType: `party.registry.${resourceType}`,
+  tenantId,
+});
+const customerParty = partyRef('party', '74000000-0000-4000-8000-000000000001');
+const customerCounterparty = partyRef('counterparty', '74000000-0000-4000-8000-000000000002');
+/** The customer that already carries the IČO of request C, with the applicant's e-mail. */
+const existingCustomer = Schema.decodeUnknownSync(CustomerListResponseSchema)({
+  items: [
+    {
+      city: null,
+      companyId: leads['request-c'].ico,
+      counterpartyId: customerCounterparty.resourceId,
+      counterpartyRef: customerCounterparty,
+      createdAt: at,
+      displayName: 'Delta',
+      email: null,
+      partyId: customerParty.resourceId,
+      partyRef: customerParty,
+      partyRevision: 1,
+      phone: null,
+      status: 'ACTIVE',
+      vatId: null,
+    },
+  ],
+});
+const applicantContact = Schema.decodeUnknownSync(PartyContactPointsResponseSchema)({
+  items: [
+    {
+      contactPointRef: partyRef('party-contact-point', '74000000-0000-4000-8000-000000000003'),
+      current: true,
+      end: null,
+      partyRef: customerParty,
+      privacyClassification: 'BUSINESS_SENSITIVE',
+      provenance: {
+        actorPrincipalId: actor.principalId,
+        authoritative: false,
+        evidenceReference: 'test',
+        method: 'MANUAL_CONFIRMATION',
+        source: 'USER_ASSERTION',
+      },
+      recordedAt: at,
+      revision: 1,
+      state: 'ACTIVE',
+      storedPartyRef: customerParty,
+      validFrom: at,
+      validTo: null,
+      value: {
+        displayValue: 'request-c@example.cz',
+        lookupValue: 'request-c@example.cz',
+        preferred: true,
+        type: 'EMAIL',
+      },
+    },
+  ],
+});
 
 const aresEvidence = (ico: string) =>
   Schema.decodeUnknownSync(AresLookupResponseSchema)({
@@ -135,12 +244,44 @@ const WorkActionApi = HttpApi.make('B2bRequestsWorkCommandTestApi')
     ),
   )
   .prefix('/work-tasks-api');
+const InvitationConflictSchema = makeProblemDetailsSchema(
+  'CreateCounterpartyAccessInvitationActionConflictProblem',
+  409,
+  { code: Schema.Literal('action_invocation_state_invalid') },
+);
+const CommerceActionsApi = HttpApi.make('B2bRequestsCommerceActionsTestApi')
+  .add(
+    HttpApiGroup.make('commerceActions').add(
+      HttpApiEndpoint.post('profile', '/commerce-customer-context/actions/create-counterparty-purchasing-profile', {
+        payload: Schema.toEncoded(CreateCounterpartyPurchasingProfilePayloadSchema),
+        success: CreateCounterpartyPurchasingProfileResultSchema,
+      }),
+      HttpApiEndpoint.post('invitation', '/commerce-customer-context/actions/create-counterparty-access-invitation', {
+        error: InvitationConflictSchema,
+        payload: Schema.Struct({
+          counterpartyRef: Schema.Json,
+          deliveryMethod: Schema.String,
+          deliveryReference: Schema.String,
+          intendedPermissions: Schema.Array(Schema.String),
+          reason: Schema.String,
+          scope: Schema.Json,
+        }),
+        success: Schema.Json,
+      }),
+    ),
+  )
+  .prefix('/commerce-customer-context-api');
+const ContactsApi = PartyContactPointsApi.prefix('/party-registry-api');
 const WorkRecordsApi = RecordsApi.prefix('/work-tasks-api');
 const AresApi = AresLookupApi.prefix('/party-registry-api');
 const ViesApi = ViesLookupApi.prefix('/party-registry-api');
 const CustomersApi = CustomerListApi.prefix('/party-registry-api');
 const network = browserNetwork(
-  shellGatewayIssuer({ 'party-registry': '/party-registry-api', 'work-tasks': '/work-tasks-api' }).application,
+  shellGatewayIssuer({
+    'commerce-customer-context': '/commerce-customer-context-api',
+    'party-registry': '/party-registry-api',
+    'work-tasks': '/work-tasks-api',
+  }).application,
   serveApi(
     WorkActionApi,
     HttpApiBuilder.group(WorkActionApi, 'applyCommandAction', (group) =>
@@ -159,10 +300,17 @@ const network = browserNetwork(
             );
           }
           commands.push(payload);
-          register.revision += 1;
           const { command } = payload;
           if (Predicate.isTagged(command, 'ChangeTaskState')) {
-            register.states.set(command.taskRef.resourceId, command.state);
+            store(command.taskRef.resourceId, command.state);
+            const [task] = recordsFor(command.taskRef.resourceId).items;
+            return task === undefined ? { revision: register.revision } : { revision: register.revision, task };
+          }
+          if (Predicate.isTagged(command, 'AddTaskComment')) {
+            const id = command.taskRef.resourceId;
+            const { comments = [] } = stored(id);
+            register.revision += 1;
+            register.tasks.set(id, { ...stored(id), comments: [...comments, commentOf(command.text)] });
           }
           return { revision: register.revision };
         }),
@@ -201,6 +349,10 @@ const network = browserNetwork(
       group.handle('execute', ({ payload }) =>
         Effect.suspend(() => {
           customerLookups.push(payload);
+          onboarding.during();
+          if (onboarding.reachable) {
+            return Effect.succeed(existingCustomer);
+          }
           return Effect.fail(
             CustomerListInternalProblemSchema.make({
               detail: 'Unavailable',
@@ -211,6 +363,68 @@ const network = browserNetwork(
           );
         }),
       ),
+    ),
+  ),
+  serveApi(
+    ContactsApi,
+    HttpApiBuilder.group(ContactsApi, 'partyContactPoints', (group) =>
+      group.handle('execute', () => Effect.succeed(applicantContact)),
+    ),
+  ),
+  serveApi(
+    CommerceActionsApi,
+    HttpApiBuilder.group(CommerceActionsApi, 'commerceActions', (group) =>
+      group
+        .handle('profile', () =>
+          Effect.succeed({
+            outcome: 'PROFILE_ALREADY_EXISTS_ACTIVE' as const,
+            profileRef: {
+              moduleId: 'commerce.customer-context' as const,
+              resourceId: 'profile-c',
+              resourceType: 'commerce.customer-context.counterparty-purchasing-profile' as const,
+              tenantId,
+            },
+            revision: 1,
+            state: 'ACTIVE' as const,
+          }),
+        )
+        .handle('invitation', ({ payload, request }) =>
+          Effect.suspend(() => {
+            const idempotencyKey = request.headers['idempotency-key'];
+            invitationKeys.push(idempotencyKey);
+            if (idempotencyKey !== undefined && closedKeys.has(idempotencyKey)) {
+              return Effect.fail(
+                InvitationConflictSchema.make({
+                  code: 'action_invocation_state_invalid',
+                  detail: 'Closed',
+                  status: 409,
+                  title: 'Closed',
+                  type: 'urn:test:invitation-key-closed',
+                }),
+              );
+            }
+            return Effect.succeed({
+              invitation: {
+                ...payload,
+                catalogVersion: '1',
+                claimProofVersion: 'commerce-invitation-proof.v1',
+                createdAt: at,
+                expiresAt: '2027-01-06T08:00:00.000Z',
+                grantProgress: [],
+                invitationRef: {
+                  moduleId: 'commerce.customer-context',
+                  resourceId: 'invitation-c',
+                  resourceType: 'commerce.customer-context.counterparty-access-invitation',
+                  tenantId,
+                },
+                invitedBy: actor,
+                revision: 1,
+                state: 'PENDING',
+              },
+              outcome: 'CREATED',
+            });
+          }),
+        ),
     ),
   ),
   serveApi(
@@ -290,8 +504,11 @@ const confirmReject = (reason: string) =>
 
 beforeEach(() => {
   register.revision = 1;
-  register.states = new Map(leadEntries.map(([id, { state }]) => [id, state]));
-  register.updatedAt.clear();
+  register.tasks = new Map(leadEntries.map(([id, { state }]) => [id, { state }]));
+  onboarding.during = nothing;
+  onboarding.reachable = false;
+  invitationKeys.length = 0;
+  closedKeys.clear();
   beforeNextCommand.length = 0;
   customerLookups.length = 0;
   commands.length = 0;
@@ -359,7 +576,7 @@ it.layer(network, { excludeTestServices: true })('B2B requests page', (suite) =>
       yield* click(checkboxOf('Alfa'));
       yield* click(checkboxOf('Čepy Beta'));
       // Somebody else approved Beta after this page loaded.
-      register.states.set('request-b', 'DONE');
+      store('request-b', 'DONE', colleague);
       yield* click(buttons('Zamítnout vybrané')[0]);
       yield* confirmReject('Duplicitní žádost');
       yield* waitUntil(() => rowOf('Čepy Beta').textContent?.includes('Schváleno'));
@@ -417,8 +634,7 @@ it.layer(network, { excludeTestServices: true })('B2B requests page', (suite) =>
       yield* openPage;
       yield* click(checkboxOf('Delta'));
       beforeNextCommand.push(() => {
-        register.states.set('request-c', 'CANCELLED');
-        register.revision += 1;
+        store('request-c', 'CANCELLED', colleague);
       });
       yield* click(buttons('Schválit vybrané')[0]);
       yield* waitUntil(() => results().length === 1);
@@ -427,7 +643,7 @@ it.layer(network, { excludeTestServices: true })('B2B requests page', (suite) =>
       expect(results()[0]).toContain('Žádost už není čekající');
       expect(customerLookups).toEqual([]);
       expect(commands).toEqual([]);
-      expect(register.states.get('request-c')).toBe('CANCELLED');
+      expect(stored('request-c').state).toBe('CANCELLED');
     }),
   );
 
@@ -436,9 +652,7 @@ it.layer(network, { excludeTestServices: true })('B2B requests page', (suite) =>
     () =>
       Effect.gen(function* failedApproval() {
         yield* openPage;
-        beforeNextCommand.push(() => {
-          register.revision += 1;
-        });
+        beforeNextCommand.push(unrelatedChange);
         yield* click(rowButton('Delta', 'Schválit'));
         yield* waitUntil(() => results().length === 1);
         yield* networkIdle;
@@ -451,26 +665,137 @@ it.layer(network, { excludeTestServices: true })('B2B requests page', (suite) =>
       }),
   );
 
-  suite.effect('a request somebody else is approving cannot be decided until that approval is abandoned', () =>
-    Effect.gen(function* claimedRequest() {
+  suite.effect('a request a colleague holds can be neither approved nor rejected, only taken over', () =>
+    Effect.gen(function* heldByColleague() {
       yield* openPage;
-      register.states.set('request-c', 'IN_PROGRESS');
-      register.updatedAt.set('request-c', stillClaimedAt);
+      // The colleague claims it after this page loaded, so the page still offers both decisions.
+      colleagueTakesOver('request-c');
       yield* click(rowButton('Delta', 'Zamítnout'));
       yield* confirmReject('Neúplné údaje');
-      yield* waitUntil(() => results().length === 1);
+      yield* waitUntil(() => rowOf('Delta').textContent?.includes('Zpracovává Jana Nováková'));
       yield* networkIdle;
-      expect(results()[0]).toContain('Žádost právě zpracovává někdo jiný');
+      expect(results()[0]).toContain('Žádost zpracovává někdo jiný');
+      expect(rowButton('Delta', 'Schválit')).toBeUndefined();
+      expect(rowButton('Delta', 'Zamítnout')).toBeUndefined();
+      expect(checkboxOf('Delta').disabled).toBe(true);
       expect(commands).toEqual([]);
 
-      register.updatedAt.set('request-c', at);
-      yield* click(rowButton('Delta', 'Schválit'));
-      yield* waitUntil(() => customerLookups.length === 1);
+      yield* click(rowButton('Delta', 'Převzít'));
+      yield* waitUntil(() => rowOf('Delta').textContent?.includes('Zpracováváte vy'));
       yield* networkIdle;
-      expect(decidedStates().slice(0, 2)).toEqual([
+      expect(decidedStates()).toEqual([
         ['request-c', 'WAITING'],
         ['request-c', 'IN_PROGRESS'],
       ]);
+      yield* click(rowButton('Delta', 'Zamítnout'));
+      yield* confirmReject('Neúplné údaje');
+      yield* waitUntil(() => rowOf('Delta').textContent?.includes('Zamítnuto'));
+      expect(stored('request-c').state).toBe('CANCELLED');
+    }),
+  );
+
+  suite.effect(
+    'an approval a colleague claims first is refused, and so is taking over a claim the page did not show',
+    () =>
+      Effect.gen(function* staleClaims() {
+        yield* openPage;
+        beforeNextCommand.push(() => colleagueTakesOver('request-c'));
+        yield* click(rowButton('Delta', 'Schválit'));
+        yield* waitUntil(() => rowButton('Delta', 'Převzít') !== undefined);
+        yield* networkIdle;
+        expect(results()[0]).toContain('Žádost zpracovává někdo jiný');
+
+        colleagueTakesOver('request-c');
+        yield* click(rowButton('Delta', 'Převzít'));
+        yield* waitUntil(() => results().length === 1);
+        yield* networkIdle;
+        expect(results()[0]).toContain('Žádost zpracovává někdo jiný');
+        expect(commands).toEqual([]);
+        expect(customerLookups).toEqual([]);
+      }),
+  );
+
+  for (const reachable of [true, false]) {
+    suite.effect(
+      `an approval taken over during onboarding stops and leaves the request alone (${reachable ? 'success' : 'failure'})`,
+      () =>
+        Effect.gen(function* takenOver() {
+          yield* openPage;
+          onboarding.reachable = reachable;
+          onboarding.during = () => colleagueTakesOver('request-c');
+          yield* click(rowButton('Delta', 'Schválit'));
+          yield* waitUntil(() => results().length === 1);
+          yield* networkIdle;
+          expect(decidedStates()).toEqual([['request-c', 'IN_PROGRESS']]);
+          expect(commands).toHaveLength(1);
+          expect(invitationKeys).toEqual([]);
+          expect(stored('request-c').state).toBe('IN_PROGRESS');
+          expect(stored('request-c').history?.at(-1)?.actorPrincipalRef).toEqual(colleague);
+          expect(results()[0]).toContain(
+            reachable ? 'Žádost mezitím převzal nebo vyřídil někdo jiný' : 'Delta (IČO 45274649)',
+          );
+        }),
+    );
+  }
+
+  suite.effect('unrelated task changes during onboarding do not break the final writes', () =>
+    Effect.gen(function* unrelatedChanges() {
+      yield* openPage;
+      onboarding.reachable = true;
+      onboarding.during = () => {
+        unrelatedChange();
+        beforeNextCommand.push(unrelatedChange);
+      };
+      yield* click(rowButton('Delta', 'Schválit'));
+      yield* waitUntil(() => rowOf('Delta').textContent?.includes('Schváleno'));
+      yield* networkIdle;
+      expect(decidedStates()).toEqual([
+        ['request-c', 'IN_PROGRESS'],
+        ['request-c', 'DONE'],
+      ]);
+      expect(stored('request-c').comments).toHaveLength(1);
+      expect(invitationKeys).toEqual([invitationKey]);
+    }),
+  );
+
+  suite.effect('after a reload the holder continues an unfinished approval without inviting the applicant again', () =>
+    Effect.gen(function* continued() {
+      store('request-c', 'IN_PROGRESS');
+      const invited = commentOf('B2B účet schválen. Ověřeno ARES; přístup byl pozván na request-c@example.cz.');
+      register.tasks.set('request-c', { ...stored('request-c'), comments: [invited] });
+      yield* openPage;
+      expect(rowOf('Delta').textContent).toContain('Zpracováváte vy');
+      yield* click(rowButton('Delta', 'Schválit'));
+      yield* waitUntil(() => rowOf('Delta').textContent?.includes('Schváleno'));
+      yield* networkIdle;
+      expect(stored('request-c').comments).toEqual([invited]);
+      expect(customerLookups).toEqual([]);
+      expect(invitationKeys).toEqual([]);
+    }),
+  );
+
+  suite.effect('after a reload the holder can give the request back', () =>
+    Effect.gen(function* released() {
+      store('request-c', 'IN_PROGRESS');
+      yield* openPage;
+      yield* click(rowButton('Delta', 'Uvolnit'));
+      yield* waitUntil(() => results().length === 1);
+      yield* networkIdle;
+      expect(decidedStates()).toEqual([['request-c', 'WAITING']]);
+      expect(rowButton('Delta', 'Uvolnit')).toBeUndefined();
+      expect(rowButton('Delta', 'Schválit')?.disabled).toBe(false);
+    }),
+  );
+
+  suite.effect('an invitation key closed by an earlier refusal does not block the approval', () =>
+    Effect.gen(function* closedKey() {
+      yield* openPage;
+      onboarding.reachable = true;
+      closedKeys.add(invitationKey);
+      yield* click(rowButton('Delta', 'Schválit'));
+      yield* waitUntil(() => rowOf('Delta').textContent?.includes('Schváleno'));
+      expect(invitationKeys).toHaveLength(2);
+      expect(invitationKeys[0]).toBe(invitationKey);
     }),
   );
 });
