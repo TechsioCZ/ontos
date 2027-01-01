@@ -99,6 +99,8 @@ const withoutTerms = ({
 /** What the row of a Catalog variant sells in by the ERP's word, and the last count the shop took of it. */
 export interface SourceRow {
   readonly counted: NonNullable<Product['symmyStock']>[number] | undefined;
+  /** It keeps terms the ERP stated in that unit: quantity prices, an order rule or a pack. */
+  readonly termed: boolean;
   readonly unit: string;
 }
 /** The row linked to a Catalog variant, or undefined when there is none or its unit is not the ERP's. */
@@ -106,7 +108,8 @@ export type SourceRowOf = (catalogVariantId: string) => SourceRow | undefined;
 
 /**
  * Whether the copy could not read the ERP's terms and names another unit than they gave the row: it is only the one
- * Inventory counted in when the copy read it, before the shop took those terms or after. Nothing orders the two.
+ * Inventory counted in when the copy read it, before the shop took those terms or after. Nothing orders the two. Terms
+ * the row took before the shop kept their time are the ERP's all the same: a tier of a metre is none of a piece.
  */
 const isForeignUnit = (
   { termsUnread, unit }: SourceVariant,
@@ -117,7 +120,7 @@ const isForeignUnit = (
   unit !== undefined &&
   row !== undefined &&
   row.unit !== unit &&
-  (last?.termsStatedAt ?? null) !== null;
+  (row.termed || (last?.termsStatedAt ?? null) !== null);
 
 /**
  * The variant without a count in another unit than its row sells in: none is converted. None at all is as much in every

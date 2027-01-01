@@ -2347,6 +2347,17 @@ const upsertSourceProduct = Effect.fn('Merchandise.upsertSourceProduct')(functio
   } satisfies SourceUpsertChange;
 });
 
+/** Whether the row keeps terms of its unit that are marked as the ERP's; what staff set is none, nor is an empty list. */
+const keepsSourceTerms = ({
+  priceTiers,
+  sourceOrderMultiple,
+  sourcePackaging,
+  sourcePriceTiers,
+}: Product | ProductVariant): boolean =>
+  (sourcePriceTiers === true && (priceTiers ?? []).length > 0) ||
+  sourceOrderMultiple !== undefined ||
+  sourcePackaging === true;
+
 /** The rows whose unit the ERP owns, by their Catalog variant; a linked staff product keeps its own and is none. */
 const sourceRowIn =
   (products: readonly Product[]): SourceRowOf =>
@@ -2358,7 +2369,10 @@ const sourceRowIn =
       }
       const unit = variant === undefined ? salesUnitOf(product) : variant.unit;
       const counted = product.symmyStock?.find((entry) => entry.variantId === variant?.id);
-      return (variant ?? product).sourceUnitOwned === true && unit !== undefined ? [{ counted, unit }] : [];
+      const owned = variant ?? product;
+      return owned.sourceUnitOwned === true && unit !== undefined
+        ? [{ counted, termed: keepsSourceTerms(owned), unit }]
+        : [];
     });
     return row;
   };
