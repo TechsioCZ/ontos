@@ -7,6 +7,7 @@
   "exports": {
     "./akros-shipping": "./src/domain/akros-shipping.ts",
     "./category-reference": "./src/category-reference.ts",
+    "./feed-settings": "./src/feed-settings.ts",
     "./localized-names": "./src/domain/localized-names.ts",
     "./market-offers": "./src/domain/market-offers.ts",
     "./merchandise-model": "./src/domain/merchandise-model.ts",

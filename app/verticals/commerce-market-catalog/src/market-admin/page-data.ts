@@ -2,6 +2,7 @@ import type { OrderEmailEvent } from '@app/shared-contracts/order-email-policy';
 // Page data of the staff E-shop screens (definePageData: prepared before the Shell reveals a page, kept per document,
 // revalidated after writes and live changes) and the one way they run Market Actions and merchandise commands.
 import type { AkrosOnlinePayment, AkrosParcelSettings } from '@app/merchandise-storefront-contracts/akros-shipping';
+import type { FeedSettingsSchema } from '@app/merchandise-storefront-contracts/feed-settings';
 import type { WarehouseDisplay } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { ManageMarketsPayloadSchema } from '@app/merchandise/apis/manage-markets-action';
 import { ManageCatalogPayloadSchema } from '@app/merchandise/apis/manage-catalog-action';
@@ -157,6 +158,74 @@ export const searchProducts = (search: string) =>
       executeRecords({ view: { limit: 10, ordersLimit: 0, search, summary: true, totals: [] } }, id),
     ),
     Effect.map((response) => ({ products: response.products, revision: response.revision })),
+  );
+
+/** The product feeds of one market of one e-shop. */
+export interface FeedsInput {
+  readonly legalEntityId: string;
+  readonly marketId: string;
+  readonly storefrontAppId: string;
+}
+
+/** Settings and last runs of a market's feeds, and when they were read. A finished run sends no live change. */
+export const feedsData = definePageData({
+  changesFrom: [ownApp, 'merchandise'],
+  key: (input: FeedsInput) => `${input.legalEntityId}|${input.storefrontAppId}|${input.marketId}`,
+  load: ({ marketId, storefrontAppId }: FeedsInput) =>
+    requestId.pipe(
+      Effect.flatMap((id) => executeRecords({ view: { feeds: { marketId, storefrontAppId }, totals: [] } }, id)),
+      Effect.zipWith(DateTime.now, ({ feeds }, readAt) => ({ feeds: feeds ?? [], readAt })),
+    ),
+  runtime: browserRuntime,
+});
+
+/** One product or category a feed setting names by its id. */
+export interface FeedItemInput {
+  readonly id: string;
+  readonly legalEntityId: string;
+}
+
+/** One product with its variants; none when the catalogue no longer lists it. */
+export const feedProductData = definePageData({
+  changesFrom: [ownApp, 'merchandise'],
+  key: ({ id, legalEntityId }: FeedItemInput) => `${legalEntityId}|${id}`,
+  load: ({ id: productId }: FeedItemInput) =>
+    requestId.pipe(
+      Effect.flatMap((id) =>
+        executeRecords({ view: { limit: 1, ordersLimit: 0, productIds: [productId], totals: [] } }, id),
+      ),
+      Effect.map(({ products }) => products),
+    ),
+  runtime: browserRuntime,
+});
+
+/** The path of one shop category; none when it no longer exists. */
+export const feedCategoryData = definePageData({
+  changesFrom: [ownApp, 'merchandise'],
+  key: ({ id, legalEntityId }: FeedItemInput) => `${legalEntityId}|${id}`,
+  load: ({ id: categoryId }: FeedItemInput) =>
+    requestId.pipe(
+      Effect.flatMap((id) =>
+        executeRecords(
+          { view: { categoryId, categoryTrails: true, limit: 0, ordersLimit: 0, summary: true, totals: [] } },
+          id,
+        ),
+      ),
+      Effect.map(({ categoryTrails }) => categoryTrails ?? []),
+    ),
+  runtime: browserRuntime,
+});
+
+/** Shop categories whose path matches the text, best first. */
+export const searchCategories = (text: string) =>
+  requestId.pipe(
+    Effect.flatMap((id) =>
+      executeRecords(
+        { view: { categorySearch: { limit: 20, text }, limit: 0, ordersLimit: 0, summary: true, totals: [] } },
+        id,
+      ),
+    ),
+    Effect.map(({ categoryMatches }) => categoryMatches ?? []),
   );
 
 /** UI outcome of a write: what to tell the person. Never a raw problem or code. */
@@ -333,6 +402,37 @@ export const saveFeed = (
   marketActionEffect(
     Schema.decodeUnknownEffect(ManageCatalogPayloadSchema)({
       command: { _tag: 'ConfigureFeed', ...target, access: tokenDigest ?? 'public' },
+      expectedRevision: revision,
+    }),
+    executeManageCatalog,
+  );
+
+/** Exactly one feed of one market. */
+export interface FeedTarget {
+  readonly feed: string;
+  readonly marketId: string;
+  readonly storefrontAppId: string;
+}
+
+/** Changes the named settings of one feed; `revision` is the feed's own, never the catalogue's. */
+export const saveFeedSettings = (
+  { feed, marketId, storefrontAppId }: FeedTarget,
+  settings: Partial<typeof FeedSettingsSchema.Encoded>,
+  revision: number,
+) =>
+  marketActionEffect(
+    Schema.decodeUnknownEffect(ManageCatalogPayloadSchema)({
+      command: { _tag: 'ConfigureFeedSettings', feed, marketId, settings, storefrontAppId },
+      expectedRevision: revision,
+    }),
+    executeManageCatalog,
+  );
+
+/** Asks the e-shop to build one feed now. */
+export const requestFeedRun = ({ feed, marketId, storefrontAppId }: FeedTarget, revision: number) =>
+  marketActionEffect(
+    Schema.decodeUnknownEffect(ManageCatalogPayloadSchema)({
+      command: { _tag: 'RequestFeedRun', feed, marketId, storefrontAppId },
       expectedRevision: revision,
     }),
     executeManageCatalog,

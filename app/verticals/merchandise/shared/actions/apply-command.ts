@@ -4,6 +4,8 @@ import {
   AkrosParcelSettingsSchema,
   AkrosPickupBranchSchema,
 } from '@app/merchandise-storefront-contracts/akros-shipping';
+import { RecordFeedRunCommandSchema } from '@app/merchandise-storefront-contracts/feed-settings';
+import { ConfigureFeedSettingsCommandSchema, RequestFeedRunCommandSchema } from '../domain/feed-administration.ts';
 import { ImportImageUrlSchema } from '../domain/import-image-url.ts';
 import { NativeNewVariantsSchema, UpdateNativeProductCommandSchema } from '../domain/native-product.ts';
 import {
@@ -848,6 +850,10 @@ export type GroupedSourceUpsertResult = typeof GroupedSourceUpsertResultSchema.T
 export const MerchandiseCommandSchema = Schema.Union([
   UpdateNativeProductCommandSchema,
   ConfigureFeedCommandSchema,
+  ConfigureFeedSettingsCommandSchema,
+  RequestFeedRunCommandSchema,
+  /** Storefront: the last build of one product feed. */
+  RecordFeedRunCommandSchema,
   ApplyConfigureStorefrontCatalogCommandSchema,
   ApplyUpsertSourceProductCommandSchema,
   ApplyUpsertSourceProductsCommandSchema,
@@ -966,6 +972,8 @@ export const ApplyCommandPayloadSchema = Schema.Struct({
 export const ManageCatalogPayloadSchema = Schema.Struct({
   command: Schema.Union([
     ConfigureFeedCommandSchema,
+    ConfigureFeedSettingsCommandSchema,
+    RequestFeedRunCommandSchema,
     ApplyConfigureStorefrontCatalogCommandSchema,
     ApplyUpdateProductCommandSchema,
     ApplyChangePriceCommandSchema,

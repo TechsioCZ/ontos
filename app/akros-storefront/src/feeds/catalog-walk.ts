@@ -1,10 +1,11 @@
 import "server-only";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { lineGrossMinor } from "@app/merchandise/domain/order-totals";
+import type { FeedProblemReason } from "@app/merchandise-storefront-contracts/feed-settings";
 import { quantityTierForQuantity } from "@app/merchandise-storefront-contracts/merchandise-model";
 import { createOperation } from "@ontos/storefront-runtime";
 import type { Operation } from "@ontos/storefront-runtime";
-import { Schema, Struct } from "effect";
+import { Result, Schema, Struct } from "effect";
 import { getBrandId } from "@/brand/market-policy";
 import { dictionaryFor } from "@/i18n";
 import type { StoreCurrency } from "@/lib/format";
@@ -33,6 +34,8 @@ export interface FeedItem {
   brand?: string;
   /** Root-first category names of the item's category in the market language. */
   categoryTrail: string[];
+  /** The channel's own category, where the feed's settings map the item's category to one. */
+  channelCategory?: string;
   currency: StoreCurrency;
   description?: string;
   /** The product's id for a variant (its variants form one group); absent for a product without variants. */
@@ -51,6 +54,19 @@ export interface FeedItem {
   stockCount: number;
   /** Product name and variant label. */
   title: string;
+}
+
+/** One offer as the walk found it, before a feed's own settings apply. */
+export interface FeedOffer {
+  /** Root-first ids of the offer's category and those above it. */
+  categoryIds: string[];
+  /** What a feed writes, or why no feed can carry the offer. */
+  content: Result.Result<FeedItem, FeedProblemReason>;
+  name: string;
+  productId: string;
+  sku: string;
+  /** Absent for a product without variants. */
+  variantId?: string;
 }
 
 /** Products a listing page reads; the owner's maximum (`StorefrontCatalogQuerySchema` pageSize). */
@@ -85,48 +101,60 @@ const ownerRead = async <A>(work: (operation: Operation) => Promise<A>): Promise
 const realImage = (src: string | undefined): string | undefined =>
   src === undefined || src === "" || isImagePlaceholder(src) ? undefined : src;
 
+interface CategoryTrail {
+  ids: string[];
+  names: string[];
+}
+
 const trailsOf = (categories: CatalogCategory[]) => {
   const byId = new Map(categories.map((category) => [category.id, category]));
-  const trails = new Map<string, string[]>();
-  return (id: string): string[] => {
+  const trails = new Map<string, CategoryTrail>();
+  return (id: string): CategoryTrail => {
     const held = trails.get(id);
     if (held !== undefined) {
       return held;
     }
-    const names: string[] = [];
+    const trail: CategoryTrail = { ids: [], names: [] };
     const seen = new Set<string>();
     let current = byId.get(id);
     while (current !== undefined && !seen.has(current.id)) {
       seen.add(current.id);
-      names.unshift(current.name);
+      trail.ids.unshift(current.id);
+      trail.names.unshift(current.name);
       current = current.parentId === null ? undefined : byId.get(current.parentId);
     }
-    trails.set(id, names);
-    return names;
+    trails.set(id, trail);
+    return trail;
   };
 };
 
-/** The first lot is charged net first, not by multiplying the rounded gross unit shown on the detail. */
-const lotPrice = (offer: CatalogProduct | CatalogProductVariant) => {
+/**
+ * The first lot is charged net first, not by multiplying the rounded gross unit shown on the detail. An offer without
+ * such a price, or with an unknown stock, answers the reason.
+ */
+const lotPrice = (
+  offer: CatalogProduct | CatalogProductVariant,
+): Result.Result<number, FeedProblemReason> => {
   const { minimumQuantity, vatRate } = offer;
-  if (
-    offer.availabilityUnknown === true ||
-    offer.priceUnavailableReason !== undefined ||
-    offer.priceMinor <= 0 ||
-    vatRate === undefined
-  ) {
-    return null;
+  if (offer.priceUnavailableReason !== undefined || offer.priceMinor <= 0) {
+    return Result.fail("NO_PUBLIC_PRICE");
+  }
+  if (vatRate === undefined) {
+    return Result.fail("NO_VAT_RATE");
+  }
+  if (offer.availabilityUnknown === true) {
+    return Result.fail("UNKNOWN_AVAILABILITY");
   }
   const tiers = "priceTiers" in offer ? offer.priceTiers : offer.detail.priceTiers;
   const tier = quantityTierForQuantity(tiers, minimumQuantity);
   if (tier === undefined || tier.priceExcludingVatMinor <= 0) {
-    return null;
+    return Result.fail("NO_PUBLIC_PRICE");
   }
   const total = lineGrossMinor(
     { quantity: minimumQuantity, unitPriceMinor: tier.priceExcludingVatMinor, vatRate },
     "NET_FIRST",
   );
-  return total > 0 ? total : null;
+  return total > 0 ? Result.succeed(total) : Result.fail("NO_PUBLIC_PRICE");
 };
 
 const productPath = (product: CatalogProduct) => `/produkt/${encodeURIComponent(product.slug)}`;
@@ -164,6 +192,11 @@ const saleDescription = (locale: string) => {
 
 type DescribeSale = ReturnType<typeof saleDescription>;
 
+const variantTitle = (product: CatalogProduct, variant: CatalogProductVariant) =>
+  variant.label === "" || variant.label === product.name
+    ? product.name
+    : `${product.name} ${variant.label}`;
+
 const variantItem = (
   product: CatalogProduct,
   variant: CatalogProductVariant,
@@ -184,53 +217,59 @@ const variantItem = (
   priceMinor,
   sku: variant.sku,
   stockCount: variant.stockCount,
-  title:
-    variant.label === "" || variant.label === product.name
-      ? product.name
-      : `${product.name} ${variant.label}`,
+  title: variantTitle(product, variant),
 });
 
-/** The feed items of one projected product: its sellable variants, or the product itself without variants. */
-const feedItemsOf = (
+/** The offers of one projected product: its variants, or the product itself without variants. */
+const feedOffersOf = (
   product: CatalogProduct,
-  trailOf: (categoryId: string) => string[],
+  trailOf: (categoryId: string) => CategoryTrail,
   describe: DescribeSale,
-): FeedItem[] => {
+): FeedOffer[] => {
   const { descriptionParagraphs } = product.detail;
   const paragraphs =
     descriptionParagraphs.length > 0 ? descriptionParagraphs : [product.description];
   const description =
     plainText(getProductDescriptionParagraphs(paragraphs).join(" ")) ??
     plainText(product.seoDescription);
+  const trail = trailOf(product.categoryId);
   const shared: SharedFields = {
     brand: filled(product.brand),
-    categoryTrail: trailOf(product.categoryId),
+    categoryTrail: trail.names,
     currency: product.currency,
     description,
     productName: product.name,
   };
+  const offer = { categoryIds: trail.ids, productId: product.id };
   if (product.variantSummary.count === 0) {
-    const priceMinor = lotPrice(product);
-    return priceMinor === null
-      ? []
-      : [
-          {
-            ...shared,
-            ...describe(product, product.currency, description ?? product.name),
-            id: product.id,
-            imageSrc: realImage(product.imageSrc),
-            path: productPath(product),
-            priceMinor,
-            sku: product.sku,
-            stockCount: product.stockCount,
-            title: product.name,
-          },
-        ];
+    return [
+      {
+        ...offer,
+        content: Result.map(lotPrice(product), (priceMinor) => ({
+          ...shared,
+          ...describe(product, product.currency, description ?? product.name),
+          id: product.id,
+          imageSrc: realImage(product.imageSrc),
+          path: productPath(product),
+          priceMinor,
+          sku: product.sku,
+          stockCount: product.stockCount,
+          title: product.name,
+        })),
+        name: product.name,
+        sku: product.sku,
+      },
+    ];
   }
-  return product.detail.variants.flatMap((variant) => {
-    const priceMinor = lotPrice(variant);
-    return priceMinor === null ? [] : [variantItem(product, variant, priceMinor, shared, describe)];
-  });
+  return product.detail.variants.map((variant) => ({
+    ...offer,
+    content: Result.map(lotPrice(variant), (priceMinor) =>
+      variantItem(product, variant, priceMinor, shared, describe),
+    ),
+    name: variantTitle(product, variant),
+    sku: variant.sku,
+    variantId: variant.id,
+  }));
 };
 
 /** The market's category tree (published categories, names and slugs in the market language). */
@@ -322,8 +361,9 @@ const WALKS = 3;
 const WALK_PAGE = { fields: "full", pageSize: WALK_PAGE_SIZE } as const;
 
 /**
- * Every sellable offer of the market, handed to `emit` page by page (never the whole catalogue at once). The owner cuts
- * a page by its variant budget and names the next offset, so a full walk is about ten reads, one after another.
+ * Every sellable offer of the market, handed to `emit` page by page (never the whole catalogue at once), and after the
+ * last page the offers no feed can carry. The owner cuts a page by its variant budget and names the next offset, so a
+ * full walk is about ten reads, one after another.
  *
  * A product removed during the walk moves the rows behind it, and the next offset would then skip one. Each page
  * therefore starts at the last product of the page before it: another product there means the rows moved, and the walk
@@ -331,10 +371,12 @@ const WALK_PAGE = { fields: "full", pageSize: WALK_PAGE_SIZE } as const;
  */
 export const walkCatalog = async (
   market: FeedMarket,
-  emit: (items: FeedItem[]) => void,
+  emit: (offers: FeedOffer[]) => void,
 ): Promise<WalkTotals> => {
   const { locale, marketId } = market;
   const seen = new Set<string>();
+  /** By offer id: a later pass may still find one of them sellable. */
+  const unsellable = new Map<string, FeedOffer>();
   const products = new Set<string>();
   let variants = 0;
   const describe = saleDescription(locale);
@@ -342,17 +384,24 @@ export const walkCatalog = async (
 
   const write = (page: Schema.JsonObject, rows: readonly unknown[]) => {
     const hidden = hiddenVariants(rows);
-    const fresh: FeedItem[] = [];
+    const fresh: FeedOffer[] = [];
     for (const product of projectProducts(Struct.assign(page, { products: rows }), locale)
       .products) {
       if (!products.has(product.id)) {
         products.add(product.id);
         variants += product.variantSummary.count;
       }
-      for (const item of feedItemsOf(product, trailOf, describe)) {
-        if (!seen.has(item.id) && !hidden.has(item.id)) {
-          seen.add(item.id);
-          fresh.push(item);
+      for (const offer of feedOffersOf(product, trailOf, describe)) {
+        const id = offer.variantId ?? offer.productId;
+        if (seen.has(id) || hidden.has(id)) {
+          continue;
+        }
+        if (Result.isFailure(offer.content)) {
+          unsellable.set(id, offer);
+        } else {
+          seen.add(id);
+          unsellable.delete(id);
+          fresh.push(offer);
         }
       }
     }
@@ -434,6 +483,7 @@ export const walkCatalog = async (
   for (let walk = 1; walk <= WALKS; walk += 1) {
     // oxlint-disable-next-line no-await-in-loop -- a pass is repeated only after the one before it failed
     if (await pass()) {
+      emit([...unsellable.values()]);
       return { items: seen.size, products: products.size, variants };
     }
   }

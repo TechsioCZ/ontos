@@ -1,20 +1,25 @@
 import { FederatedI18nBoundary } from '@modern-js/plugin-i18n/runtime';
 import { EmptyState, PageHeader, SectionCard, Toaster } from '@app/admin-ui';
 import { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-proposal';
+import { isInvalidFeedSettings } from '@app/merchandise-storefront-contracts/feed-settings';
 import { StorefrontAppIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
-import { modulePagePreload } from '@app/shared-contracts/page-data';
+import { modulePagePreload, pageDataPending } from '@app/shared-contracts/page-data';
 import type { ModulePageProps } from '@app/shared-contracts/page-data';
 import { Badge } from '@techsio/ui-kit/atoms/badge';
 import { Button } from '@techsio/ui-kit/atoms/button';
+import { LinkButton } from '@techsio/ui-kit/atoms/link-button';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
 import { useToast } from '@techsio/ui-kit/molecules/toast';
 import { Effect, Option, Result, Schema } from 'effect';
-import { useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { commerceMarketCatalogI18nResources } from '../../../../i18n/resources.ts';
 import { newFeedLink } from '../../../../market-admin/browser-crypto.ts';
 import { eshopsOverview, storefrontUrl } from '../../../../market-admin/eshops-model.ts';
+import { FeedAdministrationPanel } from '../../../../market-admin/feed-administration.tsx';
+import type { FeedAdministrationProps } from '../../../../market-admin/feed-administration.tsx';
 import { failureText, LoadFailure, NAMESPACE, useMarketText } from '../../../../market-admin/market-ui.tsx';
 import {
+  feedsData,
   marketCatalogData,
   marketSettingsData,
   refreshAll,
@@ -37,11 +42,15 @@ export const preloadPage = modulePagePreload(
 );
 
 interface FeedProps {
+  /** The feed's own settings and runs; absent while they are not read, or for an e-shop without a market. */
+  readonly administration?: Pick<FeedAdministrationProps, 'feed' | 'readAt' | 'target'> | undefined;
   readonly canManage: boolean;
   readonly digest: string | undefined;
   readonly legalEntityId: string;
   readonly name: string;
   readonly revision: number;
+  /** The feed has saved settings that do not decode; `administration` is absent then. */
+  readonly settingsInvalid: boolean;
   readonly target: Parameters<typeof saveFeed>[0];
   readonly url: string;
 }
@@ -73,7 +82,59 @@ const changeFeed = Effect.fn('Feeds.changeFeed')(function* updateFeed(
   yield* marketSettingsData.refresh(legalEntityId);
 });
 
-const FeedRow = ({ canManage, digest, legalEntityId, name, revision, target, url }: FeedProps) => {
+/** `active` is unknown while the feed's settings are not read. */
+interface DownloadProps {
+  readonly active: boolean | undefined;
+  /** Where anyone holding it gets the file; absent for a locked feed whose private link is not on screen. */
+  readonly url: string | undefined;
+}
+
+const ActivityBadge = ({ active }: Pick<DownloadProps, 'active'>) => {
+  const { text } = useMarketText();
+  return active === undefined ? null : (
+    <Badge severity={active ? 'success' : 'neutral'} size="sm">
+      {text(active ? 'pages.feeds.active' : 'pages.feeds.inactive')}
+    </Badge>
+  );
+};
+
+const DownloadLink = ({ active, feed, url }: DownloadProps & { readonly feed: string }) => {
+  const { text } = useMarketText();
+  return active === false || url === undefined ? null : (
+    <LinkButton
+      appearance="outline"
+      download={feed}
+      href={url}
+      rel="noreferrer"
+      severity="secondary"
+      size="sm"
+      target="_blank"
+    >
+      {text('pages.feeds.download')}
+    </LinkButton>
+  );
+};
+
+/** Why there is no download. */
+const DownloadNote = ({ active, url }: DownloadProps) => {
+  const { text } = useMarketText();
+  if (active === false) {
+    return <StatusText size="sm">{text('pages.feeds.downloadInactive')}</StatusText>;
+  }
+  return url === undefined ? <StatusText size="sm">{text('pages.feeds.downloadLocked')}</StatusText> : null;
+};
+
+const FeedRow = ({
+  administration,
+  canManage,
+  digest,
+  legalEntityId,
+  name,
+  revision,
+  settingsInvalid,
+  target,
+  url,
+}: FeedProps) => {
   const { text } = useMarketText();
   const toaster = useToast();
   const [saving, setSaving] = useState(false);
@@ -81,6 +142,10 @@ const FeedRow = ({ canManage, digest, legalEntityId, name, revision, target, url
   const locked = digest !== undefined;
   const privateUrl =
     canManage && link !== undefined && link.tokenDigest === digest ? `${url}?token=${link.token}` : undefined;
+  const active = administration?.feed.active;
+  const sharedUrl = locked ? privateUrl : url;
+  // The shop is on another domain, where browsers ignore `download`: its feed route names the file to save on request.
+  const downloadUrl = sharedUrl === undefined ? undefined : `${sharedUrl}${locked ? '&' : '?'}download=1`;
   const copy = (value: string) => {
     const { clipboard } = navigator;
     if (clipboard === undefined) {
@@ -116,17 +181,20 @@ const FeedRow = ({ canManage, digest, legalEntityId, name, revision, target, url
       <div className="flex min-w-0 flex-col gap-50">
         <div className="flex items-center gap-100">
           <strong>{name}</strong>
+          <ActivityBadge active={active} />
           <Badge severity={locked ? 'warning' : 'success'} size="sm">
             {text(locked ? 'pages.feeds.locked' : 'pages.feeds.public')}
           </Badge>
         </div>
         <span className="break-all text-fg-secondary text-sm">{privateUrl ?? url}</span>
         {privateUrl !== undefined && <StatusText status="warning">{text('pages.feeds.once')}</StatusText>}
+        <DownloadNote active={active} url={downloadUrl} />
       </div>
       <div className="flex flex-wrap gap-100">
         <Button appearance="outline" onClick={() => copy(privateUrl ?? url)} severity="secondary" size="sm">
           {text('pages.feeds.copy')}
         </Button>
+        <DownloadLink active={active} feed={target.feed} url={downloadUrl} />
         {canManage && locked && (
           <Button appearance="outline" disabled={saving} onClick={() => change(true)} severity="secondary" size="sm">
             {text('pages.feeds.rotate')}
@@ -138,6 +206,17 @@ const FeedRow = ({ canManage, digest, legalEntityId, name, revision, target, url
           </Button>
         )}
       </div>
+      {settingsInvalid && <StatusText status="error">{text('pages.feeds.settingsInvalid')}</StatusText>}
+      {administration !== undefined && (
+        <FeedAdministrationPanel
+          canManage={canManage}
+          feed={administration.feed}
+          legalEntityId={legalEntityId}
+          name={name}
+          readAt={administration.readAt}
+          target={administration.target}
+        />
+      )}
     </div>
   );
 };
@@ -147,6 +226,88 @@ const digestFor = (
   marketId: string | null,
   feed: string,
 ) => locks.find((lock) => (lock.marketId ?? null) === marketId && lock.feed === feed)?.tokenDigest;
+
+interface MarketFeedsProps {
+  readonly base: string;
+  readonly canManage: boolean;
+  readonly legalEntityId: string;
+  readonly locks: Parameters<typeof digestFor>[0];
+  readonly revision: number;
+  readonly storefrontAppId: string;
+  readonly title: string;
+}
+
+/** The three feeds; only those of a market have settings and runs. */
+const FeedRows = ({
+  administration,
+  base,
+  canManage,
+  legalEntityId,
+  locks,
+  marketId,
+  revision,
+  storefrontAppId,
+}: Omit<MarketFeedsProps, 'title'> & {
+  readonly administration?: Effect.Success<ReturnType<typeof feedsData.read>> | undefined;
+  readonly marketId: string | null;
+}) =>
+  feeds.map(([feed, name]) => {
+    const own = administration?.feeds.find((candidate) => candidate.feed === feed);
+    const settingsInvalid = isInvalidFeedSettings(own);
+    return (
+      <FeedRow
+        administration={
+          administration === undefined || own === undefined || settingsInvalid || marketId === null
+            ? undefined
+            : { feed: own, readAt: administration.readAt, target: { feed, marketId, storefrontAppId } }
+        }
+        canManage={canManage}
+        digest={digestFor(locks, marketId, feed)}
+        key={feed}
+        legalEntityId={legalEntityId}
+        name={name}
+        revision={revision}
+        settingsInvalid={settingsInvalid}
+        target={marketId === null ? { feed, storefrontAppId } : { feed, marketId, storefrontAppId }}
+        url={`${base}/${feed}`}
+      />
+    );
+  });
+
+const MarketFeeds = ({ title, ...rows }: MarketFeedsProps & { readonly marketId: string }) => {
+  const { text } = useMarketText();
+  const { legalEntityId, marketId, storefrontAppId } = rows;
+  const read = useSyncExternalStore(
+    feedsData.subscribe,
+    () => feedsData.snapshot({ legalEntityId, marketId, storefrontAppId }),
+    () => pageDataPending,
+  );
+  useEffect(
+    () => feedsData.ensure({ legalEntityId, marketId, storefrontAppId }),
+    [legalEntityId, marketId, storefrontAppId],
+  );
+  const refresh = () => refreshAll(feedsData.refresh({ legalEntityId, marketId, storefrontAppId }));
+  return (
+    <SectionCard
+      actions={
+        <Button
+          appearance="outline"
+          disabled={read.state === 'pending' || read.refreshing}
+          onClick={refresh}
+          severity="secondary"
+          size="sm"
+        >
+          {text('pages.feeds.refresh')}
+        </Button>
+      }
+      title={title}
+    >
+      <p className="text-fg-secondary text-sm">{text('pages.feeds.activationHelp')}</p>
+      {read.state === 'failed' && <LoadFailure message={text('pages.feeds.loadFailed')} onRetry={refresh} />}
+      <FeedRows {...rows} administration={read.state === 'ready' ? read.value : undefined} />
+    </SectionCard>
+  );
+};
 
 const FeedList = ({ legalEntityId }: { readonly legalEntityId: string }) => {
   const { text } = useMarketText();
@@ -196,25 +357,23 @@ const FeedList = ({ legalEntityId }: { readonly legalEntityId: string }) => {
         return [];
       }
       const base = `${origin.replace(/\/$/u, '')}/api/feeds/${locale.split('-')[0]}`;
+      const card = {
+        base,
+        canManage: canManageCatalog === true,
+        legalEntityId,
+        locks,
+        revision,
+        storefrontAppId: shop.appId,
+      };
+      const title = `${shop.name} · ${code}`;
       return [
-        <SectionCard key={`${shop.appId}:${marketId ?? 'cs'}`} title={`${shop.name} · ${code}`}>
-          {feeds.map(([feed, name]) => (
-            <FeedRow
-              canManage={canManageCatalog === true}
-              digest={digestFor(locks, marketId, feed)}
-              key={feed}
-              legalEntityId={legalEntityId}
-              name={name}
-              revision={revision}
-              target={
-                marketId === null
-                  ? { feed, storefrontAppId: shop.appId }
-                  : { feed, marketId, storefrontAppId: shop.appId }
-              }
-              url={`${base}/${feed}`}
-            />
-          ))}
-        </SectionCard>,
+        marketId === null ? (
+          <SectionCard key={`${shop.appId}:cs`} title={title}>
+            <FeedRows {...card} marketId={marketId} />
+          </SectionCard>
+        ) : (
+          <MarketFeeds {...card} key={`${shop.appId}:${marketId}`} marketId={marketId} title={title} />
+        ),
       ];
     });
   });

@@ -30,7 +30,20 @@ import {
   comgateDisposition,
   withComgateRecord,
 } from './comgate-attempts.ts';
+import { RecordFeedRunCommandSchema } from '@app/merchandise-storefront-contracts/feed-settings';
+import type { FeedMarketLookup } from '@app/merchandise-storefront-contracts/feed-settings';
+import {
+  ConfigureFeedSettingsCommandSchema,
+  RequestFeedRunCommandSchema,
+} from '../../shared/domain/feed-administration.ts';
 import { readCustomerCarts, saveCustomerCarts } from './customer-carts.ts';
+import {
+  configureFeedSettings,
+  effectiveFeedOf,
+  readFeeds,
+  recordFeedRun,
+  requestFeedRun,
+} from './storefront-feeds.ts';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
 import {
@@ -5757,6 +5770,11 @@ const configureStorefrontCatalog = (
   });
 };
 
+const isFeedCommand = Schema.is(
+  Schema.Union([ConfigureFeedSettingsCommandSchema, RequestFeedRunCommandSchema, RecordFeedRunCommandSchema]),
+);
+type FeedCommand = CommandOf<'ConfigureFeedSettings' | 'RecordFeedRun' | 'RequestFeedRun'>;
+
 const commandChange = (
   state: MerchandiseState,
   command: MerchandiseCommand,
@@ -5764,6 +5782,9 @@ const commandChange = (
 ): Effect.Effect<MerchandiseChange, MerchandiseCommandError> => {
   if (Predicate.isTagged(command, 'SaveCustomerCarts')) {
     return Effect.fail(conflict('Cart drafts require a scoped transaction'));
+  }
+  if (isFeedCommand(command)) {
+    return Effect.fail(conflict('Feed settings and runs are kept outside the catalog state'));
   }
   if (Predicate.isTagged(command, 'SubmitStorefrontWithdrawal')) {
     return Effect.fail(conflict('A withdrawal statement runs only through persistence'));
@@ -6108,6 +6129,8 @@ export const workingSetRequestOf = (
       // The row itself, any product holding its code or a variant SKU, and the ledger for the stock reconciliation.
       ChangeProductImages: (value): WorkingSetRequest => ({ productIds: [value.id] }),
       ConfigureFeed: (): WorkingSetRequest => ({ productIds: [] }),
+      // The feed's own row, outside the catalog.
+      ConfigureFeedSettings: () => ({}),
       ConfigureStorefrontCatalog: (): WorkingSetRequest => ({ productIds: [] }),
       CreateCategory: (value): WorkingSetRequest => ({
         categoryIds: Option.match(value.parentId, {
@@ -6175,10 +6198,12 @@ export const workingSetRequestOf = (
         productIds: value.lines.map((line) => line.productId),
         sourceCatalog: true,
       }),
+      RecordFeedRun: () => ({}),
       RecordOrderErpImport: (value): WorkingSetRequest => ({ orderIds: [value.orderId] }),
       RecordStockMovement: (value): WorkingSetRequest => ({ movements: true, productIds: [value.productId] }),
       RecordStorefrontPayment: (value): WorkingSetRequest => ({ orderIds: [value.orderId] }),
       RemoveDemoOrder: (value): WorkingSetRequest => ({ movements: true, orderIds: [value.id] }),
+      RequestFeedRun: () => ({}),
       StartStorefrontPayment: (value): WorkingSetRequest => ({ orderIds: [value.orderId] }),
       // The product's categories as stored: a restore drops memberships of categories deleted meanwhile.
       RestoreProduct: (value): WorkingSetRequest => ({ productCategoryMemberships: true, productIds: [value.id] }),
@@ -6421,6 +6446,7 @@ const storefrontCatalogView = (request: RecordsRequest) =>
   (request.view.storefrontCatalog !== undefined ||
     request.view.storefrontOrderStatus !== undefined ||
     request.view.storefrontCustomerCarts !== undefined ||
+    request.view.storefrontFeeds !== undefined ||
     request.view.storefrontCustomerOrders !== undefined ||
     request.view.storefrontPaymentOrder !== undefined ||
     request.view.storefrontCheckout === true);
@@ -6721,6 +6747,8 @@ export const merchandiseRecordsPreparation = Effect.fn('Merchandise.recordsPrepa
     request.agentHistory !== undefined ||
     cartWithoutCatalog ||
     checkoutWithoutCatalog(view) ||
+    view?.feeds !== undefined ||
+    view?.storefrontFeeds !== undefined ||
     view?.priceListItems !== undefined
   ) {
     return { grants } satisfies RecordsPrepared;
@@ -6733,7 +6761,7 @@ export const prepareMerchandiseCommand = Effect.fn('Merchandise.prepareCommandRe
   command: MerchandiseCommand,
   scope: OperationalScope,
 ) {
-  if (Predicate.isTagged(command, 'SaveCustomerCarts')) {
+  if (Predicate.isTagged(command, 'SaveCustomerCarts') || Predicate.isTagged(command, 'RecordFeedRun')) {
     const decision = yield* (yield* AccessDecisionGate).decide({
       carrier: placeStorefrontOrderCarrier,
       legalEntityScope: 'required',
@@ -6743,7 +6771,7 @@ export const prepareMerchandiseCommand = Effect.fn('Merchandise.prepareCommandRe
     if (decision.outcome !== 'ALLOWED' || !decision.reasons.some(({ code }) => code === 'allow.actor_identity')) {
       return yield* new MerchandisePermissionDenied({
         code: 'merchandise_permission_denied',
-        reason: 'Only the storefront edge can save the proven customer’s carts',
+        reason: 'Only the storefront edge can save the proven customer’s carts or record a feed run',
       });
     }
     return yield* Effect.void;
@@ -7654,6 +7682,21 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       const entityIds = yield* Effect.forEach(outcome.entityIds, entityIdOf, { concurrency: 1 });
       return { entityIds, revision };
     });
+    /** The feed's own row only; the answered revision is the feed's. */
+    const applyFeedCommand = Effect.fn('Merchandise.applyFeedCommand')(function* applyFeedCommand(
+      command: FeedCommand,
+      expectedRevision: number,
+    ) {
+      if (Predicate.isTagged(command, 'RecordFeedRun')) {
+        yield* recordFeedRun(transaction, store, command).pipe(Effect.mapError(unavailable));
+        return { entityIds: [], revision: expectedRevision };
+      }
+      const change = Predicate.isTagged(command, 'ConfigureFeedSettings')
+        ? configureFeedSettings(transaction, store, command, expectedRevision)
+        : requestFeedRun(transaction, store, command, yield* DateTime.now);
+      const revision = yield* change.pipe(Effect.catchTag('MerchandiseStoreFailure', (cause) => unavailable(cause)));
+      return { entityIds: [], revision };
+    });
     const apply = Effect.fn('Merchandise.apply')(function* apply(
       command: MerchandiseCommand,
       expectedRevision: number,
@@ -7681,6 +7724,9 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
           return yield* revisionConflict('Košíky byly změněny na jiném zařízení.');
         }
         return { entityIds: [], revision: saved.revision };
+      }
+      if (isFeedCommand(command)) {
+        return yield* applyFeedCommand(command, expectedRevision);
       }
       if (Predicate.isTagged(command, 'SubmitStorefrontWithdrawal')) {
         const now = yield* DateTime.now;
@@ -8096,6 +8142,34 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       } satisfies RecordsResponse;
       return canRead && head.aiChanges !== undefined ? { ...history, aiChanges: head.aiChanges } : history;
     };
+    /** The product feeds of one market, and nothing of the catalog but its revision and the staff's rights on it. */
+    const feedRecords = Effect.fn('Merchandise.feedRecords')(function* feedRecords(
+      lookup: FeedMarketLookup,
+      grants: MerchandiseRecordsGrants,
+      storefront: boolean,
+    ) {
+      const { shop } = yield* productStorefrontOf(legalEntityId, {
+        akros: AKROS_STOREFRONT_ORIGIN,
+        shop: SHOP_STOREFRONT_ORIGIN,
+      });
+      const environmentOrigin =
+        shop?.storefrontAppId === lookup.storefrontAppId ? new URL(shop.origin).origin : undefined;
+      const [head, feeds] = yield* Effect.all(
+        [loadHead(transaction, store, { aiChanges: false }), readFeeds(transaction, store, lookup, environmentOrigin)],
+        { concurrency: 1 },
+      ).pipe(Effect.mapError(unavailable));
+      const canWrite = !storefront && grants.writeAll;
+      const response: RecordsResponse = {
+        ...recordCapabilities(legalEntityId, storefront, grants, canWrite),
+        actorPrincipalRef: { principalId: scope.principalId, tenantId: scope.tenantId },
+        canWrite,
+        movements: [],
+        orders: [],
+        products: [],
+        revision: head?.revision ?? EMPTY_CATALOG_HEAD.revision,
+      };
+      return storefront ? { ...response, storefrontFeeds: feeds.map(effectiveFeedOf) } : { ...response, feeds };
+    });
     /** Keep the catalog bootstrap guard, but never synchronize prices or hydrate records for links. */
     const readPriceListTargets = Effect.fn('Merchandise.readPriceListTargets')(function* readPriceListTargets(
       items: NonNullable<RecordsView['priceListItems']>,
@@ -8120,7 +8194,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
      * The records read's transaction step: database queries only; rights come from {@link merchandiseRecordsGrants}
      * and the company's rates from Tax ({@link prepareReadTaxRates}), both prepared before it.
      */
-    const records = Effect.fn('Merchandise.records')(function* records(
+    const catalogRecords = Effect.fn('Merchandise.catalogRecords')(function* catalogRecords(
       request: RecordsRequest,
       readPrepared: RecordsPrepared,
     ) {
@@ -8222,6 +8296,14 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       const { shop } = companyStorefront;
       return shop === undefined ? withCuttingCapability : { ...withCuttingCapability, storefrontOrigin: shop.origin };
     });
+    /** The product feeds are an answer of their own; everything else reads the catalog. */
+    const records = (request: RecordsRequest, readPrepared: RecordsPrepared) => {
+      const storefront = request.view?.storefront === true;
+      const lookup = storefront ? request.view?.storefrontFeeds : request.view?.feeds;
+      return lookup === undefined
+        ? catalogRecords(request, readPrepared)
+        : feedRecords(lookup, readPrepared.grants, storefront);
+    };
     /** One rendition of a product gallery image for the governed media read. */
     const productImage = (input: {
       readonly image: string;

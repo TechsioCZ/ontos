@@ -339,6 +339,31 @@ export const customerCarts = merchandiseSchema.table.withRLS(
   ],
 );
 
+/**
+ * One product feed of a storefront in one market: staff write `settings` (null: the defaults) and the run request, the
+ * storefront its last run. A row per feed, so the feeds never wait for each other nor for the catalog revision.
+ */
+export const storefrontFeeds = merchandiseSchema.table.withRLS(
+  'storefront_feeds',
+  {
+    ...scopeColumns,
+    feed: text('feed').notNull(),
+    lastRun: jsonb('last_run'),
+    lastRunStartedAt: timestamp('last_run_started_at', { withTimezone: true }),
+    marketId: uuid('market_id').notNull(),
+    revision: integer('revision').default(0).notNull(),
+    runRequestedAt: timestamp('run_requested_at', { withTimezone: true }),
+    settings: jsonb('settings'),
+    storefrontAppId: text('storefront_app_id').notNull(),
+  },
+  (table) => [
+    primaryKey({
+      columns: [table.tenantId, table.legalEntityId, table.storefrontAppId, table.marketId, table.feed],
+    }),
+    ...tenantLegalEntityRlsPolicies('demo_merchandise_feed_scope', table.tenantId, table.legalEntityId),
+  ],
+);
+
 /** One order; `document` is the full encoded order (lines are immutable snapshots, history is bounded). */
 export const orders = merchandiseSchema.table.withRLS(
   'orders',
@@ -490,5 +515,6 @@ export const merchandiseRelations = defineRelations({
   products,
   productVariants,
   stockMovements,
+  storefrontFeeds,
   withdrawals,
 });

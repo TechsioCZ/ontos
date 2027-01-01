@@ -14,6 +14,7 @@ import type {
   SaveCustomerCartsPayloadSchema,
   StorefrontWithdrawalRequest,
 } from '@app/merchandise-storefront-contracts/storefront-order';
+import type { StorefrontFeedRunRequest } from '@app/merchandise-storefront-contracts/feed-settings';
 import { defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
 import { Effect, Schema } from 'effect';
@@ -220,6 +221,31 @@ const withdraw = Effect.fn('StorefrontOrdersIngress.withdraw')(function* withdra
   return answer.storefrontWithdrawal;
 });
 
+const recordFeedRun = Effect.fn('StorefrontOrdersIngress.recordFeedRun')(function* recordFeedRun(
+  { payload }: { readonly payload: StorefrontFeedRunRequest },
+  channel: StorefrontPublicChangeChannelContext,
+) {
+  const answer = yield* forwardCustomerChange(
+    channel,
+    ownerJson(channel, {
+      answer: Schema.Union([Schema.Struct({ revision: Schema.Int }), ProposalAnswerSchema]),
+      body: {
+        // The storefront comes from the authenticated channel, never from the request.
+        command: { _tag: 'RecordFeedRun', ...payload, storefrontAppId: channel.storefrontAppId },
+        expectedRevision: 0,
+      },
+      idempotencyKey: channel.change.idempotencyKey,
+      method: 'POST',
+      owner: MERCHANDISE,
+      path: PLACE_STOREFRONT_ORDER_PATH,
+    }),
+    ownerChangeCause,
+  );
+  return Schema.is(ProposalAnswerSchema)(answer)
+    ? yield* channel.refuse({ code: 'ACTION_APPROVAL_REQUIRED' })
+    : { recorded: true as const };
+});
+
 export const storefrontOrdersChannelIngressLive = HttpApiBuilder.group(
   commerceStorefrontApiApi,
   'storefront-orders',
@@ -228,6 +254,10 @@ export const storefrontOrdersChannelIngressLive = HttpApiBuilder.group(
       .handle(
         'place-currency',
         publicAction({ channels: ['B2C', 'B2B'], routeKey: 'storefront-orders.place-currency' }, placeOrder),
+      )
+      .handle(
+        'record-feed-run',
+        publicAction({ channels: ['B2C'], routeKey: 'storefront-orders.record-feed-run' }, recordFeedRun),
       )
       .handle(
         'save-carts',
