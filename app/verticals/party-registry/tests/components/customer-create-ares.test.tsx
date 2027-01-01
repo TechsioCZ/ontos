@@ -24,6 +24,7 @@ import type { AresLookupRequest } from '../../shared/apis/ares-lookup.ts';
 import { partyRegistryI18nResources } from '../../src/i18n/resources.ts';
 import { mountInRoute } from '../support/module-ui.ts';
 import { CustomerCreateDialog } from '../../src/routes/[lang]/prodej/zakaznici/customer-create-dialog.tsx';
+import { ViesStatus } from '../../src/routes/[lang]/prodej/zakaznici/vies-status.tsx';
 
 const validIco = '27082440';
 
@@ -204,6 +205,30 @@ it.layer(network, { excludeTestServices: true })('customer create ares', (suite)
       yield* networkIdle;
       expect(requests).toHaveLength(1);
       expect(requests[0]).toEqual({ ico: validIco });
+    }),
+  );
+
+  suite.effect('a recorded VIES outage is looked up again, a recorded answer is not', () =>
+    Effect.gen(function* recordedOutage() {
+      yield* pinTestDocument;
+      const checkedAt = '2026-09-01T08:00:00.000Z';
+      yield* mountInRoute(
+        <>
+          <ViesStatus saved={{ checkedAt, status: 'UNAVAILABLE' }} value="CZ25596641" />
+          <ViesStatus saved={{ checkedAt, status: 'VALID' }} value={`CZ${validIco}`} />
+        </>,
+        {
+          path: 'prodej/zakaznici',
+          resources: partyRegistryI18nResources,
+          settle: settleOnFakeTimers,
+          url: '/cs/prodej/zakaznici',
+        },
+      );
+      yield* passFakeTime('800 millis');
+      yield* waitUntilOnFakeTimers(() => document.body.textContent.includes('Jiná firma'));
+      yield* networkIdle;
+      expect(document.body.textContent).not.toContain('služba nedostupná');
+      expect(viesRequests).toEqual(['CZ25596641']);
     }),
   );
 });

@@ -40,7 +40,7 @@ export const billingVies = Effect.fn('Merchandise.billingVies')(function* billin
         ? Effect.succeed({ checkedAt: DateTime.makeUnsafe(answer.checkedAt), status: answer.status })
         : unavailable,
     ),
-    Effect.timeout('8 seconds'),
+    Effect.timeout('10 seconds'),
     Effect.catch((error) =>
       Effect.logWarning('Party VIES read unavailable for checkout').pipe(
         Effect.annotateLogs({ reason: error._tag }),
