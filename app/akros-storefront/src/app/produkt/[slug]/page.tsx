@@ -13,7 +13,8 @@ import { RefusedSession } from "@/components/refused-session";
 import { ContentLink } from "@/components/content-link";
 import { ProductDetailActions } from "@/components/product-detail-actions";
 import { ProductDocuments } from "@/components/product-documents";
-import { OfferSlot, ProductOffers } from "@/components/product-offers";
+import { OfferSlot, ProductOffers, RefusedOffer } from "@/components/product-offers";
+import type { ProductSections } from "@/components/product-offers";
 import { ProductGallery } from "@/components/product-gallery";
 import { ProductGrid } from "@/components/product-grid";
 import { ProductVariantDetail } from "@/components/product-variant-detail";
@@ -382,8 +383,10 @@ const loadProductPage = async ({ params, searchParams }: ProductPageProps, offer
   };
   return {
     data: build(pricing?.product ?? product),
+    /** The page as a guest sees it: no customer's price. */
+    guest: build(product),
     pending,
-    sessionRefused: pricing?.sessionRefused,
+    sessionRefused: pricing?.sessionRefused === true,
   };
 };
 type ProductPageData = Awaited<ReturnType<typeof loadProductPage>>["data"];
@@ -856,7 +859,19 @@ const RecommendationsPending = ({ cs }: Pick<ProductPageData, "cs">) => (
   </div>
 );
 
-const ProductRecommendations = async ({ data }: { data: ProductPageData }) => {
+/**
+ * The product and its cards are priced by two questions, and the portal may refuse the session between them. One refusal
+ * speaks for the whole page: the cards then show a guest's prices, and so does the product (`guest`) already on it.
+ */
+const ProductRecommendations = async ({
+  data,
+  guest,
+  refused = false,
+}: {
+  data: ProductPageData;
+  guest?: ProductSections;
+  refused?: boolean;
+}) => {
   const { cs } = data;
   if (!data.recommendations) {
     return null;
@@ -865,10 +880,12 @@ const ProductRecommendations = async ({ data }: { data: ProductPageData }) => {
   if (read.status === "rejected") {
     return null;
   }
-  const { cards, related, sessionRefused } = read.value;
+  const { guestCards, related, sessionRefused } = read.value;
+  const cards = refused ? guestCards : read.value.cards;
   return (
     <>
       <RefusedSession refused={sessionRefused} />
+      {sessionRefused && !refused && guest && <RefusedOffer {...guest} />}
       {cards.length > 0 && (
         <section
           aria-labelledby="product-recommendations-title"
@@ -990,6 +1007,15 @@ const productSchema = async (
   };
 };
 
+const productSections = (data: ProductPageData): ProductSections => ({
+  buying:
+    !data.hasMultipleVariants && !data.invalidSingleSelection ? (
+      <ProductBuying data={data} />
+    ) : null,
+  print: <ProductPrintSheet data={data} />,
+  variants: data.hasMultipleVariants ? <Variants data={data} /> : null,
+});
+
 const ProductPage = async (props: ProductPageProps) => {
   const { data, pending } = await loadProductPage(props);
   // Bind only public selection inputs. The action re-reads the live request's own session and market.
@@ -997,7 +1023,11 @@ const ProductPage = async (props: ProductPageProps) => {
   const { variant, variantDetail, variantIds } = await props.searchParams;
   const loadOffers = async () => {
     "use server";
-    const { data: priced, sessionRefused } = await loadProductPage(
+    const {
+      data: priced,
+      guest,
+      sessionRefused,
+    } = await loadProductPage(
       {
         params: Promise.resolve({ slug }),
         searchParams: Promise.resolve({ variant, variantDetail, variantIds }),
@@ -1005,20 +1035,20 @@ const ProductPage = async (props: ProductPageProps) => {
       true,
     );
     return {
-      buying:
-        !priced.hasMultipleVariants && !priced.invalidSingleSelection ? (
-          <ProductBuying data={priced} />
-        ) : null,
-      print: <ProductPrintSheet data={priced} />,
+      ...productSections(priced),
       recommendations: (
         <>
           <RefusedSession refused={sessionRefused} />
           <Suspense fallback={<RecommendationsPending cs={priced.cs} />}>
-            <ProductRecommendations data={priced} />
+            <ProductRecommendations
+              data={priced}
+              guest={productSections(guest)}
+              refused={sessionRefused}
+            />
           </Suspense>
         </>
       ),
-      variants: priced.hasMultipleVariants ? <Variants data={priced} /> : null,
+      sessionRefused,
     };
   };
   const { category, categoryTrail, cs, hasMultipleVariants, invalidSingleSelection, product } =

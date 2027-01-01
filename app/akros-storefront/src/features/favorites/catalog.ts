@@ -19,8 +19,11 @@ const isFavoriteCatalogProduct = Schema.is(
 export const loadFavoriteProduct = async (
   slug: string,
   signal?: AbortSignal,
+  /** Ask as a guest, without this browser's session. */
+  asGuest = false,
 ): Promise<FavoriteCatalogProduct> => {
   const response = await fetch(`/api/ontos/product-variants/${encodeURIComponent(slug)}`, {
+    credentials: asGuest ? "omit" : "same-origin",
     headers: marketRequestHeaders(),
     signal,
   });

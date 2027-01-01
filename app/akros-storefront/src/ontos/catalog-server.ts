@@ -786,15 +786,19 @@ const selectRecommendations = async ({
     return { page: { ...page, products }, related: false };
   });
 
+const summaries = (page: ProductPage) =>
+  page.products.map(createCatalog(page, { categories: [] }).toProductSummary);
+
 export const getRecommendations = async (
   options: OperationOptions & { source?: RecommendationSource } = {},
 ) =>
   await catalogWork(options, async (operation) => {
     const { page, related } = await selectRecommendations({ ...options, operation });
     const priced = await withCustomerPrices(page, operation);
-    const model = createCatalog(priced, { categories: [] });
     return {
-      cards: priced.products.map(model.toProductSummary),
+      cards: summaries(priced),
+      /** The same cards at a guest's prices, for a page whose session is refused elsewhere. */
+      guestCards: summaries(page),
       related,
       sessionRefused: priced.sessionRefused === true,
     };

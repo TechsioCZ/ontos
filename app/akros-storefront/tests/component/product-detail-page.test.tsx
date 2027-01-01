@@ -1,3 +1,4 @@
+import { isValidElement } from "react";
 import type { ReactNode } from "react";
 import { activeMarketCatalog, catalogMarket } from "../support/active-market-catalog";
 import { within } from "@testing-library/react";
@@ -13,6 +14,8 @@ import { adaptForAppRouterInstance } from "next/dist/shared/lib/router/adapters"
 import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 
 import ProductPage, { generateMetadata } from "@/app/produkt/[slug]/page";
+import { RefusedOffer } from "@/components/product-offers";
+import type { ProductSections } from "@/components/product-offers";
 import { akros } from "@/brand/akros";
 import { toClientBrand } from "@/brand";
 import { BrandProvider } from "@/brand/brand-context";
@@ -111,7 +114,8 @@ const asked: string[][] = [];
 let cardReads = 0;
 let completePriceAnswer = false;
 let cardUndecided = false;
-let sessionEnded = false;
+/** The questions the portal refuses because the session has ended: the product's own, its cards', or both. */
+let sessionEnded: "product" | "cards" | "both" | null = null;
 /** Holds the owner's answer of the recommended card, or of the variant records its price needs. */
 let heldCards: { at: "card" | "full"; gate: PromiseWithResolvers<Response | null> } | null = null;
 const categories = [
@@ -234,7 +238,8 @@ beforeEach(async () => {
         Schema.Struct({ variants: Schema.Array(Schema.Struct({ variantId: Schema.String })) }),
       )(await request.json());
       asked.push(variants.map((v) => v.variantId));
-      if (sessionEnded) {
+      const question = variants.some((v) => v.variantId === "extra") ? "cards" : "product";
+      if (sessionEnded === "both" || sessionEnded === question) {
         return Response.json({ code: "portal.unauthorized" }, { status: 401 });
       }
       const answered = await prices.promise;
@@ -258,6 +263,33 @@ afterEach(async () => {
 
 const createSearchParams = (params: ConstructorParameters<typeof URLSearchParams>[0]) =>
   new URLSearchParams(params);
+
+type ServerComponent = (props: { children?: ReactNode }) => Promise<ReactNode>;
+const isServerComponent = Schema.is(
+  Schema.declare(
+    (value): value is ServerComponent =>
+      Object.prototype.toString.call(value) === "[object AsyncFunction]",
+  ),
+);
+/** The sections the late cards put in place of the product's own, as the browser receives them. */
+const findReplacement = async (node: ReactNode): Promise<ProductSections | null> => {
+  if (Array.isArray(node)) {
+    const found = await Promise.all(node.map(findReplacement));
+    return found.find((sections) => sections !== null) ?? null;
+  }
+  if (!isValidElement<{ children?: ReactNode }>(node)) {
+    return null;
+  }
+  if (isValidElement<ProductSections>(node) && node.type === RefusedOffer) {
+    return node.props;
+  }
+  // The one async server component here is the cards' own.
+  const { type: component } = node;
+  return await findReplacement(
+    isServerComponent(component) ? await component(node.props) : node.props.children,
+  );
+};
+let replacement = "";
 
 const renderPage = async (
   product: CatalogProduct,
@@ -358,6 +390,7 @@ const renderPage = async (
           .poll(() => cardReads, { timeout: 2000 })
           .toBe(heldCards?.at === "full" ? 2 : 1);
         const sections = await page.props.loadAction();
+        replacement = "";
         const offers = await render(
           <div>
             {sections.buying}
@@ -386,6 +419,18 @@ const renderPage = async (
           heldCards.gate.resolve(cardsRefused);
         }
         await offers.allReady;
+        const guest = await findReplacement(sections.recommendations);
+        if (guest !== null) {
+          const replaced = await render(
+            <div>
+              {guest.buying}
+              {guest.variants}
+              {guest.print}
+            </div>,
+          );
+          await replaced.allReady;
+          replacement = await new Response(replaced).text();
+        }
         return shell + (await new Response(whole).text());
       }
       return shell;
@@ -513,7 +558,7 @@ describe("product detail page", () => {
     clearSharedReads();
     stubCustomerPrices();
     prices = Promise.withResolvers<Response>();
-    sessionEnded = true;
+    sessionEnded = "both";
     try {
       const { container } = await renderPage(personal);
       expect(asked).toHaveLength(2);
@@ -522,7 +567,60 @@ describe("product detail page", () => {
       const card = container.querySelector('a[href*="/produkt/related"]')?.closest("article");
       expect(card?.textContent).toContain("Kč");
     } finally {
-      sessionEnded = false;
+      sessionEnded = null;
+      prices = null;
+    }
+  });
+  it.each(["cards", "product"] as const)(
+    "shows one generation of guest prices when the portal refuses only the question of the %s",
+    async (refused) => {
+      completePriceAnswer = true;
+      cardUndecided = false;
+      asked.length = 0;
+      cardReads = 0;
+      clearSharedReads();
+      stubCustomerPrices();
+      prices = Promise.withResolvers<Response>();
+      sessionEnded = refused;
+      try {
+        const { container } = await renderPage(personal);
+        expect(asked).toHaveLength(2);
+        const card = container.querySelector('a[href*="/produkt/related"]')?.closest("article");
+        expect(card?.textContent).toContain("Kč");
+        expect(card?.textContent).not.toContain("7,07");
+        expect(card?.querySelector("[data-sf-your-price]")).toBeNull();
+        if (refused === "product") {
+          // Nothing personal was shown, and the later personal answer of the cards is not either.
+          expect(container.textContent).not.toContain("7,07");
+          expect(replacement).toBe("");
+          return;
+        }
+        // The cards bring the whole product at a guest's prices: table, purchase and print.
+        expect(replacement).toMatch(/sf-variant-table__amount/u);
+        expect(replacement).toMatch(/Koupit /u);
+        expect(replacement).toContain("sf-print-sheet");
+        expect(replacement).not.toContain("7,07");
+        expect(replacement).not.toContain("data-sf-your-price");
+      } finally {
+        sessionEnded = null;
+        prices = null;
+      }
+    },
+  );
+  it("keeps the customer's price of the product when the cards are undecided, not refused", async () => {
+    completePriceAnswer = true;
+    cardUndecided = true;
+    asked.length = 0;
+    cardReads = 0;
+    clearSharedReads();
+    stubCustomerPrices();
+    prices = Promise.withResolvers<Response>();
+    try {
+      const { container } = await renderPage(personal);
+      expect(replacement).toBe("");
+      expect(container.querySelector("[data-sf-your-price]")).not.toBeNull();
+    } finally {
+      cardUndecided = false;
       prices = null;
     }
   });
