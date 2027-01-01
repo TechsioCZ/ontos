@@ -1,8 +1,12 @@
 import { defineScopedRoutine, ReadHandlerUnavailable, ReadRuntime } from '@app/core-runtime';
-import type { CatalogPageCustomer, CatalogPagePricesPage } from '@app/pricing-contracts/catalog-page-prices';
+import type {
+  CatalogPageCustomer,
+  CatalogPagePricesPage,
+  CatalogPagePricesUse,
+} from '@app/pricing-contracts/catalog-page-prices';
 import { executeCatalogPagePricesWithAuthorization } from '@app/pricing-contracts/catalog-page-prices/client';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
-import { Effect, Schema } from 'effect';
+import { Effect, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import { PortalCounterpartySubjectsResponseSchema } from '../../../shared/apis/portal-counterparty-subjects.ts';
@@ -135,6 +139,8 @@ const priceCustomer = Effect.fn('CustomerOwnCatalogPagePrices.customer')(functio
 export const readCustomerOwnCatalogPagePrices = Effect.fn('CustomerOwnCatalogPagePrices.read')(function* read(
   scope: CustomerOwnPortalScope,
   page: CatalogPagePricesPage,
+  /** What the admitted storefront API uses of the answer, when it stated it. */
+  pricesUse: Option.Option<CatalogPagePricesUse>,
 ) {
   const crypto = yield* SecureRandom.SecureRandom;
   const { customer, requestCorrelation } = yield* Effect.all(
@@ -162,7 +168,11 @@ export const readCustomerOwnCatalogPagePrices = Effect.fn('CustomerOwnCatalogPag
           },
           issued.authorization,
           requestCorrelation,
-          { baseUrl: new URL(issued.apiBaseUrl), compositionRevision: issued.compositionRevision },
+          {
+            baseUrl: new URL(issued.apiBaseUrl),
+            compositionRevision: issued.compositionRevision,
+            pricesUse: Option.getOrUndefined(pricesUse),
+          },
         ).pipe(Effect.mapError(unavailable));
       }),
       Effect.result(readDealerDiscount(scope, customer)),

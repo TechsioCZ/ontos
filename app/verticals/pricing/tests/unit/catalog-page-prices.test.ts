@@ -37,6 +37,7 @@ import {
   loadCatalogPagePrices,
   prepareCatalogPagePrices,
   readStaffGroupCatalogPagePrices,
+  StatedCatalogPagePricesUse,
 } from '../../src/api/catalog-page-prices.read.ts';
 import { catalogPageReadsForScope } from '../../src/persistence/catalog-page-reads.ts';
 import { PricePersistenceUnavailable } from '../../src/services/price-persistence.service.ts';
@@ -1155,6 +1156,62 @@ describe('catalogue page Price admission', () => {
           expect(result.effectiveAt).toBe(effectiveAt);
           expect(result).toHaveProperty('baseStates');
           expect(new Set(lookups.map((lookup) => lookup.effectiveAt))).toEqual(new Set([effectiveAt]));
+        }).pipe(Effect.provideService(TrustedClock, Effect.succeed(DateTime.makeUnsafe(effectiveAt)))),
+    );
+
+    suite.effect(
+      'leaves the Quantity Tiers unread only for a customer the Commerce portal names, when it says so',
+      () =>
+        Effect.gen(function* tiersLeftUnread() {
+          const named = { ...request, customer };
+          const prepared = (appId: string, input: typeof request, use: Option.Option<'amounts'>) => {
+            const caller = calledBy(appId);
+            return prepareCatalogPagePrices(input, {
+              compositionRevision: 'c'.repeat(64),
+              readKey: catalogPagePricesRead.descriptor.readKey,
+              scope: preserveSystemPrincipalContextTrust(caller, { ...caller, legalEntityId, tenantId }),
+            }).pipe(Effect.provideService(StatedCatalogPagePricesUse, use));
+          };
+          const read = Effect.fnUntraced(function* read(
+            appId: string,
+            input: typeof request,
+            use: Option.Option<'amounts'>,
+          ) {
+            const { exactDependencies, owner } = harness();
+            const asked: string[] = [];
+            const { result } = yield* loadCatalogPagePrices(input, {
+              // Commerce's answer is scripted; whether the use counts is the real preparation's decision.
+              prepared: { ...(yield* prepared(appId, input, use)), variants: yield* customerVariants(assigned()) },
+              services: {
+                ...owner,
+                endedPrices: () => Effect.die('unused'),
+                legalEntityId,
+                lookupExact: exactDependencies.lookupExact,
+                readCurrentQuantityTierSet: ({ priceRef }) => {
+                  asked.push(priceRef.resourceId);
+                  return Effect.succeed(tierSetFor(priceRef));
+                },
+                staffLists: () => Effect.die('unused'),
+                tenantId,
+              },
+            });
+            return { asked, prices: pricesOf(result) };
+          });
+          const portal = 'commerce-customer-context';
+          const whole = yield* read(portal, named, Option.none());
+          const amounts = yield* read(portal, named, Option.some('amounts'));
+          const unnamed = yield* read(portal, request, Option.some('amounts'));
+          expect(whole.asked).toHaveLength(2);
+          expect(whole.prices.map((price) => tiersOf(price).kind)).toContain('CURRENT');
+          expect(amounts.asked).toEqual([]);
+          expect(amounts.prices.map((price) => tiersOf(price).kind)).not.toContain('CURRENT');
+          expect(amounts.prices.map(answerOf)).toEqual(whole.prices.map(answerOf));
+          expect(unnamed).toEqual(whole);
+          for (const appId of ['commerce-storefront-api', 'merchandise']) {
+            expect(yield* prepared(appId, named, Option.some('amounts')).pipe(Effect.flip)).toMatchObject({
+              code: 'read_permission_denied',
+            });
+          }
         }).pipe(Effect.provideService(TrustedClock, Effect.succeed(DateTime.makeUnsafe(effectiveAt)))),
     );
   });
