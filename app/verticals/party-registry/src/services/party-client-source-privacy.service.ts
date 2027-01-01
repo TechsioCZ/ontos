@@ -6,6 +6,7 @@ import {
   readVerifiedGatewayRouteScope,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
 import type { SourceProcessingEligibilityResponseSchema } from '@app/privacy-contracts/source-processing-eligibility';
+import { PrivacyEligibilityEvidenceSchema } from '@app/privacy-contracts/domain/privacy-eligibility-evidence';
 import { SourceProcessingEligibilityRequestSchema } from '@app/privacy-contracts/source-processing-eligibility';
 import {
   OrganizationBusinessApplicabilityRequestSchema,
@@ -924,6 +925,18 @@ export const sourceSyncPartyProcessingAuthority = ({
   return { _tag: 'SOURCE_SYNC_PROCESSING_ALLOWED', evidence } satisfies PartyClientSourcePrivacyDecision;
 };
 
+// Privacy evaluates staff review separately from the source import policy.
+const staffEvidenceApproved = (
+  scope: PartyClientSourceScope,
+  result: typeof SourceProcessingEligibilityResponseSchema.Type,
+) =>
+  result.outcome === 'ALLOWED' &&
+  Schema.is(PrivacyEligibilityEvidenceSchema)(result.evidence) &&
+  result.evidence.outcome === 'ALLOWED' &&
+  result.evidence.evaluatedScope.operation === 'EVIDENCE_READ' &&
+  result.evidence.evaluatedScope.subjectRef.tenantId === scope.tenantId &&
+  result.evidence.trustedDecisionTime === result.evaluatedAt;
+
 /** Every attempt exchanges the original verified scope for one fresh Privacy audience assertion. */
 export const checkPartyClientSourcePrivacy = Effect.fn('PartyClientSourcePrivacy.check')(function* check(input: {
   readonly assertion: PartyClientSourceReference;
@@ -951,6 +964,15 @@ export const checkPartyClientSourcePrivacy = Effect.fn('PartyClientSourcePrivacy
       return 'DENIED' as const;
     }
     const { payload, result } = yield* readPartySourceProcessing(input, crypto.value, operationRequirementKey);
+    if (
+      operationRequirementKey === partySourcePrivacyRequirementKey('party.registry.api.duplicate-candidate-detail') &&
+      (scope.authMethod === 'session' || scope.authMethod === 'support_impersonation') &&
+      payload.operation === 'EVIDENCE_READ' &&
+      payload.target !== null &&
+      staffEvidenceApproved(scope, result)
+    ) {
+      return 'ALLOWED' as const;
+    }
     return sourceSyncPartyProcessingAuthority({
       scope,
       request: payload,
