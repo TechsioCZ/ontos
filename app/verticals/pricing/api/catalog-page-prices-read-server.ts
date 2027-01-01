@@ -2,7 +2,6 @@
 import { makeGovernedReadHttpHandler } from '@app/core-runtime/http/governed-read';
 import { makeGovernedReadProblems } from '@app/shared-contracts/server/effect-bff-runtime';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { Effect } from 'effect';
 import { pricingApi } from '../shared/api.ts';
 import {
   CatalogPagePricesAuthenticationProblemSchema,
@@ -13,9 +12,8 @@ import {
   CatalogPagePricesPolicyConflictProblemSchema,
   CatalogPagePricesPolicyProblemSchema,
   CatalogPagePricesUnavailableProblemSchema,
-  statedCatalogPagePricesUse,
 } from '@app/pricing-contracts/catalog-page-prices';
-import { catalogPagePricesRead, StatedCatalogPagePricesUse } from '../src/api/catalog-page-prices.read.ts';
+import { catalogPagePricesRead } from '../src/api/catalog-page-prices.read.ts';
 import { authenticateOperationPrincipal } from './auth/action-principal.ts';
 
 const problems = makeGovernedReadProblems({
@@ -29,16 +27,13 @@ const problems = makeGovernedReadProblems({
   unavailable: CatalogPagePricesUnavailableProblemSchema,
 });
 
-const execute = makeGovernedReadHttpHandler({
-  authenticatePrincipal: authenticateOperationPrincipal,
-  problems,
-  registration: catalogPagePricesRead,
-});
-
 export const catalogPagePricesReadApiLive = HttpApiBuilder.group(pricingApi, 'catalogPagePrices', (handlers) =>
-  handlers.handle('execute', (call) =>
-    execute(call).pipe(
-      Effect.updateService(StatedCatalogPagePricesUse, () => statedCatalogPagePricesUse(call.request.headers)),
-    ),
+  handlers.handle(
+    'execute',
+    makeGovernedReadHttpHandler({
+      authenticatePrincipal: authenticateOperationPrincipal,
+      problems,
+      registration: catalogPagePricesRead,
+    }),
   ),
 );

@@ -15,6 +15,7 @@ import type {
 import { NodeCrypto } from '@effect/platform-node';
 import type { StablePriceGroupRef } from '@app/price-group-catalog-contracts/price-group';
 import { DateTime, Effect, Match, Option, Redacted, Schema } from 'effect';
+import { HttpServerRequest } from 'effect/http';
 import { assert, describe, expect, it } from 'effect-rstest';
 
 import {
@@ -26,6 +27,7 @@ import {
   tenant,
 } from '../../../../packages/core-runtime/tests/unit/access-decision-support.ts';
 import {
+  CATALOG_PAGE_PRICES_USE_HEADER,
   CatalogPageCurrencySupportNotCurrentSchema,
   CatalogPagePriceFoundSchema,
   CatalogPagePricesRequestSchema,
@@ -37,7 +39,6 @@ import {
   loadCatalogPagePrices,
   prepareCatalogPagePrices,
   readStaffGroupCatalogPagePrices,
-  StatedCatalogPagePricesUse,
 } from '../../src/api/catalog-page-prices.read.ts';
 import { catalogPageReadsForScope } from '../../src/persistence/catalog-page-reads.ts';
 import { PricePersistenceUnavailable } from '../../src/services/price-persistence.service.ts';
@@ -1170,7 +1171,19 @@ describe('catalogue page Price admission', () => {
               compositionRevision: 'c'.repeat(64),
               readKey: catalogPagePricesRead.descriptor.readKey,
               scope: preserveSystemPrincipalContextTrust(caller, { ...caller, legalEntityId, tenantId }),
-            }).pipe(Effect.provideService(StatedCatalogPagePricesUse, use));
+            }).pipe(
+              Effect.provideService(
+                HttpServerRequest.HttpServerRequest,
+                HttpServerRequest.fromWeb(
+                  new Request('https://pricing.example.test', {
+                    headers: Option.match(use, {
+                      onNone: () => ({}),
+                      onSome: (stated) => ({ [CATALOG_PAGE_PRICES_USE_HEADER]: stated }),
+                    }),
+                  }),
+                ),
+              ),
+            );
           };
           const read = Effect.fnUntraced(function* read(
             appId: string,

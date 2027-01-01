@@ -17,18 +17,19 @@ import {
   CurrentSupportedCurrenciesSuccessSchema,
 } from '@app/pricing-contracts/current-supported-currencies';
 import { ExactPriceLookupRequestSchema } from '@app/pricing-contracts/domain/exact-price-lookup';
-import { Context, DateTime, Effect, Match, Option, Schema, Struct } from 'effect';
+import { DateTime, Effect, Match, Option, Schema, Struct } from 'effect';
+import { HttpServerRequest } from 'effect/http';
 
 import {
   CATALOG_PAGE_VARIANTS,
   CatalogPagePricesRequestSchema,
   CatalogPagePricesResponseSchema,
+  statedCatalogPagePricesUse,
 } from '@app/pricing-contracts/catalog-page-prices';
 import type {
   CatalogPageCustomer,
   CatalogPagePrice,
   CatalogPagePricesRequest,
-  CatalogPagePricesUse,
 } from '@app/pricing-contracts/catalog-page-prices';
 import type { PriceGroupRef } from '@app/price-group-catalog-contracts/resources/price-group';
 import { commercePriceGroupResolutionPortFromEnvironment } from '../integrations/commerce-price-group-resolution.ts';
@@ -71,12 +72,11 @@ interface CatalogPagePricesReadServices extends CatalogPagePricesOwnerReads {
 }
 
 /**
- * What the sender of this request says it uses of the answer. It proves nothing by itself: the Read follows it only for
- * a named customer, whom it accepts from no module but the Commerce portal.
+ * What the sender of the request under way says it uses of the answer; a run without one states nothing. It proves
+ * nothing by itself: the Read follows it only for a named customer, whom it accepts from no module but the portal.
  */
-export const StatedCatalogPagePricesUse = Context.Reference<Option.Option<CatalogPagePricesUse>>(
-  '@app/pricing/api/catalog-page-prices.read/StatedCatalogPagePricesUse',
-  { defaultValue: Option.none },
+const statedUse = Effect.serviceOption(HttpServerRequest.HttpServerRequest).pipe(
+  Effect.map(Option.flatMap(({ headers }) => statedCatalogPagePricesUse(headers))),
 );
 
 /** Before the transaction: the trusted instant and the resolution input of every variant of the page. */
@@ -177,7 +177,7 @@ const prepareCustomerPage = Effect.fn('CatalogPagePricesRead.prepareCustomerPage
 ) {
   const variants = yield* prepareCustomerVariants(input, customer, trusted, context);
   return {
-    tiersDropped: Option.isSome(yield* StatedCatalogPagePricesUse),
+    tiersDropped: Option.isSome(yield* statedUse),
     trustedOperationAt: trusted.trustedOperationAt,
     variants,
   } satisfies CatalogPagePricesPrepared;
