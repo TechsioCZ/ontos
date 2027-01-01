@@ -24,11 +24,13 @@ const selection = (index: number) => ({
 type Selection = ReturnType<typeof selection>;
 const item = (index: number) => ({ selection: selection(index), unitRef });
 interface SetItem {
+  readonly requiredAmount?: string;
   readonly selection: Selection;
   readonly unitRef: UnitRef;
 }
 type ItemInput = SetItem & {
   readonly available?: { readonly amount: string; readonly unitRef: UnitRef };
+  readonly coverage?: 'COVERED' | 'INSUFFICIENT' | 'SOLD_OUT' | 'UNVERIFIABLE';
   readonly state: 'IN_STOCK' | 'OUT_OF_STOCK' | 'UNKNOWN';
 };
 const setRequest = (items: readonly SetItem[]) => ({ contextResolutionRef: 'market', items });
@@ -89,4 +91,27 @@ it('states stock only with the matching amount and Unit', () => {
       state: 'IN_STOCK',
     }),
   ).toBe(false);
+});
+
+it('takes a positive exact required amount, once for each Selection and Unit', () => {
+  for (const requiredAmount of ['10', '0.5', '1.50']) {
+    expect(decodesSet([{ ...item(1), requiredAmount }]), requiredAmount).toBe(true);
+  }
+  for (const requiredAmount of ['', '0', '0.0', '-1', '1e3', '01']) {
+    expect(decodesSet([{ ...item(1), requiredAmount }]), requiredAmount).toBe(false);
+  }
+  expect(
+    decodesSet([
+      { ...item(1), requiredAmount: '10' },
+      { ...item(1), requiredAmount: '20' },
+    ]),
+  ).toBe(false);
+});
+
+it('states coverage exactly for a required amount and in agreement with the stock', () => {
+  const nine = { ...item(1), available: { amount: '9', unitRef }, state: 'IN_STOCK' as const };
+  expect(decodesItem({ ...nine, coverage: 'INSUFFICIENT', requiredAmount: '10' })).toBe(true);
+  expect(decodesItem({ ...nine, requiredAmount: '10' })).toBe(false);
+  expect(decodesItem({ ...nine, coverage: 'COVERED' })).toBe(false);
+  expect(decodesItem({ ...nine, coverage: 'SOLD_OUT', requiredAmount: '10' })).toBe(false);
 });
