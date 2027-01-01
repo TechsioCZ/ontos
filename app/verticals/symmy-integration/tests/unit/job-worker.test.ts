@@ -10,7 +10,23 @@ import { NodeCrypto } from '@effect/platform-node';
 import type { OutboxWorkerHandlerContext, ScopedRoutineInvoker } from '@app/core-runtime';
 import { trustResolvedSystemPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
-import { Layer, Clock, DateTime, Deferred, Duration, Effect, Exit, Fiber, Option, Ref, Result, Schema } from 'effect';
+import {
+  Layer,
+  Clock,
+  DateTime,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  Logger,
+  Option,
+  Predicate,
+  Ref,
+  References,
+  Result,
+  Schema,
+} from 'effect';
 import type { Context } from 'effect';
 import { TestClock } from 'effect/testing';
 import { FetchHttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from 'effect/http';
@@ -75,7 +91,7 @@ import type {
 } from '../../src/services/symmy-job-worker.service.ts';
 
 import { readinessOperations } from '../../src/persistence/symmy-product-plan.ts';
-import { measureProductThroughput } from '../support/symmy-product-throughput.fixture.ts';
+import { measureProductThroughput, smallPricedProductJob } from '../support/symmy-product-throughput.fixture.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const principalId = '10000000-0000-4000-8000-000000000002';
@@ -371,6 +387,11 @@ const harness = () => {
   /** The effects still being attempted at each read of every state. */
   const attemptingAtRefresh: number[] = [];
   let beforeNextRefresh: ((current: SymmyExecutionJob) => SymmyExecutionJob) | null = null;
+  let beforeNextClaim: ((current: SymmyExecutionJob) => SymmyExecutionJob) | null = null;
+  const movedBeforeClaim = () => {
+    job = beforeNextClaim?.(job) ?? job;
+    beforeNextClaim = null;
+  };
   let transactions = 0;
   let statements = 0;
   /** Whether a failed transaction restores the job, as the database does. Only for deliveries of one effect at a time. */
@@ -474,6 +495,7 @@ const harness = () => {
     claimCall: (_job, ids) =>
       Effect.sync(() => {
         statements += 1;
+        movedBeforeClaim();
         claimed.push(...ids);
         const wanted = new Set(ids);
         const modes = new Map(job.effects.map(({ effect, state }) => [effect.ref.effectId, claimMode(state)]));
@@ -537,9 +559,13 @@ const harness = () => {
       Effect.sync(() => {
         claimed.push(claimedId);
         statements += 1;
+        movedBeforeClaim();
         const entry = job.effects.find(({ effect }) => effect.ref.effectId === claimedId);
         if (entry === undefined) {
           return { effect: Option.none(), mode: 'blocked', version: 0 };
+        }
+        if (entry.state === 'settled') {
+          return { effect: Option.some(entry.effect), mode: 'settled', version: entry.version };
         }
         if (lineage.get(claimedId) === 'busy') {
           return { effect: Option.some(entry.effect), mode: 'busy', version: entry.version };
@@ -984,6 +1010,10 @@ const harness = () => {
       atomic = value;
     },
     attemptingAtRefresh,
+    /** What another delivery did after this one last read the job and before its next claim. */
+    beforeClaim: (transition: (current: SymmyExecutionJob) => SymmyExecutionJob) => {
+      beforeNextClaim = transition;
+    },
     beforeRefresh: (transition: (current: SymmyExecutionJob) => SymmyExecutionJob) => {
       beforeNextRefresh = transition;
     },
@@ -2303,6 +2333,7 @@ describe('Symmy durable execution and original-effect recovery', () => {
     };
     const next = Option.getOrThrow(mergeSymmyWaveSnapshot(job, prior, known, [expired, changed]));
     expect(next.current.effects.map(compact)).toEqual([changed, expired]);
+    expect(next.unsettled.map(compact)).toEqual([expired]);
     expect(prior.get(expired.effectId)?.state).toBe('attempting');
     expect(Option.getOrThrow(first.outcome).status).toBe('accepted_change');
     const equal = { ...changed, outcome: Option.some({ ...Option.getOrThrow(changed.outcome) }) };
@@ -3214,6 +3245,25 @@ const ItemAnswerSchema = Schema.Literals(['completed', 'refused', 'unavailable']
 type ItemAnswer = (id: string, time: number) => typeof ItemAnswerSchema.Type;
 const completesEvery: ItemAnswer = () => 'completed';
 
+/** What another delivery leaves behind when it settled every step with this key. */
+const settledElsewhere =
+  (effectKey: string) =>
+  (current: SymmyExecutionJob): SymmyExecutionJob => ({
+    ...current,
+    effects: current.effects.map((saved) => {
+      const { ref } = saved.effect;
+      const status = 'accepted_change' as const;
+      return saved.effect.effectKey === effectKey
+        ? {
+            ...saved,
+            outcome: Option.some({ effectId: ref.effectId, owner: ref.operation.moduleId, status }),
+            state: 'settled' as const,
+            version: saved.version + 2,
+          }
+        : saved;
+    }),
+  });
+
 describe('Symmy bulk owner calls', () => {
   const bulkActionKey = 'integration.symmy.fixture-effects-bulk';
   const invocationId = '10000000-0000-4000-8000-0000000000ee';
@@ -3396,6 +3446,179 @@ describe('Symmy bulk owner calls', () => {
     ...rawContext,
     attemptNumber: symmyJobRetryPolicy.maxAttempts,
   });
+
+  it.effect('keeps all four prices per product through a lost bulk reply and a completed redelivery', () =>
+    Effect.gen(function* pricedRetry() {
+      const { groups, job, owned } = yield* smallPricedProductJob();
+      const fixture = harness();
+      fixture.replaceJob(job);
+      const owner = bulkOwner(fixture, owned);
+      // Each operation fits one call. The final wave defines the base and three group prices for both products.
+      const preceding = owned.filter(({ operation: op }) => op.entrypointKey !== priceOperation.entrypointKey);
+      owner.deliver(...preceding.map(() => 'answered' as const), 'reply_lost');
+      const worker = yield* owner.worker;
+      const foreign = attestOutboxWorkerHandlerContext({
+        ...rawContext,
+        tenantId: '10000000-0000-4000-8000-000000000099',
+      });
+      expect(yield* Effect.flip(worker.execute({ jobId }, foreign))).toMatchObject({
+        code: 'symmy_job_worker_invalid',
+      });
+      expect(fixture.claimed).toHaveLength(0);
+      const delivery = yield* Effect.forkChild(worker.execute({ jobId }, context));
+      yield* TestClock.adjust('2 seconds');
+      yield* Fiber.join(delivery);
+      const committed = fixture.job();
+      const prices = committed.effects.filter(({ effect }) => effect.effectKey === 'price-define');
+      expect(prices).toHaveLength(8);
+      const sent = owner.calls.at(-2);
+      expect(sent?.effectIds).toEqual(prices.map(({ effect }) => effect.ref.effectId));
+      expect(owner.calls.at(-1)).toEqual(sent);
+      const amounts = new Map<string, Map<string, string>>();
+      for (const { effect, ownerCall, ownerInvocationId } of prices) {
+        expect(Option.getOrThrow(ownerCall ?? Option.none()).idempotencyKey).toBe(sent?.key);
+        expect(Option.getOrThrow(ownerInvocationId ?? Option.none())).toBe(invocationId);
+        const { intent } = effect;
+        if (
+          !Predicate.isTagged(intent, 'CatalogProductDependentEffect') ||
+          !Predicate.isTagged(intent.request, 'DefinePrice')
+        ) {
+          return yield* Effect.die('Expected the original product price');
+        }
+        const { identityKey, monetaryAmount } = intent.request.payload;
+        const selector = identityKey.priceGroupSelector;
+        expect(monetaryAmount.currencyCode).toBe('CZK');
+        const byGroup = amounts.get(intent.parent.itemKey) ?? new Map<string, string>();
+        byGroup.set(selector.kind === 'NO_GROUP' ? 'base' : selector.priceGroupRef.resourceId, monetaryAmount.amount);
+        amounts.set(intent.parent.itemKey, byGroup);
+      }
+      const expected = new Map<string, string>([
+        ['base', '25'],
+        ...groups.map(({ priceGroupRef }, index) => [priceGroupRef.resourceId, String(20 - index)] as const),
+      ]);
+      expect([...amounts.values()]).toEqual([expected, expected]);
+      expect(allAccepted(fixture)).toBe(true);
+      expect((yield* projectSymmyExecutionJob(committed)).phase).toBe('completed_all');
+      const claimed = fixture.claimed.length;
+      yield* worker.execute({ jobId }, context);
+      expect(fixture.claimed).toHaveLength(claimed);
+      expect(fixture.job()).toEqual(committed);
+      expect(owner.writes.size).toBe(job.effects.length);
+      expect([...owner.ran.values()].every((runs) => runs === 1)).toBe(true);
+      return yield* Effect.void;
+    }),
+  );
+
+  it.effect('reports a finished product job once, through lost answers, retries and replays, and names nobody', () =>
+    Effect.gen(function* creditedOnce() {
+      const { job, owned } = yield* smallPricedProductJob();
+      const [created] = job.effects;
+      assert.isDefined(created);
+      const { effectId: firstId } = created.effect.ref;
+      const report = {
+        acceptedRows: 2,
+        distinctAcceptedCatalogProductsWithReceiptAndFourAcceptedPricesInJob: 0,
+        distinctAcceptedCatalogProductsWithReceiptInJob: 0,
+        distinctAcceptedSourcesInJob: 2,
+        distinctAcceptedSourcesWithFourAcceptedPricesInJob: 2,
+        distinctAcceptedSourcesWithFourChangedPricesInJob: 2,
+        event: 'symmy.products.job_terminal',
+        persistedPriceReadback: 'unavailable',
+        terminalJobs: 1,
+        terminalRows: 2,
+      };
+      type Owner = ReturnType<typeof bulkOwner>;
+      const cases: readonly {
+        /** The reports after the first delivery, and after the job was delivered again with nothing in its way. */
+        readonly reports: readonly [first: number, replayed: number];
+        readonly set?: (fixture: Fixture, owner: Owner) => void;
+        /** Every step is sent alone instead of in the bulk calls of its operation. */
+        readonly single?: boolean;
+        readonly when: string;
+      }[] = [
+        { reports: [1, 1], when: 'every step succeeds' },
+        {
+          reports: [1, 1],
+          set: (_fixture, owner) => {
+            owner.item((id, time) => (id === firstId && time === 1 ? 'unavailable' : 'completed'));
+          },
+          when: 'one step is released and sent again',
+        },
+        {
+          reports: [1, 1],
+          set: (_fixture, owner) => {
+            owner.deliver('reply_lost');
+          },
+          when: 'the owner committed and its reply was lost',
+        },
+        {
+          reports: [0, 1],
+          set: (fixture) => {
+            fixture.lineage(firstId, 'busy');
+          },
+          when: 'a step is blocked until the next delivery',
+        },
+        {
+          // The ledger holds these settlements, but this delivery never learnt that: a missed report, never a second.
+          reports: [0, 0],
+          set: (fixture) => {
+            fixture.atomic(true);
+            fixture.refreshOutage('acknowledgement');
+          },
+          when: 'the ledger committed and its answer was lost',
+        },
+        {
+          reports: [0, 0],
+          set: (fixture) => {
+            fixture.beforeRefresh(settledElsewhere('price-define'));
+          },
+          when: 'another delivery settled some of the steps',
+        },
+        ...[false, true].map((single) => ({
+          reports: [0, 0] as const,
+          set: (fixture: Fixture) => {
+            fixture.beforeClaim(settledElsewhere(created.effect.effectKey));
+          },
+          single,
+          when: `another delivery settled a step right before the ${single ? 'single' : 'bulk'} claim`,
+        })),
+      ];
+      for (const { reports, set, single, when } of cases) {
+        const fixture = harness();
+        fixture.replaceJob(job);
+        const owner = bulkOwner(
+          fixture,
+          owned.map((each) => ({ ...each, bulkActionKey: single === true ? undefined : each.bulkActionKey })),
+        );
+        set?.(fixture, owner);
+        const worker = yield* owner.worker;
+        const messages: unknown[] = [];
+        const logger = Logger.make(({ message }) => {
+          const logged = JSON.stringify(message);
+          if (logged.includes('symmy.products.job_terminal')) {
+            messages.push(message);
+          }
+        });
+        const deliver = Effect.gen(function* deliverJob() {
+          const delivery = yield* worker
+            .execute({ jobId }, context)
+            .pipe(Effect.provideService(References.CurrentLoggers, new Set([logger])), Effect.exit, Effect.forkChild);
+          yield* TestClock.adjust('30 seconds');
+          yield* Fiber.join(delivery);
+        });
+        yield* deliver;
+        expect({ reports: messages.length, when }).toEqual({ reports: reports[0], when });
+        fixture.lineage(firstId, 'free');
+        yield* deliver;
+        yield* deliver;
+        expect({ reports: messages.length, when }).toEqual({ reports: reports[1], when });
+        expect(fixture.job().effects.every(({ state }) => state === 'settled')).toBe(true);
+        expect([...owner.ran.values()].every((runs) => runs === 1 || when.startsWith('one step'))).toBe(true);
+        // Counts and fixed words only: no id, name, price or text of the request.
+        expect(messages).toEqual(messages.map(() => [report]));
+      }
+    }),
+  );
 
   it.effect(
     'counts completed products with all four prices across a 150-row import',

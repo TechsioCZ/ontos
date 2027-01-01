@@ -217,14 +217,16 @@ const ownedOperations = (
   });
 };
 
-/** Real admission split, planner, adapter registrations, scheduler and projection; simulated persistence and owner replies. */
-const measure = Effect.fnUntraced(function* measure<E, R>(run: Run<E, R>, { existing, variant }: Scenario, cut: Cut) {
-  const layer = SymmyCatalogPricingInventoryAdaptersLive.pipe(Layer.provide(NodeCrypto.layer));
-  const { adapters } = Context.get(yield* Layer.build(layer), SymmyCatalogPricingInventoryAdapters);
-  const receivedAt = yield* DateTime.now;
-  const started = yield* now;
+const IMPORT_ROWS = 150;
+
+const productJobs = Effect.fnUntraced(function* productJobs(
+  variant: Variant,
+  count: number,
+  unitItems: number,
+  receivedAt: DateTime.Utc,
+) {
   const input = yield* Effect.forEach(
-    Array.from({ length: 150 }, (_, index) => index),
+    Array.from({ length: count }, (_, index) => index),
     Effect.fnUntraced(function* row(index: number) {
       const identifier = { type: 'sku', value: `synthetic-${index}` };
       const prices = [
@@ -241,8 +243,8 @@ const measure = Effect.fnUntraced(function* measure<E, R>(run: Run<E, R>, { exis
     }),
   );
   const rows = yield* Schema.decodeUnknownEffect(SymmyProductRowsSchema)(input);
-  const jobs = yield* Effect.forEach(
-    symmyAdmissionUnits(rows, symmyProductPlanItems, cut.unitItems),
+  return yield* Effect.forEach(
+    symmyAdmissionUnits(rows, symmyProductPlanItems, unitItems),
     (unit, index) =>
       buildSymmyProductPlan({
         digest: (text) => Effect.succeed(createHash('sha256').update(text).digest('hex')),
@@ -257,6 +259,25 @@ const measure = Effect.fnUntraced(function* measure<E, R>(run: Run<E, R>, { exis
       }).pipe(Effect.flatMap(Effect.fromOption), Effect.map(pinnedJob)),
     { concurrency: 1 },
   );
+});
+
+export const smallPricedProductJob = Effect.fnUntraced(function* smallPricedProductJob() {
+  const layer = SymmyCatalogPricingInventoryAdaptersLive.pipe(Layer.provide(NodeCrypto.layer));
+  const { adapters } = Context.get(yield* Layer.build(layer), SymmyCatalogPricingInventoryAdapters);
+  const jobs = yield* productJobs('sku', 2, SYMMY_ADMISSION_UNIT_ITEMS, yield* DateTime.now);
+  expect(jobs).toHaveLength(1);
+  const [job] = jobs;
+  assert.isDefined(job);
+  return { groups, job, owned: ownedOperations(job, adapters, false) };
+});
+
+/** Real admission split, planner, adapter registrations, scheduler and projection; simulated persistence and owner replies. */
+const measure = Effect.fnUntraced(function* measure<E, R>(run: Run<E, R>, { existing, variant }: Scenario, cut: Cut) {
+  const layer = SymmyCatalogPricingInventoryAdaptersLive.pipe(Layer.provide(NodeCrypto.layer));
+  const { adapters } = Context.get(yield* Layer.build(layer), SymmyCatalogPricingInventoryAdapters);
+  const receivedAt = yield* DateTime.now;
+  const started = yield* now;
+  const jobs = yield* productJobs(variant, IMPORT_ROWS, cut.unitItems, receivedAt);
   expect(jobs.length > 1).toBe(cut.split);
   const planned = yield* now;
   const byOperation = new Map<string, { bulk: Set<string>; single: number }>();
@@ -318,7 +339,7 @@ const measure = Effect.fnUntraced(function* measure<E, R>(run: Run<E, R>, { exis
       }
     }
   }
-  expect(completed.size).toBe(rows.length);
+  expect(completed.size).toBe(IMPORT_ROWS);
   if (work.single === 0) {
     expect(work.transactions).toBe(
       work.bulk * BULK_CALL_TRANSACTIONS + work.local * LOCAL_GROUP_TRANSACTIONS + jobs.length * DELIVERY_TRANSACTIONS,

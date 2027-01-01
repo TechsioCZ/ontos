@@ -57,6 +57,7 @@ import {
 } from './symmy-job-worker-error.ts';
 import type { SymmyJobWorkerError } from './symmy-job-worker-error.ts';
 import { SymmyWorkerIdentity, symmyJobRetryPolicy, symmyJobWorkerKey } from './symmy-worker-identity.service.ts';
+import { observeProductCompletion } from './symmy-product-completion.ts';
 import { SymmyJobNotification } from './symmy-job-notification.service.ts';
 import { SymmyJobIdSchema } from '../../shared/domain/symmy-job-identities.ts';
 import {
@@ -245,6 +246,8 @@ type SavedEffects = ReadonlyMap<string, SavedEffect>;
 export interface SymmyWaveSnapshot {
   readonly current: SymmyExecutionJob;
   readonly savedEffects: SavedEffects;
+  /** Still open, in job order. Rebuilt even for a state change without a version change. */
+  readonly unsettled: readonly SavedEffect[];
 }
 
 /** Lets the transaction with the last write of a wave also read the state the wave ended in. */
@@ -259,8 +262,6 @@ interface WaveEnd {
 
 const isEffectKey = Schema.is(Schema.String);
 const itemEffect = (itemKey: string, effectKey: string) => `${itemKey}\u0000${effectKey}`;
-const savedEffectsOf = (job: SymmyExecutionJob): SavedEffects =>
-  new Map(job.effects.map((saved) => [saved.effect.ref.effectId, saved]));
 
 const dependencyLinksOf = (job: SymmyExecutionJob): DependencyLinks => {
   const itemKeys = new Map<string, string>(job.plan.items.map(({ itemId, itemKey }) => [itemId, itemKey]));
@@ -809,7 +810,7 @@ const settledOnLastAttempt = (effect: SymmyPinnedEffect, outcome: SymmyExecution
     : outcome;
 
 type BegunEffect =
-  | { readonly status: 'blocked' | 'refused' | 'settled' | 'waiting' }
+  | { readonly status: 'alreadySettled' | 'blocked' | 'refused' | 'settled' | 'waiting' }
   | {
       readonly authority: OriginalAuthority;
       readonly recovering: boolean;
@@ -846,7 +847,7 @@ const beginEffect = Effect.fn('SymmyJobWorker.beginEffect')(function* begin(
   const { effectId } = saved.effect.ref;
   const claim = yield* store.claim(job.jobId, effectId, claimToken);
   if (claim.mode === 'waiting' || claim.mode === 'settled') {
-    return { status: claim.mode };
+    return { status: claim.mode === 'settled' ? 'alreadySettled' : 'waiting' };
   }
   if (claim.mode !== 'execute' && claim.mode !== 'recover') {
     return { status: 'refused' };
@@ -976,7 +977,7 @@ const processEffect = Effect.fn('SymmyJobWorker.processEffect')(function* proces
   readPrincipal: CachedSystemPrincipal,
 ) {
   if (saved.state === 'settled') {
-    return yield* Effect.void;
+    return 'alreadySettled' as const;
   }
   if (dependencies.some((entry) => entry.state !== 'settled')) {
     return yield* symmyJobWorkerUnavailable();
@@ -1014,8 +1015,8 @@ const processEffect = Effect.fn('SymmyJobWorker.processEffect')(function* proces
       saved,
     );
   }
-  if (begun.status === 'waiting') {
-    return 'waiting' as const;
+  if (begun.status === 'waiting' || begun.status === 'alreadySettled') {
+    return begun.status;
   }
   return yield* unclaimed(begun.status);
 });
@@ -1041,6 +1042,7 @@ interface SendingMember extends CallMember {
   readonly sent: SymmyPinnedEffect;
 }
 interface EndedMember {
+  readonly alreadySettled?: boolean;
   readonly effectId: string;
   readonly result: Result.Result<void, SymmyJobWorkerError>;
 }
@@ -1230,6 +1232,7 @@ const claimCall = Effect.fn('SymmyJobWorker.claimCall')(function* claimMembers(
       const claim = claims.get(effect.ref.effectId) ?? { status: 'refused' };
       if (claim.status !== 'claimed') {
         const ended: EndedMember = {
+          alreadySettled: claim.status === 'settled',
           effectId: effect.ref.effectId,
           result: yield* Effect.result(unclaimed(claim.status)),
         };
@@ -1814,19 +1817,29 @@ const notifyCompletion = Effect.fn('SymmyJobWorker.notifyCompletion')(function* 
   return yield* new OutboxWorkerDeferred({ wakeAtMs: Math.max(delivery.wakeAtMs, now + 1000) });
 });
 
-const validJob = (job: SymmyExecutionJob, context: OutboxWorkerHandlerContext) => {
+const initialSnapshot = (
+  job: SymmyExecutionJob,
+  context: OutboxWorkerHandlerContext,
+): Option.Option<SymmyWaveSnapshot> => {
   const planned = job.plan.items.flatMap((item) => item.effects);
   if (
     job.originalPrincipalId !== context.actorPrincipalId ||
     planned.length !== job.effects.length ||
     new Set(planned.map((effect) => effect.ref.effectId)).size !== planned.length
   ) {
-    return false;
+    return Option.none();
   }
   // Linear: effect ids are unique in the admitted plan, so one map replaces the earlier quadratic `some` scan.
-  const savedById = new Map(job.effects.map((saved) => [saved.effect.ref.effectId, saved.effect]));
-  return planned.every((effect) => {
-    const saved = savedById.get(effect.ref.effectId);
+  const savedEffects = new Map<string, SavedEffect>();
+  const unsettled: SavedEffect[] = [];
+  for (const saved of job.effects) {
+    savedEffects.set(saved.effect.ref.effectId, saved);
+    if (saved.state !== 'settled') {
+      unsettled.push(saved);
+    }
+  }
+  const valid = planned.every((effect) => {
+    const saved = savedEffects.get(effect.ref.effectId)?.effect;
     return (
       saved !== undefined &&
       sameEffect(saved, effect) &&
@@ -1836,6 +1849,7 @@ const validJob = (job: SymmyExecutionJob, context: OutboxWorkerHandlerContext) =
       effect.ref.mappingVersion === (job.plan.sourceMappingVersion ?? job.mappingVersion)
     );
   });
+  return valid ? Option.some({ current: job, savedEffects, unsettled }) : Option.none();
 };
 
 /** An effect this delivery sends again, through the recovery every claim of a released effect starts with. */
@@ -1855,6 +1869,8 @@ interface ExecutionWave extends SymmyWaveSnapshot {
   readonly retries: EffectRetries;
   /** No retry starts at or after this instant. */
   readonly retryUntilMs: number;
+  /** Successful, fenced ledger settlements made by this delivery, not merely seen on refresh. */
+  readonly settlements: number;
   /** A membership waits for an earlier order of its lineage. */
   readonly waiting: boolean;
 }
@@ -1863,6 +1879,7 @@ interface ReadyEffectResult {
   readonly failure: Option.Option<SymmyJobWorkerError>;
   readonly priceWakeAtMs: number | null;
   readonly retry: Option.Option<EffectRetry>;
+  readonly settledHere?: true;
   readonly waiting: boolean;
 }
 /** When and how far spread the effects of one owner call that failed just now are sent again. */
@@ -1894,6 +1911,7 @@ const idleEffect: ReadyEffectResult = {
   retry: Option.none(),
   waiting: false,
 };
+const settledEffect: ReadyEffectResult = { ...idleEffect, settledHere: true };
 const executeReadyEffect = Effect.fn('SymmyJobWorker.executeReadyEffect')(function* ready(
   context: OutboxWorkerHandlerContext,
   current: SymmyExecutionJob,
@@ -1910,7 +1928,10 @@ const executeReadyEffect = Effect.fn('SymmyJobWorker.executeReadyEffect')(functi
   if (answer.success === 'waiting') {
     return { ...idleEffect, waiting: true };
   }
-  return answer.success === undefined ? idleEffect : { ...idleEffect, priceWakeAtMs: answer.success.wakeAtMs };
+  if (answer.success === 'alreadySettled') {
+    return idleEffect;
+  }
+  return answer.success === undefined ? settledEffect : { ...idleEffect, priceWakeAtMs: answer.success.wakeAtMs };
 });
 
 /** What one ready effect came to. */
@@ -1929,7 +1950,7 @@ const executeReadyCall = Effect.fn('SymmyJobWorker.executeReadyCall')(function* 
 ): Effect.fn.Return<readonly RanEffect[], never, WorkerRequirements> {
   const ended = yield* processCall(context, current, call, readPrincipal, waveEnd);
   const pause = yield* retryPause;
-  return ended.map(({ effectId, result }) => ({
+  return ended.map(({ alreadySettled, effectId, result }) => ({
     effectId,
     result: Result.match(result, {
       onFailure: (failure) => ({
@@ -1937,7 +1958,7 @@ const executeReadyCall = Effect.fn('SymmyJobWorker.executeReadyCall')(function* 
         failure: Option.some(failure),
         retry: nextRetry(failure, retries.get(effectId), pause),
       }),
-      onSuccess: () => idleEffect,
+      onSuccess: () => (alreadySettled === true ? idleEffect : settledEffect),
     }),
   }));
 });
@@ -2062,6 +2083,7 @@ export const mergeSymmyWaveSnapshot = (
     return Option.none();
   }
   const effects: SavedEffect[] = [];
+  const unsettled: SavedEffect[] = [];
   for (const saved of current.effects) {
     const { effectId } = saved.effect.ref;
     const updated = next.get(effectId);
@@ -2069,23 +2091,34 @@ export const mergeSymmyWaveSnapshot = (
       return Option.none();
     }
     effects.push(updated);
+    if (updated.state !== 'settled') {
+      unsettled.push(updated);
+    }
   }
-  return Option.some({ current: { ...current, effects }, savedEffects: next });
+  return Option.some({ current: { ...current, effects }, savedEffects: next, unsettled });
 };
 
-const readRefreshedWave = Effect.fn('SymmyJobWorker.readRefreshedWave')(function* refreshedWave(
-  store: SymmyJobExecutionStore,
-  current: SymmyExecutionJob,
+/**
+ * The versions this delivery still holds full pins for. Only a step still to run, or a step it depends on, is read
+ * beyond its outcome, state and version from here on. Its receipt and invocation are written while it runs, so once its
+ * version moved its full state is read with the rest. An effect that is sent again stays among them.
+ */
+const knownVersions = (
+  { attempted, savedEffects, unsettled }: ExecutionWave,
   links: DependencyLinks,
-  savedEffects: SavedEffects,
-  attempted: ReadonlySet<string>,
-): Effect.fn.Return<Option.Option<SymmyWaveSnapshot>, SymmyJobExecutionStoreError> {
-  // Only a step still to run, or a step it depends on, is read beyond its outcome, state and version from here on. Its
-  // receipt and invocation are written while it runs, so once its version moved its full state is read with the rest.
+  ran: readonly RanEffect[],
+  settled: readonly string[],
+): ReadonlyMap<string, number> => {
+  const finished = new Set(settled);
+  for (const { effectId, result } of ran) {
+    if (Option.isNone(result.retry)) {
+      finished.add(effectId);
+    }
+  }
   const known = new Map<string, number>();
-  for (const saved of current.effects) {
+  for (const saved of unsettled) {
     const { effectId } = saved.effect.ref;
-    if (saved.state !== 'settled' && !attempted.has(effectId)) {
+    if (!attempted.has(effectId) && !finished.has(effectId)) {
       known.set(effectId, saved.version);
       for (const link of links.get(effectId) ?? []) {
         const dependency = savedEffects.get(link.effectId);
@@ -2095,6 +2128,14 @@ const readRefreshedWave = Effect.fn('SymmyJobWorker.readRefreshedWave')(function
       }
     }
   }
+  return known;
+};
+
+const readRefreshedWave = Effect.fn('SymmyJobWorker.readRefreshedWave')(function* refreshedWave(
+  store: SymmyJobExecutionStore,
+  { current, savedEffects }: SymmyWaveSnapshot,
+  known: ReadonlyMap<string, number>,
+): Effect.fn.Return<Option.Option<SymmyWaveSnapshot>, SymmyJobExecutionStoreError> {
   const read = yield* store.readEffectStates(current.jobId, known);
   if (Option.isNone(read)) {
     return Option.none<SymmyWaveSnapshot>();
@@ -2149,6 +2190,28 @@ const waveProgress = (before: WaveProgress, ran: readonly RanEffect[], retries: 
   return progress;
 };
 
+/**
+ * The steps that can run now, in job order. A retry joins the first wave after its pause, so what became ready meanwhile
+ * never waits for it.
+ */
+const readyEffects = (state: ExecutionWave, links: DependencyLinks, now: number): readonly ReadyEffect[] => {
+  const { attempted, retries, retryUntilMs, savedEffects, unsettled } = state;
+  const isSettled = ({ effectId }: DependencyLink) => savedEffects.get(effectId)?.state === 'settled';
+  const ready: ReadyEffect[] = [];
+  for (const saved of unsettled) {
+    const { effectId } = saved.effect.ref;
+    const retry = retries.get(effectId);
+    if (
+      !attempted.has(effectId) &&
+      (retry === undefined || (retry.dueAtMs <= now && now < retryUntilMs)) &&
+      (links.get(effectId) ?? []).every(isSettled)
+    ) {
+      ready.push({ dependencies: dependenciesFor(links, savedEffects, saved.effect), saved });
+    }
+  }
+  return ready;
+};
+
 const executeWave = Effect.fn('SymmyJobWorker.executeWave')(function* wave(
   context: OutboxWorkerHandlerContext,
   links: DependencyLinks,
@@ -2157,18 +2220,7 @@ const executeWave = Effect.fn('SymmyJobWorker.executeWave')(function* wave(
   catalogHeadTurns: Semaphore.Semaphore,
 ): Effect.fn.Return<ExecutionWave, SymmyJobWorkerError, WorkerRequirements> {
   const now = yield* Clock.currentTimeMillis;
-  const { savedEffects } = state;
-  // A retry joins the first wave after its pause, so what became ready meanwhile never waits for it.
-  const due = ({ dueAtMs }: EffectRetry) => dueAtMs <= now && now < state.retryUntilMs;
-  const ready = state.current.effects.filter(({ effect: { ref }, state: phase }) => {
-    const retry = state.retries.get(ref.effectId);
-    return (
-      phase !== 'settled' &&
-      !state.attempted.has(ref.effectId) &&
-      (retry === undefined || due(retry)) &&
-      (links.get(ref.effectId) ?? []).every(({ effectId }) => savedEffects.get(effectId)?.state === 'settled')
-    );
-  });
+  const ready = readyEffects(state, links, now);
   if (ready.length === 0) {
     return yield* pauseOrEnd(state, now);
   }
@@ -2176,26 +2228,11 @@ const executeWave = Effect.fn('SymmyJobWorker.executeWave')(function* wave(
   // Two such creates must not overlap, in this wave or in a job running beside this one: the worker's one lane
   // serializes them while independent ready effects still overlap.
   const { adapters } = yield* SymmyEffectAdapters;
-  const units = readyUnits(
-    adapters,
-    ready.map((saved) => ({ dependencies: dependenciesFor(links, savedEffects, saved.effect), saved })),
-    now,
-  );
+  const units = readyUnits(adapters, ready, now);
   const ended = yield* Ref.make<readonly (readonly RanEffect[])[]>([]);
   const kept = yield* Ref.make(Option.none<SymmyWaveSnapshot>());
-  // An effect that is sent again stays among those the refresh reads in full.
   const readWaveEnd = (store: SymmyJobExecutionStore, ran: readonly RanEffect[], settled: readonly string[]) =>
-    readRefreshedWave(
-      store,
-      state.current,
-      links,
-      savedEffects,
-      new Set([
-        ...state.attempted,
-        ...ran.flatMap(({ effectId, result }) => (Option.isNone(result.retry) ? [effectId] : [])),
-        ...settled,
-      ]),
-    );
+    readRefreshedWave(store, state, knownVersions(state, links, ran, settled));
   const waveEnd: WaveEnd = {
     keep: (snapshot) => Ref.set(kept, snapshot),
     // Every other call has then committed its last write, so this one reads the same state as a transaction after it.
@@ -2250,6 +2287,10 @@ const executeWave = Effect.fn('SymmyJobWorker.executeWave')(function* wave(
     return yield* symmyJobWorkerInvalid();
   }
   const retries = retriesAfter(state.retries, ran, refreshed.value.savedEffects);
+  let { settlements } = state;
+  for (const { result } of ran) {
+    settlements += result.settledHere === true ? 1 : 0;
+  }
   return {
     ...waveProgress(state, ran, retries),
     attempted: new Set([
@@ -2260,6 +2301,7 @@ const executeWave = Effect.fn('SymmyJobWorker.executeWave')(function* wave(
     done: false,
     retries,
     retryUntilMs: state.retryUntilMs,
+    settlements,
   };
 });
 
@@ -2302,20 +2344,22 @@ const executeJob = Effect.fn('SymmyJobWorker.execute')(function* execute(
   if (refused) {
     return yield* notifyCompletion(context, payload.jobId, Option.none(), readPrincipal);
   }
-  if (Option.isNone(job) || !validJob(job.value, context)) {
-    return yield* symmyJobWorkerInvalid();
-  }
-  const links = dependencyLinksOf(job.value);
+  const initial = yield* job.pipe(
+    Option.flatMap((loaded) => initialSnapshot(loaded, context)),
+    Effect.fromOption,
+    Effect.mapError(symmyJobWorkerInvalid),
+  );
+  const links = dependencyLinksOf(initial.current);
   const runDelivery = Effect.gen(function* runDeliveryEffects() {
     const progress = yield* Ref.make<ExecutionWave>({
       attempted: new Set<string>(),
-      current: job.value,
+      ...initial,
       done: false,
       firstFailure: Option.none<SymmyJobWorkerError>(),
       priceWakeAtMs: null,
       retries: new Map(),
       retryUntilMs: (yield* Clock.currentTimeMillis) + effectRetryPolicy.windowMs,
-      savedEffects: savedEffectsOf(job.value),
+      settlements: 0,
       waiting: false,
     });
     // Ends: every wave finishes an effect or spends one of its bounded retries, and a pause ends in a wave.
@@ -2324,6 +2368,10 @@ const executeJob = Effect.fn('SymmyJobWorker.execute')(function* execute(
       Effect.tap((state) => Ref.set(progress, state)),
       Effect.repeat({ until: ({ done }) => done }),
     );
+    // After commit, before any notification or staff-write retry. Never publish an in-transaction snapshot.
+    if (initial.current.routeKey === 'productsBatch') {
+      yield* observeProductCompletion(initial.current, final.savedEffects, final.settlements);
+    }
     // A scheduled price must not turn a real sibling failure into budget-free retries.
     if (!final.waiting && Option.isSome(final.firstFailure)) {
       return yield* final.firstFailure.value;
@@ -2332,10 +2380,7 @@ const executeJob = Effect.fn('SymmyJobWorker.execute')(function* execute(
     // the delivery is deferred, as for a notification not yet due, and spends none of its retry budget, so a sibling
     // that fails on the last attempt cannot leave the waiting membership without a wake. The claim bounds the wait and
     // then refuses the membership for good, after which a failure counts again.
-    if (
-      (final.waiting || final.priceWakeAtMs !== null) &&
-      final.current.effects.some(({ state }) => state !== 'settled')
-    ) {
+    if ((final.waiting || final.priceWakeAtMs !== null) && final.unsettled.length !== 0) {
       const now = yield* Clock.currentTimeMillis;
       const retryWake = final.waiting ? now + membershipOrderWaitMs : Infinity;
       const priceWake = final.priceWakeAtMs === null ? Infinity : Math.max(now + 1000, final.priceWakeAtMs);
@@ -2344,7 +2389,7 @@ const executeJob = Effect.fn('SymmyJobWorker.execute')(function* execute(
     if (Option.isSome(final.firstFailure)) {
       return yield* final.firstFailure.value;
     }
-    if (final.current.effects.some(({ state }) => state !== 'settled')) {
+    if (final.unsettled.length !== 0) {
       return yield* symmyJobWorkerUnavailable();
     }
     yield* notifyCompletion(context, final.current.jobId, Option.some(final.current), readPrincipal);
