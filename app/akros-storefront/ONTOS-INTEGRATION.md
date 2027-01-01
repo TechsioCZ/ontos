@@ -328,6 +328,8 @@ Sequence:
 
 1. The shopper submits the order. OntOS places it with `payment.method: ONLINE_GATEWAY`, `status: PENDING` and no provider
    reference yet.
+   The shop then opens the confirmation with `payment=comgate`, which starts the payment (step 2) once and goes to
+   Comgate by itself.
 2. `POST /api/ontos/payments/comgate/start` proves the order to the owner with `StartStorefrontPayment` (the same proof as
    the mock start route: the secret submission id for a guest, the portal account for a customer). The route then creates
    the Comgate payment (`POST /v2.0/payment.json`, Basic authorization): `curr` = the order's market currency (with
@@ -337,7 +339,9 @@ Sequence:
    `transId` on the order's payment through the owner (`RecordStorefrontPayment` with outcome `PENDING`,
    `payment.provider: "COMGATE"`, `payment.providerRef: transId`) and answers the `redirect` URL to the shopper.
 3. The shopper pays at Comgate and returns to `/potvrzeni-objednavky?order=…`. That page shows the payment state the owner
-   holds. Query parameters are never read as the state, and the return alone records nothing.
+   holds. Query parameters are never read as the state. While the payment is pending the page calls
+   `POST /api/ontos/payments/comgate/status`, which reads the transaction's status from Comgate and records it exactly as
+   a notification would (same checks, same invocation key), so a later notification changes nothing.
 4. Comgate calls the notify endpoint server to server. It verifies the push (below), then reads the status of the
    `transId` again with `GET /v2.0/payment/transId/{id}.json` and records only that answer with `RecordStorefrontPayment`.
    The notify response is always a plain 200 with `code=0&message=OK` for a recorded outcome, so Comgate does not
@@ -362,8 +366,11 @@ and changes no order. A `PENDING` lookup after `PAID` never downgrades the order
 
 Retry: after `FAILED` or `CANCELLED`, the checkout's "Zaplatit" calls `start` again. That creates a new Comgate payment
 with a new `transId`, stored as the order's `providerRef`. Comgate has no idempotency key, so the start is called once
-per press; a press whose answer was lost is answered by the owner's state (PENDING with the stored `transId`) before a
-new payment is created.
+per press. An attempt the owner holds as PENDING is first checked at Comgate: still payable, the same `transId` is
+opened again; paid, nothing is opened; cancelled (Comgate reports an expired payment so too), a new payment is created.
+When Comgate cannot answer, no new payment is created. Overlapping starts of one order take turns, so the second resumes
+the payment the first registered. Should two storefront processes create one each, the owner registers only the first;
+the other is cancelled at Comgate (`DELETE /v2.0/payment/transId/{id}.json`) and its link is never given out.
 
 Owner side (merchandise): `OrderPayment.provider` takes `COMGATE` besides `MOCK_HOSTED`; `RecordStorefrontPayment` names
 its provider and accepts a Comgate `transId`; a Comgate `PAID` is not gated by the demo switch but by the storefront's
