@@ -239,6 +239,57 @@ describe('Storefront Merchandise reads (demo)', () => {
   );
 });
 
+it.live(
+  'RD-11 resolves the homepage sections of this application for a guest or the proven account, each time anew',
+  () =>
+    Effect.gen(function* homepageSections() {
+      const marketId = '50000000-0000-4000-8000-000000000001';
+      const SECTIONS_PATH = '/merchandise-api/reads/resolved-homepage-sections';
+      const resolved = {
+        resolvedAt: '2027-01-01T08:00:00.000Z',
+        sections: [
+          {
+            cards: [
+              {
+                detailPath: '/produkt/sroub?variantDetail=m6x40',
+                parameters: [],
+                productName: 'Šroub',
+                variant: { productId: 'sroub', variantId: 'm6x40' },
+                variantCode: 'S-40',
+              },
+            ],
+            id: '60000000-0000-4000-8000-000000000001',
+            name: 'Nejprodávanější',
+          },
+        ],
+      };
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, (request) =>
+        request.pathname === SECTIONS_PATH ? json(200, { ...resolved, staffOnly: true }) : owners(request),
+      );
+      const read = (session: string | null, query = `?marketId=${marketId}`) =>
+        wire.send({
+          ...customerOrders('', { 'ontos-customer-session': session }),
+          path: `/merchandise/homepage-sections${query}`,
+        });
+      const asked = () => wire.calls.filter(({ pathname }) => pathname === SECTIONS_PATH).map(({ body }) => body);
+      const answer = yield* read(null);
+      expect(answer.status).toBe(200);
+      expect(decodeJson(answer.text)).toStrictEqual(resolved);
+      expect((yield* read(SESSION)).status).toBe(200);
+      expect((yield* read(null)).status).toBe(200);
+      const guest = { customer: { kind: 'guest' }, domain: 'shop-a', marketId };
+      expect(asked()).toStrictEqual([
+        guest,
+        { ...guest, customer: { customerAccountId: accountId, kind: 'account' } },
+        guest,
+      ]);
+      // Neither the customer nor the domain is the caller's to name, and a refused session is no guest.
+      expect((yield* read(null, `?marketId=${marketId}&domain=akros-b2b`)).status).toBe(400);
+      expect((yield* read('not-a-portal-cookie=1')).status).toBe(401);
+      expect(asked()).toHaveLength(3);
+    }),
+);
+
 it.live('RD-10 reads only the session’s carts and refuses another account’s collection', () =>
   Effect.gen(function* carts() {
     const marketId = '50000000-0000-4000-8000-000000000001';

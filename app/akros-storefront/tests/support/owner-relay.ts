@@ -348,6 +348,36 @@ const governedRoutes = new Map<string, GovernedRoute>([
     },
   ],
   [
+    `${STOREFRONT_API_PATH}/merchandise/homepage-sections`,
+    async (request, ask) => {
+      const shopper =
+        request.headers.get(CUSTOMER_SESSION_HEADER) === null
+          ? undefined
+          : await shopperAccount(request, ask);
+      if (shopper !== undefined && Result.isFailure(shopper)) {
+        return shopper.failure;
+      }
+      return await readAnswer(
+        await ask(
+          ownerCallOf(request, {
+            body: {
+              customer:
+                shopper === undefined
+                  ? { kind: "guest" }
+                  : { customerAccountId: shopper.success.id, kind: "account" },
+              domain: "akros-storefront",
+              marketId: new URL(request.url).searchParams.get("marketId"),
+            },
+            method: "POST",
+            owner: "merchandise",
+            path: "/reads/resolved-homepage-sections",
+          }),
+        ),
+        notPermitted,
+      );
+    },
+  ],
+  [
     `${STOREFRONT_API_PATH}/currency-aware/orders`,
     async (request, ask) => {
       const body = await jsonOf(request);

@@ -584,6 +584,18 @@ all of them. Only a `suggestions` request fills the field.
 This addition is scoped to the demo branch. No route, permission, grant, header, error or required field changes,
 and existing requests and answers stay as they are.
 
+## Amendment, 1 January 2027: homepage sections on the demo branch
+
+> **Status.** `proposed` with the storefront part of issue #2466; the product owner's approval of the route is open.
+
+`GET /storefront/v1/merchandise/homepage-sections` (`storefront-merchandise.homepage-sections`) answers the sections of
+stock-variant cards a storefront's homepage shows now in the market named by `marketId`. The edge states the domain
+from the admitted storefront application and the customer from the portal session it has proven; the storefront names
+neither. Without `Ontos-Customer-Session` the answer is a guest's, and a presented session the realm does not admit
+answers `401` `CUSTOMER_SESSION_INVALID`, never a guest's answer. Merchandise resolves every request anew.
+
+This addition is scoped to the demo branch. No existing route, field, permission, header or error changes.
+
 ## Considered options
 
 1. **Keep the generator as the source.** Rejected: a route would be stated in command-line flags, the HttpApi it

@@ -1,8 +1,16 @@
 import { CartLookupSchema } from '@app/merchandise-storefront-contracts/storefront-order';
 import { V1RecordsSchema } from '@app/commerce-storefront-api-contracts/storefront-merchandise';
-import type { StorefrontCustomerOrdersQuery } from '@app/commerce-storefront-api-contracts/storefront-merchandise';
+import type {
+  StorefrontCustomerOrdersQuery,
+  StorefrontHomepageSectionsQuery,
+} from '@app/commerce-storefront-api-contracts/storefront-merchandise';
 import type { StorefrontProblemCause } from '@app/commerce-storefront-api-contracts';
 import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
+import { RESOLVED_HOMEPAGE_SECTIONS_READ } from '@app/merchandise-storefront-contracts/homepage-sections/management';
+import {
+  ResolvedHomepageSectionsRequestSchema,
+  ResolvedHomepageSectionsResponseSchema,
+} from '@app/merchandise-storefront-contracts/homepage-sections/resolution';
 import {
   StorefrontOrderDocumentSchema,
   StorefrontProductMediaSchema,
@@ -166,6 +174,41 @@ const customerCarts = Effect.fn('StorefrontMerchandiseIngress.customerCarts')(fu
   return carts;
 }, Effect.scoped);
 
+const decodeSectionsRequest = Schema.decodeUnknownEffect(ResolvedHomepageSectionsRequestSchema);
+
+/**
+ * The homepage sections of this storefront application for a guest, or for the account the presented portal session
+ * proves: a presented session is never downgraded to a guest. Nothing is held between requests.
+ */
+const homepageSections = Effect.fn('StorefrontMerchandiseIngress.homepageSections')(function* homepageSections(
+  {
+    query,
+    request,
+  }: { readonly query: StorefrontHomepageSectionsQuery; readonly request: HttpServerRequest.HttpServerRequest },
+  channel: StorefrontChannelRequestContext,
+) {
+  const shopper =
+    request.headers['ontos-customer-session'] === undefined
+      ? undefined
+      : yield* shopperAccount(channel, request, MERCHANDISE);
+  const body = yield* decodeSectionsRequest({
+    customer: shopper === undefined ? { kind: 'guest' } : { customerAccountId: shopper.account.id, kind: 'account' },
+    domain: channel.storefrontAppId,
+    marketId: query.marketId,
+  }).pipe(Effect.catchTag('SchemaError', () => channel.refuse(unavailable)));
+  return yield* callStorefrontOwner(
+    channel,
+    ownerJson(shopper === undefined ? channel : { ...channel, delegate: shopper.delegateNext }, {
+      answer: ResolvedHomepageSectionsResponseSchema,
+      body,
+      method: 'POST',
+      owner: MERCHANDISE,
+      path: RESOLVED_HOMEPAGE_SECTIONS_READ.path,
+    }),
+    readCause({ code: 'STOREFRONT_NOT_PERMITTED' }),
+  );
+}, Effect.scoped);
+
 export const storefrontMerchandiseChannelIngressLive = HttpApiBuilder.group(
   commerceStorefrontApiApi,
   'storefront-merchandise',
@@ -188,6 +231,13 @@ export const storefrontMerchandiseChannelIngressLive = HttpApiBuilder.group(
       .handle(
         'customer-carts',
         publicRead({ channels: ['B2C', 'B2B'], routeKey: 'storefront-merchandise.customer-carts' }, customerCarts),
+      )
+      .handle(
+        'homepage-sections',
+        publicRead(
+          { channels: ['B2C', 'B2B'], routeKey: 'storefront-merchandise.homepage-sections' },
+          homepageSections,
+        ),
       )
       .handle('records', publicRead({ channels: ['B2C', 'B2B'], routeKey: 'storefront-merchandise.records' }, records))
       .handle('media', publicRead({ channels: ['B2C', 'B2B'], routeKey: 'storefront-merchandise.media' }, media))

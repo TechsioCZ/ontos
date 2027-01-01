@@ -7023,6 +7023,88 @@
         }
       ]
     },
+    "storefront-merchandise.homepage-sections": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/merchandise/homepage-sections",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "query": {
+              "marketId": "50000000-0000-4000-8000-000000000001"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "resolvedAt": "2027-01-01T08:00:00.000Z",
+              "sections": [
+                {
+                  "id": "60000000-0000-4000-8000-000000000001",
+                  "name": "Nejprodávanější",
+                  "cards": [
+                    {
+                      "variant": {
+                        "productId": "sroub-m6",
+                        "variantId": "sroub-m6-20"
+                      },
+                      "variantCode": "M6X20",
+                      "productName": "Šroub se šestihrannou hlavou",
+                      "variantName": "M6 × 20",
+                      "parameters": [
+                        {
+                          "label": "Délka",
+                          "unit": "mm",
+                          "value": "20"
+                        }
+                      ],
+                      "detailPath": "/produkt/sroub-m6?variantDetail=sroub-m6-20",
+                      "price": {
+                        "currency": "CZK",
+                        "grossMinor": 1210,
+                        "netMinor": 1000,
+                        "unit": "ks"
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "GET",
+            "path": "/storefront/v1/merchandise/homepage-sections",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1"
+            },
+            "query": {
+              "marketId": "50000000-0000-4000-8000-000000000001"
+            }
+          },
+          "response": {
+            "status": 401,
+            "body": {
+              "_tag": "StorefrontAuthenticationProblem",
+              "detail": "Přihlášení se nepodařilo ověřit. Přihlaste se prosím znovu.",
+              "status": 401,
+              "title": "customer session invalid",
+              "type": "https://ontos.dev/problems/commerce-storefront/customer-session-invalid",
+              "code": "CUSTOMER_SESSION_INVALID",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.session.invalid",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
     "storefront-merchandise.media": {
       "availability": "PUBLISHED",
       "exchanges": [
