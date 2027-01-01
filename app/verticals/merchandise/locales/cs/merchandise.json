@@ -930,6 +930,8 @@
       "confirmFreight": "Potvrdit dopravné a uložit",
       "shippingMethod": "Způsob dopravy",
       "selectShipping": "Vyberte dopravu",
+      "pickupBranch": "Pobočka osobního odběru",
+      "selectPickupBranch": "Vyberte pobočku, kde si zákazník zboží vyzvedne",
       "shippingPriceInclVat": "Cena dopravy s DPH ({{currency}})",
       "currencyUnit": {
         "CZK": "Kč",

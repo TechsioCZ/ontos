@@ -1,3 +1,4 @@
+import { akrosPickupBranches } from '@app/merchandise-storefront-contracts/akros-shipping';
 import type { ShippingMethod } from '@app/merchandise-storefront-contracts/merchandise-model';
 
 /**
@@ -15,3 +16,6 @@ const demoShippingOffer = ['PPL', 'DPD', 'TOPTRANS', 'OSOBNI_ODBER'] as const sa
  */
 export const offeredShippingMethodsOf = (brand: string | undefined): readonly ShippingMethod[] =>
   brand === 'AKROS' ? akrosShippingOffer : demoShippingOffer;
+
+/** The branches personal pickup must name, by e-shop brand; `undefined` where pickup has no branches. */
+export const pickupBranchesOf = (brand: string | undefined) => (brand === 'AKROS' ? akrosPickupBranches : undefined);

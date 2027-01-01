@@ -37,6 +37,7 @@ import {
   orderLineGrossesMinor,
   orderLineNetMinor,
 } from '../../../../../shared/domain/order-totals.ts';
+import { pickupBranchesOf } from '../../../../../shared/domain/storefront-shipping.ts';
 import type { CustomerDirectory } from './customers-directory.ts';
 import { OrderEditForm } from './order-edit-form.tsx';
 import { useTaxLabels } from '../../provoz/produkty/product-tax-classification.ts';
@@ -1027,6 +1028,7 @@ export const OrderDetailContent = ({
             onEdited(message);
           }}
           order={order}
+          pickupBranches={pickupBranchesOf(brand)}
           pickupBrand={pickupBrand}
           products={products}
           revision={revision}
