@@ -108,17 +108,20 @@ export function rowsOf(audience: Audience, samples: readonly Sample[]): Row[] {
 }
 
 /**
- * The visits that also time the document's own response: a signed-in customer's product and cart, their list on a repeat
- * visit, and the home a guest opens first.
+ * The visits that also time the document's own response: a signed-in customer's home, product and cart, their list on a
+ * repeat visit, and the home a guest opens first.
  */
 export const asksDocumentEnd = ({ audience, page, visit }: Pick<Sample, 'audience' | 'page' | 'visit'>): boolean =>
   audience === 'guest'
     ? page === 'home' && visit === 'first'
-    : page === 'product' || page === 'cart' || (visit === 'repeat' && (page === 'category' || page === 'search'));
+    : page === 'home' ||
+      page === 'product' ||
+      page === 'cart' ||
+      (visit === 'repeat' && (page === 'category' || page === 'search'));
 
-/** The visits that also tell their parts: a guest's home its first paint, a signed-in customer's product and cart their answers. */
+/** The visits that also tell their parts: every home its first paint, a signed-in customer's product and cart their answers. */
 export const asksParts = ({ audience, page }: Pick<Sample, 'audience' | 'page'>): boolean =>
-  audience === 'guest' ? page === 'home' : page === 'product' || page === 'cart';
+  page === 'home' || (audience !== 'guest' && (page === 'product' || page === 'cart'));
 
 export const seconds = (ms: number | null) => (ms === null ? 'not shown' : `${(ms / 1000).toFixed(2)} s`);
 

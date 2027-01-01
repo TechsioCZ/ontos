@@ -456,8 +456,13 @@ export const knownCartProducts = async (lines: CartSelection, options: Operation
       known.push(product);
     }
     const [first] = known;
-    // Of several revisions, none is the one the fresh read will name.
-    if (first === undefined || known.some(({ page }) => page.revision !== first.page.revision)) {
+    // Of several revisions, none is the one the fresh read will name; nor is one older than the catalog's head.
+    const head = revisionReads[await requestChannel()].latest(REVISION_TIMING);
+    if (
+      first === undefined ||
+      (head !== undefined && first.page.revision < head) ||
+      known.some(({ page }) => page.revision !== first.page.revision)
+    ) {
       return null;
     }
     const { currency } = marketOfferOf(first.page, entry.marketId);

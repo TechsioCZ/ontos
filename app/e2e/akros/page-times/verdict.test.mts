@@ -152,7 +152,7 @@ const ORIGIN = 'https://shop.test';
 const ADDRESS = 'https://shop.test/cs/vyhledavani?q=tajne-slovo';
 interface FakePage {
   /** Path and end of an answer; the status is 200 unless it says otherwise, null a browser that does not tell it. */
-  answers?: readonly { end: number; path: string; status?: number | null }[];
+  answers?: readonly { end: number; from?: number; path: string; status?: number | null }[];
   /** Milliseconds after the navigation began; 0 is the browser's own word for not yet, null a page without the entry. */
   end: number | null;
   /** Where the page is by now, when it moved without a new document. */
@@ -193,10 +193,11 @@ const inTurn = async <Item, Result>(
 const resourcesOf = (page: FakePage, began: number) => {
   const resources: Record<string, number | string>[] = [
     ...(page.requests ?? []).map((name) => ({ decodedBodySize: 10, name, transferSize: 10 })),
-    ...(page.answers ?? []).map(({ end, path, status = 200 }) => ({
+    ...(page.answers ?? []).map(({ end, from, path, status = 200 }) => ({
       decodedBodySize: 10,
       name: `${ORIGIN}${path}`,
       responseEnd: end === 0 ? 0 : began + end,
+      ...(from !== undefined && { startTime: from === 0 ? 0 : began + from }),
       ...(status !== null && { responseStatus: status }),
       transferSize: 10,
     })),
@@ -271,6 +272,27 @@ const readFake = async (page: FakePage, withDocumentEnd = true, withParts = fals
       Reflect.deleteProperty(globalThis, name);
     }
     globalThis.PerformanceObserver = realObserver;
+  }
+};
+/**
+ * The same reading on a clock of its own, which the made-up page and the visit share: a computer that stalls between the
+ * two moves no time. It goes on only when the page asks it again, and the real clocks are back after every reading.
+ */
+const readOnOwnClock = async (...asked: Parameters<typeof readFake>) => {
+  const { timeOrigin } = performance;
+  let at = 1000;
+  let isAsked = false;
+  const now = mock.method(performance, 'now', () => {
+    at += isAsked ? 50 : 0;
+    isAsked = true;
+    return at;
+  });
+  const date = mock.method(Date, 'now', () => timeOrigin + at);
+  try {
+    return await readFake(...asked);
+  } finally {
+    date.mock.restore();
+    now.mock.restore();
   }
 };
 /** The two clocks of a computer may differ by a moment. */
@@ -420,7 +442,7 @@ void test('a signed-in product and cart show the end of their document and keep 
   assert.doesNotMatch(times, /shop\.test|tajne|0\.00 s/u);
 });
 
-void test('only signed-in products, carts and repeated lists and a guest’s first home have the plain times', () => {
+void test('only signed-in homes, products, carts and repeated lists and a guest’s first home have the plain times', () => {
   const asked = (['guest', 'customer', 'company'] as const).flatMap((audience) =>
     AUDIENCES[audience].pages.flatMap((page) =>
       (['first', 'repeat'] as const)
@@ -430,12 +452,16 @@ void test('only signed-in products, carts and repeated lists and a guest’s fir
   );
   assert.deepEqual(asked, [
     'guest home first',
+    'customer home first',
+    'customer home repeat',
     'customer category repeat',
     'customer product first',
     'customer product repeat',
     'customer search repeat',
     'customer cart first',
     'customer cart repeat',
+    'company home first',
+    'company home repeat',
     'company category repeat',
     'company product first',
     'company product repeat',
@@ -496,7 +522,7 @@ const partsOf = (rows: ReturnType<typeof rowsOf>) => {
 const ACCOUNT = '/api/ontos/account';
 const CARTS = '/api/ontos/carts';
 const CHECK = '/api/ontos/cart';
-const NOTHING = { ended: 0, failed: 0, firstMs: null, lastMs: null, unclear: 0 };
+const NOTHING = { ended: 0, failed: 0, firstMs: null, lastMs: null, startMs: null, unclear: 0 };
 
 void test('a cart tells a late sign-in answer from late carts and from totals asked for again', async () => {
   const cartOf = async (answers: FakePage['answers']) => {
@@ -532,6 +558,54 @@ void test('a cart tells a late sign-in answer from late carts and from totals as
   assert.deepEqual([again.account.ended, again.carts.ended, again.checks.ended], [1, 1, 2]);
   isNear(again.checks.firstMs, 1500);
   isNear(again.checks.lastMs, 3800);
+});
+
+const startsOf = async (answers: FakePage['answers'], more: Partial<FakePage> = {}) => {
+  const { visited } = await readOnOwnClock({ answers, end: 250, kind: 'cart', shown: 900, ...more }, false, true);
+  const { cartAnswers = null } = visited;
+  assert.ok(cartAnswers !== null && cartAnswers !== 'incomplete');
+  return cartAnswers;
+};
+
+void test('a cart tells requests that overlap from one sent after the other, and no other start', async () => {
+  const overlapping = await startsOf([
+    { end: 840, from: 300, path: ACCOUNT },
+    { end: 1400, from: 310, path: CARTS },
+  ]);
+  isNear(overlapping.account.startMs, 300);
+  isNear(overlapping.carts.startMs, 310);
+  const sequential = await startsOf([
+    { end: 840, from: 300, path: ACCOUNT },
+    { end: 1400, from: 860, path: CARTS },
+  ]);
+  isNear(sequential.carts.startMs, 860);
+  // The ends alone cannot tell the two apart.
+  isNear(overlapping.carts.lastMs, 1400);
+  isNear(sequential.carts.lastMs, 1400);
+
+  const one = { end: 840, from: 300, path: CARTS };
+  const refused = [
+    [one, { end: 1400, from: 900, path: CARTS }],
+    [one, { ...one, status: 503 }],
+    [{ ...one, status: 401 }],
+    [{ ...one, status: null }],
+    [{ ...one, end: 0 }],
+    [{ ...one, from: 0 }],
+    [{ ...one, from: 900 }],
+    [{ ...one, from: -40 }],
+    [{ end: 840, path: CARTS }],
+  ];
+  const starts = await inTurn(refused, async (answers) => {
+    const { carts } = await startsOf(answers);
+    return carts.startMs;
+  });
+  assert.deepEqual(
+    starts,
+    refused.map(() => null),
+  );
+  const moved = await startsOf([one], { href: `${ORIGIN}/cs/jinam` });
+  assert.equal(moved.carts.startMs, null);
+  isNear(moved.carts.lastMs, 840);
 });
 
 void test('a cart part that failed, has no end or no status is never a time', async () => {
@@ -585,6 +659,46 @@ void test('the first paint of a home is a time, none or unsupported, never 0', a
   assert.equal(await paintOf(-40), null);
 });
 
+void test('a signed-in home tells its document’s end and first paint apart from its prices, and no verdict follows', async () => {
+  const fakes: FakePage[] = [
+    { end: 7400, kind: 'home', paint: 600, shown: 7630 },
+    { end: 0, kind: 'home', paint: null, shown: 2040 },
+    { end: 800, href: 'https://shop.test/cs/jinam', kind: 'home', shown: null },
+  ];
+  const visitsWith = async (split: boolean) =>
+    await inTurn(fakes, async (fake) => await readOnOwnClock(fake, split, split));
+  const rowsWith = (visits: Awaited<ReturnType<typeof visitsWith>>) =>
+    rowsOf(
+      'customer',
+      visits.flatMap(({ visited }, round) =>
+        (['first', 'repeat'] as const).map((visit): Sample => {
+          const shownMs = fakes[round]?.shown ?? null;
+          // The two readings differ by the computer's own moments; the verdicts must not.
+          return { ...listVisit({ shownMs }, round), ...visited, firstByteMs: 200, page: 'home', shownMs, visit };
+        }),
+      ),
+    );
+  const plain = await visitsWith(false);
+  const split = await visitsWith(true);
+  const askedOf = (visits: typeof plain) => visits.map(({ calls, reads }) => ({ calls, reads }));
+  assert.deepEqual(askedOf(split), askedOf(plain));
+  const before = rowsWith(plain);
+  const after = rowsWith(split);
+  assert.deepEqual(judgedOf(after), judgedOf(before));
+  const wordsOf = (rows: typeof after) => markdownOf({ ...summary([1, 1, 1]), rows });
+  assert.equal(wordsOf(after).split('### Document times')[0], wordsOf(before).split('### Document times')[0]);
+  assert.equal(htmlOf({ ...summary([1, 1, 1]), rows: after }), htmlOf({ ...summary([1, 1, 1]), rows: before }));
+  for (const visit of ['first', 'repeat']) {
+    const shown = String.raw`7\.63 s / 2\.04 s / not shown \|`;
+    const named = String.raw`\| Home: prices of the featured products \| mobile \| ${visit}`;
+    assert.match(wordsOf(after), new RegExp(`${named} .* \\| 7\\.4\\d s / unfinished / unknown \\| ${shown}`, 'u'));
+    const painted = String.raw`\| mobile \| ${visit} \| 0\.6\d s / none / unsupported \| ${shown}`;
+    assert.match(partsOf(after), new RegExp(painted, 'u'));
+  }
+  assert.doesNotMatch(partsOf(after), /shop\.test|tajne|jinam|request|0\.00 s/u);
+  assert.match(partsOf(before), /unknown \/ unknown \/ unknown/u);
+});
+
 void test('the parts are asked for with nothing more, and only where they belong', async () => {
   const page: FakePage = { answers: [{ end: 300, path: CHECK }], end: 250, kind: 'cart', shown: 900 };
   const plain = await readFake(page, false);
@@ -598,15 +712,23 @@ void test('the parts are asked for with nothing more, and only where they belong
       .filter((name) => asksParts({ audience, page: name }))
       .map((name) => `${audience} ${name}`),
   );
-  assert.deepEqual(asked, ['guest home', 'customer product', 'customer cart', 'company product', 'company cart']);
+  assert.deepEqual(asked, [
+    'guest home',
+    'customer home',
+    'customer product',
+    'customer cart',
+    'company home',
+    'company product',
+    'company cart',
+  ]);
 });
 
 void test('the report shows the parts and keeps every other word and verdict', async () => {
   const fakes: FakePage[] = [
     {
       answers: [
-        { end: 300, path: CARTS },
-        { end: 3900, path: ACCOUNT },
+        { end: 300, from: 210, path: CARTS },
+        { end: 3900, from: 220, path: ACCOUNT },
       ],
       end: 250,
       kind: 'cart',
@@ -652,9 +774,12 @@ void test('the report shows the parts and keeps every other word and verdict', a
       .split('\n')
       .find((text) => text.includes('| mobile | repeat |')) ?? '';
   const cells = line.split(' | ').map((cell) => cell.replaceAll(/(?<tenth>\d\.\d)\d s/gu, '$<tenth> s'));
-  assert.deepEqual(cells.slice(3, 6), [
+  assert.deepEqual(cells.slice(3, 9), [
+    '0.2 s / unknown / unknown',
     '3.9 s / 0.3 s / none listed, 1 failed',
+    '0.2 s / unknown / unknown',
     '0.3 s / 0.9 s / none listed, 1 unclear',
+    'unknown / unknown / unknown',
     'none listed / 2× 1.5 s to 3.8 s / none listed',
   ]);
   assert.doesNotMatch(partsOf(after), /shop\.test|api|ontos|0\.00 s/u);

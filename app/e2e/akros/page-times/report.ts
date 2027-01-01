@@ -134,6 +134,15 @@ const cartPart =
     return cartAnswers === 'incomplete' ? 'incomplete' : answersOf(cartAnswers[part]);
   };
 
+const cartStart =
+  (part: 'account' | 'carts' | 'checks') =>
+  ({ cartAnswers = null }: Sample): string => {
+    if (cartAnswers === null) {
+      return 'unknown';
+    }
+    return cartAnswers === 'incomplete' ? 'incomplete' : endOf(cartAnswers[part].startMs);
+  };
+
 const pricingPart =
   (part: 'endMs' | 'firstByteMs' | 'startMs') =>
   ({ pricingCall = null }: Sample): string => {
@@ -205,13 +214,18 @@ const visitParts = (rows: readonly Row[]): string[] => {
       'Cart parts',
       asked.filter(({ page }) => page === 'cart'),
       [
+        ['Who is signed in, asked', cartStart('account')],
         ['Who is signed in', cartPart('account')],
+        ['Carts and first totals, asked', cartStart('carts')],
         ['Carts and first totals', cartPart('carts')],
+        ['Totals on their own, asked', cartStart('checks')],
         ['Totals on their own', cartPart('checks')],
       ],
       'The end of each answer. A request is listed only once it is over, so "none listed" does not say that none was ' +
         'sent, and one listed does not prove that only one was. Not the time the server took. The list has no methods: ' +
-        'a second answer with carts can be a read or a save.',
+        'a second answer with carts can be a read or a save. Asked: when the page sent the request, only where exactly ' +
+        'one is listed and it succeeded. Requests that overlap did not wait for each other to end; one sent after ' +
+        'another ended may have waited for something else.',
     ),
   ];
 };

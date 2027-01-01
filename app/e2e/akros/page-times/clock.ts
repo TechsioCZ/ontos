@@ -56,6 +56,8 @@ export interface Answers {
   failed: number;
   firstMs: number | null;
   lastMs: number | null;
+  /** When the page asked. Null unless exactly one is listed and it succeeded: of several, nothing says which it was. */
+  startMs: number | null;
   /** Listed without an end or without a status. */
   unclear: number;
 }
@@ -253,6 +255,7 @@ export function startPageClock(kind: PageKind): void {
 interface ReadAnswers {
   at: number[];
   failed: number;
+  startAt: number | null;
   unclear: number;
 }
 interface ReadPricing {
@@ -341,8 +344,17 @@ const readClock = async (timeoutMs: number) => {
     }
     const { origin } = new URL(location.href);
     const answered = (path: string): ReadAnswers => {
-      const { failed, good, unclear } = listed((entry) => entry.name.split(/[?#]/u, 1)[0] === `${origin}${path}`);
-      return { at: good.map((entry) => performance.timeOrigin + entry.responseEnd), failed, unclear };
+      const { asked, failed, good, unclear } = listed(
+        (entry) => entry.name.split(/[?#]/u, 1)[0] === `${origin}${path}`,
+      );
+      const [only] = asked.length === 1 && isSameAddress ? good : [];
+      const hasStart = only !== undefined && only.startTime > 0 && only.startTime <= only.responseEnd;
+      return {
+        at: good.map((entry) => performance.timeOrigin + entry.responseEnd),
+        failed,
+        startAt: hasStart ? performance.timeOrigin + only.startTime : null,
+        unclear,
+      };
     };
     return {
       account: answered('/api/ontos/account'),
@@ -382,11 +394,12 @@ const cartAnswersOf = (answers: Read['answers'], own: OwnTime): CartAnswers | nu
   if (answers === null || answers === 'incomplete') {
     return answers;
   }
-  const answersOf = ({ at, failed, unclear }: ReadAnswers): Answers => ({
+  const answersOf = ({ at, failed, startAt, unclear }: ReadAnswers): Answers => ({
     ended: at.length,
     failed,
     firstMs: at.length === 0 ? null : own(Math.min(...at)),
     lastMs: at.length === 0 ? null : own(Math.max(...at)),
+    startMs: own(startAt),
     unclear,
   });
   return {
