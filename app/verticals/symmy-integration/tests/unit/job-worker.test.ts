@@ -31,7 +31,7 @@ import type { Context } from 'effect';
 import { TestClock } from 'effect/testing';
 import { FetchHttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from 'effect/http';
 import { BULK_OWNER_ACTION_ITEM_LIMIT } from '@app/shared-contracts/bulk-owner-action';
-import { SymmyEffectOutcomeSchema } from '@app/shared-contracts/symmy';
+import { summarizeSymmyItemOutcome, SymmyEffectOutcomeSchema } from '@app/shared-contracts/symmy';
 import { SymmyJobNotification, SymmyJobNotificationError } from '../../src/services/symmy-job-notification.service.ts';
 import { SymmyJobNotificationStore } from '../../src/services/symmy-job-notification-store.ts';
 import { accessDecisionUnavailable } from '../../../../packages/core-runtime/src/access/decision/errors.ts';
@@ -3506,6 +3506,78 @@ describe('Symmy bulk owner calls', () => {
       expect(owner.writes.size).toBe(job.effects.length);
       expect([...owner.ran.values()].every((runs) => runs === 1)).toBe(true);
       return yield* Effect.void;
+    }),
+  );
+
+  /** Delivers two products of four prices in one price call, in which the owner answers the last price otherwise. */
+  const deliverOddPrice = Effect.fnUntraced(function* deliverOddPrice(
+    odd: ItemAnswer,
+    ...replies: readonly Delivery[]
+  ) {
+    const { job, owned } = yield* smallPricedProductJob();
+    const fixture = harness();
+    fixture.replaceJob({
+      ...job,
+      lifecyclePolicy: yield* Schema.decodeUnknownEffect(SymmyExecutionJobSchema.fields.lifecyclePolicy)({
+        notificationRequested: true,
+        policyId: 'retention-policy',
+        revision: '1',
+      }),
+    });
+    const prices = job.effects.flatMap(({ effect }) =>
+      effect.effectKey === 'price-define' ? [effect.ref.effectId] : [],
+    );
+    expect(prices).toHaveLength(8);
+    const oddId = prices.at(-1);
+    assert.isDefined(oddId);
+    const owner = bulkOwner(fixture, owned);
+    owner.item((id, time) => (id === oddId ? odd(id, time) : 'completed'));
+    // Every other operation fits one call, and the prices are sent in the last wave.
+    const preceding = owned.filter(({ operation: op }) => op.entrypointKey !== priceOperation.entrypointKey);
+    owner.deliver(...preceding.map(() => 'answered' as const), ...replies);
+    const delivery = yield* Effect.forkChild((yield* owner.worker).execute({ jobId }, context));
+    yield* TestClock.adjust('2 seconds');
+    yield* Fiber.join(delivery);
+    const times = (id: string) => ({
+      claimed: fixture.claimed.filter((claimedId) => claimedId === id).length,
+      ran: owner.ran.get(id),
+    });
+    return {
+      callbacks: fixture.reported.map(({ job: reported }) => ({
+        products: 'items' in reported ? reported.items.map(summarizeSymmyItemOutcome).toSorted() : [],
+        status: reported.status,
+      })),
+      odd: { ...times(oddId), written: owner.writes.has(oddId) },
+      oddId,
+      peers: prices.slice(0, -1).map(times),
+      priceCalls: owner.calls.slice(preceding.length),
+      prices,
+    };
+  });
+
+  it.effect('sends again only the one price its owner could not take, and reports both products once', () =>
+    Effect.gen(function* oneUnavailablePrice() {
+      const { callbacks, odd, oddId, peers, priceCalls, prices } = yield* deliverOddPrice((_id, time) =>
+        time === 1 ? 'unavailable' : 'completed',
+      );
+      expect(priceCalls.map(({ effectIds }) => effectIds)).toEqual([prices, [oddId]]);
+      expect(new Set(priceCalls.map(({ key }) => key)).size).toBe(2);
+      expect(odd).toEqual({ claimed: 2, ran: 2, written: true });
+      expect(peers).toEqual(peers.map(() => ({ claimed: 1, ran: 1 })));
+      expect(callbacks).toEqual([{ products: ['accepted', 'accepted'], status: 'completed_all' }]);
+    }),
+  );
+
+  it.effect('keeps a product partial when the reply that refused one of its prices was lost', () =>
+    Effect.gen(function* oneRefusedPrice() {
+      const { callbacks, odd, peers, priceCalls, prices } = yield* deliverOddPrice(() => 'refused', 'reply_lost');
+      const [sent, resent] = priceCalls;
+      expect(priceCalls).toHaveLength(2);
+      expect(sent?.effectIds).toEqual(prices);
+      expect(resent).toEqual(sent);
+      expect(odd).toEqual({ claimed: 2, ran: 1, written: false });
+      expect(peers).toEqual(peers.map(() => ({ claimed: 2, ran: 1 })));
+      expect(callbacks).toEqual([{ products: ['accepted', 'partial'], status: 'completed_partial' }]);
     }),
   );
 
