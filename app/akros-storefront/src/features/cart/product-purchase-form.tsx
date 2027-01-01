@@ -648,7 +648,7 @@ const useVariantTable = ({
   variants,
 }: ProductPurchaseFormProps) => {
   const { list, load } = useProductVariants();
-  // A long table holds every variant only after the shopper filters or pages.
+  // A long table reads every variant only on filter intent, paging or opening a detail.
   const allVariants = getAllVariants(list, variantPage, variants);
   const filters = useMemo(
     () => getRangeFilters(product, allVariants, variantPage),
@@ -681,6 +681,12 @@ const useVariantTable = ({
       load();
     }
   }, [waitingForAll, list.status, load]);
+  /** Reads every variant when the shopper reaches for the filters. Once they wait for it, a failure has its retry button. */
+  const prepare = () => {
+    if (variantPage !== undefined && !waitingForAll) {
+      load();
+    }
+  };
   return {
     currentPage,
     filterRevision,
@@ -689,6 +695,7 @@ const useVariantTable = ({
     load,
     pageCount,
     pageOffset,
+    prepare,
     ranges,
     setFilterRevision,
     setPage,
@@ -1291,6 +1298,7 @@ const VariantPurchaseTable = ({
     load,
     pageCount,
     pageOffset,
+    prepare,
     ranges,
     setFilterRevision,
     setPage,
@@ -1318,9 +1326,11 @@ const VariantPurchaseTable = ({
                   if (previous[0] === value[0] && previous[1] === value[1]) {
                     return;
                   }
+                  prepare();
                   setRanges((current) => ({ ...current, [filter.id]: value }));
                   setPage(1);
                 }}
+                onReach={prepare}
                 value={ranges[filter.id] ?? filter.bounds}
               />
             ))}
@@ -1453,6 +1463,7 @@ const VariantPurchaseTable = ({
       {pageCount > 1 && (
         <VariantPager
           onPage={(next) => {
+            prepare();
             setPage(next);
             const section = document.querySelector("#product-variants");
             if (section && section.getBoundingClientRect().top < 0) {

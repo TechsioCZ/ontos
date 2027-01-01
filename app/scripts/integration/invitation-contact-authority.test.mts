@@ -253,6 +253,12 @@ it.live(
           'objects',
         );
         const phone = yield* rows.contact(tenantId, organization, 'PHONE', '+420600000001');
+        // the company's own, but its e-mail for electronic documents
+        const documents = yield* rows.contact(tenantId, organization, 'EMAIL', 'fictional.invoices@example.test');
+        yield* fixture.admin.execute(
+          sql`update party.party_contact_points set email_usage = 'DOCUMENTS' where contact_point_id = ${documents}::uuid`,
+          'objects',
+        );
 
         const create = (deliveryReference: string, permission: string) =>
           deployment
@@ -306,6 +312,7 @@ it.live(
           yield* create(`${replaced}:1`, PREPARE),
           yield* create(`${ofEnded}:1`, PREPARE),
           yield* create(`${phone}:1`, PREPARE),
+          yield* create(`${documents}:1`, PREPARE),
           yield* resend(waitingOfStale),
         ];
         expect(yield* ownedRows(deployment)).toStrictEqual(before);

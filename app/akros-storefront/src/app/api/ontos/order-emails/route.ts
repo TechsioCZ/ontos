@@ -4,6 +4,7 @@ import { flow } from "effect/Function";
 import { storefrontRuntime } from "@/ontos/runtime";
 import { getConfig } from "@/ontos/config";
 import { requestDictionary } from "@/ontos/http";
+import { traceIdOf, upstreamTraceparent } from "@/ontos/request-trace";
 import { shellFetch } from "@/ontos/shell-fetch";
 
 const isError = Schema.is(Schema.instanceOf(Error));
@@ -62,10 +63,12 @@ export const GET = async (request: Request) => {
       // Receipts are read in the company this storefront sells for, where its orders and their e-mails live.
       ["legalEntityId", legalEntityId],
     ]);
+    const traceId = traceIdOf(request.headers.get("traceparent"));
     const upstream = await shellFetch(
       `${shellUrl}/shell-super-app-api/email/deliveries?${params.toString()}`,
       {
         cache: "no-store",
+        headers: traceId === undefined ? {} : { traceparent: upstreamTraceparent(traceId) },
         signal: AbortSignal.timeout(3000),
       },
     );

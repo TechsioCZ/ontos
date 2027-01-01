@@ -4,6 +4,7 @@ import type { MerchandiseCommand } from '../../../../../shared/actions/apply-com
 import type { Order } from '../../../../../shared/apis/records.ts';
 import { orderTotals } from '../../../../../shared/domain/order-totals.ts';
 import type { ProductId, ShippingMethod, VariantId } from '@app/merchandise-storefront-contracts/merchandise-model';
+import type { AkrosPickupBranch } from '@app/merchandise-storefront-contracts/akros-shipping';
 import { moneyInputText } from '../../../../form-number.ts';
 import type { CzVatClassificationCode } from '@app/shared-contracts/cz-vat-classifications';
 
@@ -36,6 +37,8 @@ export interface Draft {
   readonly name: string;
   readonly note: string;
   readonly phone: string;
+  /** The branch of personal pickup; null while none is chosen and for every other shipping. */
+  readonly pickupBranch: AkrosPickupBranch | null;
   readonly postalCode: string;
   readonly reason: string;
   /** False only while a freight estimate still needs the customer's agreement. Never sent to the owner. */
@@ -80,6 +83,8 @@ const shippingPriceText = (order: Order) =>
     ? ''
     : moneyInputText(order.shipping.priceMinor / 100);
 
+const pickupBranchOf = (order: Order) => order.shipping?.pickupBranch ?? null;
+
 /** The draft of an existing order, read from the register. */
 export const draftOf = (order: Order): Draft => ({
   city: order.deliveryAddress?.city ?? '',
@@ -89,6 +94,7 @@ export const draftOf = (order: Order): Draft => ({
   name: order.contact?.name ?? '',
   note: order.note ?? '',
   phone: order.contact?.phone ?? '',
+  pickupBranch: pickupBranchOf(order),
   postalCode: order.deliveryAddress?.postalCode ?? '',
   reason: '',
   shippingAgreed: order.shipping?.fromMinor === undefined,
@@ -121,6 +127,7 @@ export const sameOrderDraft = (left: Draft, right: Draft): boolean =>
   left.name.trim() === right.name.trim() &&
   left.note.trim() === right.note.trim() &&
   left.phone.trim() === right.phone.trim() &&
+  left.pickupBranch === right.pickupBranch &&
   left.postalCode.trim() === right.postalCode.trim() &&
   left.reason.trim() === right.reason.trim() &&
   left.shippingAgreed === right.shippingAgreed &&
@@ -164,6 +171,23 @@ export const shippingEdit = (draft: Draft, base: Draft) => {
     price: positive ? price : null,
   };
 };
+
+/** The edit changes the shipping, its branch or its price: only then is the shipping sent. */
+const shippingTouched = (draft: Draft, base: Draft): boolean =>
+  draft.shippingMethod !== base.shippingMethod ||
+  draft.pickupBranch !== base.pickupBranch ||
+  shippingEdit(draft, base).price !== parseAmount(base.shippingPriceText);
+
+/** An edited personal pickup that names no branch, where the e-shop has branches; the server refuses it too. */
+export const pickupBranchMissing = (draft: Draft, base: Draft): boolean =>
+  draft.shippingMethod === 'OSOBNI_ODBER' && draft.pickupBranch === null && shippingTouched(draft, base);
+
+const editShipping = (
+  method: ShippingMethod,
+  priceMinor: number,
+  pickupBranch: AkrosPickupBranch | null,
+): NonNullable<EditCommand['shipping']> =>
+  pickupBranch === null ? { method, priceMinor } : { method, pickupBranch, priceMinor };
 
 /**
  * The totals the edited order would have, net first as the server computes them. An order stored by the gross-first
@@ -246,10 +270,7 @@ export const editCommandOf = (
     return null;
   }
   const linesChanged = !sameLines(draft.lines, base.lines);
-  const shippingChanged =
-    draft.shippingMethod !== null &&
-    shippingPrice !== null &&
-    (draft.shippingMethod !== base.shippingMethod || shippingPrice !== parseAmount(base.shippingPriceText));
+  const shippingChanged = draft.shippingMethod !== null && shippingPrice !== null && shippingTouched(draft, base);
   const addressChanged = addressTouched(draft, base);
   const contactChanged = contactTouched(draft, base);
   const noteChanged = draft.note.trim() !== base.note.trim();
@@ -258,7 +279,7 @@ export const editCommandOf = (
   const withLines = linesChanged ? { ...precondition, lines: draft.lines.map(editLineOf) } : precondition;
   const withShipping =
     shippingChanged && draft.shippingMethod !== null && shippingPrice !== null
-      ? { ...withLines, shipping: { method: draft.shippingMethod, priceMinor: shippingPrice } }
+      ? { ...withLines, shipping: editShipping(draft.shippingMethod, shippingPrice, draft.pickupBranch) }
       : withLines;
   const withAddress = addressChanged ? { ...withShipping, deliveryAddress: editAddress(draft) } : withShipping;
   const withContact = contactChanged ? { ...withAddress, contact: editContact(draft) } : withAddress;

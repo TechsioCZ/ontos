@@ -705,7 +705,7 @@ export const sk: Dictionary = {
       priceChangedTitle: "Cena sa zmenila – prijať novú cenu",
       priceChangeLine: (quantity: string, unit: string) => `Za ${quantity} ${unit}:`,
       refreshFailed:
-        "Nové overenie v OntOS sa teraz nepodarilo. Ceny vyššie sú z posledného overenia; pred odoslaním objednávky ich OntOS overí znova.",
+        "Overenie sa nepodarilo. Zobrazené ceny sú z posledného overenia. Ak chcete pokračovať, skúste to znova.",
       retry: retryLabel,
       sectionLabel: "Overenie košíka v OntOS",
       unitPriceLine: (unit: string) => `Za ${unit}:`,
@@ -713,8 +713,7 @@ export const sk: Dictionary = {
     },
     remove: "Odobrať",
     removeItem: (name: string) => `Odobrať ${name}`,
-    servicesNote:
-      "Aktuálne spôsoby a ceny dopravy sa načítavajú z OntOS v ďalšom kroku. Online platba nie je dostupná.",
+    servicesNote: "Aktuálne spôsoby a ceny dopravy sa načítavajú z OntOS v ďalšom kroku.",
     shipping: "Doprava",
     shippingPrice: "Podľa zvolenej dopravy",
     subtotal: "Medzisúčet",

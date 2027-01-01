@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import { Predicate, Schema } from "effect";
 import {
   afterAll,
   afterEach,
@@ -14,6 +14,7 @@ import { clearCheckedUnits, readProducts } from "@/ontos/catalog-server";
 import { clearFreshReads } from "@/ontos/fresh-read";
 import { quoteCart } from "@/ontos/quote";
 import { clearSharedReads } from "@/ontos/shared-read";
+import { POST } from "@/app/api/ontos/cart/route";
 import { activeMarketCatalog, catalogMarket } from "../support/active-market-catalog";
 import { serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
@@ -124,6 +125,17 @@ const line: CartLine = {
 };
 
 let network: Awaited<ReturnType<typeof serveHttp>>;
+const decodeReport = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json)),
+);
+/** The diagnostic lines of the checks since the last reset. */
+const stdoutWrite = rstest.spyOn(process.stdout, "write");
+const reported = () =>
+  stdoutWrite.mock.calls.flatMap(([written]) =>
+    Predicate.isString(written) && written.startsWith('{"event":"storefront.quote"')
+      ? [decodeReport(written)]
+      : [],
+  );
 
 beforeAll(async () => {
   const owners = ownerDouble(async (call) => {
@@ -166,6 +178,7 @@ beforeAll(async () => {
       prices: variants.map(({ variantId }) => ({ outcome: "NO_APPLICABLE_PRICE", variantId })),
     });
   });
+  rstest.stubEnv("AKROS_TIMING_UNTIL_MS", String(Date.now() + 60_000));
   rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
   rstest.stubEnv("STOREFRONT_BRAND", "akros");
@@ -187,6 +200,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await network.close();
+  rstest.restoreAllMocks();
   rstest.unstubAllEnvs();
 });
 
@@ -261,6 +275,7 @@ type Shopper = (typeof shoppers)[number];
 
 const check = async ({ cookie, customer }: Shopper) => {
   events.length = 0;
+  stdoutWrite.mockClear();
   checking = true;
   try {
     return await inRequest(
@@ -284,6 +299,15 @@ const checkAtOnce = async (shopper: Shopper) => {
     `products answered at ${owner.revision}`,
   ]);
   expect(quote).toMatchObject({ canCheckout: true, totals: totalAt(owner.revision) });
+  expect(reported()).toMatchObject([
+    {
+      audience: shopper.customer ? "customer" : "guest",
+      decision: "reused",
+      outcome: "completed",
+      ownerCalls: 1,
+      speculation: "asked",
+    },
+  ]);
 };
 
 describe.each(shoppers)("the early total of $shopper", (shopper) => {
@@ -351,9 +375,79 @@ describe.each(shoppers)("the early total of $shopper", (shopper) => {
     totalFails = true;
     await expect(check(shopper)).rejects.toThrow("503");
     expect(totals()).toEqual(["total asked at 4"]);
+    expect(reported()).toMatchObject([{ decision: "fresh", outcome: "failed", ownerCalls: 1 }]);
     totalFails = false;
     const quote = await check(shopper);
     expect(totals()).toEqual(["total asked at 4"]);
     expect(quote).toMatchObject({ canCheckout: true, totals: totalAt(4) });
   });
+});
+
+it("tells a check whose shopper left from one that failed", async () => {
+  stdoutWrite.mockClear();
+  await expect(
+    inRequest(
+      "",
+      async () =>
+        await quoteCart({ lines: [line], version: 3 }, undefined, undefined, {
+          signal: AbortSignal.abort(),
+        }),
+    ),
+  ).rejects.toThrow();
+  expect(totals()).toEqual([]);
+  expect(reported()).toMatchObject([{ decision: "none", outcome: "aborted", ownerCalls: 0 }]);
+});
+
+it("carries the trace of a cart request to the owner's check of its total, not to shared reads", async () => {
+  const traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
+  network.requests.length = 0;
+  const context = nextRequest(`${network.origin}/api/ontos/cart`, {
+    body: JSON.stringify({ cart: { lines: [line], version: 3 } }),
+    headers: {
+      "content-type": "application/json",
+      traceparent: `00-${traceId}-00f067aa0ba902b7-00`,
+      "x-akros-market-locale": "cs",
+    },
+    method: "POST",
+  });
+  context.request.headers.set("host", new URL(network.origin).host);
+  stdoutWrite.mockClear();
+  const response = await context.run(async () => await POST(context.request));
+  await context.close();
+  expect(response.status).toBe(200);
+  await network.idle();
+  expect(reported()).toMatchObject([{ outcome: "completed", traceId }]);
+  // The route's own timing carries that trace too, whatever the caller's sampling flag says.
+  const ms = expect.any(Number);
+  const timings = stdoutWrite.mock.calls.flatMap(([written]) =>
+    Predicate.isString(written) && written.includes('"storefront.ingress.route"')
+      ? [decodeReport(written)]
+      : [],
+  );
+  expect(timings).toEqual([
+    {
+      abortedMs: null,
+      event: "storefront.ingress.route",
+      phases: { admission: ms, body: ms, encoding: ms, quote: ms, validation: ms },
+      route: "quote",
+      startedAt: ms,
+      status: 200,
+      stoppedIn: null,
+      totalMs: ms,
+      traceId,
+    },
+  ]);
+  const sent = network.requests.map(({ headers, url }) => ({
+    path: new URL(url).pathname,
+    traceparent: headers.get("traceparent"),
+  }));
+  const checks = sent.filter(({ path }) => path.endsWith("/currency-aware/orders"));
+  expect(checks.length).toBeGreaterThan(0);
+  for (const { traceparent } of checks) {
+    expect(traceparent).toMatch(new RegExp(`^00-${traceId}-[0-9a-f]{16}-01$`, "u"));
+  }
+  // The market directory, like the token, serves every request.
+  const shared = sent.filter(({ path }) => /\/(?:token|market-catalog)$/u.test(path));
+  expect(shared.length).toBeGreaterThan(0);
+  expect(shared.every(({ traceparent }) => traceparent === null)).toBe(true);
 });

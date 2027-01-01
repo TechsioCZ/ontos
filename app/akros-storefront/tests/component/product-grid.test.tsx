@@ -7,9 +7,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import { testMarket } from "../support/market-fixture";
 import { MarketProvider } from "@/ontos/market-context";
+import { CategoryGrid } from "@/components/category-grid";
 import { ProductGrid } from "@/components/product-grid";
 import { favoritesStorageKey } from "@/features/favorites/favorite-references";
-import { fixtureCatalog } from "../support/catalog-fixture";
+import { fixtureCatalog, fixtureCategories } from "../support/catalog-fixture";
 import { renderStorefront as render, StorefrontProviders } from "../support/storefront";
 
 const { getProducts, toProductSummary } = fixtureCatalog;
@@ -53,6 +54,49 @@ describe("ProductGrid", () => {
       expect(image.getAttribute("loading")).toBe(index < 4 ? "eager" : "lazy");
       expect(image.closest('.opacity-0, [data-image-state="loading"]')).toBeNull();
     }
+  });
+
+  it("leaves the photos of a grid below the first view to scrolling", () => {
+    const products = Array.from({ length: 5 }, (_, index) => ({ ...item, id: `below-${index}` }));
+    const html = renderToStaticMarkup(
+      <StorefrontProviders>
+        <ProductGrid belowFold products={products} />
+        <ProductGrid action="detail" columns="related" products={products} />
+      </StorefrontProviders>,
+    );
+    const page = new DOMParser().parseFromString(html, "text/html");
+    const loading = Array.from(page.querySelectorAll("article img"), (image) =>
+      image.getAttribute("loading"),
+    );
+    expect(loading).toEqual(Array.from({ length: 10 }, () => "lazy"));
+    expect(page.querySelectorAll('article img[fetchpriority="low"]')).toHaveLength(10);
+  });
+
+  it("loads just the first row of category photos eagerly", () => {
+    const categories = Array.from({ length: 6 }, (_, index) => ({
+      ...fixtureCategories[0],
+      id: `category-${index}`,
+      imageSrc: "/akros/categories/category-01.jpg",
+      slug: `category-${index}`,
+    }));
+    const html = renderToStaticMarkup(
+      <StorefrontProviders>
+        <CategoryGrid categories={categories} />
+      </StorefrontProviders>,
+    );
+    const page = new DOMParser().parseFromString(html, "text/html");
+    const images = Array.from(page.querySelectorAll(".sf-category-card img"), (image) => [
+      image.getAttribute("loading"),
+      image.getAttribute("fetchpriority"),
+    ]);
+    expect(images).toEqual([
+      ["eager", null],
+      ["eager", null],
+      ["eager", null],
+      ["eager", null],
+      ["lazy", null],
+      ["lazy", null],
+    ]);
   });
 
   it.each([true, false])(

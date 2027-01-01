@@ -134,7 +134,8 @@ export const selectProfileContact = (items: readonly Contact[], type: 'EMAIL' | 
         item.state === 'ACTIVE' &&
         value !== undefined &&
         value.type !== 'ADDRESS' &&
-        value.type === type
+        value.type === type &&
+        value.usage !== 'DOCUMENTS'
         ? [{ ...item, value }]
         : [];
     })

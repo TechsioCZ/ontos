@@ -471,6 +471,14 @@ it('carries the optional phone usage without changing which number it is', () =>
   expect(() => Schema.decodeUnknownSync(ContactPointInputSchema)({ ...input, usage: 'PAGER' })).toThrow();
 });
 
+it('keeps the e-mail for electronic documents apart from the preferred contact e-mail', () => {
+  const input = { preferred: false, type: 'EMAIL', usage: 'DOCUMENTS', value: 'invoices@example.com' } as const;
+  const decode = Schema.decodeUnknownSync(ContactPointInputSchema);
+  expect(normalizeContactPointInput(decode(input))).toMatchObject({ preferred: false, usage: 'DOCUMENTS' });
+  expect(() => decode({ ...input, preferred: true })).toThrow();
+  expect(() => decode({ ...input, usage: 'MOBILE' })).toThrow();
+});
+
 it('states for every listed source contact whether somebody outside the source corrected it', () => {
   const item = {
     contactPointRef: {

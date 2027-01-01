@@ -262,3 +262,19 @@ it('excludes historical and ended contacts from the current profile', () => {
   ).toEqual(current);
   expect(selectRetailProfileContact([current], 'PHONE')).toBeUndefined();
 });
+
+it('never shows the e-mail for electronic documents as the contact e-mail', () => {
+  const contact = emailContact(12);
+  const documents = Schema.decodeUnknownSync(PartyContactPointSchema)({
+    ...Schema.encodeSync(PartyContactPointSchema)(emailContact(10)),
+    value: {
+      displayValue: 'invoices@example.test',
+      lookupValue: 'invoices@example.test',
+      preferred: false,
+      type: 'EMAIL',
+      usage: 'DOCUMENTS',
+    },
+  });
+  expect(selectRetailProfileContact([documents, contact], 'EMAIL')).toEqual(contact);
+  expect(selectRetailProfileContact([documents], 'EMAIL')).toBeUndefined();
+});

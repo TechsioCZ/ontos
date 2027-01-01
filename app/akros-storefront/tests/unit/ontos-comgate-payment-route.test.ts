@@ -643,7 +643,7 @@ describe("Comgate online card payment", () => {
       email: "shopper@example.test",
       fullName: "Test Shopper",
       label: "AKROS",
-      method: "ALL",
+      method: "CARD_ALL",
       price: 12_062,
       refId: "OBJ-2026-0056",
       test: true,

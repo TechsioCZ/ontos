@@ -107,6 +107,48 @@ it.live('the worker exporter keeps job and SQL spans but sends no anonymous span
   }),
 );
 
+it.live('distinguishes quoting, tenant serialization and reported ERP outcomes without exporting data', () =>
+  Effect.gen(function* checkoutBoundaries() {
+    const { calls, send } = capture();
+    const probe = Effect.gen(function* checkoutProbe() {
+      yield* Effect.void.pipe(Effect.withSpan('BulkImportQueue.waitPermit'));
+      yield* Effect.void.pipe(Effect.withSpan('BulkImportQueue.waitAdvisory'));
+      yield* Effect.void.pipe(Effect.withSpan('ModuleStateGate.recheckWrite'));
+      yield* Effect.void.pipe(
+        Effect.withSpan('QuoteSnapshot.loadQuoteSnapshot'),
+        Effect.withSpan('Merchandise.quoteOrder'),
+      );
+      for (const outcome of ['rejected', 'imported', 'private-canary']) {
+        yield* Effect.void.pipe(
+          Effect.withSpan('SymmyDemoOrders.erpImport', {
+            attributes: { 'ontos.erp.outcome': outcome, reason: 'private-canary' },
+          }),
+        );
+      }
+    });
+    yield* probe.pipe(
+      Effect.withSpan('action', { root: true }),
+      withRuntime(makeTelemetryLive('merchandise')),
+      configured(settings),
+      Effect.provideService(FetchHttpClient.Fetch, send),
+    );
+    const body = calls.find(({ url }) => url.endsWith('/v1/traces'))?.body;
+    for (const name of [
+      'BulkImportQueue.waitPermit',
+      'BulkImportQueue.waitAdvisory',
+      'ModuleStateGate.recheckWrite',
+      'Merchandise.quoteOrder',
+      'QuoteSnapshot.loadQuoteSnapshot',
+      'SymmyDemoOrders.erpImport',
+    ]) {
+      expect(body).toContain(`"name":"${name}"`);
+    }
+    expect(body).toContain('"stringValue":"rejected"');
+    expect(body).toContain('"stringValue":"imported"');
+    expect(body).not.toContain('private-canary');
+  }),
+);
+
 const request = Metric.counter('http.server.request.count');
 const record = Effect.gen(function* recordRequest() {
   yield* Metric.update(request, 1);

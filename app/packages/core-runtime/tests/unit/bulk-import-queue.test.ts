@@ -1,6 +1,6 @@
 // How long, and with how many connections, bulk imports wait for the Tenant row. PostgreSQL's side of the queue, its
 // order and its rows, is proven by tests/integration/bulk-import-queue.test.ts.
-import { Cause, Deferred, Effect, Exit, Fiber, Option, Predicate, Schema } from 'effect';
+import { Cause, Deferred, Effect, Exit, Fiber, Option, Predicate, Schema, Tracer } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
 
@@ -13,6 +13,7 @@ import {
   openBulkImportQueue,
 } from '../../src/actions/bulk-import-queue.ts';
 import { WorkloadKeySchema } from '../../src/authorization/access-declaration.ts';
+import type { AccessWorkload } from '../../src/authorization/access-declaration.ts';
 import { openBulkImportPlaces } from '../../src/db/bulk-import-places.ts';
 import { makeTestDatabase } from '../support/database.ts';
 
@@ -32,6 +33,32 @@ const scope = {
 const timedOut = <Value, Failure>(exit: Exit.Exit<Value, Failure>) =>
   Exit.isFailure(exit) &&
   Option.exists(Cause.findErrorOption(exit.cause), Predicate.isTagged('ModuleStateCheckUnavailableError'));
+
+/** Records the spans of the two waits, in the order they began. */
+const recordWaits = () => {
+  const spans: Tracer.Span[] = [];
+  const tracer = Tracer.make({
+    span: (options) => {
+      const span = Tracer.nativeTracer.span(options);
+      if (span.name.startsWith('BulkImportQueue.wait')) {
+        spans.push(span);
+      }
+      return span;
+    },
+  });
+  const waits = () =>
+    spans.map(({ attributes, name, status }) => {
+      expect([...attributes]).toEqual([]);
+      if (!Predicate.isTagged(status, 'Ended')) {
+        return `${name}: open`;
+      }
+      const stopped = Exit.isFailure(status.exit) && Cause.hasInterruptsOnly(status.exit.cause);
+      const refused = Exit.isFailure(status.exit) ? 'failure' : 'success';
+      const milliseconds = Number(status.endTime - status.startTime) / 1e6;
+      return `${name}: ${milliseconds} ms, ${stopped ? 'interrupted' : refused}`;
+    });
+  return { tracer, waits };
+};
 
 it('every listed workload is a published one', () => {
   const catalog = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))(authorizationCatalog);
@@ -166,5 +193,126 @@ it.effect('an import that waited too long or was interrupted gives its place awa
     yield* Fiber.join(running);
     yield* Fiber.join(yield* connect(work));
     expect(started).toBe(1);
+  }),
+);
+
+it.effect('the wait for a place and the wait for the turn are told apart, and nobody else opens either span', () => {
+  const { tracer, waits } = recordWaits();
+  return Effect.gen(function* separateWaits() {
+    const database = yield* makeTestDatabase((text) =>
+      text.includes('pg_advisory_xact_lock') ? Effect.sleep('5 seconds').pipe(Effect.as([])) : Effect.succeed([]),
+    );
+    const turnOf = openBulkImportQueue(openBulkImportPlaces());
+    const busy = yield* turnOf(accessWorkload, scope).pipe(
+      Effect.flatMap((turn) => turn.connect(Effect.sleep('4 seconds'))),
+      Effect.forkChild({ startImmediately: true }),
+    );
+    const write = Effect.fnUntraced(function* write(workload: AccessWorkload) {
+      const turn = yield* turnOf(workload, scope);
+      yield* turn.connect(
+        database.transaction((transaction) =>
+          turn
+            // Neither the preparation nor the row belongs to one of the two waits.
+            .lockTenant(transaction, Option.some(Effect.sleep('2 seconds')), Effect.sleep('1 second'))
+            .pipe(Effect.andThen(Effect.sleep('3 seconds'))),
+        ),
+      );
+    });
+    const queued = yield* write(accessWorkload).pipe(Effect.forkChild({ startImmediately: true }));
+    const customer = yield* write({
+      reason: 'Orders',
+      workloads: [WorkloadKeySchema.make('demo.storefront-client')],
+    }).pipe(Effect.forkChild({ startImmediately: true }));
+    yield* TestClock.adjust('15 seconds');
+    yield* Effect.forEach([busy, queued, customer], (fiber) => Fiber.join(fiber), { discard: true });
+    expect(waits()).toEqual([
+      'BulkImportQueue.waitPermit: 0 ms, success',
+      'BulkImportQueue.waitPermit: 4000 ms, success',
+      'BulkImportQueue.waitAdvisory: 5000 ms, success',
+    ]);
+  }).pipe(Effect.withTracer(tracer));
+});
+
+it.effect('an import stopped at either wait ends its span and leaves no place taken', () => {
+  const { tracer, waits } = recordWaits();
+  return Effect.gen(function* stoppedWaits() {
+    const places = openBulkImportPlaces();
+    const occupancy = () => places.occupancy?.();
+    const asked = yield* Deferred.make<null>();
+    const database = yield* makeTestDatabase((text) =>
+      text.includes('pg_advisory_xact_lock')
+        ? Deferred.succeed(asked, null).pipe(Effect.andThen(Effect.never))
+        : Effect.succeed([]),
+    );
+    const write = Effect.gen(function* write() {
+      const turn = yield* openBulkImportQueue(places)(accessWorkload, scope);
+      return yield* turn.connect(
+        database.transaction((transaction) => turn.lockTenant(transaction, NOTHING_TO_PREPARE, Effect.void)),
+      );
+    }).pipe(Effect.exit, Effect.forkChild({ startImmediately: true }));
+    const holder = yield* write;
+    yield* Deferred.await(asked);
+    const interrupted = yield* write;
+    const late = yield* write;
+    expect(occupancy()).toEqual({ running: 1, waiting: 2 });
+    yield* Fiber.interrupt(interrupted);
+    expect(occupancy()).toEqual({ running: 1, waiting: 1 });
+    yield* TestClock.adjust(BULK_IMPORT_WAIT_MS);
+    expect(timedOut(yield* Fiber.join(late))).toBe(true);
+    expect(occupancy()).toEqual({ running: 1, waiting: 0 });
+    yield* Fiber.interrupt(holder);
+    expect(occupancy()).toEqual({ running: 0, waiting: 0 });
+    expect(waits()).toEqual([
+      'BulkImportQueue.waitPermit: 0 ms, success',
+      'BulkImportQueue.waitAdvisory: 15000 ms, interrupted',
+      'BulkImportQueue.waitPermit: 0 ms, interrupted',
+      'BulkImportQueue.waitPermit: 15000 ms, failure',
+    ]);
+  }).pipe(Effect.withTracer(tracer));
+});
+
+it.effect('the imports of a company get its place in the order they came, past one that gave up', () =>
+  Effect.gen(function* inOrder() {
+    const places = openBulkImportPlaces();
+    const order: string[] = [];
+    const start = Effect.fnUntraced(function* startImport(label: string) {
+      const turn = yield* openBulkImportQueue(places)(accessWorkload, scope);
+      return yield* turn
+        .connect(Effect.sync(() => order.push(label)).pipe(Effect.andThen(Effect.sleep('1 second'))))
+        .pipe(Effect.forkChild({ startImmediately: true }));
+    });
+    const first = yield* start('first');
+    const second = yield* start('second');
+    const gaveUp = yield* start('gave up');
+    const third = yield* start('third');
+    const fourth = yield* start('fourth');
+    yield* Fiber.interrupt(gaveUp);
+    yield* TestClock.adjust('4 seconds');
+    yield* Effect.forEach([first, second, third, fourth], (fiber) => Fiber.join(fiber), { discard: true });
+    expect(order).toEqual(['first', 'second', 'third', 'fourth']);
+  }),
+);
+
+it.effect('the transactions of one Action share the limit, and its own work between them costs nothing of it', () =>
+  Effect.gen(function* oneLimitForAnAction() {
+    const deadlines: string[] = [];
+    const database = yield* makeTestDatabase((text, values) => {
+      if (text.includes("set_config('statement_timeout'")) {
+        deadlines.push(String(values[0]));
+      }
+      return text.includes('pg_advisory_xact_lock')
+        ? Effect.sleep('5 seconds').pipe(Effect.as([]))
+        : Effect.succeed([]);
+    });
+    const turn = yield* openBulkImportQueue(openBulkImportPlaces())(accessWorkload, scope);
+    const transact = turn.connect(
+      database.transaction((transaction) =>
+        turn.lockTenant(transaction, NOTHING_TO_PREPARE, Effect.void).pipe(Effect.andThen(Effect.sleep('20 seconds'))),
+      ),
+    );
+    const action = yield* transact.pipe(Effect.andThen(transact), Effect.forkChild({ startImmediately: true }));
+    yield* TestClock.adjust('50 seconds');
+    yield* Fiber.join(action);
+    expect(deadlines).toEqual(['15000', '10000', '10000', '5000']);
   }),
 );

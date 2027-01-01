@@ -3,7 +3,6 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
-import { PgClient } from '@effect/sql-pg';
 import { sql as sqlStatement } from 'drizzle-orm';
 import { ConfigProvider, Context, Effect, Exit, Layer, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
@@ -24,12 +23,11 @@ import {
   makeAccessMembershipDrizzleStore,
 } from '../../packages/core-runtime/src/access/intent/memberships.ts';
 import { CoreDatabase } from '../../packages/core-runtime/src/db/client.ts';
-import { DatabasePools } from '../../packages/core-runtime/src/db/database-client.ts';
+import { DatabasePoolRegistryLive, DatabasePools } from '../../packages/core-runtime/src/db/database-client.ts';
 import { stageScopeOf } from '../../packages/core-runtime/src/install/stage-context-bootstrap.ts';
-import {
-  scriptedPgClientLayer,
-  testSqlConnection,
-} from '../../packages/core-runtime/src/testing/scripted-pg-client.ts';
+import { accessMemberships } from '../../packages/core-runtime/src/db/schema.ts';
+import { answerCoreTableStatements } from '../../packages/core-runtime/tests/support/core-table-postgres-script.ts';
+import { serveScriptedPostgres } from '../../packages/core-runtime/tests/support/native-postgres-wire.ts';
 import type { deriveOntosModuleDeploymentContract } from '../generate-ontos-module-contract.mts';
 import {
   LOCAL_DEVELOPMENT_VERTICALS,
@@ -123,37 +121,41 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerSecureRandom))((suit
     Effect.gen(function* verifyInitializerIdentities() {
       const scopedRoles: string[] = [];
       let membershipReads = 0;
-      const poolFor = (role: string) =>
-        Layer.build(
-          scriptedPgClientLayer(
-            Effect.succeed(
-              testSqlConnection((statement, params) => {
-                if (statement.includes('from "core"."access_memberships"')) {
-                  membershipReads += 1;
-                }
-                if (statement.includes("set_config('ontos.tenant_id'")) {
-                  scopedRoles.push(role);
-                  return Effect.succeed([{ legal_entity_id: params[1], role, tenant_id: params[0] }]);
-                }
-                return Effect.succeed(
-                  statement === 'select session_user::text as role' || statement === 'select current_user::text as role'
-                    ? [{ role }]
-                    : [],
-                );
-              }),
-            ),
-          ).pipe(Layer.provide(Reactivity.layer)),
-        ).pipe(Effect.map((context) => Context.get(context, PgClient.PgClient)));
-      const runtime = yield* poolFor('ontos_runtime');
-      const configuration = yield* parseLocalDevelopmentConfiguration(localEnvironment);
+      // Exercise the real shared pool and its native transaction lifecycle. Only the server answers are scripted.
+      const answer = answerCoreTableStatements([accessMemberships], {
+        insert: () => {
+          throw new Error('The initializer identity check must not insert');
+        },
+        nativeRows: () => [],
+        selectRows: () => {
+          membershipReads += 1;
+          return [];
+        },
+        updateRows: () => Effect.die('The initializer identity check must not update'),
+      });
+      const port = yield* serveScriptedPostgres((statement) => {
+        if (statement.sql.includes("set_config('ontos.tenant_id'")) {
+          scopedRoles.push(statement.session.user);
+        }
+        return answer(statement);
+      });
+      const environment = {
+        ...localEnvironment,
+        DATABASE_ADMIN_URL: localEnvironment.DATABASE_ADMIN_URL.replace('localhost:5432', `127.0.0.1:${port}`),
+        DATABASE_URL: localEnvironment.DATABASE_URL.replace('localhost:5432', `127.0.0.1:${port}`),
+      };
+      const configuration = yield* parseLocalDevelopmentConfiguration(environment);
+      const registry = Context.get(
+        yield* Layer.build(DatabasePoolRegistryLive.pipe(Layer.provide(Reactivity.layer))),
+        DatabasePools,
+      );
       const context = yield* Layer.build(makeLocalDevelopmentRuntime(configuration)).pipe(
         Effect.provideService(DatabasePools, {
-          acquire: (pool) =>
-            Effect.sync(() => {
-              const url = Redacted.value(pool.url ?? Redacted.make(''));
-              expect(url).toBe(localEnvironment.DATABASE_URL);
-              return runtime;
-            }),
+          acquire: (pool) => {
+            expect(Redacted.value(pool.url ?? Redacted.make(''))).toBe(environment.DATABASE_URL);
+            return registry.acquire(pool);
+          },
+          occupancy: registry.occupancy,
         }),
         Effect.provideService(
           ConfigProvider.ConfigProvider,

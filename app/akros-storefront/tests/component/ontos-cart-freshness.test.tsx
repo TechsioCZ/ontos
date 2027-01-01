@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, rstest } from "@rstest/core";
-import { CartProvider, SessionCartProvider } from "@/features/cart/cart-provider";
+import type { ReactNode } from "react";
+import { publishHeaderSession } from "@/features/account/header-session";
+import { CartProvider, SessionCartProvider, useCart } from "@/features/cart/cart-provider";
 import type { CartState } from "@/features/cart/cart-state";
 import { CheckoutProvider } from "@/features/checkout/checkout-provider";
 import { createCheckoutDraft } from "@/features/checkout/checkout-state";
-import { FAILED_QUOTE, OPENING_QUOTE_HEADER } from "@/lib/opening-quote";
+import { CUSTOMER_CART_HEADER, FAILED_QUOTE, OPENING_QUOTE_HEADER } from "@/lib/opening-quote";
 import { CartQuoteProvider, CartRevalidation, useCartQuote } from "@/ontos/cart-revalidation";
 
 import { browserAt, serveHttp } from "../support/http";
@@ -38,6 +40,25 @@ const Probe = () => {
     <>
       <data data-testid="continue" value={String(state.canContinue)} />
       <data data-testid="amount" value={state.quote?.totals?.totalMinor ?? "unverified"} />
+    </>
+  );
+};
+const CartLines = () => {
+  const { cart: current, dispatch } = useCart();
+  return (
+    <>
+      <data
+        data-testid="lines"
+        value={JSON.stringify(
+          current.lines.map(({ productId, quantity }) => ({ productId, quantity })),
+        )}
+      />
+      <button
+        onClick={() => dispatch({ productId: "p", quantity: 2, type: "set-quantity" })}
+        type="button"
+      >
+        edit
+      </button>
     </>
   );
 };
@@ -105,6 +126,7 @@ it("keeps the account revision on a reordered quote, but persists a real stock c
 const paths = () =>
   (network?.requests ?? []).map(({ method, url }) => `${method} ${new URL(url).pathname}`);
 const amount = () => screen.getByTestId<HTMLDataElement>("amount").value;
+const lines = () => JSON.parse(screen.getByTestId<HTMLDataElement>("lines").value);
 
 describe("a cart page opened by a signed-in customer", () => {
   const verdict = {
@@ -114,14 +136,25 @@ describe("a cart page opened by a signed-in customer", () => {
     priceChanged: false,
     totals: { netMinor: 100, shippingMinor: null, totalMinor: 121, totalVatMinor: 21 },
   };
-  const open = async (second: (() => Promise<object>) | null) => {
+  const open = async (
+    second: (() => Promise<object>) | null,
+    {
+      answer = () => verdict,
+      children,
+    }: { answer?: (posted: CartState) => object; children?: ReactNode } = {},
+  ) => {
     network = await serveHttp(async (request) => {
       const path = new URL(request.url).pathname;
       if (path === "/api/ontos/account") {
         return Response.json({ account: { id: "customer" }, state: "authenticated" });
       }
       if (path === "/api/ontos/cart") {
-        return Response.json(verdict);
+        const { cart: posted }: { cart: CartState } = await request.json();
+        return Response.json(answer(posted));
+      }
+      if (request.method === "POST") {
+        const { expectedRevision } = await request.json();
+        return Response.json({ revision: expectedRevision + 1 });
       }
       expect(request.headers.get(OPENING_QUOTE_HEADER)).not.toBeNull();
       const encoder = new TextEncoder();
@@ -154,6 +187,7 @@ describe("a cart page opened by a signed-in customer", () => {
         <CartQuoteProvider>
           <CartRevalidation />
           <Probe />
+          {children}
         </CartQuoteProvider>
       </SessionCartProvider>,
     );
@@ -192,6 +226,64 @@ describe("a cart page opened by a signed-in customer", () => {
     });
     await waitFor(() => expect(amount()).toBe("121"));
     expect(paths()).toContain("POST /api/ontos/cart");
+  });
+
+  it("does not let the opening verdict confirm a cart edited before it arrived", async () => {
+    const opening = Promise.withResolvers<object>();
+    await open(async () => await opening.promise, {
+      answer: (posted) => ({
+        ...verdict,
+        canCheckout: false,
+        cart: posted,
+        issues: ["Skladem je pouze 1 ks."],
+        totals: null,
+      }),
+      children: <CartLines />,
+    });
+    try {
+      await screen.findByText("Ověřuji aktuální cenu a dostupnost v OntOS…");
+      act(() => screen.getByRole("button", { name: "edit" }).click());
+      await screen.findByText("Skladem je pouze 1 ks.");
+    } finally {
+      opening.resolve(verdict);
+    }
+    await network?.idle();
+    expect(amount()).toBe("unverified");
+    expect(screen.getByTestId<HTMLDataElement>("continue").value).toBe("false");
+    expect(lines()).toEqual([{ productId: "p", quantity: 2 }]);
+  });
+
+  it("does not show the customer's opening verdict to the guest who follows a sign-out", async () => {
+    const opening = Promise.withResolvers<object>();
+    await open(async () => await opening.promise, {
+      answer: (posted) => ({
+        ...verdict,
+        cart: posted,
+        totals: { netMinor: 300, shippingMinor: null, totalMinor: 363, totalVatMinor: 63 },
+      }),
+      children: <CartLines />,
+    });
+    try {
+      await screen.findByText("Ověřuji aktuální cenu a dostupnost v OntOS…");
+      localStorage.setItem(
+        "akros-demo-cart-v3",
+        JSON.stringify({
+          lines: [{ ...cart.lines[0], productId: "g", quantity: 3, sku: "g", slug: "g" }],
+          version: 3,
+        }),
+      );
+      act(() => publishHeaderSession("anonymous"));
+      await waitFor(() => expect(amount()).toBe("363"));
+    } finally {
+      opening.resolve(verdict);
+    }
+    await network?.idle();
+    expect(amount()).toBe("363");
+    expect(lines()).toEqual([{ productId: "g", quantity: 3 }]);
+    const checks = (network?.requests ?? []).filter(
+      ({ url }) => new URL(url).pathname === "/api/ontos/cart",
+    );
+    expect(checks.map(({ headers }) => headers.get(CUSTOMER_CART_HEADER))).toEqual([null]);
   });
 });
 
@@ -308,6 +400,8 @@ it("keeps the verified amount on screen through a slow and a failed refresh, off
   await network.idle();
   await screen.findByRole("button");
   expect(screen.getByTestId<HTMLDataElement>("amount").value).toBe("121");
+  expect(screen.getByTestId<HTMLDataElement>("continue").value).toBe("false");
+  expect(screen.queryByText("Ceny, množství a dostupnost byly ověřeny v OntOS.")).toBeNull();
   mode = "ok";
   act(() => {
     screen.getByRole("button").click();

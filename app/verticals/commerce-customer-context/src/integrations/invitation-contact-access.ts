@@ -50,8 +50,8 @@ import type {
  * - staff keep the Party-read rule: they must be allowed to read the contact, Party Registry's Contact Point Read, which
  *   answers the address only to a caller who may read contact values.
  *
- * Either way the contact must be a Current, ACTIVE e-mail revision, and every refusal is one and the same answer, so none
- * says whether a contact exists.
+ * Either way the contact must be a Current, ACTIVE e-mail revision other than the e-mail for electronic documents, and
+ * every refusal is one and the same answer, so none says whether a contact exists.
  */
 
 /** The question of one Create or Resend: which contact, for which Counterparty, in which scope, by whom. */
@@ -149,7 +149,8 @@ export const requireReadableInvitationContact = <Failure, Requirements>(
       answer.current &&
       answer.state === 'ACTIVE' &&
       answer.revision === named.revision &&
-      answer.value?.type === 'EMAIL'
+      answer.value?.type === 'EMAIL' &&
+      answer.value.usage === undefined
         ? Effect.succeed({
             validFrom: DateTime.toEpochMillis(answer.validFrom),
             validUntil: Math.min(

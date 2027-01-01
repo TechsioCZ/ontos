@@ -75,7 +75,7 @@ type PartyContactPointRead = PartyContactPointsResponse['items'][number];
 type PartyIdentifierRead = PartyOfficialIdentifierHistoryResponse['items'][number];
 
 export interface PartyContactView {
-  readonly contactType: NonNullable<PartyContactPointRead['value']>['type'];
+  readonly contactType: 'EMAIL_DOCUMENTS' | NonNullable<PartyContactPointRead['value']>['type'];
   readonly displayValue: string;
   readonly extension?: string;
   readonly preferred: boolean;
@@ -108,7 +108,7 @@ const contactView = (contact: PartyContactPointRead): PartyContactView | undefin
   const addressPurposes = value.type === 'ADDRESS' ? value.purposes.filter(({ current }) => current) : [];
   const extension = value.type === 'PHONE' ? (value.extension ?? undefined) : undefined;
   const view: PartyContactView = {
-    contactType: value.type,
+    contactType: value.type === 'EMAIL' && value.usage === 'DOCUMENTS' ? 'EMAIL_DOCUMENTS' : value.type,
     displayValue: value.type === 'ADDRESS' ? addressText(value.address) : value.displayValue,
     preferred: value.type === 'ADDRESS' ? addressPurposes.some(({ preferred }) => preferred) : value.preferred,
     purposes: addressPurposes.map(({ purpose }) => purpose),

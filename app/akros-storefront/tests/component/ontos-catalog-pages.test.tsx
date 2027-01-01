@@ -164,6 +164,13 @@ describe("OntOS category pages", () => {
     });
     expect(document.querySelector("main h1")?.textContent).toMatch(/Šrouby/iu);
     expect(document.querySelectorAll("main article").length).toBeGreaterThanOrEqual(3);
+    // The subcategories open the page: their photos load first, the products below them on scrolling.
+    const loading = (selector: string) =>
+      Array.from(document.querySelectorAll(selector), (image) => image.getAttribute("loading"));
+    expect(loading(".sf-category-card img").slice(0, 4)).toEqual(
+      Array.from({ length: 4 }, () => "eager"),
+    );
+    expect(new Set(loading("main article img"))).toEqual(new Set(["lazy"]));
   });
   it("re-reads the last page when the requested page is past the end", async () => {
     answerListing = (query) => ({

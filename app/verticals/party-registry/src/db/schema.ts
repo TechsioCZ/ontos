@@ -468,6 +468,7 @@ export const partyContactPoints = enableGovernedRls(
       phoneCountryCode: text('phone_country_code'),
       phoneExtension: text('phone_extension'),
       phoneUsage: text('phone_usage'),
+      emailUsage: text('email_usage'),
       addressLine1: text('address_line_1'),
       addressLine2: text('address_line_2'),
       city: text('city'),
@@ -529,6 +530,10 @@ export const partyContactPoints = enableGovernedRls(
       check(
         'party_contact_points_phone_usage_ck',
         sql`${table.phoneUsage} is null or (${table.contactPointType} = 'PHONE' and ${table.phoneUsage} in ('MOBILE', 'LANDLINE', 'FAX'))`,
+      ),
+      check(
+        'party_contact_points_email_usage_ck',
+        sql`${table.emailUsage} is null or (${table.contactPointType} = 'EMAIL' and ${table.emailUsage} = 'DOCUMENTS' and not ${table.preferred})`,
       ),
       check(
         'party_contact_points_privacy_ck',

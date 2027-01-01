@@ -1,11 +1,12 @@
 import { NodeCrypto } from '@effect/platform-node';
-import { Cause, Context, DateTime, Effect, Exit, Fiber, Layer, Logger, Redacted, Schema } from 'effect';
+import { Cause, Context, DateTime, Deferred, Effect, Exit, Fiber, Layer, Logger, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { FetchHttpClient, Headers, HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { HttpApi, HttpApiBuilder, HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from 'effect/http-api';
 import { TestClock } from 'effect/testing';
 
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
+import { principals } from '../../src/db/schema.ts';
 import { classifyReadCoreError, makeGovernedReadHttpHandler } from '../../src/http/governed-read.ts';
 import { defineSystemModuleEntrypoint, defineTenantModuleEntrypoint } from '../../src/modules/module-entrypoint.ts';
 import { defineOntosModuleManifest } from '../../src/modules/manifest.ts';
@@ -239,14 +240,38 @@ const timestampOwnerBase = makeModuleContractFixture({
   appId: 'governed-http-test',
   moduleId: 'test.governed-http',
 }).manifest;
+const timestampManifest = defineOntosModuleManifest({
+  ...timestampOwnerBase,
+  publicSurface: { ...timestampOwnerBase.publicSurface, actions: [], api: {}, components: {} },
+});
 const timestampOwner = defineVerticalRuntimeRegistration({
   actions: [],
-  manifest: defineOntosModuleManifest({
-    ...timestampOwnerBase,
-    publicSurface: { ...timestampOwnerBase.publicSurface, actions: [], api: {}, components: {} },
-  }),
+  manifest: timestampManifest,
   outboxWorkers: [],
   reads: [timestampRegistration],
+});
+/** The same Read over an owner service that queries inside the Read's transaction. */
+const queryingRegistration = defineRead(
+  timestampRegistration.descriptor,
+  (input) => Effect.succeed({ evidence: { resultCount: 1 }, result: { requestedAt: input.requestedAt } }),
+  (transaction) =>
+    transaction
+      .select({ principalId: principals.principalId })
+      .from(principals)
+      .pipe(
+        Effect.mapError(
+          () =>
+            new OperationContextUnavailable({ code: 'operation_context_unavailable', reason: 'Owner query failed' }),
+        ),
+        Effect.as({}),
+      ),
+  () => ({ kind: 'tenant', permission: 'read_party_identity' }),
+);
+const queryingOwner = defineVerticalRuntimeRegistration({
+  actions: [],
+  manifest: timestampManifest,
+  outboxWorkers: [],
+  reads: [queryingRegistration],
 });
 const timestampText = '2026-10-05T12:00:00.000Z';
 const timestampRequest = {
@@ -330,6 +355,52 @@ it.layer(NodeCrypto.layer)('transformed governed-read HTTP payload', (suite) => 
       expect(harness.snapshot().stages).toContain('input_decoded');
       expect(harness.snapshot().stages).not.toContain('handler_executed');
       expect(harness.snapshot().ownerQueries).toEqual([]);
+    }),
+  );
+
+  suite.effect('rolls back a real Core Read its caller left, records no evidence, and serves the next one', () =>
+    Effect.gen(function* abandonedReadLifecycle() {
+      const entered = yield* Deferred.make<null>();
+      let queries = 0;
+      const harness = yield* makeReadTestHarness({
+        executeOwnerQuery: () =>
+          Effect.suspend(() => {
+            queries += 1;
+            return queries === 1
+              ? Deferred.succeed(entered, null).pipe(Effect.andThen(Effect.never))
+              : Effect.succeed([]);
+          }),
+        operationTime: DateTime.toDateUtc(DateTime.makeUnsafe(timestampText)),
+        ownerAuthorizationDecision: 'allowed',
+        ownerRegistration: queryingOwner,
+        permissionDecision: 'allowed',
+        scope: { ...principal, correlationId: 'timestamp-read' },
+      });
+      const payload = yield* Schema.decodeUnknownEffect(timestampInputSchema)({ requestedAt: timestampText });
+      const handler = makeGovernedReadHttpHandler({
+        authenticatePrincipal: () => Effect.succeed(principal),
+        problems,
+        registration: queryingRegistration,
+      });
+      const read = handler({ payload, request: timestampRequest }).pipe(
+        Effect.provideService(ReadRuntime, harness.runtime),
+        Effect.provideService(HttpServerRequest.HttpServerRequest, requestService),
+      );
+      const abandoned = yield* read.pipe(Effect.forkChild);
+      yield* Deferred.await(entered);
+      expect(harness.openConnections()).toBe(1);
+      yield* Fiber.interrupt(abandoned);
+
+      const exit = yield* Fiber.await(abandoned);
+      expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+      expect(harness.snapshot().statements.at(-1)).toBe('ROLLBACK');
+      expect(harness.snapshot().stages).not.toContain('handler_executed');
+      expect(harness.snapshot().evidenceWrites).toBe(0);
+      expect(harness.openConnections()).toBe(0);
+
+      expect(yield* read).toEqual(payload);
+      expect(harness.snapshot().evidenceWrites).toBe(1);
+      expect(harness.openConnections()).toBe(0);
     }),
   );
 });
@@ -522,6 +593,79 @@ it.effect('interrupts the Read once the deadline its caller stated passes, and a
     const exit = yield* Fiber.await(fiber);
     expect(interrupted).toBe(true);
     expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toStrictEqual(problems.unavailable());
+  }),
+);
+
+it.effect('answers a passed deadline only after the interrupted Read has cleaned up', () =>
+  Effect.gen(function* deadlineAwaitsCleanup() {
+    const cleaning = yield* Deferred.make<null>();
+    const release = yield* Deferred.make<null>();
+    const cleaningRuntime: ReadRuntimeService = {
+      ...readRuntime,
+      runRead: () =>
+        Effect.never.pipe(
+          Effect.ensuring(Deferred.succeed(cleaning, null).pipe(Effect.andThen(Deferred.await(release)))),
+        ),
+    };
+    const handler = makeGovernedReadHttpHandler({
+      authenticatePrincipal: () => Effect.succeed(principal),
+      problems,
+      registration,
+    });
+    const fiber = yield* handler({
+      payload: { query: 'fixture' },
+      request: { headers: Headers.fromInput({ 'x-correlation-id': 'cleanup-read', 'x-ontos-deadline-ms': '250' }) },
+    }).pipe(
+      Effect.provideService(ReadRuntime, cleaningRuntime),
+      Effect.provideService(HttpServerRequest.HttpServerRequest, requestService),
+      Effect.forkChild,
+    );
+    yield* TestClock.adjust('250 millis');
+    yield* Deferred.await(cleaning);
+    expect(fiber.pollUnsafe()).toBeUndefined();
+    yield* Deferred.succeed(release, null);
+    const exit = yield* Fiber.await(fiber);
+    expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toStrictEqual(problems.unavailable());
+  }),
+);
+
+it.effect('reports a defect beside an interruption in either order, and an interruption alone as no defect', () =>
+  Effect.gen(function* mixedCauses() {
+    const defect = Cause.die(new Error('private rollback detail'));
+    const interruption = Cause.interrupt(1);
+    for (const { cause, defective } of [
+      { cause: interruption, defective: false },
+      { cause: defect, defective: true },
+      { cause: Cause.combine(interruption, defect), defective: true },
+      { cause: Cause.combine(defect, interruption), defective: true },
+    ]) {
+      const failingRuntime: ReadRuntimeService = { ...readRuntime, runRead: () => Effect.failCause(cause) };
+      const handler = makeGovernedReadHttpHandler({
+        authenticatePrincipal: () => Effect.succeed(principal),
+        problems,
+        registration,
+      });
+      const logEntries: string[] = [];
+      const exit = yield* handler({
+        payload: { query: 'fixture' },
+        request: { headers: Headers.fromInput({ 'x-correlation-id': 'mixed-cause' }) },
+      }).pipe(
+        Effect.exit,
+        Effect.provideService(ReadRuntime, failingRuntime),
+        Effect.provideService(HttpServerRequest.HttpServerRequest, requestService),
+        Effect.provideService(Logger.CurrentLoggers, capturedLoggers(logEntries)),
+      );
+      if (!Exit.isFailure(exit)) {
+        expect.unreachable('A failed cause must not become an answer');
+      }
+      expect(diagnosticsOf(logEntries)).toHaveLength(defective ? 1 : 0);
+      expect(logEntries.join('\n')).not.toMatch(/private rollback detail/u);
+      if (defective) {
+        expect(Cause.squash(exit.cause)).toEqual(problems.internal());
+      } else {
+        expect(Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+      }
+    }
   }),
 );
 
@@ -945,7 +1089,11 @@ const problemSchema = <const Kind extends string, const Status extends number>(k
 const servedReadResult = Schema.Struct({ ok: Schema.Literal(true) });
 
 /** The status and the logs of one Read, mounted the way an owner mounts it: behind the platform's request log. */
-const loggedRead = (runRead: ReadRuntimeService['runRead'], success: typeof servedReadResult = servedReadResult) =>
+const loggedRead = (
+  runRead: ReadRuntimeService['runRead'],
+  success: typeof servedReadResult = servedReadResult,
+  signal: AbortSignal | null = null,
+) =>
   Effect.gen(function* serveLoggedRead() {
     const api = HttpApi.make('GovernedReadLogFixture').add(
       HttpApiGroup.make('reads').add(
@@ -989,7 +1137,7 @@ const loggedRead = (runRead: ReadRuntimeService['runRead'], success: typeof serv
     );
     const { status } = yield* Effect.promise(() =>
       server.handler(
-        new Request('https://ontos.test/reads/fixture', { headers: { 'x-correlation-id': 'logged-read' } }),
+        new Request('https://ontos.test/reads/fixture', { headers: { 'x-correlation-id': 'logged-read' }, signal }),
         Context.empty(),
       ),
     );
@@ -1016,5 +1164,36 @@ it.effect('logs a served Read once, and keeps the request line of every answer t
       served: 1,
       status: 500,
     });
+  }),
+);
+
+it.effect('answers a caller that left 499 once its Read has cleaned up, and 500 when that cleanup failed', () =>
+  Effect.gen(function* abortedRequests() {
+    for (const { cleanup, expected } of [
+      { cleanup: Effect.void, expected: 499 },
+      { cleanup: Effect.die(new Error('private rollback detail')), expected: 500 },
+    ]) {
+      const caller = new AbortController();
+      const entered = yield* Deferred.make<null>();
+      const cleaning = yield* Deferred.make<null>();
+      const release = yield* Deferred.make<null>();
+      const answer = yield* loggedRead(
+        () =>
+          Deferred.succeed(entered, null).pipe(
+            Effect.andThen(Effect.never),
+            Effect.ensuring(
+              Deferred.succeed(cleaning, null).pipe(Effect.andThen(Deferred.await(release)), Effect.andThen(cleanup)),
+            ),
+          ),
+        servedReadResult,
+        caller.signal,
+      ).pipe(Effect.forkChild);
+      yield* Deferred.await(entered);
+      caller.abort();
+      yield* Deferred.await(cleaning);
+      expect(answer.pollUnsafe()).toBeUndefined();
+      yield* Deferred.succeed(release, null);
+      expect((yield* Fiber.join(answer)).status).toBe(expected);
+    }
   }),
 );

@@ -4,6 +4,7 @@ import type { SQL } from 'drizzle-orm';
 import type { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
 import { Effect, Option, Result, Schema } from 'effect';
 import { findPostgresFailure } from '../database/postgres-failure.ts';
+import { registerRoutine } from '../observability/database-routines.ts';
 import { ScopedRoutineInvocationError } from './scoped-routine-error.ts';
 import type { ScopedRoutineInvocationErrorCode } from './scoped-routine-error.ts';
 
@@ -253,6 +254,7 @@ export const defineScopedRoutine = <
     Object.freeze(parameter);
   }
   Object.freeze(definition.parameters);
+  registerRoutine(definition.schema, definition.name);
   return ScopedRoutinePrivateStorage.create({
     ...definition,
     [scopedRoutineDeclaration]: true as const,
