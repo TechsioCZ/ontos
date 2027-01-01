@@ -14,6 +14,7 @@ const context: FeedContext = {
   origin: "https://shop.test",
 };
 const offer: FeedItem = {
+  backorder: false,
   categoryTrail: ["Šrouby"],
   currency: "CZK",
   id: "v1",

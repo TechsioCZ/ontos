@@ -24,6 +24,7 @@ const context: FeedContext = {
   origin: "https://shop.test",
 };
 const variant: FeedItem = {
+  backorder: false,
   brand: "Würth & syn",
   categoryTrail: ["Šrouby", "Šrouby DIN 933"],
   currency: "EUR",
@@ -138,6 +139,16 @@ describe("feed serializers", () => {
       "G:PRICE": "123.45 EUR",
       "G:PRODUCT_TYPE": variant.categoryTrail.join(" > "),
     });
+  });
+
+  it.each([
+    ["in stock", { backorder: false, inStock: true }, "in_stock"],
+    ["orderable without stock", { backorder: true, inStock: false }, "backorder"],
+    ["not orderable", { backorder: false, inStock: false }, "out_of_stock"],
+  ] as const)("writes Google availability for %s", (_, state, availability) => {
+    expect(fieldsOf(googleItem({ ...variant, ...state }, context))["G:AVAILABILITY"]).toBe(
+      availability,
+    );
   });
 });
 
@@ -539,7 +550,7 @@ describe("feed route", () => {
       expect(item?.[google ? "G:PRICE" : "PRICE_VAT"]).toBe(google ? "100.00 CZK" : "100.00");
       const delivery = feed === "heureka.xml" ? "" : "-1";
       expect(item?.[google ? "G:AVAILABILITY" : "DELIVERY_DATE"]).toBe(
-        google ? "out_of_stock" : delivery,
+        google ? "backorder" : delivery,
       );
       const description = item?.[google ? "G:DESCRIPTION" : "DESCRIPTION"];
       expect(description).toContain("933A2M10");
@@ -609,7 +620,7 @@ describe("feed route", () => {
     const google = await readOffers("cs", "google.xml");
     expect(google).toMatchObject([
       {
-        "G:AVAILABILITY": "out_of_stock",
+        "G:AVAILABILITY": "backorder",
         "G:DESCRIPTION": expect.stringContaining(
           "0.24 CZK/ks. Minimální odběr: 100 ks. Na objednání",
         ),
@@ -688,7 +699,7 @@ describe("feed route", () => {
       expect(next.headers.get("etag")).not.toBe(etag);
       expect(records(await next.text(), "item")).toMatchObject([
         {
-          "G:AVAILABILITY": "out_of_stock",
+          "G:AVAILABILITY": "backorder",
           "G:DESCRIPTION": expect.stringContaining("Žárově zinkovaný & pevný"),
           "G:ID": "v1",
           "G:PRICE": "2.00 CZK",

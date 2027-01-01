@@ -28,6 +28,8 @@ export interface FeedMarket {
 
 /** One sellable offer of the shop: a variant of a product with variants, or a product without any. */
 export interface FeedItem {
+  /** Orderable without stock, e.g. AKROS "Na objednání"; Google exports it as backorder. */
+  backorder: boolean;
   brand?: string;
   /** Root-first category names of the item's category in the market language. */
   categoryTrail: string[];
@@ -151,6 +153,7 @@ const saleDescription = (locale: string) => {
     const terms = `${minimumOrder}: ${quantity.format(minimumQuantity)} ${unit}.`;
     const unitPrice = `${amount({ currency, priceMinor })} ${currency}/${unit}.`;
     return {
+      backorder: !inStock && backorders,
       description: [sku, unitPrice, terms, !inStock && backorders ? onOrder : "", copy]
         .filter(Boolean)
         .join(" "),
