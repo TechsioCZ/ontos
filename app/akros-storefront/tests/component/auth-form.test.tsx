@@ -127,6 +127,14 @@ const register = async (confirmation: string = credentialFixture) => {
   await userEvent.click(checkboxNamed("privacyConsent"));
   submit("register-password");
 };
+const registerB2b = async () => {
+  fillRegistration();
+  await userEvent.click(checkboxNamed("privacyConsent"));
+  await userEvent.click(checkboxNamed("b2b"));
+  fill("register-company-name", "AKROS Test s.r.o.");
+  fill("register-company-ico", "12345678");
+  submit("register-password");
+};
 
 describe("real customer forms", () => {
   it("does not navigate or store a profile when real authentication rejects the password", async () => {
@@ -328,6 +336,76 @@ describe("real customer forms", () => {
       operation: "register",
     });
     expect(document.querySelector("#register-company-name")).toBeNull();
+  });
+  it("confirms a pending B2B request apart from the started enrollment", async () => {
+    responses.push(Response.json({ b2bRequest: "PENDING", outcome: "ENROLLMENT_STARTED" }));
+    render(<RegistrationForm />);
+    await registerB2b();
+    const status = await screen.findByRole("status");
+    expect(status.textContent).toContain("Žádost o B2B účet byla přijata.");
+    expect(status.textContent).toContain("Čeká na vyřízení.");
+    expect(status.textContent).toContain("Registrace byla přijata.");
+    expect(status.textContent).not.toContain("schválen");
+    expect(screen.queryByRole("alert")).toBeNull();
+    await settleBrowser();
+  });
+  it("shows an accepted B2B request separately from an account registration error", async () => {
+    responses.push(
+      Response.json(
+        {
+          b2bRequest: "PENDING",
+          message: "Registraci se nepodařilo dokončit. Zkontrolujte údaje.",
+        },
+        { status: 403 },
+      ),
+    );
+    render(<RegistrationForm />);
+    await registerB2b();
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe("Registraci se nepodařilo dokončit. Zkontrolujte údaje.");
+    const status = await screen.findByRole("status");
+    expect(status.textContent).toContain("Žádost o B2B účet byla přijata.");
+    expect(status.textContent).toContain("Čeká na vyřízení.");
+    expect(status.textContent).not.toContain("Registrace byla přijata.");
+    expect(input("register-email").form?.querySelector('button[type="submit"]')).toHaveProperty(
+      "disabled",
+      false,
+    );
+    await settleBrowser();
+  });
+  it("answers a repeated pending B2B request only with its state, apart from the account error", async () => {
+    responses.push(
+      Response.json(
+        {
+          b2bRequest: "ALREADY_PENDING",
+          message: "Registraci se nepodařilo dokončit. Zkontrolujte údaje.",
+        },
+        { status: 403 },
+      ),
+    );
+    render(<RegistrationForm />);
+    await registerB2b();
+    const status = await screen.findByRole("status");
+    expect(status.textContent).toBe("Čeká na vyřízení.");
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Registraci se nepodařilo dokončit. Zkontrolujte údaje.",
+    );
+    await settleBrowser();
+  });
+  it("does not confirm a B2B request when the staff lead could not be filed", async () => {
+    responses.push(
+      Response.json(
+        { message: "Spojení s účtem je dočasně nedostupné. Zkuste to prosím znovu." },
+        { status: 503 },
+      ),
+    );
+    render(<RegistrationForm />);
+    await registerB2b();
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("dočasně nedostupné");
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByText(/Čeká na vyřízení/u)).toBeNull();
+    await settleBrowser();
   });
 });
 

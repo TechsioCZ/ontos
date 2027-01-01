@@ -35,11 +35,20 @@ interface Waiter {
   readonly started: string;
   readonly successor: boolean;
 }
+// PostgreSQL copies backend states and queries once, while lock waits are read live. So first find who waits for the
+// holder, then read what it executes, then confirm that it still waits. Reading activity first reports a successor that
+// queues in between under its previous statement. The lock wait itself comes from the lock manager: `wait_event` is
+// published only after the backend has queued.
 const blocked = (admin: Statement.Constructor, holder: number) => admin`
-  select pid, query_start::text as started,
-    state='active' and wait_event_type='Lock' and strpos(query, '"commerce_search"."commerce_search_stage_lane_successor"(') > 0 as successor
-  from pg_stat_activity where datname=current_database() and backend_type='client backend'
-    and pid <> pg_backend_pid() and ${holder}::integer=any(pg_blocking_pids(pid))`;
+  with queued as materialized (
+    select l.pid, h.holder from (select ${holder}::integer as holder) h
+    join pg_locks l on not l.granted and l.pid <> pg_backend_pid() and h.holder=any(pg_blocking_pids(l.pid))
+  )
+  select a.pid, a.query_start::text as started,
+    a.state='active' and strpos(a.query, '"commerce_search"."commerce_search_stage_lane_successor"(') > 0 as successor
+  from queued q cross join lateral pg_stat_get_activity(q.pid) a
+  where a.datid=(select oid from pg_database where datname=current_database()) and a.backend_type='client backend'
+    and q.holder=any(pg_blocking_pids(a.pid))`;
 export const discoveryWaiter = (admin: Statement.Constructor, holder: number) =>
   admin<Waiter>`select * from (${blocked(admin, holder)}) w limit 2`;
 // Revalidate the exact execution and sole blocker relationship in the cancellation statement itself.

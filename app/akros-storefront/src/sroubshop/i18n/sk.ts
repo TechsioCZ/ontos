@@ -443,6 +443,8 @@ export const sk: Dictionary = {
     accountUnavailable: "Účet je dočasne nedostupný.",
     alreadyRegistered: "Už ste zaregistrovaní?",
     b2bLabel: "Registrujem sa ako firma (B2B)",
+    b2bRequestAccepted: "Žiadosť o B2B účet bola prijatá.",
+    b2bRequestPending: "Čaká na vybavenie.",
     backToLogin: "Späť na prihlásenie",
     benefits: {
       discounts: {
