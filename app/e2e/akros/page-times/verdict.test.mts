@@ -187,6 +187,8 @@ interface FakePage {
   paint?: number | null;
   requests?: readonly string[];
   shown: number | null;
+  /** Another price is on screen since `seen`, until the page's own has stayed for long enough; null: it never does. */
+  unsettled?: { seen: number; until: number | null };
 }
 
 /** One after the other: every reading puts its own page in the place of the browser's globals. */
@@ -254,8 +256,14 @@ const readFake = async (page: FakePage, withDocumentEnd = true, withParts = fals
   const paints = paint === null ? [] : [{ name: 'first-contentful-paint', startTime: began + paint }];
   const akrosPageClock = {
     kind: page.kind,
-    settled: page.shown !== null,
-    shownAt: page.shown === null ? null : timeOrigin + began + page.shown,
+    get settled() {
+      const { until } = page.unsettled ?? { until: 0 };
+      return page.shown !== null && until !== null && at - began >= until;
+    },
+    get shownAt() {
+      const shown = this.settled ? page.shown : (page.unsettled?.seen ?? null);
+      return shown === null ? null : timeOrigin + began + shown;
+    },
   };
   const globals = {
     document: { readyState: 'complete' },
@@ -308,6 +316,17 @@ const readFake = async (page: FakePage, withDocumentEnd = true, withParts = fals
 /** The two clocks of a computer may differ by a moment. */
 const isNear = (ms: number | null | undefined, expected: number) =>
   assert.ok(Math.abs((ms ?? Infinity) - expected) < 60, `${String(ms)} ms, expected about ${expected}`);
+
+void test('a price that has not stayed yet is neither a time nor the end of the wait', async () => {
+  // Just before the visit gives up after 300 ms, so only one that waits finds it.
+  const settling = await readFake({ end: 90, shown: 120, unsettled: { seen: 20, until: 290 } });
+  isNear(settling.visited.shownMs, 120);
+  const restless = await readFake({ end: 90, shown: 120, unsettled: { seen: 20, until: null } });
+  assert.equal(restless.visited.shownMs, null);
+  // It would stay in the end, but long after the visit had to give up.
+  const late = await readFake({ end: 90, shown: 120, unsettled: { seen: 20, until: 600 } });
+  assert.equal(late.visited.shownMs, null);
+});
 
 void test('the end of the document stands beside the other times, whichever came first', async () => {
   const shownLast = await readFake({ end: 250, shown: 900 });
