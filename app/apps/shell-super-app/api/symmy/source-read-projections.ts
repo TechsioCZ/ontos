@@ -1,6 +1,8 @@
-import { CatalogSourceProductPageRequestSchema } from '@app/catalog/api/catalog-source-product-page';
+import {
+  CatalogSourceProductPageApi,
+  CatalogSourceProductPageRequestSchema,
+} from '@app/catalog/api/catalog-source-product-page';
 import type { CatalogSourceProductPageResponse } from '@app/catalog/api/catalog-source-product-page';
-import { executeCatalogSourceProductPageWithAuthorization } from '@app/catalog/api/catalog-source-product-page-client';
 import { CustomerProfileIcoRequestSchema } from '@app/commerce-customer-context/api/customer-profile-ico';
 import { executeCustomerProfileIcoWithAuthorization } from '@app/commerce-customer-context/api/customer-profile-ico/client';
 import { OrganizationCustomerProfileIcoRequestSchema } from '@app/commerce-customer-context/api/organization-customer-profile-ico';
@@ -33,6 +35,8 @@ import { executePriceGroupSourcePricesWithAuthorization } from '@app/pricing/api
 import { PriceGroupSourcePricesRequestSchema } from '@app/pricing/apis/price-group-source-prices';
 import type { PriceGroupSourcePricesResponse } from '@app/pricing/apis/price-group-source-prices';
 import { GatewayAuthenticationRequiredProblemSchema, GatewayForbiddenProblemSchema } from '@app/shared-contracts';
+import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtime';
+import type { EffectBffClientOptions } from '@app/shared-contracts/client-runtime';
 import { DateTime, Effect, Match, Option, Schema, Redacted } from 'effect';
 
 import { symmyInvalidProblem, symmyUnavailableProblem, symmyUnsupportedProblem } from './contract.ts';
@@ -165,6 +169,8 @@ export const projectSymmySourceProducts = Effect.fn('SymmyReadProjection.product
   query: ProductsQuery,
   admission: SymmyIngressAdmission,
   newRequestIdentifier: RequestIdentifier,
+  /** How a storefront copy reads the reply; the products route reads it as it comes. */
+  transformClient?: EffectBffClientOptions['transformClient'],
 ): Effect.fn.Return<SymmyInternalProductsProjection, SymmyIngressProblem> {
   yield* requireRouteRead(scope, 'commerce.catalog', 'commerce.catalog.api.catalog-source-product-page');
   const paging = { limit: query.limit ?? 50, offset: query.offset ?? 0 };
@@ -181,15 +187,18 @@ export const projectSymmySourceProducts = Effect.fn('SymmyReadProjection.product
     Effect.catchTag('SchemaError', () => Effect.fail(symmyInvalidProblem)),
   );
   const assertion = yield* acquireSymmyReadAssertion(admission, 'catalog');
-  const result = yield* executeCatalogSourceProductPageWithAuthorization(
-    payload,
-    `Bearer ${Redacted.value(assertion.assertion)}`,
-    yield* newRequestIdentifier,
+  const result = yield* makeGovernedEffectBffClient(
     {
-      baseUrl: assertion.apiBaseUrl,
-      compositionRevision: assertion.compositionRevision,
+      api: CatalogSourceProductPageApi,
+      credential: Redacted.make(`Bearer ${Redacted.value(assertion.assertion)}`),
+      defaultApiPrefix: '/catalog-api',
+      requestCorrelation: yield* newRequestIdentifier,
     },
-  ).pipe(Effect.mapError(mapSymmyOwnerReadProblem));
+    { baseUrl: assertion.apiBaseUrl, compositionRevision: assertion.compositionRevision, transformClient },
+  ).pipe(
+    Effect.flatMap((client) => client.catalogSourceProductPage.execute({ payload })),
+    Effect.mapError(mapSymmyOwnerReadProblem),
+  );
   const requested = query.sourceRecordIds === undefined ? undefined : new Set(query.sourceRecordIds);
   const requestedProducts = query.productIds === undefined ? undefined : new Set(query.productIds);
   if (

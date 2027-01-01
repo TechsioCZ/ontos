@@ -2314,6 +2314,44 @@ it.effect(
   LONG_TEST_MS,
 );
 
+it.effect(
+  'ends a write whose reply stops after its headers, copies what is due behind it, and repeats it as it was',
+  () => {
+    const owners = ownersOf(ownedProducts(2));
+    const signals: (AbortSignal | null | undefined)[] = [];
+    const stopsOnce: typeof fetch = (input, init) =>
+      owners.fakeFetch(input, init).then((response) => {
+        if (owners.writes.length !== 1 || signals.length > 0) {
+          return response;
+        }
+        signals.push(init?.signal);
+        // The shop saved the product and began its answer; the rest never comes, and nothing closes the connection.
+        const begun = new ReadableStream({ start: (reply) => reply.enqueue(new TextEncoder().encode('{"entity')) });
+        return new Response(begun, { headers: { 'content-type': 'application/json' } });
+      });
+    return shellProcess({ ...owners, fakeFetch: stopsOnce }, () =>
+      Effect.gen(function* stoppedReply() {
+        owners.ledger.due('P-0000');
+        yield* copySymmyProductsOnCommit(owners.admission);
+        yield* seconds(6);
+        owners.ledger.due('P-0001');
+        yield* copySymmyProductsOnCommit(owners.admission);
+        yield* seconds(20);
+        expect(codesOf(owners.writes)).toEqual(['P-0000']);
+        expect(signals.map((signal) => signal?.aborted)).toEqual([false]);
+        yield* seconds(15);
+        expect(signals.map((signal) => signal?.aborted)).toEqual([true]);
+        expect(codesOf(owners.writes)).toEqual(['P-0000', 'P-0001']);
+        yield* minutes(1);
+        // Whether the shop took it is not known: the very same request asks.
+        expect(codesOf(owners.writes)).toEqual(['P-0000', 'P-0001', 'P-0000']);
+        expect(owners.keys[2]).toBe(owners.keys[0]);
+        expect(owners.ledger.counts()).toEqual({ differing: 0, due: 0, failed: 0 });
+      }),
+    );
+  },
+);
+
 it.effect('brings a price that changes by itself during a slow write, without waiting as if nothing were due', () => {
   const slowWriteMs = 3000;
   const startsAt = 60_000;
@@ -3906,6 +3944,171 @@ it.effect(
   LONG_TEST_MS,
 );
 
+/** An owner's answer of which the headers and half of the body arrive, then its end or nothing more. */
+const halfOf = (text: string, ends: boolean) => {
+  const bytes = new TextEncoder().encode(text);
+  return new Response(
+    new ReadableStream({
+      start: (controller) => {
+        controller.enqueue(bytes.slice(0, bytes.length / 2));
+        if (ends) {
+          controller.close();
+        }
+      },
+    }),
+    { headers: { 'content-type': 'application/json' } },
+  );
+};
+
+for (const name of ['catalog-source-product-page', 'external-price-source-scopes', 'catalog-page-prices'] as const) {
+  for (const how of ['ends early', 'never ends'] as const) {
+    it.effect(
+      `copies what is due, and takes no price away, after an answer of ${name} whose body ${how}`,
+      () => {
+        const products = ownedProducts(3);
+        const [first, second, later] = products;
+        assert.isOk(first);
+        assert.isOk(second);
+        assert.isOk(later);
+        const owners = ownersOf(products);
+        const sent: WrittenProduct[] = [];
+        owners.hooks.saved = (command) => {
+          sent.push(command);
+        };
+        let faults = 0;
+        const fakeFetch: typeof fetch = (input, init) => {
+          const request = new Request(input, init);
+          const isFaulty = faults > 0 && request.url.endsWith(`/${name}`);
+          faults -= isFaulty ? 1 : 0;
+          const answer = owners.fakeFetch(request);
+          return isFaulty
+            ? answer.then((whole) => whole.text()).then((text) => halfOf(text, how === 'ends early'))
+            : answer;
+        };
+        const pricesAfter = Effect.fnUntraced(function* pricesAfter(written: readonly WrittenProduct[]) {
+          const shop = yield* shopAfter(written);
+          return products.map(({ code }) => shop.products.get(code)?.currentPriceMinor);
+        });
+        return shellProcess({ ...owners, fakeFetch }, ({ commit }) =>
+          Effect.gen(function* afterFaultyRead() {
+            yield* advance(60_000);
+            makeDue(owners, products);
+            yield* recoverSymmyCopies(owners.admission);
+            yield* seconds(10);
+            expect(yield* pricesAfter(sent)).toEqual([1000, 1000, 1000]);
+
+            faults = 1;
+            for (const product of products) {
+              Object.assign(product, { price: '12', revision: 2 });
+            }
+            makeDue(owners, [first, second]);
+            yield* commit;
+            yield* seconds(10);
+            expect(faults).toBe(0);
+            makeDue(owners, [later]);
+            yield* commit;
+            // Far longer than an owner may take to answer, and than the pause after a run that failed.
+            yield* minutes(5);
+
+            // No write on the way takes a price from the shop, and nothing is settled as gone or without a price.
+            for (const length of sent.keys()) {
+              const prices = yield* pricesAfter(sent.slice(0, length + 1));
+              expect(prices.slice(0, length + 1).every((price) => price === 1000 || price === 1200)).toBe(true);
+            }
+            expect(owners.ledger.reasons().filter((reason) => reason !== 'UNREADABLE')).toEqual([]);
+            expect(yield* pricesAfter(sent)).toEqual([1200, 1200, 1200]);
+            expect(owners.ledger.counts()).toEqual(NOTHING_LEFT);
+          }),
+        );
+      },
+      LONG_TEST_MS,
+    );
+  }
+}
+
+const rowOf = (price: number, stock: number) => ({ price, stock, unit: 'ks' });
+
+for (const { call, name, what } of [
+  { call: 1, name: 'catalog-variant-on-hand-page', what: 'the stock' },
+  { call: 1, name: 'symmy-variant-sales-terms', what: 'the sales terms' },
+  { call: 1, name: 'record-symmy-copies', what: 'the writes it keeps before it sends them' },
+  { call: 2, name: 'record-symmy-copies', what: 'what it settled' },
+] as const) {
+  it.effect(
+    `goes on when the answer about ${what} never ends, and takes what was recorded neither back nor twice`,
+    () => {
+      const products = ownedProducts(3);
+      for (const product of products) {
+        product.terms = termsIn('ks');
+      }
+      const [changing, settled, later] = products;
+      assert.isOk(changing);
+      assert.isOk(settled);
+      assert.isOk(later);
+      const owners = ownersOf(products);
+      const sent: WrittenProduct[] = [];
+      owners.hooks.saved = (command) => {
+        sent.push(command);
+      };
+      let untilFault = Number.POSITIVE_INFINITY;
+      const fakeFetch: typeof fetch = (input, init) => {
+        const request = new Request(input, init);
+        untilFault -= request.url.endsWith(`/${name}`) ? 1 : 0;
+        const isFaulty = untilFault === 0 && request.url.endsWith(`/${name}`);
+        // The owner did what it was asked: only its answer stalls.
+        const answer = owners.fakeFetch(request);
+        return isFaulty ? answer.then((whole) => whole.text()).then((text) => halfOf(text, false)) : answer;
+      };
+      const shopOf = Effect.fnUntraced(function* shopOf(written: readonly WrittenProduct[]) {
+        const shop = yield* shopAfter(written);
+        return products.map(({ code }) => {
+          const row = shop.products.get(code);
+          return { price: row?.currentPriceMinor, stock: row?.symmyStock?.[0]?.onHand, unit: row?.unit };
+        });
+      });
+      return shellProcess({ ...owners, fakeFetch }, ({ commit }) =>
+        Effect.gen(function* afterStalledAnswer() {
+          yield* advance(60_000);
+          makeDue(owners, products);
+          yield* recoverSymmyCopies(owners.admission);
+          yield* seconds(10);
+          expect(yield* shopOf(sent)).toEqual(products.map(() => rowOf(1000, 1)));
+
+          untilFault = call;
+          for (const product of products) {
+            Object.assign(product, { price: '12', revision: 2, stock: '5' });
+          }
+          makeDue(owners, [changing, settled]);
+          yield* commit;
+          yield* seconds(10);
+          expect(untilFault).toBeLessThanOrEqual(0);
+          // While the answer stalls one product changes again, and another becomes due.
+          Object.assign(changing, { price: '15', revision: 3 });
+          makeDue(owners, [changing, later]);
+          yield* commit;
+          // Long enough for a write left standing to ask for its product again.
+          yield* minutes(7);
+
+          expect(yield* shopOf(sent)).toEqual([rowOf(1500, 5), rowOf(1200, 5), rowOf(1200, 5)]);
+          expect(owners.ledger.counts()).toEqual(NOTHING_LEFT);
+          // No write on the way took a price, the stock or the unit from the shop.
+          for (const length of sent.keys()) {
+            const rows = (yield* shopOf(sent.slice(0, length + 1))).filter(({ price }) => price !== undefined);
+            expect(rows.every(({ price = 0, stock = 0, unit }) => price >= 1000 && stock >= 1 && unit === 'ks')).toBe(
+              true,
+            );
+          }
+          if (name === 'record-symmy-copies') {
+            // The integration had recorded it: the product is not sent for that change again.
+            expect(sent.filter(({ erpCode }) => erpCode === settled.code)).toHaveLength(2);
+          }
+        }),
+      );
+    },
+    LONG_TEST_MS,
+  );
+}
+
 it.effect('never writes one shop product twice in a group: a continued record goes after the one it continues', () =>
   Effect.gen(function* continuedInGroup() {
     const products = ownedProducts(ALONE + 4);
@@ -4002,3 +4205,54 @@ it.effect(
   },
   LONG_TEST_MS,
 );
+
+for (const name of ['catalog-source-product-page', 'catalog-page-prices']) {
+  it.effect(
+    `a ${name} answer that stops in the middle of the list of every product holds back no change, and the list goes on`,
+    () => {
+      const products = ownedProducts(250);
+      const owners = ownersOf(products);
+      const [changed] = products;
+      assert.isOk(changed);
+      owners.ledger.everyProductAt(0);
+      let listedFrom = 0;
+      let stops = true;
+      // The second page answers its headers and half of its body, and then nothing more.
+      const stopping: typeof fetch = (input, init) => {
+        const request = new Request(input, init);
+        const asked = request.url.endsWith('/catalog-source-product-page') ? request.clone().json() : Promise.resolve();
+        return asked
+          .then((page) => {
+            if (page !== undefined) {
+              listedFrom = page.productIds === undefined && page.sourceRecordIds === undefined ? page.offset : 0;
+            }
+            return owners.fakeFetch(request);
+          })
+          .then((answer): PromiseLike<string> | Response | string => {
+            if (!stops || listedFrom !== 100 || !request.url.endsWith(`/${name}`)) {
+              return answer;
+            }
+            stops = false;
+            return answer.text();
+          })
+          .then((given) => (Predicate.isString(given) ? halfOf(given, false) : given));
+      };
+      return shellProcess({ ...owners, fakeFetch: stopping }, ({ commit }) =>
+        Effect.gen(function* stoppedAnswer() {
+          yield* recoverSymmyCopies(owners.admission);
+          yield* seconds(12);
+          expect(stops).toBe(false);
+          changed.price = '77';
+          owners.ledger.due(changed.code);
+          yield* commit;
+          yield* minutes(3);
+          expect(owners.writes.some(({ code, price }) => code === changed.code && price === 7700)).toBe(true);
+          yield* minutes(10);
+          expect(new Set(codesOf(owners.writes)).size).toBe(250);
+          expect(owners.ledger.unchecked()).toBe(0);
+        }),
+      );
+    },
+    LONG_TEST_MS,
+  );
+}

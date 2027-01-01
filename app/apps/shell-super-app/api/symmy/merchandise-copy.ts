@@ -27,8 +27,10 @@ import type { CatalogPageBaseState } from '@app/pricing-contracts/catalog-page-p
 import { exactHundredthsOf } from '@app/pricing-contracts/domain/exact-decimal';
 import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtime';
 import type { SymmyKeptPriceTier } from '@app/symmy-integration/symmy-internal-contracts';
-import { SymmyVariantSalesTermsRequestSchema } from '@app/symmy-integration/api/symmy-variant-sales-terms';
-import { executeSymmyVariantSalesTermsWithAuthorization } from '@app/symmy-integration/api/symmy-variant-sales-terms/client';
+import {
+  SymmyVariantSalesTermsApi,
+  SymmyVariantSalesTermsRequestSchema,
+} from '@app/symmy-integration/api/symmy-variant-sales-terms';
 import {
   Array as EffectArray,
   BigDecimal,
@@ -51,7 +53,7 @@ import {
   Schedule,
   Schema,
 } from 'effect';
-import { HttpClientError } from 'effect/http';
+import { HttpClient, HttpClientError } from 'effect/http';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { LiveChangeHub } from '../live-changes/hub.ts';
 import { asSymmyBackgroundRun } from './admission-unit.ts';
@@ -435,6 +437,29 @@ export const symmyUpsertSourceProductCommand = (
 const newRequestIdentifier = (admission: SymmyIngressAdmission) =>
   admission.newRequestIdentifier ?? Effect.fail(symmyUnavailableProblem);
 
+/**
+ * Reads the whole reply of an owner before anything is made of it, in the time a record view gives its owner too: the
+ * owner transport limits only the wait for its headers, and a connection that goes silent after them would hold every
+ * later run. A reply that stops is none: the request is aborted and has failed. A write stays kept and is sent again as
+ * it was.
+ */
+const withWholeReply = HttpClient.tap((response) =>
+  response.arrayBuffer.pipe(
+    Effect.timeoutOrElse({
+      duration: '30 seconds',
+      orElse: () =>
+        Effect.fail(
+          new HttpClientError.HttpClientError({
+            reason: new HttpClientError.TransportError({
+              description: 'The reply stopped after its headers',
+              request: response.request,
+            }),
+          }),
+        ),
+    }),
+  ),
+);
+
 interface SourcePageState {
   readonly done: boolean;
   readonly offset: number;
@@ -455,6 +480,7 @@ const readSourceProducts = (
           { ...selection, limit: PAGE, offset: cursor.offset },
           admission,
           newRequestIdentifier(admission),
+          withWholeReply,
         ),
       step: (page) => {
         cursor.products.push(...page.products);
@@ -604,7 +630,11 @@ const readPriceKey = Effect.fn('SymmyMerchandiseCopy.priceKey')(function* priceK
       defaultApiPrefix: '/pricing-api',
       requestCorrelation: yield* newRequestIdentifier(admission),
     },
-    { baseUrl: assertion.apiBaseUrl, compositionRevision: assertion.compositionRevision },
+    {
+      baseUrl: assertion.apiBaseUrl,
+      compositionRevision: assertion.compositionRevision,
+      transformClient: withWholeReply,
+    },
   );
   const { scopes } = yield* client.externalPriceSourceScopes.execute({ payload: {} });
   return scopes.length === 1 ? (scopes[0] ?? null) : null;
@@ -663,7 +693,11 @@ const readPricePage = Effect.fn('SymmyMerchandiseCopy.pricePage')(function* pric
       defaultApiPrefix: '/pricing-api',
       requestCorrelation: yield* newRequestIdentifier(admission),
     },
-    { baseUrl: assertion.apiBaseUrl, compositionRevision: assertion.compositionRevision },
+    {
+      baseUrl: assertion.apiBaseUrl,
+      compositionRevision: assertion.compositionRevision,
+      transformClient: withWholeReply,
+    },
   );
   const answer = yield* client.catalogPagePrices.execute({ payload });
   if (!Predicate.isTagged(answer, 'CATALOG_PAGE_PRICED')) {
@@ -743,7 +777,11 @@ const readOnHandPage = Effect.fn('SymmyMerchandiseCopy.onHandPage')(function* on
       defaultApiPrefix: '/inventory-api',
       requestCorrelation: yield* newRequestIdentifier(admission),
     },
-    { baseUrl: assertion.apiBaseUrl, compositionRevision: assertion.compositionRevision },
+    {
+      baseUrl: assertion.apiBaseUrl,
+      compositionRevision: assertion.compositionRevision,
+      transformClient: withWholeReply,
+    },
   );
   const payload = yield* Schema.decodeUnknownEffect(CatalogVariantOnHandPageRequestSchema)({
     customerConfigurationId: source.customerConfigurationId,
@@ -783,12 +821,20 @@ const readSalesTermsPage = Effect.fn('SymmyMerchandiseCopy.salesTermsPage')(func
 ) {
   const assertion = yield* acquireSymmyReadAssertion(admission, INTEGRATION_AUDIENCE, legalEntityId);
   const payload = yield* Schema.decodeUnknownEffect(SymmyVariantSalesTermsRequestSchema)({ variantIds });
-  const answer = yield* executeSymmyVariantSalesTermsWithAuthorization(
-    payload,
-    `Bearer ${Redacted.value(assertion.assertion)}`,
-    yield* newRequestIdentifier(admission),
-    { baseUrl: assertion.apiBaseUrl, compositionRevision: assertion.compositionRevision },
+  const client = yield* makeGovernedEffectBffClient(
+    {
+      api: SymmyVariantSalesTermsApi,
+      credential: Redacted.make(`Bearer ${Redacted.value(assertion.assertion)}`),
+      defaultApiPrefix: '/symmy-integration-api',
+      requestCorrelation: yield* newRequestIdentifier(admission),
+    },
+    {
+      baseUrl: assertion.apiBaseUrl,
+      compositionRevision: assertion.compositionRevision,
+      transformClient: withWholeReply,
+    },
   );
+  const answer = yield* client.symmyVariantSalesTerms.execute({ payload });
   const terms = new Map<string, SymmyVariantFigures>();
   for (const { salesTerms, statedAt, variantId } of answer.items) {
     terms.set(variantId, { ...salesTerms, termsStatedAt: DateTime.formatIso(statedAt) });
@@ -1009,11 +1055,18 @@ const sendImport = Effect.fn('SymmyMerchandiseCopy.sendImport')(function* sendIm
     sourceRequestDigest,
   ]).pipe(Effect.catchTag('SchemaError', () => Effect.fail(symmyUnavailableProblem)));
   const idempotencyKey = yield* symmyDemoCatalogDigest(idempotencyInput);
+  // The owner's client hands its options to the transport as they are, with what this copy adds to it.
+  const options = {
+    baseUrl,
+    compositionRevision: assertion.compositionRevision,
+    idempotencyKey,
+    transformClient: withWholeReply,
+  };
   return yield* executeImportSourceCatalogWithAuthorization(
     payload,
     `Bearer ${Redacted.value(assertion.assertion)}`,
     yield* newRequestIdentifier(admission),
-    { baseUrl, compositionRevision: assertion.compositionRevision, idempotencyKey },
+    options,
   );
 });
 
@@ -1833,11 +1886,13 @@ const recordCopies = Effect.fn('SymmyMerchandiseCopy.recordCopies')(function* re
     recordCalls(copies),
     Effect.fnUntraced(function* recordPage(page) {
       const { credential, options, requestId } = yield* ledgerCall(admission, company);
+      const transport = { ...options, idempotencyKey: requestId, transformClient: withWholeReply };
+      // Without a whole reply nobody knows whether it was recorded: the run fails, and the next one reads what is due.
       const { sent } = yield* executeRecordSymmyCopiesWithAuthorization(
         { copies: page, readAt: company.ledger.asOf },
         credential,
         requestId,
-        { ...options, idempotencyKey: requestId },
+        transport,
       );
       return sent;
     }),
@@ -2089,6 +2144,7 @@ const recordEveryProduct = Effect.fn('SymmyMerchandiseCopy.recordEveryProduct')(
       { limit: PAGE, offset: ledger.listed },
       admission,
       newRequestIdentifier(admission),
+      withWholeReply,
     );
     const prices = yield* readScheduledPrices(admission, company.legalEntityId, page.products).pipe(
       orLogged('scheduled prices unreadable, the page is listed again', null),
