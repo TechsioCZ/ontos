@@ -79,6 +79,13 @@ export const createZeropsClient = ({
   settleTimeoutMs = 5 * 60_000,
 }) => {
   if (typeof token !== 'string' || token.length === 0) throw new MaintenanceError('ZEROPS_TOKEN is required');
+  /**
+   * @param {string} method
+   * @param {string} route
+   * @param {string} label
+   * @param {unknown} [body]
+   * @param {boolean} [repeat]
+   */
   const request = async (method, route, label, body, repeat = false) => {
     const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
     const send = () =>
