@@ -2620,7 +2620,7 @@ export const runAppHost = Effect.fn(function* hostProgram<R>(
         drainSupersededHost({
           drain,
           duration: SUPERSEDED_DRAIN,
-          peers: platformDrainPeers(APP_SERVICE_HOSTNAME, publicPort),
+          peers: platformDrainPeers(APP_SERVICE_HOSTNAME, publicPort, drain.noteLookup),
           publicPort,
           revision,
           stopAccepting: stopAccepting(publicServer),

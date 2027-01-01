@@ -28,6 +28,7 @@
 import { promises as dns } from 'node:dns';
 import { networkInterfaces } from 'node:os';
 
+import type { Cause } from 'effect';
 import {
   Clock,
   Console,
@@ -61,6 +62,7 @@ export const DRAIN_PEER_RESOLVE_INTERVAL = Duration.seconds(1);
 /** Allow a readiness probe (10 s) and the internal DNS TTL (5 s), plus one slow lookup. */
 const DISCOVERY_BUDGET = Duration.seconds(20);
 const DISCOVERY_RETRY = Duration.millis(500);
+const LOOKUP_LIMIT = Duration.seconds(5);
 
 /** The app service's hostname on the project's internal network (`zerops-import.yaml`). */
 export const APP_SERVICE_HOSTNAME = 'app';
@@ -85,6 +87,25 @@ interface DrainCounts {
   /** Safe requests a unit of this release answered 5xx while Core refused it, sent again once the authority settled. */
   readonly retried: number;
 }
+
+/** How the lookups of the service name ended that the search for the new release made: each is in one of these. */
+interface DrainLookups {
+  /** Named no container at all, and no question of theirs failed. */
+  readonly empty: number;
+  /** Named no container, and a question failed. */
+  readonly failed: number;
+  /** Named another container. */
+  readonly peer: number;
+  /** Named only this container, and no question failed. */
+  readonly self: number;
+  /** Named only this container although a question failed, so another one can be missing. */
+  readonly selfPartial: number;
+  /** Given up after `LOOKUP_LIMIT`. */
+  readonly timeout: number;
+  /** Begun, and still without an answer when the search ended. */
+  readonly unsettled: number;
+}
+type LookupStep = 'begun' | Exclude<keyof DrainLookups, 'unsettled'>;
 
 /**
  * The longest a request waits while Core refuses this release and no relay has begun: a drain between native releases
@@ -121,7 +142,7 @@ export interface SupersedeDrain {
    */
   readonly drop: (peer: DrainPeer, reason: 'draining' | 'refused') => Effect.Effect<void>;
   readonly ended: Deferred.Deferred<true>;
-  readonly finish: Effect.Effect<DrainCounts>;
+  readonly finish: Effect.Effect<DrainCounts & { readonly lookups: DrainLookups }>;
   /**
    * Waits while Core refuses this release (its own authority is draining, or a newer one took the row and the relay has
    * not begun yet), until it serves again, the relay began, the host stops or `REFUSED_RELEASE_HOLD` passed. Without
@@ -129,6 +150,8 @@ export interface SupersedeDrain {
    */
   readonly hold: Effect.Effect<void>;
   readonly livePeers: Effect.Effect<readonly DrainPeer[]>;
+  /** A lookup began, or how it ended. Only the search for the new release counts: after it nothing is noted. */
+  readonly noteLookup: (step: LookupStep) => Effect.Effect<void>;
   /** The authority watch's reading: whether Core refuses this release now. Logs each change. */
   readonly observe: (refused: boolean) => Effect.Effect<void>;
   readonly refresh: Effect.Effect<readonly DrainPeer[]>;
@@ -164,6 +187,11 @@ export const makeSupersedeDrain = (): SupersedeDrain => {
     resolvedAt: 0,
   });
   const counts = Ref.makeUnsafe<DrainCounts>({ dropped: 0, failed: 0, forwarded: 0, held: 0, looped: 0, retried: 0 });
+  const search = Ref.makeUnsafe<{ readonly lookups: DrainLookups; readonly open: boolean }>({
+    lookups: { empty: 0, failed: 0, peer: 0, self: 0, selfPartial: 0, timeout: 0, unsettled: 0 },
+    open: true,
+  });
+  const endSearch = Ref.updateAndGet(search, ({ lookups }) => ({ lookups, open: false }));
   const superseded = Deferred.makeUnsafe<true>();
   const discovered = Deferred.makeUnsafe<true>();
   const ended = Deferred.makeUnsafe<true>();
@@ -191,6 +219,7 @@ export const makeSupersedeDrain = (): SupersedeDrain => {
           Effect.repeat({ schedule: Schedule.spaced(DISCOVERY_RETRY), until: (found) => found.length > 0 }),
           Effect.timeoutOrElse({ duration: DISCOVERY_BUDGET, orElse: () => Effect.succeed([]) }),
         );
+        yield* endSearch;
         const resolvedAt = yield* Clock.currentTimeMillis;
         yield* Ref.update(state, (current) => ({ ...current, peers, resolve, resolvedAt }));
         yield* Deferred.succeed(discovered, true);
@@ -211,7 +240,8 @@ export const makeSupersedeDrain = (): SupersedeDrain => {
     // closed is relayed too, never served by this superseded release.
     finish: Deferred.succeed(ended, true).pipe(
       Effect.andThen(Deferred.succeed(discovered, true)),
-      Effect.andThen(Ref.get(counts)),
+      Effect.andThen(Effect.all([Ref.get(counts), endSearch])),
+      Effect.map(([counted, { lookups }]) => ({ ...counted, lookups })),
     ),
     hold: Effect.gen(function* holdWhileRefused() {
       if (yield* settled) {
@@ -231,6 +261,16 @@ export const makeSupersedeDrain = (): SupersedeDrain => {
       }
       return live(yield* Ref.get(state));
     }),
+    noteLookup: (step) =>
+      Ref.update(search, (current) => {
+        const { lookups, open } = current;
+        if (!open) {
+          return current;
+        }
+        return step === 'begun'
+          ? { lookups: { ...lookups, unsettled: lookups.unsettled + 1 }, open }
+          : { lookups: { ...lookups, [step]: lookups[step] + 1, unsettled: lookups.unsettled - 1 }, open };
+      }),
     observe: (next) =>
       Ref.getAndSet(refusedReading, next).pipe(
         Effect.tap(() => Ref.update(readings, (seen) => seen + 1)),
@@ -299,34 +339,74 @@ export const SupersedeDrainsLive = Layer.sync(SupersedeDrains, makeSupersedeDrai
 const ownAddresses = () =>
   new Set(Object.values(networkInterfaces()).flatMap((entries) => (entries ?? []).map(({ address }) => address)));
 
+type NameQuestion = (hostname: string) => Effect.Effect<readonly string[], Cause.UnknownError>;
+/** The questions a lookup asks: the resolver's own records of each family, then the system's. */
+export interface NameQuestions {
+  readonly lookup: NameQuestion;
+  readonly resolve4: NameQuestion;
+  readonly resolve6: NameQuestion;
+}
+const platformNames: NameQuestions = {
+  lookup: (hostname) =>
+    Effect.tryPromise(async () => await dns.lookup(hostname, { all: true })).pipe(
+      Effect.map((entries) => entries.map(({ address }) => address)),
+    ),
+  resolve4: (hostname) => Effect.tryPromise(async () => await dns.resolve4(hostname)),
+  resolve6: (hostname) => Effect.tryPromise(async () => await dns.resolve6(hostname)),
+};
+
+/** The resolver's word that the name has no such address: an answer, not a failure. */
+const isNoAddress = Schema.is(Schema.Struct({ code: Schema.Literals(['ENODATA', 'ENOTFOUND']) }));
+interface NameAnswer {
+  readonly addresses: readonly string[];
+  readonly failed: boolean;
+}
+const answerOf = (question: ReturnType<NameQuestion>) =>
+  question.pipe(
+    Effect.match({
+      onFailure: ({ cause }): NameAnswer => ({ addresses: [], failed: !isNoAddress(cause) }),
+      onSuccess: (addresses): NameAnswer => ({ addresses, failed: false }),
+    }),
+  );
+/** How a lookup ended that named `peers` other containers; a failure stays told also when another question answered. */
+const lookupEnd = (answers: readonly NameAnswer[], peers: number) => {
+  if (peers > 0) {
+    return 'peer';
+  }
+  const failed = answers.some((answer) => answer.failed);
+  if (answers.every(({ addresses }) => addresses.length === 0)) {
+    return failed ? 'failed' : 'empty';
+  }
+  return failed ? 'selfPartial' : 'self';
+};
+
 /**
  * The other containers of the app service: the internal DNS answer for the service hostname (the resolver's own
  * records, then the system lookup that also applies the search domain), without this container's addresses.
- * Nothing taken from a request ever chooses the target.
+ * Nothing taken from a request ever chooses the target. The answer names only peers; `note` is told that the lookup
+ * began and how it ended.
  */
-export const platformDrainPeers = (hostname: string, port: number): Effect.Effect<readonly DrainPeer[]> =>
+export const platformDrainPeers = (
+  hostname: string,
+  port: number,
+  note: SupersedeDrain['noteLookup'] = () => Effect.void,
+  names: NameQuestions = platformNames,
+): Effect.Effect<readonly DrainPeer[]> =>
   Effect.gen(function* resolvePeers() {
-    const records = yield* Effect.all(
-      [
-        Effect.tryPromise(async () => await dns.resolve4(hostname)).pipe(
-          Effect.orElseSucceed((): readonly string[] => []),
-        ),
-        Effect.tryPromise(async () => await dns.resolve6(hostname)).pipe(
-          Effect.orElseSucceed((): readonly string[] => []),
-        ),
-      ],
-      { concurrency: 2 },
-    ).pipe(Effect.map((answers) => answers.flat()));
-    const addresses =
-      records.length > 0
-        ? records
-        : yield* Effect.tryPromise(async () => await dns.lookup(hostname, { all: true })).pipe(
-            Effect.map((entries) => entries.map(({ address }) => address)),
-            Effect.orElseSucceed((): readonly string[] => []),
-          );
+    yield* note('begun');
+    const records = yield* Effect.all([answerOf(names.resolve4(hostname)), answerOf(names.resolve6(hostname))], {
+      concurrency: 2,
+    });
+    const answers = records.some(({ addresses }) => addresses.length > 0)
+      ? records
+      : [...records, yield* answerOf(names.lookup(hostname))];
     const own = ownAddresses();
-    return [...new Set(addresses)].flatMap((address) => (own.has(address) ? [] : [{ address, port }]));
-  }).pipe(Effect.timeoutOrElse({ duration: Duration.seconds(5), orElse: () => Effect.succeed([]) }));
+    const peers = [...new Set(answers.flatMap(({ addresses }) => addresses))].flatMap((address) =>
+      own.has(address) ? [] : [{ address, port }],
+    );
+    yield* note(lookupEnd(answers, peers.length));
+    return peers;
+  }).pipe(Effect.timeoutOrElse({ duration: LOOKUP_LIMIT, orElse: () => note('timeout').pipe(Effect.as([])) }));
 
 const hostLiteral = (address: string) => (address.includes(':') ? `[${address}]` : address);
 const describePeers = (peers: readonly DrainPeer[]) =>
@@ -365,9 +445,9 @@ export const drainSupersededHost = (input: {
     );
     const end = (reason: string) =>
       input.drain.finish.pipe(
-        Effect.flatMap(({ dropped, failed, forwarded, held, looped, retried }) =>
+        Effect.flatMap(({ dropped, failed, forwarded, held, lookups, looped, retried }) =>
           Console.log(
-            `[app-host] drain ended (${reason}): forwarded=${String(forwarded)} failed=${String(failed)} looped=${String(looped)} dropped=${String(dropped)} held=${String(held)} retried=${String(retried)}; closing public port ${port}`,
+            `[app-host] drain ended (${reason}): forwarded=${String(forwarded)} failed=${String(failed)} looped=${String(looped)} dropped=${String(dropped)} held=${String(held)} retried=${String(retried)} dnsPeer=${String(lookups.peer)} dnsSelf=${String(lookups.self)} dnsSelfPartial=${String(lookups.selfPartial)} dnsEmpty=${String(lookups.empty)} dnsFailed=${String(lookups.failed)} dnsTimeout=${String(lookups.timeout)} dnsUnsettled=${String(lookups.unsettled)}; closing public port ${port}`,
           ),
         ),
       );
