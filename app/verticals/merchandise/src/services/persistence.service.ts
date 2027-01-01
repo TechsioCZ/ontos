@@ -7211,7 +7211,8 @@ export const planSourceImport = Effect.fn('Merchandise.planSourceImport')(functi
     return Option.none<SourceImportPlan>();
   }
   const store: StoreScope = { legalEntityId, tenantId: scope.tenantId };
-  const stored = isPlaygroundCatalog(store) ? Option.none() : yield* loadHeadVersion(reader, store);
+  // Bootstrap owns the first playground head. Once verified, its version guards a plan like any other catalog.
+  const stored = yield* loadHeadVersion(reader, store);
   if (Option.isNone(stored)) {
     return Option.none<SourceImportPlan>();
   }

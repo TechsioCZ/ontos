@@ -225,7 +225,11 @@ it('names the phase of each statement shape from a closed vocabulary', () => {
     ['select pg_try_advisory_lock(hashtextextended($1, 0))', 'select', 'advisory_lock'],
     ['select "id" from "core"."principals" where "id" = $1 for update', 'select', 'row_lock'],
     ['select "id" from "owner"."heads" for no key update skip locked', 'select', 'row_lock'],
-    ['select trust.lock_access_scope_fence($1)', 'select', 'routine_lock'],
+    [
+      'select trust.lock_access_scope_fence("tenant_id", "scope_id") as state from "core"."access_scopes" where "tenant_id" = $1',
+      'select',
+      'routine_lock',
+    ],
     ['select "id" from "core"."principals" where "id" = $1', 'select', 'authorization'],
     ['select exists(select 1 from "core"."access_assignments")', 'select', 'authorization'],
     ['insert into "core"."action_invocations" ("id") values ($1)', 'insert', 'invocation'],
