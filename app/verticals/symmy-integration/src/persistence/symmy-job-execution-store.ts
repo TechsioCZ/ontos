@@ -150,9 +150,10 @@ const readOutcomes = defineScopedRoutine({
     { source: 'input', type: 'uuid' },
   ],
   // A part that was never planned has no job. An Option of it instead would check a whole job a second time.
+  // That form is tried first and fails on `job` alone, so a refusal is never read twice.
   resultSchema: Schema.Union([
-    Schema.Struct({ ...partRefusalFields, job: SymmyExecutionJobSchema }),
-    Schema.Struct({ ...partRefusalFields, job: Schema.Null }),
+    Schema.Struct({ job: Schema.Null, ...partRefusalFields }),
+    Schema.Struct({ job: SymmyExecutionJobSchema, ...partRefusalFields }),
   ]),
   routineKey: 'symmy-job.read-outcomes',
 });
