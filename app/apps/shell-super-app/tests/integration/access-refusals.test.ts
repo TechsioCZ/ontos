@@ -37,6 +37,11 @@ it.live('records refused HTTP credentials outside the request without storing or
       yield* send('/', {});
       yield* send('/api/symmy/v1/jobs', { 'x-api-key': 'FAKE_KEY_1' });
       yield* send('/api/symmy/v1/jobs', { 'x-api-key': 'FAKE_KEY_2' });
+      for (const device of [randomUUID(), randomUUID()]) {
+        const headers = { cookie: `ontos-device=${device}`, 'x-api-key': 'FAKE_KEY_3', 'x-real-ip': '192.0.2.1' };
+        yield* send('/api/symmy/v1/jobs', headers);
+        yield* send('/api/symmy/v1/jobs', headers);
+      }
       yield* send('/mcp', { authorization: 'Bearer FAKE_TOKEN' });
       yield* send('/oauth/token', { authorization: 'Basic FAKE_BASIC' });
       yield* send('/read', { cookie: 'better-auth.session_token=FAKE_SESSION' });
@@ -44,7 +49,15 @@ it.live('records refused HTTP credentials outside the request without storing or
       const rows = yield* admin.select().from(staffSecurityEvents).where(own);
       expect(
         rows.map((row) => row.failureCode).toSorted((left, right) => (left ?? '').localeCompare(right ?? '')),
-      ).toEqual(['api_key_refused', 'assertion_refused', 'mcp_refused', 'oauth_refused', 'session_refused']);
+      ).toEqual([
+        'api_key_refused',
+        'api_key_refused',
+        'api_key_refused',
+        'assertion_refused',
+        'mcp_refused',
+        'oauth_refused',
+        'session_refused',
+      ]);
       expect(rows.every((row) => row.kind === 'access_refused')).toBe(true);
       expect(JSON.stringify({ logs, rows })).not.toContain('FAKE_');
     }),

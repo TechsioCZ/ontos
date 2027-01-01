@@ -110,6 +110,36 @@ const endpointConfig = loadOAuthServerConfig.pipe(
   })),
 );
 
+export const toolObserver = Effect.fnUntraced(function* toolObserver(live: LiveGrant) {
+  const audit = yield* OAuthAuthenticationAudit;
+  const evidence = yield* CurrentRequestEvidence;
+  return (name: string) => (clientInfo: ReturnType<typeof mcpClientInfo>) => {
+    if (evidence?.version !== 2 || evidence.mcp === undefined) {
+      return Effect.void;
+    }
+
+    const tool = { ...evidence.mcp, name: name.slice(0, 200) };
+    const mcp = clientInfo === null ? tool : { ...tool, clientInfo };
+    return audit
+      .record({
+        authBindingId: live.grant.authBindingId,
+        authMethod: 'oauth_connection',
+        eventType: 'authn.connector_exchange',
+        evidence: { operation: 'mcp_tool' },
+        grant: live.grant,
+        outcome: 'succeeded',
+        outcomeCode: 'connector_exchange',
+        principalId: live.grant.actingPrincipalId,
+      })
+      .pipe(
+        Effect.updateService(CurrentRequestEvidence, () => ({ ...evidence, mcp })),
+        Effect.catchTag('OAuthAuthenticationAuditUnavailable', () =>
+          Effect.logError('MCP tool observation was not recorded'),
+        ),
+      );
+  };
+});
+
 const authenticate = Effect.fn('Mcp.authenticateRequest')(function* authenticateRequest(token: string) {
   const readIdentity = yield* Effect.serviceOption(AgentReadRequestIdentity);
   if (Option.isNone(readIdentity)) {
@@ -133,33 +163,7 @@ const authenticate = Effect.fn('Mcp.authenticateRequest')(function* authenticate
     AgentReadRequestIdentity,
     readIdentity.value,
   );
-  const audit = yield* OAuthAuthenticationAudit;
-  const evidence = yield* CurrentRequestEvidence;
-  const observeTool = (name: string) => (clientInfo: ReturnType<typeof mcpClientInfo>) => {
-    if (evidence?.version !== 2 || evidence.mcp === undefined) {
-      return Effect.void;
-    }
-
-    const tool = { ...evidence.mcp, name: name.slice(0, 200) };
-    const mcp = clientInfo === null ? tool : { ...tool, clientInfo };
-    return audit
-      .record({
-        authBindingId: checked.live.grant.authBindingId,
-        authMethod: 'oauth_connection',
-        eventType: 'authn.connector_exchange',
-        evidence: { operation: 'mcp_tool' },
-        grant: checked.live.grant,
-        outcome: 'succeeded',
-        outcomeCode: 'connector_exchange',
-        principalId: checked.live.grant.actingPrincipalId,
-      })
-      .pipe(
-        Effect.updateService(CurrentRequestEvidence, () => ({ ...evidence, mcp })),
-        Effect.catchTag('OAuthAuthenticationAuditUnavailable', () =>
-          Effect.logError('MCP tool observation was not recorded'),
-        ),
-      );
-  };
+  const observeTool = yield* toolObserver(checked.live);
   const tools = timedDescription(describeConnection(checked.live)).pipe(
     Effect.map(([{ catalog, installed, live }, timing]): McpConnectionTools => {
       const principal = connectionPrincipalContext(live);

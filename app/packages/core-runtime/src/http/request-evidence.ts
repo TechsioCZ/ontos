@@ -54,6 +54,7 @@ export type RequestEvidence = RequestDetails &
           readonly protocolVersion: string | null;
           readonly sessionDigest: string | null;
         };
+        readonly overflowCount?: number;
         readonly sdk: string | null;
         readonly suppressedCount?: number;
         readonly version: 2;
