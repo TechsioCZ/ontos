@@ -242,9 +242,11 @@ void test('a list fetched again meanwhile changes no time, and the report draws 
   ];
   const rows = rowsOf('customer', times.map(listVisit));
   const text = markdownOf({ ...summary([1, 1, 1]), rows });
-  const lists = text.slice(text.indexOf('### Signed-in lists'));
+  const lists = text.slice(text.indexOf('### Document times'));
   assert.ok(
-    lists.includes('| mobile | 0.20 s / 0.20 s / 0.20 s | 4.90 s / 0.25 s / unknown | 0.90 s / 5.00 s / not shown |'),
+    lists.includes(
+      '| mobile | repeat | 0.20 s / 0.20 s / 0.20 s | 4.90 s / 0.25 s / unknown | 0.90 s / 5.00 s / not shown |',
+    ),
   );
   assert.doesNotMatch(lists, /browser|server|network|before|after|because|late/iu);
 
@@ -259,7 +261,7 @@ void test('a list fetched again meanwhile changes no time, and the report draws 
   assert.deepEqual([tooSlow(rows), notShown(rows)], [tooSlow(bare), notShown(bare)]);
 });
 
-void test('only signed-in lists on a repeat visit have the plain times', () => {
+void test('only signed-in lists on a repeat visit and a guest’s first home have the plain times', () => {
   const asked = (['guest', 'customer', 'company'] as const).flatMap((audience) =>
     AUDIENCES[audience].pages.flatMap((page) =>
       (['first', 'repeat'] as const)
@@ -268,10 +270,54 @@ void test('only signed-in lists on a repeat visit have the plain times', () => {
     ),
   );
   assert.deepEqual(asked, [
+    'guest home first',
     'customer category repeat',
     'customer search repeat',
     'company category repeat',
     'company search repeat',
   ]);
-  assert.doesNotMatch(markdownOf(summary([1, 1, 1])), /Signed-in lists/u);
+  const otherPages = guest([1, 1, 1]).filter(({ page }) => page !== 'home');
+  assert.doesNotMatch(markdownOf({ ...summary([1, 1, 1]), rows: rowsOf('guest', otherPages) }), /Document times/u);
+});
+
+/** A guest's homes: the first visits read from made-up pages, every other visit as `guest` has it. */
+const guestHomes = async (withDocumentEnd: boolean) => {
+  const late = await readFake({ end: 1450, shown: 2770 }, withDocumentEnd);
+  const early = await readFake({ end: 2450, shown: 900 }, withDocumentEnd);
+  const lost = await readFake({ end: 0, shown: null }, withDocumentEnd);
+  const moved = await readFake({ end: 800, href: 'https://shop.test/cs/jinam', shown: 2060 }, withDocumentEnd);
+  const read = { desktop: [late, early, lost], mobile: [moved, late, early] };
+  const samples = guest([1, 1, 1]).map((sample) =>
+    sample.page === 'home' && sample.visit === 'first'
+      ? { ...sample, ...read[sample.layout][sample.round]?.visited }
+      : sample,
+  );
+  const visits = [late, early, lost, moved];
+  return { asked: visits.map(({ calls, reads }) => ({ calls, reads })), rows: rowsOf('guest', samples), visits };
+};
+const judgedOf = (rows: ReturnType<typeof rowsOf>) => ({
+  notShown: notShown(rows),
+  requests: rows.map(({ requests }) => requests),
+  tooSlow: tooSlow(rows).length,
+  verdicts: rows.map(({ verdict }) => verdict),
+});
+
+void test('a guest’s first home gains the end of its document and nothing else changes', async () => {
+  const before = await guestHomes(false);
+  const after = await guestHomes(true);
+  const [late, early, lost, moved] = after.visits.map(({ visited }) => visited.documentEndMs);
+  isNear(late, 1450);
+  isNear(early, 2450);
+  assert.deepEqual([lost, moved], [null, null]);
+
+  assert.deepEqual(after.asked, before.asked);
+  assert.deepEqual(judgedOf(after.rows), judgedOf(before.rows));
+  assert.equal(notShown(after.rows).length, 1);
+  assert.equal(tooSlow(after.rows).length, 2);
+
+  const text = markdownOf({ ...summary([1, 1, 1]), rows: after.rows });
+  const times = text.slice(text.indexOf('### Document times'));
+  assert.match(times, /\| desktop \| first \| .* \| 1\.4\d s \/ 2\.4\d s \/ unknown \| .* \/ not shown \|/u);
+  assert.match(times, /\| mobile \| first \| .* \| unknown \/ 1\.4\d s \/ 2\.4\d s \|/u);
+  assert.doesNotMatch(times, /shop\.test|tajne|jinam|browser|server|network|because/iu);
 });

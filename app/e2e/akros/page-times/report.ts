@@ -72,23 +72,24 @@ const NOTE =
   'Shown after: the middle value of the visits, from the start of the navigation until the content stayed on screen. ' +
   'First visit: empty browser cache. * this layout opened the page before the other one in that round.';
 
-const DOCUMENT_HEADER = ['Customer', 'Page', 'Layout', 'First byte', 'Document response end', 'First visible'];
+const DOCUMENT_HEADER = ['Customer', 'Page', 'Layout', 'Visit', 'First byte', 'Document response end', 'First visible'];
 const DOCUMENT_NOTE =
-  'Repeat visits in the order they were made, each from the start of its own navigation. The three times stand on their ' +
+  'Visits in the order they were made, each from the start of its own navigation. The three times stand on their ' +
   'own: they do not say which answer brought the prices, nor what took the time.';
 const eachOf = (times: readonly (number | null)[], absent: string): string =>
   times.map((ms) => (ms === null ? absent : seconds(ms))).join(' / ');
 
-/** The plain times of the signed-in lists. They never touch a verdict. */
+/** The plain times of the visits that ask for them. They never touch a verdict. */
 const documentLines = (rows: readonly Row[]): string[] => {
-  const lists = rows.filter((row) => asksDocumentEnd(row) && row.samples.length > 0);
-  if (lists.length === 0) {
+  const timed = rows.filter((row) => asksDocumentEnd(row) && row.samples.length > 0);
+  if (timed.length === 0) {
     return [];
   }
-  const cells = lists.map(({ audience, layout, page, samples }) => [
+  const cells = timed.map(({ audience, layout, page, samples, visit }) => [
     AUDIENCES[audience].label,
     PAGE_LABELS[page],
     layout,
+    visit,
     eachOf(
       samples.map(({ firstByteMs }) => firstByteMs),
       'unknown',
@@ -103,7 +104,7 @@ const documentLines = (rows: readonly Row[]): string[] => {
     ),
   ]);
   const table = [DOCUMENT_HEADER, DOCUMENT_HEADER.map(() => '---'), ...cells];
-  return ['### Signed-in lists', '', ...table.map((line) => `| ${line.join(' | ')} |`), '', DOCUMENT_NOTE, ''];
+  return ['### Document times', '', ...table.map((line) => `| ${line.join(' | ')} |`), '', DOCUMENT_NOTE, ''];
 };
 
 export const markdownOf = (summary: Summary): string =>
