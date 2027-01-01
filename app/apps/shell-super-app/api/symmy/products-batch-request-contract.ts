@@ -134,6 +134,10 @@ const priceTableKeyOf = (price: typeof PriceSchema.Type) =>
  * strictly cheaper than the one below it. A table that names no tier is not checked, so prices without tiers stay as they are.
  */
 const priceTierProblem = (prices: readonly (typeof PriceSchema.Type)[]): string | undefined => {
+  // Prices that name no tier form no table to check, and no variant without tiers pays for grouping them.
+  if (prices.every(isSymmyBasePrice)) {
+    return undefined;
+  }
   for (const table of Map.groupBy(prices, priceTableKeyOf).values()) {
     if (table.every(isSymmyBasePrice)) {
       continue;

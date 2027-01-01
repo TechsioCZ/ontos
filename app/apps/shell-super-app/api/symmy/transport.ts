@@ -456,12 +456,32 @@ const queryRepeatsCredential = Effect.fn('SymmyIngress.queryRepeatsCredential')(
   return encoded.includes(raw) || (read.query?.q ?? '').includes(raw);
 });
 
+/** The products of a request as one text, and where each of them ends in it. */
+interface EncodedProducts {
+  readonly ends: readonly number[];
+  readonly text: string;
+}
 const encodeProductRow = Schema.encodeEffect(Schema.fromJsonString(SymmyProductRowSchema));
 /** The text the whole list encodes to, written a few products at a time: other requests have their turn between them. */
-const encodeProductRows = (products: SymmyProductRows) =>
-  forEachInTurns(products, (product) => encodeProductRow(product)).pipe(Effect.map((rows) => `[${rows.join(',')}]`));
+export const encodeSymmyProductRows = Effect.fn('SymmyIngress.encodeRows')((products: SymmyProductRows) =>
+  forEachInTurns(products, (product) => encodeProductRow(product)).pipe(
+    Effect.map((rows): EncodedProducts => {
+      let end = 0;
+      const ends = rows.map((row) => {
+        // The bracket before the first product, or the comma before any other, and the product.
+        end += 1 + row.length;
+        return end;
+      });
+      return { ends, text: `[${rows.join(',')}]` };
+    }),
+    Effect.catchTag('SchemaError', () => Effect.fail(symmyInvalidProblem)),
+  ),
+);
+/** What `count` products from `first` on encode to as a list of their own: their part of the text of the whole list. */
+const productsText = ({ ends, text }: EncodedProducts, first: number, count: number): string =>
+  `[${text.slice((ends[first - 1] ?? 0) + 1, ends[first + count - 1])}]`;
 
-/** The rows of a public write as one text, equal for equal bodies. None for a request that carries none. */
+/** The rows of any other public write as one text, equal for equal bodies. None for a request that carries none. */
 const encodeRows = Effect.fn('SymmyIngress.encodeRows')(
   function* encodeRequestRows(request: SymmyIngressRequest) {
     if ('stock' in request) {
@@ -479,9 +499,6 @@ const encodeRows = Effect.fn('SymmyIngress.encodeRows')(
       return Option.some(
         yield* Schema.encodeEffect(Schema.fromJsonString(SymmyCustomerGroupRowsSchema))(request.customerGroups),
       );
-    }
-    if ('products' in request) {
-      return Option.some(yield* encodeProductRows(request.products));
     }
     if ('priceBatch' in request) {
       return Option.some(yield* Schema.encodeEffect(Schema.fromJsonString(SymmyPriceBatchSchema))(request.priceBatch));
@@ -596,17 +613,23 @@ const handle = <Request extends SymmyIngressRequest, Result, DispatchProblem>(
     input: FixtureInput<Request>,
     /** The rows of a public write as one text. A request of any size is written as one only once. */
     body: Option.Option<string>,
+    /** The same text with the end of each product, for a products request alone. */
+    products: Option.Option<EncodedProducts>,
   ) => Effect.Effect<Result, DispatchProblem>,
 ) => {
   const validateResult = Schema.decodeUnknownEffect(Schema.toType(success));
   return Effect.fn('SymmyIngress.handle')(function* handleSymmyIngress(request: Request) {
     const { admission, credential } = yield* SymmyAdmittedCaller;
-    const body = yield* encodeRows(request);
+    const products =
+      'products' in request
+        ? Option.some(yield* encodeSymmyProductRows(request.products))
+        : Option.none<EncodedProducts>();
+    const body = Option.isSome(products) ? Option.some(products.value.text) : yield* encodeRows(request);
     if (yield* repeatsCredential(request, body, credential)) {
       return yield* Effect.fail(symmyInvalidProblem);
     }
     const ingress = yield* SymmyIngress;
-    const result = yield* dispatch(ingress, { admission, request }, body).pipe(
+    const result = yield* dispatch(ingress, { admission, request }, body, products).pipe(
       // The host cuts a request off at 30 s with a bare 500. Answer before it does, with the retryable problem a
       // caller can act on: the same body under the same key carries on where this attempt stopped.
       Effect.timeoutOrElse({ duration: SYMMY_ANSWER_DEADLINE, orElse: () => Effect.fail(symmyUnavailableProblem) }),
@@ -963,18 +986,36 @@ const submitUnits = Effect.fn('SymmyIngress.submitUnits')(function* submitUnits(
 
 /**
  * The digest each unit's own admission saves its rows by. One pace for all the units: a large import is cut into many,
- * and each of them alone is too short to give the other requests of the process a turn.
+ * and each of them alone is too short to give the other requests of the process a turn. Products units are those of
+ * `products`, in its order: their text is cut out of it, hashed and let go, and not written a second time.
  */
-export const symmyIntentDigests = (units: readonly FixtureSubmit[]) =>
-  forEachInTurns(
-    units,
-    Effect.fnUntraced(function* intentDigestOf(unit) {
-      const payload = Option.getOrElse(yield* encodeRows(unit), () => '');
+export const symmyIntentDigests = (units: readonly FixtureSubmit[], products: Option.Option<EncodedProducts>) => {
+  let counted = 0;
+  const parts = units.map((unit) => {
+    const first = counted;
+    counted += 'products' in unit ? unit.products.length : 0;
+    return { first, unit };
+  });
+  return forEachInTurns(
+    parts,
+    Effect.fnUntraced(function* intentDigestOf({ first, unit }) {
+      const payload =
+        'products' in unit
+          ? productsText(
+              yield* Option.match(products, {
+                onNone: () => Effect.die('Products units are cut from an encoded request'),
+                onSome: Effect.succeed,
+              }),
+              first,
+              unit.products.length,
+            )
+          : Option.getOrElse(yield* encodeRows(unit), () => '');
       return symmyDigestOf(
         yield* encodeSymmyCallerIntent({ contract: SYMMY_PUBLIC_ROWS_CONTRACT, payload, routeKey: unit.route }),
       );
     }),
   ).pipe(Effect.catchTag('SchemaError', () => Effect.fail(symmyInvalidProblem)));
+};
 
 type AcceptedUnits = ReadonlyMap<number, typeof SymmyFixtureJobIdSchema.Type>;
 interface SavedUnits {
@@ -993,6 +1034,7 @@ const noSavedUnits: SavedUnits = { accepted: new Map(), savedParts: Option.none(
 const savedUnits = Effect.fn('SymmyIngress.savedUnits')(function* savedUnits(
   admission: SymmyIngressAdmission,
   units: EffectArray.NonEmptyReadonlyArray<FixtureSubmit>,
+  products: Option.Option<EncodedProducts>,
 ) {
   const [first] = units;
   if (
@@ -1004,7 +1046,7 @@ const savedUnits = Effect.fn('SymmyIngress.savedUnits')(function* savedUnits(
     return noSavedUnits;
   }
   const { bodyDigest, requestKey } = first.requestPart;
-  const intentDigests = yield* symmyIntentDigests(units);
+  const intentDigests = yield* symmyIntentDigests(units, products);
   const context = yield* admission
     .acquireRouteAssertion({ replayRequest: { bodyDigest, intentDigests, requestKey }, routeKey: first.route })
     .pipe(
@@ -1301,14 +1343,15 @@ const handleSubmit = handle(
     ingress: typeof SymmyIngress.Service,
     input: FixtureInput<FixtureSubmit>,
     body: Option.Option<string>,
+    products: Option.Option<EncodedProducts>,
   ) {
     const units = yield* submitUnits(input.request, body);
-    const saved = yield* savedUnits(input.admission, units);
+    const saved = yield* savedUnits(input.admission, units, products);
     const larger = yield* savedLargerCut(input.request, body, units.length, saved.savedParts);
     if (Option.isNone(larger)) {
       return yield* admitUnits(ingress, input, units, saved.accepted);
     }
-    const { accepted } = yield* savedUnits(input.admission, larger.value);
+    const { accepted } = yield* savedUnits(input.admission, larger.value, products);
     return yield* admitUnits(ingress, input, larger.value, accepted);
   }),
 );

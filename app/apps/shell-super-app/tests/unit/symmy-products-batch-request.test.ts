@@ -1,6 +1,8 @@
 import { FAIR_TURN_MS } from '@app/core-runtime/runtime/fair-turn';
-import { Effect, Result, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { SymmyProductRowsSchema } from '@app/symmy-integration/symmy-internal-contracts';
+import { symmyAdmissionUnits, symmyProductPlanItems } from '@app/symmy-integration/symmy-admission-units';
+import { Effect, Option, Result, Schema } from 'effect';
+import { assert, describe, expect, it } from 'effect-rstest';
 
 import {
   SymmyProductsBatchPayloadSchema,
@@ -8,7 +10,8 @@ import {
 } from '../../api/symmy/products-batch-request-contract.ts';
 import { mapSymmyProductsBatchRequest } from '../../api/symmy/products-batch-public-contract.ts';
 import { SymmyClientIdempotencyKeySchema } from '../../api/symmy/contract.ts';
-import { symmyIntentDigests } from '../../api/symmy/transport.ts';
+import { encodeSymmyProductRows, symmyIntentDigests } from '../../api/symmy/transport.ts';
+import { symmyDigestOf } from '../../api/symmy/unit-rows.ts';
 import { besideNeighbour } from '../../../../packages/core-runtime/tests/support/neighbour-turns.ts';
 import { priceGroupRef, productRef, unitRef, variantRef } from './symmy-price-requests.fixtures.ts';
 import type { Json } from './symmy-price-requests.fixtures.ts';
@@ -400,11 +403,72 @@ describe('Symmy products batch request: variants', () => {
         route: 'productsBatch' as const,
       };
       const units = Array.from({ length: 200 }, () => unit);
-      const { longestHold, value } = yield* besideNeighbour(1, () => symmyIntentDigests(units));
+      const [first, ...rest] = units.flatMap((each) => each.products);
+      assert.isDefined(first);
+      const encoded = Option.some(yield* encodeSymmyProductRows([first, ...rest]));
+      const { longestHold, value } = yield* besideNeighbour(1, () => symmyIntentDigests(units, encoded));
       expect(new Set(value).size).toBe(1);
       // A turn is given between two units, so the last unit of a turn still ends: its eight products.
       expect(longestHold).toBeLessThanOrEqual(FAIR_TURN_MS + rows.length + 1);
-      expect((yield* besideNeighbour(0, () => symmyIntentDigests(units))).turns).toBeLessThanOrEqual(1);
+      expect((yield* besideNeighbour(0, () => symmyIntentDigests(units, encoded))).turns).toBeLessThanOrEqual(1);
+    }),
+  );
+
+  it.effect('cuts the text of each unit exactly as its products encode alone', () =>
+    Effect.gen(function* unitTexts() {
+      // Texts that hold the characters the units are cut at, escapes, and characters of two to four bytes.
+      const hard = [
+        '},{',
+        '"],["',
+        'Šroub \u{1F529} M8',
+        'nul \u0000 end',
+        String.raw`\"`,
+        'unpaired \uD800',
+        '\u2028ß',
+        ']',
+      ];
+      // Six plan items each, so a job of 128 holds 21: one job, one product more, exactly two jobs, and one more.
+      for (const count of [21, 22, 42, 43]) {
+        const body = yield* Schema.decodeUnknownEffect(SymmyProductsBatchRequestSchema)({
+          products: Array.from({ length: count }, (_, index) => {
+            const name = `${hard[index % hard.length] ?? ''}${'ž'.repeat(index % 3)}`;
+            return {
+              ...product,
+              description: name.repeat(1 + (index % 5)),
+              identifier: { type: 'erpId', value: `${index}-${name}` },
+              name,
+              variants: [
+                {
+                  identifier: { type: 'sku', value: name },
+                  prices: ['10.123456789', '9.10', '0', '8'].map((amount, group) => ({
+                    ...price,
+                    amount,
+                    ...(group > 0 && { priceGroupCode: `${group}${name}` }),
+                  })),
+                  sku: `S-${index}`,
+                },
+              ],
+            };
+          }),
+        });
+        const rows = yield* mapSymmyProductsBatchRequest(body);
+        const encoded = yield* encodeSymmyProductRows(rows);
+        const encodeAlone = Schema.encodeEffect(Schema.fromJsonString(SymmyProductRowsSchema));
+        expect(encoded.text).toBe(yield* encodeAlone(rows));
+        const cut = symmyAdmissionUnits(rows, symmyProductPlanItems);
+        expect(cut.map(({ length }) => length)).toEqual(
+          Array.from({ length: Math.ceil(count / 21) }, (_, index) => Math.min(21, count - index * 21)),
+        );
+        const units = cut.map((own) => ({
+          idempotencyKey: SymmyClientIdempotencyKeySchema.make('unit'),
+          products: own,
+          route: 'productsBatch' as const,
+        }));
+        const alone = yield* Effect.forEach(cut, (own) => encodeAlone(own), { concurrency: 1 });
+        expect(yield* symmyIntentDigests(units, Option.some(encoded))).toEqual(
+          alone.map((own) => symmyDigestOf(JSON.stringify(['productsBatch', null, 'INTERNAL_C14', own]))),
+        );
+      }
     }),
   );
 });
