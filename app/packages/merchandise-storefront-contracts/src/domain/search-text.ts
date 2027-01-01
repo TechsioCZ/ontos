@@ -85,7 +85,8 @@ export const holdsWords = (text: string, words: readonly string[]) => words.ever
 export const searchRankOf = (query: SearchQuery) => {
   const standards = query.standards.map((pattern) => new RegExp(pattern, 'u'));
   return (nameKey: string, skuKey: string): number => {
-    if (nameKey === query.needle || skuKey === query.needle) {
+    // Merchandise adds the names a search rule gives a product as further fields (`withSearchAliases`).
+    if (nameKey.split('\u001F').includes(query.needle) || skuKey === query.needle) {
       return 0;
     }
     const keys = `${nameKey} ${skuKey}`;

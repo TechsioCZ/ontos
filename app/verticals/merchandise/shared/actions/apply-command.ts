@@ -13,6 +13,11 @@ import {
   MAX_QUANTITY,
   QUANTITY_DECIMAL_PLACES,
 } from '@app/merchandise-storefront-contracts/order-quantity';
+import {
+  isUsableSearchRule,
+  searchRulesProblem,
+  SearchRulesSchema,
+} from '@app/merchandise-storefront-contracts/search-rules';
 import { CzVatClassificationCodeSchema } from '@app/shared-contracts/cz-vat-classifications';
 import { MediaDocumentUploadSchema } from '@app/core-runtime/media/document-contract';
 import { MediaImageUploadSchema } from '@app/core-runtime/media/image-contract';
@@ -601,6 +606,12 @@ const ApplyConfigureStorefrontCatalogCommandSchema = Schema.TaggedStruct('Config
   onlinePaymentByShipping: Schema.optionalKey(AkrosOnlinePaymentSchema),
   orderEmails: Schema.optionalKey(OrderEmailsSchema),
   parcelTariffs: Schema.optionalKey(AkrosParcelSettingsSchema),
+  /** The whole list; it replaces the stored one. */
+  searchRules: Schema.optionalKey(
+    SearchRulesSchema.check(
+      Schema.makeFilter((rules) => rules.every(isUsableSearchRule) && searchRulesProblem(rules) === undefined),
+    ),
+  ),
   storefrontAppId: StorefrontAppIdSchema,
   warehouseDisplay: Schema.optionalKey(WarehouseDisplaySchema),
 });

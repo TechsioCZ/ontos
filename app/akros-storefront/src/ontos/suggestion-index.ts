@@ -34,6 +34,8 @@ import {
 import { createMarketReadOperation, selectMarketEntry } from "./market";
 import { DEFAULT_MARKET_LOCALE } from "./market-locale";
 import { storefrontRuntime } from "./runtime";
+import { correctedWords, searchVocabularyOf } from "./search-typos";
+import type { SearchVocabulary } from "./search-typos";
 import { joined, MAX_STALE_MS } from "./shared-read";
 
 // The header's suggestions are answered from memory: the whole published catalogue of a channel, its category tree and
@@ -84,6 +86,8 @@ interface Catalogue {
   /** When its read started: an unchanged revision does not make a price or VAT rate younger. */
   readonly readAt: number;
   readonly revision: number;
+  /** Its distinct words, read from the products by the first word that needs a correction. */
+  vocabulary?: SearchVocabulary;
 }
 
 /** The market whose offer an index holds. */
@@ -725,6 +729,41 @@ const isHit = ({ text, variants }: IndexedProduct, words: readonly string[]) => 
   );
 };
 
+/**
+ * The query as the search reads it: as typed while it finds anything, else with its misspelled words corrected. A word
+ * that a category or a published text names is no typo, although no product holds it.
+ */
+const readAs = (catalogue: Catalogue, titles: readonly PublishedTitle[], query: string): string => {
+  const { products } = catalogue;
+  const { needle, words } = readSearchQuery(query);
+  const hasHit = (asked: readonly string[]) => products.some((product) => isHit(product, asked));
+  if (getBrandId() !== "akros" || words.length === 0 || hasHit(words)) {
+    return query;
+  }
+  const names = [
+    ...catalogue.categories.getCategories().map(({ name }) => name),
+    ...titles.flatMap(({ perex = "", title }) => [title, perex]),
+  ].map(technicalSearchText);
+  const corrections = correctedWords(
+    words,
+    () => {
+      catalogue.vocabulary ??= searchVocabularyOf(
+        products.map(({ text, variants }) => ({ text, variantTexts: variants.map(textOf) })),
+      );
+      return catalogue.vocabulary;
+    },
+    (word) => names.some((name) => name.includes(word)) || hasHit([word]),
+    products,
+    isHit,
+  );
+  return corrections === undefined
+    ? query
+    : needle
+        .split(/\s+/u)
+        .map((word) => corrections.get(word) ?? word)
+        .join(" ");
+};
+
 const searchCatalogue = (
   { market, products, revision }: Catalogue,
   locale: string,
@@ -763,7 +802,7 @@ const searchCatalogue = (
 
 /**
  * What the index answers for one query: a page of hits as the owner's search would give them (past the end the last
- * page), and all it can name.
+ * page), and all it can name. `readAs` is the query with its typos corrected: what the hits hold.
  */
 export const searchSuggestions = async (
   scope: SuggestionScope,
@@ -774,10 +813,13 @@ export const searchSuggestions = async (
 ) => {
   const slot = slotOf(scope);
   const catalogue = await joined(catalogueOf(slot), caller);
+  const titles = (slot.titles && usable(slot.titles)?.value) ?? [];
+  const term = readAs(catalogue, titles, query);
   return {
     categories: catalogue.categories,
-    page: searchCatalogue(catalogue, scope.locale, query, pageSize, requested),
-    titles: (slot.titles && usable(slot.titles)?.value) ?? [],
+    page: searchCatalogue(catalogue, scope.locale, term, pageSize, requested),
+    readAs: term,
+    titles,
   };
 };
 

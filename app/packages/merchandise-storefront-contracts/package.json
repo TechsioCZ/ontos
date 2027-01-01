@@ -13,6 +13,7 @@
     "./merchandise-model": "./src/domain/merchandise-model.ts",
     "./order-quantity": "./src/domain/order-quantity.ts",
     "./product-images": "./src/domain/product-images.ts",
+    "./search-rules": "./src/domain/search-rules.ts",
     "./search-text": "./src/domain/search-text.ts",
     "./storefront-media": "./src/storefront-media.ts",
     "./storefront-order": "./src/storefront-order.ts",

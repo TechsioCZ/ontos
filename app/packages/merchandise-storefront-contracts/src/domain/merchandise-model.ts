@@ -23,6 +23,7 @@ import {
 import { currencyOf, MarketCurrencySchema, MarketIdSchema, OrderMarketSchema } from './market-offers.ts';
 import type { MarketCurrency } from './market-offers.ts';
 import { PRODUCT_PHOTO_LIBRARY_LIMIT } from './product-images.ts';
+import { SearchRulesSchema } from './search-rules.ts';
 import { StorefrontVisibilitySchema } from './storefront-visibility.ts';
 
 /** A dealer discount needs a positive ERP opt-in. AKROS metal stock is never discountable, even on a misflagged card. */
@@ -329,6 +330,7 @@ export const StorefrontCatalogSettingsSchema = Schema.Record(
     onlinePaymentByShipping: Schema.optionalKey(AkrosOnlinePaymentSchema),
     orderEmails: Schema.optionalKey(OrderEmailsSchema),
     parcelTariffs: Schema.optionalKey(AkrosParcelSettingsSchema),
+    searchRules: Schema.optionalKey(SearchRulesSchema),
     warehouseDisplay: Schema.optionalKey(WarehouseDisplayReadSchema),
   }),
 );
@@ -344,6 +346,8 @@ export const akrosOnlinePaymentOf = (settings: StorefrontCatalogSettings) =>
 /** Both AKROS channels use the company's current CZK parcel settings. */
 export const akrosParcelSettingsOf = (settings: StorefrontCatalogSettings) =>
   settings[akrosShopId]?.parcelTariffs ?? defaultAkrosParcelSettings;
+/** Both AKROS channels search by the same rules. */
+export const akrosSearchRulesOf = (settings: StorefrontCatalogSettings) => settings[akrosShopId]?.searchRules ?? [];
 /** Both stage shops sell the imported AKROS source catalogue, so they list only its main products by default. */
 const MAIN_SOURCE_PRODUCTS_ONLY_STOREFRONTS: ReadonlySet<string> = new Set([
   'akros-storefront',
