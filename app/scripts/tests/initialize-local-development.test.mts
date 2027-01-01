@@ -154,6 +154,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerSecureRandom))((suit
               expect(url).toBe(localEnvironment.DATABASE_URL);
               return runtime;
             }),
+          occupancy: Effect.succeed([]),
         }),
         Effect.provideService(
           ConfigProvider.ConfigProvider,

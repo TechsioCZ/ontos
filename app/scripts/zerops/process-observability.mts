@@ -6,10 +6,17 @@ import type { PerformanceEntry } from 'node:perf_hooks';
 import { inspect } from 'node:util';
 import { getHeapStatistics } from 'node:v8';
 
-import { Console, Effect, Ref, Result, Schema } from 'effect';
+import { Console, Effect, Ref, Result, Schedule, Schema } from 'effect';
 
 import type { RuntimeJobSample } from '../../packages/core-runtime/src/observability/runtime-jobs.ts';
-import { isRuntimeStall, isSlowRuntimeJob, createRuntimeSummary, roundMillis } from './runtime-observability-model.mts';
+import {
+  createAlertWindow,
+  createPoolPressure,
+  createRuntimeSummary,
+  isRuntimeStall,
+  isSlowRuntimeJob,
+  roundMillis,
+} from './runtime-observability-model.mts';
 import { ownerWarmState, OwnerWarmStateSchema, RenderBundleSampleSchema } from './owner-warm-state.mts';
 import type { SpiceDbClientSample } from '../../packages/core-runtime/src/permissions/spicedb-client-observability.ts';
 
@@ -108,8 +115,16 @@ const observeOwnerServers = (emit: Emit) => {
   };
 };
 
+/** Reads every native pool of the process once each interval, for as long as the host scope lives. */
+const samplePools = (pressure: ReturnType<typeof createPoolPressure>) =>
+  Effect.suspend(() => globalThis.ontosDatabasePoolRegistry?.occupancy ?? Effect.succeed([])).pipe(
+    Effect.map(pressure.sample),
+    Effect.repeat(Schedule.spaced('250 millis')),
+    Effect.forkScoped,
+  );
+
 /** Driver callbacks only. No request data, stacks, secrets or per-sample allocations on the normal loop path. */
-export const startProcessObservability = (role: ProcessRole) =>
+const monitorProcess = (role: ProcessRole, pressure: ReturnType<typeof createPoolPressure>) =>
   Effect.acquireRelease(
     Effect.gen(function* acquireProcessMonitor() {
       // The log platform counts lines, so every logger in this process prints a record's objects on the record's line.
@@ -165,16 +180,19 @@ export const startProcessObservability = (role: ProcessRole) =>
         if (capabilities.gc) {
           observer.observe({ entryTypes: ['gc'] });
         }
+        // The alert's own readings: a stall is told from the time since the last tick, not since the last summary.
+        const tick = createAlertWindow(performance.now(), process.cpuUsage());
         const alertTimer = setInterval(() => {
+          const tickAt = performance.now();
+          const window = tick(tickAt, process.cpuUsage());
           const durationMs = alerts.count > 0 ? alerts.max / 1_000_000 : 0;
           alerts.reset();
           if (isRuntimeStall('event-loop', durationMs)) {
-            const windowCpu = process.cpuUsage(cpu);
-            emit('runtime.stall', performance.timeOrigin + performance.now(), {
+            emit('runtime.stall', performance.timeOrigin + tickAt, {
               durationMs: roundMillis(durationMs),
               heapUsedBytes: process.memoryUsage().heapUsed,
               kind: 'event-loop',
-              windowCpuMs: roundMillis((windowCpu.user + windowCpu.system) / 1000),
+              ...window,
             });
           }
         }, 250);
@@ -187,6 +205,9 @@ export const startProcessObservability = (role: ProcessRole) =>
           const nextUtilization = capabilities.eventLoopUtilization ? performance.eventLoopUtilization() : undefined;
           const windowSummary = summary.take();
           const memory = process.memoryUsage();
+          for (const pool of pressure.take()) {
+            emit('runtime.pool-pressure', performance.timeOrigin + now, { ...pool });
+          }
           emit('runtime.summary', performance.timeOrigin + now, {
             ...windowSummary,
             cpuMs: roundMillis((nextCpu.user + nextCpu.system - cpu.user - cpu.system) / 1000),
@@ -245,3 +266,9 @@ export const startProcessObservability = (role: ProcessRole) =>
     }),
     (release) => Effect.sync(release),
   ).pipe(Effect.asVoid);
+
+export const startProcessObservability = Effect.fnUntraced(function* startProcessObservability(role: ProcessRole) {
+  const pressure = createPoolPressure();
+  yield* monitorProcess(role, pressure);
+  yield* samplePools(pressure);
+});

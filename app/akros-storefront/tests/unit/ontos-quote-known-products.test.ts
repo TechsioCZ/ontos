@@ -14,6 +14,7 @@ import { clearCheckedUnits, readProducts } from "@/ontos/catalog-server";
 import { clearFreshReads } from "@/ontos/fresh-read";
 import { quoteCart } from "@/ontos/quote";
 import { clearSharedReads } from "@/ontos/shared-read";
+import { POST } from "@/app/api/ontos/cart/route";
 import { activeMarketCatalog, catalogMarket } from "../support/active-market-catalog";
 import { serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
@@ -356,4 +357,36 @@ describe.each(shoppers)("the early total of $shopper", (shopper) => {
     expect(totals()).toEqual(["total asked at 4"]);
     expect(quote).toMatchObject({ canCheckout: true, totals: totalAt(4) });
   });
+});
+
+it("carries the trace of a cart request to the owner's check of its total, not to shared reads", async () => {
+  const traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
+  network.requests.length = 0;
+  const context = nextRequest(`${network.origin}/api/ontos/cart`, {
+    body: JSON.stringify({ cart: { lines: [line], version: 3 } }),
+    headers: {
+      "content-type": "application/json",
+      traceparent: `00-${traceId}-00f067aa0ba902b7-00`,
+      "x-akros-market-locale": "cs",
+    },
+    method: "POST",
+  });
+  context.request.headers.set("host", new URL(network.origin).host);
+  const response = await context.run(async () => await POST(context.request));
+  await context.close();
+  expect(response.status).toBe(200);
+  await network.idle();
+  const sent = network.requests.map(({ headers, url }) => ({
+    path: new URL(url).pathname,
+    traceparent: headers.get("traceparent"),
+  }));
+  const checks = sent.filter(({ path }) => path.endsWith("/currency-aware/orders"));
+  expect(checks.length).toBeGreaterThan(0);
+  for (const { traceparent } of checks) {
+    expect(traceparent).toMatch(new RegExp(`^00-${traceId}-[0-9a-f]{16}-01$`, "u"));
+  }
+  // The market directory, like the token, serves every request.
+  const shared = sent.filter(({ path }) => /\/(?:token|market-catalog)$/u.test(path));
+  expect(shared.length).toBeGreaterThan(0);
+  expect(shared.every(({ traceparent }) => traceparent === null)).toBe(true);
 });

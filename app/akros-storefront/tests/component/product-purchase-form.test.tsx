@@ -1226,6 +1226,65 @@ describe("ProductPurchaseForm", () => {
     expect(variantReads).toBe(1);
   });
 
+  it.each([
+    { first: "succeeds", reads: 1 },
+    { first: "fails", reads: 2 },
+  ])(
+    "reads every variant when the shopper reaches for a filter, before a value is typed (read $first)",
+    async ({ first, reads }) => {
+      const user = userEvent.setup();
+      const many = Array.from({ length: 45 }, (_, index) => ({
+        ...variants[0],
+        id: `item-${index + 1}`,
+        label: `M ${index + 2} × 5`,
+        sku: `SKU-${index + 1}`,
+      }));
+      const catalog = createCatalog(
+        { homepageFeaturedProductIds: [], products: [product] },
+        { categories: [] },
+      );
+      let variantReads = 0;
+      await servePurchases(verifyCart, () => {
+        variantReads += 1;
+        return first === "fails" && variantReads === 1
+          ? new Response(null, { status: 503 })
+          : Response.json({ product: catalog.toProductSummary(product), variants: many });
+      });
+      render(
+        <CartProvider storage={null}>
+          <ProductVariantsProvider slug={product.slug}>
+            <ProductPurchaseForm
+              product={product}
+              variantPage={{
+                filters: getVariantRangeFilters(product, many).map(toFilterBounds),
+                matching: many.length,
+                total: many.length,
+              }}
+              variants={many.slice(0, 20)}
+            />
+          </ProductVariantsProvider>
+        </CartProvider>,
+      );
+      const [minimum] = rangeInputs();
+      fireEvent.pointerEnter(minimum, { pointerType: "touch" });
+      expect(variantReads).toBe(0);
+
+      act(() => minimum.focus());
+      await waitFor(() => expect(variantReads).toBe(1));
+      await network?.idle();
+      await act(settleBrowser);
+      // Nothing is asked of the shopper while no filter waits for the read, also when it failed.
+      expect(shownSizes()).toEqual(sizes(2, 21));
+      expect(screen.queryByRole("alert")).toBeNull();
+
+      await user.clear(minimum);
+      await user.type(minimum, "40");
+      await waitFor(() => expect(shownSizes()).toEqual(sizes(40, 46)));
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(variantReads).toBe(reads);
+    },
+  );
+
   it("pages and filters a sorted table without reading every variant again", async () => {
     const user = userEvent.setup();
     let hiddenReads = 0;

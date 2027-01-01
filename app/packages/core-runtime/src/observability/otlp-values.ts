@@ -1,6 +1,7 @@
 import { Array as Arr, Option, Predicate, Schema } from 'effect';
 import type { OtlpResource } from 'effect/observability';
 
+import { knownRoutine, ROUTINE_ATTRIBUTE } from './database-routines.ts';
 import { knownModule, knownOperation, knownRoute } from './request-summary.ts';
 
 // Read only bounded prefixes. Never call array methods, iterators or toJSON supplied by the sender.
@@ -166,6 +167,7 @@ const database = {
   'db.client.connection.connect_time_ms': milliseconds,
   'db.client.connection.wait_time_ms': milliseconds,
   'db.operation.batch.size': count,
+  [ROUTINE_ATTRIBUTE]: knownRoutine,
 };
 const catalog = {
   'ontos.module': knownModule,
@@ -189,15 +191,19 @@ export const nativeSpans = {
   'db.connect': database,
   'http.client': http,
   'http.server': http,
+  'Merchandise.quoteOrder': {},
+  'ModuleStateGate.recheckWrite': {},
   operation,
   'OperationGateway.invoke': operation,
   'outbox.consume': workFields,
   'outbox.publish': workFields,
   postgres: database,
+  'QuoteSnapshot.loadQuoteSnapshot': {},
   read: operation,
   'shell.relay': http,
   'sql.connect': database,
   'sql.transaction': database,
+  'SymmyDemoOrders.erpImport': { 'ontos.erp.outcome': vocabulary('imported', 'rejected') },
   'worker.job': workFields,
 };
 

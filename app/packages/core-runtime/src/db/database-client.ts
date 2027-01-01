@@ -13,11 +13,27 @@ import { rollbackOn, transactionSession, transactionSessionOf } from './transact
 /** A native client, or an owner's client over one, with the bulk import places of its pool. */
 type PooledClient = PgClient.PgClient & SqlClient.SqlClient & BulkImportPool;
 
+/**
+ * One native pool at this moment. Every owner that draws from it reports the same numbers under its own service name,
+ * so only this record, one for each pool of the process, says what the pool as a whole is short of.
+ */
+export interface NativePoolOccupancy {
+  readonly bulkImportsRunning: number;
+  readonly bulkImportsWaiting: number;
+  readonly maxConnections: number;
+  /** Local to the host registry. Never derived from the connection string or its credentials. */
+  readonly poolId: number;
+  readonly used: number;
+  readonly waiting: number;
+}
+
 /** The host owns the registry; each owner scope retains only the pool it uses. */
 export interface DatabasePoolRegistry {
   readonly acquire: (
     configuration: DatabasePoolConfiguration,
   ) => Effect.Effect<PooledClient, SqlError.SqlError, Scope.Scope>;
+  /** Every native pool that is open in this process, each once, however many owners draw from it. */
+  readonly occupancy: Effect.Effect<readonly NativePoolOccupancy[]>;
 }
 
 declare global {
@@ -43,6 +59,7 @@ export const DatabasePools = Context.Reference<DatabasePoolRegistry>('@app/core-
             )
           : registry.acquire(configuration);
       }),
+    occupancy: Effect.suspend(() => globalThis.ontosDatabasePoolRegistry?.occupancy ?? Effect.succeed([])),
   }),
 });
 
@@ -78,10 +95,36 @@ const sharedPoolKey = (configuration: DatabasePoolConfiguration) =>
     url: configuration.url,
   });
 
+const occupancyOf = (poolId: number, pool: PooledClient): Effect.Effect<NativePoolOccupancy> =>
+  pool.poolStats.pipe(
+    Effect.map((stats) => {
+      const bulkImports = pool.bulkImportPlaces?.occupancy?.();
+      return {
+        bulkImportsRunning: bulkImports?.running ?? 0,
+        bulkImportsWaiting: bulkImports?.waiting ?? 0,
+        maxConnections: stats.max,
+        poolId,
+        used: stats.used,
+        waiting: stats.pending,
+      };
+    }),
+  );
+
 /** RcMap coalesces first acquisition and releases the native client with its final owner scope. */
 export const DatabasePoolRegistryLive = Layer.effect(
   DatabasePools,
   Effect.gen(function* makeRegistry() {
+    let nextPoolId = 0;
+    const open = new Map<number, Effect.Effect<NativePoolOccupancy>>();
+    const track = (pool: PooledClient) =>
+      Effect.acquireRelease(
+        Effect.sync(() => {
+          nextPoolId += 1;
+          open.set(nextPoolId, occupancyOf(nextPoolId, pool));
+          return nextPoolId;
+        }),
+        (poolId) => Effect.sync(() => open.delete(poolId)),
+      );
     const pools = yield* RcMap.make({
       lookup: (key: DatabasePoolKey) =>
         openNativePool({
@@ -91,10 +134,11 @@ export const DatabasePoolRegistryLive = Layer.effect(
           minConnections: key.minConnections,
           startupParameters: Object.fromEntries(key.startupParameters),
           url: key.url,
-        }),
+        }).pipe(Effect.tap(track)),
     });
     return {
       acquire: (configuration: DatabasePoolConfiguration) => RcMap.get(pools, sharedPoolKey(configuration)),
+      occupancy: Effect.suspend(() => Effect.all([...open.values()], { concurrency: 1 })),
     } satisfies DatabasePoolRegistry;
   }),
 );

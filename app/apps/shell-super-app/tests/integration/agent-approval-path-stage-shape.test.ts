@@ -355,6 +355,7 @@ const recordingPoolRegistry = (registry: (typeof DatabasePools)['Service']): (ty
             }),
         ),
       ),
+    occupancy: registry.occupancy,
   };
 };
 

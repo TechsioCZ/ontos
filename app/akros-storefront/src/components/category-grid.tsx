@@ -6,6 +6,9 @@ import { categoryImage } from "@/lib/category-presentation";
 import type { Dictionary } from "@/i18n";
 import type { CatalogCategory } from "@/ontos/catalog-types";
 
+/** The grid's first desktop row and first two phone rows: in view when the page opens. */
+export const FIRST_VIEW_CATEGORIES = 4;
+
 export const CategoryGrid = ({
   business,
   categories,
@@ -22,7 +25,7 @@ export const CategoryGrid = ({
 
   return (
     <div className="sf-category-grid">
-      {categories.map((category) => {
+      {categories.map((category, index) => {
         const image = categoryImage(category, dictionary);
         return (
           <StoreLink
@@ -34,7 +37,7 @@ export const CategoryGrid = ({
               <Image
                 alt={image.alt}
                 height={144}
-                loading="lazy"
+                loading={index < FIRST_VIEW_CATEGORIES ? "eager" : "lazy"}
                 sizes="(max-width: 430px) 50vw, (max-width: 1100px) 25vw, 180px"
                 src={image.src}
                 unoptimized={needsMediaSession(image.src, business)}

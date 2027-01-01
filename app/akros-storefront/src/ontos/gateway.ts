@@ -15,6 +15,7 @@ import {
 } from "@ontos/storefront-runtime";
 import type { Operation, OperationOptions, OperationError } from "@ontos/storefront-runtime";
 import { getConfig } from "./config";
+import { requestTraceId, upstreamTraceparent } from "./request-trace";
 import { shellFetch } from "./shell-fetch";
 import { InvalidOwnerJsonError } from "./invalid-owner-json-error";
 import { storefrontRuntime } from "./runtime";
@@ -104,9 +105,14 @@ const parseJson = (bytes: Uint8Array) =>
 /** The native owner transport runs one scoped admission/permit chain, including body consumption. */
 const ownerWork = async <A, E>(
   options: OperationOptions,
-  work: (operation: Operation, channel: Channel) => Effect.Effect<A, E>,
+  work: (
+    operation: Operation,
+    channel: Channel,
+    traceId: string | undefined,
+  ) => Effect.Effect<A, E>,
 ): Promise<A> => {
   const channel = await requestChannel();
+  const traceId = requestTraceId();
   return await storefrontRuntime.runPromise(
     Effect.scoped(
       Effect.gen(function* ownerLifetime() {
@@ -127,7 +133,7 @@ const ownerWork = async <A, E>(
         }
         yield* admission.acquire(operation);
         yield* workPool.acquire(operation);
-        return yield* operation.run(work(operation, channel));
+        return yield* operation.run(work(operation, channel, traceId));
       }),
     ),
   );
@@ -139,12 +145,19 @@ const reach = (
   init: RequestInit,
   operation: Operation,
   phase: GatewayPhase,
+  traceId: string | undefined,
   onResponse?: (response: Response) => Effect.Effect<void>,
 ) =>
   operation.run(
     Effect.tryPromise({
       catch: nativeFetchCode,
-      try: async () => await shellFetch(url, { ...init, signal: operation.signal }),
+      try: async () => {
+        const headers = new Headers(init.headers);
+        if (traceId !== undefined) {
+          headers.set("traceparent", upstreamTraceparent(traceId));
+        }
+        return await shellFetch(url, { ...init, headers, signal: operation.signal });
+      },
     }).pipe(
       catchEffect((code) =>
         Effect.logWarning("AKROS gateway fetch failed").pipe(
@@ -362,6 +375,7 @@ const storefrontRoute = Effect.fn("akros.storefrontRoute")(function* storefrontR
   shopper: Shopper,
   operation: Operation,
   channel: Channel,
+  traceId: string | undefined,
 ) {
   const path = `${STOREFRONT_API_PATH}${request.path}`;
   const init = (token: string): RequestInit => {
@@ -377,7 +391,7 @@ const storefrontRoute = Effect.fn("akros.storefrontRoute")(function* storefrontR
     return sent;
   };
   const send = (token: string) =>
-    reach(`${getConfig().shellUrl}${path}`, init(token), operation, OWNER_REQUEST);
+    reach(`${getConfig().shellUrl}${path}`, init(token), operation, OWNER_REQUEST, traceId);
   const token = yield* accessToken(operation, channel);
   const bodyOf = (answer: Response) =>
     readBytes(answer, { maxBytes: answer.ok ? RESPONSE_BYTES : ERROR_BYTES, operation });
@@ -403,8 +417,14 @@ export const storefrontAction = async <Payload>(
   idempotencyKey: string,
   { shopper = noShopper, ...options }: ShopperOptions = {},
 ): Promise<Schema.Json> =>
-  await ownerWork(options, (operation, channel) =>
-    storefrontRoute({ body, idempotencyKey, method: "POST", path }, shopper, operation, channel),
+  await ownerWork(options, (operation, channel, traceId) =>
+    storefrontRoute(
+      { body, idempotencyKey, method: "POST", path },
+      shopper,
+      operation,
+      channel,
+      traceId,
+    ),
   );
 
 export interface StorefrontReadOptions extends ShopperOptions {
@@ -418,12 +438,13 @@ export const storefrontRead = async <Query>(
   body: (Query & GatewayRequest<Query>) | undefined,
   { once = false, shopper = noShopper, ...options }: StorefrontReadOptions = {},
 ): Promise<Schema.Json> =>
-  await ownerWork(options, (operation, channel) => {
+  await ownerWork(options, (operation, channel, traceId) => {
     const attempt = storefrontRoute(
       { body, idempotencyKey: null, method: body === undefined ? "GET" : "POST", path },
       shopper,
       operation,
       channel,
+      traceId,
     );
     return once ? attempt : retryRead(operation, attempt);
   });
@@ -515,7 +536,7 @@ export const portalRoute = async (
   options: OwnerRequestOptions = {},
 ): Promise<Response> => {
   const read = request.method === "GET";
-  return await ownerWork(options, (operation, channel) => {
+  return await ownerWork(options, (operation, channel, traceId) => {
     const send = (token: string) =>
       reach(
         `${getConfig().shellUrl}${STOREFRONT_API_PATH}${request.path}`,
@@ -528,6 +549,7 @@ export const portalRoute = async (
         },
         operation,
         OWNER_REQUEST,
+        traceId,
       );
     const bodyOf = (response: Response) =>
       readBytes(response, { maxBytes: response.ok ? RESPONSE_BYTES : ERROR_BYTES, operation });

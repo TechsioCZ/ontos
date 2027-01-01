@@ -1,3 +1,4 @@
+import type { NativePoolOccupancy } from '../../packages/core-runtime/src/db/database-client.ts';
 import type { RuntimeJobSample } from '../../packages/core-runtime/src/observability/runtime-jobs.ts';
 
 export const EVENT_LOOP_STALL_MS = 500;
@@ -51,5 +52,64 @@ export const createRuntimeSummary = () => {
       slowJobs = 0;
       return snapshot;
     },
+  };
+};
+
+interface PoolPressure {
+  readonly maxConnections: number;
+  peakBulkImportsRunning: number;
+  peakBulkImportsWaiting: number;
+  peakUsed: number;
+  peakWaiting: number;
+  readonly poolId: number;
+  samples: number;
+  waitingSamples: number;
+}
+
+/** What each native pool of the process was short of in one window. Bounded by the pools the process opens. */
+export const createPoolPressure = () => {
+  let pools = new Map<number, PoolPressure>();
+  return {
+    sample: (occupancy: readonly NativePoolOccupancy[]) => {
+      for (const now of occupancy) {
+        const { maxConnections, poolId } = now;
+        const pool = pools.get(poolId) ?? {
+          maxConnections,
+          peakBulkImportsRunning: 0,
+          peakBulkImportsWaiting: 0,
+          peakUsed: 0,
+          peakWaiting: 0,
+          poolId,
+          samples: 0,
+          waitingSamples: 0,
+        };
+        pool.peakBulkImportsRunning = Math.max(pool.peakBulkImportsRunning, now.bulkImportsRunning);
+        pool.peakBulkImportsWaiting = Math.max(pool.peakBulkImportsWaiting, now.bulkImportsWaiting);
+        pool.peakUsed = Math.max(pool.peakUsed, now.used);
+        pool.peakWaiting = Math.max(pool.peakWaiting, now.waiting);
+        pool.samples += 1;
+        pool.waitingSamples += now.waiting > 0 ? 1 : 0;
+        pools.set(poolId, pool);
+      }
+    },
+    /** The pools something waited for since the last call: a checkout, or a bulk import's place. */
+    take: () => {
+      const short = [...pools.values()].filter((pool) => pool.peakWaiting > 0 || pool.peakBulkImportsWaiting > 0);
+      pools = new Map();
+      return short;
+    },
+  };
+};
+
+/** Each alert tick starts the next window, even if the previous tick did not report a stall. */
+export const createAlertWindow = (start: number, initial: NodeJS.CpuUsage) => {
+  let previousAt = start;
+  let previousCpu = initial;
+  return (now: number, cpu: NodeJS.CpuUsage) => {
+    const windowCpuMs = roundMillis((cpu.user + cpu.system - previousCpu.user - previousCpu.system) / 1000);
+    const windowMs = roundMillis(now - previousAt);
+    previousAt = now;
+    previousCpu = cpu;
+    return { windowCpuMs, windowMs };
   };
 };

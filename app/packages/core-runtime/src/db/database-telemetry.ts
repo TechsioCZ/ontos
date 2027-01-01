@@ -1,6 +1,7 @@
 import { Cause, Context, Exit, Fiber, Metric, MutableRef, Predicate, Schema, Tracer } from 'effect';
 import { ConnectionError, isSqlError } from 'effect/sql/SqlError';
 
+import { ROUTINE_ATTRIBUTE, routineOf } from '../observability/database-routines.ts';
 import { RequestSummary } from '../observability/request-summary.ts';
 
 const isMethod = Schema.is(
@@ -140,6 +141,10 @@ export const databaseTracer = (delegate: Tracer.Tracer, registry: Metric.MetricR
         // Staff search timing uses the presence of this key. Keep only a marker, never the text.
         if (key === 'db.query.text') {
           attribute(key, true);
+          const routine = span.sampled && Predicate.isString(value) ? routineOf(value) : undefined;
+          if (routine !== undefined) {
+            attribute(ROUTINE_ATTRIBUTE, routine);
+          }
         } else if (key !== 'db.statement') {
           attribute(key, value);
         }

@@ -3,12 +3,18 @@ import { format } from 'node:util';
 
 import { redactingRuntimeLoggers } from '@app/core-runtime/observability/runtime-loggers';
 import { Console, Effect, FileSystem, Logger, Option, PlatformError, Schema, Scope } from 'effect';
-import { TestConsole } from 'effect/testing';
+import { TestClock, TestConsole } from 'effect/testing';
 import { expect, it, rstest } from 'effect-rstest';
 
 import { hostPressure } from '../zerops/host-pressure.mts';
 import { runtimeObservabilityCapabilities, startProcessObservability } from '../zerops/process-observability.mts';
-import { createRuntimeSummary, isRuntimeStall, isSlowRuntimeJob } from '../zerops/runtime-observability-model.mts';
+import {
+  createAlertWindow,
+  createPoolPressure,
+  createRuntimeSummary,
+  isRuntimeStall,
+  isSlowRuntimeJob,
+} from '../zerops/runtime-observability-model.mts';
 
 // The process-wide channels Ultramodern's server runtime publishes on; their names are the contract.
 const renderBundleLoads = channel('modern-js:server:render-bundle-load');
@@ -191,6 +197,73 @@ it.effect("logs each owner's first request and first read once and keeps them ou
     );
   }),
 );
+
+const occupancy = {
+  bulkImportsRunning: 2,
+  bulkImportsWaiting: 0,
+  maxConnections: 10,
+  poolId: 1,
+  used: 10,
+  waiting: 0,
+};
+
+it('keeps the peaks of a pool that something waited for and leaves a merely busy pool out', () => {
+  const pressure = createPoolPressure();
+  const busy = { ...occupancy, poolId: 2 };
+  pressure.sample([occupancy, busy]);
+  pressure.sample([{ ...occupancy, bulkImportsWaiting: 7, waiting: 5 }, busy]);
+  pressure.sample([{ ...occupancy, used: 3 }, busy]);
+  expect(pressure.take()).toEqual([
+    {
+      maxConnections: 10,
+      peakBulkImportsRunning: 2,
+      peakBulkImportsWaiting: 7,
+      peakUsed: 10,
+      peakWaiting: 5,
+      poolId: 1,
+      samples: 3,
+      waitingSamples: 1,
+    },
+  ]);
+  expect(pressure.take()).toEqual([]);
+});
+
+it.effect('logs one pressure record for the native pool of the process, whichever owners draw from it', () =>
+  Effect.gen(function* poolPressure() {
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        rstest.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+        globalThis.ontosDatabasePoolRegistry = {
+          acquire: () => Effect.die('The monitor opens no pool'),
+          occupancy: Effect.succeed([{ ...occupancy, waiting: 5 }]),
+        };
+      }),
+      () =>
+        Effect.sync(() => {
+          rstest.useRealTimers();
+          Reflect.deleteProperty(globalThis, 'ontosDatabasePoolRegistry');
+        }),
+    );
+    const output = yield* TestConsole.make;
+    yield* startProcessObservability('owners').pipe(Effect.provideService(Console.Console, output));
+    yield* TestClock.adjust('1 second');
+    rstest.advanceTimersByTime(20_000);
+
+    const lines = (yield* output.logLines).map(String);
+    const events = yield* Effect.all(lines.map((line) => Schema.decodeEffect(LoggedEvent)(line)));
+    const pressure = events.filter(({ event }) => event === 'runtime.pool-pressure');
+    expect(pressure).toHaveLength(1);
+    expect(pressure[0]?.fields).toMatchObject({ peakUsed: 10, peakWaiting: 5, poolId: 1 });
+    expect(pressure[0]?.fields['waitingSamples']).toBe(pressure[0]?.fields['samples']);
+  }),
+);
+
+it('measures CPU since the last alert tick, not since the last summary', () => {
+  const tick = createAlertWindow(0, { system: 0, user: 0 });
+  tick(250, { system: 10_000, user: 200_000 });
+  tick(500, { system: 40_000, user: 300_000 });
+  expect(tick(1200, { system: 60_000, user: 900_000 })).toEqual({ windowCpuMs: 620, windowMs: 700 });
+});
 
 /** One representative record as Node's console prints it, which formats its arguments with `format`. */
 const printedBy = Effect.fnUntraced(function* printedBy(loggers: readonly Logger.Logger<unknown, void>[]) {

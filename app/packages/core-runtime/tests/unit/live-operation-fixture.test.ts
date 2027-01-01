@@ -18,6 +18,7 @@ import {
   Schema,
   Scope,
 } from 'effect';
+import { Reactivity } from 'effect/reactivity';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 import { assert, expect, it, rs } from 'effect-rstest';
 
@@ -453,10 +454,14 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, NativeFixtureEndpointsLive), { exclude
             acquire: (poolConfiguration) =>
               Effect.gen(function* acquireNativePool() {
                 const scope = yield* Scope.fork(yield* Scope.Scope);
-                const client = yield* PgClient.make(poolConfiguration).pipe(Scope.provide(scope));
+                const client = yield* PgClient.make(poolConfiguration).pipe(
+                  Effect.provideService(Reactivity.Reactivity, yield* Reactivity.make),
+                  Scope.provide(scope),
+                );
                 yield* Deferred.succeed(acquired, { client, scope });
                 return client;
               }),
+            occupancy: Effect.succeed([]),
           }),
           Effect.flip,
         );

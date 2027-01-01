@@ -18,6 +18,8 @@ export const channelFor = (host: string): Channel => {
 
 /** Proxy and detached cache renewals carry the original channel, not a request or its cookies. */
 export const inChannel = <A>(channel: Channel, work: () => A): A => scope.run(channel, work);
+/** Whether this work runs for a channel alone, apart from the request that may have started it. */
+export const isDetached = (): boolean => scope.getStore() !== undefined;
 export const requestChannel = async (): Promise<Channel> => {
   const channel = scope.getStore();
   if (channel !== undefined) {
