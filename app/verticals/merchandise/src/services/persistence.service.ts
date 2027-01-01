@@ -6784,9 +6784,16 @@ const ownRevisionGuard = (command: Exclude<MerchandiseCommand, AiCommand>): bool
 const withStaffPageFields = (
   response: RecordsResponse,
   page: { readonly nextOffset?: number | undefined; readonly truncatedByBudget: boolean },
-  showCatalogTranslations: boolean,
+  {
+    kind,
+    showCatalogTranslations,
+  }: Pick<Effect.Success<ReturnType<typeof productStorefrontOf>>, 'kind' | 'showCatalogTranslations'>,
 ): RecordsResponse => {
-  const fields = { productsTruncatedByBudget: page.truncatedByBudget, showCatalogTranslations };
+  const fields = {
+    productsTruncatedByBudget: page.truncatedByBudget,
+    showCatalogTranslations,
+    storefrontKind: kind,
+  };
   return page.nextOffset === undefined
     ? { ...response, ...fields }
     : { ...response, ...fields, productsNextOffset: page.nextOffset };
@@ -8119,7 +8126,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       if (request.agentHistory !== undefined) {
         return historyResponse(head, canRead, canWrite);
       }
-      const [staffPage, { shop, showCatalogTranslations }] = yield* Effect.all(
+      const [staffPage, companyStorefront] = yield* Effect.all(
         [
           staffProducts(transaction, store, view, storefront).pipe(Effect.mapError(unavailable)),
           productStorefrontOf(legalEntityId, {
@@ -8130,7 +8137,10 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         { concurrency: 1 },
       );
       const [page, ledger] = yield* Effect.all(
-        [withStorefrontVisibility(staffPage, shop, staff), readLedger(view, staff).pipe(Effect.mapError(unavailable))],
+        [
+          withStorefrontVisibility(staffPage, companyStorefront.shop, staff),
+          readLedger(view, staff).pipe(Effect.mapError(unavailable)),
+        ],
         { concurrency: 1 },
       );
       const [orderList, catalogMetadata, marketMetadata] = yield* Effect.all(
@@ -8173,9 +8183,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       } satisfies RecordsResponse;
       const recordsResponse = withWithdrawals(baseResponse, withdrawalList);
       // Staff only: the storefront answer never says the detail variant budget cut its page short.
-      const listedResponse = staff
-        ? withStaffPageFields(recordsResponse, page, showCatalogTranslations)
-        : recordsResponse;
+      const listedResponse = staff ? withStaffPageFields(recordsResponse, page, companyStorefront) : recordsResponse;
       const pagedResponse =
         page.total === undefined ? listedResponse : { ...listedResponse, totalProducts: page.total };
       const withSettings =
@@ -8192,6 +8200,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
           : { ...withTotalOrders, ...staffTaxFields(synced.shown, yield* DateTime.now) };
       const withCuttingCapability =
         staff && (yield* cutAvailability).canConfirmWholeBars ? { ...response, canConfigureCutting: true } : response;
+      const { shop } = companyStorefront;
       return shop === undefined ? withCuttingCapability : { ...withCuttingCapability, storefrontOrigin: shop.origin };
     });
     /** One rendition of a product gallery image for the governed media read. */

@@ -1,27 +1,31 @@
-import { cs } from "@/i18n/cs";
+import {
+  automaticProductSeo,
+  describeAkrosProduct,
+  effectiveSeo,
+} from "@app/merchandise-storefront-contracts/storefront-seo";
+import type { DescribedProduct } from "@app/merchandise-storefront-contracts/storefront-seo";
 import { cache } from "react";
-import { getProductDescriptionParagraphs } from "./product-description";
-import { getVariantRangeFilters } from "./product-variant-filters";
 import type { CatalogProduct } from "@/ontos/catalog-types";
 
-/** Describe the whole Czech catalog entry, never just a filtered page of variants. */
-export const akrosProductDescription = cache((product: CatalogProduct) => {
-  const { descriptionParagraphs, variants } = product.detail;
-  const paragraphs = getProductDescriptionParagraphs(
-    descriptionParagraphs.length ? descriptionParagraphs : [product.description],
-  );
-  if (paragraphs.length) {
-    return paragraphs;
-  }
-  const ranges = getVariantRangeFilters(product, variants).map(
-    ({ bounds, dimension, label, unit }) => {
-      const [min, max] = bounds.map((value) =>
-        value.toLocaleString("cs-CZ", { maximumFractionDigits: 6 }),
-      );
-      return dimension === undefined
-        ? `${label}: ${min}–${max}`
-        : `${cs.variants.dimensions[dimension]}: ${min}–${max} ${unit}`;
-    },
-  );
-  return ranges.length ? [`${ranges.join(". ")}.`] : [];
+/** The whole Czech catalog entry, never just a filtered page of variants. */
+const describedProduct = ({
+  description,
+  detail,
+  name,
+  sku,
+}: CatalogProduct): DescribedProduct => ({
+  name,
+  paragraphs: detail.descriptionParagraphs,
+  shortDescription: description,
+  sku,
+  variants: detail.variants,
 });
+
+export const akrosProductDescription = cache((product: CatalogProduct) =>
+  describeAkrosProduct(describedProduct(product)),
+);
+
+/** The title and description the product's page publishes. */
+export const productSeo = cache((product: CatalogProduct, akros: boolean) =>
+  effectiveSeo(product, automaticProductSeo(describedProduct(product), akros)),
+);

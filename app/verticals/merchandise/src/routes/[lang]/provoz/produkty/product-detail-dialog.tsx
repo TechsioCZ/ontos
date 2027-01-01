@@ -40,7 +40,12 @@ import { useBlocker } from '@modern-js/plugin-tanstack/runtime';
 import { reloadKeepingDrafts } from '@app/shared-contracts';
 import type { Dispatch, SetStateAction } from 'react';
 
-import type { CategoryTrail, LedgerMovement, ProductRecord } from '../../../../../shared/apis/records.ts';
+import type {
+  CategoryTrail,
+  LedgerMovement,
+  ProductRecord,
+  RecordsResponse,
+} from '../../../../../shared/apis/records.ts';
 import { ProductUnitSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { ProductVariant } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { MONEY_FORMAT, WHOLE_NUMBER_FORMAT } from '../../../../form-number.ts';
@@ -100,6 +105,7 @@ export interface ProductDetailViewProps {
   readonly product: ProductRecord;
   readonly revision: number;
   readonly showTranslations: boolean;
+  readonly storefrontKind?: RecordsResponse['storefrontKind'];
   readonly storefrontOrigin?: string;
   /** The active tab, owned by the page so that it survives the remount after a product reload. */
   readonly tab: ProductDetailTab;
@@ -612,6 +618,7 @@ export const ProductDetailView = ({
   product,
   revision,
   showTranslations,
+  storefrontKind,
   storefrontOrigin,
   tab,
   variantId,
@@ -797,6 +804,7 @@ export const ProductDetailView = ({
               onReload={onReload}
               product={product}
               revision={revision}
+              storefrontKind={storefrontKind}
             />
           </Tabs.Content>
           <Tabs.Content className="py-200" value="markets">

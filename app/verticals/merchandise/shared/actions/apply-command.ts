@@ -152,6 +152,8 @@ export const CategoryPatchSchema = Schema.Struct({
   parentId: CatalogCategoryIdSchema.pipe(Schema.OptionFromNullOr, Schema.optionalKey),
   position: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   published: Schema.optionalKey(Schema.Boolean),
+  seoDescription: ProductMetadataSchema.fields.seoDescription,
+  seoTitle: ProductMetadataSchema.fields.seoTitle,
   slug: Schema.optionalKey(
     Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(200), Schema.isPattern(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u)),
   ),

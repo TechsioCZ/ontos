@@ -1,6 +1,6 @@
 import { expect, it, rstest } from "@rstest/core";
 import { parseCsv } from "@/features/cart/cart-file";
-import { getVariantRangeFilters } from "@/lib/product-variant-filters";
+import { getVariantRangeFilters } from "@app/merchandise-storefront-contracts/variant-ranges";
 import { resolveCartImport } from "@/ontos/cart-import";
 import { Schema } from "effect";
 import { activeMarketCatalog, catalogMarket } from "../support/active-market-catalog";
