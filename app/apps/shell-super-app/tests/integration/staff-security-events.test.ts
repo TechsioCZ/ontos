@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { loadDatabaseConnectionPair } from '@app/core-runtime';
 import { captureRequestEvidence, CurrentRequestEvidence } from '@app/core-runtime/http/request-evidence';
-import { asc, eq, inArray, or, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, or, sql } from 'drizzle-orm';
 import { DateTime, Effect, Exit, Option } from 'effect';
 import { expect, it } from 'effect-rstest';
 
@@ -72,7 +72,7 @@ it.live('keeps who signed in, from where, and every session end after the sessio
       const [absent] = yield* admin
         .select({ isSqlNull: sql<boolean>`${staffSecurityEvents.requestEvidence} is null` })
         .from(staffSecurityEvents)
-        .where(eq(staffSecurityEvents.kind, 'sign_in_failed'));
+        .where(and(eq(staffSecurityEvents.kind, 'sign_in_failed'), eq(staffSecurityEvents.subjectDigest, digest)));
       expect(absent?.isSqlNull).toBe(true);
 
       // The application appends to the trail. It can neither read, rewrite nor erase it.
