@@ -2433,11 +2433,16 @@ const updateProductKeysOf = (
   return Object.keys(keys).length === 0 ? undefined : keys;
 };
 
-// Linked Core Media assets may only be changed through ChangeProductImages.
-const replacesUploadedGallery = (product: Product, images: readonly string[] | undefined) =>
-  images !== undefined &&
-  [...(product.images ?? []), ...images].some(isMediaImageReference) &&
-  (images.length !== (product.images ?? []).length || images.some((image, index) => image !== product.images?.[index]));
+// Linked Core Media assets may only be changed through ChangeProductImages. Outside addresses next to them may change
+// while every upload stays, in the same order.
+const replacesUploadedGallery = (product: Product, images: readonly string[] | undefined) => {
+  if (images === undefined) {
+    return false;
+  }
+  const before = (product.images ?? []).filter(isMediaImageReference);
+  const after = images.filter(isMediaImageReference);
+  return after.length !== before.length || after.some((image, index) => image !== before[index]);
+};
 
 /** The row as staff put it on sale or took it off: the choice is kept, whatever the ERP or a price does later. */
 const withStaffPublication = (

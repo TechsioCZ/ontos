@@ -2,7 +2,6 @@
 // the CDN keep them for a year. The catalogue then names the CDN address instead of the old shop's.
 import { detectImageMimeType } from '@app/core-runtime/media/image-contract';
 import type { MediaImageMimeType } from '@app/core-runtime/media/image-contract';
-import { isMediaImageReference } from '@app/merchandise-storefront-contracts/product-images';
 import { ByteSize, Config, DateTime, Effect, FileSystem, Option, Path, Schema } from 'effect';
 import type { Duration } from 'effect';
 import { HttpClient, HttpClientRequest, HttpIncomingMessage } from 'effect/http';
@@ -10,8 +9,8 @@ import { createHash } from 'node:crypto';
 import { EMPTY_PAYLOAD_SHA256, signS3Request } from '../../packages/core-runtime/src/media/s3-signing.ts';
 import { readCopyRecords, sameCopyValue } from './akros-playground-copy.mts';
 import type { CopyProduct } from './akros-playground-copy.mts';
-import { catalogWrite, exportFilename, readPhoto, readProduct, sourcesOf } from './import-akros-media.mts';
-import type { Client, PhotoKind, photoSourcesOf } from './import-akros-media.mts';
+import { catalogWrite, exportFilename, photoSourcesOf, readPhoto, readProduct } from './import-akros-media.mts';
+import type { Client, PhotoKind } from './import-akros-media.mts';
 import { DemoSeedError } from './seed-client.mts';
 
 const IMMUTABLE = 'public, max-age=31536000, immutable';
@@ -156,6 +155,20 @@ export const publishPhoto = Effect.fn('AkrosCdn.publish')(function* publish(
   return address;
 });
 
+const readCategory = Effect.fn('AkrosCdn.readCategory')(function* read(client: Client, id: string) {
+  const page = yield* readCopyRecords(client, {
+    categoryId: id,
+    includeCategories: true,
+    limit: 0,
+    ordersLimit: 0,
+    summary: true,
+  });
+  const category = page.categories?.find((row) => row.id === id);
+  return category === undefined
+    ? yield* fail(`Category ${id} was not returned`)
+    : { category, revision: page.revision };
+});
+
 /** The live catalogue: every product with its gallery and variants, and every category picture. */
 export const readLivePhotos = Effect.fn('AkrosCdn.live')(function* live(client: Client) {
   const head = yield* readCopyRecords(client, { includeCategories: true, limit: 0, ordersLimit: 0, summary: true });
@@ -168,7 +181,13 @@ export const readLivePhotos = Effect.fn('AkrosCdn.live')(function* live(client: 
     }
   }
   const products = yield* Effect.forEach(ids, (id) => readProduct(client, id), { concurrency: 4 });
-  return { categories: head.categories ?? [], products };
+  // The staff tree carries a picture only for the category the read names.
+  const categories = yield* Effect.forEach(
+    head.categories ?? [],
+    ({ id }) => readCategory(client, id).pipe(Effect.map(({ category }) => category)),
+    { concurrency: 4 },
+  );
+  return { categories, products };
 });
 
 type PhotoProduct = Pick<CopyProduct, 'id' | 'images' | 'imageSrc' | 'variants'>;
@@ -177,17 +196,17 @@ interface PhotoPatch {
   imageSrc?: string;
   variants?: NonNullable<CopyProduct['variants']>;
 }
-/** The product edit that swaps published photos; a gallery with OntOS uploads keeps its order and is left to staff. */
+/** The product edit that swaps published photos and drops those mapped to ''. OntOS uploads and the order stay. */
 export const productPatch = (product: PhotoProduct, published: ReadonlyMap<string, string>) => {
   const replace = (src: string) => published.get(src) ?? src;
   const current = product.images ?? [];
-  const images = [...new Set(current.map(replace))];
+  const images = [...new Set(current.map(replace))].filter((src) => src !== '');
   const primary = product.imageSrc === undefined ? undefined : replace(product.imageSrc);
   const variants = product.variants?.map((row) =>
     row.imageSrc === undefined ? row : { ...row, imageSrc: replace(row.imageSrc) },
   );
   const patch: PhotoPatch = {};
-  if (!current.some(isMediaImageReference) && !sameCopyValue(images, current)) {
+  if (!sameCopyValue(images, current)) {
     // Saving a gallery also sets the main photo.
     patch.images = images;
   } else if (primary !== undefined && primary !== product.imageSrc) {
@@ -219,26 +238,20 @@ const relinkCategory = Effect.fn('AkrosCdn.category')(function* relink(
   id: string,
   published: ReadonlyMap<string, string>,
 ) {
-  const read = readCopyRecords(client, {
-    categoryId: id,
-    includeCategories: true,
-    limit: 0,
-    ordersLimit: 0,
-    summary: true,
-  });
-  const before = yield* read;
-  const imageSrc = published.get(before.categories?.find((row) => row.id === id)?.imageSrc ?? '');
+  const before = yield* readCategory(client, id);
+  const imageSrc = published.get(before.category.imageSrc ?? '');
   if (imageSrc === undefined) {
     return 0;
   }
   yield* catalogWrite(client, { _tag: 'UpdateCategory', id, patch: { imageSrc } }, before.revision);
-  const after = yield* read;
-  return after.categories?.find((row) => row.id === id)?.imageSrc === imageSrc
-    ? 1
-    : yield* fail(`Category ${id} did not save`);
+  const after = yield* readCategory(client, id);
+  return (after.category.imageSrc ?? '') === imageSrc ? 1 : yield* fail(`Category ${id} did not save`);
 });
 
-/** Publishes the photos on disk and rewrites the live references. Missing or invalid photos keep their old address. */
+/**
+ * Publishes the photos on disk and rewrites the live references. A photo marked `.gone` (404 at the old shop) leaves
+ * the catalogue, so the shop shows its placeholder; any other missing or invalid photo keeps its old address.
+ */
 export const publishCatalogPhotos = Effect.fn('AkrosCdn.catalog')(function* publishCatalog(
   client: Client,
   root: string,
@@ -249,14 +262,22 @@ export const publishCatalogPhotos = Effect.fn('AkrosCdn.catalog')(function* publ
   sources: Sources,
   config: CdnConfig | undefined,
 ) {
+  const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const published = new Map<string, string>();
+  const removed: string[] = [];
   const unavailable: string[] = [];
   let bytes = 0;
   for (const { kind, src } of pairsOf(sources)) {
     const photo = yield* Effect.option(readPhoto(path.join(root, kind), src, kind));
     if (Option.isNone(photo)) {
-      unavailable.push(src);
+      const name = exportFilename(kind, src);
+      if (name !== undefined && (yield* fs.exists(path.join(root, kind, `${name}.gone`)))) {
+        published.set(src, '');
+        removed.push(src);
+      } else {
+        unavailable.push(src);
+      }
       continue;
     }
     bytes += photo.value.byteSize;
@@ -278,12 +299,17 @@ export const publishCatalogPhotos = Effect.fn('AkrosCdn.catalog')(function* publ
   return {
     bytes,
     categories: categories.length,
-    photos: published.size,
+    photos: published.size - removed.length,
     products: products.length,
-    /** Shown next to OntOS uploads: replace these in the product gallery. */
-    staffGalleries: live.products
-      .filter((row) => (row.images ?? []).some(isMediaImageReference) && sourcesOf(row).length > 0)
-      .map((row) => row.id),
+    removed,
     unavailable,
   };
+});
+
+/** The cutover check: reads the live catalogue again and fails while anything still names the old shop. */
+export const proveNoOldPhotos = Effect.fn('AkrosCdn.prove')(function* prove(client: Client) {
+  const left = pairsOf(photoSourcesOf(yield* readLivePhotos(client))).map(({ src }) => src);
+  return left.length === 0
+    ? 0
+    : yield* fail(`Not finished: ${left.length} photos still load from the old shop:\n${left.join('\n')}`);
 });

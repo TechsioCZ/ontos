@@ -37,7 +37,7 @@ const Result = Schema.toEncoded(ChangeProductImagesResultSchema);
 export type Client = Pick<SeedClient, 'call'>;
 const fail = (reason: string) => new DemoSeedError({ reason });
 const oldOrigin = 'https://www.akros.cz/data/';
-export const sourcesOf = (product: Parameters<typeof shownPhotosOf>[0]) =>
+const sourcesOf = (product: Parameters<typeof shownPhotosOf>[0]) =>
   shownPhotosOf(product).filter((src) => src.startsWith(oldOrigin));
 export const readProduct = Effect.fn('AkrosMedia.read')(function* read(client: Client, id: string) {
   const page = yield* readCopyRecords(client, { ordersLimit: 0, productId: id });

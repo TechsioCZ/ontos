@@ -684,8 +684,10 @@ node scripts/demo/prepare-akros-catalog.mts publish-cdn --directory /export
 `publish-cdn` needs the staff credentials above; `--apply` also needs `MEDIA_CDN_ORIGIN` (`https://cdn.…`) and
 `MEDIA_CDN_S3_ENDPOINT`, `MEDIA_CDN_S3_BUCKET`, `MEDIA_CDN_S3_ACCESS_KEY_ID`, `MEDIA_CDN_S3_SECRET_ACCESS_KEY`. The bucket is
 public: never point it at a Core Media bucket. Deploy a storefront whose `STOREFRONT_IMAGE_HOSTS` names the CDN host
-first, otherwise it shows placeholders. The result lists photos that stay on the old shop (`unavailable`) and products whose
-gallery mixes in OntOS uploads, which staff change in the gallery (`staffGalleries`).
+first, otherwise it shows placeholders. Photos the old shop answered 404 for (an empty `<file>.gone` in the
+export) are `removed` from the catalogue, so the shop shows its placeholder. Other missing or invalid files are
+`unavailable` and keep the old address: add a valid file, or an empty `<file>.gone`, and rerun. `--apply` ends by reading
+the catalogue again and fails while any product, variant or category still names the old shop.
 
 Run `node scripts/demo/prepare-akros-catalog.mts labels` separately to preview the three spacing corrections
 (categories 34, 35, 743). With `--apply`, only matching original name, heading and alt text fields on the original

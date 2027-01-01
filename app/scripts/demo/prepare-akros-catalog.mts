@@ -8,6 +8,7 @@ import {
   cdnConfig,
   downloadPhotos,
   planPhotoDownload,
+  proveNoOldPhotos,
   publishCatalogPhotos,
   readLivePhotos,
 } from './akros-media-cdn.mts';
@@ -120,6 +121,10 @@ const publishCommand = Command.make(
       const live = yield* readLivePhotos(client);
       const result = yield* publishCatalogPhotos(client, root, live, photoSourcesOf(live), config);
       yield* Console.log(yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({ apply, ...result }));
+      if (apply) {
+        yield* Console.log({ leftOnOldShop: yield* proveNoOldPhotos(client) });
+      }
+      return yield* Effect.void;
     }).pipe(Effect.scoped),
 );
 

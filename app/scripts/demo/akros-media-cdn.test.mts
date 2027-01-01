@@ -1,10 +1,21 @@
 import { NodeServices } from '@effect/platform-node';
-import { Duration, Effect, FileSystem, Path, Redacted } from 'effect';
+import { CatalogCategoryIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
+import { Duration, Effect, FileSystem, Path, Redacted, Schema } from 'effect';
 import { HttpClient, HttpClientResponse } from 'effect/http';
 import type { HttpClientRequest } from 'effect/http';
 import { expect, it, rs } from 'effect-rstest';
 import { createHash } from 'node:crypto';
-import { cdnKey, downloadPhotos, planPhotoDownload, publishCatalogPhotos, publishPhoto } from './akros-media-cdn.mts';
+import {
+  cdnKey,
+  downloadPhotos,
+  planPhotoDownload,
+  productPatch,
+  proveNoOldPhotos,
+  publishCatalogPhotos,
+  publishPhoto,
+  readLivePhotos,
+} from './akros-media-cdn.mts';
+import { photoSourcesOf } from './import-akros-media.mts';
 import type { SeedClient } from './seed-client.mts';
 
 const png = new Uint8Array(
@@ -29,6 +40,12 @@ const respond = (answer: (request: HttpClientRequest.HttpClientRequest) => Respo
   });
   return { seen, use: Effect.provideService(HttpClient.HttpClient, client) };
 };
+const isCategorySave = Schema.is(
+  Schema.Struct({
+    command: Schema.Struct({ id: Schema.String, patch: Schema.Struct({ imageSrc: Schema.String }) }),
+  }),
+);
+const isCategoryRead = Schema.is(Schema.Struct({ view: Schema.Struct({ categoryId: CatalogCategoryIdSchema }) }));
 const directory = FileSystem.FileSystem.pipe(
   Effect.flatMap((fs) => fs.makeTempDirectoryScoped().pipe(Effect.flatMap(fs.realPath))),
 );
@@ -128,4 +145,47 @@ it.layer(NodeServices.layer)((suite) => {
       expect(call).toHaveBeenCalledTimes(3);
     }).pipe(Effect.scoped),
   );
+  suite.effect('category pictures are read one by one, relinked or removed, and the final check sees the rest', () =>
+    Effect.gen(function* categories() {
+      const root = yield* directory;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const old = 'https://www.akros.cz/data/category/';
+      yield* fs.makeDirectory(path.join(root, 'category'));
+      yield* fs.writeFile(path.join(root, 'category', 'a.png'), png);
+      yield* fs.writeFileString(path.join(root, 'category', 'b.png.gone'), '');
+      const stored = new Map(['a', 'b', 'c'].map((id) => [id, `${old}${id}.png`]));
+      // As the server answers staff: the tree lists every category, only the named one carries its picture.
+      const call = rs.fn<SeedClient['call']>((_module, _route, _schema, payload) => {
+        if (isCategorySave(payload)) {
+          stored.set(payload.command.id, payload.command.patch.imageSrc);
+          return Effect.succeed({ revision: 2 });
+        }
+        const categoryId = isCategoryRead(payload) ? payload.view.categoryId : undefined;
+        const rows = [...stored].map(([id, imageSrc]) => (id === categoryId ? { id, imageSrc } : { id }));
+        return Effect.succeed({ categories: rows, products: [], revision: 1, totalProducts: 0 });
+      });
+      const live = yield* readLivePhotos({ call });
+      const sources = photoSourcesOf(live);
+      expect([...sources.category]).toEqual([...stored.values()]);
+      const result = yield* publishCatalogPhotos({ call }, root, live, sources, config);
+      expect(result).toMatchObject({ categories: 2, removed: [`${old}b.png`], unavailable: [`${old}c.png`] });
+      expect([...stored.values()]).toEqual([address, '', `${old}c.png`]);
+      expect(yield* Effect.flip(proveNoOldPhotos({ call }))).toHaveProperty(
+        'reason',
+        `Not finished: 1 photos still load from the old shop:\n${old}c.png`,
+      );
+      stored.set('c', '');
+      expect(yield* proveNoOldPhotos({ call })).toBe(0);
+    }).pipe(Effect.scoped, respond(() => new Response(png)).use),
+  );
+  it('a mixed gallery swaps and drops old photos around its uploads', () => {
+    const upload = 'media:00000000-0000-4000-8000-000000000001';
+    const gallery = { id: 'screw', images: [`${shop}a.png`, upload, `${shop}b.png`], imageSrc: `${shop}a.png` };
+    const published = new Map([
+      [`${shop}a.png`, address],
+      [`${shop}b.png`, ''],
+    ]);
+    expect(productPatch(gallery, published)).toEqual({ images: [address, upload] });
+  });
 });
