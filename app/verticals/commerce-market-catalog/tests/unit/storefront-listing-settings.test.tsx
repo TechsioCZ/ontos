@@ -154,11 +154,11 @@ it.live('saves only the selected shop’s order emails, including an explicit em
   }),
 );
 
-it.live('lists only main products by default on AKROS and SroubShop and on no other e-shop', () =>
+it.live('lists only main products by default on SroubShop and on no other e-shop', () =>
   Effect.gen(function* defaults() {
     yield* Layer.build(network);
     for (const [appId, checked] of [
-      ['akros-storefront', true],
+      ['akros-storefront', false],
       ['sroubshop-storefront', true],
       ['n1-storefront', false],
     ] as const) {
@@ -177,10 +177,10 @@ it.live('sends the changed checkbox only after Save', () =>
   Effect.gen(function* explicitSave() {
     yield* Layer.build(network);
     yield* mount();
-    expect(input().checked).toBe(true);
+    expect(input().checked).toBe(false);
     expect(save().disabled).toBe(true);
     yield* toggle();
-    expect(input().checked).toBe(false);
+    expect(input().checked).toBe(true);
     yield* networkIdle;
     expect(commands).toEqual([]);
     yield* clickSave();
@@ -190,14 +190,14 @@ it.live('sends the changed checkbox only after Save', () =>
       {
         command: {
           _tag: 'ConfigureStorefrontCatalog',
-          mainSourceProductsOnly: false,
+          mainSourceProductsOnly: true,
           storefrontAppId: 'akros-storefront',
           warehouseDisplay: 'availability',
         },
         expectedRevision: 17,
       },
     ]);
-    expect(input().checked).toBe(false);
+    expect(input().checked).toBe(true);
     expect(save().disabled).toBe(true);
   }),
 );
@@ -214,7 +214,7 @@ for (const warehouseDisplay of ['quantity', 'hidden']) {
       yield* networkIdle;
       yield* waitUntil(saved);
       expect(commands).toMatchObject([
-        { command: { mainSourceProductsOnly: true, warehouseDisplay }, expectedRevision: 17 },
+        { command: { mainSourceProductsOnly: false, warehouseDisplay }, expectedRevision: 17 },
       ]);
     }),
   );
@@ -230,7 +230,7 @@ it.live('reports an approval proposal without claiming the preference was saved'
     yield* networkIdle;
     yield* waitUntil(() => text().includes(copy('eshops.listing.proposed')));
     expect(saved()).toBe(false);
-    expect(input().checked).toBe(false);
+    expect(input().checked).toBe(true);
     expect(commands).toHaveLength(1);
   }),
 );
@@ -239,7 +239,7 @@ it.live('offers no Save action without catalog management permission', () =>
   Effect.gen(function* readOnlySetting() {
     yield* Layer.build(network);
     yield* mount(false);
-    expect(input().checked).toBe(true);
+    expect(input().checked).toBe(false);
     expect(input().readOnly).toBe(true);
     expect(tariff('DPD-codMinor')?.readOnly).toBe(true);
     expect(tariff('comgate-PPL')?.disabled).toBe(true);
@@ -249,7 +249,7 @@ it.live('offers no Save action without catalog management permission', () =>
     expect(buttons(copy('eshops.listing.save'))).toEqual([]);
     yield* toggle();
     yield* networkIdle;
-    expect(input().checked).toBe(true);
+    expect(input().checked).toBe(false);
     expect(commands).toEqual([]);
   }),
 );
@@ -272,12 +272,12 @@ it.live('keeps a conflicting draft and lets the person reload the saved version'
     yield* clickSave();
     yield* networkIdle;
     yield* waitUntil(() => text().includes(copy('failures.conflict')));
-    expect(input().checked).toBe(false);
+    expect(input().checked).toBe(true);
     yield* acted(() => {
       Option.getOrThrow(Option.fromUndefinedOr(buttons(copy('eshops.listing.reload'))[0])).click();
     });
     yield* settle;
-    expect(input().checked).toBe(true);
+    expect(input().checked).toBe(false);
     expect(text()).not.toContain(copy('failures.conflict'));
     expect(commands).toHaveLength(1);
   }),
@@ -302,7 +302,7 @@ it.live('saves exact AKROS tariffs without changing listing or warehouse prefere
       {
         command: {
           _tag: 'ConfigureStorefrontCatalog',
-          mainSourceProductsOnly: true,
+          mainSourceProductsOnly: false,
           parcelTariffs: {
             DPD: {
               codMinor: 0,
@@ -407,7 +407,7 @@ it.live('saves a Comgate change only for the selected AKROS service and never en
       {
         command: {
           _tag: 'ConfigureStorefrontCatalog',
-          mainSourceProductsOnly: true,
+          mainSourceProductsOnly: false,
           onlinePaymentByShipping: { DPD: true, OSOBNI_ODBER: true, PPL: false },
           storefrontAppId: 'akros-storefront',
           warehouseDisplay: 'availability',

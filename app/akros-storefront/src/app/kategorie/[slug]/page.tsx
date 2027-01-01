@@ -21,6 +21,7 @@ import {
   readFeaturedSelection,
   getCategoryModel,
   getCategoryListing,
+  getNavigationModel,
 } from "@/ontos/catalog-server";
 import { renderOperation } from "@/ontos/render-operation";
 import { withCustomerPrices } from "@/ontos/customer-prices";
@@ -40,11 +41,8 @@ interface CategoryPageProps {
 const productsPerPage = CATEGORY_PAGE_SIZE;
 
 export const generateMetadata = async ({ params }: CategoryPageProps): Promise<Metadata> => {
-  const [{ slug }, catalog, cs] = await Promise.all([
-    params,
-    getCategoryModel(""),
-    getDictionary(),
-  ]);
+  const [{ slug }, cs] = await Promise.all([params, getDictionary()]);
+  const catalog = await getNavigationModel(slug);
   const category = catalog.getCategoryBySlug(slug);
   if (category === undefined) {
     return { title: cs.catalog.title };
@@ -97,7 +95,7 @@ const CategoryPage = async ({ params, searchParams }: CategoryPageProps) => {
   const listingResult = Promise.allSettled([readListing()]);
   // The warmed navigation tree proves the slug and supplies breadcrumbs. The first cold
   // card/content read is already running; it need not hold back the shell or navigation.
-  const navigation = await getCategoryModel("");
+  const navigation = await getNavigationModel(slug);
   const node = navigation.getCategoryBySlug(slug);
   if (!node) {
     notFound();

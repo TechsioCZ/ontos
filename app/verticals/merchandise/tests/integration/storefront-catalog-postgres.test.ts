@@ -1,6 +1,7 @@
 // Storefront reads (merchandise-queries.ts) against PostgreSQL: the catalog is written with `replaceSnapshot` into
 // a fresh company scope, then the bounded SQL reads are asserted.
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 
 import { findPostgresFailure, loadDatabaseConnectionPair } from '@app/core-runtime';
 import { and, eq, sql } from 'drizzle-orm';
@@ -108,6 +109,19 @@ const idsOf = (fixture: MerchandiseFixture, query: StorefrontCatalogQueryInput) 
 
 const onCatalog = <A, E>(run: (fixture: MerchandiseFixture) => Effect.Effect<A, E>) =>
   withMerchandise(catalogState, run);
+
+const listEveryProduct = readFileSync(
+  new URL('../../drizzle/20270101222349_akros-lists-every-product/migration.sql', import.meta.url),
+  'utf-8',
+);
+const runMigration = ({ db }: MerchandiseFixture) =>
+  db.transaction((transaction) =>
+    Effect.forEach(
+      listEveryProduct.split('--> statement-breakpoint'),
+      (statement) => transaction.execute(sql.raw(statement)),
+      { discard: true },
+    ),
+  );
 
 /** Exercise the same head lock, state evolution and revisioned write as ManageCatalog. */
 const configureListing = (fixture: MerchandiseFixture, storefrontAppId: string, mainSourceProductsOnly: boolean) =>
@@ -272,85 +286,104 @@ it.live.each([true, false])('writes one cut order and one whole-bar debit under 
   );
 });
 
-it.live('lists only main source products where the storefront policy says so and keeps direct reads', () => {
-  const [base] = catalogInput.products;
-  const state = decodeState({
-    ...catalogInput,
-    movements: [],
-    orders: [],
-    products: [
-      {
-        ...base,
-        id: 'orphan',
-        name: 'A orphan',
-        sku: 'ORPHAN',
-        slug: 'orphan',
-        sourceBaseProduct: false,
-        variants: [],
-      },
-      { ...base, id: 'main', name: 'B main', sku: 'MAIN', slug: 'main', sourceBaseProduct: true, variants: [] },
-      { ...base, id: 'legacy', name: 'C legacy', sku: 'LEGACY', slug: 'legacy', variants: [] },
-    ],
-  });
-  const akros = { sort: 'name' as const, storefrontAppId: 'akros-storefront' };
-  const sroubshop = { sort: 'name' as const, storefrontAppId: 'sroubshop-storefront' };
-  const n1 = { sort: 'name' as const, storefrontAppId: 'n1-storefront' };
-  return withMerchandise(state, (fixture) =>
-    Effect.gen(function* listingSourceIdentity() {
-      const unfiltered = yield* catalogPage(fixture, { fields: 'card', page: 1, pageSize: 1, sort: 'name' });
-      expect([unfiltered.total, staffProductIds(unfiltered)]).toEqual([3, ['orphan']]);
-      // The filter applies before count and pagination.
-      const first = yield* catalogPage(fixture, { ...akros, fields: 'card', page: 1, pageSize: 1 });
-      const second = yield* catalogPage(fixture, { ...akros, fields: 'card', page: 2, pageSize: 1 });
-      expect([first.total, staffProductIds(first), second.total, staffProductIds(second)]).toEqual([
-        2,
-        ['main'],
-        2,
-        ['legacy'],
-      ]);
-      expect(yield* idsOf(fixture, { ...akros, categorySlug: 'srouby' })).toEqual(['main', 'legacy']);
-      expect(yield* idsOf(fixture, { ...akros, q: 'orphan' })).toEqual([]);
-      expect(yield* idsOf(fixture, { ...akros, slug: 'orphan' })).toEqual(['orphan']);
-      const detail = yield* catalogPage(fixture, { ...akros, pageSize: 1, slug: 'orphan' });
-      expect(detail.products).toEqual(
-        (yield* catalogPage(fixture, { ...akros, pageSize: 2, slug: 'orphan' })).products,
-      );
-      expect(yield* idsOf(fixture, { ...akros, productIds: ['orphan'] })).toEqual(['orphan']);
-      expect(yield* idsOf(fixture, sroubshop)).toEqual(['main', 'legacy']);
-      expect(yield* idsOf(fixture, n1)).toHaveLength(3);
-      const staff = yield* staffProducts(
-        fixture.db,
-        fixture.scope,
-        yield* Schema.decodeEffect(RecordsViewSchema)({}),
-        false,
-      );
-      expect(staff.total).toBe(3);
-      // Saved choices are isolated per shop.
-      yield* configureListing(fixture, 'akros-storefront', false);
-      const all = yield* catalogPage(fixture, { ...akros, fields: 'card', page: 3, pageSize: 1 });
-      expect([all.total, staffProductIds(all)]).toEqual([3, ['legacy']]);
-      yield* configureListing(fixture, 'n1-storefront', true);
-      expect(yield* idsOf(fixture, n1)).toEqual(['main', 'legacy']);
-      expect(yield* idsOf(fixture, sroubshop)).toEqual(['main', 'legacy']);
-      // A fresh import keeps staff choices.
-      yield* fixture.db.transaction((transaction) => replaceSnapshot(transaction, fixture.scope, state, TEST_PRICING));
-      expect((yield* loadHead(fixture.db, fixture.scope))?.storefrontCatalogSettings).toEqual({
-        'akros-storefront': { mainSourceProductsOnly: false },
-        'n1-storefront': { mainSourceProductsOnly: true },
-      });
-      expect(yield* idsOf(fixture, akros)).toHaveLength(3);
-      yield* configureListing(fixture, 'akros-storefront', true);
-      expect(yield* idsOf(fixture, akros)).toEqual(['main', 'legacy']);
-      // Another company keeps the defaults.
-      yield* withMerchandise(state, (other) =>
-        Effect.gen(function* otherCompanyListing() {
-          expect(yield* idsOf(other, akros)).toEqual(['main', 'legacy']);
-          expect(yield* idsOf(other, n1)).toHaveLength(3);
-        }),
-      );
-    }),
-  );
-});
+it.live(
+  'lists every product in AKROS, only main source products where the policy says so, and keeps direct reads',
+  () => {
+    const [base] = catalogInput.products;
+    const state = decodeState({
+      ...catalogInput,
+      movements: [],
+      orders: [],
+      products: [
+        {
+          ...base,
+          id: 'orphan',
+          name: 'A orphan',
+          sku: 'ORPHAN',
+          slug: 'orphan',
+          sourceBaseProduct: false,
+          variants: [],
+        },
+        { ...base, id: 'main', name: 'B main', sku: 'MAIN', slug: 'main', sourceBaseProduct: true, variants: [] },
+        { ...base, id: 'legacy', name: 'C legacy', sku: 'LEGACY', slug: 'legacy', variants: [] },
+      ],
+    });
+    const akros = { sort: 'name' as const, storefrontAppId: 'akros-storefront' };
+    const sroubshop = { sort: 'name' as const, storefrontAppId: 'sroubshop-storefront' };
+    const n1 = { sort: 'name' as const, storefrontAppId: 'n1-storefront' };
+    return withMerchandise(state, (fixture) =>
+      Effect.gen(function* listingSourceIdentity() {
+        // AKROS lists every product by default; the choice saved before is reset by its migration, which keeps the rest.
+        expect(yield* idsOf(fixture, akros)).toEqual(['orphan', 'main', 'legacy']);
+        yield* configureListing(fixture, 'akros-storefront', true);
+        yield* configureListing(fixture, 'n1-storefront', true);
+        expect(yield* idsOf(fixture, akros)).toEqual(['main', 'legacy']);
+        yield* runMigration(fixture);
+        expect(yield* idsOf(fixture, akros)).toEqual(['orphan', 'main', 'legacy']);
+        expect((yield* loadHead(fixture.db, fixture.scope))?.storefrontCatalogSettings).toEqual({
+          'akros-storefront': { mainSourceProductsOnly: false },
+          'n1-storefront': { mainSourceProductsOnly: true },
+        });
+        yield* configureListing(fixture, 'akros-storefront', true);
+        yield* configureListing(fixture, 'n1-storefront', false);
+        const unfiltered = yield* catalogPage(fixture, { fields: 'card', page: 1, pageSize: 1, sort: 'name' });
+        expect([unfiltered.total, staffProductIds(unfiltered)]).toEqual([3, ['orphan']]);
+        // The filter applies before count and pagination.
+        const first = yield* catalogPage(fixture, { ...akros, fields: 'card', page: 1, pageSize: 1 });
+        const second = yield* catalogPage(fixture, { ...akros, fields: 'card', page: 2, pageSize: 1 });
+        expect([first.total, staffProductIds(first), second.total, staffProductIds(second)]).toEqual([
+          2,
+          ['main'],
+          2,
+          ['legacy'],
+        ]);
+        expect(yield* idsOf(fixture, { ...akros, categorySlug: 'srouby' })).toEqual(['main', 'legacy']);
+        expect(yield* idsOf(fixture, { ...akros, q: 'orphan' })).toEqual([]);
+        expect(yield* idsOf(fixture, { ...akros, slug: 'orphan' })).toEqual(['orphan']);
+        const detail = yield* catalogPage(fixture, { ...akros, pageSize: 1, slug: 'orphan' });
+        expect(detail.products).toEqual(
+          (yield* catalogPage(fixture, { ...akros, pageSize: 2, slug: 'orphan' })).products,
+        );
+        expect(yield* idsOf(fixture, { ...akros, productIds: ['orphan'] })).toEqual(['orphan']);
+        expect(yield* idsOf(fixture, sroubshop)).toEqual(['main', 'legacy']);
+        expect(yield* idsOf(fixture, n1)).toHaveLength(3);
+        const staff = yield* staffProducts(
+          fixture.db,
+          fixture.scope,
+          yield* Schema.decodeEffect(RecordsViewSchema)({}),
+          false,
+        );
+        expect(staff.total).toBe(3);
+        // Saved choices are isolated per shop.
+        yield* configureListing(fixture, 'akros-storefront', false);
+        const all = yield* catalogPage(fixture, { ...akros, fields: 'card', page: 3, pageSize: 1 });
+        expect([all.total, staffProductIds(all)]).toEqual([3, ['legacy']]);
+        yield* configureListing(fixture, 'n1-storefront', true);
+        expect(yield* idsOf(fixture, n1)).toEqual(['main', 'legacy']);
+        expect(yield* idsOf(fixture, sroubshop)).toEqual(['main', 'legacy']);
+        // A fresh import keeps staff choices.
+        yield* fixture.db.transaction((transaction) =>
+          replaceSnapshot(transaction, fixture.scope, state, TEST_PRICING),
+        );
+        expect((yield* loadHead(fixture.db, fixture.scope))?.storefrontCatalogSettings).toEqual({
+          'akros-storefront': { mainSourceProductsOnly: false },
+          'n1-storefront': { mainSourceProductsOnly: true },
+        });
+        expect(yield* idsOf(fixture, akros)).toHaveLength(3);
+        yield* configureListing(fixture, 'akros-storefront', true);
+        expect(yield* idsOf(fixture, akros)).toEqual(['main', 'legacy']);
+        // Another company keeps the defaults.
+        yield* withMerchandise(state, (other) =>
+          Effect.gen(function* otherCompanyListing() {
+            expect(yield* idsOf(other, sroubshop)).toEqual(['main', 'legacy']);
+            expect(yield* idsOf(other, akros)).toHaveLength(3);
+            expect(yield* idsOf(other, n1)).toHaveLength(3);
+          }),
+        );
+      }),
+    );
+  },
+);
 
 it.live('filters the real Akros Matice import while retaining standalone main products and unfiltered reads', () =>
   Effect.gen(function* importedAkrosListings() {
@@ -366,16 +399,16 @@ it.live('filters the real Akros Matice import while retaining standalone main pr
     if (single === undefined) {
       return yield* Effect.die('The AKROS import must contain a product without variants');
     }
-    const akros = { storefrontAppId: 'akros-storefront' };
+    const sroubshop = { storefrontAppId: 'sroubshop-storefront' };
     return yield* withMerchandise(state, (fixture) =>
       Effect.gen(function* realAkrosPostgresQueries() {
         const unfiltered = yield* catalogPage(fixture, { fields: 'card', pageSize: 1 });
-        const filtered = yield* catalogPage(fixture, { ...akros, fields: 'card', pageSize: 1 });
+        const filtered = yield* catalogPage(fixture, { ...sroubshop, fields: 'card', pageSize: 1 });
         expect(unfiltered.total).toBe(visible.length);
         expect(filtered.total).toBe(main.length);
         const originalNuts = yield* idsOf(fixture, { categorySlug: 'matice', pageSize: 250 });
         const listedNuts = yield* catalogPage(fixture, {
-          ...akros,
+          ...sroubshop,
           categorySlug: 'matice',
           fields: 'card',
           pageSize: 250,
@@ -385,8 +418,8 @@ it.live('filters the real Akros Matice import while retaining standalone main pr
         expect(staffProductIds(listedNuts)).not.toContain('product-31935');
         expect(listedNuts.total).toBe(84);
         expect(new Set(staffProductIds(listedNuts))).toEqual(new Set(mainNuts.map((product) => product.id)));
-        expect(yield* idsOf(fixture, { ...akros, productIds: ['product-31935'] })).toEqual(['product-31935']);
-        expect(yield* idsOf(fixture, { ...akros, q: single.sku })).toContain(single.id);
+        expect(yield* idsOf(fixture, { ...sroubshop, productIds: ['product-31935'] })).toEqual(['product-31935']);
+        expect(yield* idsOf(fixture, { ...sroubshop, q: single.sku })).toContain(single.id);
       }),
     );
   }),
@@ -644,16 +677,15 @@ it.live('projects compact category content identically to the full tree and hide
     };
     const full = yield* categoryTree(db, scope, { activeSlug: 'active', storefront: true });
     const compact = yield* categoryTree(db, scope, { activeSlug: 'active', contentOnly: true, storefront: true });
-    expect(compact).toEqual(
-      full.filter((node) => node.id === 'active' || Option.getOrNull(node.parentId) === 'active'),
-    );
-    expect(compact.map((node) => node.id)).toEqual(['active', 'child']);
-    expect(compact[0]).toMatchObject({
+    // The ancestors come along: the navigation has none of a branch without a listed product.
+    expect(compact).toEqual(full.filter((node) => node.id !== 'other'));
+    expect(compact.map((node) => node.id)).toEqual(['root', 'active', 'child']);
+    expect(compact[1]).toMatchObject({
       description: 'Description active',
       heading: 'Heading active',
       longDescription: 'Long active',
     });
-    expect(compact[1]).toMatchObject({ imageAlt: 'Image child', imageSrc: '/images/child.jpg' });
+    expect(compact[2]).toMatchObject({ imageAlt: 'Image child', imageSrc: '/images/child.jpg' });
     expect(yield* categoryTree(db, scope, { activeSlug: 'hidden', contentOnly: true, storefront: true })).toEqual([]);
     expect(yield* categoryTree(db, scope, { activeSlug: 'missing', contentOnly: true, storefront: true })).toEqual([]);
   }),
@@ -741,7 +773,8 @@ it.live('reads compact content with the full tree visibility rules across ancest
           for (const activeId of ['active', 'hidden-active', 'missing']) {
             const full = yield* categoryTree(fixture.db, fixture.scope, { activeId, storefront: true });
             const expected = full.filter(
-              (category) => category.id === activeId || Option.getOrNull(category.parentId) === activeId,
+              ({ id, parentId }) =>
+                activeId === 'active' && (id === 'root' || id === activeId || Option.getOrNull(parentId) === activeId),
             );
             for (const selector of [{ activeId }, { activeSlug: activeId }]) {
               expect(
@@ -759,7 +792,7 @@ it.live('reads compact content with the full tree visibility rules across ancest
               contentOnly: true,
               storefront: true,
             })).map((category) => category.id),
-          ).toEqual(['active', 'child']);
+          ).toEqual(['root', 'active', 'child']);
           expect(
             yield* categoryTree(fixture.db, fixture.scope, {
               activeSlug: 'hidden-active',

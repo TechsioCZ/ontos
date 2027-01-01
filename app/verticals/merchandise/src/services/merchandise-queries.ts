@@ -1752,11 +1752,18 @@ export const categoryTree = Effect.fn('MerchandiseQueries.categoryTree')(functio
     }
     keep(contentId);
   }
+  // A content read names the category's ancestors too: the navigation leaves out a branch without a listed product.
+  const onBranch = new Set<string>();
+  let branch = contentId === undefined || !visible(contentId) ? undefined : byId.get(contentId);
+  while (branch !== undefined) {
+    onBranch.add(branch.id);
+    branch = branch.parentId === null ? undefined : byId.get(branch.parentId);
+  }
   const selectedRows = rows.filter(
     (row) =>
       (!input.storefront || visible(row.id)) &&
       (listed === undefined || stocked.has(row.id)) &&
-      (input.contentOnly !== true || row.id === contentId || row.parentId === contentId),
+      (input.contentOnly !== true || onBranch.has(row.id) || row.parentId === contentId),
   );
   return yield* Effect.forEach(
     selectedRows,

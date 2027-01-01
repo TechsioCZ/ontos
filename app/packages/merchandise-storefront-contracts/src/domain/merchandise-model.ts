@@ -338,11 +338,8 @@ export const akrosOnlinePaymentOf = (settings: StorefrontCatalogSettings) =>
 /** Both AKROS channels use the company's current CZK parcel settings. */
 export const akrosParcelSettingsOf = (settings: StorefrontCatalogSettings) =>
   settings[akrosShopId]?.parcelTariffs ?? defaultAkrosParcelSettings;
-/** Both stage shops sell the imported AKROS source catalogue, so they list only its main products by default. */
-const MAIN_SOURCE_PRODUCTS_ONLY_STOREFRONTS: ReadonlySet<string> = new Set([
-  'akros-storefront',
-  'sroubshop-storefront',
-]);
+/** ŠroubShop shows the imported AKROS source catalogue and lists only its main products; AKROS lists every product. */
+const MAIN_SOURCE_PRODUCTS_ONLY_STOREFRONTS: ReadonlySet<string> = new Set(['sroubshop-storefront']);
 export const mainSourceProductsOnlyFor = (settings: StorefrontCatalogSettings, storefrontAppId: string): boolean =>
   Option.match(Schema.decodeUnknownOption(StorefrontAppIdSchema)(storefrontAppId), {
     onNone: () => false,
