@@ -5,7 +5,12 @@ import { Effect, Option, Schema, Match } from "effect";
 import "server-only";
 import { PaymentIdentitySchema, paymentProof } from "@/ontos/payment-proof";
 import { getActiveMarket, marketReadsFor } from "@/ontos/active-market";
-import { createComgatePayment, isComgateCurrency, readComgateStatus } from "@/ontos/comgate";
+import {
+  cancelComgatePayment,
+  createComgatePayment,
+  isComgateCurrency,
+  readComgateStatus,
+} from "@/ontos/comgate";
 import { settleComgateTransaction } from "@/ontos/comgate-notify";
 import { getConfig } from "@/ontos/config";
 import type { ComgateConfig } from "@/ontos/config";
@@ -74,6 +79,30 @@ type ComgateHandler = (context: {
   readonly responseHeaders: Headers;
 }) => Promise<Response>;
 
+const turns = new Map<string, Promise<null>>();
+
+/**
+ * One request at a time per order, from reading its attempt to recording the next one: an overlapping "pay" waits and
+ * then finds the attempt the first one registered, so it resumes that payment instead of creating another.
+ */
+const inOrderTurn = async <Result>(
+  orderId: string,
+  work: () => Promise<Result>,
+): Promise<Result> => {
+  const previous = turns.get(orderId);
+  const turn = Promise.withResolvers<null>();
+  turns.set(orderId, turn.promise);
+  try {
+    await previous;
+    return await work();
+  } finally {
+    turn.resolve(null);
+    if (turns.get(orderId) === turn.promise) {
+      turns.delete(orderId);
+    }
+  }
+};
+
 /** Proves the order to the owner (the same guest/customer proof as the demo gateway) before anything is asked. */
 const withProvenOrder = async (request: Request, handle: ComgateHandler) => {
   const t = requestDictionary(request);
@@ -105,25 +134,27 @@ const withProvenOrder = async (request: Request, handle: ComgateHandler) => {
     if (proof === null) {
       return refuse("not-found");
     }
-    const started = await startOnlinePayment(input.orderId, market.marketId, proof, {
-      operation: lifetime,
-    });
-    if ("refused" in started) {
-      return refuse(started.refused);
-    }
-    const { order } = started;
-    const attempt = comgateAttempt(order, input.orderId);
-    if (attempt.kind === "refused" || !isComgateCurrency(order.currency)) {
-      return refuse("not-payable");
-    }
-    return await handle({
-      attempt,
-      comgate,
-      lifetime,
-      locale: market.locale,
-      order,
-      refuse,
-      responseHeaders,
+    return await inOrderTurn(input.orderId, async () => {
+      const started = await startOnlinePayment(input.orderId, market.marketId, proof, {
+        operation: lifetime,
+      });
+      if ("refused" in started) {
+        return refuse(started.refused);
+      }
+      const { order } = started;
+      const attempt = comgateAttempt(order, input.orderId);
+      if (attempt.kind === "refused" || !isComgateCurrency(order.currency)) {
+        return refuse("not-payable");
+      }
+      return await handle({
+        attempt,
+        comgate,
+        lifetime,
+        locale: market.locale,
+        order,
+        refuse,
+        responseHeaders,
+      });
     });
   } catch (error) {
     return problem(error, t.server.outage.payment, responseHeaders);
@@ -173,6 +204,40 @@ export const checkComgatePayment = async (
   });
 
 /**
+ * Records the created transaction as the order's pending attempt. The owner decides under the order's lock and refuses
+ * it while another attempt is pending (another storefront process was first). A transaction that is not confirmed as
+ * recorded is cancelled at Comgate; its link was given to nobody.
+ */
+const registerCreated = async (
+  { comgate, lifetime, order }: Parameters<typeof settlePending>[0],
+  transId: string,
+  cancelPayment: typeof cancelComgatePayment,
+) => {
+  let registered = false;
+  try {
+    const recorded = await recordStorefrontPayment(
+      { orderId: order.orderId, outcome: "PENDING", provider: "COMGATE", providerRef: transId },
+      `sf-comgate-start-${transId}`,
+      { operation: lifetime },
+    );
+    registered = "recorded" in recorded;
+    return recorded;
+  } finally {
+    if (!registered) {
+      try {
+        await cancelPayment(comgate, transId);
+      } catch {
+        storefrontRuntime.runSync(
+          Effect.logWarning("AKROS Comgate left an unregistered payment open").pipe(
+            Effect.annotateLogs({ transId }),
+          ),
+        );
+      }
+    }
+  }
+};
+
+/**
  * Starts a Comgate card payment for one placed online-gateway order: creates the Comgate payment for the order's exact
  * total and currency, records its transId on the order's payment attempt as COMGATE/PENDING, and answers the redirect
  * URL. An attempt the owner holds as pending is first checked at Comgate: still payable, it is resumed by its stored
@@ -182,9 +247,10 @@ export const startComgatePayment = async (
   request: Request,
   createPayment: typeof createComgatePayment = createComgatePayment,
   readStatus: typeof readComgateStatus = readComgateStatus,
+  cancelPayment: typeof cancelComgatePayment = cancelComgatePayment,
 ) =>
   await withProvenOrder(request, async (context) => {
-    const { attempt, comgate, lifetime, locale, order, refuse, responseHeaders } = context;
+    const { attempt, comgate, locale, order, refuse, responseHeaders } = context;
     if (attempt.kind === "resume") {
       const outcome = await settlePending(context, attempt.transId, readStatus);
       if (outcome === "PAID") {
@@ -243,16 +309,7 @@ export const startComgatePayment = async (
         { headers: responseHeaders, status: 502 },
       );
     }
-    const recorded = await recordStorefrontPayment(
-      {
-        orderId: order.orderId,
-        outcome: "PENDING",
-        provider: "COMGATE",
-        providerRef: created.transId,
-      },
-      `sf-comgate-start-${created.transId}`,
-      { operation: lifetime },
-    );
+    const recorded = await registerCreated(context, created.transId, cancelPayment);
     if ("refused" in recorded) {
       return refuse(recorded.refused);
     }

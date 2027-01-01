@@ -166,8 +166,11 @@ export const OnlinePaymentDue = ({
     }
     setOpening(false);
   };
-  /** A shopper back from Comgate: the server asks it how the payment ended; a failed check changes nothing shown. */
-  const check = async () => {
+  /**
+   * A shopper back from Comgate: the server asks it how the payment ended; a failed check changes nothing shown.
+   * `stale`: the page was restored from before the payment, so an order no longer payable (409, e.g. paid) is news too.
+   */
+  const check = async (stale = false) => {
     try {
       const response = await fetch("/api/ontos/payments/comgate/status", {
         body: JSON.stringify(proof),
@@ -176,7 +179,10 @@ export const OnlinePaymentDue = ({
         method: "POST",
       });
       const receipt: unknown = await response.json();
-      if (response.ok && isChecked(receipt) && receipt.paymentStatus !== paymentStatus) {
+      if (
+        (stale && response.status === 409) ||
+        (response.ok && isChecked(receipt) && receipt.paymentStatus !== paymentStatus)
+      ) {
         refresh();
       }
     } catch {
@@ -190,12 +196,12 @@ export const OnlinePaymentDue = ({
       void check();
     }
   });
-  // Back from the gateway may restore this very page with its button still "opening".
+  // Back from the gateway may restore this very page with its button still "opening" and the status from before a retry.
   const restore = useEffectEvent((event: PageTransitionEvent) => {
     if (event.persisted) {
       setOpening(false);
-      if (pending) {
-        void check();
+      if (gateway === "comgate") {
+        void check(true);
       }
     }
   });

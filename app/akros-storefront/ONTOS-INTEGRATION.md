@@ -368,7 +368,9 @@ Retry: after `FAILED` or `CANCELLED`, the checkout's "Zaplatit" calls `start` ag
 with a new `transId`, stored as the order's `providerRef`. Comgate has no idempotency key, so the start is called once
 per press. An attempt the owner holds as PENDING is first checked at Comgate: still payable, the same `transId` is
 opened again; paid, nothing is opened; cancelled (Comgate reports an expired payment so too), a new payment is created.
-When Comgate cannot answer, no new payment is created.
+When Comgate cannot answer, no new payment is created. Overlapping starts of one order take turns, so the second resumes
+the payment the first registered. Should two storefront processes create one each, the owner registers only the first;
+the other is cancelled at Comgate (`DELETE /v2.0/payment/transId/{id}.json`) and its link is never given out.
 
 Owner side (merchandise): `OrderPayment.provider` takes `COMGATE` besides `MOCK_HOSTED`; `RecordStorefrontPayment` names
 its provider and accepts a Comgate `transId`; a Comgate `PAID` is not gated by the demo switch but by the storefront's

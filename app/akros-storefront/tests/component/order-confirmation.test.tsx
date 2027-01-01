@@ -571,3 +571,31 @@ it("asks Comgate for the result when a guest returns, and shows it at once", asy
   );
   expect(document.querySelector("[data-sf-payment-due]")).toBeNull();
 });
+
+it.each([
+  ["still payable", () => Response.json({ paymentStatus: "PENDING" }), "PENDING"],
+  ["already paid", () => Response.json({ message: "Zaplaceno" }, { status: 409 }), "PAID"],
+] as const)(
+  "Back after a retry, now %s, replaces the restored page's cancelled payment",
+  async (_state, reply, now) => {
+    statusPayment = { label: "Kartou", method: "ONLINE_GATEWAY", status: "CANCELLED" };
+    storeGuestReceipt();
+    browserAt(`${network.origin}/cs/potvrzeni-objednavky?order=guest-order-1`);
+    render(<GuestOrderConfirmation cardGateway orderId="guest-order-1" paymentGateway="comgate" />);
+    await screen.findByRole("button", { name: "Změnit způsob platby" });
+    expect(comgateCalls()).toEqual([]);
+    comgateReply = () => {
+      statusPayment = { label: "Kartou", method: "ONLINE_GATEWAY", status: now };
+      return reply();
+    };
+    const restored = new Event("pageshow");
+    Object.defineProperty(restored, "persisted", { value: true });
+    act(() => {
+      window.dispatchEvent(restored);
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Změnit způsob platby" })).toBeNull(),
+    );
+    expect(comgateCalls()).toEqual(["/api/ontos/payments/comgate/status"]);
+  },
+);

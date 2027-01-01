@@ -1,7 +1,7 @@
 import { ChangeStorefrontPaymentCommandSchema } from "@app/merchandise-storefront-contracts/storefront-order";
 import { Match, Option, Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
-import { createComgatePayment, readComgateStatus } from "@/ontos/comgate";
+import { cancelComgatePayment, createComgatePayment, readComgateStatus } from "@/ontos/comgate";
 import { testMarket } from "../support/market-fixture";
 import { serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
@@ -117,7 +117,9 @@ let startRoute: (
   request: Request,
   createPayment?: typeof createComgatePayment,
   readStatus?: typeof readComgateStatus,
+  cancelPayment?: typeof cancelComgatePayment,
 ) => Promise<Response>;
+let comgateCancels: string[];
 let statusRoute: (request: Request, readStatus?: typeof readComgateStatus) => Promise<Response>;
 let changeRoute: (request: Request) => Promise<Response>;
 const confirmation = {
@@ -420,6 +422,7 @@ beforeEach(async () => {
   attempts = new Map();
   comgateCreateRequests = [];
   comgateStatusRequests = [];
+  comgateCancels = [];
   comgateStatuses = new Map();
   nextTransId = 0;
   createRefusal = null;
@@ -431,6 +434,8 @@ beforeEach(async () => {
     createComgatePayment(config, input, network.origin);
   const readStatus: typeof readComgateStatus = (config, transId) =>
     readComgateStatus(config, transId, network.origin);
+  const cancelPayment: typeof cancelComgatePayment = (config, transId) =>
+    cancelComgatePayment(config, transId, network.origin);
   const shell = storefrontApiDouble(
     (call) =>
       call.route === "GET /portal-account"
@@ -553,7 +558,7 @@ beforeEach(async () => {
             return statusRoute(context.request, readStatus);
           }
           return url.pathname.endsWith("/start")
-            ? startRoute(context.request, createPayment, readStatus)
+            ? startRoute(context.request, createPayment, readStatus, cancelPayment)
             : notifyRoute(context.request, readStatus);
         });
       } finally {
@@ -582,6 +587,10 @@ beforeEach(async () => {
       const transId = decodeURIComponent(
         url.pathname.slice("/v2.0/payment/transId/".length, -".json".length),
       );
+      if (request.method === "DELETE") {
+        comgateCancels.push(transId);
+        return Response.json({ code: 0, message: "OK" });
+      }
       comgateStatusRequests.push({
         authorization: request.headers.get("authorization"),
         transId,
@@ -1010,6 +1019,29 @@ describe("Comgate online card payment", () => {
     await expect(notify(push("CG-1", "CANCELLED"))).resolves.toMatchObject({ status: 200 });
     expect(held.payment).toMatchObject({ providerRef: "CG-2", status: "PENDING" });
     expect(paymentWrites).toBe(3);
+  });
+
+  it("two overlapping retries of a cancelled payment open the same one new payment", async () => {
+    await expect(start({ clientRequestId, orderId })).resolves.toMatchObject({ status: 200 });
+    comgateStatuses.set("CG-1", statusOf("CG-1", "CANCELLED"));
+    comgateStatuses.set("CG-2", statusOf("CG-2", "PENDING"));
+    const retries = await Promise.all([
+      start({ clientRequestId, orderId }),
+      start({ clientRequestId, orderId }),
+    ]);
+    expect(retries.map(({ status }) => status)).toEqual([200, 200]);
+    const links = await Promise.all(retries.map(async (retry) => await retry.text()));
+    expect(links.every((link) => link.includes("CG-2"))).toBe(true);
+    expect(comgateCreateRequests).toHaveLength(2);
+    expect(held.payment).toMatchObject({ providerRef: "CG-2", status: "PENDING" });
+  });
+
+  it("cancels a created payment the owner did not register and gives its link to nobody", async () => {
+    ownerReceipt = Response.json({ code: "merchandise_conflict", status: 409 }, { status: 409 });
+    const response = await start({ clientRequestId, orderId });
+    expect(response.ok).toBe(false);
+    expect(await response.text()).not.toContain("CG-1");
+    expect(comgateCancels).toEqual(["CG-1"]);
   });
 
   it("records a payment without notification once; a late notification and a retry change nothing", async () => {
