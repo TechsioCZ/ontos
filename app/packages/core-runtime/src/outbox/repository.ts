@@ -68,7 +68,7 @@ export interface OutboxClaim {
 }
 const LOST_CLAIM = 'Outbox Worker lease expired before completion';
 const LOST_CLAIM_LIMIT = 5;
-/** Keeps one multi-row delivery insert below PostgreSQL's bound-parameter limit under wide fan-out. */
+/** Bounds one delivery insert, and so its JSON parameter, under wide fan-out. */
 const DELIVERY_INSERT_BATCH_SIZE = 1000;
 
 interface PendingOutboxDelivery {
@@ -108,13 +108,18 @@ const outboxDeliveryInsertBatches = (deliveries: readonly PendingOutboxDelivery[
   return batches;
 };
 
-const insertOutboxDeliveryBatch = (transaction: CoreTransaction, batch: PendingOutboxDelivery[]) =>
-  transaction
-    .insert(outboxDeliveries)
-    .values(batch)
-    .onConflictDoNothing()
-    .returning({ deliveryId: outboxDeliveries.outboxDeliveryId })
-    .pipe(Effect.map((inserted) => inserted.length));
+const encodeDeliveryBatch = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+/** The batch is one JSON parameter: a VALUES list would build a fragment for every column of every delivery. */
+const insertOutboxDeliveryBatch = (transaction: CoreTransaction, batch: readonly PendingOutboxDelivery[]) =>
+  encodeDeliveryBatch(batch).pipe(
+    Effect.flatMap((batchJson) =>
+      transaction.execute(
+        sql`insert into ${outboxDeliveries} (outbox_message_id, worker_key, consumer_module_key) select delivery."outboxMessageId", delivery."workerKey", delivery."consumerModuleKey" from jsonb_to_recordset(${batchJson}::jsonb) as delivery("outboxMessageId" uuid, "workerKey" text, "consumerModuleKey" text) on conflict do nothing returning 1 as inserted`,
+        'objects',
+      ),
+    ),
+    Effect.map((inserted) => inserted.length),
+  );
 
 const sumCounts = (counts: readonly number[]): number => counts.reduce((total, count) => total + count, 0);
 
@@ -404,15 +409,13 @@ export const makeOutboxRepository = (
           );
           const deliveriesCreated = sumCounts(insertedCounts);
           if (messages.length > 0) {
+            const messageIds = `{${messages.map(({ messageId }) => messageId).join(',')}}`;
             yield* transaction
               .update(outboxMessages)
               .set({ matchedAt: now })
               .where(
                 and(
-                  inArray(
-                    outboxMessages.outboxMessageId,
-                    messages.map(({ messageId }) => messageId),
-                  ),
+                  sql`${outboxMessages.outboxMessageId} = any(${messageIds}::uuid[])`,
                   isNull(outboxMessages.matchedAt),
                 ),
               );
