@@ -213,6 +213,8 @@ touch emulation): it checks the narrow layout, not touch.
   totals under test. Catalogue inputs and tariffs are in `lib/data.ts`.
 - The verified customer has one server-side active cart shared by both targets. Run serially. Each account test creates
   its own named draft, checks the persisted selections and removes only that draft, restoring the prior selection.
+- An open cart page also saves the carts itself, when a check brings fresh prices or limits. The harness waits for the
+  save that holds its own draft, and a removal refused with 409 reads the carts again (at most five times), then fails.
 - A draft stays behind when the shop is too slow or unavailable while a test removes it; that test fails and says so.
   `setup/old-drafts.e2e.ts` runs first and removes this suite's drafts older than an hour, recognised by their exact name
   (`lib/draft-name.ts`), and no other cart. If that fails it is its own failed test; the others still run.
