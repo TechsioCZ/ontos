@@ -35,7 +35,7 @@ import {
 
 import { storefrontEndpoints } from './annotations.ts';
 import { StorefrontChannelBoundary } from './channel-boundary.ts';
-import { CUSTOMER_CONTEXT, edgeTest, publicRead } from './endpoint-facts.ts';
+import { CUSTOMER_CONTEXT, edgeTest, publicRead, STOREFRONT_PURCHASING_CONTEXT } from './endpoint-facts.ts';
 import type { StorefrontProblemCode } from './error-catalogue.ts';
 import { storefrontProblemSchemas } from './problems.ts';
 
@@ -200,7 +200,11 @@ export const StorefrontMerchandiseChannelApi = HttpApi.make('StorefrontMerchandi
           audience,
           errorCodes: [...readCodes, 'CUSTOMER_SESSION_INVALID'],
           negative: [edgeTest(TEST_FILE, 'ID-03', 'ID-04', 'RD-08')],
-          ownerOperations: [PORTAL_CUSTOMER_ACCOUNT, RESOLVED_HOMEPAGE_SECTIONS_READ.key],
+          ownerOperations: [
+            PORTAL_CUSTOMER_ACCOUNT,
+            STOREFRONT_PURCHASING_CONTEXT,
+            RESOLVED_HOMEPAGE_SECTIONS_READ.key,
+          ],
           positive: [edgeTest(TEST_FILE, 'RD-11')],
           purpose:
             'The homepage sections of stock-variant cards this storefront application shows now in the market, in order, each with at least one card. Without `Ontos-Customer-Session` they are a guest’s; with one they are those of the account the Commerce Portal realm proves, and a session it does not admit is refused (`401` `CUSTOMER_SESSION_INVALID`), never answered as a guest. Resolved for each request: an answer is not shared between customers or reused.',

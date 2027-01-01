@@ -13,12 +13,14 @@ const catalogProductId = "11111111-1111-4111-8111-111111111111";
 const catalogVariantId = (variantId: string) =>
   `${variantId === "m6x20" ? "2" : "3"}2222222-2222-4222-8222-222222222222`;
 
-const card = (size: number, grossMinor = 1210) => ({
+const card = (size: number, grossMinor: number | null = 1210) => ({
   catalogVariantId: catalogVariantId(`m6x${size}`),
   detailPath: `/produkt/sroub-m6?variantDetail=m6x${size}`,
   imageSrc: `/akros/products/product-${size}.jpg`,
   parameters: [{ label: "Délka", unit: "mm", value: String(size) }],
-  price: { currency: "CZK", grossMinor, netMinor: Math.round(grossMinor / 1.21), unit: "ks" },
+  ...(grossMinor !== null && {
+    price: { currency: "CZK", grossMinor, netMinor: Math.round(grossMinor / 1.21), unit: "ks" },
+  }),
   productName: "Šroub se šestihrannou hlavou",
   variant: { productId: "sroub", variantId: `m6x${size}` },
   variantCode: `S-${size}`,
@@ -29,8 +31,8 @@ const section = (index: number, name: string, cards: readonly ReturnType<typeof 
   id: `60000000-0000-4000-8000-00000000000${index}`,
   name,
 });
-const resolved = (sections: readonly ReturnType<typeof section>[]) =>
-  Response.json({ resolvedAt: "2027-01-01T08:00:00.000Z", sections });
+const resolved = (sections: readonly ReturnType<typeof section>[], configured = true) =>
+  Response.json({ configured, resolvedAt: "2027-01-01T08:00:00.000Z", sections });
 
 const publicProduct = {
   active: true,
@@ -218,6 +220,25 @@ it("shows a customer no amount while their own price cannot be read", async () =
   expect(shown.textContent).not.toContain("Kč");
 });
 
+it("shows a customer the card without any amount while the owner states no price for them", async () => {
+  ownPrice = "5";
+  answer = () => resolved([section(1, "Nejprodávanější", [card(20, null)])]);
+  const cards = cardsOf(await home(customer));
+  expect(cards).toHaveLength(1);
+  expect(cards[0].textContent).toContain("M6 × 20");
+  expect(cards[0].textContent).toContain("Cena není dostupná");
+  expect(cards[0].textContent).not.toContain("Kč");
+});
+
+it("shows neither sections nor the featured products when no configured section has a card", async () => {
+  answer = () => resolved([]);
+  const main = await home();
+  expect(titles(main)).toEqual([]);
+  expect(main.querySelectorAll("[data-sf-product-listing]")).toHaveLength(0);
+  expect(main.textContent).not.toContain("Doporučený šroub");
+  expect(main.querySelector("[data-catalog-answered]")).not.toBeNull();
+});
+
 it("shows a refused session the guest's sections", async () => {
   sessionAdmitted = false;
   answer = () => resolved([section(1, "Nejprodávanější", [card(20)])]);
@@ -227,7 +248,7 @@ it("shows a refused session the guest's sections", async () => {
 });
 
 it.each([
-  { name: "no section is configured", reply: () => resolved([]) },
+  { name: "no section is configured", reply: () => resolved([], false) },
   { name: "the read is refused", reply: () => Response.json({}, { status: 404 }) },
   { name: "the answer is malformed", reply: () => Response.json({ sections: [{}] }) },
 ])("keeps the featured products when $name", async ({ reply }) => {

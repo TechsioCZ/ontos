@@ -7041,6 +7041,7 @@
           "response": {
             "status": 200,
             "body": {
+              "configured": true,
               "resolvedAt": "2027-01-01T08:00:00.000Z",
               "sections": [
                 {

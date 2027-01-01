@@ -86,13 +86,15 @@ interface OwnPrices {
   readonly units: ReadonlyMap<string, OwnUnit>;
 }
 
-/** The signed-in customer's own prices of the cards linked to Catalog, by variant; read anew for this request. */
+/** The signed-in customer's own prices of the priced cards linked to Catalog, by variant; read anew for this request. */
 const readOwnPrices = async (
   { sections }: ResolvedHomepageSectionsResponse,
   operation: Operation,
 ): Promise<OwnPrices> => {
   const linked = sections.flatMap(({ cards }) =>
-    cards.filter(({ catalogVariantId }) => catalogVariantId !== undefined),
+    cards.filter(
+      ({ catalogVariantId, price }) => catalogVariantId !== undefined && price !== undefined,
+    ),
   );
   const units = new Map<string, OwnUnit>();
   let sessionRefused = false;
@@ -221,15 +223,16 @@ const toGridItem = (
 };
 
 /**
- * The homepage sections this visitor sees now, or null when there is none to show. Stock, eligibility, price and
- * schedule are the owner's at this request: the answer is one customer's and never enters the shared catalogue reads.
+ * The homepage sections this visitor sees now, maybe none; null when none is set up or the read failed. Stock,
+ * eligibility, price and schedule are the owner's at this request: the answer is one customer's and never enters the
+ * shared catalogue reads.
  */
 export const readHomepageSections = async (
   operation: Operation,
 ): Promise<HomepageSections | null> => {
   try {
     const { answer, sessionRefused, signedIn } = await askForVisitor(operation);
-    if (answer.sections.length === 0) {
+    if (!answer.configured) {
       return null;
     }
     const [own, locale, { currency }] = await Promise.all([

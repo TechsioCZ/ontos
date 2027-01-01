@@ -107,7 +107,7 @@ const ProductSection = ({
 /** The page streams with status 200 also when its products fail: the warm-up (instrumentation.ts) looks for this. */
 const CatalogAnswered = () => <span data-catalog-answered="" hidden />;
 
-/** The configured sections of stock variants; a shop that has none to show keeps its featured products. */
+/** The configured sections of stock variants, maybe none now; a shop with none set up keeps its featured products. */
 const HomeProducts = async ({ featuredTitle }: { featuredTitle: string }) => {
   const operation = renderOperation();
   const home = await readHomepageSections(operation);
@@ -115,18 +115,20 @@ const HomeProducts = async ({ featuredTitle }: { featuredTitle: string }) => {
     return (
       <>
         <RefusedSession refused={home.sessionRefused} />
-        <div className="grid gap-12">
-          {home.sections.map(({ cards, id, name }, index) => (
-            <ProductSection id={`homepage-section-${id}`} key={id} title={name}>
-              <ProductGrid
-                action="detail"
-                belowFold={index > 0}
-                columns="featured"
-                products={cards}
-              />
-            </ProductSection>
-          ))}
-        </div>
+        {home.sections.length > 0 && (
+          <div className="grid gap-12">
+            {home.sections.map(({ cards, id, name }, index) => (
+              <ProductSection id={`homepage-section-${id}`} key={id} title={name}>
+                <ProductGrid
+                  action="detail"
+                  belowFold={index > 0}
+                  columns="featured"
+                  products={cards}
+                />
+              </ProductSection>
+            ))}
+          </div>
+        )}
         <CatalogAnswered />
       </>
     );
