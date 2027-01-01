@@ -134,6 +134,48 @@ describe("market routing proxy", () => {
       expect(await relayedCalls(network.requests)).toHaveLength(0);
     });
 
+    it.each([
+      ["/cs/produkt/vrut?variant=3%2C5&x=a%20b", "/cs/produkt/vrut?variant=3%2C5&x=a%20b"],
+      ["/", "/cs"],
+      ["/produkt/vrut?variant=m6", "/cs/produkt/vrut?variant=m6"],
+      ["/nyty-trhaci-iso-15983-a2?x=1", "/cs/nyty-trhaci-iso-15983-a2?x=1"],
+      ["/en/cart/summary?x=1", "/cs/kosik/shrnuti?x=1"],
+      ["/robots.txt", "/robots.txt"],
+      ["/api/feeds/cz/heureka?x=1", "/api/feeds/cz/heureka?x=1"],
+    ])("moves www %s to its final address on the apex in one 301", async (path, target) => {
+      const response = await run(`https://www.akros.cz${path}`);
+      expect(response.status).toBe(301);
+      expect(response.headers.get("location")).toBe(`https://akros.cz${target}`);
+      expect(rewrite(response)).toBeNull();
+    });
+
+    it.each(["//evil.com/x", String.raw`/\evil.com`, "/cs//evil.com"])(
+      "never moves www %s off the shop",
+      async (path) => {
+        const response = await run(`https://www.akros.cz${path}`);
+        expect(new URL(response.headers.get("location") ?? "").origin).toBe("https://akros.cz");
+      },
+    );
+
+    it("does not carry a credential from www to the apex", async () => {
+      const response = await run("https://www.akros.cz/cs/prihlaseni?password=secret");
+      expect(response.status).toBe(303);
+      expect(response.headers.get("location")).toBe("https://akros.cz/cs/prihlaseni");
+      expect(response.headers.get("cache-control")).toBe("no-store");
+    });
+
+    it.each(["https://akros.cz", "https://ontos-stage-akros.web-revolution.cz"])(
+      "leaves %s on its own host",
+      async (host) => {
+        const page = await run(`${host}/cs/kosik?x=1`);
+        expect(page.status).toBe(200);
+        expect(rewrite(page)).toBe(`${host}/kosik?x=1`);
+        const moved = await run(`${host}/kosik?x=1`);
+        expect(moved.status).toBe(308);
+        expect(moved.headers.get("location")).toBe(`${host}/cs/kosik?x=1`);
+      },
+    );
+
     it("moves an old product address to its Czech slug, and a product no longer sold to the homepage", async () => {
       const probes: (string | null)[] = [];
       const catalogDouble = await serveHttp((request) => {

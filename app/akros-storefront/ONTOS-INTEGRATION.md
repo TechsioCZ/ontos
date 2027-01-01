@@ -297,9 +297,11 @@ No query parameter changes backend authorization or company.
 
 Without `STOREFRONT_INDEXING_ENABLED=true` the storefront is nonproduction: all pages inherit robots `noindex, nofollow`, every response has
 `X-Robots-Tag: noindex, nofollow, noarchive`, and `/robots.txt` disallows all crawlers. This is
-indexing guidance, not authentication or access control. With it, `akros.cz` and
-`www.akros.cz` open and any other host stays closed as above: robots.txt names the sitemap, canonical and sitemap
+indexing guidance, not authentication or access control. With it, `akros.cz`
+opens and any other host stays closed as above: robots.txt names the sitemap, canonical and sitemap
 URLs use `https://akros.cz`, and only the private pages (`src/ontos/indexing.ts`) stay noindex.
+With or without it, `www.akros.cz` answers every address with one 301 to its final address on `https://akros.cz`
+(`src/ontos/canonical-host.ts`).
 
 Staff: `eshop@sroubarna.demo`, the e-shop administrator of company `71000000-0000-4000-8000-000000000024`, at `http://localhost:3020/cs/provoz/produkty`. `eshop@akros.demo` is a stage login of the AKROS tenant only.
 Edit a product name, description, image, label, category or variant net price, save, wait at most

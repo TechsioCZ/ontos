@@ -1,5 +1,6 @@
 import { channelFor, inChannel } from "@/ontos/channel";
 import { b2bGate } from "@/ontos/b2b";
+import { onCanonicalHost } from "@/ontos/canonical-host";
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import {
@@ -263,7 +264,7 @@ export const proxy = async (request: NextRequest) => {
   const channel = channelFor(host);
   return await inChannel(channel, async () => {
     if (channel === "B2C") {
-      const response = await route(request, false);
+      const response = onCanonicalHost(request, await route(request, false));
       if (isIndexable(addressOf(request.nextUrl.pathname).rest, host)) {
         // next.config.ts says noindex on every response, and a proxy can replace that header but not remove it.
         response.headers.set("x-robots-tag", "all");
