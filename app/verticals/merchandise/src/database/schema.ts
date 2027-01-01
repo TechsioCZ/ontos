@@ -42,6 +42,8 @@ export const catalogHeads = merchandiseSchema.table.withRLS(
       .notNull(),
     /** Durable task import checkpoint; unfinished catalogs are not published through ordinary reads/writes. */
     bootstrapCheckpoint: jsonb('bootstrap_checkpoint'),
+    /** Companies (order `party_id`) whose orders may be exported to the ERP; null: no allowlist, every company. */
+    erpExportPartyIds: text('erp_export_party_ids').array(),
     homepageFeaturedProductIds: text('homepage_featured_product_ids')
       .array()
       .default(sql`'{}'::text[]`)

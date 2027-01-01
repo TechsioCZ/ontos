@@ -590,6 +590,14 @@ const ApplyConfigureStorefrontCatalogCommandSchema = Schema.TaggedStruct('Config
   warehouseDisplay: Schema.optionalKey(WarehouseDisplaySchema),
 });
 
+/**
+ * Which companies' orders may be exported to the ERP: `ALL` (no allowlist), or exactly the orders whose `partyId` is
+ * listed. The list replaces the stored one; an empty list exports nothing.
+ */
+const ConfigureErpOrderExportCommandSchema = Schema.TaggedStruct('ConfigureErpOrderExport', {
+  approvedPartyIds: Schema.Union([Schema.Literal('ALL'), Schema.Array(PartyIdSchema).check(Schema.isMaxLength(500))]),
+});
+
 const SourceIdTextSchema = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(120));
 /** A source write's names per language: a name sets the language, `null` clears it, a language left out stays. */
 const sourceNamesSchema = <Entry extends Schema.Top>(entry: Entry) =>
@@ -824,6 +832,7 @@ export type GroupedSourceUpsertResult = typeof GroupedSourceUpsertResultSchema.T
 
 export const MerchandiseCommandSchema = Schema.Union([
   UpdateNativeProductCommandSchema,
+  ConfigureErpOrderExportCommandSchema,
   ConfigureFeedCommandSchema,
   ApplyConfigureStorefrontCatalogCommandSchema,
   ApplyUpsertSourceProductCommandSchema,
@@ -942,6 +951,7 @@ export const ApplyCommandPayloadSchema = Schema.Struct({
 
 export const ManageCatalogPayloadSchema = Schema.Struct({
   command: Schema.Union([
+    ConfigureErpOrderExportCommandSchema,
     ConfigureFeedCommandSchema,
     ApplyConfigureStorefrontCatalogCommandSchema,
     ApplyUpdateProductCommandSchema,

@@ -411,6 +411,8 @@ const orderErpConflicts = {
     '`erp-import`: the order is already imported; another document number or `rejected` is refused. `detail` names the imported number.',
   order_erp_cancel_after_shipped:
     '`status: CANCELLED` for an order already `SHIPPED` or `DELIVERED`. `detail` names its status.',
+  order_erp_company_not_approved:
+    'The order belongs to a company not approved for ERP export. It is not in `GET /orders`; create nothing in the ERP and do not retry.',
   order_erp_currency_mismatch: '`payment.currencyCode` differs from the order currency. `detail` names both.',
   order_erp_document_id_mismatch:
     '`erpDocument.id` differs from the id the document was first reported with. `detail` names both ids.',
@@ -928,6 +930,8 @@ ${orderErpConflictTable}`,
 then \`id\`) and \`count\` is the count of the filtered set: read every page, see guide section 8.
 
 Both the list and the detail omit online orders until verified Comgate payment, except for already imported history.
+While OntOS limits the ERP export to approved companies, the list, its count and the detail hold only their orders;
+guest orders and orders of other companies are left out, imported ones included.
 The same eligibility applies to the count and every page. Optional filters, combined with AND:
 - \`erpImport\`: \`pending\` (not cancelled and no \`imported\` report: never reported, or last reported \`rejected\`),
   \`rejected\` (last report is a refusal), \`imported\` (has an \`imported\` report), \`none\` (never reported).

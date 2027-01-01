@@ -351,6 +351,8 @@
           "waitingDetail": "The ERP integration has not yet reported whether it took the order. Waiting since {{waitingSince}} ({{age}}).",
           "waitingFor": "Waiting for ERP · {{age}}",
           "overdueDetail": "The ERP integration has not yet reported whether it took the order and it has waited over 30 minutes: since {{waitingSince}} ({{age}}).",
+          "notApproved": "Not sent to ERP",
+          "notApprovedDetail": "The order is not sent to the ERP: its customer is not an approved test client.",
           "editLocked": "The order is in the ERP as document {{documentNumber}}; change it in Abra.",
           "lineCodes": {
             "other": "The ERP refused this line",

@@ -48,6 +48,7 @@ import {
   erpWaitAgeText,
   erpWaitSince,
   orderErpOverdue,
+  orderNotApprovedForErp,
   orderWaitsForErp,
   refusalOfSku,
   refusedLinesOf,
@@ -494,8 +495,11 @@ const erpWaitingValue = (order: Order, erpReporting: boolean, now: DateTime.Utc,
 };
 
 /** The ERP integrator's last report: the document, the refusal with its reason and since when, or waiting. */
-const erpImportValue = (order: Order, erpReporting: boolean, now: DateTime.Utc, t: Translate) =>
-  Option.match(Option.fromUndefinedOr(order.erpImport), {
+const erpImportValue = (order: StaffOrder, erpReporting: boolean, now: DateTime.Utc, t: Translate) => {
+  if (orderNotApprovedForErp(order)) {
+    return Option.some(t('merchandise.pages.orders.erpImport.notApprovedDetail'));
+  }
+  return Option.match(Option.fromUndefinedOr(order.erpImport), {
     onNone: () =>
       orderWaitsForErp(order, erpReporting) ? Option.some(erpWaitingValue(order, erpReporting, now, t)) : Option.none(),
     onSome: (report) =>
@@ -519,8 +523,9 @@ const erpImportValue = (order: Order, erpReporting: boolean, now: DateTime.Utc, 
         ),
       ),
   });
+};
 
-const erpImportField = (order: Order, erpReporting: boolean, now: DateTime.Utc, t: Translate) =>
+const erpImportField = (order: StaffOrder, erpReporting: boolean, now: DateTime.Utc, t: Translate) =>
   Option.match(erpImportValue(order, erpReporting, now, t), {
     onNone: () => [],
     onSome: (value) => [{ label: t('merchandise.pages.orders.detail.erpImport'), value }],

@@ -281,7 +281,7 @@ export const RecordsViewSchema = Schema.Struct({
   /**
    * Staff reads: orders by what the ERP integrator reported. WAITING: nothing reported and not cancelled; OVERDUE:
    * waiting longer than `ERP_IMPORT_OVERDUE_AFTER` since it was placed; REJECTED / IMPORTED: the last report. WAITING
-   * and OVERDUE list the oldest order first.
+   * and OVERDUE list the oldest order first and leave out orders the ERP export allowlist keeps from the ERP.
    */
   orderErpImport: Schema.optionalKey(Schema.Literals(['WAITING', 'OVERDUE', 'REJECTED', 'IMPORTED'])),
   /** Order number, customer name, e-mail or phone (diacritics-insensitive). */
@@ -331,6 +331,8 @@ const accountingReceipts = Schema.Struct({ ...comgateAmountFields, paidAt: Schem
 /** A verified receipt for accounting, not an instruction to ship or a claim that a refund was issued. */
 const StaffOrderSchema = Schema.Struct({
   ...OrderSchema.fields,
+  /** The ERP export allowlist is configured and does not name the order's company; absent otherwise. */
+  erpExportBlocked: Schema.optionalKey(Schema.Literal(true)),
   paymentsAfterCancellation: accountingReceipts,
   paymentsForReview: accountingReceipts,
 });
@@ -408,6 +410,8 @@ export const RecordsResponseSchema = Schema.Struct({
   canManageCatalog: Schema.optionalKey(Schema.Boolean),
   /** Staff catalog administration: explicit per-storefront overrides of listing defaults. */
   storefrontCatalogSettings: Schema.optionalKey(StorefrontCatalogSettingsSchema),
+  /** With `storefrontCatalogSettings`, staff only: the ERP export allowlist; absent while none is configured. */
+  erpExportPartyIds: PartyIdSchema.pipe(Schema.Array, Schema.optionalKey),
   /** Staff: may configure market offers and price lists (AKROS: administrators and the company administrator). */
   canManageMarkets: Schema.optionalKey(Schema.Boolean),
   canWrite: Schema.Boolean,

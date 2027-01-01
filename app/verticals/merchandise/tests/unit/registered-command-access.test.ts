@@ -216,6 +216,7 @@ it.layer(unusedRuntimeDependencies)((suite) => {
     feed: 'google.xml',
     storefrontAppId: 'akros-storefront',
   });
+  commandTests(manageCatalogAction, { _tag: 'ConfigureErpOrderExport', approvedPartyIds: ['party-1'] });
   commandTests(manageCatalogAction, {
     _tag: 'ConfigureStorefrontCatalog',
     mainSourceProductsOnly: false,

@@ -29,6 +29,8 @@ export const OrderErpConflictCodeSchema = Schema.Literals([
   'order_erp_payment_card',
   /** An import decision before Comgate confirmed the online payment. */
   'order_erp_payment_unconfirmed',
+  /** The ERP export allowlist is configured and does not name the order's company. */
+  'order_erp_company_not_approved',
   /** A freight estimate must not become an ERP invoice line. */
   'order_erp_shipping_unconfirmed',
   /** A payment that would make a cancelled order paid. */

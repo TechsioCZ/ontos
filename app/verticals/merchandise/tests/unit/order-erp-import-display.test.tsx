@@ -7,7 +7,7 @@ import { DateTime, Duration, Effect, Schema } from 'effect';
 import { ERP_IMPORT_OVERDUE_AFTER } from '../../shared/domain/erp-import-overdue.ts';
 import { createElement } from 'react';
 import { OrderSchema } from '../../shared/apis/records.ts';
-import type { Order } from '../../shared/apis/records.ts';
+import type { Order, StaffOrder } from '../../shared/apis/records.ts';
 import { moduleText, mountInRoute } from '../support/module-ui.ts';
 import { orderAmountsOf } from '../../shared/domain/order-totals.ts';
 import { OrderDetailDialog } from '../../src/routes/[lang]/prodej/objednavky/order-detail-dialog.tsx';
@@ -57,7 +57,7 @@ const customers: CustomerDirectory = {
 
 afterEach(unmountAll);
 
-const badgeText = (order: Order, erpReporting: boolean) =>
+const badgeText = (order: StaffOrder, erpReporting: boolean) =>
   Effect.gen(function* render() {
     unmountAll();
     yield* mountInRoute(createElement(OrderErpImportBadge, { erpReporting, order }), { url: '/cs/prodej/objednavky' });
@@ -124,7 +124,7 @@ it.live(
     }),
 );
 
-const detailText = (order: Order, erpReporting: boolean) =>
+const detailText = (order: StaffOrder, erpReporting: boolean) =>
   Effect.gen(function* render() {
     unmountAll();
     yield* mountInRoute(
@@ -171,6 +171,21 @@ it.live('the order detail names the ERP document, or the refusal with its reason
       }).split(' (')[0],
     );
     expect(yield* detailText(waiting, false)).not.toContain(czech('merchandise.pages.orders.detail.erpImport'));
+  }),
+);
+
+it.live('an order of a company not approved for the ERP says so instead of waiting', () =>
+  Effect.gen(function* notApproved() {
+    yield* pinTestDocument;
+    const blocked: StaffOrder = { ...waiting, erpExportBlocked: true };
+    expect(orderWaitsForErp(blocked, true)).toBe(false);
+    expect(orderErpOverdue(blocked, true, after('3 days'))).toBe(false);
+    const badge = yield* badgeText(blocked, true);
+    expect(badge).toContain(czech('merchandise.pages.orders.erpImport.notApproved'));
+    expect(badge).not.toContain(waitingBadge);
+    expect(yield* detailText(blocked, true)).toContain(czech('merchandise.pages.orders.erpImport.notApprovedDetail'));
+    // What the ERP already holds stays named by its document.
+    expect(yield* badgeText({ ...imported, erpExportBlocked: true }, true)).toContain('OPP-47/2025');
   }),
 );
 

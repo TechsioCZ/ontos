@@ -351,6 +351,8 @@
           "waitingDetail": "Integrace ERP zatím nenahlásila, zda objednávku přijala. Čeká od {{waitingSince}} ({{age}}).",
           "waitingFor": "Čeká na ERP · {{age}}",
           "overdueDetail": "Integrace ERP zatím nenahlásila, zda objednávku přijala, a čeká už déle než 30 minut: od {{waitingSince}} ({{age}}).",
+          "notApproved": "Neodesláno do ERP",
+          "notApprovedDetail": "Objednávka se do ERP neodesílá: její zákazník není schválený testovací klient.",
           "editLocked": "Objednávka je v ERP jako doklad {{documentNumber}}; změňte ji v Abře.",
           "lineCodes": {
             "other": "ERP tento řádek odmítla",

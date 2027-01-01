@@ -1,9 +1,12 @@
 import { paymentAllowsErpExport } from '../../../../../shared/domain/erp-export-payment.ts';
 import { ERP_IMPORT_OVERDUE_AFTER } from '../../../../../shared/domain/erp-import-overdue.ts';
 import { DateTime, Duration, Schema } from 'effect';
-import { OrderErpRejectedSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
+import {
+  OrderErpImportedSchema,
+  OrderErpRejectedSchema,
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { ErpImportRejectedLine } from '@app/merchandise-storefront-contracts/merchandise-model';
-import type { Order, OrderTotals, RecordsView } from '../../../../../shared/apis/records.ts';
+import type { Order, OrderTotals, RecordsView, StaffOrder } from '../../../../../shared/apis/records.ts';
 
 /** The list's ERP filter: what the integrator reported, as the records view reads it. */
 export type OrderErpImportFilter = NonNullable<RecordsView['orderErpImport']>;
@@ -15,15 +18,22 @@ export const orderErpImportFilters: readonly OrderErpImportFilter[] = ['WAITING'
 export const erpReportingOf = (records: Pick<OrderTotals, 'erpReportedOrderCount'> | undefined): boolean =>
   (records?.erpReportedOrderCount ?? 0) > 0;
 
+/** Never sent to the ERP: an allowlist is configured and does not name the order's company (guests included). */
+export const orderNotApprovedForErp = (order: Pick<StaffOrder, 'erpExportBlocked' | 'erpImport' | 'status'>): boolean =>
+  order.erpExportBlocked === true &&
+  order.status !== 'CANCELLED' &&
+  !Schema.is(OrderErpImportedSchema)(order.erpImport);
+
 /**
  * Before the integrator reports at all, OntOS knows nothing either way. A cancelled order is never exported. The
  * server's WAITING filter reads the same rule.
  */
 export const orderWaitsForErp = (
-  order: Pick<Order, 'erpImport' | 'payment' | 'shipping' | 'status'>,
+  order: Pick<StaffOrder, 'erpExportBlocked' | 'erpImport' | 'payment' | 'shipping' | 'status'>,
   erpReporting: boolean,
 ): boolean =>
   erpReporting &&
+  order.erpExportBlocked !== true &&
   order.erpImport === undefined &&
   order.status !== 'CANCELLED' &&
   order.shipping?.fromMinor === undefined &&
@@ -50,7 +60,7 @@ export const erpWaitAge = (order: ErpWaitClock, now: DateTime.Utc): Duration.Dur
 
 /** A waiting order is overdue once it has waited longer than the integrator's pulls should take. */
 export const orderErpOverdue = (
-  order: Pick<Order, 'createdAt' | 'erpImport' | 'payment' | 'shipping' | 'status'>,
+  order: Pick<StaffOrder, 'createdAt' | 'erpExportBlocked' | 'erpImport' | 'payment' | 'shipping' | 'status'>,
   erpReporting: boolean,
   now: DateTime.Utc,
 ): boolean =>

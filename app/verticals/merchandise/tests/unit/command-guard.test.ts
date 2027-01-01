@@ -11,7 +11,13 @@ import { MerchandisePermissionDenied } from '../../shared/errors/merchandise-per
 import { placeStorefrontOrderAction } from '../../src/actions/place-storefront-order.action.ts';
 import { merchandiseRuntimeDeclaration } from '../../vertical.runtime-declaration.ts';
 
-const deniedCommands = ['BulkUpdateProducts', 'ChangePrice', 'EditOrder', 'ConfigureStorefrontCatalog'] as const;
+const deniedCommands = [
+  'BulkUpdateProducts',
+  'ChangePrice',
+  'EditOrder',
+  'ConfigureStorefrontCatalog',
+  'ConfigureErpOrderExport',
+] as const;
 
 const isRejection = Schema.is(MerchandisePermissionDenied);
 

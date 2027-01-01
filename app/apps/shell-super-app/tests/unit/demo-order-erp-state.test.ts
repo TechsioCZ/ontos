@@ -104,6 +104,8 @@ const ownerRefusals = {
     'The order is already imported as ERP document OPP-47/2025 and cannot be reported again as ERP document OPP-48/2025.',
   order_erp_cancel_after_shipped:
     'The ERP reports status CANCELLED but the order is already SHIPPED; a shipped order cannot be cancelled.',
+  order_erp_company_not_approved:
+    'The company of the order is not approved for ERP export; the order takes no ERP report.',
   order_erp_currency_mismatch: 'The ERP payment is in EUR but the order is in CZK.',
   order_erp_document_id_mismatch: 'ERP document OPP-47/2025 was reported with ERP id 2A00000101, not 2A00000102.',
   order_erp_document_mismatch: 'The order was imported as ERP document OPP-47/2025, not OPP-48/2025.',

@@ -15,6 +15,7 @@ import {
   mapColumnsInSQLToAlias,
   min,
   ne,
+  not,
   notExists,
   or,
   sql,
@@ -29,6 +30,7 @@ import { foldSearchText, readSearchQuery } from '@app/merchandise-storefront-con
 import type { SearchQuery } from '@app/merchandise-storefront-contracts/search-text';
 import { MOVEMENT_PAGE_LIMIT, PriceListTargetSchema, StoredOrderSchema } from '../../shared/apis/records.ts';
 import { notificationPayment, staffOrderOf } from './comgate-attempts.ts';
+import { erpExportBlocked } from './erp-export-allowlist.ts';
 import type {
   CategoryTrail,
   LedgerMovement,
@@ -1823,18 +1825,23 @@ const erpReadyAt = sql<Date>`case when ${orders.document} #>> '{payment,method}'
   then coalesce((${orders.document} #>> '{payment,updatedAt}')::timestamptz, ${orders.createdAt})
   else ${orders.createdAt} end`;
 
-/** Pending card payments and freight estimates are not waiting on the ERP. */
-const waitingForErp = () =>
-  and(sql`${orders.document}->'erpImport' is null`, ne(orders.status, 'CANCELLED'), readyForExport);
+/** Pending card payments, freight estimates and companies outside the ERP export allowlist are not waiting on the ERP. */
+const waitingForErp = (scope: StoreScope) =>
+  and(
+    sql`${orders.document}->'erpImport' is null`,
+    ne(orders.status, 'CANCELLED'),
+    readyForExport,
+    not(erpExportBlocked(scope)),
+  );
 
-const orderErpImportFilter = (view: RecordsView, now: DateTime.Utc): SQL | undefined =>
+const orderErpImportFilter = (scope: StoreScope, view: RecordsView, now: DateTime.Utc): SQL | undefined =>
   view.orderErpImport === undefined
     ? undefined
     : Match.value(view.orderErpImport).pipe(
-        Match.when('WAITING', waitingForErp),
+        Match.when('WAITING', () => waitingForErp(scope)),
         Match.when('OVERDUE', () =>
           and(
-            waitingForErp(),
+            waitingForErp(scope),
             lt(
               erpReadyAt,
               sql`${now.pipe(DateTime.subtractDuration(ERP_IMPORT_OVERDUE_AFTER), DateTime.formatIso)}::timestamptz`,
@@ -1864,7 +1871,7 @@ export const orderPage = Effect.fn('MerchandiseQueries.orderPage')(function* ord
     view.orderOpportunityId === undefined ? undefined : eq(orders.opportunityId, view.orderOpportunityId),
     view.taggedOrderIds === undefined ? undefined : idsFilter(orders.id, view.taggedOrderIds),
     orderSearchFilter(view),
-    orderErpImportFilter(view, yield* DateTime.now),
+    orderErpImportFilter(scope, view, yield* DateTime.now),
   );
   const limit = view.ordersLimit ?? DEFAULT_ORDER_LIMIT;
   const asked = asksTotal(view, 'matchingOrders');
@@ -1880,7 +1887,13 @@ export const orderPage = Effect.fn('MerchandiseQueries.orderPage')(function* ord
     .where(where)
     .as('order_total');
   const selected = db
-    .select({ document: orders.document, id: orders.id, ordinal: orders.ordinal, sortTime: sortTime.as('sort_time') })
+    .select({
+      document: orders.document,
+      erpBlocked: erpExportBlocked(scope).as('erp_blocked'),
+      id: orders.id,
+      ordinal: orders.ordinal,
+      sortTime: sortTime.as('sort_time'),
+    })
     .from(orders)
     .where(where)
     .orderBy(direction(sortTime), direction(orders.ordinal))
@@ -1889,17 +1902,25 @@ export const orderPage = Effect.fn('MerchandiseQueries.orderPage')(function* ord
     .as('order_page');
   const result = yield* query(
     db
-      .select({ order: { document: selected.document, id: selected.id }, total: counted.total })
+      .select({
+        erpBlocked: selected.erpBlocked,
+        order: { document: selected.document, id: selected.id },
+        total: counted.total,
+      })
       .from(counted)
       .leftJoin(selected, sql`true`)
       .orderBy(direction(selected.sortTime), direction(selected.ordinal)),
     'Orders could not be read',
   );
   const total = asked ? (result[0]?.total ?? 0) : undefined;
-  const rows = result.flatMap(({ order }) => (order === null ? [] : [order]));
+  const rows = result.flatMap(({ erpBlocked, order }) => (order === null ? [] : [{ ...order, erpBlocked }]));
   const decoded = yield* Effect.forEach(
     rows,
-    (row) => Schema.decodeUnknownEffect(StoredOrderSchema)(row.document).pipe(Effect.map(staffOrderOf)),
+    (row) =>
+      Schema.decodeUnknownEffect(StoredOrderSchema)(row.document).pipe(
+        Effect.map(staffOrderOf),
+        Effect.map((order) => (row.erpBlocked ? { ...order, erpExportBlocked: true as const } : order)),
+      ),
     {
       concurrency: 1,
     },
@@ -1939,6 +1960,8 @@ export const orderExportPage = Effect.fn('MerchandiseQueries.orderExportPage')(f
     eq(orders.removed, false),
     // Already-imported history remains readable for reconciliation, never for a new handoff.
     or(readyForExport, sql`${orders.document}->'erpImport'->>'_tag' = 'Imported'`),
+    // History included: what another company imported belongs to another ERP database once the list is in force.
+    not(erpExportBlocked(scope)),
     input.orderId === undefined ? undefined : eq(orders.id, input.orderId),
     input.status === undefined ? undefined : inArray(orders.status, [...input.status]),
     input.excludeStatus === undefined ? undefined : ne(orders.status, input.excludeStatus),

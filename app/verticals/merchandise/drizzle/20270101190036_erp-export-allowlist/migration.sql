@@ -1,0 +1,1 @@
+ALTER TABLE "demo_merchandise"."catalog_heads" ADD COLUMN "erp_export_party_ids" text[];

@@ -44,6 +44,8 @@ export const nonHumanForbiddenCommands: ReadonlySet<string> = new Set([
   'CreateCategory',
   'UpdateCategory',
   'DeleteCategory',
+  // Opening the ERP to another company's orders is a person's decision.
+  'ConfigureErpOrderExport',
   'ConfigureFeed',
   'ConfigureStorefrontCatalog',
   // Market price lists and bulk market assortment change money and the whole offer of a market.

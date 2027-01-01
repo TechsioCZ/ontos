@@ -336,6 +336,7 @@ import {
   marketNetMinor,
 } from '@app/merchandise-storefront-contracts/market-offers';
 import type { MarketCurrency, MarketId, OrderMarket } from '@app/merchandise-storefront-contracts/market-offers';
+import { loadErpExportAllowlist, orderBlockedFromErp, writeErpExportAllowlist } from './erp-export-allowlist.ts';
 import { applyMarketCommand, isMarketCommand } from './market-commands.ts';
 import type { MarketCommand } from './market-commands.ts';
 import {
@@ -5696,6 +5697,9 @@ const commandChange = (
   if (Predicate.isTagged(command, 'SaveCustomerCarts')) {
     return Effect.fail(conflict('Cart drafts require a scoped transaction'));
   }
+  if (Predicate.isTagged(command, 'ConfigureErpOrderExport')) {
+    return Effect.fail(conflict('The ERP export allowlist is stored only through persistence'));
+  }
   if (Predicate.isTagged(command, 'SubmitStorefrontWithdrawal')) {
     return Effect.fail(conflict('A withdrawal statement runs only through persistence'));
   }
@@ -6038,6 +6042,7 @@ export const workingSetRequestOf = (
       SubmitStorefrontWithdrawal: () => ({}),
       // The row itself, any product holding its code or a variant SKU, and the ledger for the stock reconciliation.
       ChangeProductImages: (value): WorkingSetRequest => ({ productIds: [value.id] }),
+      ConfigureErpOrderExport: () => ({}),
       ConfigureFeed: (): WorkingSetRequest => ({ productIds: [] }),
       ConfigureStorefrontCatalog: (): WorkingSetRequest => ({ productIds: [] }),
       CreateCategory: (value): WorkingSetRequest => ({
@@ -7265,6 +7270,21 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       Predicate.isTagged(command, 'ChangeProductImages') &&
       Predicate.isTagged(command.change, 'Upload');
     const cutAvailability = akrosCutAvailability(legalEntityId);
+    /** An order the ERP export allowlist keeps from the ERP takes no report of the integrator either. */
+    const requireErpExportApproved = Effect.fn('Merchandise.requireErpExportApproved')(
+      function* requireErpExportApproved(command: MerchandiseCommand) {
+        if (
+          Predicate.isTagged(command, 'RecordOrderErpImport') &&
+          (yield* orderBlockedFromErp(transaction, store, command.orderId).pipe(Effect.mapError(unavailable)))
+        ) {
+          return yield* new MerchandiseOrderErpConflict({
+            code: 'order_erp_company_not_approved',
+            reason: 'The company of the order is not approved for ERP export; the order takes no ERP report.',
+          });
+        }
+        return yield* Effect.void;
+      },
+    );
     /**
      * Files the PDF of one ERP document of an order (RecordOrderErpImport `DocumentFiled`): Core Media stores and links it
      * inside this transaction, then the order's ERP view takes it. The order's own updatedAt stays: an ERP document is not
@@ -7275,7 +7295,9 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       filed: OrderErpDocumentFiled,
       resourceId: string,
     ) {
-      const { head, synced, tax } = yield* syncTax(yield* lockedHead(false), command);
+      const locked = yield* lockedHead(false);
+      yield* requireErpExportApproved(command);
+      const { head, synced, tax } = yield* syncTax(locked, command);
       const working = yield* loadWorkingSet(transaction, store, head, workingSetRequestOf(command, resourceId)).pipe(
         Effect.mapError(unavailable),
       );
@@ -7307,6 +7329,31 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       const revision = yield* persist(working, next, now, tax, synced);
       const outcome = next === working.state ? ('unchanged' as const) : ('applied' as const);
       return { entityIds, erpDocument: { file, outcome }, revision };
+    });
+    /** Stores which companies' orders may be exported to the ERP; only a real change advances the catalog revision. */
+    const configureErpExport = Effect.fn('Merchandise.configureErpExport')(function* configureErpExport(
+      { approvedPartyIds }: CommandOf<'ConfigureErpOrderExport'>,
+      expectedRevision: number,
+    ) {
+      const head = yield* lockedHead(false);
+      if (!revisionMatches(head, expectedRevision)) {
+        return yield* revisionConflict();
+      }
+      if (approvedPartyIds !== 'ALL' && approvedPartyIds.some((id) => id === STOREFRONT_GUEST_PARTY_ID)) {
+        return yield* conflict('Objednávky hostů nelze schválit pro ERP.');
+      }
+      const changed = yield* writeErpExportAllowlist(
+        transaction,
+        store,
+        approvedPartyIds === 'ALL' ? Option.none() : Option.some(approvedPartyIds),
+      ).pipe(Effect.mapError(unavailable));
+      if (!changed) {
+        return { entityIds: [], revision: head.revision };
+      }
+      const revision = yield* advanceHeadRevision(transaction, store, head.revision, yield* DateTime.now).pipe(
+        Effect.mapError(unavailable),
+      );
+      return { entityIds: [], revision: revision ?? (yield* revisionConflict()) };
     });
     const admitCurrency = (currency: string | undefined) => {
       const accepted = prepared?.payload.acceptedCurrencies;
@@ -7433,6 +7480,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       if (!ownRevisionGuard(command) && !revisionMatches(locked, expectedRevision)) {
         return yield* revisionConflict();
       }
+      yield* requireErpExportApproved(command);
       const market = yield* admittedOrderMarket(command);
       const { head, synced, tax } = yield* syncTax(locked, command);
       /**
@@ -7626,6 +7674,9 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       if (Predicate.isTagged(command, 'RecordOrderErpImport') && Predicate.isTagged(command.result, 'DocumentFiled')) {
         return yield* applyErpDocument(command, command.result, resourceId);
       }
+      if (Predicate.isTagged(command, 'ConfigureErpOrderExport')) {
+        return yield* configureErpExport(command, expectedRevision);
+      }
       if (isSourceImport(command)) {
         return yield* applyImport(command, expectedRevision, resourceId);
       }
@@ -7728,6 +7779,17 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
       const withCategories = tree === undefined ? withPage : { ...withPage, categories: [...tree] };
       const response = withStorefrontOrderViews(withCategories, status, paymentOrder);
       return { ...response, ...market.field };
+    });
+    /** The ERP export allowlist beside the storefront settings; no field while none is configured. */
+    const readErpExportSetting = Effect.fn('Merchandise.readErpExportSetting')(function* readErpExportSetting(
+      view: RecordsView,
+      staff: boolean,
+    ): Effect.fn.Return<Pick<RecordsResponse, 'erpExportPartyIds'>, MerchandisePersistenceUnavailable> {
+      if (!staff || view.storefrontCatalogSettings !== true) {
+        return {};
+      }
+      const allowlist = yield* loadErpExportAllowlist(transaction, store).pipe(Effect.mapError(unavailable));
+      return Option.match(allowlist, { onNone: () => ({}), onSome: (erpExportPartyIds) => ({ erpExportPartyIds }) });
     });
     const readOrderPage = Effect.fn('Merchandise.readOrderPage')(function* readOrderPage(
       view: RecordsView,
@@ -8128,10 +8190,11 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         : recordsResponse;
       const pagedResponse =
         page.total === undefined ? listedResponse : { ...listedResponse, totalProducts: page.total };
+      const listedSettings = { ...pagedResponse, ...(yield* readErpExportSetting(view, staff)) };
       const withSettings =
         view.storefrontCatalogSettings === true
-          ? { ...pagedResponse, storefrontCatalogSettings: head.storefrontCatalogSettings }
-          : pagedResponse;
+          ? { ...listedSettings, storefrontCatalogSettings: head.storefrontCatalogSettings }
+          : listedSettings;
       const withAiChanges =
         canRead && head.aiChanges !== undefined ? { ...withSettings, aiChanges: head.aiChanges } : withSettings;
       const withTotalOrders =
