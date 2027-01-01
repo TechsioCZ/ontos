@@ -2,6 +2,7 @@
 import {
   isUsableSearchRule,
   searchAliasesOf,
+  searchRulesProblem,
   withSearchAliases,
 } from '@app/merchandise-storefront-contracts/search-rules';
 import type { SearchRule } from '@app/merchandise-storefront-contracts/search-rules';
@@ -45,6 +46,7 @@ it('finds by a typo what the correction finds, in the same order, and never the 
   expect(search([], 'vrtu')).toEqual([]);
   expect(search([typo], 'vrtu')).toEqual(search([], 'vrut'));
   expect(search([typo], 'VRTU M8 × 30')).toEqual(['vrut', 'sada']);
+  expect(search([{ from: 'šrouub', kind: 'ONE_WAY', to: 'šroub' }], 'srouub')).toEqual(['sroub do dreva']);
   expect(search([{ from: 'hak', kind: 'ONE_WAY', to: 'vrut' }], 'vrut')).toEqual(search([], 'vrut'));
 });
 
@@ -60,6 +62,50 @@ it('refuses a rule that would change nothing or names no word', () => {
   expect(isUsableSearchRule(typo)).toBe(true);
   expect(isUsableSearchRule({ from: 'Šroub', kind: 'ONE_WAY', to: 'sroub' })).toBe(false);
   expect(isUsableSearchRule({ kind: 'EQUIVALENT', terms: ['vrut', '-'] })).toBe(false);
+});
+
+it('refuses a term of single characters, which would stand for half the catalogue', () => {
+  expect(isUsableSearchRule({ from: 'matice', kind: 'ONE_WAY', to: 'a' })).toBe(false);
+  expect(isUsableSearchRule({ kind: 'EQUIVALENT', terms: ['matice', 'Á -'] })).toBe(false);
+  expect(isUsableSearchRule({ kind: 'EQUIVALENT', terms: ['nerez', 'A2'] })).toBe(true);
+  expect(isUsableSearchRule({ from: '4.5', kind: 'ONE_WAY', to: '4,5' })).toBe(true);
+});
+
+/** Whether a product text takes in the alias of `preklep → target`. */
+const isNamedBy = (target: string, text: string) =>
+  withSearchAliases(
+    { nameKey: '', text, variants: [] },
+    searchAliasesOf([{ from: 'preklep', kind: 'ONE_WAY', to: target }]),
+  ).text.includes('preklep');
+
+it('reads a term at the start of a word with its endings, never inside another word or number', () => {
+  expect(isNamedBy('šroub', 'srouby m8')).toBe(true);
+  expect(isNamedBy('Šroub do dřeva', 'srouby do dreva')).toBe(true);
+  expect(isNamedBy('tyč', 'stycnik')).toBe(false);
+  expect(isNamedBy('do', 'drzak dolni')).toBe(false);
+  expect(isNamedBy('M8', 'sroub m8x30')).toBe(true);
+  expect(isNamedBy('M1', 'sroub m10')).toBe(false);
+});
+
+const corrections = (count: number, to: string) =>
+  Array.from({ length: count }, (_, index): SearchRule => ({ from: `preklep${index}`, kind: 'ONE_WAY', to }));
+
+it('refuses a repeated rule, too many rules and too many combinations', () => {
+  expect(searchRulesProblem([synonyms, typo, { ...typo, from: 'vrot' }])).toBeUndefined();
+  expect(searchRulesProblem([synonyms, { kind: 'EQUIVALENT', terms: ['VRUT', 'sroub do dreva'] }])).toBe('duplicate');
+  expect(searchRulesProblem([typo, { ...typo, from: 'Vŕtu' }])).toBe('duplicate');
+  expect(searchRulesProblem(corrections(200, 'vrut'))).toBeUndefined();
+  expect(searchRulesProblem(corrections(201, 'vrut'))).toBe('tooManyRules');
+  const eight: SearchRule = { kind: 'EQUIVALENT', terms: Array.from({ length: 8 }, (_, index) => `slovo${index}`) };
+  // 8 × 7 pairs of the synonyms, and 8 for every correction.
+  expect(searchRulesProblem([eight, ...corrections(55, 'slovo0')])).toBeUndefined();
+  expect(searchRulesProblem([eight, ...corrections(56, 'slovo0')])).toBe('tooManyAliases');
+});
+
+it('adds what several rules share only once', () => {
+  const wider: SearchRule = { kind: 'EQUIVALENT', terms: ['vrut', 'šroub do dřeva', 'spax'] };
+  expect(searchAliasesOf([synonyms, wider])).toHaveLength(6);
+  expect(searchAliasesOf([synonyms, wider, typo])).toHaveLength(9);
 });
 
 const empty = Schema.decodeUnknownSync(MerchandiseStateSchema)({ movements: [], orders: [], products: [] });
@@ -99,5 +145,7 @@ it.effect('adds, changes and removes rules of the AKROS e-shop only', () =>
     expect(rulesOf(yield* configure(changed, []))).toEqual([]);
     yield* Effect.flip(configure(empty, [typo], false));
     yield* Effect.flip(configure(empty, [{ ...typo, to: 'VRTU' }]));
+    yield* Effect.flip(configure(empty, [{ ...typo, to: 'a' }]));
+    yield* Effect.flip(configure(empty, [typo, typo]));
   }),
 );

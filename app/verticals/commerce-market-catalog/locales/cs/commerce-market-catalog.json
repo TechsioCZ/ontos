@@ -107,11 +107,16 @@
       },
       "terms": "Výrazy se stejným významem",
       "termsHelp": "Každý výraz napište na nový řádek, například vrut a šroub do dřeva. Hledání kteréhokoli z nich najde i výrobky s ostatními.",
-      "termsError": "Zadejte 2 až 8 různých výrazů, každý na nový řádek a nejvýše o 100 znacích. Velikost písmen a diakritika výrazy nerozlišují.",
+      "termsError": "Zadejte 2 až 8 různých výrazů, každý na nový řádek a nejvýše o 100 znacích. Každý musí obsahovat slovo aspoň o 2 písmenech nebo číslicích. Velikost písmen a diakritika výrazy nerozlišují.",
       "from": "Zákazník napíše",
       "to": "Vyhledat jako",
       "correctionHelp": "Například vrtu → vrut.",
-      "correctionError": "Vyplňte oba výrazy, každý nejvýše o 100 znacích. Musí se lišit i jinak než velikostí písmen nebo diakritikou."
+      "correctionError": "Vyplňte oba výrazy, každý nejvýše o 100 znacích a se slovem aspoň o 2 písmenech nebo číslicích. Musí se lišit i jinak než velikostí písmen nebo diakritikou.",
+      "problems": {
+        "duplicate": "Stejné pravidlo už v seznamu je. Upravte výrazy, nebo okno zavřete.",
+        "tooManyRules": "Pravidel může být nejvýše {{rules}}. Nejdřív některé odstraňte.",
+        "tooManyAliases": "Pravidla by dohromady vytvořila víc než {{aliases}} dvojic výrazů a zpomalila by vyhledávání. Zkraťte seznam synonym nebo některé pravidlo odstraňte."
+      }
     },
     "market": {
       "lifecycle": {

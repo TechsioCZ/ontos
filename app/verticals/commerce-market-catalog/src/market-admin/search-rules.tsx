@@ -5,7 +5,12 @@ import { FormInput, FormTextarea, RadioGroup } from '@app/admin-ui/form-controls
 import { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-proposal';
 import { akrosSearchRulesOf } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { StorefrontCatalogSettings } from '@app/merchandise-storefront-contracts/merchandise-model';
-import { isUsableSearchRule, SearchRuleSchema } from '@app/merchandise-storefront-contracts/search-rules';
+import {
+  isUsableSearchRule,
+  SEARCH_RULE_LIMITS,
+  SearchRuleSchema,
+  searchRulesProblem,
+} from '@app/merchandise-storefront-contracts/search-rules';
 import type { SearchRule } from '@app/merchandise-storefront-contracts/search-rules';
 import { Badge } from '@techsio/ui-kit/atoms/badge';
 import { Button } from '@techsio/ui-kit/atoms/button';
@@ -44,6 +49,9 @@ const ruleOf = ({ from, kind, terms, to }: RuleForm) =>
 const describeRule = (rule: SearchRule) =>
   rule.kind === 'EQUIVALENT' ? rule.terms.join(' = ') : `${rule.from} → ${rule.to}`;
 
+/** Why the form cannot be saved: the rule itself, or the list it would make. */
+type Problem = 'rule' | NonNullable<ReturnType<typeof searchRulesProblem>>;
+
 /** The open dialog; `rule` is the rule it changes, absent for a new one. */
 type Opened =
   | { readonly form: RuleForm; readonly kind: 'edit'; readonly rule?: SearchRule }
@@ -52,16 +60,22 @@ type Opened =
 const RuleFields = ({
   busy,
   form,
-  invalid,
   onChange,
+  problem,
 }: {
   readonly busy: boolean;
   readonly form: RuleForm;
-  readonly invalid: boolean;
   readonly onChange: (form: RuleForm) => void;
+  readonly problem: Problem | null;
 }) => {
   const { text } = useMarketText();
-  const status = invalid ? 'error' : 'default';
+  const status = problem === null ? 'default' : 'error';
+  const help = (ruleHelp: string, ruleError: string) => {
+    if (problem === null) {
+      return text(ruleHelp);
+    }
+    return problem === 'rule' ? text(ruleError) : text(`searchRules.problems.${problem}`, SEARCH_RULE_LIMITS);
+  };
   return (
     <>
       <RadioGroup
@@ -88,7 +102,7 @@ const RuleFields = ({
       {form.kind === 'EQUIVALENT' ? (
         <FormTextarea
           disabled={busy}
-          helpText={text(invalid ? 'searchRules.termsError' : 'searchRules.termsHelp')}
+          helpText={help('searchRules.termsHelp', 'searchRules.termsError')}
           id="search-rule-terms"
           label={text('searchRules.terms')}
           name="search-rule-terms"
@@ -111,7 +125,7 @@ const RuleFields = ({
           />
           <FormInput
             disabled={busy}
-            helpText={text(invalid ? 'searchRules.correctionError' : 'searchRules.correctionHelp')}
+            helpText={help('searchRules.correctionHelp', 'searchRules.correctionError')}
             id="search-rule-to"
             label={text('searchRules.to')}
             name="search-rule-to"
@@ -141,14 +155,14 @@ export const SearchRulesSection = ({
   const toaster = useToast();
   const [opened, setOpened] = useState<Opened | null>(null);
   const [busy, setBusy] = useState(false);
-  const [invalid, setInvalid] = useState(false);
+  const [problem, setProblem] = useState<Problem | null>(null);
   const [failure, setFailure] = useState<WriteFailure | null>(null);
   const catalog = settings.storefrontCatalogSettings ?? {};
   const rules = akrosSearchRulesOf(catalog);
   const canManage = settings.canManageCatalog === true;
   const open = (next: Opened | null) => {
     setFailure(null);
-    setInvalid(false);
+    setProblem(null);
     setOpened(next);
   };
   const save = (next: readonly SearchRule[], saved: string) => {
@@ -186,11 +200,17 @@ export const SearchRulesSection = ({
     }
     const rule = opened === null ? Option.none() : ruleOf(opened.form);
     if (Option.isNone(rule)) {
-      setInvalid(true);
+      setProblem('rule');
       return;
     }
     const replaced = rules.findIndex((entry) => Equal.equals(entry, opened?.rule));
-    save(replaced === -1 ? [...rules, rule.value] : rules.with(replaced, rule.value), 'searchRules.saved');
+    const next = replaced === -1 ? [...rules, rule.value] : rules.with(replaced, rule.value);
+    const refused = searchRulesProblem(next);
+    if (refused !== undefined) {
+      setProblem(refused);
+      return;
+    }
+    save(next, 'searchRules.saved');
   };
   return (
     <SectionCard
@@ -258,11 +278,11 @@ export const SearchRulesSection = ({
           <RuleFields
             busy={busy}
             form={opened.form}
-            invalid={invalid}
             onChange={(form) => {
-              setInvalid(false);
+              setProblem(null);
               setOpened({ ...opened, form });
             }}
+            problem={problem}
           />
         </DialogFrame>
       )}

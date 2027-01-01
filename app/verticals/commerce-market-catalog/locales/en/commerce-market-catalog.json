@@ -107,11 +107,16 @@
       },
       "terms": "Terms with the same meaning",
       "termsHelp": "Write each term on a new line. Searching for any of them also finds products with the others.",
-      "termsError": "Enter 2 to 8 different terms, each on a new line and at most 100 characters long. Letter case and accents do not make terms different.",
+      "termsError": "Enter 2 to 8 different terms, each on a new line and at most 100 characters long. Each needs a word of at least 2 letters or digits. Letter case and accents do not make terms different.",
       "from": "Customer types",
       "to": "Search as",
       "correctionHelp": "For example vrtu → vrut.",
-      "correctionError": "Enter both terms, each at most 100 characters long. They must differ in more than letter case or accents."
+      "correctionError": "Enter both terms, each at most 100 characters long and with a word of at least 2 letters or digits. They must differ in more than letter case or accents.",
+      "problems": {
+        "duplicate": "This rule is already in the list. Change the terms or close the window.",
+        "tooManyRules": "There can be at most {{rules}} rules. Delete one first.",
+        "tooManyAliases": "Together the rules would make more than {{aliases}} pairs of terms and slow the search down. Shorten a list of synonyms or delete a rule."
+      }
     },
     "market": {
       "lifecycle": {

@@ -127,6 +127,39 @@ it.live('adds synonyms, one term per line, after refusing a single term', () =>
   }),
 );
 
+const expectRefusal = (rules: readonly SearchRule[], terms: string, message: string) =>
+  Effect.gen(function* refuseSave() {
+    yield* Layer.build(network);
+    yield* mount(rules);
+    yield* click(copy('add'));
+    yield* type('#search-rule-terms', terms);
+    yield* click(copy('save'));
+    yield* waitUntil(() => text().includes(message));
+    expect(commands).toEqual([]);
+  });
+
+it.live('refuses a term of one letter', () => expectRefusal([], 'matice\na', copy('termsError')));
+
+it.live('refuses a rule the list already holds', () =>
+  expectRefusal([synonyms], 'Šroub do dřeva\nVRUT', copy('problems.duplicate')),
+);
+
+it.live('refuses a rule over the number of rules', () =>
+  expectRefusal(
+    Array.from({ length: 200 }, (_, index) => ({ ...typo, from: `preklep${index}` })),
+    'matice\nmatka',
+    'Pravidel může být nejvýše 200.',
+  ),
+);
+
+it.live('refuses a rule over the number of combinations', () =>
+  expectRefusal(
+    Array.from({ length: 62 }, (_, index) => ({ ...typo, from: `preklep${index}`, to: 'slovo0' })),
+    Array.from({ length: 8 }, (_, index) => `slovo${index}`).join('\n'),
+    'víc než 500 dvojic výrazů',
+  ),
+);
+
 it.live('changes a typo correction in place', () =>
   Effect.gen(function* editTypo() {
     yield* Layer.build(network);
