@@ -200,18 +200,45 @@ const define = (database: PricingTestDatabase, input: Parameters<typeof command>
     pricePersistenceForScope(transaction, scope).pipe(Effect.flatMap((prices) => prices.define(command(input)))),
   );
 
+const sourcePricesRequest = {
+  limit: 2,
+  offset: 1,
+  priceGroupRef: listRef(1),
+  sourceSystem: { ownerModuleId: 'commerce.pricing', sourceSystemRef: 'abra' },
+};
 const sourcePricesPage = (database: PricingTestDatabase) =>
   measured(database, ['price_revisions'], (transaction) =>
     priceGroupSourcePricesPersistenceForScope(transaction, scope).pipe(
-      Effect.flatMap((service) =>
-        service.list({
-          limit: 2,
-          offset: 1,
-          priceGroupRef: listRef(1),
-          sourceSystem: { ownerModuleId: 'commerce.pricing', sourceSystemRef: 'abra' },
-        }),
-      ),
+      Effect.flatMap((service) => service.list(sourcePricesRequest)),
     ),
+  );
+
+/**
+ * Index pages of the schedule entries one list page reads when PostgreSQL joins Price by Price, as it does wherever it
+ * expects few Prices in a list. Rows would not show it: an index walked for one entry still returns one row.
+ */
+const scheduleIndexPages = (transaction: PricingTransaction) =>
+  readCount(
+    transaction,
+    sql`select coalesce(sum(pg_catalog.pg_stat_get_xact_blocks_fetched(indexrelid)), 0)::text as rows
+          from pg_catalog.pg_index where indrelid = 'pricing.price_schedule_entries'::regclass`,
+  );
+const sourcePricesSchedulePages = (database: PricingTestDatabase) =>
+  database.transaction((transaction: PricingTransaction) =>
+    Effect.gen(function* measureSchedulePages() {
+      yield* transaction.execute(
+        sql`select set_config('ontos.tenant_id', ${tenantId}, true),
+                   set_config('ontos.legal_entity_id', ${legalEntityId}, true),
+                   set_config('enable_hashjoin', 'off', true),
+                   set_config('enable_mergejoin', 'off', true)`,
+        'objects',
+      );
+      const scoped = yield* installOperationalScope(transaction, scope, defineDatabaseIdentityEnrollment([]));
+      const before = yield* scheduleIndexPages(transaction);
+      const service = yield* priceGroupSourcePricesPersistenceForScope(scoped, scope);
+      yield* service.list(sourcePricesRequest);
+      return (yield* scheduleIndexPages(transaction)) - before;
+    }),
   );
 
 const withTenant = Effect.gen(function* cleanTenant() {
@@ -309,6 +336,8 @@ it.live('reads the same few rows for an imported Price however many Prices the T
       expect(Math.max(large.created, large.changed, large.resent)).toBeLessThan(30);
       // Two documents of two reads each, plus the superseded Revision a changed Price keeps.
       expect(Math.max(small.page, large.page)).toBeLessThan(10);
+      // One descent of an index for each Price of the list, never a walk of all its entries.
+      expect((yield* sourcePricesSchedulePages(runtime)) / large.count).toBeLessThan(5);
     }),
   ),
 );
