@@ -18,6 +18,8 @@ import type {
 import { EmailDeliveryEventSchema, pendingToptransFromMinor, SIAMPARK_LEGAL_ENTITY_ID } from './contract.ts';
 import type { OrderEmailCopy, OrderEmailLanguage } from './order-email-copy.ts';
 import { orderEmailCopy } from './order-email-copy.ts';
+import type { RegistrationVerificationOutcome } from './registration-verification-copy.ts';
+import { registrationVerificationEmailCopy } from './registration-verification-copy.ts';
 
 export const AkrosOrderEmailEventSchema = EmailDeliveryEventSchema.pick([
   'ORDER_CREATED',
@@ -853,6 +855,45 @@ export const storefrontWithdrawalEmail = (withdrawal: StorefrontWithdrawalInput)
     }),
     subject,
     text,
+  };
+};
+
+/** Result of the manual registration verification; APPROVED carries the sign-in CTA, REJECTED only the contact. */
+export const registrationVerificationEmail = (
+  outcome: RegistrationVerificationOutcome,
+  options: { readonly language?: OrderEmailLanguage; readonly storefrontUrl: string },
+): RenderedEmail => {
+  const language = options.language ?? 'cs';
+  const copy = registrationVerificationEmailCopy[language];
+  const loginUrl = `${options.storefrontUrl.replace(/(?<!\/)\/+$/u, '')}/cs/prihlaseni`;
+  if (outcome === 'APPROVED') {
+    const { approved } = copy;
+    const bodyHtml =
+      `<p style="margin:0 0 14px">${escapeHtml(approved.text)}</p>` +
+      `<div style="margin:24px 0 8px">${emailButton('AKROS', approved.cta, loginUrl)}</div>`;
+    return {
+      html: emailLayout({
+        bodyHtml,
+        heading: approved.heading,
+        language,
+        preheader: approved.text,
+        theme: 'AKROS',
+      }),
+      subject: approved.subject,
+      text: `${approved.text}\n\n${approved.cta}: ${loginUrl}`,
+    };
+  }
+  const { rejected } = copy;
+  return {
+    html: emailLayout({
+      bodyHtml: `<p style="margin:0 0 14px">${escapeHtml(rejected.text)}</p>`,
+      heading: rejected.heading,
+      language,
+      preheader: rejected.text,
+      theme: 'AKROS',
+    }),
+    subject: rejected.subject,
+    text: rejected.text,
   };
 };
 
