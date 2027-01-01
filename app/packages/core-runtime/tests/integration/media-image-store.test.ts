@@ -1,19 +1,26 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { eq, sql } from 'drizzle-orm';
-import { Effect, Layer, Option, Predicate, Schema, Stream } from 'effect';
+import { DateTime, Effect, Layer, Option, Predicate, Schema, Stream } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 import { Base64 } from 'effect/encoding';
 
+import { ActorContextSchema, AuthorityWitnessSchema } from '../../src/access/model.ts';
+import { computeCanonicalValueHash } from '../../src/actions/canonical-value-hash.ts';
+import { findPostgresFailure } from '../../src/database/postgres-failure.ts';
 import { DATABASE_POOLS, makeCoreDatabase } from '../../src/db/client.ts';
 import { loadDatabaseConfig } from '../../src/db/config.ts';
 import { SHARED_RUNTIME_IDENTITY } from '../../src/db/database-identities.ts';
 import {
+  accessFrozenCommands,
+  accessProposals,
+  accessScopes,
   actionInvocations,
   legalEntities,
   mediaAssetRenditions,
   mediaAssets,
   mediaLinks,
+  mediaProposalImages,
   principals,
   tenants,
 } from '../../src/db/schema.ts';
@@ -33,6 +40,10 @@ import {
 import { insideDatabaseTransaction } from '../../src/db/transaction-io-guard.ts';
 import { makeMediaRestoreHold, MediaRestoreHold, parseRestoreHold } from '../../src/media/restore-hold.ts';
 import { ObjectStorage, ObjectStorageObjectExists } from '../../src/media/object-storage.ts';
+import { imageStageOwner } from '../../src/media/image-stage.ts';
+import type { ProposalImageBinding } from '../../src/media/proposal-image.ts';
+import { protectClaim, reserveClaim, settleWriterClaim } from '../../src/media/proposal-image-holds.ts';
+import { releaseIdleProposalImage } from '../../src/media/proposal-image-terminal.ts';
 import { MediaStageAdmission } from '../../src/media/stage-admission.ts';
 import { deriveMediaStorageKey } from '../../src/media/storage-key.ts';
 import { makeInMemoryObjectStorage } from '../../src/testing/media-object-storage.ts';
@@ -202,6 +213,21 @@ const storePhoto = (
     );
   }).pipe(fixture.admit, Effect.provideService(ObjectStorage, fixture.service));
 
+const claimViolation = Effect.fn('MediaStore.claimViolation')(function* claimViolation(
+  fixture: Effect.Success<typeof mediaFixture>,
+  input: typeof mediaProposalImages.$inferInsert,
+) {
+  const failure = yield* fixture
+    .inCompany(fixture.legalEntityId, (tx) =>
+      tx
+        .insert(mediaProposalImages)
+        .values(input)
+        .pipe(Effect.andThen(Effect.fail('unexpected insert'))),
+    )
+    .pipe(Effect.flip);
+  return Option.getOrThrow(findPostgresFailure(failure, ({ constraint }) => constraint !== undefined));
+});
+
 const imageServices = Layer.merge(NodeCrypto.layer, Layer.succeed(MediaRestoreHold, makeMediaRestoreHold()));
 it.layer(imageServices, { excludeTestServices: true })('Core Media image store', (suite) => {
   suite.effect('stores, serves, unlinks and relinks an uploaded image only for its company and resource', () =>
@@ -320,6 +346,160 @@ it.layer(imageServices, { excludeTestServices: true })('Core Media image store',
           }),
         );
         expect(foreignRelink).toBe(false);
+      }),
+    ),
+  );
+
+  suite.effect('rejects proposal images with a foreign tenant, missing frozen command or unproven release', () =>
+    Effect.scoped(
+      Effect.gen(function* proposalConstraints() {
+        const local = yield* imageScenario;
+        const foreign = yield* mediaFixture;
+        yield* local.store().pipe(Effect.provideService(ObjectStorage, local.service));
+        const row = {
+          bindingHash: yield* sha256(PNG),
+          mediaAssetId: local.actionInvocationId,
+          proposalInvocationId: local.actionInvocationId,
+          tenantId: local.tenantId,
+          writerId: yield* (yield* SecureRandom.SecureRandom).uuidV4(),
+        };
+        const crossTenant = { ...row, proposalInvocationId: foreign.actionInvocationId };
+        expect(yield* claimViolation(local, crossTenant)).toEqual({
+          code: '23503',
+          constraint: 'core_media_proposal_images_invocation_fk',
+        });
+        expect(yield* claimViolation(foreign, { ...crossTenant, tenantId: foreign.tenantId })).toEqual({
+          code: '23503',
+          constraint: 'core_media_proposal_images_asset_fk',
+        });
+        expect(yield* claimViolation(local, { ...row, proposalId: row.writerId })).toEqual({
+          code: '23503',
+          constraint: 'core_media_proposal_images_frozen_fk',
+        });
+        expect(yield* claimViolation(local, { ...row, protectionHash: row.bindingHash })).toEqual({
+          code: '23514',
+          constraint: 'core_media_proposal_images_protection_ck',
+        });
+        expect(yield* claimViolation(local, { ...row, releasedAt: yield* DateTime.nowAsDate })).toEqual({
+          code: '23514',
+          constraint: 'core_media_proposal_images_lifecycle_ck',
+        });
+      }),
+    ),
+  );
+
+  suite.effect('settles only the exact writer and retains a protected proposal image until its verified end', () =>
+    Effect.scoped(
+      Effect.gen(function* proposalLifecycle() {
+        const { actionInvocationId, inCompany, legalEntityId, principalId, service, tenantId } = yield* imageScenario;
+        const crypto = yield* SecureRandom.SecureRandom;
+        const writer = yield* crypto.uuidV4();
+        const retry = yield* crypto.uuidV4();
+        const proposalId = yield* crypto.uuidV4();
+        const scopeId = yield* crypto.uuidV4();
+        const capabilityKey = 'merchandise.product.image';
+        const requesterJson = yield* Schema.decodeUnknownEffect(ActorContextSchema)({ _tag: 'Principal', principalId });
+        const witness = yield* Schema.decodeUnknownEffect(AuthorityWitnessSchema)({
+          assignmentIncarnationId: yield* crypto.uuidV4(),
+          capabilityKey,
+          grantIncarnationId: yield* crypto.uuidV4(),
+          holderId: requesterJson,
+          mode: 'propose',
+          purpose: 'requester',
+          scopeId,
+        });
+        const binding: ProposalImageBinding = {
+          actionKey: 'merchandise.apply-command',
+          full: { byteSize: PNG.length, mimeType: 'image/png', sha256: yield* sha256(PNG) },
+          legalEntityId,
+          mediaAssetId: actionInvocationId,
+          originalRequestHash: 'media-store',
+          ownerTargetHash: imageStageOwner(product),
+          proposalInvocationId: actionInvocationId,
+          provider: service.providerId,
+          requesterPrincipalId: principalId,
+          tenantId,
+        };
+        const commandJson = { capabilityKey, payload: { binding } };
+        const commandDigest = computeCanonicalValueHash(commandJson);
+        const command = { capabilityKey, commandDigest, proposalId, scopeId, tenantId };
+        const expiresAt = (yield* DateTime.now).pipe(DateTime.add({ hours: 24 }), DateTime.toDateUtc);
+        const identity = {
+          commandDigest,
+          expiresAt,
+          proposalId,
+          proposalInvocationId: actionInvocationId,
+          requesterPrincipalId: principalId,
+          tenantId,
+        };
+        // Scope, proposal and frozen command are append-only. Roll back the entire synthetic lifecycle.
+        const outcome = yield* inCompany(legalEntityId, (tx) =>
+          Effect.gen(function* exerciseClaims() {
+            const ownClaim = eq(mediaProposalImages.tenantId, tenantId);
+            const claim = tx.select().from(mediaProposalImages).where(ownClaim);
+            expect(yield* reserveClaim(tx, binding, writer)).toEqual({ readOnly: false, sealedAt: null });
+            expect(yield* settleWriterClaim(tx, binding, retry, null).pipe(Effect.flip)).toBeInstanceOf(
+              MediaStoreUnavailable,
+            );
+            expect(yield* reserveClaim(tx, binding, retry).pipe(Effect.flip)).toBeInstanceOf(MediaStoreUnavailable);
+            yield* settleWriterClaim(tx, binding, writer, null);
+            expect(yield* claim).toMatchObject([
+              {
+                proposalId: null,
+                releasedAt: expect.any(Date),
+                settledWriterHash: expect.stringMatching(/^[a-f0-9]{64}$/u),
+                writerId: writer,
+              },
+            ]);
+            expect(yield* reserveClaim(tx, binding, retry)).toEqual({ readOnly: true, sealedAt: null });
+            expect(yield* settleWriterClaim(tx, binding, writer, null).pipe(Effect.flip)).toBeInstanceOf(
+              MediaStoreUnavailable,
+            );
+
+            yield* tx.insert(accessScopes).values({ legalEntityId, scopeId, tenantId });
+            yield* tx.insert(accessProposals).values({
+              ...command,
+              actionInvocationId,
+              expiresAt,
+              requesterAuthorityJson: [witness],
+              requesterJson,
+              requesterPrincipalId: principalId,
+              status: 'pending',
+            });
+            yield* tx.insert(accessFrozenCommands).values({ ...command, actionKey: binding.actionKey, commandJson });
+            yield* protectClaim(tx, { binding, ...identity }, retry, true, false);
+            yield* tx
+              .update(actionInvocations)
+              .set({ completedAt: sql`now()`, status: 'proposed' })
+              .where(eq(actionInvocations.actionInvocationId, actionInvocationId));
+            const protectedRows = yield* claim;
+            expect(protectedRows).toMatchObject([
+              {
+                proposalId,
+                protectionHash: expect.stringMatching(/^[a-f0-9]{64}$/u),
+                releasedAt: null,
+                settledWriterHash: null,
+                writerId: retry,
+              },
+            ]);
+            const end = { ...identity, status: 'lapsed' as const };
+            expect(yield* releaseIdleProposalImage(tx, end)).toBe(false);
+            yield* tx
+              .update(accessProposals)
+              .set({ endedAt: sql`now()`, status: end.status })
+              .where(eq(accessProposals.proposalId, proposalId));
+            // A terminal decision alone cannot free a claim whose persisted seal is no longer trustworthy.
+            const seal = Option.getOrThrow(Option.fromNullishOr(protectedRows[0]?.protectionHash));
+            yield* tx.update(mediaProposalImages).set({ protectionHash: binding.full.sha256 }).where(ownClaim);
+            expect(yield* releaseIdleProposalImage(tx, end)).toBe(false);
+            yield* tx.update(mediaProposalImages).set({ protectionHash: seal }).where(ownClaim);
+            expect(yield* releaseIdleProposalImage(tx, end)).toBe(true);
+            expect(yield* claim).toMatchObject([{ proposalId, releasedAt: expect.any(Date) }]);
+            expect(yield* releaseIdleProposalImage(tx, end)).toBe(false);
+            return yield* Effect.fail('rollback');
+          }),
+        ).pipe(Effect.flip);
+        expect(outcome).toBe('rollback');
       }),
     ),
   );
