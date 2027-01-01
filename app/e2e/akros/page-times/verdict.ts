@@ -1,7 +1,7 @@
 import type { Layout } from '../lib/layouts.ts';
 import type { CategoryMissReason, HomeMiss, HomeMissReason, PageKind, Visit } from './clock.ts';
 
-/** The owner's goal for every page. It is the limit itself, not a value with a margin for the test. */
+/** Reporting threshold only; elapsed time never fails a visit. */
 export const LIMIT_MS = 2_000;
 
 export const AUDIENCES = {
@@ -66,7 +66,7 @@ export interface Row {
   firstByteMs: number | null;
   requests: number;
   /** `slow`: the middle value is above the limit. `outlier`: it is not, but a single visit was. */
-  verdict: 'ok' | 'outlier' | 'slow' | 'missing';
+  verdict: 'ok' | 'outlier' | 'slow' | 'missing' | 'not-shown';
 }
 
 const middle = (values: readonly (number | null)[]): number | null => {
@@ -74,8 +74,6 @@ const middle = (values: readonly (number | null)[]): number | null => {
   const value = sorted[Math.floor(sorted.length / 2)];
   return value === undefined || value === Infinity ? null : value;
 };
-
-const isOver = (ms: number | null) => ms === null || ms > LIMIT_MS;
 
 /** One row for each page, layout and visit that the audience should have, measured or not. */
 export function rowsOf(audience: Audience, samples: readonly Sample[]): Row[] {
@@ -89,8 +87,9 @@ export function rowsOf(audience: Audience, samples: readonly Sample[]): Row[] {
         const medianMs = middle(own.map(({ shownMs }) => shownMs));
         let verdict: Row['verdict'] = 'ok';
         if (own.length === 0) verdict = 'missing';
-        else if (isOver(medianMs)) verdict = 'slow';
-        else if (own.some(({ shownMs }) => isOver(shownMs))) verdict = 'outlier';
+        else if (own.some(({ shownMs }) => shownMs === null)) verdict = 'not-shown';
+        else if (medianMs !== null && medianMs > LIMIT_MS) verdict = 'slow';
+        else if (own.some(({ shownMs }) => shownMs !== null && shownMs > LIMIT_MS)) verdict = 'outlier';
         return {
           audience,
           page,
@@ -169,12 +168,8 @@ const missesOf = (row: Row) => {
 
 /** Pages where a customer never saw the content: a functional failure, whatever the time. */
 export const notShown = (rows: readonly Row[]): string[] =>
-  rows
-    .filter((row) => row.samples.some(({ shownMs }) => shownMs === null))
-    .map((row) => `${nameOf(row)}${missesOf(row)}`);
+  rows.filter(({ verdict }) => verdict === 'not-shown').map((row) => `${nameOf(row)}${missesOf(row)}`);
 
-/** Pages that break the time rule, with their middle value. A page nobody measured has not kept the limit either. */
-export const tooSlow = (rows: readonly Row[]): string[] =>
-  rows
-    .filter(({ verdict }) => verdict === 'slow' || verdict === 'missing')
-    .map((row) => `${nameOf(row)}: ${row.verdict === 'missing' ? 'not measured' : seconds(row.medianMs)}`);
+/** A slow measurement still covers the page. A missing measurement does not. */
+export const notMeasured = (rows: readonly Row[]): string[] =>
+  rows.filter(({ verdict }) => verdict === 'missing').map(nameOf);

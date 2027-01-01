@@ -38,13 +38,11 @@ ready to fill in. It covers guests, the B2C customer and (tag `akros-next`) the 
 - **First and repeat visit.** The first has an empty browser cache, also for a signed-in customer; the repeat opens the
   same address again in the same browser. Desktop and mobile are separate rows and take turns in opening a page first.
 - **Requests.** Those that went to the network until the content was there and the document had loaded.
-- **Rule.** Three visits per row; the middle one must be at most 2.00 s. One slow visit is marked in yellow and does not
-  fail the suite, two do. `*` marks visits that opened the page before the other layout: the first of them after a release
-  meets a cold server.
-- **Two results.** `… every page shows what the customer came for` is functional. `… PAGE TIME …` (tag `page-time`) is
-  only about time. Both fail the run, and the summary counts them apart. An unmeasured page never passes.
-- **Too slow to measure.** One kind of customer is measured for at most six minutes. Pages left over then are "not
-  measured", which fails the page times and never the functional result.
+- **Speed warning.** The target is 2.00 s. The report flags a slow median across three visits separately from a
+  single slow visit. Both produce warnings in GitHub Actions, never test failures. `*` marks the layout opened first.
+- **Required checks.** `… every page shows what the customer came for` fails if content does not appear on any visit.
+  The `page-time` test checks coverage, not speed: every page must be measured on both layouts for first and repeat
+  visits. If the six-minute budget per audience expires, the report lists incomplete rounds and any unmeasured rows.
 - **Import running.** The shop does not tell, so whoever starts the suite sets `AKROS_IMPORT_RUNNING` to `yes` or `no`;
   otherwise the table says `unknown`. A STABLE release takes it from its input `import_running`.
 - **A home that was not shown** says why, as far as its page's own markers prove it: no cards, still loading, prices

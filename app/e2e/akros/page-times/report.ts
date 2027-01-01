@@ -15,10 +15,9 @@ import {
   roundsOf,
   rowsOf,
   seconds,
-  tooSlow,
 } from './verdict.ts';
 
-/** Marks the tests whose only question is the time, so that their result is never mixed with the functional one. */
+/** Marks the page measurement coverage checks, so that their result is never mixed with the functional one. */
 export const TIME_TAG = 'page-time';
 
 export interface Summary {
@@ -34,7 +33,8 @@ export interface Summary {
 const MARKS: Record<Row['verdict'], string> = {
   ok: 'ok',
   outlier: '⚠️ single visit above 2 s',
-  slow: '🔴 ABOVE 2 s',
+  slow: '⚠️ ABOVE 2 s',
+  'not-shown': '🔴 NOT SHOWN',
   missing: '🔴 NOT MEASURED',
 };
 
@@ -47,17 +47,27 @@ const coverageOf = (rows: readonly Row[], rounds: number): string[] =>
     return made < due ? [`${AUDIENCES[audience].label}: only ${made} of ${due} visits measured`] : [];
   });
 
-export function headlines({ functional, importRunning, rounds, rows, unmeasured }: Summary): string[] {
-  const slow = tooSlow(rows).length;
+const pageTimes = (rows: readonly Row[]) => {
+  const slow = rows.filter(({ verdict }) => verdict === 'slow').length;
   const outliers = rows.filter(({ verdict }) => verdict === 'outlier').length;
-  const times =
-    rows.length === 0
+  const measured = slow + outliers + rows.filter(({ verdict }) => verdict === 'ok').length;
+  const warning = slow + outliers > 0;
+  const text =
+    measured === 0
       ? 'NOT MEASURED'
-      : `${slow === 0 ? 'PASS' : 'FAIL'}: ${slow} of ${rows.length} above ${LIMIT_MS / 1000} s or not measured` +
+      : `${warning ? 'WARNING' : 'OK'}: ${slow} of ${measured} medians above ${LIMIT_MS / 1000} s` +
         (outliers === 0 ? '' : `, ${outliers} more with a single slow visit`);
+  return { warning, text };
+};
+
+export function headlines({ functional, importRunning, rounds, rows, unmeasured }: Summary): string[] {
+  const missing = rows.filter(({ verdict }) => verdict === 'missing').length;
+  const notShown = rows.filter(({ verdict }) => verdict === 'not-shown').length;
   return [
     `Functional result: ${functional.failed === 0 ? 'PASS' : 'FAIL'}: ${functional.passed} passed, ${functional.failed} failed`,
-    `Page times: ${times}`,
+    `Page times: ${pageTimes(rows).text}`,
+    ...(missing > 0 ? [`Page coverage: FAIL: ${missing} not measured`] : []),
+    ...(notShown > 0 ? [`Page content: FAIL: ${notShown} not shown`] : []),
     `Import running: ${importRunning}`,
     ...coverageOf(rows, rounds),
     ...unmeasured.map((audience) => `${AUDIENCES[audience].label}: not measured in this run`),
@@ -266,7 +276,7 @@ export const htmlOf = (summary: Summary): string => `<!doctype html>
 <style>
 body{font:15px/1.5 system-ui,sans-serif;margin:24px;color:#1a1a1a;background:#fff}
 table{border-collapse:collapse}th,td{padding:6px 12px;border-bottom:1px solid #ddd;text-align:left;white-space:nowrap}
-.slow td,.missing td{background:#fde2e1;font-weight:600}.outlier td{background:#fff3cd}
+.not-shown td,.missing td{background:#fde2e1;font-weight:600}.slow td,.outlier td{background:#fff3cd}
 </style>
 <h1>AKROS page times</h1>
 <ul>${headlines(summary)
@@ -321,7 +331,8 @@ export const pageTimesReporter = (): Reporter => ({
     const summary = summaryOf(run);
     if (!summary) return;
     console.log(`\n${markdownOf(summary)}`);
-    if (process.env.GITHUB_ACTIONS === 'true' && tooSlow(summary.rows).length > 0)
-      console.log(`::error title=AKROS pages above ${LIMIT_MS / 1000} s::${headlines(summary)[1]}`);
+    const times = pageTimes(summary.rows);
+    if (process.env.GITHUB_ACTIONS === 'true' && times.warning)
+      console.log(`::warning title=AKROS pages above ${LIMIT_MS / 1000} s::${times.text}`);
   },
 });

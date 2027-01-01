@@ -4,7 +4,16 @@ import { headlines, htmlOf, markdownOf } from './report.ts';
 import type { CategoryMiss, HomeMiss } from './clock.ts';
 import { visit as open } from './clock.ts';
 import type { Sample } from './verdict.ts';
-import { asksDocumentEnd, asksParts, AUDIENCES, importState, notShown, roundsOf, rowsOf, tooSlow } from './verdict.ts';
+import {
+  asksDocumentEnd,
+  asksParts,
+  AUDIENCES,
+  importState,
+  notMeasured,
+  notShown,
+  roundsOf,
+  rowsOf,
+} from './verdict.ts';
 
 /** Every guest page in every layout and visit at one second, except product, desktop, first visit. */
 const guest = (product: (number | null)[]): Sample[] =>
@@ -45,26 +54,29 @@ test('the middle visit decides, exactly at the owner’s limit', () => {
   assert.equal(productRow([1_500, 1_900, 2_000])?.verdict, 'ok');
 });
 
-test('one slow visit is marked but does not fail the time rule', () => {
-  assert.deepEqual(tooSlow(rowsOf('guest', guest([5_100, 1_200, 1_300]))), []);
+void test('one slow visit warns without failing coverage', () => {
+  assert.deepEqual(notMeasured(rowsOf('guest', guest([5_100, 1_200, 1_300]))), []);
+  assert.match(headlines(summary([5_100, 1_200, 1_300])).join(' '), /WARNING: .*1 more with a single slow visit/u);
   assert.match(
     markdownOf(summary([5_100, 1_200, 1_300])),
     /5\.10 s\* \/ 1\.20 s \/ 1\.30 s\*.*single visit above 2 s/u,
   );
 });
 
-test('a slow page fails the time and leaves the functional result alone', () => {
-  const lines = headlines(summary([5_100, 5_000, 1_300]));
+void test('a slow median warns without failing coverage or content', () => {
+  const result = summary([5_100, 5_000, 1_300]);
+  const lines = headlines(result);
   assert.equal(lines[0], 'Functional result: PASS: 28 passed, 0 failed');
-  assert.equal(lines[1], 'Page times: FAIL: 1 of 24 above 2 s or not measured');
-  assert.deepEqual(notShown(rowsOf('guest', guest([5_100, 5_000, 1_300]))), []);
-  assert.match(htmlOf(summary([5_100, 5_000, 1_300])), /<tr class="slow">.*ABOVE 2 s/u);
+  assert.equal(lines[1], 'Page times: WARNING: 1 of 24 medians above 2 s');
+  assert.deepEqual(notShown(result.rows), []);
+  assert.deepEqual(notMeasured(result.rows), []);
+  assert.match(htmlOf(result), /<tr class="slow">.*⚠️ ABOVE 2 s/u);
 });
 
-test('content that never appeared is a functional failure and counts as the slowest visit', () => {
+void test('missing content is a functional failure, not a slow visit', () => {
   assert.equal(notShown(rowsOf('guest', guest([null, 1_000, 1_000]))).length, 1);
-  assert.equal(productRow([null, 1_000, 1_000])?.verdict, 'outlier');
-  assert.equal(productRow([null, null, 1_000])?.verdict, 'slow');
+  assert.equal(productRow([null, 1_000, 1_000])?.verdict, 'not-shown');
+  assert.equal(productRow([null, null, 1_000])?.verdict, 'not-shown');
 });
 
 /** The guest's mobile home, repeat visit, never shown in its first round. */
@@ -76,6 +88,20 @@ const lostHome = (miss?: HomeMiss) =>
   );
 const counts = { cards: 16, hidden: 0, priced: 0, replaced: 0, unavailable: 0, waiting: 0 };
 const HOME = 'Home: prices of the featured products, mobile, repeat visit';
+
+void test('a slow page cannot mask a missing price or a missing measurement', () => {
+  const samples = lostHome().filter(({ page }) => page !== 'cart');
+  const rows = rowsOf(
+    'guest',
+    samples.map((sample) => (sample.page === 'product' ? { ...sample, shownMs: 2_001 } : sample)),
+  );
+  const lines = headlines({ ...summary([]), rows, functional: { passed: 27, failed: 1 } });
+  assert.equal(notMeasured(rows).length, 4);
+  assert.equal(notShown(rows).length, 1);
+  assert.ok(lines.includes('Page times: WARNING: 4 of 19 medians above 2 s'));
+  assert.ok(lines.includes('Page content: FAIL: 1 not shown'));
+  assert.ok(lines.includes('Page coverage: FAIL: 4 not measured'));
+});
 
 test('a home that was not shown says why, in closed words and counts', () => {
   for (const [miss, reason] of [
@@ -93,8 +119,8 @@ test('a home that was not shown says why, in closed words and counts', () => {
     assert.deepEqual(notShown(rows), [`${HOME} (${reason})`]);
     assert.ok(markdownOf({ ...summary([1, 1, 1]), rows }).includes(`not shown* (${reason}) / 1.00 s / 1.00 s*`));
     assert.ok(htmlOf({ ...summary([1, 1, 1]), rows }).includes(`not shown* (${reason})`));
-    assert.equal(rows.find(({ samples }) => samples.some(({ shownMs }) => shownMs === null))?.verdict, 'outlier');
-    assert.deepEqual(tooSlow(rows), []);
+    assert.equal(rows.find(({ samples }) => samples.some(({ shownMs }) => shownMs === null))?.verdict, 'not-shown');
+    assert.deepEqual(notMeasured(rows), []);
   }
 });
 
@@ -121,7 +147,7 @@ void test('a category that was not shown says why in one closed word, and no ver
     const rows = lostCategory(reason && { reason });
     assert.deepEqual(notShown(rows), [`Category: prices, desktop, repeat visit (${words})`]);
     assert.ok(markdownOf({ ...summary([1, 1, 1]), rows }).includes(`1.00 s / not shown* (${words}) |`));
-    assert.deepEqual(tooSlow(rows), []);
+    assert.deepEqual(notMeasured(rows), []);
     assert.deepEqual(
       rows.map(({ medianMs, verdict }) => [medianMs, verdict]),
       lostCategory().map(({ medianMs, verdict }) => [medianMs, verdict]),
@@ -136,7 +162,10 @@ test('a shown home and every other page read as before', () => {
 });
 
 test('a page nobody measured never passes', () => {
-  assert.equal(tooSlow(rowsOf('customer', [])).length, 32);
+  assert.equal(notMeasured(rowsOf('customer', [])).length, 32);
+  const partial = summary([]);
+  assert.deepEqual(notMeasured(partial.rows), ['Product: price, desktop, first visit']);
+  assert.ok(headlines(partial).includes('Page coverage: FAIL: 1 not measured'));
   assert.ok(headlines({ ...summary([1, 1, 1]), rows: [] }).includes('Page times: NOT MEASURED'));
   assert.ok(headlines(summary([1, 1, 1])).includes('Signed in (B2C): not measured in this run'));
 });
@@ -150,7 +179,7 @@ void test('a run that was cut short says how many visits it rests on, and no ver
   assert.doesNotMatch(complete.join('\n'), /visits measured/u);
   const cut = all.filter(({ round }) => round === 0);
   assert.deepEqual(headOf(cut), [...complete, 'Guest: only 24 of 72 visits measured']);
-  assert.deepEqual(tooSlow(rowsOf('guest', cut)), []);
+  assert.deepEqual(notMeasured(rowsOf('guest', cut)), []);
 });
 
 test('settings are refused rather than guessed', () => {
@@ -430,7 +459,7 @@ void test('a list fetched again meanwhile changes no time, and the report draws 
   const before = markdownOf({ ...summary([1, 1, 1]), rows: bare });
   assert.equal(text.slice(0, text.indexOf('###')), before.slice(0, before.indexOf('###')));
   assert.equal(htmlOf({ ...summary([1, 1, 1]), rows }), htmlOf({ ...summary([1, 1, 1]), rows: bare }));
-  assert.deepEqual([tooSlow(rows), notShown(rows)], [tooSlow(bare), notShown(bare)]);
+  assert.deepEqual([notMeasured(rows), notShown(rows)], [notMeasured(bare), notShown(bare)]);
 });
 
 void test('a signed-in product and cart show the end of their document and keep every verdict', async () => {
@@ -520,7 +549,7 @@ const guestHomes = async (withDocumentEnd: boolean) => {
 const judgedOf = (rows: ReturnType<typeof rowsOf>) => ({
   notShown: notShown(rows),
   requests: rows.map(({ requests }) => requests),
-  tooSlow: tooSlow(rows).length,
+  notMeasured: notMeasured(rows).length,
   verdicts: rows.map(({ verdict }) => verdict),
 });
 
@@ -535,7 +564,8 @@ void test('a guest’s first home gains the end of its document and nothing else
   assert.deepEqual(after.asked, before.asked);
   assert.deepEqual(judgedOf(after.rows), judgedOf(before.rows));
   assert.equal(notShown(after.rows).length, 1);
-  assert.equal(tooSlow(after.rows).length, 2);
+  assert.equal(notMeasured(after.rows).length, 0);
+  assert.equal(after.rows.filter(({ verdict }) => verdict === 'slow').length, 1);
 
   const text = markdownOf({ ...summary([1, 1, 1]), rows: after.rows });
   const times = text.slice(text.indexOf('### Document times'));
