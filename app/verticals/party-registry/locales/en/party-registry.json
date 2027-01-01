@@ -160,6 +160,7 @@
           "newContact": "(new)",
           "contactTypes": {
             "EMAIL": "E-mail",
+            "EMAIL_DOCUMENTS": "E-mail for electronic documents",
             "PHONE": "Phone",
             "ADDRESS": "Address"
           },

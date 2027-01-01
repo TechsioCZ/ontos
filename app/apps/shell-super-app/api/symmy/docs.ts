@@ -167,6 +167,19 @@ Read imported customer results with \`GET /admin/customers\`; it deliberately re
 Each imported customer's \`party\` carries its name, contacts and, for an organization, its current company
 \`officialIdentifiers\` (\`ICO\`, \`CZ_DIC\`) as Party Registry accepted them; a person's list is always empty.
 For OntOS → Abra customer synchronization, use \`GET /admin/customer-export\` with its separately enrolled company export receiver and current native Privacy authority. Shop registration alone does not grant ERP export consent or another legal basis.
+**E-mail for electronic documents.** An ABRA firm has two e-mails, and OntOS keeps them as two entries of \`contacts\`:
+
+| ABRA firm field | \`customers[].contacts[]\` in \`POST /customers/batch\` |
+| --- | --- |
+| \`ResidenceAddress_ID.EMail\` (main e-mail) | \`{ "type": "EMAIL", "value": "…", "preferred": true }\` |
+| \`ElectronicAddress_ID.EMail\` ("E-mail pro el. zpracování dokladů") | \`{ "type": "EMAIL", "value": "…", "preferred": false, "usage": "DOCUMENTS" }\` |
+
+Send both entries even when the two addresses are the same. A customer has one \`DOCUMENTS\` e-mail: a new address replaces the
+earlier one, and omitting it changes nothing. One entry holds one address: when ABRA holds several separated by \`;\` or
+\`,\`, send the first as \`DOCUMENTS\`. Leave out an empty value and one that is not an e-mail address; either answers \`400\`.
+Both customer reads return \`usage: "DOCUMENTS"\` on this contact; from \`GET /admin/customer-export\` write it to
+\`ElectronicAddress_ID.EMail\`.
+
 A customer whose Party is archived or is no longer a current customer of the company is left out of its page, so a
 page can hold fewer than \`limit\` customers; \`count\` still counts it. Page with \`offset += limit\` until \`offset >= count\`.
 
@@ -323,6 +336,7 @@ types come from AKROS; OntOS never sends an ABRA id.
 | \`createdAt\` (its Europe/Prague date) | \`docdate\` |
 | \`billingCompany.name\` / \`ico\` / \`dic\` | firm \`name\` / \`orgidentnumber\` / \`vatidentnumber\`; \`contact.name\` only when there is no company |
 | \`contact\`, \`billingAddress\` | firm \`residenceaddress\` |
+| \`contact.email\` | for a firm you create, also \`ElectronicAddress_ID.EMail\` ("E-mail pro el. zpracování dokladů"); never overwrite a value an existing firm already has |
 | \`deliveryRecipient\`, \`deliveryAddress\` | firm office address with its \`recipient\` |
 | \`lines[]\` | stock rows (\`rowtype\` 3), store card by \`code\` = \`sku\`; \`quantity\` / \`unit\` → \`quantity\` / \`qunit\`; \`vatRate\` → \`vatrate\` |
 | \`shipping\` | non-stock row (\`rowtype\` 2), text = \`shipping.label\` |
@@ -553,6 +567,10 @@ The answer is \`202\`; read \`GET /jobs/{id}\` for item outcomes.`,
           customers: [
             {
               businessName: 'AKROS partner',
+              contacts: [
+                { preferred: true, type: 'EMAIL', value: 'obchod@partner.example' },
+                { preferred: false, type: 'EMAIL', usage: 'DOCUMENTS', value: 'fakturace@partner.example' },
+              ],
               customerId: exampleCustomerId,
               dealerDiscountBps: 1250,
               kind: 'ORGANIZATION',

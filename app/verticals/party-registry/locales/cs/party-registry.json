@@ -162,6 +162,7 @@
           "newContact": "(nový)",
           "contactTypes": {
             "EMAIL": "E-mail",
+            "EMAIL_DOCUMENTS": "E-mail pro el. zpracování dokladů",
             "PHONE": "Telefon",
             "ADDRESS": "Adresa"
           },

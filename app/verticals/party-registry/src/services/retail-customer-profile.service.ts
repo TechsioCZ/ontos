@@ -41,7 +41,11 @@ export const selectRetailProfileContact = (items: readonly PartyContactPoint[], 
   items
     .flatMap((item) => {
       const { value } = item;
-      return item.current && item.state === 'ACTIVE' && value.type !== 'ADDRESS' && value.type === type
+      return item.current &&
+        item.state === 'ACTIVE' &&
+        value.type !== 'ADDRESS' &&
+        value.type === type &&
+        value.usage !== 'DOCUMENTS'
         ? [{ ...item, value }]
         : [];
     })

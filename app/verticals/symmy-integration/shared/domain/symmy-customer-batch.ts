@@ -84,6 +84,8 @@ export const symmyCustomerContactRecordSeed = (
     contact.type === 'PHONE' ? (contact.countryCode ?? '') : '',
     contact.type === 'PHONE' ? (contact.extension ?? '') : '',
     contact.preferred ? 'preferred' : 'regular',
+    // Only when stated, so the records of contacts imported without a usage keep their names.
+    ...(contact.type === 'EMAIL' && contact.usage !== undefined ? [contact.usage] : []),
   ]
     .map((part) => `${part.length}:${part}`)
     .join('');

@@ -4,6 +4,7 @@ import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
 import { SourcePersonOccurrenceRequestSchema } from './source-person-admission.ts';
+import { EmailUsageSchema } from '../domain/contact-point.ts';
 import { PartyRefSchema } from '../resources/party.ts';
 import { PartyContactPointRefSchema } from '../resources/party-contact-point.ts';
 
@@ -36,6 +37,8 @@ export const SourceProfileExportContactSchema = Schema.Struct({
   normalizedValue: Schema.String,
   displayValue: Schema.String.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
   purposes: Schema.Array(Schema.String).check(Schema.isMaxLength(256)),
+  /** Present only on the e-mail for electronic documents. */
+  usage: Schema.optionalKey(EmailUsageSchema),
 });
 /** A current company identifier of an organization Party: its IČO or its DIČ, as Party accepted it. */
 export const SourceProfileExportOfficialIdentifierSchema = Schema.Struct({
