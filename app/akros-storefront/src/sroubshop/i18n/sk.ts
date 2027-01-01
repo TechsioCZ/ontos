@@ -484,6 +484,10 @@ export const sk: Dictionary = {
       intro:
         "Registrácia sa po prihlásení dokončí sama, zvyčajne v priebehu niekoľkých sekúnd. Kým sa nedokončí, účet ešte nemôže nakupovať. Tu vidíte jej stav a môžete ju obnoviť, keby sa zastavila.",
       logIn: "Prihlásiť sa overeným účtom",
+      reconciliation: {
+        text: "Vašu registráciu potrebujeme dodatočne overiť. Akonáhle bude overenie dokončené, budeme vás informovať e-mailom.",
+        title: "Registrácia čaká na overenie",
+      },
       restart: "Začať nové prijatie účtu",
       resume: "Obnoviť registráciu",
       subtitle: "Stav vášho účtu v tomto obchode",

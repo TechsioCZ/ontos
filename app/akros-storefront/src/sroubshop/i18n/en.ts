@@ -489,6 +489,10 @@ export const en: Dictionary = {
       intro:
         "Your registration completes by itself after you sign in, usually within a few seconds. Until it does, the account cannot place orders yet. Here you can see its state and resume it if it stops.",
       logIn: "Sign in with a verified account",
+      reconciliation: {
+        text: "We need to additionally verify your registration. Once the verification is complete, we will inform you by e-mail.",
+        title: "Registration is awaiting verification",
+      },
       restart: "Start a new account application",
       resume: "Resume registration",
       subtitle: "The status of your account in this shop",
