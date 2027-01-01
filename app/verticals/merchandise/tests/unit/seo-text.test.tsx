@@ -11,7 +11,6 @@ import {
   shellGatewayIssuer,
 } from '@app/shared-contracts/testing/http-double';
 import { CategoryNodeSchema, ProductRecordSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
-import { AKROS_SHOP_DESCRIPTION } from '@app/merchandise-storefront-contracts/storefront-seo';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 import { Effect, Layer, Option, Schema } from 'effect';
 import { constVoid } from 'effect/Function';
@@ -82,7 +81,8 @@ const rivets = {
   variants: [],
   vatRate: 21 as const,
 };
-const automaticDescription = 'NÝTY TRHACÍ ISO 15983/A2. Průměr: 3–6,4 mm. Délka: 6–40 mm.';
+const automaticDescription =
+  'NÝTY TRHACÍ ISO 15983/A2. Průměr: 3–6,4 mm. Délka: 6–40 mm. Materiál: nerez A2. Na výběr 2 varianty. Kód produktu: 10733700.';
 
 const mountProduct = (seo: { readonly seoDescription?: string; readonly seoTitle?: string } = {}) =>
   mountInRoute(
@@ -111,10 +111,11 @@ const mountCategory = (seo: { readonly seoDescription?: string; readonly seoTitl
         slug: 'srouby',
         ...seo,
       })}
+      childNames={[]}
       onBack={constVoid}
       onDeleted={constVoid}
       onSaved={constVoid}
-      parentName={undefined}
+      parentNames={[]}
       revision={4}
       showTranslations={false}
       siblings={[]}
@@ -206,7 +207,7 @@ it.live('a category shows its automatic SEO, and saves only a manual value', () 
     yield* pinTestDocument;
     yield* mountCategory({ seoDescription: '' });
     expect(field('category-seo-title').value).toBe('Šrouby');
-    expect(field('category-seo-description').value).toBe(AKROS_SHOP_DESCRIPTION);
+    expect(field('category-seo-description').value).toBe('Šrouby v e-shopu AKROS. Ceny a skladová dostupnost online.');
     expect(state('category-seo-description')).toBe('Automaticky');
     expect(button(labels.save)?.disabled).toBe(true);
     yield* type('category-seo-title', 'Nerezové šrouby');

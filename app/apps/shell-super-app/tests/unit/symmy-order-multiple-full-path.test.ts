@@ -61,6 +61,7 @@ const body = {
       identifier: { type: 'erpId', value: 'OC60000101' },
       lifecycle: 'ACTIVE',
       name: 'Sold only by ten',
+      seoTitle: 'Titulek z ABRY',
       variants: [
         {
           identifier: { type: 'variantId', value: 'OC60000101' },
@@ -134,10 +135,11 @@ it.effect('a variant sent with order multiple 10 is refused at 2 pieces and orde
     assert.isDefined(rows);
     // 2. The admission keeps the terms per Catalog Variant (symmy_integration.variant_sales_terms).
     const statedAt = DateTime.makeUnsafe('2026-12-31T05:00:00.000Z');
+    const seoTitleStatedAt = DateTime.formatIso(statedAt);
     const kept = yield* symmyProductVariantSalesTerms({ digest, prices: Option.none(), rows, tenantId });
     const [term] = kept;
     assert.isDefined(term);
-    expect(term.salesTerms).toEqual({ discountsExcluded: false, orderMultiple: '10' });
+    expect(term.salesTerms).toEqual({ discountsExcluded: false, orderMultiple: '10', seoTitle: 'Titulek z ABRY' });
     const { variantId } = term;
 
     // 3. The copy into the shop reads Catalog's product and the kept terms, and writes the shop row it links by SKU.
@@ -217,7 +219,9 @@ it.effect('a variant sent with order multiple 10 is refused at 2 pieces and orde
         return Response.json(
           Schema.encodeSync(SymmyVariantSalesTermsResponseSchema)({
             items: kept.flatMap((entry) =>
-              asked.variantIds.some((id) => id === entry.variantId) ? [{ ...entry, statedAt }] : [],
+              asked.variantIds.some((id) => id === entry.variantId)
+                ? [{ ...entry, salesTerms: { ...entry.salesTerms, seoTitleStatedAt }, statedAt }]
+                : [],
             ),
           }),
         );
@@ -247,6 +251,7 @@ it.effect('a variant sent with order multiple 10 is refused at 2 pieces and orde
         catalogVariantId: variantId,
         discountsExcluded: false,
         orderMultiple: 10,
+        seoTitle: { statedAt: seoTitleStatedAt, text: 'Titulek z ABRY' },
         sku,
         termsStatedAt: DateTime.formatIso(statedAt),
       },
@@ -259,6 +264,7 @@ it.effect('a variant sent with order multiple 10 is refused at 2 pieces and orde
       id: 'native',
       minimumQuantity: 10,
       orderQuantityMode: 'MINIMUM_MULTIPLE',
+      seoTitle: 'Titulek z ABRY',
       sourceOrderMultiple: 10,
     });
 

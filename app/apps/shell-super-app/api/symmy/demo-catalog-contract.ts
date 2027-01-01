@@ -14,6 +14,7 @@ import {
 } from '@app/merchandise/contracts/apply-command';
 import { Schema } from 'effect';
 
+import { SymmyProductSeoSchema } from '@app/symmy-integration/symmy-internal-contracts';
 import { symmyWriteOptions } from './contract.ts';
 
 export const SymmyDemoCatalogWriteErrors = [...symmyWriteOptions.error, ...importSourceCatalogActionErrors];
@@ -37,6 +38,8 @@ export const SymmyDemoCategoriesBatchRequestSchema = Schema.Struct({
       name: category.name,
       parentCode: Schema.optionalKey(text(100)),
       published: category.published,
+      /** The title and meta description of the category page. `null` returns to the automatic text; left out, it stays. */
+      ...SymmyProductSeoSchema.fields,
       slug: category.slug,
     }),
   ),
@@ -89,7 +92,6 @@ export const SymmyDemoProductUpdatesSchema = Schema.Struct({
       expectedUpdatedAt: update.expectedUpdatedAt,
       patch: update.patch,
       productId: update.id,
-      replaceSeo: update.replaceSeo,
     }),
   ).check(
     Schema.makeFilter(

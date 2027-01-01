@@ -91,10 +91,28 @@ const withoutTerms = ({
   orderMultiple: _multiple,
   packageQuantity: _package,
   priceTiers: _tiers,
+  seoDescription: _seoDescription,
+  seoTitle: _seoTitle,
   termsStatedAt: _statedAt,
   unit: _unit,
   ...rest
 }: SourceVariant): SourceVariant => rest;
+
+type SourceSeoText = NonNullable<SourceVariant['seoTitle']>;
+/** The SEO text unless the shop took the terms it was stated with, or later ones: staff may have changed it since. */
+const newSeoText = (stated: SourceSeoText | undefined, last: TakenSourcePrice | undefined) =>
+  stated === undefined ||
+  ((last?.termsStatedAt ?? null) !== null && DateTime.toEpochMillis(stated.statedAt) <= Number(last?.termsStatedAt))
+    ? undefined
+    : stated;
+const withNewSeo = (
+  { seoDescription, seoTitle, ...rest }: SourceVariant,
+  last: TakenSourcePrice | undefined,
+): SourceVariant => {
+  const [description, title] = [newSeoText(seoDescription, last), newSeoText(seoTitle, last)];
+  const described: SourceVariant = description === undefined ? rest : { ...rest, seoDescription: description };
+  return title === undefined ? described : { ...described, seoTitle: title };
+};
 
 /** What the row of a Catalog variant sells in by the ERP's word, and the last count the shop took of it. */
 export interface SourceRow {
@@ -175,7 +193,7 @@ export const judgeSourcePrices = (
       leftOut.push({ catalogVariantId, figure: 'TERMS', reason: termsReason });
     }
     const countable = isForeign ? withoutForeignCount(variant, row?.counted) : variant;
-    const current = termsReason === undefined ? variant : withoutTerms(countable);
+    const current = termsReason === undefined ? withNewSeo(variant, last) : withoutTerms(countable);
     const priceReason = priceLeftOut(variant, last);
     if (priceReason !== undefined) {
       leftOut.push({ catalogVariantId, figure: 'PRICE', reason: priceReason });

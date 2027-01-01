@@ -860,33 +860,35 @@ it('requires a single exact lookup and bounded, versioned, non-destructive produ
   }
 });
 
-it.effect('tells the owner to replace filled SEO texts only when the request says so', () =>
-  Effect.gen(function* seoMigration() {
+it.effect('sends the owner the SEO texts of a category and of a product edit as they came', () =>
+  Effect.gen(function* seoTexts() {
     const sent: unknown[] = [];
     const fetch: typeof globalThis.fetch = async (input, init) => {
-      sent.push(await new Request(input, init).json());
+      const body: unknown = await new Request(input, init).json();
+      sent.push(body);
+      const id = /"id":"(?<id>[^"]+)"/u.exec(JSON.stringify(body))?.groups?.['id'];
       return Response.json({
-        entityIds: ['native'],
+        entityIds: [id],
         revision: 8,
-        rows: [{ entityId: 'native', revision: 8, updatedAt: '2026-12-02T10:00:00.000Z' }],
+        rows: [{ entityId: id, revision: 8, updatedAt: '2026-12-02T10:00:00.000Z' }],
       });
     };
+    const withFetch = Effect.provideService(FetchHttpClient.Fetch, fetch);
     const edit = { ...nativeEdit, patch: { seoTitle: 'Titulek' } };
-    for (const item of [edit, { ...edit, replaceSeo: true }]) {
-      const body = yield* Schema.decodeUnknownEffect(SymmyDemoProductUpdatesSchema)({
-        expectedRevision: 7,
-        products: [item],
-      });
-      yield* executeSymmyDemoProductUpdates(context, body).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
-    }
-    const row = {
-      _tag: 'UpdateNativeProduct',
-      expectedUpdatedAt: edit.expectedUpdatedAt,
-      id: 'native',
-      patch: edit.patch,
-    };
-    expect(sent).toMatchObject([{ command: { rows: [row] } }, { command: { rows: [{ ...row, replaceSeo: true }] } }]);
-    expect(sent[0]).not.toHaveProperty(['command', 'rows', 0, 'replaceSeo']);
+    const edits = yield* Schema.decodeUnknownEffect(SymmyDemoProductUpdatesSchema)({
+      expectedRevision: 7,
+      products: [edit],
+    });
+    yield* executeSymmyDemoProductUpdates(context, edits).pipe(withFetch);
+    const categories = yield* Schema.decodeUnknownEffect(SymmyDemoCategoriesBatchRequestSchema)({
+      categories: [{ code: 'SEO', name: 'Šrouby', seoDescription: null, seoTitle: 'Nerezové šrouby', slug: 'srouby' }],
+      expectedRevision: 7,
+    });
+    yield* executeSymmyDemoCategoriesBatch(context, categories).pipe(withFetch);
+    expect(sent).toMatchObject([
+      { command: { rows: [{ _tag: 'UpdateNativeProduct', patch: edit.patch }] } },
+      { command: { rows: [{ _tag: 'CreateCategory', seoDescription: '', seoTitle: 'Nerezové šrouby' }] } },
+    ]);
   }),
 );
 

@@ -33,7 +33,7 @@ import type { Dispatch, SetStateAction } from 'react';
 import { useRef, useState } from 'react';
 import type { CategoryNode, ProductId } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { CatalogCategoryIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
-import { AKROS_SHOP_DESCRIPTION, automaticCategorySeo } from '@app/merchandise-storefront-contracts/storefront-seo';
+import { automaticCategorySeo } from '@app/merchandise-storefront-contracts/storefront-seo';
 import { browserAtomRuntime, browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { useRecordForm } from '../../../../ui/record-form.ts';
 import { newUuid } from './browser-crypto.ts';
@@ -264,11 +264,12 @@ const CategoryHistory = ({ selected }: { readonly selected: CategoryNode }) => (
 );
 
 interface CategoryEditorProps {
+  readonly childNames: readonly string[];
   /** The record's draft (`useRecordDraft`), which owns the form's values. */
   readonly draft: CategoryDraft;
   /** The form was submitted (Enter in a field): the same one save as the Save button. */
   readonly onSave: () => void;
-  readonly parentName: string | undefined;
+  readonly parentNames: readonly string[];
   readonly selected: CategoryNode;
   readonly setDraft: Dispatch<SetStateAction<CategoryDraft>>;
   readonly showTranslations: boolean;
@@ -278,9 +279,10 @@ interface CategoryEditorProps {
 
 /** The category's own fields. Editing them changes the draft only; the panel's Save button sends it. */
 const CategoryEditor = ({
+  childNames,
   draft: recordDraft,
   onSave,
-  parentName,
+  parentNames,
   selected,
   setDraft,
   showTranslations,
@@ -306,8 +308,9 @@ const CategoryEditor = ({
   const setSeoTitle = useAtomSet(categorySeoTitleField.setValue);
   const setSeoDescription = useAtomSet(categorySeoDescriptionField.setValue);
   const automaticSeo = automaticCategorySeo(
-    { name: draft.name.trim() },
-    storefrontKind === 'akros' ? AKROS_SHOP_DESCRIPTION : '',
+    { children: childNames, description: draft.description, name: draft.name.trim(), parents: parentNames },
+    storefrontKind === 'akros',
+    '',
   );
   const errors = categoryDraftErrors(draft);
   const { name: nameError, position: positionError, slug: slugError } = errors;
@@ -315,6 +318,7 @@ const CategoryEditor = ({
     .slice(0, 6)
     .map((c) => `${c.name} (${c.position})`)
     .join(', ');
+  const parentName = parentNames.at(-1);
   const parentDescription = parentName === undefined ? '' : ` · nadřazená kategorie: ${parentName}`;
   const nameMessage = nameError === 'required' ? 'Zadejte název kategorie' : 'Název může mít nejvýše 200 znaků';
   const positionMessage = Match.value(positionError).pipe(
@@ -736,10 +740,13 @@ const CategoryDeleteSection = ({
 
 interface CategoryEditPanelProps {
   readonly category: CategoryNode;
+  /** Its published subcategories, in the shop's order. */
+  readonly childNames: readonly string[];
   readonly onBack: () => void;
   readonly onDeleted: () => void;
   readonly onSaved: (next: CategoryNode, revision: number) => void;
-  readonly parentName: string | undefined;
+  /** The categories above it, the main one first. */
+  readonly parentNames: readonly string[];
   readonly revision: number;
   readonly showTranslations: boolean;
   readonly siblings: readonly CategoryNode[];
@@ -754,10 +761,11 @@ interface CategoryEditPanelProps {
  */
 export const CategoryEditPanel = ({
   category,
+  childNames,
   onBack,
   onDeleted,
   onSaved,
-  parentName,
+  parentNames,
   revision,
   showTranslations,
   siblings,
@@ -780,7 +788,7 @@ export const CategoryEditPanel = ({
           }),
         ),
       ),
-    server: draftOf(category, parentName),
+    server: draftOf(category, parentNames.at(-1)),
   });
   const blocker = useBlocker({ enableBeforeUnload: false, shouldBlockFn: () => record.dirty, withResolver: true });
   const guard = useUnsavedChangesGuard({ draft: record, navigation: blocker, onDiscard: record.discard });
@@ -819,9 +827,10 @@ export const CategoryEditPanel = ({
         >
           <p className="text-fg-secondary text-sm">Uložené změny uvidí zákazník v e-shopu.</p>
           <CategoryEditor
+            childNames={childNames}
             draft={record.draft}
             onSave={handleSave}
-            parentName={parentName}
+            parentNames={parentNames}
             selected={category}
             setDraft={record.setDraft}
             showTranslations={showTranslations}

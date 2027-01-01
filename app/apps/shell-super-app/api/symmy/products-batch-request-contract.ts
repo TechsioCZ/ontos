@@ -21,6 +21,7 @@ import { compareQuantityTierDecimalValues } from '@app/pricing-contracts/domain/
 import { isSymmyBasePrice } from '@app/symmy-integration/symmy-product-batch';
 import {
   SymmyGtinCandidateCodeSchema,
+  SymmyProductSeoSchema,
   SymmyVariantSalesTermsSchema,
 } from '@app/symmy-integration/symmy-internal-contracts';
 import { makeFairTurn } from '@app/core-runtime/runtime/fair-turn';
@@ -205,6 +206,8 @@ const SymmyProductSchema = Schema.Struct({
   name: ProductNameSchema,
   productType: Schema.optionalKey(ProductTypeRefSchema),
   relationships: RelationshipSchema.pipe(Schema.Array, Schema.optionalKey),
+  /** The title and meta description of the shop page. `null` returns to the automatic text; left out, it stays. */
+  ...SymmyProductSeoSchema.fields,
   sizes: SymmyOwnerRefSchema.pipe(Schema.Array, Schema.optionalKey),
   sku: Schema.optionalKey(text(300)),
   /** The first variant is the initial variant, created together with the product. */

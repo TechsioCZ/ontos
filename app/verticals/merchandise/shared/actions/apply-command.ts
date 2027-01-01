@@ -323,6 +323,9 @@ export const ApplyCreateCategoryCommandSchema = Schema.TaggedStruct('CreateCateg
   parentId: Schema.OptionFromNullOr(CatalogCategoryIdSchema.check(Schema.isMinLength(1), Schema.isMaxLength(300))),
   position: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   published: Schema.optionalKey(Schema.Boolean),
+  /** Sent for a category that exists, the SEO texts are all that changes; without them it is refused. */
+  seoDescription: ProductMetadataSchema.fields.seoDescription,
+  seoTitle: ProductMetadataSchema.fields.seoTitle,
   slug: Schema.Trim.check(
     Schema.isMinLength(1),
     Schema.isMaxLength(200),
@@ -605,6 +608,13 @@ export type SourceLocalizedNames = typeof SourceLocalizedNamesSchema.Type;
 export const SourceLocalizedVariantNamesSchema = sourceNamesSchema(LocalizedVariantNameSchema);
 export type SourceLocalizedVariantNames = typeof SourceLocalizedVariantNamesSchema.Type;
 
+/** An SEO text with when the ERP stated it. The shop takes a statement once, so a later copy never undoes a staff edit. */
+const sourceSeoTextSchema = (maximum: number) =>
+  Schema.Struct({
+    statedAt: Schema.DateTimeUtcFromString,
+    text: Schema.Trim.check(Schema.isMaxLength(maximum)).pipe(Schema.OptionFromNullOr),
+  });
+
 /** A positive quantity of at most six decimal places, no larger than one order line takes. */
 const SourceOrderQuantitySchema = Schema.Finite.check(
   Schema.isGreaterThan(0),
@@ -716,6 +726,9 @@ export const ApplyUpsertSourceProductCommandSchema = Schema.TaggedStruct('Upsert
         Schema.Array,
         Schema.optionalKey,
       ),
+      /** The product's SEO texts as the ERP stated them last; `null` or a blank text returns to the automatic one. */
+      seoDescription: Schema.optionalKey(sourceSeoTextSchema(500)),
+      seoTitle: Schema.optionalKey(sourceSeoTextSchema(200)),
       sku: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
       stockObservations: Schema.optionalKey(StockObservationsSchema),
       stockOnHand: Schema.Finite.check(
