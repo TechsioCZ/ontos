@@ -895,28 +895,34 @@ describe("review submission", () => {
     expect(submitButton()).toHaveProperty("disabled", false);
   });
 
-  it("lands an online-payment order on its confirmation, which carries the gateway session once", async () => {
-    orderReplies = [
-      () =>
-        Response.json({
-          orderId: "order-1",
-          orderNumber: "OBJ-1",
-          outcome: "PLACED",
-          paymentRedirectUrl: "/cs/platba/mock?token=signed.session",
-          totalMinor: 13_021,
-          totalVatMinor: 21,
-        }),
-    ];
-    shipping.call(0).reply.resolve(methodsPage([ppl]));
-    await openCheckout("summary");
-    await network.idle();
-    shipping.call(1).reply.resolve(methodsPage([ppl]));
-    await act(async () => submitButton().click());
-    await network.idle();
-    // The gateway is opened from the confirmation: Back and "cancel" return there, never to the emptied cart.
-    await waitFor(() =>
-      expect(route()).toBe("/cs/potvrzeni-objednavky?order=order-1&payment=signed.session"),
-    );
-    expect(navigations()).not.toContain("/cs/platba/mock");
-  });
+  it.each([
+    ["/cs/platba/mock?token=signed.session", "signed.session"],
+    ["/cs/potvrzeni-objednavky?order=order-1&payment=comgate", "comgate"],
+  ])(
+    "lands an online-payment order on its confirmation, which carries the session of %s once",
+    async (paymentRedirectUrl, session) => {
+      orderReplies = [
+        () =>
+          Response.json({
+            orderId: "order-1",
+            orderNumber: "OBJ-1",
+            outcome: "PLACED",
+            paymentRedirectUrl,
+            totalMinor: 13_021,
+            totalVatMinor: 21,
+          }),
+      ];
+      shipping.call(0).reply.resolve(methodsPage([ppl]));
+      await openCheckout("summary");
+      await network.idle();
+      shipping.call(1).reply.resolve(methodsPage([ppl]));
+      await act(async () => submitButton().click());
+      await network.idle();
+      // The gateway is opened from the confirmation: Back and "cancel" return there, never to the emptied cart.
+      await waitFor(() =>
+        expect(route()).toBe(`/cs/potvrzeni-objednavky?order=order-1&payment=${session}`),
+      );
+      expect(navigations()).not.toContain("/cs/platba/mock");
+    },
+  );
 });

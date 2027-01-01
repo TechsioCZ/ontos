@@ -8,10 +8,11 @@ import {
   verifyComgatePush,
   verifyComgateStatus,
 } from "@/ontos/comgate";
-import type { ComgateOutcome, ComgatePush } from "@/ontos/comgate";
+import type { ComgateOutcome, ComgatePush, ComgateStatusFound } from "@/ontos/comgate";
 import { getConfig } from "@/ontos/config";
 import type { ComgateConfig } from "@/ontos/config";
 import { readPaymentOrderByNumber, recordStorefrontPayment } from "@/ontos/payment-order";
+import type { PaymentOrder } from "@/ontos/payment-order";
 import { storefrontRuntime } from "@/ontos/runtime";
 
 const MAX_NOTIFY_BYTES = 64_000;
@@ -21,54 +22,30 @@ const textResponse = (message: string, status: number) =>
     status,
   });
 
-type NotificationCheck =
-  | {
-      readonly ok: true;
-      readonly orderId: string;
-      readonly outcome: ComgateOutcome;
-      readonly transId: string;
-    }
-  | { readonly ignored: true; readonly ok: true }
+/** The transaction to settle; a push also claims an amount and a status, which must not contradict the lookup. */
+type ComgateClaim = Pick<ComgatePush, "refId" | "transId"> &
+  Partial<Pick<ComgatePush, "curr" | "price" | "status">>;
+
+type Settlement =
+  | { readonly ok: true; readonly outcome: ComgateOutcome }
   | { readonly message: string; readonly ok: false; readonly status: number };
 
-const refuse = (status: number, message: string): NotificationCheck => ({
+const refuse = (status: number, message: string): Settlement => ({
   message,
   ok: false,
   status,
 });
 
-/**
- * Only the registered attempt's amount and currency can confirm this transaction. A later COD fee belongs to the
- * current order, not the original card payment. The owner resolves the attempt; the server lookup decides its status.
- */
-const checkNotification = async (
+/** The outcome a status read proves for the registered attempt, or why it proves none. */
+const verifyClaim = (
+  status: ComgateStatusFound,
+  claim: ComgateClaim,
+  order: PaymentOrder,
   comgate: ComgateConfig,
-  push: ComgatePush,
-  readStatus: typeof readComgateStatus,
-  lifetime: Operation,
-): Promise<NotificationCheck> => {
-  const lookup = await readStatus(comgate, push.transId);
-  const status = Match.value(lookup).pipe(
-    Match.tag("FOUND", ({ payment }) => payment),
-    Match.tag("PROVIDER_ERROR", () => null),
-    Match.exhaustive,
-  );
-  if (status === null) {
-    return refuse(404, "Transaction not found");
-  }
-  if (status.transId !== push.transId || status.refId !== push.refId) {
-    return refuse(409, "Transaction mismatch");
-  }
-  const order = await readPaymentOrderByNumber(push.refId, push.transId, { operation: lifetime });
-  if (order === null) {
-    return refuse(404, "Order not found");
-  }
-  if (order.payment.provider !== "COMGATE" || order.payment.providerRef !== push.transId) {
-    return refuse(409, "Unknown transaction");
-  }
+): Settlement => {
   if (
-    push.curr !== status.curr ||
-    push.price !== status.price ||
+    (claim.curr !== undefined && claim.curr !== status.curr) ||
+    (claim.price !== undefined && claim.price !== status.price) ||
     status.curr !== order.currency ||
     status.price !== String(order.totalMinor)
   ) {
@@ -80,7 +57,7 @@ const checkNotification = async (
       currency: order.currency,
       orderNumber: order.number,
       totalMinor: order.totalMinor,
-      transId: push.transId,
+      transId: claim.transId,
     },
     comgate,
   );
@@ -93,9 +70,50 @@ const checkNotification = async (
     return refuse(409, "Status mismatch");
   }
   // A push claiming PAID is never trusted over a lookup that says otherwise (e.g. a forged or stale notification).
-  if (push.status === "PAID" && outcome !== "PAID") {
+  if (claim.status === "PAID" && outcome !== "PAID") {
     return refuse(409, "Notification status refused");
   }
+  return { ok: true, outcome };
+};
+
+/**
+ * Reads one transaction's status from Comgate and records it through the owner, for a notification and for a shopper
+ * who returned or asks to pay again alike: the same checks and the same invocation key, so whichever comes second
+ * changes nothing. Answers the outcome that now holds for the transaction.
+ *
+ * Only the registered attempt's amount and currency can confirm this transaction. A later COD fee belongs to the
+ * current order, not the original card payment. The owner resolves the attempt; the server lookup decides its status.
+ */
+export const settleComgateTransaction = async (
+  comgate: ComgateConfig,
+  claim: ComgateClaim,
+  readStatus: typeof readComgateStatus,
+  lifetime: Operation,
+): Promise<Settlement> => {
+  const lookup = await readStatus(comgate, claim.transId);
+  const status = Match.value(lookup).pipe(
+    Match.tag("FOUND", ({ payment }) => payment),
+    Match.tag("PROVIDER_ERROR", () => null),
+    Match.exhaustive,
+  );
+  if (status === null) {
+    return refuse(404, "Transaction not found");
+  }
+  if (status.transId !== claim.transId || status.refId !== claim.refId) {
+    return refuse(409, "Transaction mismatch");
+  }
+  const order = await readPaymentOrderByNumber(claim.refId, claim.transId, { operation: lifetime });
+  if (order === null) {
+    return refuse(404, "Order not found");
+  }
+  if (order.payment.provider !== "COMGATE" || order.payment.providerRef !== claim.transId) {
+    return refuse(409, "Unknown transaction");
+  }
+  const verified = verifyClaim(status, claim, order, comgate);
+  if (!verified.ok) {
+    return verified;
+  }
+  const { outcome } = verified;
   // A delayed non-payment must not reopen a finished attempt. A later verified PAID still wins.
   const previous = order.payment.status;
   if (
@@ -103,9 +121,16 @@ const checkNotification = async (
     previous === "PAID" ||
     (outcome !== "PAID" && (previous === "FAILED" || previous === "CANCELLED"))
   ) {
-    return { ignored: true, ok: true };
+    return { ok: true, outcome: previous === "PAID" ? previous : outcome };
   }
-  return { ok: true, orderId: order.id, outcome, transId: push.transId };
+  const recorded = await recordStorefrontPayment(
+    { orderId: order.id, outcome, provider: "COMGATE", providerRef: claim.transId },
+    `sf-comgate-notify-${claim.transId}-${outcome}`,
+    { operation: lifetime },
+  );
+  return "refused" in recorded
+    ? refuse(recorded.refused === "unavailable" ? 503 : 409, "Payment not recorded")
+    : { ok: true, outcome };
 };
 
 /**
@@ -138,24 +163,9 @@ export const handleComgateNotification = async (
     if (!verdict.ok) {
       return textResponse("Invalid notification", verdict.reason === "MALFORMED" ? 400 : 403);
     }
-    const check = await checkNotification(comgate, verdict.push, readStatus, lifetime);
-    if (!check.ok) {
-      return textResponse(check.message, check.status);
-    }
-    if (!("ignored" in check)) {
-      const recorded = await recordStorefrontPayment(
-        {
-          orderId: check.orderId,
-          outcome: check.outcome,
-          provider: "COMGATE",
-          providerRef: check.transId,
-        },
-        `sf-comgate-notify-${check.transId}-${check.outcome}`,
-        { operation: lifetime },
-      );
-      if ("refused" in recorded) {
-        return textResponse("Payment not recorded", recorded.refused === "unavailable" ? 503 : 409);
-      }
+    const settled = await settleComgateTransaction(comgate, verdict.push, readStatus, lifetime);
+    if (!settled.ok) {
+      return textResponse(settled.message, settled.status);
     }
     return new Response(COMGATE_NOTIFY_ACKNOWLEDGED, {
       headers: {

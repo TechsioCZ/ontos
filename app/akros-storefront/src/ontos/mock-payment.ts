@@ -7,7 +7,7 @@ import { storefrontAction, storefrontRead } from "./gateway";
 import type { Shopper } from "./gateway";
 import { localizeHref } from "./market-href";
 import { DEFAULT_MARKET_LOCALE, isLocaleSegment } from "./market-locale";
-import { isOnlinePaymentDue } from "./order-model";
+import { COMGATE_PAYMENT_START, isOnlinePaymentDue } from "./order-model";
 import type { OnlinePaymentOrder } from "./order-model";
 import type { OperationOptions } from "@ontos/storefront-runtime";
 
@@ -81,6 +81,25 @@ export const onlinePaymentRedirectUrl = (
     totalMinor: order.totalMinor,
   });
   return mockPaymentPath(pathLocale, token);
+};
+
+/**
+ * Where a just placed order is paid: the demo gateway's page, or its confirmation, which starts the Comgate payment by
+ * itself (creating it needs the order proven again, and the confirmation is where the gateway returns to).
+ */
+export const placedPaymentRedirectUrl = (
+  order: OnlinePaymentOrder,
+  market: Parameters<typeof onlinePaymentRedirectUrl>[1],
+): string | undefined => {
+  if (onlinePaymentGateway() !== "comgate") {
+    return onlinePaymentRedirectUrl(order, market);
+  }
+  return isOnlinePaymentDue(order)
+    ? localizeHref(
+        `/potvrzeni-objednavky?order=${encodeURIComponent(order.orderId)}&payment=${COMGATE_PAYMENT_START}`,
+        isLocaleSegment(market.locale) ? market.locale : DEFAULT_MARKET_LOCALE,
+      )
+    : undefined;
 };
 
 export const verifyMockPaymentToken = (token: string): MockPaymentSession | null => {
