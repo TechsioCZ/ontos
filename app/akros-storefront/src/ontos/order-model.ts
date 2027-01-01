@@ -151,6 +151,9 @@ export const isOnlinePaymentDue = ({
   payment.status !== "PAID" &&
   (status === undefined || status === "NEW" || status === "CONFIRMED" || status === "PACKING");
 
+/** The `payment` value of a confirmation opened by a placement whose Comgate payment is to be started at once. */
+export const COMGATE_PAYMENT_START = "comgate";
+
 /** Amounts of a saved order are in the currency of the market it was placed in. */
 export const orderMoney = (order: Pick<CustomerOrder, "market">): MoneyFormat => ({
   currency:

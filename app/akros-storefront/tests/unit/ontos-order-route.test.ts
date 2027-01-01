@@ -1274,6 +1274,16 @@ describe("settling a sent order by its submission id", () => {
       });
     },
   );
+  it("sends an unpaid Comgate order to the confirmation that starts its payment", async () => {
+    rstest.stubEnv("AKROS_COMGATE_MERCHANT", "fixture");
+    rstest.stubEnv("AKROS_COMGATE_SECRET", "fixture");
+    rstest.stubEnv("AKROS_COMGATE_TEST", "true");
+    settlement = cardReceipt("PENDING");
+    const response = await askPlacement();
+    expect(await response.json()).toMatchObject({
+      paymentRedirectUrl: "/cs/potvrzeni-objednavky?order=order-0001&payment=comgate",
+    });
+  });
   it("settles again with its own invocation: as a guest first, then signed in, and after the payment changed", async () => {
     authenticated = false;
     settlement = cardReceipt("PENDING");

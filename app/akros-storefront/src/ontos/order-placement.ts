@@ -8,7 +8,7 @@ import { getActiveMarket, marketReadsFor } from "./active-market";
 import { storefrontAction } from "./gateway";
 import { requestOrigin } from "./http";
 import { MARKET_LOCALE_HEADER } from "./market-locale";
-import { onlinePaymentRedirectUrl } from "./mock-payment";
+import { placedPaymentRedirectUrl } from "./mock-payment";
 import { isConfirmedOrder } from "./order-answer";
 
 /** The secret submission id this storefront generated for one order request (`sf-` + UUID). */
@@ -73,7 +73,7 @@ export const settleSubmission = async (
   if (!isConfirmedOrder(answer)) {
     throw new Error("OntOS did not settle the submission");
   }
-  const paymentRedirectUrl = onlinePaymentRedirectUrl(answer, {
+  const paymentRedirectUrl = placedPaymentRedirectUrl(answer, {
     currency: market.currency,
     locale: request.headers.get(MARKET_LOCALE_HEADER),
   });

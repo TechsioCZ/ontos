@@ -312,6 +312,24 @@ export const readComgateStatus = async (
   throw new ComgateUnavailableError("Comgate status answer is unreadable");
 };
 
+/** Cancels one still pending transaction (DELETE /v2.0/payment/transId/{id}.json), so nobody can pay it any more. */
+export const cancelComgatePayment = async (
+  config: ComgateConfig,
+  transId: string,
+  baseUrl: string = COMGATE_BASE_URL,
+): Promise<void> => {
+  const response = await fetch(`${baseUrl}/v2.0/payment/transId/${transId}.json`, {
+    headers: { accept: "application/json", authorization: authorizationOf(config) },
+    method: "DELETE",
+    redirect: "manual",
+    signal: AbortSignal.timeout(COMGATE_TIMEOUT_MS),
+  });
+  const answer = decodeResultError(await answerTextOf(response));
+  if (Option.isNone(answer) || answer.value.code !== 0) {
+    throw new ComgateUnavailableError("Comgate did not cancel the payment");
+  }
+};
+
 export interface ComgateExpectation {
   readonly currency: MarketCurrency;
   readonly orderNumber: string;
