@@ -29,7 +29,7 @@ import {
 import { documentReferences, isLinkableKind, isPlaceableBlock, kindIssueCode } from '../domain/draft-rules.ts';
 import { articleImageTarget } from '../domain/article-images.ts';
 import { contentPersistenceUnavailable } from '../database/persistence-failure.ts';
-import { authoringForImage, contentAuthoringService } from '../services/content-authoring.service.ts';
+import { contentAuthoring, contentAuthoringService } from '../services/content-authoring.service.ts';
 import {
   MODULE_KEY,
   auditCount,
@@ -180,7 +180,7 @@ const prepareRevision = Effect.fn('SaveRevisionAction.prepare')(function* prepar
       Predicate.isTagged(error, 'MediaUploadRejected') ? new ImageRejected({}) : contentPersistenceUnavailable(),
     ),
   );
-  return authoringForImage(prepared);
+  return contentAuthoring.bind(undefined, prepared);
 });
 
 export const saveRevisionAction = defineAction(

@@ -34,12 +34,10 @@ const returned = <Row>([row]: readonly Row[]) =>
  * entry through the staff writer composition binds to this same transaction (`CoreSearchStaffWriters`), so the entry
  * changes in the commit that changes the Content, or not at all.
  */
-const makeService = (
+export const contentAuthoring = (
+  prepared: PreparedLinkedMediaImage | undefined,
   transaction: ScopedTransactionExecutor,
-  {
-    operationalScope,
-    prepared,
-  }: { readonly operationalScope: OperationalScope; readonly prepared: PreparedLinkedMediaImage | undefined },
+  operationalScope: OperationalScope,
 ) => {
   const { tenantId } = transaction.scope;
   const indexContent = (state: ContentStaffState) => writeContentStaffEntry(transaction, state, operationalScope);
@@ -88,7 +86,7 @@ const makeService = (
     );
   }, withContentPersistenceFailure);
 
-  return {
+  return Effect.succeed({
     createContent: Effect.fn('ContentAuthoring.createContent')(function* createContent(
       input: Parameters<typeof insertContent>[0],
     ) {
@@ -267,10 +265,8 @@ const makeService = (
       });
       return revisionId;
     }, withContentPersistenceFailure),
-  };
+  });
 };
 
-export const authoringForImage =
-  (prepared?: PreparedLinkedMediaImage) => (transaction: ScopedTransactionExecutor, scope: OperationalScope) =>
-    Effect.succeed(makeService(transaction, { operationalScope: scope, prepared }));
-export const contentAuthoringService = authoringForImage();
+// Only the receipt is bound. Core supplies the transaction and scope when it executes the Action.
+export const contentAuthoringService = contentAuthoring.bind(undefined, undefined);
