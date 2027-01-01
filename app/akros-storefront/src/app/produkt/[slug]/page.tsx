@@ -49,10 +49,10 @@ import {
   priceProductSelection,
   startRecommendations,
 } from "@/ontos/catalog-server";
-import { purchaseProductOf, purchaseVariantOf } from "@/ontos/catalog-projection";
+import { purchaseProductOf, purchaseVariantOf, sentVariantOf } from "@/ontos/catalog-projection";
 import { renderOperation } from "@/ontos/render-operation";
 import { pendingWarehouseStock } from "@/ontos/warehouse-stock";
-import type { CatalogProduct } from "@/ontos/catalog-types";
+import type { CatalogProduct, CatalogPurchaseVariant } from "@/ontos/catalog-types";
 import {
   absolutePageUrl,
   localizedAlternates,
@@ -820,7 +820,12 @@ const ProductDescription = ({ data }: { data: ProductPageData }) => {
   );
 };
 
-const ProductVariantTable = ({ data }: { data: ProductPageData }) => {
+/** The page's data with its variant rows as the browser may get them. */
+type VariantsData = Omit<ProductPageData, "detailVariant" | "tableVariants"> & {
+  detailVariant: CatalogPurchaseVariant | undefined;
+  tableVariants: CatalogPurchaseVariant[];
+};
+const ProductVariantTable = ({ data }: { data: VariantsData }) => {
   const {
     cs,
     hasMultipleVariants,
@@ -978,7 +983,7 @@ const ProductPrintSheet = ({ data }: { data: ProductPageData }) => {
   );
 };
 
-const Variants = ({ data: priced }: { data: ProductPageData }) => (
+const Variants = ({ data: priced }: { data: VariantsData }) => (
   <>
     <ProductVariantTable data={priced} />
     <ProductVariantDetail
@@ -1030,7 +1035,16 @@ const productSections = (data: ProductPageData): ProductSections => ({
       <ProductBuying data={data} />
     ) : null,
   print: <ProductPrintSheet data={data} />,
-  variants: data.hasMultipleVariants ? <Variants data={data} /> : null,
+  variants: data.hasMultipleVariants ? (
+    <Variants
+      data={{
+        ...data,
+        detailVariant: data.detailVariant && sentVariantOf(data.detailVariant),
+        // One array for the table and the variant modal, as in the document.
+        tableVariants: data.tableVariants.map(sentVariantOf),
+      }}
+    />
+  ) : null,
 });
 
 const ProductPage = async (props: ProductPageProps) => {

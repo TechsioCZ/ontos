@@ -284,10 +284,18 @@ export type CatalogPurchaseProduct = Pick<
   | "netWeight"
   | "customerPrice"
 > & { detail: Pick<CatalogProductDetail, "priceTiers"> };
-export type CatalogPurchaseVariant = Omit<
+export type CatalogPageVariant = Omit<
   CatalogProductVariant,
   "sourceId" | "vatRate" | "isAction" | "isRecommended" | "isSale" | "isNew"
 >;
+
+/** What the browser reads of it. Pricing and the stock lookup have used the Catalog id and discount scope by then. */
+export type CatalogPurchaseVariant = Omit<
+  CatalogPageVariant,
+  "catalogVariantId" | "customerPrice" | "discountsExcluded"
+> & {
+  customerPrice?: Omit<CatalogCustomerPrice, "catalogVariantId">;
+};
 
 export interface CatalogPromotionItem {
   kind: "action" | "sale";

@@ -35,6 +35,7 @@ import type {
   CatalogProduct,
   CatalogProductVariant,
   CatalogPurchaseProduct,
+  CatalogPageVariant,
   CatalogPurchaseVariant,
   CatalogSearchMatch,
   CatalogSearchVariantOffer,
@@ -116,7 +117,21 @@ export const purchaseVariantOf = ({
   sourceId: _sourceId,
   vatRate: _vatRate,
   ...purchase
-}: CatalogProductVariant): CatalogPurchaseVariant => purchase;
+}: CatalogProductVariant): CatalogPageVariant => purchase;
+
+/** The row as the price action sends it, after its price and its stock were looked up by the Catalog id. */
+export const sentVariantOf = ({
+  catalogVariantId: _catalogVariantId,
+  customerPrice,
+  discountsExcluded: _discountsExcluded,
+  ...sent
+}: CatalogPageVariant): CatalogPurchaseVariant => {
+  if (customerPrice === undefined) {
+    return sent;
+  }
+  const { catalogVariantId: _pricedVariantId, ...price } = customerPrice;
+  return { ...sent, customerPrice: price };
+};
 
 /** Parse each optional owner field independently: one malformed field must not discard its row. */
 const sourceSchema = Schema.Struct({

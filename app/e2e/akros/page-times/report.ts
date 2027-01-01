@@ -1,10 +1,12 @@
 import { appendFileSync } from 'node:fs';
 import path from 'node:path';
 import type { FinishedRun, Reporter } from 'e2e';
+import type { Answers } from './clock.ts';
 import { readSamples } from './store.ts';
-import type { Audience, ImportState, Row } from './verdict.ts';
+import type { Audience, ImportState, Row, Sample } from './verdict.ts';
 import {
   asksDocumentEnd,
+  asksParts,
   AUDIENCES,
   importState,
   LIMIT_MS,
@@ -109,6 +111,110 @@ const documentLines = (rows: readonly Row[]): string[] => {
   return ['### Document times', '', ...table.map((line) => `| ${line.join(' | ')} |`), '', DOCUMENT_NOTE, ''];
 };
 
+const endOf = (ms: number | null): string => eachOf([ms], 'unknown');
+const paintOf = ({ firstPaintMs = null }: Sample): string =>
+  firstPaintMs === 'none' || firstPaintMs === 'unsupported' ? firstPaintMs : endOf(firstPaintMs);
+
+/** One answer as its end, several as their number with the first and the last end. */
+const answersOf = ({ ended, failed, firstMs, lastMs, unclear }: Answers): string => {
+  let text = 'none listed';
+  if (ended === 1) {
+    text = endOf(firstMs);
+  } else if (ended > 1) {
+    text = `${ended}× ${endOf(firstMs)} to ${endOf(lastMs)}`;
+  }
+  return [text, ...(failed > 0 ? [`${failed} failed`] : []), ...(unclear > 0 ? [`${unclear} unclear`] : [])].join(', ');
+};
+const cartPart =
+  (part: 'account' | 'carts' | 'checks') =>
+  ({ cartAnswers = null }: Sample): string => {
+    if (cartAnswers === null) {
+      return 'unknown';
+    }
+    return cartAnswers === 'incomplete' ? 'incomplete' : answersOf(cartAnswers[part]);
+  };
+
+const pricingPart =
+  (part: 'endMs' | 'startMs') =>
+  ({ pricingCall = null }: Sample): string => {
+    if (pricingCall === null) {
+      return 'unknown';
+    }
+    if (pricingCall === 'incomplete') {
+      return pricingCall;
+    }
+    if (pricingCall.listed === 0) {
+      return 'none listed';
+    }
+    if (pricingCall.listed > 1) {
+      return `ambiguous, ${pricingCall.listed} listed`;
+    }
+    if (pricingCall.failed > 0) {
+      return 'failed';
+    }
+    return pricingCall.unclear > 0 ? 'unclear' : endOf(pricingCall[part]);
+  };
+
+/** Only what the browser's own timing list proves. They never touch a verdict. */
+const partLines = (
+  title: string,
+  rows: readonly Row[],
+  parts: readonly (readonly [heading: string, part: (sample: Sample) => string])[],
+  note: string,
+) => {
+  if (rows.length === 0) {
+    return [];
+  }
+  const header = ['Customer', 'Layout', 'Visit', ...parts.map(([heading]) => heading), 'First visible'];
+  const cells = rows.map(({ audience, layout, samples, visit }) => [
+    AUDIENCES[audience].label,
+    layout,
+    visit,
+    ...parts.map(([, part]) => samples.map(part).join(' / ')),
+    eachOf(
+      samples.map(({ shownMs }) => shownMs),
+      'not shown',
+    ),
+  ]);
+  const table = [header, header.map(() => '---'), ...cells];
+  return [`### ${title}`, '', ...table.map((line) => `| ${line.join(' | ')} |`), '', note, ''];
+};
+const visitParts = (rows: readonly Row[]): string[] => {
+  const asked = rows.filter((row) => asksParts(row) && row.samples.length > 0);
+  return [
+    ...partLines(
+      'Home parts',
+      asked.filter(({ page }) => page === 'home'),
+      [['First paint', paintOf]],
+      'First paint: the first text or picture of any kind, not the prices.',
+    ),
+    ...partLines(
+      'Product parts',
+      asked.filter(({ page }) => page === 'product'),
+      [
+        ['Price request start', pricingPart('startMs')],
+        ['Whole reply end', pricingPart('endMs')],
+      ],
+      "The page's own request for the signed-in prices. The recommended cards come in the same reply, so the price can " +
+        'be visible earlier than its end. A request is listed only once its whole reply is over, so "none listed" does ' +
+        'not say that none was sent, and one listed does not prove that only one was. Start to end is not the time the ' +
+        'server took for the prices.',
+    ),
+    ...partLines(
+      'Cart parts',
+      asked.filter(({ page }) => page === 'cart'),
+      [
+        ['Who is signed in', cartPart('account')],
+        ['Carts and first totals', cartPart('carts')],
+        ['Totals on their own', cartPart('checks')],
+      ],
+      'The end of each answer. A request is listed only once it is over, so "none listed" does not say that none was ' +
+        'sent, and one listed does not prove that only one was. Not the time the server took. The list has no methods: ' +
+        'a second answer with carts can be a read or a save.',
+    ),
+  ];
+};
+
 export const markdownOf = (summary: Summary): string =>
   [
     '## AKROS regression suite',
@@ -122,6 +228,7 @@ export const markdownOf = (summary: Summary): string =>
     NOTE,
     '',
     ...documentLines(summary.rows),
+    ...visitParts(summary.rows),
   ].join('\n');
 
 const escape = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');

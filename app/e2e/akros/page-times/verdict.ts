@@ -116,6 +116,10 @@ export const asksDocumentEnd = ({ audience, page, visit }: Pick<Sample, 'audienc
     ? page === 'home' && visit === 'first'
     : page === 'product' || page === 'cart' || (visit === 'repeat' && (page === 'category' || page === 'search'));
 
+/** The visits that also tell their parts: a guest's home its first paint, a signed-in customer's product and cart their answers. */
+export const asksParts = ({ audience, page }: Pick<Sample, 'audience' | 'page'>): boolean =>
+  audience === 'guest' ? page === 'home' : page === 'product' || page === 'cart';
+
 export const seconds = (ms: number | null) => (ms === null ? 'not shown' : `${(ms / 1000).toFixed(2)} s`);
 
 const nameOf = (row: Row) => `${PAGE_LABELS[row.page]}, ${row.layout}, ${row.visit} visit`;
