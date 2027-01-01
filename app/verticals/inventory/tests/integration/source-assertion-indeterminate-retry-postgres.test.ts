@@ -44,6 +44,8 @@ import {
 import {
   InventorySourceImportActionInvocationIdSchema,
   InventorySourceImportLedgerEntrySchema,
+  InventorySourceImportUnavailable,
+  UNCHANGED_QUANTITY_DUPLICATE_REASON,
 } from '../../shared/domain/inventory-source-import-outcome.ts';
 import { InventoryBackendConfigurationSchema } from '../../shared/domain/inventory-backend-configuration.ts';
 import { InventorySourceAssertionProposalSchema } from '../../shared/domain/inventory-source-assertion.ts';
@@ -705,6 +707,42 @@ const nativeIndeterminateRetryScenario = Effect.gen(function* nativeIndeterminat
     )
     .pipe(Effect.provideContext(ownerRuntime), Effect.flip);
   expect(Option.isSome(findPostgresFailure(sqlAbort, ({ code }) => code === '25P02'))).toBe(true);
+  expect(yield* observe()).toEqual(beforeSqlAbort);
+  // The table's trigger checks the shape and scope of the evidence, not every value: an observation stored without its
+  // owner's evidence stops every import of its Position, though a healthy accepted one is there to compare with.
+  const acceptedRow = beforeSqlAbort.ledger.find(({ status }) => status === 'ACCEPTED');
+  assert(acceptedRow !== undefined);
+  const corruptEvidence = yield* fixture
+    .prepareOwner((transaction, scope) =>
+      Effect.gen(function* nativeCorruptEvidence() {
+        const ledger = inventorySourceImportLedgerPersistenceForScope(transaction, scope);
+        expect(yield* ledger.lockAndReadSettledHistory(race)).toEqual([
+          { actionInvocationId: mixedInvocationId, itemIndex: 1, outcome: mixed.items[1], proposal: next },
+        ]);
+        const corrupt = yield* createProposal(5, 'MISSING');
+        yield* transaction.insert(inventorySourceImportLedger).values({
+          ...acceptedRow,
+          actionInvocationId: yield* nextId,
+          assertionId: corrupt.assertionId,
+          orderingEvidenceValue: '5',
+          outcomeJson: {
+            assertionId: corrupt.assertionId,
+            duplicateOfAssertionId: next.assertionId,
+            reason: UNCHANGED_QUANTITY_DUPLICATE_REASON,
+            status: 'DUPLICATE',
+          },
+          proposalJson: { ...corrupt, ownerEvidenceRef: '' },
+          sourceReference: corrupt.sourceReference,
+          status: 'DUPLICATE',
+        });
+        // Failing here also rolls the corrupt row back.
+        return yield* ledger.lockAndReadSettledHistory(race);
+      }),
+    )
+    .pipe(Effect.provideContext(ownerRuntime), Effect.flip);
+  expect(Schema.is(InventorySourceImportUnavailable)(corruptEvidence)).toBe(true);
+  // The evidence was refused, not the statement that read it.
+  expect(corruptEvidence).toHaveProperty('cause', expect.any(Schema.SchemaError));
   expect(yield* observe()).toEqual(beforeSqlAbort);
   const evidence = yield* fixture.evidence(coreEvidenceExecutor);
   expect(evidence.invocations.filter((value) => value.status === 'succeeded')).toHaveLength(9);

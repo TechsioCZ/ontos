@@ -21,7 +21,7 @@ import {
   inventorySourceAssertionCoverage,
 } from '../../src/persistence/inventory-source-assertion-table.ts';
 import { ledgerScope, ledgerTenantId as tenantId, recordStatements } from '../support/statement-ledger.ts';
-import type { LedgerTables } from '../support/statement-ledger.ts';
+import type { LedgerRow, LedgerTables } from '../support/statement-ledger.ts';
 
 const actionInvocationId = '22222222-2222-4222-8222-222222222222';
 const assertionId = '33333333-3333-4333-8333-333333333333';
@@ -383,6 +383,37 @@ describe('Inventory source import ledger', () => {
       const absent = yield* readHistory({ source_import_ledger: [ledger] });
       expect(absent.value).toEqual([]);
       expect(absent.statements).toHaveLength(1);
+    }),
+  );
+
+  it.effect('reads every settled observation in one statement, and fails closed when any of them is corrupt', () =>
+    Effect.gen(function* settledEvidence() {
+      const settledLedger = ({ ledger }: Effect.Success<ReturnType<typeof unresolved>>) => ({
+        ...ledger,
+        outcome_json: json({
+          assertionId: ledger.assertion_id,
+          postEffectOnHand: proposal.quantity,
+          status: 'ACCEPTED',
+        }),
+        status: 'ACCEPTED',
+      });
+      const older = settledLedger(yield* unresolved(0, proposal.customerConfigurationId, '40'));
+      const newest = settledLedger(yield* unresolved(1, proposal.customerConfigurationId, '41'));
+      const readSettled = (ledger: readonly LedgerRow[]) =>
+        recordStatements({ source_import_ledger: ledger }, (transaction) =>
+          inventorySourceImportLedgerPersistenceForScope(transaction, ledgerScope).lockAndReadSettledHistory(proposal),
+        );
+
+      const { statements, value } = yield* readSettled([older, newest]);
+      expect(value.map((item) => item.proposal.assertionId)).toEqual([older.assertion_id, newest.assertion_id]);
+      expect(statements.map(({ table }) => table)).toEqual(['stock_positions', 'source_import_ledger']);
+      // Before: all 17 columns of every row, 13 of them unused.
+      expect(statements[1]?.sql.split(' from ')[0]?.split(', ')).toHaveLength(4);
+
+      for (const corrupt of [{ outcome_json: null }, { proposal_json: null }, { proposal_json: {} }]) {
+        const failure = yield* Effect.flip(readSettled([{ ...older, ...corrupt }, newest]));
+        expect(Schema.is(InventorySourceImportUnavailable)(failure)).toBe(true);
+      }
     }),
   );
 

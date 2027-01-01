@@ -60,7 +60,15 @@ const rowValues = (entry: InventorySourceImportLedgerEntry) => ({
   tenantId: entry.proposal.positionRef.tenantId,
 });
 
-const decodeEntry = (row: typeof inventorySourceImportLedger.$inferSelect) =>
+/** The columns an entry is decoded from; the others only repeat its evidence for keys and indexes. */
+const entryColumns = {
+  actionInvocationId: inventorySourceImportLedger.actionInvocationId,
+  itemIndex: inventorySourceImportLedger.itemIndex,
+  outcomeJson: inventorySourceImportLedger.outcomeJson,
+  proposalJson: inventorySourceImportLedger.proposalJson,
+};
+
+const decodeEntry = (row: Pick<typeof inventorySourceImportLedger.$inferSelect, keyof typeof entryColumns>) =>
   Schema.decodeEffect(InventorySourceImportLedgerEntrySchema)({
     actionInvocationId: row.actionInvocationId,
     itemIndex: row.itemIndex,
@@ -76,7 +84,7 @@ export const inventorySourceImportLedgerPersistenceForScope = (
     'InventorySourceImportLedger.findByInvocationItem',
   )(function* findByInvocationItem(actionInvocationId, itemIndex) {
     const [row] = yield* transaction
-      .select()
+      .select(entryColumns)
       .from(inventorySourceImportLedger)
       .where(
         and(
@@ -108,7 +116,7 @@ export const inventorySourceImportLedgerPersistenceForScope = (
       .for('update')
       .pipe(Effect.mapError(unavailable));
     const rows = yield* transaction
-      .select()
+      .select(entryColumns)
       .from(inventorySourceImportLedger)
       .where(
         and(
@@ -139,7 +147,7 @@ export const inventorySourceImportLedgerPersistenceForScope = (
       return [];
     }
     const rows = yield* transaction
-      .select()
+      .select(entryColumns)
       .from(inventorySourceImportLedger)
       .where(
         and(
@@ -166,7 +174,7 @@ export const inventorySourceImportLedgerPersistenceForScope = (
       .select({
         assertionId: inventorySourceAssertions.assertionId,
         assertionJson: inventorySourceAssertions.assertionJson,
-        entry: inventorySourceImportLedger,
+        entry: entryColumns,
       })
       .from(inventorySourceImportLedger)
       .innerJoin(
@@ -245,7 +253,7 @@ export const inventorySourceImportLedgerPersistenceForScope = (
               ? null
               : (authorizationTarget?.resourceId ?? null),
         })
-        .returning()
+        .returning(entryColumns)
         .pipe(Effect.mapError(unavailable));
       if (inserted === undefined) {
         return yield* unavailable();

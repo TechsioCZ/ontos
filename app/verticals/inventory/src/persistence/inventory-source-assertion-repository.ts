@@ -233,7 +233,7 @@ export const inventorySourceAssertionPersistenceForScope = (
       const [inserted] = yield* transaction
         .insert(inventorySourceAssertions)
         .values(assertionValues(assertion))
-        .returning()
+        .returning({ assertionJson: inventorySourceAssertions.assertionJson })
         .pipe(Effect.mapError((cause) => mapWriteError(assertion.assertionId, cause)));
       if (inserted === undefined) {
         return yield* unavailable(assertion.assertionId);
