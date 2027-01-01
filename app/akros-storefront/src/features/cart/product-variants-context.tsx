@@ -54,10 +54,13 @@ export const ProductVariantsProvider = ({
         ),
     });
   }
-  const loading = value.list.status === "loading";
+  const { list } = value;
   useEffect(() => {
     const controller = new AbortController();
     let active = true;
+    // A sign-out replaces the list before this effect is cleaned up: an answer then finds another list than it was for.
+    const settle = (settled: ProductVariantList) =>
+      setValue((current) => (current.list === list ? { ...current, list: settled } : current));
     const read = async () => {
       try {
         // The same public product read as favorites: the request market's current variants.
@@ -70,22 +73,22 @@ export const ProductVariantsProvider = ({
           if (sessionRefused === true) {
             refuseRead?.(generation.id);
           }
-          setValue((current) => ({ ...current, list: { status: "ready", variants } }));
+          settle({ status: "ready", variants });
         }
       } catch {
         if (active) {
-          setValue((current) => ({ ...current, list: { status: "failed" } }));
+          settle({ status: "failed" });
         }
       }
     };
-    if (loading) {
+    if (list.status === "loading") {
       void read();
     }
     return () => {
       active = false;
       controller.abort();
     };
-  }, [generation, loading, refuseRead, slug]);
+  }, [generation, list, refuseRead, slug]);
   return <ProductVariantsContext value={value}>{children}</ProductVariantsContext>;
 };
 
