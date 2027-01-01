@@ -1,3 +1,4 @@
+import { SystemEditorPage } from '../../src/routes/[lang]/obsah/stranky/[id]/page.tsx';
 import { NewSystemPage } from '../../src/routes/[lang]/obsah/stranky/nova/page.tsx';
 import { preloadPage as preloadSystemPages, SystemPage } from '../../src/routes/[lang]/obsah/stranky/page.tsx';
 // @rstest-environment happy-dom
@@ -42,10 +43,12 @@ import { ChangeSelectionActionApi } from '../../shared/apis/change-selection-act
 import { CreateContentActionApi } from '../../shared/apis/create-content-action.ts';
 import { CreateVariantActionApi } from '../../shared/apis/create-variant-action.ts';
 import { PublishRevisionActionApi } from '../../shared/apis/publish-revision-action.ts';
+import { RenameContentActionApi } from '../../shared/apis/rename-content-action.ts';
 import { SaveRevisionActionApi } from '../../shared/apis/save-revision-action.ts';
 import { WithdrawPublicationActionApi } from '../../shared/apis/withdraw-publication-action.ts';
 import { createContentActionSchemaErrorLive } from '../../api/create-content-action-problems.ts';
 import { createVariantActionSchemaErrorLive } from '../../api/create-variant-action-problems.ts';
+import { renameContentActionSchemaErrorLive } from '../../api/rename-content-action-problems.ts';
 import { saveRevisionActionSchemaErrorLive } from '../../api/save-revision-action-problems.ts';
 import { changeSelectionActionSchemaErrorLive } from '../../api/change-selection-action-problems.ts';
 import { publishRevisionActionSchemaErrorLive } from '../../api/publish-revision-action-problems.ts';
@@ -72,7 +75,7 @@ const TENANT = { kind: 'TENANT' } as const;
 interface StoredArticle {
   readonly contentId: string;
   readonly head: string;
-  readonly kind: 'ARTICLE' | 'PAGE';
+  readonly kind: 'ARTICLE' | 'LEGAL_PAGE';
   publishedAt: DateTime.Utc | null;
   publishedRevision: string | null;
   readonly slug: string;
@@ -112,7 +115,7 @@ const resetFixtures = () => {
   articles = [
     stored(1, 'Jak vybrat správný šroub', 'jak-vybrat-sroub', 'PUBLISHED', 3),
     stored(2, 'Nerez A2, nebo A4?', 'nerez-a2-a4', 'NEVER_PUBLISHED', 0),
-    { ...stored(3, 'Obchodní podmínky', 'podminky', 'NEVER_PUBLISHED', 0), kind: 'PAGE' },
+    { ...stored(3, 'Obchodní podmínky', 'obchodni-podminky', 'PUBLISHED', 3), kind: 'LEGAL_PAGE' },
   ];
   listRefused = false;
   calls.length = 0;
@@ -244,6 +247,7 @@ const PreviewApi = ContentRevisionPreviewApi.prefix('/content-api');
 const SelectionApi = ContentSelectionListApi.prefix('/content-api');
 const CreateContent = CreateContentActionApi.prefix('/content-api');
 const CreateVariant = CreateVariantActionApi.prefix('/content-api');
+const RenameContent = RenameContentActionApi.prefix('/content-api');
 const SaveRevision = SaveRevisionActionApi.prefix('/content-api');
 const ChangeSelection = ChangeSelectionActionApi.prefix('/content-api');
 const PublishRevision = PublishRevisionActionApi.prefix('/content-api');
@@ -340,6 +344,14 @@ const network = browserNetwork(
     ).pipe(Layer.provide(createVariantActionSchemaErrorLive)),
   ),
   serveApi(
+    RenameContent,
+    HttpApiBuilder.group(RenameContent, 'renameContentAction', (group) =>
+      group.handle('execute', ({ payload }) =>
+        Effect.succeed({ contentId: payload.contentId, version: payload.expectedVersion + 1 }),
+      ),
+    ).pipe(Layer.provide(renameContentActionSchemaErrorLive)),
+  ),
+  serveApi(
     SaveRevision,
     HttpApiBuilder.group(SaveRevision, 'saveRevisionAction', (group) =>
       group
@@ -359,7 +371,12 @@ const network = browserNetwork(
         .handle('execute', ({ payload }) =>
           Effect.sync(() => {
             record('save-revision', payload);
-            return { contentId: NEW_ARTICLE, revisionId: NEW_REVISION, sequence: 1, variantId: NEW_VARIANT };
+            return {
+              contentId: payload.contentId,
+              revisionId: NEW_REVISION,
+              sequence: 1,
+              variantId: payload.variantId,
+            };
           }),
         ),
     ).pipe(Layer.provide(saveRevisionActionSchemaErrorLive)),
@@ -446,6 +463,18 @@ const mountEdit = (id: string) =>
     );
     yield* networkIdle;
   });
+
+const mountLegalPage = Effect.gen(function* mountLegalPageEditor() {
+  yield* Layer.build(network);
+  yield* pinTestDocument;
+  const id = uuid(3);
+  yield* mountInRoute(
+    <SystemEditorPage routeParams={yield* Schema.decodeUnknownEffect(ArticleEditorRouteParams)({ id })} />,
+    { language: 'cs', path: 'obsah/stranky/$id', url: `/cs/obsah/stranky/${id}` },
+  );
+  yield* networkIdle;
+  yield* waitUntil(() => text().includes('Perex: Obchodní podmínky'));
+});
 
 const typeInto = (selector: string, value: string) =>
   acted(() => {
@@ -735,5 +764,42 @@ it.live('publishes the saved page under its own root address without requiring a
     yield* acted(() => buttons(editor('actions.publish'))[0]?.click());
     yield* networkIdle;
     expect(payloadOf('change-selection')).toMatchObject({ use: { useKey: 'page-o-nas' }, variantId: NEW_VARIANT });
+  }),
+);
+
+it.live('publishes the new revision after editing only the title of a published page', () =>
+  Effect.gen(function* publishEditedTitle() {
+    yield* mountLegalPage;
+    const title = 'Obchodní podmínky fdas';
+    yield* typeInto('#article-title', title);
+    const [publish] = buttons(editor('actions.publish'));
+    expect(publish?.disabled).toBe(false);
+    yield* acted(() => publish?.click());
+    yield* networkIdle;
+    expect(payloadOf('save-revision')).toMatchObject({ document: { title }, expectedHeadRevisionId: uuid(53) });
+    expect(payloadOf('publish-revision')).toEqual({
+      contentId: uuid(3),
+      expectedPublicationVersion: 3,
+      revisionId: NEW_REVISION,
+      variantId: variantOf(found(uuid(3))),
+    });
+    expect(text()).toContain(t('content.pages.system.actions.published'));
+  }),
+);
+
+it.live('publishes the new revision after editing only the body of a published page', () =>
+  Effect.gen(function* publishEditedBody() {
+    yield* mountLegalPage;
+    yield* pasteText(0, 'Test ');
+    const [publish] = buttons(editor('actions.publish'));
+    expect(publish?.disabled).toBe(false);
+    yield* acted(() => publish?.click());
+    yield* networkIdle;
+    expect(payloadOf('save-revision')).toMatchObject({
+      document: {
+        blocks: [{ spans: [{ text: 'Test ' }, { text: 'Perex: Obchodní podmínky' }] }, { text: 'Nadpis článku' }],
+      },
+    });
+    expect(found(uuid(3)).publishedRevision).toBe(NEW_REVISION);
   }),
 );
