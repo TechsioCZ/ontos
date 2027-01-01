@@ -2,6 +2,7 @@
  * Homepage product sections (#2466): the sections one domain shows one customer at one time. The storefront answer
  * holds only sections with cards; the staff preview also says why a section or a manual item is not shown.
  */
+import { PricingChannelIdSchema } from '@app/pricing-contracts/domain/pricing-commercial-scope';
 import { Schema } from 'effect';
 
 import { LocalizedNamesSchema, LocalizedVariantNamesSchema } from '../domain/localized-names.ts';
@@ -79,7 +80,16 @@ export const homepageSectionVariantPath = (productSlug: string, variant: Homepag
 };
 
 /** The storefront never sends a time: its homepage is always resolved for now. */
-export const ResolvedHomepageSectionsRequestSchema = HomepageSectionContextSchema;
+export const ResolvedHomepageSectionsRequestSchema = Schema.Struct({
+  ...HomepageSectionContextSchema.fields,
+  /**
+   * The purchasing context the storefront edge was issued for this customer, as Availability's `contextResolutionRef`.
+   * Merchandise only hands it on to Assortment and Availability.
+   */
+  contextResolutionRef: Schema.optionalKey(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300), Schema.isTrimmed()),
+  ),
+});
 export type ResolvedHomepageSectionsRequest = typeof ResolvedHomepageSectionsRequestSchema.Type;
 
 export const ResolvedHomepageSectionSchema = Schema.Struct({
@@ -91,6 +101,8 @@ export const ResolvedHomepageSectionSchema = Schema.Struct({
 export type ResolvedHomepageSection = typeof ResolvedHomepageSectionSchema.Type;
 
 export const ResolvedHomepageSectionsResponseSchema = Schema.Struct({
+  /** Whether the domain has any stored section, active or not; tells "none set up" from "none has cards now". */
+  configured: Schema.Boolean,
   /** When the next section of this domain starts or ends; an answer must not be reused after it. */
   nextScheduleChangeAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
   resolvedAt: Schema.DateTimeUtcFromString,
@@ -131,6 +143,8 @@ export type HomepageSectionOmittedItem = typeof HomepageSectionOmittedItemSchema
 export const HomepageSectionsPreviewRequestSchema = Schema.Struct({
   /** The previewed moment; absent means now. */
   at: Schema.optionalKey(Schema.DateTimeUtcFromString),
+  /** The previewed sales channel of the domain; the staff preview always states it. */
+  channel: Schema.optionalKey(PricingChannelIdSchema),
   context: HomepageSectionContextSchema,
   /** One section, also one not assigned to this domain; absent means every section of the domain. */
   sectionId: Schema.optionalKey(HomepageSectionIdSchema),
