@@ -670,6 +670,23 @@ Use `previous: ""` for a missing image. Do not replace dedicated artwork with an
 changed sources before retrying. Verify public photos and retire the legacy host only after the remaining catalog
 and content references are cleared, before the domain moves.
 
+To move the remaining old-shop photos to the public CDN bucket, run these two commands from `app`. Both are dry runs
+without `--apply`, and both resume: a rerun skips photos already on disk, in the bucket or linked.
+
+```bash
+# Count, size on disk and hours. --apply downloads one photo per 15 s; any refusal stops the run. --live reads the
+# live catalogue (staff credentials) instead of the checked-in one. Files from a hosting export are used as they are.
+node scripts/demo/prepare-akros-catalog.mts fetch-export --directory /export
+# Uploads to R2, proves every CDN address, then rewrites the product, variant and category references.
+node scripts/demo/prepare-akros-catalog.mts publish-cdn --directory /export
+```
+
+`publish-cdn` needs the staff credentials above; `--apply` also needs `MEDIA_CDN_ORIGIN` (`https://cdn.…`) and
+`MEDIA_CDN_S3_ENDPOINT`, `MEDIA_CDN_S3_BUCKET`, `MEDIA_CDN_S3_ACCESS_KEY_ID`, `MEDIA_CDN_S3_SECRET_ACCESS_KEY`. The bucket is
+public: never point it at a Core Media bucket. Deploy a storefront whose `STOREFRONT_IMAGE_HOSTS` names the CDN host
+first, otherwise it shows placeholders. The result lists photos that stay on the old shop (`unavailable`) and products whose
+gallery mixes in OntOS uploads, which staff change in the gallery (`staffGalleries`).
+
 Run `node scripts/demo/prepare-akros-catalog.mts labels` separately to preview the three spacing corrections
 (categories 34, 35, 743). With `--apply`, only matching original name, heading and alt text fields on the original
 IDs and slugs are corrected. Staff edits and URLs are preserved. No photo export is needed for this command.

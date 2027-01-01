@@ -1,0 +1,131 @@
+import { NodeServices } from '@effect/platform-node';
+import { Duration, Effect, FileSystem, Path, Redacted } from 'effect';
+import { HttpClient, HttpClientResponse } from 'effect/http';
+import type { HttpClientRequest } from 'effect/http';
+import { expect, it, rs } from 'effect-rstest';
+import { createHash } from 'node:crypto';
+import { cdnKey, downloadPhotos, planPhotoDownload, publishCatalogPhotos, publishPhoto } from './akros-media-cdn.mts';
+import type { SeedClient } from './seed-client.mts';
+
+const png = new Uint8Array(
+  Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'),
+);
+const hash = createHash('sha256').update(png).digest('hex');
+const photo = { bytes: png, hash, mime: 'image/png' as const };
+const config = {
+  accessKeyId: Redacted.make('key'),
+  bucket: 'ontos-media',
+  endpoint: 'https://account.r2.cloudflarestorage.com',
+  publicOrigin: 'https://cdn.example.com',
+  secretAccessKey: Redacted.make('secret'),
+};
+const shop = 'https://www.akros.cz/data/product/';
+const address = `https://cdn.example.com/images/${hash}.png`;
+const respond = (answer: (request: HttpClientRequest.HttpClientRequest) => Response) => {
+  const seen: HttpClientRequest.HttpClientRequest[] = [];
+  const client = HttpClient.make((request) => {
+    seen.push(request);
+    return Effect.succeed(HttpClientResponse.fromWeb(request, answer(request)));
+  });
+  return { seen, use: Effect.provideService(HttpClient.HttpClient, client) };
+};
+const directory = FileSystem.FileSystem.pipe(
+  Effect.flatMap((fs) => fs.makeTempDirectoryScoped().pipe(Effect.flatMap(fs.realPath))),
+);
+
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('a stopped download resumes: saved and missing photos are never requested again', () =>
+    Effect.gen(function* resume() {
+      const root = yield* directory;
+      const sources = { category: new Set<string>(), product: new Set(['a', 'b', 'c'].map((n) => `${shop}${n}.png`)) };
+      const first = respond(({ url }) => {
+        if (url.endsWith('a.png')) {
+          return new Response(png);
+        }
+        return new Response(null, { status: url.endsWith('b.png') ? 404 : 429 });
+      });
+      const plan = yield* planPhotoDownload(root, sources);
+      const stopped = yield* downloadPhotos(plan.pending, Duration.zero).pipe(first.use, Effect.flip);
+      expect(stopped).toHaveProperty('reason', 'Old shop answered 429 after 1 photos; stopped. Rerun to resume.');
+      const again = yield* planPhotoDownload(root, sources);
+      expect(again).toMatchObject({ bytesOnDisk: png.byteLength, gone: 1, onDisk: 1, total: 3 });
+      expect(again.pending.map(({ src }) => src)).toEqual([`${shop}c.png`]);
+    }).pipe(Effect.scoped),
+  );
+  suite.effect('uploads immutable content once and refuses an address the CDN does not serve', () =>
+    Effect.gen(function* upload() {
+      const fresh = respond(({ method, url }) => {
+        if (url.startsWith(config.publicOrigin)) {
+          return new Response(png);
+        }
+        return new Response(null, { status: method === 'HEAD' ? 404 : 200 });
+      });
+      expect(yield* publishPhoto(config, photo).pipe(fresh.use)).toBe(address);
+      const put = fresh.seen.find(({ method }) => method === 'PUT');
+      expect(put?.url).toBe(`${config.endpoint}/${config.bucket}/${cdnKey(hash, 'image/png')}`);
+      expect(put?.headers).toMatchObject({
+        'cache-control': 'public, max-age=31536000, immutable',
+        'content-type': 'image/png',
+        'if-none-match': '*',
+      });
+      const stored = respond(({ url }) =>
+        url.startsWith(config.publicOrigin) ? new Response('old', { status: 404 }) : new Response(null),
+      );
+      expect(yield* publishPhoto(config, photo).pipe(stored.use, Effect.flip)).toHaveProperty(
+        'reason',
+        `CDN does not serve ${address}: HTTP 404`,
+      );
+      expect(stored.seen.map(({ method }) => method)).toEqual(['HEAD', 'GET']);
+    }),
+  );
+  suite.effect('dry run writes nothing; apply swaps only published photos; a rerun changes nothing', () =>
+    Effect.gen(function* relink() {
+      const root = yield* directory;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      yield* fs.makeDirectory(path.join(root, 'product'));
+      yield* fs.writeFile(path.join(root, 'product', 'a.png'), png);
+      const variant = {
+        attributes: '',
+        id: 'one',
+        imageSrc: `${shop}a.png`,
+        name: 'M6',
+        priceMinor: 120,
+        sku: 'screw-1',
+      };
+      const before = {
+        active: true,
+        id: 'screw',
+        images: [`${shop}a.png`, `${shop}lost.png`],
+        imageSrc: `${shop}a.png`,
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        variants: [variant],
+      };
+      const images = [address, `${shop}lost.png`];
+      const after = { ...before, images, imageSrc: address, variants: [{ ...variant, imageSrc: address }] };
+      const call = rs.fn<SeedClient['call']>();
+      for (const answer of [{ products: [before] }, { revision: 2 }, { products: [after] }]) {
+        call.mockReturnValueOnce(Effect.succeed(answer));
+      }
+      const sources = { category: new Set<string>(), product: new Set([`${shop}a.png`, `${shop}lost.png`]) };
+      const served = respond(() => new Response(png));
+      const run = (product: typeof before, applied: boolean) =>
+        publishCatalogPhotos(
+          { call },
+          root,
+          { categories: [], products: [product] },
+          sources,
+          applied ? config : undefined,
+        ).pipe(served.use);
+      expect(yield* run(before, false)).toMatchObject({ photos: 1, products: 1, unavailable: [`${shop}lost.png`] });
+      expect(call).not.toHaveBeenCalled();
+      expect(served.seen).toEqual([]);
+      yield* run(before, true);
+      expect(call.mock.calls.filter((row) => row[5] === true).map((row) => row[3])).toMatchObject([
+        { command: { _tag: 'UpdateProduct', expectedUpdatedAt: before.updatedAt, patch: { images } } },
+      ]);
+      expect(yield* run(after, true)).toMatchObject({ products: 0 });
+      expect(call).toHaveBeenCalledTimes(3);
+    }).pipe(Effect.scoped),
+  );
+});

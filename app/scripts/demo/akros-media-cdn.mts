@@ -1,0 +1,289 @@
+// AKROS photos on the public R2 bucket behind the CDN. Objects are named by content and never change, so browsers and
+// the CDN keep them for a year. The catalogue then names the CDN address instead of the old shop's.
+import { detectImageMimeType } from '@app/core-runtime/media/image-contract';
+import type { MediaImageMimeType } from '@app/core-runtime/media/image-contract';
+import { isMediaImageReference } from '@app/merchandise-storefront-contracts/product-images';
+import { ByteSize, Config, DateTime, Effect, FileSystem, Option, Path, Schema } from 'effect';
+import type { Duration } from 'effect';
+import { HttpClient, HttpClientRequest, HttpIncomingMessage } from 'effect/http';
+import { createHash } from 'node:crypto';
+import { EMPTY_PAYLOAD_SHA256, signS3Request } from '../../packages/core-runtime/src/media/s3-signing.ts';
+import { readCopyRecords, sameCopyValue } from './akros-playground-copy.mts';
+import type { CopyProduct } from './akros-playground-copy.mts';
+import { catalogWrite, exportFilename, readPhoto, readProduct, sourcesOf } from './import-akros-media.mts';
+import type { Client, PhotoKind, photoSourcesOf } from './import-akros-media.mts';
+import { DemoSeedError } from './seed-client.mts';
+
+const IMMUTABLE = 'public, max-age=31536000, immutable';
+const EXTENSIONS = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+} satisfies Record<MediaImageMimeType, string>;
+const KINDS = ['product', 'category'] as const;
+const PAGE = 250;
+const REQUEST_TIMEOUT = '60 seconds';
+const fail = (reason: string) => new DemoSeedError({ reason });
+type Sources = ReturnType<typeof photoSourcesOf>;
+const pairsOf = (sources: Sources) => KINDS.flatMap((kind) => [...sources[kind]].map((src) => ({ kind, src })));
+
+const fileOf = Effect.fn('AkrosCdn.file')(function* file(root: string, kind: PhotoKind, src: string) {
+  const path = yield* Path.Path;
+  const name = exportFilename(kind, src);
+  return name === undefined ? yield* fail(`Unexpected ${kind} source ${src}`) : path.join(root, kind, name);
+});
+
+/** What is on disk, what the old shop answered 404 for, and what still has to be downloaded. */
+export const planPhotoDownload = Effect.fn('AkrosCdn.plan')(function* plan(root: string, sources: Sources) {
+  const fs = yield* FileSystem.FileSystem;
+  const pending: { readonly file: string; readonly src: string }[] = [];
+  let bytesOnDisk = 0;
+  let gone = 0;
+  let onDisk = 0;
+  for (const { kind, src } of pairsOf(sources)) {
+    const file = yield* fileOf(root, kind, src);
+    if (yield* fs.exists(file)) {
+      onDisk += 1;
+      bytesOnDisk += Number((yield* fs.stat(file)).size);
+    } else if (yield* fs.exists(`${file}.gone`)) {
+      gone += 1;
+    } else {
+      pending.push({ file, src });
+    }
+  }
+  return { bytesOnDisk, gone, onDisk, pending, total: sources.category.size + sources.product.size };
+});
+
+/** One request at a time with a pause between them. Any unexpected answer stops the run; a rerun resumes from disk. */
+export const downloadPhotos = Effect.fn('AkrosCdn.download')(function* download(
+  pending: readonly { readonly file: string; readonly src: string }[],
+  interval: Duration.Duration,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const http = yield* HttpClient.HttpClient;
+  let downloaded = 0;
+  for (const [index, { file, src }] of pending.entries()) {
+    if (index > 0) {
+      yield* Effect.sleep(interval);
+    }
+    yield* fs.makeDirectory(path.dirname(file), { recursive: true });
+    const response = yield* http.get(src).pipe(Effect.timeout(REQUEST_TIMEOUT));
+    if (response.status === 404 || response.status === 410) {
+      yield* fs.writeFileString(`${file}.gone`, '');
+      continue;
+    }
+    if (response.status !== 200) {
+      return yield* fail(`Old shop answered ${response.status} after ${downloaded} photos; stopped. Rerun to resume.`);
+    }
+    const bytes = new Uint8Array(
+      yield* response.arrayBuffer.pipe(
+        Effect.timeout(REQUEST_TIMEOUT),
+        Effect.updateService(HttpIncomingMessage.MaxBodySize, () => ByteSize.bytes(25 * 1024 * 1024)),
+      ),
+    );
+    if (detectImageMimeType(bytes) === undefined) {
+      return yield* fail(`Not an image: ${src}. Stopped after ${downloaded} photos; rerun to resume.`);
+    }
+    // A stopped run never leaves half a photo under its final name.
+    yield* fs.writeFile(`${file}.part`, bytes);
+    yield* fs.rename(`${file}.part`, file);
+    downloaded += 1;
+  }
+  return downloaded;
+});
+
+const Origin = Schema.String.check(Schema.isPattern(/^https:\/\/[a-z0-9.-]+$/u));
+/** The public bucket and the address the CDN serves it under. */
+export const cdnConfig = Config.all({
+  accessKeyId: Config.Redacted('MEDIA_CDN_S3_ACCESS_KEY_ID'),
+  bucket: Config.schema(Schema.String.check(Schema.isPattern(/^[a-z0-9-]{3,63}$/u)), 'MEDIA_CDN_S3_BUCKET'),
+  endpoint: Config.schema(Origin, 'MEDIA_CDN_S3_ENDPOINT'),
+  publicOrigin: Config.schema(Origin, 'MEDIA_CDN_ORIGIN'),
+  secretAccessKey: Config.Redacted('MEDIA_CDN_S3_SECRET_ACCESS_KEY'),
+});
+type CdnConfig = Config.Success<typeof cdnConfig>;
+export const cdnKey = (hash: string, mime: MediaImageMimeType) => `images/${hash}.${EXTENSIONS[mime]}`;
+
+const s3 = Effect.fn('AkrosCdn.s3')(function* s3(
+  config: CdnConfig,
+  method: 'HEAD' | 'PUT',
+  key: string,
+  upload?: { readonly bytes: Uint8Array; readonly hash: string; readonly mime: string },
+) {
+  const http = yield* HttpClient.HttpClient;
+  const url = new URL(`${config.endpoint}/${config.bucket}/${key}`);
+  const headers = signS3Request({
+    accessKeyId: config.accessKeyId,
+    headers:
+      upload === undefined ? {} : { 'cache-control': IMMUTABLE, 'content-type': upload.mime, 'if-none-match': '*' },
+    method,
+    now: yield* DateTime.now,
+    payloadSha256: upload?.hash ?? EMPTY_PAYLOAD_SHA256,
+    region: 'auto',
+    secretAccessKey: config.secretAccessKey,
+    url,
+  });
+  const request = HttpClientRequest.make(method)(url.href).pipe(HttpClientRequest.setHeaders(headers));
+  return yield* http
+    .execute(upload === undefined ? request : HttpClientRequest.bodyUint8Array(request, upload.bytes, upload.mime))
+    .pipe(Effect.timeout(REQUEST_TIMEOUT));
+});
+
+/** Uploads once, then proves the public address answers with the same bytes before anything may name it. */
+export const publishPhoto = Effect.fn('AkrosCdn.publish')(function* publish(
+  config: CdnConfig,
+  photo: { readonly bytes: Uint8Array; readonly hash: string; readonly mime: MediaImageMimeType },
+) {
+  const key = cdnKey(photo.hash, photo.mime);
+  const stored = yield* s3(config, 'HEAD', key);
+  if (stored.status === 404) {
+    const put = yield* s3(config, 'PUT', key, photo);
+    // 412: another run created the same content first.
+    if (put.status !== 200 && put.status !== 412) {
+      return yield* fail(`Bucket refused ${key}: HTTP ${put.status}`);
+    }
+  } else if (stored.status !== 200) {
+    return yield* fail(`Bucket is not readable: HTTP ${stored.status}`);
+  }
+  const http = yield* HttpClient.HttpClient;
+  const address = `${config.publicOrigin}/${key}`;
+  const served = yield* http.get(address).pipe(Effect.timeout(REQUEST_TIMEOUT));
+  const body = new Uint8Array(yield* served.arrayBuffer.pipe(Effect.timeout(REQUEST_TIMEOUT)));
+  if (served.status !== 200 || createHash('sha256').update(body).digest('hex') !== photo.hash) {
+    return yield* fail(`CDN does not serve ${address}: HTTP ${served.status}`);
+  }
+  return address;
+});
+
+/** The live catalogue: every product with its gallery and variants, and every category picture. */
+export const readLivePhotos = Effect.fn('AkrosCdn.live')(function* live(client: Client) {
+  const head = yield* readCopyRecords(client, { includeCategories: true, limit: 0, ordersLimit: 0, summary: true });
+  const total = head.totalProducts ?? 0;
+  const ids = new Set<string>();
+  for (let offset = 0; offset < total; offset += PAGE) {
+    const page = yield* readCopyRecords(client, { limit: PAGE, offset, ordersLimit: 0, summary: true });
+    for (const { id } of page.products) {
+      ids.add(id);
+    }
+  }
+  const products = yield* Effect.forEach(ids, (id) => readProduct(client, id), { concurrency: 4 });
+  return { categories: head.categories ?? [], products };
+});
+
+type PhotoProduct = Pick<CopyProduct, 'id' | 'images' | 'imageSrc' | 'variants'>;
+interface PhotoPatch {
+  images?: readonly string[];
+  imageSrc?: string;
+  variants?: NonNullable<CopyProduct['variants']>;
+}
+/** The product edit that swaps published photos; a gallery with OntOS uploads keeps its order and is left to staff. */
+export const productPatch = (product: PhotoProduct, published: ReadonlyMap<string, string>) => {
+  const replace = (src: string) => published.get(src) ?? src;
+  const current = product.images ?? [];
+  const images = [...new Set(current.map(replace))];
+  const primary = product.imageSrc === undefined ? undefined : replace(product.imageSrc);
+  const variants = product.variants?.map((row) =>
+    row.imageSrc === undefined ? row : { ...row, imageSrc: replace(row.imageSrc) },
+  );
+  const patch: PhotoPatch = {};
+  if (!current.some(isMediaImageReference) && !sameCopyValue(images, current)) {
+    // Saving a gallery also sets the main photo.
+    patch.images = images;
+  } else if (primary !== undefined && primary !== product.imageSrc) {
+    patch.imageSrc = primary;
+  }
+  if (variants !== undefined && !sameCopyValue(variants, product.variants)) {
+    patch.variants = variants;
+  }
+  return patch;
+};
+
+const relinkProduct = Effect.fn('AkrosCdn.product')(function* relink(
+  client: Client,
+  id: string,
+  published: ReadonlyMap<string, string>,
+) {
+  const product = yield* readProduct(client, id);
+  const patch = productPatch(product, published);
+  if (Object.keys(patch).length === 0) {
+    return 0;
+  }
+  yield* catalogWrite(client, { _tag: 'UpdateProduct', expectedUpdatedAt: product.updatedAt, id, patch }, 0);
+  const after = yield* readProduct(client, id);
+  return Object.keys(productPatch(after, published)).length === 0 ? 1 : yield* fail(`Product ${id} did not save`);
+});
+
+const relinkCategory = Effect.fn('AkrosCdn.category')(function* relink(
+  client: Client,
+  id: string,
+  published: ReadonlyMap<string, string>,
+) {
+  const read = readCopyRecords(client, {
+    categoryId: id,
+    includeCategories: true,
+    limit: 0,
+    ordersLimit: 0,
+    summary: true,
+  });
+  const before = yield* read;
+  const imageSrc = published.get(before.categories?.find((row) => row.id === id)?.imageSrc ?? '');
+  if (imageSrc === undefined) {
+    return 0;
+  }
+  yield* catalogWrite(client, { _tag: 'UpdateCategory', id, patch: { imageSrc } }, before.revision);
+  const after = yield* read;
+  return after.categories?.find((row) => row.id === id)?.imageSrc === imageSrc
+    ? 1
+    : yield* fail(`Category ${id} did not save`);
+});
+
+/** Publishes the photos on disk and rewrites the live references. Missing or invalid photos keep their old address. */
+export const publishCatalogPhotos = Effect.fn('AkrosCdn.catalog')(function* publishCatalog(
+  client: Client,
+  root: string,
+  live: {
+    readonly categories: readonly { readonly id: string; readonly imageSrc?: string }[];
+    readonly products: readonly PhotoProduct[];
+  },
+  sources: Sources,
+  config: CdnConfig | undefined,
+) {
+  const path = yield* Path.Path;
+  const published = new Map<string, string>();
+  const unavailable: string[] = [];
+  let bytes = 0;
+  for (const { kind, src } of pairsOf(sources)) {
+    const photo = yield* Effect.option(readPhoto(path.join(root, kind), src, kind));
+    if (Option.isNone(photo)) {
+      unavailable.push(src);
+      continue;
+    }
+    bytes += photo.value.byteSize;
+    published.set(
+      src,
+      config === undefined ? cdnKey(photo.value.hash, photo.value.mime) : yield* publishPhoto(config, photo.value),
+    );
+  }
+  const products = live.products.filter((row) => Object.keys(productPatch(row, published)).length > 0);
+  const categories = live.categories.filter((row) => published.has(row.imageSrc ?? ''));
+  if (config !== undefined) {
+    for (const { id } of products) {
+      yield* relinkProduct(client, id, published);
+    }
+    for (const { id } of categories) {
+      yield* relinkCategory(client, id, published);
+    }
+  }
+  return {
+    bytes,
+    categories: categories.length,
+    photos: published.size,
+    products: products.length,
+    /** Shown next to OntOS uploads: replace these in the product gallery. */
+    staffGalleries: live.products
+      .filter((row) => (row.images ?? []).some(isMediaImageReference) && sourcesOf(row).length > 0)
+      .map((row) => row.id),
+    unavailable,
+  };
+});

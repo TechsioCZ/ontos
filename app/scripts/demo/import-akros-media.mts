@@ -34,11 +34,12 @@ export const PhotoSelection = Schema.Struct({
 const Gallery = Schema.toEncoded(ChangeProductImagesPayloadSchema);
 const Catalog = Schema.toEncoded(ManageCatalogPayloadSchema);
 const Result = Schema.toEncoded(ChangeProductImagesResultSchema);
-type Client = Pick<SeedClient, 'call'>;
+export type Client = Pick<SeedClient, 'call'>;
 const fail = (reason: string) => new DemoSeedError({ reason });
 const oldOrigin = 'https://www.akros.cz/data/';
-const sourcesOf = (product: CopyProduct) => shownPhotosOf(product).filter((src) => src.startsWith(oldOrigin));
-const readProduct = Effect.fn('AkrosMedia.read')(function* read(client: Client, id: string) {
+export const sourcesOf = (product: Parameters<typeof shownPhotosOf>[0]) =>
+  shownPhotosOf(product).filter((src) => src.startsWith(oldOrigin));
+export const readProduct = Effect.fn('AkrosMedia.read')(function* read(client: Client, id: string) {
   const page = yield* readCopyRecords(client, { ordersLimit: 0, productId: id });
   const [product] = page.products;
   if (page.products.length !== 1 || product?.id !== id) {
@@ -46,15 +47,17 @@ const readProduct = Effect.fn('AkrosMedia.read')(function* read(client: Client, 
   }
   return product;
 });
-const exportFilename = (kind: 'product' | 'category', src: string) => {
+const PhotoKindSchema = Schema.Literals(['product', 'category']);
+export type PhotoKind = typeof PhotoKindSchema.Type;
+export const exportFilename = (kind: PhotoKind, src: string) => {
   const prefix = `${oldOrigin}${kind}/`;
   const file = src.slice(prefix.length);
   return src.startsWith(prefix) && /^[\w.~-]+\.(?:jpg|jpeg|png|webp)$/iu.test(file) ? file : undefined;
 };
-const readPhoto = Effect.fn('AkrosMedia.photo')(function* photo(
+export const readPhoto = Effect.fn('AkrosMedia.photo')(function* photo(
   directory: string,
   src: string,
-  kind: 'product' | 'category',
+  kind: PhotoKind,
 ) {
   const file = exportFilename(kind, src);
   if (file === undefined) {
@@ -81,22 +84,27 @@ const readPhoto = Effect.fn('AkrosMedia.photo')(function* photo(
   if (Math.min(height, width) < 1 || Math.max(height, width) > MEDIA_IMAGE_LIMITS.maxDimension) {
     return yield* fail(`Invalid dimensions for ${file}`);
   }
-  return { byteSize: bytes.byteLength, hash: createHash('sha256').update(bytes).digest('hex') };
+  return { bytes, byteSize: bytes.byteLength, hash: createHash('sha256').update(bytes).digest('hex'), mime };
+});
+interface PhotoCatalog {
+  readonly categories?: readonly { readonly imageSrc?: string }[] | undefined;
+  readonly products: readonly Parameters<typeof shownPhotosOf>[0][];
+}
+/** Every distinct original on the old shop, including variant-only photos and dedicated category artwork. */
+export const photoSourcesOf = (catalog: PhotoCatalog) => ({
+  category: new Set(
+    (catalog.categories ?? []).map((row) => row.imageSrc ?? '').filter((src) => src.startsWith(oldOrigin)),
+  ),
+  product: new Set(catalog.products.flatMap(shownPhotosOf).filter((src) => src.startsWith(oldOrigin))),
 });
 /** Offline only. Check both kinds of originals, including variant-only photos and dedicated category artwork. */
 export const checkPhotoExport = Effect.fn('AkrosMedia.checkExport')(function* check(
   root: string,
-  catalog: {
-    readonly categories?: readonly { readonly imageSrc: string }[];
-    readonly products: readonly Parameters<typeof shownPhotosOf>[0][];
-  },
+  catalog: PhotoCatalog,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const product = new Set(catalog.products.flatMap(shownPhotosOf).filter((src) => src.startsWith(oldOrigin)));
-  const category = new Set(
-    (catalog.categories ?? []).map((row) => row.imageSrc).filter((src) => src.startsWith(oldOrigin)),
-  );
+  const { category, product } = photoSourcesOf(catalog);
   let validBytes = 0;
   const invalid: string[] = [];
   const missing: string[] = [];
@@ -122,7 +130,7 @@ export const checkPhotoExport = Effect.fn('AkrosMedia.checkExport')(function* ch
   return { category: category.size, invalid, missing, product: product.size, validBytes };
 });
 
-const catalogWrite = (client: Client, command: typeof Catalog.Type.command, expectedRevision: number) =>
+export const catalogWrite = (client: Client, command: typeof Catalog.Type.command, expectedRevision: number) =>
   client.call(
     'merchandise',
     '/merchandise/actions/manage-catalog',
