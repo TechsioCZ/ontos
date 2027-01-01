@@ -170,8 +170,12 @@ describe('AKROS order created confirmation e-mail', () => {
     ] as const) {
       const order = Schema.decodeUnknownSync(Schema.toEncoded(AkrosOrderInputSchema))({
         ...confirmationOrder,
-        lines: [6, 100, 0].map((inStock, index) => ({
-          availabilityAtOrder: { backordered: 100 - inStock, inStock },
+        lines: [
+          { backordered: 94, inStock: 6 },
+          { backordered: 0, inStock: 100 },
+          { backordered: 100, inStock: 0 },
+        ].map((availabilityAtOrder, index) => ({
+          availabilityAtOrder,
           productName: 'Lepidlo',
           quantity: 100,
           sku: `SKU-${index}`,
@@ -186,6 +190,7 @@ describe('AKROS order created confirmation e-mail', () => {
       const email = created(order);
       for (const body of [email?.text, email?.html]) {
         expect(body).toContain(instruction);
+        expect(body).toContain('Množství při objednání');
         expect(body).toContain('100 ks celkem · 6 ks skladem · 94 ks na objednání');
         expect(body).toContain('100 ks celkem · 100 ks skladem · 0 ks na objednání');
         expect(body).toContain('100 ks celkem · 0 ks skladem · 100 ks na objednání');
@@ -247,6 +252,10 @@ describe('AKROS order created confirmation e-mail', () => {
     expect(email?.text).toContain('AKROS, s.r.o.\nChřibská 207/41, 182 00 Praha 8 – Ďáblice');
     expect(email?.html).not.toContain('ŠroubShop');
     expect(email?.html).not.toContain('AKROS b2c');
+    for (const body of [email?.text, email?.html]) {
+      expect(body).not.toContain('Pokyn k dodání');
+      expect(body).not.toContain('Množství při objednání');
+    }
   });
 
   test('decodes a persisted order with its billing company, addresses, recipient and note', () => {
@@ -400,7 +409,7 @@ describe('ŠroubShop order e-mail planning', () => {
 
   test('plans one e-mail per event with stable dedupe keys and recipient', () => {
     const emails = planAkrosOrderEmails(baseOrder, planOptions);
-    expect(emails.length).toBe(4);
+    expect(emails).toHaveLength(4);
     expect(emails.map((e) => e.dedupeKey)).toEqual([
       `akros-order:${orderId}:ORDER_CREATED`,
       `akros-order:${orderId}:CONFIRMED`,
@@ -438,8 +447,8 @@ describe('ŠroubShop order e-mail planning', () => {
     };
     const emails = planAkrosOrderEmails(order, planOptions);
     const html = emails[0]?.html ?? '';
-    expect(html.includes('&lt;b&gt;Šroub&lt;/b&gt;')).toBe(true);
-    expect(html.includes('<b>Šroub')).toBe(false);
+    expect(html).toContain('&lt;b&gt;Šroub&lt;/b&gt;');
+    expect(html).not.toContain('<b>Šroub');
   });
 
   test('formats minor units as Czech koruna with decimals', () => {

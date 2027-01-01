@@ -183,7 +183,10 @@ it.effect('Symmy import reports conflict until the same AKROS order is paid on a
 it.effect('AKROS split delivery keeps the same PPL tariff and adds the COD fee once in Symmy', () =>
   Effect.gen(function* splitDelivery() {
     const { order } = yield* place({ paymentMethod: 'CASH_ON_DELIVERY', shipTogether: false });
-    expect(exportOrder(order)).toMatchObject({
+    const exported = exportOrder(order);
+    expect(order.lines[0]).toMatchObject({ availabilityAtOrder: { backordered: 6, inStock: 4 } });
+    expect(exported.lines[0]).not.toHaveProperty('availabilityAtOrder');
+    expect(exported).toMatchObject({
       note,
       payment: { method: 'CASH_ON_DELIVERY', priceMinor: 4000, status: 'UNPAID' },
       shipping: { method: 'PPL', priceMinor: 13_000 },

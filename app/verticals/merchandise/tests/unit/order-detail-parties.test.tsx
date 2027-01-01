@@ -10,6 +10,7 @@ import { Array as EffectArray, DateTime, Effect, Layer, Option, Schema } from 'e
 import { constVoid } from 'effect/Function';
 import { afterEach, expect, it } from 'effect-rstest';
 import { MerchandiseCommandSchema } from '../../shared/actions/apply-command.ts';
+import { decodeOrderDocument, orderRowOf } from '../../src/services/merchandise-store.ts';
 import { evolveMerchandiseState } from '../../src/services/persistence.service.ts';
 import { TEST_TAX } from '../support/tax-fixtures.ts';
 import { OrderSchema } from '../../shared/apis/records.ts';
@@ -160,6 +161,8 @@ it.live('shows each quantity in its unit and the card payment reference', () =>
     yield* mountDetail(storefrontOrder({ city: 'Brno', postalCode: '602 00', street: 'Skladová 7' }));
     const quantity = [...document.querySelectorAll('td')].map((cell) => cell.textContent?.replaceAll(/\s/gu, ' '));
     expect(quantity).toContain('1 003 ks');
+    expect(text()).not.toContain('Při objednání');
+    expect(text()).not.toContain('Pokyn k dodání');
     expect(text()).toContain('mock-5ff27fde-c381-2755-d99a-e1a17e27f55c');
   }),
 );
@@ -278,10 +281,13 @@ for (const [shipTogether, instruction] of [
         resourceId: 'restock',
       });
       expect(changed.sourceUpsert?.outcome).toBe('UPDATED');
-      const stored = yield* Schema.encodeEffect(OrderSchema)(EffectArray.getUnsafe(changed.state.orders, 0));
-      yield* mountDetail(yield* Schema.decodeEffect(OrderSchema)(stored));
+      const row = yield* orderRowOf(
+        { legalEntityId: 'company', tenantId: input.actor.tenantId },
+        EffectArray.getUnsafe(changed.state.orders, 0),
+      );
+      yield* mountDetail(yield* decodeOrderDocument(row.document));
       expect(block(czech('merchandise.pages.orders.detail.delivery'))).toContain(instruction);
-      const rows = [...document.querySelectorAll('tbody tr')].map((row) => row.textContent);
+      const rows = [...document.querySelectorAll('tbody tr')].map((line) => line.textContent);
       expect(rows).toEqual([
         expect.stringContaining('100 ks celkem · 6 ks skladem · 94 ks na objednání'),
         expect.stringContaining('100 ks celkem · 100 ks skladem · 0 ks na objednání'),

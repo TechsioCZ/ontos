@@ -6,15 +6,7 @@ import { Link } from '@techsio/ui-kit/atoms/link';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
 import { Table } from '@techsio/ui-kit/organisms/table';
 import { Dialog } from '@techsio/ui-kit/molecules/dialog';
-import {
-  DetailList,
-  formatDateTime,
-  formatMoney,
-  formatNumber,
-  SectionCard,
-  StatusBadge,
-  surfaceTileClassName,
-} from '@app/admin-ui';
+import { DetailList, formatDateTime, formatMoney, SectionCard, StatusBadge, surfaceTileClassName } from '@app/admin-ui';
 import { FormBuilder, FormReact, FormRoot, TextField, useAtomValue } from '@app/core-runtime/ui/form';
 import { DateTime, Effect, Match, Option, Schema } from 'effect';
 import { useState } from 'react';
@@ -39,6 +31,7 @@ import {
 } from '../../../../../shared/domain/order-totals.ts';
 import type { CustomerDirectory } from './customers-directory.ts';
 import { OrderEditForm } from './order-edit-form.tsx';
+import { QUANTITY_FORMAT } from '../../../../form-number.ts';
 import { useTaxLabels } from '../../provoz/produkty/product-tax-classification.ts';
 import { OrderEmailDeliveries } from './order-email-deliveries.tsx';
 import { OrderCustomerButton } from './order-customer-button.tsx';
@@ -1132,6 +1125,9 @@ export const OrderDetailContent = ({
           <Table.Body>
             {order.lines.map((line, index) => {
               const refusal = refusalOfSku(refusedLines, line.sku);
+              const suffix = line.unit === undefined ? '' : ` ${line.unit}`;
+              const quantity = (amount: number) => `${amount.toLocaleString(language, QUANTITY_FORMAT)}${suffix}`;
+              const availability = line.availabilityAtOrder;
               return (
                 <Table.Row
                   className={refusal === undefined ? undefined : 'bg-danger-light'}
@@ -1144,6 +1140,15 @@ export const OrderDetailContent = ({
                       <span className="text-fg-secondary text-xs">
                         {line.variantName === undefined ? line.sku : `${line.variantName} · ${line.sku}`}
                       </span>
+                      {availability !== undefined && (
+                        <span className="text-fg-secondary text-xs tabular-nums">
+                          {t('merchandise.pages.orders.detail.availabilityAtOrder', {
+                            backordered: quantity(availability.backordered),
+                            inStock: quantity(availability.inStock),
+                            total: quantity(availability.inStock + availability.backordered),
+                          })}
+                        </span>
+                      )}
                       {line.cut !== undefined && (
                         <span className="text-fg-secondary text-xs">
                           {line.cut.pieceCount} × {line.cut.cutLengthMm} mm
@@ -1166,9 +1171,7 @@ export const OrderDetailContent = ({
                     </div>
                   </Table.Cell>
                   <Table.Cell align="end" className="whitespace-nowrap tabular-nums">
-                    {line.unit === undefined
-                      ? formatNumber(line.quantity)
-                      : `${formatNumber(line.quantity)} ${line.unit}`}
+                    {quantity(line.quantity)}
                   </Table.Cell>
                   <Table.Cell align="end" className="whitespace-nowrap tabular-nums">
                     {formatMoney(line.unitPriceMinor, orderCurrency(order))}

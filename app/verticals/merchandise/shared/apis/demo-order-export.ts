@@ -5,7 +5,12 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
-import { OrderIdSchema, OrderSchema, OrderStatusSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
+import {
+  CommercialOrderLineSchema,
+  OrderIdSchema,
+  OrderSchema,
+  OrderStatusSchema,
+} from '@app/merchandise-storefront-contracts/merchandise-model';
 
 export { SYMMY_DEMO_ORDER_EXPORT_WORKLOAD, demoOrderExportOperation } from '../demo-order-export-operation.ts';
 
@@ -41,7 +46,8 @@ export const DemoOrderExportOrderSchema = Schema.Struct({
   deliveryRecipient: OrderSchema.fields.deliveryRecipient,
   demo: OrderSchema.fields.demo,
   id: OrderSchema.fields.id,
-  lines: OrderSchema.fields.lines,
+  // The checkout split describes availability to staff and the shopper. Symmy receives only the ordered quantity.
+  lines: Schema.Array(CommercialOrderLineSchema).check(Schema.isMinLength(1), Schema.isMaxLength(200)),
   market: OrderSchema.fields.market,
   note: OrderSchema.fields.note,
   number: OrderSchema.fields.number,

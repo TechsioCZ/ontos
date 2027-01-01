@@ -704,7 +704,7 @@ export const OrderCutSnapshotSchema = Schema.Struct({
   profile: Schema.optionalKey(ProfileCuttingSchema),
 });
 
-export const OrderLineSchema = Schema.Struct({
+export const CommercialOrderLineSchema = Schema.Struct({
   cut: Schema.optionalKey(OrderCutSnapshotSchema),
   productId: ProductIdSchema,
   productName: TextSchema(200),
@@ -724,6 +724,17 @@ export const OrderLineSchema = Schema.Struct({
   /** A storefront line charged at the customer's own Price Group price: that price (its net) and the group. */
   customerGroupPrice: Schema.optionalKey(CustomerGroupPriceSchema),
   dealerDiscount: Schema.optionalKey(DealerDiscountSchema),
+});
+
+export const OrderLineSchema = Schema.Struct({
+  ...CommercialOrderLineSchema.fields,
+  /** Original AKROS quantities in the line's sales unit, independent of later stock and staff edits. */
+  availabilityAtOrder: Schema.optionalKey(
+    Schema.Struct({
+      backordered: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+      inStock: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+    }),
+  ),
 });
 export type OrderLine = typeof OrderLineSchema.Type;
 
