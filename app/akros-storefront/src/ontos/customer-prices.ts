@@ -29,13 +29,12 @@ import type {
   CatalogSearchVariantOffer,
 } from "./catalog-types";
 import { getConfig } from "./config";
+import { readyForShoppers } from "./readiness";
 import { storefrontRuntime } from "./runtime";
 import { followed } from "./shared-read";
 import { isWarmUpVisit } from "./shopper-requests";
 
 export interface CustomerPriceAccountPort {
-  /** The request is the shop's own warm-up, which visits the pages as a guest. */
-  readonly isWarmUp: () => Promise<boolean>;
   readonly portalRequest: typeof portalRequest;
   readonly requestPortal: typeof requestPortal;
 }
@@ -605,6 +604,13 @@ const lacksVariants = (product: CatalogProduct) =>
 
 type LoadCatalog = () => Promise<{ readonly readProducts: typeof catalogRead }>;
 
+interface RecordLimits {
+  /** At most this many owner reads; the groups after them are left to the price read. */
+  readonly reads?: number;
+  /** False: these records take no place in the background renewal of visited answers (shared-read.ts). */
+  readonly renewable?: boolean;
+}
+
 /**
  * The public variant records of these groups, in full, into `details`. The early read and the price read both ask through
  * here: equal groups are equal shared reads, so the later one joins the earlier.
@@ -614,13 +620,14 @@ const readVariantRecords = async (
   groups: readonly CatalogProduct[],
   operation: Operation,
   details: Map<string, CatalogProduct["detail"]>,
+  { reads = groups.length, renewable = true }: RecordLimits = {},
 ): Promise<void> => {
   // catalog-server lays these prices over its reads: imported here, when a page needs it.
   const { readProducts } = await catalog();
   const productIds = groups.map((product) => product.id);
   // The variant budget can end a full read after just one group. Only accept advancing
   // product offsets within this selection, so at most one read per group is possible.
-  const readPart = async (offset: number): Promise<void> => {
+  const readPart = async (offset: number, left: number): Promise<void> => {
     operation.check();
     const full = await readProducts(
       { offset, pageSize: groups.length, productIds },
@@ -628,6 +635,7 @@ const readVariantRecords = async (
       false,
       {
         operation,
+        renewable,
         shared: true,
       },
     );
@@ -635,11 +643,17 @@ const readVariantRecords = async (
       details.set(product.id, product.detail);
     }
     const next = full.nextOffset;
-    if (next !== undefined && Number.isInteger(next) && next > offset && next < groups.length) {
-      await readPart(next);
+    if (
+      left > 1 &&
+      next !== undefined &&
+      Number.isInteger(next) &&
+      next > offset &&
+      next < groups.length
+    ) {
+      await readPart(next, left - 1);
     }
   };
-  await readPart(0);
+  await readPart(0, reads);
 };
 
 /**
@@ -647,7 +661,11 @@ const readVariantRecords = async (
  * of a signed-in page, and otherwise always paid by its first customer. Nothing waits for it, it carries no session and
  * no price, and a failed read is left to the price read, which asks again.
  */
-const startGroups = async (catalog: LoadCatalog, groups: readonly CatalogProduct[]) => {
+const startGroups = async (
+  catalog: LoadCatalog,
+  groups: readonly CatalogProduct[],
+  limits?: RecordLimits,
+) => {
   // Its own lifetime: the page that starts it may be answered long before the owner, and a customer's page spends its one
   // deadline on the cards, these records and the prices together.
   const operation = storefrontRuntime.runSync(createOperation());
@@ -655,7 +673,7 @@ const startGroups = async (catalog: LoadCatalog, groups: readonly CatalogProduct
     const channel = await requestChannel();
     await inChannel(
       channel,
-      async () => await readVariantRecords(catalog, groups, operation, new Map()),
+      async () => await readVariantRecords(catalog, groups, operation, new Map(), limits),
     );
   } catch {
     // The price read asks again and reports its own failure.
@@ -682,9 +700,6 @@ const withVariantRecords = async (
   }
   const portal = await account.requestPortal();
   if (portalCookie(portal.cookie) === "") {
-    if (await account.isWarmUp()) {
-      void followed(startGroups(catalog, groups));
-    }
     return products;
   }
   const details = new Map<string, CatalogProduct["detail"]>();
@@ -801,6 +816,23 @@ export const createVariantRecordStarter =
     }
   };
 
+/** A large group fills an owner read alone: the landing's cards could otherwise take one read each in every round. */
+const WARM_UP_READS = 4;
+/**
+ * The same reads for the landing's cards, when the shop's own warm-up visits it. Only there: the lists of a whole round
+ * would push each other, and the landing, out of the shared answers. Only once the shop takes traffic, so they never
+ * hold a deploy; and never renewed behind a catalogue change, where the pages' own cards come first. The page does not
+ * wait for them, the warm-up's next step does.
+ */
+export const createVariantRecordWarmUp =
+  (catalog: LoadCatalog, isDue: () => Promise<boolean>) =>
+  async (page: ProductPage): Promise<void> => {
+    const groups = page.products.filter(lacksVariants);
+    if (groups.length > 0 && (await isDue()) && (await pageScope(page)) !== undefined) {
+      void followed(startGroups(catalog, groups, { reads: WARM_UP_READS, renewable: false }));
+    }
+  };
+
 /**
  * Asks for the charged prices of a cart whose Catalog ids are all known, beside the fresh read of its products. The
  * reader below takes the answer only when that read names the same ids; otherwise it asks again.
@@ -879,10 +911,12 @@ export const createCustomerPriceReader =
     return changed ? { ...page, products: shown } : page;
   };
 
-export const isWarmUpRequest = async () => isWarmUpVisit(await headers());
-const account = { isWarmUp: isWarmUpRequest, portalRequest, requestPortal };
+const account = { portalRequest, requestPortal };
 const loadCatalog = async () => await import("./catalog-server");
 export const startVariantRecords = createVariantRecordStarter(loadCatalog);
+export const isWarmUpDue = async () =>
+  readyForShoppers(process.uptime()) && isWarmUpVisit(await headers());
+export const warmVariantRecords = createVariantRecordWarmUp(loadCatalog, isWarmUpDue);
 export const withCustomerPrices = createCustomerPriceReader(account, loadCatalog);
 export const askEarlyPrices = createEarlyPrices(account);
 

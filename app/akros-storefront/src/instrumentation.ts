@@ -183,9 +183,12 @@ const warmLanding = (
       }
       markSearchAnswered();
       const categoriesDue = round % 2 === 0;
-      const textRound = round === 0 || !categoriesDue;
+      const firstRound = round === 0;
+      const textRound = firstRound || !categoriesDue;
       round += 1;
       const due = [
+        // The landing that opened the shop left out what only a signed-in customer's first visit needs (customer-prices.ts).
+        ...(firstRound ? [`/${locale}`] : []),
         ...(textRound ? [localizeHref(WARM_PRODUCTS, locale)] : []),
         // ŠroubShop publishes none of these texts: Content refuses them, and a refusal is never kept.
         ...(textRound && isAkros ? WARM_TEXTS : []),

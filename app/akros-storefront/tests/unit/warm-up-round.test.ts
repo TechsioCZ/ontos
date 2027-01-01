@@ -89,12 +89,13 @@ it("reads the stale answers of a round one at a time and opens a page only when 
   try {
     await register();
     await rstest.waitFor(
-      () => expect(reads).toHaveLength(2 * (1 + texts.length + CATEGORIES.length)),
+      () => expect(reads).toHaveLength(2 * (2 + texts.length + CATEGORIES.length)),
       {
         timeout: 15_000,
       },
     );
-    expect(visited.toSorted()).toEqual(["/cs", ...texts, ...CATEGORIES].toSorted());
+    // The landing once more behind the opening: only then it reads for the first signed-in customer.
+    expect(visited.toSorted()).toEqual(["/cs", "/cs", ...texts, ...CATEGORIES].toSorted());
     expect(together).toBe(1);
     expect(new Set(runningAtVisit)).toEqual(new Set([0]));
   } finally {
@@ -147,12 +148,12 @@ it("warms the products but none of the texts in ŠroubShop, and says that its se
     rstest.resetModules();
     const instrumentation = await import("@/instrumentation");
     await instrumentation.register();
-    await rstest.waitFor(() => expect(visited).toHaveLength(2 + 1 + CATEGORIES.length), {
+    await rstest.waitFor(() => expect(visited).toHaveLength(3 + 1 + CATEGORIES.length), {
       timeout: 20_000,
     });
     // The category opened before the shop took traffic is not opened again by the round.
     const [first, ...others] = CATEGORIES;
-    expect(visited).toEqual(["/cs", first, "/cs", "/cs/novinky-a-akce", ...others]);
+    expect(visited).toEqual(["/cs", first, "/cs", "/cs", "/cs/novinky-a-akce", ...others]);
     // The hook is a copy of its own here, as its bundle is in the server: the pages still know its visits, and it never
     // logs what they know them by.
     expect(new Set(recognised)).toEqual(new Set([true]));

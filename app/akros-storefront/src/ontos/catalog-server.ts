@@ -257,6 +257,8 @@ const loadProducts = (key: string, operation: Operation) => async () => {
 };
 
 type ProductReadOptions = OperationOptions & {
+  /** False: the answer is not read again in the background when the catalogue changes. */
+  renewable?: boolean;
   /** Return only shared facts when a caller applies the customer prices itself. */
   shared?: boolean;
   warehouses?: boolean;
@@ -271,7 +273,7 @@ export const readProducts = async (
   query: CatalogQuery,
   fields: CatalogFields,
   fresh = false,
-  { shared = false, warehouses = false, ...options }: ProductReadOptions = {},
+  { renewable = true, shared = false, warehouses = false, ...options }: ProductReadOptions = {},
 ): Promise<ProductPage> =>
   await catalogWork(options, async (operation) => {
     // A fresh read needs no revision: it is the owner's current state.
@@ -290,7 +292,7 @@ export const readProducts = async (
             caller: operation,
             generation: revision,
             // Each search term leaves its own answer: reading those again on every order serves nobody.
-            renewable: query.q === undefined,
+            renewable: renewable && query.q === undefined,
             stale: true,
             waitMs: waitMsOf(operation),
           },

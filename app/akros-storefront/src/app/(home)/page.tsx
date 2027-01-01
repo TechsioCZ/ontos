@@ -13,7 +13,7 @@ import { getDictionary, marketHref } from "@/ontos/active-market";
 import { createCatalog } from "@/ontos/catalog-model";
 import { readFeaturedSelection } from "@/ontos/catalog-server";
 import { requestChannel } from "@/ontos/channel";
-import { withCustomerPrices } from "@/ontos/customer-prices";
+import { warmVariantRecords, withCustomerPrices } from "@/ontos/customer-prices";
 import { absolutePageUrl } from "@/ontos/localized-pages";
 import { renderOperation } from "@/ontos/render-operation";
 
@@ -85,7 +85,9 @@ const homeStructuredData = async (brand: Brand) => {
 const Featured = async () => {
   // Only the shown cards ask for the customer's prices; the cards need no navigation tree.
   const operation = renderOperation();
-  const page = await withCustomerPrices(await readFeaturedSelection(operation), operation);
+  const featured = await readFeaturedSelection(operation);
+  const page = await withCustomerPrices(featured, operation);
+  await warmVariantRecords(featured);
   const { toProductSummary } = createCatalog(page, { categories: [] });
   return (
     <>

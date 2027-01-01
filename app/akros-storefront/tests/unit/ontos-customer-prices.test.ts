@@ -4,28 +4,36 @@ import { Layer, ManagedRuntime, Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { projectProducts } from "@/ontos/catalog-projection";
 import { inChannel } from "@/ontos/channel";
-import { clearSharedReads, createSharedReader, sharedReadsSettled } from "@/ontos/shared-read";
+import {
+  clearSharedReads,
+  createSharedReader,
+  renewSharedReads,
+  sharedReadsSettled,
+} from "@/ontos/shared-read";
 import {
   createCustomerPriceReader,
   createVariantRecordStarter,
+  createVariantRecordWarmUp,
   dealerDiscountOf,
   groupPriceClaimOf,
-  isWarmUpRequest,
+  isWarmUpDue,
 } from "@/ontos/customer-prices";
 import type { CustomerPriceAccountPort } from "@/ontos/customer-prices";
+import { markLandingAnswered, READY_WITHOUT_SEARCH_S } from "@/ontos/readiness";
 import { internalOrigin, WARM_UP_AGENT, warmUpHeaders } from "@/ontos/shopper-requests";
 import { nextRequest } from "../support/next-request";
 
 const portalRequest = rstest.fn<CustomerPriceAccountPort["portalRequest"]>();
 const requestPortal = rstest.fn<CustomerPriceAccountPort["requestPortal"]>();
-const isWarmUp = rstest.fn<CustomerPriceAccountPort["isWarmUp"]>();
+const warmUpDue = rstest.fn<() => Promise<boolean>>();
 const logError = rstest.fn<(...data: readonly unknown[]) => void>();
 const readProducts = rstest.fn<typeof catalogRead>();
 const withCustomerPrices = createCustomerPriceReader(
-  { isWarmUp, portalRequest, requestPortal },
+  { portalRequest, requestPortal },
   async () => ({ readProducts }),
 );
 const startVariantRecords = createVariantRecordStarter(async () => ({ readProducts }));
+const warmVariantRecords = createVariantRecordWarmUp(async () => ({ readProducts }), warmUpDue);
 const fixtureOrigin = "https://fixture.invalid";
 
 // Isolated contract fixtures, not AKROS customer bindings or assertions about live prices.
@@ -113,17 +121,18 @@ beforeEach(() => {
     cookie: "commerce-portal.session_token=fixture-only",
     origin: fixtureOrigin,
   });
-  isWarmUp.mockResolvedValue(false);
+  warmUpDue.mockResolvedValue(false);
   rstest.spyOn(console, "error").mockImplementation(logError);
 });
 afterEach(() => {
+  Reflect.deleteProperty(globalThis, "ontosLandingAnswered");
   rstest.restoreAllMocks();
   rstest.unstubAllEnvs();
 });
 
-const listing = (count: number) => {
-  const products = [1, 2, 3].map((id) => ({
-    catalogProductId: `${id}${productId.slice(1)}`,
+const listing = (count: number, groups = 3) => {
+  const products = Array.from({ length: groups }, (_, index) => index + 1).map((id) => ({
+    catalogProductId: `${String(id).padStart(8, "9")}${productId.slice(8)}`,
     id: `group-${id}`,
     slug: `group-${id}`,
     variantSummary: { count, minGrossPriceMinor: 121 },
@@ -252,7 +261,7 @@ const slowOwner = (full: ReturnType<typeof listing>["full"]) => {
 const asksAsWarmUp = async (host: string, sent: Readonly<Record<string, string>>) => {
   const request = nextRequest(`http://${host}/cs`, { headers: { ...sent, host } });
   try {
-    return await request.run(isWarmUpRequest);
+    return await request.run(isWarmUpDue);
   } finally {
     await request.close();
   }
@@ -261,13 +270,15 @@ const asksAsWarmUp = async (host: string, sent: Readonly<Record<string, string>>
 describe("the variant records a listing's prices wait for", () => {
   const signedIn = { cookie: "commerce-portal.session_token=fixture-only", origin: fixtureOrigin };
   const guest = { cookie: "", origin: fixtureOrigin };
-  it("are read by the warm-up's guest visit, whose page does not wait, and serve the first customer", async () => {
+  it("are read by the warm-up's visit of the landing, which does not wait, and serve the first customer", async () => {
     const { full, page } = listing(2);
     const owner = slowOwner(full);
     requestPortal.mockResolvedValue(guest);
-    isWarmUp.mockResolvedValue(true);
+    warmUpDue.mockResolvedValue(true);
     // The owner has not answered: a page that waited for it would never come.
     expect(await readShown(page)).toBe(page);
+    expect(readProducts).not.toHaveBeenCalled();
+    await warmVariantRecords(page);
     expect(portalRequest).not.toHaveBeenCalled();
     const settled = sharedReadsSettled();
     owner.release();
@@ -275,11 +286,66 @@ describe("the variant records a listing's prices wait for", () => {
     expect(owner.load).toHaveBeenCalledTimes(1);
 
     requestPortal.mockResolvedValue(signedIn);
-    isWarmUp.mockResolvedValue(false);
     const priced = await readShown(page);
     expect(priced.products.map((card) => card.priceMinor)).toEqual([97, 97, 97]);
     expect(portalRequest).toHaveBeenCalledTimes(1);
     expect(owner.load).toHaveBeenCalledTimes(1);
+  });
+
+  it("take four reads of the largest groups and no place in the renewal; the first customer reads the rest", async () => {
+    clearSharedReads();
+    // Every group fills an owner read alone.
+    const { full, page } = listing(200, 16);
+    const shared = createSharedReader<Page>();
+    const loads: string[] = [];
+    let generation = 1;
+    const read = async (key: string, renewable: boolean, answered: () => Page) =>
+      await shared(
+        key,
+        60_000,
+        async () => {
+          loads.push(key);
+          return answered();
+        },
+        { generation, renewable, stale: true },
+      );
+    readProducts.mockImplementation(
+      async ({ offset = 0 }, _fields, _fresh, { renewable = true } = {}) =>
+        await read(`records ${offset}`, renewable, () =>
+          projectProducts({
+            products: full.slice(offset, offset + 1),
+            productsNextOffset: offset + 1 < full.length ? offset + 1 : undefined,
+            revision: 1,
+          }),
+        ),
+    );
+    // As many visited pages as one pass renews, all of them opened before the landing was warmed.
+    const cards = Array.from({ length: 24 }, (_, index) => `cards ${index}`);
+    await Promise.all(cards.map(async (key) => await read(key, true, () => page)));
+    loads.length = 0;
+    requestPortal.mockResolvedValue(guest);
+    warmUpDue.mockResolvedValue(true);
+    await warmVariantRecords(page);
+    await sharedReadsSettled();
+    expect(loads).toEqual(["records 0", "records 1", "records 2", "records 3"]);
+
+    requestPortal.mockResolvedValue(signedIn);
+    loads.length = 0;
+    const priced = await readShown(page);
+    expect(priced.products.map((card) => card.priceMinor)).toEqual(full.map(() => 97));
+    expect(loads).toEqual(Array.from({ length: 12 }, (_, index) => `records ${index + 4}`));
+
+    clearSharedReads();
+    await Promise.all(cards.map(async (key) => await read(key, true, () => page)));
+    await warmVariantRecords(page);
+    await sharedReadsSettled();
+    loads.length = 0;
+    generation = 2;
+    renewSharedReads(generation);
+    await rstest.waitFor(() => expect(loads).toHaveLength(cards.length));
+    await sharedReadsSettled();
+    expect(loads.toSorted()).toEqual(cards.toSorted());
+    clearSharedReads();
   });
 
   it("spend none of a customer's deadline once read early; unread, they can use it up before any price is asked", async () => {
@@ -315,12 +381,18 @@ describe("the variant records a listing's prices wait for", () => {
     expect(owner.load).toHaveBeenCalledTimes(1);
   });
 
-  it("are read early only for the shop's own warm-up, never for a visitor who names its agent", async () => {
+  it("are read early only for the shop's own warm-up of an open shop, never for a visitor who names its agent", async () => {
     rstest.stubEnv("PORT", "4100");
+    const uptime = rstest.spyOn(process, "uptime").mockReturnValue(10);
     const { host } = new URL(internalOrigin());
     const own = warmUpHeaders();
     const markHeader = Object.keys(own).find((name) => name !== "user-agent") ?? "";
     expect(host).toBe("127.0.0.1:4100");
+    // Until the shop takes traffic nothing may hold it up.
+    expect(await asksAsWarmUp(host, own)).toBe(false);
+    markLandingAnswered();
+    expect(await asksAsWarmUp(host, own)).toBe(false);
+    uptime.mockReturnValue(READY_WITHOUT_SEARCH_S + 1);
     expect(await asksAsWarmUp(host, own)).toBe(true);
     const elsewhere = [
       "127.0.0.1:4101",
@@ -343,9 +415,10 @@ describe("the variant records a listing's prices wait for", () => {
     const { page } = listing(2);
     requestPortal.mockResolvedValue(guest);
     expect(await readShown(page)).toBe(page);
+    await warmVariantRecords(page);
     rstest.stubEnv("ONTOS_STOREFRONT_ERP_OFFERS", "");
-    isWarmUp.mockResolvedValue(true);
-    expect(await readShown(page)).toBe(page);
+    warmUpDue.mockResolvedValue(true);
+    await warmVariantRecords(page);
     await startVariantRecords(page);
     expect(readProducts).not.toHaveBeenCalled();
   });
