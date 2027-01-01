@@ -525,8 +525,27 @@ const summaryAtPrice = (product: CatalogProduct, cheapest: CatalogProductVariant
   return net === undefined ? summary : { ...summary, minNetPriceMinor: net };
 };
 
+/**
+ * „Vaše cena“ of a card is the price of the one variant it stands for; a group card shows the price per variant, also
+ * where a category's word names one variant of it (`matchedOnly`).
+ */
+const shownVariant = (
+  { searchMatch }: CatalogProduct,
+  variants: readonly CatalogProductVariant[],
+  matchedOnly: boolean,
+): CatalogProductVariant | undefined => {
+  if (matchedOnly && searchMatch?.kind === "single") {
+    return variants.find(({ id }) => id === searchMatch.variant.id);
+  }
+  return variants.length === 1 ? variants[0] : undefined;
+};
+
 /** The product (or its variants) at the customer's group prices; units without one are returned as they are. */
-const personalized = (product: CatalogProduct, prices: CustomerPrices): CatalogProduct => {
+const personalized = (
+  product: CatalogProduct,
+  prices: CustomerPrices,
+  matchedOnly: boolean,
+): CatalogProduct => {
   if (product.catalogProductId === undefined) {
     return product;
   }
@@ -567,13 +586,7 @@ const personalized = (product: CatalogProduct, prices: CustomerPrices): CatalogP
   } else if (match?.kind !== "multiple" && match?.onlyVariant !== undefined) {
     searchMatch = { ...match, onlyVariant: repriced(match.onlyVariant) };
   }
-  // „Vaše cena“ of a card is the price of the one variant it stands for; a group card shows the price per variant.
-  let shown: CatalogProductVariant | undefined;
-  if (match?.kind === "single") {
-    shown = variants.find((variant) => variant.id === match.variant.id);
-  } else if (variants.length === 1) {
-    [shown] = variants;
-  }
+  const shown = shownVariant(product, variants, matchedOnly);
   const rest = Struct.omit(product, ["customerPrice", "originalPriceMinor", "searchMatch"]);
   const priced: CatalogProduct = {
     ...rest,
@@ -951,7 +964,7 @@ export const createCustomerPriceReader =
     // A card without a price of its own stays the shared card, without the variants read for it.
     let changed = false;
     const shown = products.map((product, index) => {
-      const own = personalized(product, prices);
+      const own = personalized(product, prices, matchedOnly);
       const priced = charged ? own : withheld(own, decided);
       if (priced === product) {
         return page.products[index] ?? product;

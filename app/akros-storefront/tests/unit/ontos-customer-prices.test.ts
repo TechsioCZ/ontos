@@ -685,6 +685,15 @@ describe("a search hit that stands for one variant of a large group", () => {
     expect(group?.priceMinor).toBe(97);
   });
 
+  it("gives a category's group card no variant's own price beside the group's lowest one", async () => {
+    readProducts.mockImplementation(ownerRead);
+    priceEveryUnit();
+    const priced = await readShown(hits());
+    const [hit] = priced.products;
+    expect(hit?.priceMinor).toBe(97);
+    expect(hit).not.toHaveProperty("customerPrice");
+  });
+
   it("shows no amount, never the public one, when that variant is undecided or no longer sold", async () => {
     readProducts.mockImplementation(ownerRead);
     portalRequest.mockImplementation(async (...request) =>
