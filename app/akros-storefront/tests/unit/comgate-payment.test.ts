@@ -262,7 +262,7 @@ describe("Comgate server-to-server calls", () => {
       expect(payload).toMatchObject({
         country: "CZ",
         curr: "CZK",
-        method: "ALL",
+        method: "CARD_ALL",
         price: totalMinor,
         refId: orderNumber,
         test: true,

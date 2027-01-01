@@ -17,12 +17,14 @@ import {
   CurrentSupportedCurrenciesSuccessSchema,
 } from '@app/pricing-contracts/current-supported-currencies';
 import { ExactPriceLookupRequestSchema } from '@app/pricing-contracts/domain/exact-price-lookup';
-import { DateTime, Effect, Match, Schema } from 'effect';
+import { DateTime, Effect, Match, Option, Schema, Struct } from 'effect';
+import { HttpServerRequest } from 'effect/http';
 
 import {
   CATALOG_PAGE_VARIANTS,
   CatalogPagePricesRequestSchema,
   CatalogPagePricesResponseSchema,
+  statedCatalogPagePricesUse,
 } from '@app/pricing-contracts/catalog-page-prices';
 import type {
   CatalogPageCustomer,
@@ -69,10 +71,20 @@ interface CatalogPagePricesReadServices extends CatalogPagePricesOwnerReads {
   readonly tenantId: string;
 }
 
+/**
+ * What the sender of the request under way says it uses of the answer; a run without one states nothing. It proves
+ * nothing by itself: the Read follows it only for a named customer, whom it accepts from no module but the portal.
+ */
+const statedUse = Effect.serviceOption(HttpServerRequest.HttpServerRequest).pipe(
+  Effect.map(Option.flatMap(({ headers }) => statedCatalogPagePricesUse(headers))),
+);
+
 /** Before the transaction: the trusted instant and the resolution input of every variant of the page. */
 interface CatalogPagePricesPrepared {
   /** Staff ERP editor: the one Price Group whose own Price key every variant is looked up by. */
   readonly priceGroupRef?: PriceGroupRef;
+  /** The Commerce portal drops the Quantity Tiers of its customer's page; absent for every other page. */
+  readonly tiersDropped?: boolean;
   readonly trustedOperationAt: DateTime.Utc;
   readonly variants: readonly CatalogPageVariant[];
 }
@@ -156,6 +168,21 @@ const prepareCustomerVariants = Effect.fn('CatalogPagePricesRead.prepareCustomer
   return yield* customerCatalogPageVariants(input, customer, trusted, commerce);
 });
 
+/** The customer's page. Every caller but the portal is refused first, so the stated use is the portal's. */
+const prepareCustomerPage = Effect.fn('CatalogPagePricesRead.prepareCustomerPage')(function* prepareCustomerPage(
+  input: CatalogPagePricesRequest,
+  customer: CatalogPageCustomer,
+  trusted: ExactPriceResolutionTrustedContext,
+  context: ReadPrepareContext,
+) {
+  const variants = yield* prepareCustomerVariants(input, customer, trusted, context);
+  return {
+    tiersDropped: Option.isSome(yield* statedUse),
+    trustedOperationAt: trusted.trustedOperationAt,
+    variants,
+  } satisfies CatalogPagePricesPrepared;
+});
+
 /** A guest is priced exactly as before; a signed-in customer's assignment is read from Commerce before the transaction. */
 export const prepareCatalogPagePrices = Effect.fn('CatalogPagePricesRead.prepare')(function* prepare(
   input: CatalogPagePricesRequest,
@@ -202,11 +229,12 @@ export const prepareCatalogPagePrices = Effect.fn('CatalogPagePricesRead.prepare
       variants: guestCatalogPageVariants(input, trusted),
     } satisfies CatalogPagePricesPrepared;
   }
-  const variants =
-    input.customer === undefined
-      ? guestCatalogPageVariants(input, trusted)
-      : yield* prepareCustomerVariants(input, input.customer, trusted, context);
-  return { trustedOperationAt: trusted.trustedOperationAt, variants } satisfies CatalogPagePricesPrepared;
+  return input.customer === undefined
+    ? ({
+        trustedOperationAt: trusted.trustedOperationAt,
+        variants: guestCatalogPageVariants(input, trusted),
+      } satisfies CatalogPagePricesPrepared)
+    : yield* prepareCustomerPage(input, input.customer, trusted, context);
 });
 
 const sameExactRequest = Schema.toEquivalence(ExactPriceLookupRequestSchema);
@@ -367,7 +395,9 @@ export const loadCatalogPagePrices = Effect.fn('CatalogPagePricesRead.load')(fun
   const result = yield* priceGroupRef === undefined
     ? readCatalogPagePrices(
         trusted,
-        context.services,
+        context.prepared.tiersDropped === true
+          ? Struct.omit(context.services, ['readCurrentQuantityTierSet'])
+          : context.services,
         context.prepared.variants,
         input.baseStates === undefined ? undefined : context.services.endedPrices,
       )

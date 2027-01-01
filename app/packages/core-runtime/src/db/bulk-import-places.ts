@@ -10,6 +10,8 @@ export const BULK_IMPORT_CONNECTIONS = 2;
  * from it, so the limit holds for the pool and not for each owner or Action runtime over it.
  */
 export interface BulkImportPlaces {
+  /** Imports that hold a place now, and imports that wait for one: the queue that `poolStats` cannot show. */
+  readonly occupancy?: () => { readonly running: number; readonly waiting: number };
   /**
    * Takes this Tenant's place until the scope closes. A Tenant has one: its next import could only wait for the Tenant
    * row that the running one holds, and another Tenant finds a place free whatever the first one queues.
@@ -35,10 +37,37 @@ export const openBulkImportPlaces = (): BulkImportPlaces => {
         return place;
       }),
     );
+  let running = 0;
+  let waiting = 0;
   return {
+    occupancy: () => ({ running, waiting }),
     // The Tenant's own place first: its second import waits there and keeps no connection from another Tenant.
     take: (tenantId) =>
-      Effect.suspend(() => tenantPlace(tenantId).takeScoped(1)).pipe(Effect.andThen(connections.takeScoped(1))),
+      Effect.acquireUseRelease(
+        Effect.sync(() => {
+          waiting += 1;
+        }),
+        () =>
+          tenantPlace(tenantId)
+            .takeScoped(1)
+            .pipe(Effect.andThen(connections.takeScoped(1))),
+        () =>
+          Effect.sync(() => {
+            waiting -= 1;
+          }),
+      ).pipe(
+        Effect.andThen(
+          Effect.acquireRelease(
+            Effect.sync(() => {
+              running += 1;
+            }),
+            () =>
+              Effect.sync(() => {
+                running -= 1;
+              }),
+          ),
+        ),
+      ),
   };
 };
 

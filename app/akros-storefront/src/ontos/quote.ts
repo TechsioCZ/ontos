@@ -18,6 +18,7 @@ import { createOperation } from "@ontos/storefront-runtime";
 import type { OperationOptions } from "@ontos/storefront-runtime";
 import "server-only";
 import { createHash, randomUUID } from "node:crypto";
+import { stdout } from "node:process";
 import type { Dictionary } from "@/i18n";
 import { cs } from "@/i18n/cs";
 import { priceUnavailableText } from "@/lib/format";
@@ -36,6 +37,8 @@ import type { OwnerIssue } from "./owner-issues";
 import { dealerDiscountOf, groupPriceClaimOf } from "./customer-prices";
 import type { ProductPage } from "./catalog-projection";
 import type { CatalogProduct, CatalogProductVariant, CatalogPriceTier } from "./catalog-types";
+import { timingWindowMs } from "./shopper-requests";
+import { requestTraceId } from "./request-trace";
 import { storefrontRuntime } from "./runtime";
 
 const decodeCutRequest = Schema.decodeUnknownOption(OrderCutRequestSchema, {
@@ -326,20 +329,119 @@ const quoteQuestion = (
   command: OwnerQuoteCommand,
   lines: readonly CartLine[],
   { money, snapshot }: { money: MoneyFormat; snapshot: ProductPage },
-) =>
-  JSON.stringify({
-    command,
-    currency: money.currency,
-    revision: snapshot.revision,
-    units: lines.map(({ unit, vatRate }) => [unit, vatRate]),
-  });
+) => ({
+  command,
+  currency: money.currency,
+  revision: snapshot.revision,
+  units: lines.map(({ unit, vatRate }) => [unit, vatRate] as const),
+});
+type QuoteQuestion = ReturnType<typeof quoteQuestion>;
+
+const samePart = <Value>(left: Value, right: Value) =>
+  JSON.stringify(left) === JSON.stringify(right);
+
+/** The parts of a question the fresh products can change, under the only names a diagnostic may give them. */
+const questionParts = ({ command, currency, revision, units }: QuoteQuestion) => ({
+  currency,
+  customerPrice: command.lines.map((line) => [line.customerGroupPrice, line.dealerDiscountBps]),
+  market: command.marketId,
+  price: command.lines.map((line) => line.expectedUnitPriceMinor),
+  revision,
+  unit: units.map(([unit]) => unit),
+  vatRate: units.map(([, vatRate]) => vatRate),
+});
+type MismatchCause = keyof ReturnType<typeof questionParts> | "other";
+const mismatchCauses = (early: QuoteQuestion, fresh: QuoteQuestion): MismatchCause[] => {
+  const before = questionParts(early);
+  const after = questionParts(fresh);
+  const causes = (
+    ["currency", "customerPrice", "market", "price", "revision", "unit", "vatRate"] as const
+  ).filter((part) => !samePart(before[part], after[part]));
+  return causes.length === 0 ? ["other"] : causes;
+};
+
+/** One check's diagnostic: fixed names, counts and whole milliseconds. Never a product, a price, a revision or a shopper. */
+interface QuoteFacts {
+  audience: "customer" | "guest";
+  /**
+   * The verdict the check used: the early one, one asked without an early one, or one asked because the early question
+   * was another. A refusal by the fresh products needs none; `none`: the check ended before it got that far.
+   */
+  decision: "corrected" | "fresh" | "none" | "price-refused" | "products-refused" | "reused";
+  /** How the early owner call stood when the check ended. */
+  earlyAnswer?: "answered" | "failed" | "pending";
+  /** From the start of the check to its early owner call. */
+  earlyAskedAtMs?: number;
+  earlyOwnerMs?: number;
+  /** Only of a corrected decision. */
+  mismatch?: MismatchCause[];
+  /** `aborted`: the shopper left or the request's time ran out. */
+  outcome: "aborted" | "completed" | "failed";
+  /** Dry runs this check asked for; a renewed access token may send one of them twice. */
+  ownerCalls: number;
+  /** The fresh read of the products, with a customer's prices. */
+  productsMs?: number;
+  /** Whether the owner was asked early, or why not. `undecided`: the check ended first. */
+  speculation: "asked" | "customer-price" | "products-refused" | "products-unknown" | "undecided";
+  /** The identifier the owner calls of this request carry too. */
+  traceId: string | null;
+  /** What the shopper still waited for the verdict once the fresh products were read. */
+  verdictWaitMs?: number;
+}
+interface QuoteTrace {
+  readonly facts: QuoteFacts;
+  readonly startedAt: number;
+}
+const startTrace = (audience: QuoteFacts["audience"]): QuoteTrace => ({
+  facts: {
+    audience,
+    decision: "none",
+    outcome: "failed",
+    ownerCalls: 0,
+    speculation: "undecided",
+    traceId: timingWindowMs() === 0 ? null : (requestTraceId() ?? null),
+  },
+  startedAt: performance.now(),
+});
+const elapsedMs = (startedAt: number) => Math.round(performance.now() - startedAt);
+/** Starts the work at once and notes how long it took, whether it succeeded or not. */
+const timed = async <A>(
+  work: () => Promise<A>,
+  settled: (ms: number, succeeded: boolean) => void,
+): Promise<A> => {
+  const startedAt = performance.now();
+  let succeeded = false;
+  try {
+    const value = await work();
+    succeeded = true;
+    return value;
+  } finally {
+    settled(elapsedMs(startedAt), succeeded);
+  }
+};
+/** One line beside the request's own (request-trace.ts), joined by its trace identifier. */
+const reportTrace = ({ facts, startedAt }: QuoteTrace, aborted: boolean) => {
+  if (timingWindowMs() === 0) {
+    return;
+  }
+  const outcome = aborted && facts.outcome === "failed" ? "aborted" : facts.outcome;
+  try {
+    stdout.write(
+      `${JSON.stringify({ event: "storefront.quote", ...facts, outcome, totalMs: elapsedMs(startedAt) })}\n`,
+    );
+  } catch {
+    /* Diagnostics must not change an answer. */
+  }
+};
 
 /** The owner validates the exact cart and computes totals without storing an order. */
 const ownerDryRun = async (
   command: OwnerQuoteCommand,
   expectedRevision: number,
   options: OperationOptions,
+  { facts }: QuoteTrace,
 ) => {
+  facts.ownerCalls += 1;
   // The storefront key is admitted on merchandise's narrow storefront-order Action, not on apply-command.
   const result = await storefrontAction(
     "/currency-aware/orders",
@@ -754,17 +856,22 @@ const askEarlyDryRun = async (
   paymentMethod: QuotePaymentMethod | undefined,
   t: Dictionary,
   options: OperationOptions,
+  trace: QuoteTrace,
 ) => {
+  const { facts, startedAt } = trace;
   if (cart.lines.some((line) => line.yourPrice === true)) {
+    facts.speculation = "customer-price";
     return null;
   }
   const known = await knownCartProducts(cart.lines, options);
   if (known === null) {
+    facts.speculation = "products-unknown";
     return null;
   }
   const model = createCatalog(known.snapshot, { categories: [] });
   const quoted = cart.lines.map((line) => quoteLine(line, model, t, known.money));
   if (quoted.some(({ issues, priceChanged }) => priceChanged || issues.length > 0)) {
+    facts.speculation = "products-refused";
     return null;
   }
   const command = dryRunCommand(
@@ -773,7 +880,16 @@ const askEarlyDryRun = async (
     paymentMethod,
     known.marketId,
   );
-  const answer = ownerDryRun(command, known.snapshot.revision, options);
+  facts.speculation = "asked";
+  facts.earlyAnswer = "pending";
+  facts.earlyAskedAtMs = elapsedMs(startedAt);
+  const answer = timed(
+    async () => await ownerDryRun(command, known.snapshot.revision, options, trace),
+    (ms, succeeded) => {
+      facts.earlyAnswer = succeeded ? "answered" : "failed";
+      facts.earlyOwnerMs = ms;
+    },
+  );
   // A failure counts only where the answer is used: the fresh products may ask something else.
   void Promise.allSettled([answer]);
   return {
@@ -784,6 +900,28 @@ const askEarlyDryRun = async (
       known,
     ),
   };
+};
+
+/** The early verdict when it answers this very question; otherwise the owner is asked it now. */
+const currentVerdict = async (
+  early: Awaited<ReturnType<typeof askEarlyDryRun>>,
+  question: QuoteQuestion,
+  options: OperationOptions,
+  trace: QuoteTrace,
+) => {
+  const { facts } = trace;
+  if (early === null) {
+    facts.decision = "fresh";
+  } else if (samePart(early.asked, question)) {
+    facts.decision = "reused";
+    return await early.answer;
+  } else {
+    facts.decision = "corrected";
+    if (timingWindowMs() > 0) {
+      facts.mismatch = mismatchCauses(early.asked, question);
+    }
+  }
+  return await ownerDryRun(question.command, question.revision, options, trace);
 };
 
 type QuoteOptions = OperationOptions & {
@@ -820,12 +958,19 @@ export const quoteCart = async <DeliveryId>(
       )
     : base;
   const lifetime = { operation };
+  const trace = startTrace(options.customer === true ? "customer" : "guest");
+  const { facts } = trace;
   try {
     const method = Option.getOrUndefined(decodeShippingMethod(deliveryId));
     const paymentMethod = Option.getOrUndefined(paymentMethodDecoder(paymentMethodId));
     const [{ marketId, money, snapshot }, early] = await Promise.all([
-      readChargedCartProducts(cart.lines, lifetime),
-      askEarlyDryRun(cart, method, paymentMethod, t, lifetime),
+      timed(
+        async () => await readChargedCartProducts(cart.lines, lifetime),
+        (ms) => {
+          facts.productsMs = ms;
+        },
+      ),
+      askEarlyDryRun(cart, method, paymentMethod, t, lifetime, trace),
     ]);
     assertAdmitted(snapshot, options, t);
     const model = createCatalog(snapshot, { categories: [] });
@@ -835,7 +980,11 @@ export const quoteCart = async <DeliveryId>(
     let priceChanged = quoted.some((line) => line.priceChanged);
     let totals: QuoteTotals | null = null;
     let belowMinimum = false;
-    if (!priceChanged && lineIssues.length === 0) {
+    if (priceChanged) {
+      facts.decision = "price-refused";
+    } else if (lineIssues.length > 0) {
+      facts.decision = "products-refused";
+    } else {
       // Same lines the order will send; OntOS has the final word on availability and totals.
       // The repriced lines: the owner checks the price each line is charged at its quantity.
       const command = dryRunCommand(
@@ -844,9 +993,13 @@ export const quoteCart = async <DeliveryId>(
         paymentMethod,
         marketId,
       );
-      const order = await (early?.asked === quoteQuestion(command, lines, { money, snapshot })
-        ? early.answer
-        : ownerDryRun(command, snapshot.revision, lifetime));
+      const question = quoteQuestion(command, lines, { money, snapshot });
+      const order = await timed(
+        async () => await currentVerdict(early, question, lifetime, trace),
+        (ms) => {
+          facts.verdictWaitMs = ms;
+        },
+      );
       const verdict = evaluateOrder(
         order,
         method,
@@ -874,8 +1027,10 @@ export const quoteCart = async <DeliveryId>(
     if (belowMinimum && totals !== null && lineIssues.length === 0 && !priceChanged) {
       result.belowMinimum = true;
     }
+    facts.outcome = "completed";
     return result;
   } finally {
+    reportTrace(trace, operation.signal.aborted);
     if (operation !== base) {
       operation.dispose();
     }

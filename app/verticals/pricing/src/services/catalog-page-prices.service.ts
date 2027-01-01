@@ -36,7 +36,8 @@ import type { QuantityTierPersistence } from './quantity-tier-persistence.servic
 /** The owner reads a catalogue page is resolved from, all inside the one scoped transaction of the Read. */
 export interface CatalogPagePricesOwnerReads {
   readonly loadCurrencySupport: CurrencySupportPersistence['loadCurrent'];
-  readonly readCurrentQuantityTierSet: QuantityTierPersistence['readCurrentSet'];
+  /** Absent for a caller that drops the Tiers: they are answered as unavailable, never as an empty Current set. */
+  readonly readCurrentQuantityTierSet?: QuantityTierPersistence['readCurrentSet'];
   /** The one-item exact resolution itself: every variant of the page is resolved by it, never by a copy. */
   readonly resolveExactPrice: ExactPriceResolutionService['resolve'];
 }
@@ -48,7 +49,7 @@ const tiersUnavailable: CatalogPageQuantityTiers = { _tag: 'QUANTITY_TIERS_UNAVA
 
 /** The owner-proven Current Tier set of the used Price, bound to that exact Price, lowest threshold first. */
 const quantityTiersOf = (
-  readCurrentSet: CatalogPagePricesOwnerReads['readCurrentQuantityTierSet'],
+  readCurrentSet: QuantityTierPersistence['readCurrentSet'],
   usedPrice: ExactPriceLookupFound,
 ): Effect.Effect<CatalogPageQuantityTiers> =>
   readCurrentSet({ effectiveAt: usedPrice.request.effectiveAt, priceRef: usedPrice.priceRef }).pipe(
@@ -86,7 +87,7 @@ const catalogPagePriceOf = (
   readCurrentSet: CatalogPagePricesOwnerReads['readCurrentQuantityTierSet'],
 ): Effect.Effect<CatalogPagePrice> => {
   const found = ({ usedPrice }: { readonly usedPrice: ExactPriceLookupFound }) =>
-    quantityTiersOf(readCurrentSet, usedPrice).pipe(
+    (readCurrentSet === undefined ? Effect.succeed(tiersUnavailable) : quantityTiersOf(readCurrentSet, usedPrice)).pipe(
       Effect.map((quantityTiers): CatalogPagePrice => ({
         _tag: 'PRICE_FOUND',
         catalogSelection: item.catalogSelection,

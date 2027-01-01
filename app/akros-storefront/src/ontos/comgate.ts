@@ -242,7 +242,7 @@ export const createComgatePayment = async (
     email: input.email,
     fullName: input.fullName,
     label: COMGATE_LABEL,
-    method: "ALL",
+    method: "CARD_ALL",
     price: input.amountMinor,
     refId: input.orderNumber,
     test: config.test,

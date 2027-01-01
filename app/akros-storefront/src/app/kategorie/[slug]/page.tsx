@@ -4,7 +4,7 @@ import { Suspense } from "react";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 
-import { CategoryGrid } from "@/components/category-grid";
+import { CategoryGrid, FIRST_VIEW_CATEGORIES } from "@/components/category-grid";
 import { CategoryFilters } from "@/components/category-filters";
 import { parseCategoryFilters, categoryFilterParams } from "@/ontos/category-filters";
 import type { CategoryFilters as Filters, CategoryQuery } from "@/ontos/category-filters";
@@ -137,7 +137,10 @@ const CategoryPage = async ({ params, searchParams }: CategoryPageProps) => {
               aria-label={`Produkty: ${category.name}`}
               className="sf-section sf-product-listing-section"
             >
-              <ProductGrid products={products.map(toProductCard)} />
+              <ProductGrid
+                belowFold={childCategories.length > FIRST_VIEW_CATEGORIES}
+                products={products.map(toProductCard)}
+              />
               <CatalogPagination
                 currentPage={currentPage}
                 itemCount={itemCount}
@@ -176,7 +179,7 @@ const CategoryPage = async ({ params, searchParams }: CategoryPageProps) => {
             className="sf-section sf-product-listing-section"
           >
             <h2 id="recommendations-title">{cs.catalog.recommendations}</h2>
-            <ProductGrid products={recommendations.map(toProductCard)} />
+            <ProductGrid belowFold products={recommendations.map(toProductCard)} />
           </section>
         )
       );

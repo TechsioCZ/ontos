@@ -242,7 +242,8 @@ export const register = async () => {
     ]);
     instrumentationRuntime ??= ManagedRuntime.make(Layer.mergeAll(fileSystem, layerSecureRandom));
     const runtime = instrumentationRuntime;
-    warmLanding(runtime, await import("./ontos/shopper-requests.ts"));
+    const shoppers = await import("./ontos/shopper-requests.ts");
+    warmLanding(runtime, shoppers);
     const [{ startStorefrontObservability }, { observeShellConnections }] = await Promise.all([
       import("@ontos/storefront-runtime/observability"),
       import("./ontos/connection-diagnostics.ts"),
@@ -251,9 +252,34 @@ export const register = async () => {
       return;
     }
     observing = true;
+    // One line for every page and API request: on only where and while an operator measures, never by a visitor's wish.
+    const ingress =
+      shoppers.timingWindowMs() > 0 ? await import("./ontos/request-trace.ts") : undefined;
     runtime.runFork(
       Effect.acquireUseRelease(
-        Effect.sync(() => observeShellConnections(process.env.ONTOS_SHELL_URL)),
+        Effect.sync(() => {
+          const stops = [observeShellConnections(process.env.ONTOS_SHELL_URL)];
+          const left = shoppers.timingWindowMs();
+          if (ingress !== undefined && left > 0) {
+            const stopHttp = ingress.observeIngress();
+            const stopCatalog = shoppers.observeCatalogWork();
+            const stopTiming = () => {
+              stopHttp();
+              stopCatalog();
+            };
+            const timer = setTimeout(stopTiming, left);
+            timer.unref();
+            stops.push(() => {
+              clearTimeout(timer);
+              stopTiming();
+            });
+          }
+          return () => {
+            for (const stop of stops) {
+              stop();
+            }
+          };
+        }),
         () => startStorefrontObservability("akros-storefront", process.env.ONTOS_SOURCE_REVISION),
         (stop) => Effect.sync(stop),
       ).pipe(

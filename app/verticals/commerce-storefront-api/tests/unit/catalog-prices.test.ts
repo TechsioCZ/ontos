@@ -2,6 +2,7 @@ import { Clock, Effect, Option, Redacted, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { IssuedPurchasingContextViewSchema } from '@app/commerce-customer-context-contracts/purchasing-context';
 import { StorefrontCatalogPricesSchema } from '@app/commerce-storefront-api-contracts/storefront-catalog-reads';
+import { CATALOG_PAGE_PRICES_USE_HEADER } from '@app/pricing-contracts/catalog-page-prices';
 import { readOptionalPrice } from '../../api/ingress/product-price.ts';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -181,7 +182,11 @@ describe('exact page prices', () => {
       Effect.gen(function* priced() {
         const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, owners);
         for (const customer of [false, true]) {
-          const answer = yield* wire.send(ask(customer));
+          const question = ask(customer);
+          const answer = yield* wire.send({
+            ...question,
+            headers: { ...question.headers, [CATALOG_PAGE_PRICES_USE_HEADER]: 'amounts' },
+          });
           expect(decodeJson(answer.text)).toMatchObject({
             currencyCode: 'CZK',
             items: [
@@ -209,6 +214,8 @@ describe('exact page prices', () => {
         expect(pages.map((call) => call.pathname.includes('/portal-auth/'))).toEqual([true]);
         for (const call of pages) {
           expect(call.body).toEqual({ channelId: 'B2C', currencyCode: 'CZK', items: selections, marketId });
+          // This route compares the Quantity Tiers, so it asks for the whole answer whatever its caller sends.
+          expect(call.headers).not.toHaveProperty(CATALOG_PAGE_PRICES_USE_HEADER);
         }
       }),
   );

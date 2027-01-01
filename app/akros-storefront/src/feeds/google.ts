@@ -16,6 +16,13 @@ const clip = (value: string, max: number) => (value.length <= max ? value : valu
  * `identifier_exists` no; `product_type` is the shop's own category path. google_product_category is left to Google,
  * which assigns it from the title and the product type.
  */
+const availabilityOf = (item: FeedItem) => {
+  if (item.inStock) {
+    return "in_stock";
+  }
+  return item.backorder ? "backorder" : "out_of_stock";
+};
+
 export const googleItem = (item: FeedItem, context: FeedContext): string => {
   const title = clip(item.title, TITLE_MAX);
   return [
@@ -25,7 +32,7 @@ export const googleItem = (item: FeedItem, context: FeedContext): string => {
     element("g:description", clip(item.description ?? title, DESCRIPTION_MAX)),
     element("g:link", pageUrl(item, context)),
     element("g:image_link", imageUrl(item, context)),
-    element("g:availability", item.inStock ? "in_stock" : "out_of_stock"),
+    element("g:availability", availabilityOf(item)),
     element("g:price", `${amount(item)} ${item.currency}`),
     element("g:condition", "new"),
     element("g:brand", item.brand),

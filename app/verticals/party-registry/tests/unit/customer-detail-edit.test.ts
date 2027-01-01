@@ -18,6 +18,7 @@ import {
   customerContactFields,
   customerContactInput,
   customerContactEditable,
+  customerContactTypeLabel,
   customerContactRequiresAuthoritativeEdit,
   discardCustomerDraftKeys,
 } from '../../src/routes/[lang]/prodej/zakaznici/customers-model.ts';
@@ -136,6 +137,31 @@ it('preserves contact preference and extension while editing the phone value', (
     countryCode: 'CZ',
     extension: '12',
     value: '+420 777 654 321',
+  });
+});
+
+it('names the e-mail for electronic documents apart and keeps its usage while its address is edited', () => {
+  const documents = Schema.decodeSync(PartyContactPointSchema)({
+    ...Schema.encodeSync(PartyContactPointSchema)(contact),
+    value: {
+      type: 'EMAIL',
+      preferred: false,
+      displayValue: 'invoices@example.test',
+      lookupValue: 'invoices@example.test',
+      usage: 'DOCUMENTS',
+    },
+  });
+  expect(customerContactTypeLabel({ existing: documents, id: 'documents', type: 'EMAIL' })).toBe(
+    'party-registry.pages.customers.detail.contactTypes.EMAIL_DOCUMENTS',
+  );
+  expect(customerContactTypeLabel({ id: 'new-EMAIL', type: 'EMAIL' })).toBe(
+    'party-registry.pages.customers.detail.contactTypes.EMAIL',
+  );
+  expect(customerContactInput('EMAIL', { value: 'new@example.test' }, documents)).toEqual({
+    type: 'EMAIL',
+    preferred: false,
+    usage: 'DOCUMENTS',
+    value: 'new@example.test',
   });
 });
 

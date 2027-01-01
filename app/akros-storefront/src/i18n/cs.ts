@@ -482,6 +482,10 @@ export const cs = {
       intro:
         "Registrace se po přihlášení dokončí sama, obvykle během několika sekund. Než se dokončí, účet ještě nemůže nakupovat. Tady vidíte její stav a můžete ji obnovit, kdyby se zastavila.",
       logIn: "Přihlásit se ověřeným účtem",
+      reconciliation: {
+        text: "Vaši registraci potřebujeme dodatečně ověřit. Jakmile bude ověření dokončeno, budeme vás informovat e-mailem.",
+        title: "Registrace čeká na ověření",
+      },
       restart: "Zahájit nové přijetí účtu",
       resume: "Obnovit registraci",
       subtitle: "Stav vašeho účtu v tomto obchodě",
@@ -698,7 +702,7 @@ export const cs = {
       priceChangedTitle: "Cena se změnila – přijmout novou cenu",
       priceChangeLine: (quantity: string, unit: string) => `Za ${quantity} ${unit}:`,
       refreshFailed:
-        "Nové ověření v OntOS se teď nepodařilo. Ceny výše jsou z posledního ověření; před odesláním objednávky je OntOS ověří znovu.",
+        "Ověření se nepodařilo. Zobrazené ceny jsou z posledního ověření. Chcete-li pokračovat, zkuste to znovu.",
       retry: retryLabel,
       sectionLabel: "Ověření košíku v OntOS",
       unitPriceLine: (unit: string) => `Za ${unit}:`,
@@ -706,8 +710,7 @@ export const cs = {
     },
     remove: "Odebrat",
     removeItem: (name: string) => `Odebrat ${name}`,
-    servicesNote:
-      "Aktuální způsoby a ceny dopravy se načítají z OntOS v dalším kroku. Online platba není dostupná.",
+    servicesNote: "Aktuální způsoby a ceny dopravy se načítají z OntOS v dalším kroku.",
     shipping: "Doprava",
     shippingPrice: "119 Kč",
     subtotal: "Mezisoučet",

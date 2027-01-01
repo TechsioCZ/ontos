@@ -17,7 +17,12 @@ import {
   PartyContactPointPersistenceUnavailable,
   PartyContactPointRevisionConflict,
 } from '../../shared/domain/contact-point-errors.ts';
-import type { AddressPurposeAssignment, PartyContactPoint, PhoneUsage } from '../../shared/domain/contact-point.ts';
+import type {
+  AddressPurposeAssignment,
+  EmailUsage,
+  PartyContactPoint,
+  PhoneUsage,
+} from '../../shared/domain/contact-point.ts';
 import {
   AddressPurposeAssignmentSchema,
   ContactPointInputSchema,
@@ -222,6 +227,8 @@ const contactPointValueDto = (
       lookupValue: row.normalizedValue ?? '',
       preferred: row.preferred,
       type: 'EMAIL' as const,
+      // SAFETY: the database CHECK admits only the closed e-mail usage vocabulary.
+      ...(row.emailUsage === null ? {} : { usage: row.emailUsage as EmailUsage }),
     };
   }
   if (row.contactPointType === 'PHONE') {
@@ -350,7 +357,7 @@ const sameCanonicalContact = (row: PartyContactPointRecord, command: AddContactP
     return false;
   }
   if (normalized.type === 'EMAIL') {
-    return row.normalizedValue === normalized.lookupValue;
+    return row.normalizedValue === normalized.lookupValue && row.emailUsage === (normalized.usage ?? null);
   }
   if (normalized.type === 'PHONE') {
     return row.normalizedValue === normalized.lookupValue && row.phoneExtension === normalized.extension;
@@ -510,8 +517,12 @@ const contactValueColumns = (normalized: ReturnType<typeof normalizeContactPoint
           phoneUsage: normalized.usage ?? null,
         }
       : { phoneCountryCode: null, phoneExtension: null, phoneUsage: null };
-  return { ...addressColumns, ...channelColumns, ...phoneColumns };
+  const emailUsage = normalized.type === 'EMAIL' ? (normalized.usage ?? null) : null;
+  return { ...addressColumns, ...channelColumns, ...phoneColumns, emailUsage };
 };
+
+/** `recorded_at` is the database's, and an end is never recorded before it, so the end is recorded on the same clock. */
+const databaseNow = sql<Date>`statement_timestamp()`;
 
 export const addContactPointRecord = Effect.fn('PartyContactPointPersistenceService.addContactPointRecord')(
   function* addContactPoint(
@@ -629,6 +640,37 @@ export const addContactPointRecord = Effect.fn('PartyContactPointPersistenceServ
           ),
         )
         .pipe(Effect.mapError(unavailable));
+    }
+    if (normalized.type === 'EMAIL' && normalized.usage === 'DOCUMENTS') {
+      // The Party has one e-mail for documents: the new address replaces the earlier one, which stays in the history.
+      yield* Effect.forEach(
+        existing.filter((row) => row.emailUsage === 'DOCUMENTS'),
+        (row) =>
+          transaction
+            .update(partyContactPoints)
+            .set({
+              endEvidenceRefs:
+                command.provenance.evidenceReference === undefined ? [] : [command.provenance.evidenceReference],
+              endProvenanceMethod: command.provenance.method,
+              endProvenanceSource: command.provenance.source,
+              endReason: 'Replaced by a new e-mail for electronic documents',
+              endedByActionInvocationId: command.acceptedByActionInvocationId,
+              endedByPrincipalId: command.acceptedByPrincipalId,
+              endedRecordedAt: databaseNow,
+              isCurrent: false,
+              revision: row.revision + 1,
+              state: 'SUPERSEDED',
+              validTo: toEpochMillis(row.validFrom) > toEpochMillis(now) ? row.validFrom : now,
+            })
+            .where(
+              and(
+                eq(partyContactPoints.tenantId, scope.tenantId),
+                eq(partyContactPoints.contactPointId, row.contactPointId),
+              ),
+            )
+            .pipe(Effect.mapError(unavailable)),
+        { concurrency: 1, discard: true },
+      );
     }
     const [created] = yield* transaction
       .insert(partyContactPoints)
@@ -780,9 +822,6 @@ const validatePurposeEnd = Effect.fn('PartyContactPointPersistenceService.valida
     }
   },
 );
-
-/** `recorded_at` is the database's, and an end is never recorded before it, so the end is recorded on the same clock. */
-const databaseNow = sql<Date>`statement_timestamp()`;
 
 export const endContactPointRecord = Effect.fn('PartyContactPointPersistenceService.endContactPointRecord')(
   function* endContactPoint(
@@ -1250,6 +1289,12 @@ export const updateContactPointRecord = Effect.fn('PartyContactPointPersistenceS
           return yield* new PartyContactPointCorrectionRequired({
             code: 'party_contact_point_correction_required',
             reason: 'ADDRESS preference is scoped per purpose, not on the address as a whole',
+          });
+        }
+        if (change.preferred && row.emailUsage !== null) {
+          return yield* new PartyContactPointInvalid({
+            code: 'party_contact_point_invalid',
+            reason: 'The e-mail for electronic documents is never the preferred contact e-mail',
           });
         }
         if (change.preferred) {

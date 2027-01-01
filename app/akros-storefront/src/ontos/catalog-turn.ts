@@ -1,6 +1,7 @@
 import "server-only";
 import { setTimeout as delay } from "node:timers/promises";
 import { searchAnswered } from "./readiness";
+import { inCatalogWork, measureCatalogWork, recordCatalogWork } from "./shopper-requests";
 
 // Reading the whole catalogue loads the owner process that also answers shoppers, so one process never reads two of its
 // pages at once. Turns are taken page by page: a walk of the feeds is ten pages long, and an edited product must not wait
@@ -23,14 +24,19 @@ export const inCatalogTurn = async <A>(
   reader: "crawler" | "search",
   page: () => Promise<A>,
 ): Promise<A> => {
+  const askedAt = performance.now();
   if (queue.busy) {
     const turn: PromiseWithResolvers<null> = Promise.withResolvers();
     queue[reader].push(turn);
     await turn.promise;
   }
   queue.busy = true;
+  recordCatalogWork({ ms: performance.now() - askedAt, phase: "turn", reason: reader });
   try {
-    return await page();
+    return await measureCatalogWork(
+      () => ({ phase: "page", reason: reader }),
+      async () => await inCatalogWork({ origin: "detached", reason: reader }, page),
+    );
   } finally {
     const next = queue.search.shift() ?? queue.crawler.shift();
     if (next === undefined) {

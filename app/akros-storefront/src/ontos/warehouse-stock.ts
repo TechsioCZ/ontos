@@ -2,7 +2,11 @@ import "server-only";
 import { isOperationError } from "@ontos/storefront-runtime";
 import type { Operation } from "@ontos/storefront-runtime";
 import { Console, Option, Schema } from "effect";
+import { getBrandId } from "@/brand/market-policy";
+import type { BrandId } from "@/brand/types";
 import type { CatalogStockLocation, PendingStockLocations } from "@/ontos/catalog-types";
+import { requestChannel } from "./channel";
+import type { Channel } from "./channel";
 import { getConfig } from "./config";
 import type { ProductPage } from "./catalog-projection";
 import { storefrontRead } from "./gateway";
@@ -46,6 +50,18 @@ const customerConfigurationIdOf = (): string | undefined => {
   )?.[1];
   const offer = Schema.decodeUnknownOption(offerSchema)(entry);
   return Option.isSome(offer) ? offer.value.customerConfigurationId : undefined;
+};
+
+/** AKROS never lists warehouses to retail; B2B always gets exact quantities per warehouse. */
+export const warehouseDisplayForChannel = (
+  brand: BrandId,
+  channel: Channel,
+  offered: ProductPage["warehouseDisplay"],
+): NonNullable<ProductPage["warehouseDisplay"]> => {
+  if (brand !== "akros") {
+    return offered ?? "availability";
+  }
+  return channel === "B2B" ? "quantity" : "hidden";
 };
 
 const refsOf = (page: ProductPage): string[] => {
@@ -162,7 +178,11 @@ export const withWarehouseStock = async (
   page: ProductPage,
   operation: Operation,
 ): Promise<ProductPage> => {
-  const display = page.warehouseDisplay ?? "availability";
+  const display = warehouseDisplayForChannel(
+    getBrandId(),
+    await requestChannel(),
+    page.warehouseDisplay,
+  );
   if (display === "hidden") {
     return page;
   }

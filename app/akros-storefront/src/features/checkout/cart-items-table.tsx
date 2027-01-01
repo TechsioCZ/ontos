@@ -31,7 +31,7 @@ import { displayedAmounts } from "@/lib/product-price";
 import { formatPrice } from "@/lib/format";
 import { useBackorders, useDictionary, useMarket, useMoney } from "@/ontos/market-context";
 import type { Dictionary } from "@/i18n";
-import { stockStatusLabel } from "@/lib/product-stock";
+import { showsWarehouseDetails, stockStatusLabel } from "@/lib/product-stock";
 
 interface QuoteLineIssueBelowPackage {
   firstOrderableQuantity: number;
@@ -43,11 +43,17 @@ interface QuoteLineIssueBelowPackage {
 const blockedLabel = (
   cs: Dictionary,
   { belowPackage, code }: { belowPackage?: QuoteLineIssueBelowPackage; code: string },
+  showExactStock: boolean,
 ) => {
   if (code === "AVAILABILITY_UNKNOWN") {
     return stockStatusLabel(cs, "unknown");
   }
   if (code === "OUT_OF_STOCK") {
+    if (!showExactStock) {
+      return belowPackage !== undefined && belowPackage.stockOnHand > 0
+        ? cs.product.partialStock
+        : cs.product.onOrder;
+    }
     return belowPackage === undefined
       ? stockStatusLabel(cs, "out-of-stock")
       : stockStatusLabel(cs, "below-package", belowPackage, belowPackage.unit);
@@ -63,6 +69,8 @@ const quantityCharacterFormat = new Intl.NumberFormat("cs-CZ", { maximumFraction
 const LineAvailability = ({ line, quote }: { line: CartLine; quote: CartQuoteState | null }) => {
   const cs = useDictionary();
   const backorders = useBackorders();
+  const channel = useMarket();
+  const showExactStock = showsWarehouseDetails(channel);
   const { locale } = useMoney();
   const base =
     "text-(length:--sf-cart-secondary-size) font-(weight:--sf-cart-primary-weight) uppercase";
@@ -80,12 +88,19 @@ const LineAvailability = ({ line, quote }: { line: CartLine; quote: CartQuoteSta
   if (issue !== undefined) {
     return (
       <span className={`${base} text-(--color-danger)`} data-sf-line-state="blocked">
-        {blockedLabel(cs, issue)}
+        {blockedLabel(cs, issue, showExactStock)}
       </span>
     );
   }
   const split = stockSplit(line);
   if (backorders && line.cut === undefined && split.backordered > 0) {
+    if (!showExactStock) {
+      return (
+        <StatusText data-sf-line-state="backorder" size="sm" status="warning">
+          {split.available > 0 ? cs.product.partialStock : cs.product.onOrder}
+        </StatusText>
+      );
+    }
     const format = (count: number) => count.toLocaleString(locale, { maximumFractionDigits: 6 });
     return (
       <StatusText data-sf-line-state="backorder" size="sm" status="warning">

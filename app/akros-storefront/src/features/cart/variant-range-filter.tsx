@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import type { InputEvent, KeyboardEvent } from "react";
+import type { InputEvent, KeyboardEvent, PointerEvent } from "react";
 import { Schema } from "effect";
 import { NumericInput } from "@techsio/ui-kit/atoms/numeric-input";
 import { Slider } from "@techsio/ui-kit/molecules/slider";
@@ -34,10 +34,13 @@ const validateDecimalInput = (event: InputEvent<HTMLInputElement>) => {
 export const VariantRangeFilter = ({
   filter,
   onChange,
+  onReach,
   value,
 }: {
   filter: FilterDefinition;
   onChange: (value: NumericRange) => void;
+  /** The shopper is about to type a limit: a field got the focus or the mouse. */
+  onReach: () => void;
   value: NumericRange;
 }) => {
   const cs = useDictionary();
@@ -51,6 +54,12 @@ export const VariantRangeFilter = ({
     () => [...new Set(filter.values.values())].toSorted((left, right) => left - right),
     [filter.values],
   );
+  const reachByMouse = ({ pointerType }: PointerEvent) => {
+    // A finger that only scrolls past enters the field too.
+    if (pointerType === "mouse") {
+      onReach();
+    }
+  };
   const updateSlider = (next: NumericRange) => {
     onChange(next);
     setInputs(next.map((number) => formatter.format(number)));
@@ -136,6 +145,8 @@ export const VariantRangeFilter = ({
             <NumericInput.Input
               aria-label={`${cs.filters.minimum} – ${label}`}
               onBeforeInput={validateDecimalInput}
+              onFocus={onReach}
+              onPointerEnter={reachByMouse}
             />
           </NumericInput.Control>
         </NumericInput>
@@ -176,6 +187,8 @@ export const VariantRangeFilter = ({
             <NumericInput.Input
               aria-label={`${cs.filters.maximum} – ${label}`}
               onBeforeInput={validateDecimalInput}
+              onFocus={onReach}
+              onPointerEnter={reachByMouse}
             />
           </NumericInput.Control>
         </NumericInput>

@@ -11,7 +11,7 @@ import type { Operation } from "@ontos/storefront-runtime";
 import { createOperation, OWNER_WORK_LIMIT } from "@ontos/storefront-runtime";
 import { Effect, Result, Schema } from "effect";
 
-import { requestChannel } from "./channel";
+import { inChannel, requestChannel } from "./channel";
 import { OntosError, OperationError, storefrontRead } from "./gateway";
 import { storefrontRuntime } from "./runtime";
 import { renderOperation } from "./render-operation";
@@ -303,8 +303,10 @@ const loadListed = async (
 ): Promise<ListedRevision | undefined> => {
   const operation = storefrontRuntime.runSync(createOperation());
   try {
+    const channel = await requestChannel();
     const content = await unlessMissing(
-      async () => await loadUse(useKey, language, contentId, operation),
+      async () =>
+        await inChannel(channel, async () => await loadUse(useKey, language, contentId, operation)),
     );
     if (content?.useKey !== useKey || content.language !== language) {
       return undefined;

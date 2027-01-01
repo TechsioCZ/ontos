@@ -242,10 +242,13 @@ const renderProductAction = ({
 
 export const ProductGrid = ({
   action = "purchase",
+  belowFold = false,
   columns = "catalog",
   products,
 }: {
   action?: "purchase" | "detail";
+  /** The page opens above this grid: its photos wait, so they do not slow down the ones in view. */
+  belowFold?: boolean;
   columns?: "catalog" | "checkout" | "featured" | "related";
   products: ProductGridItem[];
 }) => {
@@ -256,6 +259,8 @@ export const ProductGrid = ({
   const imageSizes = isListing
     ? "(max-width: 359px) 100vw, (max-width: 1100px) 50vw, 234px"
     : "(max-width: 430px) 100vw, (max-width: 1100px) 50vw, 234px";
+  // Related products always follow the whole product detail.
+  const eagerImages = belowFold || columns === "related" ? 0 : 4;
   let gridClassName = "sf-product-grid";
   if (columns === "featured") {
     gridClassName =
@@ -289,8 +294,9 @@ export const ProductGrid = ({
                   <Image
                     alt={product.imageAlt}
                     className="sf-catalog-product-card__image block h-full object-contain"
+                    fetchPriority={eagerImages === 0 ? "low" : undefined}
                     height={480}
-                    loading={index < 4 ? "eager" : "lazy"}
+                    loading={index < eagerImages ? "eager" : "lazy"}
                     sizes={imageSizes}
                     src={product.imageSrc}
                     unoptimized={needsMediaSession(product.imageSrc, channel?.business)}

@@ -90,7 +90,7 @@ describe("checkout cart quantity", () => {
       );
     },
   );
-  it("keeps 401 pieces, reports the shortage and clears it when the cart matches AKROS stock", async () => {
+  it("keeps 401 pieces, reports the B2C shortage as aggregate stock and clears it at AKROS stock", async () => {
     writeCart([{ ...line, minimumQuantity: 1, quantity: 401, stockCount: 400 }]);
     const user = userEvent.setup();
     render(
@@ -102,12 +102,27 @@ describe("checkout cart quantity", () => {
     );
     const input = await screen.findByRole<HTMLInputElement>("spinbutton");
     expect(input.value).toBe("401");
-    expect(screen.getByText(/400 ks skladem.*1 ks na objednání/iu)).toBeTruthy();
-    expect(screen.getByText(/cena se může změnit do odeslání objednávky/iu)).toBeTruthy();
+    expect(screen.getByText("Částečně skladem, zbytek na objednání")).toBeTruthy();
+    expect(screen.queryByText(/400 ks skladem/iu)).toBeNull();
+    expect(screen.queryByText(/1 ks na objednání/iu)).toBeNull();
     await user.click(quantityButton("decrement"));
     await waitFor(() => expect(storedQuantity()).toBe(400));
     expect(screen.queryByText(/na objednání/iu)).toBeNull();
     expect(screen.queryByText(/cena se může změnit/iu)).toBeNull();
+  });
+
+  it("names the exact B2B backorder split when the approved customer buys over stock", async () => {
+    writeCart([{ ...line, minimumQuantity: 1, quantity: 401, stockCount: 400 }]);
+    render(
+      <MarketProvider market={{ ...testMarket, brand: "akros", business: true }}>
+        <CartProvider>
+          <CartItemsTable />
+        </CartProvider>
+      </MarketProvider>,
+    );
+    await screen.findByRole("spinbutton");
+    expect(screen.getByText(/400 ks skladem.*1 ks na objednání/iu)).toBeTruthy();
+    expect(screen.getByText(/cena se může změnit do odeslání objednávky/iu)).toBeTruthy();
   });
   it("shows each cut as its exact piece request and removes only that row", async () => {
     const profile = { ...line, quantity: 2, unit: "m", variantId: "profile" };

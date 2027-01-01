@@ -1,3 +1,4 @@
+import { CATALOG_PAGE_PRICES_USE_HEADER } from '@app/pricing-contracts/catalog-page-prices';
 import { Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -224,6 +225,8 @@ describe('demo portal routes: one fixed realm operation each', () => {
           variants: [{ productId, variantId }],
         },
         channel: 'B2C',
+        // The shopper's side cannot choose what the route asks for.
+        headers: { [CATALOG_PAGE_PRICES_USE_HEADER]: 'everything' },
         method: 'POST',
         path: '/portal-account/catalog-page-prices',
       });
@@ -240,6 +243,8 @@ describe('demo portal routes: one fixed realm operation each', () => {
         items: [selection],
         marketId: 'market-cz',
       });
+      // The route drops the Quantity Tiers, and says so beside the unchanged question.
+      expect(asked?.headers?.[CATALOG_PAGE_PRICES_USE_HEADER]).toBe('amounts');
     }),
   );
 

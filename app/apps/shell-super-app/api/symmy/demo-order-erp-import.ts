@@ -81,6 +81,7 @@ export const executeSymmyDemoOrderErpImport = Effect.fn('SymmyDemoOrders.erpImpo
   if (!('entityIds' in result) || result.entityIds.length !== 1 || String(result.entityIds[0]) !== orderId) {
     return yield* Effect.fail(symmyUnavailableProblem);
   }
+  yield* Effect.annotateCurrentSpan('ontos.erp.outcome', request.outcome);
   return yield* Schema.decodeUnknownEffect(SymmyDemoOrderErpImportResponseSchema)({
     orderId,
     outcome: request.outcome,

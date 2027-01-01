@@ -10,7 +10,7 @@ import {
 } from "@app/merchandise-storefront-contracts/storefront-order";
 import { setTimeout as sleep } from "node:timers/promises";
 import { OperationError } from "@ontos/storefront-runtime";
-import { Schema } from "effect";
+import { Predicate, Schema } from "effect";
 import { combineCarts, createGuestCart } from "@/features/cart/cart-collection";
 import type { CartState } from "@/features/cart/cart-state";
 import type { OwnerIssue } from "@/ontos/owner-issues";
@@ -163,6 +163,18 @@ const actionPath = "/merchandise/actions/place-storefront-order";
 const actionSent: Request[] = [];
 const actionRequests = () => actionSent;
 
+const decodeReport = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json)),
+);
+/** The diagnostic lines of the checks since the last reset. */
+const stdoutWrite = rstest.spyOn(process.stdout, "write");
+const reported = () =>
+  stdoutWrite.mock.calls.flatMap(([written]) =>
+    Predicate.isString(written) && written.startsWith('{"event":"storefront.quote"')
+      ? [decodeReport(written)]
+      : [],
+  );
+
 beforeAll(async () => {
   // The owners as the edge relays them: the Market catalog and merchandise.
   const owners = ownerDouble(async (owner) => {
@@ -259,6 +271,7 @@ beforeAll(async () => {
     return await owners(request);
   });
   browserAt(network.origin);
+  rstest.stubEnv("AKROS_TIMING_UNTIL_MS", String(Date.now() + 60_000));
   rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
   stubStorefrontClient();
   rstest.stubEnv("STOREFRONT_BRAND", "sroubshop");
@@ -269,6 +282,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await network.close();
   browserAt(initialBrowserUrl);
+  rstest.restoreAllMocks();
   rstest.unstubAllEnvs();
 });
 
@@ -278,6 +292,7 @@ beforeEach(async () => {
   clearCheckedUnits();
   network.requests.length = 0;
   actionSent.length = 0;
+  stdoutWrite.mockClear();
   expectedIds = { products: ["p"], variants: ["v"] };
   priceGroupId = null;
   returnedMarketId = null;
@@ -384,6 +399,11 @@ const unitPrices = async () =>
     }),
   );
 
+/** An answer the check cannot take for a verdict. */
+const unreadable = (): QuoteOwnerFixture => ({
+  storefrontOrder: { ...ownerAnswer.storefrontOrder, shippingPriceMinor: -1 },
+});
+
 // The owner's own totals for 1 × 100 net: at the ending rate of 21 % and at the starting one of 12 %.
 const totalAt = (totalVatMinor: number): QuoteOwnerFixture => ({
   storefrontOrder: {
@@ -396,7 +416,12 @@ const totalAt = (totalVatMinor: number): QuoteOwnerFixture => ({
 describe("the verdict on a cart whose products were read before", () => {
   beforeEach(async () => {
     await quoteInRequest(cart(1, 121));
+    // Nothing was read before this first check.
+    expect(reported()).toMatchObject([
+      { decision: "fresh", ownerCalls: 1, speculation: "products-unknown" },
+    ]);
     actionSent.length = 0;
+    stdoutWrite.mockClear();
   });
 
   it("is asked for beside the fresh products of an unchanged cart, once", async () => {
@@ -411,6 +436,51 @@ describe("the verdict on a cart whose products were read before", () => {
     expect(await asked.promise).toBe(true);
     expect(quote).toMatchObject({ canCheckout: true, totals: { totalMinor: 54_500 } });
     expect(actionSent).toHaveLength(1);
+    // The whole diagnostic: a new field must not carry the cart, its prices or an id.
+    expect(reported()).toEqual([
+      {
+        audience: "guest",
+        decision: "reused",
+        earlyAnswer: "answered",
+        earlyAskedAtMs: expect.any(Number),
+        earlyOwnerMs: expect.any(Number),
+        event: "storefront.quote",
+        outcome: "completed",
+        ownerCalls: 1,
+        productsMs: expect.any(Number),
+        speculation: "asked",
+        totalMs: expect.any(Number),
+        traceId: null,
+        verdictWaitMs: expect.any(Number),
+      },
+    ]);
+  });
+
+  it("fails the check when the one verdict it can use fails", async () => {
+    ownerAnswer = unreadable();
+    await expect(quoteInRequest(cart(1, 121))).rejects.toThrow("no verdict");
+    expect(actionSent).toHaveLength(1);
+    expect(reported()).toMatchObject([
+      { decision: "reused", earlyAnswer: "failed", outcome: "failed", ownerCalls: 1 },
+    ]);
+  });
+
+  it("is asked for again when the early one failed and the fresh products ask something else", async () => {
+    const asked = Promise.withResolvers<boolean>();
+    verdictAsked = asked;
+    const good = ownerAnswer;
+    ownerAnswer = unreadable();
+    const recover = async () => {
+      await asked.promise;
+      catalog = { ...catalog, revision: 4 };
+      ownerAnswer = good;
+    };
+    const [quote] = await Promise.all([quoteInRequest(cart(1, 121)), recover()]);
+    expect(actionSent).toHaveLength(2);
+    expect(quote).toMatchObject({ canCheckout: true, totals: { totalMinor: 54_500 } });
+    expect(reported()).toMatchObject([
+      { decision: "corrected", mismatch: ["revision"], outcome: "completed", ownerCalls: 2 },
+    ]);
   });
 
   it("leaves the shared catalog reads in place, however many carts are checked", async () => {
@@ -439,6 +509,18 @@ describe("the verdict on a cart whose products were read before", () => {
     ];
     const quote = await quoteInRequest(cart(1, 121));
     expect(quote).toMatchObject({ canCheckout: false, priceChanged: true, totals: null });
+    expect(reported()).toMatchObject([
+      { decision: "price-refused", outcome: "completed", ownerCalls: 1, speculation: "asked" },
+    ]);
+  });
+
+  it("is not used when the fresh products no longer have the line", async () => {
+    catalog.products = [product({ id: "another" })];
+    const quote = await quoteInRequest(cart(1, 121));
+    expect(quote).toMatchObject({ canCheckout: false, totals: null });
+    expect(reported()).toMatchObject([
+      { decision: "products-refused", ownerCalls: 1, speculation: "asked" },
+    ]);
   });
 
   it("is asked for again when the fresh products charge the quantity at another price", async () => {
@@ -453,12 +535,18 @@ describe("the verdict on a cart whose products were read before", () => {
     const quote = await quoteInRequest(cart(100, 121));
     expect(quote.canCheckout).toBe(true);
     expect(await unitPrices()).toEqual([95, 90]);
+    expect(reported()).toMatchObject([
+      { decision: "corrected", mismatch: ["price"], ownerCalls: 2 },
+    ]);
   });
 
   it("is asked for again when only the VAT rate changed", async () => {
     catalog = { products: [{ ...product({}), vatRate: 12 }], revision: 3 };
     await quoteInRequest(cart(1, 121));
     expect(actionSent).toHaveLength(2);
+    expect(reported()).toMatchObject([
+      { decision: "corrected", mismatch: ["vatRate"], ownerCalls: 2 },
+    ]);
   });
 
   it("is asked for again when a VAT rate starts after it and before the product read", async () => {
@@ -487,6 +575,9 @@ describe("the verdict on a cart whose products were read before", () => {
     catalog = { ...catalog, revision: 4 };
     await quoteInRequest(cart(1, 121));
     expect(actionSent).toHaveLength(2);
+    expect(reported()).toMatchObject([
+      { decision: "corrected", mismatch: ["revision"], ownerCalls: 2 },
+    ]);
   });
 
   it("waits for the customer's price on a line that had one", async () => {
@@ -496,6 +587,9 @@ describe("the verdict on a cart whose products were read before", () => {
       lines: held.lines.map((line) => ({ ...line, yourPrice: true })),
     });
     expect(actionSent).toHaveLength(1);
+    expect(reported()).toMatchObject([
+      { decision: "fresh", ownerCalls: 1, speculation: "customer-price" },
+    ]);
   });
 
   it("is not asked for early about a cart the known products refuse", async () => {
@@ -506,6 +600,9 @@ describe("the verdict on a cart whose products were read before", () => {
       lines: held.lines.map((line) => ({ ...line, priceExcludingVatMinor: 101 })),
     });
     expect(actionSent).toHaveLength(0);
+    expect(reported()).toMatchObject([
+      { decision: "price-refused", ownerCalls: 0, speculation: "products-refused" },
+    ]);
   });
 });
 

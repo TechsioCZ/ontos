@@ -421,6 +421,18 @@ describe('Symmy customer plan from the public rows', () => {
     }),
   );
 
+  it.effect('gives the e-mail for electronic documents a record apart from the main e-mail with the same address', () =>
+    Effect.gen(function* plansDocumentsEmail() {
+      const email = { preferred: false, type: 'EMAIL' as const, value: 'firma@example.test' };
+      const plan = Option.getOrThrow(
+        yield* build(rowsOf(organization({ contacts: [email, { ...email, usage: 'DOCUMENTS' }] }))),
+      );
+      const contacts = plan.items.filter(({ itemKey }) => itemKey.startsWith('contact-'));
+      expect(contacts[1]?.effects[0]?.intent).toMatchObject({ payload: { contactPoint: { usage: 'DOCUMENTS' } } });
+      expect(recordOf(contacts[0])).not.toBe(recordOf(contacts[1]));
+    }),
+  );
+
   it.effect('classifies an organization contact as business sensitive', () =>
     Effect.gen(function* plansOrganizationContact() {
       const plan = Option.getOrThrow(yield* build(rowsOf(organization({ contacts: contactsOf(1) }))));

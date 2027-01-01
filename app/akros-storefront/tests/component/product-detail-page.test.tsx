@@ -406,6 +406,14 @@ const renderPage = async (
         }
         const sections = await loading;
         answeredRefused = sections.sessionRefused;
+        const rows: readonly object[] = isValidElement<{
+          data: { tableVariants: readonly object[] };
+        }>(sections.variants)
+          ? sections.variants.props.data.tableVariants
+          : [];
+        // The browser gets the rows without the Catalog id their price and stock were asked with.
+        expect(rows.length).toBeGreaterThan(0);
+        expect(rows.filter((row) => "catalogVariantId" in row)).toEqual([]);
         replacement = "";
         const offers = await render(
           <div>

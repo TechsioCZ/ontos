@@ -16,7 +16,19 @@ import { getConfig } from "./config";
 import { storefrontRead } from "./gateway";
 import { createFreshReader } from "./fresh-read";
 import { MERCHANDISE_OWNERS } from "./live-changes";
-import { createSharedReader, renewSharedReads, sharedEntries } from "./shared-read";
+import {
+  catalogWorkOrigin,
+  createSharedReader,
+  renewSharedReads,
+  sharedEntries,
+} from "./shared-read";
+import {
+  catalogWorkCause,
+  inCatalogWork,
+  measureCatalogWork,
+  recordCatalogWork,
+} from "./shopper-requests";
+import type { CatalogProjection } from "./shopper-requests";
 import {
   askEarlyPrices,
   rememberPriceLinks,
@@ -24,7 +36,7 @@ import {
   withCustomerPrices,
 } from "./customer-prices";
 import { isImagePlaceholder } from "./media-path";
-import { withWarehouseStock } from "./warehouse-stock";
+import { warehouseDisplayForChannel, withWarehouseStock } from "./warehouse-stock";
 import { projectCategories, projectProducts } from "./catalog-projection";
 import type { CatalogSnapshot, ProductPage } from "./catalog-projection";
 
@@ -139,7 +151,49 @@ const parseProductKey = Schema.decodeUnknownEffect(
   Schema.fromJsonString(StorefrontCatalogQuerySchema),
 );
 const parseRevision = Schema.decodeUnknownOption(Schema.Struct({ revision: Schema.Number }));
-export const readCatalog = async (
+/** What an owner call reads, for the measurements alone. */
+const projectionOf = (query: OwnerCatalogQuery): CatalogProjection => {
+  if (query.mode === "categories") {
+    return query.includeCategories === false ? "head" : "tree";
+  }
+  if (query.includeCategoryContent === true) {
+    return "category";
+  }
+  // The owner answers `full` products unless it is told otherwise.
+  return query.mode === "suggestions" ? "other" : (query.fields ?? "full");
+};
+const sizeOf = ({ pageSize }: OwnerCatalogQuery) => {
+  if (pageSize === undefined) {
+    return "none";
+  }
+  if (pageSize <= 1) {
+    return "1";
+  }
+  if (pageSize <= CATEGORY_PAGE_SIZE) {
+    return "2-24";
+  }
+  return pageSize <= 100 ? "25-100" : "over-100";
+};
+const currentCause = () =>
+  catalogWorkCause() ?? { origin: catalogWorkOrigin(), reason: "direct" as const };
+/** A projection never leaves the event loop: its time is time no other request got. */
+const projected = <A>(
+  projection: CatalogProjection,
+  project: () => A,
+  rowsOf: (answer: A) => number,
+): A => {
+  const startedAt = performance.now();
+  const answer = project();
+  recordCatalogWork({
+    ...currentCause(),
+    items: rowsOf(answer),
+    ms: performance.now() - startedAt,
+    phase: "project",
+    projection,
+  });
+  return answer;
+};
+const readOwnerCatalog = async (
   marketId: string | undefined,
   storefrontCatalog: OwnerCatalogQuery,
   operation: Operation,
@@ -158,6 +212,21 @@ export const readCatalog = async (
   );
   return await storefrontRuntime.runPromise(operation.run(parseCatalogBody(body)));
 };
+export const readCatalog = async (
+  marketId: string | undefined,
+  storefrontCatalog: OwnerCatalogQuery,
+  operation: Operation,
+) =>
+  await measureCatalogWork(
+    () => ({
+      ...currentCause(),
+      phase: "read",
+      projection: projectionOf(storefrontCatalog),
+      size: sizeOf(storefrontCatalog),
+    }),
+    async () => await readOwnerCatalog(marketId, storefrontCatalog, operation),
+    operation.signal,
+  );
 /**
  * The request's market (resolved from the path locale; see active-market.ts) and its path language, which names and
  * slugs are projected in.
@@ -185,16 +254,25 @@ const REVISION_TIMING = {
 let newestRevision = 0;
 const loadRevision = async (operation: Operation): Promise<number> => {
   // Without a market id merchandise reads only the company's head: no market, product or category rows.
-  const body = await readCatalog(
-    undefined,
-    { includeCategories: false, mode: "categories" },
-    operation,
+  // The poll and the visits share this read: it belongs to none of them.
+  const body = await inCatalogWork(
+    { origin: "detached", reason: "lookup" },
+    async () =>
+      await readCatalog(undefined, { includeCategories: false, mode: "categories" }, operation),
   );
   const revision = Option.match(parseRevision(body), {
     onNone: () => 0,
     onSome: (head) => head.revision,
   });
-  if (revision > newestRevision) {
+  const advanced = revision > newestRevision;
+  recordCatalogWork({
+    // The first revision of a process is no change.
+    items: advanced && newestRevision > 0 ? revision - newestRevision : 0,
+    phase: "revision",
+    projection: "head",
+    reason: advanced ? "advanced" : "unchanged",
+  });
+  if (advanced) {
     newestRevision = revision;
     renewSharedReads(revision);
   }
@@ -248,7 +326,12 @@ const loadProducts = (key: string, operation: Operation) => async () => {
   const [{ marketId, ...query }, { locale }] = await storefrontRuntime.runPromise(
     operation.run(Effect.all([parseProductKey(key), parseProductKeyLocale(key)])),
   );
-  const page = projectProducts(await readCatalog(marketId, query, operation), locale);
+  const body = await readCatalog(marketId, query, operation);
+  const page = projected(
+    projectionOf(query),
+    () => projectProducts(body, locale),
+    ({ products }) => products.length,
+  );
   // Only a full read names every unit with its ids; a card may stand for variants it does not list.
   if (query.fields === "full") {
     rememberPriceLinks(page.products);
@@ -291,20 +374,29 @@ export const readProducts = async (
           {
             caller: operation,
             generation: revision,
+            projection: fields,
             // Each search term leaves its own answer: reading those again on every order serves nobody.
             renewable: renewable && query.q === undefined,
             stale: true,
             waitMs: waitMsOf(operation),
           },
         );
-    // AKROS publishes one aggregate, never a branch breakdown. Stale data never grants warehouse access either.
-    const page =
-      getBrandId() === "akros" ||
-      (!fresh &&
-        fields === "full" &&
-        revisionReads[await requestChannel()].latest(REVISION_TIMING) !== result.revision)
-        ? { ...result, warehouseDisplay: "hidden" as const }
-        : result;
+    // Stale data never grants warehouse access, and AKROS only shows warehouses to signed-in B2B.
+    const channel = await requestChannel();
+    const stale =
+      !fresh &&
+      fields === "full" &&
+      revisionReads[channel].latest(REVISION_TIMING) !== result.revision;
+    const page = stale
+      ? { ...result, warehouseDisplay: "hidden" as const }
+      : {
+          ...result,
+          warehouseDisplay: warehouseDisplayForChannel(
+            getBrandId(),
+            channel,
+            result.warehouseDisplay,
+          ),
+        };
     const stocked = warehouses ? await withWarehouseStock(page, operation) : page;
     return shared ? stocked : await withCustomerPrices(stocked, operation);
   });
@@ -456,8 +548,13 @@ export const knownCartProducts = async (lines: CartSelection, options: Operation
       known.push(product);
     }
     const [first] = known;
-    // Of several revisions, none is the one the fresh read will name.
-    if (first === undefined || known.some(({ page }) => page.revision !== first.page.revision)) {
+    // Of several revisions, none is the one the fresh read will name; nor is one older than the catalog's head.
+    const head = revisionReads[await requestChannel()].latest(REVISION_TIMING);
+    if (
+      first === undefined ||
+      (head !== undefined && first.page.revision < head) ||
+      known.some(({ page }) => page.revision !== first.page.revision)
+    ) {
       return null;
     }
     const { currency } = marketOfferOf(first.page, entry.marketId);
@@ -470,11 +567,18 @@ export const knownCartProducts = async (lines: CartSelection, options: Operation
 
 const loadRootTree =
   ({ locale, marketId }: Awaited<ReturnType<typeof marketOf>>, operation: Operation) =>
-  async () =>
-    projectCategories(
-      await readCatalog(marketId, { includeCategories: true, mode: "categories" }, operation),
-      locale,
+  async () => {
+    const body = await readCatalog(
+      marketId,
+      { includeCategories: true, mode: "categories" },
+      operation,
     );
+    return projected(
+      "tree",
+      () => projectCategories(body, locale),
+      (categories) => categories.length,
+    );
+  };
 /** The first listing page of a category, sorted by name and unfiltered, as the category page reads it. */
 const firstCategoryPage = (categorySlug: string) => ({
   categorySlug,
@@ -499,10 +603,11 @@ const loadCategoryPage =
       },
       operation,
     );
-    return {
-      categories: projectCategories(body, locale),
-      page: projectProducts(body, locale),
-    };
+    return projected(
+      "category",
+      () => ({ categories: projectCategories(body, locale), page: projectProducts(body, locale) }),
+      ({ categories, page }) => categories.length + page.products.length,
+    );
   };
 
 const cachedCategoryPage = cache(
@@ -512,7 +617,13 @@ const cachedCategoryPage = cache(
       `catpage:${market.marketId ?? ""}:${market.locale}:${categorySlug}`,
       CATALOG_TTL_MS,
       async (detached) => await loadCategoryPage(market, categorySlug, detached)(),
-      { caller: operation, generation: revision, stale: true, waitMs: waitMsOf(operation) },
+      {
+        caller: operation,
+        generation: revision,
+        projection: "category",
+        stale: true,
+        waitMs: waitMsOf(operation),
+      },
     );
   },
 );
@@ -525,7 +636,13 @@ const rootTree = cache(async (operation: Operation) => {
     `tree:${market.marketId ?? ""}:${market.locale}`,
     CATALOG_TTL_MS,
     async (detached) => await loadRootTree(market, detached)(),
-    { caller: operation, generation: revision, stale: true, waitMs: OWNER_WAIT_MS },
+    {
+      caller: operation,
+      generation: revision,
+      projection: "tree",
+      stale: true,
+      waitMs: OWNER_WAIT_MS,
+    },
   );
 });
 

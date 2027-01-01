@@ -3,13 +3,15 @@ import { isAPIError } from 'better-auth/api';
 import { getCookies } from 'better-auth/cookies';
 import { HttpApiBuilder, HttpApiMiddleware, Layer } from '@modern-js/bff-effect/effect-edge';
 import { DateTime, Duration, Effect, Match, Option, Redacted, Result, Schema } from 'effect';
-import type { ReadCoreError } from '@app/core-runtime';
+import type { ReadCoreError, TrustedPrincipalContext } from '@app/core-runtime';
+import { readVerifiedGatewayActor } from '@app/core-runtime/auth/system-principal-context-provenance';
+import { statedCatalogPagePricesUse } from '@app/pricing-contracts/catalog-page-prices';
 import type { CatalogPagePricesPage } from '@app/pricing-contracts/catalog-page-prices';
 import { ExternalSessionCredentialSchema } from '@app/shared-contracts/external-identity';
 import type { HttpServerRequest } from 'effect/http';
 import { empty as emptyCookies, expireCookieUnsafe, toSetCookieHeaders } from 'effect/http/Cookies';
 
-import { authenticateStorefrontRealmCaller } from '../../auth/action-principal.ts';
+import { authenticateStorefrontRealmCaller, STOREFRONT_API_EDGE_APP_ID } from '../../auth/action-principal.ts';
 import { readCustomerOwnAddressBook } from './customer-address-book.ts';
 import { changeCustomerOwnAddressBook } from './customer-address-book-write.ts';
 import { readCustomerOwnCatalogPagePrices } from './customer-catalog-page-prices.ts';
@@ -829,6 +831,15 @@ const portalAuthSessionSchemaErrorLive = HttpApiMiddleware.layerSchemaErrorTrans
   () => Effect.fail(invalidProblem()),
 );
 
+/** Only the storefront API may state what it uses of the page; a storefront's own call always gets the whole answer. */
+export const catalogPagePricesUseOf = (
+  { headers }: Pick<HttpServerRequest.HttpServerRequest, 'headers'>,
+  workloadPrincipal: TrustedPrincipalContext,
+) =>
+  readVerifiedGatewayActor(workloadPrincipal)?.appId === STOREFRONT_API_EDGE_APP_ID
+    ? statedCatalogPagePricesUse(headers)
+    : Option.none();
+
 /** Root provides the Better Auth transport port, the session lifecycle and the realm config. */
 const getCustomerCatalogPagePrices = Effect.fn('CommercePortalAuthSessionHttp.getCustomerCatalogPagePrices')(
   function* getCustomerCatalogPagePricesEffect(
@@ -853,6 +864,7 @@ const getCustomerCatalogPagePrices = Effect.fn('CommercePortalAuthSessionHttp.ge
         workloadPrincipal: current.workloadPrincipal,
       },
       page,
+      catalogPagePricesUseOf(request, current.workloadPrincipal),
     ).pipe(Effect.catch(answerUnavailable()));
   },
 );

@@ -405,6 +405,48 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
                   ),
                 );
               expect(points).toEqual([{ revision: 3 }]);
+
+              // The e-mail for electronic documents is a contact of its own, also at the address of another e-mail.
+              const documents = (value: string, recordId: string, occurrence: number) => ({
+                ...addCommand,
+                sourceReference: { ...contactReference, recordId, occurrenceId: `documents-${occurrence}` },
+                contactPoint: { type: 'EMAIL' as const, value, preferred: false, usage: 'DOCUMENTS' as const },
+                acceptedByActionInvocationId: `ad140000-0000-4000-8000-0000000000b${occurrence}`,
+              });
+              const currentEmails = transaction
+                .select({ usage: partyContactPoints.emailUsage, value: partyContactPoints.displayValue })
+                .from(partyContactPoints)
+                .where(
+                  and(
+                    eq(partyContactPoints.tenantId, tenantId),
+                    eq(partyContactPoints.contactPointType, 'EMAIL'),
+                    eq(partyContactPoints.isCurrent, true),
+                  ),
+                );
+              const shared = yield* addContactPointSourceRecord(
+                transaction,
+                scope,
+                documents('source-two@example.invalid', 'documents-shared', 1),
+              );
+              expect(shared.contactPointRef).not.toEqual(other.contactPointRef);
+              expect(shared.value).toMatchObject({ preferred: false, usage: 'DOCUMENTS' });
+              const repeated = yield* addContactPointSourceRecord(
+                transaction,
+                scope,
+                documents('source-two@example.invalid', 'documents-shared', 2),
+              );
+              expect(repeated).toMatchObject({ contactPointRef: shared.contactPointRef, sourceChanged: false });
+              // A new address replaces only the earlier documents e-mail, and the earlier one can come back.
+              for (const [value, recordId, occurrence] of [
+                ['invoices@example.invalid', 'documents-own', 3],
+                ['source-two@example.invalid', 'documents-shared', 4],
+              ] as const) {
+                yield* addContactPointSourceRecord(transaction, scope, documents(value, recordId, occurrence));
+                const emails = yield* currentEmails;
+                expect(emails).toHaveLength(3);
+                expect(emails).toContainEqual({ usage: null, value: 'source-two@example.invalid' });
+                expect(emails.filter(({ usage }) => usage !== null)).toEqual([{ usage: 'DOCUMENTS', value }]);
+              }
               yield* transaction
                 .update(parties)
                 .set({ archivedAt: DateTime.toDateUtc(DateTime.makeUnsafe(databaseClock.instant)) })

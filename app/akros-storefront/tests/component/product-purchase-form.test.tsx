@@ -478,6 +478,35 @@ describe("ProductPurchaseForm", () => {
     expect(row.textContent).toMatch(/100,00\sKč bez DPH.*121,00\sKč s DPH/u);
   });
 
+  it.each([false, true])("shows AKROS warehouse rows only to B2B (business: %s)", (business) => {
+    const live = {
+      ...variants[0],
+      catalogVariantId: "11111111-1111-4111-8111-111111111111",
+      stockCount: 500,
+      stockLocations: [
+        { name: "Sklad Praha", quantity: "400" },
+        { name: "Sklad Ostrava", quantity: "100" },
+      ],
+    };
+    render(
+      <MarketProvider market={{ ...testMarket, brand: "akros", business }}>
+        <CartProvider storage={null}>
+          <ProductPurchaseForm product={product} variants={[live]} />
+        </CartProvider>
+      </MarketProvider>,
+    );
+    const row = rowFor(live);
+    expect(row.querySelector(".sf-variant-table__availability")?.textContent).toBe(
+      business ? "Skladem 500 ks" : "Skladem",
+    );
+    const button = within(row).queryByRole("button", { name: "Sklady" });
+    expect(Boolean(button)).toBe(business);
+    if (!business) {
+      expect(row.textContent).not.toContain("Sklad Praha");
+      expect(row.textContent).not.toContain("Ostrava");
+    }
+  });
+
   it("updates both unit prices and the net-first total at the selected pack's tier", async () => {
     const user = userEvent.setup();
     const live = {
@@ -1196,6 +1225,65 @@ describe("ProductPurchaseForm", () => {
     );
     expect(variantReads).toBe(1);
   });
+
+  it.each([
+    { first: "succeeds", reads: 1 },
+    { first: "fails", reads: 2 },
+  ])(
+    "reads every variant when the shopper reaches for a filter, before a value is typed (read $first)",
+    async ({ first, reads }) => {
+      const user = userEvent.setup();
+      const many = Array.from({ length: 45 }, (_, index) => ({
+        ...variants[0],
+        id: `item-${index + 1}`,
+        label: `M ${index + 2} × 5`,
+        sku: `SKU-${index + 1}`,
+      }));
+      const catalog = createCatalog(
+        { homepageFeaturedProductIds: [], products: [product] },
+        { categories: [] },
+      );
+      let variantReads = 0;
+      await servePurchases(verifyCart, () => {
+        variantReads += 1;
+        return first === "fails" && variantReads === 1
+          ? new Response(null, { status: 503 })
+          : Response.json({ product: catalog.toProductSummary(product), variants: many });
+      });
+      render(
+        <CartProvider storage={null}>
+          <ProductVariantsProvider slug={product.slug}>
+            <ProductPurchaseForm
+              product={product}
+              variantPage={{
+                filters: getVariantRangeFilters(product, many).map(toFilterBounds),
+                matching: many.length,
+                total: many.length,
+              }}
+              variants={many.slice(0, 20)}
+            />
+          </ProductVariantsProvider>
+        </CartProvider>,
+      );
+      const [minimum] = rangeInputs();
+      fireEvent.pointerEnter(minimum, { pointerType: "touch" });
+      expect(variantReads).toBe(0);
+
+      act(() => minimum.focus());
+      await waitFor(() => expect(variantReads).toBe(1));
+      await network?.idle();
+      await act(settleBrowser);
+      // Nothing is asked of the shopper while no filter waits for the read, also when it failed.
+      expect(shownSizes()).toEqual(sizes(2, 21));
+      expect(screen.queryByRole("alert")).toBeNull();
+
+      await user.clear(minimum);
+      await user.type(minimum, "40");
+      await waitFor(() => expect(shownSizes()).toEqual(sizes(40, 46)));
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(variantReads).toBe(reads);
+    },
+  );
 
   it("pages and filters a sorted table without reading every variant again", async () => {
     const user = userEvent.setup();

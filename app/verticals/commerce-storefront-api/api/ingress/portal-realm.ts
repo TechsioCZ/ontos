@@ -2,6 +2,8 @@ import type { StorefrontProblem } from '@app/commerce-storefront-api-contracts';
 import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
 import { PORTAL_SET_COOKIES_HEADER } from '@app/commerce-storefront-api-contracts/portal-realm';
 import { COMMERCE_PORTAL_COOKIE_PREFIX } from '@app/commerce-customer-context-contracts/portal-session';
+import { CATALOG_PAGE_PRICES_USE_HEADER } from '@app/pricing-contracts/catalog-page-prices';
+import type { CatalogPagePricesUse } from '@app/pricing-contracts/catalog-page-prices';
 import { ByteSize, Context, Duration, Effect, Match, Option, Predicate, Record, Redacted, Schema } from 'effect';
 import { HttpClient, HttpClientRequest, HttpIncomingMessage } from 'effect/http';
 import type { HttpServerRequest } from 'effect/http';
@@ -32,6 +34,8 @@ export interface RealmCall {
   readonly body?: Schema.Json;
   readonly method: 'GET' | 'POST';
   readonly path: `/${string}`;
+  /** Stated by a route that drops the rest of a priced page; never taken from the shopper's request. */
+  readonly pricesUse?: CatalogPagePricesUse;
 }
 
 /** The realm's answer as the edge reads it. */
@@ -74,6 +78,7 @@ export const callRealm = Effect.fn('PortalRealm.call')(function* callRealm(
   const presented = Option.fromNullishOr(request.headers['ontos-customer-session']);
   const headers = Record.getSomes({
     authorization: delegation.authorization.pipe(Redacted.value, Option.some),
+    [CATALOG_PAGE_PRICES_USE_HEADER]: Option.fromNullishOr(call.pricesUse),
     cookie: presented.pipe(
       Option.flatMap((value) => portalCredential(Redacted.make(value))),
       Option.map(Redacted.value),

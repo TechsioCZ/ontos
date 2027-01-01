@@ -363,8 +363,8 @@ const coreDatabaseExports = new Map([
  * and equally a reworded comment) fails closed until the guard is reviewed again and its digest updated here.
  */
 const reviewedCoreDatabaseGuardModules = new Map([
-  [bulkImportPlacesModule, '474835fe992d679e84d345991719fc7b2aba9badb83e4639831ce65ab311cc70'],
-  [databaseClientModule, 'ec276fbadf2976934207a4ab575d86f7b704bd32ae53d1a926668969d359811c'],
+  [bulkImportPlacesModule, 'e7a32ab751656f3d0f765f18c21337d686fbd3532a42c227b2d518f79d5f9756'],
+  [databaseClientModule, '13e698335d6ae9d61c1b2ae8e12f5be45d160009c0dc5cc078735f87a7a91275'],
   ['session-identity.ts', 'ce3f96c2390a56dd536cfa69fa5aeebc5b881326071931185bbcdd72f8602674'],
   [transactionIoGuardModule, '319526bb3668184ccf6d9310540cacd7bd4c71323f283d5db9510cf68e0ae815'],
   [transactionOpeningModule, 'd0795c8a9e784611466c207a2231981af360ec68aab7c7c0d937f65e14da03e3'],

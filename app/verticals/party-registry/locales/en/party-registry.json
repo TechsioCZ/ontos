@@ -160,6 +160,7 @@
           "newContact": "(new)",
           "contactTypes": {
             "EMAIL": "E-mail",
+            "EMAIL_DOCUMENTS": "E-mail for electronic documents",
             "PHONE": "Phone",
             "ADDRESS": "Address"
           },
@@ -319,10 +320,8 @@
         "loading": "Loading B2B requests…",
         "loadError": "B2B requests could not be loaded.",
         "empty": "No B2B requests.",
-        "approve": "Approve B2B account",
-        "approving": "Approving…",
+        "approve": "Approve",
         "reject": "Reject",
-        "rejecting": "Rejecting…",
         "confirmReject": "Confirm rejection",
         "cancel": "Cancel",
         "rejectReason": "Rejection reason",
@@ -334,7 +333,11 @@
           "vies": "The VAT ID could not be verified in VIES.",
           "profile": "The company purchasing profile could not be activated.",
           "invitation": "The company access invitation could not be created.",
-          "proposal": "The request could not be saved as completed (approval is required)."
+          "proposal": "The request could not be saved as completed (approval is required).",
+          "ares": "The company could not be verified in ARES.",
+          "notPending": "The request is no longer pending, nothing was changed.",
+          "inProgress": "Somebody else is processing the request, nothing was changed. Take it over to decide it yourself.",
+          "claimLost": "Somebody else took over or decided the request meanwhile. The remaining steps stopped and its state was not changed."
         },
         "status": {
           "APPROVED": "Approved",
@@ -346,7 +349,30 @@
           "dic": "VAT ID",
           "contact": "Contact person",
           "email": "E-mail",
-          "phone": "Phone"
+          "phone": "Phone",
+          "company": "Company",
+          "createdAt": "Submitted",
+          "status": "Status"
+        },
+        "approveSelected": "Approve selected",
+        "rejectSelected": "Reject selected",
+        "actions": "Actions",
+        "rejectTitle": "Reject requests ({{total}})",
+        "searchPlaceholder": "Company, company ID, e-mail or phone",
+        "noResults": "No request matches the search.",
+        "clearSearch": "Clear search",
+        "retry": "Try again",
+        "progress": "Processing request {{current}} of {{total}}…",
+        "results": "Request processing results",
+        "comments": "Request history",
+        "takeOver": "Take over",
+        "release": "Release",
+        "takenOver": "You took the request over and can approve or reject it.",
+        "released": "The request is free for others again.",
+        "processedBy": "Processed by {{name}}",
+        "holder": {
+          "ME": "Processed by you",
+          "OTHER": "Processed by somebody else"
         }
       }
     },

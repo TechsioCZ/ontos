@@ -310,6 +310,8 @@ const leaseStatement = <A, E, R>(lease: string, statement: Effect.Effect<A, E, R
 
 /** A checked-out connection whose every statement is a span of its lease. */
 const timedConnection = (connection: SqlConnection.Connection, lease: string): SqlConnection.Connection => ({
+  // Retain the reserved driver's live session fields for transaction retirement and native text queries.
+  ...connection,
   execute: (text, params, transformRows) => leaseStatement(lease, connection.execute(text, params, transformRows)),
   executeRaw: (text, params) => leaseStatement(lease, connection.executeRaw(text, params)),
   executeStream: (text, params, transformRows) => connection.executeStream(text, params, transformRows),
@@ -355,6 +357,7 @@ const recordingPoolRegistry = (registry: (typeof DatabasePools)['Service']): (ty
             }),
         ),
       ),
+    occupancy: registry.occupancy,
   };
 };
 

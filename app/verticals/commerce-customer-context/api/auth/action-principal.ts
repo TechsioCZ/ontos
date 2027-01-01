@@ -39,7 +39,7 @@ export const verifyOperationPrincipal = (authorization: Redacted.Redacted<string
 export const authenticateOperationPrincipal = makeMicroverticalHttpPrincipalAuthentication(verifyOperationPrincipal);
 
 /** The one module that may relay a storefront to the storefront realm routes (ADR-0039). */
-const STOREFRONT_API_EDGE_APP_ID = 'commerce-storefront-api';
+export const STOREFRONT_API_EDGE_APP_ID = 'commerce-storefront-api';
 
 /**
  * Nothing redeems the assertion on these enrollment routes before they spend a budget, so its time is judged here, on

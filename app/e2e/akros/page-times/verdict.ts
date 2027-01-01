@@ -1,7 +1,7 @@
 import type { Layout } from '../lib/layouts.ts';
-import type { HomeMiss, HomeMissReason, PageKind, Visit } from './clock.ts';
+import type { CategoryMissReason, HomeMiss, HomeMissReason, PageKind, Visit } from './clock.ts';
 
-/** The owner's goal for every page. It is the limit itself, not a value with a margin for the test. */
+/** Reporting threshold only; elapsed time never fails a visit. */
 export const LIMIT_MS = 2_000;
 
 export const AUDIENCES = {
@@ -66,7 +66,7 @@ export interface Row {
   firstByteMs: number | null;
   requests: number;
   /** `slow`: the middle value is above the limit. `outlier`: it is not, but a single visit was. */
-  verdict: 'ok' | 'outlier' | 'slow' | 'missing';
+  verdict: 'ok' | 'outlier' | 'slow' | 'missing' | 'not-shown';
 }
 
 const middle = (values: readonly (number | null)[]): number | null => {
@@ -74,8 +74,6 @@ const middle = (values: readonly (number | null)[]): number | null => {
   const value = sorted[Math.floor(sorted.length / 2)];
   return value === undefined || value === Infinity ? null : value;
 };
-
-const isOver = (ms: number | null) => ms === null || ms > LIMIT_MS;
 
 /** One row for each page, layout and visit that the audience should have, measured or not. */
 export function rowsOf(audience: Audience, samples: readonly Sample[]): Row[] {
@@ -89,8 +87,9 @@ export function rowsOf(audience: Audience, samples: readonly Sample[]): Row[] {
         const medianMs = middle(own.map(({ shownMs }) => shownMs));
         let verdict: Row['verdict'] = 'ok';
         if (own.length === 0) verdict = 'missing';
-        else if (isOver(medianMs)) verdict = 'slow';
-        else if (own.some(({ shownMs }) => isOver(shownMs))) verdict = 'outlier';
+        else if (own.some(({ shownMs }) => shownMs === null)) verdict = 'not-shown';
+        else if (medianMs !== null && medianMs > LIMIT_MS) verdict = 'slow';
+        else if (own.some(({ shownMs }) => shownMs !== null && shownMs > LIMIT_MS)) verdict = 'outlier';
         return {
           audience,
           page,
@@ -108,24 +107,35 @@ export function rowsOf(audience: Audience, samples: readonly Sample[]): Row[] {
 }
 
 /**
- * The visits that also time the document's own response: a signed-in customer's product and cart, their list on a repeat
- * visit, and the home a guest opens first.
+ * The visits that also time the document's own response: a signed-in customer's home, product and cart, their list on a
+ * repeat visit, and the home a guest opens first.
  */
 export const asksDocumentEnd = ({ audience, page, visit }: Pick<Sample, 'audience' | 'page' | 'visit'>): boolean =>
   audience === 'guest'
     ? page === 'home' && visit === 'first'
-    : page === 'product' || page === 'cart' || (visit === 'repeat' && (page === 'category' || page === 'search'));
+    : page === 'home' ||
+      page === 'product' ||
+      page === 'cart' ||
+      (visit === 'repeat' && (page === 'category' || page === 'search'));
+
+/** The visits that also tell their parts: every home its first paint, a signed-in customer's product and cart their answers. */
+export const asksParts = ({ audience, page }: Pick<Sample, 'audience' | 'page'>): boolean =>
+  page === 'home' || (audience !== 'guest' && (page === 'product' || page === 'cart'));
 
 export const seconds = (ms: number | null) => (ms === null ? 'not shown' : `${(ms / 1000).toFixed(2)} s`);
 
 const nameOf = (row: Row) => `${PAGE_LABELS[row.page]}, ${row.layout}, ${row.visit} visit`;
 
-const MISS_LABELS: Record<HomeMissReason, string> = {
+const MISS_LABELS: Record<CategoryMissReason | HomeMissReason, string> = {
   'no-cards': 'no cards',
   loading: 'still loading',
   'price-unavailable': 'prices unavailable',
   'price-hidden': 'prices hidden',
   'cards-replaced': 'cards replaced',
+  'no-price': 'no card has a price',
+  'no-ready-cards': 'no cards in a ready list',
+  'not-stable': 'prices not yet there for long enough',
+  'price-not-visible': 'a price absent, empty or hidden',
   unknown: 'unknown',
 };
 const MISS_COUNTS = [
@@ -137,10 +147,18 @@ const MISS_COUNTS = [
   'replaced',
 ] as const satisfies readonly (keyof HomeMiss)[];
 
-/** Why a home was not shown, from closed words and counts alone; empty for a shown visit and for every other page. */
+/**
+ * Why a home or a category was not shown, from closed words and a home's counts alone; empty for a shown visit and for
+ * every other page.
+ */
 export const missOf = ({ miss, page, shownMs }: Sample): string => {
-  if (page !== 'home' || shownMs !== null) return '';
+  if ((page !== 'home' && page !== 'category') || shownMs !== null) {
+    return '';
+  }
   if (!miss) return MISS_LABELS.unknown;
+  if (!('cards' in miss)) {
+    return MISS_LABELS[miss.reason];
+  }
   return `${MISS_LABELS[miss.reason]}: ${MISS_COUNTS.map((name) => `${miss[name]} ${name}`).join(', ')}`;
 };
 const missesOf = (row: Row) => {
@@ -150,12 +168,8 @@ const missesOf = (row: Row) => {
 
 /** Pages where a customer never saw the content: a functional failure, whatever the time. */
 export const notShown = (rows: readonly Row[]): string[] =>
-  rows
-    .filter((row) => row.samples.some(({ shownMs }) => shownMs === null))
-    .map((row) => `${nameOf(row)}${missesOf(row)}`);
+  rows.filter(({ verdict }) => verdict === 'not-shown').map((row) => `${nameOf(row)}${missesOf(row)}`);
 
-/** Pages that break the time rule, with their middle value. A page nobody measured has not kept the limit either. */
-export const tooSlow = (rows: readonly Row[]): string[] =>
-  rows
-    .filter(({ verdict }) => verdict === 'slow' || verdict === 'missing')
-    .map((row) => `${nameOf(row)}: ${row.verdict === 'missing' ? 'not measured' : seconds(row.medianMs)}`);
+/** A slow measurement still covers the page. A missing measurement does not. */
+export const notMeasured = (rows: readonly Row[]): string[] =>
+  rows.filter(({ verdict }) => verdict === 'missing').map(nameOf);

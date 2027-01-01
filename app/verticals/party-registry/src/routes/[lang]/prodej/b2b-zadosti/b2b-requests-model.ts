@@ -1,5 +1,6 @@
-import type { Task, TaskState } from '@app/work-tasks/contracts/records';
-import { Schema } from 'effect';
+import { matchesSearch } from '@app/admin-ui';
+import type { HistoryEntry, Task, TaskState } from '@app/work-tasks/contracts/records';
+import { DateTime, Schema } from 'effect';
 
 export const b2bRequestTitlePrefix = 'Žádost o B2B účet: ';
 
@@ -103,3 +104,85 @@ export const b2bRequestStatus = (state: TaskState): B2bRequestStatus => {
 };
 
 export const isPendingB2bRequest = (state: TaskState): boolean => b2bRequestStatus(state) === 'PENDING';
+
+/**
+ * An approval claims its request by moving it to IN_PROGRESS. Work Tasks records who did it in the same write, so that
+ * history entry is the claim: its actor holds the request, and a later claim is a different entry.
+ */
+export const b2bRequestClaim = (task: Pick<Task, 'history' | 'state'>): HistoryEntry | undefined =>
+  task.state === 'IN_PROGRESS'
+    ? task.history?.findLast(({ changes }) =>
+        changes.some(({ after, field }) => field === 'state' && after === 'IN_PROGRESS'),
+      )
+    : undefined;
+
+export const isSameClaim = (left: HistoryEntry | undefined, right: HistoryEntry | undefined): boolean =>
+  left === undefined || right === undefined
+    ? left === right
+    : left.actorPrincipalRef.principalId === right.actorPrincipalRef.principalId &&
+      DateTime.Equivalence(left.at, right.at);
+
+/** Who is processing a request. An IN_PROGRESS request without a recorded claim belongs to somebody else. */
+export const B2bRequestHolderSchema = Schema.Literals(['ME', 'NOBODY', 'OTHER']);
+export type B2bRequestHolder = typeof B2bRequestHolderSchema.Type;
+
+export const b2bRequestHolder = (
+  task: Pick<Task, 'history' | 'state'>,
+  actor: HistoryEntry['actorPrincipalRef'],
+): B2bRequestHolder => {
+  if (task.state !== 'IN_PROGRESS') {
+    return 'NOBODY';
+  }
+  return b2bRequestClaim(task)?.actorPrincipalRef.principalId === actor.principalId ? 'ME' : 'OTHER';
+};
+
+/** One B2B request as the table shows it. */
+export interface B2bRequestRow extends B2bRequestDetails {
+  readonly claim: HistoryEntry | undefined;
+  readonly comments: NonNullable<Task['comments']>;
+  readonly createdAt: Task['createdAt'];
+  readonly holder: B2bRequestHolder;
+  readonly id: Task['ref']['resourceId'];
+  readonly status: B2bRequestStatus;
+}
+
+export const b2bRequestRows = (
+  tasks: readonly Task[],
+  actor: HistoryEntry['actorPrincipalRef'],
+): readonly B2bRequestRow[] =>
+  tasks.flatMap((task) => {
+    const lead = parseB2bRequest(task);
+    return lead === null
+      ? []
+      : [
+          {
+            ...lead,
+            claim: b2bRequestClaim(task),
+            comments: task.comments ?? [],
+            createdAt: task.createdAt,
+            holder: b2bRequestHolder(task, actor),
+            id: task.ref.resourceId,
+            status: b2bRequestStatus(task.state),
+          },
+        ];
+  });
+
+const withoutSpaces = (value: string): string => value.replaceAll(/\s+/gu, '');
+
+/** Searches company, IČO, e-mail and phone. Spaces inside IČO and phone numbers do not matter. */
+export const searchB2bRequests = (rows: readonly B2bRequestRow[], query: string): readonly B2bRequestRow[] =>
+  rows.filter(
+    (row) =>
+      [row.companyName, row.email].some((value) => matchesSearch(value, query)) ||
+      [row.ico, row.phone ?? ''].some((value) => matchesSearch(withoutSpaces(value), withoutSpaces(query))),
+  );
+
+/** A pending request can be decided unless somebody else is processing it. */
+export const canDecideB2bRequest = ({ holder, status }: Pick<B2bRequestRow, 'holder' | 'status'>): boolean =>
+  status === 'PENDING' && holder !== 'OTHER';
+
+/** The requests a bulk decision covers: selected ones this operator can decide, never a decided one. */
+export const selectedPendingRequests = (
+  rows: readonly B2bRequestRow[],
+  selection: Readonly<Record<string, boolean>>,
+): readonly B2bRequestRow[] => rows.filter((row) => canDecideB2bRequest(row) && selection[row.id] === true);

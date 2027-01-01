@@ -62,6 +62,21 @@ const disconnectDispatcher = async () => {
 };
 
 describe("order e-mail status route", () => {
+  it("continues only the trace of its request at the dispatcher", async () => {
+    const traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
+    await fetch(
+      `${storefront.origin}/api/ontos/order-emails?orderNumber=OBJ-2026-0026&email=pavel@zakaznik.example`,
+      { headers: { baggage: "a=b", traceparent: `00-${traceId}-00f067aa0ba902b7-00` } },
+    );
+    await get("OBJ-2026-0026");
+    const [traced, untraced] = dispatcher.requests;
+    expect(traced?.headers.get("traceparent")).toMatch(
+      new RegExp(`^00-${traceId}-[0-9a-f]{16}-01$`, "u"),
+    );
+    expect(traced?.headers.has("baggage")).toBe(false);
+    expect(untraced?.headers.has("traceparent")).toBe(false);
+  });
+
   it("returns only the allowed receipt fields from the dispatcher", async () => {
     rstest.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", "c0c78a3e-6e2a-57e0-9d0d-86253499fee7");
     const response = await get("OBJ-2026-0026");

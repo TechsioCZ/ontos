@@ -62,6 +62,20 @@ describe("StockLocations", () => {
     expect(container.childElementCount).toBe(0);
   });
 
+  it("renders nothing when the channel hides warehouse rows", () => {
+    const { container } = render(
+      <StockLocations
+        dictionary={dictionaryFor("cs")}
+        locale="cs"
+        locations={[{ name: "Sklad Praha", quantity: "3" }]}
+        mode="row"
+        unit="ks"
+        visible={false}
+      />,
+    );
+    expect(container.childElementCount).toBe(0);
+  });
+
   it("streams a pending list into its place and leaves the shopper's input beside it alone", async () => {
     const arriving = Promise.withResolvers<typeof locations>();
     const pending = { id: "read-1", lines: 3, locations: arriving.promise };

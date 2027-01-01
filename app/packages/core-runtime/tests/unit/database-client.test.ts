@@ -393,6 +393,44 @@ it.live('two owners over one native pool share its bulk import places, and anoth
   }).pipe(Effect.scoped, sharedPools),
 );
 
+it.live('counts one native pool once for all its owners, with the imports that wait for its places', () =>
+  Effect.gen(function* processOccupancy() {
+    const fake = yield* fakePostgres;
+    const registry = yield* DatabasePools;
+    const pool = yield* Scope.make();
+    const url = fake.url('ontos_runtime');
+    const open = ownerClient(url, pool, { maxConnections: 1 });
+    const [crm, pricing] = yield* Effect.all([open, open], { concurrency: 1 });
+    expect(yield* registry.occupancy).toHaveLength(1);
+
+    yield* Effect.scoped(
+      Effect.gen(function* pressOnPool() {
+        yield* crm.reserve;
+        const checkout = yield* pricing.reserve.pipe(Effect.scoped, Effect.forkChild({ startImmediately: true }));
+        const places = bulkImportPlacesOf(crm);
+        yield* places.take('a');
+        const queued = yield* places.take('a').pipe(Effect.scoped, Effect.forkChild({ startImmediately: true }));
+        expect(yield* registry.occupancy).toStrictEqual([
+          {
+            bulkImportsRunning: 1,
+            bulkImportsWaiting: 1,
+            maxConnections: 1,
+            poolId: 1,
+            used: 1,
+            waiting: 1,
+          },
+        ]);
+        yield* Fiber.interrupt(queued);
+        yield* Fiber.interrupt(checkout);
+      }),
+    );
+    expect(yield* registry.occupancy).toMatchObject([{ bulkImportsRunning: 0, bulkImportsWaiting: 0, waiting: 0 }]);
+
+    yield* Scope.close(pool, Exit.void);
+    expect(yield* registry.occupancy).toStrictEqual([]);
+  }).pipe(Effect.scoped, sharedPools),
+);
+
 it.live('gives different roles different pools', () =>
   Effect.gen(function* differentRoles() {
     const fake = yield* fakePostgres;

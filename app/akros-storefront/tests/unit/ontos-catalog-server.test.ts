@@ -16,6 +16,8 @@ import type {
   readProducts,
 } from "@/ontos/catalog-server";
 import type { CatalogCategory } from "@/ontos/catalog-types";
+import { observeCatalogWork } from "@/ontos/shopper-requests";
+import type { CatalogWorkWindow } from "@/ontos/shopper-requests";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { browserAt, serveHttp } from "../support/http";
 import type { nextRequest } from "../support/next-request";
@@ -595,6 +597,38 @@ describe("OntOS catalog server reads", () => {
     await network.idle();
     expect(calls).toHaveLength(reads);
     expect(revisionReads).toBe(2);
+  });
+  it("measures owner calls and projections by what began them, without a query or an id", async () => {
+    const windows: CatalogWorkWindow[] = [];
+    const stop = observeCatalogWork((window) => {
+      windows.push(window);
+    });
+    try {
+      const query = { pageSize: 1, slug: "private-slug" };
+      await inRequest(() => server.readProducts(query, "full"));
+      await inRequest(() => server.readProducts(query, "full", true));
+      await inRequest(() => server.getCategoryListing({ categorySlug: "srouby", pageSize: 24 }));
+      await network.idle();
+    } finally {
+      stop();
+    }
+    const work = windows.flatMap((window) => window.work);
+    const counted = work
+      .filter(({ phase }) => phase === "read" || phase === "project" || phase === "revision")
+      .map(({ count, items, origin, phase, projection, reason, size }) =>
+        [phase, reason, origin, projection, size, count, items].join(" "),
+      );
+    expect(counted.toSorted()).toEqual([
+      "project direct visitor full none 1 1",
+      "project miss visitor category none 1 3",
+      "project miss visitor full none 1 1",
+      "read direct visitor full 1 1 0",
+      "read lookup detached head none 1 0",
+      "read miss visitor category 2-24 1 0",
+      "read miss visitor full 1 1 0",
+      "revision advanced detached head none 1 0",
+    ]);
+    expect(JSON.stringify(windows)).not.toMatch(/private-slug|srouby|p1|[0-9a-f]{8}-/u);
   });
   it("reads products as bounded cards without the category tree and without unset keys", async () => {
     const unsetFilters: CatalogQuery = {};

@@ -59,7 +59,14 @@ const SymmyAddressSchema = Schema.Struct({
 const shared = {
   addresses: Schema.optionalKey(Schema.Array(SymmyAddressSchema).check(Schema.isMaxLength(10))),
   contacts: Schema.optionalKey(
-    Schema.Array(Schema.Union([EmailContactSchema, PhoneContactSchema])).check(Schema.isMaxLength(10)),
+    Schema.Array(Schema.Union([EmailContactSchema, PhoneContactSchema])).check(
+      Schema.isMaxLength(10),
+      Schema.makeFilter((contacts) =>
+        contacts.filter((contact) => contact.type === 'EMAIL' && contact.usage === 'DOCUMENTS').length > 1
+          ? 'A customer has at most one DOCUMENTS e-mail'
+          : undefined,
+      ),
+    ),
   ),
   customerId: SymmyCustomerIdSchema,
   dealerDiscountBps: EnsureRetailCustomerProfilePayloadSchema.fields.dealerDiscountBps,

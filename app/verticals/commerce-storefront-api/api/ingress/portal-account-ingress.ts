@@ -215,6 +215,8 @@ const askPrices = (
     body: pricingPage(payload, channel),
     method: 'POST',
     path: '/catalog-page-prices',
+    // `projectPrice` keeps the amount and drops the Quantity Tiers.
+    pricesUse: 'amounts',
   }).pipe(
     Effect.flatMap((answer) =>
       realmAnswer(channel, answer, CatalogPagePricesResponseSchema, 'read').pipe(

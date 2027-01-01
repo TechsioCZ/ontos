@@ -1,9 +1,16 @@
 import { defineScopedRoutine, ReadHandlerUnavailable, ReadRuntime } from '@app/core-runtime';
-import type { CatalogPageCustomer, CatalogPagePricesPage } from '@app/pricing-contracts/catalog-page-prices';
+import type {
+  CatalogPageCustomer,
+  CatalogPagePricesPage,
+  CatalogPagePricesUse,
+} from '@app/pricing-contracts/catalog-page-prices';
+import { CATALOG_PAGE_PRICES_USE_HEADER } from '@app/pricing-contracts/catalog-page-prices';
 import { executeCatalogPagePricesWithAuthorization } from '@app/pricing-contracts/catalog-page-prices/client';
+import type { EffectBffClientOptions } from '@app/shared-contracts/client-runtime';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
-import { Effect, Schema } from 'effect';
+import { Effect, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
+import { HttpClient, HttpClientRequest } from 'effect/http';
 
 import { PortalCounterpartySubjectsResponseSchema } from '../../../shared/apis/portal-counterparty-subjects.ts';
 import type { PortalCounterpartySubjectsResponse } from '../../../shared/apis/portal-counterparty-subjects.ts';
@@ -88,6 +95,21 @@ export const companyPriceCustomer = (
   };
 };
 
+/** The release Shell issued for the call, and beside the call what the page is used for, when that was stated. */
+const pricingTransport = (
+  { apiBaseUrl, compositionRevision }: { readonly apiBaseUrl: string; readonly compositionRevision: string },
+  pricesUse: Option.Option<CatalogPagePricesUse>,
+): Pick<EffectBffClientOptions, 'baseUrl' | 'compositionRevision' | 'transformClient'> => {
+  const release = { baseUrl: new URL(apiBaseUrl), compositionRevision };
+  return Option.match(pricesUse, {
+    onNone: () => release,
+    onSome: (use) => ({
+      ...release,
+      transformClient: HttpClient.mapRequest(HttpClientRequest.setHeader(CATALOG_PAGE_PRICES_USE_HEADER, use)),
+    }),
+  });
+};
+
 const priceCustomer = Effect.fn('CustomerOwnCatalogPagePrices.customer')(function* priceCustomer(
   scope: CustomerOwnPortalScope,
   page: CatalogPagePricesPage,
@@ -135,6 +157,8 @@ const priceCustomer = Effect.fn('CustomerOwnCatalogPagePrices.customer')(functio
 export const readCustomerOwnCatalogPagePrices = Effect.fn('CustomerOwnCatalogPagePrices.read')(function* read(
   scope: CustomerOwnPortalScope,
   page: CatalogPagePricesPage,
+  /** What the admitted storefront API uses of the answer, when it stated it. */
+  pricesUse: Option.Option<CatalogPagePricesUse>,
 ) {
   const crypto = yield* SecureRandom.SecureRandom;
   const { customer, requestCorrelation } = yield* Effect.all(
@@ -162,7 +186,7 @@ export const readCustomerOwnCatalogPagePrices = Effect.fn('CustomerOwnCatalogPag
           },
           issued.authorization,
           requestCorrelation,
-          { baseUrl: new URL(issued.apiBaseUrl), compositionRevision: issued.compositionRevision },
+          pricingTransport(issued, pricesUse),
         ).pipe(Effect.mapError(unavailable));
       }),
       Effect.result(readDealerDiscount(scope, customer)),

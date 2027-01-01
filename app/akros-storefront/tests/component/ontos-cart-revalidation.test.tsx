@@ -362,3 +362,239 @@ it.each([false, true])(
     await settleBrowser();
   },
 );
+
+const shownCart = (): CartState => JSON.parse(screen.getByTestId<HTMLDataElement>("cart").value);
+const withLine = (quoted: CartState, change: Partial<CartState["lines"][number]>): CartState => ({
+  ...quoted,
+  lines: quoted.lines.map((line) => ({ ...line, ...change })),
+});
+const refused = (quoted: CartState) => ({
+  canCheckout: false,
+  cart: quoted,
+  issues: ["Vruty: skladem je pouze 150 ks."],
+  priceChanged: false,
+  totals: null,
+});
+const LoadCart = ({ next }: { next: CartState }) => {
+  const { dispatch } = useCart();
+  return (
+    <button
+      data-testid="load-next"
+      onClick={() => dispatch({ cart: next, type: "revalidate" })}
+      type="button"
+    >
+      Načíst jiný košík
+    </button>
+  );
+};
+
+it.each([
+  { checks: 2, quantity: 400, scope: "a newer cart" },
+  { checks: 3, quantity: 200, scope: "the same cart asked about again" },
+])(
+  "does not let a late confirmation unlock the refusal of $scope",
+  async ({ checks, quantity }) => {
+    const firstArrived = Promise.withResolvers<null>();
+    const firstHeld = Promise.withResolvers<null>();
+    const asked: number[] = [];
+    network = await serveHttp(async (request) => {
+      const { cart: posted }: { cart: CartState } = await request.json();
+      asked.push(posted.lines[0].quantity);
+      const check = asked.length;
+      if (check === 1) {
+        firstArrived.resolve(null);
+        await firstHeld.promise;
+        return Response.json(confirmed(withLine(posted, { stockCount: 5000 })));
+      }
+      return Response.json(
+        check === checks ? refused(withLine(posted, { stockCount: 150 })) : confirmed(posted),
+      );
+    });
+    browserAt(network.origin);
+    const user = userEvent.setup();
+    render(
+      <CartProvider storage={null}>
+        <CartQuoteProvider>
+          <Harness />
+          <Requantify />
+          <CartNavigation />
+        </CartQuoteProvider>
+      </CartProvider>,
+    );
+    try {
+      await user.click(screen.getByTestId("load"));
+      await firstArrived.promise;
+      await user.click(screen.getByTestId("requantify"));
+      await network.aborts[0];
+      if (checks === 3) {
+        await waitFor(() => expect(deliveryLink()).not.toBeNull());
+        await user.click(screen.getByTestId("load"));
+      }
+      await screen.findByRole("alert");
+    } finally {
+      firstHeld.resolve(null);
+    }
+    await network.idle();
+    expect(blockedDelivery()?.disabled).toBe(true);
+    expect(shownCart()).toEqual(withLine(cart, { quantity, stockCount: 150 }));
+    expect(asked).toHaveLength(checks);
+  },
+);
+
+// A failed check carries no authority, whatever its body says.
+const tampered = withLine(cart, {
+  lengthMm: 5000,
+  minimumQuantity: 1,
+  parcelWeightGrams: 9000,
+  priceExcludingVatMinor: 1,
+  priceMinor: 1,
+  quantity: 1,
+  quantityStep: 1,
+  stockCount: 1,
+});
+it.each([
+  {
+    answer: () => Response.json(confirmed(tampered), { status: 503 }),
+    failure: "an unavailable owner",
+  },
+  {
+    answer: () => Response.json(confirmed(tampered), { status: 401 }),
+    failure: "a refused session",
+  },
+  {
+    answer: () => Response.json({ ...confirmed(tampered), canCheckout: "true" }),
+    failure: "a malformed verdict",
+  },
+  { answer: () => new Response("{"), failure: "a broken answer" },
+])(
+  "keeps quantities, prices, limits and measurements through $failure and stays blocked",
+  async ({ answer }) => {
+    const original = withLine(cart, { lengthMm: 500, parcelWeightGrams: 1000 });
+    network = await serveHttp(answer);
+    browserAt(network.origin);
+    const user = userEvent.setup();
+    render(
+      <CartProvider storage={null}>
+        <CartQuoteProvider>
+          <Harness />
+          <LoadCart next={original} />
+          <CartNavigation />
+        </CartQuoteProvider>
+      </CartProvider>,
+    );
+    await user.click(screen.getByTestId("load-next"));
+    const alert = await screen.findByRole("alert");
+    expect(within(alert).getByRole("button", { name: "Zkusit znovu" })).toBeTruthy();
+    await settleBrowser();
+    expect(shownCart()).toEqual(original);
+    expect(blockedDelivery()?.disabled).toBe(true);
+  },
+);
+
+it.each([false, true])(
+  "takes only each line's own limits and measurements from a reordered refusal (price changed: %s)",
+  async (priceChanged) => {
+    const [line] = cart.lines;
+    const short = { ...line, lengthMm: 500, parcelWeightGrams: 1000 };
+    const long = { ...short, quantity: 400, sku: "L", variantId: "w", variantLabel: "5 × 80" };
+    const shortLimits = {
+      lengthMm: 1010,
+      minimumQuantity: 20,
+      parcelWeightGrams: 2000,
+      quantityStep: 20,
+      stockCount: 95,
+    };
+    const longLimits = {
+      lengthMm: 700,
+      minimumQuantity: 50,
+      parcelWeightGrams: 3000,
+      quantityStep: 50,
+      stockCount: 150,
+    };
+    const unaccepted = { priceExcludingVatMinor: 101, priceMinor: 122, quantity: 50 };
+    network = await serveHttp(() =>
+      Response.json({
+        ...refused({
+          lines: [
+            { ...long, ...longLimits, ...unaccepted },
+            { ...short, ...shortLimits, ...unaccepted },
+          ],
+          version: 3,
+        }),
+        priceChanged,
+      }),
+    );
+    browserAt(network.origin);
+    const user = userEvent.setup();
+    render(
+      <CartProvider storage={null}>
+        <CartQuoteProvider>
+          <Harness />
+          <LoadCart next={{ lines: [short, long], version: 3 }} />
+          <CartNavigation />
+        </CartQuoteProvider>
+      </CartProvider>,
+    );
+    await user.click(screen.getByTestId("load-next"));
+    await waitFor(() => expect(shownCart().lines[0]?.stockCount).toBe(95));
+    await settleBrowser();
+    expect(shownCart()).toEqual({
+      lines: [
+        { ...short, ...shortLimits },
+        { ...long, ...longLimits },
+      ],
+      version: 3,
+    });
+    expect(blockedDelivery()?.disabled).toBe(true);
+  },
+);
+
+it("neither accepts a changed price on a failed refresh nor unlocks checkout by the acceptance alone", async () => {
+  const held = Promise.withResolvers<null>();
+  const prices: number[] = [];
+  network = await serveHttp(async (request) => {
+    const { cart: posted }: { cart: CartState } = await request.json();
+    prices.push(posted.lines[0].priceMinor);
+    if (prices.length === 1) {
+      return Response.json({
+        ...refused(withLine(posted, { priceExcludingVatMinor: 101, priceMinor: 122 })),
+        issues: [],
+        priceChanged: true,
+      });
+    }
+    if (prices.length === 2) {
+      return new Response("owner unavailable", { status: 503 });
+    }
+    await held.promise;
+    return Response.json(confirmed(posted));
+  });
+  browserAt(network.origin);
+  const user = userEvent.setup();
+  render(
+    <CartProvider storage={null}>
+      <CartQuoteProvider>
+        <Harness />
+        <CartNavigation />
+      </CartQuoteProvider>
+    </CartProvider>,
+  );
+  try {
+    await user.click(screen.getByTestId("load"));
+    await screen.findByRole("button", { name: "Přijmout nové ceny" });
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await network.idle();
+    expect(prices).toEqual([121, 121]);
+    expect(shownCart()).toEqual(cart);
+    expect(blockedDelivery()?.disabled).toBe(true);
+
+    await user.click(screen.getByRole("button", { name: "Přijmout nové ceny" }));
+    await waitFor(() => expect(prices).toEqual([121, 121, 122]));
+    expect(blockedDelivery()?.disabled).toBe(true);
+  } finally {
+    held.resolve(null);
+  }
+  await waitFor(() => expect(deliveryLink()).not.toBeNull());
+  expect(shownCart()).toEqual(withLine(cart, { priceExcludingVatMinor: 101, priceMinor: 122 }));
+});

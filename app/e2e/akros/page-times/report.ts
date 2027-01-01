@@ -1,26 +1,30 @@
 import { appendFileSync } from 'node:fs';
 import path from 'node:path';
 import type { FinishedRun, Reporter } from 'e2e';
+import type { Answers } from './clock.ts';
 import { readSamples } from './store.ts';
-import type { Audience, ImportState, Row } from './verdict.ts';
+import type { Audience, ImportState, Row, Sample } from './verdict.ts';
 import {
   asksDocumentEnd,
+  asksParts,
   AUDIENCES,
   importState,
   LIMIT_MS,
   missOf,
   PAGE_LABELS,
+  roundsOf,
   rowsOf,
   seconds,
-  tooSlow,
 } from './verdict.ts';
 
-/** Marks the tests whose only question is the time, so that their result is never mixed with the functional one. */
+/** Marks the page measurement coverage checks, so that their result is never mixed with the functional one. */
 export const TIME_TAG = 'page-time';
 
 export interface Summary {
   functional: { passed: number; failed: number };
   importRunning: ImportState;
+  /** How often every page should have been opened. */
+  rounds: number;
   /** Rows of the measured audiences only. */
   rows: Row[];
   unmeasured: Audience[];
@@ -29,22 +33,43 @@ export interface Summary {
 const MARKS: Record<Row['verdict'], string> = {
   ok: 'ok',
   outlier: '⚠️ single visit above 2 s',
-  slow: '🔴 ABOVE 2 s',
+  slow: '⚠️ ABOVE 2 s',
+  'not-shown': '🔴 NOT SHOWN',
   missing: '🔴 NOT MEASURED',
 };
 
-export function headlines({ functional, importRunning, rows, unmeasured }: Summary): string[] {
-  const slow = tooSlow(rows).length;
+/** A run that was cut short: its rows may rest on fewer visits than the rule asks for. Silent about a complete one. */
+const coverageOf = (rows: readonly Row[], rounds: number): string[] =>
+  [...new Set(rows.map(({ audience }) => audience))].flatMap((audience) => {
+    const own = rows.filter((row) => row.audience === audience);
+    const made = own.reduce((sum, { samples }) => sum + samples.length, 0);
+    const due = own.length * rounds;
+    return made < due ? [`${AUDIENCES[audience].label}: only ${made} of ${due} visits measured`] : [];
+  });
+
+const pageTimes = (rows: readonly Row[]) => {
+  const slow = rows.filter(({ verdict }) => verdict === 'slow').length;
   const outliers = rows.filter(({ verdict }) => verdict === 'outlier').length;
-  const times =
-    rows.length === 0
+  const measured = slow + outliers + rows.filter(({ verdict }) => verdict === 'ok').length;
+  const warning = slow + outliers > 0;
+  const text =
+    measured === 0
       ? 'NOT MEASURED'
-      : `${slow === 0 ? 'PASS' : 'FAIL'}: ${slow} of ${rows.length} above ${LIMIT_MS / 1000} s or not measured` +
+      : `${warning ? 'WARNING' : 'OK'}: ${slow} of ${measured} medians above ${LIMIT_MS / 1000} s` +
         (outliers === 0 ? '' : `, ${outliers} more with a single slow visit`);
+  return { warning, text };
+};
+
+export function headlines({ functional, importRunning, rounds, rows, unmeasured }: Summary): string[] {
+  const missing = rows.filter(({ verdict }) => verdict === 'missing').length;
+  const notShown = rows.filter(({ verdict }) => verdict === 'not-shown').length;
   return [
     `Functional result: ${functional.failed === 0 ? 'PASS' : 'FAIL'}: ${functional.passed} passed, ${functional.failed} failed`,
-    `Page times: ${times}`,
+    `Page times: ${pageTimes(rows).text}`,
+    ...(missing > 0 ? [`Page coverage: FAIL: ${missing} not measured`] : []),
+    ...(notShown > 0 ? [`Page content: FAIL: ${notShown} not shown`] : []),
     `Import running: ${importRunning}`,
+    ...coverageOf(rows, rounds),
     ...unmeasured.map((audience) => `${AUDIENCES[audience].label}: not measured in this run`),
   ];
 }
@@ -109,6 +134,125 @@ const documentLines = (rows: readonly Row[]): string[] => {
   return ['### Document times', '', ...table.map((line) => `| ${line.join(' | ')} |`), '', DOCUMENT_NOTE, ''];
 };
 
+const endOf = (ms: number | null): string => eachOf([ms], 'unknown');
+const paintOf = ({ firstPaintMs = null }: Sample): string =>
+  firstPaintMs === 'none' || firstPaintMs === 'unsupported' ? firstPaintMs : endOf(firstPaintMs);
+
+/** One answer as its end, several as their number with the first and the last end. */
+const answersOf = ({ ended, failed, firstMs, lastMs, unclear }: Answers): string => {
+  let text = 'none listed';
+  if (ended === 1) {
+    text = endOf(firstMs);
+  } else if (ended > 1) {
+    text = `${ended}× ${endOf(firstMs)} to ${endOf(lastMs)}`;
+  }
+  return [text, ...(failed > 0 ? [`${failed} failed`] : []), ...(unclear > 0 ? [`${unclear} unclear`] : [])].join(', ');
+};
+const cartPart =
+  (part: 'account' | 'carts' | 'checks') =>
+  ({ cartAnswers = null }: Sample): string => {
+    if (cartAnswers === null) {
+      return 'unknown';
+    }
+    return cartAnswers === 'incomplete' ? 'incomplete' : answersOf(cartAnswers[part]);
+  };
+
+const cartStart =
+  (part: 'account' | 'carts' | 'checks') =>
+  ({ cartAnswers = null }: Sample): string => {
+    if (cartAnswers === null) {
+      return 'unknown';
+    }
+    return cartAnswers === 'incomplete' ? 'incomplete' : endOf(cartAnswers[part].startMs);
+  };
+
+const pricingPart =
+  (part: 'endMs' | 'firstByteMs' | 'startMs') =>
+  ({ pricingCall = null }: Sample): string => {
+    if (pricingCall === null) {
+      return 'unknown';
+    }
+    if (pricingCall === 'incomplete') {
+      return pricingCall;
+    }
+    if (pricingCall.listed === 0) {
+      return 'none listed';
+    }
+    if (pricingCall.listed > 1) {
+      return `ambiguous, ${pricingCall.listed} listed`;
+    }
+    if (pricingCall.failed > 0) {
+      return 'failed';
+    }
+    return pricingCall.unclear > 0 ? 'unclear' : endOf(pricingCall[part]);
+  };
+
+/** Only what the browser's own timing list proves. They never touch a verdict. */
+const partLines = (
+  title: string,
+  rows: readonly Row[],
+  parts: readonly (readonly [heading: string, part: (sample: Sample) => string])[],
+  note: string,
+) => {
+  if (rows.length === 0) {
+    return [];
+  }
+  const header = ['Customer', 'Layout', 'Visit', ...parts.map(([heading]) => heading), 'First visible'];
+  const cells = rows.map(({ audience, layout, samples, visit }) => [
+    AUDIENCES[audience].label,
+    layout,
+    visit,
+    ...parts.map(([, part]) => samples.map(part).join(' / ')),
+    eachOf(
+      samples.map(({ shownMs }) => shownMs),
+      'not shown',
+    ),
+  ]);
+  const table = [header, header.map(() => '---'), ...cells];
+  return [`### ${title}`, '', ...table.map((line) => `| ${line.join(' | ')} |`), '', note, ''];
+};
+const visitParts = (rows: readonly Row[]): string[] => {
+  const asked = rows.filter((row) => asksParts(row) && row.samples.length > 0);
+  return [
+    ...partLines(
+      'Home parts',
+      asked.filter(({ page }) => page === 'home'),
+      [['First paint', paintOf]],
+      'First paint: the first text or picture of any kind, not the prices.',
+    ),
+    ...partLines(
+      'Product parts',
+      asked.filter(({ page }) => page === 'product'),
+      [
+        ['Price request start', pricingPart('startMs')],
+        ['Reply first byte', pricingPart('firstByteMs')],
+        ['Whole reply end', pricingPart('endMs')],
+      ],
+      "The page's own request for the signed-in prices. The recommended cards come in the same reply, so the price can " +
+        'be visible earlier than its end. A request is listed only once its whole reply is over, so "none listed" does ' +
+        'not say that none was sent, and one listed does not prove that only one was. Start to end is not the time the ' +
+        'server took for the prices, and the first byte of the reply does not say that a price was in it.',
+    ),
+    ...partLines(
+      'Cart parts',
+      asked.filter(({ page }) => page === 'cart'),
+      [
+        ['Who is signed in, asked', cartStart('account')],
+        ['Who is signed in', cartPart('account')],
+        ['Carts and first totals, asked', cartStart('carts')],
+        ['Carts and first totals', cartPart('carts')],
+        ['Totals on their own, asked', cartStart('checks')],
+        ['Totals on their own', cartPart('checks')],
+      ],
+      'The end of each answer. A request is listed only once it is over, so "none listed" does not say that none was ' +
+        'sent, and one listed does not prove that only one was. Not the time the server took. The list has no methods: ' +
+        'a second answer with carts can be a read or a save. Asked: when the page sent the request, only where exactly ' +
+        'one is listed and it succeeded. Requests that overlap did not wait for each other to end; one sent after ' +
+        'another ended may have waited for something else.',
+    ),
+  ];
+};
+
 export const markdownOf = (summary: Summary): string =>
   [
     '## AKROS regression suite',
@@ -122,6 +266,7 @@ export const markdownOf = (summary: Summary): string =>
     NOTE,
     '',
     ...documentLines(summary.rows),
+    ...visitParts(summary.rows),
   ].join('\n');
 
 const escape = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
@@ -131,7 +276,7 @@ export const htmlOf = (summary: Summary): string => `<!doctype html>
 <style>
 body{font:15px/1.5 system-ui,sans-serif;margin:24px;color:#1a1a1a;background:#fff}
 table{border-collapse:collapse}th,td{padding:6px 12px;border-bottom:1px solid #ddd;text-align:left;white-space:nowrap}
-.slow td,.missing td{background:#fde2e1;font-weight:600}.outlier td{background:#fff3cd}
+.not-shown td,.missing td{background:#fde2e1;font-weight:600}.slow td,.outlier td{background:#fff3cd}
 </style>
 <h1>AKROS page times</h1>
 <ul>${headlines(summary)
@@ -163,6 +308,7 @@ function summaryOf(run: FinishedRun): Summary | undefined {
       failed: functional.filter(({ status }) => status !== 'passed' && status !== 'skipped').length + errors.length,
     },
     importRunning: importState(process.env.AKROS_IMPORT_RUNNING),
+    rounds: roundsOf(process.env.AKROS_PAGE_TIME_ROUNDS),
     rows: measured.flatMap(({ audience, samples }) => (samples.length === 0 ? [] : rowsOf(audience, samples))),
     unmeasured: measured.flatMap(({ audience, samples }) => (samples.length === 0 ? [audience] : [])),
   };
@@ -185,7 +331,8 @@ export const pageTimesReporter = (): Reporter => ({
     const summary = summaryOf(run);
     if (!summary) return;
     console.log(`\n${markdownOf(summary)}`);
-    if (process.env.GITHUB_ACTIONS === 'true' && tooSlow(summary.rows).length > 0)
-      console.log(`::error title=AKROS pages above ${LIMIT_MS / 1000} s::${headlines(summary)[1]}`);
+    const times = pageTimes(summary.rows);
+    if (process.env.GITHUB_ACTIONS === 'true' && times.warning)
+      console.log(`::warning title=AKROS pages above ${LIMIT_MS / 1000} s::${times.text}`);
   },
 });

@@ -162,6 +162,7 @@
           "newContact": "(nový)",
           "contactTypes": {
             "EMAIL": "E-mail",
+            "EMAIL_DOCUMENTS": "E-mail pro el. zpracování dokladů",
             "PHONE": "Telefon",
             "ADDRESS": "Adresa"
           },
@@ -321,10 +322,8 @@
         "loading": "Načítám B2B žádosti…",
         "loadError": "B2B žádosti se nepodařilo načíst.",
         "empty": "Žádné B2B žádosti.",
-        "approve": "Schválit B2B účet",
-        "approving": "Schvaluji…",
+        "approve": "Schválit",
         "reject": "Zamítnout",
-        "rejecting": "Zamítám…",
         "confirmReject": "Potvrdit zamítnutí",
         "cancel": "Zrušit",
         "rejectReason": "Důvod zamítnutí",
@@ -336,7 +335,11 @@
           "vies": "DIČ se nepodařilo ověřit ve VIES.",
           "profile": "Firemní nákupní profil se nepodařilo aktivovat.",
           "invitation": "Pozvánku k firemnímu přístupu se nepodařilo vytvořit.",
-          "proposal": "Žádost se nepodařilo uložit jako hotovou (vyžaduje schválení)."
+          "proposal": "Žádost se nepodařilo uložit jako hotovou (vyžaduje schválení).",
+          "ares": "Firmu se nepodařilo ověřit v ARES.",
+          "notPending": "Žádost už není čekající, nic se nezměnilo.",
+          "inProgress": "Žádost zpracovává někdo jiný, nic se nezměnilo. Pokud ji chcete vyřídit vy, převezměte ji.",
+          "claimLost": "Žádost mezitím převzal nebo vyřídil někdo jiný. Další kroky se zastavily a stav žádosti se nezměnil."
         },
         "status": {
           "APPROVED": "Schváleno",
@@ -348,7 +351,30 @@
           "dic": "DIČ",
           "contact": "Kontaktní osoba",
           "email": "E-mail",
-          "phone": "Telefon"
+          "phone": "Telefon",
+          "company": "Firma",
+          "createdAt": "Podáno",
+          "status": "Stav"
+        },
+        "approveSelected": "Schválit vybrané",
+        "rejectSelected": "Zamítnout vybrané",
+        "actions": "Akce",
+        "rejectTitle": "Zamítnout žádosti ({{total}})",
+        "searchPlaceholder": "Firma, IČO, e-mail nebo telefon",
+        "noResults": "Hledání neodpovídá žádná žádost.",
+        "clearSearch": "Vymazat hledání",
+        "retry": "Zkusit znovu",
+        "progress": "Zpracovávám žádost {{current}} z {{total}}…",
+        "results": "Výsledek zpracování žádostí",
+        "comments": "Průběh žádosti",
+        "takeOver": "Převzít",
+        "release": "Uvolnit",
+        "takenOver": "Žádost jste převzali, můžete ji schválit nebo zamítnout.",
+        "released": "Žádost je uvolněná pro ostatní.",
+        "processedBy": "Zpracovává {{name}}",
+        "holder": {
+          "ME": "Zpracováváte vy",
+          "OTHER": "Zpracovává někdo jiný"
         }
       }
     },

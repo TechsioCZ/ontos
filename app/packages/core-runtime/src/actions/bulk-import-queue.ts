@@ -57,6 +57,14 @@ const waitedTooLong = (cause?: unknown) => {
   return failure;
 };
 
+/**
+ * The two waits of an import, each a span of its own: for a place in this process, before it has a connection, and for
+ * its Tenant's turn in PostgreSQL. The names are fixed and carry no attributes, so neither the Tenant nor the lock key
+ * can become a label. Only an import opens them, one of each for every transaction.
+ */
+const permitWait = Effect.withSpan('BulkImportQueue.waitPermit', { captureStackTrace: false });
+const advisoryWait = Effect.withSpan('BulkImportQueue.waitAdvisory', { captureStackTrace: false });
+
 /** The preparation of a transaction that has none. */
 export const NOTHING_TO_PREPARE = Option.none<Effect.Effect<never>>();
 
@@ -139,8 +147,15 @@ const makeImportTurn = Effect.fn('BulkImportQueue.makeTurn')(function* makeImpor
   const turn: TenantWriteTurn = {
     connect: Effect.fnUntraced(function* connectInTurn(transaction) {
       const limit = yield* remaining;
-      const place = yield* waiting(places.take(tenantId).pipe(Effect.timeoutOption(limit)));
-      return Option.isNone(place) ? yield* waitedTooLong() : yield* transaction;
+      // The refusal is inside the span: a wait that reached the limit ends as a failure.
+      yield* waiting(places.take(tenantId).pipe(Effect.timeoutOption(limit))).pipe(
+        Effect.filterOrFail(
+          (place) => Option.isSome(place),
+          () => waitedTooLong(),
+        ),
+        permitWait,
+      );
+      return yield* transaction;
     }, Effect.scoped),
     lockTenant: Effect.fnUntraced(function* lockInTurn(transaction, preparation, lock) {
       const queueKey = `core.bulk-import:${tenantId}`;
@@ -148,7 +163,7 @@ const makeImportTurn = Effect.fn('BulkImportQueue.makeTurn')(function* makeImpor
         yield* limitToRemaining(transaction);
         yield* waiting(
           transaction.execute(sql`select pg_advisory_xact_lock(hashtextextended(${queueKey}, 0))`, 'objects'),
-        );
+        ).pipe(advisoryWait);
         yield* limitToRemaining(transaction);
       }).pipe(Effect.mapError((cause) => waitedTooLong(cause)));
       const prepared = yield* preparation.pipe(

@@ -489,6 +489,10 @@ export const en: Dictionary = {
       intro:
         "Your registration completes by itself after you sign in, usually within a few seconds. Until it does, the account cannot place orders yet. Here you can see its state and resume it if it stops.",
       logIn: "Sign in with a verified account",
+      reconciliation: {
+        text: "We need to additionally verify your registration. Once the verification is complete, we will inform you by e-mail.",
+        title: "Registration is awaiting verification",
+      },
       restart: "Start a new account application",
       resume: "Resume registration",
       subtitle: "The status of your account in this shop",
@@ -705,7 +709,7 @@ export const en: Dictionary = {
       priceChangedTitle: "The price has changed – accept the new price",
       priceChangeLine: (quantity: string, unit: string) => `Per ${quantity} ${unit}:`,
       refreshFailed:
-        "OntOS could not check the cart again just now. The prices above are from the last check; OntOS checks them again before the order is sent.",
+        "The cart check failed. The prices shown are from the last successful check. Try again to continue.",
       retry: "Try again",
       sectionLabel: "Cart verification in OntOS",
       unitPriceLine: (unit: string) => `Per ${unit}:`,
@@ -713,8 +717,7 @@ export const en: Dictionary = {
     },
     remove: "Remove",
     removeItem: (name: string) => `Remove ${name}`,
-    servicesNote:
-      "Current shipping methods and prices are loaded from OntOS in the next step. Online payment is not available.",
+    servicesNote: "Current shipping methods and prices are loaded from OntOS in the next step.",
     shipping: "Shipping",
     shippingPrice: "Depends on the shipping method",
     subtotal: "Subtotal",

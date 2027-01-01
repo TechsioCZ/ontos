@@ -17,8 +17,8 @@ export const ContactPointOriginalEmailRequestSchema = Schema.Struct({
 export type ContactPointOriginalEmailRequest = typeof ContactPointOriginalEmailRequestSchema.Type;
 
 /**
- * `NOT_CURRENT` for every reason alike: unknown, of another Tenant, not an e-mail, ended, retracted, disputed,
- * superseded by a correction, not yet or no longer valid, or changed since the named revision.
+ * `NOT_CURRENT` for every reason alike: unknown, of another Tenant, not an e-mail, the e-mail for electronic documents,
+ * ended, retracted, disputed, superseded by a correction, not yet or no longer valid, or changed since the named revision.
  */
 export const ContactPointOriginalEmailResponseSchema = Schema.Union([
   Schema.Struct({
