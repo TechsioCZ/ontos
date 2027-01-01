@@ -1,9 +1,10 @@
 import { sha256 } from '@noble/hashes/sha2.js';
-import { DateTime, Effect, Option, Schema, Stream } from 'effect';
+import { DateTime, Effect, Option, Result, Schema, Stream } from 'effect';
 import { Base64, Hex } from 'effect/encoding';
 import { expect, it } from 'effect-rstest';
 
 import { executeMediaDisposal } from '../../src/media/disposal-executor.ts';
+import { isCanonicalBase64 } from '../../src/media/image-admission.ts';
 import { mediaAssetRefFor, TenantMediaAssetKeySchema } from '../../src/media/identity.ts';
 import { prepareLinkedMediaImage } from '../../src/media/media-image-store.ts';
 import { MediaStageAdmission } from '../../src/media/stage-admission.ts';
@@ -101,6 +102,13 @@ it.effect('refuses missing host policy, missing provider and held tenants before
   }),
 );
 
+// Valid in every respect except the cap, so only the cap can refuse it.
+const oversized = (byteLength: number, rendition: 'full' | 'thumbnail') => {
+  const large = new Uint8Array(byteLength);
+  large.set(bytes);
+  return { ...full, bytes: large, contentSha256: Hex.encode(sha256(large)), rendition };
+};
+
 it.effect('refuses wrong keys, provider, size, signature, digest or overwrite-capable writes without I/O', () =>
   Effect.gen(function* metadata() {
     const storage = yield* makeInMemoryObjectStorage({ providerId: read.storageProvider });
@@ -117,7 +125,8 @@ it.effect('refuses wrong keys, provider, size, signature, digest or overwrite-ca
     for (const invalid of [
       { ...full, mimeType: 'image/png' },
       { ...full, contentSha256: 'a'.repeat(64) },
-      { ...full, bytes: new Uint8Array(MEDIA_IMAGE_LIMITS.thumbnailMaxBytes + 1), rendition: 'thumbnail' as const },
+      oversized(MEDIA_IMAGE_LIMITS.fullMaxBytes + 1, 'full'),
+      oversized(MEDIA_IMAGE_LIMITS.thumbnailMaxBytes + 1, 'thumbnail'),
     ]) {
       expect((yield* Effect.flip(storeMediaRenditionObject(service, invalid))).code).toBe('media_store_unavailable');
     }
@@ -144,6 +153,121 @@ it.effect('never returns unverified bytes after missing, corrupt, changed, or fa
     expect((yield* Effect.flip(readMediaRenditionObject(replaced, read))).code).toBe('media_store_unavailable');
   }),
 );
+
+it.effect('a write accepts only a complete chunked readback of the admitted full or thumbnail', () =>
+  Effect.gen(function* readback() {
+    const head = bytes.subarray(0, 3);
+    for (const rendition of ['full', 'thumbnail'] as const) {
+      const input = { ...full, rendition };
+      const storage = yield* makeInMemoryObjectStorage({ providerId: read.storageProvider, versionRefs: true });
+      const answering = (body: Stream.Stream<Uint8Array, ObjectStorageNetworkError>): ObjectStorageService => ({
+        ...storage.service,
+        conditionalCreate: true,
+        get: (key) => storage.service.get(key).pipe(Effect.map(({ stat }) => ({ body, stat }))),
+      });
+      const complete = Stream.make(head, bytes.subarray(3));
+      expect((yield* storeMediaRenditionObject(answering(complete), input)).created).toBe(true);
+      for (const body of [
+        Stream.empty,
+        Stream.make(head),
+        Stream.make(head, Uint8Array.of(0xe1)),
+        Stream.make(Uint8Array.of(0xfe), bytes.subarray(1)),
+        Stream.make(Uint8Array.of(0xff, 0xd8, 0xff, 0xe1)),
+        Stream.make(bytes, Uint8Array.of(0)),
+        Stream.make(Uint8Array.of(...bytes, 0)),
+        Stream.concat(Stream.make(head), Stream.fail(outage)),
+        Stream.concat(Stream.make(bytes), Stream.fail(outage)),
+      ]) {
+        expect((yield* Effect.flip(storeMediaRenditionObject(answering(body), input))).code).toBe(
+          'media_store_unavailable',
+        );
+      }
+    }
+  }),
+);
+
+it.effect('a write is held to the admitted content even if the caller or the transport changes the PUT bytes', () =>
+  Effect.gen(function* mutated() {
+    const altered = Uint8Array.of(0xff, 0xd8, 0xff, 0xe1);
+    for (const restored of ['never', 'before the readback', 'after the readback'] as const) {
+      for (const writer of ['caller', 'transport'] as const) {
+        const storage = yield* makeInMemoryObjectStorage({ providerId: read.storageProvider, versionRefs: true });
+        const input = { ...full, bytes: Uint8Array.from(bytes) };
+        const service: ObjectStorageService = {
+          ...storage.service,
+          conditionalCreate: true,
+          get: (key) =>
+            Effect.suspend(() => {
+              if (restored === 'before the readback') {
+                input.bytes.set(bytes);
+              }
+              return storage.service.get(key);
+            }).pipe(
+              Effect.map((opened) => ({
+                ...opened,
+                body: Stream.concat(
+                  opened.body,
+                  Stream.suspend(() => {
+                    input.bytes.set(restored === 'after the readback' ? bytes : input.bytes);
+                    return Stream.empty;
+                  }),
+                ),
+              })),
+            ),
+          put: (request) =>
+            Effect.suspend(() => {
+              if (writer === 'caller') {
+                input.bytes.set(altered);
+                return storage.service.put(request);
+              }
+              const body = request.body.pipe(
+                Stream.map((chunk) => {
+                  chunk.set(altered);
+                  return chunk;
+                }),
+              );
+              return storage.service.put({ ...request, body });
+            }),
+        };
+        expect((yield* Effect.flip(storeMediaRenditionObject(service, input))).code).toBe('media_store_unavailable');
+        expect(Option.getOrThrow(yield* storage.peek(read.storageKey))).toEqual(altered);
+      }
+    }
+  }),
+);
+
+it.effect('a write keeps the identity it was admitted with when the caller swaps it during the first wait', () =>
+  Effect.gen(function* swapped() {
+    const storage = yield* makeInMemoryObjectStorage({ providerId: read.storageProvider, versionRefs: true });
+    const altered = Uint8Array.of(0xff, 0xd8, 0xff, 0xe1);
+    const input = { ...full, ...identity, bytes: Uint8Array.from(bytes) };
+    const service: ObjectStorageService = {
+      ...storage.service,
+      conditionalCreate: true,
+      stat: (key) =>
+        Effect.suspend(() => {
+          input.bytes.set(altered);
+          input.contentSha256 = Hex.encode(sha256(altered));
+          input.mediaAssetId = '00000000-0000-4000-8000-0000000000a2';
+          return storage.service.stat(key);
+        }),
+    };
+    expect((yield* Effect.flip(storeMediaRenditionObject(service, input))).code).toBe('media_store_unavailable');
+    const marker = deriveMediaDisposalMarkerKey(identity);
+    expect(new Set((yield* storage.calls).map(({ key }) => key))).toEqual(new Set([marker, read.storageKey]));
+  }),
+);
+
+it('accepts exactly the base64 spelling that encoding the decoded bytes gives', () => {
+  const canonical = [1, 2, 3, 4, 31, 32, 33, 200].map((length) =>
+    Base64.encode(Uint8Array.from({ length }, (_, index) => index * 37)),
+  );
+  const spellings = ['/9j/4A==', '/9j/4B==', '/9j/4AE=', '/9j/4AF=', '/9j/\n4A==', '/9j/4A==\r\n'];
+  const accepted = [...canonical, ...spellings].filter((text) =>
+    isCanonicalBase64(text, Result.getOrThrow(Base64.decode(text))),
+  );
+  expect(accepted).toEqual([...canonical, '/9j/4A==', '/9j/4AE=']);
+});
 
 it.effect('a disposal marker or uncertain marker lookup blocks both reads and writes', () =>
   Effect.gen(function* disposed() {

@@ -4,7 +4,7 @@ import { Base64 } from 'effect/encoding';
 import { requireApprovedImage, requireProposalImage } from '../actions/proposal-image-admission.ts';
 import type { ApprovedImageAdmission, ProposalImageAdmission } from '../actions/proposal-image-admission.ts';
 import { refuseInsideDatabaseTransaction } from '../db/transaction-io-guard.ts';
-import { sameAdmission, snapshot, validateImage } from './image-admission.ts';
+import { isCanonicalBase64, sameAdmission, snapshot, validateImage } from './image-admission.ts';
 import type { ValidatedRendition } from './image-admission.ts';
 import { imageStageOwner } from './image-stage.ts';
 import { MediaImageUploadSchema } from './media-image-contract.ts';
@@ -141,8 +141,9 @@ export const reserveProposalImage = Effect.fn('CoreMedia.reserveProposalImage')(
   // Approved readback re-encodes canonical base64. Never park a command whose exact request hash
   // cannot round-trip, including alternate spellings of the same bytes.
   if (
-    Base64.encode(full.bytes) !== image.upload.full.contentBase64 ||
-    (renditions[1] !== undefined && Base64.encode(renditions[1].bytes) !== image.upload.thumbnail?.contentBase64)
+    !isCanonicalBase64(image.upload.full.contentBase64, full.bytes) ||
+    (renditions[1] !== undefined &&
+      !isCanonicalBase64(image.upload.thumbnail?.contentBase64 ?? '', renditions[1].bytes))
   ) {
     return yield* invalid();
   }

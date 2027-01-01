@@ -5,7 +5,7 @@ import { MEDIA_IMAGE_LIMITS, detectImageMimeType } from './media-image-contract.
 import type { MediaImageMimeType, MediaImageUpload, MediaRendition } from './media-image-contract.ts';
 import type { AdmittedImage } from './media-image-store.ts';
 import { MediaUploadRejected } from './media-upload-rejected.ts';
-import { sha256Hex } from './rendition-object.ts';
+import { sha256HexOfPrivate } from './rendition-object.ts';
 
 const rejected = (code: MediaUploadRejected['code'], reason: string) => new MediaUploadRejected({ code, reason });
 
@@ -37,7 +37,7 @@ const validateRendition = Effect.fn('CoreMedia.validateRendition')(function* val
   if (mimeType === undefined) {
     return yield* rejected('media_type_unsupported', 'Only JPEG, PNG and WebP images are accepted');
   }
-  const contentSha256 = yield* sha256Hex(bytes);
+  const contentSha256 = yield* sha256HexOfPrivate(bytes);
   return {
     bytes,
     contentSha256,
@@ -47,6 +47,12 @@ const validateRendition = Effect.fn('CoreMedia.validateRendition')(function* val
     width: input.width,
   } satisfies ValidatedRendition;
 });
+
+/** Whether `contentBase64`, already decoded to `bytes`, is exactly their canonical encoding. Decoding fixes every
+ * character but line breaks, which the length excludes, and the unused bits of the last group, which is encoded again. */
+export const isCanonicalBase64 = (contentBase64: string, bytes: Uint8Array) =>
+  contentBase64.length === Math.ceil(bytes.length / 3) * 4 &&
+  contentBase64.endsWith(Base64.encode(bytes.subarray(Math.floor((bytes.length - 1) / 3) * 3)));
 
 // Snapshot the admitted scalars before any asynchronous work. Exact string comparison also binds the bytes,
 // dimensions and filename without copying or persisting base64 in any proof. The receipt lives only for this call.
