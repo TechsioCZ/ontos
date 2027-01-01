@@ -31,6 +31,8 @@ const MODULE_KEY = 'commerce.assortment';
 const channelPublicationAppId = 'channel-publication';
 /** Availability relays the caller it answers about a public offer. */
 const availabilityAppId = 'availability';
+/** Merchandise previews homepage sections for its staff (#2466). */
+const merchandiseAppId = 'merchandise';
 const storefrontClientWorkload = 'commerce.storefront-client';
 /** Channel Publication reads what may be published while it builds feeds and sitemaps. */
 const channelPublicationOwnerReadsWorkload = 'commerce.channel-publication.owner-reads';
@@ -126,10 +128,12 @@ const publicationDisclosureEntrypoint = defineTenantModuleEntrypoint({
 export const publicationDisclosureRead = defineRead(
   {
     accessActor: {
-      callers: [channelPublicationAppId, availabilityAppId],
+      callers: [channelPublicationAppId, availabilityAppId, merchandiseAppId],
       reason:
-        "Channel Publication relays the staff member who configures a feed or sitemap under that person's own rights and reads under its enrolled workload while it builds one. Availability asks whether anyone may buy a public offer under the caller it answers.",
+        "Channel Publication relays the staff member who configures a feed or sitemap under that person's own rights and reads under its enrolled workload while it builds one. Availability asks whether anyone may buy a public offer under the caller it answers. Merchandise relays the staff member who previews homepage sections.",
       subject: 'rights',
+      // Merchandise brings only a staff member here.
+      subjectWorkloadCallers: [channelPublicationAppId, availabilityAppId],
       subjectWorkloads: [channelPublicationOwnerReadsWorkload, storefrontClientWorkload],
     },
     accessDeclaration: {

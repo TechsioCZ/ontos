@@ -10,12 +10,15 @@ import {
 const setRequirementPrefix = 'commerce.availability.requirement.current-availability-set-';
 
 describe('Availability set read registration', () => {
-  it('declares the storefront edge actor and sensitive access for the set read', () => {
+  it('declares the storefront edge and Merchandise actors and sensitive access for the set read', () => {
     expect(currentAvailabilitySetRead.descriptor.readKey).toBe('commerce.availability.api.current-availability-set');
     expect(currentAvailabilitySetRead.descriptor.accessDeclaration?.key).toBe(
       'commerce.availability.current-availability-set.read',
     );
-    expect(currentAvailabilitySetRead.descriptor.accessActor?.callers).toEqual(['commerce-storefront-api']);
+    expect(currentAvailabilitySetRead.descriptor.accessActor?.callers).toEqual([
+      'commerce-storefront-api',
+      'merchandise',
+    ]);
     expect(currentAvailabilitySetRead.descriptor.accessActor?.subjectWorkloads).toEqual(['commerce.storefront-client']);
   });
 

@@ -28,9 +28,9 @@ const setReadProviders = [
   ...inventoryProviders,
 ];
 
-it('publishes the protected current availability set read for the storefront edge', () => {
+it('publishes the protected current availability set read for the storefront edge and Merchandise', () => {
   expect(currentAvailabilitySetRead.descriptor).toMatchObject({
-    accessActor: { callers: ['commerce-storefront-api'], subject: 'rights' },
+    accessActor: { callers: ['commerce-storefront-api', 'merchandise'], subject: 'rights' },
     accessDeclaration: { key: 'commerce.availability.current-availability-set.read', kind: 'read' },
     entrypoint: { authorization: { kind: 'protected' } },
     legalEntityScope: 'required',
@@ -63,10 +63,12 @@ it('publishes the protected availability reads: the storefront edge, one feed an
     entrypoint: { authorization: { kind: 'protected' } },
     legalEntityScope: 'required',
   });
-  // the builder as a registered workload, and the edge for the anonymous product page of a public Channel
+  // the builder as a registered workload, the edge for the anonymous product page of a public Channel, and Merchandise
+  // for its staff alone
   expect(publicationAvailabilityRead.descriptor.accessActor).toMatchObject({
-    callers: ['channel-publication', 'commerce-storefront-api'],
+    callers: ['channel-publication', 'commerce-storefront-api', 'merchandise'],
     subject: 'rights',
+    subjectWorkloadCallers: ['channel-publication', 'commerce-storefront-api'],
     subjectWorkloads: ['commerce.channel-publication.owner-reads', 'commerce.storefront-client'],
   });
   expect(publicationAvailabilityRead.descriptor).toMatchObject({
