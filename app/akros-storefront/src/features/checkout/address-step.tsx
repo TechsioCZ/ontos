@@ -16,10 +16,13 @@ import { formatCountry } from "./checkout-format";
 import { SavedCheckoutAddress } from "./saved-checkout-address";
 import type { SavedAddresses } from "./saved-checkout-address";
 import {
+  clampCuttingNote,
+  clampOrderNote,
   getDelivery,
   isPickupDelivery,
   ORDER_NOTE_MAX_LENGTH,
   orderDraft,
+  orderNoteInputMaxLength,
   validateAddresses,
 } from "@/features/checkout/checkout-state";
 import type {
@@ -67,7 +70,7 @@ const OrderNoteField = ({ error }: { error?: string }) => {
   const { draft, updateDraft } = useCheckout();
   const { cart } = useCart();
   const copy = useDictionary().checkout.address;
-  const noteLength = draft.note.length;
+  const noteLength = orderDraft(draft, cart).note.length;
   const showCounter = noteLength >= ORDER_NOTE_COUNTER_MIN_LENGTH;
   const atLimit = noteLength >= ORDER_NOTE_MAX_LENGTH;
   const describedBy = [
@@ -87,11 +90,11 @@ const OrderNoteField = ({ error }: { error?: string }) => {
           helpText={error}
           id="checkout-note"
           label={copy.note}
-          maxLength={ORDER_NOTE_MAX_LENGTH}
+          maxLength={orderNoteInputMaxLength(cart.lines, draft.cuttingNotes)}
           onChange={(event) =>
             updateDraft((current) => ({
               ...current,
-              note: event.target.value.slice(0, ORDER_NOTE_MAX_LENGTH),
+              note: clampOrderNote(event.target.value, cart.lines, current.cuttingNotes),
             }))
           }
           rows={4}
@@ -115,11 +118,15 @@ const OrderNoteField = ({ error }: { error?: string }) => {
       <CuttingNoteFields
         helpText={copy.cuttingHelp(ORDER_NOTE_MAX_LENGTH)}
         lines={cart.lines}
+        note={draft.note}
         notes={draft.cuttingNotes ?? {}}
         onChange={(key, value) =>
           updateDraft((current) => ({
             ...current,
-            cuttingNotes: { ...current.cuttingNotes, [key]: value },
+            cuttingNotes: {
+              ...current.cuttingNotes,
+              [key]: clampCuttingNote(key, value, cart.lines, current.note, current.cuttingNotes),
+            },
           }))
         }
       />

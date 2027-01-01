@@ -1,12 +1,19 @@
 import { defaultAkrosParcelSettings } from "@app/merchandise-storefront-contracts/akros-shipping";
 import { shippingForCart } from "@/features/checkout/shipping-for-cart";
 import { describe, expect, it } from "@rstest/core";
+import { cartLineKey } from "@/features/cart/cart-state";
 import type { CartState } from "@/features/cart/cart-state";
+import { cuttingNotePrefix } from "@/features/checkout/cutting-note";
 import {
+  clampCuttingNote,
+  clampOrderNote,
   createCheckoutDraft,
+  cuttingNoteInputMaxLength,
   getCheckoutTotals,
   getReachableStep,
   ORDER_NOTE_MAX_LENGTH,
+  orderDraft,
+  orderNoteInputMaxLength,
   parseCheckoutDraft,
   selectDelivery,
   shownPaymentsOf,
@@ -247,6 +254,31 @@ describe("checkout state with owner-supplied methods", () => {
     expect(full).toHaveLength(ORDER_NOTE_MAX_LENGTH);
     expect(validateAddresses({ ...validDraft(), note: full }, czech)).toEqual({});
     expect(validateAddresses({ ...validDraft(), note: `${full}X` }, czech)).toHaveProperty("note");
+  });
+  it("clamps the main and cutting notes to their combined 160-character serialized total", () => {
+    const [line] = cart.lines;
+    if (line === undefined) {
+      throw new Error("Missing cart line");
+    }
+    const key = cartLineKey(line);
+    const prefix = cuttingNotePrefix(line);
+    const note = "x".repeat(100);
+    const request = "2 × 500 mm";
+    const cuttingNotes = { [key]: request };
+    const draft = { ...validDraft(), cuttingNotes, note };
+    expect(orderDraft(draft, cart).note).toBe(`${note}\n${prefix}${request}`);
+    expect(orderNoteInputMaxLength(cart.lines, cuttingNotes)).toBe(
+      ORDER_NOTE_MAX_LENGTH - 1 - prefix.length - request.length,
+    );
+    expect(clampOrderNote("x".repeat(200), cart.lines, cuttingNotes)).toHaveLength(
+      ORDER_NOTE_MAX_LENGTH - 1 - prefix.length - request.length,
+    );
+    expect(cuttingNoteInputMaxLength(key, cart.lines, note, cuttingNotes)).toBe(
+      ORDER_NOTE_MAX_LENGTH - note.length - 1 - prefix.length,
+    );
+    expect(clampCuttingNote(key, "y".repeat(200), cart.lines, note, cuttingNotes)).toHaveLength(
+      ORDER_NOTE_MAX_LENGTH - note.length - 1 - prefix.length,
+    );
   });
   it("round trips incomplete drafts and rejects malformed storage", () => {
     const draft = createCheckoutDraft();

@@ -1,9 +1,13 @@
-import { expect, it } from "@rstest/core";
-import { fireEvent, screen } from "@testing-library/react";
+import { afterEach, expect, it } from "@rstest/core";
+import { cleanup, fireEvent, screen } from "@testing-library/react";
+import { useState } from "react";
 import { cartLineKey, getLineTotal } from "@/features/cart/cart-state";
 import { serializeCuttingNotes } from "@/features/checkout/cutting-note";
+import type { CuttingNotes } from "@/features/checkout/cutting-note";
 import { CuttingNoteFields } from "@/features/checkout/cutting-note-fields";
 import { renderStorefront } from "../support/storefront";
+
+afterEach(cleanup);
 
 const material = {
   imageAlt: "",
@@ -22,6 +26,24 @@ const material = {
   vatRate: 21,
 };
 
+const StatefulCuttingNotes = () => {
+  const [values, setValues] = useState<CuttingNotes>({});
+  return (
+    <CuttingNoteFields
+      helpText="Počet a délka dílů"
+      lines={[material]}
+      note={"x".repeat(100)}
+      notes={values}
+      onChange={(key, value) =>
+        setValues((current) => ({
+          ...current,
+          [key]: value,
+        }))
+      }
+    />
+  );
+};
+
 it("keeps an unpriced request on the chosen variant without adding a fee or changing metres", () => {
   const other = { ...material, sku: "ROD-90", variantId: "90" };
   const quoted = { ...material, cut: { cutLengthMm: 1000, pieceCount: 2 } };
@@ -37,6 +59,7 @@ it("keeps an unpriced request on the chosen variant without adding a fee or chan
     <CuttingNoteFields
       helpText="Počet a délka dílů"
       lines={lines}
+      note="Osobní odběr"
       notes={notes}
       onChange={(key, value) => {
         notes[key] = value;
@@ -52,4 +75,13 @@ it("keeps an unpriced request on the chosen variant without adding a fee or chan
   );
   expect(serializeCuttingNotes("Osobní odběr", [other], notes)).toBe("Osobní odběr");
   expect(getLineTotal(material)).toBe(total);
+});
+
+it("clamps a cutting note to the remaining combined order-note budget", () => {
+  renderStorefront(<StatefulCuttingNotes />);
+  const field = screen.getByRole("textbox", { name: /ROD-110/u });
+  const max = 160 - 100 - 1 - "Řezání [ROD-110, 2 m]: ".length;
+  expect(field).toHaveProperty("maxLength", max);
+  fireEvent.change(field, { target: { value: "y".repeat(max + 5) } });
+  expect(field).toHaveProperty("value", "y".repeat(max));
 });
