@@ -199,6 +199,9 @@ const skuRequestOf = (effect: Effect_) =>
     ),
   );
 
+const on = (itemKey: string, effectKey: string) => ({ effectKey, itemKey });
+const pricedKeys = (variantKey: string, positions: readonly number[]) =>
+  positions.map((position) => `${variantKey}-price-${position}`);
 const evidenceRefsOf = (plan: SymmyFixtureExecutionPlan) =>
   textRequestOf(effectOf(plan, 'product-0-variant-0', 'variant-facts-0'))?.evidenceRefs;
 const created = (plan: SymmyFixtureExecutionPlan) => createPayloadOf(effectOf(plan, 'product-0', 'product-create'));
@@ -1067,6 +1070,164 @@ describe('Symmy product plan from the public rows', () => {
         'e3d5be6d540c502092cb43c780431d6a8a00e0bd2b3e331b6c31fc79cb202afe',
       );
     }),
+  );
+
+  it.effect(
+    'plans four prices per variant in order, after all they wait for, and reports the ones it cannot name',
+    () =>
+      Effect.gen(function* fourPricesPerVariant() {
+        const codes = ['wholesale', 'retail', 'partner'];
+        const groups = codes.map((code, index) => ({
+          code,
+          priceGroupRef: { ...groupRef, resourceId: ref('', '', String(index + 20)).resourceId },
+        }));
+        const amounts = ['25.50', '20.10', '19.10', '18.10'];
+        const startsAt = '2026-02-01T09:00:00.000Z';
+        const receivedAt = '2026-01-01T12:00:00.000Z';
+        const four = amounts.map((amount, index) =>
+          price(index === 0 ? { amount, effectiveFrom: startsAt } : { amount, priceGroupCode: codes[index - 1] ?? '' }),
+        );
+        const tier = price({ amount: '15', minimumQuantity: '10' });
+        const source = templateInput(priceDefaults);
+        const ready = decodeTemplate({
+          ...source,
+          catalogReadiness: { divisible: false, kind: 'AXIS_FREE_UNTYPED', locale: 'cs-CZ', unitRef },
+          items: [
+            enroll('PRODUCT', 'enrolled-product', createProduct, ...readinessOperations),
+            ...source.items.slice(1),
+          ],
+        });
+        const rows = rowsOf(
+          product({ lifecycle: 'ACTIVE', localized: texts(1) }, [
+            variant({ prices: four, sku: 'A' }),
+            variant({ prices: [tier, ...four], sku: 'B' }),
+          ]),
+          product({}, [variant({ prices: [...four, price({ priceGroupCode: 'unknown' })] })]),
+          product({}, [variant({ prices: [tier] })]),
+        );
+        const named: string[] = [];
+        const plan = Option.getOrThrow(
+          yield* build(rows, {
+            digest: (value) => {
+              named.push(value);
+              return identityDigest(value);
+            },
+            groups,
+            receivedAt: DateTime.makeUnsafe(receivedAt),
+            template: ready,
+          }),
+        );
+
+        // The product, its variants, then its prices by variant and position; a tier takes a position but no item.
+        expect(plan.items.map(({ effects, itemKey }) => [itemKey, effects.map(({ effectKey }) => effectKey)])).toEqual([
+          [
+            'product-0',
+            [
+              'product-create',
+              'product-facts-0',
+              'readiness-axes',
+              'readiness-confirm',
+              'readiness-name',
+              'readiness-activate',
+              'readiness-unit',
+            ],
+          ],
+          ['product-0-variant-0', ['variant-sku']],
+          ['product-0-variant-1', ['variant-create', 'variant-sku']],
+          ...pricedKeys('product-0-variant-0', [0, 1, 2, 3]).map((itemKey) => [itemKey, ['price-define']]),
+          ...pricedKeys('product-0-variant-1', [1, 2, 3, 4]).map((itemKey) => [itemKey, ['price-define']]),
+          ['product-1', ['product-create']],
+          ...pricedKeys('product-1-variant-0', [0, 1, 2, 3]).map((itemKey) => [itemKey, ['price-define']]),
+          ['product-2', ['product-create']],
+        ]);
+
+        const furtherVariant = on('product-0-variant-1', 'variant-create');
+        const readyLast = on('product-0', 'readiness-unit');
+        const priced = [
+          {
+            dependsOn: [on('product-0', 'product-create'), readyLast],
+            first: 0,
+            itemKey: 'product-0-variant-0',
+            parent: on('product-0', 'product-create'),
+          },
+          {
+            dependsOn: [on('product-0', 'product-create'), furtherVariant, readyLast],
+            first: 1,
+            itemKey: 'product-0-variant-1',
+            parent: on('product-0', 'product-create'),
+          },
+          {
+            dependsOn: [on('product-1', 'product-create')],
+            first: 0,
+            itemKey: 'product-1-variant-0',
+            parent: on('product-1', 'product-create'),
+          },
+        ];
+        for (const { dependsOn, first, itemKey, parent } of priced) {
+          for (const [index, amount] of amounts.entries()) {
+            const effect = effectOf(plan, `${itemKey}-price-${first + index}`, 'price-define');
+            const request = priceRequestOf(effect);
+            const group = groups[index - 1];
+            const effectiveFrom = index === 0 ? startsAt : receivedAt;
+            expect(effect.dependsOn).toEqual(dependsOn);
+            expect(dependentOf(effect)?.parent).toEqual(parent);
+            expect(dependentOf(effect)?.variantParent).toEqual(
+              dependsOn.find((dependency) => dependency === furtherVariant),
+            );
+            expect(request).toMatchObject({
+              effectiveFrom,
+              identityKey: {
+                commercialScope: { ...priceDefaults.commercialScope, sellingLegalEntityId: legalEntityId },
+                currencyCode: 'CZK',
+                priceGroupSelector:
+                  group === undefined
+                    ? { kind: 'NO_GROUP' }
+                    : { kind: 'PRICE_GROUP', priceGroupRef: group.priceGroupRef },
+                unitBasis: priceDefaults.unitBasis,
+              },
+              monetaryAmount: { amount, currencyCode: 'CZK' },
+              sourceAssertion: {
+                timing: {
+                  importedAt: receivedAt,
+                  ownerBusinessEffectiveAt: effectiveFrom,
+                  sourceEffectiveAt: effectiveFrom,
+                },
+              },
+            });
+            expect(effect.originalTarget).toEqual(request?.priceRef);
+          }
+        }
+
+        // One digest per identity: two for a product, two for a variant and three for a written price, in plan order.
+        const variantNames = ['variant', 'variant-occurrence'];
+        const priceNames = amounts.flatMap(() => ['product-price', 'product-price-occurrence', 'product-price-record']);
+        expect(named.map((text) => text.slice(0, text.indexOf('\u0000')))).toEqual([
+          'product-occurrence',
+          'evidence',
+          ...variantNames,
+          ...variantNames,
+          ...priceNames,
+          ...priceNames,
+          'product-occurrence',
+          'evidence',
+          ...variantNames,
+          ...priceNames,
+          'product-occurrence',
+          'evidence',
+          ...variantNames,
+        ]);
+        expect(new Set(named).size).toBe(named.length);
+
+        // A tier inside the base table is kept and not reported; an unknown group and a tier without a base price are.
+        expect(
+          plan.items.flatMap(({ itemKey, unsupportedBranches }) =>
+            unsupportedBranches === undefined ? [] : [[itemKey, unsupportedBranches]],
+          ),
+        ).toEqual([
+          ['product-1', [{ branchKey: 'PriceHint', kind: 'PriceHint' }]],
+          ['product-2', [{ branchKey: 'PriceHint', kind: 'PriceHint' }]],
+        ]);
+      }),
   );
 
   it.effect('keeps the plan and the sales terms of a product with four prices under the digest admission uses', () =>

@@ -377,7 +377,7 @@ const plannedVariant = Effect.fn('SymmyProductPlan.variant')(function* plannedVa
       catalogVariantIdOf(tenantId, productRecord, record, digest),
       digest(`variant-occurrence\u0000${idempotencyKey}\u0000${index}\u0000${position}`),
     ],
-    { concurrency: 2 },
+    { concurrency: 1 },
   );
   return {
     occurrenceId: uuidFromDigest(occurrence),
@@ -426,11 +426,12 @@ const buildPriceItem = Effect.fn('SymmyProductPlan.price')(function* buildPriceI
       digest(`product-price-occurrence\u0000${parts}`),
       digest(`product-price-record\u0000${priceIdentity(variant.record, resolved)}`),
     ],
-    { concurrency: 3 },
+    { concurrency: 1 },
   );
   const occurrenceId = uuidFromDigest(occurrence);
   const recordId = `symmy-price:${record}`;
-  const effectiveFrom = instant(price.effectiveFrom ?? DateTime.formatIso(importedAt));
+  const admittedAt = DateTime.formatIso(importedAt);
+  const effectiveFrom = price.effectiveFrom === undefined ? admittedAt : instant(price.effectiveFrom);
   const monetaryAmount = { amount: price.amount, currencyCode: price.currencyCode };
   const priceRef = {
     moduleId: priceOperation.moduleId,
@@ -481,7 +482,7 @@ const buildPriceItem = Effect.fn('SymmyProductPlan.price')(function* buildPriceI
                   sourceSystem,
                 },
                 timing: {
-                  importedAt: DateTime.formatIso(importedAt),
+                  importedAt: admittedAt,
                   ownerBusinessEffectiveAt: effectiveFrom,
                   sourceEffectiveAt: effectiveFrom,
                 },
@@ -748,7 +749,7 @@ const buildProduct = Effect.fn('SymmyProductPlan.product')(function* buildProduc
   const categoryEffects = categoryAssignmentEffects(row.categories, parent);
   const [productOccurrence, productRecord] = yield* Effect.all(
     [digest(`product-occurrence\u0000${idempotencyKey}\u0000${index}`), recordIdOf('product', row.identifier, digest)],
-    { concurrency: 2 },
+    { concurrency: 1 },
   );
   // The evidence names the source record, not the request: a product sent again under a new key is then the same
   // business intent, which the owner answers as a semantic replay instead of a conflict.
@@ -844,56 +845,44 @@ const buildProduct = Effect.fn('SymmyProductPlan.product')(function* buildProduc
     ...(ready === undefined && updates ? [{ effectKey: productUpdateKey, itemKey: productItemKey }] : []),
     ...(ready === undefined ? [] : [{ effectKey: readinessLast, itemKey: productItemKey }]),
   ];
-  const priceItems = prices.pipe(
-    Option.match({
-      onNone: () => Effect.succeed([]),
-      onSome: (context) =>
-        Effect.forEach(
-          // Only the base prices go to Pricing; the quantity tiers are kept per Variant (`symmyProductVariantSalesTerms`).
-          variants.flatMap((variant, variantPosition) =>
-            variant.row.prices.flatMap((price, pricePosition) =>
-              isSymmyBasePrice(price) ? [{ price, pricePosition, variant, variantPosition }] : [],
-            ),
-          ),
-          ({ price, pricePosition, variant, variantPosition }) =>
-            resolvePrice(price, context, groups).pipe(
-              Option.match({
-                onNone: () => Effect.succeed(Option.none()),
-                onSome: (resolved) =>
-                  buildPriceItem({
-                    ...facts,
-                    context,
-                    dependsOn: priceDependencies(variantPosition),
-                    parent,
-                    position: [variantPosition, pricePosition],
-                    resolved,
-                    variant,
-                    variantParent: Option.fromNullishOr(variantItems[variantPosition]?.created[0]),
-                  }).pipe(Effect.map(Option.some)),
-              }),
-            ),
-          { concurrency: 1 },
-        ),
-    }),
-  );
-  const planned = yield* priceItems;
-  const written = planned.length - planned.filter(Option.isNone).length;
-  const allPrices = variants.flatMap(({ row: variantRow }) => variantRow.prices);
-  const basePriceCount = allPrices.filter(isSymmyBasePrice).length;
-  const tierPriceCount = allPrices.length - basePriceCount;
-  const keptTiers = Option.isNone(prices)
-    ? 0
-    : variants.reduce(
-        (total, { row: variantRow }) => total + (symmyShopPriceTiersOf(variantRow.prices, prices.value)?.length ?? 0),
-        0,
-      );
+  // Only the base prices go to Pricing; the quantity tiers are kept per Variant (`symmyProductVariantSalesTerms`).
+  const basePrices = variants.flatMap((variant, variantPosition) => {
+    const shared = {
+      dependsOn: priceDependencies(variantPosition),
+      variant,
+      variantParent: Option.fromNullishOr(createdOf(variantPosition)[0]),
+    };
+    return variant.row.prices.flatMap((price, pricePosition) =>
+      isSymmyBasePrice(price) ? [{ position: [variantPosition, pricePosition] as const, price, shared }] : [],
+    );
+  });
+  const namedPrices = Option.match(prices, {
+    onNone: () => [],
+    onSome: (context) =>
+      basePrices.flatMap(({ position, price, shared }) =>
+        Option.match(resolvePrice(price, context, groups), {
+          onNone: () => [],
+          onSome: (resolved) => [{ ...facts, ...shared, context, parent, position, resolved }],
+        }),
+      ),
+  });
+  const priceItems = yield* Effect.forEach(namedPrices, buildPriceItem, { concurrency: 1 });
+  const tierPriceCount =
+    variants.reduce((total, { row: variantRow }) => total + variantRow.prices.length, 0) - basePrices.length;
+  const keptTiers =
+    tierPriceCount === 0 || Option.isNone(prices)
+      ? 0
+      : variants.reduce(
+          (total, { row: variantRow }) => total + (symmyShopPriceTiersOf(variantRow.prices, prices.value)?.length ?? 0),
+          0,
+        );
   const unsupported = [
     ...new Set(row.unsupported),
     ...(row.variants.some(({ unitCode }) => unitCode !== undefined && Option.isNone(symmyShopUnitOf(unitCode)))
       ? ['VariantUnitHint' as const]
       : []),
     // A base price Pricing did not take, or a tier outside the shop's base price table, is reported, never dropped.
-    ...(written < basePriceCount || keptTiers < tierPriceCount ? ['PriceHint' as const] : []),
+    ...(priceItems.length < basePrices.length || keptTiers < tierPriceCount ? ['PriceHint' as const] : []),
   ];
   const provisionEffects = [];
   let stockKeyMissing = false;
@@ -969,7 +958,7 @@ const buildProduct = Effect.fn('SymmyProductPlan.product')(function* buildProduc
   return Option.some([
     productItem,
     ...variantItems.flatMap(({ item }) => (Option.isSome(item) ? [item.value] : [])),
-    ...planned.flatMap((item) => (Option.isSome(item) ? [item.value] : [])),
+    ...priceItems,
   ]);
 });
 
