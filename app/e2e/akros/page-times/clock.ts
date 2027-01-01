@@ -29,6 +29,11 @@ export type HomeMiss = {
 };
 
 export interface Visit {
+  /**
+   * From the start of the navigation until the last byte of the document's own response, for visits that ask for it. Null
+   * when that is unknown. It does not say what the content came with: the page may fetch the same content again meanwhile.
+   */
+  documentEndMs?: number | null;
   /** From the start of the navigation until the content was on screen for good; null when it never was. */
   shownMs: number | null;
   firstByteMs: number | null;
@@ -175,7 +180,10 @@ const readClock = async (timeoutMs: number) => {
   }
   const navigation = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
   const resources = performance.getEntriesByType('resource') as PerformanceResourceTiming[];
+  // After a move to another address without a new document, the entry speaks for a page the customer has left.
+  const isSameAddress = navigation !== undefined && navigation.name === location.href;
   return {
+    documentEndAt: isSameAddress && navigation.responseEnd > 0 ? performance.timeOrigin + navigation.responseEnd : null,
     shownAt: clock?.settled ? clock.shownAt : null,
     firstByteAt: navigation && navigation.responseStart > 0 ? performance.timeOrigin + navigation.responseStart : null,
     requests: 1 + resources.filter((entry) => entry.transferSize > 0 || entry.decodedBodySize === 0).length,
@@ -183,11 +191,21 @@ const readClock = async (timeoutMs: number) => {
   };
 };
 
+/** What the clock needs of a browser. */
+interface ClockBrowser extends Pick<Browser, 'goto'> {
+  evaluate: (read: typeof readClock, timeoutMs: number) => ReturnType<typeof readClock>;
+}
+
 /**
  * Opens the address and waits for its content. The start is taken before the browser is told to go, so a page that
  * sends the customer on to another document is charged for both.
  */
-export async function visit(browser: Browser, url: string, timeoutMs = 30_000): Promise<Visit> {
+export async function visit(
+  browser: ClockBrowser,
+  url: string,
+  timeoutMs = 30_000,
+  withDocumentEnd = false,
+): Promise<Visit> {
   const startedAt = Date.now();
   const deadline = startedAt + timeoutMs;
   try {
@@ -205,6 +223,7 @@ export async function visit(browser: Browser, url: string, timeoutMs = 30_000): 
         firstByteMs: since(read.firstByteAt),
         requests: read.requests,
         ...(read.miss && { miss: read.miss }),
+        ...(withDocumentEnd && { documentEndMs: since(read.documentEndAt) }),
       };
     }
     await new Promise((resolve) => setTimeout(resolve, 50));

@@ -17,7 +17,7 @@ import { startPageClock, visit } from './clock.ts';
 import { TIME_TAG } from './report.ts';
 import { readSamples, saveSamples } from './store.ts';
 import type { Audience, Sample } from './verdict.ts';
-import { AUDIENCES, LIMIT_MS, notShown, roundsOf, rowsOf, tooSlow } from './verdict.ts';
+import { asksDocumentEnd, AUDIENCES, LIMIT_MS, notShown, roundsOf, rowsOf, tooSlow } from './verdict.ts';
 
 const PATHS: Record<PageKind, string> = {
   home: '/cs',
@@ -78,7 +78,9 @@ async function measure(
               }, visitor.tab);
             }
             for (const kind of ['first', 'repeat'] as const) {
-              const result = await visit(session.browser, new URL(PATHS[page], origin).href);
+              const address = new URL(PATHS[page], origin).href;
+              const withEnd = asksDocumentEnd({ audience, page, visit: kind });
+              const result = await visit(session.browser, address, undefined, withEnd);
               samples.push({ audience, page, layout, visit: kind, round, openedFirst: layout === order[0], ...result });
               saveSamples(outputDir, audience, samples);
               // Opening the same address again would be a reload, which asks the server about cached files.

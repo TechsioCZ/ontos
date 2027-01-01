@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { mock, test } from 'node:test';
 import { headlines, htmlOf, markdownOf } from './report.ts';
 import type { HomeMiss } from './clock.ts';
+import { visit as open } from './clock.ts';
 import type { Sample } from './verdict.ts';
-import { AUDIENCES, importState, notShown, roundsOf, rowsOf, tooSlow } from './verdict.ts';
+import { asksDocumentEnd, AUDIENCES, importState, notShown, roundsOf, rowsOf, tooSlow } from './verdict.ts';
 
 /** Every guest page in every layout and visit at one second, except product, desktop, first visit. */
 const guest = (product: (number | null)[]): Sample[] =>
@@ -114,4 +115,163 @@ test('settings are refused rather than guessed', () => {
   assert.throws(() => importState('maybe'));
   assert.equal(roundsOf(undefined), 3);
   for (const rounds of ['0', '2', 'x']) assert.throws(() => roundsOf(rounds));
+});
+
+const ADDRESS = 'https://shop.test/cs/vyhledavani?q=tajne-slovo';
+interface FakePage {
+  /** Milliseconds after the navigation began; 0 is the browser's own word for not yet. */
+  end: number;
+  /** Where the page is by now, when it moved without a new document. */
+  href?: string;
+  requests?: readonly string[];
+  shown: number | null;
+}
+
+/** The clock's own reading code on a made-up page: no browser, the browser's timing entries as they would be. */
+const readFake = async (page: FakePage, withDocumentEnd = true) => {
+  const began = performance.now();
+  const navigation = { name: ADDRESS, responseEnd: page.end === 0 ? 0 : began + page.end, responseStart: began + 200 };
+  const resources = (page.requests ?? []).map((name) => ({ decodedBodySize: 10, name, transferSize: 10 }));
+  const akrosPageClock = {
+    settled: page.shown !== null,
+    shownAt: page.shown === null ? null : performance.timeOrigin + began + page.shown,
+  };
+  const globals = {
+    document: { readyState: 'complete' },
+    location: { href: page.href ?? ADDRESS },
+    window: { akrosPageClock },
+  };
+  for (const [name, value] of Object.entries(globals)) {
+    Object.defineProperty(globalThis, name, { configurable: true, value });
+  }
+  const read = mock.method(performance, 'getEntriesByType', (type: string) =>
+    type === 'navigation' ? [navigation] : resources,
+  );
+  const calls: string[] = [];
+  try {
+    const visited = await open(
+      {
+        evaluate: async (work, timeoutMs) => {
+          calls.push('evaluate');
+          return await work(timeoutMs);
+        },
+        goto: async () => {
+          calls.push('goto');
+        },
+      },
+      ADDRESS,
+      300,
+      withDocumentEnd,
+    );
+    return { calls, reads: read.mock.callCount(), visited };
+  } finally {
+    read.mock.restore();
+    for (const name of Object.keys(globals)) {
+      Reflect.deleteProperty(globalThis, name);
+    }
+  }
+};
+/** The two clocks of a computer may differ by a moment. */
+const isNear = (ms: number | null | undefined, expected: number) =>
+  assert.ok(Math.abs((ms ?? Infinity) - expected) < 60, `${String(ms)} ms, expected about ${expected}`);
+
+void test('the end of the document stands beside the other times, whichever came first', async () => {
+  const shownLast = await readFake({ end: 250, shown: 900 });
+  isNear(shownLast.visited.firstByteMs, 200);
+  isNear(shownLast.visited.documentEndMs, 250);
+  isNear(shownLast.visited.shownMs, 900);
+
+  const endedLast = await readFake({ end: 950, shown: 300 });
+  isNear(endedLast.visited.firstByteMs, 200);
+  isNear(endedLast.visited.documentEndMs, 950);
+  isNear(endedLast.visited.shownMs, 300);
+});
+
+void test('the end of the document is unknown when it has none or the page moved on', async () => {
+  const endless = await readFake({ end: 0, shown: 300 });
+  assert.equal(endless.visited.documentEndMs, null);
+  isNear(endless.visited.shownMs, 300);
+
+  const moved = await readFake({ end: 250, href: 'https://shop.test/cs/jinam', shown: 300 });
+  assert.equal(moved.visited.documentEndMs, null);
+  isNear(moved.visited.shownMs, 300);
+});
+
+/** The same page read without the new time and with it. */
+const assertSameVisit = async (shown: number | null) => {
+  const page = { end: 250, requests: ['https://shop.test/a.js', `${ADDRESS}&_rsc=1`], shown };
+  const plain = await readFake(page, false);
+  const timed = await readFake(page);
+  assert.deepEqual(Object.keys(plain.visited).toSorted(), ['firstByteMs', 'requests', 'shownMs']);
+  assert.equal(plain.visited.requests, 3);
+  assert.equal(timed.visited.requests, 3);
+  assert.deepEqual([timed.calls, timed.reads], [plain.calls, plain.reads]);
+  assert.equal(plain.visited.shownMs === null, shown === null);
+  assert.equal(timed.visited.shownMs === null, shown === null);
+  assert.doesNotMatch(JSON.stringify(timed.visited), /shop|tajne|rsc/u);
+};
+
+void test('a visit asks the browser for nothing more and keeps its failure', async () => {
+  await assertSameVisit(300);
+  await assertSameVisit(null);
+});
+
+const listVisit = (times: Pick<Sample, 'documentEndMs' | 'shownMs'>, round: number): Sample => ({
+  audience: 'customer',
+  firstByteMs: 200,
+  layout: 'mobile',
+  openedFirst: false,
+  page: 'search',
+  requests: 3,
+  round,
+  visit: 'repeat',
+  ...times,
+});
+
+void test('a list fetched again meanwhile changes no time, and the report draws nothing from the order', async () => {
+  // The browser lists a request only once it has ended, so one under way cannot be told from none.
+  const underWay = await readFake({ end: 250, shown: 900 });
+  const ended = await readFake({ end: 250, requests: [`${ADDRESS}&_rsc=1`], shown: 900 });
+  isNear(underWay.visited.documentEndMs, 250);
+  isNear(ended.visited.documentEndMs, 250);
+
+  const times = [
+    { documentEndMs: 4900, shownMs: 900 },
+    { documentEndMs: 250, shownMs: 5000 },
+    { documentEndMs: null, shownMs: null },
+  ];
+  const rows = rowsOf('customer', times.map(listVisit));
+  const text = markdownOf({ ...summary([1, 1, 1]), rows });
+  const lists = text.slice(text.indexOf('### Signed-in lists'));
+  assert.ok(
+    lists.includes('| mobile | 0.20 s / 0.20 s / 0.20 s | 4.90 s / 0.25 s / unknown | 0.90 s / 5.00 s / not shown |'),
+  );
+  assert.doesNotMatch(lists, /browser|server|network|before|after|because|late/iu);
+
+  // The same visits without the new time: every word and verdict there was stays.
+  const bare = rowsOf(
+    'customer',
+    times.map(({ shownMs }, round) => listVisit({ shownMs }, round)),
+  );
+  const before = markdownOf({ ...summary([1, 1, 1]), rows: bare });
+  assert.equal(text.slice(0, text.indexOf('###')), before.slice(0, before.indexOf('###')));
+  assert.equal(htmlOf({ ...summary([1, 1, 1]), rows }), htmlOf({ ...summary([1, 1, 1]), rows: bare }));
+  assert.deepEqual([tooSlow(rows), notShown(rows)], [tooSlow(bare), notShown(bare)]);
+});
+
+void test('only signed-in lists on a repeat visit have the plain times', () => {
+  const asked = (['guest', 'customer', 'company'] as const).flatMap((audience) =>
+    AUDIENCES[audience].pages.flatMap((page) =>
+      (['first', 'repeat'] as const)
+        .filter((visit) => asksDocumentEnd({ audience, page, visit }))
+        .map((visit) => `${audience} ${page} ${visit}`),
+    ),
+  );
+  assert.deepEqual(asked, [
+    'customer category repeat',
+    'customer search repeat',
+    'company category repeat',
+    'company search repeat',
+  ]);
+  assert.doesNotMatch(markdownOf(summary([1, 1, 1])), /Signed-in lists/u);
 });

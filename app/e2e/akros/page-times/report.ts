@@ -3,7 +3,17 @@ import path from 'node:path';
 import type { FinishedRun, Reporter } from 'e2e';
 import { readSamples } from './store.ts';
 import type { Audience, ImportState, Row } from './verdict.ts';
-import { AUDIENCES, importState, LIMIT_MS, missOf, PAGE_LABELS, rowsOf, seconds, tooSlow } from './verdict.ts';
+import {
+  asksDocumentEnd,
+  AUDIENCES,
+  importState,
+  LIMIT_MS,
+  missOf,
+  PAGE_LABELS,
+  rowsOf,
+  seconds,
+  tooSlow,
+} from './verdict.ts';
 
 /** Marks the tests whose only question is the time, so that their result is never mixed with the functional one. */
 export const TIME_TAG = 'page-time';
@@ -62,6 +72,40 @@ const NOTE =
   'Shown after: the middle value of the visits, from the start of the navigation until the content stayed on screen. ' +
   'First visit: empty browser cache. * this layout opened the page before the other one in that round.';
 
+const DOCUMENT_HEADER = ['Customer', 'Page', 'Layout', 'First byte', 'Document response end', 'First visible'];
+const DOCUMENT_NOTE =
+  'Repeat visits in the order they were made, each from the start of its own navigation. The three times stand on their ' +
+  'own: they do not say which answer brought the prices, nor what took the time.';
+const eachOf = (times: readonly (number | null)[], absent: string): string =>
+  times.map((ms) => (ms === null ? absent : seconds(ms))).join(' / ');
+
+/** The plain times of the signed-in lists. They never touch a verdict. */
+const documentLines = (rows: readonly Row[]): string[] => {
+  const lists = rows.filter((row) => asksDocumentEnd(row) && row.samples.length > 0);
+  if (lists.length === 0) {
+    return [];
+  }
+  const cells = lists.map(({ audience, layout, page, samples }) => [
+    AUDIENCES[audience].label,
+    PAGE_LABELS[page],
+    layout,
+    eachOf(
+      samples.map(({ firstByteMs }) => firstByteMs),
+      'unknown',
+    ),
+    eachOf(
+      samples.map(({ documentEndMs }) => documentEndMs ?? null),
+      'unknown',
+    ),
+    eachOf(
+      samples.map(({ shownMs }) => shownMs),
+      'not shown',
+    ),
+  ]);
+  const table = [DOCUMENT_HEADER, DOCUMENT_HEADER.map(() => '---'), ...cells];
+  return ['### Signed-in lists', '', ...table.map((line) => `| ${line.join(' | ')} |`), '', DOCUMENT_NOTE, ''];
+};
+
 export const markdownOf = (summary: Summary): string =>
   [
     '## AKROS regression suite',
@@ -74,6 +118,7 @@ export const markdownOf = (summary: Summary): string =>
     '',
     NOTE,
     '',
+    ...documentLines(summary.rows),
   ].join('\n');
 
 const escape = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');

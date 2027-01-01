@@ -107,6 +107,10 @@ export function rowsOf(audience: Audience, samples: readonly Sample[]): Row[] {
   );
 }
 
+/** The visits that also time the document's own response: a signed-in customer's list on a repeat visit. */
+export const asksDocumentEnd = ({ audience, page, visit }: Pick<Sample, 'audience' | 'page' | 'visit'>): boolean =>
+  audience !== 'guest' && visit === 'repeat' && (page === 'category' || page === 'search');
+
 export const seconds = (ms: number | null) => (ms === null ? 'not shown' : `${(ms / 1000).toFixed(2)} s`);
 
 const nameOf = (row: Row) => `${PAGE_LABELS[row.page]}, ${row.layout}, ${row.visit} visit`;
