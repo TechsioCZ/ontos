@@ -90,7 +90,9 @@ it('keeps every shared runtime exception within its exact owner privileges', () 
   if (entry?.kind !== 'legacy_shared') {
     return;
   }
+  const actionInvocationsTable = 'core.action_invocations';
   expect(entry.tableGrantExceptions?.map(({ privileges, table }) => ({ privileges, table }))).toEqual([
+    { privileges: ['insert'], table: 'auth.staff_security_events' },
     { privileges: ['select', 'insert'], table: 'core.access_write_provenance' },
     // An approval decides a proposal once; its frozen command and mandate are never rewritten.
     { privileges: ['select', 'insert', 'update'], table: 'core.access_proposals' },
@@ -103,6 +105,9 @@ it('keeps every shared runtime exception within its exact owner privileges', () 
     { privileges: ['select'], table: 'core.access_catalog_field_paths' },
     { privileges: ['select'], table: 'catalog.product_inventory_epochs' },
     { privileges: ['select', 'insert', 'update', 'delete'], table: 'catalog.products' },
+    { privileges: ['select', 'insert', 'update'], table: actionInvocationsTable },
+    { privileges: ['select', 'insert'], table: 'core.audit_events' },
+    { privileges: ['select', 'insert'], table: 'core.data_access_events' },
     { privileges: ['select', 'insert'], table: 'core.search_projection_invalidations' },
     { privileges: ['select', 'insert', 'update'], table: 'core.search_representation_sources' },
     { privileges: ['select', 'insert', 'update'], table: 'core.search_representations' },
@@ -214,6 +219,9 @@ it('keeps every shared runtime exception within its exact owner privileges', () 
     { privileges: ['select'], table: 'commerce_search.slice_run_pages' },
     { privileges: ['select'], table: 'commerce_search.slice_runs' },
   ]);
+  expect(entry.tableGrantExceptions?.find(({ table }) => table === actionInvocationsTable)?.columns).toEqual({
+    update: ['committed_reply_json', 'completed_at', 'status'],
+  });
   expect(
     entry.tableGrantExceptions?.find(({ table }) => table === 'core.search_representation_sources')?.columns,
   ).toEqual({ update: ['admission', 'fence', 'snapshot'] });

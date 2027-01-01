@@ -1,3 +1,4 @@
+import { orderedRecordEvidence } from '../api/ordered-record-evidence.ts';
 import {
   OperationContextUnavailable,
   ReadHandlerUnavailable,
@@ -62,8 +63,8 @@ export const opportunityListRead = defineRead(
       role: 'api',
     }),
     evidencePolicy: {
-      captureMode: 'metadata_only',
-      policyKey: 'demo.sales-pipeline.api.opportunity-list.evidence.v1',
+      captureMode: 'hash_only',
+      policyKey: 'demo.sales-pipeline.api.opportunity-list.evidence.v2',
     },
     inputSchema: Schema.Struct({}),
     legalEntityScope: 'required',
@@ -88,7 +89,13 @@ export const opportunityListRead = defineRead(
     finish: (_input, context) =>
       finishSalesPipelineRecords({}, context.loaded, context.prepared, context.scope).pipe(
         Effect.mapError(unavailable),
-        Effect.map(({ items }) => ({ evidence: { resultCount: items.length }, result: { items } })),
+        Effect.map(({ items }) => ({
+          evidence: orderedRecordEvidence(
+            'demo.sales-pipeline.api.opportunity-list.ordered-ids.v1',
+            items.map((row) => row.id),
+          ),
+          result: { items },
+        })),
       ),
   },
   makeServices,

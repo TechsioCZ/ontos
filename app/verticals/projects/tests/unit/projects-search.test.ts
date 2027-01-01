@@ -90,7 +90,7 @@ const run = (harness: Harness, payload: SearchTestInput = input, scope: Operatio
       .pipe(Effect.provideContext(services));
   });
 
-it('keeps canonical tenant-wide protected search admission, actual resource identity and metadata-only evidence', () => {
+it('keeps canonical tenant-wide protected search admission, actual resource identity and hashed evidence', () => {
   expect(projectsRead.descriptor).toMatchObject({
     accessDeclaration: {
       key: 'projects.core.project.search',
@@ -99,7 +99,7 @@ it('keeps canonical tenant-wide protected search admission, actual resource iden
       selectors: [],
     },
     entrypoint: { authorization: { kind: 'protected' }, scope: 'tenant' },
-    evidencePolicy: { captureMode: 'metadata_only' },
+    evidencePolicy: { captureMode: 'hash_only' },
     legalEntityScope: 'optional',
     owningModuleKey: 'projects.core',
   });

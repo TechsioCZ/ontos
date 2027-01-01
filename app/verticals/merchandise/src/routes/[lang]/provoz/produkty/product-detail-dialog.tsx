@@ -45,8 +45,14 @@ import { ProductUnitSchema } from '@app/merchandise-storefront-contracts/merchan
 import type { ProductVariant } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { MONEY_FORMAT, WHOLE_NUMBER_FORMAT } from '../../../../form-number.ts';
 import { useProductDetailDraft } from './product-detail-save.ts';
-import { erpUnitHelp } from './product-sales-terms-draft.ts';
-import { detailDraftInvalid, measurementInvalid, detailGrossOf, detailVatOf } from './product-detail-draft.ts';
+import { erpMeasurementHelp, erpUnitHelp } from './product-sales-terms-draft.ts';
+import {
+  detailDraftInvalid,
+  measurementInvalid,
+  weightInvalid,
+  detailGrossOf,
+  detailVatOf,
+} from './product-detail-draft.ts';
 import type { DetailDraft } from './product-detail-draft.ts';
 import {
   PRODUCT_LIMITS,
@@ -256,6 +262,18 @@ const detailDraftOf = (values: DetailValues, realVariants: readonly ProductVaria
   widthMm: values.widthMm,
 });
 
+const measurementFromErp = (product: ProductRecord, field: string) =>
+  (field === 'weightGrams' && product.sourceWeight === true) || (field === 'lengthMm' && product.sourceLength === true);
+const measurementProblem = (
+  draft: DetailDraft,
+  field: (typeof measurementFields)[number][0],
+  k: (key: string) => string,
+) => {
+  if (field === 'weightGrams') {
+    return weightInvalid(draft.weightGrams) ? k('validation.weight') : undefined;
+  }
+  return measurementInvalid(draft[field]) ? k('validation.measurement') : undefined;
+};
 const unitField = productDetailForm.getFieldAtoms(productDetailForm.fields.unit);
 const variantsField = productDetailForm.getFieldAtoms(productDetailForm.fields.variants);
 const nextVariantIdField = productDetailForm.getFieldAtoms(productDetailForm.fields.nextVariantId);
@@ -550,15 +568,16 @@ const DetailFields = ({ canWrite, draft: recordDraft, onSave, product, setDraft,
       />
       {measurementFields.map(([field, MeasurementField]) => (
         <MeasurementField
-          disabled={disabled}
+          disabled={disabled || measurementFromErp(product, field)}
+          {...(measurementFromErp(product, field) ? { helpText: erpMeasurementHelp } : {})}
           id={`detail-${field}`}
           key={field}
           label={k(`fields.${field}`)}
-          min={1}
+          min={field === 'weightGrams' ? 0 : 1}
           name={field}
-          step={1}
+          step={field === 'weightGrams' ? 'any' : 1}
           type="number"
-          {...fieldVerdict(true, measurementInvalid(draft[field]) ? k('validation.measurement') : undefined)}
+          {...fieldVerdict(true, measurementProblem(draft, field, k))}
         />
       ))}
       <DetailVariants canWrite={canWrite} draftInvalid={draftInvalid} realVariants={draft.realVariants.length} />

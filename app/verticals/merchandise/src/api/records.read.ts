@@ -11,6 +11,7 @@ import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import type { RecordsRequest } from '../../shared/apis/records.ts';
 import { merchandiseRecordsPreparation, persistenceService } from '../services/persistence.service.ts';
 import { RecordsRequestSchema, RecordsResponseSchema } from '../../shared/apis/records.ts';
+import { recordsEvidence } from './records-evidence.ts';
 import { isAkrosCompany } from '../../shared/actions/command-guard.ts';
 import { akrosStorefrontKeyMayRead } from '@app/merchandise-storefront-contracts/storefront-records-access';
 
@@ -95,8 +96,8 @@ export const recordsRead = defineRead(
     },
     entrypoint: recordsEntrypoint,
     evidencePolicy: {
-      captureMode: 'metadata_only',
-      policyKey: 'demo.merchandise.api.records.evidence.v1',
+      captureMode: 'hash_only',
+      policyKey: 'demo.merchandise.api.records.evidence.v2',
     },
     inputSchema: RecordsRequestSchema,
     legalEntityScope: 'required',
@@ -122,7 +123,7 @@ export const recordsRead = defineRead(
       context.services.records(input, context.prepared).pipe(
         Effect.mapError(readFailure),
         Effect.map((result) => ({
-          evidence: { resultCount: result.products.length + (result.suggestions?.length ?? 0) },
+          evidence: recordsEvidence(result),
           result,
         })),
       ),

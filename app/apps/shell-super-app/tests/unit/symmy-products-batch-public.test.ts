@@ -316,6 +316,13 @@ describe('Symmy products batch public mapping', () => {
       expect(Result.isFailure(decode(packagedBody({ orderMultiple })))).toBe(true);
       expect(Result.isFailure(decode(packagedBody({ minimumQuantity: orderMultiple })))).toBe(true);
     }
+    for (const measurement of ['7.07', '1330', '0.5', null]) {
+      expect(Result.isSuccess(decode(packagedBody({ lengthMm: measurement, weightGrams: measurement })))).toBe(true);
+    }
+    for (const measurement of ['0', '-1', 'NULL', '', 7.07]) {
+      expect(Result.isFailure(decode(packagedBody({ lengthMm: measurement })))).toBe(true);
+      expect(Result.isFailure(decode(packagedBody({ weightGrams: measurement })))).toBe(true);
+    }
     expect(Result.isFailure(decode(packagedBody({ orderMultiple: '10', unknown: 1 })))).toBe(true);
   });
 

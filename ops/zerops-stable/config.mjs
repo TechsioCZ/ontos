@@ -118,6 +118,7 @@ const storefrontVariables = {
   optional: {
     ONTOS_STOREFRONT_ERP_OFFERS: (value, path, variables) =>
       erpOffers(value, path, variables.ONTOS_STOREFRONT_LEGAL_ENTITY_ID.toLowerCase()),
+    STOREFRONT_IMAGE_HOSTS: hostList,
   },
 };
 

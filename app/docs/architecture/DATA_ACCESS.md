@@ -49,11 +49,23 @@ Core runs reads in this exact order:
 
 Definite authorization or Policy denial runs no handler and writes sanitized denied evidence in a separate Core-owned transaction. Indeterminate context, permission, Policy, or evidence persistence fails closed and retryably. Evidence contains no raw query, result rows, provider diagnostics, authorization internals, or foreign identifiers. Metadata-only is the default; hash-only or an already-supported redacted mode requires an explicit descriptor policy.
 
-Data Access Events carry no correlation identifier. The governed-read HTTP seam therefore logs one operational record per Read that reaches Core, under the request's correlation identifier: the read key as served, or with the tags and codes it did not succeed with. It holds no input, result or reason, and it is not read evidence. A request refused before Core runs, such as at principal authentication, leaves no such record.
+`request_evidence` on `core.data_access_events` and `core.action_invocations` describes the HTTP request that caused the row; see [Who asked, and from where](#who-asked-and-from-where). Data Access Events carry no caller correlation identifier. The governed-read HTTP seam therefore logs one operational record per Read that reaches Core, under the request's correlation identifier: the read key as served, or with the tags and codes it did not succeed with. It holds no input, result or reason, and it is not read evidence. A request refused before Core runs, such as at principal authentication, leaves no such record.
 
 The private permission-target resolver derives exact permission targets only from decoded business input and immutable scope; transport metadata never chooses an authorization target. Owner-specific business targets follow the [versioned owner permission contract](./ACTIONS.md#owner-business-permission-targets), while Core retains Current permission enforcement and trusted scope agreement. Grant IDs and Read transport/history projections remain distinct; changing the representation must preserve the original canonical target and query hash. Search providers also declare a private result-target resolver. Core bulk-checks every returned resource reference and releases no result if any reference is denied or indeterminate. Metadata-only reads reject hashes, while hash-only reads accept only bounded SHA-256 values and paired fingerprint metadata.
 
 Every Shell-to-MicroVertical provider attempt acquires a fresh assertion for that provider's app audience. The provider transport receives only the resulting Authorization value and business payload; receiving BFFs verify the Bearer assertion before invoking `ReadRuntime`.
+
+## Who asked, and from where
+
+`request_evidence` holds a server-made request ID, the `deviceId`, addresses (`realIp`, `forwardedFor`, `peerIp`), the user agent, client hints, languages, fetch metadata, a `fingerprint` over the browser details, and the method, path and referring page without their query strings. The global request middleware (`packages/core-runtime/src/http/request-evidence.ts`) captures it for every HTTP request; work that no request caused, such as a worker run, stores null. It never holds cookies, credentials, request bodies or results, and it never enters logs, traces or metrics.
+
+Read it as evidence, not identity:
+
+- `realIp` is the address that connected to the balancer, which overwrites anything the client sent. It can be a shared office, VPN or proxy address.
+- `deviceId` is the digest of the HttpOnly `ontos-device` cookie that every Shell document gives a browser without one. It follows one browser profile across sessions, accounts and addresses for up to 400 days. Clearing cookies or a private window starts a new one.
+- The client states everything else and can forge it. Scripts usually lack `fetchMetadata` and `deviceId`.
+
+`auth.staff_security_events` holds the matching sign-in trail: `sign_in_succeeded`, `sign_in_failed` with its reason, `sign_out_requested`, and `session_created` and `session_deleted`, which a trigger writes for every session row, bulk revocations included. A session that only expires leaves no deletion event. An attempted login is stored as the keyed digest of `staff_sign_in_limits`, never as the typed address. Join the trail to data access on `auth_context_ref = 'better-auth-session:' || session_id`. The application may only insert into it; reading needs the database administrator.
 
 ## PostgreSQL Isolation
 

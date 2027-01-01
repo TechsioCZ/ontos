@@ -20,6 +20,7 @@ import {
   erpOrderMultipleHelp,
   erpStepLabel,
   erpPackageHelp,
+  erpMeasurementHelp,
   erpTiersHelp,
   erpUnitHelp,
   nextTierKey,
@@ -565,10 +566,10 @@ export const VariantDetailEditor = (props: VariantDetailEditorProps) => {
           size="sm"
         />
         <variantsFields.rows.weightGramsText
-          disabled={disabled}
-          helpText="0 nebo prázdné = neuvádět."
+          disabled={disabled || draft.weightFromErp === true}
+          helpText={draft.weightFromErp === true ? erpMeasurementHelp : '0 nebo prázdné = neuvádět.'}
           id={`${idPrefix}-weight`}
-          inputMode="numeric"
+          inputMode="decimal"
           label={t('merchandise.pages.products.fields.weightGrams')}
           name={`${idPrefix}-weight`}
           size="sm"

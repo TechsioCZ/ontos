@@ -1,3 +1,4 @@
+import { orderedRecordEvidence } from '../api/ordered-record-evidence.ts';
 import {
   OperationContextUnavailable,
   ReadHandlerUnavailable,
@@ -75,7 +76,7 @@ export const metricListRead = defineRead(
       moduleKey,
       role: 'api',
     }),
-    evidencePolicy: { captureMode: 'metadata_only', policyKey: 'demo.sales-insights.api.metric-list.evidence.v1' },
+    evidencePolicy: { captureMode: 'hash_only', policyKey: 'demo.sales-insights.api.metric-list.evidence.v2' },
     inputSchema: Schema.Struct({}),
     legalEntityScope: 'required',
     owningModuleKey: moduleKey,
@@ -92,7 +93,13 @@ export const metricListRead = defineRead(
     finish: (_input, context) =>
       finishSalesInsightsRecords({}, context.loaded, context.prepared, context.scope).pipe(
         Effect.mapError(readFailure),
-        Effect.map(({ items }) => ({ evidence: { resultCount: items.length }, result: { items } })),
+        Effect.map(({ items }) => ({
+          evidence: orderedRecordEvidence(
+            'demo.sales-insights.api.metric-list.ordered-ids.v1',
+            items.map((row) => row.ref.resourceId),
+          ),
+          result: { items },
+        })),
       ),
   },
   makeServices,

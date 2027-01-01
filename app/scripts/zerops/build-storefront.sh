@@ -66,10 +66,10 @@ node --test scripts/zerops/prove-storefront-artifact.test.mjs
 # `next typegen`, then tsrs over Next's tsconfig.json with the generated route types. The build still runs Next's own
 # type step too, until the storefronts emit declarations cleanly under the workspace typecheck.
 mise exec -- pnpm --filter "$package" run typecheck
-# AKROS reads STOREFRONT_IMAGE_HOSTS (empty) in next.config.ts; N1 reads nothing at build. No secret is present.
+# AKROS reads STOREFRONT_IMAGE_HOSTS (the value its setup declares in zerops.yaml) in next.config.ts; N1 reads nothing at build. No secret is present.
 # Next's type check holds the owner API types the storefronts import: a cold N1 build peaks near 3.3 GiB, past Node's
 # default heap (about 2 GiB), so the build gets 4 GiB of the runner's 16 GB. AKROS gets the same.
-if [ "$package" = akros-storefront ]; then export STOREFRONT_IMAGE_HOSTS=''; fi
+if [ "$package" = akros-storefront ]; then export STOREFRONT_IMAGE_HOSTS='cdn.ontos-stage.web-revolution.cz'; fi
 NODE_OPTIONS=--max-old-space-size=4096 mise exec -- pnpm --filter "$package" run build
 # Identity of the exact Next output packaged below, not the workflow commit or a separate build.
 if [ "$setup" = n1 ]; then

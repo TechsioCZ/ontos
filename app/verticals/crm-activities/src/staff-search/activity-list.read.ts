@@ -1,3 +1,4 @@
+import { orderedRecordEvidence } from '../api/ordered-record-evidence.ts';
 import {
   OperationContextUnavailable,
   ReadHandlerUnavailable,
@@ -75,7 +76,7 @@ export const activityListRead = defineRead(
       moduleKey,
       role: 'api',
     }),
-    evidencePolicy: { captureMode: 'metadata_only', policyKey: 'crm.activities.api.activity-list.evidence.v1' },
+    evidencePolicy: { captureMode: 'hash_only', policyKey: 'crm.activities.api.activity-list.evidence.v2' },
     inputSchema: Schema.Struct({}),
     legalEntityScope: 'required',
     owningModuleKey: moduleKey,
@@ -92,7 +93,13 @@ export const activityListRead = defineRead(
     finish: (_input, context) =>
       finishCrmActivitiesRecords({}, context.loaded, context.prepared, context.scope).pipe(
         Effect.mapError(readFailure),
-        Effect.map(({ items }) => ({ evidence: { resultCount: items.length }, result: { items } })),
+        Effect.map(({ items }) => ({
+          evidence: orderedRecordEvidence(
+            'crm.activities.api.activity-list.ordered-ids.v1',
+            items.map((row) => row.ref.resourceId),
+          ),
+          result: { items },
+        })),
       ),
   },
   makeServices,

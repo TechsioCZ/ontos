@@ -1,3 +1,4 @@
+import type { RequestEvidence } from '@app/core-runtime/http/request-evidence';
 import { defineRelations, sql } from 'drizzle-orm';
 import {
   boolean,
@@ -31,6 +32,7 @@ export const AUTH_TABLE_INVENTORY = [
   'gateway_relay_exchanges',
   'gateway_assertion_redemptions',
   'staff_sign_in_limits',
+  'staff_security_events',
 ] as const;
 
 export const authSchema = pgSchema(AUTH_SCHEMA_NAME);
@@ -416,6 +418,33 @@ export const staffSignInLimits = authSchema.table(
   (table) => [index('auth_staff_sign_in_limits_expiry_idx').on(table.expiresAt)],
 );
 
+// No foreign keys: removing a session or identity must not erase the incident trail.
+export const staffSecurityEvents = authSchema.table(
+  'staff_security_events',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    occurredAt: timestamp('occurred_at', { withTimezone: true })
+      .default(sql`clock_timestamp()`)
+      .notNull(),
+    kind: text('kind', {
+      enum: ['sign_in_succeeded', 'sign_in_failed', 'sign_out_requested', 'session_created', 'session_deleted'],
+    }).notNull(),
+    failureCode: text('failure_code'),
+    subjectDigest: text('subject_digest'),
+    userId: text('user_id'),
+    sessionId: text('session_id'),
+    tenantId: uuid('tenant_id'),
+    impersonatorId: text('impersonator_id'),
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
+    requestEvidence: jsonb('request_evidence').$type<RequestEvidence>(),
+  },
+  (table) => [
+    index('auth_staff_security_events_session_idx').on(table.sessionId, table.occurredAt),
+    index('auth_staff_security_events_user_idx').on(table.userId, table.occurredAt),
+    index('auth_staff_security_events_time_idx').on(table.occurredAt),
+  ],
+);
+
 export const authDatabaseSchema = {
   account,
   apikey,
@@ -431,6 +460,7 @@ export const authDatabaseSchema = {
   oauthResource,
   session,
   staffSignInLimits,
+  staffSecurityEvents,
   supportImpersonationRecovery,
   user,
   verification,
@@ -487,4 +517,5 @@ export const AUTH_TABLES = [
   gatewayRelayExchanges,
   gatewayAssertionRedemptions,
   staffSignInLimits,
+  staffSecurityEvents,
 ] as const;

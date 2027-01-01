@@ -14,6 +14,7 @@ import {
 } from 'effect/http';
 
 import { admitModuleApiRequest } from './admission.ts';
+import { servedClientDescription } from './client-description.ts';
 import { ownerServerTimings } from './owner-timing.ts';
 import { relayModuleResponse } from './response-relay.ts';
 
@@ -99,9 +100,19 @@ export const dispatchApprovedModuleApiRequest = Effect.fn('ModuleApi.dispatchApp
   },
 );
 
+/**
+ * Dispatches a request the Shell composed itself. It carries the client description of the request being served, so
+ * the owner's audit rows describe the person and not the Shell; a header the Shell set itself is kept.
+ */
 export const dispatchModuleApiRequest = Effect.fn('ModuleApi.dispatchRequest')(function* dispatchRequest(
   request: Request,
 ) {
+  const description = yield* servedClientDescription;
+  for (const [name, value] of Object.entries(description)) {
+    if (!request.headers.has(name)) {
+      request.headers.set(name, value);
+    }
+  }
   return yield* dispatchApprovedModuleApiRequest(request, yield* ActiveApplicationCompositionService);
 });
 

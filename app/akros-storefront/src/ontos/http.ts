@@ -115,19 +115,27 @@ const statusByOperationFailure = {
 const noStore = { "cache-control": "no-store" };
 
 /** `message`: the route's localized fallback text for a real OntOS failure (`t.server.outage.*`). */
-export const problem = (cause: unknown, message: string, headers: HeadersInit = noStore) => {
+export const problem = (
+  cause: unknown,
+  message: string,
+  headers: HeadersInit = noStore,
+  extra: Readonly<Record<string, Schema.Json | undefined>> = {},
+) => {
   if (isRequestError(cause)) {
     const issues = cause.issue === undefined ? undefined : [{ code: cause.issue }];
-    return Response.json({ issues, message: cause.message }, { headers, status: cause.status });
+    return Response.json(
+      { ...extra, issues, message: cause.message },
+      { headers, status: cause.status },
+    );
   }
   if (isOperationError(cause)) {
     return Response.json(
-      { code: cause.kind, message },
+      { ...extra, code: cause.kind, message },
       { headers, status: statusByOperationFailure[cause.kind] },
     );
   }
   storefrontRuntime.runSync(
     Console.error("[AKROS]", isError(cause) ? cause.message : "Request failed"),
   );
-  return Response.json({ message }, { headers, status: 503 });
+  return Response.json({ ...extra, message }, { headers, status: 503 });
 };

@@ -10,10 +10,18 @@ import { cs } from "@/i18n/cs";
 import { RequestError } from "./http";
 import { signInHref } from "./active-market";
 
+/** `PENDING`: this submission filed the request. `ALREADY_PENDING`: an earlier one did, and nothing new was filed. */
+export type B2bRequestState = "ALREADY_PENDING" | "PENDING";
 /** Public account transport; provider internals never reach the browser. */
 export type AccountSubmissionResponse =
-  | { readonly code?: never; readonly message?: never; readonly outcome: string }
   | {
+      readonly b2bRequest?: B2bRequestState;
+      readonly code?: never;
+      readonly message?: never;
+      readonly outcome: string;
+    }
+  | {
+      readonly b2bRequest?: B2bRequestState;
       readonly code?: "verification_required";
       readonly message: string;
       readonly outcome?: never;

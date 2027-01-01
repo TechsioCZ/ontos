@@ -12,6 +12,7 @@ import {
 import { readOwnerActionApprovalRouting } from '@app/core-runtime/access/approvals/owner-runtime';
 import { Context, Effect, Layer, Schema } from 'effect';
 
+import { servedClientDescription } from '../../src/module-api/client-description.ts';
 import { GatewayIssuer } from '../auth/gateway-issuer.ts';
 import { ShellInstalledModuleCatalog } from '../modules/installed-module-catalog.ts';
 import type { ShellInstalledCatalog } from '../modules/installed-module-catalog.ts';
@@ -151,6 +152,7 @@ export const makeApprovalOwnerTransport = Effect.gen(function* makeApprovalOwner
             scopeId: frozen.scopeId,
           }).pipe(Effect.mapError(unavailable)),
           headers: {
+            ...(yield* servedClientDescription),
             accept: 'application/json',
             authorization: `Bearer ${assertion.token}`,
             'content-type': 'application/json',

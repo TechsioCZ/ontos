@@ -12,7 +12,7 @@ import { makeActionRepository } from '../../src/actions/repository.ts';
 import { makeActionRuntime } from '../../src/actions/runtime.ts';
 import { ActionTransactionError, getActionTransactionErrorCause } from '../../src/actions/transaction-error.ts';
 import { DATABASE_POOLS, makeCoreDatabase } from '../../src/db/client.ts';
-import { loadDatabaseConfig } from '../../src/db/config.ts';
+import { loadDatabaseConfig, loadDatabaseConnectionPair } from '../../src/db/config.ts';
 import { SHARED_RUNTIME_IDENTITY } from '../../src/db/database-identities.ts';
 import {
   actionInvocations,
@@ -189,6 +189,8 @@ const signalled = <Signal, Value, Failure>(signal: Deferred.Deferred<Signal>, fi
 const makeAdmissionFixture = Effect.gen(function* makeAdmissionFixture() {
   const crypto = yield* SecureRandom.SecureRandom;
   const [tenantId, principalId, authBindingId] = yield* Effect.all([crypto.uuidV4(), crypto.uuidV4(), crypto.uuidV4()]);
+  const { admin } = yield* loadDatabaseConnectionPair();
+  const { executor: cleanupExecutor } = yield* makeCoreDatabase(admin, DATABASE_POOLS.operator);
   const observer = yield* openDatabase;
   // Registered before any attempt is forked, so it runs after every attempt has ended.
   yield* Effect.addFinalizer(() =>
@@ -204,7 +206,7 @@ const makeAdmissionFixture = Effect.gen(function* makeAdmissionFixture() {
         principalAuthBindings,
         principals,
       ],
-      (table) => observer.executor.delete(table).where(eq(table.tenantId, tenantId)),
+      (table) => cleanupExecutor.delete(table).where(eq(table.tenantId, tenantId)),
       // Core retains access intent (D27): the Tenant's scope and fence, and so the Tenant, stay.
       { discard: true },
     ).pipe(Effect.orDie),

@@ -2,6 +2,7 @@ import { ReadPermissionDenied } from '@app/core-runtime';
 import { moduleReleaseFetch } from '@app/core-runtime/unit-service-fetch';
 import { Effect, Schema } from 'effect';
 
+import { servedClientDescription } from '../../src/module-api/client-description.ts';
 import { ShellProviderUnavailableError } from './shell-resources.ts';
 import type { ShellSearchProviderHandler, ShellSearchProviderRequest } from './shell-resources.ts';
 
@@ -55,6 +56,7 @@ export const makeModuleSearchProviderGateway = (transport: ModuleReleaseTranspor
         new Request(new URL(path, 'https://module.invalid'), {
           body: yield* encodeProviderPayload(providerPayload(input)),
           headers: {
+            ...(yield* servedClientDescription),
             accept: 'application/json',
             authorization: input.authorization,
             'content-type': 'application/json',

@@ -584,6 +584,16 @@ all of them. Only a `suggestions` request fills the field.
 This addition is scoped to the demo branch. No route, permission, grant, header, error or required field changes,
 and existing requests and answers stay as they are.
 
+## Amendment, 1 January 2027: parcel measurements from the ERP on the demo branch
+
+> **Status.** Follows the product owner's decision of 1 January 2027 on issue #2511 that Symmy sends weights and
+> lengths and that delivery limits use them.
+
+The shared records answer of `storefront-merchandise` states `weightGrams` of a product and of a variant with decimals
+(7.07 g), where it was a whole number. A variant gains an optional `lengthMm`, and products and variants gain the
+optional `sourceLength` and `sourceWeight`, which mark a value the ERP owns. No route, permission, header, error or
+required field changes.
+
 ## Considered options
 
 1. **Keep the generator as the source.** Rejected: a route would be stated in command-line flags, the HttpApi it

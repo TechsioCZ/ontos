@@ -38,6 +38,11 @@ export const SHARED_RUNTIME_REVOKED_SEQUENCES = ['catalog.search_source_impacts_
 
 export const SHARED_RUNTIME_TABLE_GRANT_EXCEPTIONS = [
   {
+    privileges: ['insert'],
+    reason: 'Only incident administrators may read staff security events; runtime only appends',
+    table: 'auth.staff_security_events',
+  },
+  {
     privileges: ['select', 'insert'],
     reason: 'Access write provenance is append-only evidence',
     table: 'core.access_write_provenance',
@@ -89,6 +94,22 @@ export const SHARED_RUNTIME_TABLE_GRANT_EXCEPTIONS = [
     privileges: ['select', 'insert', 'update', 'delete'],
     reason: 'Product writes retain owner guards; TRUNCATE cannot bypass the inventory epoch',
     table: 'catalog.products',
+  },
+  {
+    columns: { update: ['committed_reply_json', 'completed_at', 'status'] },
+    privileges: ['select', 'insert', 'update'],
+    reason: 'Action settlement and media disposal may change only lifecycle state and the committed reply',
+    table: 'core.action_invocations',
+  },
+  {
+    privileges: ['select', 'insert'],
+    reason: 'Core audit evidence is append-only',
+    table: 'core.audit_events',
+  },
+  {
+    privileges: ['select', 'insert'],
+    reason: 'Core data access evidence is append-only',
+    table: 'core.data_access_events',
   },
   {
     privileges: ['select', 'insert'],

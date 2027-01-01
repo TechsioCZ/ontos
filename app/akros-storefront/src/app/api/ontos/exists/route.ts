@@ -1,6 +1,6 @@
 import "server-only";
 import { createCatalog } from "@/ontos/catalog-model";
-import { getCategoryModel, readProducts } from "@/ontos/catalog-server";
+import { getNavigationModel, readProducts } from "@/ontos/catalog-server";
 
 /**
  * The same reads the pages make (shared public data): does this product or category exist and sell, and under which slug does
@@ -18,8 +18,8 @@ const shownSlug = async (path: string): Promise<string | true | undefined> => {
     const model = createCatalog(page, { categories: [] });
     return model.getProductBySlug(id)?.slug;
   }
-  // Navigation already has every localized slug. The page alone needs content and cards.
-  const catalog = await getCategoryModel("");
+  // Navigation has every localized slug of a category with products; only one without any is read by itself.
+  const catalog = await getNavigationModel(id);
   return catalog.getCategoryBySlug(id)?.slug;
 };
 

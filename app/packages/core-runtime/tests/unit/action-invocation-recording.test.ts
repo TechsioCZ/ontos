@@ -1,12 +1,13 @@
 /** How the Action repository records an invocation or answers the one a same-key request already recorded. */
 import { NodeCrypto } from '@effect/platform-node';
-import { DateTime, Effect, Schema } from 'effect';
+import { DateTime, Effect, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
 import type { ActionTransportMetadata } from '../../src/actions/context.ts';
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
 import { makeActionRepository } from '../../src/actions/repository.ts';
+import { captureRequestEvidence, CurrentRequestEvidence } from '../../src/http/request-evidence.ts';
 import { makeTestDatabase } from '../support/database.ts';
 
 const tenantId = '00000000-0000-4000-8000-000000000001';
@@ -94,7 +95,16 @@ it.layer(NodeCrypto.layer)('Recording an Action invocation', (suite) => {
 
   suite.effect('writes every recorded fact under its own column', () =>
     Effect.gen(function* recordedFacts() {
-      const { statements } = yield* record([[invocationRow('received')]]);
+      const requestEvidence = yield* captureRequestEvidence({
+        cookies: {},
+        headers: { 'user-agent': 'import-client/1.0', 'x-real-ip': '203.0.113.7' },
+        method: 'POST',
+        peerAddress: Option.some('192.0.2.2'),
+        url: '/api/pricing/import',
+      });
+      const { statements } = yield* record([[invocationRow('received')]]).pipe(
+        Effect.provideService(CurrentRequestEvidence, requestEvidence),
+      );
       const { params, sql } = statements[0] ?? { params: [], sql: '' };
       const { columns = '', values = '' } =
         /insert into "core"\."action_invocations" \((?<columns>[^)]*)\) select (?<values>.*?) from \(select 1\)/u.exec(
@@ -102,7 +112,7 @@ it.layer(NodeCrypto.layer)('Recording an Action invocation', (suite) => {
         )?.groups ?? {};
       const bound = values.split(', ').map((value) => {
         const { column, position, type } =
-          /^\$(?<position>\d+)::(?<type>text|uuid) as (?<column>"\w+")$/u.exec(value)?.groups ?? {};
+          /^\$(?<position>\d+)::(?<type>jsonb|text|uuid) as (?<column>"\w+")$/u.exec(value)?.groups ?? {};
         return { column, type, value: params[Number(position) - 1] };
       });
       expect(bound.map(({ column }) => column)).toEqual(columns.split(', '));
@@ -116,6 +126,10 @@ it.layer(NodeCrypto.layer)('Recording an Action invocation', (suite) => {
         '"impersonated_by_principal_id"': { type: 'uuid', value: null },
         '"legal_entity_id"': { type: 'uuid', value: legalEntityId },
         '"principal_id"': { type: 'uuid', value: principalId },
+        '"request_evidence"': {
+          type: 'jsonb',
+          value: yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(requestEvidence),
+        },
         '"request_hash"': { type: 'text', value: requestHash },
         '"status"': { type: 'text', value: 'received' },
         '"target_module_key"': { type: 'text', value: 'commerce.pricing' },

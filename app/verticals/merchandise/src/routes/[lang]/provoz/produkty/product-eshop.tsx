@@ -159,6 +159,7 @@ const EMPTY_VARIANT_DETAILS: VariantDetailDraft = {
   tiersMinimumText: '',
   unit: '',
   unitFromErp: false,
+  weightFromErp: false,
   weightGramsText: '',
 };
 
@@ -221,6 +222,7 @@ const variantDetailsOf = (variant: ProductVariant): VariantDetailDraft => ({
   tiersMinimumText: optionalText(variant.minimumQuantity),
   unit: variant.unit ?? '',
   unitFromErp: variant.sourceUnitOwned === true,
+  weightFromErp: variant.sourceWeight === true,
   weightGramsText: variant.weightGrams === undefined || variant.weightGrams === 0 ? '' : String(variant.weightGrams),
 });
 
@@ -647,7 +649,7 @@ const weightInvalid = (text: string) => {
     return false;
   }
   const weight = Number(text.trim());
-  return !Number.isInteger(weight) || weight < 0 || weight > 1_000_000_000;
+  return !Number.isFinite(weight) || weight < 0 || weight > 1_000_000_000;
 };
 
 const optionalQuantityInvalid = (text: string) => text.trim() !== '' && parseQuantityText(text) === null;

@@ -14,6 +14,7 @@ import { TrustedPrincipalContextSchema } from '../../src/actions/principal-conte
 import { defineGlobalPolicy, denyPolicy } from '../../src/actions/policy.ts';
 import { loadDatabaseConnectionPair } from '../../src/db/config.ts';
 import { applicationCompositionAuthority, coreRelations, dataAccessEvents } from '../../src/db/schema.ts';
+import { captureRequestEvidence, CurrentRequestEvidence } from '../../src/http/request-evidence.ts';
 import {
   drainApplicationCompositionAuthority,
   lockApplicationCompositionPublication,
@@ -155,22 +156,32 @@ it.layer(NodeCrypto.layer.pipe(Layer.provideMerge(NodeServices.layer)), { exclud
               .ownerRegistration,
           },
         );
+        const requestEvidence = yield* captureRequestEvidence({
+          cookies: {},
+          headers: { 'x-real-ip': '192.0.2.7' },
+          method: 'POST',
+          peerAddress: Option.none(),
+          url: '/reads/list',
+        });
         expect(
-          yield* runtime.runRead({
-            input: {},
-            principal,
-            registration,
-            transport: { correlationId },
-          }),
+          yield* runtime
+            .runRead({
+              input: {},
+              principal,
+              registration,
+              transport: { correlationId },
+            })
+            .pipe(Effect.provideService(CurrentRequestEvidence, requestEvidence)),
         ).toEqual(['visible']);
         const evidence = yield* admin.unsafe<{
           action_invocation_id: null;
           outcome: string;
           outcome_code: string;
           query_hash: null;
+          request_evidence: unknown;
           result_count: number;
         }>(
-          `select action_invocation_id, outcome, outcome_code, query_hash, result_count from core.data_access_events where tenant_id = $1 and evidence_policy_key = $2`,
+          `select action_invocation_id, outcome, outcome_code, query_hash, request_evidence, result_count from core.data_access_events where tenant_id = $1 and evidence_policy_key = $2`,
           [tenantId, `${readKey}.v1`],
         );
         expect(evidence).toEqual([
@@ -179,6 +190,7 @@ it.layer(NodeCrypto.layer.pipe(Layer.provideMerge(NodeServices.layer)), { exclud
             outcome: 'allowed',
             outcome_code: 'read_allowed',
             query_hash: null,
+            request_evidence: requestEvidence,
             result_count: 1,
           },
         ]);

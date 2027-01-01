@@ -162,8 +162,10 @@ export const toVariantRecord = (
   // Staff edit the raw variants. Their ERP ownership flags are not fields of a derived variant record.
   const {
     catalogVariantId: _catalogVariant,
+    sourceLength: _lengthOwnership,
     sourcePriceTiers: _tierOwnership,
     sourceUnitOwned: _unitOwnership,
+    sourceWeight: _weightOwnership,
     ...fields
   } = variant;
   const record: VariantRecord = {

@@ -45,6 +45,7 @@ export const nativeScriptTests = [
   'scripts/demo/akros-currency-authority.test.mjs',
   'scripts/demo/akros-currency-preflight.test.mjs',
   'e2e/akros/acceptance/carts-answer.test.mjs',
+  'e2e/akros/acceptance/draft-carts.test.mjs',
   'e2e/akros/acceptance/draft-name.test.mjs',
   'e2e/akros/acceptance/ledger.test.mjs',
   'scripts/zerops/prove-storefront-artifact.test.mjs',

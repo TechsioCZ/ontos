@@ -37,6 +37,7 @@ import {
   staffProducts,
   storefrontOrderStatus,
   storefrontCustomerOrders,
+  storefrontListedProducts,
   storefrontProducts,
 } from '../../src/services/merchandise-queries.ts';
 import {
@@ -52,6 +53,7 @@ import { resetToAkrosBaseline } from '../../src/services/akros-demo-reset.ts';
 import { buildAkrosEncoded } from '../../scripts/akros-catalog.mts';
 import { applyMarketCommand } from '../../src/services/market-commands.ts';
 import {
+  NO_CATALOG_MARKET,
   catalogMarketScope,
   listMarkets,
   loadMarket,
@@ -352,6 +354,67 @@ it.live('lists only main source products where the storefront policy says so and
   );
 });
 
+const inCategory = (id: string) => ({ categoryId: id, categoryPathIds: [id] });
+
+it.live('lists an orphan source variant, and its category in the menu, where no main product is sold', () => {
+  const [base] = catalogInput.products;
+  const [root] = catalogInput.categories;
+  const product = { ...base, variants: [] };
+  const state = decodeState({
+    ...catalogInput,
+    categories: [
+      root,
+      ...['alone', 'mixed', 'withdrawn'].map((id, index) => ({
+        ...root,
+        hasChildren: false,
+        id,
+        name: id,
+        parentId: null,
+        position: index + 10,
+        slug: id,
+      })),
+    ],
+    homepageFeaturedProductIds: [],
+    movements: [],
+    orders: [],
+    products: [
+      ...['alone', 'mixed', 'withdrawn'].map((id) => ({
+        ...product,
+        ...inCategory(id),
+        id: `orphan-${id}`,
+        name: `orphan ${id}`,
+        sku: `ORPHAN-${id}`,
+        slug: `orphan-${id}`,
+        sourceBaseProduct: false,
+      })),
+      { ...product, ...inCategory('mixed'), id: 'main', name: 'main', sku: 'MAIN', slug: 'main' },
+      {
+        ...product,
+        ...inCategory('withdrawn'),
+        id: 'hidden-main',
+        name: 'hidden main',
+        published: false,
+        sku: 'HIDDEN-MAIN',
+        slug: 'hidden-main',
+      },
+    ],
+  });
+  const akros = { sort: 'name' as const, storefrontAppId: 'akros-storefront' };
+  return withMerchandise(state, (fixture) =>
+    Effect.gen(function* orphansWithoutMain() {
+      expect(yield* idsOf(fixture, { ...akros, categorySlug: 'alone' })).toEqual(['orphan-alone']);
+      expect(yield* idsOf(fixture, { ...akros, categorySlug: 'mixed' })).toEqual(['main']);
+      expect(yield* idsOf(fixture, { ...akros, categorySlug: 'withdrawn' })).toEqual(['orphan-withdrawn']);
+      const listing = yield* Schema.decodeEffect(StorefrontCatalogQuerySchema)(akros);
+      const menu = yield* categoryTree(fixture.db, fixture.scope, {
+        listed: storefrontListedProducts(fixture.scope, listing, NO_CATALOG_MARKET),
+        storefront: true,
+      });
+      expect(menu.map(({ id }) => id).toSorted()).toEqual(['alone', 'mixed', 'withdrawn']);
+    }),
+  );
+});
+
 it.live('filters the real Akros Matice import while retaining standalone main products and unfiltered reads', () =>
   Effect.gen(function* importedAkrosListings() {
     const state = decodeState(yield* buildAkrosEncoded());
@@ -361,7 +424,16 @@ it.live('filters the real Akros Matice import while retaining standalone main pr
     const main = visible.filter((product) => product.sourceBaseProduct !== false);
     const matice = state.categories?.find((category) => category.slug === 'matice');
     expect(matice).toBeDefined();
-    const mainNuts = main.filter((product) => product.categoryPathIds?.some((id) => id === matice?.id) === true);
+    // The orphans no main product of their own category leads to; the other 157 stay out of the listings.
+    const mainCategories = new Set(main.map((product) => product.categoryId));
+    const alone = visible.filter(
+      (product) => product.sourceBaseProduct === false && !mainCategories.has(product.categoryId),
+    );
+    expect(alone).toHaveLength(75);
+    const listable = [...main, ...alone];
+    const listableNuts = listable.filter(
+      (product) => product.categoryPathIds?.some((id) => id === matice?.id) === true,
+    );
     const single = main.find((product) => (product.variants?.length ?? 0) === 0);
     if (single === undefined) {
       return yield* Effect.die('The AKROS import must contain a product without variants');
@@ -372,7 +444,7 @@ it.live('filters the real Akros Matice import while retaining standalone main pr
         const unfiltered = yield* catalogPage(fixture, { fields: 'card', pageSize: 1 });
         const filtered = yield* catalogPage(fixture, { ...akros, fields: 'card', pageSize: 1 });
         expect(unfiltered.total).toBe(visible.length);
-        expect(filtered.total).toBe(main.length);
+        expect(filtered.total).toBe(listable.length);
         const originalNuts = yield* idsOf(fixture, { categorySlug: 'matice', pageSize: 250 });
         const listedNuts = yield* catalogPage(fixture, {
           ...akros,
@@ -383,8 +455,9 @@ it.live('filters the real Akros Matice import while retaining standalone main pr
         expect(originalNuts).toContain('product-31935');
         expect(originalNuts).toHaveLength(101);
         expect(staffProductIds(listedNuts)).not.toContain('product-31935');
-        expect(listedNuts.total).toBe(84);
-        expect(new Set(staffProductIds(listedNuts))).toEqual(new Set(mainNuts.map((product) => product.id)));
+        // 84 main products and the one nut of AN 1021, which has no main product.
+        expect(listedNuts.total).toBe(85);
+        expect(new Set(staffProductIds(listedNuts))).toEqual(new Set(listableNuts.map((product) => product.id)));
         expect(yield* idsOf(fixture, { ...akros, productIds: ['product-31935'] })).toEqual(['product-31935']);
         expect(yield* idsOf(fixture, { ...akros, q: single.sku })).toContain(single.id);
       }),
@@ -644,16 +717,15 @@ it.live('projects compact category content identically to the full tree and hide
     };
     const full = yield* categoryTree(db, scope, { activeSlug: 'active', storefront: true });
     const compact = yield* categoryTree(db, scope, { activeSlug: 'active', contentOnly: true, storefront: true });
-    expect(compact).toEqual(
-      full.filter((node) => node.id === 'active' || Option.getOrNull(node.parentId) === 'active'),
-    );
-    expect(compact.map((node) => node.id)).toEqual(['active', 'child']);
-    expect(compact[0]).toMatchObject({
+    // The ancestors come along: the navigation has none of a branch without a listed product.
+    expect(compact).toEqual(full.filter((node) => node.id !== 'other'));
+    expect(compact.map((node) => node.id)).toEqual(['root', 'active', 'child']);
+    expect(compact[1]).toMatchObject({
       description: 'Description active',
       heading: 'Heading active',
       longDescription: 'Long active',
     });
-    expect(compact[1]).toMatchObject({ imageAlt: 'Image child', imageSrc: '/images/child.jpg' });
+    expect(compact[2]).toMatchObject({ imageAlt: 'Image child', imageSrc: '/images/child.jpg' });
     expect(yield* categoryTree(db, scope, { activeSlug: 'hidden', contentOnly: true, storefront: true })).toEqual([]);
     expect(yield* categoryTree(db, scope, { activeSlug: 'missing', contentOnly: true, storefront: true })).toEqual([]);
   }),
@@ -741,7 +813,8 @@ it.live('reads compact content with the full tree visibility rules across ancest
           for (const activeId of ['active', 'hidden-active', 'missing']) {
             const full = yield* categoryTree(fixture.db, fixture.scope, { activeId, storefront: true });
             const expected = full.filter(
-              (category) => category.id === activeId || Option.getOrNull(category.parentId) === activeId,
+              ({ id, parentId }) =>
+                activeId === 'active' && (id === 'root' || id === activeId || Option.getOrNull(parentId) === activeId),
             );
             for (const selector of [{ activeId }, { activeSlug: activeId }]) {
               expect(
@@ -759,7 +832,7 @@ it.live('reads compact content with the full tree visibility rules across ancest
               contentOnly: true,
               storefront: true,
             })).map((category) => category.id),
-          ).toEqual(['active', 'child']);
+          ).toEqual(['root', 'active', 'child']);
           expect(
             yield* categoryTree(fixture.db, fixture.scope, {
               activeSlug: 'hidden-active',

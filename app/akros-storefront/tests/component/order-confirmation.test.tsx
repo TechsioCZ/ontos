@@ -39,6 +39,7 @@ let statusFreight: NonNullable<StatusBody["toptrans"]> | null;
 let statusPayment: StatusPayment | null;
 let startReply: () => Response;
 let changeReply: () => Response;
+let comgateReply: (step: string) => Response;
 
 const receiptPolls = () =>
   network.requests.filter((request) => new URL(request.url).pathname === "/api/ontos/order-emails")
@@ -46,6 +47,7 @@ const receiptPolls = () =>
 
 beforeEach(async () => {
   changeReply = () => Response.json({}, { status: 409 });
+  comgateReply = () => Response.json({ paymentStatus: "PENDING" });
   statusFreight = null;
   statusPayment = null;
   startReply = () =>
@@ -79,6 +81,9 @@ beforeEach(async () => {
     }
     if (path === "/api/ontos/payments/comgate/change" && request.method === "POST") {
       return changeReply();
+    }
+    if (/\/payments\/comgate\/(?:start|status)$/u.test(path) && request.method === "POST") {
+      return comgateReply(path.slice(path.lastIndexOf("/") + 1));
     }
     if (path === "/api/ontos/payments/mock/start" && request.method === "POST") {
       return startReply();
@@ -520,3 +525,77 @@ it("PLT-05 a guest explicitly confirms the fee and new total then refreshes the 
     { ...proof, confirmation },
   ]);
 });
+
+const comgateCalls = () =>
+  network.requests
+    .map(({ url }) => new URL(url).pathname)
+    .filter((path) => /\/comgate\/(?:start|status)$/u.test(path));
+
+it("goes to Comgate by itself right after the order is placed, and only once", async () => {
+  statusPayment = { label: "Kartou", method: "ONLINE_GATEWAY", status: "PENDING" };
+  storeGuestReceipt();
+  browserAt(`${network.origin}/cs/potvrzeni-objednavky?order=guest-order-1&payment=comgate`);
+  comgateReply = () => Response.json({ paymentRedirectUrl: `${network.origin}/gateway?id=CG-1` });
+  const left = Promise.withResolvers<{ href: string; search: string }>();
+  const assign = rstest.spyOn(window.location, "assign").mockImplementation((href) => {
+    left.resolve({ href: String(href), search: window.location.search });
+  });
+  try {
+    render(<GuestOrderConfirmation cardGateway orderId="guest-order-1" paymentGateway="comgate" />);
+    // The page the shopper returns to no longer starts a payment.
+    expect(await left.promise).toEqual({
+      href: `${network.origin}/gateway?id=CG-1`,
+      search: "?order=guest-order-1",
+    });
+    await act(async () => await network.idle());
+    expect(comgateCalls()).toEqual(["/api/ontos/payments/comgate/start"]);
+  } finally {
+    assign.mockRestore();
+  }
+});
+
+it("asks Comgate for the result when a guest returns, and shows it at once", async () => {
+  statusPayment = { label: "Kartou", method: "ONLINE_GATEWAY", status: "PENDING" };
+  storeGuestReceipt();
+  browserAt(`${network.origin}/cs/potvrzeni-objednavky?order=guest-order-1`);
+  comgateReply = () => {
+    statusPayment = { label: "Kartou", method: "ONLINE_GATEWAY", status: "PAID" };
+    return Response.json({ paymentStatus: "PAID" });
+  };
+  render(<GuestOrderConfirmation cardGateway orderId="guest-order-1" paymentGateway="comgate" />);
+  await waitFor(() => expect(comgateCalls()).toEqual(["/api/ontos/payments/comgate/status"]));
+  await waitFor(() =>
+    expect(document.querySelector("[data-sf-live-order-status]")?.textContent).toContain(
+      "Zaplaceno",
+    ),
+  );
+  expect(document.querySelector("[data-sf-payment-due]")).toBeNull();
+});
+
+it.each([
+  ["still payable", () => Response.json({ paymentStatus: "PENDING" }), "PENDING"],
+  ["already paid", () => Response.json({ message: "Zaplaceno" }, { status: 409 }), "PAID"],
+] as const)(
+  "Back after a retry, now %s, replaces the restored page's cancelled payment",
+  async (_state, reply, now) => {
+    statusPayment = { label: "Kartou", method: "ONLINE_GATEWAY", status: "CANCELLED" };
+    storeGuestReceipt();
+    browserAt(`${network.origin}/cs/potvrzeni-objednavky?order=guest-order-1`);
+    render(<GuestOrderConfirmation cardGateway orderId="guest-order-1" paymentGateway="comgate" />);
+    await screen.findByRole("button", { name: "Změnit způsob platby" });
+    expect(comgateCalls()).toEqual([]);
+    comgateReply = () => {
+      statusPayment = { label: "Kartou", method: "ONLINE_GATEWAY", status: now };
+      return reply();
+    };
+    const restored = new Event("pageshow");
+    Object.defineProperty(restored, "persisted", { value: true });
+    act(() => {
+      window.dispatchEvent(restored);
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Změnit způsob platby" })).toBeNull(),
+    );
+    expect(comgateCalls()).toEqual(["/api/ontos/payments/comgate/status"]);
+  },
+);

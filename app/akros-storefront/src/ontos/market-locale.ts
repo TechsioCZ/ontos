@@ -99,7 +99,8 @@ export const isMarketRedirectPath = (href: string, locale: string): boolean => {
 };
 
 /**
- * The shop's payment page (`/cs/platba/mock?token=…`; ŠroubShop's English one is `/en/payment/…`): the only place a
+ * The shop's payment page (`/cs/platba/mock?token=…`; ŠroubShop's English one is `/en/payment/…`), or AKROS's
+ * confirmation that starts the Comgate payment (`/cs/potvrzeni-objednavky?order=…&payment=comgate`): the only places a
  * placed order may send the browser. Anything else (another site, another page, mixed-language words) is not.
  */
 export const isPaymentPagePath = (href: string): boolean => {
@@ -111,7 +112,8 @@ export const isPaymentPagePath = (href: string): boolean => {
   return (
     url.origin === SAME_SITE_BASE &&
     locale !== undefined &&
-    rest.startsWith(locale === "en" ? "/payment/" : "/platba/")
+    (rest.startsWith(locale === "en" ? "/payment/" : "/platba/") ||
+      (locale === "cs" && rest === "/potvrzeni-objednavky"))
   );
 };
 

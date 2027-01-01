@@ -3925,7 +3925,8 @@ const apiKeyGatewayReadGroupLive = HttpApiBuilder.group(ShellAuthenticationApi, 
         );
       }
       // Dispatch in-process, through the very same composition/release admission and owner transport.
-      // Never forward the API key, cookies or arbitrary caller headers to the owner.
+      // Never forward the API key, a session or other credential cookie, or arbitrary caller headers to the owner. The
+      // dispatcher adds only the caller's client description (`servedClientDescription`).
       const body = yield* payload.ownerBody.pipe(Effect.orDie);
       const encodedContext = yield* Schema.encodeEffect(Schema.fromJsonString(GatewayContextResponseSchema))(
         context,
