@@ -1049,6 +1049,23 @@ const committedReplyPersistenceFailure = (cause: unknown) =>
 const encodeCommittedReplyJson = <Value>(schema: Schema.Constraint, value: Value) =>
   Schema.encodeUnknownResult(Schema.toCodecJson(Schema.make<Schema.ConstraintEncoder<unknown>>(schema.ast)))(value);
 
+/**
+ * A result in the encoded form its hash is built from, and as the reply Core saves. Effect answers a schema's own AST as
+ * its JSON codec exactly when the encoded form is JSON already: one encoding is then both. Any other schema (a date, a
+ * number that may not be finite) has a JSON form of its own, encoded only when a reply is saved.
+ */
+const encodeActionResult = <Value>(schema: Schema.Constraint, value: Value, savesReply: boolean) => {
+  const codec = Schema.make<Schema.ConstraintEncoder<unknown>>(schema.ast);
+  if (savesReply && Object.is(Schema.toCodecJson(codec).ast, schema.ast)) {
+    const json = encodeCommittedReplyJson(schema, value);
+    return { encoded: json, toJson: () => json };
+  }
+  return {
+    encoded: Schema.encodeUnknownResult(codec)(value),
+    toJson: () => encodeCommittedReplyJson(schema, value),
+  };
+};
+
 /** Whether an attempt ended in ActionAlreadyCommitted: it met a committed invocation of its own request. */
 const failsWithAlreadyCommitted = <Success, Failure>(exit: Exit.Exit<Success, Failure>) =>
   Exit.isFailure(exit) &&
@@ -4166,10 +4183,9 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
        * The reply this commit saves for a same-key retry. Only an invocation with an idempotency key can
        * ever be replayed, so an invocation without one saves none.
        */
-      const replyToSave = <Value>(
+      const replyToSave = (
         kind: NonNullable<FlushActionSuccessInput['committedReply']>['kind'],
-        schema: Schema.Constraint,
-        value: Value,
+        toJson: () => ReturnType<typeof encodeCommittedReplyJson>,
       ): Effect.Effect<FlushActionSuccessInput['committedReply']> => {
         if (transport.idempotencyKey === undefined) {
           return Effect.succeed(null);
@@ -4177,7 +4193,7 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
         // Decided before the flush: a reply that has no JSON form, or one jsonb cannot hold, is not saved;
         // the Action commits as it did before replies were saved, and a same-key retry answers
         // ActionAlreadyCommitted.
-        const encoded = encodeCommittedReplyJson(schema, value);
+        const encoded = toJson();
         if (Result.isFailure(encoded)) {
           return Effect.logWarning('An Action reply cannot be saved: it has no JSON form', kind).pipe(Effect.as(null));
         }
@@ -4375,15 +4391,16 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
                 catch: (cause) => attachFailureCause(makeHandlerExecutionError(), cause),
                 try: () => computeCanonicalValueHash(committedDomainError.encodedDomainError),
               });
-              committedReply = yield* replyToSave(
-                'rejection',
-                input.registration.descriptor.domainErrorSchema,
-                committedDomainError.domainError,
+              committedReply = yield* replyToSave('rejection', () =>
+                encodeCommittedReplyJson(
+                  input.registration.descriptor.domainErrorSchema,
+                  committedDomainError.domainError,
+                ),
               );
             } else {
               const result = yield* decodeActionResult(input.registration.descriptor.resultSchema, handlerValue);
               transactionValue = result;
-              resultHash = yield* Effect.try({
+              const receipt = yield* Effect.try({
                 catch: (cause) =>
                   attachFailureCause(
                     new ActionResultValidationError({
@@ -4392,12 +4409,17 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
                     }),
                     cause,
                   ),
-                try: () =>
-                  Schema.encodeUnknownResult(
-                    Schema.make<Schema.ConstraintEncoder<unknown>>(input.registration.descriptor.resultSchema.ast),
-                  )(result).pipe(Result.getOrThrow, computeCanonicalValueHash),
+                try: () => {
+                  const { encoded, toJson } = encodeActionResult(
+                    input.registration.descriptor.resultSchema,
+                    result,
+                    transport.idempotencyKey !== undefined,
+                  );
+                  return { hash: encoded.pipe(Result.getOrThrow, computeCanonicalValueHash), toJson };
+                },
               });
-              committedReply = yield* replyToSave('result', input.registration.descriptor.resultSchema, result);
+              resultHash = receipt.hash;
+              committedReply = yield* replyToSave('result', receipt.toJson);
               const onDecodedSuccess = getActionDecodedSuccessHook(input.registration);
               if (onDecodedSuccess !== undefined) {
                 const hookExit = yield* Effect.exit(

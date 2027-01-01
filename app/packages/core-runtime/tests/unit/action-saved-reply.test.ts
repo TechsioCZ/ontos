@@ -1,11 +1,12 @@
 import type { AnyActionRegistration } from '../../src/actions/definition.ts';
 import type { BoundAccessGate } from '../../src/operations/access-gate.ts';
-import { DateTime, Deferred, Effect, Exit, Fiber, Match, Predicate, Schema } from 'effect';
+import { DateTime, Deferred, Effect, Exit, Fiber, Match, Predicate, Schema, SchemaGetter } from 'effect';
 import { TestClock } from 'effect/testing';
 import { ActionTransactionError } from '../../src/actions/errors.ts';
 import { trustVerifiedGatewayPrincipalContext } from '../../src/auth/system-principal-context-provenance.ts';
 import { expect, it } from 'effect-rstest';
 
+import { computeCanonicalValueHash } from '../../src/actions/canonical-value-hash.ts';
 import { commitActionThenReject } from '../../src/actions/context.ts';
 import { defineAction } from '../../src/actions/definition.ts';
 import type { PolicyDenied } from '../../src/actions/policy.ts';
@@ -711,6 +712,61 @@ it.effect('saves no reply that PostgreSQL jsonb cannot hold and commits the Acti
 /** A Date declared without a JSON codec: the result hashes, but a reply holding it has no JSON form. */
 const DateWithoutJsonForm = Schema.declare(Predicate.isDate);
 const epoch = DateTime.toDateUtc(DateTime.makeUnsafe(0));
+
+/** A string that counts how often it is encoded. */
+const countedText = (encodings: { count: number }) =>
+  Schema.String.pipe(
+    Schema.decodeTo(Schema.String, {
+      decode: SchemaGetter.passthrough(),
+      encode: SchemaGetter.transform((text: string) => {
+        encodings.count += 1;
+        return text;
+      }),
+    }),
+  );
+
+it.effect('encodes a result whose encoded form is JSON once for both its hash and its saved reply', () =>
+  Effect.gen(function* encodedOnce() {
+    const encodings = { count: 0 };
+    const resultSchema = Schema.Struct({ text: countedText(encodings) });
+    const action = defineAction(
+      { ...counterAction({ handlerRuns: 0, policyRuns: 0 }).descriptor, domainEvents: {}, resultSchema },
+      () => Effect.succeed({ text: 'M8' }),
+    );
+    const harness = yield* harnessFor(action);
+    const original = yield* harness.runtime.runAction(request(action));
+    // Once to check the handler's own value, once for the hash and the reply. Before, the reply was a third.
+    expect(encodings.count).toBe(2);
+    const [committed] = harness.snapshot().committed;
+    expect(committed?.resultHash).toBe(computeCanonicalValueHash({ text: 'M8' }));
+    expect(committed?.committedReply).toEqual({ encoded: { text: 'M8' }, kind: 'result' });
+    expect(yield* harness.runtime.runAction(request(action))).toEqual(original);
+    expect(harness.snapshot().committed).toHaveLength(1);
+  }),
+);
+
+it.effect('encodes the JSON form of any other result on its own, beside the form its hash is built from', () =>
+  Effect.gen(function* encodedApart() {
+    const encodings = { count: 0 };
+    const at = DateTime.toDateUtc(DateTime.makeUnsafe('2026-11-18T12:00:00.000Z'));
+    const resultSchema = Schema.Struct({ at: Schema.Date, text: countedText(encodings) });
+    const action = defineAction(
+      { ...counterAction({ handlerRuns: 0, policyRuns: 0 }).descriptor, domainEvents: {}, resultSchema },
+      () => Effect.succeed({ at, text: 'M8' }),
+    );
+    const harness = yield* harnessFor(action);
+    const original = yield* harness.runtime.runAction(request(action));
+    expect(encodings.count).toBe(3);
+    const [committed] = harness.snapshot().committed;
+    // The hash stays the one of the encoded result, whose date is no JSON.
+    expect(committed?.resultHash).toBe(computeCanonicalValueHash({ at, text: 'M8' }));
+    expect(committed?.committedReply).toEqual({
+      encoded: { at: '2026-11-18T12:00:00.000Z', text: 'M8' },
+      kind: 'result',
+    });
+    expect(yield* harness.runtime.runAction(request(action))).toEqual(original);
+  }),
+);
 
 it.effect('saves no reply that has no JSON form and commits the Action as before', () =>
   Effect.gen(function* replyWithoutJsonForm() {
