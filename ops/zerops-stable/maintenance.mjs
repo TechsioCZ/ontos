@@ -66,7 +66,8 @@ const statusText = (value) => (typeof value === 'string' && /^[A-Z][A-Z_]{0,31}$
 
 /**
  * A minimal Zerops public API client. The token goes only into the Authorization header; errors carry the HTTP status
- * and Zerops' machine error code, never a body, URL query or token.
+ * and Zerops' machine error code, never a body, URL query or token. With `repeatServiceRead`, a service read whose
+ * connection ended in ETIMEDOUT before any response is sent once more within the same deadline.
  */
 export const createZeropsClient = ({
   token,
@@ -74,13 +75,14 @@ export const createZeropsClient = ({
   fetchImpl = fetch,
   pollMs = 3000,
   processTimeoutMs = 15 * 60_000,
+  repeatServiceRead = false,
   settleTimeoutMs = 5 * 60_000,
 }) => {
   if (typeof token !== 'string' || token.length === 0) throw new MaintenanceError('ZEROPS_TOKEN is required');
-  const request = async (method, route, label, body) => {
-    let response;
-    try {
-      response = await fetchImpl(`${apiUrl}${route}`, {
+  const request = async (method, route, label, body, repeat = false) => {
+    const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+    const send = () =>
+      fetchImpl(`${apiUrl}${route}`, {
         method,
         headers: {
           accept: 'application/json',
@@ -91,7 +93,13 @@ export const createZeropsClient = ({
           ...(body === undefined ? {} : { 'content-type': 'application/json' }),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        signal,
+      });
+    let response;
+    try {
+      response = await send().catch((error) => {
+        if (!repeat || signal.aborted || error.cause?.code !== 'ETIMEDOUT') throw error;
+        return send();
       });
     } catch (error) {
       const code = error.cause?.code;
@@ -121,7 +129,7 @@ export const createZeropsClient = ({
   };
 
   const service = async (serviceId) => {
-    const body = await request('GET', `/service-stack/${encodeURIComponent(serviceId)}`, 'service read');
+    const body = await request('GET', `/service-stack/${encodeURIComponent(serviceId)}`, 'service read', undefined, repeatServiceRead);
     for (const key of ['id', 'projectId', 'name', 'status']) {
       if (typeof body?.[key] !== 'string' || body[key].length === 0) throw new MaintenanceError(`Zerops service read returned no ${key}`);
     }

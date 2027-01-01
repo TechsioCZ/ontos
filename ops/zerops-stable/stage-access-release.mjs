@@ -60,7 +60,7 @@ const protectedPublication = (publish) => {
 
 /** The app container of the live project, as the Commerce portal reconcile reaches it. */
 const liveDependencies = (token) => {
-  const client = createZeropsClient({ token });
+  const client = createZeropsClient({ repeatServiceRead: true, token });
   return {
     assertServices: (stable) => assertProjectServices(stable, { client }),
     remote: (script, options) => runRemote(script, options),

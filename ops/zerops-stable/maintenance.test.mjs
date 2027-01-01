@@ -42,6 +42,93 @@ test('project checks do not reuse an old socket across the remote release step',
   assert.equal([...sockets].some((socket) => before.has(socket)), false);
 });
 
+/** A socket error as fetch reports it. */
+const socketError = (code) => new TypeError('fetch failed', { cause: Object.assign(new Error(code), { code }) });
+const connectTimeout = () => socketError('ETIMEDOUT');
+const app = { id: 'application', projectId: 'preserved', name: 'app', status: 'ACTIVE', subdomainAccess: false };
+/** A client whose transport gives the replies in order, the last one for every further call. */
+const scriptedClient = (replies, options = { repeatServiceRead: true }) => {
+  const calls = [];
+  const fetchImpl = async (url, { method, signal }) => {
+    calls.push({ method, route: new URL(url).pathname, signal });
+    return replies[Math.min(calls.length, replies.length) - 1](signal);
+  };
+  return { calls, client: createZeropsClient({ apiUrl: 'https://zerops.test', fetchImpl, token: 'test', ...options }) };
+};
+const failing = (error) => () => Promise.reject(error);
+const answering = (body, init) => () => Response.json(body, init);
+
+test('a service read whose connection timed out is sent once more under the same deadline', async () => {
+  const { calls, client } = scriptedClient([failing(connectTimeout()), answering(app)]);
+  assert.deepEqual(await client.service('application'), app);
+  assert.deepEqual(calls.map(({ method, route }) => `${method} ${route}`), Array(2).fill('GET /service-stack/application'));
+  assert.equal(calls[0].signal, calls[1].signal);
+});
+
+test('a service read whose connection keeps timing out fails after two attempts', async () => {
+  const { calls, client } = scriptedClient([failing(connectTimeout())]);
+  await assert.rejects(client.service('application'), { message: 'Zerops service read failed: TypeError (ETIMEDOUT)' });
+  assert.equal(calls.length, 2);
+});
+
+test('the deadline of a service read ends its second attempt and allows none once it passed', async (t) => {
+  const expired = new DOMException('deadline', 'TimeoutError');
+  const waiting = (signal) => new Promise((_, reject) => { signal.addEventListener('abort', () => reject(signal.reason)); });
+  for (const { attempts, message, replies } of [
+    {
+      attempts: 1,
+      message: /TypeError \(ETIMEDOUT\)$/u,
+      replies: (deadline) => [async () => { deadline.abort(expired); throw connectTimeout(); }, answering(app)],
+    },
+    {
+      attempts: 2,
+      message: /TimeoutError$/u,
+      replies: (deadline) => [
+        failing(connectTimeout()),
+        (signal) => { setImmediate(() => deadline.abort(expired)); return waiting(signal); },
+      ],
+    },
+  ]) {
+    const deadline = new AbortController();
+    const mocked = t.mock.method(AbortSignal, 'timeout', () => deadline.signal);
+    const { calls, client } = scriptedClient(replies(deadline));
+    await assert.rejects(client.service('application'), { message });
+    assert.equal(calls.length, attempts);
+    assert.equal(mocked.mock.callCount(), 1);
+    mocked.mock.restore();
+  }
+});
+
+test('a service read is sent once when it answers or fails in any other way', async () => {
+  for (const [reply, message] of [
+    [answering(app)],
+    [failing(new DOMException('aborted', 'AbortError')), /AbortError$/u],
+    [failing(new DOMException('deadline', 'TimeoutError')), /TimeoutError$/u],
+    [failing(socketError('ECONNREFUSED')), /\(ECONNREFUSED\)$/u],
+    [failing(socketError('UND_ERR_HEADERS_TIMEOUT')), /\(UND_ERR_HEADERS_TIMEOUT\)$/u],
+    [answering({}, { status: 503 }), /HTTP 503$/u],
+    [() => new Response('not json'), /returned no id$/u],
+  ]) {
+    const { calls, client } = scriptedClient([reply]);
+    await (message ? assert.rejects(client.service('application'), { message }) : client.service('application'));
+    assert.equal(calls.length, 1);
+  }
+});
+
+test('no other request and no other client repeats a timed-out connection', async () => {
+  for (const [options, call] of [
+    [{}, (client) => client.service('application')],
+    [undefined, (client) => client.project('preserved')],
+    [undefined, (client) => client.listBackups('application')],
+    [undefined, (client) => client.stopService('application')],
+    [undefined, (client) => client.backupService('application')],
+  ]) {
+    const { calls, client } = scriptedClient([failing(connectTimeout())], options);
+    await assert.rejects(call(client), { message: /\(ETIMEDOUT\)$/u });
+    assert.equal(calls.length, 1);
+  }
+});
+
 test('an open project reads open', async () => {
   const fake = createFakeGate();
   const status = await maintenanceStatus(fake.config, fake.gate);
