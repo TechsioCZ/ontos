@@ -41,7 +41,7 @@ const recordStaffEvent = Effect.fn('StaffSecurityEvents.record')(function* recor
 
 const reportLostEvent = () => Effect.logError('Staff security event was not recorded');
 /** The outcome already stands (a refusal, or cookies being cleared), so a lost audit row is reported, not returned. */
-const recordSettledEvent = (executor: Pick<AuthDatabaseExecutor, 'insert'>, event: StaffEvent) =>
+export const recordSettledEvent = (executor: Pick<AuthDatabaseExecutor, 'insert'>, event: StaffEvent) =>
   recordStaffEvent(executor, event).pipe(
     Effect.catchTags({
       EffectDrizzleQueryError: reportLostEvent,

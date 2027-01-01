@@ -429,6 +429,7 @@ export const staffSecurityEvents = authSchema.table(
       .notNull(),
     kind: text('kind', {
       enum: [
+        'access_refused',
         'sign_in_succeeded',
         'sign_in_failed',
         'sign_out_requested',

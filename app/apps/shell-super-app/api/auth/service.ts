@@ -1,3 +1,4 @@
+import { RefusalObserver } from './db/access-refusals.ts';
 import type {
   AvailableTenant,
   LegalEntityContext,
@@ -630,6 +631,11 @@ export const makeAuthenticationService = Effect.fn('AuthenticationService.make')
     const readResolvedSession = (requestHeaders: Headers): ResolvedSessionEffect =>
       getSession(requestHeaders).pipe(
         observeGatewayPhase('session-read'),
+        Effect.tap((result) =>
+          result.response === null
+            ? RefusalObserver.pipe(Effect.map((observe) => observe('session_refused')))
+            : Effect.void,
+        ),
         Effect.flatMap((result): ResolvedSessionEffect => {
           if (result.response === null) {
             return Effect.succeed({

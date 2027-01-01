@@ -226,8 +226,8 @@ const createMcpSdkHandler: McpHandlerFactory = Effect.fnUntraced(function* creat
     {
       // Current MCP revision only: 2025-era requests get the unsupported-version error naming 2026-07-28.
       legacy: 'reject',
-      onerror: (error) => {
-        Effect.runForkWith(services)(Effect.logError(`mcp handler error: ${error.message}`));
+      onerror: () => {
+        Effect.runForkWith(services)(Effect.logError('MCP handler error'));
       },
     },
   );
@@ -313,8 +313,6 @@ export const serveMcp = <Failure, Requirements>(
         describedMs: describedMs ?? null,
         // The description's parts: counts and summed milliseconds (parts that ran concurrently can sum past it).
         ...describedFields(describedTiming),
-        grantId: authentication.grantId,
-        mcpMethod: request.headers.get('mcp-method') ?? null,
         method: request.method,
         ms: Duration.toMillis(elapsed),
         refusal: refused ?? null,

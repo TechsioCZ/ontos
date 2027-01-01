@@ -59,6 +59,12 @@ Every Shell-to-MicroVertical provider attempt acquires a fresh assertion for tha
 
 `request_evidence` holds a server-made request ID, the `deviceId`, addresses (`realIp`, `forwardedFor`, `peerIp`), the user agent, client hints, languages, fetch metadata, a `fingerprint` over the browser details, and the method, path and referring page without their query strings. The global request middleware (`packages/core-runtime/src/http/request-evidence.ts`) captures it for every HTTP request; work that no request caused, such as a worker run, stores null. It never holds cookies, credentials, request bodies or results, and it never enters logs, traces or metrics.
 
+Version 2 adds Accept, encoding, the HTTP version where exposed by the receiving transport, an SDK marker, a client kind and reason, and a digest over sorted header names. The Web Request adapter normalizes order and the relay changes hop headers, so this is not a wire-order fingerprint. The governed writer projects the authenticated method and verified API key ID or OAuth client and grant IDs, never the supplied key or token. Version 1 rows remain readable.
+
+OAuth connection observations carry the same restricted data in `core.audit_events.evidence_json.requestEvidence`. MCP 2026-07-28 is stateless: it rejects legacy initialization and receives client information in each request envelope. A tool dispatch records the SDK envelope’s bounded name, version and title, the registered tool and the protocol revision. A supplied MCP session header is represented only by its digest. Neither the client description nor that digest can select a grant.
+
+Shell records credential refusals separately in `auth.staff_security_events` as `access_refused`, even when no governed operation started. The verifier can distinguish an unknown, disabled or expired key; transport refusals use category codes, not provider error text. Ordinary anonymous views do not count. A process samples one refusal per source and reason per minute, with bounded overflow buckets. The next sample carries `suppressedCount`; counts still pending at restart are lost. Failure to write a refusal cannot turn it into an admission.
+
 Read it as evidence, not identity:
 
 - `realIp` is the address that connected to the balancer, which overwrites anything the client sent. It can be a shared office, VPN or proxy address.

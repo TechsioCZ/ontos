@@ -95,7 +95,7 @@ export const OAuthAuthenticationObservationSchema = Schema.Union([
     ...common,
     authMethod: Schema.Literal('oauth_connection'),
     eventType: Schema.Literal('authn.connector_exchange'),
-    evidence: Schema.Struct({ operation: Schema.Literal('mcp') }),
+    evidence: Schema.Struct({ operation: Schema.Literals(['mcp', 'mcp_tool']) }),
     outcome: Schema.Literal('succeeded'),
     outcomeCode: Schema.Literal('connector_exchange'),
   }),
