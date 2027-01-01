@@ -4,6 +4,7 @@ import { cartsOf } from '../lib/carts-answer.ts';
 
 const LINES = 'application/x-ndjson; charset=utf-8';
 const carts = { collection: { activeCartId: 'b', carts: [{ id: 'a' }, { id: 'b' }] }, revision: 3 };
+/** @param {unknown} value */
 const line = (value) => `${JSON.stringify(value)}\n`;
 
 test('reads the carts of a cart page with and without a verdict behind them', () => {
