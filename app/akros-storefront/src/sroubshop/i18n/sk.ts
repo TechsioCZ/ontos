@@ -711,8 +711,7 @@ export const sk: Dictionary = {
     },
     remove: "Odobrať",
     removeItem: (name: string) => `Odobrať ${name}`,
-    servicesNote:
-      "Aktuálne spôsoby a ceny dopravy sa načítavajú z OntOS v ďalšom kroku. Online platba nie je dostupná.",
+    servicesNote: "Aktuálne spôsoby a ceny dopravy sa načítavajú z OntOS v ďalšom kroku.",
     shipping: "Doprava",
     shippingPrice: "Podľa zvolenej dopravy",
     subtotal: "Medzisúčet",
