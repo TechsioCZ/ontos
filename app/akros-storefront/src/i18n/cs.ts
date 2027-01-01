@@ -765,8 +765,8 @@ export const cs = {
       company: "Firma (volitelné)",
       companyId: "IČ (volitelné)",
       companyIdValue: (value: string) => `IČ: ${value}`,
-      cuttingHelp:
-        "Uveďte počet a délku dílů. Požadavek nemění cenu objednávky. Všechny poznámky včetně označení položek mohou mít dohromady nejvýše 1 000 znaků.",
+      cuttingHelp: (max: number) =>
+        `Uveďte počet a délku dílů. Požadavek nemění cenu objednávky. Všechny poznámky včetně označení položek mohou mít dohromady nejvýše ${max} znaků.`,
       deliveryAddress: "Dodací adresa",
       differentDelivery: "Zboží chci doručit na jinou adresu než fakturační",
       edit: "Změnit",
@@ -777,6 +777,7 @@ export const cs = {
       noCountries:
         "Tento obchod zatím nemá nastavené země doručení, objednávku proto nelze dokončit.",
       note: "Poznámka k objednávce (volitelné)",
+      noteLimitReached: "Dosáhli jste limitu.",
       noteTitle: "Poznámka k objednávce",
       save: "Uložit údaje",
       vatId: "DIČ (volitelné)",

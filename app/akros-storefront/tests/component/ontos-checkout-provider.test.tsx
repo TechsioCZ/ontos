@@ -821,13 +821,6 @@ describe("OntOS submission recovery", () => {
     const cutting = screen.getByRole("textbox", { name: /Tyč.*BAR/u });
     await user.type(cutting, "2 × 500 mm");
     const note = screen.getByRole("textbox", { name: /Poznámka k objednávce/u });
-    fireEvent.change(note, { target: { value: "x".repeat(990) } });
-    const form = note.closest("form");
-    if (!form) {
-      throw new Error("Missing checkout form");
-    }
-    fireEvent.submit(form);
-    expect(await screen.findByText(/nejvýše 1000 znaků/u)).toBeDefined();
     fireEvent.change(note, { target: { value: "Balit zvlášť" } });
     await user.click(screen.getByTestId("submit"));
     await waitFor(() =>

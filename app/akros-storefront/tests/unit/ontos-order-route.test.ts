@@ -1125,8 +1125,20 @@ describe("real order boundary", () => {
     const { command } = await actionPayload();
     expect(command.shipTogether).toBeUndefined();
   });
-  it("refuses a note longer than the order stores before placing anything", async () => {
-    const response = await submit("Company", "PPL", { note: "Ž".repeat(1001) });
+  it.each([true, false])(
+    "forwards a 160-character Czech note complete to the owner (signed in: %s)",
+    async (signedIn) => {
+      authenticated = signedIn;
+      const note = "ěščřžýáíéůú".repeat(16).slice(0, 160);
+      expect(note).toHaveLength(160);
+      const response = await submit("Company", "PPL", { note });
+      expect(response.status).toBe(200);
+      const payload = await actionPayload();
+      expect(payload.command.note).toBe(note);
+    },
+  );
+  it("refuses a note longer than ABRA accepts before placing anything", async () => {
+    const response = await submit("Company", "PPL", { note: "Ž".repeat(161) });
     expect(response.status).toBe(400);
     expect(await actions()).toHaveLength(0);
   });

@@ -6,6 +6,8 @@ export type CuttingNotes = Readonly<Record<string, string>>;
 export const acceptsCuttingNote = (line: CartLine) =>
   line.unit === "m" && line.cut === undefined && line.cutQuote === undefined;
 
+export const cuttingNotePrefix = (line: CartLine) => `Řezání [${line.sku}, ${line.quantity} m]: `;
+
 /** Only live material lines contribute instructions. Never turn a request into a priced cut. */
 export const serializeCuttingNotes = (
   note: string,
@@ -17,7 +19,7 @@ export const serializeCuttingNotes = (
     if (acceptsCuttingNote(line)) {
       const request = notes[cartLineKey(line)]?.trim();
       if (request) {
-        parts.push(`Řezání [${line.sku}, ${line.quantity} m]: ${request}`);
+        parts.push(`${cuttingNotePrefix(line)}${request}`);
       }
     }
   }

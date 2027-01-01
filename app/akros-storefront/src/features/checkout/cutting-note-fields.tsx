@@ -4,18 +4,20 @@ import { FormTextarea } from "@/components/form-controls";
 import { cartLineKey } from "@/features/cart/cart-state";
 import type { CartLine } from "@/features/cart/cart-state";
 import { useDictionary } from "@/ontos/market-context";
-import { ORDER_NOTE_MAX_LENGTH } from "./checkout-state";
+import { clampCuttingNote, cuttingNoteInputMaxLength } from "./checkout-state";
 import { acceptsCuttingNote } from "./cutting-note";
 import type { CuttingNotes } from "./cutting-note";
 
 export const CuttingNoteFields = ({
   helpText,
   lines,
+  note,
   notes,
   onChange,
 }: {
   helpText: string;
   lines: readonly CartLine[];
+  note: string;
   notes: CuttingNotes;
   onChange: (lineKey: string, value: string) => void;
 }) => {
@@ -30,8 +32,10 @@ export const CuttingNoteFields = ({
         helpText={helpText}
         key={key}
         label={`${cutting.title} — ${line.name} (${line.sku})`}
-        maxLength={ORDER_NOTE_MAX_LENGTH}
-        onChange={(event) => onChange(key, event.currentTarget.value)}
+        maxLength={cuttingNoteInputMaxLength(key, lines, note, notes)}
+        onChange={(event) =>
+          onChange(key, clampCuttingNote(key, event.currentTarget.value, lines, note, notes))
+        }
         rows={2}
         size="sm"
         value={notes[key] ?? ""}

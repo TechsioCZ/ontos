@@ -1,11 +1,11 @@
 import { AkrosPickupBranchSchema } from "@app/merchandise-storefront-contracts/akros-shipping";
 import type { AkrosPickupBranch } from "@app/merchandise-storefront-contracts/akros-shipping";
-import { serializeCuttingNotes } from "./cutting-note";
+import { acceptsCuttingNote, cuttingNotePrefix, serializeCuttingNotes } from "./cutting-note";
 import type { CuttingNotes } from "./cutting-note";
 import { Schema } from "effect";
 import { hasProperty, isObjectOrArray } from "effect/Predicate";
-import { getCartSubtotal } from "@/features/cart/cart-state";
-import type { CartState } from "@/features/cart/cart-state";
+import { cartLineKey, getCartSubtotal } from "@/features/cart/cart-state";
+import type { CartLine, CartState } from "@/features/cart/cart-state";
 import type { Dictionary } from "@/i18n";
 import { cs } from "@/i18n/cs";
 
@@ -89,8 +89,52 @@ export const orderDraft = (
   note: serializeCuttingNotes(draft.note, cart.lines, cuttingNotes),
 });
 
-/** The longest note the owner (`PlaceStorefrontOrder.note`) stores. */
-export const ORDER_NOTE_MAX_LENGTH = 1000;
+/** The longest order note ABRA accepts (`PlaceStorefrontOrder.note`); a longer one rejects the whole order. */
+export const ORDER_NOTE_MAX_LENGTH = 160;
+
+/** Longest raw main note value keeping the serialized order note within the limit. */
+export const orderNoteInputMaxLength = (
+  lines: readonly CartLine[],
+  cuttingNotes: CuttingNotes | undefined,
+): number => {
+  const cutting = serializeCuttingNotes("", lines, cuttingNotes ?? {});
+  return cutting === ""
+    ? ORDER_NOTE_MAX_LENGTH
+    : Math.max(0, ORDER_NOTE_MAX_LENGTH - cutting.length - 1);
+};
+
+export const clampOrderNote = (
+  note: string,
+  lines: readonly CartLine[],
+  cuttingNotes: CuttingNotes | undefined,
+): string => note.slice(0, orderNoteInputMaxLength(lines, cuttingNotes));
+
+/** Longest raw cutting-note value for one material line keeping the serialized order note within the limit. */
+export const cuttingNoteInputMaxLength = (
+  key: string,
+  lines: readonly CartLine[],
+  note: string,
+  cuttingNotes: CuttingNotes | undefined,
+): number => {
+  const line = lines.find((entry) => acceptsCuttingNote(entry) && cartLineKey(entry) === key);
+  if (line === undefined) {
+    return 0;
+  }
+  const others = serializeCuttingNotes(note, lines, { ...cuttingNotes, [key]: "" });
+  const separator = others === "" ? 0 : 1;
+  return Math.max(
+    0,
+    ORDER_NOTE_MAX_LENGTH - others.length - separator - cuttingNotePrefix(line).length,
+  );
+};
+
+export const clampCuttingNote = (
+  key: string,
+  value: string,
+  lines: readonly CartLine[],
+  note: string,
+  cuttingNotes: CuttingNotes | undefined,
+): string => value.slice(0, cuttingNoteInputMaxLength(key, lines, note, cuttingNotes));
 
 export type CheckoutErrors = Record<string, string>;
 export const createCheckoutDraft = (): CheckoutDraft => ({

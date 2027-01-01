@@ -3,13 +3,14 @@ import { renderStorefront, StorefrontProviders } from "../support/storefront";
 import { testMarket } from "../support/market-fixture";
 import type { ClientMarket } from "@/ontos/market-context";
 import { settleBrowser } from "../support/browser";
-import { act, cleanup, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import "next/dist/client/app-bootstrap";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { publicAppRouterInstance } from "next/dist/client/components/app-router-instance";
 import { afterEach, beforeEach, expect, it } from "@rstest/core";
 import { CartProvider } from "@/features/cart/cart-provider";
+import type { CartState } from "@/features/cart/cart-state";
 import { CheckoutProvider } from "@/features/checkout/checkout-provider";
 import { CartQuoteProvider } from "@/ontos/cart-revalidation";
 import { DeliveryPaymentStep } from "@/features/checkout/delivery-payment-step";
@@ -110,10 +111,13 @@ beforeEach(async () => {
   });
   browserAt(`${network.origin}/cs/kosik/doprava-platba`);
 });
-const renderStep = async (child: ReactNode, market?: ClientMarket) => {
+const renderStep = async (child: ReactNode, market?: ClientMarket, cart?: CartState) => {
+  if (cart !== undefined) {
+    localStorage.setItem("akros-demo-cart-v3", JSON.stringify(cart));
+  }
   await act(async () => {
     renderStorefront(
-      <CartProvider storage={null}>
+      <CartProvider storage={cart === undefined ? null : undefined}>
         <CheckoutProvider>
           <CartQuoteProvider>{child}</CartQuoteProvider>
         </CheckoutProvider>
@@ -369,4 +373,176 @@ it("explains invalid delivery details in Slovak, then accepts the corrected addr
     billing: { country: "SK", phone: "+421905123456", postalCode: "811 01" },
     note: "Zazvoňte prosím dvakrát.\nĎakujem.",
   });
+});
+
+const noteCustomers = [
+  { business: false, label: "guest", signedIn: false },
+  { business: false, label: "B2C", signedIn: true },
+  { business: true, label: "B2B", signedIn: true },
+] as const;
+
+it.each(noteCustomers)(
+  "limits the order note to 160 characters with a counter and warning for $label",
+  async ({ business, signedIn: customerSignedIn }) => {
+    signedIn = customerSignedIn;
+    const user = userEvent.setup();
+    await renderStep(
+      <AppRouterContext.Provider value={publicAppRouterInstance}>
+        <AddressStep />
+      </AppRouterContext.Provider>,
+      business ? { ...testMarket, business: true } : undefined,
+    );
+    const note = document.querySelector<HTMLTextAreaElement>("#checkout-note");
+    assert.ok(note);
+    expect(note.maxLength).toBe(160);
+    const czech = "ěščřžýáíéůú";
+    const text = (length: number) =>
+      czech.repeat(Math.ceil(length / czech.length)).slice(0, length);
+
+    fireEvent.change(note, { target: { value: text(144) } });
+    expect(note.value).toBe(text(144));
+    expect(screen.queryByText("144/160")).toBeNull();
+    expect(screen.queryByText("Dosáhli jste limitu.")).toBeNull();
+
+    fireEvent.change(note, { target: { value: text(145) } });
+    expect(screen.getByText("145/160")).toBeTruthy();
+    expect(screen.queryByText("Dosáhli jste limitu.")).toBeNull();
+
+    fireEvent.change(note, { target: { value: text(159) } });
+    expect(screen.getByText("159/160")).toBeTruthy();
+    expect(screen.queryByText("Dosáhli jste limitu.")).toBeNull();
+
+    const text159 = text(159);
+    const atLimit = `${text159}X`;
+    note.focus();
+    note.setSelectionRange(text159.length, text159.length);
+    await user.keyboard("X");
+    expect(note.value).toBe(atLimit);
+    expect(screen.getByText("160/160")).toBeTruthy();
+    expect(screen.getByText("Dosáhli jste limitu.")).toBeTruthy();
+
+    await user.keyboard("X");
+    expect(note.value).toBe(atLimit);
+
+    fireEvent.change(note, { target: { value: text159 } });
+    expect(note.value).toBe(text159);
+    expect(screen.getByText("159/160")).toBeTruthy();
+    expect(screen.queryByText("Dosáhli jste limitu.")).toBeNull();
+
+    fireEvent.change(note, { target: { value: `${text(160)}X` } });
+    expect(note.value).toBe(text(160));
+    expect(screen.getByText("160/160")).toBeTruthy();
+    expect(screen.getByText("Dosáhli jste limitu.")).toBeTruthy();
+
+    const overlong = `${"1234567890".repeat(16)}X`;
+    fireEvent.change(note, { target: { value: "" } });
+    note.focus();
+    await user.paste(overlong);
+    expect(note.value).toBe("1234567890".repeat(16));
+    expect(screen.getByText("160/160")).toBeTruthy();
+    expect(screen.getByText("Dosáhli jste limitu.")).toBeTruthy();
+    expect(storedDraft().note).toBe("1234567890".repeat(16));
+
+    fireEvent.change(note, { target: { value: text(144) } });
+    expect(note.value).toBe(text(144));
+    expect(screen.queryByText(/\/160/u)).toBeNull();
+    expect(screen.queryByText("Dosáhli jste limitu.")).toBeNull();
+  },
+);
+
+const mainNoteText = (length: number) => "m".repeat(length);
+
+const cuttingCart: CartState = {
+  lines: [
+    {
+      imageAlt: "",
+      imageSrc: "",
+      minimumQuantity: 1,
+      name: "Kulatina",
+      priceExcludingVatMinor: 10_000,
+      priceMinor: 12_100,
+      productId: "rod",
+      quantity: 2,
+      sku: "ROD-110",
+      slug: "rod",
+      stockCount: 10,
+      unit: "m",
+      variantId: "110",
+      vatRate: 21,
+    },
+  ],
+  version: 3,
+};
+
+it("counts and clamps the serialized order note together with cutting notes", async () => {
+  const user = userEvent.setup();
+  await renderStep(
+    <AppRouterContext.Provider value={publicAppRouterInstance}>
+      <AddressStep />
+    </AppRouterContext.Provider>,
+    undefined,
+    cuttingCart,
+  );
+  const note = document.querySelector<HTMLTextAreaElement>("#checkout-note");
+  assert.ok(note);
+  const cutting = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /ROD-110/u });
+  const prefix = "Řezání [ROD-110, 2 m]: ";
+  const request = "2 × 500 mm";
+  const mainBudget = 160 - 1 - prefix.length - request.length;
+  const cuttingBudget = 160 - 111 - 1 - prefix.length;
+
+  fireEvent.change(note, { target: { value: mainNoteText(111) } });
+  expect(screen.queryByText(/\/160/u)).toBeNull();
+  expect(note.maxLength).toBe(160);
+
+  fireEvent.change(cutting, { target: { value: request } });
+  expect(cutting.value).toBe(request);
+  expect(note.maxLength).toBe(mainBudget);
+  expect(cutting.maxLength).toBe(cuttingBudget);
+  expect(screen.getByText("145/160")).toBeTruthy();
+  expect(screen.queryByText("Dosáhli jste limitu.")).toBeNull();
+
+  fireEvent.change(note, { target: { value: mainNoteText(125) } });
+  expect(screen.getByText("159/160")).toBeTruthy();
+  expect(screen.queryByText("Dosáhli jste limitu.")).toBeNull();
+
+  fireEvent.change(note, { target: { value: mainNoteText(126) } });
+  expect(screen.getByText("160/160")).toBeTruthy();
+  expect(screen.getByText("Dosáhli jste limitu.")).toBeTruthy();
+  expect(cutting.maxLength).toBe(request.length);
+
+  fireEvent.change(note, { target: { value: mainNoteText(200) } });
+  expect(note.value).toBe(mainNoteText(mainBudget));
+
+  fireEvent.change(note, { target: { value: "" } });
+  expect(screen.queryByText(/\/160/u)).toBeNull();
+  note.focus();
+  await user.paste("P".repeat(200));
+  expect(note.value).toBe("P".repeat(mainBudget));
+  expect(screen.getByText("160/160")).toBeTruthy();
+  expect(screen.getByText("Dosáhli jste limitu.")).toBeTruthy();
+
+  fireEvent.change(cutting, { target: { value: "C".repeat(100) } });
+  expect(cutting.value).toBe("C".repeat(request.length));
+  expect(note.value).toBe("P".repeat(mainBudget));
+  expect(screen.getByText("160/160")).toBeTruthy();
+
+  fireEvent.change(cutting, { target: { value: "" } });
+  expect(screen.queryByText(/\/160/u)).toBeNull();
+  cutting.focus();
+  await user.paste("Q".repeat(100));
+  expect(cutting.value).toBe("Q".repeat(request.length));
+  expect(screen.getByText("160/160")).toBeTruthy();
+
+  fireEvent.change(note, { target: { value: "P".repeat(125) } });
+  expect(screen.getByText("159/160")).toBeTruthy();
+  expect(screen.queryByText("Dosáhli jste limitu.")).toBeNull();
+
+  fireEvent.change(note, { target: { value: "P".repeat(110) } });
+  expect(screen.queryByText(/\/160/u)).toBeNull();
+  expect(screen.queryByText("Dosáhli jste limitu.")).toBeNull();
+
+  fireEvent.change(cutting, { target: { value: "" } });
+  expect(note.value).toBe("P".repeat(110));
+  expect(screen.queryByText(/\/160/u)).toBeNull();
 });

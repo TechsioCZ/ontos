@@ -772,8 +772,8 @@ export const en: Dictionary = {
       company: "Company (optional)",
       companyId: "Company ID (optional)",
       companyIdValue: (value: string) => `Company ID: ${value}`,
-      cuttingHelp:
-        "Enter the number and length of pieces. This request does not change the order price. All notes together, including item labels, can contain up to 1,000 characters.",
+      cuttingHelp: (max: number) =>
+        `Enter the number and length of pieces. This request does not change the order price. All notes together, including item labels, can contain up to ${max} characters.`,
       deliveryAddress: "Delivery address",
       differentDelivery: "Deliver the goods to an address other than the billing address",
       edit: "Change",
@@ -784,6 +784,7 @@ export const en: Dictionary = {
       noCountries:
         "This shop has no delivery countries set up yet, so the order cannot be completed.",
       note: "Order note (optional)",
+      noteLimitReached: "You have reached the limit.",
       noteTitle: "Order note",
       save: "Save details",
       vatId: "VAT number (optional)",
