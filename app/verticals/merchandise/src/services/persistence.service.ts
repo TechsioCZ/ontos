@@ -5435,6 +5435,21 @@ const pickupBranchRefused = (
     : shipping.pickupBranch !== undefined;
 };
 
+/**
+ * The edit only names the branch of an order that already is AKROS personal pickup: same method, same price. It moves
+ * no amount, so neither a started payment nor stored gross-first amounts lock it; without it the ERP refuses the order.
+ */
+const isPickupBranchCorrection = (
+  existing: Order,
+  { shipping }: CommandOf<'EditOrder'>,
+  input: MerchandiseCommandInput,
+): boolean =>
+  input.akrosStorefront === true &&
+  shipping?.method === 'OSOBNI_ODBER' &&
+  shipping.pickupBranch !== undefined &&
+  existing.shipping?.method === shipping.method &&
+  existing.shipping.priceMinor === shipping.priceMinor;
+
 const editedOrderDetails = (
   state: MerchandiseState,
   existing: Order,
@@ -5510,9 +5525,11 @@ export const erpImportedOrderEditReason = (documentNumber: string) =>
  * totals. An order stored by the gross-first rule (before 2026-12-17) keeps its stored totals as facts: they are never
  * recomputed, so its lines, shipping and payment cannot be edited; its other details can.
  */
-const editedOrderAmounts = (existing: Order, edited: Order) => {
+const editedOrderAmounts = (existing: Order, edited: Order, branchCorrection: boolean) => {
   const amountsChanged =
-    edited.lines !== existing.lines || edited.shipping !== existing.shipping || edited.payment !== existing.payment;
+    edited.lines !== existing.lines ||
+    (edited.shipping !== existing.shipping && !branchCorrection) ||
+    edited.payment !== existing.payment;
   if (!amountsChanged) {
     return Effect.succeed(edited);
   }
@@ -5547,6 +5564,7 @@ const checkOrderEdit = (
   existing: StoredOrder,
   value: CommandOf<'EditOrder'>,
   input: MerchandiseCommandInput,
+  branchCorrection: boolean,
 ) => {
   if (
     existing.demoCleanup !== undefined ||
@@ -5558,7 +5576,7 @@ const checkOrderEdit = (
   }
   if (
     input.akrosStorefront === true &&
-    (value.lines !== undefined || value.shipping !== undefined) &&
+    (value.lines !== undefined || (value.shipping !== undefined && !branchCorrection)) &&
     hasPaymentCommitment(existing)
   ) {
     return conflict('Položky a dopravu po zahájení platby nelze měnit.');
@@ -5577,7 +5595,7 @@ const checkOrderEdit = (
   if (pickupBranchRefused(existing, value, input)) {
     return conflict(PICKUP_BRANCH_REASON);
   }
-  return shippingPaymentMismatch(existing, value, onlinePaymentPolicy(state, input))
+  return !branchCorrection && shippingPaymentMismatch(existing, value, onlinePaymentPolicy(state, input))
     ? conflict(PAYMENT_SHIPPING_MISMATCH_REASON)
     : Effect.void;
 };
@@ -5591,7 +5609,8 @@ const editOrder = Effect.fn('Merchandise.editOrder')(function* editOrder(
   if (existing === undefined) {
     return yield* notFound(ORDER_NOT_FOUND_REASON);
   }
-  yield* checkOrderEdit(state, existing, value, input);
+  const branchCorrection = isPickupBranchCorrection(existing, value, input);
+  yield* checkOrderEdit(state, existing, value, input, branchCorrection);
   const history: OrderHistoryEntry[] = [];
   const reason = value.reason === undefined || value.reason === '' ? {} : { reason: value.reason };
   let order = existing;
@@ -5617,7 +5636,7 @@ const editOrder = Effect.fn('Merchandise.editOrder')(function* editOrder(
     }
   }
   const shippingVatRate =
-    value.shipping === undefined ? (existing.shipping?.vatRate ?? 0) : yield* shippingVatOf(input);
+    value.shipping === undefined || branchCorrection ? (existing.shipping?.vatRate ?? 0) : yield* shippingVatOf(input);
   const details = editedOrderDetails(state, existing, order, value, input, shippingVatRate);
   history.push(...details.history);
   const entity = yield* entityIdOf(existing.id);
@@ -5625,7 +5644,7 @@ const editOrder = Effect.fn('Merchandise.editOrder')(function* editOrder(
     return { entityIds: [entity], state };
   }
   const updated: Order = {
-    ...(yield* editedOrderAmounts(existing, details.order)),
+    ...(yield* editedOrderAmounts(existing, details.order, branchCorrection)),
     history: [...(existing.history ?? []), ...history],
     updatedAt: input.now,
   };

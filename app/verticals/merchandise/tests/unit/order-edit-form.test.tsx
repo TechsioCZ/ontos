@@ -417,6 +417,29 @@ it.layer(network, { excludeTestServices: true })('an order stored gross first (b
       expect(sent).not.toContain('"shipping"');
     }),
   );
+
+  suite.effect('offers the missing branch of its personal pickup and sends it with the stored price', () =>
+    Effect.gen(function* storedPickup() {
+      shownOrder = {
+        ...orderOf({ updatedAt: opened }),
+        pricesIncludeVat: true,
+        shipping: { label: 'Osobní odběr – AKROS', method: 'OSOBNI_ODBER', priceMinor: 5000, vatRate: 21 },
+      };
+      yield* mount;
+      expect(selectTrigger(copy('merchandise.ui.shippingMethod'))).toBeUndefined();
+      yield* chooseOption(copy('merchandise.ui.pickupBranch'), 'Údlice');
+      yield* waitUntil(() => !button('Uložit').disabled);
+      yield* click(button('Uložit'));
+      yield* waitUntil(() => commands.length === 1);
+      yield* networkIdle;
+      expect(commands[0]?.command).toHaveProperty('shipping', {
+        method: 'OSOBNI_ODBER',
+        pickupBranch: '006',
+        priceMinor: 5000,
+      });
+      expect(commands[0]?.command).not.toHaveProperty('lines');
+    }),
+  );
 });
 
 it.layer(network, { excludeTestServices: true })('switching a carrier order to personal pickup', (suite) => {

@@ -228,3 +228,72 @@ it.effect('an order staff switch from a carrier to personal pickup reaches Symmy
     expect(exportedShipping(carrier.state)).not.toHaveProperty('pickupBranch');
   }),
 );
+
+/** An order as staff could leave it before the branch was required: personal pickup, no branch. */
+const branchlessPickup = (state: MerchandiseState, fields: Partial<StoredOrder> = {}) => {
+  const [order] = state.orders;
+  assert.isDefined(order);
+  assert.isDefined(order.shipping);
+  const stored: StoredOrder = {
+    ...order,
+    shipping: { ...order.shipping, label: 'Osobní odběr – AKROS', method: 'OSOBNI_ODBER' },
+    ...fields,
+  };
+  return { state: { ...state, orders: [stored] }, stored };
+};
+const editShipping = (
+  { state, stored }: ReturnType<typeof branchlessPickup>,
+  shipping: { method: 'DPD' | 'OSOBNI_ODBER'; pickupBranch?: '006'; priceMinor: number },
+) => apply(state, { _tag: 'EditOrder', id: stored.id, shipping }, 'branch');
+/** The stored order with only its branch (and the label naming it) filled in. */
+const withUdlice = ({ stored }: ReturnType<typeof branchlessPickup>) => ({
+  lines: stored.lines,
+  payment: stored.payment,
+  pricesIncludeVat: stored.pricesIncludeVat,
+  shipping: { ...stored.shipping, label: 'Osobní odběr – Údlice', pickupBranch: '006' },
+  totalMinor: stored.totalMinor,
+  totalVatMinor: stored.totalVatMinor,
+});
+
+it.effect('a paid pickup order without a branch takes one with its amounts unchanged, and no other shipping edit', () =>
+  Effect.gen(function* paidPickup() {
+    const { order, state } = yield* place({ paymentMethod: 'ONLINE_GATEWAY' });
+    const payment = {
+      _tag: 'RecordStorefrontPayment',
+      orderId: order.id,
+      provider: 'COMGATE',
+      providerRef: 'CG-pickup',
+    } as const;
+    const pending = yield* apply(state, { ...payment, outcome: 'PENDING' }, 'pending');
+    const paid = yield* apply(pending.state, { ...payment, outcome: 'PAID' }, 'paid');
+    const pickup = branchlessPickup(paid.state);
+    expect(pickup.stored.payment?.status).toBe('PAID');
+    const edited = yield* editShipping(pickup, { method: 'OSOBNI_ODBER', pickupBranch: '006', priceMinor: 13_000 });
+    expect(edited.state.orders[0]).toMatchObject(withUdlice(pickup));
+    expect(exportedShipping(edited.state)).toMatchObject({ pickupBranch: '006', priceMinor: 13_000 });
+
+    for (const shipping of [
+      { method: 'DPD', priceMinor: 13_000 },
+      { method: 'OSOBNI_ODBER', pickupBranch: '006', priceMinor: 0 },
+    ] as const) {
+      const refused = yield* editShipping(pickup, shipping).pipe(Effect.flip);
+      expect(refused).toMatchObject({ reason: 'Položky a dopravu po zahájení platby nelze měnit.' });
+    }
+  }),
+);
+
+it.effect('a gross-first pickup order without a branch takes one and keeps its stored totals', () =>
+  Effect.gen(function* grossFirstPickup() {
+    const { state } = yield* place({ paymentMethod: 'BANK_TRANSFER_ADVANCE' });
+    // Totals the net-first rule would not compute: a recomputation would show.
+    const pickup = branchlessPickup(state, { pricesIncludeVat: true, totalMinor: 23_600, totalVatMinor: 4096 });
+    const edited = yield* editShipping(pickup, { method: 'OSOBNI_ODBER', pickupBranch: '006', priceMinor: 13_000 });
+    expect(edited.state.orders[0]).toMatchObject(withUdlice(pickup));
+    const refused = yield* editShipping(pickup, {
+      method: 'OSOBNI_ODBER',
+      pickupBranch: '006',
+      priceMinor: 0,
+    }).pipe(Effect.flip);
+    expect(refused).toMatchObject({ reason: expect.stringContaining('podle dřívějšího pravidla') });
+  }),
+);

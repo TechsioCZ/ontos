@@ -1096,8 +1096,14 @@ const StoredOrderLines = ({ order }: { readonly order: Order }) => {
   );
 };
 
-/** The shipping of an order stored gross first, as stored. */
-const StoredOrderShipping = ({ order }: { readonly order: Order }) => {
+/** The shipping of an order stored gross first, as stored; only the branch of its personal pickup can be chosen. */
+const StoredOrderShipping = ({
+  order,
+  pickupBranch,
+}: {
+  readonly order: Order;
+  readonly pickupBranch: ReturnType<typeof renderPickupBranch>;
+}) => {
   const { t } = useModernI18n();
   return (
     <SectionCard title={t('merchandise.ui.shipping')}>
@@ -1106,6 +1112,7 @@ const StoredOrderShipping = ({ order }: { readonly order: Order }) => {
           ? '—'
           : `${order.shipping.label} · ${pendingFreight(order) ?? formatMoney(order.shipping.priceMinor, orderCurrency(order))}`}
       </p>
+      {pickupBranch}
     </SectionCard>
   );
 };
@@ -1124,8 +1131,14 @@ const renderEditNotice = (model: ReturnType<typeof useOrderEditForm>) => {
   );
 };
 
-const renderShippingFields = (model: ReturnType<typeof useOrderEditForm>) =>
-  model.gross ? <StoredOrderShipping order={model.order} /> : renderOrderShipping(model, renderPickupBranch(model));
+const renderShippingFields = (model: ReturnType<typeof useOrderEditForm>) => {
+  const pickupBranch = renderPickupBranch(model);
+  return model.gross ? (
+    <StoredOrderShipping order={model.order} pickupBranch={pickupBranch} />
+  ) : (
+    renderOrderShipping(model, pickupBranch)
+  );
+};
 
 const OrderEditFields = (props: OrderEditFormProps) => {
   const model = useOrderEditForm(props);
