@@ -9,6 +9,7 @@ import type {
   getCatalogPage,
   getRecommendations,
   getCategoryBranch,
+  getNavigationModel,
   getCategoryListing,
   getCategoryTree,
   getShellSnapshot,
@@ -29,6 +30,7 @@ interface Server {
   getCategoryBranch: typeof getCategoryBranch;
   getCategoryListing: typeof getCategoryListing;
   getCategoryTree: typeof getCategoryTree;
+  getNavigationModel: typeof getNavigationModel;
   getRecommendations: typeof getRecommendations;
   getShellSnapshot: typeof getShellSnapshot;
   readCartProducts: typeof readCartProducts;
@@ -865,6 +867,41 @@ describe("OntOS catalog server reads", () => {
     const branch = await inRequest(() => server.getCategoryBranch("din-933"));
     expect(branch.map((c) => c.id)).toEqual(["din", "din-a2"]);
     expect(branch[0]).not.toHaveProperty("longDescription");
+  });
+  it("opens a category without a listed product, which the navigation leaves out, with its trail", async () => {
+    const empty = [
+      category("empty", "srouby", "empty", false),
+      category("empty-a2", "empty", "empty-a2", true),
+    ];
+    answer = (catalog) => ({
+      categories:
+        catalog.categorySlug === "empty-a2"
+          ? [...tree.filter(({ id }) => id === "root" || id === "srouby"), ...empty]
+          : tree,
+      homepageFeaturedProductIds: [],
+      page: 1,
+      pageSize: 24,
+      products: [],
+      revision: 5,
+      total: 0,
+    });
+    const model = await inRequest(() => server.getNavigationModel("empty-a2"));
+    const node = model.getCategoryBySlug("empty-a2");
+    expect(node && model.getCategoryTrail(node).map(({ id }) => id)).toEqual([
+      "root",
+      "srouby",
+      "empty",
+      "empty-a2",
+    ]);
+    const branch = await inRequest(() => server.getCategoryBranch("empty-a2"));
+    expect(branch.map(({ id }) => id)).toEqual(expect.arrayContaining(["empty", "empty-a2"]));
+    calls.length = 0;
+    await inRequest(() => server.getNavigationModel("din-933"));
+    expect(calls.map(catalogOf).filter((query) => query.includeCategoryContent === true)).toEqual(
+      [],
+    );
+    const missing = await inRequest(() => server.getNavigationModel("neexistuje"));
+    expect(missing.getCategoryBySlug("neexistuje")).toBeUndefined();
   });
   it("maps storefront sections to owner labels and merges promotion reads", async () => {
     answer = (catalog) => ({

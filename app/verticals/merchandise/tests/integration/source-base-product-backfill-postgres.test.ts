@@ -83,9 +83,9 @@ it.live('the backfill marks the orphan source variants of every stored AKROS imp
           expect(yield* marksOf(akros)).toEqual({ main: 0, orphan: 232 });
           expect(yield* marksOf(playground)).toEqual({ main: 1, orphan: 1 });
           const akrosNuts = yield* maticeIds(akros, 'akros-storefront');
-          expect(akrosNuts).toHaveLength(84);
+          expect(akrosNuts).toHaveLength(85);
           expect(akrosNuts).not.toContain('product-31935');
-          expect(yield* maticeIds(akros, 'sroubshop-storefront')).toHaveLength(84);
+          expect(yield* maticeIds(akros, 'sroubshop-storefront')).toHaveLength(85);
           expect(yield* maticeIds(akros, 'n1-storefront')).toHaveLength(101);
           expect(
             yield* listedIds(akros, { productIds: ['product-31935'], storefrontAppId: 'akros-storefront' }),

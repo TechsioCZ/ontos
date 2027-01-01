@@ -156,7 +156,7 @@
       },
       "listing": {
         "label": "Ve výpisu zobrazovat pouze hlavní produkty",
-        "help": "Skryje jednotlivé varianty ve výpisech a vyhledávání tohoto e-shopu. Přímé odkazy a košík zůstanou dostupné. Změna se projeví nejpozději do 10 sekund.",
+        "help": "Skryje jednotlivé varianty ve výpisech a vyhledávání tohoto e-shopu; zůstanou jen v kategorii, která nemá hlavní produkt. Přímé odkazy a košík zůstanou dostupné. Změna se projeví nejpozději do 10 sekund.",
         "save": "Uložit zobrazení produktů",
         "saving": "Ukládám…",
         "saved": "Zobrazení produktů je uloženo.",

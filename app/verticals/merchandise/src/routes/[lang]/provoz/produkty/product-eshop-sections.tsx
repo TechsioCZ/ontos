@@ -105,7 +105,8 @@ export const PublicationSection = ({
         </eshopFields.sourceBaseProduct>
         <p className="text-fg-secondary text-sm">
           Akros a ŠroubShop ve výpisech kategorií a vyhledávání ukazují jen hlavní produkty, dokud je v Prodej › E-shopy
-          zapnuté „Jen hlavní produkty“. Stránka produktu zůstává dostupná přímým odkazem.
+          zapnuté „Jen hlavní produkty“. Kategorie bez hlavního produktu ukáže i ostatní. Stránka produktu zůstává
+          dostupná přímým odkazem.
         </p>
         <eshopFields.stockTracked disabled={!canWrite} name="stockTracked">
           Sklad je evidovaný (vypnuto = zákazník uvidí „Dostupnost nelze ověřit“ a nemůže objednat)
