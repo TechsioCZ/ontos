@@ -15,6 +15,8 @@ import { FetchHttpClient } from 'effect/http';
 import { PriceResultLookupRequestSchema } from '../../shared/apis/price-result-lookup.ts';
 import { mapDefinePriceActionProblem } from '../../api/define-price-action-problems.ts';
 import { mapRevisePriceActionProblem } from '../../api/revise-price-action-problems.ts';
+import { DefinePricesBulkPayloadSchema, definePricesBulkAction } from '../../src/actions/define-prices-bulk.action.ts';
+import type { DefinePricesBulkServices } from '../../src/actions/define-prices-bulk.action.ts';
 import { DefinePricePayloadSchema, definePriceAction } from '../../src/actions/define-price.action.ts';
 import type { DefinePriceActionServices, DefinePriceHandlerServices } from '../../src/actions/define-price.action.ts';
 import {
@@ -42,10 +44,12 @@ import {
   ExternalPriceInputBoundaryFactory,
   makeExternalPriceInputBoundary,
 } from '../../src/services/external-price-input-boundary.service.ts';
+import { PriceItemSavepoints } from '../../src/services/price-item-savepoints.service.ts';
 import { PricePersistenceUnavailable } from '../../src/services/price-persistence.service.ts';
 import { preparePriceSourceEvidence } from '../../src/services/price-source-provenance.service.ts';
 import { PricingCatalogSelectionUnavailable } from '../../shared/domain/pricing-catalog-selection-unavailable.ts';
 import { PricingCommercialContextUnavailable } from '../../shared/domain/pricing-commercial-context-unavailable.ts';
+import { priceGroupRef } from '../support/standing-price-source-policy.fixture.ts';
 
 /** prepare (Core commit state) then load (the owner result), as the governed Read runs them. */
 const lookupPriceResult = (
@@ -373,7 +377,10 @@ const defineServices = (define: DefinePriceActionServices['define']): DefinePric
   recordRefusal: () => Effect.void,
 });
 
-const createdPrice = (command: Parameters<DefinePriceActionServices['define']>[0]): DefinePricePersistenceOutcome => {
+const createdPrice = (
+  command: Parameters<DefinePriceActionServices['define']>[0],
+  revision = 1,
+): DefinePricePersistenceOutcome => {
   const definition = {
     identityKey: command.identityKey,
     priceRef: command.priceRef,
@@ -381,7 +388,7 @@ const createdPrice = (command: Parameters<DefinePriceActionServices['define']>[0
       effectiveFrom: command.effectiveFrom,
       monetaryAmount: command.monetaryAmount,
       monetaryBoundary: 'PRE_TAX' as const,
-      revision: 1,
+      revision,
       revisionId: 'adadadad-adad-4dad-8dad-adadadadadad',
     },
   };
@@ -411,6 +418,115 @@ const marketOutage = new PricingCommercialContextUnavailable({
   retryable: true,
 });
 const storageOutage = new PricePersistenceUnavailable({ reason: 'Price storage did not answer' });
+
+/** One product in four price lists, the base list and three Price Groups, each with an amount of its own. */
+const listAmounts = ['25.50', '20.10', '19.20', '18.30'] as const;
+const listId = (list: number) => `44444444-4444-4444-8444-44444444444${list}`;
+const listPrice = (list: number, amount = listAmounts[list] ?? '') => {
+  const monetaryAmount = { amount, currencyCode: 'CZK' };
+  return {
+    itemKey: `list-${list}`,
+    payload: {
+      ...definePayload,
+      identityKey: {
+        ...identityKey,
+        priceGroupSelector:
+          list === 0
+            ? identityKey.priceGroupSelector
+            : { kind: 'PRICE_GROUP' as const, priceGroupRef: priceGroupRef(tenantId, listId(list)) },
+      },
+      monetaryAmount,
+      priceRef: { ...priceRef, resourceId: listId(list) },
+      sourceAssertion: {
+        ...sourceAssertion,
+        originalAssertion: { ...sourceAssertion.originalAssertion, monetaryAmount },
+        sourceAssertionId: listId(list),
+      },
+    },
+  };
+};
+const fourLists = listAmounts.map((_amount, list) => listPrice(list));
+type DefineCommand = Parameters<DefinePriceActionServices['define']>[0];
+
+/** The bulk define behind Core's runtime. The Prices are in memory and roll back as savepoints and the transaction do. */
+const bulkDefine = Effect.fn('PriceManagementActionsTest.bulkDefine')(function* bulkDefine(
+  lost: 'before the commit' | 'its acknowledgement',
+) {
+  const store = { calls: 0, connected: lost !== 'before the commit', unavailable: '', writes: 0 };
+  let kept: readonly DefineCommand[] = [];
+  const undoing = <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
+    Effect.suspend(() => {
+      const before = kept;
+      const undo = Effect.sync(() => {
+        kept = before;
+      });
+      return effect.pipe(Effect.tapError(() => undo));
+    });
+  const amountsOf = (priceId: string) =>
+    kept
+      .filter((command) => command.priceRef.resourceId === priceId)
+      .map(({ monetaryAmount }) => monetaryAmount.amount);
+  const attemptEach: DefinePricesBulkServices['attemptEach'] = (items, attempt) => {
+    store.calls += 1;
+    return undoing(
+      Effect.forEach(items, (item) => attempt(item).pipe(undoing, Effect.result), { concurrency: 1 }).pipe(
+        Effect.filterOrFail(
+          () => store.connected,
+          () => storageOutage,
+        ),
+      ),
+    );
+  };
+  const services = defineServices((command) =>
+    Effect.suspend(() => {
+      kept = [...kept, command];
+      store.writes += 1;
+      const { resourceId } = command.priceRef;
+      // It fails after the write, so that only the savepoint takes the Price back.
+      return store.unavailable === resourceId
+        ? Effect.fail(storageOutage)
+        : Effect.succeed(createdPrice(command, amountsOf(resourceId).length));
+    }),
+  );
+  const harness = yield* makeActionTestHarness({
+    access: 'allowed',
+    ownerRegistration: pricingRegistration,
+    services: [bindActionTestServices(definePricesBulkAction, { attemptEach, servicesOf: () => services })],
+    ...(lost === 'its acknowledgement' && { commitAcknowledgement: 'indeterminate-once' }),
+  });
+  const run = Effect.fnUntraced(function* run(idempotencyKey: string, items: readonly ReturnType<typeof listPrice>[]) {
+    return yield* harness.runtime.runAction({
+      payload: yield* Schema.decodeUnknownEffect(DefinePricesBulkPayloadSchema)({ items }),
+      principal: priceActionPrincipal,
+      registration: definePricesBulkAction,
+      // As the HTTP transport asks: its client can lose the reply.
+      savedReply: 'answer',
+      transport: { correlationId: 'define-prices-bulk-lost', idempotencyKey },
+    });
+  });
+  return {
+    committed: () => harness.snapshot().committed.length,
+    fails: (idempotencyKey: string, items: readonly ReturnType<typeof listPrice>[]) =>
+      run(idempotencyKey, items).pipe(
+        Effect.flip,
+        Effect.map(({ _tag }) => _tag),
+      ),
+    /** What each Price of the call ended as. */
+    send: (idempotencyKey: string, items: readonly ReturnType<typeof listPrice>[]) =>
+      run(idempotencyKey, items).pipe(
+        Effect.map((reply) =>
+          reply.items.map((item) =>
+            item.outcome === 'COMPLETED' && 'provenance' in item.result
+              ? [item.result.change, item.result.provenance.canonicalLink.monetaryAmount.amount]
+              : item.outcome,
+          ),
+        ),
+      ),
+    store,
+    /** Every amount each list holds, the one in force last. */
+    stored: () => listAmounts.map((_amount, list) => amountsOf(listId(list))),
+  };
+});
 
 it.layer(NodeCrypto.layer)('Pricing management Actions acceptance', (suite) => {
   suite('publishes the exact Price and Currency generated Actions with their trusted scope rules', () => {
@@ -997,6 +1113,58 @@ it.layer(NodeCrypto.layer)('Pricing management Actions acceptance', (suite) => {
       expect(reviseWrites).toBe(1);
       expect(reviseHarness.snapshot().committed).toHaveLength(1);
     }).pipe(Effect.provideService(ExternalPriceInputBoundaryFactory, { make: makeExternalPriceInputBoundary })),
+  );
+
+  suite.effect(
+    'answers a partial bulk define from its saved reply, which neither claims nor blocks the missing Price',
+    () =>
+      Effect.gen(function* partialReply() {
+        const { committed, fails, send, store, stored } = yield* bulkDefine('its acknowledgement');
+        const partial = [['CREATED', '25.50'], ['CREATED', '20.10'], ['CREATED', '19.20'], 'UNAVAILABLE'];
+        store.unavailable = listId(3);
+        expect(yield* fails('call-1', fourLists)).toBe('ActionCommitIndeterminate');
+        expect(stored()).toEqual([['25.50'], ['20.10'], ['19.20'], []]);
+        store.unavailable = '';
+        expect(yield* send('call-2', [listPrice(1, '20.90')])).toEqual([['REVISED', '20.90']]);
+
+        // The saved reply tells what happened then. It runs nothing, so the older amount does not come back.
+        expect(yield* send('call-1', fourLists)).toEqual(partial);
+        expect(stored()).toEqual([['25.50'], ['20.10', '20.90'], ['19.20'], []]);
+        expect(yield* fails('call-1', [listPrice(3)])).toBe('ActionRequestHashConflict');
+        expect(store).toMatchObject({ calls: 2, writes: 5 });
+
+        // The missing Price is stored by a call of its own, and every call keeps its own answer.
+        for (const _again of [1, 2]) {
+          expect(yield* send('call-3', [listPrice(3)])).toEqual([['CREATED', '18.30']]);
+          expect(yield* send('call-2', [listPrice(1, '20.90')])).toEqual([['REVISED', '20.90']]);
+          expect(yield* send('call-1', fourLists)).toEqual(partial);
+        }
+        expect(stored()).toEqual([['25.50'], ['20.10', '20.90'], ['19.20'], ['18.30']]);
+        expect(store).toMatchObject({ calls: 3, writes: 6 });
+        expect(committed()).toBe(3);
+      }).pipe(
+        Effect.provideService(ExternalPriceInputBoundaryFactory, { make: makeExternalPriceInputBoundary }),
+        Effect.provideService(PriceItemSavepoints, { attemptEach: () => Effect.fail(storageOutage) }),
+      ),
+  );
+
+  suite.effect('saves no reply of a bulk define that was lost before it committed, so the same key runs again', () =>
+    Effect.gen(function* lostCommit() {
+      const { committed, fails, send, store, stored } = yield* bulkDefine('before the commit');
+      expect(yield* fails('call-1', fourLists)).toBe('PricePersistenceUnavailable');
+      expect(stored()).toEqual([[], [], [], []]);
+      expect(committed()).toBe(0);
+      store.connected = true;
+      for (const _again of [1, 2]) {
+        expect(yield* send('call-1', fourLists)).toEqual(listAmounts.map((amount) => ['CREATED', amount]));
+      }
+      expect(stored()).toEqual(listAmounts.map((amount) => [amount]));
+      expect(store).toMatchObject({ calls: 2, writes: 8 });
+      expect(committed()).toBe(1);
+    }).pipe(
+      Effect.provideService(ExternalPriceInputBoundaryFactory, { make: makeExternalPriceInputBoundary }),
+      Effect.provideService(PriceItemSavepoints, { attemptEach: () => Effect.fail(storageOutage) }),
+    ),
   );
 
   suite(
