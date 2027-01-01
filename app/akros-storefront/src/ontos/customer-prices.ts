@@ -1,7 +1,7 @@
 import { getBrandId } from "@/brand/market-policy";
 import type { readProducts as catalogRead } from "./catalog-server";
 import "server-only";
-import { requestChannel } from "./channel";
+import { inChannel, requestChannel } from "./channel";
 import { currencyOf } from "@app/merchandise-storefront-contracts/market-offers";
 import {
   dealerDiscountAllowed,
@@ -16,9 +16,10 @@ import { exactHundredthsOf } from "@app/pricing-contracts/domain/exact-decimal";
 // read the ERP section used), and laid over a copy of the shared catalogue answer, never into it. A guest (no portal
 // session) makes no call. The prices are those of the Price key Symmy imports under (`ONTOS_STOREFRONT_ERP_OFFERS` of
 // this storefront's company); a company without an entry has no group prices.
-import { isOperationError, OWNER_WORK_LIMIT } from "@ontos/storefront-runtime";
+import { createOperation, isOperationError, OWNER_WORK_LIMIT } from "@ontos/storefront-runtime";
 import type { Operation } from "@ontos/storefront-runtime";
 import { Console, Option, Result, Schema, Struct } from "effect";
+import { headers } from "next/headers";
 import { portalCookie, portalRequest, requestPortal } from "./account";
 import type { ProductPage } from "./catalog-projection";
 import type {
@@ -29,8 +30,12 @@ import type {
 } from "./catalog-types";
 import { getConfig } from "./config";
 import { storefrontRuntime } from "./runtime";
+import { followed } from "./shared-read";
+import { WARM_UP_AGENT } from "./shopper-requests";
 
 export interface CustomerPriceAccountPort {
+  /** The request is the shop's own warm-up, which visits the pages as a guest. */
+  readonly isWarmUp: () => Promise<boolean>;
   readonly portalRequest: typeof portalRequest;
   readonly requestPortal: typeof requestPortal;
 }
@@ -601,6 +606,65 @@ const lacksVariants = (product: CatalogProduct) =>
 type LoadCatalog = () => Promise<{ readonly readProducts: typeof catalogRead }>;
 
 /**
+ * The public variant records of these groups, in full, into `details`. The early read and the price read both ask through
+ * here: equal groups are equal shared reads, so the later one joins the earlier.
+ */
+const readVariantRecords = async (
+  catalog: LoadCatalog,
+  groups: readonly CatalogProduct[],
+  operation: Operation,
+  details: Map<string, CatalogProduct["detail"]>,
+): Promise<void> => {
+  // catalog-server lays these prices over its reads: imported here, when a page needs it.
+  const { readProducts } = await catalog();
+  const productIds = groups.map((product) => product.id);
+  // The variant budget can end a full read after just one group. Only accept advancing
+  // product offsets within this selection, so at most one read per group is possible.
+  const readPart = async (offset: number): Promise<void> => {
+    operation.check();
+    const full = await readProducts(
+      { offset, pageSize: groups.length, productIds },
+      "full",
+      false,
+      {
+        operation,
+        shared: true,
+      },
+    );
+    for (const product of full.products) {
+      details.set(product.id, product.detail);
+    }
+    const next = full.nextOffset;
+    if (next !== undefined && Number.isInteger(next) && next > offset && next < groups.length) {
+      await readPart(next);
+    }
+  };
+  await readPart(0);
+};
+
+/**
+ * Reads the variant records the prices of these cards will need before any customer asks for them: the slowest public part
+ * of a signed-in page, and otherwise always paid by its first customer. Nothing waits for it, it carries no session and
+ * no price, and a failed read is left to the price read, which asks again.
+ */
+const startGroups = async (catalog: LoadCatalog, groups: readonly CatalogProduct[]) => {
+  // Its own lifetime: the page that starts it may be answered long before the owner, and a customer's page spends its one
+  // deadline on the cards, these records and the prices together.
+  const operation = storefrontRuntime.runSync(createOperation());
+  try {
+    const channel = await requestChannel();
+    await inChannel(
+      channel,
+      async () => await readVariantRecords(catalog, groups, operation, new Map()),
+    );
+  } catch {
+    // The price read asks again and reports its own failure.
+  } finally {
+    operation.dispose();
+  }
+};
+
+/**
  * Listing cards carry no variant records, so a Symmy-linked group's variants (and their Catalog variants) are read
  * in full for a signed-in visitor before Pricing is asked: the shared answer (`shared`: no customer prices, never
  * personalised itself). A guest reads nothing more; a failed read leaves the cards without an amount.
@@ -618,32 +682,14 @@ const withVariantRecords = async (
   }
   const portal = await account.requestPortal();
   if (portalCookie(portal.cookie) === "") {
+    if (await account.isWarmUp()) {
+      void followed(startGroups(catalog, groups));
+    }
     return products;
   }
   const details = new Map<string, CatalogProduct["detail"]>();
   try {
-    // catalog-server lays these prices over its reads: imported here, when a page needs it.
-    const { readProducts } = await catalog();
-    const productIds = groups.map((product) => product.id);
-    // The variant budget can end a full read after just one group. Only accept advancing
-    // product offsets within this selection, so at most one read per group is possible.
-    const readPart = async (offset: number): Promise<void> => {
-      operation.check();
-      const full = await readProducts(
-        { offset, pageSize: groups.length, productIds },
-        "full",
-        false,
-        { operation, shared: true },
-      );
-      for (const product of full.products) {
-        details.set(product.id, product.detail);
-      }
-      const next = full.nextOffset;
-      if (next !== undefined && Number.isInteger(next) && next > offset && next < groups.length) {
-        await readPart(next);
-      }
-    };
-    await readPart(0);
+    await readVariantRecords(catalog, groups, operation, details);
   } catch (error) {
     operation.check();
     if (charged && isOperationError(error)) {
@@ -736,6 +782,25 @@ const requestScope = async (): Promise<PriceScope | undefined> => {
   return scope?.channelId === channel ? scope : undefined;
 };
 
+/** The scope the units of this page are priced in, or undefined when none of them can have a customer price. */
+const pageScope = async (page: ProductPage): Promise<PriceScope | undefined> => {
+  if (!page.products.some((product) => product.catalogProductId !== undefined)) {
+    return undefined;
+  }
+  const scope = await requestScope();
+  return scope !== undefined && currencyOf(page.market) === scope.currencyCode ? scope : undefined;
+};
+
+/** Starts the public reads the customer prices of these cards will wait for (see `startGroups`). */
+export const createVariantRecordStarter =
+  (catalog: LoadCatalog) =>
+  async (page: ProductPage): Promise<void> => {
+    const groups = page.products.filter(lacksVariants);
+    if (groups.length > 0 && (await pageScope(page)) !== undefined) {
+      await followed(startGroups(catalog, groups));
+    }
+  };
+
 /**
  * Asks for the charged prices of a cart whose Catalog ids are all known, beside the fresh read of its products. The
  * reader below takes the answer only when that read names the same ids; otherwise it asks again.
@@ -777,11 +842,8 @@ export const createCustomerPriceReader =
     charged = false,
     early?: EarlyPrices,
   ): Promise<ProductPage> => {
-    if (!page.products.some((product) => product.catalogProductId !== undefined)) {
-      return page;
-    }
-    const scope = await requestScope();
-    if (scope === undefined || currencyOf(page.market) !== scope.currencyCode) {
+    const scope = await pageScope(page);
+    if (scope === undefined) {
       return page;
     }
     const products = await withVariantRecords(catalog, page.products, operation, charged, account);
@@ -817,8 +879,17 @@ export const createCustomerPriceReader =
     return changed ? { ...page, products: shown } : page;
   };
 
-const account = { portalRequest, requestPortal };
+/** Anyone can send the agent's name; only a request from inside this container is addressed to its loopback. */
+export const isWarmUpRequest = async () => {
+  const requestHeaders = await headers();
+  return (
+    requestHeaders.get("user-agent") === WARM_UP_AGENT &&
+    requestHeaders.get("host")?.startsWith("127.0.0.1:") === true
+  );
+};
+const account = { isWarmUp: isWarmUpRequest, portalRequest, requestPortal };
 const loadCatalog = async () => await import("./catalog-server");
+export const startVariantRecords = createVariantRecordStarter(loadCatalog);
 export const withCustomerPrices = createCustomerPriceReader(account, loadCatalog);
 export const askEarlyPrices = createEarlyPrices(account);
 

@@ -1,24 +1,31 @@
 import type { readProducts as catalogRead } from "@/ontos/catalog-server";
-import { createOperation } from "@ontos/storefront-runtime";
+import { createOperation, OperationError } from "@ontos/storefront-runtime";
 import { Layer, ManagedRuntime, Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { projectProducts } from "@/ontos/catalog-projection";
 import { inChannel } from "@/ontos/channel";
+import { clearSharedReads, createSharedReader, sharedReadsSettled } from "@/ontos/shared-read";
 import {
   createCustomerPriceReader,
+  createVariantRecordStarter,
   dealerDiscountOf,
   groupPriceClaimOf,
+  isWarmUpRequest,
 } from "@/ontos/customer-prices";
 import type { CustomerPriceAccountPort } from "@/ontos/customer-prices";
+import { WARM_UP_AGENT } from "@/ontos/shopper-requests";
+import { nextRequest } from "../support/next-request";
 
 const portalRequest = rstest.fn<CustomerPriceAccountPort["portalRequest"]>();
 const requestPortal = rstest.fn<CustomerPriceAccountPort["requestPortal"]>();
+const isWarmUp = rstest.fn<CustomerPriceAccountPort["isWarmUp"]>();
 const logError = rstest.fn<(...data: readonly unknown[]) => void>();
 const readProducts = rstest.fn<typeof catalogRead>();
 const withCustomerPrices = createCustomerPriceReader(
-  { portalRequest, requestPortal },
+  { isWarmUp, portalRequest, requestPortal },
   async () => ({ readProducts }),
 );
+const startVariantRecords = createVariantRecordStarter(async () => ({ readProducts }));
 const fixtureOrigin = "https://fixture.invalid";
 
 // Isolated contract fixtures, not AKROS customer bindings or assertions about live prices.
@@ -106,6 +113,7 @@ beforeEach(() => {
     cookie: "commerce-portal.session_token=fixture-only",
     origin: fixtureOrigin,
   });
+  isWarmUp.mockResolvedValue(false);
   rstest.spyOn(console, "error").mockImplementation(logError);
 });
 afterEach(() => {
@@ -216,6 +224,124 @@ it.each(["failed", "repeated", "missing"])(
     expect(page.products.map((card) => card.priceMinor)).toEqual([121, 121, 121]);
   },
 );
+
+/** An owner that answers only when told to, behind the shop's own shared reads. */
+const slowOwner = (full: ReturnType<typeof listing>["full"]) => {
+  clearSharedReads();
+  const shared = createSharedReader<Page>();
+  const release = Promise.withResolvers<null>();
+  const firstAsked = Promise.withResolvers<null>();
+  const secondAsked = Promise.withResolvers<null>();
+  const load = rstest.fn<() => Promise<Page>>(async () => {
+    await release.promise;
+    return projectProducts({ products: full, revision: 1 });
+  });
+  readProducts.mockImplementation(async (query, fields) => {
+    const records = shared(JSON.stringify([query, fields]), 60_000, load, { stale: true });
+    (readProducts.mock.calls.length === 1 ? firstAsked : secondAsked).resolve(null);
+    return await records;
+  });
+  return {
+    firstAsked: firstAsked.promise,
+    load,
+    release: () => release.resolve(null),
+    secondAsked: secondAsked.promise,
+  };
+};
+
+const asksAsWarmUp = async (host: string, agent: string) => {
+  const request = nextRequest(`http://${host}/cs`, { headers: { host, "user-agent": agent } });
+  try {
+    return await request.run(isWarmUpRequest);
+  } finally {
+    await request.close();
+  }
+};
+
+describe("the variant records a listing's prices wait for", () => {
+  const signedIn = { cookie: "commerce-portal.session_token=fixture-only", origin: fixtureOrigin };
+  const guest = { cookie: "", origin: fixtureOrigin };
+  it("are read by the warm-up's guest visit, whose page does not wait, and serve the first customer", async () => {
+    const { full, page } = listing(2);
+    const owner = slowOwner(full);
+    requestPortal.mockResolvedValue(guest);
+    isWarmUp.mockResolvedValue(true);
+    // The owner has not answered: a page that waited for it would never come.
+    expect(await readShown(page)).toBe(page);
+    expect(portalRequest).not.toHaveBeenCalled();
+    const settled = sharedReadsSettled();
+    owner.release();
+    await settled;
+    expect(owner.load).toHaveBeenCalledTimes(1);
+
+    requestPortal.mockResolvedValue(signedIn);
+    isWarmUp.mockResolvedValue(false);
+    const priced = await readShown(page);
+    expect(priced.products.map((card) => card.priceMinor)).toEqual([97, 97, 97]);
+    expect(portalRequest).toHaveBeenCalledTimes(1);
+    expect(owner.load).toHaveBeenCalledTimes(1);
+  });
+
+  it("spend none of a customer's deadline once read early; unread, they can use it up before any price is asked", async () => {
+    const { full, page } = listing(2);
+    const owner = slowOwner(full);
+    // The deadline passes while the owner still reads the records: the prices were never asked for.
+    await expect(
+      inOperation(async (operation) => {
+        const pricing = withCustomerPrices(page, operation);
+        await owner.firstAsked;
+        operation.abort("deadline");
+        owner.release();
+        return await pricing;
+      }),
+    ).rejects.toBeInstanceOf(OperationError);
+    expect(portalRequest).not.toHaveBeenCalled();
+    // Read by now: the next customer's first owner question is the price itself.
+    const priced = await readShown(page);
+    expect(priced.products.map((card) => card.priceMinor)).toEqual([97, 97, 97]);
+    expect(owner.load).toHaveBeenCalledTimes(1);
+  });
+
+  it("are joined by a price read that comes before the owner has answered", async () => {
+    const { full, page } = listing(2);
+    const owner = slowOwner(full);
+    const started = startVariantRecords(page);
+    await owner.firstAsked;
+    const pricing = readShown(page);
+    await owner.secondAsked;
+    owner.release();
+    const [priced] = await Promise.all([pricing, started]);
+    expect(priced.products.map((card) => card.priceMinor)).toEqual([97, 97, 97]);
+    expect(owner.load).toHaveBeenCalledTimes(1);
+  });
+
+  it("are read early only for the shop's own warm-up, never for a visitor who names its agent", async () => {
+    expect(await asksAsWarmUp("127.0.0.1:3000", WARM_UP_AGENT)).toBe(true);
+    expect(await asksAsWarmUp("shop.test", WARM_UP_AGENT)).toBe(false);
+    expect(await asksAsWarmUp("127.0.0.1:3000", "Mozilla/5.0")).toBe(false);
+  });
+
+  it("are not read for an ordinary guest, nor where the company has no customer prices", async () => {
+    const { page } = listing(2);
+    requestPortal.mockResolvedValue(guest);
+    expect(await readShown(page)).toBe(page);
+    rstest.stubEnv("ONTOS_STOREFRONT_ERP_OFFERS", "");
+    isWarmUp.mockResolvedValue(true);
+    expect(await readShown(page)).toBe(page);
+    await startVariantRecords(page);
+    expect(readProducts).not.toHaveBeenCalled();
+  });
+
+  it("leave a failed early read to the price read, which asks again", async () => {
+    const { full, page } = listing(2);
+    readProducts.mockRejectedValueOnce(new Error("unavailable"));
+    await startVariantRecords(page);
+    readProducts.mockResolvedValue(projectProducts({ products: full, revision: 1 }));
+    const priced = await readShown(page);
+    expect(priced.products.map((card) => card.priceMinor)).toEqual([97, 97, 97]);
+    expect(readProducts).toHaveBeenCalledTimes(2);
+  });
+});
 
 /** One product whose every variant is priced by the ERP, as the detail of a large screw group is. */
 const largeProduct = (count: number) => {

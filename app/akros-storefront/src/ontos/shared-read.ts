@@ -77,7 +77,8 @@ export const clearSharedReads = () => {
   index.running.clear();
 };
 
-const followed = async <A>(read: Promise<A>): Promise<A> => {
+/** Counts `read` among the reads `sharedReadsSettled` waits for. */
+export const followed = async <A>(read: Promise<A>): Promise<A> => {
   index.running.add(read);
   try {
     return await read;

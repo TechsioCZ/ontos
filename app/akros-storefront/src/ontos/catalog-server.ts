@@ -17,7 +17,12 @@ import { storefrontRead } from "./gateway";
 import { createFreshReader } from "./fresh-read";
 import { MERCHANDISE_OWNERS } from "./live-changes";
 import { createSharedReader, renewSharedReads, sharedEntries } from "./shared-read";
-import { askEarlyPrices, rememberPriceLinks, withCustomerPrices } from "./customer-prices";
+import {
+  askEarlyPrices,
+  rememberPriceLinks,
+  startVariantRecords,
+  withCustomerPrices,
+} from "./customer-prices";
 import { isImagePlaceholder } from "./media-path";
 import { withWarehouseStock } from "./warehouse-stock";
 import { projectCategories, projectProducts } from "./catalog-projection";
@@ -793,12 +798,18 @@ export const getRecommendations = async (
   });
 
 /**
- * Starts the public card read of a signed-in product page while its document is on the way: the price read that follows
- * asks for the detail and these cards at once, and joins this shared read instead of waiting for its own. It carries no
- * session and no price. A failed read is left to the price read, which asks again.
+ * Starts the public reads of a signed-in product page's cards while its document is on the way: the cards, then the variant
+ * records their prices need. The price read that follows asks for the detail and these cards at once, and joins these
+ * shared reads instead of waiting for its own. They carry no session and no price. A failed read is left to the price
+ * read, which asks again.
  */
 export const startRecommendations = async (source: RecommendationSource) => {
-  await selectRecommendations({ source }).catch(() => null);
+  try {
+    const { page } = await selectRecommendations({ source });
+    await startVariantRecords(page);
+  } catch {
+    // Nobody waits for this read: the price read asks again and reports its own failure.
+  }
 };
 
 /** Only the selected cards join the detail in the request-local price read. */
