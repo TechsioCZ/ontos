@@ -6,9 +6,12 @@
 import { text, unmountAll } from '@app/admin-ui/testing/module-ui';
 import { CZ_VAT_STANDARD } from '@app/shared-contracts/cz-vat-classifications';
 import { browserNetwork, pinTestDocument, shellGatewayIssuer } from '@app/shared-contracts/testing/http-double';
-import { Effect, Layer, Option, Schema } from 'effect';
+import { Array as EffectArray, DateTime, Effect, Layer, Option, Schema } from 'effect';
 import { constVoid } from 'effect/Function';
 import { afterEach, expect, it } from 'effect-rstest';
+import { MerchandiseCommandSchema } from '../../shared/actions/apply-command.ts';
+import { evolveMerchandiseState } from '../../src/services/persistence.service.ts';
+import { TEST_TAX } from '../support/tax-fixtures.ts';
 import { OrderSchema } from '../../shared/apis/records.ts';
 import type { Order } from '../../shared/apis/records.ts';
 import { OrderDetailContent } from '../../src/routes/[lang]/prodej/objednavky/order-detail-content.tsx';
@@ -206,3 +209,84 @@ it.live('shows the original card receipt separately from COD, without implying a
     expect(text()).not.toContain('Předat účetní k vrácení');
   }),
 );
+
+const stockImport = (stock: readonly number[], sourceUpdatedAt: string) =>
+  ({
+    _tag: 'UpsertSourceProduct',
+    catalogProductId: 'adhesive',
+    erpCode: 'TEST-001',
+    lifecycle: 'ACTIVE',
+    name: 'Lepidlo',
+    sourceRecordId: 'product:erpId:TEST-001',
+    sourceUpdatedAt,
+    variants: stock.map((stockOnHand, index) => ({
+      catalogVariantId: `variant-${index}`,
+      priceNetMinor: 1000,
+      sku: `SKU-${index}`,
+      stockOnHand,
+    })),
+  }) as const;
+
+for (const [shipTogether, instruction] of [
+  [false, 'Částečné dodání povoleno'],
+  [true, 'Odeslat objednávku najednou'],
+] as const) {
+  it.live(`keeps each AKROS variant's checkout availability after restocking with ${instruction}`, () =>
+    Effect.gen(function* orderAvailability() {
+      yield* Layer.build(network);
+      const input = {
+        actor: {
+          principalId: '20000000-0000-4000-8000-000000000002',
+          tenantId: '20000000-0000-4000-8000-000000000001',
+        },
+        akrosStorefront: true,
+        now: DateTime.makeUnsafe(placed),
+        resourceId: 'order-availability',
+        tax: TEST_TAX,
+      };
+      const command = Schema.decodeUnknownEffect(MerchandiseCommandSchema);
+      const stock = stockImport([6, 150, 0], placed);
+      const imported = yield* evolveMerchandiseState(
+        { movements: [], orders: [], products: [] },
+        yield* command(stock),
+        input,
+      );
+      const checkout = yield* evolveMerchandiseState(
+        imported.state,
+        yield* command({
+          _tag: 'PlaceStorefrontOrder',
+          clientRequestId: 'availability-submission',
+          contact: { email: 'orders@example.test', name: 'Test' },
+          deliveryAddress: billingAddress,
+          lines: stock.variants.map(({ catalogVariantId }) => ({
+            expectedUnitPriceMinor: 1000,
+            productId: 'symmy-adhesive',
+            quantity: 100,
+            variantId: `symmy-${catalogVariantId}`,
+          })),
+          paymentMethod: 'CASH_ON_DELIVERY',
+          shippingMethod: 'PPL',
+          shipTogether,
+        }),
+        input,
+      );
+      expect(checkout.storefrontOrder).toMatchObject({ issues: [], outcome: 'PLACED' });
+      const later = '2026-12-18T12:00:00.000Z';
+      const changed = yield* evolveMerchandiseState(checkout.state, yield* command(stockImport([100, 0, 100], later)), {
+        ...input,
+        now: DateTime.makeUnsafe(later),
+        resourceId: 'restock',
+      });
+      expect(changed.sourceUpsert?.outcome).toBe('UPDATED');
+      const stored = yield* Schema.encodeEffect(OrderSchema)(EffectArray.getUnsafe(changed.state.orders, 0));
+      yield* mountDetail(yield* Schema.decodeEffect(OrderSchema)(stored));
+      expect(block(czech('merchandise.pages.orders.detail.delivery'))).toContain(instruction);
+      const rows = [...document.querySelectorAll('tbody tr')].map((row) => row.textContent);
+      expect(rows).toEqual([
+        expect.stringContaining('100 ks celkem · 6 ks skladem · 94 ks na objednání'),
+        expect.stringContaining('100 ks celkem · 100 ks skladem · 0 ks na objednání'),
+        expect.stringContaining('100 ks celkem · 0 ks skladem · 100 ks na objednání'),
+      ]);
+    }),
+  );
+}

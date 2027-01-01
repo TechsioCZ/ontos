@@ -163,6 +163,36 @@ describe('AKROS order created confirmation e-mail', () => {
   };
   const created = (order: AkrosOrderInput = confirmationOrder) => planAkrosOrderEmails(order, confirmationOptions)[0];
 
+  test('keeps the delivery choice and order-time quantities through the dispatcher read in both formats', () => {
+    for (const [shipTogether, instruction] of [
+      [false, 'Částečné dodání povoleno'],
+      [true, 'Odeslat objednávku najednou'],
+    ] as const) {
+      const order = Schema.decodeUnknownSync(Schema.toEncoded(AkrosOrderInputSchema))({
+        ...confirmationOrder,
+        lines: [6, 100, 0].map((inStock, index) => ({
+          availabilityAtOrder: { backordered: 100 - inStock, inStock },
+          productName: 'Lepidlo',
+          quantity: 100,
+          sku: `SKU-${index}`,
+          unit: 'ks',
+          unitPriceMinor: 1000,
+          vatRate: 21,
+        })),
+        shipTogether,
+        totalMinor: 375_100,
+        totalVatMinor: 65_100,
+      });
+      const email = created(order);
+      for (const body of [email?.text, email?.html]) {
+        expect(body).toContain(instruction);
+        expect(body).toContain('100 ks celkem · 6 ks skladem · 94 ks na objednání');
+        expect(body).toContain('100 ks celkem · 100 ks skladem · 0 ks na objednání');
+        expect(body).toContain('100 ks celkem · 0 ks skladem · 100 ks na objednání');
+      }
+    }
+  });
+
   test('shows the supplier, both parties, order details, item columns, note and totals', () => {
     const email = created();
     expect(email?.subject).toContain(confirmationOrder.number);
