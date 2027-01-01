@@ -40,7 +40,8 @@ export const GET = async (
     });
     // These rows are bought from directly. A failed price read is an outage with a retry, never a public
     // price offered to a signed-in customer; a guest or a refused session still gets the public prices.
-    const catalog = createCatalog(await price(page, lifetime, true), { categories: [] });
+    const priced = await price(page, lifetime, true);
+    const catalog = createCatalog(priced, { categories: [] });
     const product = catalog.getProductBySlug(slug);
     if (!product) {
       throw new RequestError(404, t.server.productVariants.notFound);
@@ -73,6 +74,7 @@ export const GET = async (
     const body: FavoriteCatalogProduct = {
       product: catalog.toProductSummary(product),
       variants: product.detail.variants.length ? product.detail.variants : [standalone],
+      ...(priced.sessionRefused === true && { sessionRefused: true }),
     };
     return Response.json(body, { headers: noStore });
   } catch (error) {

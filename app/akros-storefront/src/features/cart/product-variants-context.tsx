@@ -2,7 +2,7 @@
 
 import { createContext, useContext, useEffect, useState } from "react";
 import type { ReactNode } from "react";
-import { useOfferGeneration } from "@/components/product-offers";
+import { useOfferGeneration, useRefusedRead } from "@/components/product-offers";
 import { loadFavoriteProduct } from "@/features/favorites/catalog";
 import type { CatalogPurchaseVariant } from "@/ontos/catalog-types";
 
@@ -36,6 +36,7 @@ export const ProductVariantsProvider = ({
   const [value, setValue] = useState(idle);
   // Rows read for another session are dropped, also those still on the way.
   const generation = useOfferGeneration();
+  const refuseRead = useRefusedRead();
   const [readFor, setReadFor] = useState(generation);
   if (readFor.id !== generation.id) {
     setReadFor(generation);
@@ -60,8 +61,15 @@ export const ProductVariantsProvider = ({
     const read = async () => {
       try {
         // The same public product read as favorites: the request market's current variants.
-        const { variants } = await loadFavoriteProduct(slug, controller.signal, generation.asGuest);
+        const { sessionRefused, variants } = await loadFavoriteProduct(
+          slug,
+          controller.signal,
+          generation.asGuest,
+        );
         if (active) {
+          if (sessionRefused === true) {
+            refuseRead?.(generation.id);
+          }
           setValue((current) => ({ ...current, list: { status: "ready", variants } }));
         }
       } catch {
@@ -77,7 +85,7 @@ export const ProductVariantsProvider = ({
       active = false;
       controller.abort();
     };
-  }, [generation, loading, slug]);
+  }, [generation, loading, refuseRead, slug]);
   return <ProductVariantsContext value={value}>{children}</ProductVariantsContext>;
 };
 

@@ -6,12 +6,15 @@ import { marketRequestHeaders } from "@/ontos/market-locale";
 /** One product's live OntOS card and variants (`GET /api/ontos/product-variants/<slug>`). */
 export interface FavoriteCatalogProduct {
   product: CatalogProductSummary;
+  /** The portal refused the session this was asked with: these are a guest's prices. */
+  sessionRefused?: boolean;
   variants: CatalogProductVariant[];
 }
 
 const isFavoriteCatalogProduct = Schema.is(
   Schema.Struct({
     product: CatalogProductSummarySchema,
+    sessionRefused: Schema.optionalKey(Schema.Boolean),
     variants: Schema.mutable(Schema.Array(CatalogProductVariantSchema)),
   }),
 );

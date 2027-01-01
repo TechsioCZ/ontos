@@ -12,7 +12,7 @@ import { FormCheckbox } from "@techsio/ui-kit/molecules/form-checkbox";
 import { SearchForm } from "@techsio/ui-kit/molecules/search-form";
 import { DataTable } from "@techsio/ui-kit/organisms/data-table";
 import type { CellContext, ColumnDef } from "@techsio/ui-kit/organisms/data-table";
-import { useOfferGeneration } from "@/components/product-offers";
+import { useOfferGeneration, useRefusedRead } from "@/components/product-offers";
 import type { OfferGeneration } from "@/components/product-offers";
 import { loadFavoriteProduct } from "@/features/favorites/catalog";
 import type { FavoriteCatalogProduct } from "@/features/favorites/catalog";
@@ -37,12 +37,16 @@ const CatalogRequest = ({
   productId: string;
   slug: string;
 }) => {
+  const refuseRead = useRefusedRead();
   useEffect(() => {
     const controller = new AbortController();
     const load = async () => {
       try {
         const value = await loadFavoriteProduct(slug, controller.signal, generation.asGuest);
         if (!controller.signal.aborted) {
+          if (value.sessionRefused === true) {
+            refuseRead?.(generation.id);
+          }
           // A reassigned slug must never offer another product's variants.
           if (value.product.id === productId) {
             onLoad(value);
@@ -58,7 +62,7 @@ const CatalogRequest = ({
     };
     void load();
     return () => controller.abort();
-  }, [generation, loadFailed, onError, onLoad, productId, slug]);
+  }, [generation, loadFailed, onError, onLoad, productId, refuseRead, slug]);
   return null;
 };
 

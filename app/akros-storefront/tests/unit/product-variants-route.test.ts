@@ -95,6 +95,29 @@ describe("GET /api/ontos/product-variants/[slug]", () => {
     expect(await response.json()).not.toHaveProperty("variants");
   });
 
+  it.each([true, undefined])(
+    "says beside the public prices whether the session was refused (%s)",
+    async (sessionRefused) => {
+      const response = await GET(
+        new Request(`https://shop.test/api/ontos/product-variants/${withVariants.slug}`),
+        {
+          params: Promise.resolve({ slug: withVariants.slug }),
+          price: async (shared) =>
+            await Promise.resolve(sessionRefused === true ? { ...shared, sessionRefused } : shared),
+          read: async () => page([withVariants]),
+        },
+      );
+      expect(response.status).toBe(200);
+      const body: unknown = await response.json();
+      expect(body).toHaveProperty("variants");
+      if (sessionRefused === true) {
+        expect(body).toHaveProperty("sessionRefused", true);
+      } else {
+        expect(body).not.toHaveProperty("sessionRefused");
+      }
+    },
+  );
+
   it("cancels the product read when the caller disconnects", async () => {
     const caller = new AbortController();
     const started = Promise.withResolvers<boolean>();

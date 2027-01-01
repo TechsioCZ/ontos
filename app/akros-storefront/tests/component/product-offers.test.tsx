@@ -355,3 +355,230 @@ it("keeps the session of a page that is rendered anew after a sign-out", async (
     { asGuest: false, id: 2 },
   ]);
 });
+
+/** The variant route's answer to a session the portal no longer admits: a guest's rows, and the word that they are. */
+const refusedRows = () =>
+  Response.json({
+    product: fixtureCatalog.toProductSummary(product),
+    sessionRefused: true,
+    variants: [{ ...variant, priceMinor: 1210 }],
+  });
+const pricedAt = (price: string, sessionRefused = false): OfferSections => ({
+  buying: <Purchase price={price} />,
+  print: <p>{`Print ${price}`}</p>,
+  recommendations: <p>{`Cards ${price}`}</p>,
+  sessionRefused,
+  variants: <p>{`Table ${price}`}</p>,
+});
+const readers = {
+  chooser: (
+    <VariantSelectionDialog
+      confirmLabel="Confirm"
+      finalFocusEl={() => null}
+      initialSelection={[variant.id]}
+      onClose={() => {}}
+      onConfirm={() => {}}
+      productId={product.id}
+      productName={product.name}
+      slug="product"
+      title="Choose"
+    />
+  ),
+  table: (
+    <ProductVariantsProvider slug="product">
+      <Rows />
+    </ProductVariantsProvider>
+  ),
+};
+/** A product page whose variant reads get `answers` in turn, and whose own prices come from `load`. */
+const withVariantReads = async (
+  answers: (() => Response | Promise<Response>)[],
+  work: (page: {
+    network: Awaited<ReturnType<typeof serveHttp>>;
+    sessions: (string | null)[];
+  }) => Promise<void>,
+) => {
+  const sessions: (string | null)[] = [];
+  const network = await serveHttp(async (request) => {
+    sessions.push(request.headers.get("cookie"));
+    return await (answers[sessions.length - 1] ?? refusedRows)();
+  });
+  browserAt(`${network.origin}/cs/produkt/product`);
+  // oxlint-disable-next-line unicorn/no-document-cookie -- The test browser has no Cookie Store API.
+  document.cookie = "session=fixture-only";
+  try {
+    await work({ network, sessions });
+  } finally {
+    cleanup();
+    await network.idle();
+    await network.close();
+  }
+};
+const SESSION = "session=fixture-only";
+const shownRow = (price: RegExp) =>
+  screen.findByText(price, { selector: ".sf-favorites-price span" });
+
+it.each(["chooser", "table"] as const)(
+  "asks for the product's prices again when a later read of its %s says that the session was refused",
+  async (reader) => {
+    await withVariantReads([refusedRows, () => rows(1210)], async ({ sessions }) => {
+      const answers = [pricedAt("7,07"), pricedAt("12,10", true)];
+      let loads = 0;
+      const load = async () => {
+        loads += 1;
+        return await Promise.resolve(answers[loads - 1] ?? null);
+      };
+      render(<StorefrontProviders>{offers(load, readers[reader])}</StorefrontProviders>);
+      if (reader === "table") {
+        await screen.findByText("Table 7,07");
+        openRows();
+      }
+      await screen.findByText("Table 12,10");
+      expect(screen.getByText("Buy at 12,10")).toBeTruthy();
+      expect(screen.getByText("Print 12,10")).toBeTruthy();
+      expect(screen.getByText("Cards 12,10")).toBeTruthy();
+      if (reader === "table") {
+        openRows();
+        await screen.findByText("Rows 1210");
+      } else {
+        await shownRow(/12,10/u);
+        // The choice carries no price: it stays.
+        expect(screen.getByRole("checkbox", { name: new RegExp(variant.sku, "u") })).toHaveProperty(
+          "checked",
+          true,
+        );
+      }
+      expect(shownText()).not.toContain("7,07");
+      expect(loads).toBe(2);
+      expect(sessions).toEqual([SESSION, null]);
+    });
+  },
+);
+
+it("never shows a personal price that was asked for before a variant read was refused", async () => {
+  await withVariantReads([refusedRows, () => rows(1210)], async () => {
+    const early = Promise.withResolvers<OfferSections>();
+    let loads = 0;
+    const load = async () => {
+      loads += 1;
+      return loads === 1 ? await early.promise : pricedAt("12,10", true);
+    };
+    render(<StorefrontProviders>{offers(load, readers.chooser)}</StorefrontProviders>);
+    await screen.findByText("Table 12,10");
+    await act(async () => {
+      early.resolve(pricedAt("7,07"));
+      await early.promise;
+    });
+    expect(screen.getByText("Table 12,10")).toBeTruthy();
+    expect(shownText()).not.toContain("7,07");
+  });
+});
+
+it("takes the prices of a newer session when only the one before it was refused", async () => {
+  await withVariantReads([refusedRows, () => rows(1210), () => rows(909)], async ({ sessions }) => {
+    const renewed = Promise.withResolvers<OfferSections>();
+    let loads = 0;
+    const load = async () => {
+      loads += 1;
+      return loads === 1 ? pricedAt("7,07") : await renewed.promise;
+    };
+    render(<StorefrontProviders>{offers(load, readers.chooser)}</StorefrontProviders>);
+    await shownRow(/12,10/u);
+    await act(async () => {
+      renewed.resolve(pricedAt("9,09"));
+      await renewed.promise;
+    });
+    await shownRow(/9,09/u);
+    expect(screen.getByText("Table 9,09")).toBeTruthy();
+    expect(sessions).toEqual([SESSION, null, SESSION]);
+    expect(loads).toBe(2);
+  });
+});
+
+const outage = () => Response.json({ code: "unavailable" }, { status: 503 });
+it("keeps the customer's prices when a variant read merely fails", async () => {
+  await withVariantReads([outage], async ({ sessions }) => {
+    let loads = 0;
+    const load = async () => {
+      loads += 1;
+      return await Promise.resolve(pricedAt("7,07"));
+    };
+    render(<StorefrontProviders>{offers(load, readers.chooser)}</StorefrontProviders>);
+    await screen.findByRole("alert");
+    expect(screen.getByText("Table 7,07")).toBeTruthy();
+    expect(screen.getByText("Buy at 7,07")).toBeTruthy();
+    expect(loads).toBe(1);
+    expect(sessions).toEqual([SESSION]);
+  });
+});
+
+const before = async () => await Promise.resolve(pricedAt("7,07"));
+const shop = (load: () => Promise<OfferSections>) => (
+  <StorefrontProviders>{offers(load, readers.chooser)}</StorefrontProviders>
+);
+it("does not let a refused read of an earlier page touch the next one", async () => {
+  const held = Promise.withResolvers<Response>();
+  await withVariantReads([async () => await held.promise, () => rows(909)], async ({ network }) => {
+    let loads = 0;
+    const next = async () => {
+      loads += 1;
+      return await Promise.resolve(pricedAt("9,09"));
+    };
+    const { rerender } = render(shop(before));
+    await screen.findByText("Table 7,07");
+    await rstest.waitFor(() => expect(network.requests).toHaveLength(1));
+    rerender(shop(next));
+    await shownRow(/9,09/u);
+    await network.aborts[0];
+    held.resolve(refusedRows());
+    await network.idle();
+    expect(screen.getByText("Table 9,09")).toBeTruthy();
+    expect(loads).toBe(1);
+  });
+});
+
+it.each(["fails", "is admitted while the variants are refused again"])(
+  "shows no personal price, and does not ask for ever, when the second question %s",
+  async (second) => {
+    await withVariantReads(
+      [refusedRows, () => rows(1210), refusedRows, () => rows(1210)],
+      async ({ sessions }) => {
+        let loads = 0;
+        const load = async () => {
+          loads += 1;
+          if (loads > 1 && second === "fails") {
+            throw new Error("unavailable");
+          }
+          return await Promise.resolve(pricedAt("7,07"));
+        };
+        render(<StorefrontProviders>{offers(load, readers.chooser)}</StorefrontProviders>);
+        await rstest.waitFor(() => expect(sessions).toHaveLength(second === "fails" ? 2 : 4));
+        await shownRow(/12,10/u);
+        expect(loads).toBe(2);
+        expect(shownText()).not.toContain("7,07");
+        expect(sessions.at(-1)).toBeNull();
+      },
+    );
+  },
+);
+
+it("asks for nothing more after a sign-out that follows a refused read", async () => {
+  await withVariantReads([refusedRows, () => rows(1210)], async () => {
+    let loads = 0;
+    const load = async () => {
+      loads += 1;
+      return await Promise.resolve(pricedAt(loads === 1 ? "7,07" : "12,10", loads > 1));
+    };
+    render(<StorefrontProviders>{offers(load, readers.table)}</StorefrontProviders>);
+    await screen.findByText("Table 7,07");
+    openRows();
+    await screen.findByText("Table 12,10");
+    await act(async () => {
+      resetCustomerData(null, null);
+      await Promise.resolve();
+    });
+    expect(loads).toBe(2);
+    expect(screen.getByText("Loading")).toBeTruthy();
+    expect(shownText()).not.toMatch(/7,07|12,10/u);
+  });
+});
