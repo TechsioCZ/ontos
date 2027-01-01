@@ -221,8 +221,20 @@ const resourcesOf = (page: FakePage, began: number) => {
 };
 
 /** The clock's own reading code on a made-up page: no browser, the browser's timing entries as they would be. */
+let isReading = false;
 const readFake = async (page: FakePage, withDocumentEnd = true, withParts = false) => {
-  const began = performance.now();
+  // It stands in for the browser's own globals, which two readings at a time would leave changed.
+  assert.ok(!isReading, 'one reading at a time');
+  // The made-up page and the visit share one clock, so a computer that stalls between them moves no time. Every look at
+  // it takes 50 ms, so a wait for something that never comes still ends.
+  const { timeOrigin } = performance;
+  const began = 1000;
+  let at = began;
+  const look = () => {
+    const now = at;
+    at += 50;
+    return now;
+  };
   const navigation = { name: ADDRESS, responseEnd: page.end ? began + page.end : 0, responseStart: began + 200 };
   const resources = resourcesOf(page, began);
   const { paint = null } = page;
@@ -230,7 +242,7 @@ const readFake = async (page: FakePage, withDocumentEnd = true, withParts = fals
   const akrosPageClock = {
     kind: page.kind,
     settled: page.shown !== null,
-    shownAt: page.shown === null ? null : performance.timeOrigin + began + page.shown,
+    shownAt: page.shown === null ? null : timeOrigin + began + page.shown,
   };
   const globals = {
     document: { readyState: 'complete' },
@@ -248,7 +260,10 @@ const readFake = async (page: FakePage, withDocumentEnd = true, withParts = fals
     ['resource', resources],
   ]);
   const read = mock.method(performance, 'getEntriesByType', (type: string) => lists.get(type));
+  const now = mock.method(performance, 'now', look);
+  const date = mock.method(Date, 'now', () => timeOrigin + look());
   const calls: string[] = [];
+  isReading = true;
   try {
     const visited = await open(
       {
@@ -267,32 +282,14 @@ const readFake = async (page: FakePage, withDocumentEnd = true, withParts = fals
     );
     return { calls, reads: read.mock.callCount(), visited };
   } finally {
+    date.mock.restore();
+    now.mock.restore();
     read.mock.restore();
     for (const name of Object.keys(globals)) {
       Reflect.deleteProperty(globalThis, name);
     }
     globalThis.PerformanceObserver = realObserver;
-  }
-};
-/**
- * The same reading on a clock of its own, which the made-up page and the visit share: a computer that stalls between the
- * two moves no time. It goes on only when the page asks it again, and the real clocks are back after every reading.
- */
-const readOnOwnClock = async (...asked: Parameters<typeof readFake>) => {
-  const { timeOrigin } = performance;
-  let at = 1000;
-  let isAsked = false;
-  const now = mock.method(performance, 'now', () => {
-    at += isAsked ? 50 : 0;
-    isAsked = true;
-    return at;
-  });
-  const date = mock.method(Date, 'now', () => timeOrigin + at);
-  try {
-    return await readFake(...asked);
-  } finally {
-    date.mock.restore();
-    now.mock.restore();
+    isReading = false;
   }
 };
 /** The two clocks of a computer may differ by a moment. */
@@ -561,7 +558,7 @@ void test('a cart tells a late sign-in answer from late carts and from totals as
 });
 
 const startsOf = async (answers: FakePage['answers'], more: Partial<FakePage> = {}) => {
-  const { visited } = await readOnOwnClock({ answers, end: 250, kind: 'cart', shown: 900, ...more }, false, true);
+  const { visited } = await readFake({ answers, end: 250, kind: 'cart', shown: 900, ...more }, false, true);
   const { cartAnswers = null } = visited;
   assert.ok(cartAnswers !== null && cartAnswers !== 'incomplete');
   return cartAnswers;
@@ -665,8 +662,7 @@ void test('a signed-in home tells its document’s end and first paint apart fro
     { end: 0, kind: 'home', paint: null, shown: 2040 },
     { end: 800, href: 'https://shop.test/cs/jinam', kind: 'home', shown: null },
   ];
-  const visitsWith = async (split: boolean) =>
-    await inTurn(fakes, async (fake) => await readOnOwnClock(fake, split, split));
+  const visitsWith = async (split: boolean) => await inTurn(fakes, async (fake) => await readFake(fake, split, split));
   const rowsWith = (visits: Awaited<ReturnType<typeof visitsWith>>) =>
     rowsOf(
       'customer',
