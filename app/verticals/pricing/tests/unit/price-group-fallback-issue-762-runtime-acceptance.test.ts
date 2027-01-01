@@ -117,24 +117,87 @@ const priceRef = (resourceId: string) => ({
   resourceType: 'commerce.pricing.price' as const,
   tenantId,
 });
-const found = (request: PriceGroupFallbackExactLookupRequest, amount: string): PriceGroupFallbackExactLookupResult => ({
-  _tag: 'FOUND',
+const found = (request: PriceGroupFallbackExactLookupRequest, amount: string) => ({
+  _tag: 'FOUND' as const,
   evidence: currentEvidence,
   priceRef: priceRef('99999999-9999-4999-8999-999999999999'),
   priceRevision: {
     effectiveFrom: '2026-01-01T00:00:00.000Z',
     monetaryAmount: { amount, currencyCode: request.exactKey.currencyCode },
-    monetaryBoundary: 'PRE_TAX',
+    monetaryBoundary: 'PRE_TAX' as const,
     revision: 1,
     revisionId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
   },
   request,
 });
-const absent = (request: PriceGroupFallbackExactLookupRequest): PriceGroupFallbackExactLookupResult => ({
-  _tag: 'ABSENT',
+const absent = (request: PriceGroupFallbackExactLookupRequest) => ({
+  _tag: 'ABSENT' as const,
   evidence: currentEvidence,
   request,
 });
+/** An owner diagnostic at run time. The port's type admits none, so it overwrites an ordinary answer. */
+const diagnostic = (request: PriceGroupFallbackExactLookupRequest) =>
+  Object.assign(absent(request), {
+    _tag: 'EXACT_PRICE_CONFLICT_DIAGNOSTIC' as const,
+    claimants: ['1', '2'].map((last) => ({
+      effectivePeriod: { effectiveFrom: '2026-01-01T00:00:00.000Z', effectiveTo: null },
+      exactKey: request.exactKey,
+      priceRef: priceRef(`99999999-9999-4999-8999-99999999999${last}`),
+      priceRevision: {
+        ...found(request, '900').priceRevision,
+        revisionId: `bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb${last}`,
+      },
+      priceScheduleRevisionId: `dddddddd-dddd-4ddd-8ddd-ddddddddddd${last}`,
+      provenanceRefs: [`10101010-1010-4010-8010-10101010101${last}`],
+      scheduleRevision: 1,
+    })),
+    evidence: currentEvidence,
+    reason: 'COMPETING_CURRENT_EXACT_PRICES' as const,
+    request,
+    verification: 'OWNER_VERIFIED_COMPLETE_CURRENT_SET' as const,
+  });
+/** Answers of the right static type that no path may use: each is corrupt, or about another question. */
+const unusableAnswers = (
+  request: PriceGroupFallbackExactLookupRequest,
+): readonly PriceGroupFallbackExactLookupResult[] => {
+  const { exactKey } = request;
+  const price = found(request, '100');
+  const annotated = { ...currentEvidence, note: 'not part of the proof' };
+  const otherKeys = [
+    { ...request, effectiveAt: '2026-02-28T00:00:00.000Z' },
+    { ...request, exactKey: { ...exactKey, currencyCode: 'EUR' } },
+    { ...request, exactKey: { ...exactKey, commercialScope: { ...exactKey.commercialScope, marketId: 'sk' } } },
+    { ...request, exactKey: { ...exactKey, unitBasis: { ...exactKey.unitBasis, quantity: '10' } } },
+    {
+      ...request,
+      exactKey: {
+        ...exactKey,
+        priceGroupSelector: {
+          kind: 'PRICE_GROUP' as const,
+          priceGroupRef: { ...priceGroupRef, resourceId: '78787878-7878-4878-8878-787878787878' },
+        },
+      },
+    },
+  ];
+  return [
+    found(request, '-1'),
+    found(request, '1e3'),
+    { ...price, evidence: annotated },
+    { ...price, evidence: { ...currentEvidence, ownerRevision: '' } },
+    { ...price, priceRef: { ...price.priceRef, tenantId: '12121212-1212-4212-8212-121212121212' } },
+    { ...absent(request), evidence: { ...currentEvidence, observedAt: '2026-02-01T00:00:00.000Z' } },
+    Object.assign(diagnostic(request), { claimants: [] }),
+    Object.assign(diagnostic(request), { evidence: annotated }),
+    ...otherKeys.flatMap((other) => {
+      const proof = { ...currentEvidence, effectiveAt: other.effectiveAt };
+      return [
+        { ...found(other, '100'), evidence: proof },
+        { ...absent(other), evidence: proof },
+        Object.assign(diagnostic(other), { evidence: proof }),
+      ];
+    }),
+  ];
+};
 const lookupPort = (
   respond: (request: PriceGroupFallbackExactLookupRequest, call: number) => PriceGroupFallbackExactLookupResult,
 ) => {
@@ -326,6 +389,43 @@ describe('Issue #762 exact Price Group fallback runtime acceptance', () => {
         const { lookup, requests } = lookupPort(respond);
         const result = yield* makePriceGroupFallbackResolver(lookup).resolve(assignedInput);
         assertResolution(result);
+        expect(requests).toHaveLength(1);
+      }
+    }),
+  );
+
+  it.effect('uses no corrupt or misbound answer on any path, whoever calls the resolver', () =>
+    Effect.gen(function* rejectUnusableAnswers() {
+      const paths = [
+        { input: assignedInput, unusableCall: 1 },
+        { input: assignedInput, unusableCall: 2 },
+        { input: ownerNoneInput, unusableCall: 1 },
+        { input: guestInput, unusableCall: 1 },
+      ] as const;
+      for (const { input, unusableCall } of paths) {
+        const cases = unusableAnswers({
+          effectiveAt,
+          exactKey: { ...basis, priceGroupSelector: { kind: 'NO_GROUP' } },
+        });
+        for (const index of cases.keys()) {
+          const { lookup, requests } = lookupPort((request, call) =>
+            call === unusableCall ? (unusableAnswers(request)[index] ?? absent(request)) : absent(request),
+          );
+          const result = requireIndeterminate(yield* makePriceGroupFallbackResolver(lookup).resolve(input));
+          expect(result.reason).toBe('OWNER_STATE_UNVERIFIABLE');
+          expect(requests).toHaveLength(unusableCall);
+        }
+      }
+    }),
+  );
+
+  it.effect('takes no owner diagnostic directly: only exact resolution classifies and redacts one', () =>
+    Effect.gen(function* refuseDiagnostic() {
+      for (const input of [assignedInput, ownerNoneInput, guestInput]) {
+        const { lookup, requests } = lookupPort(diagnostic);
+        const result = requireIndeterminate(yield* makePriceGroupFallbackResolver(lookup).resolve(input));
+        expect(result.reason).toBe('OWNER_STATE_UNVERIFIABLE');
+        expect(result.lookup).toBeUndefined();
         expect(requests).toHaveLength(1);
       }
     }),

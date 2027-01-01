@@ -1,4 +1,4 @@
-import { TrustedClock, TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { TrustedClock, TrustedPrincipalContextSchema, scopedRoutineInvokerFromTransaction } from '@app/core-runtime';
 import { makeAccessDecisionService } from '@app/core-runtime/access/enforcement';
 import type { AccessPrincipalKind, GateInput } from '@app/core-runtime/access/enforcement';
 import { LegalEntityIdSchema } from '@app/core-runtime/access/ids';
@@ -38,6 +38,7 @@ import {
   prepareCatalogPagePrices,
   readStaffGroupCatalogPagePrices,
 } from '../../src/api/catalog-page-prices.read.ts';
+import { catalogPageReadsForScope } from '../../src/persistence/catalog-page-reads.ts';
 import { PricePersistenceUnavailable } from '../../src/services/price-persistence.service.ts';
 import {
   customerCatalogPageVariants,
@@ -1225,6 +1226,121 @@ const currentSupport = () => Effect.succeed({ _tag: 'current' as const, current:
 /** A live owner connection; the owner call under it is scripted. */
 const ownerConnection = () =>
   Effect.succeed({ baseUrl: new URL('https://owner.example.test'), credential: Redacted.make('credential') });
+
+it.effect('a page never prices an unreadable owner answer, or one given for another key', () =>
+  Effect.gen(function* untrustedAnswers() {
+    const lookupOf = (item: CatalogPagePriceItem, marketId = request.marketId): ExactPriceLookupRequest => ({
+      effectiveAt,
+      exactKey: {
+        ...item,
+        commercialScope: { channelId: request.channelId, marketId, sellingLegalEntityId: legalEntityId },
+        currencyCode: request.currencyCode,
+        priceGroupSelector: { kind: 'NO_GROUP' },
+      },
+    });
+    const otherMarket = lookupOf(itemFor(variantIds.conflict), 'sk');
+    const payload = [
+      found(lookupOf(itemFor(variantIds.priced)), pricedRef, '120.500000000', 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1'),
+      // No canonical decimal, so the owner's answer cannot be read.
+      found(lookupOf(itemFor(variantIds.absent)), pricedRef, '1e3', 'cccccccc-cccc-4ccc-8ccc-ccccccccccc2'),
+      {
+        _tag: 'EXACT_PRICE_CONFLICT_DIAGNOSTIC',
+        claimants: ['1', '2'].map((last) =>
+          claimant(
+            otherMarket,
+            `dddddddd-dddd-4ddd-8ddd-ddddddddddd${last}`,
+            `eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee${last}`,
+            `10101010-1010-4010-8010-10101010101${last}`,
+          ),
+        ),
+        evidence,
+        reason: 'COMPETING_CURRENT_EXACT_PRICES',
+        request: otherMarket,
+        verification: 'OWNER_VERIFIED_COMPLETE_CURRENT_SET',
+      },
+      found(
+        lookupOf(itemFor(variantIds.tiered), 'sk'),
+        tieredRef,
+        '100.000000000',
+        'cccccccc-cccc-4ccc-8ccc-ccccccccccc4',
+      ),
+    ];
+    const { owner } = harness();
+    const { lookupExact: pageLookup } = catalogPageReadsForScope(
+      scopedRoutineInvokerFromTransaction(() => Effect.succeed([{ payload }]), {
+        ...callerScope('api_key'),
+        legalEntityId,
+      }),
+    );
+    const { resolve } = makeExactPriceResolutionService({
+      loadCurrencySupport: owner.loadCurrencySupport,
+      lookupExact: pageLookup,
+    });
+    const prices = pricesOf(
+      yield* readCatalogPagePrices(
+        trusted,
+        { ...owner, resolveExactPrice: resolve },
+        guestCatalogPageVariants(request, trusted),
+      ),
+    );
+    expect(prices.map(answerOf)).toMatchObject([
+      { kind: 'PRICE_FOUND', priceRef: pricedRef },
+      { kind: 'PRICING_INDETERMINATE', reason: 'OWNER_STATE_UNAVAILABLE', retryable: true },
+      { kind: 'PRICING_INDETERMINATE', reason: 'OWNER_STATE_UNVERIFIABLE', retryable: true },
+      { kind: 'PRICING_INDETERMINATE', reason: 'OWNER_STATE_UNVERIFIABLE', retryable: true },
+    ]);
+  }),
+);
+
+const pricedAt = (lookup: ExactPriceLookupRequest, amount = '100') =>
+  found(lookup, pricedRef, amount, 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1');
+
+it.effect('every page path refuses a corrupt or misbound answer of an owner port that did not check it', () =>
+  Effect.gen(function* uncheckedPort() {
+    const unusable = [
+      (lookup: ExactPriceLookupRequest) => pricedAt(lookup, '-1'),
+      (lookup: ExactPriceLookupRequest) => ({ ...pricedAt(lookup), evidence: { ...evidence, ownerRevision: '' } }),
+      (lookup: ExactPriceLookupRequest) =>
+        pricedAt({ ...lookup, exactKey: { ...lookup.exactKey, currencyCode: 'EUR' } }),
+      (lookup: ExactPriceLookupRequest) =>
+        pricedAt({
+          ...lookup,
+          exactKey: { ...lookup.exactKey, unitBasis: { ...lookup.exactKey.unitBasis, quantity: '10' } },
+        }),
+    ];
+    const paths = [
+      { unusableFor: 'NO_GROUP', variants: guestCatalogPageVariants(request, trusted) },
+      { unusableFor: 'NO_GROUP', variants: yield* customerVariants(unassigned) },
+      { unusableFor: 'PRICE_GROUP', variants: yield* customerVariants(assigned()) },
+      // The group proves it has no Price; only then is the unusable no-group answer read.
+      { unusableFor: 'NO_GROUP', variants: yield* customerVariants(assigned()) },
+    ] as const;
+    const { owner } = harness();
+    for (const { unusableFor, variants } of paths) {
+      for (const answer of unusable) {
+        const { resolve } = makeExactPriceResolutionService({
+          loadCurrencySupport: owner.loadCurrencySupport,
+          lookupExact: (lookup) =>
+            Effect.succeed(
+              lookup.exactKey.priceGroupSelector.kind === unusableFor
+                ? answer(lookup)
+                : { _tag: 'ABSENT' as const, evidence, request: lookup },
+            ),
+        });
+        const prices = pricesOf(
+          yield* readCatalogPagePrices(trusted, { ...owner, resolveExactPrice: resolve }, variants),
+        );
+        expect(prices.map(answerOf)).toEqual(
+          request.items.map(() => ({
+            kind: 'PRICING_INDETERMINATE',
+            reason: 'OWNER_STATE_UNVERIFIABLE',
+            retryable: true,
+          })),
+        );
+      }
+    }
+  }),
+);
 
 describe("the Akros storefront's signed-in demo customer", () => {
   const stageMarket = 'e57c614d-3911-5a52-941e-29168b1db5e4';

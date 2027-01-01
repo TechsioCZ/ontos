@@ -5,7 +5,10 @@ import type {
   ExactPriceLookupResult,
   ExactPriceOwnerLookupResult,
 } from '@app/pricing-contracts/domain/exact-price-lookup';
-import { ExactPriceLookupRequestSchema } from '@app/pricing-contracts/domain/exact-price-lookup';
+import {
+  ExactPriceLookupRequestSchema,
+  ExactPriceLookupUnverifiableSchema,
+} from '@app/pricing-contracts/domain/exact-price-lookup';
 import type {
   ExactPriceResolution,
   ExactPriceResolutionInput,
@@ -15,7 +18,7 @@ import type {
   PriceGroupFallbackResolutionInput,
 } from '@app/pricing-contracts/domain/price-group-fallback';
 import type { PriceGroupInterpretationBasis } from '@app/pricing-contracts/domain/price-group-interpretation';
-import { Context, DateTime, Effect, Match, Schema } from 'effect';
+import { Context, DateTime, Effect, Match, Option, Predicate, Schema } from 'effect';
 
 import { currencySupportPersistenceForScope } from '../persistence/currency-support-persistence.ts';
 import type { CurrencySupportPersistence, StoredCurrencySupport } from '../persistence/currency-support-persistence.ts';
@@ -158,11 +161,37 @@ const terminalLookup = (request: ExactPriceLookupRequest, reason: PreliminaryLoo
   return { _tag: 'UNVERIFIABLE', reason, request };
 };
 
+interface OwnerAnswer {
+  readonly request: ExactPriceLookupRequest;
+  readonly result: ExactPriceLookupResult | ExactPriceOwnerLookupResult;
+}
+
 /** The classified lookup is decoded already; only its binding to the question asked is left to prove. */
-const boundLookup = (request: ExactPriceLookupRequest, result: ExactPriceLookupResult): ExactPriceLookupResult =>
-  exactRequestEquivalence(result.request, request)
-    ? result
+const classifiedLookup = ({ request, result }: OwnerAnswer): ExactPriceLookupResult => {
+  const { lookup } = classifyExactPriceOwnerLookup(request, result);
+  return exactRequestEquivalence(lookup.request, request)
+    ? lookup
     : { _tag: 'UNVERIFIABLE', reason: 'EXACT_KEY_BINDING_UNVERIFIABLE', request };
+};
+
+const decodeRefusal = Schema.decodeUnknownOption(ExactPriceLookupUnverifiableSchema, { onExcessProperty: 'error' });
+
+/** The resolver refuses an answer without a reason; classifying the answer it refused gives that reason. */
+const explainedRefusal = (
+  path: PriceGroupFallbackResolution,
+  answer: OwnerAnswer | null,
+): PriceGroupFallbackResolution =>
+  answer === null || !Predicate.isTagged(path, 'INDETERMINATE') || path.lookup !== undefined
+    ? path
+    : Option.match(decodeRefusal(classifiedLookup(answer)), {
+        onNone: () => path,
+        onSome: (lookup) => ({
+          _tag: 'INDETERMINATE',
+          lookup,
+          reason: path.reason,
+          resolutionInput: path.resolutionInput,
+        }),
+      });
 
 const wrapResolution = (
   currencySupport: CurrentSupportedCurrenciesSuccess,
@@ -234,13 +263,22 @@ export const makeExactPriceResolutionService = (
             );
     }
 
+    // The resolver validates and binds every answer itself, so an ordinary one reaches it as the owner gave it.
+    let ordinary: OwnerAnswer | null = null;
     const resolver = makePriceGroupFallbackResolver({
       lookup: (request) => {
         if (supportFailure !== undefined) {
           return Effect.succeed(terminalLookup(request, supportFailure));
         }
         return dependencies.lookupExact(request).pipe(
-          Effect.map((result) => boundLookup(request, classifyExactPriceOwnerLookup(request, result).lookup)),
+          Effect.map((result) => {
+            if (Predicate.isTagged(result, 'EXACT_PRICE_CONFLICT_DIAGNOSTIC')) {
+              ordinary = null;
+              return classifiedLookup({ request, result });
+            }
+            ordinary = { request, result };
+            return result;
+          }),
           Effect.catchTag('PricePersistenceUnavailable', () =>
             Effect.succeed({ _tag: 'UNAVAILABLE', reason: 'EXACT_LOOKUP_UNAVAILABLE', request } as const),
           ),
@@ -248,7 +286,7 @@ export const makeExactPriceResolutionService = (
       },
     });
     const path = yield* resolver.resolve(input.resolutionInput);
-    return wrapResolution(input.currencySupport, path);
+    return wrapResolution(input.currencySupport, explainedRefusal(path, ordinary));
   }),
 });
 

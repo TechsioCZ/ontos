@@ -268,6 +268,49 @@ describe('exact Price resolution service', () => {
     }),
   );
 
+  it.effect('never uses a corrupt Price of a well-typed owner answer, nor falls back from it', () =>
+    Effect.gen(function* rejectCorruptPrice() {
+      let lookupCalls = 0;
+      const service = makeExactPriceResolutionService({
+        loadCurrencySupport: () => Effect.succeed({ _tag: 'current', current: freshCurrencySupport }),
+        lookupExact: (request) => {
+          lookupCalls += 1;
+          const answer = found(request);
+          return Effect.succeed({
+            ...answer,
+            priceRevision: {
+              ...answer.priceRevision,
+              monetaryAmount: { ...answer.priceRevision.monetaryAmount, amount: '-1' },
+            },
+          });
+        },
+      });
+
+      const result = yield* service.resolve(input, trusted);
+      expect(requireIndeterminate(result.path)).toMatchObject({
+        lookup: { _tag: 'UNVERIFIABLE', reason: 'SET_COMPLETENESS_UNVERIFIABLE' },
+        reason: 'OWNER_STATE_UNVERIFIABLE',
+      });
+      expect(lookupCalls).toBe(1);
+    }),
+  );
+
+  it.effect('says that a readable Price of another key is not bound to the key asked', () =>
+    Effect.gen(function* rejectOtherKey() {
+      const service = makeExactPriceResolutionService({
+        loadCurrencySupport: () => Effect.succeed({ _tag: 'current', current: freshCurrencySupport }),
+        lookupExact: (request) =>
+          Effect.succeed(found({ ...request, exactKey: { ...request.exactKey, currencyCode: 'EUR' } })),
+      });
+
+      const result = yield* service.resolve(input, trusted);
+      expect(requireIndeterminate(result.path)).toMatchObject({
+        lookup: { _tag: 'UNVERIFIABLE', reason: 'EXACT_KEY_BINDING_UNVERIFIABLE' },
+        reason: 'OWNER_STATE_UNVERIFIABLE',
+      });
+    }),
+  );
+
   it.effect('fails closed before Price persistence when Currency Support cannot be freshly revalidated', () =>
     Effect.gen(function* rejectStaleSupport() {
       let lookupCalls = 0;
