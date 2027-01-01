@@ -88,7 +88,7 @@ import {
   persistenceService,
   workingSetRequestOf,
 } from '../../src/services/persistence.service.ts';
-import { TaxRateSource } from '../../src/services/tax-rates.ts';
+import { CompanyTaxRatesSchema, refreshedTaxRateBook, TaxRateSource } from '../../src/services/tax-rates.ts';
 import { unusedStaffWriters } from '../support/staff-search.ts';
 import { TEST_FETCHED_TAX, TEST_RATES, TEST_TAX, TEST_TAX_BOOK } from '../support/tax-fixtures.ts';
 import { at, catalogInput, decodeState, withMerchandise } from './support/merchandise-database.ts';
@@ -517,6 +517,11 @@ const governedQuotes = Effect.fn('QuoteSnapshotTest.governedQuotes')(function* g
     principalId,
     tenantId,
   });
+  // A dry run never waits for Tax. Sync this company's book through the fixture source before measuring any
+  // business effects, instead of relying on the first cold quote to refresh an expired confirmation in time.
+  const { book, fetchedAt } = yield* refreshedTaxRateBook({ ...principal, correlationId: randomUUID(), legalEntityId });
+  const taxRates = yield* Schema.encodeEffect(CompanyTaxRatesSchema)({ book, source: 'TAX', syncedAt: fetchedAt });
+  yield* admin.update(catalogHeads).set({ taxRates }).where(whereScope(catalogHeads, store));
   const stateGate = makeModuleStateGate(makeTenantModuleStateService({ executor }));
   const { ownerRegistration } = makeTestOperationOwner({ actions: [placeStorefrontOrderAction], moduleId: MODULE });
 
