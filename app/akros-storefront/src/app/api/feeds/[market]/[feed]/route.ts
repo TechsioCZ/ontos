@@ -10,7 +10,7 @@ import type { FeedBody } from "@/feeds/feed-cache";
 import { isFeedName } from "@/feeds/feed-cache";
 import { feedMarketOf } from "@/feeds/market-pages";
 import { publicFeed } from "@/feeds/public-feeds";
-import { localeDictionary, problem, requestOrigin, RequestError } from "@/ontos/http";
+import { localeDictionary, problem, RequestError } from "@/ontos/http";
 import { isLocaleSegment } from "@/ontos/market-locale";
 import { resolveActiveStorefrontMarket } from "@/ontos/market";
 
@@ -98,7 +98,7 @@ export const GET = async (
       if (!(await allowed(request, feed, market.marketId))) {
         throw new RequestError(404, t.server.market.unknown);
       }
-      const body = await publicFeed(market, feed, requestOrigin(request));
+      const body = await publicFeed(market, feed);
       if (body === undefined) {
         throw new RequestError(404, t.server.market.unknown);
       }

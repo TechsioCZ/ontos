@@ -22,6 +22,15 @@ const problemOf = (offer: FeedOffer, reason: FeedProblemReason): Problem => {
   return offer.variantId === undefined ? problem : { ...problem, variantId: offer.variantId };
 };
 
+/** Whether these settings leave an item out, by itself or with its whole product. */
+export const exclusionOf = ({ excludedItems }: Pick<FeedSettings, "excludedItems">) => {
+  const excluded = new Set(
+    excludedItems.map(({ productId, variantId }) => `${productId}\n${variantId ?? ""}`),
+  );
+  return ({ productId, variantId }: Pick<FeedOffer, "productId" | "variantId">) =>
+    excluded.has(`${productId}\n`) || excluded.has(`${productId}\n${variantId ?? ""}`);
+};
+
 /** What one feed takes of the offers of a walk by its own settings, and what it has to say about the rest. */
 export const feedSelection = ({
   categoryMapping,
@@ -30,9 +39,7 @@ export const feedSelection = ({
   const channelCategories = new Map<string, string>(
     categoryMapping.map(({ categoryId, channelCategory }) => [categoryId, channelCategory]),
   );
-  const excluded = new Set(
-    excludedItems.map(({ productId, variantId }) => `${productId}\n${variantId ?? ""}`),
-  );
+  const isExcluded = exclusionOf({ excludedItems });
   const counts = { excluded: 0, offers: 0, problems: 0 };
   // Listed apart: thousands of offers without a photo must not push a missing one off the list.
   const missing: Problem[] = [];
@@ -53,8 +60,8 @@ export const feedSelection = ({
     problems: () => [...missing, ...incomplete].slice(0, MAX_FEED_PROBLEMS),
     /** The item to write, or `undefined` for an offer that stays out of this feed. */
     select: (offer: FeedOffer): FeedItem | undefined => {
-      const { content, productId, variantId } = offer;
-      if (excluded.has(`${productId}\n`) || excluded.has(`${productId}\n${variantId ?? ""}`)) {
+      const { content } = offer;
+      if (isExcluded(offer)) {
         counts.excluded += 1;
         return undefined;
       }

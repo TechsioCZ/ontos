@@ -276,9 +276,12 @@ const effectiveFeeds = (): Settings[] =>
     feed,
     refreshMinutes: 15,
     sourceDomain: "public",
-    sourceOrigin: "https://akros.cz",
+    // Merchandise leaves out an environment's origin it does not know.
+    ...(saved.get(feed)?.sourceDomain !== "environment" && { sourceOrigin: "https://akros.cz" }),
     ...saved.get(feed),
   }));
+/** How the edge answers the settings; `null` for as they are saved. */
+let settingsOutage: (() => Promise<Response>) | null;
 type Recorded = typeof StorefrontFeedRunRequestSchema.Type;
 let runs: Recorded[];
 /** The edge's answer to a recorded run. */
@@ -427,6 +430,7 @@ const merchandiseRecords = (catalog: CatalogRead) => {
 beforeEach(async () => {
   rstest.resetModules();
   Reflect.deleteProperty(globalThis, Symbol.for("ontos.akros-storefront.market-feeds"));
+  Reflect.deleteProperty(globalThis, Symbol.for("ontos.akros-storefront.feed-settings"));
   catalogReads = [];
   pageMarket = null;
   pageProducts = null;
@@ -436,6 +440,7 @@ beforeEach(async () => {
   globalThis.ontosSearchAnswered = true;
   locked = "public";
   saved.clear();
+  settingsOutage = null;
   runs = [];
   recordStatus = 200;
   extraGroups = 0;
@@ -446,6 +451,9 @@ beforeEach(async () => {
       return Response.json(marketCatalog());
     }
     if (isFeedsRead(owner.query)) {
+      if (settingsOutage !== null) {
+        return await settingsOutage();
+      }
       return Response.json({
         market,
         orders: [],
@@ -937,6 +945,7 @@ describe("feed settings", () => {
 
   it.each(FEED_NAMES)("links %s alone to its own source domain", async (feed) => {
     const environment = "https://akros-stage.test";
+    rstest.stubEnv("AKROS_RETAIL_ORIGIN", environment);
     save(feed, { sourceDomain: "environment", sourceOrigin: environment });
     const xml = await readAll();
     for (const name of FEED_NAMES) {
@@ -945,6 +954,106 @@ describe("feed settings", () => {
       expect(xml[name].includes(`${environment}/akros/products/`), name).toBe(name === feed);
     }
   });
+
+  it("links to the configured shop, whatever host a request names", async () => {
+    const forged = { host: "evil.test", "x-forwarded-proto": "https" };
+    rstest.stubEnv("AKROS_RETAIL_ORIGIN", "https://akros-stage.test");
+    save("google.xml", { sourceDomain: "environment" });
+    const response = await get("cs", "google.xml", forged);
+    const xml = await response.text();
+    expect(xml).toContain("https://akros-stage.test/cs/produkt/podlozka-m8");
+    expect(xml).not.toContain("evil.test");
+  });
+
+  it.each([
+    ["an origin nobody approved", { sourceOrigin: "https://evil.test" }],
+    ["an environment whose origin is not configured", { sourceDomain: "environment" }],
+  ] as const)(
+    "links to the public shop instead of %s and says so in the run",
+    async (_, source) => {
+      save("google.xml", source);
+      const response = await get("cs", "google.xml", { host: "evil.test" });
+      const xml = await response.text();
+      expect(xml).toContain("https://akros.cz/cs/produkt/podlozka-m8");
+      expect(xml).not.toContain("evil.test");
+      await readAll();
+      await rstest.waitFor(() => {
+        expect(runs).toHaveLength(3);
+      });
+      expect(runsOf("google.xml")[0]?.run).toMatchObject({
+        failure: expect.stringContaining("is not approved; links lead to https://akros.cz"),
+        result: "SUCCEEDED",
+      });
+      expect(runsOf("heureka.xml")[0]?.run.failure).toBeUndefined();
+    },
+  );
+
+  it("serves by the defaults when the settings were never read", async () => {
+    settingsOutage = async () => Response.json({}, { status: 500 });
+    const xml = await readAll();
+    for (const name of FEED_NAMES) {
+      expect(xml[name], name).toContain("https://akros.cz/cs/produkt/podlozka-m8");
+    }
+  });
+
+  it.each(["refused", "unanswered"])(
+    "serves the kept copy and rebuilds by the last good settings when their read is %s",
+    async (outage) => {
+      rstest.useFakeTimers({ toFake: ["Date"] });
+      const release: PromiseWithResolvers<void> = Promise.withResolvers();
+      try {
+        saved.set("google.xml", { excludedItems: [{ productId: "p2" }] });
+        saved.set("heureka.xml", { active: false });
+        await readXml("google.xml");
+        const before = await get("cs", "google.xml");
+        const etag = before.headers.get("etag");
+        await before.text();
+        expect(etag).toBeTruthy();
+        settingsOutage = async () => {
+          if (outage === "unanswered") {
+            await release.promise;
+          }
+          return Response.json({}, { status: 500 });
+        };
+        const kept = await get("cs", "google.xml");
+        expect(kept.headers.get("etag")).toBe(etag);
+        await kept.text();
+        const off = await get("cs", "heureka.xml");
+        expect(off.status).toBe(404);
+        rstest.setSystemTime(Date.now() + 24 * 60 * 60_000);
+        const rebuilt = await readXml("google.xml");
+        expect(rebuilt).toContain("variantDetail=v1");
+        expect(rebuilt).not.toContain("podlozka-m8");
+      } finally {
+        release.resolve();
+        rstest.useRealTimers();
+      }
+    },
+    15_000,
+  );
+
+  it.each(FEED_NAMES)(
+    "keeps the others by their settings when those of %s are malformed",
+    async (feed) => {
+      for (const name of FEED_NAMES) {
+        saved.set(name, { excludedItems: [{ productId: "p2" }] });
+      }
+      // Below the shortest interval.
+      saved.set(feed, { excludedItems: [{ productId: "p2" }], refreshMinutes: 1 });
+      const xml = await readAll();
+      for (const name of FEED_NAMES) {
+        expect(xml[name], name).toContain("variantDetail=v1");
+        expect(xml[name].includes("podlozka-m8"), name).toBe(name === feed);
+      }
+      await rstest.waitFor(() => {
+        expect(runs).toHaveLength(3);
+      });
+      for (const { feed: name, run } of runs) {
+        expect(run.result).toBe("SUCCEEDED");
+        expect(run.failure?.includes("settings are not valid") ?? false, name).toBe(name === feed);
+      }
+    },
+  );
 
   it.each(FEED_NAMES)("maps a category and those below it in %s alone", async (feed) => {
     const google = feed === "google.xml";

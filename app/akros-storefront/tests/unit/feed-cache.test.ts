@@ -1,6 +1,9 @@
-import { DateTime, Result } from "effect";
+import { DateTime, Result, Schema } from "effect";
 import { beforeEach, describe, expect, it } from "@rstest/core";
-import { defaultFeedSettings } from "@app/merchandise-storefront-contracts/feed-settings";
+import {
+  FeedExcludedItemsSchema,
+  defaultFeedSettings,
+} from "@app/merchandise-storefront-contracts/feed-settings";
 import type {
   EffectiveFeedSettings,
   FeedName,
@@ -108,6 +111,9 @@ describe("feed cache", () => {
   const google = planOf("google.xml");
   const heureka = planOf("heureka.xml");
   const zbozi = planOf("zbozi.xml");
+  const excluding = planOf("heureka.xml", {
+    excludedItems: Schema.decodeSync(FeedExcludedItemsSchema)([{ productId: "p1" }]),
+  });
 
   it("builds the due feeds in one walk, which every request meanwhile joins", async () => {
     const release: PromiseWithResolvers<void> = Promise.withResolvers();
@@ -223,6 +229,49 @@ describe("feed cache", () => {
       // oxlint-disable-next-line no-await-in-loop -- each failure follows the one before
       await ended();
     }
+  });
+
+  it("never serves an item excluded since, also when the rebuild fails", async () => {
+    refresh(heureka);
+    await ended();
+    const good = served(heureka);
+    walk = failingWalk;
+    now = MINUTE;
+    refresh(excluding);
+    expect(served(excluding)).not.toBe(good);
+    await ended();
+    expect(() => served(excluding)).toThrow(Error);
+    // The failed build already knew of the exclusion, so the next one waits for its rest.
+    refresh(excluding);
+    expect(builds).toHaveLength(2);
+    walk = goodWalk;
+    now += MINUTE;
+    refresh(excluding);
+    await ended();
+    expect(served(excluding).bytes).toBeDefined();
+    expect(runs.at(-1)?.[1].counts).toMatchObject({ excluded: 1, offers: 0 });
+    // Taken back, the item is only missing until the next build: the copy stays.
+    expect(served(heureka)).toBe(served(excluding));
+  });
+
+  it("replaces a running build when an item is excluded meanwhile", async () => {
+    const release: PromiseWithResolvers<void> = Promise.withResolvers();
+    walk = async (at, emit) => {
+      await release.promise;
+      return await goodWalk(at, emit);
+    };
+    refresh(heureka);
+    const [outdated] = latest;
+    expect(() => served(excluding)).toThrow(Error);
+    walk = goodWalk;
+    refresh(excluding);
+    await ended();
+    const replaced = served(excluding);
+    expect(replaced.bytes).toBeDefined();
+    release.resolve();
+    await outdated?.settled;
+    expect(served(excluding)).toBe(replaced);
+    expect(replaced).not.toBe(outdated?.body);
   });
 
   it("builds a requested feed without waiting for its interval or the rest after a failure", async () => {

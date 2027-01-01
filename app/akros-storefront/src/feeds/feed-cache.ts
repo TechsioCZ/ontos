@@ -10,7 +10,7 @@ import { storefrontRuntime } from "@/ontos/runtime";
 import { walkCatalog } from "./catalog-walk";
 import type { FeedMarket, FeedOffer, WalkTotals } from "./catalog-walk";
 import type { FeedContext, FeedFormat } from "./feed-format";
-import { feedSelection } from "./feed-selection";
+import { exclusionOf, feedSelection } from "./feed-selection";
 import type { FeedRunReport } from "./feed-selection";
 import { google } from "./google";
 import { heureka } from "./heureka";
@@ -25,11 +25,12 @@ export const FEEDS = {
 export const isFeedName = (name: string): name is FeedName => name in FEEDS;
 
 const isError = Schema.is(Schema.instanceOf(Error));
-const messageOf = (cause: unknown) => (isError(cause) ? cause.message : "unknown failure");
+/** What a log or a run says of a failure. */
+export const messageOf = (cause: unknown) => (isError(cause) ? cause.message : "unknown failure");
 
 /**
  * After a failed build the next one starts no sooner than this, twice as long after each further failure (the last good
- * feed is served meanwhile). Only a run staff asked for since starts at once.
+ * feed is served meanwhile). Only a run staff asked for since, or items they excluded since, start one at once.
  */
 const RETRY_AFTER_FAILURE_MS = 60_000;
 const RETRY_LIMIT_MS = 15 * 60_000;
@@ -136,6 +137,8 @@ export class FeedBody {
 export interface FeedPlan {
   context: FeedContext;
   feed: FeedName;
+  /** What of the saved settings could not be applied; the run tells staff. */
+  notes?: readonly string[];
   settings: EffectiveFeedSettings;
 }
 
@@ -156,7 +159,7 @@ const atOnce: Turn = async (walk) => await walk();
 type RecordRun = (feed: FeedName, run: FeedRunReport) => Promise<void>;
 
 /** Writes one feed. What goes wrong here fails this feed alone. */
-const feedWriter = ({ context, feed, settings }: FeedPlan, now: () => number) => {
+const feedWriter = ({ context, feed, notes = [], settings }: FeedPlan, now: () => number) => {
   const startedAt = now();
   const format = FEEDS[feed];
   const body = new FeedBody();
@@ -220,17 +223,19 @@ const feedWriter = ({ context, feed, settings }: FeedPlan, now: () => number) =>
     body,
     end,
     fail,
-    /** The run for staff. A failed one published nothing, so it counts nothing. */
+    /** The run for staff. A failed one published nothing, so it counts nothing. Notes go with a good one too. */
     report: (totals: WalkTotals | undefined): FeedRunReport => {
+      const failed = totals === undefined || body.failure !== undefined;
+      const failure = [...(failed ? [messageOf(body.failure)] : []), ...notes].join("; ");
       const run = {
+        ...(failure !== "" && { failure: failure.slice(0, 500).toWellFormed() }),
         finishedAt: new Date(Math.max(startedAt, now())).toISOString(),
         startedAt: new Date(startedAt).toISOString(),
       };
-      return totals === undefined || body.failure !== undefined
+      return failed
         ? {
             ...run,
             counts: { excluded: 0, offers: 0, problems: 0, products: 0 },
-            failure: messageOf(body.failure).slice(0, 500).toWellFormed(),
             problems: [],
             result: "FAILED",
           }
@@ -350,9 +355,14 @@ const intervalMs = ({ settings }: FeedPlan) => settings.refreshMinutes * 60_000;
 const contentOf = ({ settings: { categoryMapping, excludedItems } }: FeedPlan) =>
   JSON.stringify([categoryMapping, excludedItems]);
 
+/** Whether a build left out everything the plan excludes now. */
+const leavesOut = (built: FeedPlan, { settings }: FeedPlan) =>
+  settings.excludedItems.every(exclusionOf(built.settings));
+
 const isDue = ({ building, current, failures, last }: Slot, plan: FeedPlan, now: number) => {
   if (building !== null) {
-    return false;
+    // Nobody may be served what was excluded since this build started: another one takes its place.
+    return !leavesOut(building.plan, plan);
   }
   const { runRequestedAt } = plan.settings;
   if (
@@ -362,7 +372,7 @@ const isDue = ({ building, current, failures, last }: Slot, plan: FeedPlan, now:
   ) {
     return true;
   }
-  if (last !== null && failures > 0) {
+  if (last !== null && failures > 0 && leavesOut(last.plan, plan)) {
     return now - last.body.failedAt >= restMs(failures);
   }
   return (
@@ -374,6 +384,9 @@ const isDue = ({ building, current, failures, last }: Slot, plan: FeedPlan, now:
 
 const settle = async (slot: Slot, started: FeedBuild) => {
   await started.settled;
+  if (slot.building !== started) {
+    return;
+  }
   slot.building = null;
   slot.last = started;
   if (started.body.failure === undefined) {
@@ -407,7 +420,8 @@ export const refreshFeeds = (
 
 /**
  * The last good copy is served at once while a new one is built behind it. Without a usable copy the requests share one
- * streaming build. A failed build leaves the last good copy in place until it has missed a whole interval.
+ * streaming build. A failed build leaves the last good copy in place until it has missed a whole interval. A copy that
+ * still has an item excluded since is not usable.
  */
 export const servedFeed = (
   market: FeedMarket,
@@ -415,9 +429,9 @@ export const servedFeed = (
   now: number = Date.now(),
 ): FeedBody => {
   const { building, current } = slotOf(keyOf(market, plan));
-  const served =
-    current !== null && now - current.startedAt < 2 * intervalMs(plan) ? current : building;
-  if (served === null) {
+  const kept = current !== null && now - current.startedAt < 2 * intervalMs(plan) ? current : null;
+  const served = [kept, building].find((build) => build !== null && leavesOut(build.plan, plan));
+  if (served === undefined || served === null) {
     throw new Error("The feed is not built yet; the last build failed");
   }
   return served.body;
