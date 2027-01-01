@@ -286,6 +286,27 @@
   @apply grid gap-(--dimension-24);
 }
 
+.sf-checkout-note-field {
+  display: grid;
+  gap: var(--dimension-8);
+}
+
+.sf-checkout-note-feedback {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--dimension-4) var(--dimension-12);
+}
+
+.sf-checkout-note-counter {
+  margin-inline-start: auto;
+  color: var(--color-fg-secondary);
+  font-size: var(--dimension-16);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--sf-checkout-body-leading);
+}
+
 @utility sf-checkout-address-action {
   --sf-checkout-address-action-width: 337px;
   @apply w-full max-w-(--sf-checkout-address-action-width);

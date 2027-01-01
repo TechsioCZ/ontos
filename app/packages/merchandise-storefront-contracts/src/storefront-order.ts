@@ -95,7 +95,8 @@ export const ApplyPlaceStorefrontOrderCommandSchema = Schema.TaggedStruct('Place
    * market currency and the order is repriced and stored in it (see `market` on the order).
    */
   marketId: Schema.optionalKey(MarketIdSchema),
-  note: Schema.optionalKey(Schema.Trim.check(Schema.isMaxLength(1000))),
+  /** ABRA stores at most 160 characters; a longer note rejects the whole order there. */
+  note: Schema.optionalKey(Schema.Trim.check(Schema.isMaxLength(160))),
   partyId: Schema.optionalKey(PartyIdSchema),
   paymentMethod: Schema.optionalKey(StorefrontPaymentMethodSchema),
   pickupBranch: Schema.optionalKey(AkrosPickupBranchSchema),

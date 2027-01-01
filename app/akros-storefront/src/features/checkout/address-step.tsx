@@ -59,29 +59,61 @@ const BillingAddressCopy = ({ address }: { address: CheckoutAddress }) => {
   );
 };
 
+/** The counter appears for the last 15 characters before the limit. */
+const ORDER_NOTE_COUNTER_MIN_LENGTH = ORDER_NOTE_MAX_LENGTH - 15;
+
 /** The shopper's optional note to the seller; it travels with the order as its note. */
 const OrderNoteField = ({ error }: { error?: string }) => {
   const { draft, updateDraft } = useCheckout();
   const { cart } = useCart();
   const copy = useDictionary().checkout.address;
+  const noteLength = draft.note.length;
+  const showCounter = noteLength >= ORDER_NOTE_COUNTER_MIN_LENGTH;
+  const atLimit = noteLength >= ORDER_NOTE_MAX_LENGTH;
+  const describedBy = [
+    atLimit ? "checkout-note-limit" : undefined,
+    showCounter ? "checkout-note-counter" : undefined,
+  ]
+    .filter(Boolean)
+    .join(" ");
   return (
     <div className="sf-checkout-address-section">
       <h2 className="text-(length:--sf-checkout-choice-size) leading-(--sf-checkout-heading-leading) font-bold">
         {copy.noteTitle}
       </h2>
-      <FormTextarea
-        helpText={error}
-        id="checkout-note"
-        label={copy.note}
-        maxLength={ORDER_NOTE_MAX_LENGTH}
-        onChange={(event) => updateDraft((current) => ({ ...current, note: event.target.value }))}
-        rows={4}
-        size="sm"
-        validateStatus={error === undefined ? "default" : "error"}
-        value={draft.note}
-      />
+      <div className="sf-checkout-note-field">
+        <FormTextarea
+          aria-describedby={describedBy || undefined}
+          helpText={error}
+          id="checkout-note"
+          label={copy.note}
+          maxLength={ORDER_NOTE_MAX_LENGTH}
+          onChange={(event) =>
+            updateDraft((current) => ({
+              ...current,
+              note: event.target.value.slice(0, ORDER_NOTE_MAX_LENGTH),
+            }))
+          }
+          rows={4}
+          size="sm"
+          validateStatus={error === undefined ? "default" : "error"}
+          value={draft.note}
+        />
+        {showCounter && (
+          <div className="sf-checkout-note-feedback">
+            {atLimit && (
+              <StatusText id="checkout-note-limit" size="sm" status="error">
+                {copy.noteLimitReached}
+              </StatusText>
+            )}
+            <span className="sf-checkout-note-counter" id="checkout-note-counter">
+              {noteLength}/{ORDER_NOTE_MAX_LENGTH}
+            </span>
+          </div>
+        )}
+      </div>
       <CuttingNoteFields
-        helpText={copy.cuttingHelp}
+        helpText={copy.cuttingHelp(ORDER_NOTE_MAX_LENGTH)}
         lines={cart.lines}
         notes={draft.cuttingNotes ?? {}}
         onChange={(key, value) =>

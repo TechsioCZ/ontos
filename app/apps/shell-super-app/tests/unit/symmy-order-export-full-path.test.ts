@@ -28,7 +28,11 @@ const apply = (state: MerchandiseState, command: typeof MerchandiseCommandSchema
 
 const clientRequestId = 'synthetic-order-export';
 const note = 'Šrouby Ø 10 mm\nPřibalit podložky.';
-const place = (options: { paymentMethod: 'ONLINE_GATEWAY' | 'CASH_ON_DELIVERY'; shipTogether?: boolean }) =>
+const place = (options: {
+  note?: string;
+  paymentMethod: 'ONLINE_GATEWAY' | 'CASH_ON_DELIVERY';
+  shipTogether?: boolean;
+}) =>
   Effect.gen(function* placeOrder() {
     const catalog = yield* apply(
       { movements: [], orders: [], products: [] },
@@ -61,28 +65,29 @@ const place = (options: { paymentMethod: 'ONLINE_GATEWAY' | 'CASH_ON_DELIVERY'; 
     assert.isDefined(large);
     assert.isDefined(small.id);
     assert.isDefined(large.id);
+    const command = {
+      _tag: 'PlaceStorefrontOrder' as const,
+      clientRequestId,
+      contact: { email: 'checkout@example.invalid', name: 'Test' },
+      customerAccountId: 'test-account',
+      deliveryAddress: { city: 'Test', postalCode: '11000', street: 'Test 1' },
+      lines: [
+        {
+          dealerDiscountBps: 1000,
+          expectedUnitPriceMinor: 277,
+          productId: product.id,
+          quantity: 10,
+          variantId: small.id,
+        },
+        { expectedUnitPriceMinor: 2000, productId: product.id, quantity: 3, variantId: large.id },
+      ],
+      note: options.note ?? note,
+      paymentMethod: options.paymentMethod,
+      shippingMethod: 'PPL' as const,
+    };
     const placed = yield* apply(
       catalog.state,
-      {
-        _tag: 'PlaceStorefrontOrder',
-        clientRequestId,
-        contact: { email: 'checkout@example.invalid', name: 'Test' },
-        customerAccountId: 'test-account',
-        deliveryAddress: { city: 'Test', postalCode: '11000', street: 'Test 1' },
-        lines: [
-          {
-            dealerDiscountBps: 1000,
-            expectedUnitPriceMinor: 277,
-            productId: product.id,
-            quantity: 10,
-            variantId: small.id,
-          },
-          { expectedUnitPriceMinor: 2000, productId: product.id, quantity: 3, variantId: large.id },
-        ],
-        note,
-        shippingMethod: 'PPL',
-        ...options,
-      },
+      options.shipTogether === undefined ? command : { ...command, shipTogether: options.shipTogether },
       'order',
     );
     expect(placed.storefrontOrder?.outcome).toBe('PLACED');
@@ -191,5 +196,14 @@ it.effect('AKROS split delivery keeps the same PPL tariff and adds the COD fee o
       totalMinor: 27_614,
       totalVatMinor: 4098,
     });
+  }),
+);
+
+it.effect('exports a complete 160-character Czech note to Symmy unchanged', () =>
+  Effect.gen(function* fullNote() {
+    const full = 'ěščřžýáíéůú'.repeat(16).slice(0, 160);
+    expect(full).toHaveLength(160);
+    const { order } = yield* place({ note: full, paymentMethod: 'CASH_ON_DELIVERY' });
+    expect(exportOrder(order).note).toBe(full);
   }),
 );

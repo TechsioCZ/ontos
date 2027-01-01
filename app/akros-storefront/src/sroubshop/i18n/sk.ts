@@ -763,8 +763,8 @@ export const sk: Dictionary = {
       company: "Firma (nepovinné)",
       companyId: "IČO (nepovinné)",
       companyIdValue: (value: string) => `IČO: ${value}`,
-      cuttingHelp:
-        "Uveďte počet a dĺžku dielov. Požiadavka nemení cenu objednávky. Všetky poznámky vrátane označenia položiek môžu mať spolu najviac 1 000 znakov.",
+      cuttingHelp: (max: number) =>
+        `Uveďte počet a dĺžku dielov. Požiadavka nemení cenu objednávky. Všetky poznámky vrátane označenia položiek môžu mať spolu najviac ${max} znakov.`,
       deliveryAddress: "Dodacia adresa",
       differentDelivery: "Tovar chcem doručiť na inú adresu, ako je fakturačná",
       edit: "Zmeniť",
@@ -775,6 +775,7 @@ export const sk: Dictionary = {
       noCountries:
         "Tento obchod zatiaľ nemá nastavené krajiny doručenia, objednávku preto nie je možné dokončiť.",
       note: "Poznámka k objednávke (voliteľné)",
+      noteLimitReached: "Dosiahli ste limit.",
       noteTitle: "Poznámka k objednávke",
       save: "Uložiť údaje",
       vatId: "DIČ (nepovinné)",

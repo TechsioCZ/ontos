@@ -89,8 +89,8 @@ export const orderDraft = (
   note: serializeCuttingNotes(draft.note, cart.lines, cuttingNotes),
 });
 
-/** The longest note the owner (`PlaceStorefrontOrder.note`) stores. */
-export const ORDER_NOTE_MAX_LENGTH = 1000;
+/** The longest order note ABRA accepts (`PlaceStorefrontOrder.note`); a longer one rejects the whole order. */
+export const ORDER_NOTE_MAX_LENGTH = 160;
 
 export type CheckoutErrors = Record<string, string>;
 export const createCheckoutDraft = (): CheckoutDraft => ({

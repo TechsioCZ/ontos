@@ -193,8 +193,9 @@ Read the order's own snapshots when present: \`contact\` and \`billingAddress\` 
 \`billingCompany\` is present.
 AKROS checkout records buyer-supplied company details in \`billingCompany\` when provided:
 \`name\`, \`ico\` (IČO) and \`dic\` (DIČ) are independently optional strings, not verified identifiers.
-Keep leading zeroes. \`note\` is the shopper's own order note from checkout (up to 1000 characters, may span lines);
-checkout puts no company data in it. Older orders may have company details only in \`note\`; none is inferred from it.
+Keep leading zeroes. \`note\` is the shopper's own order note from checkout (up to 160 characters, may span lines);
+checkout puts no company data in it. Older orders may have longer notes or company details only in \`note\`; none is
+inferred from it.
 \`shipTogether\` is the AKROS buyer's complete-delivery instruction: true requires a single delivery, false permits a split.
 Do not infer it from \`note\` or add a second shipping fee. Older orders may omit the instruction.
 \`payment\` is the storefront payment snapshot when selected: \`method\`, \`label\` and \`priceMinor\` (the actual payment fee,

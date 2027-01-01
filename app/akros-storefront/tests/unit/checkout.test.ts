@@ -239,15 +239,14 @@ describe("checkout state with owner-supplied methods", () => {
       validateAddresses({ ...draft, billing: { ...austrian, phone: "664 123 45" } }, ["AT"]),
     ).toHaveProperty("billing.phone");
   });
-  it("limits the shopper's note to what the order stores", () => {
+  it("limits the shopper's note to 160 characters, including Czech diacritics", () => {
     const note = "Zavolejte prosím před doručením.";
     expect(validateAddresses({ ...validDraft(), note }, czech)).toEqual({});
-    expect(
-      validateAddresses({ ...validDraft(), note: "x".repeat(ORDER_NOTE_MAX_LENGTH) }, czech),
-    ).toEqual({});
-    expect(
-      validateAddresses({ ...validDraft(), note: "x".repeat(ORDER_NOTE_MAX_LENGTH + 1) }, czech),
-    ).toHaveProperty("note");
+    expect(ORDER_NOTE_MAX_LENGTH).toBe(160);
+    const full = "ěščřžýáíéůú".repeat(16).slice(0, 160);
+    expect(full).toHaveLength(ORDER_NOTE_MAX_LENGTH);
+    expect(validateAddresses({ ...validDraft(), note: full }, czech)).toEqual({});
+    expect(validateAddresses({ ...validDraft(), note: `${full}X` }, czech)).toHaveProperty("note");
   });
   it("round trips incomplete drafts and rejects malformed storage", () => {
     const draft = createCheckoutDraft();
