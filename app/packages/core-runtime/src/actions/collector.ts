@@ -1,4 +1,4 @@
-import { Effect, Match, Schema, Predicate } from 'effect';
+import { Effect, Schema, Predicate } from 'effect';
 
 import { ActionCollectorError } from './errors.ts';
 import {
@@ -48,6 +48,15 @@ const freezeJson = <Value>(value: Value): Value => {
 
 const cloneAndFreeze = <Value>(value: Value): Value => freezeJson(structuredClone(value));
 
+/**
+ * Freezes one decoded access event. It is the collector's own record, so only a nested value (a payload, a Date) can
+ * still be the handler's object, and only an event that holds one is cloned.
+ */
+const captureAccessEvent = (event: DataAccessEvent): DataAccessEvent =>
+  event.evidencePayloadJson === undefined && event.occurredAt === undefined
+    ? Object.freeze(event)
+    : cloneAndFreeze(event);
+
 const JsonObjectSchema = Schema.Record(Schema.String, Schema.Json);
 const JsonObjectJsonStringSchema = Schema.fromJsonString(JsonObjectSchema);
 const UnknownRecordSchema = Schema.Record(Schema.String, Schema.Unknown);
@@ -58,8 +67,12 @@ const RuntimeResultHashEvidenceSchema = Schema.Struct({
   resultHash: Schema.Unknown,
 });
 
-const metadataOnlyPolicyFields = (
-  policy: Extract<ActionAccessEvidencePolicy, { readonly captureMode: 'metadata_only' }>,
+// One validator each for the process, not a new one for every access event.
+const isUnknownRecord = Schema.is(UnknownRecordSchema);
+const decodeDataAccessEvent = Schema.decodeUnknownEffect(DataAccessEventSchema);
+
+const plainPolicyFields = (
+  policy: Extract<ActionAccessEvidencePolicy, { readonly captureMode: 'hash_only' | 'metadata_only' }>,
 ) =>
   ({
     evidenceCaptureMode: policy.captureMode,
@@ -248,36 +261,32 @@ export const createActionCollector = <DomainEvents extends DomainEventContractMa
     );
   const recordAuditEvidence: ActionCollector<DomainEvents>['recordAuditEvidence'] = recordAuditEvidenceInput;
 
+  // The descriptor owns its evidence policy, so its fields are the same for every event of this execution.
+  const accessPolicyFields =
+    accessEvidencePolicy.captureMode === 'redacted_payload'
+      ? redactedPayloadPolicyFields(accessEvidencePolicy)
+      : plainPolicyFields(accessEvidencePolicy);
+  const fingerprintSchema =
+    accessEvidencePolicy.captureMode === 'hash_only' ? accessEvidencePolicy.resultFingerprintSchema : undefined;
   const recordDataAccessInput = <Input>(event: Input): Effect.Effect<void, ActionCollectorError> => {
-    const eventRecord = Schema.is(UnknownRecordSchema)(event) ? event : undefined;
-    const resultFingerprintHash = eventRecord?.['resultFingerprintHash'];
-    const policyFields = Match.value(accessEvidencePolicy).pipe(
-      Match.when({ captureMode: 'hash_only' }, (policy) =>
-        withOptionalProperty(
-          {
-            evidenceCaptureMode: policy.captureMode,
-            evidencePolicyKey: policy.policyKey,
-          },
-          resultFingerprintHash !== undefined,
+    const materializedEvent = isUnknownRecord(event)
+      ? withOptionalProperty(
+          event,
+          fingerprintSchema !== undefined && event['resultFingerprintHash'] !== undefined,
           'resultFingerprintSchema',
-          policy.resultFingerprintSchema,
-          {},
-        ),
-      ),
-      Match.when({ captureMode: 'metadata_only' }, metadataOnlyPolicyFields),
-      Match.when({ captureMode: 'redacted_payload' }, redactedPayloadPolicyFields),
-      Match.exhaustive,
-    );
-    const materializedEvent = eventRecord === undefined ? event : { ...eventRecord, ...policyFields };
+          fingerprintSchema,
+          accessPolicyFields,
+        )
+      : event;
 
-    return Schema.decodeUnknownEffect(DataAccessEventSchema)(materializedEvent).pipe(
+    return decodeDataAccessEvent(materializedEvent).pipe(
       Effect.catchTag('SchemaError', () =>
         Effect.fail(invalidCollectorInput('The Data Access Event is structurally invalid')),
       ),
       Effect.flatMap(validateDataAccessInvariant),
       Effect.tap((decoded) =>
         Effect.sync(() => {
-          dataAccessEvents.push(cloneAndFreeze(decoded));
+          dataAccessEvents.push(captureAccessEvent(decoded));
         }),
       ),
       Effect.asVoid,

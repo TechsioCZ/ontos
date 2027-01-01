@@ -1,4 +1,4 @@
-import { Effect, Schema, Predicate } from 'effect';
+import { DateTime, Effect, Schema, Predicate } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { createActionCollector } from '../../src/actions/collector.ts';
@@ -173,6 +173,74 @@ it.effect('applies descriptor evidence policy and rejects incompatible evidence'
     });
     expect(metadataCollector.snapshot().dataAccessEvents[0]?.evidenceCaptureMode).toBe('metadata_only');
     expect(metadataCollector.snapshot().dataAccessEvents[0]?.evidencePolicyKey).toBe('counter.read.v1');
+  }),
+);
+
+it.effect('records every access event as its own frozen copy, whatever the handler changes afterwards', () =>
+  Effect.gen(function* recordsOwnAccessEvents() {
+    const metadata = makeCollector();
+    const read = {
+      accessKind: 'read' as const,
+      queryHash: 'query-1',
+      resultCount: 1,
+      servingModuleKey: 'shell.core',
+      targetModuleKey: 'shell.core',
+      targetResourceId: 'first',
+      targetResourceType: 'counter',
+    };
+    yield* metadata.recordDataAccess(read);
+    read.queryHash = 'query-2';
+    read.targetResourceId = 'second';
+    yield* metadata.recordDataAccess(read);
+    read.queryHash = 'mutated';
+    const policy = { evidenceCaptureMode: 'metadata_only', evidencePolicyKey: 'counter.read.v1' };
+    const { dataAccessEvents } = metadata.snapshot();
+    expect(dataAccessEvents).toEqual([
+      { ...read, ...policy, queryHash: 'query-1', targetResourceId: 'first' },
+      { ...read, ...policy, queryHash: 'query-2', targetResourceId: 'second' },
+    ]);
+    expect(dataAccessEvents.every((recorded) => Object.isFrozen(recorded))).toBe(true);
+    expect(Object.isFrozen(read)).toBe(false);
+
+    const redacted = createActionCollector(domainEventContracts, 'shell.core', {
+      captureMode: 'redacted_payload',
+      policyKey: 'counter.read.redacted.v1',
+      redactionProfile: 'counter.summary.v1',
+    });
+    const evidencePayloadJson = { summary: { count: 1 } };
+    const occurredAt = DateTime.toDateUtc(DateTime.makeUnsafe(0));
+    yield* redacted.recordDataAccess({
+      accessKind: 'read',
+      evidencePayloadJson,
+      occurredAt,
+      queryHash: 'query-3',
+      resultCount: 1,
+      servingModuleKey: 'shell.core',
+    });
+    evidencePayloadJson.summary.count = 2;
+    occurredAt.setTime(1);
+    const [kept] = redacted.snapshot().dataAccessEvents;
+    expect(kept?.evidencePayloadJson).toEqual({ summary: { count: 1 } });
+    expect(Object.isFrozen(kept?.evidencePayloadJson)).toBe(true);
+    expect(kept?.occurredAt?.getTime()).toBe(0);
+  }),
+);
+
+it.effect('names the fingerprint schema of a hash-only event only when it carries a fingerprint', () =>
+  Effect.gen(function* namesFingerprintSchema() {
+    const collector = createActionCollector(domainEventContracts, 'shell.core', {
+      captureMode: 'hash_only',
+      policyKey: 'counter.read.hash.v1',
+      resultFingerprintSchema: 'counter.v1',
+    });
+    const read = { accessKind: 'read', queryHash: 'query', resultCount: 1, servingModuleKey: 'shell.core' } as const;
+    yield* collector.recordDataAccess({ ...read, resultFingerprintHash: 'fingerprint' });
+    yield* collector.recordDataAccess(read);
+    const policy = { evidenceCaptureMode: 'hash_only', evidencePolicyKey: 'counter.read.hash.v1' };
+    expect(collector.snapshot().dataAccessEvents).toEqual([
+      { ...read, ...policy, resultFingerprintHash: 'fingerprint', resultFingerprintSchema: 'counter.v1' },
+      { ...read, ...policy },
+    ]);
   }),
 );
 
