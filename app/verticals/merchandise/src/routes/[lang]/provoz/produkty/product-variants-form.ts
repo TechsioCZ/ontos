@@ -78,6 +78,8 @@ export interface VariantDetailDraft {
   readonly unit: string;
   /** The ERP owns the unit (`sourceUnitOwned`): the unit and the storefront unit are shown, never edited. */
   readonly unitFromErp?: boolean;
+  /** The ERP owns the weight (`sourceWeight`): it is shown, never edited. */
+  readonly weightFromErp?: boolean;
   readonly weightGramsText: string;
 }
 
@@ -132,6 +134,7 @@ const VariantRowSchema = Schema.Struct({
   tiersFromErp: Schema.Boolean,
   unit: Schema.String,
   unitFromErp: Schema.Boolean,
+  weightFromErp: Schema.Boolean,
   weightGramsText: Schema.String,
 });
 export type VariantRow = typeof VariantRowSchema.Encoded;
@@ -168,6 +171,7 @@ const variantsForm = FormReact.make(
         tiersFromErp: unrenderedField<boolean>(),
         unit: TextField,
         unitFromErp: unrenderedField<boolean>(),
+        weightFromErp: unrenderedField<boolean>(),
         weightGramsText: TextField,
       },
       search: TextField,
@@ -204,6 +208,7 @@ export const variantRowOf = (draft: VariantDraft): VariantRow => ({
   tiersFromErp: draft.tiersFromErp === true,
   unit: draft.unit,
   unitFromErp: draft.unitFromErp === true,
+  weightFromErp: draft.weightFromErp === true,
   weightGramsText: draft.weightGramsText,
 });
 
@@ -233,6 +238,7 @@ export const variantDraftOf = (row: VariantRow): VariantDraft => {
     tiersMinimumText: row.tiers.minimumText,
     unit: row.unit,
     unitFromErp: row.unitFromErp,
+    weightFromErp: row.weightFromErp,
     weightGramsText: row.weightGramsText,
   };
   // A new variant has no id; the draft then has no `id` key at all, as the server's drafts of new rows.

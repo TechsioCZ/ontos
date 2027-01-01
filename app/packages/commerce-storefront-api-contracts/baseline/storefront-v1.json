@@ -18684,6 +18684,11 @@
           "required": false,
           "type": "string"
         },
+        "200.orders[].erpState.shipments[].deliveredAt": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "200.orders[].erpState.shipments[].packageState": {
           "enum": [],
           "required": false,
@@ -19201,6 +19206,11 @@
           "enum": [],
           "required": true,
           "type": "string"
+        },
+        "200.orders[].withdrawalInstructionProvided": {
+          "enum": [],
+          "required": false,
+          "type": "boolean"
         },
         "200.orderStatus": {
           "enum": [],
@@ -20202,6 +20212,13 @@
           "required": false,
           "type": "string"
         },
+        "200.products[].sourceLength": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
         "200.products[].sourceLocales": {
           "enum": [],
           "required": false,
@@ -20245,6 +20262,13 @@
           "type": "string"
         },
         "200.products[].sourceUnitOwned": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
+        "200.products[].sourceWeight": {
           "enum": [
             "true"
           ],
@@ -20586,6 +20610,11 @@
           "required": false,
           "type": "boolean"
         },
+        "200.products[].variantRecords[].lengthMm": {
+          "enum": [],
+          "required": false,
+          "type": "number"
+        },
         "200.products[].variantRecords[].localized": {
           "enum": [],
           "required": false,
@@ -20889,6 +20918,11 @@
           "required": false,
           "type": "boolean"
         },
+        "200.products[].variants[].lengthMm": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
         "200.products[].variants[].localized": {
           "enum": [],
           "required": false,
@@ -21047,6 +21081,13 @@
           "required": false,
           "type": "string"
         },
+        "200.products[].variants[].sourceLength": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
         "200.products[].variants[].sourceOrderMultiple": {
           "enum": [],
           "required": false,
@@ -21078,6 +21119,13 @@
           "required": false,
           "type": "boolean"
         },
+        "200.products[].variants[].sourceWeight": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
         "200.products[].variants[].unit": {
           "enum": [],
           "required": false,
@@ -21086,7 +21134,7 @@
         "200.products[].variants[].weightGrams": {
           "enum": [],
           "required": false,
-          "type": "integer"
+          "type": "number"
         },
         "200.products[].variantSummary": {
           "enum": [],
@@ -21136,7 +21184,7 @@
         "200.products[].weightGrams": {
           "enum": [],
           "required": false,
-          "type": "integer|null"
+          "type": "null|number"
         },
         "200.products[].widthMm": {
           "enum": [],
@@ -21453,16 +21501,6 @@
           ],
           "required": false,
           "type": "string"
-        },
-        "200.orders[].erpState.shipments[].deliveredAt": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "200.orders[].withdrawalInstructionProvided": {
-          "enum": [],
-          "required": false,
-          "type": "boolean"
         }
       }
     },
@@ -22179,6 +22217,11 @@
           "required": false,
           "type": "string"
         },
+        "200.orders[].erpState.shipments[].deliveredAt": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "200.orders[].erpState.shipments[].packageState": {
           "enum": [],
           "required": false,
@@ -22692,6 +22735,11 @@
           "enum": [],
           "required": true,
           "type": "string"
+        },
+        "200.orders[].withdrawalInstructionProvided": {
+          "enum": [],
+          "required": false,
+          "type": "boolean"
         },
         "200.orderStatus": {
           "enum": [],
@@ -23681,6 +23729,13 @@
           "required": false,
           "type": "string"
         },
+        "200.products[].sourceLength": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
         "200.products[].sourceLocales": {
           "enum": [],
           "required": false,
@@ -23724,6 +23779,13 @@
           "type": "string"
         },
         "200.products[].sourceUnitOwned": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
+        "200.products[].sourceWeight": {
           "enum": [
             "true"
           ],
@@ -24065,6 +24127,11 @@
           "required": false,
           "type": "boolean"
         },
+        "200.products[].variantRecords[].lengthMm": {
+          "enum": [],
+          "required": false,
+          "type": "number"
+        },
         "200.products[].variantRecords[].localized": {
           "enum": [],
           "required": false,
@@ -24368,6 +24435,11 @@
           "required": false,
           "type": "boolean"
         },
+        "200.products[].variants[].lengthMm": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
         "200.products[].variants[].localized": {
           "enum": [],
           "required": false,
@@ -24526,6 +24598,13 @@
           "required": false,
           "type": "string"
         },
+        "200.products[].variants[].sourceLength": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
         "200.products[].variants[].sourceOrderMultiple": {
           "enum": [],
           "required": false,
@@ -24557,6 +24636,13 @@
           "required": false,
           "type": "boolean"
         },
+        "200.products[].variants[].sourceWeight": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
         "200.products[].variants[].unit": {
           "enum": [],
           "required": false,
@@ -24565,7 +24651,7 @@
         "200.products[].variants[].weightGrams": {
           "enum": [],
           "required": false,
-          "type": "integer"
+          "type": "number"
         },
         "200.products[].variantSummary": {
           "enum": [],
@@ -24615,7 +24701,7 @@
         "200.products[].weightGrams": {
           "enum": [],
           "required": false,
-          "type": "integer|null"
+          "type": "null|number"
         },
         "200.products[].widthMm": {
           "enum": [],
@@ -24932,16 +25018,6 @@
           ],
           "required": false,
           "type": "string"
-        },
-        "200.orders[].erpState.shipments[].deliveredAt": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "200.orders[].withdrawalInstructionProvided": {
-          "enum": [],
-          "required": false,
-          "type": "boolean"
         }
       }
     },
@@ -26031,6 +26107,11 @@
           "required": false,
           "type": "string"
         },
+        "200.orders[].erpState.shipments[].deliveredAt": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "200.orders[].erpState.shipments[].packageState": {
           "enum": [],
           "required": false,
@@ -26548,6 +26629,11 @@
           "enum": [],
           "required": true,
           "type": "string"
+        },
+        "200.orders[].withdrawalInstructionProvided": {
+          "enum": [],
+          "required": false,
+          "type": "boolean"
         },
         "200.orderStatus": {
           "enum": [],
@@ -27549,6 +27635,13 @@
           "required": false,
           "type": "string"
         },
+        "200.products[].sourceLength": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
         "200.products[].sourceLocales": {
           "enum": [],
           "required": false,
@@ -27592,6 +27685,13 @@
           "type": "string"
         },
         "200.products[].sourceUnitOwned": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
+        "200.products[].sourceWeight": {
           "enum": [
             "true"
           ],
@@ -27933,6 +28033,11 @@
           "required": false,
           "type": "boolean"
         },
+        "200.products[].variantRecords[].lengthMm": {
+          "enum": [],
+          "required": false,
+          "type": "number"
+        },
         "200.products[].variantRecords[].localized": {
           "enum": [],
           "required": false,
@@ -28236,6 +28341,11 @@
           "required": false,
           "type": "boolean"
         },
+        "200.products[].variants[].lengthMm": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
         "200.products[].variants[].localized": {
           "enum": [],
           "required": false,
@@ -28394,6 +28504,13 @@
           "required": false,
           "type": "string"
         },
+        "200.products[].variants[].sourceLength": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
         "200.products[].variants[].sourceOrderMultiple": {
           "enum": [],
           "required": false,
@@ -28425,6 +28542,13 @@
           "required": false,
           "type": "boolean"
         },
+        "200.products[].variants[].sourceWeight": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
         "200.products[].variants[].unit": {
           "enum": [],
           "required": false,
@@ -28433,7 +28557,7 @@
         "200.products[].variants[].weightGrams": {
           "enum": [],
           "required": false,
-          "type": "integer"
+          "type": "number"
         },
         "200.products[].variantSummary": {
           "enum": [],
@@ -28483,7 +28607,7 @@
         "200.products[].weightGrams": {
           "enum": [],
           "required": false,
-          "type": "integer|null"
+          "type": "null|number"
         },
         "200.products[].widthMm": {
           "enum": [],
@@ -28800,16 +28924,6 @@
           ],
           "required": false,
           "type": "string"
-        },
-        "200.orders[].erpState.shipments[].deliveredAt": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "200.orders[].withdrawalInstructionProvided": {
-          "enum": [],
-          "required": false,
-          "type": "boolean"
         }
       }
     },
@@ -29739,6 +29853,11 @@
           "required": false,
           "type": "string"
         },
+        "200.orders[].erpState.shipments[].deliveredAt": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "200.orders[].erpState.shipments[].packageState": {
           "enum": [],
           "required": false,
@@ -30252,6 +30371,11 @@
           "enum": [],
           "required": true,
           "type": "string"
+        },
+        "200.orders[].withdrawalInstructionProvided": {
+          "enum": [],
+          "required": false,
+          "type": "boolean"
         },
         "200.orderStatus": {
           "enum": [],
@@ -31241,6 +31365,13 @@
           "required": false,
           "type": "string"
         },
+        "200.products[].sourceLength": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
         "200.products[].sourceLocales": {
           "enum": [],
           "required": false,
@@ -31284,6 +31415,13 @@
           "type": "string"
         },
         "200.products[].sourceUnitOwned": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
+        "200.products[].sourceWeight": {
           "enum": [
             "true"
           ],
@@ -31625,6 +31763,11 @@
           "required": false,
           "type": "boolean"
         },
+        "200.products[].variantRecords[].lengthMm": {
+          "enum": [],
+          "required": false,
+          "type": "number"
+        },
         "200.products[].variantRecords[].localized": {
           "enum": [],
           "required": false,
@@ -31928,6 +32071,11 @@
           "required": false,
           "type": "boolean"
         },
+        "200.products[].variants[].lengthMm": {
+          "enum": [],
+          "required": false,
+          "type": "integer"
+        },
         "200.products[].variants[].localized": {
           "enum": [],
           "required": false,
@@ -32086,6 +32234,13 @@
           "required": false,
           "type": "string"
         },
+        "200.products[].variants[].sourceLength": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
         "200.products[].variants[].sourceOrderMultiple": {
           "enum": [],
           "required": false,
@@ -32117,6 +32272,13 @@
           "required": false,
           "type": "boolean"
         },
+        "200.products[].variants[].sourceWeight": {
+          "enum": [
+            "true"
+          ],
+          "required": false,
+          "type": "boolean"
+        },
         "200.products[].variants[].unit": {
           "enum": [],
           "required": false,
@@ -32125,7 +32287,7 @@
         "200.products[].variants[].weightGrams": {
           "enum": [],
           "required": false,
-          "type": "integer"
+          "type": "number"
         },
         "200.products[].variantSummary": {
           "enum": [],
@@ -32175,7 +32337,7 @@
         "200.products[].weightGrams": {
           "enum": [],
           "required": false,
-          "type": "integer|null"
+          "type": "null|number"
         },
         "200.products[].widthMm": {
           "enum": [],
@@ -32492,16 +32654,6 @@
           ],
           "required": false,
           "type": "string"
-        },
-        "200.orders[].erpState.shipments[].deliveredAt": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "200.orders[].withdrawalInstructionProvided": {
-          "enum": [],
-          "required": false,
-          "type": "boolean"
         }
       }
     },
@@ -32626,6 +32778,16 @@
           "type": "string"
         },
         "body.command.customerAccountId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.command.customerEmail": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.command.customerName": {
           "enum": [],
           "required": false,
           "type": "string"
@@ -32843,6 +33005,11 @@
           "required": false,
           "type": "string"
         },
+        "body.command.orderNumber": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "body.command.outcome": {
           "enum": [
             "CANCELLED",
@@ -32886,6 +33053,11 @@
           "type": "string"
         },
         "body.command.providerRef": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.command.requestId": {
           "enum": [],
           "required": false,
           "type": "string"
@@ -32936,26 +33108,6 @@
           "type": "string"
         },
         "header.x-correlation-id": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "body.command.customerEmail": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "body.command.customerName": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "body.command.orderNumber": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "body.command.requestId": {
           "enum": [],
           "required": false,
           "type": "string"
@@ -33553,6 +33705,16 @@
           "required": false,
           "type": "string"
         },
+        "body.command.customerEmail": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.command.customerName": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "body.command.deliveryAddress": {
           "enum": [],
           "required": false,
@@ -33766,6 +33928,11 @@
           "required": false,
           "type": "string"
         },
+        "body.command.orderNumber": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "body.command.outcome": {
           "enum": [
             "CANCELLED",
@@ -33809,6 +33976,11 @@
           "type": "string"
         },
         "body.command.providerRef": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "body.command.requestId": {
           "enum": [],
           "required": false,
           "type": "string"
@@ -33859,26 +34031,6 @@
           "type": "string"
         },
         "header.x-correlation-id": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "body.command.customerEmail": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "body.command.customerName": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "body.command.orderNumber": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
-        "body.command.requestId": {
           "enum": [],
           "required": false,
           "type": "string"
@@ -34761,17 +34913,17 @@
           "required": true,
           "type": "string"
         },
-        "header.ontos-customer-session": {
-          "enum": [],
-          "required": false,
-          "type": "string"
-        },
         "header.ontos-channel": {
           "enum": [
             "B2B",
             "B2C"
           ],
           "required": true,
+          "type": "string"
+        },
+        "header.ontos-customer-session": {
+          "enum": [],
+          "required": false,
           "type": "string"
         },
         "header.traceparent": {

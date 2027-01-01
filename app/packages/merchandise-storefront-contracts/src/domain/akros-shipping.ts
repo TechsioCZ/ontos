@@ -86,6 +86,16 @@ export const variantParcelWeightGrams = (
   return unit !== undefined && unit !== '' && unit === selected && positive(productGrams) ? productGrams : undefined;
 };
 
+/**
+ * Goods sold by the metre leave uncut as one piece: 3 m of a bar are 3 m long, not three pieces. Ropes and chains are
+ * coiled, so their metres say nothing about the parcel. AKROS tells them apart only by name ("lanko 4.0", "ŘETĚZY …").
+ */
+export const isStraightMetreGoods = (unit: string | undefined, names: readonly (string | undefined)[]) =>
+  unit?.trim().toLowerCase() === 'm' && !names.some((name) => /(?<!\p{L})(?:lan[aoeu]|lank|řetěz)/iu.test(name ?? ''));
+
+/** The length of an uncut line of such goods; a whole millimetre, so 1.1 m is exactly 1100 mm. */
+export const straightMetreLengthMm = (metres: number) => Math.round(metres * 1000);
+
 const validLimit = (value: number | undefined) => value === undefined || positive(value);
 
 const parcelKey = (line: AkrosShipment['lines'][number], byParcel: boolean) =>

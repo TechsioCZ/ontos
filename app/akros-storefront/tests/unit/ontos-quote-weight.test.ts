@@ -28,8 +28,14 @@ const group = {
   lengthMm: 2500,
   name: "Vruty",
   slug: "vruty",
-  variantRecords: [variant("v", "100084A0040035"), variant("w", "W-1")],
-  variantSummary: { count: 2, minGrossPriceMinor: 121, stockOnHand: 2000, units: ["ks"] },
+  variantRecords: [
+    variant("v", "100084A0040035"),
+    variant("w", "W-1"),
+    { ...variant("own", "W-2"), lengthMm: 1000 },
+    { ...variant("bar", "W-3"), sourceUnit: "m" },
+    { ...variant("lanko", "W-4"), sourceUnit: "m" },
+  ],
+  variantSummary: { count: 5, minGrossPriceMinor: 121, stockOnHand: 2000, units: ["ks"] },
   vatRate: 21,
 };
 const solo = {
@@ -181,6 +187,20 @@ describe("server cart quote weights", () => {
       expect(isCartQuote({ ...quote, cart })).toBe(false);
       expect(parseStoredCart(JSON.stringify(cart)).lines[0]?.lengthMm).toBeUndefined();
     }
+  });
+
+  it("measures a variant by its own length and uncut metres as one piece", async () => {
+    const quote = await context.run(() =>
+      quoteCart({
+        lines: [
+          line("p", "own"),
+          { ...line("p", "bar"), quantity: 1.1 },
+          { ...line("p", "lanko"), quantity: 3 },
+        ],
+        version: 3,
+      }),
+    );
+    expect(quote.cart.lines.map((item) => item.lengthMm)).toEqual([1000, 1100, 2500]);
   });
 
   it("is stable: a refreshed cart quotes to the same cart (no revalidation loop)", async () => {
