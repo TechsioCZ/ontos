@@ -70,7 +70,7 @@ const inFailedTransaction = <Requirements>(
     Effect.tapError((failure) =>
       Effect.sync(() => {
         codes.push(
-          ...findPostgresFailure(failure, () => true)
+          ...findPostgresFailure(failure, ({ code }) => /^[0-9A-Z]{5}$/u.test(code))
             .pipe(Option.toArray)
             .map(({ code }) => code),
         );
