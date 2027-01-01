@@ -2,6 +2,7 @@ import { recordViewRequest } from '@app/core-runtime';
 import { moduleReleaseFetch } from '@app/core-runtime/unit-service-fetch';
 import { DateTime, Effect, Schema } from 'effect';
 
+import { servedClientDescription } from '../../src/module-api/client-description.ts';
 import { ShellRecordRefusedError } from './shell-record-refused.ts';
 import { ShellProviderUnavailableError } from './shell-resources.ts';
 import type { ShellResourceProviderHandler } from './shell-resources.ts';
@@ -40,6 +41,7 @@ export const makeOwnerRecordGateway = (
         new Request(new URL(path, 'https://module.invalid'), {
           body: yield* encodeJsonText(recordViewRequest(input.view, { ...input.ref, tenantId: input.tenantId }, now)),
           headers: {
+            ...(yield* servedClientDescription),
             accept: 'application/json',
             authorization: input.authorization,
             'content-type': 'application/json',

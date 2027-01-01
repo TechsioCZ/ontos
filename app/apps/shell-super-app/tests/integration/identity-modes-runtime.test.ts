@@ -4,6 +4,7 @@ import { shellTestAuthentication } from '../support/shell-authentication.ts';
 import { randomUUID } from 'node:crypto';
 
 import {
+  loadDatabaseConnectionPair,
   SHARED_RUNTIME_IDENTITY,
   ActionRuntime,
   PrincipalResolver,
@@ -115,6 +116,9 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
       });
       const authDatabase = authPersistence.executor;
       const coreDatabase = yield* makeTestDatabaseFromClient(coreClient, coreRelations);
+      const connections = yield* loadDatabaseConnectionPair();
+      const adminClient = yield* makeTestPgClient(connections.admin.connectionString);
+      const coreAdmin = yield* makeTestDatabaseFromClient(adminClient, coreRelations);
       const principalManagementRepository = principalManagementRepositoryFromTransaction(
         coreDatabase,
         staffAuthenticationNamespaceId,
@@ -184,9 +188,9 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
           ]);
         }
         yield* purgeFixtureRows([
-          coreDatabase.delete(dataAccessEvents).where(eq(dataAccessEvents.tenantId, tenantId)),
-          coreDatabase.delete(auditEvents).where(eq(auditEvents.tenantId, tenantId)),
-          coreDatabase.delete(actionInvocations).where(eq(actionInvocations.tenantId, tenantId)),
+          coreAdmin.delete(dataAccessEvents).where(eq(dataAccessEvents.tenantId, tenantId)),
+          coreAdmin.delete(auditEvents).where(eq(auditEvents.tenantId, tenantId)),
+          coreAdmin.delete(actionInvocations).where(eq(actionInvocations.tenantId, tenantId)),
           coreDatabase.delete(principalAuthBindings).where(eq(principalAuthBindings.tenantId, tenantId)),
           coreDatabase.delete(principals).where(eq(principals.tenantId, tenantId)),
           // Core retains access intent (D27): the Tenant's scope and fence, and so the Tenant, stay.

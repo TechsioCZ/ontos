@@ -628,7 +628,7 @@ const compareWithAlone = Effect.fn('OwnerCallsTest.compareWithAlone')(function* 
   for (const [index, recordId] of recordIds.entries()) {
     expect({ recordId, result: results[index] }).toEqual({ recordId, result: alone[index]?.result });
   }
-  expect(evidence).toEqual({
+  expect(evidence).toMatchObject({
     resultCount: alone.reduce((count, answer) => count + (answer.evidence.resultCount ?? 0), 0),
   });
   return { results, single };
@@ -785,7 +785,7 @@ describe('the governed calls a read of many source customers makes to Party and 
         Effect.gen(function* refusedPage() {
           const allowed = owners();
           const { evidence } = yield* readPage(['person-0', 'company-1', 'merged-2'], allowed);
-          expect(evidence).toEqual({ resultCount: 2 });
+          expect(evidence).toMatchObject({ resultCount: 2 });
           expect(allowed.cost()).toEqual({ party: 1, privacy: 1 });
           const refused = readPage(['person-0', 'refused-1', 'company-2'], owners());
           expect(yield* refused.pipe(Effect.flip)).toBeInstanceOf(ReadHandlerUnavailable);

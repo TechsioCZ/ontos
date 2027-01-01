@@ -746,7 +746,11 @@ describe('#1406 D.8 a Privacy operator locates the binding of a source account (
       const services = memoryRepository([withdrawn]);
       const found = yield* runPreVerificationBindings({ source }, { services });
       expect(found).toEqual({
-        evidence: { resultCount: 1 },
+        evidence: {
+          resultCount: 1,
+          resultFingerprintHash: expect.stringMatching(/^[a-f0-9]{64}$/u),
+          resultFingerprintSchema: expect.stringMatching(/ordered-ids\.v1$/u),
+        },
         result: {
           bindings: [
             { bindingRef, boundAt: withdrawn.boundAt, status: 'WITHDRAWN', validUntil: FAR, withdrawnAt: asOf },
@@ -758,7 +762,14 @@ describe('#1406 D.8 a Privacy operator locates the binding of a source account (
         { source: { ...source, resourceId: 'fictional-provider-subject-other' } },
         { services },
       );
-      expect(other).toEqual({ evidence: { resultCount: 0 }, result: { bindings: [] } });
+      expect(other).toEqual({
+        evidence: {
+          resultCount: 0,
+          resultFingerprintHash: expect.stringMatching(/^[a-f0-9]{64}$/u),
+          resultFingerprintSchema: expect.stringMatching(/ordered-ids\.v1$/u),
+        },
+        result: { bindings: [] },
+      });
     }),
   );
 });

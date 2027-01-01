@@ -1,3 +1,4 @@
+import { orderedIds, orderedRecordEvidence } from '../api/ordered-record-evidence.ts';
 import { defineRead, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { Effect, Schema } from 'effect';
 
@@ -29,7 +30,7 @@ export const clientListRead = defineRead(
       moduleKey,
       role: 'api',
     }),
-    evidencePolicy: { captureMode: 'metadata_only', policyKey: 'demo.crm.api.client-list.evidence.v1' },
+    evidencePolicy: { captureMode: 'hash_only', policyKey: 'demo.crm.api.client-list.evidence.v2' },
     inputSchema: Schema.Struct({}),
     legalEntityScope: 'required',
     owningModuleKey: moduleKey,
@@ -42,7 +43,10 @@ export const clientListRead = defineRead(
     load: (_input, context) => listedCrmState(context.listAccess, context.scope, context.services),
     finish: (_input, context) =>
       Effect.succeed({
-        evidence: { resultCount: context.loaded.clients.items.length },
+        evidence: orderedRecordEvidence(
+          'demo.crm.api.client-list.ordered-ids.v1',
+          orderedIds(context.loaded.clients.items),
+        ),
         result: { items: context.loaded.clients.items },
       }),
   },

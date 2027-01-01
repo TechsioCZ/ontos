@@ -42,7 +42,7 @@ import {
   AuthenticationNamespaceRegistry,
   makeAuthenticationNamespaceRegistry,
 } from '../../src/auth/external-identity/verifier.ts';
-import { loadDatabaseConfig } from '../../src/db/config.ts';
+import { loadDatabaseConfig, loadDatabaseConnectionPair } from '../../src/db/config.ts';
 import { SHARED_RUNTIME_IDENTITY } from '../../src/db/database-identities.ts';
 import {
   actionInvocations,
@@ -59,6 +59,7 @@ import {
   tenants,
 } from '../../src/db/schema.ts';
 import type { ScopedTransactionExecutor } from '../../src/db/scoped-transaction.ts';
+import { captureRequestEvidence, CurrentRequestEvidence } from '../../src/http/request-evidence.ts';
 import { changeTenantModuleStateAction } from '../../src/modules/actions/change-tenant-module-state.action.ts';
 import {
   drainApplicationCompositionAuthority,
@@ -455,8 +456,10 @@ const prepareTestOwnerRows = Effect.fn(function* integrationProgram1(
 });
 const prepare = withDatabase(prepareTestOwnerRows);
 
-const cleanup = withDatabase(
-  Effect.fn(function* integrationProgram2(database) {
+const cleanup = Effect.scoped(
+  Effect.gen(function* cleanFixtures() {
+    const { admin } = yield* loadDatabaseConnectionPair();
+    const database = yield* makeCoreDatabase(admin, DATABASE_POOLS.operator);
     const { tenantId } = yield* ActionRuntimeSuite;
     yield* Effect.forEach(
       [
@@ -721,12 +724,12 @@ const testProgram1 = () =>
       if (openInvocation === undefined) {
         throw new Error('Expected openInvocation');
       }
-      expect(openInvocation.completedAt).toBe(null);
+      expect(openInvocation.completedAt).toBeNull();
       const deniedEvidence = yield* database.executor
         .select()
         .from(auditEvents)
         .where(eq(auditEvents.actionInvocationId, openInvocation.actionInvocationId));
-      expect(deniedEvidence.length).toBe(0);
+      expect(deniedEvidence).toHaveLength(0);
 
       yield* runtime
         .runAction({
@@ -770,15 +773,24 @@ const testProgram2 = Effect.fn(function* integrationProgram4() {
         testOperationalScopeResolver,
         openActionRuntimeOptions,
       );
-      const result = yield* runtime.runAction({
-        payload: { value: 'committed' },
-        principal,
-        registration: makeRegistration({
-          actionKey: 'core.shell.test.atomic-success',
-          moduleStateKey,
-        }),
-        transport: transport(key, moduleStateKey),
+      const requestEvidence = yield* captureRequestEvidence({
+        cookies: {},
+        headers: { 'x-real-ip': '192.0.2.7' },
+        method: 'POST',
+        peerAddress: Option.none(),
+        url: '/actions/atomic-success',
       });
+      const result = yield* runtime
+        .runAction({
+          payload: { value: 'committed' },
+          principal,
+          registration: makeRegistration({
+            actionKey: 'core.shell.test.atomic-success',
+            moduleStateKey,
+          }),
+          transport: transport(key, moduleStateKey),
+        })
+        .pipe(Effect.provideService(CurrentRequestEvidence, requestEvidence));
 
       const [states, invocations, audits, accesses, events, messages] = yield* persistedActionEvidence(
         database,
@@ -787,17 +799,21 @@ const testProgram2 = Effect.fn(function* integrationProgram4() {
       );
 
       expect(result.value).toBe('committed');
-      expect(states.length).toBe(1);
+      expect(states).toHaveLength(1);
+      expect(invocations[0]?.requestEvidence).toEqual(requestEvidence);
+      expect(
+        accesses.find((row) => row.actionInvocationId === invocations[0]?.actionInvocationId)?.requestEvidence,
+      ).toEqual(requestEvidence);
       expect(invocations[0]?.status).toBe('succeeded');
       expect(invocations[0]?.completedAt).toBeTruthy();
       expect(invocations[0]?.committedReplyJson).toEqual({
         encoded: { stateId: result.stateId, value: 'committed' },
         kind: 'result',
       });
-      expect(audits.filter((row) => row.actionInvocationId === invocations[0]?.actionInvocationId).length).toBe(1);
-      expect(accesses.filter((row) => row.actionInvocationId === invocations[0]?.actionInvocationId).length).toBe(1);
-      expect(events.length).toBe(1);
-      expect(messages.filter((row) => row.domainEventId === events[0]?.domainEventId).length).toBe(1);
+      expect(audits.filter((row) => row.actionInvocationId === invocations[0]?.actionInvocationId)).toHaveLength(1);
+      expect(accesses.filter((row) => row.actionInvocationId === invocations[0]?.actionInvocationId)).toHaveLength(1);
+      expect(events).toHaveLength(1);
+      expect(messages.filter((row) => row.domainEventId === events[0]?.domainEventId)).toHaveLength(1);
       expect((events[0]?.tenantSequenceNo ?? 0) > 0).toBe(true);
 
       // A same-key retry answers the saved reply and writes nothing.
@@ -878,7 +894,7 @@ const testProgram3 = Effect.fn(function* integrationProgram6() {
 
       expect(observed).toEqual(['policy', 'handler']);
       expect(invocation.status).toBe('succeeded');
-      expect(audits.length).toBe(2);
+      expect(audits).toHaveLength(2);
       const policyAudit = audits.find((row) => row.eventType === 'action.policy_checked');
       const executionAudit = audits.find((row) => row.eventType === 'action.executed');
       expect(policyAudit?.outcome).toBe('allowed');
@@ -1112,7 +1128,7 @@ const testProgram4 = Effect.fn(function* integrationProgram8() {
 
           expect(invocation.status).toBe('rejected');
           expect(invocation.completedAt).toBeTruthy();
-          expect(audits.length).toBe(2);
+          expect(audits).toHaveLength(2);
           for (const eventType of ['action.policy_checked', 'action.rejected']) {
             const audit = audits.find((row) => row.eventType === eventType);
             expect(audit?.outcome).toBe('denied');
@@ -1120,10 +1136,10 @@ const testProgram4 = Effect.fn(function* integrationProgram8() {
             expect(audit?.outcomeCode).toBe(scenario.reasonCode);
           }
           expect(encodeJson(audits).includes(scenario.reason)).toBe(false);
-          expect(accesses.length).toBe(0);
-          expect(events.length).toBe(0);
-          expect(states.length).toBe(0);
-          expect(messages.length).toBe(beforeMessages.length);
+          expect(accesses).toHaveLength(0);
+          expect(events).toHaveLength(0);
+          expect(states).toHaveLength(0);
+          expect(messages).toHaveLength(beforeMessages.length);
         }),
         { discard: true },
       );
@@ -1176,8 +1192,8 @@ const testProgram5 = Effect.fn(function* integrationProgram11() {
           ).toBeTruthy();
           expect(handlerExecutions).toBe(0);
           expect(invocation.status).toBe('received');
-          expect(invocation.completedAt).toBe(null);
-          expect(audits.length).toBe(0);
+          expect(invocation.completedAt).toBeNull();
+          expect(audits).toHaveLength(0);
         }),
         { discard: true },
       );
@@ -1265,12 +1281,12 @@ const testProgram6 = Effect.fn(function* integrationProgram14() {
                 .where(eq(domainEvents.actionInvocationId, invocationId));
 
         expect(hasFailure(exit, scenario.expectedTag)).toBe(true);
-        expect(states.length).toBe(0);
+        expect(states).toHaveLength(0);
         expect(invocations[0]?.status).toBe('received');
-        expect(invocations[0]?.completedAt).toBe(null);
-        expect(committedEvidence.length).toBe(0);
-        expect(committedAccesses.length).toBe(0);
-        expect(committedEvents.length).toBe(0);
+        expect(invocations[0]?.completedAt).toBeNull();
+        expect(committedEvidence).toHaveLength(0);
+        expect(committedAccesses).toHaveLength(0);
+        expect(committedEvents).toHaveLength(0);
       }),
       { discard: true },
     ),
@@ -1329,7 +1345,7 @@ const testProgram7 = Effect.fn(function* integrationProgram16() {
           .select()
           .from(actionInvocations)
           .where(eq(actionInvocations.idempotencyKey, key));
-        expect(invocation).not.toBe(undefined);
+        expect(invocation).toBeDefined();
         const invocationId = invocation?.actionInvocationId ?? '';
         const [audits, accesses, events, afterOutbox] = yield* Effect.all([
           database.executor.select().from(auditEvents).where(eq(auditEvents.actionInvocationId, invocationId)),
@@ -1399,7 +1415,7 @@ const testProgram8 = () =>
       expect(evaluations).toBe(1);
       expect(handlerExecutions).toBe(0);
       expect(invocation.status).toBe('rejected');
-      expect(audits.length).toBe(2);
+      expect(audits).toHaveLength(2);
 
       let concurrentEvaluations = 0;
       const concurrentKey = 'policy-terminal-concurrent';
@@ -1445,14 +1461,14 @@ const testProgram8 = () =>
         .from(auditEvents)
         .where(eq(auditEvents.actionInvocationId, concurrentInvocation.actionInvocationId));
 
-      expect(concurrent.length).toBe(2);
+      expect(concurrent).toHaveLength(2);
       for (const outcome of concurrent) {
         expect(hasFailure(outcome, 'ActionPolicyDenied')).toBe(true);
       }
       expect(concurrentEvaluations).toBe(2);
       expect(handlerExecutions).toBe(0);
       expect(concurrentInvocation.status).toBe('rejected');
-      expect(concurrentAudits.length).toBe(2);
+      expect(concurrentAudits).toHaveLength(2);
     }),
   );
 
@@ -1520,7 +1536,7 @@ const testProgram9 = () =>
       // committed Action: it answers the saved reply, and its denial is recorded nowhere.
       expect(Exit.isSuccess(rejectedExit) && rejectedExit.value.value).toBe('same');
       expect(invocation.status).toBe('succeeded');
-      expect(audits.filter((row) => row.eventType === 'action.rejected').length).toBe(0);
+      expect(audits.filter((row) => row.eventType === 'action.rejected')).toHaveLength(0);
     }),
   );
 
@@ -1960,7 +1976,7 @@ const testProgram12 = () =>
         .from(actionInvocations)
         .where(eq(actionInvocations.idempotencyKey, key));
       const invocationId = invocations[0]?.actionInvocationId;
-      expect(invocationId).not.toBe(undefined);
+      expect(invocationId).toBeDefined();
       const wrongActionResolution = yield* Effect.exit(
         resolvingRuntime.resolveActionCommit({
           expectedActionKey: 'commerce.inventory.define-source-provisioning-policy',
@@ -2086,7 +2102,7 @@ const testProgram12 = () =>
         encoded: { stateId: states[0]?.tenantModuleStateId, value: 'committed-with-lost-ack' },
         kind: 'result',
       });
-      expect(states.length).toBe(1);
+      expect(states).toHaveLength(1);
 
       // An invocation committed before replies were saved keeps answering ActionAlreadyCommitted.
       yield* database.executor
@@ -2140,7 +2156,7 @@ const testProgram12 = () =>
         .from(actionInvocations)
         .where(eq(actionInvocations.idempotencyKey, openKey));
       const openInvocationId = openInvocations[0]?.actionInvocationId;
-      expect(openInvocationId).not.toBe(undefined);
+      expect(openInvocationId).toBeDefined();
       const openResolution = yield* resolvingRuntime.resolveActionCommit({
         invocationId: openInvocationId,
         principal,
@@ -2175,7 +2191,7 @@ const testProgram12 = () =>
 
       expect(Predicate.isTagged(openResolution, 'ActionCommitOpen')).toBe(true);
       expect(openResolved.value).toBe('rolled-back-with-lost-ack');
-      expect(openStates.length).toBe(1);
+      expect(openStates).toHaveLength(1);
     }),
   );
 

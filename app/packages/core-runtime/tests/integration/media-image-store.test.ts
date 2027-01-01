@@ -9,7 +9,7 @@ import { ActorContextSchema, AuthorityWitnessSchema } from '../../src/access/mod
 import { computeCanonicalValueHash } from '../../src/actions/canonical-value-hash.ts';
 import { findPostgresFailure } from '../../src/database/postgres-failure.ts';
 import { DATABASE_POOLS, makeCoreDatabase } from '../../src/db/client.ts';
-import { loadDatabaseConfig } from '../../src/db/config.ts';
+import { loadDatabaseConfig, loadDatabaseConnectionPair } from '../../src/db/config.ts';
 import { SHARED_RUNTIME_IDENTITY } from '../../src/db/database-identities.ts';
 import {
   accessFrozenCommands,
@@ -75,13 +75,15 @@ const mediaFixture = Effect.gen(function* mediaFixtureEffect() {
   const actionInvocationId = yield* crypto.uuidV4();
   const configuration = yield* loadDatabaseConfig({ identity: SHARED_RUNTIME_IDENTITY });
   const database = yield* makeCoreDatabase(configuration, { ...DATABASE_POOLS.ownerRequest, maxConnections: 1 });
+  const { admin } = yield* loadDatabaseConnectionPair();
+  const { executor: cleanupExecutor } = yield* makeCoreDatabase(admin, DATABASE_POOLS.operator);
   const { executor } = database;
   yield* Effect.addFinalizer(() =>
     purgeFixtureRows([
       executor.delete(mediaLinks).where(eq(mediaLinks.tenantId, tenantId)),
       executor.delete(mediaAssetRenditions).where(eq(mediaAssetRenditions.tenantId, tenantId)),
       executor.delete(mediaAssets).where(eq(mediaAssets.tenantId, tenantId)),
-      executor.delete(actionInvocations).where(eq(actionInvocations.tenantId, tenantId)),
+      cleanupExecutor.delete(actionInvocations).where(eq(actionInvocations.tenantId, tenantId)),
       executor.delete(principals).where(eq(principals.tenantId, tenantId)),
       executor.delete(legalEntities).where(eq(legalEntities.tenantId, tenantId)),
       executor.delete(tenants).where(eq(tenants.tenantId, tenantId)),

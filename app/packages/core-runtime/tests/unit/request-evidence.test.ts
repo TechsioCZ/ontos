@@ -1,0 +1,96 @@
+import { Context, Duration, Effect, Layer, Logger, Schema } from 'effect';
+import { expect, it } from 'effect-rstest';
+import { HttpMiddleware, HttpRouter, HttpServerResponse } from 'effect/http';
+
+import { CurrentRequestEvidence, newDeviceCookie } from '../../src/http/request-evidence.ts';
+import type { RequestEvidence } from '../../src/http/request-evidence.ts';
+import { requestTelemetryMiddleware } from '../../src/observability/request-telemetry.ts';
+
+const EDGE =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0';
+const DEVICE = '3f0c8f0e-6a3a-4b53-9d0e-2f6f1f1c9a11';
+
+const fixture = () => {
+  const seen: (RequestEvidence | null)[] = [];
+  const logs: string[] = [];
+  const observe = Effect.gen(function* observe() {
+    yield* Effect.yieldNow;
+    seen.push(yield* CurrentRequestEvidence);
+    return HttpServerResponse.empty();
+  });
+  const { dispose, handler } = HttpRouter.toWebHandler(
+    Layer.mergeAll(
+      requestTelemetryMiddleware,
+      HttpRouter.add('GET', '/reads/:id', observe),
+      HttpRouter.add('GET', '/untraced', observe),
+      Layer.succeed(HttpMiddleware.TracerDisabledWhen, (request) => request.url === '/untraced'),
+      Logger.layer([Logger.formatJson.pipe(Logger.map((line) => logs.push(line)))]),
+    ),
+  );
+  const send = (path: string, headers: Record<string, string>) =>
+    Effect.promise(() => handler(new Request(`https://example.invalid${path}`, { headers }), Context.empty()));
+  return { dispose: Effect.promise(dispose), logs, seen, send };
+};
+
+it.effect('records who asked, from where and for what, without secrets and without telling telemetry', () =>
+  Effect.gen(function* recordsEvidence() {
+    const { dispose, logs, seen, send } = fixture();
+    yield* send('/reads/42?q=Jan%20Novak', {
+      'accept-language': 'cs,en;q=0.8',
+      authorization: 'Bearer secret-token',
+      cookie: `session=secret-session; ontos-device=${DEVICE}`,
+      referer: 'https://shell.example/cs/zakaznici?q=Novak',
+      'sec-ch-ua-platform-version': '"27.4.0"',
+      'sec-fetch-site': 'same-origin',
+      'user-agent': EDGE,
+      'x-forwarded-for': 'forged, 198.51.100.7, 2001:db8::1',
+      'x-real-ip': '2001:db8::1',
+    });
+    const [evidence] = seen;
+    expect(evidence).toMatchObject({
+      acceptLanguage: 'cs,en;q=0.8',
+      browser: 'Edg/159',
+      clientHints: { 'sec-ch-ua-platform-version': '"27.4.0"' },
+      deviceId: expect.stringMatching(/^[a-f0-9]{64}$/u),
+      fetchMetadata: { 'sec-fetch-site': 'same-origin' },
+      forwardedFor: ['198.51.100.7', '2001:db8::1'],
+      method: 'GET',
+      path: '/reads/42',
+      platform: 'Macintosh',
+      realIp: '2001:db8::1',
+      refererPath: '/cs/zakaznici',
+      userAgent: EDGE,
+    });
+    expect(yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(evidence)).not.toMatch(
+      /secret|Novak|3f0c8f0e/u,
+    );
+    expect(logs.length).toBeGreaterThan(0);
+    expect(logs.join('\n')).not.toMatch(/2001:db8|198\.51|Macintosh|Edg\//u);
+    yield* dispose;
+  }),
+);
+
+it.effect('keeps concurrent requests apart and covers routes that telemetry skips', () =>
+  Effect.gen(function* isolatesRequests() {
+    const { dispose, seen, send } = fixture();
+    yield* Effect.all(
+      ['192.0.2.1', '192.0.2.2', 'not-an-address'].map((ip) => send('/untraced', { 'x-real-ip': ip })),
+      { concurrency: 'unbounded' },
+    );
+    expect(new Set(seen.map((evidence) => evidence?.realIp))).toEqual(new Set(['192.0.2.1', '192.0.2.2', null]));
+    expect(new Set(seen.map((evidence) => evidence?.requestId)).size).toBe(3);
+    expect(seen.every((evidence) => evidence?.fingerprint === null && evidence.deviceId === null)).toBe(true);
+    yield* dispose;
+  }),
+);
+
+it('gives a browser one durable device ID and replaces a malformed one', () => {
+  expect(newDeviceCookie({ 'ontos-device': DEVICE }, true)).toBeUndefined();
+  const issued = newDeviceCookie({ 'ontos-device': 'chosen-by-client' }, true);
+  expect(issued).toMatchObject({
+    name: 'ontos-device',
+    options: { httpOnly: true, maxAge: Duration.days(400), path: '/', sameSite: 'lax', secure: true },
+    value: expect.stringMatching(/^[a-f0-9-]{36}$/u),
+  });
+  expect(newDeviceCookie({}, false)?.options?.secure).toBe(false);
+});

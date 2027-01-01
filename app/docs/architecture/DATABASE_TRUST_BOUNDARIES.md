@@ -175,6 +175,7 @@ It has CONNECT, USAGE on `trust`, and EXECUTE on `trust.register_gateway_scope_g
 - It loses every privilege and default privilege on `party` and `contacts`.
 - It gets no access to `trust`.
 - Its Core Search policies exclude `source_module_key = 'party.registry'`.
+- It can only SELECT and INSERT `core.audit_events` and `core.data_access_events`. On `core.action_invocations` it can also UPDATE `status`, `completed_at` and `committed_reply_json` for action settlement and media disposal. It cannot delete rows from any of the three tables.
 - It can only read `core.outbox_delivery_resolutions`, the operator ledger of dead-delivery redrives and releases. The migration administrator writes it.
 - `TEMPORARY` is revoked from PUBLIC on the application database and granted back to `ontos_runtime` only.
 - It executes the owners' staff search visibility functions (owner-published read functions, approved 11 December
@@ -190,6 +191,7 @@ It has CONNECT, USAGE on `trust`, and EXECUTE on `trust.register_gateway_scope_g
   nothing else and grants nothing. `db:verify` checks it. See [Actions](./ACTIONS.md#events-and-transactions).
 - The new Core RLS gives it one `FOR ALL ... USING (true) WITH CHECK (true)` policy per table, so its behaviour does not change.
 - `auth.staff_sign_in_limits` is a Shell Auth table used before tenant selection. The existing `auth` bootstrap covers it. It stores a keyed login digest, count and expiry only; it contains no password, plaintext login, client IP or tenant data. See [staff sign-in](DEPLOYMENT.md#shell-staff-sign-in-upgrade).
+- `auth.staff_security_events` is the Shell Auth sign-in and session trail, written before tenant selection and so without RLS. It holds personal data: user and session IDs, client addresses and browser details. `ontos_runtime` may only insert; it cannot read, change or delete a row. It has no foreign keys, so deleting a session or user keeps its trail. See [Data access](DATA_ACCESS.md#who-asked-and-from-where).
 - `auth.gateway_assertion_redemptions` (migration `20261120130017`, approved during the D20 implementation, see [Core Media, Recorded decisions](CORE_MEDIA.md#recorded-decisions)) is a Shell-private table of the `auth` schema: one row per redeemed gateway assertion `(issuer, audience, jti)`, kept until it expires. It holds no tenant data and no secret, has no RLS, and is covered by the existing `auth` blanket bootstrap of `ontos_runtime`; no grant, role or manifest entry was added and no other deployment can read it. It is the Shell's own sibling of the per-vertical `gateway_assertion_redemptions` tables.
 
 ### Owner-published read functions

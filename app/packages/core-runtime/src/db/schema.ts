@@ -1,3 +1,4 @@
+import type { RequestEvidence } from '../http/request-evidence.ts';
 import { defineRelations, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import {
@@ -646,6 +647,7 @@ export const actionInvocations = enableCoreGovernedRls(
       anonymousSessionRef: text('anonymous_session_ref'),
       traceId: text('trace_id'),
       correlationId: text('correlation_id'),
+      requestEvidence: jsonb('request_evidence').$type<RequestEvidence>(),
       actionKey: text('action_key').notNull(),
       idempotencyKey: text('idempotency_key'),
       targetModuleKey: text('target_module_key'),
@@ -854,6 +856,7 @@ export const dataAccessEvents = enableCoreGovernedRls(
       outcomeStage: text('outcome_stage').notNull(),
       outcomeCode: text('outcome_code').notNull(),
       accessKind: text('access_kind').notNull(),
+      requestEvidence: jsonb('request_evidence').$type<RequestEvidence>(),
       servingModuleKey: text('serving_module_key').notNull(),
       targetModuleKey: text('target_module_key'),
       targetResourceType: text('target_resource_type'),

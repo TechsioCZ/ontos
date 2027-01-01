@@ -208,6 +208,8 @@ export type ShellAuthenticationClient = HttpApiClient.Client<
 
 export interface ShellAuthenticationClientOptions {
   readonly baseUrl?: string | URL;
+  /** Server rendering only: the headers that describe the visitor's client, for the audit rows of these reads. */
+  readonly clientHeaders?: Readonly<Record<string, string>>;
   readonly cookie?: string;
   readonly locale?: string;
   readonly targetSource?: ModuleTargetSource;
@@ -300,6 +302,8 @@ const shellAuthenticationClientOptions = {
         if (options.locale !== undefined && nextRequest.headers['accept-language'] === undefined) {
           nextRequest = HttpClientRequest.setHeader(nextRequest, 'accept-language', options.locale);
         }
+        // What the client or the locale above already set is kept.
+        nextRequest = HttpClientRequest.setHeaders(nextRequest, { ...options.clientHeaders, ...nextRequest.headers });
         if (options.cookie !== undefined) {
           nextRequest = HttpClientRequest.setHeader(nextRequest, 'cookie', options.cookie);
         }

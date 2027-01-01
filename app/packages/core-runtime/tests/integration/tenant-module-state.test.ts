@@ -15,7 +15,7 @@ import {
   AuthenticationNamespaceRegistry,
   makeAuthenticationNamespaceRegistry,
 } from '../../src/auth/external-identity/verifier.ts';
-import { loadDatabaseConfig } from '../../src/db/config.ts';
+import { loadDatabaseConfig, loadDatabaseConnectionPair } from '../../src/db/config.ts';
 import { SHARED_RUNTIME_IDENTITY } from '../../src/db/database-identities.ts';
 import {
   actionInvocations,
@@ -134,8 +134,10 @@ const withDatabase = <Value, Error, Requirements>(
     }),
   );
 
-const cleanup = withDatabase((database) =>
-  Effect.gen(function* cleanTenantModuleStateFixtures() {
+const cleanup = Effect.scoped(
+  Effect.gen(function* cleanFixtures() {
+    const { admin } = yield* loadDatabaseConnectionPair();
+    const database = yield* makeCoreDatabase(admin, DATABASE_POOLS.operator);
     // Keep dependent evidence ahead of its referenced identity rows.
     for (const table of [
       dataAccessEvents,

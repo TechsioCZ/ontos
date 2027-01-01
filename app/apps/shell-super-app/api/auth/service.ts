@@ -18,7 +18,8 @@ import { getCookies } from 'better-auth/cookies';
 import { Cause, Context, DateTime, Effect, Layer, Option, Predicate, Redacted, Result, Schema } from 'effect';
 import { empty as emptyCookies, expireCookieUnsafe, toSetCookieHeaders } from 'effect/http/Cookies';
 
-import { reserveStaffSignIn } from './db/staff-sign-in-throttle.ts';
+import { auditStaffSignIn, auditStaffSignOut } from './db/staff-security-events.ts';
+import { reserveStaffSignIn, staffSignInDigest } from './db/staff-sign-in-throttle.ts';
 import { AuthDatabase } from './db/client.ts';
 import { AuthConfig } from './config.ts';
 import {
@@ -1012,6 +1013,7 @@ export const makeAuthenticationService = Effect.fn('AuthenticationService.make')
               })),
             ),
           ),
+          auditStaffSignIn(database.executor, staffSignInDigest(email, Redacted.make(configuration.secret))),
         ),
       signOut: (requestHeaders) =>
         callAuth((provider) =>
@@ -1026,6 +1028,7 @@ export const makeAuthenticationService = Effect.fn('AuthenticationService.make')
           Effect.map((result) => ({
             setCookieHeaders: [...setCookieHeaders(result.headers), ...fallbackClearingCookies(configuration)],
           })),
+          auditStaffSignOut(database.executor),
           Effect.catchTag('InvalidCredentialsError', () =>
             Effect.succeed({
               setCookieHeaders: fallbackClearingCookies(configuration),

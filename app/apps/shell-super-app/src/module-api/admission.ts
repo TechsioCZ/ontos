@@ -2,6 +2,8 @@ import { OntosModuleDeploymentContractSchema } from '@app/core-runtime';
 import type { ApplicationComposition } from '@app/core-runtime';
 import { Effect, Schema } from 'effect';
 
+import { deviceCookieOf } from './client-description.ts';
+
 export const MODULE_API_REVISION_HEADER = 'x-ontos-composition-revision';
 
 const hopByHopHeaders = [
@@ -83,7 +85,11 @@ const moduleApiCookies = Effect.fn('ModuleApi.cookies')(function* moduleApiCooki
   if (new Set(selectedCookies.map((part) => part.slice(0, part.indexOf('=')))).size !== selectedCookies.length) {
     return yield* new ModuleApiDispatchError({ reason: 'Module credential cookie is ambiguous', status: 400 });
   }
-  return { cookieHeader: selectedCookies.join('; '), responseCookieNames: [...allowedCookies] };
+  // The device cookie describes the browser for the owner's audit rows. It is no credential: it needs no declaration,
+  // never refuses a request, and is not among the cookies the owner may set.
+  const deviceCookie = deviceCookieOf(request.headers.get('cookie') ?? undefined);
+  const relayedCookies = deviceCookie === undefined ? selectedCookies : [...selectedCookies, deviceCookie];
+  return { cookieHeader: relayedCookies.join('; '), responseCookieNames: [...allowedCookies] };
 });
 
 /** Resolve only the reviewed native BFF convention under an admitted release, never an input URL. */

@@ -16,6 +16,7 @@ import { Clock, Context, Data, Effect, Function as Fn, Layer, Predicate, Redacte
 import { mcpResourceUrlOf } from '../../shared/mcp-resource.ts';
 import { fetchClientMetadataResource as fetchClientMetadataOnNode } from './cimd-transport.node.ts';
 import { fetchClientMetadataResource as fetchClientMetadataOnWorkerd } from './cimd-transport.workerd.ts';
+import { StaffSessionObserver } from './db/staff-security-events.ts';
 import { AuthConfig } from './config.ts';
 import type { AuthConfigValue } from './config.ts';
 import { AUTH_OPERATION_TIMEOUT_MS, observeSignInPhase } from './observability.ts';
@@ -97,6 +98,7 @@ interface BetterAuthRequestBindings {
   readonly beforeSessionCreate: ShellSessionCreateHook;
   readonly databaseAdapter: ShellBetterAuthAdapter;
   readonly oauthHooks: OAuthConnectionHooksContract;
+  readonly observeSession: typeof StaffSessionObserver.Service;
   readonly runResolverEffect: typeof Effect.runPromise;
   readonly sessionCreated: Effect.Effect<void>;
   readonly sessionCreation: { startedAt: bigint | null };
@@ -198,8 +200,9 @@ const makeShellBetterAuth = (configuration: AuthConfigValue, allowFixtureSignUp:
     databaseHooks: {
       session: {
         create: {
-          after: Fn.flow(() => {
+          after: Fn.flow((session: BetterAuthSession) => {
             const bindings = requestBindings();
+            bindings.observeSession?.({ sessionId: session.id, userId: session.userId });
             return (bindings.runResolverEffect<
               Effect.Success<typeof bindings.sessionCreated>,
               Effect.Error<typeof bindings.sessionCreated>
@@ -211,6 +214,16 @@ const makeShellBetterAuth = (configuration: AuthConfigValue, allowFixtureSignUp:
               undefined,
               Effect.suspend(() => bindings.beforeSessionCreate(session)),
             );
+          }, Fn.apply({})),
+        },
+        delete: {
+          after: Fn.flow((session: BetterAuthSession) => {
+            const bindings = requestBindings();
+            bindings.observeSession?.({ sessionId: session.id, userId: session.userId });
+            return (bindings.runResolverEffect<
+              Effect.Success<typeof Effect.void>,
+              Effect.Error<typeof Effect.void>
+            >).bind(undefined, Effect.void);
           }, Fn.apply({})),
         },
       },
@@ -457,6 +470,7 @@ const makeBetterAuthFramework = Effect.fn('BetterAuthFramework.make')(function* 
       return adapter;
     },
     oauthHooks,
+    observeSession: null,
     runResolverEffect: Effect.runPromiseWith(effectContext),
     sessionCreated: Effect.gen(function* recordSessionCreated() {
       const timing = requestBindings().sessionCreation;
@@ -495,7 +509,11 @@ const makeBetterAuthFramework = Effect.fn('BetterAuthFramework.make')(function* 
     return Effect.withFiber((fiber) =>
       Effect.callback(function dispatchNativeAuth(resume, signal) {
         betterAuthRequest.run(
-          { ...bindings, sessionCreation: { startedAt: null } },
+          {
+            ...bindings,
+            observeSession: Context.get(fiber.context, StaffSessionObserver),
+            sessionCreation: { startedAt: null },
+          },
           Effect.runCallbackWith(fiber.context),
           Effect.suspend(nativeOperation),
           {

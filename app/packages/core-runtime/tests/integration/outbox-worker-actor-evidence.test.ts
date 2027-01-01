@@ -57,7 +57,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('outbox worker actor e
         yield* executor.delete(outboxDeliveries).where(inArray(outboxDeliveries.outboxMessageId, messageIds));
         yield* executor.delete(outboxMessages).where(eq(outboxMessages.tenantId, tenantId));
         yield* executor.delete(domainEvents).where(eq(domainEvents.tenantId, tenantId));
-        yield* executor.delete(actionInvocations).where(eq(actionInvocations.tenantId, tenantId));
+        yield* adminExecutor.delete(actionInvocations).where(eq(actionInvocations.tenantId, tenantId));
         yield* executor.delete(tenantModuleStates).where(eq(tenantModuleStates.tenantId, tenantId));
         yield* executor.delete(principals).where(eq(principals.tenantId, tenantId));
         yield* executor.delete(legalEntities).where(eq(legalEntities.tenantId, tenantId));

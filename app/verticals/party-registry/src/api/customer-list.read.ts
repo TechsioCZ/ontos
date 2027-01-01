@@ -20,6 +20,7 @@ import type { CustomerListRequest } from '../../shared/apis/customer-list.ts';
 import type { CounterpartyPersistenceUnavailable } from '../../shared/domain/counterparty-errors.ts';
 import { listCustomerRecords } from '../services/customer-list-persistence.service.ts';
 import type { CustomerListResult } from '../services/customer-list-persistence.service.ts';
+import { customerListEvidence } from './list-result-evidence.ts';
 
 const customerListEntrypoint = defineTenantModuleEntrypoint({
   access: 'read',
@@ -75,8 +76,8 @@ export const customerListRead = defineRead(
     accessKind: 'list',
     entrypoint: customerListEntrypoint,
     evidencePolicy: {
-      captureMode: 'metadata_only',
-      policyKey: 'party.registry.api.customer-list.evidence.v1',
+      captureMode: 'hash_only',
+      policyKey: 'party.registry.api.customer-list.evidence.v2',
     },
     inputSchema: CustomerListRequestSchema,
     legalEntityScope: 'required',
@@ -92,7 +93,7 @@ export const customerListRead = defineRead(
       // The owner compiled `context.listAccess` into SQL before stats, totals and pagination (D16, O25).
       Effect.flatMap((page) =>
         Effect.map(previewOrigin(context.scope), (origin) => ({
-          evidence: { resultCount: page.items.length },
+          evidence: customerListEvidence(page.items),
           result: Option.isSome(origin) ? { ...page, activationPreviewOrigin: origin.value } : page,
         })),
       ),

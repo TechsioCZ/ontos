@@ -17,6 +17,7 @@ import { Context, Effect, Layer, Redacted } from 'effect';
 import type { Option } from 'effect';
 import { HttpClient, HttpClientRequest, HttpClientResponse } from 'effect/http';
 
+import { servedClientDescription } from '../../../src/module-api/client-description.ts';
 import { ExternalIdentityProviderConfigurationService } from '../external-identity-provider.ts';
 import type {
   ExternalIdentityProviderConfiguration,
@@ -171,6 +172,7 @@ export const ExternalIdentityVerificationClientLive = Layer.effect(
       return yield* HttpClientRequest.schemaBodyJson(ExternalIdentityVerificationRequestSchema)(
         HttpClientRequest.post(url).pipe(
           HttpClientRequest.setHeaders({
+            ...(yield* servedClientDescription),
             authorization: Redacted.value(authorization),
             'x-correlation-id': options.requestCorrelation,
           }),
