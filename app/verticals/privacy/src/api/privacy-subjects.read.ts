@@ -1,3 +1,4 @@
+import { orderedRecordEvidence } from './ordered-record-evidence.ts';
 import {
   PrivacySubjectPartyOwner,
   privacySubjectPartyOwnerUnavailable,
@@ -89,8 +90,8 @@ export const privacySubjectsRead = defineRead(
     accessKind: 'detail',
     entrypoint: privacySubjectsEntrypoint,
     evidencePolicy: {
-      captureMode: 'metadata_only',
-      policyKey: 'privacy.core.api.privacy-subjects.evidence.v1',
+      captureMode: 'hash_only',
+      policyKey: 'privacy.core.api.privacy-subjects.evidence.v2',
     },
     inputSchema: PrivacySubjectsRequestSchema,
     legalEntityScope: 'required',
@@ -145,7 +146,10 @@ export const privacySubjectsRead = defineRead(
         { concurrency: 1, discard: true },
       );
       return {
-        evidence: { resultCount: items.length },
+        evidence: orderedRecordEvidence(
+          'privacy.core.api.privacy-subjects.ordered-ids.v1',
+          items.map((row) => row.subjectRef.resourceId),
+        ),
         result: {
           items,
           metadata: { observedAt: DateTime.formatIso(yield* trustedNow.pipe(Effect.orDie)) },

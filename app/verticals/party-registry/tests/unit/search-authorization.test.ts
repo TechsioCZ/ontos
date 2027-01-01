@@ -694,7 +694,14 @@ it.effect('answers only the rows its own gate predicate admits, inside the query
     expect(oneRow.evidence.resultCount).toBe(1);
 
     const none = yield* search(filterOf(conditionOf({ _tag: 'RecordKeyIn', recordKeys: ['cp-absent'] })));
-    expect(none).toEqual({ evidence: { resultCount: 0 }, result: [] });
+    expect(none).toEqual({
+      evidence: {
+        resultCount: 0,
+        resultFingerprintHash: expect.stringMatching(/^[a-f0-9]{64}$/u),
+        resultFingerprintSchema: expect.stringMatching(/ordered-ids\.v1$/u),
+      },
+      result: [],
+    });
 
     // This projection records no assignee, so an assigned-only grant admits no row at all: a row the
     // predicate cannot project is denied, never widened into an unfiltered match (D16, O25).
@@ -706,7 +713,14 @@ it.effect('answers only the rows its own gate predicate admits, inside the query
         }),
       ),
     );
-    expect(assignedOnly).toEqual({ evidence: { resultCount: 0 }, result: [] });
+    expect(assignedOnly).toEqual({
+      evidence: {
+        resultCount: 0,
+        resultFingerprintHash: expect.stringMatching(/^[a-f0-9]{64}$/u),
+        resultFingerprintSchema: expect.stringMatching(/ordered-ids\.v1$/u),
+      },
+      result: [],
+    });
   }),
 );
 

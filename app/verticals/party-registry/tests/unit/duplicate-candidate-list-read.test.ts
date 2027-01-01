@@ -42,10 +42,10 @@ it('the queue is a v2 protected reviewer read without a required commercial Lega
     selectors: ['all'],
   });
   expect(duplicateCandidateListRead.descriptor.permissionTarget).toBeUndefined();
-  expect(duplicateCandidateListRead.descriptor.evidencePolicy.captureMode).toBe('metadata_only');
+  expect(duplicateCandidateListRead.descriptor.evidencePolicy.captureMode).toBe('hash_only');
 });
 
-it.effect('the queue forwards the typed cursor and records only the result count as evidence', () =>
+it.effect('the queue forwards the typed cursor and fingerprints the returned cases', () =>
   Effect.gen(function* queueRead() {
     const calls: unknown[] = [];
     const result = yield* runReadOwnerSteps(duplicateCandidateListRead, request, {
@@ -59,7 +59,14 @@ it.effect('the queue forwards the typed cursor and records only the result count
       },
     });
     expect(calls).toEqual([request]);
-    expect(result).toEqual({ evidence: { resultCount: 1 }, result: page });
+    expect(result).toEqual({
+      evidence: {
+        resultCount: 1,
+        resultFingerprintHash: expect.stringMatching(/^[a-f0-9]{64}$/u),
+        resultFingerprintSchema: expect.stringMatching(/ordered-ids\.v1$/u),
+      },
+      result: page,
+    });
   }),
 );
 

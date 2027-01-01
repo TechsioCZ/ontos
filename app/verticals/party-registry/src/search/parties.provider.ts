@@ -1,3 +1,4 @@
+import { orderedRecordEvidence } from '../api/ordered-record-evidence.ts';
 import {
   CoreSearchQueryRuntime,
   ReadHandlerUnavailable,
@@ -273,8 +274,8 @@ export const partiesRead = defineRead(
     accessKind: 'search',
     entrypoint: partiesEntrypoint,
     evidencePolicy: {
-      captureMode: 'metadata_only',
-      policyKey: 'party.registry.search.parties.evidence.v1',
+      captureMode: 'hash_only',
+      policyKey: 'party.registry.search.parties.evidence.v2',
     },
     inputSchema: PartiesProviderRequestSchema,
     legalEntityScope: 'optional',
@@ -293,7 +294,13 @@ export const partiesRead = defineRead(
           // The gate's row filter and its denied name surfaces travel into the query itself (D16, O25),
           // so Core Search never selects, orders or reports a row this caller may not read. The owner
           // answers the projected result and its count; it filters no row of its own afterwards.
-          Effect.map((listed) => ({ evidence: { resultCount: listed.length }, result: listed })),
+          Effect.map((listed) => ({
+            evidence: orderedRecordEvidence(
+              'party.registry.search.parties.ordered-ids.v1',
+              listed.map((row) => row.ref.resourceId),
+            ),
+            result: listed,
+          })),
         ),
     }),
   Effect.fn('PartiesProvider.partiesRead')(function* makePartySearchServices(_transaction, scope: OperationalScope) {
