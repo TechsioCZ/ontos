@@ -109,6 +109,12 @@ const buyFor = (item?: CatalogProductVariant, mode = "minimum") =>
     : screen.getByRole<HTMLButtonElement>("button", { name: "Koupit" });
 const rangeInputs = () =>
   within(screen.getByRole("form")).getAllByRole<HTMLInputElement>("spinbutton");
+const shownSizes = () =>
+  within(screen.getByRole("table"))
+    .getAllByRole("link")
+    .map((link) => Number(link.textContent?.split(" ")[1]));
+const sizes = (from: number, to: number) =>
+  Array.from({ length: to - from + 1 }, (_, index) => from + index);
 const cutTrigger = 'button[aria-haspopup="dialog"]';
 
 const CartLines = () => {
@@ -1189,6 +1195,52 @@ describe("ProductPurchaseForm", () => {
       ]),
     );
     expect(variantReads).toBe(1);
+  });
+
+  it("pages and filters a sorted table without reading every variant again", async () => {
+    const user = userEvent.setup();
+    let hiddenReads = 0;
+    // Out of table order; the 23rd size in order is never on a page this test opens.
+    const many = Array.from({ length: 45 }, (_, index) => {
+      const size = ((index * 7) % 45) + 2;
+      const item = { ...variants[0], id: `item-${size}`, sku: `SKU-${size}` };
+      return Object.defineProperty(item, "label", {
+        enumerable: true,
+        get: () => {
+          hiddenReads += size === 24 ? 1 : 0;
+          return `M ${size} × 5`;
+        },
+      });
+    });
+    render(
+      <CartProvider storage={null}>
+        <ProductPurchaseForm product={product} variants={many} />
+      </CartProvider>,
+    );
+    expect(shownSizes()).toEqual(sizes(2, 21));
+    expect(hiddenReads).toBeGreaterThan(0);
+    hiddenReads = 0;
+
+    await user.click(screen.getByRole("button", { name: "Strana 3 z 3" }));
+    expect(shownSizes()).toEqual(sizes(42, 46));
+    const [minimum] = rangeInputs();
+    await user.clear(minimum);
+    await user.type(minimum, "43");
+    expect(shownSizes()).toEqual(sizes(43, 46));
+    expect(hiddenReads).toBe(0);
+    await user.click(within(screen.getByRole("form")).getByRole("button"));
+    expect(shownSizes()).toEqual(sizes(2, 21));
+
+    // A row that stays on the page keeps its typed quantity while a filter moves.
+    const kept = many.find((item) => item.id === "item-5");
+    await user.clear(quantityFor(kept));
+    await user.type(quantityFor(kept), "70");
+    within(screen.getByRole("form")).getAllByRole("slider")[1].focus();
+    await user.keyboard("{ArrowLeft}");
+    expect(screen.getByText("Odpovídající varianty: 44 z 45")).toBeTruthy();
+    expect(shownSizes()).toEqual(sizes(2, 21));
+    expect(quantityFor(kept).value).toBe("70");
+    expect(hiddenReads).toBe(0);
   });
 
   it.each(["success", "failure"])(

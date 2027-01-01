@@ -11,7 +11,7 @@ import { cache } from "react";
 import type { CatalogCategory, CatalogProduct } from "@/ontos/catalog-types";
 import { marketOfferOf } from "./market";
 import { getActiveMarketEntry, marketReadsFor } from "./active-market";
-import { createCatalog } from "./catalog-model";
+import { createCatalog, toProductSummary, withCategoryContent } from "./catalog-model";
 import { getConfig } from "./config";
 import { storefrontRead } from "./gateway";
 import { createFreshReader } from "./fresh-read";
@@ -505,17 +505,6 @@ const loadCategoryPage =
     };
   };
 
-/** The root tree with one category's own content and its children's content. */
-const withCategoryContent = (tree: CatalogCategory[], content: CatalogCategory[]) => {
-  if (content.length === 0) {
-    return tree;
-  }
-  const byId = new Map(tree.map((node) => [node.id, node]));
-  for (const node of content) {
-    byId.set(node.id, node);
-  }
-  return [...byId.values()];
-};
 const cachedCategoryPage = cache(
   async (operation: Operation, categorySlug: string): Promise<CategoryPage> => {
     const [market, revision] = await Promise.all([marketOf(operation), catalogRevision(operation)]);
@@ -786,8 +775,7 @@ const selectRecommendations = async ({
     return { page: { ...page, products }, related: false };
   });
 
-const summaries = (page: ProductPage) =>
-  page.products.map(createCatalog(page, { categories: [] }).toProductSummary);
+const summaries = (page: ProductPage) => page.products.map(toProductSummary);
 
 export const getRecommendations = async (
   options: OperationOptions & { source?: RecommendationSource } = {},

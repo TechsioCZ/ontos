@@ -1,4 +1,4 @@
-import { describe, expect, it } from "@rstest/core";
+import { describe, expect, it, rstest } from "@rstest/core";
 import { dictionaryFor } from "@/i18n";
 import { cs } from "@/i18n/cs";
 import { en } from "@/sroubshop/i18n/en";
@@ -29,6 +29,25 @@ describe("market currency formatting", () => {
       expect(currencySymbol(money)).toBe(symbol);
     },
   );
+
+  it("builds one formatter for a run of prices and never shows one market's money in another", () => {
+    const built = rstest.spyOn(Intl, "NumberFormat");
+    try {
+      const czech = { currency: "CZK", locale: "cs-CZ" } as const;
+      expect([0, 5, 123_450].map((minor) => formatPrice(minor, czech))).toEqual([
+        "0,00\u00A0Kč",
+        "0,05\u00A0Kč",
+        "1\u00A0234,50\u00A0Kč",
+      ]);
+      expect(built).toHaveBeenCalledTimes(1);
+    } finally {
+      built.mockRestore();
+    }
+    expect(formatPrice(1230, { currency: "EUR", locale: "cs-CZ" })).toBe("12,30\u00A0€");
+    expect(formatPrice(1230, { currency: "EUR", locale: "en-GB" })).toBe("€12.30");
+    expect(formatPrice(1230, { currency: "JPY", locale: "en-GB" })).toBe("JP¥1,230");
+    expect(formatPrice(1230, { currency: "CZK", locale: "cs-CZ" })).toBe("12,30\u00A0Kč");
+  });
 
   it("keeps historical orders without a market separate from malformed snapshots", () => {
     const historical = orderMoney({});

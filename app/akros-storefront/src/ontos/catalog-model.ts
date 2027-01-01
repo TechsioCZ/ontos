@@ -3,9 +3,11 @@ import type {
   CatalogCategory,
   CatalogData,
   CatalogProduct,
+  CatalogProductCard,
   CatalogPromotionItem,
   CatalogProductSummary,
   CategoryData,
+  LocaleSlugs,
 } from "@/ontos/catalog-types";
 import { getProductStockStatus } from "@/lib/product-stock";
 import { assertCategoryForest } from "@app/merchandise/domain/category-forest";
@@ -66,6 +68,133 @@ const indexCategories = (categories: readonly CatalogCategory[]): CategoryIndex 
   return index;
 };
 
+const sameSlugs = (left: LocaleSlugs = {}, right: LocaleSlugs = {}) => {
+  const locales = Object.keys(left);
+  return (
+    locales.length === Object.keys(right).length &&
+    locales.every((locale) => left[locale] === right[locale])
+  );
+};
+/** Whether both records sit at the same place of the tree, in the same order, under the same slugs. */
+const samePlace = (left: CatalogCategory, right: CatalogCategory) =>
+  left.parentId === right.parentId &&
+  left.position === right.position &&
+  left.name === right.name &&
+  left.slug === right.slug &&
+  sameSlugs(left.alternateSlugs, right.alternateSlugs);
+
+/** Whether the category's ancestors lead back to one already passed. */
+const isCyclic = (category: CatalogCategory, byId: ReadonlyMap<string, CatalogCategory>) => {
+  const passed = new Set<string>();
+  let current: CatalogCategory | undefined = category;
+  while (current !== undefined) {
+    if (passed.has(current.id)) {
+      return true;
+    }
+    passed.add(current.id);
+    current = current.parentId === null ? undefined : byId.get(current.parentId);
+  }
+  return false;
+};
+
+/** Inserts the category into the sorted list, after its equals: where a stable sort puts an appended record. */
+const insertSorted = (sorted: CatalogCategory[], category: CatalogCategory) => {
+  let low = 0;
+  let high = sorted.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (byPositionAndName(sorted[middle], category) <= 0) {
+      low = middle + 1;
+    } else {
+      high = middle;
+    }
+  }
+  sorted.splice(low, 0, category);
+};
+
+/** The slug index with records replaced under their own slugs and others appended, by the rule of `bySlugIn`. */
+const extendSlugs = (
+  held: ReadonlyMap<string, CatalogCategory>,
+  replaced: Iterable<CatalogCategory>,
+  added: readonly CatalogCategory[],
+) => {
+  const bySlug = new Map(held);
+  for (const node of replaced) {
+    for (const slug of [node.slug, ...Object.values(node.alternateSlugs ?? {})]) {
+      // Another category may own the slug.
+      if (bySlug.get(slug)?.id === node.id) {
+        bySlug.set(slug, node);
+      }
+    }
+  }
+  for (const node of added) {
+    for (const slug of Object.values(node.alternateSlugs ?? {})) {
+      // A shown slug wins over another language's.
+      if (bySlug.get(slug)?.slug !== slug) {
+        bySlug.set(slug, node);
+      }
+    }
+  }
+  for (const node of added) {
+    bySlug.set(node.slug, node);
+  }
+  return bySlug;
+};
+
+/**
+ * The navigation tree with one category's own content and its children's content. The content also names children
+ * without a listed product, which the navigation tree leaves out: they join this tree only, never the shared one.
+ * Content that moves and renames nothing extends the tree's validated index, so a category page does not sort and
+ * check the whole tree again.
+ */
+export const withCategoryContent = (
+  tree: CatalogCategory[],
+  content: readonly CatalogCategory[],
+): CatalogCategory[] => {
+  if (content.length === 0) {
+    return tree;
+  }
+  const index = indexCategories(tree);
+  const byId = new Map(index.byId);
+  for (const node of content) {
+    byId.set(node.id, node);
+  }
+  // A known id keeps its place in the map; a new one comes last.
+  const merged = [...byId.values()];
+  const added = merged.slice(tree.length);
+  const replaced = new Map<string, CatalogCategory>();
+  for (const { id } of content) {
+    const held = index.byId.get(id);
+    const node = byId.get(id);
+    if (held !== undefined && node !== undefined) {
+      if (!samePlace(held, node)) {
+        return merged;
+      }
+      replaced.set(id, node);
+    }
+  }
+  if (added.some((node) => isCyclic(node, byId))) {
+    return merged;
+  }
+
+  const shown = (node: CatalogCategory) => replaced.get(node.id) ?? node;
+  const sorted = index.sorted.map(shown);
+  const children = new Map(index.children);
+  for (const parentId of new Set(content.map((node) => node.parentId))) {
+    children.set(parentId, (index.children.get(parentId) ?? []).map(shown));
+  }
+  for (const node of added) {
+    insertSorted(sorted, node);
+    const siblings = children.get(node.parentId);
+    if (siblings !== undefined) {
+      insertSorted(siblings, node);
+    }
+  }
+  const bySlug = extendSlugs(index.bySlug, replaced.values(), added);
+  categoryIndexes.set(merged, { byId, bySlug, children, sorted });
+  return merged;
+};
+
 // Listing cards carry no variant records: a group's stock comes from the owner's variant summary.
 const summarizeProductStock = (product: CatalogProduct): CatalogProductSummary["stock"] => {
   const { belowPackage, variantSummary } = product;
@@ -82,14 +211,65 @@ const summarizeProductStock = (product: CatalogProduct): CatalogProductSummary["
     unit: variantSummary.count === 0 ? product.unit : variantSummary.units[0],
   };
   if (variantSummary.count === 0) {
-    stock.quantityStep = product.quantityStep;
-    stock.packageQuantity = product.packageQuantity;
+    if (product.quantityStep !== undefined) {
+      stock.quantityStep = product.quantityStep;
+    }
+    if (product.packageQuantity !== undefined) {
+      stock.packageQuantity = product.packageQuantity;
+    }
   }
   if (belowPackage !== undefined) {
     stock.belowPackage = belowPackage;
   }
   return stock;
 };
+
+/** Absent values stay absent: the page's payload would spell out every `undefined` key of every card. */
+export const toProductCard = (product: CatalogProduct): CatalogProductCard => {
+  const card: CatalogProductCard = {
+    currency: product.currency,
+    description: product.description,
+    hasVariants: product.variantSummary.count > 0,
+    id: product.id,
+    imageAlt: product.imageAlt,
+    imageSrc: product.imageSrc,
+    isAction: product.isAction,
+    isNew: product.isNew,
+    isRecommended: product.isRecommended,
+    isSale: product.isSale,
+    name: product.name,
+    // Only a group of several variants has no single price; one variant is a concrete item.
+    priceIsFrom: product.variantSummary.count > 1,
+    priceMinor: product.priceMinor,
+    sku: product.sku,
+    slug: product.slug,
+    stock: summarizeProductStock(product),
+  };
+  const netMinor = catalogNetMinor(product);
+  if (netMinor !== undefined) {
+    card.priceExcludingVatMinor = netMinor;
+  }
+  if (product.originalPriceMinor !== undefined) {
+    card.originalPriceMinor = product.originalPriceMinor;
+  }
+  if (product.customerPrice !== undefined) {
+    card.customerPrice = product.customerPrice;
+  }
+  if (product.availabilityUnknown === true) {
+    card.availabilityUnknown = true;
+  }
+  if (product.priceUnavailableReason !== undefined && product.priceUnavailableReason !== "") {
+    card.priceUnavailableReason = product.priceUnavailableReason;
+  }
+  return card;
+};
+
+/** The card with the catalogue fields the JSON answers also carry. */
+export const toProductSummary = (product: CatalogProduct): CatalogProductSummary => ({
+  ...toProductCard(product),
+  categoryId: product.categoryId,
+  featuredPosition: product.featuredPosition,
+});
 
 export const createCatalog = (catalogData: CatalogData, categoryData: CategoryData) => {
   const {
@@ -226,40 +406,6 @@ export const createCatalog = (catalogData: CatalogData, categoryData: CategoryDa
     getProducts,
     getPromotionItems,
     getSidebarCategories,
-    toProductSummary: (product: CatalogProduct): CatalogProductSummary => {
-      const summary: CatalogProductSummary = {
-        categoryId: product.categoryId,
-        currency: product.currency,
-        description: product.description,
-        featuredPosition: product.featuredPosition,
-        hasVariants: product.variantSummary.count > 0,
-        id: product.id,
-        imageAlt: product.imageAlt,
-        imageSrc: product.imageSrc,
-        isAction: product.isAction,
-        isNew: product.isNew,
-        isRecommended: product.isRecommended,
-        isSale: product.isSale,
-        name: product.name,
-        originalPriceMinor: product.originalPriceMinor,
-        priceExcludingVatMinor: catalogNetMinor(product),
-        // Only a group of several variants has no single price; one variant is a concrete item.
-        priceIsFrom: product.variantSummary.count > 1,
-        priceMinor: product.priceMinor,
-        sku: product.sku,
-        slug: product.slug,
-        stock: summarizeProductStock(product),
-      };
-      if (product.customerPrice !== undefined) {
-        summary.customerPrice = product.customerPrice;
-      }
-      if (product.availabilityUnknown === true) {
-        summary.availabilityUnknown = true;
-      }
-      if (product.priceUnavailableReason !== undefined && product.priceUnavailableReason !== "") {
-        summary.priceUnavailableReason = product.priceUnavailableReason;
-      }
-      return summary;
-    },
+    toProductSummary,
   };
 };

@@ -192,6 +192,48 @@ it("picks the customer's cheapest in-stock variant, not a cheaper backorder or a
   });
 });
 
+it("drops the sale price only of the group's repriced and undecided variants", async () => {
+  const { full } = listing(3, 1);
+  const [product] = full;
+  const shared = projectProducts({
+    products: [
+      {
+        ...product,
+        variantRecords: product.variantRecords.map((variant, index) => ({
+          ...variant,
+          catalogVariantId: [product.catalogProductId, variantId, undefined][index],
+        })),
+      },
+    ],
+    revision: 1,
+  });
+  const page = {
+    ...shared,
+    products: shared.products.map((card) => ({
+      ...card,
+      detail: {
+        ...card.detail,
+        variants: card.detail.variants.map((variant) => ({ ...variant, originalPriceMinor: 200 })),
+      },
+    })),
+  };
+  const priced = await readPrices(page, false);
+  const [own, undecided, unlinked] = priced.products[0]?.detail.variants ?? [];
+  expect(own).toMatchObject({ customerPrice: { netMinor: 80 }, priceMinor: 97 });
+  expect(own).not.toHaveProperty("originalPriceMinor");
+  expect(undecided).toMatchObject({
+    priceMinor: 0,
+    priceTiers: [],
+    priceUnavailableReason: "missing-price",
+  });
+  expect(undecided).not.toHaveProperty("originalPriceMinor");
+  expect(unlinked).toBe(page.products[0]?.detail.variants[2]);
+  expect(priced.products[0]).toMatchObject({
+    priceMinor: 0,
+    variantSummary: { minGrossPriceMinor: null },
+  });
+});
+
 it.each([
   [120, 3],
   [10, 1],

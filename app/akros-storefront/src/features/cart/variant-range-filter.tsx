@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { InputEvent, KeyboardEvent } from "react";
 import { Schema } from "effect";
 import { NumericInput } from "@techsio/ui-kit/atoms/numeric-input";
@@ -47,7 +47,10 @@ export const VariantRangeFilter = ({
   // Controlled strings preserve empty/trailing-decimal text and accept both separators.
   const [inputs, setInputs] = useState(() => value.map((number) => formatter.format(number)));
   const [sliderRevision, setSliderRevision] = useState(0);
-  const stops = [...new Set(filter.values.values())].toSorted((left, right) => left - right);
+  const stops = useMemo(
+    () => [...new Set(filter.values.values())].toSorted((left, right) => left - right),
+    [filter.values],
+  );
   const updateSlider = (next: NumericRange) => {
     onChange(next);
     setInputs(next.map((number) => formatter.format(number)));

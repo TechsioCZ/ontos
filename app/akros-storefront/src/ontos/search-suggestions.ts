@@ -20,7 +20,7 @@ import type {
   CatalogCategory,
   CatalogParameter,
   CatalogProduct,
-  CatalogProductSummary,
+  CatalogProductCard,
   CatalogProductVariant,
   CatalogSearchMatch,
   CatalogSearchVariantOffer,
@@ -326,7 +326,7 @@ export const withheldPrice = (
  * exactly; several matching variants open the query-filtered table. Without `match` a group keeps the filter link.
  */
 export const toSearchGridItem = (
-  summary: CatalogProductSummary,
+  summary: CatalogProductCard,
   query: string,
   dictionary: Dictionary,
   match?: SearchHitMatch,
@@ -349,16 +349,24 @@ export const toSearchGridItem = (
   if (!variant) {
     throw new TypeError("A single search match must identify its variant.");
   }
-  const rest = Struct.omit(summary, ["priceUnavailableReason"]);
+  const rest = Struct.omit(summary, [
+    "originalPriceMinor",
+    "priceExcludingVatMinor",
+    "priceUnavailableReason",
+  ]);
   const stock: Extract<ProductGridItem["stock"], { kind: "quantity" }> = {
     kind: "quantity",
     minimumQuantity: variant.minimumQuantity,
-    packageQuantity: variant.packageQuantity,
-    quantityStep: variant.quantityStep,
     status: getProductStockStatus(variant),
     stockCount: variant.stockCount,
     unit: variant.unit,
   };
+  if (variant.packageQuantity !== undefined) {
+    stock.packageQuantity = variant.packageQuantity;
+  }
+  if (variant.quantityStep !== undefined) {
+    stock.quantityStep = variant.quantityStep;
+  }
   if (variant.belowPackage) {
     stock.belowPackage = variant.belowPackage;
   }
@@ -366,8 +374,6 @@ export const toSearchGridItem = (
     ...rest,
     detailHref,
     imageSrc: variant.imageSrc ?? summary.imageSrc,
-    originalPriceMinor: "originalPriceMinor" in variant ? variant.originalPriceMinor : undefined,
-    priceExcludingVatMinor: variantNetMinor(variant),
     priceIsFrom: false,
     priceMinor: variant.priceMinor,
     productName: summary.name,
@@ -376,6 +382,13 @@ export const toSearchGridItem = (
     variantId: variant.id,
     variantLabel: variant.label,
   };
+  if (variant.originalPriceMinor !== undefined) {
+    item.originalPriceMinor = variant.originalPriceMinor;
+  }
+  const netMinor = variantNetMinor(variant);
+  if (netMinor !== undefined) {
+    item.priceExcludingVatMinor = netMinor;
+  }
   if (variant.priceUnavailableReason !== undefined && variant.priceUnavailableReason !== "") {
     item.priceUnavailableReason = variant.priceUnavailableReason;
   }

@@ -571,6 +571,58 @@ it.effect('checks the monotonic budget before every continuously readable chunk'
   }),
 );
 
+it.effect('a dripping body keeps the original deadline: the read timeout is not restarted by a chunk', () =>
+  Effect.gen(function* drippingBody() {
+    const clock = yield* Clock.Clock;
+    // The operation's own timer never fires, so only the body read timeout can end this read.
+    const operation = yield* operationFixture({ timeoutMs: 100 }).pipe(
+      Effect.provideService(Clock.Clock, {
+        currentTimeMillis: clock.currentTimeMillis,
+        currentTimeMillisUnsafe: () => clock.currentTimeMillisUnsafe(),
+        currentTimeNanos: clock.currentTimeNanos,
+        currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe(),
+        monotonicTimeNanos: clock.monotonicTimeNanos,
+        monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
+        sleep: () => Effect.never,
+      }),
+    );
+    const source = new TransformStream<Uint8Array, Uint8Array>();
+    const writer = source.writable.getWriter();
+    const reading = yield* Effect.forkChild(
+      Effect.flip(readBytes({ body: source.readable }, { maxBytes: 100, operation })),
+    );
+    for (const _ of [1, 2]) {
+      yield* TestClock.adjust(Duration.millis(40));
+      yield* Effect.promise(() => writer.write(new Uint8Array([1])));
+    }
+    yield* TestClock.adjust(Duration.millis(19));
+    expect(reading.pollUnsafe()).toBeUndefined();
+    yield* TestClock.adjust(Duration.millis(1));
+    expect(yield* Fiber.join(reading)).toMatchObject({ kind: 'deadline' });
+    expect(source.readable.locked).toBe(false);
+  }),
+);
+
+it.effect('arms one abort race per body, whatever its number of chunks', () =>
+  Effect.gen(function* constantBodyOverhead() {
+    for (const count of [1, 64]) {
+      const operation = yield* operationFixture();
+      let listeners = 0;
+      const { signal } = operation;
+      const listen = signal.addEventListener.bind(signal);
+      signal.addEventListener = (...registration: Parameters<typeof listen>) => {
+        listeners += 1;
+        listen(...registration);
+      };
+      const chunks = Array.from({ length: count }, (_, index) => new Uint8Array([index]));
+      expect(yield* readBytes({ body: chunksBody(chunks) }, { maxBytes: count, operation })).toEqual(
+        Uint8Array.from(chunks, ([byte]) => byte ?? 0),
+      );
+      expect(listeners).toBe(1);
+    }
+  }),
+);
+
 for (const read of [readBytes, readJson]) {
   it.effect(`cancels an already acquired ${read.name} body before a pre-cancelled operation can pull`, () =>
     Effect.gen(function* cancelledBeforeRead() {

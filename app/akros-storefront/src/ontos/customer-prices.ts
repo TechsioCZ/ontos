@@ -416,6 +416,7 @@ const offerOf = (
   tiers: CatalogProductVariant["priceTiers"],
   vatRate: number | undefined,
   prices: CustomerPrices,
+  akros: boolean,
 ):
   | {
       customerPrice: CatalogCustomerPrice;
@@ -433,7 +434,7 @@ const offerOf = (
     return undefined;
   }
   const group = prices.groups.get(catalogVariantId);
-  const bps = dealerDiscountAllowed(unit, getBrandId() === "akros") ? prices.bps : 0;
+  const bps = dealerDiscountAllowed(unit, akros) ? prices.bps : 0;
   if (group === undefined && bps === 0) {
     return undefined;
   }
@@ -482,7 +483,13 @@ const offerOf = (
 };
 
 const personalizedProduct = (product: CatalogProduct, prices: CustomerPrices): CatalogProduct => {
-  const offer = offerOf(product, product.detail.priceTiers, product.vatRate, prices);
+  const offer = offerOf(
+    product,
+    product.detail.priceTiers,
+    product.vatRate,
+    prices,
+    getBrandId() === "akros",
+  );
   if (offer === undefined) {
     return product;
   }
@@ -553,13 +560,17 @@ const personalized = (
     return personalizedProduct(product, prices);
   }
   let changed = false;
+  // Read once: a group can have hundreds of variants.
+  const akros = getBrandId() === "akros";
   const variants = product.detail.variants.map((variant) => {
-    const offer = offerOf(variant, variant.priceTiers, variant.vatRate ?? product.vatRate, prices);
+    const vatRate = variant.vatRate ?? product.vatRate;
+    const offer = offerOf(variant, variant.priceTiers, vatRate, prices, akros);
     if (offer === undefined) {
       return variant;
     }
     changed = true;
-    return { ...Struct.omit(variant, ["originalPriceMinor"]), ...offer };
+    const { originalPriceMinor: _originalPriceMinor, ...rest } = variant;
+    return { ...rest, ...offer };
   });
   if (!changed) {
     return product;
@@ -790,28 +801,35 @@ const withVariantRecords = async (
 const NO_PRICE = { priceMinor: 0, priceUnavailableReason: "missing-price" } as const;
 
 /** A unit without a price for any reason of its own keeps that reason. */
-const withoutAmount = <Unit extends CatalogProductVariant>(variant: Unit) =>
-  (variant.priceUnavailableReason ?? "") === ""
-    ? {
-        ...Struct.omit(variant, ["customerPrice", "originalPriceMinor"]),
-        ...NO_PRICE,
-        priceTiers: [],
-      }
-    : variant;
+const withoutAmount = (variant: CatalogProductVariant): CatalogProductVariant => {
+  if ((variant.priceUnavailableReason ?? "") !== "") {
+    return variant;
+  }
+  const {
+    customerPrice: _customerPrice,
+    originalPriceMinor: _originalPriceMinor,
+    ...rest
+  } = variant;
+  return { ...rest, ...NO_PRICE, priceTiers: [] };
+};
 
 /**
  * The product with no amount on the units whose own price is undecided. A group with one such variant has no known
  * lowest price either; its other variants keep theirs.
  */
 const withheld = (product: CatalogProduct, decided: ReadonlySet<string>): CatalogProduct => {
-  const undecided = refsOf([product]).some((ref) => !decided.has(ref.catalogVariantId));
+  const isUndecided = ({ catalogVariantId }: CatalogProduct | CatalogProductVariant) =>
+    catalogVariantId !== undefined && !decided.has(catalogVariantId);
+  const units =
+    product.variantSummary.count === 0 && product.detail.variants.length === 0
+      ? [product]
+      : product.detail.variants;
+  const undecided = product.catalogProductId !== undefined && units.some(isUndecided);
   if (!undecided && !lacksVariants(product)) {
     return product;
   }
   const variants = product.detail.variants.map((variant) =>
-    variant.catalogVariantId === undefined || decided.has(variant.catalogVariantId)
-      ? variant
-      : withoutAmount(variant),
+    isUndecided(variant) ? withoutAmount(variant) : variant,
   );
   const offerWithheld = (offer: CatalogSearchVariantOffer): CatalogSearchVariantOffer => {
     const variant = variants.find(({ id }) => id === offer.id);

@@ -351,6 +351,8 @@ export const CatalogProductSummarySchema = Schema.Struct({
   vatRate: Schema.optional(Schema.Number),
 }).mapFields(Struct.map(Schema.mutableKey));
 export type CatalogProductSummary = typeof CatalogProductSummarySchema.Type;
+/** What a listing page hands to the browser for one card: nothing the card never reads. */
+export type CatalogProductCard = Omit<CatalogProductSummary, "categoryId" | "featuredPosition">;
 
 export interface CatalogData {
   homepageFeaturedProductIds: string[];

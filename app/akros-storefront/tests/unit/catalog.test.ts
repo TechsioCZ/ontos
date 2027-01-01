@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, expect, it } from "@rstest/core";
-import { createCatalog } from "@/ontos/catalog-model";
+import { Struct } from "effect";
+import { cs } from "@/i18n/cs";
+import { createCatalog, toProductCard } from "@/ontos/catalog-model";
 
-import { matchSearchVariants, searchHitPath } from "@/ontos/search-suggestions";
+import { matchSearchVariants, searchHitPath, toSearchGridItem } from "@/ontos/search-suggestions";
 import { fixtureCatalog, fixtureProducts } from "../support/catalog-fixture";
 
 const {
@@ -112,6 +114,39 @@ describe("catalog model", () => {
     assert.ok(group);
     expect(toProductSummary(single)).toMatchObject({ hasVariants: true, priceIsFrom: false });
     expect(toProductSummary(group)).toMatchObject({ hasVariants: true, priceIsFrom: true });
+  });
+});
+
+describe("listing card props", () => {
+  it("carries every summary field the card reads and no undefined key", () => {
+    const withoutOptionals = fixtureProducts.map((product) =>
+      Struct.omit(product, ["originalPriceMinor", "packageQuantity", "quantityStep"]),
+    );
+    for (const product of [...fixtureProducts, ...withoutOptionals]) {
+      const card = toProductCard(product);
+      const { categoryId, featuredPosition, ...shown } = toProductSummary(product);
+      expect(card).toStrictEqual(shown);
+      expect({ categoryId, featuredPosition }).toStrictEqual({
+        categoryId: product.categoryId,
+        featuredPosition: product.featuredPosition,
+      });
+      expect([...Object.values(card), ...Object.values(card.stock)]).not.toContain(undefined);
+    }
+  });
+
+  it("never lends a group's comparison or net price to its one matching variant", () => {
+    const group = fixtureProducts.find((product) => product.variantSummary.count > 1);
+    assert.ok(group);
+    const [leaf] = group.detail.variants;
+    const item = toSearchGridItem(
+      { ...toProductCard(group), originalPriceMinor: 999_999, priceExcludingVatMinor: 1 },
+      leaf.sku,
+      cs,
+      { matching: [{ ...Struct.omit(leaf, ["originalPriceMinor"]), priceTiers: [] }] },
+    );
+    expect(item.variantId).toBe(leaf.id);
+    expect(item).not.toHaveProperty("originalPriceMinor");
+    expect(item).not.toHaveProperty("priceExcludingVatMinor");
   });
 });
 

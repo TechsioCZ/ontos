@@ -13,6 +13,7 @@ import { ProductGrid } from "@/components/product-grid";
 import { StorefrontBreadcrumbs } from "@/components/storefront-breadcrumbs";
 import { StorefrontShell } from "@/components/storefront-shell";
 import { CategoryBranch } from "@/ontos/category-branch";
+import { toProductCard } from "@/ontos/catalog-model";
 import { requestChannel } from "@/ontos/channel";
 import { getDictionary } from "@/ontos/active-market";
 import {
@@ -103,8 +104,7 @@ const CategoryPage = async ({ params, searchParams }: CategoryPageProps) => {
   }
   await redirectToShownSlug(slug, node.slug, categoryPath, searchOf(query));
   const content = async () => {
-    const { getCategoryBySlug, getChildCategories, toProductSummary } =
-      await getCategoryModel(slug);
+    const { getCategoryBySlug, getChildCategories } = await getCategoryModel(slug);
     const category = getCategoryBySlug(slug);
     if (!category) {
       notFound();
@@ -137,7 +137,7 @@ const CategoryPage = async ({ params, searchParams }: CategoryPageProps) => {
               aria-label={`Produkty: ${category.name}`}
               className="sf-section sf-product-listing-section"
             >
-              <ProductGrid products={products.map(toProductSummary)} />
+              <ProductGrid products={products.map(toProductCard)} />
               <CatalogPagination
                 currentPage={currentPage}
                 itemCount={itemCount}
@@ -176,7 +176,7 @@ const CategoryPage = async ({ params, searchParams }: CategoryPageProps) => {
             className="sf-section sf-product-listing-section"
           >
             <h2 id="recommendations-title">{cs.catalog.recommendations}</h2>
-            <ProductGrid products={recommendations.map(toProductSummary)} />
+            <ProductGrid products={recommendations.map(toProductCard)} />
           </section>
         )
       );

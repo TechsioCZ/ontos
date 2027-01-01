@@ -15,7 +15,7 @@ import { contentLocale } from "@/content/locale";
 import { newsCopy } from "@/content/pages";
 import { getProductStockStatus } from "@/lib/product-stock";
 import { readSharedSelection } from "@/ontos/catalog-server";
-import { createCatalog } from "@/ontos/catalog-model";
+import { createCatalog, toProductCard } from "@/ontos/catalog-model";
 import { renderOperation } from "@/ontos/render-operation";
 import { withCustomerPrices } from "@/ontos/customer-prices";
 
@@ -63,9 +63,8 @@ const NewsProducts = async ({ copy }: { copy: (typeof newsCopy)[keyof typeof new
     { ...news, products: [...selected, ...promotedItems.map((item) => item.product)] },
     renderOperation(),
   );
-  const { toProductSummary } = createCatalog(priced, { categories: [] });
   const newProducts = priced.products.slice(0, selected.length);
-  const promotionProducts = priced.products.slice(selected.length).map(toProductSummary);
+  const promotionProducts = priced.products.slice(selected.length).map(toProductCard);
 
   return (
     <>
@@ -78,7 +77,7 @@ const NewsProducts = async ({ copy }: { copy: (typeof newsCopy)[keyof typeof new
           <h2 id="new-products-title">{copy.newHeading}</h2>
           <StoreLink href="/vyhledavani?q=novinka">{copy.newAll}</StoreLink>
         </div>
-        <ProductGrid action="detail" products={newProducts.map(toProductSummary)} />
+        <ProductGrid action="detail" products={newProducts.map(toProductCard)} />
       </section>
       <section
         aria-labelledby="sale-products-title"

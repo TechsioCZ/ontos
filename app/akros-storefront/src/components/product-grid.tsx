@@ -15,9 +15,9 @@ import { formatPrice } from "@/lib/format";
 import { describeCatalogPrice, displayedAmounts } from "@/lib/product-price";
 import { itemStockLabel, productStockTone, stockStatusLabel } from "@/lib/product-stock";
 import type { CartItemSnapshot } from "@/features/cart/cart-state";
-import type { CatalogProductSummary } from "@/ontos/catalog-types";
+import type { CatalogProductCard } from "@/ontos/catalog-types";
 
-export interface ProductGridItem extends CatalogProductSummary {
+export interface ProductGridItem extends CatalogProductCard {
   detailHref?: string;
   /** Favourite target of the card: `null` = the whole product, absent = `variantId`. */
   favoriteVariantId?: string | null;

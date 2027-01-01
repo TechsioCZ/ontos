@@ -1,10 +1,9 @@
 "use client";
 
 import { readSearchQuery } from "@app/merchandise-storefront-contracts/search-text";
-import type { SearchQuery } from "@app/merchandise-storefront-contracts/search-text";
 import { cartPurchaseTerms } from "@/ontos/purchase-constraints";
 
-import { useEffect, useId, useState } from "react";
+import { memo, useEffect, useId, useMemo, useState } from "react";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { NumericInput } from "@techsio/ui-kit/atoms/numeric-input";
 import { Table } from "@techsio/ui-kit/organisms/table";
@@ -613,28 +612,32 @@ const getRangeFilters = (
   }));
 };
 
-const filterVariants = (
+/** The searched variants in table order; ranges and pages only narrow this list. */
+const searchVariants = (
   allVariants: CatalogPurchaseVariant[] | undefined,
+  variantSearch: string,
+) => {
+  const search = readSearchQuery(variantSearch);
+  return allVariants
+    ?.filter((item) => matchesProductVariantSearch(item, search))
+    .toSorted(compareVariants);
+};
+
+const filterVariants = (
+  searchedVariants: CatalogPurchaseVariant[] | undefined,
   filters: ReturnType<typeof getRangeFilters>,
   ranges: Record<string, NumericRange>,
-  search: SearchQuery,
 ) =>
-  allVariants
-    ?.filter(
-      (item) =>
-        matchesProductVariantSearch(item, search) &&
-        filters.every((filter) => {
-          const range = ranges[filter.id];
-          const value = filter.values.get(item.id);
-          return (
-            range === undefined || (value !== undefined && value >= range[0] && value <= range[1])
-          );
-        }),
-    )
-    .toSorted(compareVariants);
+  searchedVariants?.filter((item) =>
+    filters.every((filter) => {
+      const range = ranges[filter.id];
+      const value = filter.values.get(item.id);
+      return range === undefined || (value !== undefined && value >= range[0] && value <= range[1]);
+    }),
+  );
 
 const useVariantTable = ({
-  initialVariantSearch,
+  initialVariantSearch = "",
   product,
   variantPage,
   variants,
@@ -642,12 +645,18 @@ const useVariantTable = ({
   const { list, load } = useProductVariants();
   // A long table holds every variant only after the shopper filters or pages.
   const allVariants = getAllVariants(list, variantPage, variants);
-  const filters = getRangeFilters(product, allVariants, variantPage);
+  const filters = useMemo(
+    () => getRangeFilters(product, allVariants, variantPage),
+    [product, allVariants, variantPage],
+  );
   const [ranges, setRanges] = useState<Record<string, NumericRange>>({});
   const [filterRevision, setFilterRevision] = useState(0);
   const [page, setPage] = useState(1);
-  const search = readSearchQuery(initialVariantSearch ?? "");
-  const visibleVariants = filterVariants(allVariants, filters, ranges, search);
+  const searchedVariants = useMemo(
+    () => searchVariants(allVariants, initialVariantSearch),
+    [allVariants, initialVariantSearch],
+  );
+  const visibleVariants = filterVariants(searchedVariants, filters, ranges);
   const visibleCount = visibleVariants?.length ?? variantPage?.matching ?? 0;
   const totalCount = allVariants?.length ?? variantPage?.total ?? 0;
   const pageCount = Math.max(1, Math.ceil(visibleCount / VARIANT_PAGE_SIZE));
@@ -1255,6 +1264,8 @@ const VariantRow = ({
     </tr>
   );
 };
+/** A row that stays on the page is not rendered again when a filter moves. */
+const StableVariantRow = memo(VariantRow);
 
 const VariantPurchaseTable = ({
   allowConfiguredCutting,
@@ -1413,7 +1424,7 @@ const VariantPurchaseTable = ({
             </Table.Header>
             <Table.Body>
               {shownVariants.map((item, index) => (
-                <VariantRow
+                <StableVariantRow
                   allowConfiguredCutting={allowConfiguredCutting}
                   index={index}
                   item={item}

@@ -10,7 +10,7 @@ import { getBrand } from "@/brand";
 import type { Brand } from "@/brand";
 import { contentLocale } from "@/content/locale";
 import { getDictionary, marketHref } from "@/ontos/active-market";
-import { createCatalog } from "@/ontos/catalog-model";
+import { toProductCard } from "@/ontos/catalog-model";
 import { readFeaturedSelection } from "@/ontos/catalog-server";
 import { requestChannel } from "@/ontos/channel";
 import { warmVariantRecords, withCustomerPrices } from "@/ontos/customer-prices";
@@ -88,11 +88,10 @@ const Featured = async () => {
   const featured = await readFeaturedSelection(operation);
   const page = await withCustomerPrices(featured, operation);
   await warmVariantRecords(featured);
-  const { toProductSummary } = createCatalog(page, { categories: [] });
   return (
     <>
       <RefusedSession refused={page.sessionRefused} />
-      <FeaturedProductGrid products={page.products.map(toProductSummary)} />
+      <FeaturedProductGrid products={page.products.map(toProductCard)} />
       {/* The page streams with status 200 also when this read fails: the warm-up (instrumentation.ts) looks for this. */}
       <span data-catalog-answered="" hidden />
     </>

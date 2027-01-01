@@ -1,7 +1,7 @@
 import { RefusedSession } from "@/components/refused-session";
 import { CustomerPriceSection } from "@/components/customer-price-section";
 import { renderOperation } from "@/ontos/render-operation";
-import { createCatalog } from "@/ontos/catalog-model";
+import { toProductCard } from "@/ontos/catalog-model";
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 
@@ -65,11 +65,10 @@ const SearchPage = async ({
       return <p className="sf-empty-state">{cs.search.noResults}</p>;
     }
     const priced = await result.readCards();
-    const { toProductSummary } = createCatalog(priced, { categories: [] });
     const products = placeholdersLast(priced.products);
     const matches = await readSearchVariantMatches(products, term);
     const items = products.map((product) =>
-      toSearchGridItem(toProductSummary(product), term, cs, matches.get(product.id)),
+      toSearchGridItem(toProductCard(product), term, cs, matches.get(product.id)),
     );
     return (
       <>

@@ -12,7 +12,6 @@ import {
   Schema,
   Scope,
   Semaphore,
-  Stream,
 } from 'effect';
 import type { Fiber } from 'effect';
 
@@ -119,6 +118,12 @@ const checkDeadline = (
   }
 };
 
+const checkedEffect = (check: Operation['check']) =>
+  Effect.try({
+    catch: (cause) => (isOperationError(cause) ? cause : new OperationError('cancelled', cause)),
+    try: check,
+  });
+
 /** Acquired at the native framework edge; retained resources belong to its Effect Scope. */
 export const createOperation = Effect.fn('storefront.createOperation')(function* operationLifetime({
   deadline: parentDeadline,
@@ -161,10 +166,7 @@ export const createOperation = Effect.fn('storefront.createOperation')(function*
     abort(signal === undefined ? 'cancelled' : failureFromSignal(signal).kind);
   };
   const check = () => checkDeadline(clock, deadline, controller, abort);
-  const checked = Effect.try({
-    catch: (cause) => (isOperationError(cause) ? cause : new OperationError('cancelled', cause)),
-    try: check,
-  });
+  const checked = checkedEffect(check);
   const stopped = Effect.callback<never, OperationError>((resume) => {
     const stop = () => resume(Effect.fail(failureFromSignal(controller.signal)));
     if (controller.signal.aborted) {
@@ -332,18 +334,49 @@ const releaseReader = (operation: Operation) =>
     }
   });
 
-const readChunk = (reader: ReadableStreamDefaultReader<Uint8Array>, operation: Operation) =>
-  operation.run(
-    Effect.tryPromise({
+/**
+ * Every chunk checks the monotonic budget before it is retained and before the next read. The deadline is absolute, so
+ * one timeout covers the whole body; the caller owns the abort race.
+ */
+const collectChunks = (
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  operation: Operation,
+  collector: ReturnType<typeof createByteCollector>,
+) =>
+  Effect.suspend(() => {
+    const checked = checkedEffect(operation.check);
+    let reading = true;
+    const readChunk = Effect.tryPromise({
       catch: (cause) => new BodyReadError({ cause }),
       try: () => reader.read(),
     }).pipe(
-      Effect.timeoutOrElse({
-        duration: Duration.millis(operation.remainingMs()),
-        orElse: () => Effect.fail(new OperationError('deadline')),
-      }),
-      Effect.updateService(Clock.Clock, monotonicSleepClock),
-    ),
+      Effect.tap(() => checked),
+      Effect.flatMap((next) =>
+        next.done
+          ? Effect.succeed(false)
+          : Effect.try({
+              catch: (cause) => new OperationError('body_oversize', cause),
+              try: () => {
+                collector.push(next.value);
+                return true;
+              },
+            }),
+      ),
+    );
+    // `Effect.repeat` would sleep on the clock between chunks.
+    return Effect.whileLoop({
+      body: () => readChunk,
+      step: (more) => {
+        reading = more;
+      },
+      while: () => reading,
+    });
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: Duration.millis(operation.remainingMs()),
+      orElse: () => Effect.fail(new OperationError('deadline')),
+    }),
+    Effect.updateService(Clock.Clock, monotonicSleepClock),
   );
 
 const consumeReader = Effect.fn('storefront.consumeReader')(function* boundedBytes({
@@ -363,18 +396,7 @@ const consumeReader = Effect.fn('storefront.consumeReader')(function* boundedByt
   }
   const collector = createByteCollector(maxBytes);
   if (reader !== undefined) {
-    yield* Stream.unfold(reader, (current) =>
-      readChunk(current, operation).pipe(
-        Effect.map((next) => (next.done ? undefined : ([next.value, current] as const))),
-      ),
-    ).pipe(
-      Stream.runForEach((chunk) =>
-        Effect.try({
-          catch: (cause) => new OperationError('body_oversize', cause),
-          try: () => collector.push(chunk),
-        }),
-      ),
-    );
+    yield* collectChunks(reader, operation, collector);
   }
   return collector.finish();
 });

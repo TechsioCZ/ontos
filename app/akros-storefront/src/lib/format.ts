@@ -22,16 +22,31 @@ export const requireCurrency = (currency: string): StoreCurrency => {
   return currency;
 };
 
-export const formatPrice = (priceMinor: number, money: MoneyFormat) => {
-  const formatter = new Intl.NumberFormat(money.locale, {
-    currency: requireCurrency(money.currency),
+interface PriceFormatter extends MoneyFormat {
+  formatter: Intl.NumberFormat;
+  minorUnits: number;
+}
+// A page shows every price in one market's money: hold only the last formatter, not one per market ever seen.
+let heldPriceFormatter: PriceFormatter | undefined;
+const priceFormatter = ({ currency, locale }: MoneyFormat): PriceFormatter => {
+  if (heldPriceFormatter?.currency === currency && heldPriceFormatter.locale === locale) {
+    return heldPriceFormatter;
+  }
+  const formatter = new Intl.NumberFormat(locale, {
+    currency: requireCurrency(currency),
     style: "currency",
   });
   const digits = formatter.resolvedOptions().maximumFractionDigits;
   if (digits === undefined) {
-    throw new RangeError(`Missing minor unit for ${money.currency}`);
+    throw new RangeError(`Missing minor unit for ${currency}`);
   }
-  return formatter.format(priceMinor / 10 ** digits);
+  heldPriceFormatter = { currency, formatter, locale, minorUnits: 10 ** digits };
+  return heldPriceFormatter;
+};
+
+export const formatPrice = (priceMinor: number, money: MoneyFormat) => {
+  const { formatter, minorUnits } = priceFormatter(money);
+  return formatter.format(priceMinor / minorUnits);
 };
 
 /** Narrow currency symbol of a market (`Kč`, `€`, `zł`) for labels such as „Cena od (Kč)“. */
