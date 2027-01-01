@@ -744,9 +744,14 @@
           "actor": {
             "callers": [
               "availability",
-              "channel-publication"
+              "channel-publication",
+              "merchandise"
             ],
             "subject": "rights",
+            "subjectWorkloadCallers": [
+              "availability",
+              "channel-publication"
+            ],
             "subjectWorkloads": [
               "commerce.channel-publication.owner-reads",
               "commerce.storefront-client"
@@ -1049,7 +1054,8 @@
           },
           "actor": {
             "callers": [
-              "commerce-storefront-api"
+              "commerce-storefront-api",
+              "merchandise"
             ],
             "subject": "rights",
             "subjectWorkloads": [
@@ -1348,7 +1354,8 @@
           },
           "actor": {
             "callers": [
-              "commerce-storefront-api"
+              "commerce-storefront-api",
+              "merchandise"
             ],
             "subject": "rights",
             "subjectWorkloads": [
@@ -1420,9 +1427,14 @@
           "actor": {
             "callers": [
               "channel-publication",
-              "commerce-storefront-api"
+              "commerce-storefront-api",
+              "merchandise"
             ],
             "subject": "rights",
+            "subjectWorkloadCallers": [
+              "channel-publication",
+              "commerce-storefront-api"
+            ],
             "subjectWorkloads": [
               "commerce.channel-publication.owner-reads",
               "commerce.storefront-client"
@@ -6660,7 +6672,8 @@
           },
           "actor": {
             "callers": [
-              "commerce-storefront-api"
+              "commerce-storefront-api",
+              "merchandise"
             ],
             "subject": "rights",
             "subjectWorkloads": [
@@ -22486,7 +22499,8 @@
               "commerce-market-catalog",
               "commerce-storefront-api",
               "content",
-              "inventory"
+              "inventory",
+              "merchandise"
             ],
             "subject": "identity",
             "subjectWorkloads": [
