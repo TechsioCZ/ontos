@@ -530,7 +530,8 @@ describe("ProductPurchaseForm", () => {
     );
     const row = rowFor(live);
     const input = quantityFor(live);
-    expect(input.value).toBe("10");
+    await user.clear(input);
+    await user.type(input, "10");
     expect(row.textContent).toMatch(/0,36\sKč s DPH.*0,30\sKč bez DPH/u);
     expect(within(row).getByText(/3,63\sKč/u)).toBeTruthy();
     await user.click(within(row).getByRole("button", { name: "Zvolit balení (100 ks)" }));
@@ -1730,7 +1731,7 @@ describe("ProductPurchaseForm", () => {
     expect(notice.isConnected).toBe(false);
   });
 
-  it("defaults loose table pieces to 10 and offers the whole-package shortcut only where a package exists", async () => {
+  it("starts table pieces at the smallest order and offers the whole-package shortcut only where a package exists", async () => {
     await servePurchases();
     const user = userEvent.setup();
     const packed = {
@@ -1748,13 +1749,12 @@ describe("ProductPurchaseForm", () => {
     );
     const packedRow = rowFor(packed);
     const packedInput = quantityFor(packed);
-    expect(packedInput.value).toBe("10");
-    expect(within(packedRow).getByText(/8,40\s*Kč/u)).toBeTruthy();
+    expect(packedInput.value).toBe("1");
     const shortcut = within(packedRow).getByRole("button", { name: "Zvolit balení (200 ks)" });
     await user.click(shortcut);
     await waitFor(() => expect(quantityFor(packed).value).toBe("200"));
     expect(within(packedRow).getByText(/168,00\s*Kč/u)).toBeTruthy();
-    expect(quantityFor(loose).value).toBe("10");
+    expect(quantityFor(loose).value).toBe("1");
     expect(within(rowFor(loose)).getByText("Pouze po kusech")).toBeTruthy();
     expect(within(rowFor(loose)).queryByRole("button", { name: /^Zvolit balení/u })).toBeNull();
   });
