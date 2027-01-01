@@ -24,7 +24,7 @@ class NativeClaim {
 }
 Object.freeze(NativeClaim.prototype);
 Object.freeze(NativeClaim);
-const NativeClaimSchema = Schema.instanceOf(NativeClaim);
+const isNativeClaim = Schema.is(Schema.instanceOf(NativeClaim));
 /** Used only by the existing native repository after its claim fence/claim SQL has succeeded. */
 export const attestNativeOutboxClaim = (
   claim: OutboxClaim,
@@ -33,4 +33,4 @@ export const attestNativeOutboxClaim = (
 ): OutboxClaim =>
   Object.freeze(Object.assign(new NativeClaim(Object.freeze({ admission, registration }), mint), claim));
 export const readNativeOutboxClaim = (claim: OutboxClaim): NativeClaimExecution | undefined =>
-  Schema.is(NativeClaimSchema)(claim) ? NativeClaim.evidence(claim) : undefined;
+  isNativeClaim(claim) ? NativeClaim.evidence(claim) : undefined;

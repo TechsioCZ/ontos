@@ -59,6 +59,7 @@ Object.freeze(WorkerBinding);
 const BindingSchema = Schema.instanceOf(WorkerBinding).check(
   Schema.makeFilter((value) => (WorkerBinding.owns(value) ? undefined : 'Expected a genuine worker binding')),
 );
+const decodeCurrentBinding = Schema.decodeUnknownEffect(Schema.Option(BindingSchema));
 const CurrentWorkerBinding = Context.Reference<Option.Option<WorkerBinding>>(
   '@app/core-runtime/outbox/WorkerRuntimeBinding',
   { defaultValue: () => Option.none() },
@@ -89,9 +90,7 @@ export const withWorkerRuntimeBinding = <Value, Failure, Requirements>(
 
 export const prepareNativeOutboxClaimAdmission = Effect.fn('Outbox.prepareNativeClaimAdmission')(
   function* prepareNativeClaimAdmission(registrations: readonly AnyOutboxWorkerRegistration[], revision: string) {
-    const selected = yield* Schema.decodeUnknownEffect(Schema.Option(BindingSchema))(yield* CurrentWorkerBinding).pipe(
-      Effect.mapError(unavailable),
-    );
+    const selected = yield* decodeCurrentBinding(yield* CurrentWorkerBinding).pipe(Effect.mapError(unavailable));
     const registered = Option.isSome(selected)
       ? new Set(selected.value.input.registrations)
       : new Set<AnyOutboxWorkerRegistration>();
@@ -129,8 +128,11 @@ export const prepareNativeOutboxClaimAdmission = Effect.fn('Outbox.prepareNative
           return yield* unavailable();
         }
         yield* validateBoundOperationOwner(registration, catalog, binding.input.ownerRegistration);
-        const dependencies = yield* operationIntrinsicDependencies(registration, catalog);
-        intrinsic.set(consumerModuleKey, dependencies.get(consumerModuleKey) ?? []);
+        // The closure belongs to the module, so every worker of one owner shares it.
+        if (!intrinsic.has(consumerModuleKey)) {
+          const dependencies = yield* operationIntrinsicDependencies(registration, catalog);
+          intrinsic.set(consumerModuleKey, dependencies.get(consumerModuleKey) ?? []);
+        }
         return yield* Effect.void;
       }),
       { concurrency: 1, discard: true },

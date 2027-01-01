@@ -122,7 +122,8 @@ class OutboxWorkerRegistrationValue<
   }
 }
 
-const isOutboxWorkerRegistrationValue = Schema.is(Schema.instanceOf(OutboxWorkerRegistrationValue));
+const OutboxWorkerRegistrationValueSchema = Schema.instanceOf(OutboxWorkerRegistrationValue);
+const isOutboxWorkerRegistrationValue = Schema.is(OutboxWorkerRegistrationValueSchema);
 
 export type AnyOutboxWorkerRegistration = OutboxWorkerRegistration<
   Schema.ConstraintDecoder<unknown>,
@@ -152,7 +153,7 @@ export const extractOutboxWorkerSubscriptions = (
 
 /** Core-private execution validation; not part of the public package surface. */
 export const isOutboxWorkerRegistration = <Value>(value: Value): value is Value & AnyOutboxWorkerRegistration =>
-  Schema.is(Schema.instanceOf(OutboxWorkerRegistrationValue))(value);
+  Schema.is(OutboxWorkerRegistrationValueSchema)(value);
 
 export type OutboxWorkerRequirements<Registration extends AnyOutboxWorkerRegistration> =
   Registration extends OutboxWorkerRegistration<

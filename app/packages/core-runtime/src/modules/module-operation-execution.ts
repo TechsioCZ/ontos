@@ -54,7 +54,7 @@ import {
   tenantModuleIntrinsicDependencyClosure,
   providesRequiredOperationContracts,
 } from './module-dependency-contracts.ts';
-import { Context, Effect, Function as Fn, Option, Schema } from 'effect';
+import { Context, Effect, Function as Fn, Option, Ref, Schema } from 'effect';
 
 import { isActionRegistration } from '../actions/definition.ts';
 import type { AnyActionRegistration } from '../actions/definition.ts';
@@ -360,23 +360,35 @@ export type ModuleOperationRegistration = AnyActionRegistration | AnyReadRegistr
 export const isGenuineCoreAction = (registration: ModuleOperationRegistration): boolean =>
   isActionRegistration(registration) && coreActionCatalog.some((descriptor) => descriptor === registration.descriptor);
 
+interface CoreWorkerEntry {
+  readonly corePeopleSearchOutboxWorkers: readonly AnyOutboxWorkerRegistration[];
+  readonly coreSystemOutboxWorkers: readonly AnyOutboxWorkerRegistration[];
+}
+/** The loaded entry, kept after its first successful load: every claim asks for it once per registration. */
+const loadedCoreWorkerEntry = Ref.makeUnsafe(Option.none<CoreWorkerEntry>());
+
 /** Load the original workers lazily: their public entry also exports the native runtime. */
+const coreWorkerEntry = Effect.suspend(() => {
+  const entry = import('../outbox/core-system-worker-entry.ts');
+  return Effect.tryPromise({ catch: unavailable, try: Fn.constant(entry) }).pipe(
+    Effect.timeoutOrElse({
+      duration: '30 seconds',
+      orElse: () => Effect.fail(unavailable()),
+    }),
+    Effect.tap((loaded) => Ref.set(loadedCoreWorkerEntry, Option.some(loaded))),
+  );
+});
+
 export const isGenuineCoreOutboxWorker = (registration: ModuleOperationRegistration) =>
   isOutboxWorkerRegistration(registration)
-    ? Effect.suspend(() => {
-        const workers = import('../outbox/core-system-worker-entry.ts');
-        return Effect.tryPromise({ catch: unavailable, try: Fn.constant(workers) }).pipe(
-          Effect.timeoutOrElse({
-            duration: '30 seconds',
-            orElse: () => Effect.fail(unavailable()),
-          }),
-          Effect.map(
-            ({ corePeopleSearchOutboxWorkers, coreSystemOutboxWorkers }) =>
-              coreSystemOutboxWorkers.some((worker) => worker === registration) ||
-              corePeopleSearchOutboxWorkers.some((worker) => worker === registration),
-          ),
-        );
-      })
+    ? Ref.get(loadedCoreWorkerEntry).pipe(
+        Effect.flatMap(Option.match({ onNone: () => coreWorkerEntry, onSome: Effect.succeed })),
+        Effect.map(
+          ({ corePeopleSearchOutboxWorkers, coreSystemOutboxWorkers }) =>
+            coreSystemOutboxWorkers.some((worker) => worker === registration) ||
+            corePeopleSearchOutboxWorkers.some((worker) => worker === registration),
+        ),
+      )
     : Effect.succeed(false);
 
 export const readBoundOperationOwner = Effect.fn('ModuleOperation.readBoundOwner')(function* readBoundOwner(

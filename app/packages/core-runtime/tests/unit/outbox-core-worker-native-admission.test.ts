@@ -433,6 +433,56 @@ it.layer(Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebCrypto), { excl
       }),
     );
 
+    suite.effect('admits every worker of one owner on the shared closure and still refuses a later foreign one', () =>
+      Effect.gen(function* sharedOwnerClosure() {
+        const moduleKey = 'worker.tenant-shared';
+        const makeWorker = (name: string) =>
+          defineOutboxWorker(
+            {
+              consumerModuleKey: moduleKey,
+              entrypoint: defineTenantModuleEntrypoint({
+                access: 'background',
+                authorization: { kind: 'owner_local_background' },
+                entrypointKey: `${moduleKey}.${name}`,
+                moduleKey,
+                role: 'worker',
+              }),
+              leaseDurationMs: 1000,
+              payloadSchema: Schema.Void,
+              producerModuleKey: 'provider.tenant-shared',
+              retryPolicy: coreSystemOutboxWorkers[0].descriptor.retryPolicy,
+              topic: `provider.tenant-shared.${name}`,
+              workerKey: `${moduleKey}.${name}`,
+            },
+            () => Effect.void,
+          );
+        const first = makeWorker('first');
+        const second = makeWorker('second');
+        const fixture = makeNativeOutboxWorkerFixture([first, second], {
+          additionalModules: [{ moduleId: 'provider.tenant-shared' }],
+          requirements: {
+            [moduleKey]: {
+              coreCapabilities: [],
+              intrinsic: [{ moduleId: 'provider.tenant-shared', requiredOperations: [] }],
+              operations: [],
+              schemaVersion: '1',
+            },
+          },
+        });
+        const admission = yield* fixture.bind(
+          [first, second],
+          prepareNativeOutboxClaimAdmission([first, second], fixture.revision),
+        );
+        expect([...admission.intrinsic]).toEqual([[moduleKey, ['provider.tenant-shared']]]);
+        const recreated = defineOutboxWorker(second.descriptor, () => Effect.void);
+        const refusal = yield* fixture.bind(
+          [first, second],
+          Effect.flip(prepareNativeOutboxClaimAdmission([first, recreated], fixture.revision)),
+        );
+        expect(refusal.code).toBe('module_operation_requirement_unavailable');
+      }),
+    );
+
     /**
      * Every publication writes CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS into the authority, so the matcher creates a
      * delivery for each of them. A subscription without a shipped handler is therefore a delivery nothing can
