@@ -59,10 +59,11 @@ const readExecution = defineScopedRoutine({
     { source: 'tenantId', type: 'uuid' },
     { source: 'input', type: 'uuid' },
   ],
-  resultSchema: Schema.Struct({
-    job: Schema.OptionFromNullOr(SymmyExecutionJobSchema),
-    state: routineStateSchema,
-  }),
+  // Only a found job has a plan and effects. An Option of it instead would check all of them a second time.
+  resultSchema: Schema.Union([
+    Schema.Struct({ job: SymmyExecutionJobSchema, state: Schema.Literal('FOUND') }),
+    Schema.Struct({ job: Schema.Null, state: absentStateSchema }),
+  ]),
   routineKey: 'symmy-job.read-execution',
 });
 const readEffectState = defineScopedRoutine({
@@ -688,7 +689,7 @@ export const symmyJobExecutionStore = (transaction: ScopedRoutineInvoker): Symmy
     if (row === undefined || row.state === 'UNAVAILABLE') {
       return yield* unavailable();
     }
-    return row.job;
+    return Option.fromNullishOr(row.job);
   }),
   markBlocked: Effect.fn('SymmyJobExecution.markBlocked')(function* block(
     jobId: string,
