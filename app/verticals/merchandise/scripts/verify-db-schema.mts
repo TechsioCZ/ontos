@@ -41,6 +41,7 @@ const TABLES = [
   'market_product_offers',
   'abandoned_submissions',
   'customer_carts',
+  'storefront_feeds',
   'withdrawals',
 ] as const;
 const CatalogSchema = Schema.Struct({
