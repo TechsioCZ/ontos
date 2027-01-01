@@ -6,7 +6,10 @@ import { HeaderAccount } from "@/components/header-account";
 import { RefusedSession } from "@/components/refused-session";
 
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
-import { PathnameContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
+import {
+  PathnameContext,
+  SearchParamsContext,
+} from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import { renderStorefront } from "../support/storefront";
 import { browserAt, serveHttp } from "../support/http";
 
@@ -50,11 +53,14 @@ afterEach(async () => {
   await network.close();
 });
 
-const header = (refused = false) => (
+const noQuery = new URLSearchParams();
+const header = (refused = false, path = "/cs", query = noQuery) => (
   <AppRouterContext.Provider value={router}>
-    <PathnameContext.Provider value="/cs">
-      <HeaderAccount />
-      <RefusedSession refused={refused} />
+    <PathnameContext.Provider value={path}>
+      <SearchParamsContext.Provider value={query}>
+        <HeaderAccount />
+        <RefusedSession refused={refused} />
+      </SearchParamsContext.Provider>
     </PathnameContext.Provider>
   </AppRouterContext.Provider>
 );
@@ -63,8 +69,19 @@ it("offers sign-in to a visitor nobody signed in as", async () => {
   accountState = "anonymous";
   renderStorefront(header());
   await waitFor(() => expect(network.requests).toHaveLength(1));
-  expect(screen.getByRole("link").getAttribute("href")).toBe("/cs/prihlaseni");
+  expect(screen.getByRole("link").getAttribute("href")).toBe("/cs/prihlaseni?returnTo=%2F");
   expect(screen.queryByRole("button")).toBeNull();
+});
+
+it.each([
+  ["/cs/produkt/vrut", "variant=m6", "/cs/prihlaseni?returnTo=%2Fprodukt%2Fvrut%3Fvariant%3Dm6"],
+  // On a sign-in page the link keeps what that page remembers, never the page itself.
+  ["/cs/registrace", "returnTo=%2Fkosik", "/cs/prihlaseni?returnTo=%2Fkosik"],
+  ["/cs/prihlaseni", "", "/cs/prihlaseni"],
+])("the sign-in link on %s?%s remembers where to return", (path, search, href) => {
+  accountState = "anonymous";
+  renderStorefront(header(false, path, new URLSearchParams(search)));
+  expect(screen.getByRole("link").getAttribute("href")).toBe(href);
 });
 
 const sessionShown = () => screen.getByRole("link").dataset.sfHeaderSession;
@@ -83,7 +100,7 @@ it("never says that a visitor it could not read is a guest", async () => {
   expect(sessionShown()).toBeUndefined();
   await waitFor(() => expect(network.requests).toHaveLength(1));
   await network.idle();
-  expect(screen.getByRole("link").getAttribute("href")).toBe("/cs/prihlaseni");
+  expect(screen.getByRole("link").getAttribute("href")).toBe("/cs/prihlaseni?returnTo=%2F");
   expect(sessionShown()).toBeUndefined();
 });
 
@@ -98,7 +115,7 @@ it("shows a signed-in person whose registration is not finished, and signs them 
     return screen.getByRole("link");
   });
   expect(registration.getAttribute("href")).toBe("/cs/dokonceni-registrace");
-  expect(document.querySelector('a[href="/cs/prihlaseni"]')).toBeNull();
+  expect(document.querySelector('a[href^="/cs/prihlaseni"]')).toBeNull();
   await user.click(screen.getByRole("button"));
   await waitFor(() => expect(navigations).toEqual(["/cs/prihlaseni", "refresh"]));
   expect(network.requests.map((request) => request.method)).toEqual(["GET", "POST"]);
@@ -125,7 +142,9 @@ it("stops showing a customer once a page was priced for a refused session", asyn
   rerender(header());
   expect(network.requests).toHaveLength(1);
   rerender(header(true));
-  await waitFor(() => expect(screen.getByRole("link").getAttribute("href")).toBe("/cs/prihlaseni"));
+  await waitFor(() =>
+    expect(screen.getByRole("link").getAttribute("href")).toBe("/cs/prihlaseni?returnTo=%2F"),
+  );
   expect(screen.queryByRole("button")).toBeNull();
   expect(network.requests).toHaveLength(2);
 });

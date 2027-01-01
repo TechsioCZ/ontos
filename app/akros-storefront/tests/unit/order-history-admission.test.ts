@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, expect, it, rstest } from "@rstest/core";
 import OrderDetailPage from "@/app/detail-objednavky/page";
 import OrderHistoryPage from "@/app/historie-objednavek/page";
+import EnrollmentPage from "@/app/dokonceni-registrace/page";
 import AccountPage from "@/app/muj-ucet/page";
+import LoginPage from "@/app/prihlaseni/page";
 import TrackingPage from "@/app/sledovani-zasilky/page";
 import { readCustomerInvoices } from "@/ontos/customer-orders";
 import { serveHttp } from "../support/http";
@@ -23,9 +25,19 @@ const order = {
   updatedAt: "2026-12-01T12:00:00Z",
 };
 const pages = {
+  completed: () =>
+    EnrollmentPage({ searchParams: Promise.resolve({ returnTo: "/historie-objednavek?page=2" }) }),
   detail: () => OrderDetailPage({ searchParams: Promise.resolve({ order: order.id }) }),
   history: () => OrderHistoryPage({ searchParams: Promise.resolve({}) }),
   invoices: () => readCustomerInvoices(1),
+  login: () =>
+    LoginPage({
+      searchParams: Promise.resolve({
+        returnTo: "/cs/produkt/vrut?variantDetail=x#product-variants",
+      }),
+    }),
+  loginAlone: () => LoginPage({ searchParams: Promise.resolve({}) }),
+  loginElsewhere: () => LoginPage({ searchParams: Promise.resolve({ returnTo: "//evil.test" }) }),
   profile: () => AccountPage({}),
   tracking: () => TrackingPage({ searchParams: Promise.resolve({ order: order.id }) }),
 };
@@ -57,9 +69,13 @@ afterEach(async () => {
   rstest.unstubAllEnvs();
 });
 
-const open = async (name: keyof typeof pages, cookie = "commerce-portal.session_token=fixture") => {
+const open = async (
+  name: keyof typeof pages,
+  cookie = "commerce-portal.session_token=fixture",
+  page: Record<string, string> = {},
+) => {
   const request = nextRequest(`${network.origin}/cs/historie-objednavek`, {
-    headers: { cookie, host: "shop.test", "x-akros-market-locale": "cs" },
+    headers: { cookie, host: "shop.test", "x-akros-market-locale": "cs", ...page },
   });
   try {
     return await request.run<Promise<unknown>>(pages[name]);
@@ -98,6 +114,37 @@ it("asks no owner anything for a visitor without a portal session", async () => 
     digest: expect.stringContaining("/cs/prihlaseni"),
   });
   expect(reads).toEqual([]);
+});
+
+const asked = {
+  "x-akros-store-path": "/historie-objednavek",
+  "x-akros-store-search": "?page=2&_rsc=1a",
+};
+
+it("remembers the page, with its query, that asked for the sign-in", async () => {
+  await expect(open("history", "", asked)).rejects.toMatchObject({
+    digest: expect.stringContaining(";/cs/prihlaseni?returnTo=%2Fhistorie-objednavek%3Fpage%3D2;"),
+  });
+});
+
+const customer = { email: "a@b.test", id: "customer", name: "A", partyId: "p", tenantId: "t" };
+
+it.each([
+  ["login", "/cs/produkt/vrut?variantDetail=x#product-variants"],
+  ["loginAlone", "/cs/muj-ucet"],
+  ["loginElsewhere", "/cs/muj-ucet"],
+  ["completed", "/cs/historie-objednavek?page=2"],
+] as const)("sends a signed-in customer from the %s page straight to %s", async (name, target) => {
+  account = () => Response.json({ account: customer, state: "authenticated" });
+  await expect(open(name)).rejects.toMatchObject({
+    digest: expect.stringContaining(`;${target};`),
+  });
+});
+
+it("shows the login form to a guest, and when it cannot be read who is signed in", async () => {
+  await expect(open("login", "")).resolves.toBeTruthy();
+  account = () => edgeProblem(503, "CUSTOMER_UNAVAILABLE");
+  await expect(open("login")).resolves.toBeTruthy();
 });
 
 it("shows nothing when the answer mixes two customers", async () => {

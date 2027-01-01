@@ -1,6 +1,6 @@
 import { channelFor, inChannel } from "@/ontos/channel";
 import { b2bGate } from "@/ontos/b2b";
-import { onCanonicalHost } from "@/ontos/canonical-host";
+import { isOldCompanyHost, onCanonicalHost } from "@/ontos/canonical-host";
 import { NextRequest, NextResponse } from "next/server";
 import {
   resolveThemeChoice,
@@ -11,18 +11,20 @@ import {
 import { hasCredentialQuery } from "@/ontos/credential-url";
 import { requestOrigin } from "@/ontos/http";
 import { isIndexable } from "@/ontos/indexing";
-import { getBrandId, hasSeveralMarkets } from "@/brand/market-policy";
+import { AKROS_ORIGIN, getBrandId, hasSeveralMarkets } from "@/brand/market-policy";
 import type { ResolutionOutcome } from "@/ontos/market";
 import { storefrontMarketKind } from "@/sroubshop/markets";
 import { Option, Schema } from "effect";
 import { legacyAddress } from "@/ontos/legacy-address";
 import { internalPath, localizeHref } from "@/ontos/market-href";
+import { returnAddress, withReturn } from "@/ontos/return-address";
 import {
   DEFAULT_MARKET_LOCALE,
   isMarketRedirectPath,
   MARKET_LOCALE_HEADER,
   splitLocale,
   STORE_PATH_HEADER,
+  STORE_SEARCH_HEADER,
   UNAVAILABLE_MARKET_PATH,
   UNKNOWN_MARKET_PATH,
 } from "@/ontos/market-locale";
@@ -150,14 +152,17 @@ const fromRetiredMarket = async (
 /** What a visitor of an old address reads when nothing in the shop replaced it. */
 const GONE_PAGE = `<!doctype html><html lang="cs"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Stránka už neexistuje | AKROS</title><h1>Stránka už neexistuje</h1><p>Tento obsah jsme z e-shopu odstranili. Pokračujte na <a href="/${DEFAULT_MARKET_LOCALE}">úvodní stránku</a>.</p></html>`;
 
+const gone = () =>
+  new NextResponse(GONE_PAGE, {
+    headers: { "content-type": "text/html; charset=utf-8" },
+    status: 410,
+  });
+
 /** An address of the old akros.cz shop moves permanently, in one redirect, to what replaced it; a dropped one is gone. */
 const fromOldShop = (request: NextRequest) => {
   const address = legacyAddress(request.nextUrl.pathname, request.nextUrl.search);
   if (address?.kind === "gone") {
-    return new NextResponse(GONE_PAGE, {
-      headers: { "content-type": "text/html; charset=utf-8" },
-      status: 410,
-    });
+    return gone();
   }
   return address === undefined
     ? undefined
@@ -165,6 +170,20 @@ const fromOldShop = (request: NextRequest) => {
         new URL(`/${DEFAULT_MARKET_LOCALE}${address.href}`, requestOrigin(request)),
         301,
       );
+};
+
+/**
+ * An address of the old company shop (b2b.akros.cz) moves, in one redirect, to the login form of the one shop, which
+ * then opens what replaced the address, or the homepage when nothing is known to. A dropped address is gone here too.
+ */
+const fromOldCompanyShop = (request: NextRequest) => {
+  const { pathname, search } = request.nextUrl;
+  const address = legacyAddress(pathname, hasCredentialQuery(request.nextUrl) ? "" : search);
+  if (address?.kind === "gone") {
+    return gone();
+  }
+  const login = withReturn("/prihlaseni", returnAddress(address?.href) ?? "/");
+  return NextResponse.redirect(`${AKROS_ORIGIN}${localizeHref(login, DEFAULT_MARKET_LOCALE)}`, 301);
 };
 
 /** Answers that need no page. The old shop comes first: its address may end like a file name (`/material-1.4404`). */
@@ -251,6 +270,7 @@ const route = async (request: NextRequest, b2b: boolean) => {
   }
   headers.set(MARKET_LOCALE_HEADER, locale);
   headers.set(STORE_PATH_HEADER, internal);
+  headers.set(STORE_SEARCH_HEADER, search);
   // The loading shell streams a 200 before the page can call notFound(): decide existence first for documents.
   const item =
     kind === "live" ? await probeItem(internal, b2b, headers, request.signal) : undefined;
@@ -322,6 +342,9 @@ const companyResponse = async (request: NextRequest) => {
 };
 
 export const proxy = async (request: NextRequest) => {
+  if (isOldCompanyHost(request)) {
+    return fromOldCompanyShop(request);
+  }
   const host = request.headers.get("host") ?? request.nextUrl.host;
   const channel = channelFor(host);
   return await inChannel(channel, async () => {

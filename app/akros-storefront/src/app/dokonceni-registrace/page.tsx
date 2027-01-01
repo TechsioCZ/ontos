@@ -4,6 +4,8 @@ import { EnrollmentProgress } from "@/components/enrollment-progress";
 import { StorefrontWideShell } from "@/components/storefront-shell";
 import { readRequestAccount } from "@/ontos/account";
 import { getDictionary, marketHref } from "@/ontos/active-market";
+import { storePath } from "@/ontos/market-href";
+import { returnAddress } from "@/ontos/return-address";
 
 export const generateMetadata = async (): Promise<Metadata> => {
   const { auth } = await getDictionary();
@@ -11,13 +13,20 @@ export const generateMetadata = async (): Promise<Metadata> => {
 };
 
 /**
- * Sign-in lands here. A customer Commerce already admits goes straight to the account; anyone else (an enrollment still
- * in progress, or an admission that cannot be read now) gets the progress checks, which recheck and redirect themselves.
+ * Sign-in lands here. A customer Commerce already admits goes straight on to the page they wanted, or the account;
+ * anyone else (an enrollment still in progress, or an admission that cannot be read now) gets the progress checks, which
+ * recheck and redirect themselves.
  */
-const EnrollmentProgressPage = async () => {
+const EnrollmentProgressPage = async ({
+  searchParams,
+}: {
+  searchParams: Promise<{ returnTo?: string | string[] }>;
+}) => {
+  const query = await searchParams;
+  const returnTo = returnAddress(query.returnTo, storePath);
   const account = await readRequestAccount().catch(() => null);
   if (account !== null) {
-    redirect(await marketHref("/muj-ucet"));
+    redirect(await marketHref(returnTo ?? "/muj-ucet"));
   }
   const { auth } = await getDictionary();
   const copy = auth.enrollment;
@@ -29,7 +38,7 @@ const EnrollmentProgressPage = async () => {
             <h1>{copy.title}</h1>
             <p>{copy.subtitle}</p>
           </header>
-          <EnrollmentProgress />
+          <EnrollmentProgress returnTo={returnTo} />
         </div>
       </section>
     </StorefrontWideShell>

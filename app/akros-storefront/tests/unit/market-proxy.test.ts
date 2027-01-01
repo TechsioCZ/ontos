@@ -171,11 +171,16 @@ describe("market routing proxy", () => {
       ["/cs/produkt/vrut?variant=3%2C5&x=a%20b", "/cs/produkt/vrut?variant=3%2C5&x=a%20b"],
       ["/", "/cs"],
       ["/produkt/vrut?variant=m6", "/cs/produkt/vrut?variant=m6"],
-      ["/nyty-trhaci-iso-15983-a2?x=1", "/cs/nyty-trhaci-iso-15983-a2?x=1"],
+      ["/nyty-trhaci-iso-15983-a2?x=1", "/cs/produkt/nyty-trhaci-iso-15983-a2?x=1"],
       ["/en/cart/summary?x=1", "/cs/kosik/shrnuti?x=1"],
       ["/cs/foo/?x=1", "/cs/foo?x=1"],
       ["/kosik/?x=1", "/cs/kosik?x=1"],
       ["/en/cart/summary/?x=1", "/cs/kosik/shrnuti?x=1"],
+      // The old shop's addresses, with the fragment of a variant.
+      [
+        "/sroub-m16-x-40-imbus-hr-din-914-a2?a=1",
+        `/cs/produkt/srouby-staveci-s-vnitrnim-sestihranem-a-hrotem-din-914-a2?variantDetail=${hexSocketId}&a=1#product-variants`,
+      ],
       ["/robots.txt", "/robots.txt"],
       ["/api/feeds/cz/heureka?x=1", "/api/feeds/cz/heureka?x=1"],
     ])("moves www %s to its final address on the apex in one 301", async (path, target) => {
@@ -183,6 +188,47 @@ describe("market routing proxy", () => {
       expect(response.status).toBe(301);
       expect(response.headers.get("location")).toBe(`https://akros.cz${target}`);
       expect(rewrite(response)).toBeNull();
+    });
+
+    it.each(["https://www.akros.cz", "https://b2b.akros.cz"])(
+      "answers 410 on %s for an old address nothing replaced",
+      async (host) => {
+        const response = await run(`${host}/paletovy-ram`);
+        expect(response.status).toBe(410);
+        expect(response.headers.get("location")).toBeNull();
+      },
+    );
+
+    it.each([
+      [
+        "/sroub-m16-x-40-imbus-hr-din-914-a2?a=1",
+        `/produkt/srouby-staveci-s-vnitrnim-sestihranem-a-hrotem-din-914-a2?variantDetail=${hexSocketId}&a=1#product-variants`,
+      ],
+      ["/srouby-s-metrickym-zavitem/", "/kategorie/srouby-s-metrickym-zavitem"],
+      ["/", "/"],
+      ["/neznama-adresa?x=1", "/"],
+      // The old registration page: nobody returns to a sign-in page.
+      ["/registrace-noveho-uzivatele-1", "/"],
+      ["//evil.com/x", "/"],
+      ["/srouby-s-metrickym-zavitem?password=secret", "/kategorie/srouby-s-metrickym-zavitem"],
+    ])("moves b2b.akros.cz%s to the login form in one 301", async (path, returnTo) => {
+      // Even while the host is still configured as the separate B2B shop.
+      rstest.stubEnv("AKROS_B2B_HOSTS", "b2b.akros.cz");
+      const response = await run(`https://b2b.akros.cz${path}`);
+      expect(response.status).toBe(301);
+      const login = new URL(response.headers.get("location") ?? "");
+      expect(login.origin + login.pathname).toBe("https://akros.cz/cs/prihlaseni");
+      expect([...login.searchParams]).toEqual([["returnTo", returnTo]]);
+      // The login form itself answers: no further redirect.
+      const form = await run(login.href);
+      expect(form.status).toBe(200);
+      expect(rewrite(form)).toBe(`https://akros.cz/prihlaseni${login.search}`);
+    });
+
+    it("keeps the page's query for the sign-in that returns to it", async () => {
+      const page = await run("/cs/detail-objednavky?order=o-1", { "x-akros-store-search": "?x" });
+      expect(forwarded(page, "x-akros-store-path")).toBe("/detail-objednavky");
+      expect(forwarded(page, "x-akros-store-search")).toBe("?order=o-1");
     });
 
     it.each([
@@ -198,10 +244,10 @@ describe("market routing proxy", () => {
     });
 
     it("removes the trailing slash of a B2B address before its gate", async () => {
-      rstest.stubEnv("AKROS_B2B_HOSTS", "b2b.akros.cz");
-      const response = await run("https://b2b.akros.cz/cs/kosik/?x=1");
+      rstest.stubEnv("AKROS_B2B_HOSTS", "b2b.shop.test");
+      const response = await run("https://b2b.shop.test/cs/kosik/?x=1");
       expect(response.status).toBe(308);
-      expect(response.headers.get("location")).toBe("https://b2b.akros.cz/cs/kosik?x=1");
+      expect(response.headers.get("location")).toBe("https://b2b.shop.test/cs/kosik?x=1");
     });
 
     it.each(["//evil.com/x", "//evil.com/", String.raw`/\evil.com`, "/cs//evil.com"])(

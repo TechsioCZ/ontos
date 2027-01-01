@@ -8,7 +8,7 @@ import type { OperationOptions } from "@ontos/storefront-runtime";
 import type { Dictionary } from "@/i18n";
 import { cs } from "@/i18n/cs";
 import { RequestError } from "./http";
-import { marketHref } from "./active-market";
+import { signInHref } from "./active-market";
 
 /** Public account transport; provider internals never reach the browser. */
 export type AccountSubmissionResponse =
@@ -389,10 +389,10 @@ export const requireCustomerAccount = async (
   const current = await readAccountState(origin, cookie, options);
   // Signed in with an unfinished registration: the shop offers to finish it rather than a second sign-in.
   if (current.state === "enrollment") {
-    redirect(await marketHref("/dokonceni-registrace"));
+    redirect(await signInHref("/dokonceni-registrace"));
   }
   if (current.state === "anonymous") {
-    redirect(await marketHref("/prihlaseni"));
+    redirect(await signInHref("/prihlaseni"));
   }
   return current.account;
 };

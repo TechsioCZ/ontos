@@ -37,7 +37,7 @@ beforeEach(async () => {
     if (request.method === "GET" && path === "/api/ontos/carts") {
       return cartAdmission;
     }
-    if (request.method === "GET" && path === "/muj-ucet") {
+    if (request.method === "GET" && ["/muj-ucet", "/produkt/vrut"].includes(path)) {
       return admissionReply.clone();
     }
     if (request.method !== "POST" || new URL(request.url).pathname !== "/api/ontos/account") {
@@ -159,6 +159,22 @@ describe("real customer forms", () => {
     expect(destinationRequests).toHaveLength(1);
     expect(localStorage).toHaveLength(0);
     expect(sessionStorage.getItem("sf-checkout-v2:AKROS-CZ:default")).toBeNull();
+  });
+  it("returns to the page the visitor came from, also after a refused attempt", async () => {
+    responses.push(
+      Response.json({ message: "Nesprávný e-mail nebo heslo." }, { status: 401 }),
+      Response.json({ outcome: "SESSION_CREATED" }),
+    );
+    render(<LoginForm returnTo="/produkt/vrut?variant=m6#product-variants" />);
+    login();
+    await screen.findByRole("alert");
+    login();
+    await waitFor(() =>
+      expect(window.location.href).toBe(
+        `${network.origin}/produkt/vrut?variant=m6#product-variants`,
+      ),
+    );
+    await settleBrowser();
   });
   it("opens the account of a signed-in customer at once, asking who they are only with the cart", async () => {
     cartAdmission = Response.json({
