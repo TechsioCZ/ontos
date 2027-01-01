@@ -690,7 +690,7 @@ describe("product detail page", () => {
           searchParams: Promise.resolve({}),
         }),
       );
-      const description = `${screws.name}. Průměr: 3–6 mm. Délka: 16–120 mm.`;
+      const description = `${screws.name}. Průměr: 3–6 mm. Délka: 16–120 mm. Na výběr 3 varianty. Kód produktu: ${screws.sku}.`;
       expect(metadata).toMatchObject({ description, openGraph: { description } });
     } finally {
       await request.close();

@@ -7,7 +7,8 @@ import { akrosSearchRulesOf } from '@app/merchandise-storefront-contracts/mercha
 import type { StorefrontCatalogSettings } from '@app/merchandise-storefront-contracts/merchandise-model';
 import {
   isUsableSearchRule,
-  SEARCH_RULE_LIMITS,
+  MAX_SEARCH_ALIASES,
+  MAX_SEARCH_RULES,
   SearchRuleSchema,
   searchRulesProblem,
 } from '@app/merchandise-storefront-contracts/search-rules';
@@ -49,6 +50,8 @@ const ruleOf = ({ from, kind, terms, to }: RuleForm) =>
 const describeRule = (rule: SearchRule) =>
   rule.kind === 'EQUIVALENT' ? rule.terms.join(' = ') : `${rule.from} → ${rule.to}`;
 
+const LIMITS = { aliases: MAX_SEARCH_ALIASES, rules: MAX_SEARCH_RULES } as const;
+
 /** Why the form cannot be saved: the rule itself, or the list it would make. */
 type Problem = 'rule' | NonNullable<ReturnType<typeof searchRulesProblem>>;
 
@@ -74,7 +77,7 @@ const RuleFields = ({
     if (problem === null) {
       return text(ruleHelp);
     }
-    return problem === 'rule' ? text(ruleError) : text(`searchRules.problems.${problem}`, SEARCH_RULE_LIMITS);
+    return problem === 'rule' ? text(ruleError) : text(`searchRules.problems.${problem}`, LIMITS);
   };
   return (
     <>

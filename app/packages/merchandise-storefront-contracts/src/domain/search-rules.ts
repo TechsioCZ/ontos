@@ -27,7 +27,7 @@ export const isUsableSearchRule = (rule: SearchRule): boolean => {
   return needles.every((needle) => NAMES_A_WORD.test(needle)) && new Set(needles).size === needles.length;
 };
 
-const MAX_SEARCH_RULES = 200;
+export const MAX_SEARCH_RULES = 200;
 export const SearchRulesSchema = Schema.Array(SearchRuleSchema).check(Schema.isMaxLength(MAX_SEARCH_RULES));
 export type SearchRules = typeof SearchRulesSchema.Type;
 
@@ -63,8 +63,7 @@ const aliasPairsOf = (rules: SearchRules) => {
 };
 
 /** Every product and variant is compared with every pair, so the whole list has one budget. */
-const MAX_SEARCH_ALIASES = 500;
-export const SEARCH_RULE_LIMITS = { aliases: MAX_SEARCH_ALIASES, rules: MAX_SEARCH_RULES } as const;
+export const MAX_SEARCH_ALIASES = 500;
 
 const identityOf = (rule: SearchRule) => {
   const needles = termsOf(rule).map((term) => readSearchQuery(term).needle);
@@ -82,17 +81,17 @@ export const searchRulesProblem = (rules: SearchRules): 'duplicate' | 'tooManyAl
   return aliasPairsOf(rules).length > MAX_SEARCH_ALIASES ? 'tooManyAliases' : undefined;
 };
 
-const WORD_CHARACTER = String.raw`[\p{L}\p{N}]`;
 /**
  * A folded word where a text names it: at the start of a word, so that „sroub“ also reads „srouby“ but „tyc“ never reads
  * „stycnik“. A number ends where it ends („m1“ is not „m10“), and a word of two characters or less has no endings.
  */
 const wordPattern = (word: string) => {
-  const start = `(?<!${WORD_CHARACTER})${RegExp.escape(word)}`;
+  const character = String.raw`[\p{L}\p{N}]`;
+  const start = `(?<!${character})${RegExp.escape(word)}`;
   if (/\d$/u.test(word)) {
     return String.raw`${start}(?!\d)`;
   }
-  return word.length > 2 ? start : `${start}(?!${WORD_CHARACTER})`;
+  return word.length > 2 ? start : `${start}(?!${character})`;
 };
 
 interface SearchAlias {
