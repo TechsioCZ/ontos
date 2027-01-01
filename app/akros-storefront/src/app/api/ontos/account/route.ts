@@ -22,6 +22,7 @@ import {
 } from "@/ontos/account";
 import type {
   AccountSubmissionResponse,
+  B2bRequestState,
   PortalRequestOptions,
   PortalRoute,
   RegistrationCompany,
@@ -314,13 +315,13 @@ const fileB2bRegistrationLead = async (
   registration: RegistrationEnrollment | undefined,
   requestId: string | undefined,
   operation: Operation,
-) => {
+): Promise<B2bRequestState | undefined> => {
   if (registration === undefined || requestId === undefined) {
-    return;
+    return undefined;
   }
   const { company } = registration;
   if (company === undefined) {
-    return;
+    return undefined;
   }
   const lead: B2bRegistrationLead = {
     companyName: company.name,
@@ -350,6 +351,32 @@ const fileB2bRegistrationLead = async (
   if (receipt?.requestId !== requestId) {
     throw new Error("B2B registration lead was not confirmed");
   }
+  return "PENDING";
+};
+
+const successBody = (
+  data: Schema.JsonObject,
+  result: typeof replySchema.Type,
+  b2bRequest: B2bRequestState | undefined,
+) => {
+  // The remaining governed owner transitions continue durably; this is not customer completion.
+  const outcome = accountOutcome(data, result);
+  return b2bRequest === undefined ? { outcome } : { b2bRequest, outcome };
+};
+
+const rejectionBody = (
+  data: Schema.JsonObject,
+  result: typeof replySchema.Type,
+  message: string,
+  b2bRequest: B2bRequestState | undefined,
+): AccountSubmissionResponse => {
+  const unverified = data.operation === "login" && result.code === "PORTAL_EMAIL_UNVERIFIED";
+  if (unverified) {
+    return b2bRequest === undefined
+      ? { code: "verification_required", message }
+      : { b2bRequest, code: "verification_required", message };
+  }
+  return b2bRequest === undefined ? { message } : { b2bRequest, message };
 };
 
 const submissionRefusal = (
@@ -358,6 +385,7 @@ const submissionRefusal = (
   response: Response,
   t: Dictionary,
   responseHeaders: Headers,
+  b2bRequest: B2bRequestState | undefined,
 ) => {
   if (!response.ok) {
     const registrationRefused =
@@ -377,11 +405,10 @@ const submissionRefusal = (
     const message = offerAccountRecovery
       ? t.server.account.registrationRefused
       : accountMessage(t, response.status, result.code);
-    const rejection: AccountSubmissionResponse =
-      data.operation === "login" && result.code === "PORTAL_EMAIL_UNVERIFIED"
-        ? { code: "verification_required", message }
-        : { message };
-    return Response.json(rejection, { headers: responseHeaders, status: response.status });
+    return Response.json(rejectionBody(data, result, message, b2bRequest), {
+      headers: responseHeaders,
+      status: response.status,
+    });
   }
   if (data.operation === resendVerification) {
     if (result.outcome !== "EMAIL_VERIFICATION_REQUESTED") {
@@ -428,6 +455,7 @@ export const POST = async (request: Request) => {
   const t = requestDictionary(request);
   const responseHeaders = new Headers(noStore);
   const lifetime = storefrontRuntime.runSync(createOperation({ signal: request.signal }));
+  let b2bRequest: B2bRequestState | undefined;
   try {
     guard(request, t);
     const origin = requestOrigin(request);
@@ -449,7 +477,7 @@ export const POST = async (request: Request) => {
       data,
       t,
     );
-    await fileB2bRegistrationLead(registration, registrationRequestId, lifetime);
+    b2bRequest = await fileB2bRegistrationLead(registration, registrationRequestId, lifetime);
     const response = await portalRequest(
       route,
       origin,
@@ -462,7 +490,7 @@ export const POST = async (request: Request) => {
     const result = Result.getOrThrow(
       decodeReply(response.status === 204 ? {} : await response.json()),
     );
-    const refusal = submissionRefusal(data, result, response, t, responseHeaders);
+    const refusal = submissionRefusal(data, result, response, t, responseHeaders, b2bRequest);
     if (refusal !== null) {
       return refusal;
     }
@@ -482,15 +510,9 @@ export const POST = async (request: Request) => {
         );
       });
     }
-    return Response.json(
-      {
-        // The remaining governed owner transitions continue durably; this is not customer completion.
-        outcome: accountOutcome(data, result),
-      },
-      { headers: responseHeaders },
-    );
+    return Response.json(successBody(data, result, b2bRequest), { headers: responseHeaders });
   } catch (error) {
-    return problem(error, accountMessage(t, 503), responseHeaders);
+    return problem(error, accountMessage(t, 503), responseHeaders, { b2bRequest });
   } finally {
     lifetime.dispose();
   }

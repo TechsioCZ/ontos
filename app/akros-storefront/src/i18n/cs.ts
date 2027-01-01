@@ -441,6 +441,8 @@ export const cs = {
     accountUnavailable: "Účet je dočasně nedostupný.",
     alreadyRegistered: "Již jste registrováni?",
     b2bLabel: "Registruji se jako firma (B2B)",
+    b2bRequestAccepted: "Žádost o B2B účet byla přijata.",
+    b2bRequestPending: "Čeká na vyřízení.",
     backToLogin: "Zpět na přihlášení",
     benefits: {
       discounts: {

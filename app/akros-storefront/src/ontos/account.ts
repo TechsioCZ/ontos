@@ -11,9 +11,16 @@ import { RequestError } from "./http";
 import { marketHref } from "./active-market";
 
 /** Public account transport; provider internals never reach the browser. */
+export type B2bRequestState = "PENDING";
 export type AccountSubmissionResponse =
-  | { readonly code?: never; readonly message?: never; readonly outcome: string }
   | {
+      readonly b2bRequest?: B2bRequestState;
+      readonly code?: never;
+      readonly message?: never;
+      readonly outcome: string;
+    }
+  | {
+      readonly b2bRequest?: B2bRequestState;
       readonly code?: "verification_required";
       readonly message: string;
       readonly outcome?: never;

@@ -420,6 +420,7 @@ describe("owner-backed customer account transport", () => {
       ico: " 12345678 ",
     });
     expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ b2bRequest: "PENDING", outcome: "ENROLLMENT_STARTED" });
     expect(ownerRequests).toHaveLength(2);
     const lead = requestAt(ownerRequests, 0);
     expect(new URL(lead.url).pathname).toBe(`${ownerBase}/inquiries`);
@@ -448,12 +449,53 @@ describe("owner-backed customer account transport", () => {
       ico: "12345678",
     });
     expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ b2bRequest: "PENDING", outcome: "ENROLLMENT_STARTED" });
     expect(ownerRequests).toHaveLength(2);
     expect(await requestAt(ownerRequests, 0).json()).toEqual(b2bLeadBody("neuvedeno"));
     expect(await requestAt(ownerRequests, 1).json()).toMatchObject({
       company: { ico: "12345678", name: "AKROS Test s.r.o." },
       journey: "RETAIL_SELF_ENROLLMENT",
     });
+  });
+  it("confirms a filed B2B request even when account enrollment is refused", async () => {
+    ownerAnswer = b2bOwnerAnswer(() =>
+      Response.json({ code: "ACTION_PERMISSION_DENIED" }, { status: 403 }),
+    );
+    const response = await submit({
+      ...registration,
+      b2b: true,
+      companyName: "AKROS Test s.r.o.",
+      ico: "12345678",
+    });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({
+      b2bRequest: "PENDING",
+      message:
+        "Registraci se nepodařilo dokončit. Zkontrolujte údaje. Pokud už máte účet, zkuste se přihlásit.",
+    });
+    expect(ownerRequests).toHaveLength(2);
+    expect(new URL(requestAt(ownerRequests, 0).url).pathname).toBe(`${ownerBase}/inquiries`);
+    expect(new URL(requestAt(ownerRequests, 1).url).pathname).toBe(
+      `${ownerBase}/customer-enrollments`,
+    );
+  });
+  it("confirms a filed B2B request even when account enrollment is unavailable", async () => {
+    ownerAnswer = (request) =>
+      new URL(request.url).pathname === `${ownerBase}/inquiries`
+        ? Response.json({ requestId: registration.requestId, taskId: "b2b-lead-task" })
+        : disconnect;
+    const response = await submit({
+      ...registration,
+      b2b: true,
+      companyName: "AKROS Test s.r.o.",
+      ico: "12345678",
+    });
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({
+      b2bRequest: "PENDING",
+      message: "Spojení s účtem je dočasně nedostupné. Zkuste to prosím znovu.",
+    });
+    expect(ownerRequests).toHaveLength(2);
   });
   it("refuses a B2B registration before enrollment when the staff lead cannot be filed", async () => {
     ownerAnswer = () => Response.json({ code: "ACTION_SERVICE_UNAVAILABLE" }, { status: 503 });
@@ -464,6 +506,7 @@ describe("owner-backed customer account transport", () => {
       ico: "12345678",
     });
     expect(response.status).toBe(503);
+    expect(await response.json()).not.toHaveProperty("b2bRequest");
     expect(ownerRequests).toHaveLength(1);
     expect(new URL(requestAt(ownerRequests, 0).url).pathname).toBe(`${ownerBase}/inquiries`);
   });
