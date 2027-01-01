@@ -39,8 +39,10 @@ const differentNames = (name: string | undefined, registered: string | undefined
   name !== undefined && registered !== undefined && normalizedCustomerName(name) !== normalizedCustomerName(registered);
 
 /** A preview never becomes write evidence: the Action checks the actual accepted DIČ separately. */
-export const ViesStatus = ({ aresName, compareIco, saved, value }: ViesStatusProps) => {
+export const ViesStatus = ({ aresName, compareIco, saved: recorded, value }: ViesStatusProps) => {
   const { t } = useModernI18n();
+  // A recorded outage says nothing about the DIČ, so it is looked up again instead of being shown forever.
+  const saved = recorded?.status === 'UNAVAILABLE' ? undefined : recorded;
   const dic = value.trim().toUpperCase();
   const [preview, setPreview] = useState<{
     readonly businessName: string | undefined;

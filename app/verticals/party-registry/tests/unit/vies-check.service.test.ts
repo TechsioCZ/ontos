@@ -103,12 +103,28 @@ const mock = (run: Parameters<typeof HttpClient.make>[0]) =>
     );
   });
 }
-it.layer(mock(() => Effect.never))('VIES timeout', (suite) => {
-  suite.effect('a stalled member state returns UNAVAILABLE within the checkout budget', () =>
-    Effect.gen(function* timeout() {
+it.layer(
+  mock((request) =>
+    Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({ ...identity, valid: true }))).pipe(
+      Effect.delay('7 seconds'),
+    ),
+  ),
+)('VIES Czech latency', (suite) => {
+  suite.effect('an answer after seven seconds, usual for Czech numbers, still verifies the DIČ', () =>
+    Effect.gen(function* slowAnswer() {
       const service = yield* ViesCheckService;
       const fiber = yield* service.check(dic).pipe(Effect.forkChild);
       yield* TestClock.adjust('7 seconds');
+      expect((yield* Fiber.join(fiber)).status).toBe('VALID');
+    }),
+  );
+});
+it.layer(mock(() => Effect.never))('VIES timeout', (suite) => {
+  suite.effect('a stalled member state returns UNAVAILABLE within the lookup budget', () =>
+    Effect.gen(function* timeout() {
+      const service = yield* ViesCheckService;
+      const fiber = yield* service.check(dic).pipe(Effect.forkChild);
+      yield* TestClock.adjust('12 seconds');
       expect((yield* Fiber.join(fiber)).status).toBe('UNAVAILABLE');
     }),
   );
@@ -123,13 +139,13 @@ it.layer(mock(() => Effect.never))('VIES timeout', (suite) => {
       : Effect.never;
   });
   it.layer(layer)('VIES bulk observations', (suite) => {
-    suite.effect('one stalled lookup spends only one checkout budget and preserves prior evidence', () =>
+    suite.effect('one stalled lookup spends only one lookup budget and preserves prior evidence', () =>
       Effect.gen(function* bulk() {
         const values = [dic, dic, 'CZ11111111', 'CZ22222222'];
         const fiber = yield* prepareVies(values.map((value) => ({ identifierType: 'CZ_DIC', value }))).pipe(
           Effect.forkChild,
         );
-        yield* TestClock.adjust('6 seconds');
+        yield* TestClock.adjust('12 seconds');
         const observations = yield* Fiber.join(fiber);
         expect([...observations.values()].map(({ status }) => status)).toEqual(['VALID', 'UNAVAILABLE', 'UNAVAILABLE']);
         expect(calls).toBe(2);

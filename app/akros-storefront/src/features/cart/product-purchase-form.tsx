@@ -168,7 +168,6 @@ const orderQuantityError = (
 };
 
 interface VariantOrderControlProps {
-  initialQuantity?: number;
   mode: "minimum" | "package";
   product: CatalogPurchaseProduct;
   variant?: CatalogPurchaseVariant;
@@ -257,11 +256,10 @@ const usePurchaseQuantity = (
   maximum: number,
   minimum: number,
   isPackage: boolean,
-  initialQuantity?: number,
 ) => {
   const backorders = useBackorders();
   const first = isPackage ? minimum : (typedOrderQuantity(item, minimum, backorders) ?? minimum);
-  const [quantity, setQuantity] = useState(initialQuantity ?? first);
+  const [quantity, setQuantity] = useState(first);
   const [showError, setShowError] = useState(false);
   const [adjustedFrom, setAdjustedFrom] = useState<number>();
   const [stockLimited, trackStockLimit] = useStockLimit(maximum);
@@ -714,20 +712,6 @@ const tableHeaderStyle = {
 };
 const columnHeaderStyle = (width: string) => ({ ...tableHeaderStyle, width });
 
-const tableDefaultQuantity = (
-  constraints: ReturnType<typeof getVariantOrderConstraints>,
-): number | undefined => {
-  const { backorders, isPackage, item, maximum, minimum } = constraints;
-  if (isPackage || item.unit.trim().toLowerCase() !== "ks") {
-    return undefined;
-  }
-  const preferred = 10;
-  if (preferred < minimum || preferred > maximum) {
-    return undefined;
-  }
-  return normalizeOrderQuantity(item, preferred, backorders) === preferred ? preferred : undefined;
-};
-
 /** The quantity of the first whole package a variant can sell, including any required rounding. */
 const getWholePackageSelection = ({
   backorders,
@@ -1098,9 +1082,8 @@ const VariantRowPurchase = ({
     priceTiers,
     step,
   } = constraints;
-  const initialQuantity = tableDefaultQuantity(constraints);
   const { adjustedFrom, first, onChange, onValueCommit, quantity, showError, stockLimited } =
-    usePurchaseQuantity(cartItem, maximum, minimum, isPackage, initialQuantity);
+    usePurchaseQuantity(cartItem, maximum, minimum, isPackage);
   const packageSelection = hasWholePackage(item)
     ? getWholePackageSelection({ backorders, product, variant: item })
     : undefined;

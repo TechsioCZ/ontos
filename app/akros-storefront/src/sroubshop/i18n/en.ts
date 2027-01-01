@@ -448,6 +448,8 @@ export const en: Dictionary = {
     accountUnavailable: "Your account is temporarily unavailable.",
     alreadyRegistered: "Already registered?",
     b2bLabel: "I am registering as a company (B2B)",
+    b2bRequestAccepted: "The B2B account request has been received.",
+    b2bRequestPending: "Awaiting review.",
     backToLogin: "Back to sign in",
     benefits: {
       discounts: {

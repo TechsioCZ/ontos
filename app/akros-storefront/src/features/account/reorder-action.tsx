@@ -70,7 +70,6 @@ const resolveOrder = async (orderId: string) => {
     cache: "no-store",
     headers: { "content-type": "application/json", ...marketRequestHeaders() },
     method: "POST",
-    signal: AbortSignal.timeout(10_000),
   });
   if (!response.ok) {
     throw new Error("Repeat order was not resolved");

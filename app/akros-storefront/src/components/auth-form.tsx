@@ -21,6 +21,7 @@ import { prepareAccountCarts } from "@/features/cart/account-carts";
 import { resetCustomerData } from "@/features/cart/reset-customer-data";
 
 const accountResponseSchema = Schema.Struct({
+  b2bRequest: Schema.optionalKey(Schema.Literal("PENDING")),
   code: Schema.optionalKey(Schema.String),
   message: Schema.optionalKey(Schema.NullOr(Schema.String)),
   outcome: Schema.optionalKey(Schema.String),
@@ -165,6 +166,7 @@ const nonBlankPattern = String.raw`.*\S.*`;
 export const RegistrationForm = () => {
   const copy = useDictionary().auth;
   const [b2b, setB2b] = useState(false);
+  const [b2bRequestPending, setB2bRequestPending] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [pending, setPending] = useState(false);
@@ -190,8 +192,10 @@ export const RegistrationForm = () => {
     }
     setPending(true);
     setErrorMessage("");
+    setB2bRequestPending(false);
     try {
       const result = await submitAccount(fields, "register", submission.current.requestId);
+      setB2bRequestPending(result.b2bRequest === "PENDING");
       if (!result.ok) {
         setErrorMessage(result.message ?? copy.accountUnavailable);
       } else if (result.outcome === "ENROLLMENT_STARTED") {
@@ -356,7 +360,17 @@ export const RegistrationForm = () => {
         {pending ? copy.creating : copy.create}
       </Button>
       {errorMessage && <p role="alert">{errorMessage}</p>}
-      {submitted && <output className="sf-form-success">{copy.registrationAccepted}</output>}
+      {(submitted || b2bRequestPending) && (
+        <output className="sf-form-success">
+          {submitted && <span>{copy.registrationAccepted}</span>}
+          {submitted && b2bRequestPending && <br />}
+          {b2bRequestPending && (
+            <span>
+              {copy.b2bRequestAccepted} {copy.b2bRequestPending}
+            </span>
+          )}
+        </output>
+      )}
     </form>
   );
 };

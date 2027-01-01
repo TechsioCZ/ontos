@@ -4,7 +4,8 @@ import { HttpClient, HttpClientRequest, HttpClientResponse } from 'effect/http';
 import { ViesUnavailable } from './vies-unavailable.ts';
 import type { ViesEvidence } from '../../../shared/domain/vies.ts';
 
-export const VIES_CHECK_BUDGET = '6 seconds';
+/** VIES answers Czech numbers after 5–8 seconds (other member states in under one), so the budget leaves room above that. */
+export const VIES_CHECK_BUDGET = '12 seconds';
 const endpoint = 'https://ec.europa.eu/taxation_customs/vies/rest-api/check-vat-number';
 const responseSchema = Schema.Struct({
   countryCode: Schema.String,

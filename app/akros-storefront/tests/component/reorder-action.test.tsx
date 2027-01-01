@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { settleBrowser } from "../support/browser";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -50,6 +51,7 @@ const line = (variantId: string, quantity: number): CartLine => ({
 });
 let network: Awaited<ReturnType<typeof serveHttp>>;
 let response: Response;
+let answer: (request: Request) => Response | Promise<Response>;
 const respond = (body: ReorderResolution | { message: string }, status = 200) => {
   response = Response.json(body, { status });
 };
@@ -57,6 +59,7 @@ const respond = (body: ReorderResolution | { message: string }, status = 200) =>
 describe("repeat order", () => {
   beforeEach(async () => {
     response = new Response("No reorder response configured", { status: 500 });
+    answer = () => response.clone();
     network = await serveHttp((request) => {
       if (
         request.method !== "POST" ||
@@ -64,7 +67,7 @@ describe("repeat order", () => {
       ) {
         return new Response("Unknown endpoint", { status: 404 });
       }
-      return response.clone();
+      return answer(request);
     });
     browserAt(network.origin);
   });
@@ -108,6 +111,38 @@ describe("repeat order", () => {
     );
   });
 
+  it("adds the reordered lines when the response arrives after more than ten seconds", async () => {
+    const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
+    const timeout = rstest
+      .spyOn(AbortSignal, "timeout")
+      .mockImplementation((milliseconds) =>
+        nativeTimeout(Math.max(1, Math.ceil(milliseconds / 50))),
+      );
+    answer = async () => {
+      await delay(250);
+      return Response.json({ items: [line("slow", 20)], skipped: [] });
+    };
+    try {
+      render(
+        <DemoCart>
+          <ReorderAction lineCount={1} orderId="slow" orderNumber="2026-010" />
+          <CurrentCart />
+        </DemoCart>,
+      );
+      const user = userEvent.setup();
+      const button = screen.getByRole("button");
+      await waitFor(() => expect(button).toHaveProperty("disabled", false));
+      await user.click(button);
+      await screen.findByRole("link");
+      expect(JSON.parse(screen.getByTestId<HTMLDataElement>("lines").value)).toEqual([
+        { priceMinor: 121, quantity: 20, variantId: "slow" },
+      ]);
+      expect(document.querySelector('[data-type="error"]')).toBeNull();
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
   it("reports lines OntOS no longer offers and adds the rest", async () => {
     respond({ items: [line("a", 20)], skipped: [{ reason: "not-offered", sku: "OLD-1" }] });
     render(
@@ -140,8 +175,12 @@ describe("repeat order", () => {
     await waitFor(() => expect(button).toHaveProperty("disabled", false));
     await user.click(button);
     await waitFor(() => expect(network.requests).toHaveLength(1));
-    await act(async () => await network.idle());
+    await waitFor(() => expect(document.querySelector('[data-type="error"]')).not.toBeNull());
     expect(JSON.parse(screen.getByTestId<HTMLDataElement>("lines").value)).toEqual([]);
+    expect(screen.getByText("Objednávku se nepodařilo zopakovat.")).toBeTruthy();
+    expect(screen.getByText("Zkuste to znovu.")).toBeTruthy();
+    expect(button).toHaveProperty("disabled", false);
+    await act(async () => await network.idle());
   });
 
   it("explains an order without lines", async () => {
