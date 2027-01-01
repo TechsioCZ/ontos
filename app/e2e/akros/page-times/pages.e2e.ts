@@ -5,7 +5,7 @@ import type { Browser } from '@e2e-dev/web';
 import { web } from '@e2e-dev/web';
 import { withDraft } from '../lib/cart-draft.ts';
 import { CATALOG } from '../lib/data.ts';
-import { b2bUrl, required, shopUrl } from '../lib/env.ts';
+import { required, shopUrl } from '../lib/env.ts';
 import { expect, test } from '../lib/fixtures.ts';
 import { newIdentity } from '../lib/identity.ts';
 import type { Layout } from '../lib/layouts.ts';
@@ -169,8 +169,8 @@ const RUNS: Record<Audience, (samples: Sample[], stopAt: number) => Promise<void
   company: (samples, stopAt) =>
     measureSignedIn(
       'company',
-      b2bUrl(),
-      (shop) => shop.signInCompany(b2bUrl(), required('AKROS_B2B_TEST_EMAIL'), required('AKROS_B2B_TEST_PASSWORD')),
+      shopUrl(),
+      (shop) => shop.signInCompany(required('AKROS_B2B_TEST_EMAIL'), required('AKROS_B2B_TEST_PASSWORD')),
       samples,
       stopAt,
     ),

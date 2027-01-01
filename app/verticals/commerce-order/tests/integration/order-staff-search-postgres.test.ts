@@ -175,7 +175,7 @@ const bundleSnapshot = (tenantId: string) => ({
       total: { amount: '1210', currency: 'CZK' },
     },
   },
-  storefrontId: 'akros-b2b',
+  storefrontId: 'akros-storefront',
 });
 
 const orderStaffSearchScenario = Effect.gen(function* orderStaffSearch() {

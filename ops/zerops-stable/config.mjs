@@ -133,7 +133,6 @@ export const STABLE_VARIABLES = {
       CLOUDFLARE_EMAIL_ACCOUNT_ID: (value, path) => text(value, path, /^[\da-f]{32}$/u, 'a Cloudflare account id'),
     },
     optional: {
-      AKROS_B2B_ORIGIN: origin,
       /** @param {unknown} value @param {string} path */
       AKROS_WITHDRAWAL_COPY_TO: (value, path) => text(value, path, EMAIL_ADDRESS, 'an e-mail address'),
       ONTOS_PRIVACY_SOURCE_SYNC_PROCESSING_ENABLED: (value, path) => text(value, path, /^(?:true|false)$/u, 'true or false'),
@@ -143,7 +142,6 @@ export const STABLE_VARIABLES = {
     ...storefrontVariables,
     optional: {
       ...storefrontVariables.optional,
-      AKROS_B2B_ERP_OFFERS: (value, path, variables) => erpOffers(value, path, variables.ONTOS_STOREFRONT_LEGAL_ENTITY_ID),
       STOREFRONT_THEME_PREVIEW_ENABLED: (value, path) => text(value, path, /^(?:true|false)$/u, 'true or false'),
     },
   },

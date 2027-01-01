@@ -15,7 +15,10 @@ import { localizeHref, stripLocale } from "./market-locale";
 export interface ClientMarket {
   /** Rendering policy set by the storefront server, never read from a saved cart. */
   brand?: BrandId;
+  /** The signed-in visitor buys for a company: net prices first, exact stock per warehouse, cart files. */
   business?: boolean;
+  /** That company's name, for its own buyer only. */
+  companyName?: string;
   configured: boolean;
   /** Countries the market's orders may be billed and delivered to (market catalog COUNTRY jurisdictions). */
   countries: readonly string[];

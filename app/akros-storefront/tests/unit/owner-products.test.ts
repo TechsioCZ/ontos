@@ -2,7 +2,6 @@ import { StorefrontProductFactsQuestionSchema } from "@app/commerce-storefront-a
 import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { storefrontRuntime } from "@/ontos/runtime";
 import { Exit, Predicate, Schema } from "effect";
-import { inChannel } from "@/ontos/channel";
 import {
   readOwnerProductBySlug,
   readOwnerProducts,
@@ -266,10 +265,6 @@ describe("B2C Catalog facts", () => {
         await storefrontRuntime.runPromiseExit(readOwnerProductsByIds(market, [id(99)])),
       ),
     ).toBe(true);
-    const business = await inChannel("B2B", () =>
-      storefrontRuntime.runPromiseExit(readOwnerProducts(market)),
-    );
-    expect(Exit.isFailure(business)).toBe(true);
     expect(batches).toHaveLength(3);
   });
 });

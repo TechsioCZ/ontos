@@ -11,7 +11,7 @@ import type { Operation } from "@ontos/storefront-runtime";
 import { createOperation, OWNER_WORK_LIMIT } from "@ontos/storefront-runtime";
 import { Effect, Result, Schema } from "effect";
 
-import { inChannel, requestChannel } from "./channel";
+import { inDetached } from "./detached";
 import { OntosError, OperationError, storefrontRead } from "./gateway";
 import { storefrontRuntime } from "./runtime";
 import { renderOperation } from "./render-operation";
@@ -144,7 +144,7 @@ const query = (params: Readonly<Record<string, string | undefined>>) => {
   return search.toString();
 };
 
-/** Published Content is the same for every visitor of a channel: shared like the catalogue, stale while refreshing. */
+/** Published Content is the same for every visitor: shared like the catalogue, stale while refreshing. */
 const CONTENT_TTL_MS = 15_000;
 
 /** Content that is not there in this language, or is no longer published, is a missing page. */
@@ -303,10 +303,9 @@ const loadListed = async (
 ): Promise<ListedRevision | undefined> => {
   const operation = storefrontRuntime.runSync(createOperation());
   try {
-    const channel = await requestChannel();
     const content = await unlessMissing(
       async () =>
-        await inChannel(channel, async () => await loadUse(useKey, language, contentId, operation)),
+        await inDetached(async () => await loadUse(useKey, language, contentId, operation)),
     );
     if (content?.useKey !== useKey || content.language !== language) {
       return undefined;
@@ -336,15 +335,7 @@ const readListed = async (
   caller?: Operation,
 ): Promise<ListedRevision | undefined> => {
   const { contentId, dependencies, language, revisionId, useKey, variantId } = entry;
-  const key = JSON.stringify([
-    await requestChannel(),
-    language,
-    useKey,
-    contentId,
-    variantId,
-    revisionId,
-    dependencies,
-  ]);
+  const key = JSON.stringify([language, useKey, contentId, variantId, revisionId, dependencies]);
   const held = listedRevisions.get(key);
   if (held !== undefined) {
     return held;

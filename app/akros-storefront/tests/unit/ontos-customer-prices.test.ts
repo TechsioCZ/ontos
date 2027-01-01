@@ -2,8 +2,8 @@ import type { readProducts as catalogRead } from "@/ontos/catalog-server";
 import { createOperation, OperationError } from "@ontos/storefront-runtime";
 import { Layer, ManagedRuntime, Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
+import { discountedNetMinor } from "@app/shared-contracts/order-line-amounts";
 import { projectProducts } from "@/ontos/catalog-projection";
-import { inChannel } from "@/ontos/channel";
 import {
   clearSharedReads,
   createSharedReader,
@@ -105,14 +105,14 @@ const readHits = async (page: Page) =>
   await inOperation(async (operation) => await withSearchHitPrices(page, operation));
 const readShown = async (page: Page) => await readPrices(page, false);
 
-const stubPriceScope = (channelId: "B2C" | "B2B", marketId: string) => {
+const stubPriceScope = () => {
   rstest.stubEnv(
-    channelId === "B2B" ? "AKROS_B2B_ERP_OFFERS" : "ONTOS_STOREFRONT_ERP_OFFERS",
+    "ONTOS_STOREFRONT_ERP_OFFERS",
     JSON.stringify({
       [legalEntityId]: {
-        channelId,
+        channelId: "B2C",
         currencyCode: noGroupPrice.currencyCode,
-        marketId,
+        marketId: "cz",
         unitId,
         unitQuantity: "1",
       },
@@ -123,7 +123,7 @@ const stubPriceScope = (channelId: "B2C" | "B2B", marketId: string) => {
 beforeEach(() => {
   rstest.clearAllMocks();
   rstest.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
-  stubPriceScope("B2C", "cz");
+  stubPriceScope();
   rstest.mocked(requestPortal).mockResolvedValue({
     cookie: "commerce-portal.session_token=fixture-only",
     origin: fixtureOrigin,
@@ -1099,27 +1099,38 @@ describe("customer catalogue price refusals at the charge boundary", () => {
   });
 });
 
-it("uses the B2B session's ERP amount and group for the quote claim without changing the shared catalog", async () => {
-  stubPriceScope("B2B", "wholesale");
-  const original = sharedPage();
-  answer([{ ...groupPrice, netAmount: "0.750000000" }]);
-  const priced = await inChannel("B2B", () => readPrices(original, true));
-  const line = { productId: "fixture-product" };
-  expect(groupPriceClaimOf(priced, line)).toEqual({
-    catalogVariantId: variantId,
-    netMinor: 75,
-    priceGroupId: groupId,
-  });
-  expect(groupPriceClaimOf(original, line)).toBeUndefined();
-  expect(portalRequest).toHaveBeenCalledWith(
-    "prices",
-    fixtureOrigin,
-    "commerce-portal.session_token=fixture-only",
-    expect.objectContaining({ marketId: "wholesale" }),
-    undefined,
-    expect.anything(),
-  );
-});
+// Class 3 price, ordered quantity and net line total of five ABRA order rows of one class 3, 45 % firm.
+it.each([
+  ["1.26", 50, 3465],
+  ["5.32", 20, 5852],
+  ["1.58", 2, 174],
+  ["0.19", 1350, 14_108],
+  ["2.33", 200, 25_630],
+  // The first client's own check: 1,05 Kč less 45 % is 57,75 Kč for 100 pieces.
+  ["1.05", 100, 5775],
+])(
+  "charges a company ABRA's own total: class 3 at %s CZK x %i less 45 %%",
+  async (netAmount, quantity, total) => {
+    const line = { productId: "fixture-product" };
+    const read = async (discountsExcluded: boolean) => {
+      portalRequest.mockResolvedValue(
+        Response.json({
+          dealerDiscountBps: 4500,
+          outcome: "PRICED",
+          prices: [{ ...groupPrice, netAmount }],
+        }),
+      );
+      return await readPrices(sharedPage({ discountsExcluded }), true);
+    };
+    const page = await read(false);
+    const list = groupPriceClaimOf(page, line)?.netMinor ?? 0;
+    expect(discountedNetMinor(list, dealerDiscountOf(page, line) ?? 0, quantity)).toBe(total);
+    // An excluded card keeps the whole class price.
+    const excluded = await read(true);
+    expect(excluded.products[0]?.customerPrice?.netMinor).toBe(list);
+    expect(dealerDiscountOf(excluded, line)).toBeUndefined();
+  },
+);
 
 const cookieFor = (session: string) => `commerce-portal.session_token=fixture-${session}`;
 
@@ -1155,7 +1166,6 @@ describe("CEN-01: one fixture SKU at one unit", () => {
   const line = { productId: "fixture-product" };
   beforeEach(() => {
     rstest.stubEnv("STOREFRONT_BRAND", "akros");
-    stubPriceScope("B2B", "wholesale");
     portalRequest.mockImplementation(async (_route, _origin, cookie) => {
       const assignment = assignments.find(({ session }) => cookieFor(session) === cookie);
       if (assignment === undefined) {
@@ -1169,50 +1179,48 @@ describe("CEN-01: one fixture SKU at one unit", () => {
     });
   });
 
-  for (const channel of ["B2C", "B2B"] as const) {
-    it.each(assignments)(
-      `${channel} keeps the group and amount assigned to $session`,
-      async ({ grossMinor, netMinor, priceGroupId, session }) => {
-        const cookie = cookieFor(session);
-        requestPortal.mockResolvedValue({ cookie, origin: fixtureOrigin });
-        const shared = publicPage();
-        const priced = await inChannel(channel, () => readPrices(shared, false));
-        expect(portalRequest).toHaveBeenCalledExactlyOnceWith(
-          "prices",
-          fixtureOrigin,
-          cookie,
-          {
-            currencyCode: noGroupPrice.currencyCode,
-            marketId: channel === "B2B" ? "wholesale" : "cz",
-            unit: { quantity: "1", unitId },
-            variants: [{ productId, variantId }],
-          },
-          undefined,
-          expect.anything(),
-        );
-        expect(groupPriceClaimOf(priced, line)).toEqual({
-          catalogVariantId: variantId,
-          netMinor,
-          priceGroupId,
-        });
-        expect(priced.products[0]).toMatchObject({
-          detail: {
-            priceTiers: [
-              { minimumQuantity: 1, priceExcludingVatMinor: netMinor, priceMinor: grossMinor },
-            ],
-          },
-          priceMinor: grossMinor,
-        });
-        expect(shared.products[0]?.customerPrice).toBeUndefined();
-      },
-    );
-  }
+  it.each(assignments)(
+    "keeps the group and amount assigned to $session",
+    async ({ grossMinor, netMinor, priceGroupId, session }) => {
+      const cookie = cookieFor(session);
+      requestPortal.mockResolvedValue({ cookie, origin: fixtureOrigin });
+      const shared = publicPage();
+      const priced = await readPrices(shared, false);
+      expect(portalRequest).toHaveBeenCalledExactlyOnceWith(
+        "prices",
+        fixtureOrigin,
+        cookie,
+        {
+          currencyCode: noGroupPrice.currencyCode,
+          marketId: "cz",
+          unit: { quantity: "1", unitId },
+          variants: [{ productId, variantId }],
+        },
+        undefined,
+        expect.anything(),
+      );
+      expect(groupPriceClaimOf(priced, line)).toEqual({
+        catalogVariantId: variantId,
+        netMinor,
+        priceGroupId,
+      });
+      expect(priced.products[0]).toMatchObject({
+        detail: {
+          priceTiers: [
+            { minimumQuantity: 1, priceExcludingVatMinor: netMinor, priceMinor: grossMinor },
+          ],
+        },
+        priceMinor: grossMinor,
+      });
+      expect(shared.products[0]?.customerPrice).toBeUndefined();
+    },
+  );
 
-  it("B2C logout restores the first public price, not a group or a later quantity break", async () => {
+  it("logout restores the first public price, not a group or a later quantity break", async () => {
     const shared = publicPage();
     const readAs = (cookie: string | null) => {
       requestPortal.mockResolvedValue({ cookie, origin: fixtureOrigin });
-      return inChannel("B2C", () => readPrices(shared, false));
+      return readPrices(shared, false);
     };
     const lime = await readAs(cookieFor("lime"));
     const sand = await readAs(cookieFor("sand"));

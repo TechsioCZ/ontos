@@ -43,6 +43,12 @@ describe('Commerce Storefront API definition', () => {
       expect(annotations.audience).toStrictEqual({ actors: ['guest', 'portal'], channels: ['B2C'] });
       return;
     }
+    // A company's buyer acts on either Channel: the grant the customer holds decides, never the Channel.
+    const company = operationId.startsWith('counterparty-') || operationId.startsWith('invitation-acceptance.');
+    if (company) {
+      expect(annotations.audience).toStrictEqual({ actors: ['b2b'], channels: ['B2C', 'B2B'] });
+      return;
+    }
     const customers = route.channels.map((channel) => (channel === 'B2C' ? 'retail' : 'b2b'));
     const guestBesideCustomers = route.form === 'guestOrCustomerRead' || route.form === 'guestOrCustomerAction';
     const visitorAlone = route.form === 'publicRead' || route.form === 'publicAction';

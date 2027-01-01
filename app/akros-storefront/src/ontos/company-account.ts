@@ -2,23 +2,28 @@ import "server-only";
 import { StorefrontCounterpartyAccessListResponseSchema } from "@app/commerce-storefront-api-contracts/counterparty-access";
 import { StorefrontCounterpartyAccessChangeGrantResponseSchema } from "@app/commerce-storefront-api-contracts/counterparty-access-change";
 import { StorefrontCounterpartyProfileReadResponseSchema } from "@app/commerce-storefront-api-contracts/counterparty-profile";
-import { StorefrontMeReadResponseSchema } from "@app/commerce-storefront-api-contracts/me";
 import {
   StorefrontAddressDefaultsSchema,
   StorefrontAddressSchema,
 } from "@app/commerce-storefront-api-contracts/retail-address";
-import { flow, Option, Schema } from "effect";
+import { Option, Schema } from "effect";
 import type {
   AddressBook,
   AddressBookCommand,
   AddressDefaults,
   SavedAddress,
 } from "./address-book-model";
-import { portalCookie, portalOwnerOptions, requestPortal } from "./account";
+import { portalCookie, portalOwnerOptions, readAccount, requestPortal } from "./account";
 import type { PortalRequestOptions } from "./account";
 import { OntosError, portalRoute, storefrontAction, storefrontRead } from "./gateway";
 import type { Shopper } from "./gateway";
-import { CompanyInvitationDeliverySchema, CompanyInvitationSchema } from "./company-account-model";
+import { companyOf } from "./session-company";
+import type { SessionCompany } from "./session-company";
+import {
+  CompanyInvitationDeliverySchema,
+  CompanyInvitationSchema,
+  isHeldCompanyPermission,
+} from "./company-account-model";
 import type {
   CompanyAccessCommand,
   CompanyAccessGrant,
@@ -29,23 +34,16 @@ import type {
   CompanySummary,
 } from "./company-account-model";
 
-const decodeSubjects = Schema.decodeUnknownOption(StorefrontMeReadResponseSchema, {
-  onExcessProperty: "error",
+/** A permission this shop cannot name is left out, never shown as another one. */
+export const companySummary = ({
+  partyId: _partyId,
+  permissions,
+  state: _state,
+  ...company
+}: SessionCompany): CompanySummary => ({
+  ...company,
+  permissions: permissions.filter(isHeldCompanyPermission),
 });
-
-/** /me states current memberships, never a selected employer, even for one membership. */
-const memberships = flow(decodeSubjects, Option.getOrNull, (subjects) =>
-  subjects !== null && "counterparties" in subjects ? subjects.counterparties : null,
-);
-
-export const visibleCompanies = flow(
-  memberships,
-  (companies) =>
-    companies?.filter(
-      ({ permissions, state }) =>
-        state === "ACTIVE" && permissions.includes("counterparty.profile.read"),
-    ) ?? null,
-);
 
 const isGrants = Schema.is(StorefrontCounterpartyAccessListResponseSchema);
 const isGrantChange = Schema.is(StorefrontCounterpartyAccessChangeGrantResponseSchema);
@@ -95,29 +93,17 @@ const companySubject = async (
   counterpartyId: string,
   permission: CompanyPermission,
 ) => {
-  const subjects: unknown = await storefrontRead("/me", undefined, {
-    shopper: shopperOf(origin, cookie),
-  });
-  const companies = memberships(subjects);
-  if (companies === null) {
+  const subject = companyOf(await readAccount(origin, cookie));
+  if (subject === "unavailable") {
     throw new OntosError("Company account is unavailable", 503);
   }
-  const subject = companies.find((entry) => entry.counterpartyId === counterpartyId);
-  if (subject === undefined || subject.state !== "ACTIVE") {
+  if (subject === null || subject.counterpartyId !== counterpartyId) {
     throw new OntosError("Company access was not found", 403);
   }
   if (!subject.permissions.includes(permission)) {
     throw new OntosError("Company permission was refused", 403);
   }
   return { ...subject, shopper: shopperOf(origin, cookie) };
-};
-
-export const readCompanies = async (): Promise<readonly CompanySummary[] | null> => {
-  const { cookie, origin } = await requestPortal();
-  const subjects: unknown = await storefrontRead("/me", undefined, {
-    shopper: shopperOf(origin, cookie),
-  });
-  return visibleCompanies(subjects);
 };
 
 export const readCompanyProfile = async (

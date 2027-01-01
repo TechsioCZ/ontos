@@ -1,7 +1,7 @@
 import "server-only";
 import { brandLocale, getBrand } from "@/brand";
 import { getBrandId } from "@/brand/market-policy";
-import { inChannel } from "@/ontos/channel";
+import { inDetached } from "@/ontos/detached";
 import { resolveActiveStorefrontMarket } from "@/ontos/market";
 import { DEFAULT_MARKET_LOCALE } from "@/ontos/market-locale";
 import { searchMemoryFilled } from "@/ontos/catalog-turn";
@@ -31,7 +31,7 @@ const feedTurn = async <A>(walk: () => Promise<A>): Promise<A> => {
   return await walk();
 };
 
-/** The kept feeds of a market with links to `origin`. Call it in the B2C channel: feeds carry public prices only. */
+/** The kept feeds of a market with links to `origin`. Call it detached: feeds carry public prices only. */
 export const publicFeeds = (market: FeedMarket, origin: string) =>
   marketFeeds(`${origin} ${market.locale} ${market.marketId ?? ""} ${market.currency}`, () =>
     buildMarketFeeds(market, contextOf(origin, market), walkCatalog, Date.now, feedTurn),
@@ -42,7 +42,7 @@ export const refreshAkrosFeeds = async (): Promise<void> => {
   if (getBrandId() !== "akros") {
     return;
   }
-  await inChannel("B2C", async () => {
+  await inDetached(async () => {
     const resolution = await resolveActiveStorefrontMarket(DEFAULT_MARKET_LOCALE);
     if (resolution.kind === "live") {
       publicFeeds(feedMarketOf(resolution.market), AKROS_ORIGIN);

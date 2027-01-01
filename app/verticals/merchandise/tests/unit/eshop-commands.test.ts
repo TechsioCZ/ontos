@@ -124,7 +124,7 @@ const guestOrder = (overrides: Partial<PlaceStorefrontOrderInput> = {}): PlaceSt
 
 it.effect('stores the admitted storefront registration with the order and keeps it out of the shop answer', () =>
   Effect.gen(function* originatingShop() {
-    const storefrontAppId = StorefrontAppIdSchema.make('akros-b2b');
+    const storefrontAppId = StorefrontAppIdSchema.make('akros-storefront');
     const result = yield* evolveMerchandiseState(yield* seeded, decodeCommand(guestOrder()), {
       actor,
       now: t0,

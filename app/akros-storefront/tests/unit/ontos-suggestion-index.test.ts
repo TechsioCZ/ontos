@@ -1,7 +1,7 @@
 import { setImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { Schema } from "effect";
-import { fillSuggestionIndexes } from "@/ontos/suggestion-index";
+import { fillSuggestionIndex } from "@/ontos/suggestion-index";
 import { POST } from "@/app/api/ontos/search/route";
 import { inCatalogTurn } from "@/ontos/catalog-turn";
 import { applyLiveFrame, setLiveConnected } from "@/ontos/live-changes";
@@ -10,6 +10,7 @@ import { publishedArticle, publishedEntry } from "../support/content-fixture";
 import { serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
 import { ownerDouble, stubStorefrontClient } from "../support/owner-relay";
+import { activeCompany, portalAccountAnswer } from "../support/portal-account";
 import { suggestionRow } from "../support/suggestion-fixture";
 import type { FixtureProduct } from "../support/suggestion-fixture";
 
@@ -58,18 +59,14 @@ let pageSize: number;
 let contentGate: Promise<null> | null;
 let ownerCalls: Schema.JsonObject[];
 let prices: () => Response;
+/** The company Commerce says the signed-in customer buys for. */
+let company: Schema.JsonObject | null;
 /** Runs after each catalogue page is answered: what staff or an import changes between two pages. */
 let afterPage: (offset: number) => void;
-let refusedChannel: string | null;
 let refusedPage: (offset: number) => boolean;
 let pageGate: Promise<null> | null;
-/** Orphan variants that only the business shop lists. */
-let businessExtra: readonly FixtureProduct[];
 let pagesNow: number;
 let mostAtOnce: number;
-
-const listedBy = ({ storefrontAppId }: Schema.JsonObject) =>
-  storefrontAppId === "akros-b2b" ? [...products, ...businessExtra] : products;
 
 const reads = (mode: string, tree = false) =>
   ownerCalls.filter((query) => query.mode === mode && query.includeCategories === tree);
@@ -99,11 +96,13 @@ const answerSchema = Schema.Struct({
   items: Schema.Array(
     Schema.Struct({
       path: Schema.String,
+      priceExcludesVat: Schema.optionalKey(Schema.Boolean),
       priceIsFrom: Schema.Boolean,
       priceMinor: Schema.Finite,
       priceUnavailableReason: Schema.optionalKey(Schema.String),
       priceWithheld: Schema.optionalKey(Schema.Boolean),
       productId: Schema.String,
+      stockLabel: Schema.optionalKey(Schema.String),
       variantSku: Schema.optionalKey(Schema.String),
     }),
   ),
@@ -127,30 +126,18 @@ beforeEach(async () => {
   outage = false;
   pageSize = 3;
   afterPage = () => {};
-  refusedChannel = null;
   refusedPage = () => false;
   pageGate = null;
-  businessExtra = [];
   pagesNow = 0;
   mostAtOnce = 0;
   contentGate = null;
   ownerCalls = [];
   prices = () => new Response(null, { status: 503 });
+  company = null;
   const text = publishedArticle({ title: "Jak vybrat vrut", useKey: "blog-vrut" });
   const owners = ownerDouble(async (owner) => {
     if (owner.owner === "commerce-market-catalog") {
-      const { associations } = activeMarketCatalog;
-      return Response.json({
-        ...activeMarketCatalog,
-        associations: associations.flatMap((entry) => [
-          entry,
-          {
-            ...entry,
-            channel: "B2B",
-            storefrontRef: { ...entry.storefrontRef, appId: "akros-b2b" },
-          },
-        ]),
-      });
+      return Response.json(activeMarketCatalog);
     }
     const query = ownerQuery(owner.query).view.storefrontCatalog;
     ownerCalls.push(query);
@@ -160,7 +147,7 @@ beforeEach(async () => {
     if (query.mode === "suggestions") {
       const offset = Number(query.offset ?? 0);
       const next = offset + pageSize;
-      const listed = listedBy(query);
+      const listed = products;
       pagesNow += 1;
       mostAtOnce = Math.max(mostAtOnce, pagesNow);
       await setImmediate();
@@ -184,17 +171,17 @@ beforeEach(async () => {
       market: catalogMarket,
       products: [],
       revision,
-      ...(query.pageSize === 1 && { total: listedBy(query).length }),
+      ...(query.pageSize === 1 && { total: products.length }),
       ...(query.includeCategories === true && { categories }),
     });
   });
   network = await serveHttp(async (request) => {
     const { pathname } = new URL(request.url);
-    if (refusedChannel !== null && request.headers.get("ontos-channel") === refusedChannel) {
-      return Response.json({ code: "unavailable" }, { status: 500 });
-    }
     if (pathname.endsWith(PRICES)) {
       return prices();
+    }
+    if (pathname.endsWith("/portal-account")) {
+      return portalAccountAnswer(company);
     }
     if (pathname.endsWith("/contents")) {
       await contentGate;
@@ -229,7 +216,7 @@ const namedProduct = (id: string, name: string, more: Partial<FixtureProduct> = 
 
 describe("the owner's search, answered from memory", () => {
   it("reads the paged catalogue and the tree once, then asks no owner for any word", async () => {
-    await fillSuggestionIndexes();
+    await fillSuggestionIndex();
     expect(reads("suggestions").map(({ offset }) => offset)).toEqual([undefined, 2]);
     expect(reads("suggestions")[0]).toEqual({
       includeCategories: false,
@@ -332,7 +319,7 @@ describe("the owner's search, answered from memory", () => {
       const operation = storefrontRuntime.runSync(createOperation());
       const { marketId } = catalogMarket;
       try {
-        const scope = { channel: "B2C", locale: "cs", marketId } as const;
+        const scope = { locale: "cs", marketId } as const;
         const { page } = await searchSuggestions(scope, "din-933", 24, operation);
         expect(page.products.map(({ id }) => id)).toEqual(["din", "z1", "delsi", "cerny"]);
       } finally {
@@ -400,13 +387,13 @@ const headChecked = async (times: number) => {
 
 describe("refresh", () => {
   beforeEach(async () => {
-    await fillSuggestionIndexes();
+    await fillSuggestionIndex();
     await network.idle();
     rstest.useFakeTimers({ now: Date.now(), toFake: ["Date", "setTimeout", "clearTimeout"] });
     // The timer set before the clock was replaced is a real one: start the background reads on this clock.
     const { clearSuggestionIndexes } = await import("@/ontos/suggestion-index");
     clearSuggestionIndexes();
-    await fillSuggestionIndexes();
+    await fillSuggestionIndex();
     await network.idle();
     ownerCalls = [];
   });
@@ -493,7 +480,7 @@ describe("the owner's announcements", () => {
   beforeEach(async () => {
     pageSize = 100;
     rstest.useFakeTimers({ now: Date.now(), toFake: ["Date", "setTimeout", "clearTimeout"] });
-    await fillSuggestionIndexes();
+    await fillSuggestionIndex();
     setLiveConnected(true);
     await pass(10_000);
     ownerCalls = [];
@@ -673,7 +660,7 @@ describe("the owner's announcements", () => {
 
 it("asks a failing owner once for many words at boot and recovers by itself", async () => {
   outage = true;
-  await fillSuggestionIndexes();
+  await fillSuggestionIndex();
   const asked = ownerCalls.length;
   const responses = await Promise.all(["vr", "vru", "vrut"].map(async (q) => await ask({ q })));
   expect(responses.map(({ status }) => status)).toEqual([503, 503, 503]);
@@ -725,7 +712,7 @@ describe("a catalogue that changes while its pages are read", () => {
           }
         }
       };
-      await fillSuggestionIndexes();
+      await fillSuggestionIndex();
       expect(offsets()).toEqual([undefined, 480, 960]);
       expect(await ids("sku-500-")).toEqual(["p500"]);
       await pass(20_000);
@@ -742,7 +729,7 @@ describe("a catalogue that changes while its pages are read", () => {
     afterPage = () => {
       revision += 1;
     };
-    await fillSuggestionIndexes();
+    await fillSuggestionIndex();
     const { total } = await search("matice");
     expect(total).toBe(1289);
     expect(walks()).toBe(1);
@@ -754,7 +741,7 @@ describe("a catalogue that changes while its pages are read", () => {
       hide(`p${hidden}`);
       hidden += 1;
     };
-    await fillSuggestionIndexes();
+    await fillSuggestionIndex();
     expect(walks()).toBe(1);
     // Everything still sold is there, whichever pages it moved between.
     const found = await Promise.all(
@@ -772,7 +759,7 @@ describe("a catalogue that changes while its pages are read", () => {
         revision += 1;
       }
     };
-    await fillSuggestionIndexes();
+    await fillSuggestionIndex();
     await pass(26_000);
     const { total } = await search("matice");
     expect(total).toBe(1259);
@@ -796,7 +783,7 @@ describe("a page that fails", () => {
       failures -= offset === 960 ? 1 : 0;
       return offset === 960 && failures >= 0;
     };
-    await fillSuggestionIndexes();
+    await fillSuggestionIndex();
     expect(offsets()).toEqual([undefined, 480, 960]);
     await pass(6000);
     expect(offsets()).toEqual([undefined, 480, 960, 960]);
@@ -806,7 +793,7 @@ describe("a page that fails", () => {
 
   it("is asked for less and less often while the owner stays down", async () => {
     failing = (offset) => offset === 480;
-    await fillSuggestionIndexes();
+    await fillSuggestionIndex();
     await pass(200_000);
     // After 5, 10, 20, 40, 60 and 60 seconds.
     expect(offsets()).toEqual([undefined, 480, 480, 480, 480, 480, 480, 480]);
@@ -822,7 +809,7 @@ describe("a page that fails", () => {
       hide("p10");
       return true;
     };
-    await fillSuggestionIndexes();
+    await fillSuggestionIndex();
     await pass(6000);
     expect(offsets()).toEqual([undefined, 480, 480, 960]);
     expect(await ids("sku-500-")).toEqual(["p500"]);
@@ -836,7 +823,7 @@ it("says that the search is unavailable until the whole list is there, never tha
   products = numbered(1289);
   pageSize = 500;
   refusedPage = (offset) => offset === 960;
-  await fillSuggestionIndexes();
+  await fillSuggestionIndex();
   const response = await ask({ q: "matice" });
   expect(response.status).toBe(503);
   expect(await response.json()).toEqual({ message: expect.any(String) });
@@ -852,75 +839,6 @@ it("answers within two seconds while the first list is still being read", async 
   slow.resolve(null);
   pageGate = null;
   await rstest.waitFor(async () => expect(await ids("vrut")).toEqual(["vruty"]));
-});
-
-const totals = async (query: string) => {
-  const { createOperation } = await import("@ontos/storefront-runtime");
-  const { storefrontRuntime } = await import("@/ontos/runtime");
-  const { searchSuggestions } = await import("@/ontos/suggestion-index");
-  const operation = storefrontRuntime.runSync(createOperation());
-  const { marketId } = catalogMarket;
-  try {
-    const [retail, business] = await Promise.all(
-      (["B2C", "B2B"] as const).map(
-        async (channel) =>
-          await searchSuggestions({ channel, locale: "cs", marketId }, query, 6, operation),
-      ),
-    );
-    return { B2B: business.page.total, B2C: retail.page.total };
-  } finally {
-    operation.dispose();
-  }
-};
-
-describe("two channels", () => {
-  beforeEach(() => {
-    rstest.stubEnv("AKROS_B2B_HOSTS", "business.test");
-    rstest.stubEnv("AKROS_B2B_CLIENT_ID", "business-test-client");
-    rstest.stubEnv("AKROS_B2B_CLIENT_SECRET", "test-only");
-  });
-  it("read the catalogue once when both list the same", async () => {
-    await fillSuggestionIndexes();
-    expect(offsets()).toEqual([undefined, 2]);
-    expect(reads("categories", true)).toHaveLength(1);
-    expect(await totals("vrut")).toEqual({ B2B: 1, B2C: 1 });
-    expect(offsets()).toHaveLength(2);
-  });
-
-  it("read it each for itself when the business shop lists another count", async () => {
-    businessExtra = [{ id: "sirotek", name: "Vrut sirotek", sku: "O" }];
-    await fillSuggestionIndexes();
-    expect(await totals("sirotek")).toEqual({ B2B: 1, B2C: 0 });
-  });
-
-  it("never read two pages at once", async () => {
-    businessExtra = [{ id: "sirotek", name: "Vrut sirotek", sku: "O" }];
-    await fillSuggestionIndexes();
-    expect(mostAtOnce).toBe(1);
-    rstest.useFakeTimers({ now: Date.now(), toFake: ["Date", "setTimeout", "clearTimeout"] });
-    const { clearSuggestionIndexes } = await import("@/ontos/suggestion-index");
-    clearSuggestionIndexes();
-    await fillSuggestionIndexes();
-    setLiveConnected(true);
-    await pass(5000);
-    revision += 1;
-    announce();
-    await pass(20_000);
-    expect(walks()).toBeGreaterThanOrEqual(6);
-    expect(mostAtOnce).toBe(1);
-  });
-});
-
-it("fills the retail index while the business channel cannot be read", async () => {
-  rstest.stubEnv("AKROS_B2B_HOSTS", "business.test");
-  rstest.stubEnv("AKROS_B2B_CLIENT_ID", "business-test-client");
-  rstest.stubEnv("AKROS_B2B_CLIENT_SECRET", "test-only");
-  refusedChannel = "B2B";
-  await fillSuggestionIndexes();
-  const before = network.requests.length;
-  // The request names the retail host, so it is answered from the retail index.
-  expect(await ids("vrut")).toEqual(["vruty"]);
-  expect(network.requests).toHaveLength(before);
 });
 
 const priceReads = () => network.requests.filter(({ url }) => url.endsWith(PRICES));
@@ -979,6 +897,34 @@ describe("a signed-in customer", () => {
     ]);
     expect(second.items[0].priceWithheld).toBeUndefined();
     expect(priceReads()).toHaveLength(1);
+  });
+
+  it("who buys for a company gets its net amount and exact stock, and a guest asked next does not", async () => {
+    company = activeCompany;
+    prices = () =>
+      Response.json({
+        dealerDiscountBps: 4500,
+        outcome: "PRICED",
+        prices: [
+          {
+            currencyCode: "CZK",
+            netAmount: "1.05",
+            outcome: "PRICE_FOUND",
+            priceGroupId: "33333333-3333-4333-8333-333333333333",
+            variantId: catalogVariantId,
+          },
+        ],
+      });
+    products = [{ ...linked, discountsExcluded: false }];
+    const { items } = await search("vrut", customer, true);
+    expect(items[0]).toMatchObject({
+      priceExcludesVat: true,
+      priceMinor: 58,
+      stockLabel: expect.stringMatching(/^Skladem \d/u),
+    });
+    const guest = await search("vrut");
+    expect(guest.items[0]).toMatchObject({ priceMinor: 121, stockLabel: "Skladem" });
+    expect(guest.items[0].priceExcludesVat).toBeUndefined();
   });
 
   it("is shown no amount, never the public one, when the price stays undecided", async () => {

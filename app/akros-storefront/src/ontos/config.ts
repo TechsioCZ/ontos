@@ -40,7 +40,7 @@ const comgateConfig = (): ComgateConfig | undefined => {
 
 export type OnlinePaymentGateway = "comgate" | "mock";
 
-export const getConfig = (channel: "B2C" | "B2B" = "B2C") => {
+export const getConfig = () => {
   const legalEntityId = configured(
     "ONTOS_STOREFRONT_LEGAL_ENTITY_ID",
     DEFAULT_LEGAL_ENTITY_ID,
@@ -54,12 +54,8 @@ export const getConfig = (channel: "B2C" | "B2B" = "B2C") => {
      */
     comgate: comgateConfig(),
     /** The Storefront client this instance is registered as (client_credentials at the Shell). */
-    clientId:
-      channel === "B2B" ? process.env.AKROS_B2B_CLIENT_ID : process.env.ONTOS_STOREFRONT_CLIENT_ID,
-    clientSecret:
-      channel === "B2B"
-        ? process.env.AKROS_B2B_CLIENT_SECRET
-        : process.env.ONTOS_STOREFRONT_CLIENT_SECRET,
+    clientId: process.env.ONTOS_STOREFRONT_CLIENT_ID,
+    clientSecret: process.env.ONTOS_STOREFRONT_CLIENT_SECRET,
     cutPilotEnabled:
       legalEntityId === DEFAULT_LEGAL_ENTITY_ID &&
       environment === "development" &&
@@ -77,10 +73,7 @@ export const getConfig = (channel: "B2C" | "B2B" = "B2C") => {
     demoCardGateway: process.env.ONTOS_DEMO_CARD_GATEWAY === "true",
     shellUrl: (process.env.ONTOS_SHELL_URL ?? "http://localhost:3020").replace(/(?<!\/)\/+$/u, ""),
     /** Storefront Application id of this instance (`ONTOS_STOREFRONT_APP_ID`): its market associations. */
-    appId:
-      channel === "B2B"
-        ? configured("AKROS_B2B_APP_ID", "akros-b2b", APP_ID)
-        : configured("ONTOS_STOREFRONT_APP_ID", DEFAULT_APP_ID, APP_ID),
+    appId: configured("ONTOS_STOREFRONT_APP_ID", DEFAULT_APP_ID, APP_ID),
     /** Selling Legal Entity (`ONTOS_STOREFRONT_LEGAL_ENTITY_ID`): every read/action carries it. */
     legalEntityId,
   };

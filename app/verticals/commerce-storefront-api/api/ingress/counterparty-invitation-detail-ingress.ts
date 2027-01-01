@@ -64,6 +64,6 @@ export const counterpartyInvitationDetailChannelIngressLive = HttpApiBuilder.gro
   (handlers) =>
     handlers.handle(
       'read',
-      customerRead({ channels: ['B2B'], routeKey: 'counterparty-invitation-detail.read' }, answerRead),
+      customerRead({ channels: ['B2C', 'B2B'], routeKey: 'counterparty-invitation-detail.read' }, answerRead),
     ),
 ).pipe(Layer.provide(storefrontChannelBoundaryLive(counterpartyInvitationDetailChannelEntrypoint)));

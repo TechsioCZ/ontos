@@ -485,16 +485,20 @@ describe("OntOS source-of-truth boundary", () => {
         },
       ],
     }).products;
-    expect(toRemoteSuggestion(available, "term", cs, undefined, "B2B")).toMatchObject({
+    expect(toRemoteSuggestion(available, "term", cs, undefined, { business: true })).toMatchObject({
       priceExcludesVat: true,
       priceIsFrom: true,
       priceMinor: 100,
     });
-    expect(toRemoteSuggestion(available, "term", cs, undefined, "B2C")).toMatchObject({
-      priceIsFrom: true,
-      priceMinor: 121,
-    });
-    expect(toRemoteSuggestion(unavailable, "term", cs, undefined, "B2C")).toMatchObject({
+    expect(toRemoteSuggestion(available, "term", cs, undefined, { business: false })).toMatchObject(
+      {
+        priceIsFrom: true,
+        priceMinor: 121,
+      },
+    );
+    expect(
+      toRemoteSuggestion(unavailable, "term", cs, undefined, { business: false }),
+    ).toMatchObject({
       onOrder: true,
       priceMinor: 0,
       stockLabel: "Na objednání",
@@ -502,7 +506,9 @@ describe("OntOS source-of-truth boundary", () => {
     const [single] = projectProducts({
       products: [{ ...p, searchMatch: { kind: "single", variant: offer() } }],
     }).products;
-    expect(toRemoteSuggestion(single, "x", cs, single.searchMatch, "B2B")).toMatchObject({
+    expect(
+      toRemoteSuggestion(single, "x", cs, single.searchMatch, { business: true }),
+    ).toMatchObject({
       priceExcludesVat: true,
       priceIsFrom: false,
       priceMinor: 207,

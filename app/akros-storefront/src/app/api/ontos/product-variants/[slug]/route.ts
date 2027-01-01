@@ -7,13 +7,14 @@ import type { CatalogProductVariant } from "@/ontos/catalog-types";
 import { withCustomerPrices } from "@/ontos/customer-prices";
 import { problem, RequestError, requestDictionary } from "@/ontos/http";
 import { ingressTimer } from "@/ontos/request-trace";
+import { isBusinessSession } from "@/ontos/session-company";
 import { storefrontRuntime } from "@/ontos/runtime";
 
 const noStore = { "cache-control": "no-store" };
 
 /**
  * One product's live OntOS card and variants in the request market (the variant chooser of favorites, watches,
- * questions and sharing, and the favorites list). Read-only public catalog data; no account data, no mutations.
+ * questions and sharing, and the favorites list). Read-only public catalog data; for a company's buyer also its warehouses; no mutations.
  */
 export const GET = async (
   request: Request,
@@ -37,6 +38,7 @@ export const GET = async (
     }
     timer.enter("read");
     const page = await read({ pageSize: 1, slug }, "full", false, {
+      business: await isBusinessSession(),
       operation: lifetime,
       shared: true,
       warehouses: true,

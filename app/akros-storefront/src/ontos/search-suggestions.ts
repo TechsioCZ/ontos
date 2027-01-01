@@ -5,7 +5,6 @@ import {
 } from "@app/merchandise-storefront-contracts/search-text";
 import { catalogNetMinor } from "@/lib/product-price";
 import type { PublishedTitle } from "./articles";
-import type { Channel } from "./channel";
 import type { ProductGridItem } from "@/components/product-grid";
 import type { Dictionary } from "@/i18n";
 import type { StoreCurrency } from "@/lib/format";
@@ -232,14 +231,14 @@ const variantNetMinor = (variant: SearchPresentationVariant) =>
 const suggestionAmounts = (
   product: CatalogProduct,
   variant: SearchPresentationVariant | undefined,
-  channel: Channel | undefined,
+  akros: { readonly business: boolean } | undefined,
   stock: ReturnType<typeof getProductStockStatus>,
 ) => {
   const gross = variant?.priceMinor ?? product.priceMinor;
-  if (channel && gross > 0 && (stock === "out-of-stock" || stock === "below-package")) {
+  if (akros && gross > 0 && (stock === "out-of-stock" || stock === "below-package")) {
     return { onOrder: true as const, priceMinor: 0 };
   }
-  if (channel === "B2B" && gross > 0) {
+  if (akros?.business === true && gross > 0) {
     const net = variant ? variantNetMinor(variant) : catalogNetMinor(product);
     if (net !== undefined) {
       return { priceExcludesVat: true as const, priceMinor: net };
@@ -254,7 +253,8 @@ export const toRemoteSuggestion = (
   query: string,
   dictionary: Dictionary,
   match?: SearchHitMatch,
-  akrosChannel?: Channel,
+  /** AKROS only: whether the visitor buys for a company. */
+  akros?: { readonly business: boolean },
   formatLocale = "cs-CZ",
 ): RemoteSearchSuggestion => {
   const hasVariants = product.variantSummary.count > 0;
@@ -267,11 +267,11 @@ export const toRemoteSuggestion = (
   // The suggestion's own unit: the variant it stands for, else the product (a group's owner aggregate).
   const unit = variant ?? product;
   const stock = getProductStockStatus(unit);
-  const amounts = suggestionAmounts(product, variant, akrosChannel, stock);
+  const amounts = suggestionAmounts(product, variant, akros, stock);
   let stockLabel: string;
   if (amounts.onOrder === true) {
     stockLabel = dictionary.product.onOrder;
-  } else if (akrosChannel === "B2B") {
+  } else if (akros?.business === true) {
     stockLabel = itemStockLabel(dictionary, unit, {
       brand: "akros",
       business: true,

@@ -535,11 +535,8 @@ describe("feed route", () => {
   it.each(["google.xml", "heureka.xml", "zbozi.xml"])(
     "exports the anonymous minimum purchase and direct selection in %s",
     async (feed) => {
-      const { inChannel } = await import("@/ontos/channel");
       const google = feed === "google.xml";
-      const response = await inChannel("B2B", () =>
-        get("cs", feed, { cookie: "session=synthetic", "ontos-channel": "B2B" }),
-      );
+      const response = await get("cs", feed, { cookie: "commerce-portal.session_token=synthetic" });
       const rows = records(await response.text(), google ? "item" : "SHOPITEM");
       const id = google ? "G:ID" : "ITEM_ID";
       expect(rows.map((row) => row[id]).toSorted()).toEqual(["p2", "v1", "v3"]);
@@ -736,13 +733,12 @@ describe("feed route", () => {
     const products = [large(0, 350), large(1, 40), standalone, large(2, 260)];
     pageProducts = products;
     pageLimit = () => products.length;
-    const [{ walkCatalog, WRITE_VARIANTS }, { inChannel }] = await Promise.all([
+    const [{ walkCatalog, WRITE_VARIANTS }, { inDetached }] = await Promise.all([
       import("@/feeds/catalog-walk"),
-      import("@/ontos/channel"),
+      import("@/ontos/detached"),
     ]);
     const written: string[][] = [];
-    const totals = await inChannel(
-      "B2C",
+    const totals = await inDetached(
       async () =>
         await walkCatalog({ currency: "CZK", locale: "cs", marketId: market.marketId }, (items) => {
           written.push(items.map(({ id }) => id));

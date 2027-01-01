@@ -202,23 +202,6 @@ const program = Effect.gen(function* () {
     );
   }
   if (!associated(yield* catalog())) return yield* new DemoSeedError({ reason: 'No active ' + channel + ' association for ' + input.marketCode });
-  if (channel === 'B2B') {
-    const { RecordsRequestSchema, RecordsResponseSchema } = yield* Effect.promise(() => import('./verticals/merchandise/shared/apis/records.ts'));
-    const { ManageMarketsPayloadSchema, ManageMarketsResultSchema } = yield* Effect.promise(() => import('./verticals/merchandise/shared/actions/manage-markets.ts'));
-    const records = () => client.call('merchandise', '/reads/records', enc(RecordsRequestSchema), { view: { limit: 0, markets: true, summary: true } }, enc(RecordsResponseSchema));
-    const offer = (view) => view.markets?.find((item) => item.marketId === input.marketId);
-    const before = yield* records();
-    if (!offer(before)) {
-      const command = {
-        _tag: 'ConfigureMarket', currency: 'CZK', exchangeRate: '1', expectedRevision: 0,
-        marketCode: input.marketCode, marketId: input.marketId, offerMode: 'WHOLE_CATALOGUE', roundingMinor: 1,
-      };
-      yield* client.call('merchandise', '/merchandise/actions/manage-markets', enc(ManageMarketsPayloadSchema), { command, expectedRevision: before.revision }, enc(ManageMarketsResultSchema), true);
-      report.push('configured CZK offer');
-    }
-    const current = offer(yield* records());
-    if (current?.currency !== 'CZK' || current.marketCode !== input.marketCode) return yield* new DemoSeedError({ reason: 'Expected a CZK offer for ' + input.marketCode });
-  }
   return { marketId: input.marketId, report, storefrontApplicationId: application.storefrontApplicationRef.resourceId };
 });
 const exit = await Effect.runPromiseExit(program.pipe(Effect.scoped, Effect.provide(FetchHttpClient.layer)));

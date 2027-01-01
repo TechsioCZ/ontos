@@ -44,6 +44,6 @@ export const counterpartyPaymentTermsChannelIngressLive = HttpApiBuilder.group(
   (handlers) =>
     handlers.handle(
       'read',
-      customerRead({ channels: ['B2B'], routeKey: 'counterparty-payment-terms.read' }, answerRead),
+      customerRead({ channels: ['B2C', 'B2B'], routeKey: 'counterparty-payment-terms.read' }, answerRead),
     ),
 ).pipe(Layer.provide(storefrontChannelBoundaryLive(counterpartyPaymentTermsChannelEntrypoint)));

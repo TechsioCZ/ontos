@@ -178,6 +178,45 @@ describe('demo portal routes: one fixed realm operation each', () => {
       expect(asked?.headers?.['cookie']).toBe('commerce-portal.session_token=portal-session-secret');
       expect(asked?.headers?.['authorization']).toBe('Bearer delegated');
 
+      // The company the realm decided reaches the shop unchanged, also one it cannot use.
+      for (const company of [
+        {
+          companyId: '25579126',
+          counterpartyId: 'counterparty-1',
+          name: 'První čestná s.r.o.',
+          partyId: 'company-party',
+          permissions: ['counterparty.profile.read'],
+          profileId: 'profile-1',
+          state: 'ACTIVE',
+        },
+        { state: 'UNAVAILABLE' },
+      ]) {
+        const buyer = yield* makeWire(
+          makeCommerceStorefrontApiApiRuntime,
+          realm(
+            new Map([
+              [
+                'GET /customer-account',
+                () =>
+                  json(200, {
+                    account: {
+                      company,
+                      email: 'jana@example.cz',
+                      id: 'subject-1',
+                      name: 'Jana',
+                      partyId: 'party-1',
+                      tenantId: client.tenantId,
+                    },
+                    state: 'authenticated',
+                  }),
+              ],
+            ]),
+          ),
+        );
+        const shown = yield* buyer.send(read('/portal-account'));
+        expect(decodeJson(shown.text)).toMatchObject({ account: { company } });
+      }
+
       const anonymous = yield* makeWire(
         makeCommerceStorefrontApiApiRuntime,
         realm(new Map([['GET /customer-account', () => problem(401, 'authentication_failed')]])),

@@ -595,20 +595,17 @@ it.layer(DeliveryTestLive, { excludeTestServices: true })(
             ...storefrontOrder('mock', 'OBJ-MOCK', paymentsSince),
             payment: { ...payment, provider: 'MOCK_HOSTED' },
           });
-          yield* admin`update demo_merchandise.catalog_heads set storefront_catalog_settings = '{"akros-b2b":{"orderEmails":["PAYMENT_CONFIRMED"]}}'::jsonb`;
-          yield* insertOrder({
-            ...storefrontOrder('b2b', 'OBJ-B2B', paymentsSince),
-            payment,
-            storefrontAppId: 'akros-b2b',
-          });
+          yield* dispatchEmailBatchWith(transport, environment);
+          yield* admin`update demo_merchandise.catalog_heads set storefront_catalog_settings = '{"akros-storefront":{"orderEmails":["PAYMENT_CONFIRMED"]}}'::jsonb`;
+          yield* insertOrder({ ...storefrontOrder('enabled', 'OBJ-ENABLED', paymentsSince), payment });
           yield* dispatchEmailBatchWith(transport, environment);
           expect(
             yield* admin`select dedupe_key, status from demo_email.deliveries where event = 'PAYMENT_CONFIRMED' order by dedupe_key`,
           ).toEqual([
             { dedupe_key: 'akros-order:after:PAYMENT_CONFIRMED', status: 'SKIPPED' },
-            { dedupe_key: 'akros-order:b2b:PAYMENT_CONFIRMED', status: 'SENT' },
+            { dedupe_key: 'akros-order:enabled:PAYMENT_CONFIRMED', status: 'SENT' },
           ]);
-          expect((yield* buyer('OBJ-B2B')).deliveries.map((row) => row.event)).toEqual(['PAYMENT_CONFIRMED']);
+          expect((yield* buyer('OBJ-ENABLED')).deliveries.map((row) => row.event)).toEqual(['PAYMENT_CONFIRMED']);
           expect((yield* buyer('OBJ-AFTER')).deliveries.map((row) => row.event)).toEqual(['ORDER_CREATED']);
           yield* admin`update demo_merchandise.catalog_heads set storefront_catalog_settings = '{"akros-storefront":{"orderEmails":[]}}'::jsonb`;
           yield* insertOrder(storefrontOrder('off', 'OBJ-OFF', paymentsSince));

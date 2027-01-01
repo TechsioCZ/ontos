@@ -1,4 +1,4 @@
-import type { StorefrontMeReadResponse } from "@app/commerce-storefront-api-contracts/me";
+import { StorefrontHeldCounterpartyPermissionSchema } from "@app/commerce-storefront-api-contracts/counterparty-access-grant";
 import { Option, Schema } from "effect";
 
 export const COMPANY_PERMISSIONS = [
@@ -43,12 +43,17 @@ export const CompanyScopeSchema = Schema.Literals(["COUNTERPARTY", "STOREFRONT"]
 export type CompanyScope = typeof CompanyScopeSchema.Type;
 export type CompanyState = "ACTIVE" | "SUSPENDED" | "ARCHIVED";
 
-/** /me also reports cart access to its holder; it is not an assignable company grant. */
-export type CompanySummary = Extract<
-  StorefrontMeReadResponse,
-  { readonly counterparties: readonly unknown[] }
->["counterparties"][number];
-export type HeldCompanyPermission = CompanySummary["permissions"][number];
+/** Commerce also reports cart access to its holder; it is not an assignable company grant. */
+export type HeldCompanyPermission = typeof StorefrontHeldCounterpartyPermissionSchema.Type;
+export const isHeldCompanyPermission = Schema.is(StorefrontHeldCounterpartyPermissionSchema);
+/** The signed-in buyer's company as their account page shows it. */
+export interface CompanySummary {
+  readonly companyId?: string;
+  readonly counterpartyId: string;
+  readonly name: string;
+  readonly permissions: readonly HeldCompanyPermission[];
+  readonly profileId: string;
+}
 
 export const CompanyProfileSchema = Schema.Struct({
   completeness: Schema.Literals(["FULL", "PARTIAL"]),

@@ -1,4 +1,5 @@
 import { Effect } from 'effect';
+import type { Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { makeCommerceStorefrontApiApiRuntime } from '../../api/index.ts';
@@ -52,6 +53,24 @@ const owners: Owners = ({ pathname }) => {
   }
   return pathname === ACCOUNT_PATH ? json(200, { account, state: 'authenticated' }) : undefined;
 };
+
+/** The same owners, for an account that buys for `company`. */
+const buyingFor =
+  (company: Schema.JsonObject): Owners =>
+  (call) =>
+    call.pathname === ACCOUNT_PATH
+      ? json(200, { account: { ...account, company }, state: 'authenticated' })
+      : owners(call);
+
+/** The status of an order `partyId` places for an account that buys for `company`, and what Merchandise was sent. */
+const orderFor = (company: Schema.JsonObject, partyId: string) =>
+  makeWire(makeCommerceStorefrontApiApiRuntime, buyingFor(company)).pipe(
+    Effect.flatMap((wire) =>
+      wire
+        .send(place({ customerAccountId: account.id, partyId }, { 'ontos-customer-session': SESSION }))
+        .pipe(Effect.map(({ status }) => [status, wire.calls.at(-1)?.body])),
+    ),
+  );
 
 describe('Storefront orders (demo)', () => {
   it.live('takes one Merchandise credential per order, begun beside the fresh admission of the storefront', () =>
@@ -307,6 +326,15 @@ describe('Storefront orders (demo)', () => {
       );
       expect(answer.status).toBe(200);
       expect(wire.calls.map(({ pathname }) => pathname)).toStrictEqual([ACCOUNT_PATH, ACTION_PATH]);
+    }),
+  );
+
+  it.live('places an order of a company only for the company the session buys for now', () =>
+    Effect.gen(function* companyOrder() {
+      const active = { counterpartyId: 'counterparty-1', partyId: 'company-party', state: 'ACTIVE' };
+      expect(yield* orderFor(active, 'company-party')).toMatchObject([200, { command: { partyId: 'company-party' } }]);
+      expect(yield* orderFor(active, 'other-company')).toStrictEqual([401, undefined]);
+      expect(yield* orderFor({ state: 'UNAVAILABLE' }, 'company-party')).toStrictEqual([401, undefined]);
     }),
   );
 

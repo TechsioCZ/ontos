@@ -26,7 +26,7 @@ const pages = {
   detail: () => OrderDetailPage({ searchParams: Promise.resolve({ order: order.id }) }),
   history: () => OrderHistoryPage({ searchParams: Promise.resolve({}) }),
   invoices: () => readCustomerInvoices(1),
-  profile: () => AccountPage({}),
+  profile: () => AccountPage(),
   tracking: () => TrackingPage({ searchParams: Promise.resolve({ order: order.id }) }),
 };
 const names = ["detail", "history", "invoices", "tracking"] as const;

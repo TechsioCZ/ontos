@@ -26,10 +26,12 @@ stdin.on("data", (chunk) => {
 stdin.on("end", () => {
   const { search = "", text } = decodeInput(input);
   const data = { p: false, r: text, v: null };
-  const page = { d: { p: false, r: null, v: null }, s: "__PAGE__" };
+  // A refresh waits for every segment of the tree, the page's and the head's too: an absent one never commits.
+  const empty = { p: false, r: "", v: null };
+  const page = { d: empty, s: "__PAGE__" };
   const root = { c: new Map([["children", page]]), d: data, s: "" };
   renderToPipeableStream(
-    { b: "", i: false, q: search, S: false, t: { h: { p: false, r: null, v: null }, t: root } },
+    { b: "", i: false, q: search, S: false, t: { h: empty, t: root } },
     {},
   ).pipe(stdout);
 });

@@ -1,6 +1,4 @@
 import { hasRenderLifetime, renderOperation } from "./render-operation";
-import { requestChannel } from "./channel";
-import type { Channel } from "./channel";
 import "server-only";
 import { Effect, Option, Schedule, Schema, SchemaGetter } from "effect";
 import {
@@ -106,13 +104,8 @@ const parseJson = (bytes: Uint8Array) =>
 /** The native owner transport runs one scoped admission/permit chain, including body consumption. */
 const ownerWork = async <A, E>(
   options: OperationOptions,
-  work: (
-    operation: Operation,
-    channel: Channel,
-    traceId: string | undefined,
-  ) => Effect.Effect<A, E>,
+  work: (operation: Operation, traceId: string | undefined) => Effect.Effect<A, E>,
 ): Promise<A> => {
-  const channel = await requestChannel();
   const traceId = requestTraceId();
   return await storefrontRuntime.runPromise(
     Effect.scoped(
@@ -134,7 +127,7 @@ const ownerWork = async <A, E>(
         }
         yield* admission.acquire(operation);
         yield* workPool.acquire(operation);
-        return yield* operation.run(work(operation, channel, traceId));
+        return yield* operation.run(work(operation, traceId));
       }),
     ),
   );
@@ -213,13 +206,13 @@ interface HeldToken {
   readonly expiresAt: number;
   readonly token: string;
 }
-const tokens = new Map<Channel, HeldToken>();
-const pending = new Map<Channel, Promise<HeldToken>>();
+let held: HeldToken | null = null;
+let pending: Promise<HeldToken> | null = null;
 /** A held token is renewed this long before it expires. */
 const TOKEN_MARGIN_MS = 30_000;
 
-const issueToken = async (channel: Channel): Promise<HeldToken> => {
-  const { clientId, clientSecret, shellUrl } = getConfig(channel);
+const issueToken = async (): Promise<HeldToken> => {
+  const { clientId, clientSecret, shellUrl } = getConfig();
   if (clientId === undefined || clientSecret === undefined) {
     throw new OntosError(
       "ONTOS_STOREFRONT_CLIENT_ID and ONTOS_STOREFRONT_CLIENT_SECRET are not configured",
@@ -259,36 +252,34 @@ const issueToken = async (channel: Channel): Promise<HeldToken> => {
 };
 
 /** One token request at a time: every request that finds no usable token waits for the same one. */
-const renewToken = async (channel: Channel): Promise<HeldToken> => {
+const renewToken = async (): Promise<HeldToken> => {
   try {
-    const renewed = await issueToken(channel);
-    tokens.set(channel, renewed);
+    const renewed = await issueToken();
+    held = renewed;
     return renewed;
   } finally {
-    pending.delete(channel);
+    pending = null;
   }
 };
 
-const currentToken = async (channel: Channel = "B2C"): Promise<string> => {
-  const heldToken = tokens.get(channel);
-  if (heldToken !== undefined && heldToken.expiresAt > Date.now()) {
-    return heldToken.token;
+const currentToken = async (): Promise<string> => {
+  if (held !== null && held.expiresAt > Date.now()) {
+    return held.token;
   }
-  const pendingToken = pending.get(channel) ?? renewToken(channel);
-  pending.set(channel, pendingToken);
-  const renewed = await pendingToken;
+  pending ??= renewToken();
+  const renewed = await pending;
   return renewed.token;
 };
 
 /** The storefront's access token: one per process, never handed to a browser. */
-const accessToken = (operation: Operation, channel: Channel) =>
+const accessToken = (operation: Operation) =>
   operation.run(
     Effect.tryPromise({
       catch: (cause) =>
         OntosError.is(cause)
           ? cause
           : new OntosError("OntOS is unreachable", 503, "backend_unreachable"),
-      try: async () => await currentToken(channel),
+      try: async () => await currentToken(),
     }),
   );
 
@@ -297,10 +288,8 @@ export const storefrontAccessToken = currentToken;
 
 /** An edge refusal of the token itself: the next attempt takes a fresh one. */
 export const forgetToken = (token: string) => {
-  for (const [channel, held] of tokens) {
-    if (held.token === token) {
-      tokens.delete(channel);
-    }
+  if (held?.token === token) {
+    held = null;
   }
 };
 
@@ -320,11 +309,14 @@ export interface ShopperOptions extends OperationOptions {
 }
 const noBodyStatus = (status: number) => [204, 205, 304].includes(status);
 
-const relayHeaders = (token: string, shopper: Shopper, channel: Channel) => {
+/** The one Channel this shop is registered on. Whether a buyer acts for a company is the session's fact, never its own. */
+export const STOREFRONT_CHANNEL = "B2C";
+
+const relayHeaders = (token: string, shopper: Shopper) => {
   const headers = new Headers({
     authorization: `Bearer ${token}`,
     "content-type": "application/json",
-    "ontos-channel": channel,
+    "ontos-channel": STOREFRONT_CHANNEL,
   });
   if (shopper.cookie !== null && shopper.cookie !== "") {
     headers.set("ontos-customer-session", shopper.cookie);
@@ -346,13 +338,8 @@ interface StorefrontRouteRequest {
   readonly path: string;
 }
 
-const storefrontHeaders = (
-  token: string,
-  shopper: Shopper,
-  idempotencyKey: string | null,
-  channel: Channel,
-) => {
-  const headers = relayHeaders(token, shopper, channel);
+const storefrontHeaders = (token: string, shopper: Shopper, idempotencyKey: string | null) => {
+  const headers = relayHeaders(token, shopper);
   if (idempotencyKey !== null) {
     headers.set("idempotency-key", idempotencyKey);
   }
@@ -375,14 +362,13 @@ const storefrontRoute = Effect.fn("akros.storefrontRoute")(function* storefrontR
   request: StorefrontRouteRequest,
   shopper: Shopper,
   operation: Operation,
-  channel: Channel,
   traceId: string | undefined,
 ) {
   const path = `${STOREFRONT_API_PATH}${request.path}`;
   const init = (token: string): RequestInit => {
     const sent: RequestInit = {
       cache: "no-store",
-      headers: storefrontHeaders(token, shopper, request.idempotencyKey, channel),
+      headers: storefrontHeaders(token, shopper, request.idempotencyKey),
       method: request.method,
       redirect: "manual",
     };
@@ -400,7 +386,7 @@ const storefrontRoute = Effect.fn("akros.storefrontRoute")(function* storefrontR
       : undefined;
   const send = (token: string) =>
     reach(`${getConfig().shellUrl}${path}`, init(token), operation, OWNER_REQUEST, traceId, join);
-  const token = yield* accessToken(operation, channel);
+  const token = yield* accessToken(operation);
   const bodyOf = (answer: Response) =>
     readBytes(answer, { maxBytes: answer.ok ? RESPONSE_BYTES : ERROR_BYTES, operation });
   let response = yield* send(token);
@@ -408,7 +394,7 @@ const storefrontRoute = Effect.fn("akros.storefrontRoute")(function* storefrontR
   // Only a refusal of the shop's own token is worth a fresh one; an ended customer session is the final answer.
   if (tokenRefused(response, bytes)) {
     forgetToken(token);
-    response = yield* send(yield* accessToken(operation, channel));
+    response = yield* send(yield* accessToken(operation));
     bytes = yield* bodyOf(response);
   }
   if (!response.ok) {
@@ -425,14 +411,8 @@ export const storefrontAction = async <Payload>(
   idempotencyKey: string,
   { shopper = noShopper, ...options }: ShopperOptions = {},
 ): Promise<Schema.Json> =>
-  await ownerWork(options, (operation, channel, traceId) =>
-    storefrontRoute(
-      { body, idempotencyKey, method: "POST", path },
-      shopper,
-      operation,
-      channel,
-      traceId,
-    ),
+  await ownerWork(options, (operation, traceId) =>
+    storefrontRoute({ body, idempotencyKey, method: "POST", path }, shopper, operation, traceId),
   );
 
 export interface StorefrontReadOptions extends ShopperOptions {
@@ -446,12 +426,11 @@ export const storefrontRead = async <Query>(
   body: (Query & GatewayRequest<Query>) | undefined,
   { once = false, shopper = noShopper, ...options }: StorefrontReadOptions = {},
 ): Promise<Schema.Json> =>
-  await ownerWork(options, (operation, channel, traceId) => {
+  await ownerWork(options, (operation, traceId) => {
     const attempt = storefrontRoute(
       { body, idempotencyKey: null, method: body === undefined ? "GET" : "POST", path },
       shopper,
       operation,
-      channel,
       traceId,
     );
     return once ? attempt : retryRead(operation, attempt);
@@ -484,8 +463,8 @@ export interface PortalRouteRequest {
   readonly path: `/${string}`;
 }
 
-const routeHeaders = (token: string, request: PortalRouteRequest, channel: Channel) => {
-  const headers = relayHeaders(token, { cookie: request.cookie, origin: request.origin }, channel);
+const routeHeaders = (token: string, request: PortalRouteRequest) => {
+  const headers = relayHeaders(token, { cookie: request.cookie, origin: request.origin });
   if (request.idempotencyKey !== null) {
     headers.set("idempotency-key", request.idempotencyKey);
   }
@@ -544,14 +523,14 @@ export const portalRoute = async (
   options: OwnerRequestOptions = {},
 ): Promise<Response> => {
   const read = request.method === "GET";
-  return await ownerWork(options, (operation, channel, traceId) => {
+  return await ownerWork(options, (operation, traceId) => {
     const send = (token: string) =>
       reach(
         `${getConfig().shellUrl}${STOREFRONT_API_PATH}${request.path}`,
         {
           body: request.body === null ? null : JSON.stringify(request.body),
           cache: "no-store",
-          headers: routeHeaders(token, request, channel),
+          headers: routeHeaders(token, request),
           method: request.method,
           redirect: "manual",
         },
@@ -562,14 +541,14 @@ export const portalRoute = async (
     const bodyOf = (response: Response) =>
       readBytes(response, { maxBytes: response.ok ? RESPONSE_BYTES : ERROR_BYTES, operation });
     const attempt = Effect.gen(function* routeAttempt() {
-      const token = yield* accessToken(operation, channel);
+      const token = yield* accessToken(operation);
       let response = yield* send(token);
       let read401: Uint8Array<ArrayBuffer> | null = null;
       if (response.status === 401) {
         read401 = yield* bodyOf(response);
         if (tokenRefused(response, read401)) {
           forgetToken(token);
-          response = yield* send(yield* accessToken(operation, channel));
+          response = yield* send(yield* accessToken(operation));
           read401 = null;
         }
       }

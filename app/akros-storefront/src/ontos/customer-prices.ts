@@ -1,7 +1,7 @@
 import { getBrandId } from "@/brand/market-policy";
 import type { readProducts as catalogRead } from "./catalog-server";
 import "server-only";
-import { inChannel, requestChannel } from "./channel";
+import { inDetached } from "./detached";
 import { currencyOf } from "@app/merchandise-storefront-contracts/market-offers";
 import {
   dealerDiscountAllowed,
@@ -15,7 +15,8 @@ import { exactHundredthsOf } from "@app/pricing-contracts/domain/exact-decimal";
 // per request through the portal route `/catalog-page-prices` with the visitor's own portal session (the same governed
 // read the ERP section used), and laid over a copy of the shared catalogue answer, never into it. A guest (no portal
 // session) makes no call. The prices are those of the Price key Symmy imports under (`ONTOS_STOREFRONT_ERP_OFFERS` of
-// this storefront's company); a company without an entry has no group prices.
+// this storefront's company); a company without an entry has no group prices. A company's buyer is priced in the same
+// scope: Commerce prices the session's own company or, without one, the retail profile.
 import { createOperation, isOperationError, OWNER_WORK_LIMIT } from "@ontos/storefront-runtime";
 import type { Operation } from "@ontos/storefront-runtime";
 import { Console, Option, Result, Schema, Struct } from "effect";
@@ -52,7 +53,7 @@ const PAGE = 500;
 
 /** The Price key scope of this company's ERP prices: Channel, Commerce Market, currency and Unit basis. */
 const priceScopeSchema = Schema.Struct({
-  channelId: Schema.Literals(["B2C", "B2B"]),
+  channelId: Schema.Literal("B2C"),
   currencyCode: Schema.String.check(Schema.isPattern(/^[A-Z]{3}$/u)),
   marketId: Schema.String.check(Schema.isMinLength(1)),
   unitId: Schema.String.check(Schema.isPattern(UUID)),
@@ -69,9 +70,10 @@ const scopeEntriesSchema = Schema.Union([
   Schema.Boolean,
 ]);
 
+const VARIABLE = "ONTOS_STOREFRONT_ERP_OFFERS";
 const scopes = new Map<string, PriceScope | undefined>();
 /** This company's entry of the JSON object keyed by Legal Entity id; a malformed entry fails loudly. */
-const priceScope = (VARIABLE: string): PriceScope | undefined => {
+const priceScope = (): PriceScope | undefined => {
   const raw = process.env[VARIABLE]?.trim() ?? "";
   if (scopes.has(raw)) {
     return scopes.get(raw);
@@ -703,9 +705,7 @@ const startGroups = async (
   // deadline on the cards, these records and the prices together.
   const operation = storefrontRuntime.runSync(createOperation());
   try {
-    const channel = await requestChannel();
-    await inChannel(
-      channel,
+    await inDetached(
       async () => await readVariantRecords(catalog, groups, operation, new Map(), limits),
     );
   } catch {
@@ -870,21 +870,12 @@ const withheld = (product: CatalogProduct, decided: ReadonlySet<string>): Catalo
   return card;
 };
 
-/** The price scope of the request's channel, or undefined when this company has no ERP prices there. */
-const requestScope = async (): Promise<PriceScope | undefined> => {
-  const channel = await requestChannel();
-  const scope = priceScope(
-    channel === "B2B" ? "AKROS_B2B_ERP_OFFERS" : "ONTOS_STOREFRONT_ERP_OFFERS",
-  );
-  return scope?.channelId === channel ? scope : undefined;
-};
-
 /** The scope the units of this page are priced in, or undefined when none of them can have a customer price. */
-const pageScope = async (page: ProductPage): Promise<PriceScope | undefined> => {
+const pageScope = (page: ProductPage): PriceScope | undefined => {
   if (!page.products.some((product) => product.catalogProductId !== undefined)) {
     return undefined;
   }
-  const scope = await requestScope();
+  const scope = priceScope();
   return scope !== undefined && currencyOf(page.market) === scope.currencyCode ? scope : undefined;
 };
 
@@ -893,7 +884,7 @@ export const createVariantRecordStarter =
   (catalog: LoadCatalog) =>
   async (page: ProductPage): Promise<void> => {
     const groups = page.products.filter(lacksVariants);
-    if (groups.length > 0 && (await pageScope(page)) !== undefined) {
+    if (groups.length > 0 && pageScope(page) !== undefined) {
       await followed(startGroups(catalog, groups));
     }
   };
@@ -910,7 +901,7 @@ export const createVariantRecordWarmUp =
   (catalog: LoadCatalog, isDue: () => Promise<boolean>) =>
   async (page: ProductPage): Promise<void> => {
     const groups = page.products.filter(lacksVariants);
-    if (groups.length > 0 && (await isDue()) && (await pageScope(page)) !== undefined) {
+    if (groups.length > 0 && (await isDue()) && pageScope(page) !== undefined) {
       void followed(startGroups(catalog, groups, { reads: WARM_UP_READS, renewable: false }));
     }
   };
@@ -932,7 +923,7 @@ export const createEarlyPrices =
         refs.set(link.catalogVariantId, link);
       }
     }
-    const scope = await requestScope();
+    const scope = priceScope();
     if (scope === undefined || refs.size === 0) {
       return undefined;
     }
@@ -958,7 +949,7 @@ export const createCustomerPriceReader =
     charged = false,
     early?: EarlyPrices,
   ): Promise<ProductPage> => {
-    const scope = await pageScope(page);
+    const scope = pageScope(page);
     if (scope === undefined) {
       return page;
     }

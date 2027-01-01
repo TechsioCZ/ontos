@@ -12,7 +12,6 @@ import { contentLocale } from "@/content/locale";
 import { getDictionary, marketHref } from "@/ontos/active-market";
 import { toProductCard } from "@/ontos/catalog-model";
 import { readFeaturedSelection } from "@/ontos/catalog-server";
-import { requestChannel } from "@/ontos/channel";
 import { warmVariantRecords, withCustomerPrices } from "@/ontos/customer-prices";
 import { absolutePageUrl } from "@/ontos/localized-pages";
 import { renderOperation } from "@/ontos/render-operation";
@@ -20,7 +19,7 @@ import { renderOperation } from "@/ontos/render-operation";
 const isText = Schema.is(Schema.String);
 
 const retailHome = async (brand: Brand) => {
-  if (brand.id !== "akros" || (await requestChannel()) !== "B2C") {
+  if (brand.id !== "akros") {
     return null;
   }
   const [absolute, path] = await Promise.all([absolutePageUrl(), marketHref("/")]);

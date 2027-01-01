@@ -1,5 +1,5 @@
 import { withDraft } from '../lib/cart-draft.ts';
-import { b2bUrl, required } from '../lib/env.ts';
+import { required } from '../lib/env.ts';
 import { CATALOG } from '../lib/data.ts';
 import { expect, test } from '../lib/fixtures.ts';
 import type { Shop } from '../lib/shop.ts';
@@ -62,7 +62,7 @@ const chooseFile = async () => {
 };
 
 const signInApprovedFixture = async (shop: Shop) => {
-  await shop.signInCompany(b2bUrl(), required('AKROS_B2B_TEST_EMAIL'), required('AKROS_B2B_TEST_PASSWORD'));
+  await shop.signInCompany(required('AKROS_B2B_TEST_EMAIL'), required('AKROS_B2B_TEST_PASSWORD'));
 };
 
 const importAction = 'Importovat soubor nebo vložit seznam';

@@ -7,13 +7,14 @@ import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import StoreLink from "@/components/store-link";
 import { publishHeaderSession, useHeaderSession } from "@/features/account/header-session";
 import { resetCustomerData } from "@/features/cart/reset-customer-data";
-import { useDictionary, useStoreHref } from "@/ontos/market-context";
+import { useDictionary, useMarket, useStoreHref } from "@/ontos/market-context";
 
 export const HeaderAccount = ({ block = false }: { readonly block?: boolean }) => {
   const copy = useDictionary().header;
   const router = useRouter();
   const storeHref = useStoreHref();
   const session = useHeaderSession();
+  const companyName = useMarket()?.companyName;
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
 
@@ -66,6 +67,11 @@ export const HeaderAccount = ({ block = false }: { readonly block?: boolean }) =
 
   return (
     <span className="sf-header__session" data-sf-header-session={session}>
+      {companyName !== undefined && session === "authenticated" && (
+        <span className="max-w-60 truncate text-sm" data-sf-header-company>
+          {companyName}
+        </span>
+      )}
       <LinkButton
         as={StoreLink}
         href={session === "authenticated" ? "/muj-ucet" : "/dokonceni-registrace"}

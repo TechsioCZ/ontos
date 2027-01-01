@@ -4,14 +4,13 @@ import Image from "next/image";
 import { useState } from "react";
 import type { CatalogProduct } from "@/ontos/catalog-types";
 import { useDictionary } from "@/ontos/market-context";
-import { needsMediaSession } from "@/ontos/media-path";
 
 type ProductGalleryProps = Pick<
   CatalogProduct,
   "imageSrc" | "imageAlt" | "name" | "additionalImageSrcs" | "secondaryImageSrc"
-> & { business: boolean };
+>;
 
-export const ProductGallery = ({ business, ...product }: ProductGalleryProps) => {
+export const ProductGallery = (product: ProductGalleryProps) => {
   const cs = useDictionary();
   const [selected, setSelected] = useState(product.imageSrc);
   const primary = { alt: product.imageAlt || product.name, src: product.imageSrc };
@@ -44,7 +43,6 @@ export const ProductGallery = ({ business, ...product }: ProductGalleryProps) =>
           priority
           sizes="(max-width: 760px) 100vw, 50vw"
           src={active.src}
-          unoptimized={needsMediaSession(active.src, business)}
           width={1000}
         />
       </div>
@@ -53,10 +51,6 @@ export const ProductGallery = ({ business, ...product }: ProductGalleryProps) =>
           {alternatives.map((image) => {
             // Keep focus on the same button and put the original in the promoted image's slot.
             const { alt, src } = image === active ? primary : image;
-            const privateImage = needsMediaSession(src, business);
-            const thumbnail =
-              privateImage &&
-              (src.startsWith("/obrazky/") || src.startsWith("/novinky-z-erp/obrazky/"));
             return (
               <button
                 className="cursor-pointer rounded-(--sf-product-detail-image-radius) focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--color-ring)"
@@ -70,8 +64,7 @@ export const ProductGallery = ({ business, ...product }: ProductGalleryProps) =>
                   height={244}
                   loading="lazy"
                   sizes="148px"
-                  src={thumbnail ? `${src}?velikost=nahled` : src}
-                  unoptimized={privateImage}
+                  src={src}
                   width={296}
                 />
               </button>

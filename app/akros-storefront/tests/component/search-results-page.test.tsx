@@ -11,7 +11,7 @@ import { Schema } from "effect";
 import SearchPage from "@/app/vyhledavani/page";
 import { CartProvider } from "@/features/cart/cart-provider";
 import type { ClientMarket } from "@/ontos/market-context";
-import { fillSuggestionIndexes } from "@/ontos/suggestion-index";
+import { fillSuggestionIndex } from "@/ontos/suggestion-index";
 import { activeMarketCatalog, catalogMarket } from "../support/active-market-catalog";
 import { serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
@@ -205,7 +205,7 @@ const visitWithTexts = async (query: { page?: string; q?: string }, cookie?: str
 
 describe("the results of a word", () => {
   beforeEach(async () => {
-    await fillSuggestionIndexes();
+    await fillSuggestionIndex();
     await network.idle();
     ownerCalls = [];
   });
@@ -306,7 +306,7 @@ describe("a signed-in customer's results", () => {
         },
       }),
     );
-    await fillSuggestionIndexes();
+    await fillSuggestionIndex();
   });
 
   it("carry the customer's own price, and never leak it to a guest", async () => {
@@ -342,7 +342,7 @@ describe("a signed-in customer's results", () => {
 
 it("says that the search is unavailable, never that nothing was found, while no list can answer", async () => {
   outage = true;
-  await fillSuggestionIndexes();
+  await fillSuggestionIndex();
   const { cards, text } = await visit({ q: "šroub" });
   expect(cards).toEqual([]);
   expect(text).toContain("Vyhledávání v OntOS je teď nedostupné.");

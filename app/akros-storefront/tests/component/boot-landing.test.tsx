@@ -10,10 +10,10 @@ import { homeRequest, landing } from "../support/landing";
 import { ownerDouble, stubStorefrontClient } from "../support/owner-relay";
 import { suggestionRow } from "../support/suggestion-fixture";
 
-const landingOwners = (failing: () => boolean, catalog = activeMarketCatalog) =>
+const landingOwners = (failing: () => boolean) =>
   ownerDouble((owner) => {
     if (owner.owner === "commerce-market-catalog") {
-      return Response.json(catalog);
+      return Response.json(activeMarketCatalog);
     }
     return failing()
       ? Response.json({ code: "unavailable" }, { status: 500 })
@@ -56,27 +56,12 @@ it("exposes only the initial AKROS banner to assistive technology before hydrati
 });
 
 it.each([
-  { brand: "akros", host: "retail.test", retail: true },
-  { brand: "akros", host: "business.test", retail: false },
-  { brand: "sroubshop", host: "other.test", retail: false },
-])("publishes AKROS social cards and linked identities only on retail: $host", async (site) => {
-  const catalog = {
-    ...activeMarketCatalog,
-    associations: activeMarketCatalog.associations.flatMap((entry) => [
-      entry,
-      {
-        ...entry,
-        channel: "B2B",
-        storefrontRef: { ...entry.storefrontRef, appId: "akros-b2b" },
-      },
-    ]),
-  };
-  const network = await serveHttp(landingOwners(() => false, catalog));
+  { akros: true, brand: "akros", host: "retail.test" },
+  { akros: false, brand: "sroubshop", host: "other.test" },
+])("publishes AKROS social cards and linked identities only at AKROS: $host", async (site) => {
+  const network = await serveHttp(landingOwners(() => false));
   rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
   rstest.stubEnv("STOREFRONT_BRAND", site.brand);
-  rstest.stubEnv("AKROS_B2B_HOSTS", "business.test");
-  rstest.stubEnv("AKROS_B2B_CLIENT_ID", "company-test-client");
-  rstest.stubEnv("AKROS_B2B_CLIENT_SECRET", "company-test-secret");
   stubStorefrontClient();
   const origin = `https://${site.host}`;
   const context = homeRequest(origin);
@@ -86,7 +71,7 @@ it.each([
     const page = new browser.DOMParser().parseFromString(await landing(origin), "text/html");
     expect(page.querySelector("#featured-title")).not.toBeNull();
     const scripts = page.querySelectorAll('script[type="application/ld+json"]');
-    if (!site.retail) {
+    if (!site.akros) {
       expect(metadata).toEqual({});
       expect(scripts).toHaveLength(0);
       return;

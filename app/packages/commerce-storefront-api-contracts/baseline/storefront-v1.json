@@ -9386,6 +9386,54 @@
           "required": false,
           "type": "object"
         },
+        "200.account.company": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.account.company.companyId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.account.company.counterpartyId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.account.company.name": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.account.company.partyId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.account.company.permissions": {
+          "enum": [],
+          "required": false,
+          "type": "array"
+        },
+        "200.account.company.permissions[]": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.account.company.profileId": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.account.company.state": {
+          "enum": [
+            "ACTIVE",
+            "UNAVAILABLE"
+          ],
+          "required": false,
+          "type": "string"
+        },
         "200.account.email": {
           "enum": [],
           "required": false,

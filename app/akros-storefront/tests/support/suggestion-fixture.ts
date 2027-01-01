@@ -20,6 +20,7 @@ export interface FixtureVariant {
 export interface FixtureProduct {
   readonly catalogProductId?: string;
   readonly catalogVariantId?: string;
+  readonly discountsExcluded?: boolean;
   readonly hasPhoto?: boolean;
   readonly id: string;
   readonly name: string;
@@ -64,6 +65,9 @@ export const suggestionRow = (product: FixtureProduct): Suggestion => {
       ...(product.catalogProductId !== undefined && { catalogProductId: product.catalogProductId }),
       ...(product.catalogVariantId !== undefined && { catalogVariantId: product.catalogVariantId }),
       currentPriceMinor: net,
+      ...(product.discountsExcluded !== undefined && {
+        discountsExcluded: product.discountsExcluded,
+      }),
       gallery: ["/akros/products/product-02.jpg"],
       grossPriceMinor: gross,
       id: product.id,

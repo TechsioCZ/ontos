@@ -2,7 +2,7 @@ import "server-only";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { Schema } from "effect";
 import { FeedAccessSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
-import { inChannel } from "@/ontos/channel";
+import { inDetached } from "@/ontos/detached";
 import { getBrandId } from "@/brand/market-policy";
 import { getConfig } from "@/ontos/config";
 import { storefrontRead } from "@/ontos/gateway";
@@ -80,7 +80,7 @@ export const GET = async (
   request: Request,
   { params }: { params: Promise<{ feed: string; market: string }> },
 ) =>
-  await inChannel("B2C", async () => {
+  await inDetached(async () => {
     const { feed, market: segment } = await params;
     const t = localeDictionary(isLocaleSegment(segment) ? segment : undefined);
     try {
