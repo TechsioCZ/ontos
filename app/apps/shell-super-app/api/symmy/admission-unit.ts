@@ -52,6 +52,11 @@ export const asSymmyAdmissionUnit = asUnit(true);
  */
 export const asSymmyBackgroundRun = asUnit(false);
 
+/** Whether this runs in such a background run. */
+export const inSymmyBackgroundRun = SymmyAdmissionUnit.pipe(
+  Effect.map((unit) => Option.isSome(unit) && !unit.value.reusesProofs),
+);
+
 /**
  * How long a proven route may mint further assertions of the request it was proved for: the HTTP budget of that
  * request. It is far below the 300 s an assertion minted right after the proof lives.
@@ -158,7 +163,7 @@ export const symmyProvenRoutes = () => {
   );
   return {
     /** Whether the caller runs in a background run, which verifies the key and proves its route for every call. */
-    inBackgroundRun: SymmyAdmissionUnit.pipe(Effect.map((unit) => Option.isSome(unit) && !unit.value.reusesProofs)),
+    inBackgroundRun: inSymmyBackgroundRun,
     provenFor,
     select: (request: RouteRequest, proven: ProvenRoute) =>
       selection.pipe(Effect.flatMap((selected) => Ref.set(selected, Option.some({ proven, request: { ...request } })))),

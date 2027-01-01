@@ -1,4 +1,5 @@
 import {
+  SymmyRouteContextApi,
   SymmyRouteContextRequestSchema,
   SymmyRouteContextResponseSchema,
 } from '@app/symmy-integration/api/symmy-route-context';
@@ -8,10 +9,12 @@ import {
   symmyRouteWorkloadPolicy,
 } from '@app/symmy-integration/symmy-route-original-workloads';
 import { symmySourceNameOwnership } from '@app/symmy-integration/symmy-source-name-ownership';
-import { executeSymmyRouteContextWithAuthorization } from '@app/symmy-integration/api/symmy-route-context/client';
+import { inSymmyBackgroundRun } from './admission-unit.ts';
 import { resolveSymmyOwnerReleaseBase } from './owner-release-transport.ts';
+import { withWholeReply } from './whole-reply.ts';
+import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtime';
 import { SYMMY_FIXTURE_ROUTES, SYMMY_ROUTES } from '@app/shared-contracts/symmy';
-import { Effect, Predicate, Schema } from 'effect';
+import { Effect, Predicate, Redacted, Schema } from 'effect';
 import {
   OutboxPayloadSchema,
   outboxProducerModuleKey,
@@ -151,12 +154,18 @@ export const resolveSymmyOwnerRoute = Effect.fn('SymmyEvidencePolicy.resolveOwne
   const baseUrl = yield* resolveSymmyOwnerReleaseBase(assertion.apiBaseUrl, symmyAudience).pipe(
     Effect.mapError(delegationUnavailable('symmy_route_unavailable')),
   );
-  return yield* executeSymmyRouteContextWithAuthorization(
-    routeRequest,
-    `Bearer ${assertion.token}`,
-    input.requestCorrelation,
-    { baseUrl, compositionRevision: assertion.compositionRevision },
+  const release = { baseUrl, compositionRevision: assertion.compositionRevision };
+  return yield* makeGovernedEffectBffClient(
+    {
+      api: SymmyRouteContextApi,
+      credential: Redacted.make(`Bearer ${assertion.token}`),
+      defaultApiPrefix: '/symmy-integration-api',
+      requestCorrelation: input.requestCorrelation,
+    },
+    // A request ends with its own budget. Nothing else ends a proof of the work that goes on without one.
+    (yield* inSymmyBackgroundRun) ? { ...release, transformClient: withWholeReply } : release,
   ).pipe(
+    Effect.flatMap((client) => client.symmyRouteContext.execute({ payload: routeRequest })),
     Effect.mapError((cause) =>
       Predicate.isTagged(cause, 'SymmyRouteContextForbiddenProblem') ||
       Predicate.isTagged(cause, 'SymmyRouteContextAuthenticationProblem')

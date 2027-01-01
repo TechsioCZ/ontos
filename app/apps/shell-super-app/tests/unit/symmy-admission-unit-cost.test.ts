@@ -23,6 +23,7 @@ import {
   ConfigProvider,
   Deferred,
   Effect,
+  Exit,
   Fiber,
   Layer,
   Match,
@@ -275,6 +276,8 @@ interface WorldState {
   /** The unit keys the admission owner holds a saved admission of. */
   readonly savedKeys: Set<string>;
   scopeUnavailable: boolean;
+  /** Whether this route context stops in the middle of its body: its headers arrive, and nothing closes it. */
+  stopsRouteContext: () => boolean;
   storefrontClient: boolean;
   /** The key's principal still holds its Symmy workload. */
   workloadActive: boolean;
@@ -361,6 +364,7 @@ const makeWorld = Effect.fn('SymmyUnitCostTest.world')(function* makeWorld() {
     retiredRoutes: new Set(),
     savedKeys: new Set(),
     scopeUnavailable: false,
+    stopsRouteContext: () => false,
     storefrontClient: false,
     workloadActive: true,
   };
@@ -370,6 +374,8 @@ const makeWorld = Effect.fn('SymmyUnitCostTest.world')(function* makeWorld() {
     readonly routeKey: string | undefined;
   }[] = [];
   const redeemed = new Set<string>();
+  /** The requests of the route contexts that stopped. */
+  const stopped: AbortSignal[] = [];
   const counted = { companyChecks: 0, keyVerifications: 0, nativeTransactions: 0 };
   const firstStockRead = Promise.withResolvers<true>();
   const routesReleased = Promise.withResolvers<true>();
@@ -393,7 +399,16 @@ const makeWorld = Effect.fn('SymmyUnitCostTest.world')(function* makeWorld() {
     if (state.answerSavedKeysLate && state.savedKeys.has(request.replayIdempotencyKey ?? '')) {
       await firstStockRead.promise;
     }
-    return answerOwner(state, name, request);
+    const answer = answerOwner(state, name, request);
+    if (name !== 'symmy-route-context' || !state.stopsRouteContext()) {
+      return answer;
+    }
+    stopped.push(incoming.signal);
+    const whole = await answer.text();
+    const body = new ReadableStream({
+      start: (reply) => reply.enqueue(new TextEncoder().encode(whole.slice(0, 10))),
+    });
+    return new Response(body, { headers: answer.headers });
   };
 
   const { privateKey } = yield* Effect.promise(() => generateKeyPair('EdDSA', { crv: 'Ed25519', extractable: true }));
@@ -570,6 +585,7 @@ const makeWorld = Effect.fn('SymmyUnitCostTest.world')(function* makeWorld() {
       routesReleased.resolve(true);
     },
     state,
+    stopped,
   };
 });
 
@@ -1007,6 +1023,67 @@ it.effect(
         expect(result).toMatchObject({ outcomes: { FAILED: SHOP_PRODUCTS - writes, UPDATED: writes } });
         expect(proofs).toBeGreaterThanOrEqual(SHOP_PRODUCTS);
       }
+    }),
+  LOGGING_TEST_MS,
+);
+
+it.effect(
+  'ends a copy whose route proof stops in its reply without writing, and leaves the proofs of a request as they are',
+  () =>
+    Effect.gen(function* stoppedProof() {
+      const world = yield* makeWorld();
+      const writes = () => world.calls.filter(({ operation: name }) => name === 'import-source-catalog').length;
+      const aborted = () => world.stopped.map((signal) => signal.aborted);
+      yield* Effect.gen(function* copies() {
+        const admission = yield* world.admit('productsBatch');
+        const copy = copySymmyProductsToMerchandise(
+          admission,
+          new Set(EffectArray.makeBy(SHOP_PRODUCTS, (index) => `P-${index}`)),
+        );
+        /** Runs it while the proof numbered `last` stops, until just before the limit and then past it. */
+        const across = Effect.fnUntraced(function* across<Result, Failure>(
+          run: Effect.Effect<Result, Failure>,
+          last: number,
+        ) {
+          let proofs = 0;
+          world.stopped.length = 0;
+          world.state.stopsRouteContext = () => {
+            proofs += 1;
+            return proofs === last;
+          };
+          const fiber = yield* run.pipe(Effect.exit, Effect.forkChild);
+          yield* Effect.yieldNow.pipe(Effect.repeat({ until: () => world.stopped.length === 1 }));
+          yield* TestClock.adjust('29 seconds');
+          const before = aborted();
+          yield* TestClock.adjust('2 seconds');
+          return { after: aborted(), before, fiber };
+        });
+        // The first proof of a copy: it reads and writes nothing.
+        const first = yield* across(copy, 1);
+        expect([first.before, first.after]).toEqual([[false], [true]]);
+        expect(Exit.isFailure(yield* Fiber.join(first.fiber))).toBe(true);
+        expect(world.calls.map(({ operation: name }) => name)).toEqual(['symmy-route-context']);
+        // Any later one ends the same, also that of the write itself: no unproved write reaches the shop.
+        world.state.stopsRouteContext = () => false;
+        const before = world.calls.length;
+        expect(yield* copy).toMatchObject({ outcomes: { UPDATED: SHOP_PRODUCTS } });
+        const proofs = world.calls.slice(before).filter(({ operation: name }) => name === 'symmy-route-context').length;
+        const written = writes();
+        const last = yield* across(copy, proofs);
+        expect([last.before, last.after]).toEqual([[false], [true]]);
+        expect(yield* yield* Fiber.join(last.fiber)).toMatchObject({
+          outcomes: { FAILED: 1, UPDATED: SHOP_PRODUCTS - 1 },
+        });
+        expect(writes()).toBe(written + SHOP_PRODUCTS - 1);
+        // A request has the budget of its own: its proof is not ended by this limit.
+        const own = yield* across(
+          asSymmyAdmissionUnit(admission.acquireRouteAssertion({ routeKey: 'productsBatch' })),
+          1,
+        );
+        expect([own.before, own.after]).toEqual([[false], [false]]);
+        yield* Fiber.interrupt(own.fiber);
+        expect(aborted()).toEqual([true]);
+      }).pipe(Effect.provideService(SymmyCopyProcess, makeSymmyCopyProcess()), Effect.provideContext(world.context));
     }),
   LOGGING_TEST_MS,
 );

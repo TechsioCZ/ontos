@@ -53,7 +53,7 @@ import {
   Schedule,
   Schema,
 } from 'effect';
-import { HttpClient, HttpClientError } from 'effect/http';
+import { HttpClientError } from 'effect/http';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { LiveChangeHub } from '../live-changes/hub.ts';
 import { asSymmyBackgroundRun } from './admission-unit.ts';
@@ -63,6 +63,7 @@ import { resolveSymmyOwnerReleaseBase } from './owner-release-transport.ts';
 import { acquireSymmyReadAssertion, projectSymmySourceProducts } from './source-read-projections.ts';
 import type { SymmySourceReadScope } from './source-read-projections.ts';
 import type { SymmyIngressAdmission } from './transport.ts';
+import { withWholeReply } from './whole-reply.ts';
 
 // Every product the ERP connector Symmy holds in main Catalog is mirrored into demo.merchandise as an ordinary row of
 // "Produkty" (and of the shop catalogue) with the mark "Importováno přes Symmy". The copy reads only the owners'
@@ -436,29 +437,6 @@ export const symmyUpsertSourceProductCommand = (
 
 const newRequestIdentifier = (admission: SymmyIngressAdmission) =>
   admission.newRequestIdentifier ?? Effect.fail(symmyUnavailableProblem);
-
-/**
- * Reads the whole reply of an owner before anything is made of it, in the time a record view gives its owner too: the
- * owner transport limits only the wait for its headers, and a connection that goes silent after them would hold every
- * later run. A reply that stops is none: the request is aborted and has failed. A write stays kept and is sent again as
- * it was.
- */
-const withWholeReply = HttpClient.tap((response) =>
-  response.arrayBuffer.pipe(
-    Effect.timeoutOrElse({
-      duration: '30 seconds',
-      orElse: () =>
-        Effect.fail(
-          new HttpClientError.HttpClientError({
-            reason: new HttpClientError.TransportError({
-              description: 'The reply stopped after its headers',
-              request: response.request,
-            }),
-          }),
-        ),
-    }),
-  ),
-);
 
 interface SourcePageState {
   readonly done: boolean;
