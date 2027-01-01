@@ -2,7 +2,7 @@
 
 import { readSearchQuery } from "@app/merchandise-storefront-contracts/search-text";
 import type { Dispatch, SetStateAction } from "react";
-import { createContext, useContext, useEffect, useId, useRef, useState } from "react";
+import { createContext, useContext, useId, useLayoutEffect, useRef, useState } from "react";
 import { ActionIcon } from "@techsio/ui-kit/atoms/action-icon";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { Checkbox } from "@techsio/ui-kit/atoms/checkbox";
@@ -38,7 +38,8 @@ const CatalogRequest = ({
   slug: string;
 }) => {
   const refuseRead = useRefusedRead();
-  useEffect(() => {
+  // A layout effect is cleaned up with the sign-out itself: no answer for the ended session gets in between.
+  useLayoutEffect(() => {
     const controller = new AbortController();
     const load = async () => {
       try {
