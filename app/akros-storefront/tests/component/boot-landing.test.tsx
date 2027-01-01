@@ -1,50 +1,14 @@
 import { Window } from "happy-dom";
-import { Suspense } from "react";
-import { prerender } from "react-dom/static.node";
-import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
-import { adaptForAppRouterInstance } from "next/dist/shared/lib/router/adapters";
 import { expect, it, rstest } from "@rstest/core";
-import HomePage, { generateMetadata } from "@/app/(home)/page";
+import { generateMetadata } from "@/app/(home)/page";
 import { GET } from "@/app/api/ontos/ready/route";
 import { getBrand } from "@/brand";
-import { CartProvider } from "@/features/cart/cart-provider";
 import { register } from "@/instrumentation";
-import { clearSharedReads } from "@/ontos/shared-read";
 import { activeMarketCatalog, catalogMarket } from "../support/active-market-catalog";
 import { serveHttp } from "../support/http";
-import { nextRequest } from "../support/next-request";
+import { homeRequest, landing } from "../support/landing";
 import { ownerDouble, stubStorefrontClient } from "../support/owner-relay";
-import { StorefrontProviders } from "../support/storefront";
 import { suggestionRow } from "../support/suggestion-fixture";
-
-const homeRequest = (origin: string, sent: Readonly<Record<string, string>> = {}) =>
-  nextRequest(`${origin}/cs`, {
-    headers: { ...sent, host: new URL(origin).host, "x-akros-market-locale": "cs" },
-  });
-
-/** The real landing as Next streams it: behind `(home)/loading.tsx`, with status 200 also when its products fail. */
-const landing = async (origin: string, sent?: Readonly<Record<string, string>>) => {
-  const context = homeRequest(origin, sent);
-  try {
-    return await context.run(async () => {
-      const { default: singletonRouter } = await import("next/router");
-      const router = adaptForAppRouterInstance(singletonRouter);
-      const { prelude } = await prerender(
-        <AppRouterContext.Provider value={router}>
-          <StorefrontProviders>
-            <CartProvider storage={null}>
-              <Suspense fallback="Loading">{await HomePage()}</Suspense>
-            </CartProvider>
-          </StorefrontProviders>
-        </AppRouterContext.Provider>,
-        { onError: () => {}, progressiveChunkSize: Number.MAX_SAFE_INTEGER },
-      );
-      return await new Response(prelude).text();
-    });
-  } finally {
-    await context.close();
-  }
-};
 
 const landingOwners = (failing: () => boolean, catalog = activeMarketCatalog) =>
   ownerDouble((owner) => {
@@ -206,97 +170,6 @@ it("does not take traffic while Merchandise fails behind a landing that answers 
     failing = false;
     await rstest.waitFor(() => expect(GET().status).toBe(200), { timeout: 20_000 });
   } finally {
-    rstest.restoreAllMocks();
-    await network.idle();
-    await network.close();
-    rstest.unstubAllEnvs();
-  }
-}, 60_000);
-
-it("opens the shop before it reads the landing's variant records, which its own visit alone asks for", async () => {
-  Reflect.deleteProperty(globalThis, "ontosLandingAnswered");
-  Reflect.deleteProperty(globalThis, "ontosSearchAnswered");
-  clearSharedReads();
-  const seller = activeMarketCatalog.markets[0].sellingLegalEntityRef.resourceId;
-  /** Whether the shop was open at each read of variant records. */
-  const openAtRecords: number[] = [];
-  const unanswered = Promise.withResolvers<null>();
-  const owners = ownerDouble(async (owner) => {
-    if (owner.owner === "commerce-market-catalog") {
-      return Response.json(activeMarketCatalog);
-    }
-    if (JSON.stringify(owner.query).includes('"fields":"full"')) {
-      openAtRecords.push(GET().status);
-      await unanswered.promise;
-    }
-    return Response.json({
-      categories: [],
-      homepageFeaturedProductIds: ["group"],
-      market: catalogMarket,
-      products: [
-        {
-          active: true,
-          catalogProductId: "11111111-1111-4111-8111-111111111111",
-          grossPriceMinor: 121,
-          id: "group",
-          imageSrc: "/photo.jpg",
-          name: "Group",
-          slug: "group",
-          variantSummary: { count: 2, minGrossPriceMinor: 121 },
-          vatRate: 21,
-        },
-      ],
-      revision: 1,
-      suggestions: [suggestionRow({ id: "vrut", name: "Vrut", sku: "V" })],
-      total: 1,
-    });
-  });
-  const visited: string[] = [];
-  const network = await serveHttp(async (request) => {
-    const url = new URL(request.url);
-    if (url.pathname === "/api/ontos/search") {
-      return Response.json({ items: [], total: 0 });
-    }
-    if (!url.pathname.startsWith("/cs")) {
-      return await owners(request);
-    }
-    visited.push(url.pathname);
-    return new Response(
-      url.pathname === "/cs"
-        ? await landing(url.origin, Object.fromEntries(request.headers))
-        : "<html></html>",
-    );
-  });
-  rstest.stubEnv("NEXT_RUNTIME", "nodejs");
-  rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
-  rstest.stubEnv("PORT", new URL(network.origin).port);
-  rstest.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", seller);
-  rstest.stubEnv(
-    "ONTOS_STOREFRONT_ERP_OFFERS",
-    JSON.stringify({
-      [seller]: {
-        channelId: "B2C",
-        currencyCode: "CZK",
-        marketId: "cz",
-        unitId: "44444444-4444-4444-8444-444444444444",
-        unitQuantity: "1",
-      },
-    }),
-  );
-  stubStorefrontClient();
-  rstest.spyOn(process, "uptime").mockReturnValue(10);
-  try {
-    // A guest's landing of the same shop reads none.
-    expect(await landing(network.origin)).toContain("data-catalog-answered");
-    expect(openAtRecords).toEqual([]);
-    rstest.resetModules();
-    const instrumentation = await import("@/instrumentation");
-    await instrumentation.register();
-    await rstest.waitFor(() => expect(openAtRecords).toHaveLength(1), { timeout: 20_000 });
-    expect(openAtRecords).toEqual([200]);
-    expect(visited.filter((path) => path === "/cs")).toHaveLength(2);
-  } finally {
-    unanswered.resolve(null);
     rstest.restoreAllMocks();
     await network.idle();
     await network.close();

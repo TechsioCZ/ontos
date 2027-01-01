@@ -12,6 +12,7 @@ process.env.TURBOPACK = "1";
 const serverPages = [
   "tests/component/account-profile-stream.test.tsx",
   "tests/component/blog-articles.test.tsx",
+  "tests/component/boot-landing-records.test.tsx",
   "tests/component/boot-landing.test.tsx",
   "tests/component/category-content-preservation.test.tsx",
   "tests/component/customer-price-outage.test.tsx",
