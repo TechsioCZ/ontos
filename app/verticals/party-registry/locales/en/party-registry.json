@@ -319,10 +319,8 @@
         "loading": "Loading B2B requests…",
         "loadError": "B2B requests could not be loaded.",
         "empty": "No B2B requests.",
-        "approve": "Approve B2B account",
-        "approving": "Approving…",
+        "approve": "Approve",
         "reject": "Reject",
-        "rejecting": "Rejecting…",
         "confirmReject": "Confirm rejection",
         "cancel": "Cancel",
         "rejectReason": "Rejection reason",
@@ -334,7 +332,9 @@
           "vies": "The VAT ID could not be verified in VIES.",
           "profile": "The company purchasing profile could not be activated.",
           "invitation": "The company access invitation could not be created.",
-          "proposal": "The request could not be saved as completed (approval is required)."
+          "proposal": "The request could not be saved as completed (approval is required).",
+          "ares": "The company could not be verified in ARES.",
+          "notPending": "The request is no longer pending, nothing was changed."
         },
         "status": {
           "APPROVED": "Approved",
@@ -346,8 +346,22 @@
           "dic": "VAT ID",
           "contact": "Contact person",
           "email": "E-mail",
-          "phone": "Phone"
-        }
+          "phone": "Phone",
+          "company": "Company",
+          "createdAt": "Submitted",
+          "status": "Status"
+        },
+        "approveSelected": "Approve selected",
+        "rejectSelected": "Reject selected",
+        "actions": "Actions",
+        "rejectTitle": "Reject requests ({{total}})",
+        "searchPlaceholder": "Company, company ID, e-mail or phone",
+        "noResults": "No request matches the search.",
+        "clearSearch": "Clear search",
+        "retry": "Try again",
+        "progress": "Processing request {{current}} of {{total}}…",
+        "results": "Request processing results",
+        "comments": "Request history"
       }
     },
     "selectPlaceholder": "Select…",

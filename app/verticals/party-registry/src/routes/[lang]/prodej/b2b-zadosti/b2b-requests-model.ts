@@ -1,3 +1,4 @@
+import { matchesSearch } from '@app/admin-ui';
 import type { Task, TaskState } from '@app/work-tasks/contracts/records';
 import { Schema } from 'effect';
 
@@ -103,3 +104,43 @@ export const b2bRequestStatus = (state: TaskState): B2bRequestStatus => {
 };
 
 export const isPendingB2bRequest = (state: TaskState): boolean => b2bRequestStatus(state) === 'PENDING';
+
+/** One B2B request as the table shows it. */
+export interface B2bRequestRow extends B2bRequestDetails {
+  readonly comments: NonNullable<Task['comments']>;
+  readonly createdAt: Task['createdAt'];
+  readonly id: Task['ref']['resourceId'];
+  readonly status: B2bRequestStatus;
+}
+
+export const b2bRequestRows = (tasks: readonly Task[]): readonly B2bRequestRow[] =>
+  tasks.flatMap((task) => {
+    const lead = parseB2bRequest(task);
+    return lead === null
+      ? []
+      : [
+          {
+            ...lead,
+            comments: task.comments ?? [],
+            createdAt: task.createdAt,
+            id: task.ref.resourceId,
+            status: b2bRequestStatus(task.state),
+          },
+        ];
+  });
+
+const withoutSpaces = (value: string): string => value.replaceAll(/\s+/gu, '');
+
+/** Searches company, IČO, e-mail and phone. Spaces inside IČO and phone numbers do not matter. */
+export const searchB2bRequests = (rows: readonly B2bRequestRow[], query: string): readonly B2bRequestRow[] =>
+  rows.filter(
+    (row) =>
+      [row.companyName, row.email].some((value) => matchesSearch(value, query)) ||
+      [row.ico, row.phone ?? ''].some((value) => matchesSearch(withoutSpaces(value), withoutSpaces(query))),
+  );
+
+/** The requests a bulk decision covers: selected and still pending, never a decided one. */
+export const selectedPendingRequests = (
+  rows: readonly B2bRequestRow[],
+  selection: Readonly<Record<string, boolean>>,
+): readonly B2bRequestRow[] => rows.filter((row) => row.status === 'PENDING' && selection[row.id] === true);
