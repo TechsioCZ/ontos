@@ -68,7 +68,11 @@ const variantRecords = ["m6x20", "m6x40"].map((id) => ({
 let network: Awaited<ReturnType<typeof serveHttp>>;
 let browser: Window;
 /** What Merchandise answers to the read of the resolved sections. */
-let answer: (owner: OwnerCall) => Response;
+let answer: (owner: OwnerCall) => Response | Promise<Response>;
+/** Settles once the featured products were asked for. */
+let featuredAsked: PromiseWithResolvers<void>;
+/** Settles when the test is over. */
+let testOver: PromiseWithResolvers<void>;
 let asked: OwnerCall["query"][];
 let sessionAdmitted: boolean;
 /** The customer's net price of every variant in Kč; null while Pricing is out. */
@@ -77,6 +81,8 @@ let ownPrice: string | null;
 beforeEach(async () => {
   clearSharedReads();
   asked = [];
+  featuredAsked = Promise.withResolvers();
+  testOver = Promise.withResolvers();
   sessionAdmitted = true;
   ownPrice = null;
   browser = new Window();
@@ -93,7 +99,11 @@ beforeEach(async () => {
       asked.push(owner.query);
       return answer(owner);
     }
-    const full = JSON.stringify(owner.query).includes('"fields":"full"');
+    const query = JSON.stringify(owner.query);
+    if (query.includes('"featured":true')) {
+      featuredAsked.resolve();
+    }
+    const full = query.includes('"fields":"full"');
     return Response.json({
       categories: [],
       homepageFeaturedProductIds: ["sroub"],
@@ -138,6 +148,7 @@ beforeEach(async () => {
   stubStorefrontClient();
 });
 afterEach(async () => {
+  testOver.resolve();
   await browser.happyDOM.close();
   await network.idle();
   await network.close();
@@ -230,13 +241,21 @@ it("shows a customer the card without any amount while the owner states no price
   expect(cards[0].textContent).not.toContain("Kč");
 });
 
-it("shows neither sections nor the featured products when no configured section has a card", async () => {
+it("shows neither sections nor the featured products when no active section has a card", async () => {
   answer = () => resolved([]);
   const main = await home();
   expect(titles(main)).toEqual([]);
   expect(main.querySelectorAll("[data-sf-product-listing]")).toHaveLength(0);
   expect(main.textContent).not.toContain("Doporučený šroub");
   expect(main.querySelector("[data-catalog-answered]")).not.toBeNull();
+});
+
+it("asks for the featured products without waiting for the sections", async () => {
+  answer = async () => {
+    await featuredAsked.promise;
+    return resolved([section(1, "Nejprodávanější", [card(20)])]);
+  };
+  expect(titles(await home())).toEqual(["Nejprodávanější"]);
 });
 
 it("shows a refused session the guest's sections", async () => {
@@ -248,7 +267,14 @@ it("shows a refused session the guest's sections", async () => {
 });
 
 it.each([
-  { name: "no section is configured", reply: () => resolved([], false) },
+  { name: "no section is active", reply: () => resolved([], false) },
+  {
+    name: "the read does not answer",
+    reply: async () => {
+      await testOver.promise;
+      return resolved([section(1, "Nejprodávanější", [card(20)])]);
+    },
+  },
   { name: "the read is refused", reply: () => Response.json({}, { status: 404 }) },
   { name: "the answer is malformed", reply: () => Response.json({ sections: [{}] }) },
 ])("keeps the featured products when $name", async ({ reply }) => {

@@ -101,7 +101,7 @@ export const ResolvedHomepageSectionSchema = Schema.Struct({
 export type ResolvedHomepageSection = typeof ResolvedHomepageSectionSchema.Type;
 
 export const ResolvedHomepageSectionsResponseSchema = Schema.Struct({
-  /** Whether the domain has any stored section, active or not; tells "none set up" from "none has cards now". */
+  /** Whether the domain has an active section, in its validity or not; tells "none in use" from "none has cards now". */
   configured: Schema.Boolean,
   /** When the next section of this domain starts or ends; an answer must not be reused after it. */
   nextScheduleChangeAt: Schema.optionalKey(Schema.DateTimeUtcFromString),

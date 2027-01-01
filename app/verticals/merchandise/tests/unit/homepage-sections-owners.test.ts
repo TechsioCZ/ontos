@@ -282,7 +282,7 @@ it.effect('shows a guest the stocked visible variants and drops a section withou
 );
 
 it.effect(
-  'tells a domain without any section from one whose sections are not shown, and asks no owner for either',
+  'is configured only by an active section of the domain, also one not valid now, and asks no owner for any of them',
   () =>
     Effect.gen(function* configured() {
       const none = yield* show(storeOf([], []));
@@ -290,7 +290,10 @@ it.effect(
       const elsewhere = yield* show(storeOf([section(1, manual(1), { domains: ['akros-b2b'] })], [variant(1)]));
       expect(elsewhere.result.configured).toBe(false);
       const inactive = yield* show(storeOf([section(1, manual(1), {}, false)], [variant(1)]));
-      expect([inactive.result.configured, inactive.result.sections, inactive.calls]).toEqual([true, [], []]);
+      expect([inactive.result.configured, inactive.result.sections, inactive.calls]).toEqual([false, [], []]);
+      const validity = { validUntil: '2026-12-29T12:00:00.000Z' };
+      const ended = yield* show(storeOf([section(1, manual(1), { validity })], [variant(1)]));
+      expect([ended.result.configured, ended.result.sections, ended.calls]).toEqual([true, [], []]);
     }),
 );
 

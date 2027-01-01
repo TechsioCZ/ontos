@@ -107,9 +107,13 @@ const ProductSection = ({
 /** The page streams with status 200 also when its products fail: the warm-up (instrumentation.ts) looks for this. */
 const CatalogAnswered = () => <span data-catalog-answered="" hidden />;
 
-/** The configured sections of stock variants, maybe none now; a shop with none set up keeps its featured products. */
+/** The active sections of stock variants, maybe none now; a shop without an active one keeps its featured products. */
 const HomeProducts = async ({ featuredTitle }: { featuredTitle: string }) => {
   const operation = renderOperation();
+  // Both at once: sections that are slow or fail must not leave the featured products waiting for their turn.
+  const featuredRead = readFeaturedSelection(operation);
+  // A failure counts only where the answer is used.
+  void Promise.allSettled([featuredRead]);
   const home = await readHomepageSections(operation);
   if (home !== null) {
     return (
@@ -134,7 +138,7 @@ const HomeProducts = async ({ featuredTitle }: { featuredTitle: string }) => {
     );
   }
   // Only the shown cards ask for the customer's prices; the cards need no navigation tree.
-  const featured = await readFeaturedSelection(operation);
+  const featured = await featuredRead;
   const page = await withCustomerPrices(featured, operation);
   await warmVariantRecords(featured);
   return (

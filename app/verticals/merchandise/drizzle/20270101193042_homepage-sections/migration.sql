@@ -1,6 +1,7 @@
 -- Homepage product sections of each company (#2466): the sections, the shops they are shown in and their manual items.
 -- Every company gets the default „Nejprodávanější“ exactly once: companies that exist now below, a new one with its
--- catalog head. Nothing else creates it, so a section the operator deleted or changed stays so.
+-- catalog head. Nothing else creates it, so a section the operator deleted or changed stays so. It starts inactive: the
+-- homepage changes only when a manager activates a section.
 SET LOCAL lock_timeout = '5s';--> statement-breakpoint
 SET LOCAL statement_timeout = '5s';--> statement-breakpoint
 CREATE TABLE "demo_merchandise"."homepage_section_domains" (
@@ -78,7 +79,7 @@ CREATE FUNCTION "demo_merchandise"."add_default_homepage_section"(p_tenant_id uu
       "tenant_id", "legal_entity_id", "id", "active", "automatic", "created_at", "maximum_cards", "mode", "name",
       "position", "updated_at"
     )
-    SELECT p_tenant_id, p_legal_entity_id, gen_random_uuid(), true,
+    SELECT p_tenant_id, p_legal_entity_id, gen_random_uuid(), false,
       '{"filters": {}, "sort": {"by": "bestselling", "salesPeriod": {"days": 30, "kind": "last-days"}}}'::jsonb,
       now(), 8, 'automatic', 'Nejprodávanější', coalesce(max(s."position"), 0) + 1, now()
     FROM "demo_merchandise"."homepage_sections" s

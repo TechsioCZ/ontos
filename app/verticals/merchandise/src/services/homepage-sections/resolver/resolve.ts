@@ -516,7 +516,7 @@ export const resolveForStorefront = Effect.fn('HomepageSections.resolveForStoref
   );
   const nextScheduleChangeAt = nextScheduleChange(stored, context.domain, now);
   const resolved = {
-    configured: stored.some(({ settings }) => settings.domains.includes(context.domain)),
+    configured: stored.some(({ active, settings }) => active && settings.domains.includes(context.domain)),
     resolvedAt: now,
     sections: resolvedSections.filter(({ cards }) => cards.length > 0),
   };

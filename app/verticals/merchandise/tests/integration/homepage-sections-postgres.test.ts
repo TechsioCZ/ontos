@@ -61,13 +61,13 @@ const sectionsOf = ({ db, scope }: MerchandiseFixture) => {
 const codesOf = (found: readonly HomepageSectionVariantSummary[]) => found.map(({ variantCode }) => variantCode);
 const at = ({ id, revision }: HomepageSection) => ({ expectedRevision: revision, sectionId: id });
 
-it.live('gives a company the default section once and never again after the operator deleted it', () =>
+it.live('gives a company the default section once, inactive, and never again after the operator deleted it', () =>
   withMerchandise(catalogState, (fixture) =>
     Effect.gen(function* defaultSection() {
       const sections = sectionsOf(fixture);
       const [section, ...others] = yield* sections.stored;
       expect(others).toStrictEqual([]);
-      expect(section).toMatchObject({ active: true, position: 1, revision: 1 });
+      expect(section).toMatchObject({ active: false, position: 1, revision: 1 });
       if (section === undefined) {
         return;
       }

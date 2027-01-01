@@ -1,9 +1,9 @@
 {
   "version": "8",
   "dialect": "postgres",
-  "id": "268fb2b5-bc10-42dc-aed4-1b2a6b95919c",
+  "id": "ec9f8fe2-af87-4a16-96bc-1197828027b9",
   "prevIds": [
-    "0d172903-1363-4bb3-a6d8-460ce0aa3e5c"
+    "cf80588d-165e-4fa1-8918-66d4621510e6"
   ],
   "ddl": [
     {
@@ -1372,22 +1372,6 @@
       "table": "orders"
     },
     {
-      "type": "jsonb",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": null,
-      "generated": {
-        "as": "\"demo_merchandise\".\"order_sold_variants\"(\"document\")",
-        "type": "stored"
-      },
-      "identity": null,
-      "name": "sold_variants",
-      "entityType": "columns",
-      "schema": "demo_merchandise",
-      "table": "orders"
-    },
-    {
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -1396,22 +1380,6 @@
       "generated": null,
       "identity": null,
       "name": "status",
-      "entityType": "columns",
-      "schema": "demo_merchandise",
-      "table": "orders"
-    },
-    {
-      "type": "text",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": {
-        "as": "\"document\"->>'storefrontAppId'",
-        "type": "stored"
-      },
-      "identity": null,
-      "name": "storefront_app_id",
       "entityType": "columns",
       "schema": "demo_merchandise",
       "table": "orders"
@@ -2996,48 +2964,6 @@
       "method": "btree",
       "concurrently": false,
       "name": "demo_merchandise_orders_opportunity",
-      "entityType": "indexes",
-      "schema": "demo_merchandise",
-      "table": "orders"
-    },
-    {
-      "nameExplicit": true,
-      "columns": [
-        {
-          "value": "tenant_id",
-          "isExpression": false,
-          "asc": true,
-          "nullsFirst": false,
-          "opclass": null
-        },
-        {
-          "value": "legal_entity_id",
-          "isExpression": false,
-          "asc": true,
-          "nullsFirst": false,
-          "opclass": null
-        },
-        {
-          "value": "storefront_app_id",
-          "isExpression": false,
-          "asc": true,
-          "nullsFirst": false,
-          "opclass": null
-        },
-        {
-          "value": "created_at",
-          "isExpression": false,
-          "asc": true,
-          "nullsFirst": false,
-          "opclass": null
-        }
-      ],
-      "isUnique": false,
-      "where": "\"channel\" = 'STOREFRONT' and \"status\" <> 'CANCELLED' and \"removed\" = false",
-      "with": "",
-      "method": "btree",
-      "concurrently": false,
-      "name": "demo_merchandise_orders_sales",
       "entityType": "indexes",
       "schema": "demo_merchandise",
       "table": "orders"

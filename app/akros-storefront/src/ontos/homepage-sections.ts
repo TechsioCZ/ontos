@@ -21,8 +21,8 @@ import type { Shopper } from "./gateway";
 import { imagePlaceholder, productMediaPath } from "./media-path";
 import { storefrontRuntime } from "./runtime";
 
-/** The homepage waits this long for its sections, then shows itself without them. */
-const SECTIONS_WAIT_MS = 5000;
+/** The homepage waits this long for its sections, then shows its featured products, read meanwhile. */
+const SECTIONS_WAIT_MS = 2000;
 
 export interface HomepageSection {
   readonly cards: ProductGridItem[];
@@ -223,7 +223,7 @@ const toGridItem = (
 };
 
 /**
- * The homepage sections this visitor sees now, maybe none; null when none is set up or the read failed. Stock,
+ * The homepage sections this visitor sees now, maybe none; null when none is active or the read failed. Stock,
  * eligibility, price and schedule are the owner's at this request: the answer is one customer's and never enters the
  * shared catalogue reads.
  */

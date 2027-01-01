@@ -354,16 +354,7 @@ export const orders = merchandiseSchema.table.withRLS(
     /** DEMO cleanup: hidden from staff lists, kept for audit and replay. */
     removed: boolean('removed').notNull(),
     searchText: text('search_text').notNull(),
-    /**
-     * The sold variants of the order as `{ variant id: code }`, one key per variant however many lines name it; empty
-     * once the ERP credited everything it invoiced. PostgreSQL derives it, so the sales ranking reads no document.
-     */
-    soldVariants: jsonb('sold_variants')
-      .generatedAlwaysAs(sql`"demo_merchandise"."order_sold_variants"("document")`)
-      .notNull(),
     status: text('status').notNull(),
-    /** The e-shop that received the order; null for staff orders and for orders older than this fact. */
-    storefrontAppId: text('storefront_app_id').generatedAlwaysAs(sql`"document"->>'storefrontAppId'`),
     totalMinor: minor('total_minor').notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
   },
@@ -373,9 +364,6 @@ export const orders = merchandiseSchema.table.withRLS(
     index('demo_merchandise_orders_client_request').on(table.tenantId, table.legalEntityId, table.clientRequestId),
     index('demo_merchandise_orders_created').on(table.tenantId, table.legalEntityId, table.createdAt),
     index('demo_merchandise_orders_opportunity').on(table.tenantId, table.legalEntityId, table.opportunityId),
-    index('demo_merchandise_orders_sales')
-      .on(table.tenantId, table.legalEntityId, table.storefrontAppId, table.createdAt)
-      .where(sql`${table.channel} = 'STOREFRONT' and ${table.status} <> 'CANCELLED' and ${table.removed} = false`),
     check('demo_merchandise_order_document_object', sql`jsonb_typeof(${table.document}) = 'object'`),
     ...tenantLegalEntityRlsPolicies('demo_merchandise_order_scope', table.tenantId, table.legalEntityId),
   ],
