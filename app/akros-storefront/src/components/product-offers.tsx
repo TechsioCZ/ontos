@@ -4,6 +4,7 @@ import {
   Component,
   createContext,
   Fragment,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -23,12 +24,28 @@ export interface OfferSections extends ProductSections {
   /** The portal refused the session: these are a guest's prices, and so must be everything that comes later. */
   sessionRefused: boolean;
 }
-interface Offer {
-  load: (() => Promise<OfferSections>) | undefined;
-  refuse: (guest: ProductSections) => void;
-  sections: OfferSections | null;
+/** One session's prices on this page, and every read made for them. */
+export interface OfferGeneration {
+  /** The session of these prices has ended: a read asks without it. */
+  readonly asGuest: boolean;
+  /** Changes whenever what was read before may belong to another session. Drop it then, also what is on its way. */
+  readonly id: number;
 }
-const Offers = createContext<Offer | undefined>(undefined);
+interface Offer {
+  generation: OfferGeneration;
+  load: (() => Promise<OfferSections>) | undefined;
+  /** Absent until the page's request has answered; null when it failed. */
+  sections?: OfferSections | null;
+}
+const Offers = createContext<Pick<Offer, "sections"> | undefined>(undefined);
+const Refuse = createContext<((guest: ProductSections) => void) | undefined>(undefined);
+const Generation = createContext<OfferGeneration>({ asGuest: false, id: 0 });
+
+/** The next generation, without the session of the one before it. */
+const asGuest = (offer: Offer): Offer => ({
+  ...offer,
+  generation: { asGuest: true, id: offer.generation.id + 1 },
+});
 
 /**
  * A single post-hydration request fills all price-bearing regions; the recommended cards stream in last. No prices in
@@ -41,30 +58,33 @@ export const ProductOffers = ({
   children: ReactNode;
   loadAction?: () => Promise<OfferSections>;
 }) => {
-  const [answer, setAnswer] = useState<Offer>();
+  const [offer, setOffer] = useState<Offer>(() => ({
+    generation: { asGuest: false, id: 0 },
+    load: loadAction,
+  }));
+  // A page rendered anew speaks for the session of its own request.
+  if (offer.load !== loadAction) {
+    setOffer({
+      generation: { asGuest: false, id: offer.generation.id + 1 },
+      load: loadAction,
+    });
+  }
   useEffect(() => {
     let active = true;
-    const refuse = (guest: ProductSections) => {
-      if (active) {
-        setAnswer((current) => {
-          if (current?.load !== loadAction || current?.sections?.sessionRefused !== false) {
-            return current;
-          }
-          return {
-            ...current,
-            sections: { ...current.sections, ...guest, sessionRefused: true },
-          };
-        });
-      }
-    };
     const publish = (sections: OfferSections | null) => {
       if (active) {
-        setAnswer({ load: loadAction, refuse, sections });
+        setOffer((current) => {
+          if (current.load !== loadAction) {
+            return current;
+          }
+          const answered = { ...current, sections };
+          return sections?.sessionRefused === true ? asGuest(answered) : answered;
+        });
       }
     };
     const stop = onCustomerDataReset(() => {
       active = false;
-      setAnswer(undefined);
+      setOffer((current) => asGuest({ generation: current.generation, load: current.load }));
     });
     const load = async () => {
       if (!loadAction) {
@@ -82,19 +102,37 @@ export const ProductOffers = ({
       stop();
     };
   }, [loadAction]);
-  const offer = answer?.load === loadAction ? answer : undefined;
-  return <Offers.Provider value={offer}>{children}</Offers.Provider>;
+  // A refusal that comes after a sign-out, or for an earlier page, finds no sections of its own to replace.
+  const refuse = useCallback(
+    (guest: ProductSections) =>
+      setOffer((current) =>
+        current.load === loadAction && current.sections?.sessionRefused === false
+          ? asGuest({
+              ...current,
+              sections: { ...current.sections, ...guest, sessionRefused: true },
+            })
+          : current,
+      ),
+    [loadAction],
+  );
+  return (
+    <Generation.Provider value={offer.generation}>
+      <Refuse.Provider value={refuse}>
+        <Offers.Provider value={offer}>{children}</Offers.Provider>
+      </Refuse.Provider>
+    </Generation.Provider>
+  );
 };
 
-/** Whether the prices on this page are a guest's because the portal refused its session. */
-export const useOfferSessionRefused = () => useContext(Offers)?.sections?.sessionRefused === true;
+/** For whatever reads this page's prices by itself (the full variant table, the variant choosers). */
+export const useOfferGeneration = () => useContext(Generation);
 
 /**
  * Arrives with cards whose session was refused after the product had been priced for it: the product's prices, its
  * purchase and its print become a guest's before these cards are painted.
  */
 export const RefusedOffer = (guest: ProductSections) => {
-  const refuse = useContext(Offers)?.refuse;
+  const refuse = useContext(Refuse);
   const { buying, print, variants } = guest;
   useLayoutEffect(() => {
     refuse?.({ buying, print, variants });

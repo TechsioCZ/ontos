@@ -1,5 +1,6 @@
 import { isValidElement } from "react";
 import type { ReactNode } from "react";
+import { setTimeout as delay } from "node:timers/promises";
 import { activeMarketCatalog, catalogMarket } from "../support/active-market-catalog";
 import { within } from "@testing-library/react";
 import { Window } from "happy-dom";
@@ -116,6 +117,8 @@ let completePriceAnswer = false;
 let cardUndecided = false;
 /** The questions the portal refuses because the session has ended: the product's own, its cards', or both. */
 let sessionEnded: "product" | "cards" | "both" | null = null;
+/** Holds the product's own price until the cards' question has been answered. */
+let productGate: PromiseWithResolvers<null> | null = null;
 /** Holds the owner's answer of the recommended card, or of the variant records its price needs. */
 let heldCards: { at: "card" | "full"; gate: PromiseWithResolvers<Response | null> } | null = null;
 const categories = [
@@ -239,6 +242,9 @@ beforeEach(async () => {
       )(await request.json());
       asked.push(variants.map((v) => v.variantId));
       const question = variants.some((v) => v.variantId === "extra") ? "cards" : "product";
+      if (question === "product" && productGate !== null) {
+        await productGate.promise;
+      }
       if (sessionEnded === "both" || sessionEnded === question) {
         return Response.json({ code: "portal.unauthorized" }, { status: 401 });
       }
@@ -290,6 +296,8 @@ const findReplacement = async (node: ReactNode): Promise<ProductSections | null>
   );
 };
 let replacement = "";
+/** What the first answer of the action says of the session, before any card arrives. */
+let answeredRefused = false;
 
 const renderPage = async (
   product: CatalogProduct,
@@ -389,7 +397,15 @@ const renderPage = async (
         await expect
           .poll(() => cardReads, { timeout: 2000 })
           .toBe(heldCards?.at === "full" ? 2 : 1);
-        const sections = await page.props.loadAction();
+        const loading = page.props.loadAction();
+        if (productGate !== null) {
+          // The refused answer of the cards is here and read; the product's own is still held.
+          await expect.poll(() => asked.length, { timeout: 2000 }).toBe(2);
+          await delay(300);
+          productGate.resolve(null);
+        }
+        const sections = await loading;
+        answeredRefused = sections.sessionRefused;
         replacement = "";
         const offers = await render(
           <div>
@@ -607,6 +623,32 @@ describe("product detail page", () => {
       }
     },
   );
+  it("answers with a guest's product at once when its cards were refused before its own price came", async () => {
+    completePriceAnswer = true;
+    cardUndecided = false;
+    asked.length = 0;
+    cardReads = 0;
+    clearSharedReads();
+    stubCustomerPrices();
+    prices = Promise.withResolvers<Response>();
+    sessionEnded = "cards";
+    productGate = Promise.withResolvers<null>();
+    try {
+      const { container } = await renderPage(personal);
+      expect(answeredRefused).toBe(true);
+      // No personal amount is ever sent, so nothing has to be replaced when the cards arrive, or never do.
+      expect(container.textContent).not.toContain("7,07");
+      expect(container.querySelector("[data-sf-your-price]")).toBeNull();
+      expect(container.querySelector(".sf-variant-table__amount")).not.toBeNull();
+      expect(container.querySelector(".sf-print-sheet")).not.toBeNull();
+      expect(replacement).toBe("");
+    } finally {
+      productGate.resolve(null);
+      productGate = null;
+      sessionEnded = null;
+      prices = null;
+    }
+  });
   it("keeps the customer's price of the product when the cards are undecided, not refused", async () => {
     completePriceAnswer = true;
     cardUndecided = true;

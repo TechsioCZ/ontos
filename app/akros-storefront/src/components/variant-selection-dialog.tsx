@@ -12,6 +12,8 @@ import { FormCheckbox } from "@techsio/ui-kit/molecules/form-checkbox";
 import { SearchForm } from "@techsio/ui-kit/molecules/search-form";
 import { DataTable } from "@techsio/ui-kit/organisms/data-table";
 import type { CellContext, ColumnDef } from "@techsio/ui-kit/organisms/data-table";
+import { useOfferGeneration } from "@/components/product-offers";
+import type { OfferGeneration } from "@/components/product-offers";
 import { loadFavoriteProduct } from "@/features/favorites/catalog";
 import type { FavoriteCatalogProduct } from "@/features/favorites/catalog";
 import { matchesProductVariantSearch } from "@/lib/product-variant-search";
@@ -21,12 +23,14 @@ import type { CatalogProductVariant } from "@/ontos/catalog-types";
 import { useDictionary, useMarket, useMoney } from "@/ontos/market-context";
 
 const CatalogRequest = ({
+  generation,
   loadFailed,
   onError,
   onLoad,
   productId,
   slug,
 }: {
+  generation: OfferGeneration;
   loadFailed: string;
   onError: (message: string) => void;
   onLoad: (catalog: FavoriteCatalogProduct) => void;
@@ -37,7 +41,7 @@ const CatalogRequest = ({
     const controller = new AbortController();
     const load = async () => {
       try {
-        const value = await loadFavoriteProduct(slug, controller.signal);
+        const value = await loadFavoriteProduct(slug, controller.signal, generation.asGuest);
         if (!controller.signal.aborted) {
           // A reassigned slug must never offer another product's variants.
           if (value.product.id === productId) {
@@ -54,7 +58,7 @@ const CatalogRequest = ({
     };
     void load();
     return () => controller.abort();
-  }, [loadFailed, onError, onLoad, productId, slug]);
+  }, [generation, loadFailed, onError, onLoad, productId, slug]);
   return null;
 };
 
@@ -142,6 +146,20 @@ const priceColumnHeader = (
     ? cs.product.priceExcludingVat
     : cs.product.priceIncludingVat;
 
+/** Variants priced for another session are dropped and read again; the choice itself carries no price and stays. */
+const useSessionCatalog = () => {
+  const generation = useOfferGeneration();
+  const [readFor, setReadFor] = useState(generation);
+  const [catalog, setCatalog] = useState<FavoriteCatalogProduct>();
+  const [error, setError] = useState("");
+  if (readFor.id !== generation.id) {
+    setReadFor(generation);
+    setCatalog(undefined);
+    setError("");
+  }
+  return { catalog, error, generation, setCatalog, setError };
+};
+
 export const VariantSelectionDialog = ({
   allowEmpty = false,
   confirmLabel,
@@ -176,10 +194,9 @@ export const VariantSelectionDialog = ({
 }) => {
   const cs = useDictionary();
   const channel = useMarket();
-  const [catalog, setCatalog] = useState<FavoriteCatalogProduct>();
+  const { catalog, error, generation, setCatalog, setError } = useSessionCatalog();
   const [selected, setSelected] = useState(() => new Set(initialSelection));
   const [query, setQuery] = useState("");
-  const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const heading = useRef<HTMLSpanElement>(null);
@@ -195,16 +212,22 @@ export const VariantSelectionDialog = ({
     if (!catalog) {
       return;
     }
-    try {
-      setSubmitting(true);
-      await onConfirm(
-        variants.filter((item) => selected.has(item.id)),
-        catalog,
-      );
+    const chosen = variants.filter((item) => selected.has(item.id));
+    const confirm = async () => {
+      try {
+        await onConfirm(chosen, catalog);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    setSubmitting(true);
+    const confirmed = await confirm();
+    setSubmitting(false);
+    if (confirmed) {
       onClose();
-    } catch {
+    } else {
       setError(submitErrorMessage ?? cs.variants.submitFailed);
-      setSubmitting(false);
     }
   };
   const columns: ColumnDef<CatalogProductVariant>[] = [
@@ -269,6 +292,7 @@ export const VariantSelectionDialog = ({
       }
     >
       <CatalogRequest
+        generation={generation}
         key={attempt}
         loadFailed={cs.variants.loadFailed}
         onError={setError}

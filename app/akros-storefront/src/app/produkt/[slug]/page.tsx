@@ -292,6 +292,18 @@ const getVariantTableState = (
     variantPage,
   };
 };
+/** Cards already refused by now speak for the product at once; those still on the way do it when they arrive. */
+const shownOffer = (
+  product: CatalogProduct,
+  pricing: Awaited<ReturnType<typeof priceProductSelection>> | undefined,
+  cardsRefused: boolean,
+) => {
+  if (pricing === undefined) {
+    return { product, sessionRefused: false };
+  }
+  const sessionRefused = pricing.sessionRefused || cardsRefused;
+  return { product: sessionRefused ? product : pricing.product, sessionRefused };
+};
 const loadProductPage = async ({ params, searchParams }: ProductPageProps, offers = false) => {
   const { slug } = await params;
   const [{ page, product }, categories, cs, money, search, requestHeaders, businessChannel] =
@@ -345,9 +357,13 @@ const loadProductPage = async ({ params, searchParams }: ProductPageProps, offer
     page.warehouseDisplay,
   );
   // Beside the product's own prices, which never wait for the cards: these stream in behind them.
-  const recommendations = pending
-    ? undefined
-    : Promise.allSettled([getRecommendations({ operation, source: product })]);
+  const cards = { refused: false };
+  const readCards = async () => {
+    const read = await getRecommendations({ operation, source: product });
+    cards.refused = read.sessionRefused;
+    return read;
+  };
+  const recommendations = pending ? undefined : Promise.allSettled([readCards()]);
   const pricing = offers
     ? await priceProductSelection(
         page,
@@ -381,12 +397,13 @@ const loadProductPage = async ({ params, searchParams }: ProductPageProps, offer
       tableVariants: selection.tableVariants.map(withStock),
     };
   };
+  const shown = shownOffer(product, pricing, cards.refused);
   return {
-    data: build(pricing?.product ?? product),
+    data: build(shown.product),
     /** The page as a guest sees it: no customer's price. */
     guest: build(product),
     pending,
-    sessionRefused: pricing?.sessionRefused === true,
+    sessionRefused: shown.sessionRefused,
   };
 };
 type ProductPageData = Awaited<ReturnType<typeof loadProductPage>>["data"];

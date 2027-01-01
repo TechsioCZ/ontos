@@ -2,7 +2,7 @@
 
 import { createContext, useContext, useEffect, useState } from "react";
 import type { ReactNode } from "react";
-import { useOfferSessionRefused } from "@/components/product-offers";
+import { useOfferGeneration } from "@/components/product-offers";
 import { loadFavoriteProduct } from "@/features/favorites/catalog";
 import type { CatalogPurchaseVariant } from "@/ontos/catalog-types";
 
@@ -34,11 +34,11 @@ export const ProductVariantsProvider = ({
   slug: string;
 }) => {
   const [value, setValue] = useState(idle);
-  // Rows read for a session that the portal has refused since are dropped, also those still on the way.
-  const asGuest = useOfferSessionRefused();
-  const [readAsGuest, setReadAsGuest] = useState(asGuest);
-  if (readAsGuest !== asGuest) {
-    setReadAsGuest(asGuest);
+  // Rows read for another session are dropped, also those still on the way.
+  const generation = useOfferGeneration();
+  const [readFor, setReadFor] = useState(generation);
+  if (readFor.id !== generation.id) {
+    setReadFor(generation);
     setValue((current) => ({ ...current, list: { status: "idle" } }));
   }
   // Install the action after its setter exists; the snapshot and action then share this mount.
@@ -60,7 +60,7 @@ export const ProductVariantsProvider = ({
     const read = async () => {
       try {
         // The same public product read as favorites: the request market's current variants.
-        const { variants } = await loadFavoriteProduct(slug, controller.signal, asGuest);
+        const { variants } = await loadFavoriteProduct(slug, controller.signal, generation.asGuest);
         if (active) {
           setValue((current) => ({ ...current, list: { status: "ready", variants } }));
         }
@@ -77,7 +77,7 @@ export const ProductVariantsProvider = ({
       active = false;
       controller.abort();
     };
-  }, [asGuest, loading, slug]);
+  }, [generation, loading, slug]);
   return <ProductVariantsContext value={value}>{children}</ProductVariantsContext>;
 };
 

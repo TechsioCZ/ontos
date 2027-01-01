@@ -1,8 +1,14 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useEffect } from "react";
 import type { ReactNode } from "react";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, rstest } from "@rstest/core";
-import { OfferSlot, ProductOffers, RefusedOffer } from "@/components/product-offers";
+import {
+  OfferSlot,
+  ProductOffers,
+  RefusedOffer,
+  useOfferGeneration,
+} from "@/components/product-offers";
+import { VariantSelectionDialog } from "@/components/variant-selection-dialog";
 import type { OfferSections } from "@/components/product-offers";
 import {
   ProductVariantsProvider,
@@ -11,6 +17,7 @@ import {
 import { resetCustomerData } from "@/features/cart/reset-customer-data";
 import { fixtureCatalog, fixtureProducts } from "../support/catalog-fixture";
 import { browserAt, serveHttp } from "../support/http";
+import { StorefrontProviders } from "../support/storefront";
 
 afterEach(cleanup);
 const product = fixtureProducts.find(({ detail }) => detail.variants.length > 0);
@@ -217,52 +224,134 @@ const rows = (priceMinor: number) =>
     product: fixtureCatalog.toProductSummary(product),
     variants: [{ ...variant, priceMinor }],
   });
-it.each(["loaded", "on the way"])(
-  "drops the table's rows that are %s when the session is refused, and reads them again as a guest",
-  async (state) => {
-    const first = Promise.withResolvers<Response>();
-    const sessions: (string | null)[] = [];
-    const network = await serveHttp(async (request) => {
-      sessions.push(request.headers.get("cookie"));
-      return sessions.length === 1 ? await first.promise : rows(1210);
-    });
-    browserAt(`${network.origin}/cs/produkt/product`);
-    // oxlint-disable-next-line unicorn/no-document-cookie -- The test browser has no Cookie Store API.
-    document.cookie = "session=fixture-only";
-    try {
-      const late = lateRefusal();
-      const load = async () => await Promise.resolve(late.sections);
-      render(
-        offers(
-          load,
-          <ProductVariantsProvider slug="product">
-            <Rows />
-          </ProductVariantsProvider>,
-        ),
-      );
-      await screen.findByText("Table 7,07");
-      const button = screen.getByRole("button");
-      act(() => button.click());
-      await rstest.waitFor(() => expect(sessions).toEqual(["session=fixture-only"]));
-      if (state === "loaded") {
-        first.resolve(rows(707));
-        await screen.findByText("Rows 707");
-      }
-      await late.arrive();
-      expect(button.textContent).toBe("idle");
-      if (state === "on the way") {
-        await network.aborts[0];
-        first.resolve(rows(707));
-      }
-      act(() => button.click());
-      await screen.findByText("Rows 1210");
-      // The guest's rows are asked for without the session that was refused.
-      expect(sessions).toEqual(["session=fixture-only", null]);
-    } finally {
+/** The table's rows, or the chooser of sharing, watching, asking and favorites: each reads the prices by itself. */
+const ends = ["refused", "signed out"].flatMap((end) =>
+  ["loaded", "on the way"].map((state) => ({ end, state })),
+);
+const readTwice = async (
+  content: ReactNode,
+  { end, state }: (typeof ends)[number],
+  steps: { first: () => Promise<void>; second: () => Promise<void> },
+  start: () => void = () => {},
+) => {
+  const first = Promise.withResolvers<Response>();
+  const sessions: (string | null)[] = [];
+  const network = await serveHttp(async (request) => {
+    sessions.push(request.headers.get("cookie"));
+    return sessions.length === 1 ? await first.promise : rows(1210);
+  });
+  browserAt(`${network.origin}/cs/produkt/product`);
+  // oxlint-disable-next-line unicorn/no-document-cookie -- The test browser has no Cookie Store API.
+  document.cookie = "session=fixture-only";
+  try {
+    const late = lateRefusal();
+    const load = async () => await Promise.resolve(late.sections);
+    render(<StorefrontProviders>{offers(load, content)}</StorefrontProviders>);
+    await screen.findByText("Table 7,07");
+    start();
+    await rstest.waitFor(() => expect(sessions).toEqual(["session=fixture-only"]));
+    if (state === "loaded") {
       first.resolve(rows(707));
-      cleanup();
-      await network.idle();
-      await network.close();
+      await steps.first();
     }
+    if (end === "signed out") {
+      // The refusal of the session before then comes too late to matter.
+      act(() => resetCustomerData(null, null));
+    }
+    await late.arrive();
+    expect(shownText()).not.toContain("7,07");
+    if (state === "on the way") {
+      await network.aborts[0];
+      first.resolve(rows(707));
+    }
+    await steps.second();
+    expect(shownText()).not.toContain("7,07");
+    // What is read from now on is asked for without the session that has ended.
+    expect(sessions).toEqual(["session=fixture-only", null]);
+  } finally {
+    first.resolve(rows(707));
+    cleanup();
+    await network.idle();
+    await network.close();
+  }
+};
+
+const openRows = () => act(() => screen.getByText(/^(?:idle|Rows)/u).click());
+it.each(ends)(
+  "drops the table's rows that are $state when the session is $end, and reads them again as a guest",
+  async (order) => {
+    await readTwice(
+      <ProductVariantsProvider slug="product">
+        <Rows />
+      </ProductVariantsProvider>,
+      order,
+      {
+        first: async () => {
+          await screen.findByText("Rows 707");
+        },
+        second: async () => {
+          expect(screen.getByText("idle")).toBeTruthy();
+          openRows();
+          await screen.findByText("Rows 1210");
+        },
+      },
+      openRows,
+    );
   },
 );
+
+it.each(ends)(
+  "empties an open variant chooser that is $state when the session is $end, and fills it again as a guest",
+  async (order) => {
+    await readTwice(
+      <VariantSelectionDialog
+        confirmLabel="Confirm"
+        finalFocusEl={() => null}
+        initialSelection={[variant.id]}
+        onClose={() => {}}
+        onConfirm={() => {}}
+        productId={product.id}
+        productName={product.name}
+        slug="product"
+        title="Choose"
+      />,
+      order,
+      {
+        first: async () => {
+          await screen.findByText(/7,07/u, { selector: ".sf-favorites-price span" });
+        },
+        second: async () => {
+          await screen.findByText(/12,10/u, { selector: ".sf-favorites-price span" });
+          // The choice carries no price: it stays.
+          expect(
+            screen.getByRole("checkbox", { name: new RegExp(variant.sku, "u") }),
+          ).toHaveProperty("checked", true);
+        },
+      },
+    );
+  },
+);
+
+it("keeps the session of a page that is rendered anew after a sign-out", async () => {
+  const seen: { asGuest: boolean; id: number }[] = [];
+  const Seen = () => {
+    const generation = useOfferGeneration();
+    useEffect(() => {
+      seen.push(generation);
+    }, [generation]);
+    return null;
+  };
+  const { sections } = lateRefusal();
+  const load = async () => await Promise.resolve(sections);
+  const { rerender } = render(offers(load, <Seen />));
+  await screen.findByText("Table 7,07");
+  act(() => resetCustomerData(null, null));
+  const again = async () => await Promise.resolve(sections);
+  rerender(offers(again, <Seen />));
+  await screen.findByText("Table 7,07");
+  expect(seen).toEqual([
+    { asGuest: false, id: 0 },
+    { asGuest: true, id: 1 },
+    { asGuest: false, id: 2 },
+  ]);
+});
