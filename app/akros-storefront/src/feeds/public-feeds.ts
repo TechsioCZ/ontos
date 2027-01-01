@@ -115,17 +115,11 @@ const PUBLIC_ORIGINS = {
   sroubshop: "https://ontos-stage-shop.web-revolution.cz",
 } as const satisfies Readonly<Record<BrandId, string>>;
 
-/** Links lead only to the brand's public shop or to this environment's configured one, never to a requested host. */
-const linkOrigin = ({
-  sourceDomain,
-  sourceOrigin,
-}: EffectiveFeedSettings): { notes: readonly FeedRunNote[]; origin: string } => {
-  const publicOrigin = PUBLIC_ORIGINS[getBrandId()];
-  const { shopOrigin } = getConfig();
-  const wanted = sourceOrigin ?? (sourceDomain === "public" ? publicOrigin : shopOrigin);
-  return wanted !== undefined && (wanted === publicOrigin || wanted === shopOrigin)
-    ? { notes: [], origin: wanted }
-    : { notes: ["SOURCE_DOMAIN_NOT_APPROVED"], origin: publicOrigin };
+/** Links lead to the origin Merchandise names for the source domain, else to the public shop, never to a requested host. */
+const linkOrigin = ({ sourceDomain, sourceOrigin }: EffectiveFeedSettings) => {
+  const notes: readonly FeedRunNote[] =
+    sourceOrigin === undefined && sourceDomain !== "public" ? ["SOURCE_DOMAIN_NOT_APPROVED"] : [];
+  return { notes, origin: sourceOrigin ?? PUBLIC_ORIGINS[getBrandId()] };
 };
 
 /** What every switched-on feed of the market is built with now. */

@@ -99,7 +99,7 @@ export const EffectiveFeedSettingsSchema = Schema.Struct({
   feed: FeedNameSchema,
   /** Staff asked for a run then: a feed built before it is due now, whatever its interval. */
   runRequestedAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
-  /** The origin of `sourceDomain`, without a trailing slash; absent when only the storefront itself knows its address. */
+  /** The origin of `sourceDomain`, without a trailing slash; absent when the deployment states no address. */
   sourceOrigin: Schema.optionalKey(Schema.String),
 });
 export type EffectiveFeedSettings = typeof EffectiveFeedSettingsSchema.Type;

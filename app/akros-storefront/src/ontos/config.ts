@@ -38,11 +38,6 @@ const comgateConfig = (): ComgateConfig | undefined => {
   return { merchant, secret, test: test === "true" };
 };
 
-const originOf = (value: string | undefined): string | undefined => {
-  const url = URL.parse(value?.trim() ?? "");
-  return url?.protocol === "https:" || url?.protocol === "http:" ? url.origin : undefined;
-};
-
 export type OnlinePaymentGateway = "comgate" | "mock";
 
 export const getConfig = (channel: "B2C" | "B2B" = "B2C") => {
@@ -88,8 +83,6 @@ export const getConfig = (channel: "B2C" | "B2B" = "B2C") => {
         : configured("ONTOS_STOREFRONT_APP_ID", DEFAULT_APP_ID, APP_ID),
     /** Selling Legal Entity (`ONTOS_STOREFRONT_LEGAL_ENTITY_ID`): every read/action carries it. */
     legalEntityId,
-    /** The public origin of this environment's own shop (`AKROS_RETAIL_ORIGIN`), when the deployment states it. */
-    shopOrigin: originOf(process.env.AKROS_RETAIL_ORIGIN),
   };
 };
 

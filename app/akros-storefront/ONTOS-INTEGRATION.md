@@ -250,8 +250,9 @@ setting before serving even a conditional request. `<locale>` is `cs` (ŠroubSho
   not built; its refresh interval, source domain, excluded items and category mapping change that feed alone. After
   every build the storefront reports the run with its counts and up to 100 problem items (`/merchandise/feed-runs`).
   Settings that cannot be read in 3 seconds, or are not valid, leave the feed's last good ones in force, or the defaults.
-  A copy with an item excluded since is not served. Links lead only to the brand's public origin or to the shop origin in
-  `AKROS_RETAIL_ORIGIN`; any other source domain falls back to the public origin and the run says so.
+  A copy with an item excluded since is not served. Links lead to the source domain's origin as Merchandise
+  answers it: the public one, or this environment's own shop (the app's `ONTOS_STOREFRONT_ORIGIN`). Without that origin
+  they lead to the public one and the run says so.
 - Prices are the public gross prices of the market in its currency (no customer group prices). A
   variant links to `/produkt/<slug>?variantDetail=<id>`.
 - An ID outside an engine's allowed length or alphabet (e.g. a 42-character Symmy ID on Heureka) is represented

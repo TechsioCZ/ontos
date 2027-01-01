@@ -968,7 +968,6 @@ describe("feed settings", () => {
 
   it.each(FEED_NAMES)("links %s alone to its own source domain", async (feed) => {
     const environment = "https://akros-stage.test";
-    rstest.stubEnv("AKROS_RETAIL_ORIGIN", environment);
     save(feed, { sourceDomain: "environment", sourceOrigin: environment });
     const xml = await readAll();
     for (const name of FEED_NAMES) {
@@ -980,37 +979,30 @@ describe("feed settings", () => {
 
   it("links to the configured shop, whatever host a request names", async () => {
     const forged = { host: "evil.test", "x-forwarded-proto": "https" };
-    rstest.stubEnv("AKROS_RETAIL_ORIGIN", "https://akros-stage.test");
-    save("google.xml", { sourceDomain: "environment" });
+    save("google.xml", { sourceDomain: "environment", sourceOrigin: "https://akros-stage.test" });
     const response = await get("cs", "google.xml", forged);
     const xml = await response.text();
     expect(xml).toContain("https://akros-stage.test/cs/produkt/podlozka-m8");
     expect(xml).not.toContain("evil.test");
   });
 
-  it.each([
-    ["an origin nobody approved", { sourceOrigin: "https://evil.test" }],
-    ["an environment whose origin is not configured", { sourceDomain: "environment" }],
-  ] as const)(
-    "links to the public shop instead of %s and says so in the run",
-    async (_, source) => {
-      save("google.xml", source);
-      const response = await get("cs", "google.xml", { host: "evil.test" });
-      const xml = await response.text();
-      expect(xml).toContain("https://akros.cz/cs/produkt/podlozka-m8");
-      expect(xml).not.toContain("evil.test");
-      await readAll();
-      await rstest.waitFor(() => {
-        expect(runs).toHaveLength(3);
-      });
-      expect(runsOf("google.xml")[0]?.run).toMatchObject({
-        notes: ["SOURCE_DOMAIN_NOT_APPROVED"],
-        result: "SUCCEEDED",
-      });
-      expect(runsOf("google.xml")[0]?.run.failure).toBeUndefined();
-      expect(runsOf("heureka.xml")[0]?.run.notes).toBeUndefined();
-    },
-  );
+  it("links to the public shop instead of an environment whose origin is not configured and says so in the run", async () => {
+    save("google.xml", { sourceDomain: "environment" });
+    const response = await get("cs", "google.xml", { host: "evil.test" });
+    const xml = await response.text();
+    expect(xml).toContain("https://akros.cz/cs/produkt/podlozka-m8");
+    expect(xml).not.toContain("evil.test");
+    await readAll();
+    await rstest.waitFor(() => {
+      expect(runs).toHaveLength(3);
+    });
+    expect(runsOf("google.xml")[0]?.run).toMatchObject({
+      notes: ["SOURCE_DOMAIN_NOT_APPROVED"],
+      result: "SUCCEEDED",
+    });
+    expect(runsOf("google.xml")[0]?.run.failure).toBeUndefined();
+    expect(runsOf("heureka.xml")[0]?.run.notes).toBeUndefined();
+  });
 
   it("serves by the defaults when the settings were never read", async () => {
     settingsOutage = async () => Response.json({}, { status: 500 });
