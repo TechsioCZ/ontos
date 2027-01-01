@@ -12,7 +12,10 @@ export interface OfferSections {
 }
 const Offers = createContext<OfferSections | null | undefined>(undefined);
 
-/** A single post-hydration request fills all price-bearing regions. No prices in browser storage. */
+/**
+ * A single post-hydration request fills all price-bearing regions; the recommended cards stream in last. No prices in
+ * browser storage.
+ */
 export const ProductOffers = ({
   children,
   loadAction,

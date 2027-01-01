@@ -334,29 +334,27 @@ const loadProductPage = async ({ params, searchParams }: ProductPageProps, offer
   if (pending) {
     void startRecommendations(product);
   }
+  const operation = renderOperation();
   // The document owns simple stock; the table owns variant locations, alongside its prices.
   const units = purchase.hasMultipleVariants ? shownVariants : [purchase.purchaseItem];
   const needsStock = purchase.hasMultipleVariants ? !pending : !offers;
   const withStock = pendingWarehouseStock(
     needsStock ? units : [],
-    renderOperation(),
+    operation,
     page.warehouseDisplay,
   );
+  // Beside the product's own prices, which never wait for the cards: these stream in behind them.
+  const recommendations = pending
+    ? undefined
+    : Promise.allSettled([getRecommendations({ operation, source: product })]);
   const pricing = offers
     ? await priceProductSelection(
         page,
         product,
-        renderOperation(),
+        operation,
         new Set(shownVariants.map(({ id }) => id)),
       )
     : undefined;
-  const recommendations = pending
-    ? undefined
-    : Promise.allSettled([
-        pricing
-          ? Promise.resolve(pricing.recommendations)
-          : getRecommendations({ source: product }),
-      ]);
   const productDescriptionParagraphs = descriptionForPage(product, channel);
   const productPath = await marketHref(`/produkt/${product.slug}`);
   const build = (item: CatalogProduct) => {
@@ -852,6 +850,12 @@ const ProductVariantTable = ({ data }: { data: ProductPageData }) => {
   );
 };
 
+const RecommendationsPending = ({ cs }: Pick<ProductPageData, "cs">) => (
+  <div aria-busy="true" className="block min-h-96">
+    {cs.catalog.recommendations}
+  </div>
+);
+
 const ProductRecommendations = async ({ data }: { data: ProductPageData }) => {
   const { cs } = data;
   if (!data.recommendations) {
@@ -861,19 +865,22 @@ const ProductRecommendations = async ({ data }: { data: ProductPageData }) => {
   if (read.status === "rejected") {
     return null;
   }
-  const { cards, related } = read.value;
+  const { cards, related, sessionRefused } = read.value;
   return (
-    cards.length > 0 && (
-      <section
-        aria-labelledby="product-recommendations-title"
-        className="sf-product-detail__surface sf-section sf-section--product-recommendations"
-      >
-        <h2 id="product-recommendations-title">
-          {related ? cs.productPage.related : cs.catalog.recommendations}
-        </h2>
-        <ProductGrid action="detail" columns="related" products={cards} />
-      </section>
-    )
+    <>
+      <RefusedSession refused={sessionRefused} />
+      {cards.length > 0 && (
+        <section
+          aria-labelledby="product-recommendations-title"
+          className="sf-product-detail__surface sf-section sf-section--product-recommendations"
+        >
+          <h2 id="product-recommendations-title">
+            {related ? cs.productPage.related : cs.catalog.recommendations}
+          </h2>
+          <ProductGrid action="detail" columns="related" products={cards} />
+        </section>
+      )}
+    </>
   );
 };
 
@@ -1006,7 +1013,9 @@ const ProductPage = async (props: ProductPageProps) => {
       recommendations: (
         <>
           <RefusedSession refused={sessionRefused} />
-          <ProductRecommendations data={priced} />
+          <Suspense fallback={<RecommendationsPending cs={priced.cs} />}>
+            <ProductRecommendations data={priced} />
+          </Suspense>
         </>
       ),
       variants: priced.hasMultipleVariants ? <Variants data={priced} /> : null,
@@ -1059,18 +1068,10 @@ const ProductPage = async (props: ProductPageProps) => {
 
         {pending ? (
           <OfferSlot name="recommendations">
-            <div aria-busy="true" className="block min-h-96">
-              {cs.catalog.recommendations}
-            </div>
+            <RecommendationsPending cs={cs} />
           </OfferSlot>
         ) : (
-          <Suspense
-            fallback={
-              <div aria-busy="true" className="block min-h-96">
-                {cs.catalog.recommendations}
-              </div>
-            }
-          >
+          <Suspense fallback={<RecommendationsPending cs={cs} />}>
             <ProductRecommendations data={data} />
           </Suspense>
         )}

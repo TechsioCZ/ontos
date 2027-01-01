@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { activeMarketCatalog, catalogMarket } from "../support/active-market-catalog";
 import { within } from "@testing-library/react";
 import { Window } from "happy-dom";
-import { Schema } from "effect";
+import { Schema, Struct } from "effect";
 import { renderToReadableStream } from "react-dom/server.node";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import {
@@ -111,6 +111,9 @@ const asked: string[][] = [];
 let cardReads = 0;
 let completePriceAnswer = false;
 let cardUndecided = false;
+let sessionEnded = false;
+/** Holds the owner's answer of the recommended card, or of the variant records its price needs. */
+let heldCards: { at: "card" | "full"; gate: PromiseWithResolvers<Response | null> } | null = null;
 const categories = [
   ...new Map(
     products.flatMap((product) => {
@@ -141,12 +144,29 @@ const ownerProduct = (product: CatalogProduct) => ({
   })),
 });
 
+/** The recommended card as a group: only a full read carries the variant that is priced. */
+const relatedGroup = (full: boolean) => ({
+  ...Struct.omit(ownerProduct(related), ["catalogVariantId"]),
+  variantRecords: full
+    ? [
+        {
+          catalogVariantId: "extra",
+          grossPriceMinor: related.priceMinor,
+          id: "extra",
+          priceMinor: related.priceMinor,
+        },
+      ]
+    : [],
+  variantSummary: { count: 1, minGrossPriceMinor: related.priceMinor },
+});
+
 const gatewayRead = Schema.Struct({ audience: Schema.String, query: Schema.Unknown });
 const catalogRead = Schema.Struct({
   view: Schema.Struct({
     storefront: Schema.Literal(true),
     storefrontCatalog: Schema.Struct({
       featured: Schema.optional(Schema.Boolean),
+      fields: Schema.optional(Schema.String),
       mode: Schema.optional(Schema.String),
       productIds: Schema.optional(Schema.Array(Schema.String)),
       slug: Schema.optional(Schema.String),
@@ -183,10 +203,20 @@ beforeEach(async () => {
     const catalog = Schema.decodeUnknownSync(catalogRead)(query).view.storefrontCatalog;
     if (catalog.productIds?.includes("related") === true) {
       cardReads += 1;
+      if (heldCards !== null && heldCards.at === catalog.fields) {
+        const refused = await heldCards.gate.promise;
+        if (refused !== null) {
+          return refused.clone();
+        }
+      }
     }
     const selected =
       catalog.productIds?.includes("related") === true
-        ? [ownerProduct(related)]
+        ? [
+            heldCards?.at === "full"
+              ? relatedGroup(catalog.fields === "full")
+              : ownerProduct(related),
+          ]
         : products.filter((product) => product.slug === catalog.slug).map(ownerProduct);
     return Response.json({
       categories,
@@ -204,7 +234,11 @@ beforeEach(async () => {
         Schema.Struct({ variants: Schema.Array(Schema.Struct({ variantId: Schema.String })) }),
       )(await request.json());
       asked.push(variants.map((v) => v.variantId));
-      return await prices.promise;
+      if (sessionEnded) {
+        return Response.json({ code: "portal.unauthorized" }, { status: 401 });
+      }
+      const answered = await prices.promise;
+      return answered.clone();
     }
     return await ownerRead(request);
   });
@@ -228,6 +262,7 @@ const createSearchParams = (params: ConstructorParameters<typeof URLSearchParams
 const renderPage = async (
   product: CatalogProduct,
   searchParams: { variant?: string; variantIds?: string } = {},
+  cardsRefused: Response | null = null,
 ) => {
   const pathname = `/produkt/${product.slug}`;
   const request = nextRequest(`${network.origin}/cs${pathname}`, {
@@ -319,18 +354,39 @@ const renderPage = async (
           );
         }
         // The document's own card read reaches the owner before the browser asks for the prices.
-        await expect.poll(() => cardReads, { timeout: 2000 }).toBe(1);
+        await expect
+          .poll(() => cardReads, { timeout: 2000 })
+          .toBe(heldCards?.at === "full" ? 2 : 1);
         const sections = await page.props.loadAction();
         const offers = await render(
-          <>
+          <div>
             {sections.buying}
             {sections.variants}
             {sections.print}
             {sections.recommendations}
-          </>,
+          </div>,
         );
+        const [early, whole] = offers.tee();
+        if (heldCards) {
+          // The owner still holds the cards: the product's own price is on the page and can be bought.
+          const decoder = new TextDecoder();
+          const reader = early.getReader();
+          let shown = "";
+          while (!shown.includes("sf-print-sheet")) {
+            // oxlint-disable-next-line no-await-in-loop -- A stream is read in its order.
+            const { done, value } = await reader.read();
+            expect(done).toBe(false);
+            shown += decoder.decode(value, { stream: true });
+          }
+          expect(shown).toContain("7,07");
+          expect(shown).toMatch(/Koupit /u);
+          expect(shown).toContain('aria-busy="true"');
+          expect(shown).not.toContain("/produkt/related");
+          expect(asked).toEqual([personal.detail.variants.map((variant) => variant.id)]);
+          heldCards.gate.resolve(cardsRefused);
+        }
         await offers.allReady;
-        return shell + (await new Response(offers).text());
+        return shell + (await new Response(whole).text());
       }
       return shell;
     });
@@ -347,33 +403,75 @@ const renderPage = async (
   }
 };
 
+const stubCustomerPrices = () => {
+  const seller = activeMarketCatalog.markets[0].sellingLegalEntityRef.resourceId;
+  rstest.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", seller);
+  rstest.stubEnv(
+    "ONTOS_STOREFRONT_ERP_OFFERS",
+    JSON.stringify({
+      [seller]: {
+        channelId: "B2C",
+        currencyCode: "CZK",
+        marketId: "cz",
+        unitId: "44444444-4444-4444-8444-444444444444",
+        unitQuantity: "1",
+      },
+    }),
+  );
+};
+
 describe("product detail page", () => {
+  it.each([
+    { at: "card", fails: false },
+    { at: "card", fails: true },
+    { at: "full", fails: false },
+    { at: "full", fails: true },
+  ] as const)(
+    "shows the customer's price of the product while the cards' $at read hangs (then fails: $fails)",
+    async ({ at, fails }) => {
+      completePriceAnswer = true;
+      cardUndecided = false;
+      asked.length = 0;
+      cardReads = 0;
+      clearSharedReads();
+      stubCustomerPrices();
+      prices = Promise.withResolvers<Response>();
+      heldCards = { at, gate: Promise.withResolvers<Response | null>() };
+      try {
+        const { container } = await renderPage(
+          personal,
+          {},
+          fails ? Response.json({ code: "unavailable" }, { status: 500 }) : null,
+        );
+        expect(container.querySelector("[data-sf-your-price]")).not.toBeNull();
+        const card = container.querySelector('a[href*="/produkt/related"]')?.closest("article");
+        if (fails && at === "card") {
+          expect(card).toBeUndefined();
+        } else {
+          expect(card?.textContent.includes("Kč")).toBe(!fails);
+          expect(card?.textContent.includes("Cena není dostupná")).toBe(fails);
+        }
+        expect(asked).toHaveLength(fails ? 1 : 2);
+      } finally {
+        heldCards.gate.resolve(null);
+        heldCards = null;
+        prices = null;
+      }
+    },
+  );
   it.each([
     { complete: true, undecided: false },
     { complete: true, undecided: true },
     { complete: false, undecided: false },
   ])(
-    "streams no public price and batches detail and related units (complete: $complete, card undecided: $undecided)",
+    "streams no public price and asks for the detail and the related cards apart (complete: $complete, card undecided: $undecided)",
     async ({ complete, undecided }) => {
       completePriceAnswer = complete;
       cardUndecided = undecided;
       asked.length = 0;
       cardReads = 0;
       clearSharedReads();
-      const seller = activeMarketCatalog.markets[0].sellingLegalEntityRef.resourceId;
-      rstest.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", seller);
-      rstest.stubEnv(
-        "ONTOS_STOREFRONT_ERP_OFFERS",
-        JSON.stringify({
-          [seller]: {
-            channelId: "B2C",
-            currencyCode: "CZK",
-            marketId: "cz",
-            unitId: "44444444-4444-4444-8444-444444444444",
-            unitQuantity: "1",
-          },
-        }),
-      );
+      stubCustomerPrices();
       prices = Promise.withResolvers<Response>();
       try {
         const visible = complete ? personal.detail.variants.slice(1) : personal.detail.variants;
@@ -382,7 +480,10 @@ describe("product detail page", () => {
           complete ? { variantIds: visible.map((v) => v.id).join(",") } : {},
         );
         expect(container.querySelector('script[type="application/ld+json"]')).toBeNull();
-        expect(asked).toEqual([[...visible.map((v) => v.id), "extra"]]);
+        expect(asked.toSorted((left, right) => right.length - left.length)).toEqual([
+          visible.map((v) => v.id),
+          ["extra"],
+        ]);
         // The customer's prices never wait for the public cards: the document started their one read.
         expect(cardReads).toBe(1);
         // A failed price takes away only its own card's amount: the product keeps its price and purchase.
@@ -406,6 +507,25 @@ describe("product detail page", () => {
       }
     },
   );
+  it("shows the public prices of the product and its cards to a session that has ended", async () => {
+    asked.length = 0;
+    cardReads = 0;
+    clearSharedReads();
+    stubCustomerPrices();
+    prices = Promise.withResolvers<Response>();
+    sessionEnded = true;
+    try {
+      const { container } = await renderPage(personal);
+      expect(asked).toHaveLength(2);
+      expect(container.querySelector(".sf-variant-table__amount")).not.toBeNull();
+      expect(container.querySelector("[data-sf-your-price]")).toBeNull();
+      const card = container.querySelector('a[href*="/produkt/related"]')?.closest("article");
+      expect(card?.textContent).toContain("Kč");
+    } finally {
+      sessionEnded = false;
+      prices = null;
+    }
+  });
   it("describes available dimensions in page and social metadata when no copy exists", async () => {
     const request = nextRequest("https://shop.test/cs/produkt/vruty-din-7997", {
       headers: { host: "shop.test" },

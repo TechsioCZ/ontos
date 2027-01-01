@@ -786,22 +786,23 @@ const selectRecommendations = async ({
     return { page: { ...page, products }, related: false };
   });
 
-const summarize = (page: ProductPage, related: boolean) => {
-  const model = createCatalog(page, { categories: [] });
-  return { cards: page.products.map(model.toProductSummary), related };
-};
-
 export const getRecommendations = async (
   options: OperationOptions & { source?: RecommendationSource } = {},
 ) =>
   await catalogWork(options, async (operation) => {
     const { page, related } = await selectRecommendations({ ...options, operation });
-    return summarize(await withCustomerPrices(page, operation), related);
+    const priced = await withCustomerPrices(page, operation);
+    const model = createCatalog(priced, { categories: [] });
+    return {
+      cards: priced.products.map(model.toProductSummary),
+      related,
+      sessionRefused: priced.sessionRefused === true,
+    };
   });
 
 /**
  * Starts the public reads of a signed-in product page's cards while its document is on the way: the cards, then the variant
- * records their prices need. The price read that follows asks for the detail and these cards at once, and joins these
+ * records their prices need. The price read of these cards that follows joins these
  * shared reads instead of waiting for its own. They carry no session and no price. A failed read is left to the price
  * read, which asks again.
  */
@@ -814,26 +815,23 @@ export const startRecommendations = async (source: RecommendationSource) => {
   }
 };
 
-/** Only the selected cards join the detail in the request-local price read. */
+/** The product's own prices alone: nothing of its recommended cards (`getRecommendations`) may hold them up. */
 export const priceProductSelection = async (
   detail: ProductPage,
   source: CatalogProduct,
   operation: Operation,
   visible: ReadonlySet<string>,
 ) => {
-  const selected = await selectRecommendations({ operation, source }).catch(() => null);
   const { variants } = source.detail;
   const partial = variants.length > 1 && visible.size < variants.length;
   const shown = partial ? variants.filter(({ id }) => visible.has(id)) : variants;
   // An empty selection must not look like a card needing expansion to every variant.
   const unit = partial ? { ...source, detail: { ...source.detail, variants: shown } } : source;
-  const units = partial && shown.length === 0 ? [] : [unit];
-  const products = [...units, ...(selected?.page.products ?? [])];
-  // Each unit stands on its own: one without a decided customer price has no amount and cannot be bought, never a
-  // buyable public offer. An explicitly refused session (401/403) still receives guest prices.
+  const products = partial && shown.length === 0 ? [] : [unit];
+  // A product without a decided customer price has no amount and cannot be bought, never a buyable public offer. An
+  // explicitly refused session (401/403) still receives guest prices.
   const priced = await withCustomerPrices({ ...detail, products }, operation);
-  const item = priced.products.find(({ id }) => id === source.id);
-  const cards = priced.products.filter(({ id }) => id !== source.id);
+  const [item] = priced.products;
   let product = source;
   if (item !== undefined) {
     if (partial) {
@@ -848,9 +846,5 @@ export const priceProductSelection = async (
       product = item;
     }
   }
-  return {
-    product,
-    recommendations: summarize({ ...detail, products: cards }, selected?.related ?? false),
-    sessionRefused: priced.sessionRefused === true,
-  };
+  return { product, sessionRefused: priced.sessionRefused === true };
 };
