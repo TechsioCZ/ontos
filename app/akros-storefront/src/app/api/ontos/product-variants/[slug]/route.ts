@@ -6,6 +6,7 @@ import { readProducts } from "@/ontos/catalog-server";
 import type { CatalogProductVariant } from "@/ontos/catalog-types";
 import { withCustomerPrices } from "@/ontos/customer-prices";
 import { problem, RequestError, requestDictionary } from "@/ontos/http";
+import { ingressTimer } from "@/ontos/request-trace";
 import { storefrontRuntime } from "@/ontos/runtime";
 
 const noStore = { "cache-control": "no-store" };
@@ -26,6 +27,7 @@ export const GET = async (
     read?: typeof readProducts;
   },
 ) => {
+  const timer = ingressTimer("product-variants", request.signal);
   const t = requestDictionary(request);
   const lifetime = storefrontRuntime.runSync(createOperation({ signal: request.signal }));
   try {
@@ -33,14 +35,17 @@ export const GET = async (
     if (!slug || slug.length > 200) {
       throw new RequestError(400, t.server.productVariants.invalid);
     }
+    timer.enter("read");
     const page = await read({ pageSize: 1, slug }, "full", false, {
       operation: lifetime,
       shared: true,
       warehouses: true,
     });
+    timer.enter("price");
     // These rows are bought from directly. A failed price read is an outage with a retry, never a public
     // price offered to a signed-in customer; a guest or a refused session still gets the public prices.
     const priced = await price(page, lifetime, true);
+    timer.enter("projection");
     const catalog = createCatalog(priced, { categories: [] });
     const product = catalog.getProductBySlug(slug);
     if (!product) {
@@ -76,9 +81,10 @@ export const GET = async (
       variants: product.detail.variants.length ? product.detail.variants : [standalone],
       ...(priced.sessionRefused === true && { sessionRefused: true }),
     };
-    return Response.json(body, { headers: noStore });
+    timer.enter("encoding");
+    return timer.answered(Response.json(body, { headers: noStore }));
   } catch (error) {
-    return problem(error, t.server.outage.catalog);
+    return timer.stopped(problem(error, t.server.outage.catalog));
   } finally {
     lifetime.dispose();
   }

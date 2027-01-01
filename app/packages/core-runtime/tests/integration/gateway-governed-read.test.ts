@@ -1,6 +1,6 @@
 import { NodeChildProcessSpawner, NodeServices } from '@effect/platform-node';
 import { sql } from 'drizzle-orm';
-import { Effect, Exit, Layer, Redacted, Schema } from 'effect';
+import { Cause, Effect, Exit, Fiber, Layer, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -113,10 +113,10 @@ const gatewayReadFixture = Effect.gen(function* gatewayReadFixture() {
     purpose: 'stabilization-1267-party-gateway',
   });
   const identities = yield* loadDatabaseIdentityConnections({ enrollment: FIXTURE_DATABASE_IDENTITY_ENROLLMENT });
-  const clientOf = (identityId: string) => {
+  const clientOf = (identityId: string, options?: Parameters<typeof makeTestPgClient>[1]) => {
     const url = new URL(testDatabaseIdentityConnection(identities, identityId).connectionString);
     url.pathname = `/${isolated.connections.admin.database}`;
-    return makeTestPgClient(url.href);
+    return makeTestPgClient(url.href, options);
   };
   const admin = yield* makeTestPgClient(isolated.connections.admin.connectionString);
   const [tenantId, otherTenantId, principalId, otherPrincipalId] = [
@@ -159,11 +159,12 @@ const gatewayReadFixture = Effect.gen(function* gatewayReadFixture() {
       assertion,
       audience: assertedAudience,
     });
-  const run = Effect.fn('GatewayGovernedReadTest.run')(function* run(
+  /** Reads over one client of this login, so consecutive Reads meet the sessions earlier ones left. */
+  const readerOf = Effect.fn('GatewayGovernedReadTest.readerOf')(function* readerOf(
     identityId: string,
-    principal: ReturnType<typeof principalFor>,
+    options?: Parameters<typeof makeTestPgClient>[1],
   ) {
-    const executor = yield* makeTestDatabaseFromClient(yield* clientOf(identityId), coreRelations);
+    const executor = yield* makeTestDatabaseFromClient(yield* clientOf(identityId, options), coreRelations);
     const runtime = makeReadRuntime(
       { executor },
       openModuleEntrypointGateway,
@@ -176,18 +177,20 @@ const gatewayReadFixture = Effect.gen(function* gatewayReadFixture() {
         ownerRegistration: owner.ownerRegistration,
       },
     );
-    return yield* runtime.runRead({
-      input: {},
-      principal,
-      registration,
-      transport: { correlationId: yield* nextUuid },
-    });
+    return (principal: ReturnType<typeof principalFor>) =>
+      nextUuid.pipe(
+        Effect.flatMap((correlationId) =>
+          runtime.runRead({ input: {}, principal, registration, transport: { correlationId } }),
+        ),
+      );
   });
+  const run = (identityId: string, principal: ReturnType<typeof principalFor>) =>
+    readerOf(identityId).pipe(Effect.flatMap((read) => read(principal)));
   const evidence = admin.unsafe<{ readonly outcome: string }>(
     'select outcome from core.data_access_events where tenant_id = $1',
     [tenantId],
   );
-  return { evidence, grant, otherPrincipalId, principalFor, principalId, run };
+  return { admin, evidence, grant, otherPrincipalId, principalFor, principalId, readerOf, run };
 });
 
 it.layer(nativeServices, { excludeTestServices: true })('A governed Read under each connected login', (suite) => {
@@ -225,6 +228,54 @@ it.layer(nativeServices, { excludeTestServices: true })('A governed Read under e
           role: 'ontos_runtime',
           // The shared login reads the identity table of every tenant by its own policy.
           visible: [principalId, otherPrincipalId].toSorted(),
+        });
+        expect(yield* evidence).toEqual([{ outcome: 'allowed' }]);
+      }),
+    120_000,
+  );
+
+  suite.effect(
+    'cancels an abandoned Read on the server, records no evidence, and reads again on the same session',
+    () =>
+      Effect.gen(function* abandonedRead() {
+        const { admin, evidence, grant, principalFor, principalId, readerOf } = yield* gatewayReadFixture;
+        // One session: an open transaction, a kept scope or a leaked checkout would meet the next Read.
+        const read = yield* readerOf(FIXTURE_REQUEST_IDENTITY.id, { maxConnections: 1 });
+        const principal = principalFor(grant.assertion);
+        const blocked = admin.unsafe<{ readonly blocked: boolean }>(
+          `select exists (
+             select 1 from pg_locks
+             where relation = 'core.principals'::regclass and not granted
+               and database = (select oid from pg_database where datname = current_database())
+           ) as blocked`,
+        );
+        yield* admin.withTransaction(
+          Effect.gen(function* abandonBlockedRead() {
+            yield* admin.unsafe('lock table core.principals in access exclusive mode');
+            const abandoned = yield* read(principal).pipe(Effect.forkChild);
+            // The server itself waits between two questions.
+            let waiting = false;
+            for (let attempt = 0; attempt < 500 && !waiting; attempt += 1) {
+              const [row] = yield* blocked;
+              waiting = row?.blocked === true;
+              if (!waiting) {
+                yield* admin.unsafe('select pg_sleep(0.02)');
+              }
+            }
+            expect(waiting).toBe(true);
+            yield* Fiber.interrupt(abandoned);
+            const exit = yield* Fiber.await(abandoned);
+            expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+            // The server stopped waiting too: nothing of the abandoned Read still queues for the table.
+            expect(yield* blocked).toEqual([{ blocked: false }]);
+          }),
+        );
+        expect(yield* evidence).toEqual([]);
+
+        expect(yield* read(principal)).toEqual({
+          authority: 'gateway_grant',
+          role: FIXTURE_REQUEST_IDENTITY.role,
+          visible: [principalId],
         });
         expect(yield* evidence).toEqual([{ outcome: 'allowed' }]);
       }),

@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it } from "@rstest/core";
 import { inCatalogTurn, searchMemoryFilled, START_LIMIT_MS } from "@/ontos/catalog-turn";
+import { catalogWorkCause, observeCatalogWork } from "@/ontos/shopper-requests";
+import type { CatalogWorkWindow } from "@/ontos/shopper-requests";
 
 afterEach(() => {
   Reflect.deleteProperty(globalThis, "ontosSearchAnswered");
@@ -42,6 +44,40 @@ describe("catalogue pages of one process", () => {
       page("search", "search 2"),
     ]);
     expect(order).toEqual(["feed 1", "search 1", "search 2", "feed 2"]);
+  });
+
+  it("are measured by their reader, the wait apart from the read", async () => {
+    const windows: CatalogWorkWindow[] = [];
+    const stop = observeCatalogWork((window) => {
+      windows.push(window);
+    });
+    const causes = await Promise.allSettled([
+      inCatalogTurn("crawler", async () => catalogWorkCause()),
+      inCatalogTurn("search", async () => catalogWorkCause()),
+      inCatalogTurn("search", async () => {
+        throw new Error("page failed");
+      }),
+    ]);
+    stop();
+    expect(causes).toMatchObject([
+      { value: { origin: "detached", reason: "crawler" } },
+      { value: { origin: "detached", reason: "search" } },
+      { status: "rejected" },
+    ]);
+    expect(catalogWorkCause()).toBeUndefined();
+    const counted = windows.flatMap(({ work }) =>
+      work.map(({ count, outcome, phase, reason }) => [phase, reason, outcome, count]),
+    );
+    expect(counted).toHaveLength(5);
+    expect(counted).toEqual(
+      expect.arrayContaining([
+        ["turn", "crawler", "ok", 1],
+        ["page", "crawler", "ok", 1],
+        ["turn", "search", "ok", 2],
+        ["page", "search", "ok", 1],
+        ["page", "search", "failed", 1],
+      ]),
+    );
   });
 
   it("wait for the search memory only up to the start limit", async () => {

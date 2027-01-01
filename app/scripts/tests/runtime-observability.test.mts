@@ -7,7 +7,12 @@ import { TestClock, TestConsole } from 'effect/testing';
 import { expect, it, rstest } from 'effect-rstest';
 
 import { hostPressure } from '../zerops/host-pressure.mts';
-import { runtimeObservabilityCapabilities, startProcessObservability } from '../zerops/process-observability.mts';
+import {
+  createPoolWindow,
+  processUnits,
+  runtimeObservabilityCapabilities,
+  startProcessObservability,
+} from '../zerops/process-observability.mts';
 import {
   createAlertWindow,
   createPoolPressure,
@@ -141,7 +146,12 @@ it.effect('registers one process hook and releases it with the host scope', () =
 );
 
 const LoggedEvent = Schema.fromJsonString(
-  Schema.Struct({ event: Schema.String, fields: Schema.Record(Schema.String, Schema.Json) }),
+  Schema.Struct({
+    epoch: Schema.Number,
+    event: Schema.String,
+    fields: Schema.Record(Schema.String, Schema.Json),
+    pid: Schema.Number,
+  }),
 );
 
 /** One request to an owner's server, from start to settle, as the server runtime traces it. */
@@ -255,6 +265,78 @@ it.effect('logs one pressure record for the native pool of the process, whicheve
     expect(pressure).toHaveLength(1);
     expect(pressure[0]?.fields).toMatchObject({ peakUsed: 10, peakWaiting: 5, poolId: 1 });
     expect(pressure[0]?.fields['waitingSamples']).toBe(pressure[0]?.fields['samples']);
+  }),
+);
+
+it('names only the app ids a unit process was started with', () => {
+  const entry = '/srv/app/scripts/zerops/serve-units.mts';
+  expect(processUnits(['node', entry, '--port-offset', '2000', 'catalog', 'party-registry'])).toEqual([
+    'catalog',
+    'party-registry',
+  ]);
+  expect(
+    processUnits(['node', entry, 'postgres://user:secret@db/app', 'jana@example.test', '--token=secret', 'A_KEY']),
+  ).toEqual([]);
+  expect(processUnits(['node', entry, 'a'.repeat(65)])).toEqual([]);
+  expect(
+    processUnits(['node', entry, ...Array.from({ length: 70 }, (_, index) => `unit-${String(index)}`)]),
+  ).toHaveLength(64);
+  expect(processUnits(['node', '/srv/app/scripts/zerops/app-host.mts', 'catalog'])).toEqual([]);
+});
+
+it('reports a busy pool that nothing waited for, lists a bounded number and starts each window empty', () => {
+  const pools = createPoolWindow();
+  pools.sample([{ ...occupancy, used: 4 }]);
+  pools.sample([{ ...occupancy, used: 2, waiting: 1 }]);
+  expect(pools.take()).toEqual({
+    pools: [{ maxConnections: 10, peakUsed: 4, peakWaiting: 1, poolId: 1, samples: 2 }],
+    poolsSeen: 1,
+  });
+  expect(pools.take()).toEqual({ pools: [], poolsSeen: 0 });
+  pools.sample(Array.from({ length: 12 }, (_, poolId) => ({ ...occupancy, poolId })));
+  const many = pools.take();
+  expect(many.pools).toHaveLength(8);
+  expect(many.poolsSeen).toBe(12);
+});
+
+it.effect('ties the units, the pools and the event loop of one process together by pid and epoch', () =>
+  Effect.gen(function* processIdentity() {
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        const { argv } = process;
+        rstest.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+        process.argv = ['node', '/srv/app/scripts/zerops/serve-units.mts', 'catalog', 'tax'];
+        globalThis.ontosDatabasePoolRegistry = {
+          acquire: () => Effect.die('The monitor opens no pool'),
+          occupancy: Effect.succeed([occupancy]),
+        };
+        return argv;
+      }),
+      (argv) =>
+        Effect.sync(() => {
+          process.argv = argv;
+          rstest.useRealTimers();
+          Reflect.deleteProperty(globalThis, 'ontosDatabasePoolRegistry');
+        }),
+    );
+    const output = yield* TestConsole.make;
+    yield* startProcessObservability('owners').pipe(Effect.provideService(Console.Console, output));
+    yield* TestClock.adjust('1 second');
+    rstest.advanceTimersByTime(10_000);
+
+    const lines = (yield* output.logLines).map(String);
+    const events = yield* Effect.all(lines.map((line) => Schema.decodeEffect(LoggedEvent)(line)));
+    const started = events.filter(({ event }) => event === 'runtime.process');
+    expect(started).toHaveLength(1);
+    expect(started[0]?.fields).toMatchObject({ units: ['catalog', 'tax'] });
+    const summary = events.find(({ event }) => event === 'runtime.summary');
+    expect(summary?.fields).toMatchObject({
+      pools: [{ maxConnections: 10, peakUsed: 10, peakWaiting: 0, poolId: 1 }],
+      poolsSeen: 1,
+    });
+    expect(summary?.fields['eventLoopP99Ms']).toBeDefined();
+    const epoch = Math.round(performance.timeOrigin);
+    expect(events.every((logged) => logged.pid === process.pid && logged.epoch === epoch)).toBe(true);
   }),
 );
 

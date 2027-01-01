@@ -1,7 +1,13 @@
-import { Cause, Context, Exit, Fiber, Metric, MutableRef, Predicate, Schema, Tracer } from 'effect';
+import { Cause, Context, Exit, Fiber, Metric, MutableRef, Option, Predicate, Schema, Tracer } from 'effect';
 import { ConnectionError, isSqlError } from 'effect/sql/SqlError';
 
-import { ROUTINE_ATTRIBUTE, routineOf } from '../observability/database-routines.ts';
+import {
+  CONNECTION_ATTRIBUTE,
+  describeStatement,
+  OPERATION_ATTRIBUTE,
+  PHASE_ATTRIBUTE,
+  ROUTINE_ATTRIBUTE,
+} from '../observability/database-routines.ts';
 import { RequestSummary } from '../observability/request-summary.ts';
 
 const isMethod = Schema.is(
@@ -20,6 +26,18 @@ const isMethod = Schema.is(
 const isControl = Schema.is(
   Schema.Literals(['BEGIN', 'COMMIT', 'ROLLBACK', 'SAVEPOINT', 'ROLLBACK TO SAVEPOINT', 'RELEASE SAVEPOINT']),
 );
+/**
+ * A pooled client sends BEGIN with the first statement of its transaction, so the time of a `begin` span is not the
+ * server's: the first statement span holds it. A transaction that ran no statement sends no COMMIT or ROLLBACK either.
+ */
+const controlPhases = {
+  BEGIN: 'begin',
+  COMMIT: 'commit',
+  'RELEASE SAVEPOINT': 'savepoint',
+  ROLLBACK: 'rollback',
+  'ROLLBACK TO SAVEPOINT': 'savepoint',
+  SAVEPOINT: 'savepoint',
+} as const;
 
 const seconds = {
   boundaries: Metric.boundariesFromIterable([0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30]),
@@ -39,11 +57,13 @@ interface DatabaseAttempt {
   readonly metrics: typeof statement;
 }
 
+const TRANSACTION_SPAN = 'sql.transaction';
+const CONTROL_ATTRIBUTE = 'db.operation.name';
 const classify = (span: Tracer.Span): DatabaseAttempt | null => {
   if (span.attributes.get('db.system.name') !== 'postgresql') {
     return null;
   }
-  if (span.kind === 'internal' && span.name === 'sql.transaction') {
+  if (span.kind === 'internal' && span.name === TRANSACTION_SPAN) {
     return { attributes: {}, metrics: transaction };
   }
   if (span.kind !== 'client') {
@@ -53,13 +73,14 @@ const classify = (span: Tracer.Span): DatabaseAttempt | null => {
   if (isMethod(method)) {
     return { attributes: { 'effect.sql.method': method }, metrics: statement };
   }
-  const operation = span.attributes.get('db.operation.name');
+  const operation = span.attributes.get(CONTROL_ATTRIBUTE);
   if (method === undefined && isControl(operation)) {
-    return { attributes: { 'db.operation.name': operation }, metrics: control };
+    return { attributes: { [CONTROL_ATTRIBUTE]: operation }, metrics: control };
   }
   return null;
 };
 
+const WAIT_ATTRIBUTE = 'db.client.connection.wait_time_ms';
 const isConnectionError = Schema.is(ConnectionError);
 const isWaitMillis = Schema.is(Schema.Finite.check(Schema.isBetween({ maximum: 86_400_000, minimum: 0 })));
 
@@ -112,12 +133,37 @@ const record = (
     Metric.withAttributes(attempt.metrics.duration, labels).updateUnsafe(elapsed, context);
   }
   // Native wait includes compilation up to connection hand-off. A failed checkout has no hand-off.
-  const wait = span.attributes.get('db.client.connection.wait_time_ms');
+  const wait = span.attributes.get(WAIT_ATTRIBUTE);
   if (isWaitMillis(wait)) {
     Metric.withAttributes(connectionWait, labels).updateUnsafe(wait / 1000, context);
   } else if (attempt.metrics !== control && timeout) {
     Metric.withAttributes(timeouts, labels).updateUnsafe(1, context);
   }
+};
+
+/** Only this tracer may set them: each is derived from the driver's own span. */
+const derived: ReadonlySet<string> = new Set([
+  CONNECTION_ATTRIBUTE,
+  OPERATION_ATTRIBUTE,
+  PHASE_ATTRIBUTE,
+  ROUTINE_ATTRIBUTE,
+]);
+const MAXIMUM_ANCESTORS = 256;
+
+/** A statement inside a transaction borrows its connection, so its native wait holds compilation and no checkout. */
+const connectionSource = (span: Tracer.Span): 'pool' | 'transaction' | undefined => {
+  let { parent } = span;
+  for (let depth = 0; depth < MAXIMUM_ANCESTORS; depth += 1) {
+    const ancestor = Option.getOrUndefined(parent);
+    if (ancestor === undefined || !Predicate.isTagged(ancestor, 'Span')) {
+      return 'pool';
+    }
+    if (ancestor.name === TRANSACTION_SPAN) {
+      return 'transaction';
+    }
+    ({ parent } = ancestor);
+  }
+  return undefined;
 };
 
 /**
@@ -131,26 +177,40 @@ export const databaseTracer = (delegate: Tracer.Tracer, registry: Metric.MetricR
     context: delegate.context?.bind(delegate),
     span(options) {
       const span = delegate.span(options);
-      if (options.kind !== 'client' && options.name !== 'sql.transaction') {
+      if (options.kind !== 'client' && options.name !== TRANSACTION_SPAN) {
         return span;
       }
       const summary = Fiber.getCurrent()?.getRef(RequestSummary) ?? null;
       const end = span.end.bind(span);
       const attribute = span.attribute.bind(span);
+      const label = (key: string, value: string | undefined) => {
+        if (value !== undefined) {
+          attribute(key, value);
+        }
+      };
       span.attribute = (key, value) => {
         // Staff search timing uses the presence of this key. Keep only a marker, never the text.
         if (key === 'db.query.text') {
           attribute(key, true);
-          const routine = span.sampled && Predicate.isString(value) ? routineOf(value) : undefined;
-          if (routine !== undefined) {
-            attribute(ROUTINE_ATTRIBUTE, routine);
+          if (span.sampled && Predicate.isString(value)) {
+            const { operation, phase, routine } = describeStatement(value);
+            label(OPERATION_ATTRIBUTE, operation);
+            label(PHASE_ATTRIBUTE, phase);
+            label(ROUTINE_ATTRIBUTE, routine);
           }
-        } else if (key !== 'db.statement') {
+        } else if (key !== 'db.statement' && !derived.has(key)) {
           attribute(key, value);
+          if (span.sampled && key === WAIT_ATTRIBUTE) {
+            label(CONNECTION_ATTRIBUTE, connectionSource(span));
+          }
         }
       };
       span.end = (endTime, exit) => {
         if (Predicate.isTagged(span.status, 'Started')) {
+          const name = span.attributes.get(CONTROL_ATTRIBUTE);
+          if (span.sampled && classify(span)?.metrics === control && isControl(name)) {
+            attribute(PHASE_ATTRIBUTE, controlPhases[name]);
+          }
           record(context, span, endTime, exit, summary);
           end(endTime, exit);
         }

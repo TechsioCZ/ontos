@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { once } from "node:events";
-import { describe, expect, it } from "@rstest/core";
+import { stdout } from "node:process";
+import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { GET } from "@/app/api/ontos/product-variants/[slug]/route";
 import type { readProducts } from "@/ontos/catalog-server";
 import type { CatalogProduct } from "@/ontos/catalog-types";
@@ -35,7 +36,60 @@ const call = (slug: string, read: typeof readProducts) =>
     read,
   });
 
+let written: string[];
+beforeEach(() => {
+  rstest.stubEnv("AKROS_TIMING_UNTIL_MS", String(Date.now() + 60_000));
+  written = [];
+  rstest.spyOn(stdout, "write").mockImplementation((line) => {
+    written.push(String(line));
+    return true;
+  });
+});
+afterEach(() => {
+  rstest.unstubAllEnvs();
+  rstest.restoreAllMocks();
+});
+const ms = expect.any(Number);
+/** The one timing record of a call, and proof that it repeats nothing of the request or the product. */
+const timing = (...secrets: readonly string[]) => {
+  const lines = written.filter((line) => line.includes('"storefront.ingress.route"'));
+  expect(lines).toHaveLength(1);
+  const [line = ""] = lines;
+  for (const secret of secrets) {
+    expect(line).not.toContain(secret);
+  }
+  const record: unknown = JSON.parse(line);
+  return record;
+};
+
 describe("GET /api/ontos/product-variants/[slug]", () => {
+  it("times every phase of an answer without naming the product", async () => {
+    await call(withVariants.slug, async () => page([withVariants]));
+    expect(timing(withVariants.slug, withVariants.id, withVariants.name)).toEqual({
+      abortedMs: null,
+      event: "storefront.ingress.route",
+      phases: { admission: ms, encoding: ms, price: ms, projection: ms, read: ms },
+      route: "product-variants",
+      startedAt: ms,
+      status: 200,
+      stoppedIn: null,
+      totalMs: ms,
+      traceId: null,
+    });
+  });
+
+  it("names the phase that failed, never the failure's text", async () => {
+    rstest.spyOn(console, "error").mockImplementation(() => {});
+    await call("private-slug", async () => {
+      throw new Error("private failure");
+    });
+    expect(timing("private")).toMatchObject({
+      phases: { admission: ms, read: ms },
+      status: 503,
+      stoppedIn: "read",
+    });
+  });
+
   it("reads the product's full OntOS record and returns its card and variants", async () => {
     const requests: unknown[] = [];
     const response = await call(withVariants.slug, async (query, fields, fresh, options) => {
@@ -144,5 +198,6 @@ describe("GET /api/ontos/product-variants/[slug]", () => {
     const cancelled = await response;
     expect(cancelled.status).toBe(499);
     expect(await cancelled.json()).toMatchObject({ code: "cancelled" });
+    expect(timing(plain.slug)).toMatchObject({ abortedMs: ms, status: 499, stoppedIn: "read" });
   });
 });

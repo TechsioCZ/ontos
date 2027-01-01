@@ -242,7 +242,8 @@ export const register = async () => {
     ]);
     instrumentationRuntime ??= ManagedRuntime.make(Layer.mergeAll(fileSystem, layerSecureRandom));
     const runtime = instrumentationRuntime;
-    warmLanding(runtime, await import("./ontos/shopper-requests.ts"));
+    const shoppers = await import("./ontos/shopper-requests.ts");
+    warmLanding(runtime, shoppers);
     const [{ startStorefrontObservability }, { observeShellConnections }] = await Promise.all([
       import("@ontos/storefront-runtime/observability"),
       import("./ontos/connection-diagnostics.ts"),
@@ -251,9 +252,43 @@ export const register = async () => {
       return;
     }
     observing = true;
+    // One line for every page and API request, and one for the event loop every 10 seconds: on only where and while an
+    // operator measures, never by a visitor's wish.
+    const timing =
+      shoppers.timingWindowMs() > 0
+        ? await Promise.all([
+            import("./ontos/request-trace.ts"),
+            import("./ontos/event-loop-diagnostics.ts"),
+          ])
+        : undefined;
     runtime.runFork(
       Effect.acquireUseRelease(
-        Effect.sync(() => observeShellConnections(process.env.ONTOS_SHELL_URL)),
+        Effect.sync(() => {
+          const stops = [observeShellConnections(process.env.ONTOS_SHELL_URL)];
+          const left = shoppers.timingWindowMs();
+          if (timing !== undefined && left > 0) {
+            const [ingress, eventLoop] = timing;
+            const stopHttp = ingress.observeIngress();
+            const stopCatalog = shoppers.observeCatalogWork();
+            const stopEventLoop = eventLoop.observeEventLoop();
+            const stopTiming = () => {
+              stopHttp();
+              stopCatalog();
+              stopEventLoop();
+            };
+            const timer = setTimeout(stopTiming, left);
+            timer.unref();
+            stops.push(() => {
+              clearTimeout(timer);
+              stopTiming();
+            });
+          }
+          return () => {
+            for (const stop of stops) {
+              stop();
+            }
+          };
+        }),
         () => startStorefrontObservability("akros-storefront", process.env.ONTOS_SOURCE_REVISION),
         (stop) => Effect.sync(stop),
       ).pipe(

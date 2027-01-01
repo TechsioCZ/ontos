@@ -1,4 +1,5 @@
-import { APIError, betterAuth } from 'better-auth';
+// The portal always supplies an adapter factory. It never uses Kysely or runs Better Auth migrations.
+import { betterAuth } from 'better-auth/minimal';
 import type {
   Auth,
   BetterAuthOptions,
@@ -8,7 +9,7 @@ import type {
   Session,
   User,
 } from 'better-auth';
-import { isAPIError } from 'better-auth/api';
+import { APIError, isAPIError } from 'better-auth/api';
 import type { OTPOptions } from 'better-auth/plugins/two-factor';
 import { Context, DateTime, Duration, Effect, Layer, Option, Redacted, Schema, flow } from 'effect';
 

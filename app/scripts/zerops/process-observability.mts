@@ -6,8 +6,9 @@ import type { PerformanceEntry } from 'node:perf_hooks';
 import { inspect } from 'node:util';
 import { getHeapStatistics } from 'node:v8';
 
-import { Console, Effect, Ref, Result, Schedule, Schema } from 'effect';
+import { Config, Console, Effect, Option, Ref, Result, Schedule, Schema } from 'effect';
 
+import type { NativePoolOccupancy } from '../../packages/core-runtime/src/db/database-client.ts';
 import type { RuntimeJobSample } from '../../packages/core-runtime/src/observability/runtime-jobs.ts';
 import {
   createAlertWindow,
@@ -22,13 +23,30 @@ import type { SpiceDbClientSample } from '../../packages/core-runtime/src/permis
 
 const ProcessRoleSchema = Schema.Literals(['shell', 'owners', 'outbox', 'supervisor']);
 export type ProcessRole = typeof ProcessRoleSchema.Type;
+/** One open native pool over one summary window. `poolId` is unique only within its process. */
+const PoolWindowSchema = Schema.Struct({
+  maxConnections: Schema.Number,
+  peakUsed: Schema.Number,
+  peakWaiting: Schema.Number,
+  poolId: Schema.Number,
+  samples: Schema.Number,
+});
+/** `pid` and `epoch` together name one process: a restarted container hands out the same pids again. */
 const RuntimeLog = Schema.fromJsonString(
   Schema.Struct({
     at: Schema.Number,
+    epoch: Schema.Number,
     event: Schema.String,
     fields: Schema.Record(
       Schema.String,
-      Schema.Union([Schema.Number, Schema.String, Schema.Undefined, OwnerWarmStateSchema]),
+      Schema.Union([
+        Schema.Number,
+        Schema.String,
+        Schema.Undefined,
+        OwnerWarmStateSchema,
+        Schema.Array(PoolWindowSchema),
+        Schema.Array(Schema.String),
+      ]),
     ),
     pid: Schema.Number,
     role: ProcessRoleSchema,
@@ -36,6 +54,52 @@ const RuntimeLog = Schema.fromJsonString(
 );
 const encodeLog = Schema.encodeResult(RuntimeLog);
 type Emit = (event: string, at: number, fields: (typeof RuntimeLog.Type)['fields']) => void;
+
+const SERVE_UNITS_ENTRY = /(?:^|\/)serve-units\.mts$/u;
+const UNIT_ID = /^[a-z][a-z\d]*(?:-[a-z\d]+)*$/u;
+const MAX_UNIT_ID_LENGTH = 64;
+const MAX_LOGGED_UNITS = 64;
+
+/**
+ * The units this process was started to serve, from `serve-units.mts <appId> [...]`. Only values shaped like an app id
+ * are kept, so no flag, path or URL of a command line reaches the log. Any other program serves no units.
+ */
+export const processUnits = (argv: readonly string[]): readonly string[] =>
+  SERVE_UNITS_ENTRY.test(argv[1] ?? '')
+    ? argv
+        .slice(2)
+        .filter((argument) => argument.length <= MAX_UNIT_ID_LENGTH && UNIT_ID.test(argument))
+        .slice(0, MAX_LOGGED_UNITS)
+    : [];
+
+const MAX_LOGGED_POOLS = 8;
+
+/**
+ * The occupancy peaks of every pool seen open in one window, short of connections or not, so the summary with the event
+ * loop's lag also says what the same process held. The record lists the first pools only; `poolsSeen` counts all.
+ */
+export const createPoolWindow = () => {
+  let pools = new Map<number, typeof PoolWindowSchema.Type>();
+  return {
+    sample: (occupancy: readonly NativePoolOccupancy[]) => {
+      for (const { maxConnections, poolId, used, waiting } of occupancy) {
+        const seen = pools.get(poolId);
+        pools.set(poolId, {
+          maxConnections,
+          peakUsed: Math.max(seen?.peakUsed ?? 0, used),
+          peakWaiting: Math.max(seen?.peakWaiting ?? 0, waiting),
+          poolId,
+          samples: (seen?.samples ?? 0) + 1,
+        });
+      }
+    },
+    take: () => {
+      const taken = { pools: [...pools.values()].slice(0, MAX_LOGGED_POOLS), poolsSeen: pools.size };
+      pools = new Map();
+      return taken;
+    },
+  };
+};
 
 /** Bun 1.4.4 exposes ELU and V8 heap-limit stubs, and does not publish GC performance entries. */
 export const runtimeObservabilityCapabilities = (runtime: 'node' | 'bun', entryTypes: readonly string[]) => ({
@@ -116,15 +180,19 @@ const observeOwnerServers = (emit: Emit) => {
 };
 
 /** Reads every native pool of the process once each interval, for as long as the host scope lives. */
-const samplePools = (pressure: ReturnType<typeof createPoolPressure>) =>
+const samplePools = (sample: (occupancy: readonly NativePoolOccupancy[]) => void) =>
   Effect.suspend(() => globalThis.ontosDatabasePoolRegistry?.occupancy ?? Effect.succeed([])).pipe(
-    Effect.map(pressure.sample),
+    Effect.map(sample),
     Effect.repeat(Schedule.spaced('250 millis')),
     Effect.forkScoped,
   );
 
 /** Driver callbacks only. No request data, stacks, secrets or per-sample allocations on the normal loop path. */
-const monitorProcess = (role: ProcessRole, pressure: ReturnType<typeof createPoolPressure>) =>
+const monitorProcess = (
+  role: ProcessRole,
+  pressure: ReturnType<typeof createPoolPressure>,
+  poolWindow: ReturnType<typeof createPoolWindow>,
+) =>
   Effect.acquireRelease(
     Effect.gen(function* acquireProcessMonitor() {
       // The log platform counts lines, so every logger in this process prints a record's objects on the record's line.
@@ -132,8 +200,12 @@ const monitorProcess = (role: ProcessRole, pressure: ReturnType<typeof createPoo
       const write = yield* Effect.service(Console.Console).pipe(
         Effect.map((console) => (line: string) => console.log(line)),
       );
+      const replica = yield* Config.option(Config.Int('ONTOS_PROCESS_REPLICA')).pipe(
+        Effect.orElseSucceed(() => Option.none<number>()),
+      );
+      const epoch = Math.round(performance.timeOrigin);
       const emit: Emit = (event, at, fields) => {
-        const encoded = encodeLog({ at, event, fields, pid: process.pid, role });
+        const encoded = encodeLog({ at, epoch, event, fields, pid: process.pid, role });
         if (Result.isSuccess(encoded)) {
           write(encoded.success);
         }
@@ -142,6 +214,10 @@ const monitorProcess = (role: ProcessRole, pressure: ReturnType<typeof createPoo
         const summary = createRuntimeSummary();
         const runtime = process.versions['bun'] === undefined ? 'node' : 'bun';
         const capabilities = runtimeObservabilityCapabilities(runtime, PerformanceObserver.supportedEntryTypes);
+        emit('runtime.process', performance.timeOrigin + performance.now(), {
+          replica: Option.getOrUndefined(replica),
+          units: processUnits(process.argv),
+        });
         emit('runtime.capabilities', performance.timeOrigin + performance.now(), {
           eventLoopUtilization: capabilities.eventLoopUtilization ? 'available' : 'unavailable',
           gc: capabilities.gc ? 'available' : 'unavailable',
@@ -210,6 +286,7 @@ const monitorProcess = (role: ProcessRole, pressure: ReturnType<typeof createPoo
           }
           emit('runtime.summary', performance.timeOrigin + now, {
             ...windowSummary,
+            ...poolWindow.take(),
             cpuMs: roundMillis((nextCpu.user + nextCpu.system - cpu.user - cpu.system) / 1000),
             eventLoopMaxMs: histogram.count > 0 ? roundMillis(histogram.max / 1_000_000) : 0,
             eventLoopP50Ms: histogram.count > 0 ? roundMillis(histogram.percentile(50) / 1_000_000) : 0,
@@ -269,6 +346,10 @@ const monitorProcess = (role: ProcessRole, pressure: ReturnType<typeof createPoo
 
 export const startProcessObservability = Effect.fnUntraced(function* startProcessObservability(role: ProcessRole) {
   const pressure = createPoolPressure();
-  yield* monitorProcess(role, pressure);
-  yield* samplePools(pressure);
+  const poolWindow = createPoolWindow();
+  yield* monitorProcess(role, pressure, poolWindow);
+  yield* samplePools((occupancy) => {
+    pressure.sample(occupancy);
+    poolWindow.sample(occupancy);
+  });
 });

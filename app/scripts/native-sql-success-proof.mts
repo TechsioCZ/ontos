@@ -364,7 +364,7 @@ const coreDatabaseExports = new Map([
  */
 const reviewedCoreDatabaseGuardModules = new Map([
   [bulkImportPlacesModule, 'e7a32ab751656f3d0f765f18c21337d686fbd3532a42c227b2d518f79d5f9756'],
-  [databaseClientModule, '0e3399d415ee64599bdccf8df03ea067674d657f73bf199c8e64a659034995af'],
+  [databaseClientModule, '13e698335d6ae9d61c1b2ae8e12f5be45d160009c0dc5cc078735f87a7a91275'],
   ['session-identity.ts', 'ce3f96c2390a56dd536cfa69fa5aeebc5b881326071931185bbcdd72f8602674'],
   [transactionIoGuardModule, '319526bb3668184ccf6d9310540cacd7bd4c71323f283d5db9510cf68e0ae815'],
   [transactionOpeningModule, 'd0795c8a9e784611466c207a2231981af360ec68aab7c7c0d937f65e14da03e3'],

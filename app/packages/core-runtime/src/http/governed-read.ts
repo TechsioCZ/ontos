@@ -1,5 +1,5 @@
 /* oxlint-disable anti-slop/no-unknown-parameters -- The HTTP mapper is a schema-decoded generic boundary and revalidates every value before release; expires: 2027-03-31. */
-import { Cause, Effect, Match, Option, Redacted, Result, Schema } from 'effect';
+import { Cause, Effect, Exit, Match, Option, Redacted, Result, Schema } from 'effect';
 import { HttpEffect, HttpMiddleware, HttpServerResponse } from 'effect/http';
 
 import { withOwnerServerTiming } from './owner-server-timing.ts';
@@ -614,16 +614,33 @@ export function makeGovernedReadHttpHandler<
         );
     });
 
+    const reportDefect = Effect.suspend(() =>
+      Effect.annotateLogs(Effect.logError('Unexpected governed-read HTTP defect'), {
+        correlationId: correlationId === undefined || correlationId.trim().length === 0 ? 'missing' : correlationId,
+      }),
+    );
+    let readHadDefect = false;
+
     // The owner's phases go back to its caller in `server-timing`, whatever the read ends in. The caller's stated
     // deadline bounds the whole Read, its calls to other owners included: once the caller stopped waiting, the work is
     // interrupted and the late answer is unavailable.
     return yield* withOwnerServerTiming(
-      execute.pipe(withStatedRequestDeadline(request.headers, () => options.problems.unavailable())),
+      execute.pipe(
+        Effect.onExit((exit) =>
+          Effect.sync(() => {
+            readHadDefect = Exit.isFailure(exit) && Cause.hasDies(exit.cause);
+          }),
+        ),
+        withStatedRequestDeadline(request.headers, () => options.problems.unavailable()),
+        // The deadline drops what the Read it interrupted ended in, such as a refused ROLLBACK. A defect still in the
+        // cause is reported where it is answered or by the platform. A finalizer also runs for a caller that left.
+        Effect.onExit((exit) =>
+          readHadDefect && !(Exit.isFailure(exit) && Cause.hasDies(exit.cause)) ? reportDefect : Effect.void,
+        ),
+      ),
     ).pipe(
       Effect.catchCauseIf(Cause.hasDies, () =>
-        Effect.annotateLogs(Effect.logError('Unexpected governed-read HTTP defect'), {
-          correlationId: correlationId === undefined || correlationId.trim().length === 0 ? 'missing' : correlationId,
-        }).pipe(Effect.andThen(Effect.fail(options.problems.internal()))),
+        reportDefect.pipe(Effect.andThen(Effect.fail(options.problems.internal()))),
       ),
     );
   });

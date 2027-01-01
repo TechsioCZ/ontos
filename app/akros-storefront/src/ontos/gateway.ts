@@ -15,7 +15,8 @@ import {
 } from "@ontos/storefront-runtime";
 import type { Operation, OperationOptions, OperationError } from "@ontos/storefront-runtime";
 import { getConfig } from "./config";
-import { requestTraceId, upstreamTraceparent } from "./request-trace";
+import { timingWindowMs } from "./shopper-requests";
+import { recordQuestion, requestTraceId, upstreamTraceparent } from "./request-trace";
 import { shellFetch } from "./shell-fetch";
 import { InvalidOwnerJsonError } from "./invalid-owner-json-error";
 import { storefrontRuntime } from "./runtime";
@@ -390,8 +391,15 @@ const storefrontRoute = Effect.fn("akros.storefrontRoute")(function* storefrontR
     }
     return sent;
   };
+  const join =
+    traceId !== undefined &&
+    request.method === "POST" &&
+    request.idempotencyKey === null &&
+    timingWindowMs() > 0
+      ? (response: Response) => Effect.sync(() => recordQuestion(traceId, response))
+      : undefined;
   const send = (token: string) =>
-    reach(`${getConfig().shellUrl}${path}`, init(token), operation, OWNER_REQUEST, traceId);
+    reach(`${getConfig().shellUrl}${path}`, init(token), operation, OWNER_REQUEST, traceId, join);
   const token = yield* accessToken(operation, channel);
   const bodyOf = (answer: Response) =>
     readBytes(answer, { maxBytes: answer.ok ? RESPONSE_BYTES : ERROR_BYTES, operation });

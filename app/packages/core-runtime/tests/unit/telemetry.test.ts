@@ -111,6 +111,8 @@ it.live('distinguishes quoting, tenant serialization and reported ERP outcomes w
   Effect.gen(function* checkoutBoundaries() {
     const { calls, send } = capture();
     const probe = Effect.gen(function* checkoutProbe() {
+      yield* Effect.void.pipe(Effect.withSpan('BulkImportQueue.waitPermit'));
+      yield* Effect.void.pipe(Effect.withSpan('BulkImportQueue.waitAdvisory'));
       yield* Effect.void.pipe(Effect.withSpan('ModuleStateGate.recheckWrite'));
       yield* Effect.void.pipe(
         Effect.withSpan('QuoteSnapshot.loadQuoteSnapshot'),
@@ -132,6 +134,8 @@ it.live('distinguishes quoting, tenant serialization and reported ERP outcomes w
     );
     const body = calls.find(({ url }) => url.endsWith('/v1/traces'))?.body;
     for (const name of [
+      'BulkImportQueue.waitPermit',
+      'BulkImportQueue.waitAdvisory',
       'ModuleStateGate.recheckWrite',
       'Merchandise.quoteOrder',
       'QuoteSnapshot.loadQuoteSnapshot',

@@ -1,0 +1,45 @@
+diff --git a/src/PgClient.ts b/src/PgClient.ts
+--- a/src/PgClient.ts
++++ b/src/PgClient.ts
+@@ -42,1 +42,5 @@
+ export const TypeId: TypeId = "~@effect/sql-pg/PgClient"
++
++/** The native transaction-liveness check for a connection leased by this client. */
++export const isTransaction = (conn: Connection): true | SqlError =>
++  connectionInternals((conn as ConnectionImpl).connection).deadError() ?? true
+@@ -395,5 +399,5 @@
+     // A session the server ended has nothing left to roll back, and its
+     // statements fail with the error that ended it.
+-    isTransaction: (conn) => connectionInternals((conn as ConnectionImpl).connection).deadError() ?? true,
++    isTransaction,
+     releaseSavepoint: (name) => `RELEASE SAVEPOINT ${name}`,
+     transactionAcquirer,
+diff --git a/dist/PgClient.js b/dist/PgClient.js
+--- a/dist/PgClient.js
++++ b/dist/PgClient.js
+@@ -23,4 +23,7 @@
+  */
+ export const TypeId = "~@effect/sql-pg/PgClient";
++
++/** The native transaction-liveness check for a connection leased by this client. */
++export const isTransaction = conn => connectionInternals(conn.connection).deadError() ?? true;
+ /**
+  * The service tag for `PgClient`.
+@@ -122,5 +125,5 @@
+     // A session the server ended has nothing left to roll back, and its
+     // statements fail with the error that ended it.
+-    isTransaction: conn => connectionInternals(conn.connection).deadError() ?? true,
++    isTransaction,
+     releaseSavepoint: name => `RELEASE SAVEPOINT ${name}`,
+     transactionAcquirer,
+diff --git a/dist/PgClient.d.ts b/dist/PgClient.d.ts
+--- a/dist/PgClient.d.ts
++++ b/dist/PgClient.d.ts
+@@ -26,4 +26,7 @@
+  */
+ export declare const TypeId: TypeId;
++
++/** The native transaction-liveness check for a connection leased by this client. */
++export declare const isTransaction: (conn: import("effect/sql/SqlConnection").Connection) => true | SqlError;
+ /**
+  * The type-level identifier for `PgClient`.

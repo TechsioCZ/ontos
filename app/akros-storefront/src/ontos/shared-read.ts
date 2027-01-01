@@ -1,8 +1,16 @@
 import "server-only";
-import { requestChannel, inChannel } from "./channel";
+import { workUnitAsyncStorage } from "next/dist/server/app-render/work-unit-async-storage.external";
+import { requestChannel, inChannel, isDetached } from "./channel";
 import { createOperation } from "@ontos/storefront-runtime";
 import type { Operation } from "@ontos/storefront-runtime";
 import { storefrontRuntime } from "./runtime";
+import {
+  inCatalogWork,
+  isWarmUpVisit,
+  measureCatalogWork,
+  recordCatalogWork,
+} from "./shopper-requests";
+import type { CatalogProjection, CatalogWorkOrigin, CatalogWorkReason } from "./shopper-requests";
 
 // Values remain in their typed namespace. This process-wide index owns only eviction and renewal controls.
 interface Control {
@@ -100,6 +108,7 @@ const inRefreshTurn = async (
   lane: "changed" | "stale",
   work: () => Promise<void>,
 ): Promise<void> => {
+  const askedAt = performance.now();
   const queue = index.refreshing;
   if (queue.busy) {
     const turn: PromiseWithResolvers<null> = Promise.withResolvers();
@@ -107,6 +116,7 @@ const inRefreshTurn = async (
     await turn.promise;
   }
   queue.busy = true;
+  recordCatalogWork({ ms: performance.now() - askedAt, phase: "turn", reason: lane });
   try {
     await work();
   } finally {
@@ -155,6 +165,35 @@ export const joined = async <A>(value: Promise<A>, caller: Operation | undefined
   }
 };
 
+/** Who this work runs for. Next's request store is read instead of `headers()`, which would make a static page dynamic. */
+export const catalogWorkOrigin = (): CatalogWorkOrigin => {
+  const unit = workUnitAsyncStorage.getStore();
+  if (isDetached() || unit?.type !== "request") {
+    return "detached";
+  }
+  return isWarmUpVisit(unit.headers) ? "warmup" : "visitor";
+};
+
+/** One reader of a shared answer, for the measurements alone: nothing here decides what it gets. */
+interface Visit {
+  readonly origin: CatalogWorkOrigin;
+  readonly projection: CatalogProjection;
+  reason: CatalogWorkReason;
+}
+/** The detached read behind shared answers, measured with the reason it began. */
+const measuredFill =
+  <A>(
+    { origin, projection }: Visit,
+    reason: CatalogWorkReason,
+    load: (operation: Operation) => Promise<A>,
+  ) =>
+  async (operation: Operation): Promise<A> =>
+    await measureCatalogWork(
+      () => ({ origin, phase: "fill", projection, reason }),
+      async () => await inCatalogWork({ origin, reason }, async () => await load(operation)),
+      operation.signal,
+    );
+
 const RENEW_LIMIT = 24;
 /** Every order and import row advances the revision: passes start at least this far apart, the first one at once. */
 export const RENEW_EVERY_MS = 10_000;
@@ -166,6 +205,7 @@ export const RENEW_EVERY_MS = 10_000;
  */
 export const renewSharedReads = (generation: number) => {
   if (index.renewing !== null) {
+    recordCatalogWork({ phase: "pass", reason: "folded" });
     if (generation > index.renewing && (index.renewNext === null || generation > index.renewNext)) {
       index.renewNext = generation;
     }
@@ -173,7 +213,8 @@ export const renewSharedReads = (generation: number) => {
   }
   index.renewing = generation;
   const now = Date.now();
-  const due = [...controls]
+  const startedAt = performance.now();
+  const eligible = [...controls]
     .filter(
       (control) =>
         control.renewable &&
@@ -181,13 +222,18 @@ export const renewSharedReads = (generation: number) => {
         control.generation < generation &&
         now - control.hitAt < MAX_STALE_MS,
     )
-    .toSorted((left, right) => right.hitAt - left.hitAt)
-    .slice(0, RENEW_LIMIT);
+    .toSorted((left, right) => right.hitAt - left.hitAt);
+  const due = eligible.slice(0, RENEW_LIMIT);
+  const selected = due.length;
   // One waits at a time: between two of them a stale answer has its turn, so a long import cannot let texts run out.
   const renewInTurn = async (): Promise<void> => {
     const control = due.shift();
     if (control !== undefined) {
-      await inRefreshTurn("changed", async () => await control.renew(generation));
+      // Only a read that has not started yet can cover changes announced while waiting for its turn.
+      await inRefreshTurn(
+        "changed",
+        async () => await control.renew(index.renewNext ?? generation),
+      );
       await renewInTurn();
     }
   };
@@ -204,6 +250,19 @@ export const renewSharedReads = (generation: number) => {
     try {
       await renewInTurn();
     } finally {
+      recordCatalogWork({
+        items: selected,
+        ms: performance.now() - startedAt,
+        phase: "pass",
+        reason: "selected",
+      });
+      if (eligible.length > selected) {
+        recordCatalogWork({
+          items: eligible.length - selected,
+          phase: "pass",
+          reason: "over-limit",
+        });
+      }
       // A test may have cleared the index meanwhile: then this pass no longer owns the queue.
       if (index.renewing === generation) {
         index.pause = setTimeout(rest, Math.max(0, RENEW_EVERY_MS - (Date.now() - now)));
@@ -215,7 +274,7 @@ export const renewSharedReads = (generation: number) => {
 };
 
 /** The entry's read, or after `waitMs` (or when it fails) the answer of the generation it replaces. */
-const within = async <A>(entry: Entry<A>, waitMs: number | undefined): Promise<A> => {
+const within = async <A>(entry: Entry<A>, waitMs: number | undefined, visit: Visit): Promise<A> => {
   const { replaced } = entry;
   if (
     entry.done ||
@@ -229,6 +288,7 @@ const within = async <A>(entry: Entry<A>, waitMs: number | undefined): Promise<A
   const valid = () => Date.now() - replaced.at < MAX_STALE_MS;
   const timer = setTimeout(() => {
     if (valid()) {
+      visit.reason = "replaced";
       timeout.resolve(replaced.value);
     }
   }, waitMs);
@@ -239,6 +299,7 @@ const within = async <A>(entry: Entry<A>, waitMs: number | undefined): Promise<A
       if (!valid()) {
         throw error;
       }
+      visit.reason = "replaced";
       return await replaced.value;
     }
   };
@@ -254,6 +315,8 @@ interface ReadOptions {
   generation?: number;
   /** The load reads many pages and takes a turn for each itself (catalog-turn.ts): it must not hold up every refresh. */
   ownTurns?: boolean;
+  /** What is read, for the measurements alone. */
+  projection?: CatalogProjection;
   /** Read again in the background at a new generation (default); see `Control.renewable`. */
   renewable?: boolean;
   stale?: boolean;
@@ -380,11 +443,23 @@ export const createSharedReader = <A>(entries = sharedEntries<A>()) => {
     waitMs: number | undefined,
     renewable: boolean,
     ownTurns: boolean,
+    visit: Visit,
     renewal = false,
   ): Promise<A> => {
     const found = entries.get(key);
     if (found !== undefined && speaksForNewer(found, generation)) {
-      return await read(key, ttlMs, load, stale, generation, waitMs, renewable, ownTurns, renewal);
+      return await read(
+        key,
+        ttlMs,
+        load,
+        stale,
+        generation,
+        waitMs,
+        renewable,
+        ownTurns,
+        visit,
+        renewal,
+      );
     }
     const held = ofGeneration(found, generation);
     if (held !== undefined) {
@@ -394,17 +469,26 @@ export const createSharedReader = <A>(entries = sharedEntries<A>()) => {
       controls.delete(held.control);
       controls.add(held.control);
       if (Date.now() - held.at < ttlMs || !held.done) {
-        return await within(held, waitMs);
+        visit.reason = held.done ? "hit" : "joined";
+        return await within(held, waitMs, visit);
       }
       if (stale && Date.now() - held.at < MAX_STALE_MS) {
+        visit.reason = "stale";
         if (!held.refreshing) {
           held.refreshing = true;
-          const again = async () => await refresh(key, held, load);
+          const again = async () => await refresh(key, held, measuredFill(visit, "refresh", load));
           void followed(ownTurns ? again() : inRefreshTurn("stale", again));
         }
         return await held.value;
       }
     }
+    let reason: CatalogWorkReason = found === undefined ? "miss" : "revision";
+    if (renewal) {
+      reason = "renewal";
+    } else if (held !== undefined) {
+      reason = "expired";
+    }
+    const fill = measuredFill(visit, reason, load);
     const replaced = settledOf(found);
     const before = readBefore(found, waitMs, renewal);
     const control: Control = {
@@ -421,7 +505,12 @@ export const createSharedReader = <A>(entries = sharedEntries<A>()) => {
           return;
         }
         try {
-          await read(key, ttlMs, load, stale, next, undefined, renewable, ownTurns, true);
+          const renewed: Visit = {
+            origin: "detached",
+            projection: visit.projection,
+            reason: "renewal",
+          };
+          await read(key, ttlMs, load, stale, next, undefined, renewable, ownTurns, renewed, true);
         } catch {
           // Failed generations are evicted; the other renewals must continue.
         }
@@ -434,11 +523,11 @@ export const createSharedReader = <A>(entries = sharedEntries<A>()) => {
       done: false,
       refreshing: false,
       replaced,
-      value: before === undefined ? followed(detached(load)) : before.value,
+      value: before === undefined ? followed(detached(fill)) : before.value,
     };
     if (before !== undefined) {
       entry.waiting = true;
-      entry.value = followed(readAfter(before, entry, load));
+      entry.value = followed(readAfter(before, entry, fill));
     }
     put(key, entry);
     const settle = async () => {
@@ -453,7 +542,7 @@ export const createSharedReader = <A>(entries = sharedEntries<A>()) => {
       }
     };
     void settle();
-    return await within(entry, waitMs);
+    return await within(entry, waitMs, visit);
   };
   return async (
     key: string,
@@ -463,6 +552,7 @@ export const createSharedReader = <A>(entries = sharedEntries<A>()) => {
       caller,
       generation,
       ownTurns = false,
+      projection = "other",
       renewable = true,
       stale = false,
       waitMs,
@@ -471,9 +561,25 @@ export const createSharedReader = <A>(entries = sharedEntries<A>()) => {
     const channel = await requestChannel();
     const scoped = async (operation: Operation) =>
       await inChannel(channel, async () => await load(operation));
-    return await joined(
-      read(`${channel}:${key}`, ttlMs, scoped, stale, generation, waitMs, renewable, ownTurns),
-      caller,
+    const visit: Visit = { origin: catalogWorkOrigin(), projection, reason: "miss" };
+    return await measureCatalogWork(
+      () => ({ ...visit, phase: "visit" }),
+      async () =>
+        await joined(
+          read(
+            `${channel}:${key}`,
+            ttlMs,
+            scoped,
+            stale,
+            generation,
+            waitMs,
+            renewable,
+            ownTurns,
+            visit,
+          ),
+          caller,
+        ),
+      caller?.signal,
     );
   };
 };

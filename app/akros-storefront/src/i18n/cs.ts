@@ -702,7 +702,7 @@ export const cs = {
       priceChangedTitle: "Cena se změnila – přijmout novou cenu",
       priceChangeLine: (quantity: string, unit: string) => `Za ${quantity} ${unit}:`,
       refreshFailed:
-        "Nové ověření v OntOS se teď nepodařilo. Ceny výše jsou z posledního ověření; před odesláním objednávky je OntOS ověří znovu.",
+        "Ověření se nepodařilo. Zobrazené ceny jsou z posledního ověření. Chcete-li pokračovat, zkuste to znovu.",
       retry: retryLabel,
       sectionLabel: "Ověření košíku v OntOS",
       unitPriceLine: (unit: string) => `Za ${unit}:`,

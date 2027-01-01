@@ -12,6 +12,10 @@ import {
   sharedEntries,
   sharedReadsSettled,
 } from "@/ontos/shared-read";
+import { inChannel } from "@/ontos/channel";
+import { internalOrigin, observeCatalogWork, warmUpHeaders } from "@/ontos/shopper-requests";
+import type { CatalogWorkWindow } from "@/ontos/shopper-requests";
+import { nextRequest } from "../support/next-request";
 
 beforeEach(() => {
   clearSharedReads();
@@ -449,4 +453,137 @@ it("still reads the newest state when the read before it fails, and asks again w
   await setImmediate();
   await finish();
   expect(await again).toBe("R3");
+});
+
+/** What `work` left in the window: `phase reason origin projection outcome`, each with its count and items. */
+const measured = async (work: () => Promise<void>) => {
+  const windows: CatalogWorkWindow[] = [];
+  const stop = observeCatalogWork((window) => {
+    windows.push(window);
+  });
+  try {
+    await work();
+    await sharedReadsSettled();
+    await setImmediate();
+  } finally {
+    stop();
+  }
+  return Object.fromEntries(
+    windows.flatMap(({ work: totals }) =>
+      totals.map(({ count, items, origin, outcome, phase, projection, reason }) => [
+        [phase, reason, origin, projection, outcome].join(" "),
+        [count, items],
+      ]),
+    ),
+  );
+};
+const inRequest = async <A>(headers: Record<string, string>, work: () => Promise<A>) => {
+  const context = nextRequest("http://shop.test/", { headers });
+  try {
+    return await context.run(work);
+  } finally {
+    await context.close();
+  }
+};
+
+it("measures how each visit was answered apart from the read behind it", async () => {
+  const options = { generation: 1, projection: "card", stale: true } as const;
+  const visit = async (load: () => Promise<string>, more = {}) =>
+    await inRequest(
+      {},
+      async () => await sharedRead("private key", 100, load, { ...options, ...more }),
+    );
+  const seen = await measured(async () => {
+    const gate = Promise.withResolvers<string>();
+    const first = visit(() => gate.promise);
+    await setImmediate();
+    const second = visit(down);
+    await setImmediate();
+    gate.resolve("R1");
+    await Promise.all([first, second]);
+    await visit(down);
+    rstest.advanceTimersByTime(101);
+    expect(await visit(async () => "R1 again")).toBe("R1");
+    await sharedReadsSettled();
+    expect(await visit(down, { generation: 2, waitMs: 10_000 })).toBe("R1 again");
+  });
+  expect(seen).toEqual({
+    "fill miss visitor card ok": [1, 0],
+    "fill refresh visitor card ok": [1, 0],
+    "fill revision visitor card failed": [1, 0],
+    "turn stale detached other ok": [1, 0],
+    "visit hit visitor card ok": [1, 0],
+    "visit joined visitor card ok": [1, 0],
+    "visit miss visitor card ok": [1, 0],
+    "visit replaced visitor card ok": [1, 0],
+    "visit stale visitor card ok": [1, 0],
+  });
+  expect(JSON.stringify(seen)).not.toContain("private");
+});
+
+it("tells the warm-up from a visitor who uses its name, and from detached work", async () => {
+  const own = { ...warmUpHeaders(), host: new URL(internalOrigin()).host };
+  const seen = await measured(async () => {
+    await inRequest(own, async () => await sharedRead("a", 100, async () => "a"));
+    await inRequest(
+      { ...own, "x-ontos-warm-up": "guessed" },
+      async () => await sharedRead("b", 100, async () => "b"),
+    );
+    await inRequest(
+      own,
+      async () => await inChannel("B2C", async () => await sharedRead("c", 100, async () => "c")),
+    );
+  });
+  expect(seen).toEqual({
+    "fill miss detached other ok": [1, 0],
+    "fill miss visitor other ok": [1, 0],
+    "fill miss warmup other ok": [1, 0],
+    "visit miss detached other ok": [1, 0],
+    "visit miss visitor other ok": [1, 0],
+    "visit miss warmup other ok": [1, 0],
+  });
+});
+
+it("measures a visitor who leaves apart from the read that goes on", async () => {
+  const caller = storefrontRuntime.runSync(createOperation());
+  try {
+    const seen = await measured(async () => {
+      const gate = Promise.withResolvers<string>();
+      const read = sharedRead("k", 100, () => gate.promise, { caller });
+      await setImmediate();
+      caller.abort("cancelled");
+      await expect(read).rejects.toMatchObject({ kind: "cancelled" });
+      gate.resolve("answer");
+    });
+    expect(seen).toEqual({
+      "fill miss detached other ok": [1, 0],
+      "visit miss detached other aborted": [1, 0],
+    });
+  } finally {
+    caller.dispose();
+  }
+});
+
+it("measures a renewal pass, what its limit left out and what folded into it", async () => {
+  await Promise.all(
+    Array.from(
+      { length: 26 },
+      async (_, key) => await sharedRead(String(key), 100, async () => "R1", { generation: 1 }),
+    ),
+  );
+  const seen = await measured(async () => {
+    // The visitor whose request saw the change owns none of the renewals.
+    await inRequest({}, async () => {
+      renewSharedReads(2);
+      renewSharedReads(3);
+    });
+    await setImmediate();
+  });
+  expect(seen).toMatchObject({
+    "fill renewal detached other ok": [24, 0],
+    "pass folded detached other ok": [1, 0],
+    "pass over-limit detached other ok": [1, 2],
+    "pass selected detached other ok": [1, 24],
+    "turn changed detached other ok": [24, 0],
+  });
 });
