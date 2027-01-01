@@ -1736,6 +1736,29 @@ const verifyRequestOrderScenario = Effect.gen(function* verifyRequestOrder() {
     ['accepted_change', 'denied'],
     ['unavailable'],
   ]);
+  // The status reads a stored pin only where it is not the plan's. One that is at fault is still found and refused.
+  const { effectId } = customerEffect.ref;
+  for (const [path, value] of [
+    ['{ref,originalTarget,tenantId}', crypto.randomUUID()],
+    ['{ref,mappingVersion}', ''],
+  ] as const) {
+    yield* admin.execute(
+      sql`update symmy_integration.job_effects set effect = jsonb_set(effect, ${path}::text[], to_jsonb(${value}::text))
+        where tenant_id = ${tenantId}::uuid and effect_id = ${effectId}::uuid`,
+      'objects',
+    );
+    const refused = yield* scoped((admission) => admission.poll(admitted.jobId)).pipe(Effect.flip);
+    expect(refused).toMatchObject({ code: 'unavailable' });
+    yield* admin.execute(
+      sql`update symmy_integration.job_effects e set effect = pin.value
+        from symmy_integration.import_jobs j cross join lateral jsonb_array_elements(j.execution_plan->'items') item
+          cross join lateral jsonb_array_elements(item.value->'effects') pin
+        where e.tenant_id = ${tenantId}::uuid and e.effect_id = ${effectId}::uuid and j.tenant_id = e.tenant_id
+          and j.job_id = e.job_id and pin.value#>>'{ref,effectId}' = e.effect_id::text`,
+      'objects',
+    );
+    expect(Option.getOrThrow(yield* scoped((admission) => admission.poll(admitted.jobId)))).toEqual(settled);
+  }
   return yield* Effect.void;
 });
 

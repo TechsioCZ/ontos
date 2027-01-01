@@ -1,7 +1,8 @@
 import { defineScopedRoutine } from '@app/core-runtime';
 import type { ScopedRoutineInvoker } from '@app/core-runtime';
 import { SymmyEffectOutcomeSchema, SymmyPartRefusalSchema, symmyRefusedItems } from '@app/shared-contracts/symmy';
-import { Effect, Match, Option, Schema } from 'effect';
+import type { SymmyItemOutcome } from '@app/shared-contracts/symmy';
+import { Array as EffectArray, Effect, Option, Schema } from 'effect';
 
 import { SymmyJobIdSchema } from '../../shared/domain/symmy-job-identities.ts';
 import { SymmyJobLifecyclePolicyRefSchema } from '../../shared/domain/symmy-job-notification.ts';
@@ -18,6 +19,7 @@ import {
 } from '../../shared/domain/symmy-job-execution.ts';
 import type {
   SymmyEffectClaim,
+  SymmyExecutionEffectPhase,
   SymmyExecutionEffectState,
   SymmyExecutionEffectStateUpdate,
   SymmyExecutionJob,
@@ -46,6 +48,7 @@ const storeFailure = (code: SymmyJobExecutionStoreError['code'], cause?: unknown
 };
 const unavailable = (cause?: unknown) => storeFailure('unavailable', cause);
 
+/** Every routine declares what its row decodes to, so the invoker checks a job or an effect once and not again here. */
 const routineBase = { ownerModuleKey: 'integration.symmy', schema: 'symmy_integration' } as const;
 const routineStateSchema = Schema.Literals(['FOUND', 'MISSING', 'UNAVAILABLE']);
 const readExecution = defineScopedRoutine({
@@ -56,7 +59,7 @@ const readExecution = defineScopedRoutine({
     { source: 'input', type: 'uuid' },
   ],
   resultSchema: Schema.Struct({
-    job: SymmyExecutionJobSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+    job: Schema.OptionFromNullOr(SymmyExecutionJobSchema),
     state: routineStateSchema,
   }),
   routineKey: 'symmy-job.read-execution',
@@ -70,7 +73,7 @@ const readEffectState = defineScopedRoutine({
     { source: 'input', type: 'uuid' },
   ],
   resultSchema: Schema.Struct({
-    effect_state: SymmyExecutionEffectStateSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+    effect_state: Schema.OptionFromNullOr(SymmyExecutionEffectStateSchema),
     state: routineStateSchema,
   }),
   routineKey: 'symmy-job.read-effect-state',
@@ -83,7 +86,7 @@ const readStaffFacts = defineScopedRoutine({
     { source: 'input', type: 'uuid' },
   ],
   resultSchema: Schema.Struct({
-    facts: SymmyJobStaffFactsSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+    facts: Schema.OptionFromNullOr(SymmyJobStaffFactsSchema),
     state: routineStateSchema,
   }),
   routineKey: 'symmy-job.read-staff-facts',
@@ -97,7 +100,7 @@ const readEffectStates = defineScopedRoutine({
     { source: 'input', type: 'jsonb' },
   ],
   resultSchema: Schema.Struct({
-    effects: SymmyExecutionEffectStateUpdateSchema.pipe(Schema.Array, Schema.OptionFromNullOr, Schema.toEncoded),
+    effects: SymmyExecutionEffectStateUpdateSchema.pipe(Schema.Array, Schema.OptionFromNullOr),
     state: routineStateSchema,
   }),
   routineKey: 'symmy-job.read-effect-states',
@@ -128,7 +131,7 @@ const readRequest = defineScopedRoutine({
     { source: 'tenantId', type: 'uuid' },
     { source: 'input', type: 'uuid' },
   ],
-  resultSchema: Schema.Struct({ request: Schema.toEncoded(SymmyJobRequestSchema) }),
+  resultSchema: Schema.Struct({ request: SymmyJobRequestSchema }),
   routineKey: 'symmy-job.read-request',
 });
 const readOutcomes = defineScopedRoutine({
@@ -139,9 +142,9 @@ const readOutcomes = defineScopedRoutine({
     { source: 'input', type: 'uuid' },
   ],
   resultSchema: Schema.Struct({
-    job: SymmyExecutionJobSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
-    refusal: SymmyPartRefusalSchema.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
-    refused_items: Schema.Int.pipe(Schema.OptionFromNullOr, Schema.toEncoded),
+    job: Schema.OptionFromNullOr(SymmyExecutionJobSchema),
+    refusal: Schema.OptionFromNullOr(SymmyPartRefusalSchema),
+    refused_items: Schema.OptionFromNullOr(Schema.Int),
   }),
   routineKey: 'symmy-job.read-outcomes',
 });
@@ -162,7 +165,7 @@ const claimEffect = defineScopedRoutine({
     { source: 'input', type: 'uuid' },
     { source: 'input', type: 'integer' },
   ],
-  resultSchema: Schema.toEncoded(SymmyEffectClaimSchema),
+  resultSchema: SymmyEffectClaimSchema,
   routineKey: 'symmy-job.claim-effect',
 });
 const changeParameters = [
@@ -318,23 +321,28 @@ const releaseOwnerCall = defineScopedRoutine({
 const accepted = (outcome: SymmyExecutionOutcome): boolean =>
   outcome.status === 'accepted_change' || outcome.status === 'accepted_no_change' || outcome.status === 'duplicate';
 
-const projectionPhase = (job: SymmyExecutionJob, acceptedCount: number) => {
-  if (job.effects.every(({ state }) => state === 'settled')) {
+/** What a status is projected from: the admitted plan, and the state and outcome stored for each effect. */
+interface JobStatusFacts extends Pick<SymmyExecutionJob, 'jobId' | 'plan'> {
+  readonly effects: readonly (Pick<SymmyExecutionEffectState, 'outcome' | 'state'> & { readonly effectId: string })[];
+}
+
+const projectionPhase = ({ effects, plan: { items } }: JobStatusFacts, acceptedCount: number) => {
+  if (effects.every(({ state }) => state === 'settled')) {
     if (
       acceptedCount ===
-      job.effects.length + job.plan.items.reduce((count, item) => count + (item.unsupportedBranches?.length ?? 0), 0)
+      effects.length + items.reduce((count, item) => count + (item.unsupportedBranches?.length ?? 0), 0)
     ) {
       return 'completed_all';
     }
     return acceptedCount > 0 ? 'completed_partial' : 'completed_none';
   }
-  if (job.effects.some(({ outcome, state }) => state === 'indeterminate' && Option.isNone(outcome))) {
+  if (effects.some(({ outcome, state }) => state === 'indeterminate' && Option.isNone(outcome))) {
     return 'indeterminate';
   }
-  if (job.effects.some(({ state }) => state === 'blocked')) {
+  if (effects.some(({ state }) => state === 'blocked')) {
     return 'blocked';
   }
-  return job.effects.every(({ state }) => state === 'planned') ? 'admitted' : 'running';
+  return effects.every(({ state }) => state === 'planned') ? 'admitted' : 'running';
 };
 
 /**
@@ -354,7 +362,7 @@ export const symmyRequestItemKey = (itemKey: string): string =>
 
 interface ProjectedPlanItem<Effect> {
   readonly effects: readonly Effect[];
-  readonly itemId: string;
+  readonly itemId: SymmyItemOutcome['itemId'];
   readonly requestItemKey: string;
 }
 
@@ -364,7 +372,7 @@ interface ProjectedPlanItem<Effect> {
  * one source record per item.
  */
 const regroupByRequestItem = <Effect>(items: readonly ProjectedPlanItem<Effect>[]) => {
-  const groups = new Map<string, { readonly effects: Effect[]; readonly itemId: string }>();
+  const groups = new Map<string, { readonly effects: Effect[]; readonly itemId: SymmyItemOutcome['itemId'] }>();
   for (const item of items) {
     const group = groups.get(item.requestItemKey);
     if (group === undefined) {
@@ -378,41 +386,48 @@ const regroupByRequestItem = <Effect>(items: readonly ProjectedPlanItem<Effect>[
 
 type SymmyJobExecutionProjection = typeof SymmyJobExecutionProjectionSchema.Type;
 
-export const projectSymmyExecutionJob: (
-  job: SymmyExecutionJob,
-) => Effect.Effect<SymmyJobExecutionProjection, SymmyJobExecutionStoreError> = Effect.fn('SymmyJobExecution.project')(
-  function* project(job: SymmyExecutionJob) {
-    const states = new Map(job.effects.map((entry) => [entry.effect.ref.effectId, entry]));
-    const effects = job.plan.items.flatMap((item) => item.effects);
-    if (
-      states.size !== effects.length ||
-      effects.some((effect) => !states.has(effect.ref.effectId)) ||
-      job.effects.some(({ outcome, state }) => {
-        const result = Option.getOrUndefined(outcome);
-        if (state === 'indeterminate') {
-          return result !== undefined && result.status !== 'unavailable';
-        }
-        return (state === 'settled' || state === 'blocked') !== (result !== undefined);
-      })
-    ) {
-      return yield* unavailable();
-    }
-    const outcomes = job.effects.flatMap(({ outcome }) => Option.toArray(outcome));
-    const acceptedCount = outcomes.filter(accepted).length;
-    const phase = projectionPhase(job, acceptedCount);
-    const planned = job.plan.items.map((item) => ({
+/** What an effect without a stored outcome shows. */
+const openStatus = (state: SymmyExecutionEffectPhase) => {
+  if (state === 'planned') {
+    return 'waiting';
+  }
+  return state === 'attempting' ? 'executing' : 'indeterminate';
+};
+
+/** The status of a job from its facts, which must name one stored state for each admitted effect and no other. */
+export const projectSymmyJobStatus: (
+  facts: JobStatusFacts,
+) => Effect.Effect<SymmyJobExecutionProjection, SymmyJobExecutionStoreError> = Effect.fn(
+  'SymmyJobExecution.projectStatus',
+)(function* projectStatus(facts: JobStatusFacts) {
+  const { items: plannedItems } = facts.plan;
+  const states = new Map(facts.effects.map((entry) => [entry.effectId, entry]));
+  const planned = plannedItems.reduce((count, { effects }) => count + effects.length, 0);
+  if (
+    states.size !== planned ||
+    plannedItems.some(({ effects }) => effects.some(({ ref }) => !states.has(ref.effectId))) ||
+    facts.effects.some(({ outcome, state }) => {
+      const result = Option.getOrUndefined(outcome);
+      if (state === 'indeterminate') {
+        return result !== undefined && result.status !== 'unavailable';
+      }
+      return (state === 'settled' || state === 'blocked') !== (result !== undefined);
+    })
+  ) {
+    return yield* unavailable();
+  }
+  const acceptedCount = facts.effects.filter(({ outcome }) => Option.exists(outcome, accepted)).length;
+  const items: SymmyItemOutcome[] = [];
+  for (const group of regroupByRequestItem(
+    plannedItems.map((item) => ({
       effects: [
-        ...item.effects.map((effect) => {
-          const state = states.get(effect.ref.effectId);
+        ...item.effects.map(({ ref: { effectId, operation } }): SymmyExecutionOutcome => {
+          const stored = states.get(effectId);
           return (
-            (state === undefined ? undefined : Option.getOrUndefined(state.outcome)) ?? {
-              effectId: effect.ref.effectId,
-              owner: effect.ref.operation.moduleId,
-              status: Match.value(state?.state).pipe(
-                Match.when('planned', () => 'waiting' as const),
-                Match.when('attempting', () => 'executing' as const),
-                Match.orElse(() => 'indeterminate' as const),
-              ),
+            (stored === undefined ? undefined : Option.getOrUndefined(stored.outcome)) ?? {
+              effectId,
+              owner: operation.moduleId,
+              status: openStatus(stored?.state ?? 'indeterminate'),
             }
           );
         }),
@@ -420,12 +435,29 @@ export const projectSymmyExecutionJob: (
       ],
       itemId: item.itemId,
       requestItemKey: symmyRequestItemKey(item.itemKey),
-    }));
-    return yield* Schema.decodeUnknownEffect(SymmyJobExecutionProjectionSchema, { onExcessProperty: 'error' })({
-      items: regroupByRequestItem(planned),
+    })),
+  )) {
+    const { effects, itemId } = group;
+    if (!EffectArray.isReadonlyArrayNonEmpty(effects)) {
+      return yield* unavailable();
+    }
+    items.push({ effects, itemId });
+  }
+  return { items, jobId: facts.jobId, phase: projectionPhase(facts, acceptedCount) };
+});
+
+export const projectSymmyExecutionJob: (
+  job: SymmyExecutionJob,
+) => Effect.Effect<SymmyJobExecutionProjection, SymmyJobExecutionStoreError> = Effect.fn('SymmyJobExecution.project')(
+  function* project(job: SymmyExecutionJob) {
+    const projection = yield* projectSymmyJobStatus({
+      effects: job.effects.map(({ effect, outcome, state }) => ({ effectId: effect.ref.effectId, outcome, state })),
       jobId: job.jobId,
-      phase,
-    }).pipe(Effect.mapError(unavailable));
+      plan: job.plan,
+    });
+    return yield* Schema.decodeUnknownEffect(SymmyJobExecutionProjectionSchema, { onExcessProperty: 'error' })(
+      projection,
+    ).pipe(Effect.mapError(unavailable));
   },
 );
 
@@ -628,10 +660,7 @@ export const symmyJobExecutionStore = (transaction: ScopedRoutineInvoker): Symmy
     const [row] = yield* transaction
       .invoke(claimEffect, [jobId, effectId, claimToken, CLAIM_PROTOCOL])
       .pipe(Effect.mapError(unavailable));
-    if (row === undefined) {
-      return yield* unavailable();
-    }
-    return yield* Schema.decodeUnknownEffect(SymmyEffectClaimSchema)(row).pipe(Effect.mapError(unavailable));
+    return yield* Effect.fromNullishOr(row).pipe(Effect.mapError(unavailable));
   }),
   claimCall: Effect.fn('SymmyJobExecution.claimCall')(function* claimOwnerCall(
     jobId: string,
@@ -656,9 +685,7 @@ export const symmyJobExecutionStore = (transaction: ScopedRoutineInvoker): Symmy
     if (row === undefined || row.state === 'UNAVAILABLE') {
       return yield* unavailable();
     }
-    return yield* Schema.decodeUnknownEffect(Schema.OptionFromNullOr(SymmyExecutionJobSchema))(row.job).pipe(
-      Effect.mapError(unavailable),
-    );
+    return row.job;
   }),
   markBlocked: Effect.fn('SymmyJobExecution.markBlocked')(function* block(
     jobId: string,
@@ -705,13 +732,7 @@ export const symmyJobExecutionStore = (transaction: ScopedRoutineInvoker): Symmy
     if (row === undefined || row.state === 'UNAVAILABLE') {
       return yield* unavailable();
     }
-    if (row.state === 'MISSING' || row.effect_state === null) {
-      return Option.none();
-    }
-    return yield* Schema.decodeUnknownEffect(SymmyExecutionEffectStateSchema)(row.effect_state).pipe(
-      Effect.map(Option.some),
-      Effect.mapError(unavailable),
-    );
+    return row.state === 'MISSING' ? Option.none() : row.effect_state;
   }),
   readEffectStates: Effect.fn('SymmyJobExecution.readEffectStates')(function* readEffectStatesOf(
     jobId: string,
@@ -723,9 +744,7 @@ export const symmyJobExecutionStore = (transaction: ScopedRoutineInvoker): Symmy
     if (row === undefined || row.state === 'UNAVAILABLE') {
       return yield* unavailable();
     }
-    return yield* Schema.decodeUnknownEffect(
-      SymmyExecutionEffectStateUpdateSchema.pipe(Schema.Array, Schema.OptionFromNullOr),
-    )(row.effects).pipe(Effect.mapError(unavailable));
+    return row.effects;
   }),
   readOutcomes: Effect.fn('SymmyJobExecution.readOutcomes')(function* readOutcomesOf(
     jobId: SymmyJobExecutionProjection['jobId'],
@@ -734,36 +753,31 @@ export const symmyJobExecutionStore = (transaction: ScopedRoutineInvoker): Symmy
     if (row === undefined) {
       return yield* unavailable();
     }
-    if (row.refusal !== null) {
-      const refusal = yield* Schema.decodeUnknownEffect(SymmyPartRefusalSchema)(row.refusal).pipe(
-        Effect.mapError(unavailable),
-      );
+    if (Option.isSome(row.refusal)) {
       return {
-        items: symmyRefusedItems(jobId, row.refused_items ?? 0, refusal),
+        items: symmyRefusedItems(
+          jobId,
+          Option.getOrElse(row.refused_items, () => 0),
+          row.refusal.value,
+        ),
         jobId,
         origin: Option.none(),
         phase: 'completed_none',
       };
     }
-    const job = yield* Schema.decodeUnknownEffect(SymmyExecutionJobSchema)(row.job).pipe(Effect.mapError(unavailable));
-    return { ...(yield* projectSymmyExecutionJob(job)), origin: Option.some(job) };
+    const job = yield* Effect.fromOption(row.job).pipe(Effect.mapError(unavailable));
+    return { ...(yield* projectSymmyExecutionJob(job)), origin: row.job };
   }),
   readRequest: Effect.fn('SymmyJobExecution.readRequest')(function* readRequestOf(jobId: string) {
     const [row] = yield* transaction.invoke(readRequest, [jobId]).pipe(Effect.mapError(unavailable));
-    return yield* Schema.decodeUnknownEffect(SymmyJobRequestSchema)(row?.request).pipe(Effect.mapError(unavailable));
+    return yield* Effect.fromNullishOr(row?.request).pipe(Effect.mapError(unavailable));
   }),
   readStaffFacts: Effect.fn('SymmyJobExecution.readStaffFacts')(function* readStaffFactsOf(jobId: string) {
     const [row] = yield* transaction.invoke(readStaffFacts, [jobId]).pipe(Effect.mapError(unavailable));
     if (row === undefined || row.state === 'UNAVAILABLE') {
       return yield* unavailable();
     }
-    if (row.state === 'MISSING' || row.facts === null) {
-      return Option.none();
-    }
-    return yield* Schema.decodeUnknownEffect(SymmyJobStaffFactsSchema)(row.facts).pipe(
-      Effect.map(Option.some),
-      Effect.mapError(unavailable),
-    );
+    return row.state === 'MISSING' ? Option.none() : row.facts;
   }),
   recordExecutor: Effect.fn('SymmyJobExecution.recordExecutor')(function* recordOwnerExecutor(
     jobId: string,

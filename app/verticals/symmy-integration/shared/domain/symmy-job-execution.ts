@@ -439,6 +439,23 @@ export const SymmyExecutionJobSchema = Schema.Struct({
 });
 export type SymmyExecutionJob = typeof SymmyExecutionJobSchema.Type;
 
+/**
+ * A job as its status is read, held to everything an execution job is. A stored effect names its own pin only when that
+ * is not the one the plan holds: without `effect` it is the plan's effect of this id, which is checked there.
+ */
+export const SymmyJobStatusFactsSchema = Schema.Struct({
+  ...SymmyExecutionJobSchema.fields,
+  effects: Schema.Array(
+    Schema.Struct({
+      effect: Schema.optionalKey(SymmyPinnedEffectSchema),
+      effectId: SymmyEffectIdSchema,
+      outcome: SymmyExecutionEffectStateSchema.fields.outcome,
+      state: SymmyExecutionEffectStateSchema.fields.state,
+      version: SymmyExecutionEffectStateSchema.fields.version,
+    }),
+  ),
+});
+
 export const SymmyEffectClaimSchema = Schema.Struct({
   effect: Schema.OptionFromNullOr(SymmyPinnedEffectSchema),
   mode: Schema.Literals(['execute', 'recover', 'settled', 'busy', 'blocked', 'waiting']),
@@ -498,7 +515,7 @@ const unsupportedBranchOutcomes = {
 
 /** Unsupported source hints are immutable safe outcomes, never fictitious executable owner operations. */
 export const projectSymmyUnsupportedBranches = (
-  item: SymmyPinnedJobPlan['items'][number],
+  item: Pick<SymmyPinnedJobPlan['items'][number], 'unsupportedBranches'>,
 ): readonly SymmyExecutionOutcome[] =>
   (item.unsupportedBranches ?? []).map((branch) => ({
     branchId: branch.branchId,

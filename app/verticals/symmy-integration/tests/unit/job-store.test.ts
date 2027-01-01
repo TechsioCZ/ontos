@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import { defineDatabaseIdentityEnrollment, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { bindActionTestCommitTransaction, installOperationalScope } from '@app/core-runtime/testing/actions';
@@ -98,6 +100,55 @@ const input = Schema.decodeUnknownSync(AdmitSymmySyncPayloadSchema)({
     },
   })),
 });
+
+/** One admitted stock effect as the plan of its job pins it, and as its ledger row repeats it. */
+const stockTarget = inventoryRef('stock-position', 100);
+const pinnedStock = {
+  effectKey: 'stock',
+  itemId: id(1000),
+  ref: {
+    effectId: id(2000),
+    mappingVersion: 'mapping-1',
+    occurrence: {
+      occurrenceId: 'row-0',
+      record: {
+        entityKind: 'STOCK',
+        issuerId: 'erp',
+        route: { integrationRouteId: routeId, tenantId },
+        sourceNamespace: 'stock',
+        sourceRecordId: 'enrollment',
+      },
+    },
+    operation: stockOperation,
+    originalTarget: stockTarget,
+    routeRevision: 'route-1',
+  },
+};
+type PinnedStock = Omit<typeof pinnedStock, 'ref'> & { readonly ref: Schema.Json };
+/** What the database answers the status of that job from: the stored pin is named only when it is not the plan's. */
+const storedFacts = ({
+  outcome = null,
+  planned = pinnedStock,
+  state = 'planned',
+  stored = pinnedStock,
+}: {
+  readonly outcome?: Schema.Json;
+  readonly planned?: PinnedStock;
+  readonly state?: string;
+  readonly stored?: PinnedStock;
+} = {}) => {
+  const row = { effectId: pinnedStock.ref.effectId, outcome, state, version: 1 };
+  return {
+    effects: [isDeepStrictEqual(stored, planned) ? row : { ...row, effect: stored }],
+    jobId,
+    legalEntityId: null,
+    mappingVersion: 'mapping-1',
+    originalPrincipalId: principalId,
+    plan: { items: [{ effects: [planned], itemId: pinnedStock.itemId, itemKey: 'stock' }] },
+    routeId,
+    routeRevision: 'route-1',
+  };
+};
 
 const decodeFixturePlan = Schema.decodeUnknownOption(Schema.fromJsonString(SymmyFixtureExecutionPlanSchema));
 const decodePinnedPlan = Schema.decodeUnknownOption(Schema.fromJsonString(SymmyPinnedJobPlanSchema));
@@ -464,38 +515,63 @@ describe('database work of the Symmy job store', () => {
 
   it.effect('projects a job that holds a plan from the one statement that finds it', () =>
     Effect.gen(function* pollPlannedJob() {
-      const [item] = encodedTemplate.items;
-      const itemId = id(1000);
-      const { source } = item ?? {};
-      const ref = {
-        effectId: id(2000),
-        mappingVersion: 'mapping-1',
-        occurrence: {
-          occurrenceId: 'row-0',
-          record: { ...source, route: { integrationRouteId: routeId, tenantId } },
-        },
-        operation: stockOperation,
-        routeRevision: 'route-1',
-      };
-      const items = [{ effects: [{ effectKey: 'stock', itemId, ref }], itemId, itemKey: 'stock' }];
-      const database = makeStore({
-        jobFacts: {
-          effects: items.flatMap(({ effects }) =>
-            effects.map((effect) => ({ effect, outcome: null, state: 'planned', version: 1 })),
-          ),
-          jobId,
-          legalEntityId: null,
-          mappingVersion: 'mapping-1',
-          originalPrincipalId: principalId,
-          plan: { items },
-          routeId,
-          routeRevision: 'route-1',
-        },
-      });
+      const database = makeStore({ jobFacts: storedFacts() });
       const projection = Option.getOrThrow(yield* database.run((store) => store.poll(jobId)));
       expect(projection).toMatchObject({ jobId, phase: 'admitted' });
       expect(projection.items.flatMap(({ effects }) => effects.map(({ status }) => status))).toEqual(['waiting']);
       expect(database.kinds()).toEqual(['job-read']);
+    }),
+  );
+
+  const settled = { effectId: pinnedStock.ref.effectId, owner: 'commerce.inventory', status: 'accepted_change' };
+  const { occurrence } = pinnedStock.ref;
+  const withRecord = (record: Readonly<Record<string, Schema.Json>>) => ({
+    occurrence: { ...occurrence, record: { ...occurrence.record, ...record } },
+  });
+  for (const [fault, ref] of [
+    ['a target of another tenant', { originalTarget: { ...stockTarget, tenantId: id(99) } }],
+    ['a target of another owner', { originalTarget: { ...stockTarget, moduleId: 'commerce.catalog' } }],
+    ['a route of another tenant', withRecord({ route: { integrationRouteId: routeId, tenantId: id(99) } })],
+    ['a route without a tenant', withRecord({ route: { integrationRouteId: routeId } })],
+    ['no mapping version', { mappingVersion: '' }],
+    ['no route revision', { routeRevision: '' }],
+    ['no source issuer', withRecord({ issuerId: '' })],
+  ] as const) {
+    it.effect(`answers no status for an accepted effect that names ${fault}, in its plan or as stored`, () =>
+      Effect.gen(function* faultyPin() {
+        const faulty = { ...pinnedStock, ref: { ...pinnedStock.ref, ...ref } };
+        for (const [planned, stored] of [
+          [faulty, pinnedStock],
+          [pinnedStock, faulty],
+          [faulty, faulty],
+        ] as const) {
+          const database = makeStore({
+            jobFacts: storedFacts({ outcome: settled, planned, state: 'settled', stored }),
+          });
+          const failure = yield* database.run((store) => store.poll(jobId)).pipe(Effect.flip);
+          expect(failure).toMatchObject({ code: 'unavailable' });
+        }
+        const sound = makeStore({ jobFacts: storedFacts({ outcome: settled, state: 'settled' }) });
+        expect(Option.getOrThrow(yield* sound.run((store) => store.poll(jobId))).phase).toBe('completed_all');
+      }),
+    );
+  }
+
+  it.effect('answers no status for a job whose own scope or mapping cannot be read', () =>
+    Effect.gen(function* faultyJob() {
+      for (const fault of [
+        { legalEntityId: 'another company' },
+        { mappingVersion: null },
+        { originalPrincipalId: 'nobody' },
+        { routeId: 'no-route' },
+        { routeRevision: null },
+      ]) {
+        const jobFacts = { ...storedFacts({ outcome: settled, state: 'settled' }), ...fault };
+        const failure = yield* makeStore({ jobFacts })
+          .run((store) => store.poll(jobId))
+          .pipe(Effect.flip);
+        expect(failure).toMatchObject({ code: 'unavailable' });
+      }
     }),
   );
 });

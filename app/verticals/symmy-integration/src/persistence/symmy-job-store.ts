@@ -35,9 +35,9 @@ import { Array as EffectArray, DateTime, Duration, Effect, Match, Option, Result
 import { Base64Url, Hex } from 'effect/encoding';
 import { symmyCustomerExportOriginalWorkload } from '../../shared/domain/symmy-route-workload-policy.ts';
 import {
-  SymmyExecutionJobSchema,
   SymmyFixtureExecutionPlanSchema,
   SymmyJobExecutionProjectionSchema,
+  SymmyJobStatusFactsSchema,
   SymmyPinnedJobPlanSchema,
 } from '../../shared/domain/symmy-job-execution.ts';
 import type {
@@ -56,7 +56,7 @@ import {
 } from '../db/schema.ts';
 import type { SymmyDurableRouteKey } from '../db/schema.ts';
 import {
-  projectSymmyExecutionJob,
+  projectSymmyJobStatus,
   projectSymmyRequest,
   SYMMY_REQUEST_PAGE_PARTS,
   symmyRequestPhase,
@@ -289,9 +289,11 @@ const receiptColumns = {
 /** Whether a job holds a plan, answered by PostgreSQL so the plan itself is not transferred. */
 const executionReady = sql<boolean>`${symmyImportJobs.executionPlan} is not null`;
 /**
- * A job as its status is projected from: its items, and the identity, state and outcome of each effect. The owner
- * commands stay in the database, which are nearly all of a job's size and nothing a status shows. Plan and effects come
- * from one statement, because a purge replaces both together.
+ * A job as its status is projected from (`SymmyJobStatusFactsSchema`): its items with the identity of each effect, and
+ * the state and outcome of each stored effect. The owner commands stay in the database, which are nearly all of a job's
+ * size and nothing a status shows. A stored effect repeats the pin of the plan, so its own is read only when the two
+ * differ and every pin is still checked. Plan and effects come from one statement, because a purge replaces both
+ * together.
  */
 const jobStatusFacts = sql<unknown>`jsonb_build_object(
   'jobId', import_jobs.job_id, 'legalEntityId', import_jobs.legal_entity_id,
@@ -307,14 +309,21 @@ const jobStatusFacts = sql<unknown>`jsonb_build_object(
   )),
   'effects', coalesce((
     select jsonb_agg(jsonb_build_object(
-      'effect', jsonb_build_object('effectKey', e.effect->'effectKey', 'itemId', e.effect->'itemId',
-        'ref', e.effect->'ref'),
+      'effectId', e.effect_id,
       'outcome', e.outcome,
       'state', case when e.state = 'attempting' and e.lease_until <= clock_timestamp()
         then 'indeterminate' else e.state end,
       'version', e.version
-    ) order by e.item_id, e.effect_key)
+    ) || case when own.pin = planned.pin then '{}'::jsonb else jsonb_build_object('effect', own.pin) end)
     from symmy_integration.job_effects e
+    cross join lateral (select jsonb_build_object('effectKey', e.effect->'effectKey', 'itemId', e.effect->'itemId',
+      'ref', e.effect->'ref') as pin) own
+    left join (
+      select pin.value#>>'{ref,effectId}' as effect_id, jsonb_build_object('effectKey', pin.value->'effectKey',
+        'itemId', pin.value->'itemId', 'ref', pin.value->'ref') as pin
+      from jsonb_array_elements(import_jobs.execution_plan->'items') as item(value)
+      cross join lateral jsonb_array_elements(item.value->'effects') as pin(value)
+    ) planned on planned.effect_id = e.effect_id::text
     where e.tenant_id = import_jobs.tenant_id and e.job_id = import_jobs.job_id
   ), '[]'::jsonb)
 )`;
@@ -2244,8 +2253,18 @@ interface StoredPart {
  */
 const projectPart = Effect.fn('SymmyJobStore.projectPart')(function* projectPart(part: StoredPart) {
   if (part.executionReady) {
-    return yield* Schema.decodeUnknownEffect(SymmyExecutionJobSchema)(part.facts).pipe(
-      Effect.flatMap(projectSymmyExecutionJob),
+    return yield* Schema.decodeUnknownEffect(SymmyJobStatusFactsSchema)(part.facts).pipe(
+      Effect.flatMap(({ effects, jobId, plan }) =>
+        projectSymmyJobStatus({
+          effects: effects.map(({ effect, effectId, outcome, state }) => ({
+            effectId: effect?.ref.effectId ?? effectId,
+            outcome,
+            state,
+          })),
+          jobId,
+          plan,
+        }),
+      ),
       Effect.mapError(unavailable),
     );
   }

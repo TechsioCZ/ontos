@@ -55,17 +55,28 @@ interface JobRow {
   readonly states?: readonly SymmyExecutionEffectPhase[];
 }
 
-const factsOf = ({ job_id, states = [] }: JobRow) => {
+/** The effects of a job, one per item, with what is stored of each. */
+const effectsOf = ({ job_id, states = [] }: JobRow) => {
   const seed = Number(job_id.slice(-3)) * 100;
-  const effects = states.map((state, index) => {
+  return states.map((state, index) => {
     const effectId = id(500_000 + seed + index);
     const blocked = { effectId, owner: 'integration.symmy', status: 'denied' };
     const settled = { effectId, owner: 'integration.symmy', status: 'accepted_change' };
     const outcomes = { blocked, settled };
     return {
-      effect: {
+      effectId,
+      itemId: id(900_000 + seed + index),
+      outcome: state === 'blocked' || state === 'settled' ? outcomes[state] : null,
+      state,
+    };
+  });
+};
+const pinnedPlanOf = (row: JobRow) => ({
+  items: effectsOf(row).map(({ effectId, itemId }, index) => ({
+    effects: [
+      {
         effectKey: 'write',
-        itemId: id(900_000 + seed + index),
+        itemId,
         ref: {
           effectId,
           mappingVersion: 'mapping-1',
@@ -83,28 +94,23 @@ const factsOf = ({ job_id, states = [] }: JobRow) => {
           routeRevision: 'route-1',
         },
       },
-      outcome: state === 'blocked' || state === 'settled' ? outcomes[state] : null,
-      state,
-      version: 1,
-    };
-  });
-  return {
-    effects,
-    jobId: job_id,
-    legalEntityId: null,
-    mappingVersion: 'mapping-1',
-    originalPrincipalId: principalId,
-    plan: {
-      items: effects.map(({ effect }, index) => ({
-        effects: [effect],
-        itemId: effect.itemId,
-        itemKey: `customer-${index}`,
-      })),
-    },
-    routeId,
-    routeRevision: 'route-1',
-  };
-};
+    ],
+    itemId,
+    itemKey: `customer-${index}`,
+  })),
+});
+
+/** What the database answers the status of a job from: a stored effect whose pin is the plan's own does not repeat it. */
+const factsOf = (row: JobRow) => ({
+  effects: effectsOf(row).map(({ effectId, outcome, state }) => ({ effectId, outcome, state, version: 1 })),
+  jobId: row.job_id,
+  legalEntityId: null,
+  mappingVersion: 'mapping-1',
+  originalPrincipalId: principalId,
+  plan: pinnedPlanOf(row),
+  routeId,
+  routeRevision: 'route-1',
+});
 
 /** The statements the store sends, by the fact they read or write; anything unscripted is a defect. */
 const statementKinds = [
@@ -167,7 +173,7 @@ const plannedRouteRow = {
 };
 
 /** The plan the database pins for that route. */
-const { plan: pinnedPlan } = factsOf({
+const pinnedPlan = pinnedPlanOf({
   idempotency_digest: '',
   intent_digest: '',
   job_id: id(10),
@@ -437,7 +443,7 @@ const partOf = (
   request_parts: parts,
   states,
 });
-const itemIdsOf = (row: JobRow) => factsOf(row).plan.items.map(({ itemId }) => itemId);
+const itemIdsOf = (row: JobRow) => pinnedPlanOf(row).items.map(({ itemId }) => itemId);
 
 type Phase = Parameters<typeof symmyRequestPhase>[0][number];
 

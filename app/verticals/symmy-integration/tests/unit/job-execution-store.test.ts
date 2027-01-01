@@ -1,16 +1,20 @@
+import { ScopedRoutineInvocationError } from '@app/core-runtime';
 import { summarizeSymmyItemOutcome, SymmyEffectOutcomeSchema } from '@app/shared-contracts/symmy';
 import { Effect, Option, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
   SymmyExecutionJobSchema,
+  SymmyJobStatusFactsSchema,
   SymmyOwnerCallSchema,
   SymmyFixtureExecutionPlanSchema,
   symmyPlanDependenciesValid,
 } from '../../shared/domain/symmy-job-execution.ts';
 import { SymmyJobIdSchema } from '../../shared/domain/symmy-job-identities.ts';
 import {
+  SymmyJobExecutionStoreError,
   projectSymmyExecutionJob,
+  projectSymmyJobStatus,
   symmyRequestItemKey,
   symmyJobExecutionStore,
 } from '../../src/persistence/symmy-job-execution-store.ts';
@@ -73,6 +77,28 @@ const storeOf = (rows: readonly object[]) =>
   symmyJobExecutionStore({
     invoke: (routine) => Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))(rows).pipe(Effect.orDie),
   });
+
+/** A store over an invoker that refuses a row its routine does not declare, as the Core invoker does. */
+const answering = (row: Readonly<Record<string, Schema.Json>>) =>
+  symmyJobExecutionStore({
+    invoke: (routine) =>
+      Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))([row]).pipe(
+        Effect.mapError(
+          () =>
+            new ScopedRoutineInvocationError({
+              code: 'scoped_routine_result_invalid',
+              constraint: Option.none(),
+              ownerModuleKey: routine.ownerModuleKey,
+              postgresCode: Option.none(),
+              reason: 'fixture',
+              routineKey: routine.routineKey,
+            }),
+        ),
+      ),
+  });
+
+const readingJob = (job: Schema.Json) => answering({ job, refusal: null, refused_items: null, state: 'FOUND' });
+type PinnedFixture = ReturnType<typeof pinnedEffect>;
 
 describe('durable job execution projection', () => {
   it.effect('persists exhausted unavailability but never settles a pending or uncertain step', () =>
@@ -198,6 +224,111 @@ describe('durable job execution projection', () => {
     }),
   );
 
+  it.effect('answers the very values its routine decoded, without decoding them again', () =>
+    Effect.gen(function* decodesOnce() {
+      const { effectId } = first.ref;
+      const saved = { effect: first, outcome: null, state: 'attempting', version: 1 };
+      const row = {
+        effect: first,
+        effect_state: saved,
+        effects: [{ effectId, full: saved, outcome: null, state: 'attempting', version: 1 }],
+        mode: 'execute',
+        state: 'FOUND',
+        version: 1,
+      };
+      let decoded: readonly unknown[] = [];
+      const store = symmyJobExecutionStore({
+        invoke: (routine) =>
+          Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))([row]).pipe(
+            Effect.tap(([answer]) =>
+              Effect.sync(() => {
+                decoded = [answer, ...Object.values(answer ?? {})];
+              }),
+            ),
+            Effect.orDie,
+          ),
+      });
+      // Identity, not equality: a second decoding of the same row builds other objects.
+      const effect = yield* store.readEffect(id('1'), effectId);
+      expect(decoded.some((each) => each === effect)).toBe(true);
+      const states = yield* store.readEffectStates(id('1'), new Map());
+      expect(decoded.some((each) => each === states)).toBe(true);
+      const claimed = yield* store.claim(id('1'), effectId, id('9'));
+      expect(decoded.some((each) => each === claimed)).toBe(true);
+    }),
+  );
+
+  it.effect('reads nothing for a missing job or effect and refuses an unavailable or malformed one', () =>
+    Effect.gen(function* missingAndMalformed() {
+      const empty = { effect_state: null, effects: null, facts: null, job: null };
+      const missing = answering({ ...empty, state: 'MISSING' });
+      expect(yield* missing.load(id('1'))).toEqual(Option.none());
+      expect(yield* missing.readEffect(id('1'), id('6'))).toEqual(Option.none());
+      expect(yield* missing.readEffectStates(id('1'), new Map())).toEqual(Option.none());
+      expect(yield* missing.readStaffFacts(id('1'))).toEqual(Option.none());
+      const effect = { ...first, ref: { ...first.ref, effectId: 'not-an-id' } };
+      const malformed = { effect, outcome: null, state: 'planned', version: 0 };
+      const update = { effectId: id('6'), full: malformed, outcome: null, state: 'planned', version: 0 };
+      for (const row of [
+        { ...empty, state: 'UNAVAILABLE' },
+        { effect_state: malformed, effects: [update], facts: {}, job: { effects: [malformed] }, state: 'FOUND' },
+      ]) {
+        const store = answering(row);
+        expect((yield* store.load(id('1')).pipe(Effect.flip)).code).toBe('unavailable');
+        expect((yield* store.readEffect(id('1'), id('6')).pipe(Effect.flip)).code).toBe('unavailable');
+        expect((yield* store.readEffectStates(id('1'), new Map()).pipe(Effect.flip)).code).toBe('unavailable');
+        expect((yield* store.readStaffFacts(id('1')).pipe(Effect.flip)).code).toBe('unavailable');
+      }
+      const claim = answering({ effect, mode: 'execute', version: 1 }).claim(id('1'), id('6'), id('9'));
+      expect((yield* claim.pipe(Effect.flip)).code).toBe('unavailable');
+    }),
+  );
+
+  it.effect('refuses an accepted effect of another tenant, owner or unnamed mapping on every read of the store', () =>
+    Effect.gen(function* foreignEffects() {
+      const { originalTarget } = first.ref;
+      const plan = (effect: PinnedFixture) => ({
+        items: [{ effects: [effect], itemId: id('2'), itemKey: 'product-0' }],
+      });
+      const jobOf = (planned: PinnedFixture, stored: PinnedFixture) => ({
+        effects: [{ effect: stored, outcome, state: 'settled', version: 2 }],
+        jobId: id('1'),
+        legalEntityId: null,
+        mappingVersion: 'mapping-original',
+        originalPrincipalId: id('8'),
+        plan: plan(planned),
+        routeId: id('4'),
+        routeRevision: 'route-original',
+      });
+      const part = SymmyJobIdSchema.make(id('1'));
+      expect((yield* readingJob(jobOf(first, first)).readOutcomes(part)).phase).toBe('completed_all');
+      for (const fault of [
+        { originalTarget: { ...originalTarget, tenantId: id('99') } },
+        { originalTarget: { ...originalTarget, moduleId: 'commerce.catalog' } },
+        { mappingVersion: '' },
+      ]) {
+        const faulty = { ...first, ref: { ...first.ref, ...fault } };
+        for (const job of [jobOf(faulty, first), jobOf(first, faulty)]) {
+          expect((yield* readingJob(job).load(id('1')).pipe(Effect.flip)).code).toBe('unavailable');
+          expect((yield* readingJob(job).readOutcomes(part).pipe(Effect.flip)).code).toBe('unavailable');
+        }
+        const saved = { effect: faulty, outcome, state: 'settled', version: 2 };
+        const update = { effectId: first.ref.effectId, full: saved, outcome, state: 'settled', version: 2 };
+        const store = answering({
+          effect: faulty,
+          effect_state: saved,
+          effects: [update],
+          mode: 'recover',
+          state: 'FOUND',
+          version: 2,
+        });
+        expect((yield* store.readEffect(id('1'), id('6')).pipe(Effect.flip)).code).toBe('unavailable');
+        expect((yield* store.readEffectStates(id('1'), new Map()).pipe(Effect.flip)).code).toBe('unavailable');
+        expect((yield* store.claim(id('1'), id('6'), id('9')).pipe(Effect.flip)).code).toBe('unavailable');
+      }
+    }),
+  );
+
   it.effect('reads a refused part as its rows not accepted, and fails on a part that is not there', () =>
     Effect.gen(function* refusedPart() {
       const refused = { job: null, refusal: { reason: 'route_not_enrolled', status: 'denied' }, refused_items: 2 };
@@ -296,6 +427,109 @@ const settledPlan = (entries: readonly (readonly [itemKey: string, verdict: type
 };
 const statusesOf = (projection: { readonly items: readonly { readonly effects: readonly { status: string }[] }[] }) =>
   projection.items.map(({ effects }) => effects.map(({ status }) => status));
+
+const owner = 'commerce.catalog';
+const accept = (effect: string) => ({ effectId: id(effect), owner, status: 'accepted_change' });
+const replay = (effect: string) => ({ ...accept(effect), originalStatus: 'accepted_change', status: 'duplicate' });
+const stored = (effect: string, state: string, result: ReturnType<typeof accept> | null = null) => ({
+  effectId: id(effect),
+  outcome: result,
+  state,
+  version: 1,
+});
+const settled = (effect: string) => stored(effect, 'settled', accept(effect));
+
+const product = (index: number, effects: readonly string[], unsupportedBranches: readonly object[] = []) => {
+  const itemId = id(String(100 + index));
+  return {
+    effects: effects.map((effect) => {
+      const { ref } = pinnedEffect(effect);
+      const operation = { ...ref.operation, moduleId: owner };
+      const originalTarget = { ...ref.originalTarget, moduleId: owner };
+      return { effectKey: `effect-${effect}`, itemId, ref: { ...ref, operation, originalTarget } };
+    }),
+    itemId,
+    itemKey: `product-${index}`,
+    unsupportedBranches,
+  };
+};
+const factsOf = (effects: readonly object[], items: readonly object[]) => ({
+  effects,
+  jobId: id('1'),
+  legalEntityId: null,
+  mappingVersion: 'mapping-original',
+  originalPrincipalId: id('8'),
+  plan: { items },
+  routeId: id('4'),
+  routeRevision: 'route-original',
+});
+
+describe('the status of a job from its facts alone', () => {
+  const decodeFacts = Schema.decodeUnknownResult(SymmyJobStatusFactsSchema);
+  const items = [product(0, ['20', '21']), product(1, ['22', '23']), product(2, ['24', '25'])];
+  const statusOf = (effects: readonly object[], planned: readonly object[] = items) =>
+    Effect.fromResult(decodeFacts(factsOf(effects, planned))).pipe(Effect.flatMap(projectSymmyJobStatus));
+
+  it.effect(
+    'never counts a queued or half finished product as finished, in whatever order its effects are stored',
+    () =>
+      Effect.gen(function* partialProgress() {
+        const open = yield* statusOf([
+          stored('25', 'planned'),
+          stored('23', 'attempting'),
+          stored('21', 'settled', replay('21')),
+          stored('24', 'planned'),
+          stored('22', 'settled', accept('22')),
+          stored('20', 'settled', accept('20')),
+        ]);
+        expect(open.phase).toBe('running');
+        expect(statusesOf(open)).toEqual([
+          ['accepted_change', 'duplicate'],
+          ['accepted_change', 'executing'],
+          ['waiting', 'waiting'],
+        ]);
+        expect(open.items.map(summarizeSymmyItemOutcome)).toEqual(['accepted', 'partial', 'not_accepted']);
+        const queued = yield* statusOf(['20', '21', '22', '23', '24', '25'].map((effect) => stored(effect, 'planned')));
+        expect(queued.phase).toBe('admitted');
+        expect(queued.items.map(summarizeSymmyItemOutcome)).toEqual(['not_accepted', 'not_accepted', 'not_accepted']);
+      }),
+  );
+
+  it.effect('answers a replayed job as complete, and one with an unsupported branch as partial', () =>
+    Effect.gen(function* replayed() {
+      const replays = ['20', '21'].map((effect) => stored(effect, 'settled', replay(effect)));
+      expect((yield* statusOf(replays, items.slice(0, 1))).phase).toBe('completed_all');
+      const branch = { branchId: id('90'), branchKey: 'media', kind: 'MediaHint' };
+      const partial = yield* statusOf(replays, [product(0, ['20', '21'], [branch])]);
+      expect(partial.phase).toBe('completed_partial');
+      expect(statusesOf(partial)).toEqual([['duplicate', 'duplicate', 'unsupported']]);
+    }),
+  );
+
+  it.effect('refuses facts whose stored effects are not exactly the admitted ones', () =>
+    Effect.gen(function* mismatched() {
+      const planned = items.slice(0, 1);
+      for (const effects of [
+        [settled('20')],
+        [settled('20'), settled('20')],
+        [settled('20'), settled('29')],
+        [settled('20'), settled('21'), settled('29')],
+        [settled('20'), stored('21', 'settled')],
+        [settled('20'), stored('21', 'planned', accept('21'))],
+      ]) {
+        expect(yield* statusOf(effects, planned).pipe(Effect.flip)).toBeInstanceOf(SymmyJobExecutionStoreError);
+      }
+      for (const invalid of [
+        [product(0, ['20', '20'])],
+        [product(0, ['20']), product(0, ['21'])],
+        [product(0, [])],
+        [],
+      ]) {
+        expect(Result.isFailure(decodeFacts(factsOf([], invalid)))).toBe(true);
+      }
+    }),
+  );
+});
 
 describe('request item order of the job projection', () => {
   it('names the request item of every plan item the builders emit', () => {
