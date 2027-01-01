@@ -1,5 +1,6 @@
 import { Schema, Struct } from 'effect';
 import { StorefrontInquirySchema, StorefrontRequestIdSchema } from '../apis/records.ts';
+import { B2bRequestAlreadyPending } from '../errors/b2b-request-already-pending.ts';
 import { TaskRefSchema } from '../resources/task.ts';
 import {
   CreateTaskCommandSchema,
@@ -30,8 +31,12 @@ export const SubmitStorefrontInquiryResultSchema = Schema.Struct({
 });
 export type SubmitStorefrontInquiryResult = typeof SubmitStorefrontInquiryResultSchema.Type;
 
-/** The create path shared with `CreateTask`; an inquiry names no task, project or assignee, so 404/422 stay unused. */
+/**
+ * A B2B request its applicant already has pending is refused, never filed twice. The rest is the create path shared with
+ * `CreateTask`; an inquiry names no task, project or assignee, so 404/422 stay unused.
+ */
 export const SubmitStorefrontInquiryErrorSchema = Schema.Union([
+  B2bRequestAlreadyPending,
   WorkScopeMismatch,
   WorkNotFound,
   WorkLifecycleConflict,

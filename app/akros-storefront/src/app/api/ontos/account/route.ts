@@ -5,7 +5,7 @@ import { createOperation } from "@ontos/storefront-runtime";
 import type { Operation } from "@ontos/storefront-runtime";
 import { randomUUID } from "node:crypto";
 import "server-only";
-import { storefrontAction } from "@/ontos/gateway";
+import { OntosError, storefrontAction } from "@/ontos/gateway";
 import { b2bRegistrationActionPayload } from "@/ontos/inquiry-model";
 import type { B2bRegistrationLead } from "@/ontos/inquiry-model";
 import { localizeHref } from "@/ontos/market-href";
@@ -309,7 +309,7 @@ const decodeInquiryReceipt = Schema.decodeUnknownOption(
 /**
  * A B2B registration asks staff to verify the company and grant B2B access: its Work Tasks lead is filed before the
  * enrollment starts, so a successful B2B registration never exists without a request staff can follow up. The
- * registration id deduplicates a retry; the full company details stay on the enrollment.
+ * owner refuses a request whose e-mail and IČO already have one pending; the full company details stay on the enrollment.
  */
 const fileB2bRegistrationLead = async (
   registration: RegistrationEnrollment | undefined,
@@ -341,12 +341,21 @@ const fileB2bRegistrationLead = async (
     throw new Error("B2B registration lead is not admissible");
   }
   const { storefrontInquiry, ...task } = payload;
-  const raw = await storefrontAction(
-    "/inquiries",
-    { ...task, inquiry: storefrontInquiry },
-    `sf-inquiry-${storefrontInquiry.requestId}-${randomUUID()}`,
-    { operation },
-  );
+  let raw: Schema.Json;
+  try {
+    raw = await storefrontAction(
+      "/inquiries",
+      { ...task, inquiry: storefrontInquiry },
+      `sf-inquiry-${storefrontInquiry.requestId}-${randomUUID()}`,
+      { operation },
+    );
+  } catch (error) {
+    // The Action key is new on every call, so only an earlier pending request can already be committed.
+    if (OntosError.is(error) && error.code === "ACTION_ALREADY_COMMITTED") {
+      return "ALREADY_PENDING";
+    }
+    throw error;
+  }
   const receipt = Option.getOrUndefined(decodeInquiryReceipt(raw));
   if (receipt?.requestId !== requestId) {
     throw new Error("B2B registration lead was not confirmed");

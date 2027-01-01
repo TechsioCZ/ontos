@@ -497,6 +497,43 @@ describe("owner-backed customer account transport", () => {
     });
     expect(ownerRequests).toHaveLength(2);
   });
+  it("reports a B2B request the owner already holds as pending, apart from the enrollment", async () => {
+    ownerAnswer = (request) =>
+      new URL(request.url).pathname === `${ownerBase}/inquiries`
+        ? Response.json(
+            { code: "ACTION_ALREADY_COMMITTED", invocationId: "original-task" },
+            { status: 409 },
+          )
+        : Response.json({ code: "ACTION_PERMISSION_DENIED" }, { status: 403 });
+    const response = await submit({
+      ...registration,
+      b2b: true,
+      companyName: "AKROS Test s.r.o.",
+      ico: "12345678",
+    });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({
+      b2bRequest: "ALREADY_PENDING",
+      message:
+        "Registraci se nepodařilo dokončit. Zkontrolujte údaje. Pokud už máte účet, zkuste se přihlásit.",
+    });
+    expect(ownerRequests).toHaveLength(2);
+  });
+  it.each([
+    { code: "ACTION_COMMIT_UNCONFIRMED", status: 503 },
+    { code: "ACTION_REVISION_CONFLICT", status: 409 },
+  ])("never confirms a B2B request the owner did not store ($code)", async ({ code, status }) => {
+    ownerAnswer = () => Response.json({ code }, { status });
+    const response = await submit({
+      ...registration,
+      b2b: true,
+      companyName: "AKROS Test s.r.o.",
+      ico: "12345678",
+    });
+    expect(response.status).toBe(503);
+    expect(await response.json()).not.toHaveProperty("b2bRequest");
+    expect(ownerRequests).toHaveLength(1);
+  });
   it("refuses a B2B registration before enrollment when the staff lead cannot be filed", async () => {
     ownerAnswer = () => Response.json({ code: "ACTION_SERVICE_UNAVAILABLE" }, { status: 503 });
     const response = await submit({

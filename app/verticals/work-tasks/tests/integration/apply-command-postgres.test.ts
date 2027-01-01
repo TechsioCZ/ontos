@@ -20,6 +20,7 @@ import {
   WorkReferenceUnavailable,
   WorkRevisionConflict,
 } from '../../shared/actions/apply-command.ts';
+import { B2bRequestAlreadyPending } from '../../shared/errors/b2b-request-already-pending.ts';
 import { SubmitStorefrontInquiryPayloadSchema } from '../../shared/actions/submit-storefront-inquiry.ts';
 import { prepareApplyCommandServices } from '../../src/actions/apply-command.action.ts';
 import { TaskRefSchema } from '../../shared/resources/task.ts';
@@ -243,6 +244,87 @@ const nativeWorkCommands = Effect.scoped(
   }),
 ).pipe(Effect.provideContext(unrecordedStaffContext));
 
+/** One pending B2B request per e-mail and IČO; any other combination, or a resolved request, files a new one. */
+const b2bRequests = Effect.scoped(
+  Effect.gen(function* b2bRequests() {
+    const crypto = yield* SecureRandom.SecureRandom;
+    const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+    const reactivity = yield* Reactivity.make;
+    const client = yield* PgClient.make({ url: Redacted.make(connections.runtime.connectionString) }).pipe(
+      Effect.provideService(Reactivity.Reactivity, reactivity),
+    );
+    const database = yield* makeWithDefaults({ relations: workRelations }).pipe(
+      Effect.provideService(PgClient.PgClient, client),
+    );
+    const principal = yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
+      authBindingId: yield* crypto.uuidV4(),
+      authContextRef: 'api_key:b2b-request-test',
+      authMethod: 'api_key',
+      legalEntityId: yield* crypto.uuidV4(),
+      principalId: yield* crypto.uuidV4(),
+      tenantId: yield* crypto.uuidV4(),
+    });
+    const scope: OperationalScope = { ...principal, correlationId: 'b2b-request-test' };
+    const requestOf = Effect.fn('B2bRequestTest.request')(function* requestOf(email: string, ico: string) {
+      const message = `Firma: Testing\nIČO: ${ico}\nE-mail: ${email}`;
+      const payload = yield* Schema.decodeEffect(SubmitStorefrontInquiryPayloadSchema)({
+        description: message,
+        storefrontInquiry: {
+          email,
+          kind: 'CONTACT',
+          message,
+          name: 'Jana Nováková',
+          requestId: yield* crypto.uuidV4(),
+          subject: 'B2B registrace: Testing',
+        },
+        title: 'Žádost o B2B účet: Testing',
+      });
+      return { _tag: 'CreateTask' as const, ...payload };
+    });
+    const result = yield* database
+      .transaction(
+        Effect.fn('B2bRequestTest.transaction')(function* b2bTransaction(tx) {
+          const scoped = yield* installOperationalScope(tx, scope, defineDatabaseIdentityEnrollment([]));
+          const services = yield* persistenceService(scoped, { scope });
+          const ownRow = and(
+            eq(workStates.tenantId, scope.tenantId),
+            eq(workStates.legalEntityId, scope.legalEntityId ?? ''),
+          );
+          const stored = Effect.fn('B2bRequestTest.stored')(function* stored() {
+            const [row] = yield* scoped.select().from(workStates).where(ownRow).limit(1);
+            return row;
+          });
+          const submit = Effect.fn('B2bRequestTest.submit')(function* submit(email: string, ico: string) {
+            return yield* services.submitStorefrontInquiry(yield* requestOf(email, ico), yield* crypto.uuidV4());
+          });
+          const original = yield* submit('zakaznik@example.cz', '12345678');
+          const before = yield* stored();
+          const repeated = yield* submit('Zakaznik@Example.cz', '12345678').pipe(Effect.flip);
+          expect(Schema.is(B2bRequestAlreadyPending)(repeated)).toBe(true);
+          expect(repeated).toMatchObject({ taskRef: original.task.ref });
+          expect(yield* stored()).toEqual(before);
+
+          yield* submit('zakaznik@example.cz', '55888888');
+          yield* submit('jiny@example.cz', '12345678');
+          yield* submit('jiny@example.cz', '55888888');
+          const state = yield* Schema.decodeUnknownEffect(WorkStateSchema)((yield* stored())?.state);
+          expect(state.tasks).toHaveLength(4);
+          expect(state.tasks[0]).toEqual(original.task);
+
+          const resolved = yield* Schema.encodeEffect(WorkStateSchema)({
+            ...state,
+            tasks: state.tasks.map((task) => ({ ...task, state: 'CANCELLED' as const })),
+          });
+          yield* scoped.update(workStates).set({ state: resolved }).where(ownRow);
+          expect((yield* submit('zakaznik@example.cz', '12345678')).task.state).toBe('NEW');
+          return yield* Effect.fail('fixture-rollback' as const);
+        }),
+      )
+      .pipe(Effect.flip);
+    expect(result).toBe('fixture-rollback');
+  }),
+).pipe(Effect.provideContext(unrecordedStaffContext));
+
 /** A storefront inquiry writes on the current revision, replays its request id and refuses a reused one. */
 const storefrontInquiries = Effect.scoped(
   Effect.gen(function* storefrontInquiries() {
@@ -328,6 +410,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('native task commands'
     'files storefront inquiries without a caller revision, replays a request id and refuses a reused one',
     () => storefrontInquiries,
   );
+  suite.effect('keeps one pending B2B request per e-mail and IČO and files every other combination', () => b2bRequests);
   suite.layer(referenceTransportNotUsed)((commands) => {
     commands.effect(
       'keeps references outside SQL, preserves CAS and preparation binding, and filters assigned JSONB rows in PostgreSQL',
