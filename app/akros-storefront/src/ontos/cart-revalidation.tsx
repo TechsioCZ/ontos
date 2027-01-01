@@ -61,6 +61,10 @@ interface VerifiedQuote {
   quote: Quote;
 }
 
+/**
+ * A refused quote still carries the owner's fresh sales limits and parcel measurements. Without the measurements a
+ * carrier the owner has just refused for this shipment would stay offered on the old ones.
+ */
 const refreshSalesLimits = (cart: CartState, quote: Quote): CartState => {
   if (hasVerifiedPrices(quote)) {
     return quote.cart;
@@ -74,10 +78,14 @@ const refreshSalesLimits = (cart: CartState, quote: Quote): CartState => {
       return current &&
         (line.minimumQuantity !== current.minimumQuantity ||
           line.quantityStep !== current.quantityStep ||
-          line.stockCount !== current.stockCount)
+          line.stockCount !== current.stockCount ||
+          line.lengthMm !== current.lengthMm ||
+          line.parcelWeightGrams !== current.parcelWeightGrams)
         ? {
             ...line,
+            lengthMm: current.lengthMm,
             minimumQuantity: current.minimumQuantity,
+            parcelWeightGrams: current.parcelWeightGrams,
             quantityStep: current.quantityStep,
             stockCount: current.stockCount,
           }
@@ -149,7 +157,7 @@ const applyQuote = (
   quote: Quote,
   { dispatch, guestMarket, handOver, update }: QuoteSink,
 ) => {
-  // A rejected quote refreshes limits, never quantities or unaccepted prices.
+  // A rejected quote refreshes limits and measurements, never quantities or unaccepted prices.
   // The account schema and the quote can serialize identical lines in different key orders.
   // Keep the cart and its fingerprint in that case: a read must not advance the account revision.
   const refreshed = refreshSalesLimits(cart, quote);
