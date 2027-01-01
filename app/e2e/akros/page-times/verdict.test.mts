@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { headlines, htmlOf, markdownOf } from './report.ts';
+import type { HomeMiss } from './clock.ts';
 import type { Sample } from './verdict.ts';
 import { AUDIENCES, importState, notShown, roundsOf, rowsOf, tooSlow } from './verdict.ts';
 
@@ -62,6 +63,43 @@ test('content that never appeared is a functional failure and counts as the slow
   assert.equal(notShown(rowsOf('guest', guest([null, 1_000, 1_000]))).length, 1);
   assert.equal(productRow([null, 1_000, 1_000])?.verdict, 'outlier');
   assert.equal(productRow([null, null, 1_000])?.verdict, 'slow');
+});
+
+/** The guest's mobile home, repeat visit, never shown in its first round. */
+const lostHome = (miss?: HomeMiss) =>
+  guest([1_000, 1_000, 1_000]).map((sample): Sample =>
+    sample.page === 'home' && sample.layout === 'mobile' && sample.visit === 'repeat' && sample.round === 0
+      ? { ...sample, shownMs: null, ...(miss && { miss }) }
+      : sample,
+  );
+const counts = { cards: 16, hidden: 0, priced: 0, replaced: 0, unavailable: 0, waiting: 0 };
+const HOME = 'Home: prices of the featured products, mobile, repeat visit';
+
+test('a home that was not shown says why, in closed words and counts', () => {
+  for (const [miss, reason] of [
+    [
+      { ...counts, cards: 0, reason: 'no-cards' },
+      'no cards: 0 cards, 0 priced, 0 unavailable, 0 hidden, 0 waiting, 0 replaced',
+    ],
+    [
+      { ...counts, reason: 'price-unavailable', unavailable: 16 },
+      'prices unavailable: 16 cards, 0 priced, 16 unavailable, 0 hidden, 0 waiting, 0 replaced',
+    ],
+    [undefined, 'unknown'],
+  ] as const) {
+    const rows = rowsOf('guest', lostHome(miss));
+    assert.deepEqual(notShown(rows), [`${HOME} (${reason})`]);
+    assert.ok(markdownOf({ ...summary([1, 1, 1]), rows }).includes(`not shown* (${reason}) / 1.00 s / 1.00 s*`));
+    assert.ok(htmlOf({ ...summary([1, 1, 1]), rows }).includes(`not shown* (${reason})`));
+    assert.equal(rows.find(({ samples }) => samples.some(({ shownMs }) => shownMs === null))?.verdict, 'outlier');
+    assert.deepEqual(tooSlow(rows), []);
+  }
+});
+
+test('a shown home and every other page read as before', () => {
+  assert.deepEqual(notShown(rowsOf('guest', guest([null, 1_000, 1_000]))), ['Product: price, desktop, first visit']);
+  assert.match(markdownOf(summary([null, 1_000, 1_000])), /\| not shown\* \/ 1\.00 s \/ 1\.00 s\* \|/u);
+  assert.doesNotMatch(markdownOf(summary([1_000, 1_000, 1_000])), /unknown:|cards/u);
 });
 
 test('a page nobody measured never passes', () => {

@@ -3,17 +3,45 @@ import type { Browser } from '@e2e-dev/web';
 /** What a customer opens a page for. The clock stops when that is on screen, not when the document has loaded. */
 export type PageKind = 'home' | 'category' | 'product' | 'search' | 'cart' | 'checkout' | 'orders' | 'account';
 
+/** Why the home never counted as shown. Only what the page's own markers prove; anything else is `unknown`. */
+export type HomeMissReason =
+  | 'no-cards'
+  | 'loading'
+  | 'price-unavailable'
+  | 'price-hidden'
+  | 'cards-replaced'
+  | 'unknown';
+
+/** The featured cards at the moment the visit gave up, as counts alone: no text, price, name or address. */
+export type HomeMiss = {
+  reason: HomeMissReason;
+  cards: number;
+  /** Cards with a visible amount. */
+  priced: number;
+  /** Cards that say the price is unavailable. */
+  unavailable: number;
+  /** Cards whose price cannot be seen, those of a streamed part not yet put in place included. */
+  hidden: number;
+  /** Cards without any price text yet. */
+  waiting: number;
+  /** How often cards that had shown their prices were taken out of the page. */
+  replaced: number;
+};
+
 export interface Visit {
   /** From the start of the navigation until the content was on screen for good; null when it never was. */
   shownMs: number | null;
   firstByteMs: number | null;
   /** Requests that went to the network, the document included. Answers from the browser's own cache do not count. */
   requests: number;
+  /** Only for a home that was never shown, when its page could still be asked. */
+  miss?: HomeMiss;
 }
 
 interface Clock {
   shownAt: number | null;
   settled: boolean;
+  miss?: () => HomeMiss;
 }
 
 /**
@@ -87,11 +115,43 @@ export function startPageClock(kind: PageKind): void {
       !all('[data-sf-account-body] output').some(visible),
   };
 
+  // Looked up only when the home's prices appear or disappear, never on an ordinary look.
+  const featured = '[aria-labelledby="featured-title"]';
+  let shownCard: Element | null = null;
+  let replaced = 0;
+  // Asked once, after the visit has given up.
+  const miss = (): HomeMiss => {
+    const cards = all(`${featured} article`);
+    const streamed = all('[hidden] [data-sf-product-listing="featured"] article').filter(
+      (card) => card.closest(featured) === null && card.querySelector('[data-sf-product-price]') !== null,
+    );
+    const counts = { cards: cards.length, priced: 0, unavailable: 0, hidden: streamed.length, waiting: 0, replaced };
+    for (const card of cards) {
+      const cell = card.querySelector('[data-sf-product-price]');
+      if (cell === null || textOf(cell).trim() === '') counts.waiting += 1;
+      else if (!visible(cell)) counts.hidden += 1;
+      else if (cell.querySelector('.sf-product-card__price-unavailable') !== null) counts.unavailable += 1;
+      else if (price.test(textOf(cell))) counts.priced += 1;
+    }
+    let reason: HomeMissReason = 'unknown';
+    if (replaced > 1) reason = 'cards-replaced';
+    else if (counts.hidden > 0) reason = 'price-hidden';
+    else if (counts.waiting > 0) reason = 'loading';
+    else if (cards.length === 0)
+      reason = all(`${featured} [aria-busy="true"], [data-route-loading]`).length > 0 ? 'loading' : 'no-cards';
+    else if (counts.priced === 0 && counts.unavailable > 0) reason = 'price-unavailable';
+    return { reason, ...counts };
+  };
+  if (kind === 'home') clock.miss = miss;
+
   const look = () => {
     if (!shown[kind]()) {
+      if (shownCard !== null && !shownCard.isConnected) replaced += 1;
+      shownCard = null;
       clock.shownAt = null;
     } else if (clock.shownAt === null) {
       clock.shownAt = performance.timeOrigin + performance.now();
+      if (kind === 'home') shownCard = document.querySelector(`${featured} article`);
     } else if (performance.timeOrigin + performance.now() - clock.shownAt >= holdMs) {
       clock.settled = true;
       return;
@@ -107,12 +167,19 @@ const readClock = async (timeoutMs: number) => {
   const giveUpAt = performance.now() + timeoutMs;
   while (!(clock?.settled && document.readyState === 'complete') && performance.now() < giveUpAt)
     await new Promise((resolve) => setTimeout(resolve, 50));
+  let miss: HomeMiss | null = null;
+  try {
+    if (!clock?.settled) miss = clock?.miss?.() ?? null;
+  } catch {
+    // The visit failed already; its reason stays unknown.
+  }
   const navigation = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
   const resources = performance.getEntriesByType('resource') as PerformanceResourceTiming[];
   return {
     shownAt: clock?.settled ? clock.shownAt : null,
     firstByteAt: navigation && navigation.responseStart > 0 ? performance.timeOrigin + navigation.responseStart : null,
     requests: 1 + resources.filter((entry) => entry.transferSize > 0 || entry.decodedBodySize === 0).length,
+    miss,
   };
 };
 
@@ -133,7 +200,12 @@ export async function visit(browser: Browser, url: string, timeoutMs = 30_000): 
     const read = await browser.evaluate(readClock, deadline - Date.now()).catch(() => undefined);
     if (read) {
       const since = (at: number | null) => (at === null ? null : Math.max(0, Math.round(at - startedAt)));
-      return { shownMs: since(read.shownAt), firstByteMs: since(read.firstByteAt), requests: read.requests };
+      return {
+        shownMs: since(read.shownAt),
+        firstByteMs: since(read.firstByteAt),
+        requests: read.requests,
+        ...(read.miss && { miss: read.miss }),
+      };
     }
     await new Promise((resolve) => setTimeout(resolve, 50));
   }

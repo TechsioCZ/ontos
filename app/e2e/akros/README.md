@@ -47,6 +47,9 @@ ready to fill in. It covers guests, the B2C customer and (tag `akros-next`) the 
   measured", which fails the page times and never the functional result.
 - **Import running.** The shop does not tell, so whoever starts the suite sets `AKROS_IMPORT_RUNNING` to `yes` or `no`;
   otherwise the table says `unknown`. A STABLE release takes it from its input `import_running`.
+- **A home that was not shown** says why, as far as its page's own markers prove it: no cards, still loading, prices
+  unavailable, prices hidden or cards replaced, with counts alone; otherwise `unknown`. It is looked up once, after the
+  visit has already failed.
 - **Data.** Only times and counts are stored. Signed-in pages open in browsers outside the runner, so no screenshot or
   trace can show them. The checkout is opened, never sent; its goods are in a draft that is removed again.
 

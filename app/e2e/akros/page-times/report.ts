@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { FinishedRun, Reporter } from 'e2e';
 import { readSamples } from './store.ts';
 import type { Audience, ImportState, Row } from './verdict.ts';
-import { AUDIENCES, importState, LIMIT_MS, PAGE_LABELS, rowsOf, seconds, tooSlow } from './verdict.ts';
+import { AUDIENCES, importState, LIMIT_MS, missOf, PAGE_LABELS, rowsOf, seconds, tooSlow } from './verdict.ts';
 
 /** Marks the tests whose only question is the time, so that their result is never mixed with the functional one. */
 export const TIME_TAG = 'page-time';
@@ -47,7 +47,12 @@ const cellsOf = (row: Row): string[] => [
   row.layout,
   row.visit,
   row.verdict === 'missing' ? '–' : seconds(row.medianMs),
-  row.samples.map(({ openedFirst, shownMs }) => `${seconds(shownMs)}${openedFirst ? '*' : ''}`).join(' / ') || '–',
+  row.samples
+    .map((sample) => {
+      const miss = missOf(sample);
+      return `${seconds(sample.shownMs)}${sample.openedFirst ? '*' : ''}${miss === '' ? '' : ` (${miss})`}`;
+    })
+    .join(' / ') || '–',
   row.firstByteMs === null ? '–' : seconds(row.firstByteMs),
   row.verdict === 'missing' ? '–' : String(row.requests),
   MARKS[row.verdict],

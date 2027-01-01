@@ -1,5 +1,5 @@
 import type { Layout } from '../lib/layouts.ts';
-import type { PageKind, Visit } from './clock.ts';
+import type { HomeMiss, HomeMissReason, PageKind, Visit } from './clock.ts';
 
 /** The owner's goal for every page. It is the limit itself, not a value with a margin for the test. */
 export const LIMIT_MS = 2_000;
@@ -111,9 +111,39 @@ export const seconds = (ms: number | null) => (ms === null ? 'not shown' : `${(m
 
 const nameOf = (row: Row) => `${PAGE_LABELS[row.page]}, ${row.layout}, ${row.visit} visit`;
 
+const MISS_LABELS: Record<HomeMissReason, string> = {
+  'no-cards': 'no cards',
+  loading: 'still loading',
+  'price-unavailable': 'prices unavailable',
+  'price-hidden': 'prices hidden',
+  'cards-replaced': 'cards replaced',
+  unknown: 'unknown',
+};
+const MISS_COUNTS = [
+  'cards',
+  'priced',
+  'unavailable',
+  'hidden',
+  'waiting',
+  'replaced',
+] as const satisfies readonly (keyof HomeMiss)[];
+
+/** Why a home was not shown, from closed words and counts alone; empty for a shown visit and for every other page. */
+export const missOf = ({ miss, page, shownMs }: Sample): string => {
+  if (page !== 'home' || shownMs !== null) return '';
+  if (!miss) return MISS_LABELS.unknown;
+  return `${MISS_LABELS[miss.reason]}: ${MISS_COUNTS.map((name) => `${miss[name]} ${name}`).join(', ')}`;
+};
+const missesOf = (row: Row) => {
+  const misses = row.samples.map(missOf).filter((miss) => miss !== '');
+  return misses.length === 0 ? '' : ` (${misses.join('; ')})`;
+};
+
 /** Pages where a customer never saw the content: a functional failure, whatever the time. */
 export const notShown = (rows: readonly Row[]): string[] =>
-  rows.filter((row) => row.samples.some(({ shownMs }) => shownMs === null)).map(nameOf);
+  rows
+    .filter((row) => row.samples.some(({ shownMs }) => shownMs === null))
+    .map((row) => `${nameOf(row)}${missesOf(row)}`);
 
 /** Pages that break the time rule, with their middle value. A page nobody measured has not kept the limit either. */
 export const tooSlow = (rows: readonly Row[]): string[] =>

@@ -16,6 +16,9 @@ const later = (ms: number, script: string) => `<script>setTimeout(() => { ${scri
 const slot = (html: string) => `document.querySelector('#slot').innerHTML = ${JSON.stringify(html)};`;
 const amount = '<strong class="sf-variant-table__amount">2,55 Kč</strong>';
 const card = (price: string) => `<article><h3><a>x</a></h3><p data-sf-product-price>${price}</p></article>`;
+const unavailable = '<span class="sf-product-card__price-unavailable">Cena není dostupná</span>';
+const grid = (cards: string) => `<div data-sf-product-listing="featured">${cards}</div>`;
+const home = (content: string) => `<section aria-labelledby="featured-title"><div id="slot">${content}</div></section>`;
 const summary = (status: string, total: string) =>
   `<aside data-sf-checkout-summary="${status}"><dl><dd>${total}</dd></dl></aside>`;
 const line = (state: string) => `<span data-sf-line-state="${state}">x</span>`;
@@ -32,6 +35,22 @@ const PAGES: Record<string, string> = {
   '/cart': `<div id="slot">${summary('ready', '0,00 Kč')}</div>
     ${later(200, slot(summary('checking', '—') + line('unverified')))}${later(700, slot(summary('ready', '61,71 Kč') + line('verified')))}`,
   '/orders': `<div id="slot">${orders('<output>Načítání</output>')}</div>${later(700, slot(orders('<output>Zobrazeno 0 z 0</output>')))}`,
+  '/home': `${home('<output aria-busy="true">Načítáme ceny</output>')}${later(700, slot(grid(card('2,55 Kč') + card(unavailable))))}`,
+  '/home-rerendered': `${home(grid(card('2,55 Kč')))}${later(200, slot(grid(card('2,55 Kč'))))}`,
+  '/home-no-cards': home(''),
+  '/home-loading': home('<output aria-busy="true">Načítáme ceny</output>'),
+  '/home-frame': '<div data-route-loading><article></article></div>',
+  '/home-empty-price': home(grid(card('2,55 Kč') + card(''))),
+  '/home-unavailable': home(grid(card(unavailable) + card(unavailable))),
+  '/home-on-order': home(grid(card('Na objednávku'))),
+  '/home-transparent': home(`<div style="opacity:0">${grid(card('2,55 Kč') + card('2,55 Kč'))}</div>`),
+  '/home-streamed': `${home('<output aria-busy="true">Načítáme ceny</output>')}<div hidden>${grid(card('2,55 Kč'))}</div>`,
+  '/home-replaced': `${home('')}<script>setInterval(() => {
+    const slot = document.querySelector('#slot');
+    slot.innerHTML = slot.innerHTML === '' ? ${JSON.stringify(grid(card('2,55 Kč')))} : '';
+  }, 150)</script>`,
+  '/home-withdrawn': `${home(grid(card('2,55 Kč')))}${later(200, `document.querySelector('[data-sf-product-price]').innerHTML = ${JSON.stringify(unavailable)};`)}`,
+  '/home-broken-query': `${home(grid(card(unavailable)))}<script>Element.prototype.closest = Element.prototype.checkVisibility = () => { throw new Error('x'); };</script>`,
   '/assets': `${amount}<script src="/a.js"></script><script src="/b.js"></script>`,
 };
 
@@ -95,6 +114,55 @@ for (const [name, kind, path, ms] of [
 test('content that never comes has no time', async () => {
   const [result] = await measured('product', '/product-never', 1, 1_500);
   assert.equal(result?.shownMs, null);
+});
+
+const none = { cards: 0, hidden: 0, priced: 0, replaced: 0, unavailable: 0, waiting: 0 };
+for (const [name, path, miss] of [
+  ['no cards', '/home-no-cards', { ...none, reason: 'no-cards' }],
+  ['a price placeholder', '/home-loading', { ...none, reason: 'loading' }],
+  ['a loading frame', '/home-frame', { ...none, reason: 'loading' }],
+  ['a card without its price', '/home-empty-price', { ...none, cards: 2, priced: 1, reason: 'loading', waiting: 1 }],
+  ['unavailable prices', '/home-unavailable', { ...none, cards: 2, reason: 'price-unavailable', unavailable: 2 }],
+  ['transparent prices', '/home-transparent', { ...none, cards: 2, hidden: 2, reason: 'price-hidden' }],
+  ['a streamed part never put in place', '/home-streamed', { ...none, hidden: 1, reason: 'price-hidden' }],
+  [
+    'prices that became unavailable',
+    '/home-withdrawn',
+    { ...none, cards: 1, reason: 'price-unavailable', unavailable: 1 },
+  ],
+  ['cards that are all on order', '/home-on-order', { ...none, cards: 1, reason: 'unknown' }],
+] as const) {
+  test(`a home that is not shown tells of ${name}`, async () => {
+    const [result] = await measured('home', path, 1, 1_200);
+    assert.equal(result?.shownMs, null);
+    assert.deepEqual(result?.miss, miss);
+  });
+}
+
+test('a home whose cards keep being replaced tells so', async () => {
+  const [result] = await measured('home', '/home-replaced', 1, 1_500);
+  assert.equal(result?.shownMs, null);
+  assert.equal(result?.miss?.reason, 'cards-replaced');
+  assert.ok((result?.miss?.replaced ?? 0) > 1);
+});
+
+test('a home that is shown has no reason, also after one new render', async () => {
+  for (const [path, ms] of [
+    ['/home', 700],
+    ['/home-rerendered', 0],
+  ] as const) {
+    const [result] = await measured('home', path);
+    assertShownAfter(result?.shownMs, ms);
+    assert.deepEqual(Object.keys(result ?? {}).toSorted(), ['firstByteMs', 'requests', 'shownMs']);
+  }
+});
+
+test('a page that cannot be asked keeps its failure and has no reason', async () => {
+  const [broken] = await measured('home', '/home-broken-query', 1, 1_200);
+  assert.equal(broken?.shownMs, null);
+  assert.equal(broken?.miss, undefined);
+  const [product] = await measured('product', '/product-never', 1, 1_200);
+  assert.equal(product?.miss, undefined);
 });
 
 test('a repeat visit counts only what went to the network', async () => {
