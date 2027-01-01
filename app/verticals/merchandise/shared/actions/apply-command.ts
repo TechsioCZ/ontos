@@ -2,6 +2,7 @@ import { OrderEmailsSchema } from '@app/shared-contracts/order-email-policy';
 import {
   AkrosOnlinePaymentSchema,
   AkrosParcelSettingsSchema,
+  AkrosPickupBranchSchema,
 } from '@app/merchandise-storefront-contracts/akros-shipping';
 import { ImportImageUrlSchema } from '../domain/import-image-url.ts';
 import { NativeNewVariantsSchema, UpdateNativeProductCommandSchema } from '../domain/native-product.ts';
@@ -181,6 +182,13 @@ export const EditOrderLineSchema = Schema.Struct({
   variantId: Schema.optionalKey(VariantIdSchema),
 });
 
+const EditOrderShippingSchema = Schema.Struct({
+  method: ShippingMethodSchema,
+  /** AKROS personal pickup only: required there, unless the order already has a branch to keep. */
+  pickupBranch: Schema.optionalKey(AkrosPickupBranchSchema),
+  priceMinor: MinorAmountSchema,
+});
+
 /** Owner schema for order edits, shared by ingress and optimistic version checks. */
 export const EditOrderCommandSchema = Schema.TaggedStruct('EditOrder', {
   contact: Schema.optionalKey(OrderContactSchema),
@@ -189,7 +197,7 @@ export const EditOrderCommandSchema = Schema.TaggedStruct('EditOrder', {
   lines: Schema.optionalKey(Schema.Array(EditOrderLineSchema).check(Schema.isMinLength(1), Schema.isMaxLength(200))),
   note: Schema.optionalKey(Schema.Trim.check(Schema.isMaxLength(1000))),
   reason: Schema.optionalKey(Schema.Trim.check(Schema.isMaxLength(500))),
-  shipping: Schema.optionalKey(Schema.Struct({ method: ShippingMethodSchema, priceMinor: MinorAmountSchema })),
+  shipping: Schema.optionalKey(EditOrderShippingSchema),
 });
 
 /**
@@ -571,7 +579,7 @@ const ApplyEditOrderCommandSchema = Schema.TaggedStruct('EditOrder', {
   lines: Schema.optionalKey(Schema.Array(EditOrderLineSchema).check(Schema.isMinLength(1), Schema.isMaxLength(200))),
   note: Schema.optionalKey(Schema.Trim.check(Schema.isMaxLength(1000))),
   reason: Schema.optionalKey(Schema.Trim.check(Schema.isMaxLength(500))),
-  shipping: Schema.optionalKey(Schema.Struct({ method: ShippingMethodSchema, priceMinor: MinorAmountSchema })),
+  shipping: Schema.optionalKey(EditOrderShippingSchema),
 });
 
 const ConfigureFeedCommandSchema = Schema.TaggedStruct('ConfigureFeed', {

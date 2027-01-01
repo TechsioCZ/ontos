@@ -28,7 +28,10 @@ const apply = (state: MerchandiseState, command: typeof MerchandiseCommandSchema
 
 const clientRequestId = 'synthetic-order-export';
 const note = 'Šrouby Ø 10 mm\nPřibalit podložky.';
-const place = (options: { paymentMethod: 'ONLINE_GATEWAY' | 'CASH_ON_DELIVERY'; shipTogether?: boolean }) =>
+const place = (options: {
+  paymentMethod: 'BANK_TRANSFER_ADVANCE' | 'CASH_ON_DELIVERY' | 'ONLINE_GATEWAY';
+  shipTogether?: boolean;
+}) =>
   Effect.gen(function* placeOrder() {
     const catalog = yield* apply(
       { movements: [], orders: [], products: [] },
@@ -191,5 +194,37 @@ it.effect('AKROS split delivery keeps the same PPL tariff and adds the COD fee o
       totalMinor: 27_614,
       totalVatMinor: 4098,
     });
+  }),
+);
+
+const exportedShipping = (state: MerchandiseState) => {
+  const [order] = state.orders;
+  assert.isDefined(order);
+  return exportOrder(order).shipping;
+};
+
+it.effect('an order staff switch from a carrier to personal pickup reaches Symmy with its branch, never without', () =>
+  Effect.gen(function* staffPickup() {
+    const { order, state } = yield* place({ paymentMethod: 'BANK_TRANSFER_ADVANCE' });
+    const edit = (from: MerchandiseState, shipping: { method: 'DPD' | 'OSOBNI_ODBER'; pickupBranch?: '006' | '011' }) =>
+      apply(from, { _tag: 'EditOrder', id: order.id, shipping: { ...shipping, priceMinor: 0 } }, 'pickup');
+    const refused = yield* edit(state, { method: 'OSOBNI_ODBER' }).pipe(Effect.flip);
+    expect(refused).toMatchObject({ reason: 'Pro osobní odběr zvolte jednu z nabízených poboček.' });
+    const branchOnCarrier = yield* edit(state, { method: 'DPD', pickupBranch: '006' }).pipe(Effect.flip);
+    expect(branchOnCarrier).toMatchObject({ reason: 'Pro osobní odběr zvolte jednu z nabízených poboček.' });
+
+    const udlice = yield* edit(state, { method: 'OSOBNI_ODBER', pickupBranch: '006' });
+    expect(exportedShipping(udlice.state)).toMatchObject({
+      label: 'Osobní odběr – Údlice',
+      method: 'OSOBNI_ODBER',
+      pickupBranch: '006',
+    });
+    const ostrava = yield* edit(udlice.state, { method: 'OSOBNI_ODBER', pickupBranch: '011' });
+    expect(exportedShipping(ostrava.state)).toMatchObject({
+      label: 'Osobní odběr – Ostrava – Vítkovice',
+      pickupBranch: '011',
+    });
+    const carrier = yield* edit(ostrava.state, { method: 'DPD' });
+    expect(exportedShipping(carrier.state)).not.toHaveProperty('pickupBranch');
   }),
 );

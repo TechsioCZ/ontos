@@ -176,7 +176,8 @@ After every import attempt, report its result with \`POST /orders/{id}/erp-impor
 order was imported, or ABRA's reason when it was refused. Staff see the result on the order. Once the company has
 any reported order, every exportable order that is not cancelled and has no report is shown as waiting for the ERP, including
 orders placed before reporting started: report those too, or staff see them waiting. An order still waiting 30 minutes
-after it became exportable (on payment confirmation for cards) is shown as overdue. Send \`rejected\` only for a real ABRA refusal.
+after it became exportable (on payment confirmation for cards) is shown as overdue. Send \`rejected\` only for a real ABRA refusal
+or a personal pickup without a branch.
 An order reported \`imported\` can no longer be edited in OntOS. A \`rejected\` one can; import it again after the edit.
 
 Once an order is imported, report what ABRA holds for it with \`POST /orders/{id}/erp-state\` every time its ABRA
@@ -225,16 +226,27 @@ the shop.
 They become \`PAID\` only when you report through \`erp-state\` that ABRA holds the order total as paid; what you
 reported is in \`payment.erp\` (\`documentNumber\`, \`paidMinor\`, \`paidAt\`, \`reportedAt\`).
 Map ABRA's payment and transport types from \`payment.method\` and \`shipping.method\`, never from a \`label\`: a label is
-a display text frozen when the order was placed. AKROS fills in the ABRA ids:
+a display text frozen when the order was placed. Personal pickup (\`OSOBNI_ODBER\`) has one ABRA transport type per
+branch: map it from \`shipping.pickupBranch\`, by the table below. An \`OSOBNI_ODBER\` order without \`pickupBranch\`
+(an older order) must be reported \`rejected\` with \`erp-import\`, saying that the branch is missing. Never default it
+to Praha or any other branch; staff choose the branch in OntOS and you import the order again.
+AKROS fills in the ABRA ids still blank:
 
 | \`shipping.method\` | Offered at AKROS checkout | ABRA \`transportationtype_id\` |
 | --- | --- | --- |
 | \`PPL\` | yes | |
 | \`DPD\` | yes | |
 | \`TOPTRANS\` | yes (never with \`ONLINE_GATEWAY\`) | |
-| \`OSOBNI_ODBER\` | yes (personal pickup at the store) | |
+| \`OSOBNI_ODBER\` | yes (personal pickup at the store) | by \`shipping.pickupBranch\`, next table |
 | \`CESKA_POSTA\` | no, older orders only | |
 | \`ZASILKOVNA\` | no, never used | |
+
+| \`shipping.pickupBranch\` | Branch | ABRA \`transportationtype_id\` | ABRA code |
+| --- | --- | --- | --- |
+| \`001\` | Praha 8 – Ďáblice | \`2000000101\` | \`01\` (osobní odběr P8-Ďáblice) |
+| \`011\` | Ostrava – Vítkovice | \`2700000101\` | \`oo\` (osobní odběr Ostrava) |
+| \`006\` | Údlice | \`9A00000101\` | \`ou\` (osobní odběr Údlice) |
+| missing | | none: report the order \`rejected\` | |
 
 | \`payment.method\` | Offered at AKROS checkout | ABRA \`paymenttype_id\` |
 | --- | --- | --- |
@@ -326,7 +338,7 @@ types come from AKROS; OntOS never sends an ABRA id.
 | \`deliveryRecipient\`, \`deliveryAddress\` | firm office address with its \`recipient\` |
 | \`lines[]\` | stock rows (\`rowtype\` 3), store card by \`code\` = \`sku\`; \`quantity\` / \`unit\` → \`quantity\` / \`qunit\`; \`vatRate\` → \`vatrate\` |
 | \`shipping\` | non-stock row (\`rowtype\` 2), text = \`shipping.label\` |
-| \`payment.method\` + \`shipping.method\` | \`paymenttype_id\` + \`transportationtype_id\`, from the AKROS table of ABRA ids |
+| \`payment.method\` + \`shipping.method\` (pickup: \`shipping.pickupBranch\`) | \`paymenttype_id\` + \`transportationtype_id\`, from the AKROS tables of ABRA ids |
 | \`note\` | \`x_zprava_eobchod\` |
 | \`totalMinor\` / \`totalNetMinor\` / \`totalVatMinor\` | \`amount\` / \`amountwithoutvat\` / \`vatamount\` |
 

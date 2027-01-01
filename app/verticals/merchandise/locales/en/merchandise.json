@@ -926,6 +926,8 @@
       "confirmFreight": "Confirm freight and save",
       "shippingMethod": "Shipping method",
       "selectShipping": "Select a shipping method",
+      "pickupBranch": "Pickup branch",
+      "selectPickupBranch": "Select the branch where the customer collects the goods",
       "shippingPriceInclVat": "Shipping price including VAT ({{currency}})",
       "currencyUnit": {
         "CZK": "CZK",

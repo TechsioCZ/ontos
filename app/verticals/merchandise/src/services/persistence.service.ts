@@ -4069,6 +4069,9 @@ const parcelForOrder = (
 };
 type ParcelQuote = ReturnType<typeof parcelForOrder>;
 
+/** Why personal pickup without a branch (or a branch on another shipping) is refused, at checkout and on a staff edit. */
+const PICKUP_BRANCH_REASON = 'Pro osobní odběr zvolte jednu z nabízených poboček.';
+
 /** The order's shipping, priced in the market currency for market orders. */
 const storefrontShippingOf = (
   value: CommandOf<'PlaceStorefrontOrder'>,
@@ -4088,7 +4091,7 @@ const storefrontShippingOf = (
   const pickup = input.akrosStorefront === true && value.shippingMethod === 'OSOBNI_ODBER';
   const branch = pickup ? akrosPickupBranches.find(({ code }) => code === value.pickupBranch) : undefined;
   if ((pickup && branch === undefined && value.dryRun !== true) || (!pickup && value.pickupBranch !== undefined)) {
-    return { issue: { code: 'SHIPPING_UNAVAILABLE', message: 'Pro osobní odběr zvolte jednu z nabízených poboček.' } };
+    return { issue: { code: 'SHIPPING_UNAVAILABLE', message: PICKUP_BRANCH_REASON } };
   }
   const method = shippingMethodFor(value.shippingMethod, pickupBrandOf(state, input));
   const vat = shippingVatResolution(input);
@@ -5409,6 +5412,29 @@ const reconciledOrderMovements = Effect.fn('Merchandise.reconcileOrderMovements'
   return [...state.movements, ...added];
 });
 
+type EditShippingRequest = NonNullable<CommandOf<'EditOrder'>['shipping']>;
+
+/** The branch of an edited pickup: the one the edit names, else the one the order already has. */
+const editedPickupBranch = (existing: Order, shipping: EditShippingRequest) => {
+  const kept = existing.shipping?.method === shipping.method ? existing.shipping.pickupBranch : undefined;
+  const chosen = shipping.pickupBranch ?? kept;
+  return shipping.method === 'OSOBNI_ODBER' ? akrosPickupBranches.find(({ code }) => code === chosen) : undefined;
+};
+
+/** AKROS pickup always names a branch: the ERP chooses its transport type by it. No other shipping has one. */
+const pickupBranchRefused = (
+  existing: Order,
+  { shipping }: CommandOf<'EditOrder'>,
+  input: MerchandiseCommandInput,
+): boolean => {
+  if (shipping === undefined) {
+    return false;
+  }
+  return input.akrosStorefront === true && shipping.method === 'OSOBNI_ODBER'
+    ? editedPickupBranch(existing, shipping) === undefined
+    : shipping.pickupBranch !== undefined;
+};
+
 const editedOrderDetails = (
   state: MerchandiseState,
   existing: Order,
@@ -5421,16 +5447,18 @@ const editedOrderDetails = (
   const history: OrderHistoryEntry[] = [];
   const reason = value.reason === undefined || value.reason === '' ? {} : { reason: value.reason };
   if (value.shipping !== undefined) {
-    const method = shippingMethodFor(value.shipping.method, pickupBrandOf(state, input));
+    const branch = editedPickupBranch(existing, value.shipping);
+    const method = shippingMethodFor(value.shipping.method, branch?.title ?? pickupBrandOf(state, input));
     const unchanged = existing.shipping?.method === value.shipping.method ? existing.shipping : undefined;
     const { fromMinor: _estimate, ...retained } = unchanged ?? {};
-    const shipping = {
+    const priced: OrderShipping = {
       ...retained,
-      label: unchanged?.pickupBranch === undefined ? method.label : unchanged.label,
+      label: method.label,
       method: value.shipping.method,
       priceMinor: value.shipping.priceMinor,
       vatRate: shippingVatRate,
-    } as const;
+    };
+    const shipping = branch === undefined ? priced : { ...priced, pickupBranch: branch.code };
     const currency = currencyOf(existing.market);
     const before = describeShipping(existing.shipping, currency);
     const after = describeShipping(shipping, currency);
@@ -5545,6 +5573,9 @@ const checkOrderEdit = (
     value.shipping.priceMinor <= 0
   ) {
     return conflict('Potvrzená cena dopravy TOPTRANS musí být kladná.');
+  }
+  if (pickupBranchRefused(existing, value, input)) {
+    return conflict(PICKUP_BRANCH_REASON);
   }
   return shippingPaymentMismatch(existing, value, onlinePaymentPolicy(state, input))
     ? conflict(PAYMENT_SHIPPING_MISMATCH_REASON)

@@ -32,6 +32,7 @@ const draft: Draft = {
   name: 'Jana Nováková',
   note: '',
   phone: '+420 777 123 456',
+  pickupBranch: '001',
   postalCode: '11000',
   reason: '',
   shippingMethod: 'OSOBNI_ODBER',
@@ -55,6 +56,7 @@ describe('order edit draft', () => {
     expect(sameOrderDraft(draft, { ...draft, street: 'Dlouhá 2' })).toBe(false);
     expect(sameOrderDraft(draft, { ...draft, reason: 'Oprava adresy' })).toBe(false);
     expect(sameOrderDraft(draft, { ...draft, shippingMethod: 'PPL' })).toBe(false);
+    expect(sameOrderDraft(draft, { ...draft, pickupBranch: '006' })).toBe(false);
     expect(sameOrderDraft(draft, { ...draft, lines: [{ ...coffeeLine, quantityText: '3' }] })).toBe(false);
     expect(sameOrderDraft(draft, { ...draft, lines: [] })).toBe(false);
     expect(

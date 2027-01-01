@@ -29,6 +29,7 @@ import type { ManageCatalogPayloadSchema } from '../../shared/actions/manage-cat
 import { ManageCatalogActionApi } from '../../shared/apis/manage-catalog-action.ts';
 import { OrderSchema, ProductRecordSchema, RecordsApi, RecordsResponseSchema } from '../../shared/apis/records.ts';
 import type { Order, ProductRecord } from '../../shared/apis/records.ts';
+import { pickupBranchesOf } from '../../shared/domain/storefront-shipping.ts';
 import { OrderEditForm } from '../../src/routes/[lang]/prodej/objednavky/order-edit-form.tsx';
 import type { CompanyVat } from '../../src/routes/[lang]/provoz/produkty/product-tax-classification.ts';
 import { moduleText, mountInRoute } from '../support/module-ui.ts';
@@ -161,6 +162,7 @@ const mount = Effect.gen(function* mountForm() {
         saved.push(message);
       }}
       order={shownOrder}
+      pickupBranches={pickupBranchesOf('AKROS')}
       products={[]}
       revision={7}
       vat={vat}
@@ -198,6 +200,23 @@ const click = (target: HTMLElement) => acted(() => target.click());
 
 /** What the form shows, with non-breaking spaces (money, percent) read as plain spaces. */
 const text = () => (document.body.textContent ?? '').replaceAll('\u00A0', ' ');
+
+const selectTrigger = (label: string) =>
+  [...document.querySelectorAll('[data-scope="select"][data-part="root"]')]
+    .find((root) => root.querySelector('[data-part="label"]')?.textContent?.startsWith(label) === true)
+    ?.querySelector<HTMLElement>('[data-scope="select"][data-part="trigger"]');
+const selectOption = (name: string) =>
+  [...document.querySelectorAll<HTMLElement>('[role="option"][data-scope="select"]')].find((entry) =>
+    entry.textContent.includes(name),
+  );
+
+/** Opens the select with this label and picks its visible option. */
+const chooseOption = (label: string, name: string) =>
+  Effect.gen(function* openAndPick() {
+    yield* click(Option.getOrThrow(Option.fromNullishOr(selectTrigger(label))));
+    yield* waitUntil(() => selectOption(name) !== undefined);
+    yield* click(Option.getOrThrow(Option.fromUndefinedOr(selectOption(name))));
+  });
 
 /** Selects the actual search result, then waits for its full record to reach the form. */
 const pickProduct = Effect.gen(function* pickProduct() {
@@ -396,6 +415,33 @@ it.layer(network, { excludeTestServices: true })('an order stored gross first (b
       expect(sent).toContain('Volat předem');
       expect(sent).not.toContain('"lines"');
       expect(sent).not.toContain('"shipping"');
+    }),
+  );
+});
+
+it.layer(network, { excludeTestServices: true })('switching a carrier order to personal pickup', (suite) => {
+  suite.effect('asks for the branch, cannot be saved without one and sends the chosen branch', () =>
+    Effect.gen(function* pickupBranch() {
+      shownOrder = {
+        ...orderOf({ updatedAt: opened }),
+        shipping: { label: 'PPL', method: 'PPL', priceMinor: 12_900, vatRate: 21 },
+      };
+      yield* mount;
+      expect(text()).not.toContain(copy('merchandise.ui.pickupBranch'));
+      yield* chooseOption(copy('merchandise.ui.shippingMethod'), 'Osobní odběr');
+      yield* waitUntil(() => text().includes(copy('merchandise.ui.pickupBranch')));
+      expect(button('Uložit').disabled).toBe(true);
+
+      yield* chooseOption(copy('merchandise.ui.pickupBranch'), 'Ostrava – Vítkovice');
+      yield* waitUntil(() => !button('Uložit').disabled);
+      yield* click(button('Uložit'));
+      yield* waitUntil(() => commands.length === 1);
+      yield* networkIdle;
+      expect(commands[0]?.command).toHaveProperty('shipping', {
+        method: 'OSOBNI_ODBER',
+        pickupBranch: '011',
+        priceMinor: 0,
+      });
     }),
   );
 });
