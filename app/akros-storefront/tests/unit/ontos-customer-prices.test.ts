@@ -849,6 +849,57 @@ it("refuses a charge when an earlier page failed, even if a later page no longer
   await expect(readPrices(page, true)).rejects.toThrow("HTTP 500");
 });
 
+it.each([
+  ["lost connection", false],
+  ["HTTP 504", false],
+  ["HTTP 403", false],
+  ["lost connection", true],
+  ["HTTP 504", true],
+] as const)(
+  "stops the pages after a failed one before it answers (%s, charged: %s)",
+  async (failure, charged) => {
+    const { ids, page } = largeProduct(2250);
+    let live = 0;
+    portalRequest.mockImplementation(async (...request) => {
+      const variants = askedVariants(request);
+      if (variants[0] === ids[0]) {
+        return pricedAnswer(variants);
+      }
+      if (variants[0] === ids[500]) {
+        if (failure === "lost connection") {
+          throw new Error(failure);
+        }
+        return Response.json({ code: "REFUSED" }, { status: Number(failure.slice(5)) });
+      }
+      // These pages answer only to the end of their own lifetime: waiting for them would never finish.
+      const stopped = Promise.withResolvers<Response>();
+      request[5]?.operation?.signal.addEventListener("abort", () => {
+        live -= 1;
+        stopped.reject(new Error("stopped"));
+      });
+      live += 1;
+      return await stopped.promise;
+    });
+    await inOperation(async (operation) => {
+      const read = withCustomerPrices(page, operation, charged);
+      if (charged) {
+        await expect(read).rejects.toThrow(failure);
+      } else {
+        const shown = await read;
+        const variants = shown.products[0]?.detail.variants;
+        const priced = variants?.filter(({ priceMinor }) => priceMinor === 97);
+        expect(priced).toHaveLength(failure === "HTTP 403" ? 0 : 500);
+        expect(shown.sessionRefused).toBe(failure === "HTTP 403" ? true : undefined);
+      }
+      expect(live).toBe(0);
+      // Only the prices' own lifetime ended, never the request's.
+      expect(operation.signal.aborted).toBe(false);
+      return page;
+    });
+    expect(portalRequest).toHaveBeenCalledTimes(4);
+  },
+);
+
 it("keeps the pages before a failed one and asks no later round", async () => {
   const { ids, page } = largeProduct(2250);
   portalRequest.mockImplementation(async (...request) => {

@@ -318,7 +318,7 @@ const readGroupPrices = async (
     );
   };
   try {
-    const askPage = async (index: number): Promise<Response> =>
+    const askPage = async (index: number, lifetime: Operation): Promise<Response> =>
       await account.portalRequest(
         "prices",
         portal.origin,
@@ -333,7 +333,7 @@ const readGroupPrices = async (
           })),
         },
         undefined,
-        { operation },
+        { operation: lifetime },
       );
     /** One page of the answer; `false` once no later page may be read. */
     const collectPage = async (response: Response, first: boolean): Promise<boolean> => {
@@ -374,23 +374,32 @@ const readGroupPrices = async (
       operation.check();
       const indexes = Array.from({ length: OWNER_WORK_LIMIT }, (_, page) => from + page * PAGE);
       const round = indexes.filter((index) => index < refs.length);
-      // Every page settles, so a read that fails outright leaves the pages before it standing too.
-      const settled = await Promise.allSettled(round.map(askPage));
-      for (const [page, result] of settled.entries()) {
-        if (result.status === "rejected") {
-          throw result.reason;
+      // The round's own lifetime within the request's: ending it stops the pages nobody will read.
+      const lifetime = storefrontRuntime.runSync(
+        createOperation({ parent: operation, signal: operation.signal }),
+      );
+      const asked = round.map(async (index) => await askPage(index, lifetime));
+      const settled = Promise.allSettled(asked);
+      try {
+        // Taken in page order, so a read that fails outright leaves the pages before it standing too.
+        for (const [page, answer] of asked.entries()) {
+          // oxlint-disable-next-line no-await-in-loop -- Every page of the round is already asked.
+          const response = await answer;
+          // The portal no longer admits the session: the visitor is a guest. In page order, so it never hides the failed
+          // read of an earlier page, which must refuse a charge.
+          if (response.status === 401 || response.status === 403) {
+            return { bps: 0, groups: new Map(), sessionRefused: true };
+          }
+          // Do not request later pages after a malformed page or failed read.
+          // oxlint-disable-next-line no-await-in-loop -- The bodies are buffered; pages are laid over in their order.
+          if (!(await collectPage(response, from === 0 && page === 0))) {
+            return { bps, decided, groups: found };
+          }
         }
-        const response = result.value;
-        // The portal no longer admits the session: the visitor is a guest. In page order, so it never hides the failed
-        // read of an earlier page, which must refuse a charge.
-        if (response.status === 401 || response.status === 403) {
-          return { bps: 0, groups: new Map(), sessionRefused: true };
-        }
-        // Do not request later pages after a malformed page or failed read.
-        // oxlint-disable-next-line no-await-in-loop -- The bodies are buffered; pages are laid over in their order.
-        if (!(await collectPage(response, from === 0 && page === 0))) {
-          return { bps, decided, groups: found };
-        }
+      } finally {
+        // A failed page decides the answer: the pages after it are stopped, and have given their places back.
+        lifetime.dispose();
+        await settled;
       }
       const next = from + OWNER_WORK_LIMIT * PAGE;
       return next < refs.length ? await readRound(next) : { bps, decided, groups: found };
