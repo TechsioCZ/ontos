@@ -261,11 +261,12 @@ const idle = networkIdle.pipe(Effect.andThen(settle));
 const mount = Effect.gen(function* mountFeeds() {
   yield* Layer.build(network);
   yield* pinTestDocument;
-  yield* mountInRoute(<FeedsPage context={{ legalEntityId, principalId: 'user', tenantId }} />, {
+  const { router } = yield* mountInRoute(<FeedsPage context={{ legalEntityId, principalId: 'user', tenantId }} />, {
     url: '/cs/prodej/feedy',
   });
   yield* waitUntil(() => buttons(copy('run')).length === 3);
   yield* idle;
+  return router;
 });
 /** The nth button of that name: the page lists Google, Zboží.cz and Heureka in this order. */
 const click = (name: string, index = 0) =>
@@ -320,8 +321,8 @@ it.live('turns one feed off against its own revision and leaves the others and e
     expect(buttons(copy('lock'))).toHaveLength(3);
     expect(text()).toContain(copy('downloadInactive'));
     expect(downloads()).toEqual([
-      'https://akros.dev.example/api/feeds/cs/google.xml',
-      'https://akros.dev.example/api/feeds/cs/heureka.xml',
+      'https://akros.dev.example/api/feeds/cs/google.xml?download=1',
+      'https://akros.dev.example/api/feeds/cs/heureka.xml?download=1',
     ]);
     // The page read the new revision, so the next change of the same feed is accepted.
     yield* click(copy('activate'));
@@ -429,6 +430,27 @@ it.live('requests a run of one feed and shows its result and problem items after
   }),
 );
 
+it.live('shows the notes of a successful run as warnings, never as its failure', () =>
+  Effect.gen(function* runNotes() {
+    feeds['google.xml'] = {
+      ...feeds['google.xml'],
+      lastRun: {
+        counts: { excluded: 0, offers: 120, problems: 0, products: 90 },
+        finishedAt: '2026-12-01T10:02:00.000Z',
+        notes: ['SOURCE_DOMAIN_NOT_APPROVED'],
+        problems: [],
+        result: 'SUCCEEDED',
+        startedAt: '2026-12-01T10:01:00.000Z',
+      },
+    };
+    yield* mount;
+    expect(text()).toContain(copy('status.SUCCEEDED'));
+    expect(text()).toContain(copy('notes.SOURCE_DOMAIN_NOT_APPROVED'));
+    expect(text()).not.toContain(copy('status.FAILED'));
+    expect(text()).not.toContain(copy('notes.SETTINGS_NOT_VALID'));
+  }),
+);
+
 it.live(
   'still locks a feed against the catalogue revision and offers the file only through the shown private link',
   () =>
@@ -441,7 +463,7 @@ it.live(
         command: { _tag: 'ConfigureFeed', feed: 'google.xml', marketId, storefrontAppId },
         expectedRevision: CATALOG_REVISION,
       });
-      expect(downloads()[0]).toMatch(/google\.xml\?token=[\da-f-]{36}$/u);
+      expect(downloads()[0]).toMatch(/google\.xml\?token=[\da-f-]{36}&download=1$/u);
       expect(buttons(copy('deactivate'))).toHaveLength(3);
       // Another visit knows only the digest.
       unmountAll();
@@ -456,4 +478,22 @@ it.live(
       yield* waitUntil(() => downloads().length === 3);
       expect(commands[1]).toMatchObject({ command: { _tag: 'ConfigureFeed', access: 'public' } });
     }),
+);
+
+it.live('asks before the page is left with unsaved settings, and leaves once they are discarded', () =>
+  Effect.gen(function* leaveUnsaved() {
+    const router = yield* mount;
+    yield* click(copy('settings.show'));
+    yield* type('feed-item-search-Google', 'šroub');
+    yield* waitUntil(() => buttons(copy('items.exclude')).length === 1);
+    yield* click(copy('items.exclude'));
+    yield* acted(() => {
+      void router.navigate({ to: '/cs/eshopy' });
+    });
+    yield* waitUntil(() => buttons(labels.discard).length === 1);
+    expect(router.state.location.pathname).toBe('/cs/prodej/feedy');
+    yield* click(labels.discard);
+    yield* waitUntil(() => router.state.location.pathname === '/cs/eshopy');
+    expect(commands).toEqual([]);
+  }),
 );

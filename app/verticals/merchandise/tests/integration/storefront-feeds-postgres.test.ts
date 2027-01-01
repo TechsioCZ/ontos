@@ -161,6 +161,7 @@ const feedRuns = Effect.fn('StorefrontFeedsTest.feedRuns')(function* feedRuns(fi
       run: {
         counts: { excluded: 2, offers, problems: 1, products: 4 },
         finishedAt: '2027-01-01T11:00:00.000Z',
+        notes: ['SOURCE_DOMAIN_NOT_APPROVED'],
         problems: [{ name: 'Šroub', productId: 'p3', reason: 'NO_PUBLIC_PRICE' }],
         result: 'SUCCEEDED',
         startedAt,
@@ -175,7 +176,7 @@ const feedRuns = Effect.fn('StorefrontFeedsTest.feedRuns')(function* feedRuns(fi
   yield* record('2027-01-01T10:09:00.000Z', 3);
   const [recorded, untouched] = yield* feeds();
   expect(recorded).toMatchObject({
-    lastRun: { counts: { offers: 7 }, problems: [{ productId: 'p3' }] },
+    lastRun: { counts: { offers: 7 }, notes: ['SOURCE_DOMAIN_NOT_APPROVED'], problems: [{ productId: 'p3' }] },
     nextRunAt: DateTime.makeUnsafe('2027-01-01T11:10:00Z'),
     refreshMinutes: 60,
     revision: 1,

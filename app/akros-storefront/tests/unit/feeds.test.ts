@@ -913,6 +913,29 @@ describe("feed route", () => {
     }
   });
 
+  it("names a file to save only for a request that asks for a download", async () => {
+    await readXml("heureka.xml");
+    await rstest.waitFor(async () => {
+      const built = await get("cs", "heureka.xml");
+      await built.body?.cancel();
+      expect(built.headers.get("etag")).toBeTruthy();
+    });
+    const plain = await get("cs", "heureka.xml");
+    const download = await get("cs", "heureka.xml", {}, "?download=1");
+    expect(Object.fromEntries(download.headers)).toEqual({
+      ...Object.fromEntries(plain.headers),
+      "content-disposition": 'attachment; filename="heureka.xml"',
+    });
+    expect([...plain.headers.keys()].toSorted()).toEqual([
+      "cache-control",
+      "content-type",
+      "etag",
+      "last-modified",
+      "vary",
+    ]);
+    expect(await download.text()).toBe(await plain.text());
+  });
+
   it("answers 404 for a market or a feed that does not exist", async () => {
     const unknownMarket = await get("de", "heureka.xml");
     const unknownFeed = await get("cs", "unknown.xml");
@@ -981,10 +1004,11 @@ describe("feed settings", () => {
         expect(runs).toHaveLength(3);
       });
       expect(runsOf("google.xml")[0]?.run).toMatchObject({
-        failure: expect.stringContaining("is not approved; links lead to https://akros.cz"),
+        notes: ["SOURCE_DOMAIN_NOT_APPROVED"],
         result: "SUCCEEDED",
       });
-      expect(runsOf("heureka.xml")[0]?.run.failure).toBeUndefined();
+      expect(runsOf("google.xml")[0]?.run.failure).toBeUndefined();
+      expect(runsOf("heureka.xml")[0]?.run.notes).toBeUndefined();
     },
   );
 
@@ -1050,7 +1074,8 @@ describe("feed settings", () => {
       });
       for (const { feed: name, run } of runs) {
         expect(run.result).toBe("SUCCEEDED");
-        expect(run.failure?.includes("settings are not valid") ?? false, name).toBe(name === feed);
+        expect(run.failure, name).toBeUndefined();
+        expect(run.notes, name).toEqual(name === feed ? ["SETTINGS_NOT_VALID"] : undefined);
       }
     },
   );

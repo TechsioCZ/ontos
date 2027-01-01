@@ -1,10 +1,19 @@
 // The administration of one product feed: whether it is on, its settings, its next and last run. Every command names
 // one feed and that feed's own revision, and none touches the link lock.
-import { formatDateTime, formatNumber, saveLabelsFor, SaveBar, useRecordDraft } from '@app/admin-ui';
+import {
+  formatDateTime,
+  formatNumber,
+  saveLabelsFor,
+  SaveBar,
+  UnsavedChangesDialog,
+  useRecordDraft,
+  useUnsavedChangesGuard,
+} from '@app/admin-ui';
 import { FormInput } from '@app/admin-ui/form-controls';
 import { SelectTemplate } from '@app/admin-ui/select-template';
 import { ActionProposalAcceptedSchema } from '@app/core-runtime/http/action-proposal';
 import { FeedSettingsSchema, FeedSourceDomainSchema } from '@app/merchandise-storefront-contracts/feed-settings';
+import { useBlocker } from '@modern-js/plugin-tanstack/runtime';
 import { Badge } from '@techsio/ui-kit/atoms/badge';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
@@ -114,6 +123,11 @@ const RunStatus = ({ feed, readAt }: Pick<FeedAdministrationProps, 'feed' | 'rea
         )}
       </div>
       {lastRun?.failure !== undefined && <StatusText status="error">{lastRun.failure}</StatusText>}
+      {lastRun?.notes?.map((note) => (
+        <StatusText key={note} status="warning">
+          {text(`pages.feeds.notes.${note}`)}
+        </StatusText>
+      ))}
       {lastRun !== undefined && (
         <p className="text-fg-secondary">
           {(['offers', 'products', 'excluded', 'problems'] as const)
@@ -191,6 +205,8 @@ const FeedSettingsForm = ({
           refreshAll(refresh);
           if (!outcome.ok) {
             setFailure(outcome.reason);
+            // The save bar says why, also when Save came from the question on leaving.
+            setOpen(true);
             return outcome.reason === 'conflict' ? ('conflict' as const) : ('failed' as const);
           }
           if (isProposal(outcome.value)) {
@@ -202,6 +218,8 @@ const FeedSettingsForm = ({
       ),
     server: settingsOf(feed),
   });
+  const blocker = useBlocker({ enableBeforeUnload: false, shouldBlockFn: () => record.dirty, withResolver: true });
+  const guard = useUnsavedChangesGuard({ draft: record, navigation: blocker, onDiscard: record.discard });
   const { draft, reloadLatest: handleReload, save: handleSave } = record;
   const labels = saveLabelsFor(language);
   const disabled = !canManage || record.status === 'saving';
@@ -285,6 +303,7 @@ const FeedSettingsForm = ({
           )}
         </div>
       )}
+      <UnsavedChangesDialog labels={labels} prompt={guard.prompt} />
     </div>
   );
 };

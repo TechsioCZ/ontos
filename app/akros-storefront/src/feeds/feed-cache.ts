@@ -4,6 +4,7 @@ import { createGzip } from "node:zlib";
 import type {
   EffectiveFeedSettings,
   FeedName,
+  FeedRunNote,
 } from "@app/merchandise-storefront-contracts/feed-settings";
 import { Console, DateTime, Schema } from "effect";
 import { storefrontRuntime } from "@/ontos/runtime";
@@ -138,7 +139,7 @@ export interface FeedPlan {
   context: FeedContext;
   feed: FeedName;
   /** What of the saved settings could not be applied; the run tells staff. */
-  notes?: readonly string[];
+  notes?: readonly FeedRunNote[];
   settings: EffectiveFeedSettings;
 }
 
@@ -223,19 +224,18 @@ const feedWriter = ({ context, feed, notes = [], settings }: FeedPlan, now: () =
     body,
     end,
     fail,
-    /** The run for staff. A failed one published nothing, so it counts nothing. Notes go with a good one too. */
+    /** The run for staff. A failed one published nothing, so it counts nothing. */
     report: (totals: WalkTotals | undefined): FeedRunReport => {
-      const failed = totals === undefined || body.failure !== undefined;
-      const failure = [...(failed ? [messageOf(body.failure)] : []), ...notes].join("; ");
       const run = {
-        ...(failure !== "" && { failure: failure.slice(0, 500).toWellFormed() }),
+        ...(notes.length > 0 && { notes }),
         finishedAt: new Date(Math.max(startedAt, now())).toISOString(),
         startedAt: new Date(startedAt).toISOString(),
       };
-      return failed
+      return totals === undefined || body.failure !== undefined
         ? {
             ...run,
             counts: { excluded: 0, offers: 0, problems: 0, products: 0 },
+            failure: messageOf(body.failure).slice(0, 500).toWellFormed(),
             problems: [],
             result: "FAILED",
           }
@@ -305,6 +305,7 @@ export const buildFeeds = (
           `items=${run.counts.offers}`,
           `problems=${run.counts.problems}`,
           `seconds=${((now() - writer.startedAt) / 1000).toFixed(1)}`,
+          ...(run.notes ?? []),
           run.failure ?? "",
         ),
       );

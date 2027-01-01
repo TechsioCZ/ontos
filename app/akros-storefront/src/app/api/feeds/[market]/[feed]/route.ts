@@ -52,8 +52,12 @@ const allowed = async (request: Request, feed: FeedName, marketId: string | unde
 };
 
 /** Only the HTTP server negotiates compression. The gzip in the cache is a storage detail. */
-const respond = (request: Request, body: FeedBody): Response => {
+const respond = (request: Request, feed: FeedName, body: FeedBody): Response => {
   const headers = new Headers({ "content-type": XML, vary: "accept-encoding" });
+  // Only the download link of the administration asks for a file to save.
+  if (new URL(request.url).searchParams.get("download") === "1") {
+    headers.set("content-disposition", `attachment; filename="${feed}"`);
+  }
   if (body.etag === undefined) {
     // Still being built: streamed as the walk goes, never stored by a cache.
     headers.set("cache-control", "no-store");
@@ -102,7 +106,7 @@ export const GET = async (
       if (body === undefined) {
         throw new RequestError(404, t.server.market.unknown);
       }
-      return respond(request, body);
+      return respond(request, feed, body);
     } catch (error) {
       return problem(error, t.server.outage.catalog);
     }

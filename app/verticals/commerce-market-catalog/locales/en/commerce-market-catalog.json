@@ -67,6 +67,10 @@
         },
         "run": "Generate now",
         "runRequested": "A run of the {{name}} feed was requested. Refresh the status to see its result.",
+        "notes": {
+          "SETTINGS_NOT_VALID": "The saved feed settings are not valid. The last valid settings were used, or the defaults.",
+          "SOURCE_DOMAIN_NOT_APPROVED": "The selected source domain is not configured or approved for the e-shop. Links in the feed lead to the public domain."
+        },
         "problems": {
           "show": "Show problems ({{total}})",
           "hide": "Hide problems",

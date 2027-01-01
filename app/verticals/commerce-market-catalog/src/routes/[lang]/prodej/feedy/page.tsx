@@ -130,7 +130,9 @@ const FeedRow = ({ administration, canManage, digest, legalEntityId, name, revis
   const privateUrl =
     canManage && link !== undefined && link.tokenDigest === digest ? `${url}?token=${link.token}` : undefined;
   const active = administration?.feed.active;
-  const downloadUrl = locked ? privateUrl : url;
+  const sharedUrl = locked ? privateUrl : url;
+  // The shop is on another domain, where browsers ignore `download`: its feed route names the file to save on request.
+  const downloadUrl = sharedUrl === undefined ? undefined : `${sharedUrl}${locked ? '&' : '?'}download=1`;
   const copy = (value: string) => {
     const { clipboard } = navigator;
     if (clipboard === undefined) {

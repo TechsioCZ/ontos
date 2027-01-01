@@ -125,6 +125,15 @@ export type FeedProblem = typeof FeedProblemSchema.Type;
 /** A run lists at most this many problems; `counts.problems` counts them all. */
 export const MAX_FEED_PROBLEMS = 100;
 
+/** What of the saved settings a build could not apply, and built without. It does not make the run a failed one. */
+export const FeedRunNoteSchema = Schema.Literals([
+  /** The saved settings do not decode: the last valid ones applied, or the defaults. */
+  'SETTINGS_NOT_VALID',
+  /** The source domain is not configured or not approved: links lead to the public one. */
+  'SOURCE_DOMAIN_NOT_APPROVED',
+]);
+export type FeedRunNote = typeof FeedRunNoteSchema.Type;
+
 const count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 /** One finished build of one feed. */
 export const FeedRunSchema = Schema.Struct({
@@ -140,6 +149,8 @@ export const FeedRunSchema = Schema.Struct({
   /** Why a FAILED run ended, for staff. */
   failure: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(500))),
   finishedAt: Schema.DateTimeUtcFromString,
+  /** Warnings of a run, whatever its result; absent when there are none. */
+  notes: Schema.optionalKey(Schema.Array(FeedRunNoteSchema).check(Schema.isMaxLength(10))),
   problems: Schema.Array(FeedProblemSchema).check(Schema.isMaxLength(MAX_FEED_PROBLEMS)),
   result: Schema.Literals(['SUCCEEDED', 'FAILED']),
   startedAt: Schema.DateTimeUtcFromString,

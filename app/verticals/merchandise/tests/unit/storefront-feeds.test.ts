@@ -80,6 +80,7 @@ const acceptsRun = (value: Schema.Json) => Option.isSome(Schema.decodeUnknownOpt
 
 it('keeps a reported run bounded and consistent', () => {
   expect(acceptsRun(run)).toBe(true);
+  expect(acceptsRun({ ...run, notes: ['SETTINGS_NOT_VALID', 'SOURCE_DOMAIN_NOT_APPROVED'] })).toBe(true);
   expect(acceptsRun({ ...run, finishedAt: '2027-01-01T09:00:00.000Z' })).toBe(false);
   expect(acceptsRun({ ...run, counts: { ...run.counts, problems: 0 } })).toBe(false);
   const problems = Array.from({ length: 101 }, () => problem);

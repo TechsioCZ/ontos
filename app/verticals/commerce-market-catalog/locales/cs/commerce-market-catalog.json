@@ -67,6 +67,10 @@
         },
         "run": "Spustit generování",
         "runRequested": "Generování feedu {{name}} bylo vyžádáno. Výsledek uvidíte po obnovení stavu.",
+        "notes": {
+          "SETTINGS_NOT_VALID": "Uložené nastavení feedu není platné. Použilo se poslední platné nastavení, případně výchozí.",
+          "SOURCE_DOMAIN_NOT_APPROVED": "Zvolená zdrojová doména není pro e-shop nastavená nebo schválená. Odkazy ve feedu vedou na veřejnou doménu."
+        },
         "problems": {
           "show": "Zobrazit problémy ({{total}})",
           "hide": "Skrýt problémy",

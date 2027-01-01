@@ -9,6 +9,7 @@ import {
 import type {
   EffectiveFeedSettings,
   FeedName,
+  FeedRunNote,
   StorefrontFeedRunRequestSchema,
 } from "@app/merchandise-storefront-contracts/feed-settings";
 import { createOperation } from "@ontos/storefront-runtime";
@@ -90,7 +91,9 @@ const readEntries = async (
 };
 
 /** The settings in force of every feed: as saved now, else the last good ones, else the defaults. */
-const feedSettings = async (marketId: string | undefined) => {
+const feedSettings = async (
+  marketId: string | undefined,
+): Promise<{ notes: readonly FeedRunNote[]; settings: EffectiveFeedSettings }[]> => {
   const { appId } = getConfig();
   const entries = marketId === undefined ? undefined : await readEntries(marketId, appId);
   return FEED_NAMES.map((feed) => {
@@ -100,10 +103,7 @@ const feedSettings = async (marketId: string | undefined) => {
       lastGood.set(key, read.value);
     }
     return {
-      notes:
-        entries !== undefined && Option.isNone(read)
-          ? ["The saved feed settings are not valid; the last valid ones or the defaults apply"]
-          : [],
+      notes: entries !== undefined && Option.isNone(read) ? ["SETTINGS_NOT_VALID"] : [],
       settings: lastGood.get(key) ?? { ...defaultFeedSettings(appId), feed },
     };
   });
@@ -116,18 +116,16 @@ const PUBLIC_ORIGINS = {
 } as const satisfies Readonly<Record<BrandId, string>>;
 
 /** Links lead only to the brand's public shop or to this environment's configured one, never to a requested host. */
-const linkOrigin = ({ sourceDomain, sourceOrigin }: EffectiveFeedSettings) => {
+const linkOrigin = ({
+  sourceDomain,
+  sourceOrigin,
+}: EffectiveFeedSettings): { notes: readonly FeedRunNote[]; origin: string } => {
   const publicOrigin = PUBLIC_ORIGINS[getBrandId()];
   const { shopOrigin } = getConfig();
   const wanted = sourceOrigin ?? (sourceDomain === "public" ? publicOrigin : shopOrigin);
   return wanted !== undefined && (wanted === publicOrigin || wanted === shopOrigin)
     ? { notes: [], origin: wanted }
-    : {
-        notes: [
-          `The source domain ${wanted ?? "of this environment"} is not approved; links lead to ${publicOrigin}`,
-        ],
-        origin: publicOrigin,
-      };
+    : { notes: ["SOURCE_DOMAIN_NOT_APPROVED"], origin: publicOrigin };
 };
 
 /** What every switched-on feed of the market is built with now. */
