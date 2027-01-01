@@ -359,6 +359,70 @@ describe("the owner's search, answered from memory", () => {
     });
   });
 
+  describe("misspelled words", () => {
+    beforeEach(() => {
+      pageSize = 50;
+      products = [
+        namedProduct("klic", "Klíč", { text: "pro srouuby" }),
+        namedProduct("matice", "Matice M6 A2", { sku: "10066000020004" }),
+        namedProduct("vyhrat", "Výhrat"),
+        namedProduct("podlozka", "Podložka", {
+          variants: [
+            { id: "p1", name: "podložka 6x30", sku: "P-630", text: "nerez" },
+            { id: "p2", name: "podložka 6x30 černá", sku: "P-631", text: "nerez" },
+            { id: "p3", name: "podložka 8x30", sku: "P-830", text: "pozink" },
+          ],
+        }),
+        namedProduct("sroub", "Šroub", { text: "abcd" }),
+        namedProduct("sroub-m6", "Šroub M6 A2"),
+      ];
+    });
+
+    it.each([
+      ["šroub", ["sroub", "sroub-m6"]],
+      ["sroub", ["sroub", "sroub-m6"]],
+      ["srobu", ["sroub", "sroub-m6"]],
+      ["šroubb m6", ["sroub-m6"]],
+      ["matcie", ["matice"]],
+      ["MATCIE a2", ["matice"]],
+      ["podložkaa", ["podlozka"]],
+      ["podlozzkaa", ["podlozka"]],
+      ["matcie podložkaa", []],
+      // A word something holds is never guessed, however near a commoner one is.
+      ["šrouub", ["klic"]],
+      // Two edits in a short word, three in a long one.
+      ["mtaciee", []],
+      ["podlozzkaaa", []],
+      // Too short, and codes, numbers and dimensions.
+      ["abd", []],
+      ["M7", []],
+      ["A3", []],
+      ["10066000020005", []],
+      ["6x40", []],
+      ["matcie M7", []],
+      ["sroub6", []],
+    ])("reads %s", async (query, expected) => {
+      expect(await ids(query)).toEqual(expected);
+    });
+
+    it("finds šrouby for šrouub, in the products, the categories and the links", async () => {
+      products = products.slice(1);
+      const found = await search("šrouub");
+      expect(found.items.map(({ productId }) => productId)).toEqual(["sroub", "sroub-m6"]);
+      expect(found.categories.map(({ id }) => id)).toEqual(["c1", "c2"]);
+      const { items } = await search("podložkaa nerez");
+      expect(items[0].path).toBe("/produkt/podlozka?variant=podlozka+nerez#product-variants");
+    });
+
+    it("takes a word that only a published text names as typed", async () => {
+      await rstest.waitFor(async () => {
+        // „Jak vybrat vrut“ is an article, „Výhrat“ a product.
+        const { content, items } = await search("vybrat");
+        expect([content?.length, items.length]).toEqual([1, 0]);
+      });
+    });
+  });
+
   it("counts every hit and shows six, with the categories of the tree", async () => {
     products = Array.from({ length: 9 }, (_, index) => ({
       id: `p${index}`,
