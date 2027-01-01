@@ -2,13 +2,14 @@ import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
 import { and, asc, eq } from 'drizzle-orm';
-import { Effect } from 'effect';
+import { Effect, Option } from 'effect';
 import { Hex } from 'effect/encoding';
 
 import type { ProductRef } from '@app/catalog-selection-contracts/resources/product';
 import type { VariantRef } from '@app/catalog-selection-contracts/resources/variant';
 import { stableCombinationKeyContent } from '../../shared/domain/variant-axes.ts';
 import { catalogSourceCorrelations, productVariants, products } from '../database/schema.ts';
+import { CatalogSourceRecordsAhead } from './catalog-source-records-ahead.ts';
 import { CatalogPersistenceUnavailable } from './errors.ts';
 import { variantAxisPersistenceForScope } from './variant-axis-persistence.ts';
 
@@ -36,19 +37,24 @@ export const variantAxisFreeCombinationKey = Effect.fn('VariantCurrentBasis.axis
   tenantId: string,
   variantId: string,
 ) {
-  const [source] = yield* transaction
-    .select()
-    .from(catalogSourceCorrelations)
-    .where(
-      and(
-        eq(catalogSourceCorrelations.tenantId, tenantId),
-        eq(catalogSourceCorrelations.variantId, variantId),
-        eq(catalogSourceCorrelations.entityKind, 'VARIANT'),
-      ),
-    )
-    .orderBy(asc(catalogSourceCorrelations.recordedAt), asc(catalogSourceCorrelations.recordId))
-    .limit(1)
-    .pipe(Effect.mapError(unavailable));
+  const ahead = (yield* CatalogSourceRecordsAhead).pipe(
+    Option.flatMap(({ variantRecord }) => variantRecord(tenantId, variantId)),
+  );
+  const [source] = Option.isSome(ahead)
+    ? [ahead.value]
+    : yield* transaction
+        .select()
+        .from(catalogSourceCorrelations)
+        .where(
+          and(
+            eq(catalogSourceCorrelations.tenantId, tenantId),
+            eq(catalogSourceCorrelations.variantId, variantId),
+            eq(catalogSourceCorrelations.entityKind, 'VARIANT'),
+          ),
+        )
+        .orderBy(asc(catalogSourceCorrelations.recordedAt), asc(catalogSourceCorrelations.recordId))
+        .limit(1)
+        .pipe(Effect.mapError(unavailable));
   return source === undefined
     ? axisFreeCombinationKey()
     : Hex.encode(

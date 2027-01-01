@@ -15,6 +15,8 @@ import type {
   SourceProductReadinessResult,
   SourceProductReadinessStep,
 } from '../../shared/actions/prepare-source-products-bulk.ts';
+import { catalogSourceRecordsAheadForScope } from '../persistence/catalog-source-records-ahead.ts';
+import type { CatalogSourceRecordsReader, SourceRecordTarget } from '../persistence/catalog-source-records-ahead.ts';
 import { CatalogPersistenceUnavailable } from '../persistence/errors.ts';
 import type { CatalogPersistenceConflict } from '../persistence/errors.ts';
 import { BulkOwnerActionAuditEvidenceSchema, runCatalogBulkItems } from '../services/catalog-bulk-items.service.ts';
@@ -67,6 +69,7 @@ interface ReadinessServices {
   readonly combinations: ServicesOf<typeof confirmVariantCombinationServiceFactory>;
   readonly decisions: ServicesOf<typeof decideProductTypeUnnecessaryServiceFactory>;
   readonly products: ServicesOf<typeof updateProductServiceFactory>;
+  readonly sourceRecords: CatalogSourceRecordsReader;
   readonly texts: ServicesOf<typeof setProductLocalizedFactsSnapshotServiceFactory>;
   readonly units: ServicesOf<typeof setProductUnitTargetDivisibilityServiceFactory>;
 }
@@ -104,6 +107,7 @@ const readinessServiceFactory = Effect.fn('PrepareSourceProductsBulkAction.servi
     combinations,
     decisions,
     products,
+    sourceRecords: catalogSourceRecordsAheadForScope(transaction, scope),
     texts,
     units,
   };
@@ -187,9 +191,24 @@ const handleStep = (payload: SourceProductReadinessStep, context: ReadinessConte
   );
 };
 
+/** The source records a step asks for: its Product's when it states the creation, its Variant's when it confirms one. */
+const sourceRecordsOf = (payload: SourceProductReadinessStep): readonly SourceRecordTarget[] =>
+  Match.value(payload).pipe(
+    Match.discriminators('step')({
+      CONFIRM: ({ command: { productRef, variantRef } }) => [{ productRef, variantRef }],
+      UNIT: ({ command: { expectedSources, sourceProduct } }) =>
+        sourceProduct === undefined ? [] : [{ productRef: expectedSources.product.resourceRef }],
+    }),
+    Match.orElse(({ command: { productRef, sourceProduct } }) => (sourceProduct === undefined ? [] : [{ productRef }])),
+  );
+
 export const handlePrepareSourceProductsBulk = Effect.fn('PrepareSourceProductsBulkAction.handle')(
   function* handlePrepareSourceProductsBulk({ items }: PrepareSourceProductsBulkPayload, context: ReadinessContext) {
-    return yield* runCatalogBulkItems({ handle: handleStep, items, refusals: SourceProductReadinessRefused }, context);
+    const { readAhead, within } = context.services.sourceRecords;
+    const ahead = readAhead(items.flatMap(({ payload }) => sourceRecordsOf(payload)));
+    return yield* within(
+      runCatalogBulkItems({ ahead, handle: handleStep, items, refusals: SourceProductReadinessRefused }, context),
+    );
   },
 );
 

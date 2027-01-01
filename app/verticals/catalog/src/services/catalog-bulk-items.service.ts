@@ -55,35 +55,34 @@ const answerUnavailable = (itemKey: BulkOwnerActionItemKey, failure: typeof Unav
     Effect.as({ itemKey, outcome: 'UNAVAILABLE' as const }),
   );
 
+/** What the items of a call would each ask alike, read for all of them before the first. */
+export interface CatalogBulkReadAhead<Requirements> {
+  readonly read: Effect.Effect<void, Error, Requirements>;
+  /** The statements `read` sends at least. */
+  readonly reads: number;
+  /** The statements the items would send without it at most. */
+  readonly replaces: number;
+}
 /**
- * Runs what the items of a call ask alike as one read, in a savepoint of its own. A read PostgreSQL fails is rolled back
- * and leaves nothing: each item then asks for itself, so one bad item costs no other. A single item always does.
+ * The read, when it sends fewer statements than it replaces; its savepoint is one of them. A read PostgreSQL fails
+ * leaves nothing: each item then asks for itself, so one bad item costs no other.
  */
-export const readCatalogBulkItemsAhead = Effect.fn('CatalogBulkItems.readAhead')(function* readCatalogBulkItemsAhead<
-  Payload,
-  Failure,
-  Requirements,
->(
-  items: readonly { readonly payload: Payload }[],
-  read: (payloads: readonly Payload[]) => Effect.Effect<void, Failure, Requirements>,
-) {
-  if (items.length < 2) {
-    return;
-  }
-  const { attemptEach } = yield* CatalogItemSavepoints;
-  const [ended] = yield* attemptEach([items.map(({ payload }) => payload)], read);
-  if (ended !== undefined && Result.isFailure(ended)) {
-    yield* Effect.logWarning('The items of a bulk Catalog command are read one by one').pipe(
-      Effect.annotateLogs({
-        items: items.length,
-        sqlState: Option.match(
-          findPostgresFailure(ended.failure, ({ code }) => isSqlState(code)),
-          { onNone: () => 'NONE', onSome: ({ code }) => code },
+const worthReading = <Requirements>({ read, reads, replaces }: CatalogBulkReadAhead<Requirements>, items: number) =>
+  replaces > reads + 1
+    ? read.pipe(
+        Effect.tapError((failure) =>
+          Effect.logWarning('The items of a bulk Catalog command are read one by one').pipe(
+            Effect.annotateLogs({
+              items,
+              sqlState: Option.match(
+                findPostgresFailure(failure, ({ code }) => isSqlState(code)),
+                { onNone: () => 'NONE', onSome: ({ code }) => code },
+              ),
+            }),
+          ),
         ),
-      }),
-    );
-  }
-});
+      )
+    : undefined;
 
 /** The parts of a call that differ between the bulk Catalog Actions. */
 interface CatalogBulkCommand<
@@ -95,6 +94,7 @@ interface CatalogBulkCommand<
   Single,
   Requirements,
 > {
+  readonly ahead?: CatalogBulkReadAhead<Requirements>;
   readonly handle: (
     payload: Payload,
     context: ActionHandlerContext<Events, Single>,
@@ -121,12 +121,17 @@ export const runCatalogBulkItems = Effect.fn('CatalogBulkItems.run')(function* r
   },
   Requirements,
 >(
-  { handle, items, refusals }: CatalogBulkCommand<Payload, Value, Failure, RefusalSchema, Events, Single, Requirements>,
+  {
+    ahead,
+    handle,
+    items,
+    refusals,
+  }: CatalogBulkCommand<Payload, Value, Failure, RefusalSchema, Events, Single, Requirements>,
   context: ActionHandlerContext<Events, Single>,
 ) {
   const { attemptEach } = yield* CatalogItemSavepoints;
   const evidence = new Map<string, Readonly<Record<string, Schema.Json>>>();
-  const ended = yield* attemptEach(items, ({ itemKey, payload }) => {
+  const attempt = ({ itemKey, payload }: (typeof items)[number]) => {
     const actionInvocationId = bulkOwnerActionItemInvocationId(context.actionInvocationId, itemKey);
     return handle(payload, {
       ...context,
@@ -139,7 +144,8 @@ export const runCatalogBulkItems = Effect.fn('CatalogBulkItems.run')(function* r
           .pipe(Effect.mapError((cause) => new ItemResultNotKept({ cause }))),
       ),
     );
-  });
+  };
+  const ended = yield* attemptEach(items, attempt, ahead === undefined ? undefined : worthReading(ahead, items.length));
   const isRefusal = Schema.is(refusals);
   const answers = yield* Effect.forEach(
     EffectArray.zip(items, ended),

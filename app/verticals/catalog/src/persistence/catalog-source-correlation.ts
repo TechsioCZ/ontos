@@ -116,30 +116,56 @@ export const catalogSourceCorrelationForScope = (transaction: ScopedTransactionE
       .pipe(Effect.mapError(unavailable));
   /** What `readProductsAhead` found of each source record, or that it found none. */
   const productsAhead = new Map<string, typeof catalogSourceCorrelations.$inferSelect | undefined>();
+  const createResults = (actionInvocationIds: readonly string[]) =>
+    transaction
+      .select()
+      .from(catalogResultSnapshots)
+      .where(
+        and(
+          eq(catalogResultSnapshots.tenantId, scope.tenantId),
+          inArray(catalogResultSnapshots.actionInvocationId, [...actionInvocationIds]),
+          eq(catalogResultSnapshots.actionKey, 'commerce.catalog.create-product'),
+        ),
+      )
+      .pipe(Effect.mapError(unavailable));
+  /** The kept results of the creations `readProductsAhead` found, by their invocation. PostgreSQL changes none. */
+  const resultsAhead = new Map<string, typeof catalogResultSnapshots.$inferSelect>();
   /**
-   * Reads the Product records of several creations in one statement. Each serves the first creation that asks for it; a
-   * second one of the same record asks PostgreSQL, because the first may have written it since. No other call writes
-   * one meanwhile: every governed write holds the Tenant row until it commits.
+   * Reads the Product records of several creations in one statement, and the results of those made before in another.
+   * Each record serves the first creation that asks for it; a second one of the same record asks PostgreSQL, because the
+   * first may have written it since. No other call writes one meanwhile: every governed write holds the Tenant row until
+   * it commits.
    */
-  const readProductsAhead = Effect.fn('CatalogSourceCorrelation.readProductsAhead')(function* readProductsAhead(
-    payloads: readonly Pick<CreateProductPayload, 'sourceCorrelation'>[],
+  const readProducts = Effect.fn('CatalogSourceCorrelation.readProductsAhead')(function* readProducts(
+    sources: readonly CatalogSourceCorrelation[],
   ) {
-    const sources = payloads.flatMap(({ sourceCorrelation }) =>
-      sourceCorrelation === undefined ? [] : [sourceCorrelation],
-    );
-    if (sources.length === 0) {
-      return;
-    }
     const rows = yield* transaction
       .select()
       .from(catalogSourceCorrelations)
       .where(sourceRecordsWhere(scope.tenantId, 'PRODUCT', sources))
       .pipe(Effect.mapError(unavailable));
     const found = new Map(rows.map((row) => [sourceRecordKey(row), row]));
+    // The record of another principal is a conflict, whatever its creation answered.
+    const made = new Set(
+      [...found.values()].flatMap((row) =>
+        row.actingPrincipalId === scope.principalId ? [row.actionInvocationId] : [],
+      ),
+    );
+    const results = made.size === 0 ? [] : yield* createResults([...made]);
     for (const key of sources.map(sourceRecordKey)) {
       productsAhead.set(key, found.get(key));
     }
+    for (const result of results) {
+      resultsAhead.set(result.actionInvocationId, result);
+    }
   });
+  const readProductsAhead = (payloads: readonly Pick<CreateProductPayload, 'sourceCorrelation'>[]) => {
+    const sources = payloads.flatMap(({ sourceCorrelation }) =>
+      sourceCorrelation === undefined ? [] : [sourceCorrelation],
+    );
+    // A new record needs the first statement alone; the second one replaces as many again as it finds.
+    return { read: readProducts(sources), reads: 1, replaces: new Set(sources.map(sourceRecordKey)).size };
+  };
   const findProduct = Effect.fnUntraced(function* findProduct(source: CatalogSourceCorrelation) {
     const key = sourceRecordKey(source);
     const ahead = productsAhead.get(key);
@@ -162,17 +188,8 @@ export const catalogSourceCorrelationForScope = (transaction: ScopedTransactionE
     if (row.actingPrincipalId !== scope.principalId) {
       return yield* sourceCorrelationConflict();
     }
-    const [snapshot] = yield* transaction
-      .select()
-      .from(catalogResultSnapshots)
-      .where(
-        and(
-          eq(catalogResultSnapshots.tenantId, scope.tenantId),
-          eq(catalogResultSnapshots.actionInvocationId, row.actionInvocationId),
-          eq(catalogResultSnapshots.actionKey, 'commerce.catalog.create-product'),
-        ),
-      )
-      .pipe(Effect.mapError(unavailable));
+    const ahead = resultsAhead.get(row.actionInvocationId);
+    const [snapshot] = ahead === undefined ? yield* createResults([row.actionInvocationId]) : [ahead];
     if (snapshot === undefined) {
       return yield* unavailable();
     }

@@ -12,11 +12,7 @@ import {
 } from '../../shared/actions/create-products-bulk.ts';
 import type { CreateProductsBulkPayload } from '../../shared/actions/create-products-bulk.ts';
 import { CatalogPersistenceUnavailable } from '../persistence/errors.ts';
-import {
-  BulkOwnerActionAuditEvidenceSchema,
-  readCatalogBulkItemsAhead,
-  runCatalogBulkItems,
-} from '../services/catalog-bulk-items.service.ts';
+import { BulkOwnerActionAuditEvidenceSchema, runCatalogBulkItems } from '../services/catalog-bulk-items.service.ts';
 import {
   createProductDomainEvents,
   createProductServiceFactory,
@@ -31,11 +27,11 @@ export const handleCreateProductsBulk = Effect.fn('CreateProductsBulkAction.hand
   context: ActionHandlerContext<typeof createProductDomainEvents, Single>,
 ) {
   const { sourceCorrelation } = context.services;
-  if (sourceCorrelation !== undefined) {
-    yield* readCatalogBulkItemsAhead(items, sourceCorrelation.readProductsAhead);
-  }
+  const command = { handle: handleCreateProduct, items, refusals: CreateProductRefusalSchema };
   return yield* runCatalogBulkItems(
-    { handle: handleCreateProduct, items, refusals: CreateProductRefusalSchema },
+    sourceCorrelation === undefined
+      ? command
+      : { ...command, ahead: sourceCorrelation.readProductsAhead(items.map(({ payload }) => payload)) },
     context,
   );
 });

@@ -1098,26 +1098,13 @@ export const skuPersistenceForScope = (transaction: ScopedTransaction, scope: Op
    * source or without one. No other call changes either meanwhile: every governed write holds the Tenant row until it
    * commits.
    */
-  const readSourcesAhead = Effect.fn('SkuPersistence.readSourcesAhead')(function* readSourcesAhead(
-    commands: readonly {
-      readonly sourceCorrelation?: CatalogSourceCorrelation | undefined;
-      readonly target: SkuTarget;
+  const readSources = Effect.fn('SkuPersistence.readSourcesAhead')(function* readSources(
+    named: readonly {
+      readonly key: string;
+      readonly source: CatalogSourceCorrelation;
+      readonly variantId: string;
     }[],
   ) {
-    const named = commands.flatMap(({ sourceCorrelation, target }) =>
-      sourceCorrelation === undefined || target.kind !== 'VARIANT'
-        ? []
-        : [
-            {
-              key: sourceRecordKey(sourceCorrelation),
-              source: sourceCorrelation,
-              variantId: target.variantId.toLowerCase(),
-            },
-          ],
-    );
-    if (named.length === 0) {
-      return;
-    }
     const variantIds = [...new Set(named.map(({ variantId }) => variantId))];
     const [records, reservations] = yield* Effect.all(
       [
@@ -1158,6 +1145,30 @@ export const skuPersistenceForScope = (transaction: ScopedTransaction, scope: Op
       currentAhead.set(variantId, currentByVariant.get(variantId));
     }
   });
+  const readSourcesAhead = (
+    commands: readonly {
+      readonly sourceCorrelation?: CatalogSourceCorrelation | undefined;
+      readonly target: SkuTarget;
+    }[],
+  ) => {
+    const named = commands.flatMap(({ sourceCorrelation, target }) =>
+      sourceCorrelation === undefined || target.kind !== 'VARIANT'
+        ? []
+        : [
+            {
+              key: sourceRecordKey(sourceCorrelation),
+              source: sourceCorrelation,
+              variantId: target.variantId.toLowerCase(),
+            },
+          ],
+    );
+    return {
+      read: readSources(named),
+      reads: 2,
+      // Every command asks for its record, the first of a Variant also for the Current code.
+      replaces: named.length + new Set(named.map(({ variantId }) => variantId)).size,
+    };
+  };
   const sourceRecordOf = Effect.fnUntraced(function* sourceRecordOf(source: CatalogSourceCorrelation) {
     const key = sourceRecordKey(source);
     if (recordsAhead.has(key)) {

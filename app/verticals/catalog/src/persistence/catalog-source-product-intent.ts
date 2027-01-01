@@ -4,13 +4,14 @@ import type { VariantRef } from '@app/catalog-selection-contracts/resources/vari
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
 import { and, eq } from 'drizzle-orm';
-import { Effect, Schema, Struct } from 'effect';
+import { Effect, Option, Schema, Struct } from 'effect';
 import { encode as encodeHex } from 'effect/encoding/Hex';
 
 import { CreateProductPayloadSchema } from '../../shared/actions/create-product.ts';
 import type { CreateProductPayload } from '../../shared/actions/create-product.ts';
 import type { CatalogProductSourceCorrelation } from '../../shared/domain/catalog-source-correlation.ts';
 import { catalogSourceCorrelations } from '../database/schema.ts';
+import { CatalogSourceRecordsAhead } from './catalog-source-records-ahead.ts';
 import { CatalogPersistenceUnavailable } from './errors.ts';
 
 const unavailable = (cause: unknown) =>
@@ -80,20 +81,25 @@ export const catalogSourceProductIntentMatches = Effect.fn('CatalogSourceProduct
     ) {
       return false;
     }
-    const rows = yield* transaction
-      .select()
-      .from(catalogSourceCorrelations)
-      .where(
-        and(
-          eq(catalogSourceCorrelations.tenantId, scope.tenantId),
-          eq(catalogSourceCorrelations.issuerId, source.issuerId),
-          eq(catalogSourceCorrelations.routeScope, source.routeScope),
-          eq(catalogSourceCorrelations.recordNamespace, source.recordNamespace),
-          eq(catalogSourceCorrelations.entityKind, 'PRODUCT'),
-          eq(catalogSourceCorrelations.recordId, source.recordId),
-        ),
-      )
-      .pipe(Effect.mapError(unavailable));
+    const ahead = (yield* CatalogSourceRecordsAhead).pipe(
+      Option.flatMap(({ productRecord }) => productRecord(scope.tenantId, source)),
+    );
+    const rows = Option.isSome(ahead)
+      ? [ahead.value]
+      : yield* transaction
+          .select()
+          .from(catalogSourceCorrelations)
+          .where(
+            and(
+              eq(catalogSourceCorrelations.tenantId, scope.tenantId),
+              eq(catalogSourceCorrelations.issuerId, source.issuerId),
+              eq(catalogSourceCorrelations.routeScope, source.routeScope),
+              eq(catalogSourceCorrelations.recordNamespace, source.recordNamespace),
+              eq(catalogSourceCorrelations.entityKind, 'PRODUCT'),
+              eq(catalogSourceCorrelations.recordId, source.recordId),
+            ),
+          )
+          .pipe(Effect.mapError(unavailable));
     const [row] = rows;
     return (
       rows.length === 1 &&

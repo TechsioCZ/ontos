@@ -28,17 +28,14 @@ const source = { issuerId: 'erp', mappingRevision: 'v1', recordNamespace: 'cards
 const itemKeyOf = (index: number) => BulkOwnerActionItemKeySchema.make(`effect-${index}`);
 
 type Attempts = CatalogItemSavepoints['Service']['attemptEach'];
-const itemByItem: Attempts = (items, attempt) =>
-  Effect.forEach(items, (item) => Effect.result(attempt(item)), { concurrency: 1 });
-/** Never runs the first attempt of a call, which is what its items read together, so each item reads for itself. */
-const withoutReadAhead = () => {
-  let calls = 0;
-  const attemptEach: Attempts = (items, attempt) => {
-    calls += 1;
-    return calls === 1 ? Effect.succeed([]) : itemByItem(items, attempt);
-  };
-  return attemptEach;
-};
+const itemByItem: Attempts = Effect.fnUntraced(function* itemByItem(items, attempt, ahead) {
+  if (ahead !== undefined) {
+    yield* Effect.result(ahead);
+  }
+  return yield* Effect.forEach(items, (item) => Effect.result(attempt(item)), { concurrency: 1 });
+});
+/** Runs the items without what they read together, so each item reads for itself. */
+const withoutReadAhead = (): Attempts => (items, attempt) => itemByItem(items, attempt);
 
 const contextOf = <Services>(services: Services) => ({
   actionInvocationId: uuid(5, 1),
@@ -185,13 +182,13 @@ it.layer(Layer.merge(NodeCrypto.layer, UnrecordedStaffWritersLive), { excludeTes
 
   suite.effect('answers a record named twice in one call with the Product its first item created', () =>
     Effect.gen(function* twice() {
-      const { statements, tables, value } = yield* createCards([1, 1, 2]);
+      const { statements, tables, value } = yield* createCards([1, 1, 2, 3]);
       const created = value.items.map((item) =>
         item.outcome === 'COMPLETED' ? item.result.product.productRef.resourceId : item.outcome,
       );
       expect(created[1]).toBe(created[0]);
       expect(created[2]).not.toBe(created[0]);
-      expect(tables.get('products')).toHaveLength(2);
+      expect(tables.get('products')).toHaveLength(3);
       // The second item asks again: what was read ahead is from before the first one wrote.
       expect(readsOf(statements, 'catalog_source_correlations')).toBe(2);
     }).pipe(withStandInDatabaseClock),
@@ -321,11 +318,12 @@ it.layer(Layer.merge(NodeCrypto.layer, UnrecordedStaffWritersLive), { excludeTes
 
   suite.effect('forgets the Current code of a Variant whatever case a command writes its id in', () =>
     Effect.gen(function* otherCase() {
-      const [plain, sourced] = skuItems([
+      const [plain, sourced, other] = skuItems([
         { code: 'A', plain: true, variant: 1 },
         { code: 'A', variant: 1 },
+        { code: 'B', variant: 2 },
       ]);
-      assert.ok(plain?.payload.target.kind === 'VARIANT' && sourced);
+      assert.ok(plain?.payload.target.kind === 'VARIANT' && sourced && other);
       const upper = { ...plain.payload.target, variantId: 'ABCDEF00-0000-4000-8000-000000000001' };
       const lower = { ...upper, variantId: upper.variantId.toLowerCase() };
       const { statements } = yield* recordStatements(
@@ -338,6 +336,7 @@ it.layer(Layer.merge(NodeCrypto.layer, UnrecordedStaffWritersLive), { excludeTes
                   items: [
                     { ...plain, payload: { ...plain.payload, target: upper } },
                     { ...sourced, payload: { ...sourced.payload, target: lower } },
+                    other,
                   ],
                 },
                 contextOf(services),

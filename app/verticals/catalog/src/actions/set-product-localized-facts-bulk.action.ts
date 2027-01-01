@@ -2,7 +2,7 @@
 // @ontos-action-owner commerce.catalog
 // @ontos-action-slug set-product-localized-facts-bulk
 import { defineAction, defineTenantModuleEntrypoint } from '@app/core-runtime';
-import type { ActionHandlerContext } from '@app/core-runtime';
+import type { ActionHandlerContext, ActionServiceFactory } from '@app/core-runtime';
 import { Effect } from 'effect';
 
 import {
@@ -11,6 +11,8 @@ import {
   SetProductLocalizedFactsRefusalSchema,
 } from '../../shared/actions/set-product-localized-facts-bulk.ts';
 import type { SetProductLocalizedFactsBulkPayload } from '../../shared/actions/set-product-localized-facts-bulk.ts';
+import { catalogSourceRecordsAheadForScope } from '../persistence/catalog-source-records-ahead.ts';
+import type { CatalogSourceRecordsReader } from '../persistence/catalog-source-records-ahead.ts';
 import { CatalogPersistenceUnavailable } from '../persistence/errors.ts';
 import { BulkOwnerActionAuditEvidenceSchema, runCatalogBulkItems } from '../services/catalog-bulk-items.service.ts';
 import {
@@ -22,15 +24,30 @@ import type { SetProductLocalizedFactsServices } from './set-product-localized-f
 
 const ACTION_KEY = 'commerce.catalog.set-product-localized-facts-bulk' as const;
 
-type Single = SetProductLocalizedFactsServices;
+type Single = SetProductLocalizedFactsServices & { readonly sourceRecords: CatalogSourceRecordsReader };
+const bulkServiceFactory = (...[transaction, scope]: Parameters<ActionServiceFactory<never>>) =>
+  setProductLocalizedFactsSnapshotServiceFactory(transaction, scope).pipe(
+    Effect.map((services): Single => ({
+      ...services,
+      sourceRecords: catalogSourceRecordsAheadForScope(transaction, scope),
+    })),
+  );
 export const handleSetProductLocalizedFactsBulk = Effect.fn('SetProductLocalizedFactsBulkAction.handle')(
   function* handleSetProductLocalizedFactsBulk(
     { items }: SetProductLocalizedFactsBulkPayload,
     context: ActionHandlerContext<typeof setProductLocalizedFactsDomainEvents, Single>,
   ) {
-    return yield* runCatalogBulkItems(
-      { handle: handleSetProductLocalizedFacts, items, refusals: SetProductLocalizedFactsRefusalSchema },
-      context,
+    const { readAhead, within } = context.services.sourceRecords;
+    const ahead = readAhead(
+      items.flatMap(({ payload: { productRef, sourceProduct } }) =>
+        sourceProduct === undefined ? [] : [{ productRef }],
+      ),
+    );
+    return yield* within(
+      runCatalogBulkItems(
+        { ahead, handle: handleSetProductLocalizedFacts, items, refusals: SetProductLocalizedFactsRefusalSchema },
+        context,
+      ),
     );
   },
 );
@@ -76,7 +93,7 @@ export const setProductLocalizedFactsBulkAction = defineAction(
     schemaVersion: '1',
   },
   handleSetProductLocalizedFactsBulk,
-  setProductLocalizedFactsSnapshotServiceFactory,
+  bulkServiceFactory,
 );
 
 // <generated-outbox-message-exports>

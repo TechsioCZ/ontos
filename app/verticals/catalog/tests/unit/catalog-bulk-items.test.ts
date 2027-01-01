@@ -21,15 +21,21 @@ import { setProductLocalizedFactsBulkAction } from '../../src/actions/set-produc
 import { setVariantLocalizedFactsAction } from '../../src/actions/set-variant-localized-facts.action.ts';
 import { setVariantLocalizedFactsBulkAction } from '../../src/actions/set-variant-localized-facts-bulk.action.ts';
 import { CatalogPersistenceUnavailable } from '../../src/persistence/errors.ts';
-import { readCatalogBulkItemsAhead, runCatalogBulkItems } from '../../src/services/catalog-bulk-items.service.ts';
+import { runCatalogBulkItems } from '../../src/services/catalog-bulk-items.service.ts';
 import { CatalogItemSavepoints } from '../../src/services/catalog-item-savepoints.service.ts';
 import { ledgerScope, recordStatements } from '../support/import-statement-ledger.ts';
 import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
 
 const actionInvocationId = '00000005-0000-4000-8000-000000000001';
 const itemKeyOf = (name: string) => BulkOwnerActionItemKeySchema.make(`effect-${name}`);
-const itemByItem: CatalogItemSavepoints['Service']['attemptEach'] = (items, attempt) =>
-  Effect.forEach(items, (item) => Effect.result(attempt(item)), { concurrency: 1 });
+const itemByItem: CatalogItemSavepoints['Service']['attemptEach'] = Effect.fnUntraced(
+  function* itemByItem(items, attempt, ahead) {
+    if (ahead !== undefined) {
+      yield* Effect.result(ahead);
+    }
+    return yield* Effect.forEach(items, (item) => Effect.result(attempt(item)), { concurrency: 1 });
+  },
+);
 const outage = () =>
   Object.defineProperty(
     new CatalogPersistenceUnavailable({ code: 'catalog_persistence_unavailable', reason: 'Not reachable' }),
@@ -136,23 +142,40 @@ it.effect('ends the whole call when the result of a completed item cannot be kep
   }),
 );
 
-it.effect('leaves every item to read for itself when the read of a call fails, and reads nothing ahead for one', () =>
+it.effect('reads ahead only what replaces more statements, and leaves the items to themselves when that fails', () =>
   Effect.gen(function* failedRead() {
     const logged: string[] = [];
     const logger = Logger.make(({ fiber, message }) => {
       logged.push(JSON.stringify([message, fiber.getRef(References.CurrentLogAnnotations)]));
     });
-    const asked: (readonly string[])[] = [];
-    const ahead = (payloads: readonly string[]) =>
-      readCatalogBulkItemsAhead(
-        payloads.map((payload) => ({ payload })),
-        (all) => Effect.sync(() => asked.push(all)).pipe(Effect.andThen(Effect.fail(outage()))),
-      );
-    yield* Effect.all([ahead(['one']), ahead(['one', 'two'])], { concurrency: 1 }).pipe(
+    const asked: number[] = [];
+    const { context } = contextOf({ captureResult: () => Effect.void });
+    const replies = yield* Effect.forEach(
+      [2, 3],
+      (replaces) =>
+        runCatalogBulkItems(
+          {
+            ahead: {
+              read: Effect.sync(() => asked.push(replaces)).pipe(Effect.andThen(Effect.fail(outage()))),
+              reads: 1,
+              replaces,
+            },
+            handle: endAs,
+            items: [0, 1].map((index) => ({ itemKey: itemKeyOf(String(index)), payload: 'done' as const })),
+            refusals: ProductPersistenceConflict,
+          },
+          context,
+        ),
+      { concurrency: 1 },
+    ).pipe(
       Effect.provideService(CatalogItemSavepoints, { attemptEach: itemByItem }),
       Effect.provideService(Logger.CurrentLoggers, new Set([logger])),
     );
-    expect(asked).toEqual([['one', 'two']]);
+    // The savepoint of the read is a statement too: one read for two is no gain.
+    expect(asked).toEqual([3]);
+    expect(replies.flatMap(({ items }) => items.map(({ outcome }) => outcome))).toEqual(
+      Array.from({ length: 4 }, () => 'COMPLETED'),
+    );
     expect(logged).toHaveLength(1);
     expect(logged[0]).toContain('40001');
     expect(logged[0]).not.toContain('SECRET-NAME');

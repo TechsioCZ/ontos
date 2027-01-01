@@ -12,11 +12,7 @@ import {
 } from '../../shared/actions/assign-skus-bulk.ts';
 import type { AssignSkusBulkPayload } from '../../shared/actions/assign-skus-bulk.ts';
 import { CatalogPersistenceUnavailable } from '../persistence/errors.ts';
-import {
-  BulkOwnerActionAuditEvidenceSchema,
-  readCatalogBulkItemsAhead,
-  runCatalogBulkItems,
-} from '../services/catalog-bulk-items.service.ts';
+import { BulkOwnerActionAuditEvidenceSchema, runCatalogBulkItems } from '../services/catalog-bulk-items.service.ts';
 import { assignSkuServicesForScope, handleAssignSku } from './assign-sku.action.ts';
 
 const ACTION_KEY = 'commerce.catalog.assign-skus-bulk' as const;
@@ -26,8 +22,11 @@ export const handleAssignSkusBulk = Effect.fn('AssignSkusBulkAction.handle')(fun
   { items }: AssignSkusBulkPayload,
   context: ActionHandlerContext<Readonly<Record<string, never>>, Single>,
 ) {
-  yield* readCatalogBulkItemsAhead(items, context.services.readSourcesAhead);
-  return yield* runCatalogBulkItems({ handle: handleAssignSku, items, refusals: AssignSkuRefusalSchema }, context);
+  const ahead = context.services.readSourcesAhead(items.map(({ payload }) => payload));
+  return yield* runCatalogBulkItems(
+    { ahead, handle: handleAssignSku, items, refusals: AssignSkuRefusalSchema },
+    context,
+  );
 });
 
 /** Several `assign-sku` commands in one call; `bulk-owner-action.ts` states what each item is promised. */

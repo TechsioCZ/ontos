@@ -1,7 +1,17 @@
-import { TrustedPrincipalContextSchema, defineDatabaseIdentityEnrollment } from '@app/core-runtime';
+import {
+  ActionAuthorizationPreflightDatabaseLive,
+  TrustedPrincipalContextSchema,
+  defineDatabaseIdentityEnrollment,
+  makeDatabaseIdentityEnrollmentLive,
+} from '@app/core-runtime';
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
-import { Effect, Schema } from 'effect';
+import { DatabaseClock } from '@app/core-runtime/testing/reads';
+import { Context, DateTime, Effect, Layer, Schema } from 'effect';
+import { SqlError, UnknownError } from 'effect/sql/SqlError';
+
+import { CoreDatabase } from '../../../../packages/core-runtime/src/db/client.ts';
+import { CatalogItemSavepointsLive } from '../../src/services/catalog-item-savepoints.service.ts';
 
 // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- The ledger answers for the scripted test driver itself; no owning Layer exists for it. expires: 2027-03-31.
 import { makeTestDatabase } from '../../../../packages/core-runtime/tests/support/database.ts';
@@ -190,15 +200,67 @@ const positional = (cells: readonly Cell[]) => Object.fromEntries(cells.map((cel
 /** An expression of a select list: aggregates find nothing, a staff entry revision is the raised one. */
 const expressionOf = (text: string): Cell => (text.includes('jsonb_agg') ? [] : '2');
 
+const PRODUCT_OF_VARIANT = /"product_id" = \(select .*"variant_id" = (?<id>\$\d+)/u;
+
 const kindOf = (sql: string): LedgerStatement['kind'] =>
   (['delete', 'insert', 'update'] as const).find((kind) => sql.startsWith(kind)) ?? 'select';
 
 class LedgerStore {
+  /** Every savepoint, release and rollback sent, in order. */
+  readonly controls: string[] = [];
+  clockReads = 0;
   readonly statements: LedgerStatement[] = [];
+  /** Whether a statement failed since the last rollback: PostgreSQL then refuses every other one. */
+  private aborted = false;
+  private readonly savepoints: { readonly name: string; readonly tables: ReadonlyMap<string, LedgerRow[]> }[] = [];
   readonly tables: Map<string, LedgerRow[]>;
 
   constructor(tables: LedgerTables) {
     this.tables = new Map(Object.entries(tables).map(([name, rows]) => [name, [...rows]]));
+  }
+
+  /** Core's question for the clock of the database, answered by the clock of the test. */
+  readonly askClock = () =>
+    DateTime.now.pipe(
+      Effect.tap(() =>
+        Effect.sync(() => {
+          this.clockReads += 1;
+        }),
+      ),
+    );
+
+  /** Records a statement PostgreSQL fails, which ends everything up to the next rollback. */
+  refuse(sql: string, params: readonly unknown[]) {
+    this.answer(sql, params);
+    this.aborted = true;
+  }
+
+  get isAborted() {
+    return this.aborted;
+  }
+
+  /** Keeps, takes back or forgets the rows written since a savepoint, as PostgreSQL does for the newest of its name. */
+  control(statement: string) {
+    const name = statement.split(' ').at(-1) ?? '';
+    this.controls.push(statement);
+    if (/^savepoint /iu.test(statement)) {
+      this.savepoints.push({ name, tables: new Map([...this.tables].map(([table, rows]) => [table, [...rows]])) });
+      return;
+    }
+    const at = this.savepoints.findLastIndex((savepoint) => savepoint.name === name);
+    const held = this.savepoints[at];
+    if (held === undefined) {
+      throw new Error(`No savepoint ${name}`);
+    }
+    const rollsBack = /^rollback /iu.test(statement);
+    this.savepoints.length = rollsBack ? at + 1 : at;
+    if (rollsBack) {
+      this.aborted = false;
+      this.tables.clear();
+      for (const [table, rows] of held.tables) {
+        this.tables.set(table, [...rows]);
+      }
+    }
   }
 
   private cell(item: string, table: string, row: LedgerRow | undefined): Cell {
@@ -232,6 +294,17 @@ class LedgerStore {
   private joinedCell(item: string, table: string, rows: Joined): Cell {
     const { column = '', owner = '' } = NAMED_COLUMN.exec(item.replace(/::text$/u, ''))?.groups ?? {};
     return rows.has(owner) ? (rows.get(owner)?.[column] ?? null) : this.cell(item, table, rows.get(table));
+  }
+
+  /** Whether a statement that asks for the Product of a Variant asks for this row; any other statement may. */
+  private isAskedParent(sql: string, params: readonly unknown[], row: LedgerRow): boolean {
+    const id = PRODUCT_OF_VARIANT.exec(sql)?.groups?.['id'];
+    return (
+      id === undefined ||
+      (this.tables.get('product_variants') ?? []).some(
+        (variant) => variant['variant_id'] === parameterOf(id, params) && variant['product_id'] === row['product_id'],
+      )
+    );
   }
 
   private returned(sql: string, table: string, rows: readonly LedgerRow[]) {
@@ -321,7 +394,9 @@ class LedgerStore {
         .map((row) => this.join(first.alias, row, later, params))
         .map((rows) => positional(items.map((item) => this.joinedCell(item, first.table, rows))));
     }
-    const rows = (this.tables.get(table) ?? []).filter((row) => meets(sql, params, table, row));
+    const rows = (this.tables.get(table) ?? []).filter(
+      (row) => this.isAskedParent(sql, params, row) && meets(sql, params, table, row),
+    );
     if (items.length === 1 && items[0]?.startsWith('count(') === true) {
       return [positional([String(rows.length)])];
     }
@@ -338,6 +413,68 @@ class LedgerStore {
 }
 
 const enrollment = defineDatabaseIdentityEnrollment([]);
+
+const failedWith = (code: string) =>
+  Effect.fail(new SqlError({ reason: new UnknownError({ cause: Object.assign(new Error('failed'), { code }) }) }));
+
+/**
+ * Runs `use` in one Tenant transaction over `tables` and answers its value with the statements it sent. Bulk items run
+ * in the savepoints of the production service, on that transaction. A statement `fails` names is refused.
+ */
+export const recordCall = <Value, Failure, Requirements>(
+  tables: LedgerTables,
+  use: (transaction: ScopedTransactionExecutor) => Effect.Effect<Value, Failure, Requirements>,
+  fails: (sql: string) => boolean = () => false,
+) =>
+  Effect.suspend(() => {
+    const store = new LedgerStore(tables);
+    return makeTestDatabase((statement, params) => {
+      if (/^(?:BEGIN|COMMIT|ROLLBACK)$/u.test(statement)) {
+        return Effect.succeed([]);
+      }
+      if (/^(?:savepoint|release savepoint|rollback to savepoint) /iu.test(statement)) {
+        return store.isAborted && !/^rollback /iu.test(statement)
+          ? failedWith('25P02')
+          : Effect.sync(() => store.control(statement)).pipe(Effect.as([]));
+      }
+      if (statement.startsWith('select current_user')) {
+        return Effect.succeed([{ legal_entity_id: '', role: 'ontos_runtime', tenant_id: ledgerTenantId }]);
+      }
+      if (store.isAborted) {
+        return failedWith('25P02');
+      }
+      if (fails(statement)) {
+        store.refuse(statement, params);
+        return failedWith('57014');
+      }
+      return Effect.sync(() => store.answer(statement, params));
+    }).pipe(
+      Effect.flatMap(
+        Effect.fnUntraced(function* callIn(database) {
+          const savepoints = yield* Layer.build(
+            CatalogItemSavepointsLive.pipe(
+              Layer.provide(ActionAuthorizationPreflightDatabaseLive),
+              Layer.provide(Layer.succeed(CoreDatabase, { executor: database })),
+              Layer.provide(makeDatabaseIdentityEnrollmentLive(enrollment)),
+            ),
+          );
+          return yield* database.transaction((transaction) =>
+            installOperationalScope(transaction, ledgerScope, enrollment).pipe(
+              Effect.flatMap(use),
+              Effect.provideContext(savepoints.pipe(Context.add(DatabaseClock, store.askClock))),
+            ),
+          );
+        }, Effect.scoped),
+      ),
+      Effect.map((value) => ({
+        clockReads: store.clockReads,
+        controls: store.controls,
+        statements: store.statements,
+        tables: store.tables,
+        value,
+      })),
+    );
+  });
 
 /** Runs `use` in one Tenant transaction over `tables` and answers its value with the statements it sent. */
 export const recordStatements = <Value, Failure, Requirements>(

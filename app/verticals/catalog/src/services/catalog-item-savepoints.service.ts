@@ -18,6 +18,8 @@ export class CatalogItemSavepoints extends Context.Service<
     readonly attemptEach: <Item, Value, Failure, Requirements>(
       items: readonly Item[],
       attempt: (item: Item) => Effect.Effect<Value, Failure, Requirements>,
+      /** Runs before the items in a savepoint of its own; when it fails it is rolled back, and the items run without it. */
+      ahead?: Effect.Effect<void, Error, Requirements>,
     ) => Effect.Effect<readonly Result.Result<Value, Failure>[], CatalogPersistenceUnavailable, Requirements>;
   }
 >()('@app/catalog/services/catalog-item-savepoints.service/CatalogItemSavepoints') {}
@@ -44,23 +46,34 @@ export const CatalogItemSavepointsLive = ActionAuthorizationPreflightDatabase.pi
       Value,
       Failure,
       Requirements,
-    >(items: readonly Item[], attempt: (item: Item) => Effect.Effect<Value, Failure, Requirements>) {
+    >(
+      items: readonly Item[],
+      attempt: (item: Item) => Effect.Effect<Value, Failure, Requirements>,
+      ahead?: Effect.Effect<void, Error, Requirements>,
+    ) {
       const outer = yield* Effect.context<Requirements>();
       // The transaction's own services stay in place; an item only gains what its handler requires.
       const withOuter = (inner: Context.Context<never>) => Context.merge(outer, inner);
-      const attemptIn = Effect.fnUntraced(function* attemptIn(
+      const attemptIn = Effect.fnUntraced(function* attemptIn<Done, Refusal>(
         transaction: ActionAuthorizationPreflightTransaction,
-        item: Item,
+        attempted: Effect.Effect<Done, Refusal, Requirements>,
       ) {
         yield* transaction.execute(sql`savepoint catalog_bulk_item`, 'objects');
-        const ended = yield* Effect.result(attempt(item)).pipe(Effect.updateContext(withOuter));
+        const ended = yield* Effect.result(attempted).pipe(Effect.updateContext(withOuter));
         if (Result.isFailure(ended)) {
           yield* transaction.execute(sql`rollback to savepoint catalog_bulk_item`, 'objects');
         }
         return ended;
       });
       return yield* database
-        .transaction((transaction) => Effect.forEach(items, (item) => attemptIn(transaction, item), { concurrency: 1 }))
+        .transaction(
+          Effect.fnUntraced(function* attemptAll(transaction) {
+            if (ahead !== undefined) {
+              yield* attemptIn(transaction, ahead);
+            }
+            return yield* Effect.forEach(items, (item) => attemptIn(transaction, attempt(item)), { concurrency: 1 });
+          }),
+        )
         .pipe(Effect.mapError(unavailable));
     }),
   })),
