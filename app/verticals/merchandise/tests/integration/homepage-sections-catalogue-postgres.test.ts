@@ -63,6 +63,7 @@ const state = decodeState({
           id: 'v20',
           minimumQuantity: 15,
           name: '20 mm',
+          originalPriceMinor: 2000,
           packageQuantity: 10,
           parameters: size('20'),
           priceMinor: 1000,
@@ -84,7 +85,7 @@ it.live('reads the variants a domain and market offer, and knows the ones they d
     Effect.gen(function* catalogueReads() {
       const ids = ['v20', 'v30', 'sada', 'skryty', 'gone'].map((id) => VariantIdSchema.make(id));
       const unknownMarket = yield* merchandiseCatalogue(db, scope, context);
-      expect(yield* unknownMarket.candidates({}, 0)).toMatchObject({ variants: [] });
+      expect(yield* unknownMarket.candidates({}, 0, { by: 'newest' })).toMatchObject({ variants: [] });
       expect(offered(yield* unknownMarket.byIds(ids))).toMatchObject({ 'P-sada': 'not offered' });
 
       yield* db.transaction((transaction) =>
@@ -119,11 +120,31 @@ it.live('reads the variants a domain and market offer, and knows the ones they d
         [{ brands: ['Bossard', 'Jiná'] }, ['SKU-v20']],
         [{ flags: ['new', 'sale'] }, ['P-sada']],
         [{ brands: ['Bossard'], flags: ['new'] }, []],
+        [{ onSale: true }, ['SKU-v20']],
+        [{ parameters: [{ label: 'Délka', unit: 'mm', values: ['10', '20'] }] }, ['SKU-v20']],
+        [{ parameters: [{ label: 'Délka', unit: 'mm', values: ['10'] }] }, []],
+        [{ priceRange: { currency: 'EUR', minimumGrossMinor: 606 } }, ['P-sada']],
+        [{ priceRange: { currency: 'EUR', maximumGrossMinor: 605 } }, ['SKU-v20']],
       ] as const) {
-        const page = yield* catalogue.candidates(filters(asked), 0);
+        const page = yield* catalogue.candidates(filters(asked), 0, { by: 'newest' });
         expect({ asked, codes: page.variants.map(({ variantCode }) => variantCode) }).toEqual({ asked, codes });
         expect(page.nextOffset).toBeUndefined();
       }
+      const sold = {
+        by: 'bestselling',
+        variantIds: ['gone', 'sada', 'v20'].map((id) => VariantIdSchema.make(id)),
+      } as const;
+      for (const [order, codes] of [
+        [{ by: 'price-asc' }, ['SKU-v20', 'P-sada']],
+        [{ by: 'price-desc' }, ['P-sada', 'SKU-v20']],
+        [{ by: 'discount-desc' }, ['SKU-v20', 'P-sada']],
+        [sold, ['P-sada', 'SKU-v20']],
+        [{ ...sold, variantIds: sold.variantIds.slice(2) }, ['SKU-v20']],
+      ] as const) {
+        const page = yield* catalogue.candidates({}, 0, order);
+        expect({ codes: page.variants.map(({ variantCode }) => variantCode), order }).toEqual({ codes, order });
+      }
+      expect((yield* catalogue.candidates({}, 0, { by: 'random' })).variants).toHaveLength(2);
       expect(yield* catalogue.priceRange({ currency: 'CZK', minimumGrossMinor: 1000 })).toEqual(
         Option.some({ currency: 'EUR', minimumGrossMinor: 500 }),
       );

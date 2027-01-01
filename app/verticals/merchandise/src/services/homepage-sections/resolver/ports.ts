@@ -2,6 +2,7 @@
 // so an unanswered question never shows a card.
 import type {
   HomepageSection,
+  HomepageSectionAutomaticRules,
   HomepageSectionFilters,
   HomepageSectionFlag,
   HomepageSectionPriceRangeSchema,
@@ -10,12 +11,16 @@ import type {
   HomepageSectionCard,
   HomepageSectionContext,
 } from '@app/merchandise-storefront-contracts/homepage-sections/resolution';
-import type { VariantSalesRankingReader } from '@app/merchandise-storefront-contracts/homepage-sections/variant-sales-ranking';
+import type {
+  VariantSalesRanking,
+  VariantSalesRankingRequest,
+} from '@app/merchandise-storefront-contracts/homepage-sections/variant-sales-ranking';
 import type { Product, VariantId } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { Effect, Schema } from 'effect';
 import type { DateTime, Option } from 'effect';
+import type { TransactionAborted } from '@app/core-runtime/sdk';
 
-import type { MerchandiseDb, MerchandiseStoreFailure, StoreScope } from '../../merchandise-store.ts';
+import type { MerchandiseStoreFailure } from '../../merchandise-store.ts';
 
 export type HomepageSectionPriceRange = typeof HomepageSectionPriceRangeSchema.Type;
 export type HomepageCardPrice = NonNullable<HomepageSectionCard['price']>;
@@ -49,16 +54,26 @@ export interface HomepageVariantPage {
   readonly variants: readonly HomepageVariant[];
 }
 
+/** Which products are read first, so that a bounded read holds the first candidates of this order. */
+export type HomepageCandidateOrder =
+  | { readonly by: Exclude<HomepageSectionAutomaticRules['sort']['by'], 'bestselling'> }
+  /** The sold variants, the best one first; products without any of them are left out. */
+  | { readonly by: 'bestselling'; readonly variantIds: readonly VariantId[] };
+
 /** The catalogue as one domain and market see it. */
 export interface HomepageVariantCatalogueReader {
   /** The variants still in the catalogue, in any order, also those the shop does not offer. */
   readonly byIds: (
     variantIds: readonly VariantId[],
   ) => Effect.Effect<readonly HomepageVariant[], MerchandiseStoreFailure>;
-  /** Offered variants, page by page. The filters may narrow the answer; the resolver checks every variant itself. */
+  /**
+   * Offered variants, page by page; a price range is in the currency of this market. The filters and the order only
+   * narrow and sort the products: the resolver checks and sorts every variant itself.
+   */
   readonly candidates: (
     filters: HomepageSectionFilters,
     offset: number,
+    order: HomepageCandidateOrder,
   ) => Effect.Effect<HomepageVariantPage, MerchandiseStoreFailure>;
   /** The range in the currency of this market; none when it cannot be converted. */
   readonly priceRange: (
@@ -80,12 +95,16 @@ export interface HomepageVariantAccessReader {
 const HomepageStockCoverageSchema = Schema.Literals([
   'covered',
   'insufficient',
+  /** Nobody may buy the variant here, whatever its stock. */
+  'not-offered',
   'on-demand-only',
   'sold-out',
   'unverifiable',
 ]);
 export type HomepageStockCoverage = typeof HomepageStockCoverageSchema.Type;
 export interface HomepageStockCoverageReader {
+  /** How many variants one question to the owner holds. */
+  readonly batchSize: number;
   readonly cover: (
     context: HomepageSectionContext,
     questions: readonly { readonly requiredQuantity: number; readonly variant: HomepageVariant }[],
@@ -106,22 +125,31 @@ export interface HomepageVariantPricesReader {
   ) => Effect.Effect<HomepageVariantPrices>;
 }
 
-export interface HomepageSectionResolverPorts {
-  readonly access: HomepageVariantAccessReader;
-  readonly catalogue: HomepageVariantCatalogueReader;
-  readonly prices: HomepageVariantPricesReader;
-  readonly sales: VariantSalesRankingReader;
-  readonly sections: StoredHomepageSectionsReader;
-  readonly stock: HomepageStockCoverageReader;
+/** Missing sales are an answer; only an unreadable database fails. */
+export interface StoredVariantSalesReader {
+  readonly rank: (request: VariantSalesRankingRequest) => Effect.Effect<VariantSalesRanking, MerchandiseStoreFailure>;
 }
 
-/** Until Assortment admits Merchandise: nothing is proven visible, so no card is shown. */
-export const unwiredAccess: HomepageVariantAccessReader = { decide: () => Effect.succeed(new Map()) };
-/** Until Availability admits Merchandise: no stock is confirmed, so no card is shown. */
-export const unwiredStock: HomepageStockCoverageReader = { cover: () => Effect.succeed(new Map()) };
-export const unwiredSales: VariantSalesRankingReader = { rank: () => Effect.succeed({ status: 'unavailable' }) };
+/** What this company's own rows answer. */
+export interface HomepageSectionStore {
+  readonly catalogue: HomepageVariantCatalogueReader;
+  readonly sales: StoredVariantSalesReader;
+  readonly sections: StoredHomepageSectionsReader;
+}
 
-/** A guest pays the shop's own market price. A customer's own price is Pricing's, which does not admit Merchandise. */
+export interface HomepageSectionResolverPorts {
+  readonly access: HomepageVariantAccessReader;
+  /** Runs `read` in the resolver's only transaction. No other owner may be asked while it is open. */
+  readonly inStore: <Answer>(
+    context: HomepageSectionContext,
+    read: (store: HomepageSectionStore) => Effect.Effect<Answer, MerchandiseStoreFailure>,
+  ) => Effect.Effect<Answer, HomepageSectionStoreError>;
+  readonly prices: HomepageVariantPricesReader;
+  readonly stock: HomepageStockCoverageReader;
+}
+export type HomepageSectionStoreError = MerchandiseStoreFailure | TransactionAborted;
+
+/** A guest pays the shop's own market price. A customer's own price is Pricing's, so a customer is shown none. */
 export const shopPrices: HomepageVariantPricesReader = {
   read: ({ customer }, variants) =>
     Effect.succeed(
@@ -137,12 +165,3 @@ export const shopPrices: HomepageVariantPricesReader = {
         : { status: 'not-shown' },
     ),
 };
-
-/** What a handler gives the resolver: its own transaction and the stored sections; the owner reads once they exist. */
-export interface HomepageSectionResolverOwner
-  extends
-    Partial<Pick<HomepageSectionResolverPorts, 'access' | 'prices' | 'sales' | 'stock'>>,
-    Pick<HomepageSectionResolverPorts, 'sections'> {
-  readonly db: MerchandiseDb;
-  readonly scope: StoreScope;
-}

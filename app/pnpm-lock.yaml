@@ -4929,6 +4929,15 @@ importers:
       '@app/admin-ui':
         specifier: workspace:*
         version: link:../../packages/admin-ui
+      '@app/assortment-contracts':
+        specifier: workspace:*
+        version: link:../../packages/assortment-contracts
+      '@app/assortment-storefront-contracts':
+        specifier: workspace:*
+        version: link:../../packages/assortment-storefront-contracts
+      '@app/availability-contracts':
+        specifier: workspace:*
+        version: link:../../packages/availability-contracts
       '@app/catalog':
         specifier: workspace:*
         version: link:../catalog
@@ -4965,6 +4974,9 @@ importers:
       '@app/shared-contracts':
         specifier: workspace:*
         version: link:../../packages/shared-contracts
+      '@app/storefront-registry-contracts':
+        specifier: workspace:*
+        version: link:../../packages/storefront-registry-contracts
       '@app/symmy-integration':
         specifier: workspace:*
         version: link:../symmy-integration

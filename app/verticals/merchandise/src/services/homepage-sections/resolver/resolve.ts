@@ -25,15 +25,23 @@ import { Array as EffectArray, DateTime, Effect, Match, Option, Random, Stream, 
 
 import type { MerchandiseStoreFailure } from '../../merchandise-store.ts';
 import type {
+  HomepageCandidateOrder,
   HomepageCardPrice,
   HomepageSectionPriceRange,
   HomepageSectionResolverPorts,
+  HomepageSectionStore,
+  HomepageSectionStoreError,
   HomepageStockCoverage,
   HomepageVariant,
 } from './ports.ts';
 
-/** How many automatic candidates are checked at once. */
-const CANDIDATE_BATCH = 48;
+/** How many times one section asks the owners about its next automatic candidates. */
+const CANDIDATE_ROUNDS = 4;
+/** Variants one section reads before it stops turning pages: what its rounds of the largest batch can check. */
+const CANDIDATES_READ = 120;
+const CANDIDATE_PAGES = 3;
+/** Sections that ask the owners at the same time. */
+const SECTIONS_AT_ONCE = 4;
 
 type Prices = ReadonlyMap<VariantId, HomepageCardPrice>;
 type Judgement =
@@ -111,6 +119,7 @@ const judge = Effect.fn('HomepageSections.judge')(function* judge(
       Match.when('insufficient', () =>
         refused({ neededQuantity: requiredOf(variant), reason: 'insufficient-stock', unit: variant.unit }),
       ),
+      Match.when('not-offered', () => refused(notVisible)),
       Match.whenOr('on-demand-only', 'sold-out', () => refused({ reason: 'sold-out' })),
       Match.when('unverifiable', () => refused(unknownAvailability)),
       Match.exhaustive,
@@ -201,94 +210,157 @@ const sorted = (by: DirectSort, candidates: readonly PricedVariant[]) =>
           .map(({ variant }) => variant),
       );
 
-interface Candidates {
-  /** The candidates that pass the filters, in order and in batches; the eligibility is not checked yet. */
-  readonly batches: Stream.Stream<readonly HomepageVariant[], MerchandiseStoreFailure>;
-  readonly salesData?: NonNullable<HomepageSectionPreview['salesData']>;
+/** What one section needs from this company's rows, read before any other owner is asked. */
+interface SectionRows {
+  readonly automatic?: {
+    /** Unfiltered and, but for the best sellers, unsorted. */
+    readonly candidates: readonly HomepageVariant[];
+    readonly priceRange: Option.Option<HomepageSectionPriceRange>;
+    readonly salesData?: NonNullable<HomepageSectionPreview['salesData']>;
+  };
+  /** The manual variants still in the catalogue. */
+  readonly manual: readonly HomepageVariant[];
 }
 
+const readCandidates = Effect.fn('HomepageSections.readCandidates')(function* readCandidates(
+  { catalogue }: HomepageSectionStore,
+  filters: HomepageSectionFilters,
+  order: HomepageCandidateOrder,
+) {
+  const wanted = order.by === 'bestselling' ? new Set(order.variantIds) : undefined;
+  const read = yield* Stream.paginate({ count: 0, offset: 0, page: 1 }, ({ count, offset, page }) =>
+    catalogue.candidates(filters, offset, order).pipe(
+      Effect.map(({ nextOffset, variants }) => {
+        const kept = variants.filter((variant) => wanted === undefined || wanted.has(idOf(variant)));
+        const total = count + kept.length;
+        return [
+          kept,
+          nextOffset === undefined || page === CANDIDATE_PAGES || total >= CANDIDATES_READ
+            ? Option.none()
+            : Option.some({ count: total, offset: nextOffset, page: page + 1 }),
+        ] as const;
+      }),
+    ),
+  ).pipe(Stream.runCollect);
+  const found = new Map(read.map((variant) => [idOf(variant), variant] as const));
+  return order.by === 'bestselling' ? order.variantIds.flatMap((id) => found.get(id) ?? []) : [...found.values()];
+});
+
+const readAutomatic = Effect.fn('HomepageSections.readAutomatic')(function* readAutomatic(
+  store: HomepageSectionStore,
+  { domain }: HomepageSectionContext,
+  { filters, sort }: HomepageSectionAutomaticRules,
+): Effect.fn.Return<NonNullable<SectionRows['automatic']>, MerchandiseStoreFailure> {
+  const priceRange =
+    filters.priceRange === undefined
+      ? Option.none<HomepageSectionPriceRange>()
+      : yield* store.catalogue.priceRange(filters.priceRange);
+  const narrowing = Option.match(priceRange, {
+    onNone: () => filters,
+    onSome: (converted) => ({ ...filters, priceRange: converted }),
+  });
+  /** A range that cannot be compared in this market selects nothing. */
+  const selectsNothing = filters.priceRange !== undefined && Option.isNone(priceRange);
+  if (sort.by !== 'bestselling') {
+    return { candidates: selectsNothing ? [] : yield* readCandidates(store, narrowing, sort), priceRange };
+  }
+  const sales = yield* store.sales.rank({ domain, period: sort.salesPeriod });
+  if (sales.status === 'unavailable') {
+    return { candidates: [], priceRange, salesData: 'unavailable' };
+  }
+  const ranked = sales.ranking
+    .toSorted((left, right) => right.distinctOrders - left.distinctOrders || byCodeThenId(left, right))
+    .map(({ variantId }) => variantId);
+  const variantIds = [...new Set(ranked)];
+  return {
+    candidates:
+      selectsNothing || variantIds.length === 0
+        ? []
+        : yield* readCandidates(store, narrowing, { by: 'bestselling', variantIds }),
+    priceRange,
+    salesData: variantIds.length === 0 ? 'no-sales' : 'available',
+  };
+});
+
+const readSection = Effect.fn('HomepageSections.readSection')(function* readSection(
+  store: HomepageSectionStore,
+  context: HomepageSectionContext,
+  { settings: { selection } }: HomepageSection,
+): Effect.fn.Return<SectionRows, MerchandiseStoreFailure> {
+  const manual =
+    selection.mode === 'automatic' || selection.items.length === 0
+      ? []
+      : yield* store.catalogue.byIds([...new Set(selection.items.map(({ variant }) => variant.variantId))]);
+  return selection.mode === 'manual'
+    ? { manual }
+    : { automatic: yield* readAutomatic(store, context, selection.automatic), manual };
+});
+
+/** The stored sections and, of the `wanted` ones, the rows their content is decided from: one short transaction. */
+const readSections = (
+  ports: HomepageSectionResolverPorts,
+  context: HomepageSectionContext,
+  wanted: (section: HomepageSection) => boolean,
+) =>
+  ports.inStore(
+    context,
+    Effect.fnUntraced(function* readStored(store) {
+      const stored = yield* store.sections.list;
+      const read = yield* Effect.forEach(
+        stored.filter(wanted),
+        (section) => readSection(store, context, section).pipe(Effect.map((rows) => ({ rows, section }))),
+        { concurrency: 1 },
+      );
+      return { read, stored };
+    }),
+  );
+
+/** The candidates that pass the filters, in order; the eligibility is not checked yet. */
 const candidatesOf = Effect.fn('HomepageSections.candidates')(function* candidatesOf(
   ports: HomepageSectionResolverPorts,
   context: HomepageSectionContext,
   { filters, sort }: HomepageSectionAutomaticRules,
-): Effect.fn.Return<Candidates, MerchandiseStoreFailure> {
-  const range =
-    filters.priceRange === undefined
-      ? Option.none<HomepageSectionPriceRange>()
-      : yield* ports.catalogue.priceRange(filters.priceRange);
-  /** The variants that pass the filters, each with its price in this context. */
-  const matching = (variants: readonly HomepageVariant[]) =>
-    ports.prices.read(context, variants).pipe(
-      Effect.map((answer) => {
-        const prices: Prices = answer.status === 'shown' ? answer.prices : new Map();
-        return variants.flatMap((variant) => {
-          const price = prices.get(idOf(variant));
-          return matches(filters, range, variant, price) ? [{ price, variant }] : [];
-        });
-      }),
-    );
-  if (sort.by === 'bestselling') {
-    const sales = yield* ports.sales.rank({ domain: context.domain, period: sort.salesPeriod });
-    if (sales.status === 'unavailable') {
-      return { batches: Stream.empty, salesData: 'unavailable' };
-    }
-    const ranked = sales.ranking
-      .toSorted((left, right) => right.distinctOrders - left.distinctOrders || byCodeThenId(left, right))
-      .map(({ variantId }) => variantId);
-    return {
-      batches: Stream.fromIterable(EffectArray.chunksOf([...new Set(ranked)], CANDIDATE_BATCH)).pipe(
-        Stream.mapEffect(
-          (ids) =>
-            ports.catalogue.byIds(ids).pipe(
-              Effect.flatMap(matching),
-              Effect.map((found) => {
-                const known = new Map(found.map(({ variant }) => [idOf(variant), variant] as const));
-                return ids.flatMap((id) => known.get(id) ?? []);
-              }),
-            ),
-          { concurrency: 1 },
-        ),
-      ),
-      salesData: ranked.length === 0 ? 'no-sales' : 'available',
-    };
-  }
-  const found = yield* Stream.paginate(0, (offset: number) =>
-    ports.catalogue
-      .candidates(filters, offset)
-      .pipe(
-        Effect.flatMap(({ nextOffset, variants }) =>
-          matching(variants).pipe(Effect.map((page) => [page, Option.fromUndefinedOr(nextOffset)] as const)),
-        ),
-      ),
-  ).pipe(Stream.runCollect);
-  const ordered = yield* sorted(sort.by, [...new Map(found.map((entry) => [idOf(entry.variant), entry])).values()]);
-  return { batches: Stream.fromIterable(EffectArray.chunksOf(ordered, CANDIDATE_BATCH)) };
+  { candidates, priceRange }: NonNullable<SectionRows['automatic']>,
+) {
+  const answer = yield* ports.prices.read(context, candidates);
+  const prices: Prices = answer.status === 'shown' ? answer.prices : new Map();
+  const matching = candidates.flatMap((variant) => {
+    const price = prices.get(idOf(variant));
+    return matches(filters, priceRange, variant, price) ? [{ price, variant }] : [];
+  });
+  return sort.by === 'bestselling' ? matching.map(({ variant }) => variant) : yield* sorted(sort.by, matching);
 });
 
-/** The first `limit` eligible candidates outside `placed`; a refused candidate only makes room for the next one. */
+/**
+ * The first `limit` eligible candidates outside `placed`; a refused candidate only makes room for the next one, for as
+ * many rounds as one section may ask.
+ */
 const automaticCards = (
   ports: HomepageSectionResolverPorts,
   context: HomepageSectionContext,
   minimumStock: number,
-  { batches }: Candidates,
+  candidates: readonly HomepageVariant[],
   limit: number,
   placed: ReadonlySet<VariantId>,
 ) =>
   limit === 0
     ? Effect.succeed([])
-    : batches.pipe(
+    : Stream.fromIterable(
+        EffectArray.chunksOf(
+          candidates.filter((variant) => !placed.has(idOf(variant))),
+          ports.stock.batchSize,
+        ).slice(0, CANDIDATE_ROUNDS),
+      ).pipe(
         Stream.mapEffect(
-          (batch) => {
-            const free = batch.filter((variant) => !placed.has(idOf(variant)));
-            return judge(ports, context, minimumStock, free).pipe(
+          (batch) =>
+            judge(ports, context, minimumStock, batch).pipe(
               Effect.map((judgements) =>
-                free.flatMap((variant) => {
+                batch.flatMap((variant) => {
                   const judgement = judgements.get(idOf(variant));
                   return judgement?.eligible === true ? [judgement.card] : [];
                 }),
               ),
-            );
-          },
+            ),
           { concurrency: 1 },
         ),
         Stream.flattenIterable,
@@ -311,6 +383,7 @@ const judgedItems = Effect.fn('HomepageSections.judgedItems')(function* judgedIt
   context: HomepageSectionContext,
   minimumStock: number,
   items: readonly HomepageSectionManualItem[],
+  found: readonly HomepageVariant[],
 ) {
   const byVariant = new Map<VariantId, HomepageSectionManualItem>();
   for (const item of items.toSorted((left, right) => left.position - right.position)) {
@@ -318,7 +391,6 @@ const judgedItems = Effect.fn('HomepageSections.judgedItems')(function* judgedIt
       byVariant.set(item.variant.variantId, item);
     }
   }
-  const found = byVariant.size === 0 ? [] : yield* ports.catalogue.byIds([...byVariant.keys()]);
   const known = new Map(
     found.flatMap((variant) =>
       byVariant.get(idOf(variant))?.variant.productId === variant.variant.productId
@@ -345,9 +417,10 @@ const contentOf = Effect.fn('HomepageSections.content')(function* contentOf(
   ports: HomepageSectionResolverPorts,
   context: HomepageSectionContext,
   { settings: { maximumCards, minimumStock = 0, selection } }: HomepageSection,
-): Effect.fn.Return<SectionContent, MerchandiseStoreFailure> {
+  { automatic: rows, manual }: SectionRows,
+): Effect.fn.Return<SectionContent> {
   const judged =
-    selection.mode === 'automatic' ? [] : yield* judgedItems(ports, context, minimumStock, selection.items);
+    selection.mode === 'automatic' ? [] : yield* judgedItems(ports, context, minimumStock, selection.items, manual);
   if (selection.mode === 'manual') {
     const cards: HomepageSectionCard[] = [];
     const omittedItems: HomepageSectionOmittedItem[] = [];
@@ -372,7 +445,7 @@ const contentOf = Effect.fn('HomepageSections.content')(function* contentOf(
       omittedItems.push(omittedItem(entry, entry.judgement.omission));
     }
   }
-  const candidates = yield* candidatesOf(ports, context, selection.automatic);
+  const candidates = rows === undefined ? [] : yield* candidatesOf(ports, context, selection.automatic, rows);
   const automatic = (yield* automaticCards(
     ports,
     context,
@@ -385,9 +458,7 @@ const contentOf = Effect.fn('HomepageSections.content')(function* contentOf(
     { length: maximumCards },
     (_, index) => pinned.get(index + 1) ?? automatic.next().value,
   ).filter((card) => card !== undefined);
-  return candidates.salesData === undefined
-    ? { cards, omittedItems }
-    : { cards, omittedItems, salesData: candidates.salesData };
+  return rows?.salesData === undefined ? { cards, omittedItems } : { cards, omittedItems, salesData: rows.salesData };
 });
 
 /** Why the section is not shown before its content is known. The start is included, the end is not. */
@@ -428,20 +499,27 @@ const nextScheduleChange = (
 export const resolveForStorefront = Effect.fn('HomepageSections.resolveForStorefront')(function* resolveForStorefront(
   context: ResolvedHomepageSectionsRequest,
   ports: HomepageSectionResolverPorts,
-): Effect.fn.Return<ResolvedHomepageSectionsResponse, MerchandiseStoreFailure> {
+): Effect.fn.Return<ResolvedHomepageSectionsResponse, HomepageSectionStoreError> {
   const now = yield* DateTime.now;
-  const stored = yield* ports.sections.list;
+  const { read, stored } = yield* readSections(
+    ports,
+    context,
+    (section) => scheduleOf(section, context.domain, now) === 'shown',
+  );
   const resolvedSections = yield* Effect.forEach(
-    stored.filter((section) => scheduleOf(section, context.domain, now) === 'shown'),
-    (section) =>
-      contentOf(ports, context, section).pipe(
+    read,
+    ({ rows, section }) =>
+      contentOf(ports, context, section, rows).pipe(
         Effect.map(({ cards }): ResolvedHomepageSection => ({ cards, id: section.id, name: section.settings.name })),
       ),
-    { concurrency: 1 },
+    { concurrency: SECTIONS_AT_ONCE },
   );
-  const sections = resolvedSections.filter(({ cards }) => cards.length > 0);
   const nextScheduleChangeAt = nextScheduleChange(stored, context.domain, now);
-  const resolved = { resolvedAt: now, sections };
+  const resolved = {
+    configured: stored.some(({ settings }) => settings.domains.includes(context.domain)),
+    resolvedAt: now,
+    sections: resolvedSections.filter(({ cards }) => cards.length > 0),
+  };
   return nextScheduleChangeAt === undefined ? resolved : { ...resolved, nextScheduleChangeAt };
 });
 
@@ -449,16 +527,15 @@ export const resolveForStorefront = Effect.fn('HomepageSections.resolveForStoref
 export const resolveForPreview = Effect.fn('HomepageSections.resolveForPreview')(function* resolveForPreview(
   { at, context, sectionId }: HomepageSectionsPreviewRequest,
   ports: HomepageSectionResolverPorts,
-): Effect.fn.Return<HomepageSectionsPreviewResponse, MerchandiseStoreFailure> {
+): Effect.fn.Return<HomepageSectionsPreviewResponse, HomepageSectionStoreError> {
   const now = at ?? (yield* DateTime.now);
-  const stored = yield* ports.sections.list;
-  const previewed = stored.filter(({ id, settings }) =>
+  const { read } = yield* readSections(ports, context, ({ id, settings }) =>
     sectionId === undefined ? settings.domains.includes(context.domain) : id === sectionId,
   );
   const sections = yield* Effect.forEach(
-    previewed,
-    (section) =>
-      contentOf(ports, context, section).pipe(
+    read,
+    ({ rows, section }) =>
+      contentOf(ports, context, section, rows).pipe(
         Effect.map((content): HomepageSectionPreview => {
           const schedule = scheduleOf(section, context.domain, now);
           return {
@@ -469,7 +546,7 @@ export const resolveForPreview = Effect.fn('HomepageSections.resolveForPreview')
           };
         }),
       ),
-    { concurrency: 1 },
+    { concurrency: SECTIONS_AT_ONCE },
   );
   return { resolvedAt: now, sections };
 });

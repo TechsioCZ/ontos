@@ -16,14 +16,10 @@ import { DateTime, Effect, Option, Predicate, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
 
-import {
-  shopPrices,
-  unwiredAccess,
-  unwiredSales,
-  unwiredStock,
-} from '../../src/services/homepage-sections/resolver/ports.ts';
+import { shopPrices } from '../../src/services/homepage-sections/resolver/ports.ts';
 import type {
   HomepageSectionResolverPorts,
+  HomepageSectionStore,
   HomepageStockCoverage,
   HomepageVariant,
 } from '../../src/services/homepage-sections/resolver/ports.ts';
@@ -58,6 +54,8 @@ const variant = (id: string, fields: Partial<HomepageVariant> = {}): HomepageVar
   ...fields,
 });
 
+const unwiredSales: VariantSalesRankingReader = { rank: () => Effect.succeed({ status: 'unavailable' }) };
+const silent = () => Effect.succeed(new Map());
 type Stock = number | 'on-demand-only' | 'unverifiable';
 
 /** One sale: the order, when the shop accepted it, and a line per entry. */
@@ -97,7 +95,7 @@ interface World {
   readonly hidden?: (context: HomepageSectionContext, id: string) => boolean;
   readonly pageSize?: number;
   readonly sales?: VariantSalesRankingReader;
-  readonly sections: HomepageSectionResolverPorts['sections'];
+  readonly sections: HomepageSectionStore['sections'];
   /** Pieces in stock by variant; 1000 when not stated. */
   readonly stock?: Readonly<Record<string, Stock>>;
 }
@@ -131,22 +129,26 @@ const portsOf = ({
         ),
       ),
   },
-  catalogue: {
-    byIds: (ids) => {
-      const asked = new Set(ids);
-      return Effect.succeed(catalogue.filter((entry) => asked.has(entry.variant.variantId)));
-    },
-    candidates: (_filters, offset) =>
-      Effect.succeed({
-        nextOffset: offset + pageSize < catalogue.length ? offset + pageSize : undefined,
-        variants: catalogue.slice(offset, offset + pageSize),
-      }),
-    priceRange: (range) => Effect.succeed(Option.some(range)),
-  },
+  inStore: (_context, read) =>
+    read({
+      catalogue: {
+        byIds: (ids) => {
+          const asked = new Set(ids);
+          return Effect.succeed(catalogue.filter((entry) => asked.has(entry.variant.variantId)));
+        },
+        candidates: (_filters, offset) =>
+          Effect.succeed({
+            nextOffset: offset + pageSize < catalogue.length ? offset + pageSize : undefined,
+            variants: catalogue.slice(offset, offset + pageSize),
+          }),
+        priceRange: (range) => Effect.succeed(Option.some(range)),
+      },
+      sales,
+      sections,
+    }),
   prices: shopPrices,
-  sales,
-  sections,
   stock: {
+    batchSize: 30,
     cover: (_context, questions) =>
       Effect.succeed(
         new Map(
@@ -510,7 +512,7 @@ it.effect('S12 the preview names a saved variant whose stock cannot be verified'
 it.effect('S12 owners that are not connected yet never show a card', () =>
   Effect.gen(function* s12Unwired() {
     const ports = portsOf({ catalogue: [A], sections: stored(section(1, manual('A'))) });
-    for (const unwired of [{ access: unwiredAccess }, { stock: unwiredStock }]) {
+    for (const unwired of [{ access: { decide: silent } }, { stock: { batchSize: 30, cover: silent } }]) {
       const { sections } = yield* resolveForPreview({ context: b2c }, { ...ports, ...unwired });
       expect(sections).toMatchObject([
         { cards: [], omittedItems: [{ omission: { reason: 'availability-unknown' } }], visibility: 'empty' },

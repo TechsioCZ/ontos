@@ -4,6 +4,7 @@
 // Merchandise shares one owner-authored backend declaration across its API and full UI view.
 import { OwnerActionApprovalApi } from '@app/core-runtime/access/approvals/owner-api';
 import {
+  ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY,
   defineVerticalRuntimeRegistration,
   ShellNavigationContributionSchema,
   ShellPageContributionSchema,
@@ -69,6 +70,78 @@ const ordersPageKey = 'demo.merchandise.page.orders';
 const homepageSectionsPageKey = 'demo.merchandise.page.homepage-sections';
 
 const productDetailPageKey = 'demo.merchandise.page.product-detail';
+
+const previewRead = 'homepage-sections-preview';
+const storefrontRead = 'resolved-homepage-sections';
+
+const homepageSectionRequirement = (
+  read: typeof previewRead | typeof storefrontRead,
+  name: string,
+  provider: { readonly api: string; readonly moduleId: string },
+  legalEntityScope: 'subject' | 'tenant',
+  evidence: string,
+) => ({
+  callers: [{ kind: 'person' as const, legalEntityScope }],
+  condition: 'demo.merchandise.condition.homepage-sections',
+  entrypointKey: `demo.merchandise.api.${read}`,
+  evidence: [evidence],
+  key: `demo.merchandise.requirement.${read}-${name}`,
+  provider: {
+    entrypointKey: `${provider.moduleId}.api.${provider.api}`,
+    moduleId: provider.moduleId,
+    schemaVersion: '1',
+  },
+});
+const assortmentModuleId = 'commerce.assortment';
+const availabilityModuleId = 'commerce.availability';
+
+/** What the two homepage section reads ask other owners; without an answer a section shows no card. */
+const homepageSectionRequirements = [
+  ...([previewRead, storefrontRead] as const).flatMap((read) => [
+    homepageSectionRequirement(
+      read,
+      'application',
+      { api: 'current-storefront-application', moduleId: 'commerce.storefront-registry' },
+      'subject',
+      'commerce.storefront-registry.storefront-application.read-current',
+    ),
+    homepageSectionRequirement(
+      read,
+      'products',
+      { api: 'product-page', moduleId: 'commerce.catalog' },
+      'tenant',
+      'commerce.catalog.product-page.read',
+    ),
+  ]),
+  homepageSectionRequirement(
+    previewRead,
+    'disclosure',
+    { api: 'publication-disclosure', moduleId: assortmentModuleId },
+    'tenant',
+    'commerce.assortment.publication-disclosure.read',
+  ),
+  homepageSectionRequirement(
+    previewRead,
+    'offer',
+    { api: 'publication-availability', moduleId: availabilityModuleId },
+    'subject',
+    'commerce.availability.publication-availability.read',
+  ),
+  homepageSectionRequirement(
+    storefrontRead,
+    'stock',
+    { api: 'current-availability-set', moduleId: availabilityModuleId },
+    'subject',
+    'commerce.availability.current-availability-set.read',
+  ),
+  homepageSectionRequirement(
+    storefrontRead,
+    'visibility',
+    { api: 'storefront-product-listing', moduleId: assortmentModuleId },
+    'subject',
+    'commerce.assortment.storefront-product-listing.read',
+  ),
+];
 
 export const merchandiseRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'] = {
   module: {
@@ -384,6 +457,12 @@ export const merchandiseRuntimeManifest: VerticalRuntimeRegistrationInput['manif
       ],
       timelines: [],
     },
+  },
+  requirements: {
+    coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],
+    intrinsic: [],
+    operations: homepageSectionRequirements,
+    schemaVersion: '1',
   },
 };
 
