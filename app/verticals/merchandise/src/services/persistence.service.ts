@@ -263,7 +263,7 @@ import {
   recordTakenSourcePrices,
   storedSourcePriceIn,
 } from './source-price-order.ts';
-import type { TakenSourcePrice, TakenSourcePrices } from './source-price-order.ts';
+import type { SourceRowOf, TakenSourcePrice, TakenSourcePrices } from './source-price-order.ts';
 import { sameSourceOwnedFields } from './source-owned-fields.ts';
 import {
   currentTaxRateBook,
@@ -2347,6 +2347,22 @@ const upsertSourceProduct = Effect.fn('Merchandise.upsertSourceProduct')(functio
   } satisfies SourceUpsertChange;
 });
 
+/** The rows whose unit the ERP owns, by their Catalog variant; a linked staff product keeps its own and is none. */
+const sourceRowIn =
+  (products: readonly Product[]): SourceRowOf =>
+  (catalogVariantId) => {
+    const [row] = products.flatMap((product) => {
+      const variant = product.variants?.find((entry) => entry.catalogVariantId === catalogVariantId);
+      if (variant === undefined && product.catalogVariantId !== catalogVariantId) {
+        return [];
+      }
+      const unit = variant === undefined ? salesUnitOf(product) : variant.unit;
+      const counted = product.symmyStock?.find((entry) => entry.variantId === variant?.id);
+      return (variant ?? product).sourceUnitOwned === true && unit !== undefined ? [{ counted, unit }] : [];
+    });
+    return row;
+  };
+
 /** The upsert with its prices judged by what the shop took last, and what it took now. */
 const upsertOrderedSourceProduct = Effect.fn('Merchandise.upsertOrderedSourceProduct')(function* upsertOrdered(
   state: MerchandiseState,
@@ -2354,7 +2370,12 @@ const upsertOrderedSourceProduct = Effect.fn('Merchandise.upsertOrderedSourcePro
   input: MerchandiseCommandInput,
 ) {
   const taken = input.takenSourcePrices ?? new Map<string, TakenSourcePrice>();
-  const { command, leftOut, unconfirmed } = judgeSourcePrices(value, taken, storedSourcePriceIn(state.products));
+  const { command, leftOut, unconfirmed } = judgeSourcePrices(
+    value,
+    taken,
+    storedSourcePriceIn(state.products),
+    sourceRowIn(state.products),
+  );
   const change = yield* upsertSourceProduct(state, command, input);
   const stored = storedSourcePriceIn(change.state.products);
   const priceEndsUnknown = [...unconfirmed.keys()].filter(

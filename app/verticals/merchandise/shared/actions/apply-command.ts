@@ -772,7 +772,7 @@ export const ApplyUpsertSourceProductsCommandSchema = Schema.TaggedStruct('Upser
  * - `OLDER`: said before what the shop took or heard last of the variant; what it holds is newer;
  * - `UNDATED`: without its time, although the shop already took or heard something dated of the variant;
  * - `NOT_STORED`: no row of the shop stores the stated price, because the product was not created (it has no price above
- *   zero) or its shop product lacks the variant.
+ *   zero), its shop product lacks the variant, or it was stated in another unit than the ERP's terms gave the row.
  */
 export const SourceNotAppliedSchema = Schema.Struct({
   catalogVariantId: CatalogVariantIdReferenceSchema,

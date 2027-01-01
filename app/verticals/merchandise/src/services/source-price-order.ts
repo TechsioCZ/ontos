@@ -96,6 +96,45 @@ const withoutTerms = ({
   ...rest
 }: SourceVariant): SourceVariant => rest;
 
+/** What the row of a Catalog variant sells in by the ERP's word, and the last count the shop took of it. */
+export interface SourceRow {
+  readonly counted: NonNullable<Product['symmyStock']>[number] | undefined;
+  readonly unit: string;
+}
+/** The row linked to a Catalog variant, or undefined when there is none or its unit is not the ERP's. */
+export type SourceRowOf = (catalogVariantId: string) => SourceRow | undefined;
+
+/**
+ * Whether the copy could not read the ERP's terms and names another unit than they gave the row: it is only the one
+ * Inventory counted in when the copy read it, before the shop took those terms or after. Nothing orders the two.
+ */
+const isForeignUnit = (
+  { termsUnread, unit }: SourceVariant,
+  last: TakenSourcePrice | undefined,
+  row: SourceRow | undefined,
+): boolean =>
+  termsUnread === true &&
+  unit !== undefined &&
+  row !== undefined &&
+  row.unit !== unit &&
+  (last?.termsStatedAt ?? null) !== null;
+
+/**
+ * The variant without a count in another unit than its row sells in: none is converted. None at all is as much in every
+ * unit, so a sell-out stays when some place was counted after the count the shop took last, and none before it.
+ */
+const withoutForeignCount = (variant: SourceVariant, counted: SourceRow['counted']): SourceVariant => {
+  const { stockObservations, stockOnHand, ...rest } = variant;
+  const places = Object.entries(stockObservations ?? {}).map(([place, at]) => ({
+    at,
+    known: counted?.observations?.[place],
+  }));
+  const isNewer =
+    places.some(({ at, known }) => known === undefined || DateTime.isGreaterThan(at, known)) &&
+    places.every(({ at, known }) => known === undefined || !DateTime.isLessThan(at, known));
+  return stockOnHand === 0 && isNewer ? variant : rest;
+};
+
 /** The variant without a price: its row keeps the one it has. */
 const withoutPrice = ({
   priceNetMinor: _price,
@@ -111,25 +150,43 @@ const withoutPrice = ({
  * still stores. Of any other price (stored before this record, under another price key, or set by staff) the end is not
  * known here: nothing is taken off sale, and the variants are named in `unconfirmed` to be reported. When Pricing said
  * it is still recorded, so an older answer cannot put the price that ended back.
+ * Terms that could not be read never undo those the shop took: another unit is left out with them, and so are its count
+ * and its price. A price names no unit but the one stated beside it, and the copy itself sends none of a variant whose
+ * units are known to differ. The end of the very price the shop took needs no unit.
  */
-export const judgeSourcePrices = (command: SourceCommand, taken: TakenSourcePrices, stored: StoredSourcePrice) => {
+export const judgeSourcePrices = (
+  command: SourceCommand,
+  taken: TakenSourcePrices,
+  stored: StoredSourcePrice,
+  rowOf: SourceRowOf,
+) => {
   const unconfirmed = new Map<string, SourceVariant['priceSource']>();
   const leftOut: SourceNotApplied[] = [];
   const variants = command.variants.map((variant) => {
-    const { catalogVariantId, priceRemoved, priceSource } = variant;
+    const { catalogVariantId, priceNetMinor, priceRemoved, priceSource } = variant;
     const last = taken.get(catalogVariantId);
-    const termsReason = termsLeftOut(variant, last);
+    const row = variant.termsUnread === true ? rowOf(catalogVariantId) : undefined;
+    const isForeign = isForeignUnit(variant, last, row);
+    const termsReason = isForeign ? 'UNDATED' : termsLeftOut(variant, last);
     if (termsReason !== undefined) {
       leftOut.push({ catalogVariantId, figure: 'TERMS', reason: termsReason });
     }
-    const current = termsReason === undefined ? variant : withoutTerms(variant);
+    const countable = isForeign ? withoutForeignCount(variant, row?.counted) : variant;
+    const current = termsReason === undefined ? variant : withoutTerms(countable);
     const priceReason = priceLeftOut(variant, last);
     if (priceReason !== undefined) {
       leftOut.push({ catalogVariantId, figure: 'PRICE', reason: priceReason });
       return withoutPrice(current);
     }
     if (priceRemoved === undefined) {
-      return current;
+      if (!isForeign) {
+        return current;
+      }
+      // An equal number is stored, and is no word that the shop took this price.
+      if ((priceNetMinor ?? null) !== null && priceNetMinor !== stored(catalogVariantId)) {
+        leftOut.push({ catalogVariantId, figure: 'PRICE', reason: 'NOT_STORED' });
+      }
+      return withoutPrice(current);
     }
     if (
       priceSource !== undefined &&

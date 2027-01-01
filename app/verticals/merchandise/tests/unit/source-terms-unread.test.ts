@@ -138,14 +138,10 @@ it.effect('every row the shop has is copied as the same write without the mark c
     } as const;
     const linked = source(withTerms(1, counted(1, 'ks', 30)));
     for (const [name, before, last] of [
-      ['imported, another unit', [imported], [counted(3, 'ks', 7)]],
-      ['imported, sold out', [imported], [counted(3, 'ks', 0)]],
+      // In another unit than the ERP stated: source-terms-authority.test.ts.
       ['imported, its own unit', [imported], [counted(3, 'm', 7)]],
-      [
-        'imported, a new variant beside',
-        [group],
-        ['a', 'b', 'c'].map((id) => counted(3, 'ks', id === 'a' ? 0 : 7, id)),
-      ],
+      ['imported, its own unit, sold out', [imported], [counted(3, 'm', 0)]],
+      ['imported, a new variant beside', [group], ['a', 'b', 'c'].map((id) => counted(3, 'm', id === 'a' ? 0 : 7, id))],
       ['staff product, linked', [staffMade, receipt, linked], [counted(3, 'm', 7)]],
       ['staff product, linked, sold out', [staffMade, receipt, linked], [counted(3, 'm', 0)]],
       ['staff product, first link', [staffMade, receipt], [counted(3, 'm', 7)]],

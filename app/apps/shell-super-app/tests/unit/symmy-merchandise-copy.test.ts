@@ -2018,6 +2018,81 @@ const unmarked = (sent: readonly WrittenProduct[]): readonly WrittenProduct[] =>
     variants: command.variants.map(({ termsUnread: _unread, ...variant }) => variant),
   }));
 
+it.effect('a product that turns into pieces keeps the price of its metre until its terms can be read', () => {
+  const products = ownedProducts(2);
+  const [turned, other] = products;
+  assert.isOk(turned);
+  assert.isOk(other);
+  Object.assign(turned, { countedIn: 'm', stock: '3', terms: termsIn('m') });
+  Object.assign(other, { terms: termsIn('ks') });
+  const owners = ownersOf(products);
+  const sent: WrittenProduct[] = [];
+  owners.hooks.saved = (command) => {
+    sent.push(command);
+  };
+  const codes = [turned.code, other.code];
+  return Effect.gen(function* turnedIntoPieces() {
+    yield* owners.copy(codes);
+    const before = (yield* shopAfter(sent)).products.get(turned.code);
+    expect(before).toMatchObject({ currentPriceMinor: 1000, unit: 'm' });
+    // Pieces at 1.20, and the ERP's terms of them cannot be read; the other product has a new price as well.
+    delete turned.countedIn;
+    Object.assign(turned, { price: '1.2', revision: 2, stock: '7', terms: termsIn('ks') });
+    Object.assign(other, { price: '12', revision: 2 });
+    owners.hooks.refusesRead = (name) => name === 'symmy-variant-sales-terms';
+    yield* owners.copy(codes);
+    const during = yield* shopAfter(sent);
+    expect(during.products.get(turned.code)).toEqual(before);
+    expect(during.products.get(other.code)).toMatchObject({ currentPriceMinor: 1200, unit: 'ks' });
+    const answered = sent.findLastIndex(({ erpCode }) => erpCode === turned.code);
+    expect(during.answers[answered]).toMatchObject({
+      notApplied: [
+        { figure: 'TERMS', reason: 'UNDATED' },
+        { figure: 'PRICE', reason: 'NOT_STORED' },
+      ],
+    });
+    owners.hooks.refusesRead = () => false;
+    yield* owners.copy(codes);
+    const after = (yield* shopAfter(sent)).products.get(turned.code);
+    expect(after).toMatchObject({ currentPriceMinor: 120, minimumQuantity: 5, unit: 'ks' });
+  });
+});
+
+it.effect(
+  'a copy that could not read the terms undoes nothing when it reaches the shop after one that read them',
+  () => {
+    const products = ownedProducts(1);
+    const [product] = products;
+    assert.isOk(product);
+    Object.assign(product, { stock: '7', terms: termsIn('m') });
+    const owners = ownersOf(products);
+    const sent: WrittenProduct[] = [];
+    owners.hooks.saved = (command) => {
+      sent.push(command);
+    };
+    return Effect.gen(function* lateWrite() {
+      owners.hooks.refusesRead = (name) => name === 'symmy-variant-sales-terms';
+      yield* owners.copy([product.code]);
+      owners.hooks.refusesRead = () => false;
+      Object.assign(product, { countedIn: 'm', stock: '3' });
+      yield* owners.copy([product.code]);
+      const [late, repair] = sent;
+      assert.isOk(late);
+      assert.isOk(repair);
+      // The first one is held up on its way and executed last, with the same time of its count.
+      const { answers, products: rows } = yield* shopAfter([repair, late]);
+      const expected = (yield* shopAfter([repair])).products.get(product.code);
+      expect(expected).toMatchObject({ minimumQuantity: 5, unit: 'm' });
+      expect(rows.get(product.code)).toEqual(expected);
+      expect(answers.at(-1)).toMatchObject({
+        notApplied: [{ figure: 'TERMS', reason: 'UNDATED' }],
+        outcome: 'UNCHANGED',
+      });
+      expect(answers.at(-1)).not.toHaveProperty('stockTaken');
+    });
+  },
+);
+
 it.effect(
   'a refused page of sales terms creates no product, and copies the products the shop has as ever',
   () => {
