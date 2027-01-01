@@ -6,7 +6,7 @@ import { getBrandId } from "@/brand/market-policy";
 import { portalCookie } from "@/ontos/account";
 import { getActiveMarketEntry, marketReadsFor } from "@/ontos/active-market";
 import { requestChannel } from "@/ontos/channel";
-import { withCustomerPrices } from "@/ontos/customer-prices";
+import { withSearchHitPrices } from "@/ontos/customer-prices";
 import { guard, jsonValue, problem, requestDictionary } from "@/ontos/http";
 import { storefrontRuntime } from "@/ontos/runtime";
 import { SEARCH_QUERY_MIN_LENGTH } from "@/ontos/search-query";
@@ -61,7 +61,7 @@ export const POST = async (request: Request) => {
         : products.filter((product) => product.catalogProductId !== undefined);
     const pricesAsked = own.length > 0 && asksPrices(body);
     const priced = pricesAsked
-      ? await withCustomerPrices({ ...page, products: own }, lifetime)
+      ? await withSearchHitPrices({ ...page, products: own }, lifetime)
       : { products: [] };
     // The index's own „no price“ is an answer; one that appeared here is a price nobody could decide.
     const decided = new Map(

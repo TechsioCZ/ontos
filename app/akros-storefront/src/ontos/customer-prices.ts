@@ -713,8 +713,8 @@ const readMatchedRecords = async (
 /**
  * Listing cards carry no variant records, so a Symmy-linked group's variants (and their Catalog variants) are read
  * in full for a signed-in visitor before Pricing is asked: the shared answer (`shared`: no customer prices, never
- * personalised itself). Of a search hit that stands for one variant only that one is read, and so priced. A guest reads
- * nothing more; a failed read leaves the cards without an amount.
+ * personalised itself). With `matchedOnly`, of a hit that stands for one variant only that one is read, and so priced. A
+ * guest reads nothing more; a failed read leaves the cards without an amount.
  */
 const withVariantRecords = async (
   catalog: LoadCatalog,
@@ -722,6 +722,7 @@ const withVariantRecords = async (
   operation: Operation,
   charged: boolean,
   account: CustomerPriceAccountPort,
+  matchedOnly: boolean,
 ): Promise<readonly CatalogProduct[]> => {
   const groups = products.filter(lacksVariants);
   if (groups.length === 0) {
@@ -732,8 +733,9 @@ const withVariantRecords = async (
     return products;
   }
   const details = new Map<string, CatalogProduct["detail"]>();
-  const matched = groups.filter((group) => matchedVariantId(group) !== undefined);
-  const whole = groups.filter((group) => matchedVariantId(group) === undefined);
+  const narrowed = (group: CatalogProduct) => matchedOnly && matchedVariantId(group) !== undefined;
+  const matched = groups.filter(narrowed);
+  const whole = groups.filter((group) => !narrowed(group));
   try {
     // Both settle, so a read that fails leaves the other one's cards their prices.
     const reads = await Promise.allSettled([
@@ -905,9 +907,11 @@ export const createEarlyPrices =
  * The page with the signed-in customer's own group prices on its Symmy-linked units (a new page; the shared answer is
  * never changed). Only a page in the currency of the company's ERP prices is repriced. `charged`: a price that stays
  * undecided fails the call; otherwise its unit is shown without an amount. `early`: prices a charge asked for meanwhile.
+ * `matchedOnly`: the reader's pages show a hit of one variant as that variant, never as its group. A category filtered by
+ * a word gets the same hits and shows the group's lowest price, which only all its variants can tell.
  */
 export const createCustomerPriceReader =
-  (account: CustomerPriceAccountPort, catalog: LoadCatalog) =>
+  (account: CustomerPriceAccountPort, catalog: LoadCatalog, matchedOnly = false) =>
   async (
     page: ProductPage,
     operation: Operation,
@@ -918,7 +922,14 @@ export const createCustomerPriceReader =
     if (scope === undefined) {
       return page;
     }
-    const products = await withVariantRecords(catalog, page.products, operation, charged, account);
+    const products = await withVariantRecords(
+      catalog,
+      page.products,
+      operation,
+      charged,
+      account,
+      matchedOnly,
+    );
     const refs = refsOf(products);
     if (refs.length === 0 && (charged || !products.some(lacksVariants))) {
       return page;
@@ -958,6 +969,8 @@ export const isWarmUpDue = async () =>
   readyForShoppers(process.uptime()) && isWarmUpVisit(await headers());
 export const warmVariantRecords = createVariantRecordWarmUp(loadCatalog, isWarmUpDue);
 export const withCustomerPrices = createCustomerPriceReader(account, loadCatalog);
+/** For the header's search and the results page alone: see `matchedOnly`. */
+export const withSearchHitPrices = createCustomerPriceReader(account, loadCatalog, true);
 export const askEarlyPrices = createEarlyPrices(account);
 
 /** The group price claim of one cart line, from a page read with `withCustomerPrices` (charged). */

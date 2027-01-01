@@ -10,7 +10,7 @@ import type { ProductPage } from "./catalog-projection";
 import { readCatalog } from "./catalog-server";
 import type { CatalogProduct } from "./catalog-types";
 import { inChannel, requestChannel } from "./channel";
-import { withCustomerPrices } from "./customer-prices";
+import { withSearchHitPrices } from "./customer-prices";
 import { storefrontRuntime } from "./runtime";
 import { MAX_STALE_MS } from "./shared-read";
 import { searchSuggestions } from "./suggestion-index";
@@ -223,7 +223,7 @@ export const readSearchPage = async (query: string, requested: number, operation
     readCards: async (): Promise<ProductPage> => {
       const [texts, priced] = await Promise.all([
         withCardTexts(scope, hits),
-        withCustomerPrices(hits, operation),
+        withSearchHitPrices(hits, operation),
       ]);
       const products = priced.products.map((own, index) => {
         const product = texts.products[index];

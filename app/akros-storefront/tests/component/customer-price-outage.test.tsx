@@ -5,16 +5,20 @@ import { prerender } from "react-dom/static.node";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { adaptForAppRouterInstance } from "next/dist/shared/lib/router/adapters";
 import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
-import { Schema } from "effect";
+import { Schema, Struct } from "effect";
 
 import HomePage from "@/app/(home)/page";
 import { GET as checkoutRecommendations } from "@/app/api/ontos/checkout/recommendations/route";
 import CategoryPage from "@/app/kategorie/[slug]/page";
 import NewsPage from "@/app/novinky-a-akce/page";
+import { POST as searchHeader } from "@/app/api/ontos/search/route";
+import SearchPage from "@/app/vyhledavani/page";
 import { CartProvider } from "@/features/cart/cart-provider";
 import { resolveCartImport } from "@/ontos/cart-import";
 import { readCartProducts } from "@/ontos/catalog-server";
 import { resolveReorder } from "@/ontos/reorder";
+import { clearSharedReads } from "@/ontos/shared-read";
+import { fillSuggestionIndexes } from "@/ontos/suggestion-index";
 import { storefrontRuntime } from "@/ontos/runtime";
 import { activeMarketCatalog, catalogMarket } from "../support/active-market-catalog";
 import { serveHttp } from "../support/http";
@@ -66,7 +70,43 @@ const category = {
 const decodeQuery = Schema.decodeUnknownSync(
   Schema.Struct({ view: Schema.Struct({ storefrontCatalog: Schema.JsonObject }) }),
 );
+/** One group whose variant B alone the word "M8" names; the customer's prices of its variants differ. */
+const SIZES = { A: "M6", B: "M8", C: "M10" } as const;
+const unitOf = (name: string) => `${name}3333333-3333-4333-8333-333333333333`;
+const offer = (name: "A" | "B" | "C") => ({
+  availability: "IN_STOCK",
+  currency: "CZK",
+  grossPriceMinor: 12_100,
+  id: name,
+  name: SIZES[name],
+  priceMinor: 10_000,
+  sku: `G-${name}`,
+  stockOnHand: 20,
+  unit: "ks",
+});
+const group = (query: Schema.JsonObject) => {
+  const asked = Schema.decodeUnknownSync(Schema.Array(Schema.String))(
+    query.variantIds ?? ["A", "B", "C"],
+  );
+  return {
+    ...Struct.omit(card("group", 5), ["catalogVariantId"]),
+    currentPriceMinor: 10_000,
+    grossPriceMinor: 12_100,
+    variantSummary: { count: 3, minGrossPriceMinor: 12_100, stockOnHand: 60, units: ["ks"] },
+    ...(query.fields === "full" && {
+      variantRecords: (["A", "B", "C"] as const)
+        .filter((name) => asked.includes(name))
+        .map((name) => ({ ...offer(name), active: true, catalogVariantId: unitOf(name) })),
+    }),
+    ...(query.q !== undefined && { searchMatch: { kind: "single", variant: offer("B") } }),
+  };
+};
+const isGroupRead = (query: Schema.JsonObject) =>
+  query.q !== undefined || JSON.stringify(query.productIds ?? []).includes("group");
 const selected = (query: Schema.JsonObject) => {
+  if (isGroupRead(query)) {
+    return [group(query)];
+  }
   if (query.mode === "categories") {
     return [];
   }
@@ -79,13 +119,23 @@ const selected = (query: Schema.JsonObject) => {
   return [listed];
 };
 
+const decodeQuestion = Schema.decodeUnknownSync(
+  Schema.Struct({ variants: Schema.Array(Schema.Struct({ variantId: Schema.String })) }),
+);
+
 let network: Awaited<ReturnType<typeof serveHttp>>;
 let brand: string;
 let refusal: number;
+/** The customer's net price of each variant of the group, in Kč; null for one nobody can decide. */
+let groupPrices: Record<string, string | null> | null;
+/** The variants of each price question. */
+let asked: string[][];
 const browsers: Window[] = [];
 
 beforeEach(async () => {
   refusal = 503;
+  groupPrices = null;
+  asked = [];
   brand = "akros";
   const owners = ownerDouble((owner) => {
     if (owner.owner === "commerce-market-catalog") {
@@ -100,15 +150,55 @@ beforeEach(async () => {
       pageSize: 24,
       products,
       revision: 1,
-      suggestions: [suggestionRow({ id: "listed", name: listed.name, sku: listed.sku })],
+      suggestions: [
+        suggestionRow({ id: "listed", name: listed.name, sku: listed.sku }),
+        suggestionRow({
+          catalogProductId: group({}).catalogProductId,
+          id: "group",
+          name: group({}).name,
+          sku: group({}).sku,
+          variants: (["A", "B", "C"] as const).map((name) => ({
+            id: name,
+            name: SIZES[name],
+            priceMinor: 10_000,
+            sku: `G-${name}`,
+          })),
+        }),
+      ],
       total: products.length,
     });
   });
-  network = await serveHttp(async (request) =>
-    new URL(request.url).pathname.endsWith("/portal-account/catalog-page-prices")
-      ? Response.json({ code: "OUTAGE" }, { status: refusal })
-      : await owners(request),
-  );
+  network = await serveHttp(async (request) => {
+    if (!new URL(request.url).pathname.endsWith("/portal-account/catalog-page-prices")) {
+      return await owners(request);
+    }
+    if (groupPrices === null) {
+      return Response.json({ code: "OUTAGE" }, { status: refusal });
+    }
+    const { variants } = decodeQuestion(await request.json());
+    const names = Object.keys(groupPrices).filter((name) =>
+      variants.some(({ variantId }) => variantId === unitOf(name)),
+    );
+    // The featured cards beside a category ask for their own prices.
+    if (names.length > 0) {
+      asked.push(names);
+    }
+    return Response.json({
+      outcome: "PRICED",
+      prices: names.map((name) => {
+        const netAmount = groupPrices?.[name] ?? null;
+        return netAmount === null
+          ? { outcome: "PRICING_CONFLICT", variantId: unitOf(name) }
+          : {
+              currencyCode: "CZK",
+              netAmount,
+              outcome: "PRICE_FOUND",
+              priceGroupId: "33333333-3333-4333-8333-333333333333",
+              variantId: unitOf(name),
+            };
+      }),
+    });
+  });
   rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
   rstest.stubEnv("ONTOS_STOREFRONT_LEGAL_ENTITY_ID", legalEntityId);
   rstest.stubEnv(
@@ -224,6 +314,58 @@ it("prices a page for a refused session as for a guest", async () => {
   refusal = 401;
   const [text] = await cardsOf(pages.home.page, customer);
   expect(text).toMatch(PUBLIC);
+});
+
+describe.each([
+  { category: /od\s*12,10\sKč/u, sibling: "10" },
+  { category: /Cena není dostupná/u, sibling: null },
+])("a hit of one variant at 20 Kč whose sibling is at $sibling", ({ category: shown, sibling }) => {
+  beforeEach(async () => {
+    groupPrices = { A: sibling, B: "20", C: "30" };
+    clearSharedReads();
+    await fillSuggestionIndexes("cs");
+  });
+
+  it("is its whole group in a filtered category", async () => {
+    const [text] = await cardsOf(
+      async () =>
+        await CategoryPage({
+          params: Promise.resolve({ slug: "srouby" }),
+          searchParams: Promise.resolve({ q: "M8" }),
+        }),
+      customer,
+    );
+    expect(asked).toEqual([["A", "B", "C"]]);
+    expect(text).toMatch(shown);
+    expect(text).not.toMatch(/24,20\sKč/u);
+  });
+
+  it("is that variant alone on the results page and in the header", async () => {
+    const [text] = await cardsOf(
+      async () => await SearchPage({ searchParams: Promise.resolve({ q: "M8" }) }),
+      customer,
+    );
+    expect(text).toMatch(/24,20\sKč/u);
+    expect(text).not.toMatch(/od\s*24,20/u);
+    const header = await visiting(customer, async () => {
+      const response = await searchHeader(
+        new Request(`${network.origin}/api/ontos/search`, {
+          body: JSON.stringify({ prices: true, q: "M8" }),
+          headers: {
+            "content-type": "application/json",
+            cookie: customer,
+            host: new URL(network.origin).host,
+          },
+          method: "POST",
+        }),
+      );
+      return await response.json();
+    });
+    expect(header).toMatchObject({
+      items: [{ priceIsFrom: false, priceMinor: 2420, productId: "group" }],
+    });
+    expect(asked).toEqual([["B"], ["B"]]);
+  });
 });
 
 it("recommends products in the cart without an amount", async () => {

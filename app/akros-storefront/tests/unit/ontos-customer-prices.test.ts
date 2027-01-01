@@ -32,6 +32,11 @@ const withCustomerPrices = createCustomerPriceReader(
   { portalRequest, requestPortal },
   async () => ({ readProducts }),
 );
+const withSearchHitPrices = createCustomerPriceReader(
+  { portalRequest, requestPortal },
+  async () => ({ readProducts }),
+  true,
+);
 const startVariantRecords = createVariantRecordStarter(async () => ({ readProducts }));
 const warmVariantRecords = createVariantRecordWarmUp(async () => ({ readProducts }), warmUpDue);
 const fixtureOrigin = "https://fixture.invalid";
@@ -96,6 +101,8 @@ const inOperation = async (
 
 const readPrices = async (page: Page, failClosed: boolean) =>
   await inOperation(async (operation) => await withCustomerPrices(page, operation, failClosed));
+const readHits = async (page: Page) =>
+  await inOperation(async (operation) => await withSearchHitPrices(page, operation));
 const readShown = async (page: Page) => await readPrices(page, false);
 
 const stubPriceScope = (channelId: "B2C" | "B2B", marketId: string) => {
@@ -659,7 +666,7 @@ describe("a search hit that stands for one variant of a large group", () => {
   it("reads and prices that one variant alone, and every variant of a group shown as a whole", async () => {
     readProducts.mockImplementation(ownerRead);
     priceEveryUnit();
-    const priced = await readShown(hits());
+    const priced = await readHits(hits());
     expect(readProducts.mock.calls.map(([query]) => query)).toEqual([
       { offset: 0, pageSize: 1, productIds: ["group-2"] },
       { pageSize: 1, productIds: ["group-1"], variantIds: ["v-1-7"] },
@@ -689,13 +696,13 @@ describe("a search hit that stands for one variant of a large group", () => {
         })),
       }),
     );
-    const undecided = await readShown(hits());
+    const undecided = await readHits(hits());
     readProducts.mockImplementation(async (query) => {
       const page = await ownerRead(query);
       return query.variantIds === undefined ? page : { ...page, products: [] };
     });
     priceEveryUnit();
-    const gone = await readShown(hits());
+    const gone = await readHits(hits());
     for (const { products } of [undecided, gone]) {
       expect(products[0]?.searchMatch).toMatchObject({
         variant: { priceMinor: 0, priceUnavailableReason: "missing-price" },
@@ -712,9 +719,42 @@ describe("a search hit that stands for one variant of a large group", () => {
       return await ownerRead(query);
     });
     priceEveryUnit();
-    const { products } = await readShown(hits());
+    const { products } = await readHits(hits());
     expect(products[0]?.searchMatch).toMatchObject({ variant: { priceMinor: 97 } });
     expect(products[1]).toMatchObject({ priceMinor: 0, priceUnavailableReason: "missing-price" });
+  });
+
+  it("is priced as its whole group wherever it is shown as one, as in a category filtered by a word", async () => {
+    readProducts.mockImplementation(ownerRead);
+    // A sibling of the matched variant is cheaper for this customer.
+    portalRequest.mockImplementation(async (...request) =>
+      Response.json({
+        outcome: "PRICED",
+        prices: askedVariants(request).map((id) => ({
+          ...own(id),
+          netAmount: id === groupUnitId(1, 8) ? "0.10" : "0.80",
+        })),
+      }),
+    );
+    const cheaper = await readShown(hits());
+    expect(readProducts.mock.calls.map(([query]) => query)).toEqual([
+      { offset: 0, pageSize: 2, productIds: ["group-1", "group-2"] },
+    ]);
+    expect(cheaper.products[0]?.priceMinor).toBe(12);
+    // A sibling nobody could decide leaves the group without a lowest price.
+    portalRequest.mockImplementation(async (...request) =>
+      Response.json({
+        outcome: "PRICED",
+        prices: askedVariants(request).map((id) =>
+          id === groupUnitId(1, 8) ? { outcome: "PRICING_CONFLICT", variantId: id } : own(id),
+        ),
+      }),
+    );
+    const undecided = await readShown(hits());
+    expect(undecided.products[0]).toMatchObject({
+      priceMinor: 0,
+      priceUnavailableReason: "missing-price",
+    });
   });
 });
 
