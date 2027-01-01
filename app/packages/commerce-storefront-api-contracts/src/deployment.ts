@@ -237,6 +237,7 @@ export const channelEndpoints: Readonly<Record<ChannelRouteKey, StorefrontEndpoi
       'storefront-merchandise.customer-carts': declared('storefront-merchandise.customer-carts'),
       'storefront-merchandise.customer-orders': declared('storefront-merchandise.customer-orders'),
       'storefront-merchandise.customer-orders-currency': declared('storefront-merchandise.customer-orders-currency'),
+      'storefront-merchandise.homepage-sections': declared('storefront-merchandise.homepage-sections'),
       'storefront-merchandise.media': declared('storefront-merchandise.media'),
       'storefront-merchandise.order-document': declared('storefront-merchandise.order-document'),
       'storefront-merchandise.records': declared('storefront-merchandise.records'),

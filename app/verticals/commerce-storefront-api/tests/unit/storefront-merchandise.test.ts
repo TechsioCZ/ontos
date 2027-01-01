@@ -2,6 +2,8 @@ import { Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { makeCommerceStorefrontApiApiRuntime } from '../../api/index.ts';
+import { channelRouteOwnerAttempts } from '../../api/ingress/channel-routes.ts';
+import { purchaseOwner } from './localized-purchase-owner.ts';
 import { STOREFRONT_ORIGIN, decodeJson, json, makeWire } from './storefront-wire-edge.ts';
 import type { Owners, Sent } from './storefront-wire-edge.ts';
 
@@ -238,6 +240,93 @@ describe('Storefront Merchandise reads (demo)', () => {
     }),
   );
 });
+
+const SECTIONS_PATH = '/merchandise-api/reads/resolved-homepage-sections';
+const CONTEXT_PATH = '/commerce-customer-context-api/reads/storefront-purchasing-context';
+
+it.live(
+  'RD-11 resolves the homepage sections of this application for a guest or the proven account, each time anew',
+  () =>
+    Effect.gen(function* homepageSections() {
+      const marketId = '50000000-0000-4000-8000-000000000001';
+      expect(channelRouteOwnerAttempts('storefront-merchandise.homepage-sections')).toBe(4);
+      const contextOwner = purchaseOwner('sroub');
+      const resolved = {
+        configured: true,
+        resolvedAt: '2027-01-01T08:00:00.000Z',
+        sections: [
+          {
+            cards: [
+              {
+                detailPath: '/produkt/sroub?variantDetail=m6x40',
+                parameters: [],
+                productName: 'Šroub',
+                variant: { productId: 'sroub', variantId: 'm6x40' },
+                variantCode: 'S-40',
+              },
+            ],
+            id: '60000000-0000-4000-8000-000000000001',
+            name: 'Nejprodávanější',
+          },
+        ],
+      };
+      const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, (request) =>
+        request.pathname === SECTIONS_PATH
+          ? json(200, { ...resolved, staffOnly: true })
+          : (owners(request) ?? contextOwner(request)),
+      );
+      const read = (session: string | null, query = `?marketId=${marketId}`) =>
+        wire.send({
+          ...customerOrders('', { 'ontos-customer-session': session }),
+          path: `/merchandise/homepage-sections${query}`,
+        });
+      const asked = () => wire.calls.filter(({ pathname }) => pathname === SECTIONS_PATH).map(({ body }) => body);
+      const answer = yield* read(null);
+      expect(answer.status).toBe(200);
+      expect(decodeJson(answer.text)).toStrictEqual(resolved);
+      expect((yield* read(SESSION)).status).toBe(200);
+      expect((yield* read(null)).status).toBe(200);
+      // The purchasing context is the guest's, also for the signed-in customer, and is asked anew for each request.
+      const guest = { contextResolutionRef: 'context', customer: { kind: 'guest' }, domain: 'shop-a', marketId };
+      expect(asked()).toStrictEqual([
+        guest,
+        { ...guest, customer: { customerAccountId: accountId, kind: 'account' } },
+        guest,
+      ]);
+      const contexts = wire.calls.filter(({ pathname }) => pathname === CONTEXT_PATH).map(({ body }) => body);
+      expect(contexts).toStrictEqual(Array.from({ length: 3 }, () => ({ channel: 'B2C', marketId })));
+      // Neither the customer nor the domain is the caller's to name, and a refused session is no guest.
+      expect((yield* read(null, `?marketId=${marketId}&domain=akros-b2b`)).status).toBe(400);
+      expect((yield* read('not-a-portal-cookie=1')).status).toBe(401);
+      expect(asked()).toHaveLength(3);
+    }),
+);
+
+it.live.each([
+  { answer: () => json(503, {}), name: 'the purchasing context is unavailable' },
+  { answer: () => json(200, { outcome: 'CURRENCY_UNAVAILABLE' }), name: 'no purchasing context is issued' },
+])('RD-11 still asks Merchandise for the homepage sections when $name', ({ answer }) =>
+  Effect.gen(function* withoutContext() {
+    const marketId = '50000000-0000-4000-8000-000000000001';
+    const resolved = { configured: true, resolvedAt: '2027-01-01T08:00:00.000Z', sections: [] };
+    const wire = yield* makeWire(makeCommerceStorefrontApiApiRuntime, ({ pathname }) => {
+      if (pathname === CONTEXT_PATH) {
+        return answer();
+      }
+      return pathname === SECTIONS_PATH ? json(200, resolved) : undefined;
+    });
+    const sent = yield* wire.send({
+      ...customerOrders('', { 'ontos-customer-session': null }),
+      path: `/merchandise/homepage-sections?marketId=${marketId}`,
+    });
+    expect(sent.status).toBe(200);
+    expect(decodeJson(sent.text)).toStrictEqual(resolved);
+    expect(wire.calls.map(({ body, pathname }) => ({ body, pathname }))).toStrictEqual([
+      { body: { channel: 'B2C', marketId }, pathname: CONTEXT_PATH },
+      { body: { customer: { kind: 'guest' }, domain: 'shop-a', marketId }, pathname: SECTIONS_PATH },
+    ]);
+  }),
+);
 
 it.live('RD-10 reads only the session’s carts and refuses another account’s collection', () =>
   Effect.gen(function* carts() {
