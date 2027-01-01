@@ -131,9 +131,6 @@ export const documentSecurityHeaders = Effect.fn('Shell.documentSecurityHeaders'
     Cookies.parseHeader(requestHeaders?.get('cookie') ?? ''),
     requestHeaders?.get('x-forwarded-proto')?.split(',')[0]?.trim() === 'https',
   );
-  if (device !== undefined) {
-    headers.append('set-cookie', Cookies.serializeCookie(device));
-  }
   if (oauthPage) {
     headers.set('content-security-policy', "frame-ancestors 'none'");
     headers.set('x-frame-options', 'DENY');
@@ -143,6 +140,10 @@ export const documentSecurityHeaders = Effect.fn('Shell.documentSecurityHeaders'
     status: context.res.status,
     statusText: context.res.statusText,
   });
+  // Assigning a response restores the earlier one's cookies over its own, so this one is added to the assigned response.
+  if (device !== undefined) {
+    context.res.headers.append('set-cookie', Cookies.serializeCookie(device));
+  }
 });
 
 interface ModuleLoadAttempt<Module, Failure> {

@@ -24,7 +24,7 @@ import {
   Stream,
 } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
+import { Cookies, HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { NetAddress } from 'effect/net';
 import type { Socket } from 'effect/socket';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
@@ -493,10 +493,16 @@ it.effect('discovery spans a probe plus DNS TTL, then remains recoverable even a
 it.live('the public host relays browser telemetry POSTs intact to the Shell', () =>
   Effect.gen(function* telemetryRelay() {
     const scope = yield* Effect.scope;
+    // Two cookies stay two headers, each with its own attributes and its value as the Shell encoded it.
+    const setCookies = [
+      'i18next=cs; Max-Age=31536000; Path=/; SameSite=Strict',
+      'session=a%2Bb%3D; Path=/; Expires=Thu, 01 Jan 2037 00:00:00 GMT; HttpOnly; Secure; SameSite=Lax',
+    ];
     const shellPort = yield* serveOn(
       Effect.gen(function* echo() {
         const request = yield* HttpServerRequest.HttpServerRequest;
         return HttpServerResponse.text(`${request.method} ${request.url} ${yield* request.text}`, {
+          cookies: Cookies.fromSetCookie(setCookies),
           headers: {
             'x-browser-origin': request.headers['origin'] ?? '',
             'x-session': request.headers['cookie'] ?? '',
@@ -529,6 +535,7 @@ it.live('the public host relays browser telemetry POSTs intact to the Shell', ()
       expect(answer.status, pathname).toBe(201);
       expect(answer.headers['x-browser-origin']).toBe(headers.origin);
       expect(answer.headers['x-session']).toBe(headers.cookie);
+      expect(answer.headers['set-cookie']).toEqual(setCookies);
       expect(answer.body).toBe(`POST ${pathname} {}`);
     }
   }),

@@ -121,13 +121,24 @@ test.effect('documentSecurityHeaders keeps every person-rendered document out of
 );
 
 const openPage = (cookie: string, contentType = 'text/html') => {
+  let current = new Response('', { headers: { 'content-type': contentType, 'set-cookie': 'kept=1' } });
   const page = {
     req: {
       method: 'GET',
       path: '/cs/zakaznici',
       raw: new Request('http://127.0.0.1/cs/zakaznici', { headers: { cookie, 'x-forwarded-proto': 'https' } }),
     },
-    res: new Response('', { headers: { 'content-type': contentType, 'set-cookie': 'kept=1' } }),
+    get res() {
+      return current;
+    },
+    // As Hono's context does: a replaced response keeps the earlier cookies and loses its own.
+    set res(next: Response) {
+      next.headers.delete('set-cookie');
+      for (const earlier of current.headers.getSetCookie()) {
+        next.headers.append('set-cookie', earlier);
+      }
+      current = next;
+    },
   };
   return documentSecurityHeaders(page, Effect.void).pipe(Effect.map(() => page.res.headers));
 };
