@@ -37,14 +37,17 @@ export const SymmyVariantSalesTermsResponseSchema = Schema.Struct({
   ),
 });
 export type SymmyVariantSalesTermsResponse = typeof SymmyVariantSalesTermsResponseSchema.Type;
-/** Whether the answer is of the asked Variants only: of any other page it says nothing, not even who has no terms. */
-export const answersVariantSalesTerms = (
-  { variantIds }: SymmyVariantSalesTermsRequest,
-  { items }: SymmyVariantSalesTermsResponse,
-): boolean => {
-  const asked = new Set(variantIds);
-  return items.every(({ variantId }) => asked.has(variantId));
-};
+/** A page with what it answers, of the asked Variants only: any other page says nothing, not even who has no terms. */
+export const SymmyVariantSalesTermsExchangeSchema = Schema.Struct({
+  request: SymmyVariantSalesTermsRequestSchema,
+  response: SymmyVariantSalesTermsResponseSchema,
+}).check(
+  Schema.makeFilter(
+    ({ request, response }) =>
+      response.items.every(({ variantId }) => request.variantIds.includes(variantId)) ||
+      'A page names only asked Variants',
+  ),
+);
 
 export const SymmyVariantSalesTermsAuthenticationProblemSchema = makeProblemDetailsSchema(
   'SymmyVariantSalesTermsAuthenticationProblem',

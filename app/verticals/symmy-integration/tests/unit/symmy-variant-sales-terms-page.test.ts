@@ -2,7 +2,7 @@ import { Effect, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { ProductVariantIdSchema } from '@app/catalog/domain/product';
 import {
-  answersVariantSalesTerms,
+  SymmyVariantSalesTermsExchangeSchema,
   SymmyVariantSalesTermsItemSchema,
 } from '../../shared/apis/symmy-variant-sales-terms.ts';
 import { symmyVariantSalesTermsPage } from '../../src/services/symmy-variant-sales-terms-page.ts';
@@ -80,11 +80,12 @@ it.effect('fails the page when a row does not surely say whose it is, whatever t
 it.effect('an answer with a variant nobody asked for is none, marked or not', () =>
   Effect.gen(function* foreignVariant() {
     const request = { variantIds: [0, 1].map((index) => ProductVariantIdSchema.make(variantIdOf(index))) };
+    const isExchange = Schema.is(SymmyVariantSalesTermsExchangeSchema);
     const own = yield* symmyVariantSalesTermsPage([kept(1, { unit: 'not-a-unit' })]);
-    expect(answersVariantSalesTerms(request, own)).toBe(true);
+    expect(isExchange({ request, response: own })).toBe(true);
     for (const terms of [TERMS, { unit: 'not-a-unit' }]) {
       const foreign = yield* symmyVariantSalesTermsPage([kept(0, TERMS), kept(7, terms)]);
-      expect(answersVariantSalesTerms(request, foreign)).toBe(false);
+      expect(isExchange({ request, response: foreign })).toBe(false);
     }
   }),
 );

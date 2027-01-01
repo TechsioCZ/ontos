@@ -28,7 +28,7 @@ import { exactHundredthsOf } from '@app/pricing-contracts/domain/exact-decimal';
 import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtime';
 import type { SymmyKeptPriceTier } from '@app/symmy-integration/symmy-internal-contracts';
 import {
-  answersVariantSalesTerms,
+  SymmyVariantSalesTermsExchangeSchema,
   SymmyVariantSalesTermsRequestSchema,
 } from '@app/symmy-integration/api/symmy-variant-sales-terms';
 import { executeSymmyVariantSalesTermsWithAuthorization } from '@app/symmy-integration/api/symmy-variant-sales-terms/client';
@@ -775,6 +775,7 @@ const readOnHandPage = Effect.fn('SymmyMerchandiseCopy.onHandPage')(function* on
   return onHand;
 });
 
+const isSalesTermsExchange = Schema.is(SymmyVariantSalesTermsExchangeSchema);
 /**
  * The sales terms the ERP stated for each Variant of one page (`products/batch` `packaging`), as the Symmy integration
  * keeps them, by Catalog Variant id: absent for a Variant it stated none for, and `termsUnread` for one whose kept terms
@@ -793,7 +794,7 @@ const readSalesTermsPage = Effect.fn('SymmyMerchandiseCopy.salesTermsPage')(func
     yield* newRequestIdentifier(admission),
     { baseUrl: assertion.apiBaseUrl, compositionRevision: assertion.compositionRevision },
   );
-  if (!answersVariantSalesTerms(payload, answer)) {
+  if (!isSalesTermsExchange({ request: payload, response: answer })) {
     return yield* Effect.fail(symmyUnavailableProblem);
   }
   const terms = new Map<string, SymmyVariantFigures>();
