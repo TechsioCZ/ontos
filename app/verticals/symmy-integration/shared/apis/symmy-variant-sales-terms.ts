@@ -12,18 +12,39 @@ export const SymmyVariantSalesTermsRequestSchema = Schema.Struct({
 });
 export type SymmyVariantSalesTermsRequest = typeof SymmyVariantSalesTermsRequestSchema.Type;
 
-/** The terms kept for each asked Variant that has any; a Variant the ERP stated none for is absent. */
+/** The terms kept for one asked Variant. */
+export const SymmyVariantSalesTermsItemSchema = Schema.Struct({
+  salesTerms: SymmyKeptVariantSalesTermsSchema,
+  /** When a products job last stated any of them, on the database's clock: it orders two copies of the same terms. */
+  statedAt: Schema.DateTimeUtcFromString,
+  variantId: ProductVariantIdSchema,
+});
+/**
+ * The terms kept for each asked Variant that has any, each Variant once; one the ERP stated none for is absent. One whose
+ * kept terms are not valid is named `unreadable`, without them: a reader that does not know the mark refuses the page.
+ */
 export const SymmyVariantSalesTermsResponseSchema = Schema.Struct({
   items: Schema.Array(
-    Schema.Struct({
-      salesTerms: SymmyKeptVariantSalesTermsSchema,
-      /** When a products job last stated any of them, on the database's clock: it orders two copies of the same terms. */
-      statedAt: Schema.DateTimeUtcFromString,
-      variantId: ProductVariantIdSchema,
-    }),
+    Schema.Union([
+      SymmyVariantSalesTermsItemSchema,
+      Schema.Struct({ unreadable: Schema.Literal(true), variantId: ProductVariantIdSchema }),
+    ]),
+  ).check(
+    Schema.makeFilter(
+      (items) =>
+        new Set(items.map(({ variantId }) => variantId)).size === items.length || 'A page names a Variant once',
+    ),
   ),
 });
 export type SymmyVariantSalesTermsResponse = typeof SymmyVariantSalesTermsResponseSchema.Type;
+/** Whether the answer is of the asked Variants only: of any other page it says nothing, not even who has no terms. */
+export const answersVariantSalesTerms = (
+  { variantIds }: SymmyVariantSalesTermsRequest,
+  { items }: SymmyVariantSalesTermsResponse,
+): boolean => {
+  const asked = new Set(variantIds);
+  return items.every(({ variantId }) => asked.has(variantId));
+};
 
 export const SymmyVariantSalesTermsAuthenticationProblemSchema = makeProblemDetailsSchema(
   'SymmyVariantSalesTermsAuthenticationProblem',

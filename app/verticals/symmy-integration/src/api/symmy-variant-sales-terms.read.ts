@@ -6,13 +6,15 @@ import {
   defineTenantModuleEntrypoint,
 } from '@app/core-runtime';
 import type { ReadHandlerContext } from '@app/core-runtime';
-import { Effect, Option, Schema } from 'effect';
+import { Effect, Option } from 'effect';
 import {
+  answersVariantSalesTerms,
   SymmyVariantSalesTermsRequestSchema,
   SymmyVariantSalesTermsResponseSchema,
 } from '../../shared/apis/symmy-variant-sales-terms.ts';
 import type { SymmyVariantSalesTermsRequest } from '../../shared/apis/symmy-variant-sales-terms.ts';
 import { symmyJobOperationFactory } from '../auth/symmy-job-operation-factory.ts';
+import { symmyVariantSalesTermsPage } from '../services/symmy-variant-sales-terms-page.ts';
 
 type Services = Effect.Success<ReturnType<typeof symmyJobOperationFactory>>;
 
@@ -49,9 +51,10 @@ const handleSymmyVariantSalesTerms = Effect.fn('SymmyVariantSalesTerms.handle')(
   const items = yield* context.services
     .readVariantSalesTerms(input.variantIds)
     .pipe(Effect.catchTag('SymmyJobStoreError', unavailable));
-  const result = yield* Schema.decodeUnknownEffect(SymmyVariantSalesTermsResponseSchema)({ items }).pipe(
-    Effect.catchTag('SchemaError', unavailable),
-  );
+  const result = yield* symmyVariantSalesTermsPage(items).pipe(Effect.catchTag('SchemaError', unavailable));
+  if (!answersVariantSalesTerms(input, result)) {
+    return yield* unavailable();
+  }
   return { evidence: { resultCount: result.items.length }, result };
 });
 
