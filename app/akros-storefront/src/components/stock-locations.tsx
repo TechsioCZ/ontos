@@ -70,8 +70,12 @@ const ArrivingStockLocations = ({
 /** A unit's warehouses, or the held place a pending list streams into without moving what is around it. */
 export const StockLocations = ({
   pending,
+  visible = true,
   ...list
-}: StockLocationListProps & { pending?: PendingStockLocations }) => {
+}: StockLocationListProps & { pending?: PendingStockLocations; visible?: boolean }) => {
+  if (!visible) {
+    return null;
+  }
   if (pending === undefined) {
     return <StockLocationList {...list} />;
   }

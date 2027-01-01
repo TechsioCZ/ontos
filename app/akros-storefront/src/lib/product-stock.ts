@@ -69,6 +69,11 @@ export const productStockTone = (status: ProductStockStatus) => {
   return status === belowPackageStatus ? "out-of-stock" : status;
 };
 
+/** AKROS retail sees aggregate availability only; signed-in B2B gets exact stock and warehouse rows. */
+export const showsWarehouseDetails = (
+  channel?: Pick<ClientMarket, "brand" | "business">,
+): boolean => channel?.brand !== "akros" || channel.business === true;
+
 /** One physical quantity per SKU. Only an admitted business view names the exact balance. */
 export const itemStockLabel = (
   cs: Dictionary,

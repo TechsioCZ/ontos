@@ -19,7 +19,7 @@ import { MERCHANDISE_OWNERS } from "./live-changes";
 import { createSharedReader, renewSharedReads, sharedEntries } from "./shared-read";
 import { askEarlyPrices, rememberPriceLinks, withCustomerPrices } from "./customer-prices";
 import { isImagePlaceholder } from "./media-path";
-import { withWarehouseStock } from "./warehouse-stock";
+import { warehouseDisplayForChannel, withWarehouseStock } from "./warehouse-stock";
 import { projectCategories, projectProducts } from "./catalog-projection";
 import type { CatalogSnapshot, ProductPage } from "./catalog-projection";
 
@@ -290,14 +290,22 @@ export const readProducts = async (
             waitMs: waitMsOf(operation),
           },
         );
-    // AKROS publishes one aggregate, never a branch breakdown. Stale data never grants warehouse access either.
-    const page =
-      getBrandId() === "akros" ||
-      (!fresh &&
-        fields === "full" &&
-        revisionReads[await requestChannel()].latest(REVISION_TIMING) !== result.revision)
-        ? { ...result, warehouseDisplay: "hidden" as const }
-        : result;
+    // Stale data never grants warehouse access, and AKROS only shows warehouses to signed-in B2B.
+    const channel = await requestChannel();
+    const stale =
+      !fresh &&
+      fields === "full" &&
+      revisionReads[channel].latest(REVISION_TIMING) !== result.revision;
+    const page = stale
+      ? { ...result, warehouseDisplay: "hidden" as const }
+      : {
+          ...result,
+          warehouseDisplay: warehouseDisplayForChannel(
+            getBrandId(),
+            channel,
+            result.warehouseDisplay,
+          ),
+        };
     const stocked = warehouses ? await withWarehouseStock(page, operation) : page;
     return shared ? stocked : await withCustomerPrices(stocked, operation);
   });

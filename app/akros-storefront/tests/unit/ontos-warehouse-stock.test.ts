@@ -76,7 +76,7 @@ const product = () => ({
 
 const inRequest = async <T>(action: () => T): Promise<Awaited<T>> => {
   const context = requestContext("http://shop.test/", {
-    headers: { "x-akros-market-locale": "cs" },
+    headers: { host: "shop.test", "x-akros-market-locale": "cs" },
   });
   try {
     return await context.run(action);
@@ -99,6 +99,13 @@ beforeEach(async () => {
           associations: [
             {
               channel: "B2C",
+              effectivePeriod,
+              marketRef: { resourceId: marketId },
+              sellingLegalEntityRef: { resourceId: legalEntityId },
+              storefrontRef: { appId: storefrontAppId, tenantId: "test-tenant" },
+            },
+            {
+              channel: "B2B",
               effectivePeriod,
               marketRef: { resourceId: marketId },
               sellingLegalEntityRef: { resourceId: legalEntityId },
@@ -235,11 +242,40 @@ const saveAndVisit = async (choice: string) => {
 };
 
 describe("warehouse stock on a product detail read", () => {
-  it("does not fetch or expose warehouse rows on AKROS even when the owner offers a branch breakdown", async () => {
+  it("does not fetch or expose warehouse rows for AKROS B2C even when the owner offers a branch breakdown", async () => {
     rstest.stubEnv("STOREFRONT_BRAND", "akros");
     warehouseDisplay = "quantity";
     expect(await visit()).toBeUndefined();
     expect(inventoryReads).toEqual([]);
+    const page = await inRequest(() =>
+      readProducts({ pageSize: 1, slug: "p1" }, "full", false, { warehouses: true }),
+    );
+    expect(page.warehouseDisplay).toBe("hidden");
+    expect(page.products[0]?.detail.variants[0]?.stockLocations).toBeUndefined();
+    expect(inventoryReads).toEqual([]);
+  });
+
+  it("gives AKROS B2B exact quantities per warehouse even when the shop setting withholds amounts", async () => {
+    rstest.stubEnv("STOREFRONT_BRAND", "akros");
+    rstest.stubEnv("AKROS_B2B_APP_ID", storefrontAppId);
+    rstest.stubEnv("AKROS_B2B_CLIENT_ID", "storefront-test-client");
+    rstest.stubEnv("AKROS_B2B_CLIENT_SECRET", "storefront-test-secret");
+    warehouseDisplay = "availability";
+    const { inChannel } = await import("@/ontos/channel");
+    expect(await inChannel("B2B", () => visit())).toEqual([
+      { name: "Sklad Praha", quantity: "837" },
+      { name: "Sklad Brno", quantity: "19" },
+    ]);
+    const page = await inChannel("B2B", () =>
+      inRequest(() =>
+        readProducts({ pageSize: 1, slug: "p1" }, "full", false, { warehouses: true }),
+      ),
+    );
+    expect(page.warehouseDisplay).toBe("quantity");
+    expect(page.products[0]?.detail.variants[0]?.stockLocations).toEqual([
+      { name: "Sklad Praha", quantity: "837" },
+      { name: "Sklad Brno", quantity: "19" },
+    ]);
   });
   it("never asks Inventory for a variant supplied only in the chooser URL", async () => {
     const { GET } = await import("@/app/api/ontos/product-variants/[slug]/route");

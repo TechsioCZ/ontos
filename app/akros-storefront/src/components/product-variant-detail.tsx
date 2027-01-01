@@ -13,6 +13,7 @@ import { buildVariantDetailHref } from "@/lib/product-variant-links";
 import { formatWeight, priceUnavailableText } from "@/lib/format";
 import { getProductDescriptionParagraphs } from "@/lib/product-description";
 import { displayedAmounts } from "@/lib/product-price";
+import { showsWarehouseDetails } from "@/lib/product-stock";
 import { describeVariantAvailability } from "@/lib/variant-availability";
 import type { CatalogPurchaseProduct, CatalogPurchaseVariant } from "@/ontos/catalog-types";
 import {
@@ -151,6 +152,7 @@ const VariantDetailBody = ({
           mode="detail"
           pending={variant.pendingStockLocations}
           unit={variant.unit}
+          visible={showsWarehouseDetails(channel)}
         />
         <div className="sf-variant-detail__price">
           {(variant.priceUnavailableReason !== undefined &&
