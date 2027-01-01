@@ -8,9 +8,11 @@ import {
 } from "@app/merchandise-storefront-contracts/withdrawal";
 import type { WithdrawalOrderFacts } from "@app/merchandise-storefront-contracts/withdrawal";
 
+const parcel = (date: string) => ({ deliveredAt: DateTime.makeUnsafe(`${date}T10:00:00.000Z`) });
+
 const deliveredOrder = (overrides: Partial<WithdrawalOrderFacts> = {}): WithdrawalOrderFacts => ({
   channel: "STOREFRONT",
-  history: [{ after: "Dokončeno", at: "2026-12-10T12:00:00.000Z", kind: "STATUS" }],
+  erpState: { shipments: [parcel("2026-12-10")] },
   lines: [{}],
   status: "DELIVERED",
   withdrawalInstructionProvided: true,
@@ -40,7 +42,7 @@ describe("withdrawal statutory deadline", () => {
 
   it("lets an older order be withdrawn when the goods were taken over within the period", () => {
     const order = deliveredOrder({
-      history: [{ after: "Dokončeno", at: "2026-12-26T12:00:00.000Z", kind: "STATUS" }],
+      erpState: { shipments: [parcel("2026-12-26")] },
     });
     expect(evaluateWithdrawalDeadline(order, "2026-12-29T10:00:00.000Z")).toMatchObject({
       deadlineAt: "2027-01-11",
@@ -50,13 +52,7 @@ describe("withdrawal statutory deadline", () => {
 
   it("uses the last part for partial deliveries", () => {
     const order = deliveredOrder({
-      erpState: {
-        shipments: [
-          { deliveredAt: DateTime.makeUnsafe("2026-12-01T10:00:00.000Z") },
-          { deliveredAt: DateTime.makeUnsafe("2026-12-10T10:00:00.000Z") },
-        ],
-      },
-      history: [],
+      erpState: { shipments: [parcel("2026-12-10"), parcel("2026-12-01")] },
     });
     expect(evaluateWithdrawalDeadline(order, "2026-12-29T10:00:00.000Z")).toMatchObject({
       deadlineState: "EXPIRED",
@@ -64,24 +60,30 @@ describe("withdrawal statutory deadline", () => {
     });
   });
 
-  it("allows submission before delivery and when the delivery date is unavailable", () => {
-    expect(
-      evaluateWithdrawalDeadline(
-        deliveredOrder({ history: [], status: "SHIPPED" }),
-        "2026-12-29T10:00:00.000Z",
-      ),
-    ).toEqual({ deadlineReason: "NOT_YET_DELIVERED", deadlineState: "TIMELY" });
-    expect(
-      evaluateWithdrawalDeadline(deliveredOrder({ history: [] }), "2026-12-29T10:00:00.000Z"),
-    ).toEqual({
+  it("keeps a split delivery for review if any parcel lacks a receipt date", () => {
+    const order = deliveredOrder({ erpState: { shipments: [{}, parcel("2026-12-01")] } });
+    expect(evaluateWithdrawalDeadline(order, "2026-12-29T10:00:00.000Z")).toEqual({
       deadlineReason: "DELIVERY_DATE_UNAVAILABLE",
       deadlineState: "UNKNOWN_DELIVERY_DATE",
     });
   });
 
+  it("allows submission before delivery and when the delivery date is unavailable", () => {
+    expect(evaluateWithdrawalDeadline({ status: "SHIPPED" }, "2026-12-29T10:00:00.000Z")).toEqual({
+      deadlineReason: "NOT_YET_DELIVERED",
+      deadlineState: "TIMELY",
+    });
+    expect(evaluateWithdrawalDeadline({ status: "DELIVERED" }, "2026-12-29T10:00:00.000Z")).toEqual(
+      {
+        deadlineReason: "DELIVERY_DATE_UNAVAILABLE",
+        deadlineState: "UNKNOWN_DELIVERY_DATE",
+      },
+    );
+  });
+
   it("applies the one-year extension of section 1829(4) when the instruction was not proved", () => {
     const delivery = deliveredOrder({
-      history: [{ after: "Dokončeno", at: "2026-01-12T12:00:00.000Z", kind: "STATUS" }],
+      erpState: { shipments: [parcel("2026-01-12")] },
       withdrawalInstructionProvided: false,
     });
     expect(evaluateWithdrawalDeadline(delivery, "2026-06-01T10:00:00.000Z")).toMatchObject({
