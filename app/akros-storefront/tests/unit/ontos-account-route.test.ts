@@ -156,15 +156,24 @@ const registrationWithoutPhone = {
   termsAccepted: true,
 };
 const registration = { ...registrationWithoutPhone, phone: "+420 777 123 456" };
+const decodeLead = Schema.decodeUnknownSync(
+  Schema.Struct({ inquiry: Schema.Struct({ requestId: Schema.String }) }),
+);
+/** Work Tasks confirms a filed lead under the request id it was sent with. */
+const leadReceipt = async (request: Request) =>
+  Response.json({
+    requestId: decodeLead(await request.json()).inquiry.requestId,
+    taskId: "b2b-lead-task",
+  });
 const b2bOwnerAnswer =
   (
     enrollment: () => Response = () =>
       Response.json({ attempt: { state: "IN_PROGRESS" }, outcome: "CREATED" }),
   ) =>
-  (request: Request) => {
+  async (request: Request) => {
     const { pathname } = new URL(request.url);
     if (pathname === `${ownerBase}/inquiries`) {
-      return Response.json({ requestId: registration.requestId, taskId: "b2b-lead-task" });
+      return await leadReceipt(request);
     }
     if (pathname === `${ownerBase}/customer-enrollments`) {
       return enrollment();
@@ -191,7 +200,7 @@ const b2bLeadBody = (dic: string) => ({
     kind: "CONTACT",
     message: b2bDetails(dic),
     name: "Real Customer",
-    requestId,
+    requestId: expect.any(String),
     subject: "B2B registrace: AKROS Test s.r.o.",
   },
   title: "Žádost o B2B účet: AKROS Test s.r.o.",
@@ -424,9 +433,7 @@ describe("owner-backed customer account transport", () => {
     expect(ownerRequests).toHaveLength(2);
     const lead = requestAt(ownerRequests, 0);
     expect(new URL(lead.url).pathname).toBe(`${ownerBase}/inquiries`);
-    expect(lead.headers.get("idempotency-key")).toMatch(
-      new RegExp(`^sf-inquiry-${requestId}-[\\da-f-]{36}$`, "u"),
-    );
+    expect(lead.headers.get("idempotency-key")).toMatch(/^sf-inquiry-[\da-f-]{73}$/u);
     expect(await lead.json()).toEqual(b2bLeadBody("CZ12345678"));
     const sent = requestAt(ownerRequests, 1);
     expect(new URL(sent.url).pathname).toBe(`${ownerBase}/customer-enrollments`);
@@ -480,9 +487,9 @@ describe("owner-backed customer account transport", () => {
     );
   });
   it("confirms a filed B2B request even when account enrollment is unavailable", async () => {
-    ownerAnswer = (request) =>
+    ownerAnswer = async (request) =>
       new URL(request.url).pathname === `${ownerBase}/inquiries`
-        ? Response.json({ requestId: registration.requestId, taskId: "b2b-lead-task" })
+        ? await leadReceipt(request)
         : disconnect;
     const response = await submit({
       ...registration,
@@ -496,6 +503,29 @@ describe("owner-backed customer account transport", () => {
       message: "Spojení s účtem je dočasně nedostupné. Zkuste to prosím znovu.",
     });
     expect(ownerRequests).toHaveLength(2);
+  });
+  it("never reuses a B2B request id, so a retry after staff decided the first request files a new one", async () => {
+    ownerAnswer = b2bOwnerAnswer(() =>
+      Response.json({ code: "ACTION_PERMISSION_DENIED" }, { status: 403 }),
+    );
+    const unchanged = {
+      ...registration,
+      b2b: true,
+      companyName: "AKROS Test s.r.o.",
+      ico: "12345678",
+    };
+    await submit(unchanged);
+    await submit(unchanged);
+    expect(ownerRequests).toHaveLength(4);
+    const first = decodeLead(await requestAt(ownerRequests, 0).json());
+    const retried = decodeLead(await requestAt(ownerRequests, 2).json());
+    expect(retried.inquiry.requestId).not.toBe(first.inquiry.requestId);
+    // The account enrollment stays one intent across the retry.
+    for (const index of [1, 3]) {
+      expect(requestAt(ownerRequests, index).headers.get("idempotency-key")).toBe(
+        `storefront-enrollment:${requestId}`,
+      );
+    }
   });
   it("reports a B2B request the owner already holds as pending, apart from the enrollment", async () => {
     ownerAnswer = (request) =>

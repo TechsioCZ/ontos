@@ -10,7 +10,7 @@ import type { ActionServicePreparationContext, OperationalScope } from '@app/cor
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { unrecordedStaffContext } from '@app/core-runtime/testing/staff-writers';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Effect, Redacted, Schema } from 'effect';
+import { Deferred, Effect, Fiber, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
@@ -24,7 +24,7 @@ import { B2bRequestAlreadyPending } from '../../shared/errors/b2b-request-alread
 import { SubmitStorefrontInquiryPayloadSchema } from '../../shared/actions/submit-storefront-inquiry.ts';
 import { prepareApplyCommandServices } from '../../src/actions/apply-command.action.ts';
 import { TaskRefSchema } from '../../shared/resources/task.ts';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { PrincipalIdSchema, RecordKeySchema } from '@app/core-runtime/access/ids';
 import { WorkStateSchema } from '../../shared/apis/records.ts';
 import { workRelations, workStates } from '../../src/database/schema.ts';
@@ -244,52 +244,54 @@ const nativeWorkCommands = Effect.scoped(
   }),
 ).pipe(Effect.provideContext(unrecordedStaffContext));
 
+const b2bRequestFixture = Effect.fn('B2bRequestTest.fixture')(function* b2bRequestFixture() {
+  const crypto = yield* SecureRandom.SecureRandom;
+  const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+  const reactivity = yield* Reactivity.make;
+  const client = yield* PgClient.make({ url: Redacted.make(connections.runtime.connectionString) }).pipe(
+    Effect.provideService(Reactivity.Reactivity, reactivity),
+  );
+  const database = yield* makeWithDefaults({ relations: workRelations }).pipe(
+    Effect.provideService(PgClient.PgClient, client),
+  );
+  const principal = yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
+    authBindingId: yield* crypto.uuidV4(),
+    authContextRef: 'api_key:b2b-request-test',
+    authMethod: 'api_key',
+    legalEntityId: yield* crypto.uuidV4(),
+    principalId: yield* crypto.uuidV4(),
+    tenantId: yield* crypto.uuidV4(),
+  });
+  const scope: OperationalScope = { ...principal, correlationId: 'b2b-request-test' };
+  const requestOf = Effect.fn('B2bRequestTest.request')(function* requestOf(email: string, ico: string) {
+    const message = `Firma: Testing\nIČO: ${ico}\nE-mail: ${email}`;
+    const payload = yield* Schema.decodeEffect(SubmitStorefrontInquiryPayloadSchema)({
+      description: message,
+      storefrontInquiry: {
+        email,
+        kind: 'CONTACT',
+        message,
+        name: 'Jana Nováková',
+        requestId: yield* crypto.uuidV4(),
+        subject: 'B2B registrace: Testing',
+      },
+      title: 'Žádost o B2B účet: Testing',
+    });
+    return { _tag: 'CreateTask' as const, ...payload };
+  });
+  const ownRow = and(eq(workStates.tenantId, scope.tenantId), eq(workStates.legalEntityId, scope.legalEntityId ?? ''));
+  return { crypto, database, ownRow, requestOf, scope };
+});
+
 /** One pending B2B request per e-mail and IČO; any other combination, or a resolved request, files a new one. */
 const b2bRequests = Effect.scoped(
   Effect.gen(function* b2bRequests() {
-    const crypto = yield* SecureRandom.SecureRandom;
-    const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
-    const reactivity = yield* Reactivity.make;
-    const client = yield* PgClient.make({ url: Redacted.make(connections.runtime.connectionString) }).pipe(
-      Effect.provideService(Reactivity.Reactivity, reactivity),
-    );
-    const database = yield* makeWithDefaults({ relations: workRelations }).pipe(
-      Effect.provideService(PgClient.PgClient, client),
-    );
-    const principal = yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
-      authBindingId: yield* crypto.uuidV4(),
-      authContextRef: 'api_key:b2b-request-test',
-      authMethod: 'api_key',
-      legalEntityId: yield* crypto.uuidV4(),
-      principalId: yield* crypto.uuidV4(),
-      tenantId: yield* crypto.uuidV4(),
-    });
-    const scope: OperationalScope = { ...principal, correlationId: 'b2b-request-test' };
-    const requestOf = Effect.fn('B2bRequestTest.request')(function* requestOf(email: string, ico: string) {
-      const message = `Firma: Testing\nIČO: ${ico}\nE-mail: ${email}`;
-      const payload = yield* Schema.decodeEffect(SubmitStorefrontInquiryPayloadSchema)({
-        description: message,
-        storefrontInquiry: {
-          email,
-          kind: 'CONTACT',
-          message,
-          name: 'Jana Nováková',
-          requestId: yield* crypto.uuidV4(),
-          subject: 'B2B registrace: Testing',
-        },
-        title: 'Žádost o B2B účet: Testing',
-      });
-      return { _tag: 'CreateTask' as const, ...payload };
-    });
+    const { crypto, database, ownRow, requestOf, scope } = yield* b2bRequestFixture();
     const result = yield* database
       .transaction(
         Effect.fn('B2bRequestTest.transaction')(function* b2bTransaction(tx) {
           const scoped = yield* installOperationalScope(tx, scope, defineDatabaseIdentityEnrollment([]));
           const services = yield* persistenceService(scoped, { scope });
-          const ownRow = and(
-            eq(workStates.tenantId, scope.tenantId),
-            eq(workStates.legalEntityId, scope.legalEntityId ?? ''),
-          );
           const stored = Effect.fn('B2bRequestTest.stored')(function* stored() {
             const [row] = yield* scoped.select().from(workStates).where(ownRow).limit(1);
             return row;
@@ -322,6 +324,61 @@ const b2bRequests = Effect.scoped(
       )
       .pipe(Effect.flip);
     expect(result).toBe('fixture-rollback');
+  }),
+).pipe(Effect.provideContext(unrecordedStaffContext));
+
+/** A company's first inquiry has no row to lock: the later of two at once waits on the insert of the earlier. */
+const simultaneousFirstB2bRequests = Effect.scoped(
+  Effect.gen(function* simultaneousFirstB2bRequests() {
+    const { crypto, database, ownRow, requestOf, scope } = yield* b2bRequestFixture();
+    const scopedTo = (tx: Parameters<typeof installOperationalScope>[0]) =>
+      installOperationalScope(tx, scope, defineDatabaseIdentityEnrollment([]));
+    const submit = Effect.fn('B2bRequestTest.submitFirst')(function* submit(
+      tx: Parameters<typeof installOperationalScope>[0],
+    ) {
+      const services = yield* persistenceService(yield* scopedTo(tx), { scope });
+      const command = yield* requestOf('zakaznik@example.cz', '12345678');
+      return yield* services.submitStorefrontInquiry(command, yield* crypto.uuidV4());
+    });
+    yield* Effect.addFinalizer(() =>
+      database
+        .transaction((tx) => scopedTo(tx).pipe(Effect.flatMap((scoped) => scoped.delete(workStates).where(ownRow))))
+        .pipe(Effect.orDie),
+    );
+    const inserted = yield* Deferred.make<boolean>();
+    const later = yield* Deferred.await(inserted).pipe(
+      Effect.andThen(database.transaction((tx) => submit(tx))),
+      Effect.flip,
+      Effect.forkChild,
+    );
+    const earlier = yield* database.transaction(
+      Effect.fn('B2bRequestTest.earlier')(function* earlierSubmission(tx) {
+        const filed = yield* submit(tx);
+        yield* Deferred.succeed(inserted, true);
+        // Commit only once the later submission has read no row and waits on this insert.
+        let waiting = false;
+        for (let probe = 0; probe < 1000 && !waiting; probe += 1) {
+          const rows = yield* tx.execute(
+            sql`select 1 from pg_sleep(0.01), pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))`,
+            'objects',
+          );
+          waiting = rows.length > 0;
+        }
+        expect(waiting).toBe(true);
+        return filed;
+      }),
+    );
+    const refused = yield* Fiber.join(later);
+    expect(Schema.is(B2bRequestAlreadyPending)(refused)).toBe(true);
+    expect(refused).toMatchObject({ taskRef: earlier.task.ref });
+    const tasks = yield* database.transaction((tx) =>
+      scopedTo(tx).pipe(
+        Effect.flatMap((scoped) => scoped.select().from(workStates).where(ownRow)),
+        Effect.flatMap(([row]) => Schema.decodeUnknownEffect(WorkStateSchema)(row?.state)),
+        Effect.map((state) => state.tasks),
+      ),
+    );
+    expect(tasks).toEqual([earlier.task]);
   }),
 ).pipe(Effect.provideContext(unrecordedStaffContext));
 
@@ -411,6 +468,10 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('native task commands'
     () => storefrontInquiries,
   );
   suite.effect('keeps one pending B2B request per e-mail and IČO and files every other combination', () => b2bRequests);
+  suite.effect(
+    'answers the later of two simultaneous first B2B requests as already pending',
+    () => simultaneousFirstB2bRequests,
+  );
   suite.layer(referenceTransportNotUsed)((commands) => {
     commands.effect(
       'keeps references outside SQL, preserves CAS and preparation binding, and filters assigned JSONB rows in PostgreSQL',

@@ -1199,22 +1199,27 @@ export const persistenceService = Effect.fn('Work.persistenceService')(
      * A storefront inquiry carries no revision: it only adds a task, so it writes on top of the current row, locked
      * until commit. A repeated inquiry request id answers the task it already created, exactly as `CreateTask` does.
      * A B2B request whose applicant already has one pending is refused under the same lock and writes nothing.
+     * The company's first inquiry finds no row to lock: when a simultaneous one inserts it first, the conflict leaves
+     * this one unwritten, and its second attempt reads and locks the row that won.
      */
-    const submitStorefrontInquiry = Effect.fn('Work.submitStorefrontInquiry')(function* submitStorefrontInquiry(
-      command: CreateTaskCommand & { readonly storefrontInquiry: StorefrontInquiry },
-      resourceId: string,
-    ) {
-      const snapshot = yield* load('for_update');
-      const pending = pendingB2bRequest(snapshot.state.tasks, command);
-      if (pending !== undefined) {
-        return yield* new B2bRequestAlreadyPending({
-          code: 'b2b_request_already_pending',
-          reason: 'The applicant already has a pending B2B request for this company',
-          taskRef: pending.ref,
-        });
-      }
-      return yield* applySingleTo(snapshot, command, snapshot.revision, resourceId);
-    });
+    const submitStorefrontInquiry = Effect.fn('Work.submitStorefrontInquiry')(
+      function* submitStorefrontInquiry(
+        command: CreateTaskCommand & { readonly storefrontInquiry: StorefrontInquiry },
+        resourceId: string,
+      ) {
+        const snapshot = yield* load('for_update');
+        const pending = pendingB2bRequest(snapshot.state.tasks, command);
+        if (pending !== undefined) {
+          return yield* new B2bRequestAlreadyPending({
+            code: 'b2b_request_already_pending',
+            reason: 'The applicant already has a pending B2B request for this company',
+            taskRef: pending.ref,
+          });
+        }
+        return yield* applySingleTo(snapshot, command, snapshot.revision, resourceId);
+      },
+      Effect.retry({ times: 1, while: Predicate.isTagged('WorkRevisionConflict') }),
+    );
     const apply = Effect.fn('Work.apply')(function* apply(
       command: WorkCommand,
       expectedRevision: number,

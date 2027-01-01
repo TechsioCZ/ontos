@@ -254,7 +254,6 @@ interface AccountWrite {
   body?: Schema.JsonObject;
   idempotencyKey?: string;
   registration?: RegistrationEnrollment;
-  registrationRequestId?: string;
   route: PortalRoute;
 }
 
@@ -271,7 +270,6 @@ const accountWrite = (data: Schema.JsonObject, t: Dictionary): AccountWrite => {
       body: enrollmentBody(registration),
       idempotencyKey: `storefront-enrollment:${data.requestId}`,
       registration,
-      registrationRequestId: data.requestId,
       route: "enrollmentStart",
     };
   } else if (data.operation === "login") {
@@ -310,19 +308,18 @@ const decodeInquiryReceipt = Schema.decodeUnknownOption(
  * A B2B registration asks staff to verify the company and grant B2B access: its Work Tasks lead is filed before the
  * enrollment starts, so a successful B2B registration never exists without a request staff can follow up. The
  * owner refuses a request whose e-mail and IČO already have one pending; the full company details stay on the enrollment.
+ * Every submission is a request of its own: the registration id would answer a retry with the task it filed before, even
+ * after staff decided it.
  */
 const fileB2bRegistrationLead = async (
   registration: RegistrationEnrollment | undefined,
-  requestId: string | undefined,
   operation: Operation,
 ): Promise<B2bRequestState | undefined> => {
-  if (registration === undefined || requestId === undefined) {
+  if (registration?.company === undefined) {
     return undefined;
   }
   const { company } = registration;
-  if (company === undefined) {
-    return undefined;
-  }
+  const requestId = randomUUID();
   const lead: B2bRegistrationLead = {
     companyName: company.name,
     contactName: registration.displayName,
@@ -482,11 +479,8 @@ export const POST = async (request: Request) => {
         responseHeaders,
       });
     }
-    const { body, idempotencyKey, registration, registrationRequestId, route } = accountWrite(
-      data,
-      t,
-    );
-    b2bRequest = await fileB2bRegistrationLead(registration, registrationRequestId, lifetime);
+    const { body, idempotencyKey, registration, route } = accountWrite(data, t);
+    b2bRequest = await fileB2bRegistrationLead(registration, lifetime);
     const response = await portalRequest(
       route,
       origin,
