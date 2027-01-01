@@ -63,21 +63,25 @@ import { bootstrapPlaygroundCatalogActionApiLive } from './bootstrap-playground-
 import { changeOrderStatusActionApiLive } from './change-order-status-action-server.ts';
 import { changeProductImagesActionApiLive } from './change-product-images-action-server.ts';
 import { cleanupDemoActionApiLive } from './cleanup-demo-action-server.ts';
+import { demoCatalogRevisionReadApiLive } from './demo-catalog-revision-read-server.ts';
 import { demoOrderExportReadApiLive } from './demo-order-export-read-server.ts';
+import { homepageSectionsPreviewReadApiLive } from './homepage-sections-preview-read-server.ts';
+import { homepageSectionsReadApiLive } from './homepage-sections-read-server.ts';
+import { homepageSectionVariantsReadApiLive } from './homepage-section-variants-read-server.ts';
+import { importSourceCatalogActionApiLive } from './import-source-catalog-action-server.ts';
 import { manageCatalogActionApiLive } from './manage-catalog-action-server.ts';
+import { manageHomepageSectionsActionApiLive } from './manage-homepage-sections-action-server.ts';
 import { manageMarketsActionApiLive } from './manage-markets-action-server.ts';
 import { mediaReadApiLive } from './media-read-server.ts';
 import { orderDetailReadApiLive } from './order-detail-read-server.ts';
 import { placeStorefrontOrderActionApiLive } from './place-storefront-order-action-server.ts';
 import { productDetailReadApiLive } from './product-detail-read-server.ts';
 import { proposeOrderChangesActionApiLive } from './propose-order-changes-action-server.ts';
-import { recordsReadApiLive } from './records-read-server.ts';
-import { importSourceCatalogActionApiLive } from './import-source-catalog-action-server.ts';
 import { recordOrderErpImportActionApiLive } from './record-order-erp-import-action-server.ts';
-import { demoCatalogRevisionReadApiLive } from './demo-catalog-revision-read-server.ts';
+import { recordsReadApiLive } from './records-read-server.ts';
 import { recordStockMovementActionApiLive } from './record-stock-movement-action-server.ts';
+import { resolvedHomepageSectionsReadApiLive } from './resolved-homepage-sections-read-server.ts';
 import { reviewOrderChangesActionApiLive } from './review-order-changes-action-server.ts';
-
 // </generated-governed-http-handler-imports>
 
 /** This host's Core pool, stated once: every Core persistence layer of the host opens it. */
@@ -193,19 +197,24 @@ export const governedReadApiHandlersLive = GovernedReadLayer.mergeAll(
   changeOrderStatusActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   changeProductImagesActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   cleanupDemoActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
-  demoOrderExportReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   demoCatalogRevisionReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  demoOrderExportReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  homepageSectionsPreviewReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  homepageSectionsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
+  homepageSectionVariantsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   importSourceCatalogActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
-  recordOrderErpImportActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   manageCatalogActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  manageHomepageSectionsActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   manageMarketsActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   mediaReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   orderDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   placeStorefrontOrderActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   productDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   proposeOrderChangesActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  recordOrderErpImportActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   recordsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   recordStockMovementActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+  resolvedHomepageSectionsReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),
   reviewOrderChangesActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
   // </generated-governed-http-handler-layers>
 ).pipe(

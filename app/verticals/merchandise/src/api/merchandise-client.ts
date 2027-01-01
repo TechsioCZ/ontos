@@ -21,6 +21,11 @@ export {
 export type { BootstrapPlaygroundCatalogActionClientOptions } from './bootstrap-playground-catalog-action-client.ts';
 export { executeManageCatalog, executeManageCatalogWithAuthorization } from './manage-catalog-action-client.ts';
 export type { ManageCatalogActionClientOptions } from './manage-catalog-action-client.ts';
+export {
+  executeManageHomepageSections,
+  executeManageHomepageSectionsWithAuthorization,
+} from './manage-homepage-sections-action-client.ts';
+export type { ManageHomepageSectionsActionClientOptions } from './manage-homepage-sections-action-client.ts';
 export { executeManageMarkets, executeManageMarketsWithAuthorization } from './manage-markets-action-client.ts';
 export type { ManageMarketsActionClientOptions } from './manage-markets-action-client.ts';
 export { executeCleanupDemo, executeCleanupDemoWithAuthorization } from './cleanup-demo-action-client.ts';

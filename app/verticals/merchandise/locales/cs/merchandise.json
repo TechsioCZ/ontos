@@ -27,6 +27,11 @@
     "title": "Produkty",
     "widgetBody": "Vlastní routovanou plochu verticalu.",
     "pages": {
+      "homepageSections": {
+        "description": "Produktové sekce na hlavní stránce e-shopu.",
+        "empty": "Zatím žádné sekce",
+        "title": "Sekce na homepage"
+      },
       "orders": {
         "actions": {
           "cancel": "Stornovat",

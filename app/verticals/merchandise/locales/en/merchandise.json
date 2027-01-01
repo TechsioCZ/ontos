@@ -27,6 +27,11 @@
     "title": "Products",
     "widgetBody": "Owns a vertical route surface.",
     "pages": {
+      "homepageSections": {
+        "description": "Product sections on the shop homepage.",
+        "empty": "No sections yet",
+        "title": "Homepage sections"
+      },
       "orders": {
         "actions": {
           "cancel": "Cancel",

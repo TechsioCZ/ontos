@@ -13,11 +13,15 @@ export const merchandiseRegistration = defineVerticalRuntimeRegistration({
       'agent-review': () => import('./src/api/agent-review-client.ts'),
       'demo-catalog-revision': () => import('./src/api/demo-catalog-revision-client.ts'),
       'demo-order-export': () => import('./src/api/demo-order-export-client.ts'),
+      'homepage-section-variants': () => import('./src/api/homepage-section-variants-client.ts'),
+      'homepage-sections': () => import('./src/api/homepage-sections-client.ts'),
+      'homepage-sections-preview': () => import('./src/api/homepage-sections-preview-client.ts'),
       media: () => import('./src/api/media-client.ts'),
       'order-detail': () => import('./src/api/order-detail-client.ts'),
       'owner-action-approvals': () => import('@app/core-runtime/access/approvals/owner-api'),
       'product-detail': () => import('./src/api/product-detail-client.ts'),
       records: () => import('./src/api/records-client.ts'),
+      'resolved-homepage-sections': () => import('./src/api/resolved-homepage-sections-client.ts'),
       // </generated-module-registration-apis>
     },
     components: {
@@ -26,6 +30,7 @@ export const merchandiseRegistration = defineVerticalRuntimeRegistration({
     },
     pages: {
       // <generated-module-registration-pages>
+      'page-homepage-sections': () => import('./src/routes/[lang]/prodej/sekce-homepage/page.tsx'),
       'page-orders': () => import('./src/routes/[lang]/prodej/objednavky/page.tsx'),
       'page-product-detail': () => import('./src/routes/[lang]/provoz/produkty/[id]/page.tsx'),
       'page-products': () => import('./src/routes/[lang]/provoz/produkty/page.tsx'),

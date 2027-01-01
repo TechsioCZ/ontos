@@ -14,6 +14,8 @@
     "./apis/manage-catalog-action/client": "./src/api/manage-catalog-action-client.ts",
     "./apis/manage-markets-action": "./shared/apis/manage-markets-action.ts",
     "./apis/manage-markets-action/client": "./src/api/manage-markets-action-client.ts",
+    "./apis/resolved-homepage-sections": "./shared/apis/resolved-homepage-sections.ts",
+    "./apis/resolved-homepage-sections/client": "./src/api/resolved-homepage-sections-client.ts",
     "./apis/records": "./shared/apis/records.ts",
     "./apis/records/client": "./src/api/records-client.ts",
     "./apis/review-order-changes-action": "./shared/apis/review-order-changes-action.ts",
