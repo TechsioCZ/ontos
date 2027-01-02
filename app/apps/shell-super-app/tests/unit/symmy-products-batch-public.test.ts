@@ -307,15 +307,17 @@ describe('Symmy products batch public mapping', () => {
     }),
   );
 
-  it.effect('carries the SEO texts of a product to the admission, null included, and none it was not sent', () =>
+  it.effect('accepts SEO texts of a product and carries none to the admission', () =>
     Effect.gen(function* seoTexts() {
       const rows = yield* map([
         product({ seoDescription: null, seoTitle: 'Nerezové šrouby' }, [{}]),
-        product({}, [{}]),
+        product({ seoDescription: '', seoTitle: 'x'.repeat(1000) }, [{}]),
       ]);
-      expect(rows[0]).toMatchObject({ seoDescription: null, seoTitle: 'Nerezové šrouby', unsupported: [] });
-      expect(rows[1]).not.toHaveProperty('seoTitle');
-      expect(rows[1]).not.toHaveProperty('seoDescription');
+      for (const row of rows) {
+        expect(row.unsupported).toEqual([]);
+        expect(row).not.toHaveProperty('seoTitle');
+        expect(row).not.toHaveProperty('seoDescription');
+      }
     }),
   );
 

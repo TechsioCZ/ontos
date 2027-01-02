@@ -1701,7 +1701,7 @@ const setSymmyLink = Effect.fn('Merchandise.setSymmyLink')(function* setSymmyLin
 /**
  * One Symmy product as an ordinary product row (see ApplyUpsertSourceProductCommandSchema). Symmy owns the name, code,
  * lifecycle, unit, price, stock, the order rule and pack once it sends them (see sourceSalesTermsOf) and, when it
- * sends one, the description and the SEO texts: a sent text replaces the row's, an empty one
+ * sends one, the description: a sent text replaces the row's, an empty one
  * clears it, and a left-out description keeps the row's. A picture is filled only while the row has none, so staff
  * gallery enrichment stays. A missing or zero price never sells: the row stays unpublished until a price arrives.
  */
@@ -1805,25 +1805,6 @@ const sourceDescribed = (product: Product, description: string | undefined): Pro
   return { ...product, description };
 };
 
-/** The ERP's SEO text, by its newest statement among the variants: null is the automatic one, none keeps the row's. */
-const withSourceSeoText = (
-  product: Product,
-  variants: readonly SourceVariantInput[],
-  field: keyof Pick<Product, 'seoDescription' | 'seoTitle'>,
-): Product => {
-  const [stated] = variants
-    .flatMap((variant) => variant[field] ?? [])
-    .toSorted((left, right) => DateTime.toEpochMillis(right.statedAt) - DateTime.toEpochMillis(left.statedAt));
-  if (stated === undefined) {
-    return product;
-  }
-  const { [field]: _replaced, ...rest } = product;
-  const text = Option.getOrElse(stated.text, () => '');
-  return text === '' ? rest : { ...rest, [field]: text };
-};
-const withSourceSeo = (product: Product, variants: readonly SourceVariantInput[]): Product =>
-  withSourceSeoText(withSourceSeoText(product, variants, 'seoTitle'), variants, 'seoDescription');
-
 const sourceProductPresentation = (
   existing: Product | undefined,
   repricedSingle: Product,
@@ -1865,7 +1846,7 @@ const sourceProductPresentation = (
   };
   const unitOwned = single?.unit === undefined ? withSource : withErpProductUnit(withSource, single.unit);
   const categorized = value.categoryName === undefined ? unitOwned : { ...unitOwned, category: value.categoryName };
-  const described = withSourceSeo(sourceDescribed(categorized, value.description), value.variants);
+  const described = sourceDescribed(categorized, value.description);
   const illustrated =
     value.imageUrl !== undefined && (repricedSingle.images ?? []).length === 0
       ? { ...described, images: [value.imageUrl], imageSrc: value.imageUrl }
@@ -2066,7 +2047,7 @@ const finishSourceLink = Effect.fn('Merchandise.finishSourceLink')(function* fin
   // Linking again (the ERP changed the source product after a staff unlink) ends that unlink.
   const { symmyLinkRefusedAt: _refused, ...unrefused } = product;
   const linked: Product = {
-    ...withSourceSeo(unrefused, value.variants),
+    ...unrefused,
     catalogProductId: target.catalogProductId ?? value.catalogProductId,
     erpCode: target.erpCode ?? value.erpCode,
     importedVia: 'symmy',
@@ -6412,6 +6393,14 @@ const sourceProductsWorkingSetOf = (values: readonly CommandOf<'UpsertSourceProd
   };
 };
 
+/** One imported row's change; a category sent again with `keepExisting` changes nothing. */
+const evolveImportedRow = (state: MerchandiseState, row: ImportNativeRow, input: MerchandiseCommandInput) =>
+  Predicate.isTagged(row, 'CreateCategory') &&
+  row.keepExisting === true &&
+  (state.categories ?? []).some(({ id }) => id === row.id)
+    ? entityIdOf(row.id).pipe(Effect.map((id): MerchandiseChange => ({ entityIds: [id], state })))
+    : evolveMerchandiseState(state, row, input);
+
 /** How far an import got: `applied` is appended in place, one entry per saved row. */
 interface NativeRowsProgress {
   readonly applied: ImportedNativeRow[];
@@ -6441,7 +6430,7 @@ export const evolveNativeRows = Effect.fn('Merchandise.evolveNativeRows')(functi
       const { applied, state } = progress;
       const rowInput = { ...input, now: yield* DateTime.now, resourceId: nativeRowId(input.resourceId, index) };
       const outcome = yield* requireCurrentProductVersion(state, row).pipe(
-        Effect.andThen(evolveMerchandiseState(state, row, rowInput)),
+        Effect.andThen(evolveImportedRow(state, row, rowInput)),
         Effect.result,
       );
       if (Result.isFailure(outcome)) {

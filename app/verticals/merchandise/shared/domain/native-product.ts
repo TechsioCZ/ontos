@@ -33,7 +33,7 @@ const variantEdit = Schema.Struct({
   name: Schema.optionalKey(variant.name),
 }).check(Schema.makeFilter((edit) => Object.keys(edit).length > 1 || 'Supply a variant change'));
 
-/** The storefront content a native import may create, edit and read back. */
+/** The storefront content a native import may create, edit and read back. SEO texts are only read: staff manage them. */
 export const NativeProductContentSchema = Schema.Struct({
   brand: product.brand,
   description: product.description,
@@ -44,8 +44,6 @@ export const NativeProductContentSchema = Schema.Struct({
   isSale: product.isSale,
   localized: product.localized,
   published: product.published,
-  seoDescription: product.seoDescription,
-  seoTitle: product.seoTitle,
   shortDescription: product.shortDescription,
   slug: product.slug,
   stockTracked: product.stockTracked,
@@ -62,7 +60,7 @@ export const NativeProductPatchSchema = Schema.Struct({
   taxClassificationCode: Schema.optionalKey(product.taxClassificationCode),
   unit: Schema.optionalKey(product.unit),
   variants: Schema.optionalKey(Schema.NonEmptyArray(variantEdit).check(Schema.isMaxLength(1000))),
-}).check(Schema.makeFilter((patch) => Object.keys(patch).length > 0 || 'Supply a product change'));
+});
 export const UpdateNativeProductCommandSchema = Schema.TaggedStruct('UpdateNativeProduct', {
   expectedUpdatedAt: Schema.DateTimeUtcFromString,
   id: ProductIdSchema.check(Schema.isTrimmed()),
@@ -88,6 +86,8 @@ export const NativeProductViewSchema = Schema.Struct({
   images: product.images,
   lowStockThreshold: product.lowStockThreshold,
   name: product.name,
+  seoDescription: product.seoDescription,
+  seoTitle: product.seoTitle,
   sku: product.sku,
   taxClassificationCode: product.taxClassificationCode,
   unit: product.unit,

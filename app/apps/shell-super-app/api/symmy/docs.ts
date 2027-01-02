@@ -581,7 +581,7 @@ omission keeps the current list. The company pays the class price less its \`dea
 
 The shop is one: a person whose verified sign-in e-mail equals the \`EMAIL\` contact sent with \`preferred: true\` for exactly
 one company buys as that company from the next sign-in, with no step by staff. Send the firm's main ABRA e-mail
-(\`firms.electronicaddress_id.email\`) so. The \`DOCUMENTS\` e-mail never opens a company's prices, and neither does an
+(\`firms.residenceaddress_id.email\`) so. The \`DOCUMENTS\` e-mail never opens a company's prices, and neither does an
 e-mail two companies share.
 
 Create \`TRIDA_1\` once with \`POST /price-lists/batch-upsert\` and send no prices to it: its companies then pay the base
@@ -645,7 +645,8 @@ The response's native product \`entityId\` is not a Catalog \`productRef\` or \`
 ERP holds them; the shop derives each language's \`slug\` unless you send one. A language you leave out shows the Czech
 name. Products sent through \`POST /products/batch\` take their English and Slovak names from its \`localized\` entries:
 the ERP owns the name of each language it sends, and a later batch without a language leaves that language's stored
-name (and its address) unchanged; staff fill only the languages the ERP does not send.`,
+name (and its address) unchanged; staff fill only the languages the ERP does not send.
+\`seoTitle\` and \`seoDescription\` are ignored: SEO is managed in the e-shop administration.`,
     requestExamples: {
       product: {
         summary: 'Create a storefront product at the revision you just read',
@@ -690,13 +691,12 @@ change to the company catalog, decides conflicts. On conflict read again, reconc
 Each item commits separately. If a later item fails, earlier changes may already be visible. Retry uncertain outcomes
 with the same key and entire unchanged body. Each applied item returns its new \`updatedAt\`.
 
-Send only the fields to change in \`patch\`. The Czech name, short and full descriptions, brand, SEO, visibility,
+Send only the fields to change in \`patch\`. The Czech name, short and full descriptions, brand, visibility,
 category, VAT, unit, stock settings and image URLs can be edited. A supplied \`localized\` replaces the en/sk names;
 include both to keep both. \`images\` replaces an external URL gallery only, subject to the create host rules.
 Use a category ID returned by your category import. Uploaded media is protected.
 
-\`seoTitle\` (at most 200 characters) and \`seoDescription\` (at most 500) replace the stored texts, also ones staff wrote.
-An empty text returns the page to the automatic one; a field you leave out keeps the stored text.
+\`seoTitle\` and \`seoDescription\` are ignored: SEO is managed in the e-shop administration.
 
 \`patch.variants\` edits only the named native variant IDs of this parent. Omitted siblings, SKUs, links, prices and
 stock are preserved. Set \`active: false\` to retire a variant from sale. \`patch.addVariants\` appends new variants
@@ -735,10 +735,8 @@ These IDs are not engineered Catalog references.
 \`name\` where the ERP holds them; the shop derives each language's \`slug\` from it unless you send one. A language you
 leave out shows the Czech name.
 
-\`seoTitle\` (at most 200 characters) and \`seoDescription\` (at most 500) are the Czech title and meta description of
-the category page. \`null\` or an empty text returns the page to the automatic one. To change them later, send the same
-\`code\`, \`name\` and \`slug\` again with the SEO fields: only the SEO texts you send change, everything else of the
-existing category stays. An existing \`code\` sent without them is refused with \`409\`.`,
+\`seoTitle\` and \`seoDescription\` are ignored: SEO is managed in the e-shop administration.
+An existing \`code\` sent with either field is accepted and stays unchanged; sent without them it is refused with \`409\`.`,
     requestExamples: {
       category: {
         summary: 'Create a native storefront category at the revision you just read',
@@ -749,8 +747,6 @@ existing category stays. An existing \`code\` sent without them is refused with 
               localized: { en: { name: 'Fasteners' } },
               name: 'Spojovací materiál',
               published: true,
-              seoDescription: 'Nerezové šrouby, matice, podložky a vruty skladem. Vyberte rozměr a objednejte online.',
-              seoTitle: 'Nerezový spojovací materiál',
               slug: 'spojovaci-material',
             },
           ],
@@ -1307,10 +1303,7 @@ No ABRA source is confirmed for \`VELKOOBCHOD\`. To send class prices separately
   unit, staff see it read-only, and the shop shows it on the product page, in the cart, on the order and in the order
   export (\`lines[].unit\`) in place of a storefront unit staff entered.
 
-- \`seoTitle\` (at most 200 characters) and \`seoDescription\` (at most 500), beside the product's \`name\`: the Czech
-  title and meta description of the product page in search engines. A sent text is stored and replaces the one the shop
-  has, also one staff wrote. \`null\` or an empty text returns the page to the automatic text made from the name,
-  dimensions, material and code. Left out, the shop keeps what it has. About 60 and 155 characters show in full.
+- \`seoTitle\` and \`seoDescription\` are ignored: SEO is managed in the e-shop administration.
 
 **To change** texts, the item number or the price, send the product again with the same identifiers and a new
 \`idempotency-key\`.
@@ -1389,8 +1382,6 @@ storefront categories or image bytes. Use \`POST /categories/batch\`, \`POST /ca
               identifier: { type: 'erpId', value: 'SYMMY-TEST-0001' },
               localized: [{ description: 'Zkušební produkt odeslaný ze Symmy.', locale: 'cs', name: testProductName }],
               name: testProductName,
-              seoDescription: 'Zkušební nerezový šroub M6 × 20. Skladem v e-shopu AKROS.',
-              seoTitle: 'Zkušební nerezový šroub M6 × 20',
               variants: [
                 {
                   identifier: { type: 'variantId', value: 'SYMMY-TEST-0001-V1' },

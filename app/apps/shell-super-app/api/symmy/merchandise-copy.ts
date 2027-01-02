@@ -125,11 +125,6 @@ export interface SymmyVariantFigures {
   readonly priceSource?: PriceSource;
   /** The ERP's quantity breaks of the shop's base price table; absent when it stated none. */
   readonly priceTiers?: readonly SymmyKeptPriceTier[];
-  /** The product's SEO texts as the ERP stated them last, null for the automatic one, and when it did. */
-  readonly seoDescription?: string | null;
-  readonly seoDescriptionStatedAt?: TermsStatedAt;
-  readonly seoTitle?: string | null;
-  readonly seoTitleStatedAt?: TermsStatedAt;
   readonly stockObservations?: Readonly<Record<string, string>>;
   /** Keep Inventory's decimal text until the native Merchandise command boundary validates it. */
   readonly stockOnHand?: string;
@@ -312,8 +307,6 @@ type SalesTermsFields = {
       | 'orderMultiple'
       | 'packageQuantity'
       | 'priceTiers'
-      | 'seoDescription'
-      | 'seoTitle'
       | 'termsStatedAt'
       | 'termsUnread'
       | 'unit'
@@ -329,10 +322,6 @@ const salesTermsFieldsOf = ({
   orderMultiple,
   packageQuantity,
   priceTiers,
-  seoDescription,
-  seoDescriptionStatedAt,
-  seoTitle,
-  seoTitleStatedAt,
   termsStatedAt,
   termsUnread,
   unit,
@@ -357,12 +346,6 @@ const salesTermsFieldsOf = ({
   }
   if (priceTiers !== undefined && !hasImpreciseTier(priceTiers)) {
     fields.priceTiers = priceTiersOf(priceTiers);
-  }
-  if (seoDescription !== undefined && seoDescriptionStatedAt !== undefined) {
-    fields.seoDescription = { statedAt: seoDescriptionStatedAt, text: seoDescription };
-  }
-  if (seoTitle !== undefined && seoTitleStatedAt !== undefined) {
-    fields.seoTitle = { statedAt: seoTitleStatedAt, text: seoTitle };
   }
   if (termsStatedAt !== undefined) {
     fields.termsStatedAt = termsStatedAt;

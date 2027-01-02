@@ -135,7 +135,6 @@ it.effect('a variant sent with order multiple 10 is refused at 2 pieces and orde
     assert.isDefined(rows);
     // 2. The admission keeps the terms per Catalog Variant (symmy_integration.variant_sales_terms).
     const statedAt = DateTime.makeUnsafe('2026-12-31T05:00:00.000Z');
-    const seoTitleStatedAt = DateTime.formatIso(statedAt);
     const kept = yield* symmyProductVariantSalesTerms({ digest, prices: Option.none(), rows, tenantId });
     const [term] = kept;
     assert.isDefined(term);
@@ -143,7 +142,6 @@ it.effect('a variant sent with order multiple 10 is refused at 2 pieces and orde
       discountsExcluded: false,
       lengthMm: '1000',
       orderMultiple: '10',
-      seoTitle: 'Titulek z ABRY',
       weightGrams: '7.07',
     });
     const { variantId } = term;
@@ -225,9 +223,7 @@ it.effect('a variant sent with order multiple 10 is refused at 2 pieces and orde
         return Response.json(
           Schema.encodeSync(SymmyVariantSalesTermsResponseSchema)({
             items: kept.flatMap((entry) =>
-              asked.variantIds.some((id) => id === entry.variantId)
-                ? [{ ...entry, salesTerms: { ...entry.salesTerms, seoTitleStatedAt }, statedAt }]
-                : [],
+              asked.variantIds.some((id) => id === entry.variantId) ? [{ ...entry, statedAt }] : [],
             ),
           }),
         );
@@ -258,7 +254,6 @@ it.effect('a variant sent with order multiple 10 is refused at 2 pieces and orde
         discountsExcluded: false,
         lengthMm: 1000,
         orderMultiple: 10,
-        seoTitle: { statedAt: seoTitleStatedAt, text: 'Titulek z ABRY' },
         sku,
         termsStatedAt: DateTime.formatIso(statedAt),
         weightGrams: 7.07,
@@ -273,10 +268,10 @@ it.effect('a variant sent with order multiple 10 is refused at 2 pieces and orde
       lengthMm: Option.some(1000),
       minimumQuantity: 10,
       orderQuantityMode: 'MINIMUM_MULTIPLE',
-      seoTitle: 'Titulek z ABRY',
       sourceOrderMultiple: 10,
       weightGrams: Option.some(7.07),
     });
+    expect(shop.products[0]).not.toHaveProperty('seoTitle');
 
     // 4. The storefront: the cart check (dry run) and the order itself refuse 2 pieces and take 10.
     const buyer = storefrontOrder(10, false);

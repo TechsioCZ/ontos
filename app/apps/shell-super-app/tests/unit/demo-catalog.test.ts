@@ -860,13 +860,13 @@ it('requires a single exact lookup and bounded, versioned, non-destructive produ
   }
 });
 
-it.effect('sends the owner the SEO texts of a category and of a product edit as they came', () =>
+it.effect('accepts SEO texts of categories and products and sends the owner none', () =>
   Effect.gen(function* seoTexts() {
     const sent: unknown[] = [];
     const fetch: typeof globalThis.fetch = async (input, init) => {
       const body: unknown = await new Request(input, init).json();
       sent.push(body);
-      const id = /"id":"(?<id>[^"]+)"/u.exec(JSON.stringify(body))?.groups?.['id'];
+      const id = /"id":"(?<id>[^"]+)"/u.exec(JSON.stringify(body))?.groups?.['id'] ?? 'created';
       return Response.json({
         entityIds: [id],
         revision: 8,
@@ -874,21 +874,44 @@ it.effect('sends the owner the SEO texts of a category and of a product edit as 
       });
     };
     const withFetch = Effect.provideService(FetchHttpClient.Fetch, fetch);
-    const edit = { ...nativeEdit, patch: { seoTitle: 'Titulek' } };
-    const edits = yield* Schema.decodeUnknownEffect(SymmyDemoProductUpdatesSchema)({
-      expectedRevision: 7,
-      products: [edit],
-    });
+    const strict = { onExcessProperty: 'error' } as const;
+    const created = yield* Schema.decodeUnknownEffect(
+      SymmyDemoProductsBatchRequestSchema,
+      strict,
+    )({ expectedRevision: 7, products: [{ ...product, seoDescription: null, seoTitle: 'Titulek' }] });
+    yield* executeSymmyDemoProductsBatch(context, created).pipe(withFetch);
+    // An edit of nothing but SEO texts still succeeds; it changes nothing.
+    const edits = yield* Schema.decodeUnknownEffect(
+      SymmyDemoProductUpdatesSchema,
+      strict,
+    )({ expectedRevision: 7, products: [{ ...nativeEdit, patch: { seoDescription: null, seoTitle: 'Titulek' } }] });
     yield* executeSymmyDemoProductUpdates(context, edits).pipe(withFetch);
-    const categories = yield* Schema.decodeUnknownEffect(SymmyDemoCategoriesBatchRequestSchema)({
-      categories: [{ code: 'SEO', name: 'Šrouby', seoDescription: null, seoTitle: 'Nerezové šrouby', slug: 'srouby' }],
+    const categories = yield* Schema.decodeUnknownEffect(
+      SymmyDemoCategoriesBatchRequestSchema,
+      strict,
+    )({
+      categories: [
+        { code: 'SEO', name: 'Šrouby', seoDescription: null, slug: 'srouby' },
+        { code: 'PLAIN', name: 'Matice', slug: 'matice' },
+      ],
       expectedRevision: 7,
     });
     yield* executeSymmyDemoCategoriesBatch(context, categories).pipe(withFetch);
     expect(sent).toMatchObject([
-      { command: { rows: [{ _tag: 'UpdateNativeProduct', patch: edit.patch }] } },
-      { command: { rows: [{ _tag: 'CreateCategory', seoDescription: '', seoTitle: 'Nerezové šrouby' }] } },
+      { command: { rows: [{ _tag: 'CreateProduct' }] } },
+      { command: { rows: [{ _tag: 'UpdateNativeProduct', patch: {} }] } },
+      {
+        command: {
+          rows: [
+            { _tag: 'CreateCategory', keepExisting: true, name: 'Šrouby' },
+            { _tag: 'CreateCategory', keepExisting: false, name: 'Matice' },
+          ],
+        },
+      },
+      // The stub answers one row per call, so the second category goes again on its own.
+      { command: { rows: [{ _tag: 'CreateCategory', name: 'Matice' }] } },
     ]);
+    expect(JSON.stringify(sent)).not.toMatch(/seo(?:Title|Description)/u);
   }),
 );
 
