@@ -56,6 +56,7 @@ export const capabilityEffectLabel = (entry: CatalogSnapshotEntry): string => {
     `module: ${entry.moduleKey}`,
     entry.meaningVersion === undefined ? undefined : `meaning: ${entry.meaningVersion}`,
     entry.ephemeral === true ? 'ephemeral' : undefined,
+    entry.explicitGrantOnly === true ? 'explicit grant only' : undefined,
     entry.admitsAdminSurface === undefined
       ? undefined
       : `admin surface: ${entry.admitsAdminSurface ? 'admitted' : 'not admitted'}`,

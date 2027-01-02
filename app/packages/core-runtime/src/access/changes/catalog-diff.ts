@@ -126,6 +126,7 @@ export const sameOperation = (left: CatalogSnapshotEntry, right: CatalogSnapshot
   left.fieldClass === right.fieldClass &&
   left.parentKey === right.parentKey &&
   left.ephemeral === right.ephemeral &&
+  left.explicitGrantOnly === right.explicitGrantOnly &&
   left.meaningVersion === right.meaningVersion;
 
 const hasAddition = (before: readonly string[], after: readonly string[]): boolean => {
@@ -197,6 +198,7 @@ const declarationFacts = (entry: CatalogSnapshotEntry): string =>
     entry.parentKey ?? '',
     [...(entry.fields ?? [])].toSorted(compareText).join(','),
     entry.ephemeral === true ? 'ephemeral' : '',
+    entry.explicitGrantOnly === true ? 'explicitGrantOnly' : '',
   ].join(FIELD_SEPARATOR);
 
 /**

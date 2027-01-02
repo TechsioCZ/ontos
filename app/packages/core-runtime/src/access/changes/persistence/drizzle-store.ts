@@ -68,6 +68,7 @@ import {
   namesRoleTemplate,
 } from '../../model.ts';
 import { roleRevisionIsAgentAssignable } from '../../lifecycle/people-commands.ts';
+import { explicitGrantIssue } from '../explicit-grant.ts';
 import { cellContentKey } from '../role-edits.ts';
 import type { RoleCellEdit, RoleWithRevision } from '../role-edits.ts';
 import type { AccessChangesStoreError } from './errors/index.ts';
@@ -731,6 +732,55 @@ const requireAgentHoldersKeepTheRole = Effect.fn('AccessChangesStore.requireAgen
   },
 );
 
+/**
+ * Every revision of every Role passes here, whoever plans it: the editor, an adoption, an undo, a new Role or a release.
+ * A capability only an explicit grant may give is written by a person, in a Role made for it alone.
+ */
+const requireExplicitGrant = Effect.fn('AccessChangesStore.requireExplicitGrant')(function* requireExplicitGrantEffect(
+  transaction: CoreTransaction,
+  write: {
+    readonly authorId: string;
+    readonly catalogSnapshotId: string;
+    readonly cells: readonly Cell[];
+    readonly tenantId: string;
+  },
+) {
+  const keys = [...new Set(write.cells.map(({ capabilityKey }) => capabilityKey))];
+  if (keys.length === 0) {
+    return yield* Effect.void;
+  }
+  const entries = yield* transaction
+    .select({ entry: accessCatalogEntries.entryJson })
+    .from(accessCatalogEntries)
+    .where(
+      and(
+        eq(accessCatalogEntries.catalogSnapshotId, write.catalogSnapshotId),
+        inArray(accessCatalogEntries.capabilityKey, keys),
+        sql`${accessCatalogEntries.entryJson} ->> 'explicitGrantOnly' = 'true'`,
+      ),
+    );
+  if (entries.length === 0) {
+    return yield* Effect.void;
+  }
+  const issue = explicitGrantIssue(
+    entries.map(({ entry }) => entry),
+    write.cells,
+  );
+  if (issue !== undefined) {
+    return yield* storeConflict('access_changes_record_conflict', issue);
+  }
+  const [author] = yield* transaction
+    .select({ kind: principals.kind })
+    .from(principals)
+    .where(and(eq(principals.tenantId, write.tenantId), eq(principals.principalId, write.authorId)));
+  return author?.kind === 'human'
+    ? yield* Effect.void
+    : yield* storeConflict(
+        'access_changes_record_conflict',
+        'a capability only an explicit grant may give is granted by a person, never by a release or a workload',
+      );
+});
+
 const recordRevision = Effect.fn('AccessChangesStore.recordRevision')(function* recordRevisionEffect(
   transaction: CoreTransaction,
   write: RoleRevisionWrite,
@@ -791,6 +841,12 @@ const recordRevision = Effect.fn('AccessChangesStore.recordRevision')(function* 
     return yield* storeConflict('access_changes_record_conflict', successorIssue);
   }
   yield* requireAgentHoldersKeepTheRole(transaction, write);
+  yield* requireExplicitGrant(transaction, {
+    authorId: decidedBy,
+    catalogSnapshotId,
+    cells: edit.cells,
+    tenantId,
+  });
   const derived = successorProvenance(current, write.followsTemplate === true, write.retiresCapabilities === true);
   if (Option.isNone(derived)) {
     return yield* storeConflict(
@@ -1523,6 +1579,12 @@ const writeRole = Effect.fn('AccessChangesStore.writeRole')(function* writeRoleE
   transaction: CoreTransaction,
   { revision, role }: Pick<RecordRoleInput, 'revision' | 'role'>,
 ) {
+  yield* requireExplicitGrant(transaction, {
+    authorId: revision.createdBy,
+    catalogSnapshotId: revision.catalogSnapshotId,
+    cells: revision.cells,
+    tenantId: revision.tenantId,
+  });
   const insertedRoles = yield* transaction
     .insert(accessRoles)
     .values({

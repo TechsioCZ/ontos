@@ -245,6 +245,32 @@ it.effect('replaces the slot of a targets cell whose exact records changed', () 
   }),
 );
 
+it.effect('grants an explicit-grant-only capability only for named records, in a role made for it alone', () =>
+  Effect.gen(function* explicitGrantOnly() {
+    const ACT = 'test.party.act-as';
+    const actEntry = { ...entry({ key: ACT, modes: ['run'], risk: 'critical', selectors: ['all'] }), ephemeral: true };
+    const flagged = { catalog: snapshot([readEntry, { ...actEntry, ephemeral: true, explicitGrantOnly: true }]) };
+    const unflagged = { catalog: snapshot([readEntry, { ...actEntry, ephemeral: true }]) };
+    const named = targetCell(ACT, ['shop-a']);
+    const plan = (cells: readonly Cell[], catalogOverride: typeof flagged) =>
+      Effect.result(
+        planRoleRevisionPreview({
+          ...catalogOverride,
+          cells,
+          confirmedEffects: [],
+          expectedRoleRevisionId: RoleRevisionIdSchema.make(fixedId(40)),
+          role: headRole([], LEGAL_ENTITY),
+          targetRevisionId,
+        }),
+      );
+    expect(succeeded(yield* plan([named], flagged)).addedCells).toEqual([named]);
+    expect(failureOf(yield* plan([cell(ACT)], flagged)).reason).toContain('never for the whole scope');
+    expect(failureOf(yield* plan([named, cell(READ)], flagged)).reason).toContain('a role made for it alone');
+    // The same cells of a capability without the flag stay configurable.
+    expect(succeeded(yield* plan([cell(ACT), cell(READ)], unflagged)).addedCells).toHaveLength(2);
+  }),
+);
+
 it.effect('refuses mixing a scope-wide and an explicit-target cell for one capability and mode (O51)', () =>
   Effect.gen(function* refuseMixedSlots() {
     const failure = failureOf(yield* planOf(headRole([], LEGAL_ENTITY), [cell(READ), targetCell(READ)]));

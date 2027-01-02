@@ -1,6 +1,7 @@
 // Canonical schema-only contract for the start-customer-impersonation Action.
 import { Schema } from 'effect';
 import {
+  ActingStorefrontAppIdSchema,
   ImpersonatedCustomerPrincipalIdSchema,
   StaffImpersonationHandoffDigestSchema,
   StaffImpersonationIdSchema,
@@ -11,6 +12,8 @@ export const StartCustomerImpersonationPayloadSchema = Schema.Struct({
   customerPrincipalId: ImpersonatedCustomerPrincipalIdSchema,
   handoffDigest: StaffImpersonationHandoffDigestSchema,
   reason: StaffImpersonationReasonSchema,
+  /** The shop the session opens, which the right to act is asked for. */
+  storefrontAppId: ActingStorefrontAppIdSchema,
   /** Orders placed in this session are test orders: their note starts with TESTOVACÍ OBJEDNÁVKA. */
   testOrders: Schema.Boolean,
 });

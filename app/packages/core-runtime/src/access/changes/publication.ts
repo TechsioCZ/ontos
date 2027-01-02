@@ -58,6 +58,7 @@ export interface CatalogEntryInput {
   readonly amountInput?: string;
   readonly baseline?: true;
   readonly ephemeral?: true;
+  readonly explicitGrantOnly?: true;
   readonly fieldClass?: string;
   readonly fields?: readonly string[];
   readonly key: string;
@@ -106,9 +107,11 @@ const projectEntry = (
   // The Shell frame's member baseline rides the released entry, so the engine reads it from the release.
   const withBaseline =
     declaration.baseline === true ? { ...withAdminSurface, baseline: true as const } : withAdminSurface;
+  const withExplicitGrant =
+    declaration.explicitGrantOnly === true ? { ...withBaseline, explicitGrantOnly: true as const } : withBaseline;
   // A field group carries the declaration its access rides; the snapshot schema refuses a parent on
   // anything else and a field group without one, so nothing here decides that rule twice (O87).
-  return withOptional(withOptional(withBaseline, 'parentKey', parentKey), 'fields', fields);
+  return withOptional(withOptional(withExplicitGrant, 'parentKey', parentKey), 'fields', fields);
 };
 
 /** One catalog entry, validated against the model's snapshot schema (O1, O5). */

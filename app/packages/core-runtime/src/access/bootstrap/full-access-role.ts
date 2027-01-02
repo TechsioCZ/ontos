@@ -32,7 +32,8 @@ export const widestSelectorOf = (entry: CatalogSnapshotEntry): RecordSelector =>
     : (SELECTORS_WIDEST_FIRST.find((selector) => entry.selectors.includes(selector)) ?? 'all');
 
 /**
- * "Full access" as a role template over one pinned catalog: every capability of the catalog, with every
+ * "Full access" as a role template over one pinned catalog: every capability of the catalog except the ones only a
+ * person's own explicit grant may give (`explicitGrantOnly`), with every
  * mode it declares and the widest selector it declares. Nothing is invented — a later release reaches this role
  * only through the release step's follow of an unchanged template (`../../install/release-full-access.ts`), as an
  * additions-only successor compiled from that release, never silently; a capability this catalog does not declare
@@ -45,10 +46,9 @@ export const widestSelectorOf = (entry: CatalogSnapshotEntry): RecordSelector =>
 export const fullAccessRoleIntent = (catalog: CatalogSnapshot): RoleTemplateIntent => ({
   limits: [],
   rows: [],
-  switches: catalog.entries.map((entry): RoleEditorSwitch => ({
-    capabilityKey: entry.key,
-    selector: widestSelectorOf(entry),
-  })),
+  switches: catalog.entries.flatMap((entry): readonly RoleEditorSwitch[] =>
+    entry.explicitGrantOnly === true ? [] : [{ capabilityKey: entry.key, selector: widestSelectorOf(entry) }],
+  ),
   templateKey: FULL_ACCESS_ROLE_TEMPLATE_KEY,
 });
 

@@ -33,6 +33,18 @@ export const StaffImpersonationHandoffDigestSchema = Schema.String.check(Schema.
 );
 export const StaffImpersonationReasonSchema = Schema.Trim.check(Schema.isMinLength(3), Schema.isMaxLength(500));
 
+/** The shop a staff member acts in: the Storefront Application's own id, which the right is granted for. */
+export const ActingStorefrontAppIdSchema = Schema.String.check(
+  Schema.isMaxLength(200),
+  Schema.isPattern(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u),
+).pipe(Schema.brand('ActingStorefrontAppId'));
+
+/** The record of the right to act as a customer: one shop, named by its Storefront Application id. */
+export const actAsCustomerAccessTarget = (storefrontAppId: string) => ({
+  moduleKey: 'commerce.customer-context',
+  recordKey: storefrontAppId,
+});
+
 /** What an impersonated session says about itself: who acts, until when, and whether its orders are test orders. */
 export const StaffImpersonationViewSchema = Schema.Struct({
   expiresAt: Schema.Date,
