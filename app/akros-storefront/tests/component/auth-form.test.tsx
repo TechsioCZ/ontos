@@ -13,6 +13,8 @@ import { afterEach, beforeEach, describe, expect, it } from "@rstest/core";
 import { browserAt, serveHttp } from "../support/http";
 import { NextRouter, flightResponse } from "../support/router";
 import { LoginForm, RegistrationForm } from "@/components/auth-form";
+import { MarketProvider } from "@/ontos/market-context";
+import { testMarket } from "../support/market-fixture";
 import { publishHeaderSession } from "@/features/account/header-session";
 
 const admissionReply = await flightResponse("signed in");
@@ -108,6 +110,17 @@ const checkboxNamed = (name: string) => {
     throw new Error(`Missing checkbox ${name}`);
   }
   return element;
+};
+const expectRequiredPhone = () => {
+  const phone = input("register-phone");
+  expect(screen.getByText("Telefonní číslo", { selector: "label" }).textContent).toContain("*");
+  expect(phone.required).toBe(true);
+  fill("register-phone", "");
+  expect(phone.checkValidity()).toBe(false);
+  fill("register-phone", "   ");
+  expect(phone.checkValidity()).toBe(false);
+  fill("register-phone", "777 123 456");
+  expect(phone.checkValidity()).toBe(true);
 };
 const fillRegistration = (overrides: Record<string, string> = {}) => {
   for (const [id, value] of Object.entries({
@@ -277,9 +290,25 @@ describe("real customer forms", () => {
     expect(corrected.requestId).toEqual(expect.any(String));
     expect(corrected.requestId).not.toBe(first.requestId);
   });
-  it("marks and requires a phone only while B2B registration is selected", async () => {
+  it("keeps the AKROS phone required through B2C → B2B → B2C", async () => {
+    render(
+      <MarketProvider market={{ ...testMarket, brand: "akros" }}>
+        <RegistrationForm />
+      </MarketProvider>,
+    );
+    expectRequiredPhone();
+    await userEvent.click(checkboxNamed("b2b"));
+    expectRequiredPhone();
+    await userEvent.click(checkboxNamed("b2b"));
+    expectRequiredPhone();
+  });
+  it("requires a phone only for B2B on ŠroubShop", async () => {
     responses.push(Response.json({ outcome: "ENROLLMENT_STARTED" }));
-    render(<RegistrationForm />);
+    render(
+      <MarketProvider market={{ ...testMarket, brand: "sroubshop" }}>
+        <RegistrationForm />
+      </MarketProvider>,
+    );
     fillRegistration({ "register-phone": "" });
     await userEvent.click(checkboxNamed("privacyConsent"));
     const phone = input("register-phone");

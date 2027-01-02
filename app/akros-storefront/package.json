@@ -33,6 +33,7 @@
     "@app/commerce-storefront-api-contracts": "workspace:*",
     "@app/merchandise": "workspace:*",
     "@app/merchandise-storefront-contracts": "workspace:*",
+    "@app/party-registry": "workspace:*",
     "@app/pricing-contracts": "workspace:*",
     "@effect/platform-node": "4.2.2",
     "@ontos/storefront-runtime": "workspace:*",

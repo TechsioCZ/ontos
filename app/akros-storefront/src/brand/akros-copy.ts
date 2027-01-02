@@ -2,6 +2,9 @@
 import "server-only";
 import type { BrandCopy } from "./types";
 
+export const akrosRegistrationIntro =
+  "K registraci potřebujete telefonní číslo. Pokud nakupujete na firmu, zaškrtněte B2B registraci a doplňte název firmy a IČO.";
+
 export const akrosCopy: BrandCopy = {
   companyIntro: {
     label: "O společnosti AKROS",
