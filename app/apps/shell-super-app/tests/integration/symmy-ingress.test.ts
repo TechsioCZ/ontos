@@ -5069,12 +5069,12 @@ it.effect('names the failing fields of a refused body in the log and the answer,
         ['customers[0].contacts[0].value: expected '],
       ],
       [
-        { customers: [{ ...person, [`${secret} @ 1`]: secret, nickname: secret }] },
-        [
-          'customers[0].nickname: is not allowed for kind "PERSON"',
-          'customers[0].(unprintable name): is not allowed for kind "PERSON"',
-        ],
+        { customers: [{ ...person, [`${secret} @ 1`]: secret }] },
+        ['customers[0].(unknown field): is not allowed for kind "PERSON"'],
       ],
+      // A name shaped like a field name may be personal data too, such as a surname or a tax number.
+      [{ customers: [{ ...person, [secret]: 1 }] }, ['customers[0].(unknown field): is not allowed for kind "PERSON"']],
+      [{ customers: [person], [secret]: [] }, ['(unknown field): is not a known field']],
       [
         { customers: [{ ...person, priceGroupCode: secret }] },
         ['customers[0].priceGroupCode: is not allowed for kind "PERSON"'],

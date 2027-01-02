@@ -5,8 +5,6 @@ import type { HttpApiEndpoint, HttpApiError } from 'effect/http-api';
 import { SymmyClientIdempotencyKeySchema, symmyInvalidProblem } from './contract.ts';
 
 const MAX_REPORTED_FAILURES = 10;
-/** A caller chooses the names of unknown properties, so only a name shaped like a field name is repeated. */
-const FIELD_NAME = /^[a-z][\w-]{0,63}$/iu;
 const isIdempotencyKey = Schema.is(SymmyClientIdempotencyKeySchema);
 
 type Path = readonly PropertyKey[];
@@ -15,13 +13,54 @@ interface Failure {
   readonly path: Path;
 }
 
-const pathText = (path: Path): string => {
+/** Collects every field name the schema states, in all variants of a union. */
+const collectFieldNames = (ast: SchemaAST.AST, names: Set<string>, visited: Set<SchemaAST.AST>): void => {
+  if (visited.has(ast)) {
+    return;
+  }
+  visited.add(ast);
+  let children: readonly SchemaAST.AST[] = [];
+  if (SchemaAST.isObjects(ast)) {
+    for (const { name } of ast.propertySignatures) {
+      names.add(String(name));
+    }
+    children = [...ast.propertySignatures, ...ast.indexSignatures].map(({ type }) => type);
+  } else if (SchemaAST.isArrays(ast)) {
+    children = [...ast.elements, ...ast.rest];
+  } else if (SchemaAST.isUnion(ast)) {
+    children = ast.types;
+  } else if (SchemaAST.isSuspend(ast)) {
+    children = [ast.thunk()];
+  }
+  for (const child of children) {
+    collectFieldNames(child, names, visited);
+  }
+};
+
+const contractFieldNames = (endpoint: HttpApiEndpoint.Top): ReadonlySet<string> => {
+  const names = new Set<string>();
+  const visited = new Set<SchemaAST.AST>();
+  for (const schema of [
+    endpoint.params,
+    endpoint.query,
+    endpoint.headers,
+    ...[...endpoint.payload.values()].flatMap(({ schemas }) => schemas),
+  ]) {
+    if (schema !== undefined) {
+      collectFieldNames(SchemaAST.toEncoded(schema.ast), names, visited);
+    }
+  }
+  return names;
+};
+
+/** A caller chooses the names of unknown properties and may put personal data there, so only contract names show. */
+const pathText = (path: Path, fieldNames: ReadonlySet<string>): string => {
   let text = '';
   for (const key of path) {
     if (Predicate.isNumber(key)) {
       text += `[${key}]`;
     } else {
-      const name = Predicate.isString(key) && FIELD_NAME.test(key) ? key : '(unprintable name)';
+      const name = Predicate.isString(key) && fieldNames.has(key) ? key : '(unknown field)';
       text += text === '' ? name : `.${name}`;
     }
   }
@@ -84,9 +123,13 @@ const slotPrefix = (kind: HttpApiError.HttpApiSchemaError['kind']): string =>
   kind === 'Payload' ? '' : `${kind.toLowerCase()} `;
 
 /** The first failing fields with the kind of each failure, and never a value from the request. */
-const describeSymmyFailures = ({ cause, kind }: HttpApiError.HttpApiSchemaError): readonly string[] => {
+const describeSymmyFailures = (
+  { cause, kind }: HttpApiError.HttpApiSchemaError,
+  endpoint: HttpApiEndpoint.Top,
+): readonly string[] => {
+  const fieldNames = contractFieldNames(endpoint);
   const texts = failuresOf(cause.issue, []).map((failure) => {
-    const path = pathText(failure.path);
+    const path = pathText(failure.path, fieldNames);
     return `${slotPrefix(kind)}${path === '' ? '(whole)' : path}: ${failure.kind}`;
   });
   const distinct = EffectArray.dedupe(texts);
@@ -110,7 +153,7 @@ export const refuseInvalidSymmyRequest = Effect.fn('SymmyIngress.refuseInvalidRe
   { endpoint }: { readonly endpoint: HttpApiEndpoint.Top },
 ) {
   const request = yield* HttpServerRequest.HttpServerRequest;
-  const failures = describeSymmyFailures(schemaFailure).join('; ');
+  const failures = describeSymmyFailures(schemaFailure, endpoint).join('; ');
   yield* Effect.logWarning('Symmy request refused: it does not match its contract').pipe(
     Effect.annotateLogs({
       failures,
