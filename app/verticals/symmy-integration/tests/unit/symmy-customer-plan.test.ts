@@ -112,11 +112,17 @@ const classThree = {
   resourceType: 'pricing.price-group-catalog.price-group',
   tenantId,
 } as const;
+const baseClass = { ...classThree, resourceId: '55555555-5555-4555-8555-555555555555' } as const;
+const classThreeList = { code: 'SYMMY-T26-TRIDA_3', priceGroupRef: classThree };
 const receivedAt = DateTime.makeUnsafe('2026-11-16T10:00:00.000Z');
 /** A route without a selling legal entity. */
 const noLegalEntity = Option.getOrUndefined(Option.none<string>());
 interface BuildOptions {
   readonly idempotencyKey?: string;
+  readonly priceGroups?: readonly {
+    readonly code: string;
+    readonly priceGroupRef: typeof classThree | typeof baseClass;
+  }[];
   readonly template?: SymmyFixtureExecutionPlan;
   readonly withoutLegalEntity?: boolean;
 }
@@ -126,7 +132,7 @@ const build = (rows: ReturnType<typeof rowsOf>, options: BuildOptions = {}) =>
     digest,
     idempotencyKey: options.idempotencyKey ?? 'customer-key-1',
     legalEntityId: options.withoutLegalEntity === true ? noLegalEntity : legalEntityId,
-    priceGroups: [{ code: 'SYMMY-T26-TRIDA_3', priceGroupRef: classThree }],
+    priceGroups: options.priceGroups ?? [classThreeList],
     receivedAt,
     rows,
     template: options.template ?? fullTemplate,
@@ -414,6 +420,48 @@ describe('Symmy customer plan from the public rows', () => {
       expect(plan.items[0]?.unsupportedBranches).toEqual([{ branchKey: 'price-group', kind: 'PriceHint' }]);
       const decode = Schema.decodeUnknownOption(SymmyCustomerRowsSchema);
       expect(Option.isNone(decode([{ ...person(), priceGroupCode: 'SYMMY-T26-TRIDA_3' }]))).toBe(true);
+    }),
+  );
+
+  it.effect('plans a class change only for a code a price list answers to, and the discount apart from it', () =>
+    Effect.gen(function* classReactions() {
+      const withBase = [classThreeList, { code: 'TRIDA_1', priceGroupRef: baseClass }];
+      const hint = [{ branchKey: 'price-group', kind: 'PriceHint' }];
+      const cases = [
+        // No code: neither an assignment nor a removal, whatever class the company holds.
+        { assigned: [], hinted: false, priceGroups: withBase, stated: {} },
+        // The base class is a code like any other: without its price list nothing moves the company back to it.
+        { assigned: [], hinted: true, priceGroups: [classThreeList], stated: { priceGroupCode: 'TRIDA_1' } },
+        { assigned: [baseClass], hinted: false, priceGroups: withBase, stated: { priceGroupCode: 'TRIDA_1' } },
+        {
+          assigned: [classThree],
+          hinted: false,
+          priceGroups: withBase,
+          stated: { priceGroupCode: 'SYMMY-T26-TRIDA_3' },
+        },
+      ];
+      for (const { assigned, hinted, priceGroups, stated } of cases) {
+        for (const discount of [{}, { dealerDiscountBps: 0 }, { dealerDiscountBps: 4500 }]) {
+          const plan = Option.getOrThrow(
+            yield* build(rowsOf({ ...organization(), ...discount, ...stated }), { priceGroups }),
+          );
+          const effects = plan.items.flatMap((item) => item.effects);
+          const classSteps = effects.filter(({ operation }) => operation.entrypointKey.includes('price-group'));
+          expect(classSteps).toMatchObject(
+            assigned.map((priceGroupRef) => ({
+              intent: { payload: { priceGroupRef } },
+              operation: operations.assignPriceGroup,
+            })),
+          );
+          expect(classSteps).toHaveLength(assigned.length);
+          expect(plan.items[0]?.unsupportedBranches ?? []).toEqual(hinted ? hint : []);
+          const profile = effects.find(({ effectKey }) => effectKey === 'counterparty-profile')?.intent;
+          expect(profile).toMatchObject({ payload: discount });
+          if (!('dealerDiscountBps' in discount)) {
+            expect(profile).not.toHaveProperty('payload.dealerDiscountBps');
+          }
+        }
+      }
     }),
   );
 

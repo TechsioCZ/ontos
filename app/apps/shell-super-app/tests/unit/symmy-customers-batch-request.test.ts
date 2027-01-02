@@ -38,6 +38,13 @@ describe('Symmy customers batch request: customers', () => {
     expect(accepts(withCustomer({ ...person, priceGroupCode: 'SYMMY-T26-TRIDA_3' }))).toBe(false);
   });
 
+  it('refuses a null or empty price class, so neither can clear the stored one', () => {
+    for (const priceGroupCode of [null, '', ' ']) {
+      expect(accepts(withCustomer({ ...organization, priceGroupCode }))).toBe(false);
+    }
+    expect(accepts(withCustomer(organization))).toBe(true);
+  });
+
   it('takes exact hundredths of a percent for either profile, never a free or negative price', () => {
     for (const customer of [person, organization]) {
       for (const dealerDiscountBps of [0, 1250, 9999]) {
