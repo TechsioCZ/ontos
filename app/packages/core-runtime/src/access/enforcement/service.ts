@@ -66,6 +66,7 @@ import { AccessDecisionLog, shouldRecordDecision, shouldRecordDelegatedDecision 
 import { LegalEntityCandidates } from './legal-entities.ts';
 import { unitListAccessOf } from './list-many.ts';
 import type { ListManyInput, UnitListAccess } from './list-many.ts';
+import { WORKLOAD_UNBOUND_REASON } from './reason-codes.ts';
 import { openSharedCheckSnapshot } from './shared-check-snapshot.ts';
 import type { AccessWorkloadBindings, WorkloadAuthority } from './workload-port.ts';
 
@@ -78,7 +79,6 @@ const DEFAULT_MODE = 'run';
 const INSUFFICIENT_GRANT = 'deny.insufficient_grant';
 const DECLARATION_MISSING = 'deny.declaration_missing';
 const WORKLOAD_FORBIDDEN = 'deny.workload_forbidden';
-const WORKLOAD_UNBOUND = 'deny.workload_unbound';
 const WORKLOAD_ONLY = 'deny.workload_only';
 const AGENT_FORBIDDEN = 'deny.agent_forbidden';
 const ACTOR_FORBIDDEN = 'deny.actor_forbidden';
@@ -254,7 +254,7 @@ const workloadCompanyRefusalOf = (
   companyIds: ReadonlySet<LegalEntityId>,
 ): AccessDecision | undefined =>
   scope.legalEntityId !== undefined && !companyIds.has(LegalEntityIdSchema.make(scope.legalEntityId))
-    ? denialOf([{ code: WORKLOAD_UNBOUND }])
+    ? denialOf([{ code: WORKLOAD_UNBOUND_REASON }])
     : undefined;
 
 /**
@@ -631,7 +631,7 @@ const prepareEntry = (params: {
       return { decision: seamUnavailable(IDENTITY_UNAVAILABLE) };
     }
     if (!admitsWorkload(accessWorkload, params.workloadKeys)) {
-      return { decision: denialOf([{ code: WORKLOAD_UNBOUND }]) };
+      return { decision: denialOf([{ code: WORKLOAD_UNBOUND_REASON }]) };
     }
     // A company the tenant does not own is refused first (O88); then the workload's own registration decides
     // whether it may act in the company this entry names (D6).
@@ -1166,7 +1166,7 @@ export const makeAccessDecisionService = (
     readonly scope: OperationalScope;
   }) {
     if (!registeredWorkloadCarrierMatches(input)) {
-      return { decision: seamRefusal(WORKLOAD_UNBOUND) };
+      return { decision: seamRefusal(WORKLOAD_UNBOUND_REASON) };
     }
     const calledBy = readVerifiedGatewayActor(input.scope);
     if (calledBy !== undefined) {
@@ -1212,7 +1212,7 @@ export const makeAccessDecisionService = (
         return { decision: seamUnavailable(IDENTITY_UNAVAILABLE) };
       }
       if (!admitsWorkload(accessWorkload, authority.value.workloadKeys)) {
-        return { decision: denialOf([{ code: WORKLOAD_UNBOUND }]) };
+        return { decision: denialOf([{ code: WORKLOAD_UNBOUND_REASON }]) };
       }
       // A workload never acts in another tenant's company, whatever its binding or its registration say.
       const ownership = yield* workloadCompanyOwnershipRefusalOf(input.scope, authority.value.ownedCompanyIds);
@@ -1908,7 +1908,7 @@ export const makeAccessDecisionService = (
         return { decision: seamUnavailable(IDENTITY_UNAVAILABLE) };
       }
       if (!registeredWorkloadCarrierMatches(one)) {
-        return { decision: seamRefusal(WORKLOAD_UNBOUND) };
+        return { decision: seamRefusal(WORKLOAD_UNBOUND_REASON) };
       }
       if (gate.calledBy !== undefined) {
         return prepareDelegatedEntry({

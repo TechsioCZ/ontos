@@ -789,7 +789,7 @@ const world = Effect.gen(function* relayPathWorld() {
         or (a.action_key = 'communications.core.relay-message-handoff'
           and a.idempotency_key like 'handoff-request:' || m.intent_id::text || ':%'))
       join core.audit_events x on x.action_invocation_id = a.action_invocation_id
-      where i.provider_subject_id = ${accountId} and a.status = 'rejected' and x.event_type = 'action.rejected'
+      where i.provider_subject_id = ${accountId} and a.status = 'received' and x.event_type = 'action.rejected'
         and x.outcome_stage = 'authz'`.pipe(Effect.map((rows) => rows.some(refused)));
     const expire = sql`update commerce_auth.communication_issuance set expires_at = now() - interval '1 second'
       where provider_subject_id = ${accountId}`;

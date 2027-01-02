@@ -21,9 +21,9 @@ import type {
   SymmyBulkOwnerCallInput,
   SymmyBulkOwnerReply,
 } from './symmy-effect-adapters.service.ts';
-import { symmyJobWorkerUnavailable } from './symmy-job-worker-error.ts';
+import { isWorkloadUnboundRefusal, symmyJobWorkerUnavailable } from './symmy-job-worker-error.ts';
 import type { SymmyJobWorkerError } from './symmy-job-worker-error.ts';
-import { ownerRefused } from './symmy-owner-answer-settles.ts';
+import { awaitsWorkloadBinding, ownerRefused } from './symmy-owner-answer-settles.ts';
 
 type SettledItemAnswer = Extract<SymmyBulkOwnerItemAnswer, { readonly status: 'settled' }>;
 type SettledAnswer = Extract<SymmyBulkOwnerAnswer, { readonly status: 'settled' }>;
@@ -50,12 +50,21 @@ const isBulkCallRefused = Schema.is(Schema.Struct({ status: Schema.Literals([401
 /**
  * How a bulk call failed as a whole. A refusal of the call itself denies its effects, as the same refusal denies a
  * single call. Every other failure says nothing of the effects and stays open, a conflict over the key included and a
- * committed call whose saved reply Core no longer answers with.
+ * committed call whose saved reply Core no longer answers with. A missing workload binding is waited for.
  */
-const bulkCallFailure = (cause: unknown): Effect.Effect<SymmyBulkOwnerReply, SymmyJobWorkerError> =>
-  isBulkCallRefused(cause) || ownerRefused(cause)
+const bulkCallFailure = (
+  context: SymmyBulkOwnerCallInput['context'],
+  cause: unknown,
+): Effect.Effect<SymmyBulkOwnerReply, SymmyJobWorkerError> => {
+  if (isWorkloadUnboundRefusal(cause)) {
+    return awaitsWorkloadBinding(context)(cause)
+      ? Effect.fail(symmyJobWorkerUnavailable(cause))
+      : Effect.succeed({ status: 'unbound' });
+  }
+  return isBulkCallRefused(cause) || ownerRefused(cause)
     ? Effect.succeed({ status: 'refused' })
     : Effect.fail(symmyJobWorkerUnavailable(cause));
+};
 
 interface CallInvocation {
   readonly invocationId: string;
@@ -136,7 +145,7 @@ const sendBulkCall = Effect.fn('SymmyBulkOwnerAdapter.send')(function* sendBulkC
     }),
   );
   if (Result.isFailure(sent)) {
-    return yield* bulkCallFailure(sent.failure);
+    return yield* bulkCallFailure(context, sent.failure);
   }
   const answers = sent.success;
   if (Option.isNone(answers)) {

@@ -640,7 +640,7 @@ it.layer(machineServices, { excludeTestServices: true, timeout: '600 seconds' })
                 {
                   'audit action.rejected denied': 1,
                   'data access read': 1,
-                  'invocation core.media.confirm-asset rejected': 1,
+                  'invocation core.media.confirm-asset received': 1,
                 },
                 addedSince(beforeRevoked, yield* recordedFor(world, machine.principalId)),
               );

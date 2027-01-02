@@ -67,7 +67,12 @@ import {
   projectSymmyExecutionJob,
 } from '../../src/persistence/symmy-job-execution-store.ts';
 import { symmyJobStaffIndexEntry } from '../../src/services/symmy-staff-index.service.ts';
-import { isRetryableOwnerFailure, symmyJobWorkerUnavailable } from '../../src/services/symmy-job-worker-error.ts';
+import { GatewayForbiddenProblemSchema } from '@app/shared-contracts';
+import {
+  isRetryableOwnerFailure,
+  symmyJobWorkerDelegationFailure,
+  symmyJobWorkerUnavailable,
+} from '../../src/services/symmy-job-worker-error.ts';
 import { symmyJobRetryPolicy } from '../../src/services/symmy-worker-identity.service.ts';
 import {
   collectSymmyWorkerDefectFrames,
@@ -1132,6 +1137,17 @@ const compact = ({ effect, outcome, state, version }: SymmyExecutionJob['effects
 const waveIndex = (job: SymmyExecutionJob): ReadonlyMap<string, SymmyExecutionJob['effects'][number]> =>
   new Map(job.effects.map((saved) => [saved.effect.ref.effectId, saved]));
 
+const bindingNotActive = () =>
+  symmyJobWorkerDelegationFailure(
+    GatewayForbiddenProblemSchema.make({
+      detail: 'Fixture',
+      reason: 'workload_binding_not_active',
+      status: 403,
+      title: 'Forbidden',
+      type: 'about:blank',
+    }),
+  );
+
 describe('Symmy durable execution and original-effect recovery', () => {
   it.effect('finishes a terminal denied remainder without dispatching owners or repeating accepted siblings', () =>
     Effect.gen(function* terminalDeniedRemainder() {
@@ -1674,6 +1690,30 @@ describe('Symmy durable execution and original-effect recovery', () => {
     }),
   );
 
+  it.effect('waits for an executor binding that is not active, and ends the step denied on the last attempt', () =>
+    Effect.gen(function* executorNotActive() {
+      const last = attestOutboxWorkerHandlerContext({
+        ...rawContext,
+        attemptNumber: symmyJobRetryPolicy.maxAttempts,
+      });
+      for (const recovers of [true, false]) {
+        const fixture = harness();
+        fixture.execute(bindingNotActive);
+        fixture.recover(() => Effect.succeed({ status: 'not_committed' }));
+        const worker = yield* fixture.makeWorker();
+        yield* Effect.flip(worker.execute({ jobId }, context));
+        expect((yield* projectSymmyExecutionJob(fixture.job())).phase).toBe('running');
+        if (recovers) {
+          fixture.execute(defaultExecute);
+        }
+        yield* worker.execute({ jobId }, recovers ? context : last);
+        expect((yield* projectSymmyExecutionJob(fixture.job())).items[0]?.effects[1]?.status).toBe(
+          recovers ? 'accepted_change' : 'denied',
+        );
+      }
+    }),
+  );
+
   it.effect('ends a refused step that an earlier release left unavailable when its delivery resumes', () =>
     Effect.gen(function* stuckThenRefused() {
       const fixture = harness();
@@ -2082,6 +2122,21 @@ describe('Symmy durable execution and original-effect recovery', () => {
       expect(fixture.job().effects.every(({ state }) => state === 'settled')).toBe(true);
       expect((yield* projectSymmyExecutionJob(fixture.job())).phase).toBe('completed_all');
       expect(fixture.fullLoads()).toBe(1);
+    }),
+  );
+
+  it.effect('sends an effect again under its key while the workload binding of its owner is not in effect', () =>
+    Effect.gen(function* unboundDuringRelease() {
+      const unbound = { reasons: ['deny.workload_unbound'], status: 403 };
+      const fixture = harness();
+      fixture.replaceJob(plannedJob(eightEffects));
+      const owner = yield* refusingOwner(fixture, [unbound, unbound], siblingEffects.length);
+      const delivery = yield* Effect.forkChild((yield* fixture.makeWorker()).execute({ jobId }, context));
+      yield* owner.othersDone;
+      yield* TestClock.adjust('12 seconds');
+      yield* Fiber.join(delivery);
+      expect(owner.callsOf(refusedId)).toHaveLength(3);
+      expect((yield* projectSymmyExecutionJob(fixture.job())).phase).toBe('completed_all');
     }),
   );
 
@@ -3289,8 +3344,10 @@ describe('Symmy bulk owner calls', () => {
     /** How often the owner ran each effect: a saved reply is answered without running it. */
     const ran = new Map<string, number>();
     const writes = new Set<string>();
+    const open = new Set<string>();
     let item = completesEvery;
     let lost = ownerUnreachable;
+    let unbound = false;
     let minted = 0;
     let namesItems = false;
     const itemInvocations: string[] = [];
@@ -3333,6 +3390,13 @@ describe('Symmy bulk owner calls', () => {
         });
         const delivery = deliveries[calls.length] ?? 'answered';
         calls.push({ effectIds, key });
+        if (unbound) {
+          // Core recorded the call, refused it and keeps it open.
+          open.add(key);
+          return input.context.attemptNumber < symmyJobRetryPolicy.maxAttempts
+            ? yield* symmyJobWorkerUnavailable({ reasons: ['deny.workload_unbound'], status: 403 })
+            : { status: 'unbound' as const };
+        }
         if (delivery === 'request_lost') {
           return yield* symmyJobWorkerUnavailable(lost);
         }
@@ -3376,6 +3440,9 @@ describe('Symmy bulk owner calls', () => {
     });
     fixture.readOriginal(({ actionKey, idempotencyKey }) => {
       expect(owned.map((each) => each.bulkActionKey)).toContain(actionKey);
+      if (open.has(idempotencyKey)) {
+        return Effect.succeedSome({ actionInvocationId: invocationId, status: 'received' as const });
+      }
       return Effect.succeed(
         replies.has(idempotencyKey)
           ? Option.some({ actionInvocationId: invocationId, status: 'succeeded' as const })
@@ -3413,7 +3480,11 @@ describe('Symmy bulk owner calls', () => {
             : { ...adapter, bulkRecovery: { actionKey: each.bulkActionKey, send } };
         }),
       ),
+      /** Takes the workload binding of the owner out of effect. */
       sizes: () => calls.map(({ effectIds }) => effectIds.length),
+      unbind: () => {
+        unbound = true;
+      },
       worker: fixture.makeWorker(
         owned.map((each) => {
           const adapter = { ...fixture.adapter, operation: each.operation };
@@ -4386,6 +4457,23 @@ describe('Symmy bulk owner calls', () => {
       expect(new Set(owner.calls.map(({ key }) => key)).size).toBe(2);
       expect(owner.writes.size).toBe(4);
       expect(allAccepted(fixture)).toBe(true);
+    }),
+  );
+
+  it.effect('denies a call only when its last attempt still finds no workload binding', () =>
+    Effect.gen(function* lastingUnbound() {
+      const fixture = harness();
+      fixture.replaceJob(customersJob(group(3)));
+      const owner = bulkOwner(fixture);
+      owner.unbind();
+      const worker = yield* owner.worker;
+      const delivery = yield* Effect.forkChild(Effect.exit(worker.execute({ jobId }, context)));
+      yield* TestClock.adjust('1 minute');
+      yield* Fiber.join(delivery);
+      expect(fixture.job().effects.every(({ state }) => state === 'indeterminate')).toBe(true);
+      yield* worker.execute({ jobId }, lastContext);
+      expect(new Set(owner.calls.map(({ key }) => key)).size).toBe(1);
+      expect([0, 1, 2].map((index) => statusOf(fixture, index))).toEqual(['denied', 'denied', 'denied']);
     }),
   );
 

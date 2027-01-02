@@ -159,7 +159,12 @@ import {
   SymmyPolicyFixtureAdapters,
   SymmyPolicyFixtureAdaptersLive,
 } from '../../src/services/symmy-policy-fixture-adapters.ts';
-import { isRetryableOwnerFailure, symmyJobWorkerUnavailable } from '../../src/services/symmy-job-worker-error.ts';
+import {
+  isRetryableOwnerFailure,
+  isUncommittedOwnerAnswer,
+  symmyJobWorkerUnavailable,
+} from '../../src/services/symmy-job-worker-error.ts';
+import { symmyJobRetryPolicy } from '../../src/services/symmy-worker-identity.service.ts';
 import { symmyIntegrationRegistration } from '../../vertical.registration.ts';
 import {
   symmyWorkerClaimFor,
@@ -677,6 +682,18 @@ const overSymmyPeers = <Value, Failure, Requirements>(program: Effect.Effect<Val
     Effect.provideService(ConfigProvider.ConfigProvider, peerConfiguration),
     Effect.provideService(FetchHttpClient.Fetch, fetchPeer),
   );
+/** Makes Party refuse a create, single or in bulk, for these codes of its permission check. */
+const refuseCreate = (reasons: readonly string[]) => {
+  const problem = PartyCommandForbiddenProblemSchema.make({
+    detail: 'Internal fixture',
+    reasons,
+    status: 403,
+    title: 'Forbidden',
+    type: 'about:blank',
+  });
+  peer.create.fail(PartyCommandForbiddenProblemSchema, problem);
+  peer.bulkCreate.fail(PartyCommandForbiddenProblemSchema, problem);
+};
 /** Runs a test as the Symmy job worker of `context`'s delivery against the scripted owner peers. */
 const asSymmyWorker = <Value, Failure>(program: Effect.Effect<Value, Failure, SecureRandom.SecureRandom>) =>
   overSymmyPeers(program.pipe(withSymmyWorkerClaim(context)));
@@ -5310,6 +5327,32 @@ it.layer(NodeCrypto.layer)((suite) => {
         );
         expect(yield* Effect.flip(statuses(effect, 0, 0))).toMatchObject({ code: 'symmy_job_worker_unavailable' });
       }).pipe(asSymmyWorker),
+    );
+
+    suite.effect(
+      'waits for a workload binding that is not in effect, and denies on the last attempt or a real denial',
+      () =>
+        Effect.gen(function* workloadUnbound() {
+          const last = attestOutboxWorkerHandlerContext({ ...context, attemptNumber: symmyJobRetryPolicy.maxAttempts });
+          reset();
+          const adapter = yield* createAdapter;
+          const { bulk } = yield* bulkAdapterFor(effect);
+          const call = sendOf([stepOf(effect, 0, 1)], customerUuid(9, 1));
+          refuseCreate(['deny.workload_unbound']);
+          for (const waiting of [yield* Effect.flip(adapter.execute(input())), yield* Effect.flip(bulk.send(call))]) {
+            expect(isRetryableOwnerFailure(waiting)).toBe(true);
+            expect(isUncommittedOwnerAnswer(waiting)).toBe(true);
+          }
+          expect(yield* adapter.execute(input(last)).pipe(withSymmyWorkerClaim(last))).toMatchObject({
+            status: 'denied',
+          });
+          expect(yield* bulk.send({ ...call, context: last }).pipe(withSymmyWorkerClaim(last))).toEqual({
+            status: 'unbound',
+          });
+          refuseCreate(['deny.insufficient_grant']);
+          expect(yield* adapter.execute(input())).toMatchObject({ status: 'denied' });
+          expect(yield* bulk.send(call)).toEqual({ status: 'refused' });
+        }).pipe(asSymmyWorker),
     );
 
     suite.effect('tells a call that may be sent again from a refused one and from one whose reply is gone', () =>

@@ -26,7 +26,7 @@ import {
   symmyJobWorkerInvalid,
   symmyJobWorkerUnavailable,
 } from './symmy-job-worker-error.ts';
-import { ownerRefused } from './symmy-owner-answer-settles.ts';
+import { awaitsWorkloadBinding, ownerRefused } from './symmy-owner-answer-settles.ts';
 import { readOriginalOwnerAttempt } from './symmy-owner-request-recovery.ts';
 
 const problemStatus = Schema.Struct({ status: Schema.Int });
@@ -195,6 +195,9 @@ const makePolicyFixtureAdapter = (
         return attempted.success;
       }
       const error = attempted.failure;
+      if (awaitsWorkloadBinding(input.context)(error)) {
+        return yield* symmyJobWorkerUnavailable(error);
+      }
       if (Schema.is(problemStatus)(error)) {
         if (error.status === 401 || error.status === 403) {
           return outcomeFor(input, 'denied');

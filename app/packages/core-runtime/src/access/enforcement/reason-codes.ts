@@ -2,6 +2,14 @@ import { Schema } from 'effect';
 import type { Option } from 'effect';
 
 /**
+ * The refusal of a workload whose binding or company registration is not in effect. It states what the registry holds
+ * now, never an answer to the request: once the binding is in effect, the same request is admitted.
+ */
+export const WORKLOAD_UNBOUND_REASON = 'deny.workload_unbound';
+export const isOnlyWorkloadUnbound = (codes: readonly string[] = []): boolean =>
+  codes.length > 0 && codes.every((code) => code === WORKLOAD_UNBOUND_REASON);
+
+/**
  * The refusal reason codes Core reports in a 403 body, a refusal warning and a recorded rejection:
  * lower-case dotted codes of bounded length and count (`deny.insufficient_grant`,
  * `deny.owner.counterparty_grant_missing`, `requires.counterparty.address_book.manage`). They name a

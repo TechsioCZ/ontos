@@ -51,6 +51,7 @@ import type {
 } from './symmy-effect-adapters.service.ts';
 import { SymmyJobExecutionPersistence } from './symmy-job-execution-persistence.service.ts';
 import {
+  isBindingNotActive,
   isRetryableOwnerFailure,
   isUncommittedOwnerAnswer,
   symmyJobWorkerBlocked,
@@ -730,6 +731,8 @@ const deniedEffect = ({
   return denied;
 };
 
+const finalAttempt = (context: OutboxWorkerHandlerContext) => context.attemptNumber >= symmyJobRetryPolicy.maxAttempts;
+
 const recordExecutionFailure = Effect.fn('SymmyJobWorker.recordExecutionFailure')(function* recordFailure(
   attempt: EffectAttempt,
   error: SymmyJobWorkerError,
@@ -750,7 +753,12 @@ const recordExecutionFailure = Effect.fn('SymmyJobWorker.recordExecutionFailure'
   }
   // The owner was never called and refused the call for authority: the step ends denied, its dependents unsupported.
   if (unsent && error.code === 'symmy_job_worker_refused') {
-    return deniedEffect(effect);
+    if (finalAttempt(context) || !isBindingNotActive(error)) {
+      return deniedEffect(effect);
+    }
+    // The executor's binding is not in effect, as for a moment during a release: the next delivery asks again.
+    yield* releaseAttempt(attempt, 'unavailable');
+    return yield* symmyJobWorkerUnavailable(error);
   }
   // The delivery's last attempt: a step ends unavailable (settled by the caller) instead of waiting for a retry that
   // will not come, whether it was never sent or sent without an answer the owner confirmed.
@@ -892,7 +900,6 @@ const beginEffect = Effect.fn('SymmyJobWorker.beginEffect')(function* begin(
   return { authority: { canExecuteNewEffects: true, stored }, recovering: false, status: 'claimed', version };
 });
 
-const finalAttempt = (context: OutboxWorkerHandlerContext) => context.attemptNumber >= symmyJobRetryPolicy.maxAttempts;
 const retriedLater = (context: OutboxWorkerHandlerContext, outcome: SymmyExecutionOutcome): boolean =>
   (outcome.status === 'indeterminate' || outcome.status === 'unavailable') &&
   context.attemptNumber < symmyJobRetryPolicy.maxAttempts;
@@ -1569,6 +1576,9 @@ const sendCall = Effect.fn('SymmyJobWorker.sendCall')(function* sendOpenedCall(
   const legalEntityId = Option.getOrUndefined(job.legalEntityId);
   const scoped = legalEntityId === undefined ? request : { ...request, legalEntityId };
   const reply = yield* bulk.send(original === undefined ? scoped : { ...scoped, original });
+  if (reply.status === 'unbound') {
+    return yield* denyMembers(members, waveEnd);
+  }
   if (reply.status === 'refused') {
     // A refused resend says nothing of the request it repeats. Core records what that one ended as.
     return original === undefined ? yield* denyMembers(members, waveEnd) : yield* symmyJobWorkerUnavailable();

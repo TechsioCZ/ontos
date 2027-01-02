@@ -133,6 +133,7 @@ import {
   symmyJobWorkerInvalid,
   symmyJobWorkerUnavailable,
 } from './symmy-job-worker-error.ts';
+import { awaitsWorkloadBinding } from './symmy-owner-answer-settles.ts';
 import { readOriginalOwnerAttempt } from './symmy-owner-request-recovery.ts';
 import { symmyBulkOwnerOperationOf } from '../../shared/domain/symmy-bulk-owner-operations.ts';
 import type { SymmyBulkOwnerOperation } from '../../shared/domain/symmy-bulk-owner-operations.ts';
@@ -3676,6 +3677,9 @@ const recoverCommandFailure = Effect.fn('SymmyOwnerAdapters.commandFailure')(fun
     yield* input.recordInvocationId(error.invocationId);
     const recoveryWire = yield* freshRecoveryGateway(input, intent, contract, crypto, error.invocationId);
     return yield* recoveryOutcome(input, intent, recoveryWire, error.invocationId, contract, crypto);
+  }
+  if (awaitsWorkloadBinding(input.context)(error)) {
+    return yield* symmyJobWorkerUnavailable(error);
   }
   if (Schema.is(problemStatus)(error) && (error.status === 401 || error.status === 403)) {
     return safeOutcome(input, 'denied');

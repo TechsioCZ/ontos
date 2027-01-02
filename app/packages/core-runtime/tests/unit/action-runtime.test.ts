@@ -883,6 +883,39 @@ it('public error classes expose no retained-cause accessors', () => {
   }
 });
 
+it.layer(NodeCrypto.layer)('Action repository refusals', (suite) => {
+  suite.effect('audits a refusal for a missing workload binding and keeps the invocation open for its key', () =>
+    Effect.gen(function* workloadUnboundStaysOpen() {
+      for (const [reasonCode, ended] of [
+        ['deny.workload_unbound', false],
+        ['deny.insufficient_grant', true],
+      ] as const) {
+        const writes: string[] = [];
+        // Drizzle reads each row of this connection by the position of its selected columns.
+        const executor = yield* makeTestDatabase((statement) => {
+          const verb = statement.trimStart().split(' ', 1)[0] ?? '';
+          if (verb === 'select') {
+            return Effect.succeed([['invocation-1', null, 'hash', 'received', null, null, null]]);
+          }
+          writes.push(verb);
+          return Effect.succeed(verb === 'update' ? [['invocation-1']] : []);
+        });
+        yield* makeActionRepository(yield* SecureRandom.SecureRandom).rejectPermissionDenied(executor, {
+          actionInvocationId: 'invocation-1',
+          actionKey: 'shell.counter.denied',
+          auditProfile: 'sensitive',
+          principal,
+          reasonCodes: [reasonCode],
+          transport: transport('denied'),
+        });
+        expect(writes.filter((verb) => verb === 'insert' || verb === 'update')).toEqual(
+          ended ? ['insert', 'update'] : ['insert'],
+        );
+      }
+    }),
+  );
+});
+
 it.layer(NodeCrypto.layer)('Action repository failure causes', (suite) => {
   suite.effect(
     'repository constructors retain original causes across Effect Cause propagation',
