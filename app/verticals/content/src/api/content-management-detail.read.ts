@@ -77,7 +77,10 @@ const detailOf = Effect.fnUntraced(function* detailOf(
     ...Record.getSomes({ subject: Option.fromNullOr(subject) }),
     createdAt: DateTime.makeUnsafe(createdAt),
     selections: selections.page,
-    variants: variants.page.map(variantOf),
+    variants: variants.page.map(({ draftSlug, ...row }) => ({
+      ...variantOf(row),
+      ...Record.getSomes({ draftSlug: Option.fromNullOr(draftSlug) }),
+    })),
   });
   return { evidence: { resultCount: 1 }, result };
 });

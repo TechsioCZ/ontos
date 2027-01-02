@@ -80,9 +80,9 @@ const overviewsOf = Effect.fnUntraced(function* overviewsOf(rows: readonly Conte
         {
           lastChangedAt: Arr.reduce(instants, DateTime.makeUnsafe(createdAt), (latest, at) => DateTime.max(latest, at)),
           selections: (selectionsBy[contentId] ?? []).map(({ contentId: _contentId, ...selection }) => selection),
-          variants: own.map(({ contentId: _contentId, headSavedAt: _headSavedAt, title, ...variant }) => ({
+          variants: own.map(({ contentId: _contentId, draftSlug, headSavedAt: _headSavedAt, title, ...variant }) => ({
             ...variantOf(variant),
-            ...Record.getSomes({ title: Option.fromNullOr(title) }),
+            ...Record.getSomes({ draftSlug: Option.fromNullOr(draftSlug), title: Option.fromNullOr(title) }),
             scope: { kind: 'TENANT' as const },
           })),
         },

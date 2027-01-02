@@ -70,11 +70,13 @@ const ArticleRow = ({
   busy,
   onEdit,
   onToggle,
+  unresolved,
 }: {
   readonly article: ArticleSummary;
   readonly busy: boolean;
   readonly onEdit: () => void;
   readonly onToggle: () => void;
+  readonly unresolved: boolean;
 }) => {
   const { language, t } = useModernI18n();
   const published = article.status === 'published';
@@ -93,7 +95,7 @@ const ArticleRow = ({
       <Table.Cell className="text-fg-secondary">
         {Option.match(article.slug, {
           onNone: () => t(listKey('noSlug')),
-          onSome: (slug) => publicPath(article.kind, slug),
+          onSome: (slug) => publicPath(article.kind, slug, article.language),
         })}
       </Table.Cell>
       <Table.Cell className="text-fg-secondary">{formatContentDate(article.lastChange, language)}</Table.Cell>
@@ -104,7 +106,7 @@ const ArticleRow = ({
           </Button>
           <Button
             appearance="outline"
-            disabled={busy || !canPublish}
+            disabled={busy || unresolved || !canPublish}
             isLoading={busy}
             loadingText={t(listKey(published ? 'withdrawing' : 'publishing'))}
             onClick={onToggle}
@@ -127,11 +129,13 @@ const ArticleTable = ({
   busyId,
   onEdit,
   onToggle,
+  unresolved,
 }: {
   readonly articles: readonly ArticleSummary[];
   readonly busyId: string | null;
   readonly onEdit: (article: ArticleSummary) => void;
   readonly onToggle: (article: ArticleSummary) => void;
+  readonly unresolved: ReadonlySet<string>;
 }) => {
   const { t } = useModernI18n();
   return (
@@ -151,6 +155,7 @@ const ArticleTable = ({
             key={article.contentId}
             onEdit={() => onEdit(article)}
             onToggle={() => onToggle(article)}
+            unresolved={unresolved.has(article.contentId)}
           />
         ))}
       </Table.Body>
@@ -177,6 +182,7 @@ const ArticleList = ({
     () => editorialListData.snapshot(input),
     () => pageDataPending,
   );
+  const [unresolved, setUnresolved] = useState<ReadonlySet<string>>(() => new Set());
   const [busyId, setBusyId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -197,6 +203,9 @@ const ArticleList = ({
         Effect.match({
           onFailure: (failure) => {
             setBusyId(null);
+            if (failure === 'publicationUnknown') {
+              setUnresolved((ids) => new Set(ids).add(article.contentId));
+            }
             onNotice({ kind: 'error', messageKey: failureKey(failure) });
           },
           onSuccess: () => {
@@ -247,6 +256,7 @@ const ArticleList = ({
         void navigate({ to: `/${language}/obsah/${pages ? 'stranky' : 'clanky'}/${article.contentId}` });
       }}
       onToggle={toggle}
+      unresolved={unresolved}
     />
   );
 };

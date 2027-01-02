@@ -160,6 +160,7 @@ export const contentAuthoring = (
     lockVariant: Effect.fn('ContentAuthoring.lockVariant')(function* lockVariant(contentId: string, variantId: string) {
       const [row] = yield* transaction
         .select({
+          draftSlug: contentVariants.draftSlug,
           headRevisionId: contentVariants.headRevisionId,
           language: contentVariants.language,
           ...variantScopeColumns,
@@ -171,11 +172,21 @@ export const contentAuthoring = (
         return Option.none();
       }
       const content = yield* returned(
-        yield* transaction.select({ kind: contents.kind }).from(contents).where(contentRow(contentId)),
+        yield* transaction
+          .select({ kind: contents.kind, subjectKey: contents.subjectKey })
+          .from(contents)
+          .where(contentRow(contentId)),
       );
       const { headRevisionId, language } = row;
       const kind = yield* decodeKind(content.kind);
-      return Option.some({ headRevisionId, kind, language, scope: yield* scopeOfColumns(row) });
+      return Option.some({
+        draftSlug: row.draftSlug,
+        headRevisionId,
+        kind,
+        language,
+        scope: yield* scopeOfColumns(row),
+        subjectKey: content.subjectKey,
+      });
     }, withContentPersistenceFailure),
     revisionSequence: Effect.fn('ContentAuthoring.revisionSequence')(function* revisionSequence(
       variantId: string,
@@ -194,6 +205,12 @@ export const contentAuthoring = (
           ),
       );
       return sequence;
+    }, withContentPersistenceFailure),
+    saveDraftSlug: Effect.fn('ContentAuthoring.saveDraftSlug')(function* saveDraftSlug(
+      variantId: string,
+      draftSlug: string | null,
+    ) {
+      yield* transaction.update(contentVariants).set({ draftSlug }).where(variantRow(variantId));
     }, withContentPersistenceFailure),
     /** The variants a draft places as blocks, in one query. */
     placedVariants: Effect.fn('ContentAuthoring.placedVariants')(function* placedVariants(
@@ -243,7 +260,7 @@ export const contentAuthoring = (
       readonly sequence: number;
       readonly variantId: string;
     }) {
-      const { revisionId } = yield* returned(
+      const { revisionId, savedAt } = yield* returned(
         yield* transaction
           .insert(contentRevisions)
           .values({
@@ -252,7 +269,7 @@ export const contentAuthoring = (
             editorialNote: input.editorialNote ?? null,
             tenantId,
           })
-          .returning({ revisionId: contentRevisions.id }),
+          .returning({ revisionId: contentRevisions.id, savedAt: contentRevisions.createdAt }),
       );
       yield* transaction.update(contentVariants).set({ headRevisionId: revisionId }).where(variantRow(input.variantId));
       // The saved revision is searchable from this same transaction.
@@ -263,7 +280,7 @@ export const contentAuthoring = (
         revisionId,
         variantId: input.variantId,
       });
-      return revisionId;
+      return { revisionId, savedAt };
     }, withContentPersistenceFailure),
   });
 };

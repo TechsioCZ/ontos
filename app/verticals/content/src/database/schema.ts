@@ -156,6 +156,7 @@ export const contentVariants = contentSchema.table.withRLS(
   {
     channel: text('channel'),
     contentId: uuid('content_id').notNull(),
+    draftSlug: text('draft_slug'),
     headRevisionId: uuid('head_revision_id'),
     id: entityId(),
     language: text('language').notNull(),

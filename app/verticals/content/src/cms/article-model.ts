@@ -1,3 +1,5 @@
+import type { DraftBlock } from './media/placement.ts';
+import type { PreparedImage } from './media/upload.ts';
 import { SecureRandom } from 'effect/crypto';
 import type { EditorialKind, PublicationState } from '@app/content-contracts/content';
 import type { ContentDocument } from '@app/content-contracts/document';
@@ -11,7 +13,8 @@ import { Array as Arr, DateTime, Option, Record, Schema } from 'effect';
 export const ARTICLE_KIND = 'ARTICLE';
 export const BLOG_USE_PREFIX = 'blog-';
 export const prefixFor = (kind: EditorialKind) => (kind === ARTICLE_KIND ? BLOG_USE_PREFIX : 'page-');
-export const publicPath = (kind: EditorialKind, slug: string) => (kind === ARTICLE_KIND ? `/blog/${slug}` : `/${slug}`);
+export const publicPath = (kind: EditorialKind, slug: string, language: string) =>
+  kind === ARTICLE_KIND ? `/blog/${slug}` : `/${language}/${slug}`;
 export const ARTICLE_LANGUAGES = ['cs', 'sk', 'en'] as const;
 
 export const ARTICLE_SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
@@ -26,12 +29,19 @@ export type ArticleStatus = typeof ArticleStatusSchema.Type;
 type Seo = NonNullable<ContentDocument['seo']>;
 type SeoEntry = Seo['entries'][number];
 
+type DraftDocument = Omit<ContentDocument, 'blocks'> & { readonly blocks: readonly DraftBlock[] };
 type Paragraph = Extract<ContentBlock, { type: 'paragraph' }>;
 
+export interface PendingCover {
+  readonly alt: string;
+  readonly file: PreparedImage;
+}
+
 export interface ArticleDraft {
-  readonly body: readonly ContentBlock[];
+  readonly body: readonly DraftBlock[];
   /** What the document carries beside title, blocks and SEO (attribution, legal context): saved back as it was. */
   readonly extra: Omit<ContentDocument, 'blocks' | 'seo' | 'title'>;
+  readonly pendingCover: PendingCover | null;
   readonly perex: Paragraph;
   readonly perexIndex: number;
   readonly seoDescription: string;
@@ -52,6 +62,7 @@ export interface ArticleDraftIssue {
 export const emptyArticleDraft = (): ArticleDraft => ({
   body: [],
   extra: {},
+  pendingCover: null,
   perex: { blockId: 'perex', spans: [], type: 'paragraph' },
   perexIndex: 0,
   seoDescription: '',
@@ -63,7 +74,7 @@ export const emptyArticleDraft = (): ArticleDraft => ({
 });
 
 /** The editor's view of a stored document: the first paragraph is the perex, every other block is the body. */
-export const draftFromDocument = (document: ContentDocument, kind: EditorialKind = ARTICLE_KIND): ArticleDraft => {
+export const draftFromDocument = (document: DraftDocument, kind: EditorialKind = ARTICLE_KIND): ArticleDraft => {
   const perexIndex = kind === ARTICLE_KIND ? document.blocks.findIndex((block) => block.type === 'paragraph') : -1;
   const first = document.blocks[perexIndex];
   const perex =
@@ -80,6 +91,7 @@ export const draftFromDocument = (document: ContentDocument, kind: EditorialKind
   return {
     body,
     extra,
+    pendingCover: null,
     perex,
     perexIndex: Math.max(0, perexIndex),
     seoDescription: entryText('description'),
@@ -111,7 +123,7 @@ const seoOf = (draft: ArticleDraft): ContentDocument['seo'] | null => {
   return { entries, ...Record.getSomes({ publisher: Option.fromNullOr(draft.seoPublisher) }) };
 };
 
-export const documentFromDraft = (draft: ArticleDraft): ContentDocument => ({
+export const documentFromDraft = (draft: ArticleDraft): DraftDocument => ({
   ...draft.extra,
   blocks: [
     ...draft.body.slice(0, draft.perexIndex),
@@ -155,8 +167,8 @@ const slugIssues = (draft: ArticleDraft): readonly ArticleDraftIssue[] => {
     : [];
 };
 
-const blockIssues = (block: ContentBlock): readonly ArticleDraftIssue[] => {
-  if (Option.isSome(Schema.decodeUnknownOption(ContentBlockSchema)(block))) {
+const blockIssues = (block: DraftBlock): readonly ArticleDraftIssue[] => {
+  if ('pending' in block || Option.isSome(Schema.decodeUnknownOption(ContentBlockSchema)(block))) {
     return [];
   }
   const empty =
@@ -187,6 +199,7 @@ export const articleDraftIssues = (draft: ArticleDraft, pages = false): readonly
 ];
 
 export interface ArticleVariantState {
+  readonly draftSlug?: string | null;
   readonly headRevisionId: string | null;
   readonly language: string;
   readonly publication: {
@@ -219,17 +232,25 @@ const isSelectionOfTenant = (selection: ArticleSelectionState, kind: EditorialKi
   selection.target.kind === 'TENANT' && Option.isSome(articleSlugOfUseKey(selection.useKey, kind));
 
 /** The slug of the article's blog use at the Tenant; the preferred language's when several languages differ. */
+export const editorialSelection = (
+  selections: readonly ArticleSelectionState[],
+  preferredLanguage: string,
+  kind: EditorialKind = ARTICLE_KIND,
+): Option.Option<ArticleSelectionState> => {
+  const candidates = selections.filter((selection) => isSelectionOfTenant(selection, kind));
+  return Option.fromNullishOr(candidates.find((selection) => selection.language === preferredLanguage)).pipe(
+    Option.orElse(() => Arr.head(candidates)),
+  );
+};
+
 export const articleSlugOfSelections = (
   selections: readonly ArticleSelectionState[],
   preferredLanguage: string,
   kind: EditorialKind = ARTICLE_KIND,
-): Option.Option<string> => {
-  const candidates = selections.filter((selection) => isSelectionOfTenant(selection, kind));
-  const chosen = Option.fromNullishOr(candidates.find((selection) => selection.language === preferredLanguage)).pipe(
-    Option.orElse(() => Arr.head(candidates)),
+) =>
+  editorialSelection(selections, preferredLanguage, kind).pipe(
+    Option.flatMap((selection) => articleSlugOfUseKey(selection.useKey, kind)),
   );
-  return chosen.pipe(Option.flatMap((selection) => articleSlugOfUseKey(selection.useKey, kind)));
-};
 
 /** The slug the article is addressed by in one language, from that language's variant selection. */
 export const articleSlugForVariant = (
@@ -272,8 +293,13 @@ export type ImageField = typeof ImageFieldSchema.Type;
 
 export const withArticleImage = (draft: ArticleDraft, field: ImageField, image: ArticleImage | null): ArticleDraft => {
   const { [field]: _previous, ...rest } = draft.extra;
-  return { ...draft, extra: image === null ? rest : { ...rest, [field]: image } };
+  return {
+    ...draft,
+    extra: image === null ? rest : { ...rest, [field]: image },
+    pendingCover: field === 'coverImage' ? null : draft.pendingCover,
+  };
 };
 
 // An absent override follows the cover, including after a replacement or removal.
-export const sharingImage = ({ extra }: ArticleDraft) => extra.ogImage ?? extra.coverImage;
+export const sharingImage = ({ extra, pendingCover }: ArticleDraft) =>
+  extra.ogImage ?? pendingCover ?? extra.coverImage;
