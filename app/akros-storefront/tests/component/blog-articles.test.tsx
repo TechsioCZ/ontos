@@ -366,7 +366,7 @@ describe("blog articles from OntOS Content", () => {
     const metadata = await runtime.request.run(async () => await generateMetadata({ params }));
     expect(metadata).toMatchObject({
       alternates: { canonical: "https://shop.test/cs/blog/venkovni-srouby" },
-      title: "Šrouby pro venkovní použití | AKROS",
+      title: "Šrouby pro venkovní použití",
     });
     // No other live market: the article is its only read, without a lookup of its languages.
     expect(await contentCalls()).toEqual(["GET /contents/blog-venkovni-srouby"]);

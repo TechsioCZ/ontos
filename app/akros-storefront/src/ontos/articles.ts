@@ -11,6 +11,7 @@ import type { Operation } from "@ontos/storefront-runtime";
 import { createOperation, OWNER_WORK_LIMIT } from "@ontos/storefront-runtime";
 import { Effect, Result, Schema } from "effect";
 
+import { plainText } from "@/feeds/feed-format";
 import { inChannel, requestChannel } from "./channel";
 import { OntosError, OperationError, storefrontRead } from "./gateway";
 import { storefrontRuntime } from "./runtime";
@@ -106,6 +107,17 @@ const seoText = (
   content: StorefrontContent,
   field: "description" | "title" | "shareTitle" | "shareDescription" | "summary",
 ) => content.seo?.entries.find((entry) => entry.field === field)?.text;
+/** Texts taken from the old shop end with its name; the page title adds the brand itself. */
+const seoTitle = (content: StorefrontContent, field: "title" | "shareTitle") => {
+  const text = seoText(content, field);
+  const end = text?.lastIndexOf("|") ?? -1;
+  return text !== undefined && end > 0 && /^AKROS(?: b2c)?$/iu.test(text.slice(end + 1).trim())
+    ? text.slice(0, end).trim()
+    : text;
+};
+/** Some of them carry markup, which a search result would show as text. */
+const seoDescription = (content: StorefrontContent, field: "description" | "shareDescription") =>
+  plainText(seoText(content, field));
 
 /** A published text is an article only when Content calls it one and it sits on a blog use. */
 export const articleOf = (content: StorefrontContent): Article | undefined => {
@@ -124,10 +136,10 @@ export const articleOf = (content: StorefrontContent): Article | undefined => {
     language: content.language,
     lead: summary === undefined ? lead : [{ text: summary, type: "text" }],
     perex: summary ?? perexOf(content.blocks),
-    seoDescription: seoText(content, "description"),
-    seoTitle: seoText(content, "title"),
-    shareDescription: seoText(content, "shareDescription"),
-    shareTitle: seoText(content, "shareTitle"),
+    seoDescription: seoDescription(content, "description"),
+    seoTitle: seoTitle(content, "title"),
+    shareDescription: seoDescription(content, "shareDescription"),
+    shareTitle: seoTitle(content, "shareTitle"),
     slug,
     title: content.title,
     updatedOn: content.attribution?.factualUpdatedOn,
@@ -213,8 +225,8 @@ export const readPage = async (slug: string, language: string) => {
   return content && PAGE_KINDS.has(content.kind)
     ? {
         ...content,
-        seoDescription: seoText(content, "description"),
-        seoTitle: seoText(content, "title"),
+        seoDescription: seoDescription(content, "description"),
+        seoTitle: seoTitle(content, "title"),
       }
     : undefined;
 };

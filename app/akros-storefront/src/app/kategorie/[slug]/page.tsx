@@ -91,11 +91,16 @@ export const generateMetadata = async ({
         );
   const brand = getBrand();
   // The navigation tree carries no texts below its main categories: the category's own read, which the page makes too, does.
-  const content = category.seoDescription === undefined ? await getCategoryModel(slug) : catalog;
+  const texts =
+    category.seoDescription === undefined || category.seoTitle === undefined
+      ? await getCategoryModel(slug)
+      : catalog;
+  const content = texts.getCategoryBySlug(slug);
   const automatic = automaticCategorySeo(
     {
       children: catalog.getChildCategories(category.id).map(({ name }) => name),
-      description: categoryDescription(content.getCategoryBySlug(slug)?.description),
+      description: categoryDescription(content?.description),
+      heading: content?.heading,
       name: category.name,
       parents: catalog
         .getCategoryTrail(category)

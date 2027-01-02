@@ -19,10 +19,24 @@ describe("blog articles are Content on blog-<slug> uses", () => {
     expect(article).toMatchObject({
       perex: source.blocks[0].spans?.[0]?.text,
       seoDescription: source.seo.entries[1].text,
-      seoTitle: source.seo.entries[0].text,
+      seoTitle: "Šrouby pro venkovní použití",
       slug: "venkovni-srouby",
     });
     expect(article?.blocks.map((block) => block.blockId)).toEqual(["materialy", "text", "seznam"]);
+  });
+
+  it("drops the old shop's name and markup from imported SEO texts", () => {
+    const source = publishedArticle({ useKey: "blog-o-nas" });
+    const [title, description, ...others] = source.seo.entries;
+    const entries = [
+      { ...title, text: "O nás | AKROS b2c" },
+      { ...description, text: "<p>Specialista na nerez.</p>" },
+      ...others,
+    ];
+    expect(articleOf(decodeContent({ ...source, seo: { ...source.seo, entries } }))).toMatchObject({
+      seoDescription: "Specialista na nerez.",
+      seoTitle: "O nás",
+    });
   });
 
   it("is no article unless Content calls it one and it is about no product", () => {
