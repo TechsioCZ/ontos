@@ -1936,6 +1936,71 @@ it.effect('sends no admission for the units of a repeated request that have a jo
   }),
 );
 
+const people = (count: number) => ({
+  customers: Array.from({ length: count }, (_, index) => ({
+    customerId: `c-${index}`,
+    firstName: 'Jana',
+    kind: 'PERSON',
+    lastName: 'Nováková',
+  })),
+});
+
+it.effect('holds back only a new bulk customers request while the owner asks it to wait', () =>
+  Effect.gen(function* pacesCustomers() {
+    const asked: (typeof SymmyRouteContextRequestSchema.Encoded)[] = [];
+    let waiting = true;
+    const { dispatched, post } = yield* unitServer(undefined, (input) =>
+      Effect.suspend(() => {
+        asked.push(input);
+        // As the owner answers: a wait to a bulk key alone.
+        const wait = waiting && input.bulkRequestKey !== undefined ? { retryAfterSeconds: 60 } : {};
+        return Schema.decodeUnknownEffect(SymmyRouteContextResponseSchema)({ ...internalRoute, ...wait }).pipe(
+          Effect.orDie,
+          Effect.map((route) => ({
+            apiBaseUrl: host,
+            assertion: Redacted.make('scoped-assertion'),
+            compositionRevision: revision,
+            route,
+          })),
+        );
+      }),
+    );
+    const { path } = SYMMY_ROUTES.customersBatch;
+    // One unit and several: both wait, and no unit reaches the owner's admission.
+    for (const count of [4, 40]) {
+      const refused = yield* post(path, people(count));
+      expect(refused.status).toBe(503);
+      expect(refused.headers.get('retry-after')).toBe('60');
+      expect(yield* Effect.promise(() => refused.json())).toMatchObject({
+        retryable: true,
+        type: 'https://ontos.dev/problems/symmy-unavailable',
+      });
+    }
+    expect(dispatched).toEqual([]);
+    expect(asked.map(({ bulkRequestKey }) => bulkRequestKey)).toEqual([idempotencyKey, idempotencyKey]);
+
+    asked.length = 0;
+    expect((yield* post(path, people(3))).status).toBe(202);
+    expect((yield* post(SYMMY_ROUTES.productsBatch.path, manyProducts(200))).status).toBe(202);
+    expect(
+      (yield* post(SYMMY_ROUTES.priceListPricesBatch.path, {
+        priceGroupRef: priceGroupRefOfBatch,
+        prices: distinctPrices(200),
+      })).status,
+    ).toBe(202);
+    const stock = { stock: Array.from({ length: 200 }, (_, index) => stockRow(`item-${index}`)) };
+    expect((yield* post(SYMMY_ROUTES.inventoryStockBatch.path, stock)).status).toBe(200);
+    expect(asked.every(({ bulkRequestKey }) => bulkRequestKey === undefined)).toBe(true);
+
+    dispatched.length = 0;
+    waiting = false;
+    const admitted = yield* post(path, people(40));
+    expect(admitted.status).toBe(202);
+    expect(admitted.headers.get('retry-after')).toBeNull();
+    expect(admittedUnits(dispatched)).toEqual(expectedUnits(3));
+  }),
+);
+
 it.effect('starts the shop copy of an admitted products unit although another unit fails the request', () =>
   Effect.gen(function* copiesAdmittedProducts() {
     let accepted: readonly number[] = [];

@@ -107,6 +107,7 @@ import type {
 import { SymmyStockRowsSchema } from '../../shared/domain/symmy-stock-batch.ts';
 import type { SymmyStockRows } from '../../shared/domain/symmy-stock-batch.ts';
 import { identityDigest } from './derived-identity.ts';
+import { paceSymmyCustomers } from './symmy-customer-pacing.ts';
 import { buildSymmyCustomerPlan, createPartyOperation, enrolledCustomerSource } from './symmy-customer-plan.ts';
 import { buildSymmyCustomerGroupPlan } from './symmy-customer-group-plan.ts';
 import { buildSymmyGroupMembershipPlan } from './symmy-customer-group-membership-plan.ts';
@@ -1539,6 +1540,7 @@ interface ConfiguredRouteContext {
   readonly priceReadSourceSystem?: PriceSourceSystem;
   readonly replayIdempotencyDigest?: NonNullable<typeof SymmyRouteContextResponseSchema.Type.replayIdempotencyDigest>;
   readonly resolvedCode?: string;
+  readonly retryAfterSeconds?: number;
   readonly routeId: string;
   readonly routeRevision: string;
   readonly savedParts?: number;
@@ -2475,6 +2477,49 @@ const withAcceptedParts = Effect.fn('SymmyJobStore.withAcceptedParts')(function*
   return { ...context, acceptedParts, savedParts: any.parts ?? 1 };
 });
 
+/**
+ * Tells a new bulk customers request to wait while the Tenant has too many customer effects open. A key that names any
+ * saved admission is never held back: its request replays, or goes on with the parts it still misses.
+ */
+const withPacing = Effect.fn('SymmyJobStore.withPacing')(function* withPacing(
+  transaction: ScopedTransactionExecutor,
+  scope: OperationalScope,
+  context: ConfiguredRouteContext,
+  { bulkRequestKey, routeKey }: Parameters<SymmyJobStore['routeContext']>[0],
+) {
+  if (bulkRequestKey === undefined || routeKey !== 'customersBatch' || context.savedParts !== undefined) {
+    return context;
+  }
+  const wait = yield* paceSymmyCustomers(transaction, scope).pipe(Effect.mapError(unavailable));
+  if (Option.isNone(wait)) {
+    return context;
+  }
+  const callerKey = yield* hash(bulkRequestKey);
+  const [saved] = yield* transaction
+    .select({ jobId: symmyImportJobs.jobId })
+    .from(symmyImportJobs)
+    .where(
+      and(
+        eq(symmyImportJobs.tenantId, scope.tenantId),
+        eq(symmyImportJobs.routeId, context.routeId),
+        eq(symmyImportJobs.routeKey, routeKey),
+        or(eq(symmyImportJobs.idempotencyDigest, callerKey), eq(symmyImportJobs.requestDigest, callerKey)),
+      ),
+    )
+    .limit(1)
+    .pipe(Effect.mapError(unavailable));
+  if (saved !== undefined) {
+    return context;
+  }
+  yield* Effect.logWarning({
+    boundary: 'symmy-customer-pacing',
+    refusal: 'bulk_customers_wait',
+    retryAfterSeconds: wait.value,
+    tenantId: scope.tenantId,
+  });
+  return { ...context, retryAfterSeconds: wait.value };
+});
+
 interface SymmyJobStore {
   readonly admit: <R = never>(
     input: SymmyJobAdmissionRequest,
@@ -2512,6 +2557,7 @@ interface SymmyJobStore {
   /** What the shop does not hold yet of the scope's company. */
   readonly recover: () => Effect.Effect<typeof SymmyCopyRecoveryResponseSchema.Encoded, SymmyJobStoreError>;
   readonly routeContext: (input: {
+    readonly bulkRequestKey?: string;
     readonly code?: string;
     readonly replayIdempotencyKey?: string;
     readonly replayRequest?: ReplayedRequest;
@@ -3270,6 +3316,7 @@ export const symmyJobStoreFactory = (
       }).pipe(Effect.mapError(unavailable));
     }),
     routeContext: Effect.fn('SymmyJobStore.routeContext')(function* routeContext(input: {
+      readonly bulkRequestKey?: string;
       readonly code?: string;
       readonly replayIdempotencyKey?: string;
       readonly replayRequest?: ReplayedRequest;
@@ -3329,7 +3376,8 @@ export const symmyJobStoreFactory = (
       if (matches.length === 1 && match !== undefined) {
         if (input.routeKey !== 'priceLists') {
           const context = yield* membershipRouteForKey(transaction, match, rows, input);
-          return yield* withAcceptedParts(transaction, scope, context, input);
+          const replayed = yield* withAcceptedParts(transaction, scope, context, input);
+          return yield* withPacing(transaction, scope, replayed, input);
         }
         const priceReadSource = yield* readSymmyPriceReadSource(transaction, {
           routeId: match.routeId,

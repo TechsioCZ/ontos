@@ -118,6 +118,15 @@ different operation, a stale revision and an idempotency conflict need different
    and a repeat does not change stock. Prior receipts and orders still identify their original records. An incomplete
    price or a missing or stale tracked balance must be resolved at its owner before the shop changes identity.
 
+## Pacing of a bulk customer import
+
+A new `POST /customers/batch` with more than 3 customers is refused with `503`, `retryable: true` and `retry-after: 60`
+while the tenant has more than 6,000 customer effects open, until they fall to 4,500. Nothing is saved, and the same
+request is admitted later under the same key. Smaller batches, repeats of an admitted batch and every other route pass.
+Set `ONTOS_SYMMY_CUSTOMER_OPEN_EFFECTS_LIMIT` on the `app` service and restart it to change the limit; `0` turns
+pacing off. The log names `symmy-customer-pacing` with `openEffects` at each count (at most every 30 seconds while bulk
+batches arrive) and `bulk_customers_wait` for each refusal.
+
 ## Local import benchmarks
 
 Three opt-in integration benchmarks measure the real Shell ingress, governed dispatch, durable admission, worker and

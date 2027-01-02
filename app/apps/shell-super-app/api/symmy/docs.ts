@@ -131,7 +131,7 @@ Every refusal is \`application/problem+json\` with \`title\`, \`status\` and \`d
 | 428 | \`idempotency-key\` is missing. |
 | 429 | Too many requests, retry later. |
 | 500 | The result may be unknown. If you have a job ID, poll it. Otherwise retry the same body and key. |
-| 503 | Temporarily unavailable, retry the same body with the same \`idempotency-key\`. \`reason: privacy_authority_not_current\` means no current Privacy authorization covers this customer data yet; it needs an operator, not a retry. |
+| 503 | Temporarily unavailable, retry the same body with the same \`idempotency-key\`. \`reason: privacy_authority_not_current\` means no current Privacy authorization covers this customer data yet; it needs an operator, not a retry. With a \`retry-after\` header, earlier customers are still being processed: nothing was saved, wait that many seconds and repeat. Only \`POST /customers/batch\` with more than 3 customers answers this. |
 
 ## 5. Choose the product model
 

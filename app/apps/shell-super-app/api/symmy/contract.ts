@@ -92,6 +92,12 @@ export const symmyUnavailableProblem = SymmyUnavailableProblemSchema.make({
   type: 'https://ontos.dev/problems/symmy-unavailable',
 });
 
+/** A bulk customers request that is to wait: nothing of it was saved, and a repeat under the same key is admitted. */
+export const symmyCustomersWaitProblem = SymmyUnavailableProblemSchema.make({
+  ...symmyUnavailableProblem,
+  detail: 'Earlier customers are still being processed. Nothing was saved; send the same request again later.',
+});
+
 /** The authority-bound unavailability an operator can make current, with its code. */
 export const symmyAuthorityUnavailableProblem = (reason: typeof SymmyAdmissionUnavailableRefusalSchema.Type) =>
   SymmyUnavailableProblemSchema.make({
