@@ -685,7 +685,18 @@ const pricedCustomer = {
   priceGroupCode: 'AKROS-E2E-TRIDA_3',
 } as const;
 
-/** Creates the price list a class code names and sends a company of that class: the released route takes it at once. */
+const unknownClassCustomer = {
+  businessName: 'AKROS-E2E TEST Organizace s neznámou třídou',
+  customerId: 'AKROS-E2E-ORG-UNKNOWN-CLASS',
+  kind: 'ORGANIZATION',
+  priceGroupCode: 'AKROS-E2E-NEZNAMA',
+} as const;
+type PricedCustomer = typeof pricedCustomer | typeof unknownClassCustomer;
+
+/**
+ * Creates the price list a class code names and sends a company of that class, then one of a class no list answers:
+ * the released route takes them at once.
+ */
 const sendPricedCompany = Effect.fn('SymmyCustomerImport.sendPricedCompany')(function* sendPricedCompany<
   E,
   R,
@@ -697,7 +708,7 @@ const sendPricedCompany = Effect.fn('SymmyCustomerImport.sendPricedCompany')(fun
   readonly headers: Readonly<Record<string, string>>;
   readonly history: 'fresh' | 'stable';
   readonly shellUrl: string;
-  readonly submit: (customer: typeof pricedCustomer, idempotencyKey: string) => Effect.Effect<string, F, S>;
+  readonly submit: (customer: PricedCustomer, idempotencyKey: string) => Effect.Effect<string, F, S>;
 }) {
   if (input.history === 'fresh') {
     return [];
@@ -725,37 +736,54 @@ const sendPricedCompany = Effect.fn('SymmyCustomerImport.sendPricedCompany')(fun
   const { jobId } = yield* response.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(SymmyFixtureAdmissionSchema)));
   expect(notAllAccepted(pricedCustomer.priceGroupCode, yield* input.finishedJob(jobId))).toEqual([]);
   yield* Effect.sleep(Duration.max(Duration.zero, DateTime.distance(yield* DateTime.now, startsAt)));
-  return [{ customer: pricedCustomer, jobId: yield* input.submit(pricedCustomer, 'AKROS-E2E-stable-priced') }];
+  return yield* Effect.forEach(
+    [pricedCustomer, unknownClassCustomer],
+    (customer) =>
+      input
+        .submit(customer, `AKROS-E2E-stable-${customer.customerId}`)
+        .pipe(Effect.map((priced) => ({ customer, jobId: priced }))),
+    { concurrency: 1 },
+  );
 });
 
 /** The price class steps of the jobs so far. */
 const priceAssignmentSteps = (admin: PgClient.PgClient) =>
-  admin`select e.effect_id as id, c.record_key as code from symmy_integration.job_effects e
+  admin`select c.record_key as code from symmy_integration.job_effects e
     left join price_group_catalog.price_group_source_correlations c on c.tenant_id=e.tenant_id
       and c.price_group_id::text=e.effect#>>'{intent,payload,priceGroupRef,resourceId}'
     where e.tenant_id=${tenantId} and e.effect#>>'{ref,operation,entrypointKey}'=${priceGroupAssignment}`;
 
 /**
- * KNOWN GAP, not a working price class: Privacy's source-sync policy does not answer PRICE_GROUP_ASSIGN, which only the
- * owner may authorize. Exactly that one step is denied and the company has no price group. Once it is authorized this
- * fails: then expect completed_all and one stored assignment of the class.
+ * The class of the company is stored once, for its own profile; the company whose code no list answers is imported
+ * without one and told so. No other customer, no person among them, has a price group.
  */
-const expectPriceClassDenied = Effect.fn('SymmyCustomerImport.expectPriceClassDenied')(function* expectPriceClassDenied(
+const expectPriceClasses = Effect.fn('SymmyCustomerImport.expectPriceClasses')(function* expectPriceClasses<E, R>(
   admin: PgClient.PgClient,
-  job: typeof SymmyFixtureJobStatusSchema.Type,
-  priceSteps: readonly { readonly id?: unknown }[],
+  pricedJobs: readonly { readonly jobId: string }[],
+  finishedJob: (jobId: string) => Effect.Effect<typeof SymmyFixtureJobStatusSchema.Type, E, R>,
 ) {
-  const refused = notAllAccepted(pricedCustomer.customerId, job).flatMap((unaccepted) =>
-    unaccepted.refused.map((effect) => ({ id: 'effectId' in effect ? effect.effectId : null, status: effect.status })),
-  );
-  expect({ refused, status: job.status }).toEqual({
-    refused: priceSteps.map(({ id }) => ({ id, status: 'denied' })),
-    status: 'completed_partial',
+  const [priced, unknownClass] = yield* Effect.forEach(pricedJobs, ({ jobId }) => finishedJob(jobId), {
+    concurrency: 1,
   });
+  if (priced === undefined || unknownClass === undefined) {
+    return yield* unavailable('The price class check needs both companies');
+  }
+  expect(notAllAccepted(pricedCustomer.customerId, priced)).toEqual([]);
+  expect(notAllAccepted(unknownClassCustomer.customerId, unknownClass)).toMatchObject([
+    { refused: [{ branchKind: 'PriceHint', status: 'unsupported' }], status: 'completed_partial' },
+  ]);
   expect(
-    yield* admin`select price_group_resource_id from commerce_customer_context.customer_price_group_assignments
-      where tenant_id=${tenantId}`,
-  ).toEqual([]);
+    yield* admin`select b.record_id as customer, c.record_key as code, a.lifecycle, a.effective_to as ends
+      from commerce_customer_context.customer_price_group_assignments a
+      left join commerce_customer_context.customer_profile_source_bindings b
+        on b.tenant_id=a.tenant_id and b.customer_profile_id=a.customer_profile_id
+      left join price_group_catalog.price_group_source_correlations c
+        on c.tenant_id=a.tenant_id and c.price_group_id::text=a.price_group_resource_id
+      where a.tenant_id=${tenantId}`,
+  ).toEqual([
+    { code: pricedCustomer.priceGroupCode, customer: pricedCustomer.customerId, ends: null, lifecycle: 'ACTIVE' },
+  ]);
+  return yield* Effect.void;
 });
 
 export const runSymmyCustomerImportFullPath = Effect.fn('SymmyCustomerImport.fullPath')(function* fullPath(
@@ -1020,10 +1048,11 @@ export const runSymmyCustomerImportFullPath = Effect.fn('SymmyCustomerImport.ful
   // One request carrying several customers: one job, one request item per customer.
   const [batchLead] = batchedCustomerRequest;
   const batchJobId = yield* submit(batchLead, `AKROS-E2E-${history}-BATCH`, batchedCustomerRequest);
+  const finishedJob = (jobId: string) =>
+    observe(jobStatus(jobId), ({ status }) => finished(status), `The job ${jobId} did not finish`);
   const pricedJobs = yield* sendPricedCompany({
     earlierJobIds: [...jobs.map(({ jobId }) => jobId), batchJobId, ...stuckJobs.map(({ jobId }) => jobId)],
-    finishedJob: (jobId) =>
-      observe(jobStatus(jobId), ({ status }) => finished(status), `The job ${jobId} did not finish`),
+    finishedJob,
     headers,
     history,
     shellUrl: shell.baseUrl,
@@ -1031,8 +1060,8 @@ export const runSymmyCustomerImportFullPath = Effect.fn('SymmyCustomerImport.ful
   });
   const releasedJobs = [...liveJobs, ...pricedJobs];
   const priceSteps = yield* priceAssignmentSteps(admin);
-  // The price class the admission read is the one the company's one assignment step names.
-  expect(priceSteps.map(({ code }) => code)).toEqual(pricedJobs.map(({ customer }) => customer.priceGroupCode));
+  // The price class the admission read is the one the company's one assignment step names; an unknown one plans none.
+  expect(priceSteps.map(({ code }) => code)).toEqual(pricedJobs.slice(0, 1).map(() => pricedCustomer.priceGroupCode));
   const unfinished: unknown[] = [];
   for (const { customer, jobId } of [...jobs, { customer: batchLead, jobId: batchJobId }, ...stuckJobs, ...liveJobs]) {
     const status = yield* observe(
@@ -1060,16 +1089,7 @@ export const runSymmyCustomerImportFullPath = Effect.fn('SymmyCustomerImport.ful
   // Every job, the batch and the resumed one included, finished with every step accepted: the refused steps are named.
   expect(JSON.stringify(unfinished)).toBe('[]');
 
-  yield* Effect.forEach(
-    pricedJobs,
-    ({ customer, jobId }) =>
-      observe(
-        jobStatus(jobId),
-        ({ status }) => finished(status),
-        `The job of ${customer.customerId} did not finish`,
-      ).pipe(Effect.flatMap((job) => expectPriceClassDenied(admin, job, priceSteps))),
-    { discard: true },
-  );
+  yield* expectPriceClasses(admin, pricedJobs, finishedJob).pipe(Effect.when(Effect.succeed(history === 'stable')));
 
   const batch = yield* jobStatus(batchJobId);
   expect(batch.items ?? []).toHaveLength(batchedCustomerRequest.length);
