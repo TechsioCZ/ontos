@@ -73,7 +73,8 @@ const decodeQuery = Schema.decodeUnknownSync(
 );
 /** One group whose variant B alone the word "M8" names; the customer's prices of its variants differ. */
 const SIZES = { A: "M6", B: "M8", C: "M10" } as const;
-const unitOf = (name: string) => `${name}3333333-3333-4333-8333-333333333333`;
+const unitOf = (name: string) =>
+  name === "featured" ? featured.catalogVariantId : `${name}3333333-3333-4333-8333-333333333333`;
 const offer = (name: "A" | "B" | "C") => ({
   availability: "IN_STOCK",
   currency: "CZK",
@@ -127,6 +128,10 @@ const decodeQuestion = Schema.decodeUnknownSync(
 let network: Awaited<ReturnType<typeof serveHttp>>;
 let brand: string;
 let refusal: number;
+/** This many price questions are refused for a moment; the next ones are answered. */
+let passing: number;
+let passingCode: string;
+let priceReads: number;
 /** The customer's net price of each variant of the group, in Kč; null for one nobody can decide. */
 let groupPrices: Record<string, string | null> | null;
 /** The variants of each price question. */
@@ -135,6 +140,9 @@ const browsers: Window[] = [];
 
 beforeEach(async () => {
   refusal = 503;
+  passing = 0;
+  passingCode = "CUSTOMER_DATA_UNAVAILABLE";
+  priceReads = 0;
   groupPrices = null;
   asked = [];
   brand = "akros";
@@ -175,6 +183,11 @@ beforeEach(async () => {
     }
     if (!new URL(request.url).pathname.endsWith("/portal-account/catalog-page-prices")) {
       return await owners(request);
+    }
+    priceReads += 1;
+    if (passing > 0) {
+      passing -= 1;
+      return Response.json({ code: passingCode }, { status: 503 });
     }
     if (groupPrices === null) {
       return Response.json({ code: "OUTAGE" }, { status: refusal });
@@ -312,6 +325,43 @@ describe.each(["akros", "sroubshop"])("%s, own prices unreadable", (storefront) 
       }
     },
   );
+});
+
+describe("the signed-in home after a price refusal that passes", () => {
+  beforeEach(() => {
+    groupPrices = { featured: "0.80" };
+  });
+
+  it.each(["CUSTOMER_DATA_UNAVAILABLE", "AUTHORIZATION_UNAVAILABLE"])(
+    "shows the customer's price on the first load (%s)",
+    async (code) => {
+      passing = 1;
+      passingCode = code;
+      const [text] = await cardsOf(pages.home.page, customer);
+      expect(text).toMatch(/0,97\sKč/u);
+      expect(text).not.toMatch(PUBLIC);
+      expect(priceReads).toBe(2);
+    },
+  );
+
+  it("asks once more and no further, and then shows no amount rather than the public one", async () => {
+    passing = 9;
+    const [text] = await cardsOf(pages.home.page, customer);
+    expect(text).toContain(UNAVAILABLE);
+    expect(text).not.toContain("Kč");
+    expect(priceReads).toBe(2);
+  });
+
+  it("is a guest's when the session has ended meanwhile", async () => {
+    passing = 1;
+    groupPrices = null;
+    refusal = 401;
+    const [text] = await cardsOf(pages.home.page, customer);
+    expect(text).toMatch(PUBLIC);
+    expect(priceReads).toBe(2);
+    await cardsOf(pages.home.page, "");
+    expect(priceReads).toBe(2);
+  });
 });
 
 it("prices a page for a refused session as for a guest", async () => {

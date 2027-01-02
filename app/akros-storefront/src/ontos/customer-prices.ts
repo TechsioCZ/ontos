@@ -31,6 +31,7 @@ import type {
 } from "./catalog-types";
 import { getConfig } from "./config";
 import { readyForShoppers } from "./readiness";
+import { OntosError } from "./gateway";
 import { storefrontRuntime } from "./runtime";
 import { followed } from "./shared-read";
 import { isWarmUpVisit } from "./shopper-requests";
@@ -293,6 +294,35 @@ interface CustomerPrices {
   /** The portal no longer admits the session this request carries. */
   sessionRefused?: true;
 }
+/** The refusals the edge declares repeatable (`RETRY_READ`), but no timeout: that one has spent the page's time already. */
+const passingCode = Schema.Literals(["CUSTOMER_DATA_UNAVAILABLE", "AUTHORIZATION_UNAVAILABLE"]);
+const isPassingCode = Schema.is(passingCode);
+const decodePassing = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ code: passingCode })),
+);
+const passesSoon = async (answer: PromiseSettledResult<Response>): Promise<boolean> => {
+  if (answer.status === "rejected") {
+    return OntosError.is(answer.reason) && isPassingCode(answer.reason.code);
+  }
+  return (
+    answer.value.status === 503 && Option.isSome(decodePassing(await answer.value.clone().text()))
+  );
+};
+/** Only a refusal this quick leaves a page the time to ask again. */
+const REPEAT_WITHIN_MS = 1000;
+const REPEAT_PAUSE_MS = 200;
+/** One passing refusal would leave a whole page without a price: the question is asked once more. */
+const askedTwice = async (ask: () => Promise<Response>, lifetime: Operation): Promise<Response> => {
+  const askedAt = performance.now();
+  const first = ask();
+  const [answer] = await Promise.allSettled([first]);
+  if (performance.now() - askedAt >= REPEAT_WITHIN_MS || !(await passesSoon(answer))) {
+    return await first;
+  }
+  await storefrontRuntime.runPromise(lifetime.wait(REPEAT_PAUSE_MS));
+  return await ask();
+};
+
 const readGroupPrices = async (
   refs: readonly CatalogRefs[],
   scope: PriceScope,
@@ -380,7 +410,11 @@ const readGroupPrices = async (
       const lifetime = storefrontRuntime.runSync(
         createOperation({ parent: operation, signal: operation.signal }),
       );
-      const asked = round.map(async (index) => await askPage(index, lifetime));
+      const asked = round.map(async (index) => {
+        const ask = async () => await askPage(index, lifetime);
+        // A charge asks once and fails as a whole.
+        return await (charged ? ask() : askedTwice(ask, lifetime));
+      });
       const settled = Promise.allSettled(asked);
       try {
         // Taken in page order, so a read that fails outright leaves the pages before it standing too.

@@ -900,6 +900,44 @@ it.each([
   },
 );
 
+it.each([
+  ["CUSTOMER_DATA_UNAVAILABLE", 503, false, 0, 3],
+  ["CUSTOMER_DATA_UNAVAILABLE", 503, true, 0, 2],
+  ["CUSTOMER_DATA_UNAVAILABLE", 503, false, 1000, 2],
+  ["OWNER_SERVICE_TIMEOUT", 504, false, 0, 2],
+  ["INTERNAL_ERROR", 503, false, 0, 2],
+] as const)(
+  "asks a refused page again only where it can still help (%s %i, charged: %s, after %i ms)",
+  async (code, status, charged, afterMs, questions) => {
+    const { ids, page } = largeProduct(750);
+    const now = rstest.spyOn(performance, "now");
+    let refused = false;
+    portalRequest.mockImplementation(async (...request) => {
+      const variants = askedVariants(request);
+      if (variants[0] !== ids[0] || refused) {
+        return pricedAnswer(variants);
+      }
+      refused = true;
+      const at = performance.now() + afterMs;
+      now.mockImplementation(() => at);
+      return Response.json({ code }, { status });
+    });
+    try {
+      const read = readPrices(page, charged);
+      if (charged) {
+        await expect(read).rejects.toThrow(code);
+      } else {
+        const { products } = await read;
+        const priced = products[0]?.detail.variants.filter(({ priceMinor }) => priceMinor === 97);
+        expect(priced).toHaveLength(questions === 3 ? 750 : 0);
+      }
+    } finally {
+      now.mockRestore();
+    }
+    expect(portalRequest).toHaveBeenCalledTimes(questions);
+  },
+);
+
 it("keeps the pages before a failed one and asks no later round", async () => {
   const { ids, page } = largeProduct(2250);
   portalRequest.mockImplementation(async (...request) => {
