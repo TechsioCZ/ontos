@@ -1,5 +1,6 @@
 import { TrustedPrincipalContextSchema, loadDatabaseConnectionPair } from '@app/core-runtime';
 import type { OperationalScope, OutboxWorkerHandlerContext, ScopedTransactionExecutor } from '@app/core-runtime';
+import type { OutboxWorkerTenantScopeView } from '@app/core-runtime/outbox/worker';
 import { trustResolvedSystemPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
 import {
@@ -19,12 +20,16 @@ import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { Context, Effect, Layer, Option, Redacted, Result, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
+import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
-import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
+import { SymmyFixtureExecutionPlanSchema, SymmyOwnerCallSchema } from '../../shared/domain/symmy-job-execution.ts';
 import type { SymmyExecutionOutcome, SymmyPinnedEffect } from '../../shared/domain/symmy-job-execution.ts';
 import { symmyImportJobs, symmyIntegrationRelations, symmyJobEffects, symmyJobRoutes } from '../../src/db/schema.ts';
-import { symmyJobExecutionStore } from '../../src/persistence/symmy-job-execution-store.ts';
+import {
+  SymmyJobExecutionStoreError,
+  symmyJobExecutionStore,
+} from '../../src/persistence/symmy-job-execution-store.ts';
 import { symmyJobStoreFactory } from '../../src/persistence/symmy-job-store.ts';
 import { SymmyJobNotificationStore } from '../../src/services/symmy-job-notification-store.ts';
 import { SymmyJobNotification } from '../../src/services/symmy-job-notification.service.ts';
@@ -118,6 +123,36 @@ const productPlan = {
     },
   ],
 };
+/** Two records of one import, each with a step that goes to its owner in one bulk call with the other's. */
+const pairPlans = {
+  customersBatch: {
+    items: ['1', '2'].flatMap((id) => [
+      {
+        effects: [{ effectKey: `party-${id}`, operation: createParty }],
+        itemKey: `customer-${id}`,
+        source: customerSource(`customer-${id}`),
+      },
+      {
+        effects: [
+          {
+            dependsOn: [{ effectKey: `party-${id}`, itemKey: `customer-${id}` }],
+            effectKey: `step-${id}`,
+            operation: updateParty,
+          },
+        ],
+        itemKey: `name-${id}`,
+        source: customerSource(`customer-${id}`),
+      },
+    ]),
+  },
+  productsBatch: {
+    items: ['1', '2'].map((id) => ({
+      effects: [{ effectKey: `step-${id}`, operation: assignSku }],
+      itemKey: `variant-${id}`,
+      source: { ...customerSource(`variant-${id}`), entityKind: 'VARIANT' },
+    })),
+  },
+};
 const pricePlan = {
   items: [
     {
@@ -136,7 +171,12 @@ const openDatabase = (connectionString: string) =>
   );
 
 const makeFixture = Effect.fn('OlderJobFirstFixture.make')(function* makeFixture(
-  planned: Partial<Record<PlannedRoute, typeof customerPlan | typeof pricePlan | typeof productPlan>> = {},
+  planned: Partial<
+    Record<
+      PlannedRoute,
+      typeof customerPlan | typeof pricePlan | typeof productPlan | (typeof pairPlans)[keyof typeof pairPlans]
+    >
+  > = {},
 ) {
   const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
   const admin = yield* openDatabase(connections.admin.connectionString);
@@ -323,6 +363,13 @@ const scopeFailed = () =>
 const makeDelivery = Effect.fn('OlderJobFirstFixture.delivery')(function* makeDelivery(
   { principalId, run, tenantId, wake }: Fixture,
   owners?: (jobId: string) => readonly SymmyEffectAdapter[],
+  {
+    readInvocation = noInvocation,
+    storeFor = symmyJobExecutionStore,
+  }: {
+    readonly readInvocation?: OutboxWorkerTenantScopeView['readOriginalActionInvocation'];
+    readonly storeFor?: typeof symmyJobExecutionStore;
+  } = {},
 ) {
   const register = new Map<string, string>();
   const writes: string[] = [];
@@ -349,7 +396,7 @@ const makeDelivery = Effect.fn('OlderJobFirstFixture.delivery')(function* makeDe
       run((executor) =>
         observe({
           completionPublisher: { publish: unused },
-          readOriginalActionInvocation: noInvocation,
+          readOriginalActionInvocation: readInvocation,
           readWorkloadPrincipalEligibility: eligible,
           routineInvoker: executor,
           tenantId,
@@ -392,7 +439,7 @@ const makeDelivery = Effect.fn('OlderJobFirstFixture.delivery')(function* makeDe
       }),
       Effect.provideService(SymmyJobExecutionPersistence, {
         refreshStaffFor: () => Effect.void,
-        storeFor: symmyJobExecutionStore,
+        storeFor,
       }),
       Effect.provideService(OutboxWorkerTenantScope, tenantScope),
       Effect.provideService(SymmyJobNotification, { deliver: unused }),
@@ -472,6 +519,153 @@ const catalogOwner = (name: string, calls: string[]): readonly SymmyEffectAdapte
     operation: owned,
     recover: () => Effect.succeed({ status: 'retry_original_key' }),
   }));
+
+/**
+ * An owner that takes its steps in bulk calls and, like Core, keeps the reply of each call it committed. While `lost`
+ * says so, an older job's call is lost before the owner commits it or its reply after.
+ */
+const bulkOwner = (principalId: string, older: string, owned: typeof createParty) => {
+  const writes: string[] = [];
+  const sent: (readonly string[])[] = [];
+  const committed = new Map<string, string>();
+  let lost: 'call' | 'nothing' | 'reply' = 'nothing';
+  const pinned = { authContextRef: 'job:fixture:run:1', executorPrincipalId: principalId, requestHash: 'b'.repeat(64) };
+  const write = (job: string, effect: SymmyPinnedEffect) => {
+    writes.push(`${job === older ? 'older' : 'newer'}:${effect.effectKey}`);
+    return accepted(effect);
+  };
+  const single = (operationOfStep: typeof createParty, jobId: string): SymmyEffectAdapter => ({
+    execute: ({ effect }) => Effect.sync(() => write(jobId, effect)),
+    operation: operationOfStep,
+    recover: () => Effect.succeed({ status: 'not_committed' }),
+  });
+  const adapters = (jobId: string): readonly SymmyEffectAdapter[] => [
+    single(createParty, jobId),
+    {
+      ...single(owned, jobId),
+      bulk: {
+        actionKey: `${owned.entrypointKey}-bulk`,
+        call: (claimed) =>
+          Schema.decodeUnknownEffect(SymmyOwnerCallSchema)({
+            effectIds: claimed.map(({ effectId }) => effectId),
+            idempotencyKey: crypto.randomUUID(),
+          }).pipe(Effect.orDie),
+        itemLimit: 16,
+        resolve: ({ effect }) => Effect.succeed(effect),
+        send: Effect.fnUntraced(function* send({ effects, idempotencyKey, recordOwnerRequest }) {
+          yield* recordOwnerRequest(pinned);
+          if (jobId === older) {
+            sent.push(effects.map(({ effectKey }) => effectKey).toSorted());
+          }
+          if (jobId === older && lost === 'call') {
+            return yield* symmyJobWorkerUnavailable();
+          }
+          if (!committed.has(idempotencyKey)) {
+            committed.set(idempotencyKey, crypto.randomUUID());
+            for (const effect of effects) {
+              write(jobId, effect);
+            }
+          }
+          if (jobId === older && lost === 'reply') {
+            return yield* symmyJobWorkerUnavailable();
+          }
+          return {
+            answers: effects.map((effect) => ({
+              completed: true,
+              effectId: effect.ref.effectId,
+              outcome: accepted(effect),
+              receipt: Option.none(),
+              status: 'settled' as const,
+            })),
+            status: 'answered' as const,
+          };
+        }),
+      },
+    },
+  ];
+  return {
+    adapters,
+    committed,
+    lose: (what: typeof lost) => {
+      lost = what;
+    },
+    readInvocation: ({ idempotencyKey }: { readonly idempotencyKey: string }) =>
+      Effect.succeed(
+        Option.map(Option.fromUndefinedOr(committed.get(idempotencyKey)), (actionInvocationId) => ({
+          actionInvocationId,
+          status: 'succeeded' as const,
+        })),
+      ),
+    sent,
+    writes,
+  };
+};
+
+/** An older import whose bulk call of two steps was lost, and a newer job that wrote the first record of it since. */
+const overtakenCall = Effect.fn('OlderJobFirstFixture.overtakenCall')(function* overtakenCall(
+  routeKey: keyof typeof pairPlans,
+  lost: 'call' | 'reply',
+  newerRecords: 1 | 2,
+) {
+  const plan = pairPlans[routeKey];
+  const perRecord = plan.items.length / 2;
+  const fixture = yield* makeFixture({
+    priceListsBatchUpsert: { items: plan.items.slice(0, perRecord * newerRecords) },
+    [routeKey]: plan,
+  });
+  const { admin } = fixture;
+  const older = yield* fixture.admit(routeKey, 'older');
+  const newer = yield* fixture.admit('priceListsBatchUpsert', 'newer');
+  const owner = bulkOwner(fixture.principalId, older, routeKey === 'customersBatch' ? updateParty : assignSku);
+  /** The steps of the older job that do not leave their call, as when the worker stops before it gets to them. */
+  const cutOff = new Set<string>();
+  const { deliver } = yield* makeDelivery(fixture, owner.adapters, {
+    readInvocation: owner.readInvocation,
+    storeFor: (...scope) => {
+      const store = symmyJobExecutionStore(...scope);
+      return {
+        ...store,
+        releaseOwnerCall: (jobId, effectId, ...claim) =>
+          cutOff.has(effectId)
+            ? Effect.fail(new SymmyJobExecutionStoreError({ code: 'unavailable' }))
+            : store.releaseOwnerCall(jobId, effectId, ...claim),
+        settle: (jobId, effectId, ...claim) =>
+          cutOff.has(effectId)
+            ? Effect.fail(new SymmyJobExecutionStoreError({ code: 'unavailable' }))
+            : store.settle(jobId, effectId, ...claim),
+      };
+    },
+  });
+  // A step that left its call is sent again after a short pause of the same delivery.
+  const worker = { deliver: (jobId: string) => TestClock.withLive(deliver(jobId)) };
+  owner.lose(lost);
+  yield* worker.deliver(older).pipe(Effect.flip);
+  owner.lose('nothing');
+  yield* fixture.delivered(older, 'pending', [
+    [7, failed],
+    [1, failed],
+  ]);
+  yield* worker.deliver(newer);
+  const steps = yield* admin
+    .select({
+      effectId: symmyJobEffects.effectId,
+      key: sql<string>`${symmyJobEffects.effect} ->> 'effectKey'`,
+    })
+    .from(symmyJobEffects)
+    .where(eq(symmyJobEffects.jobId, older));
+  const step = (key: string) => steps.find((entry) => entry.key === key)?.effectId ?? key;
+  /** Moves the claim of a step: a worker that is gone leaves it until its lease ends. */
+  const lease = (key: string, minutes: number) =>
+    admin.execute(sql`update symmy_integration.job_effects set state = 'attempting', version = version + 1,
+      claim_token = ${crypto.randomUUID()}::uuid, lease_until = clock_timestamp() + ${minutes}::int * interval '1 minute'
+      where effect_id = ${step(key)}::uuid`);
+  const statuses = () =>
+    statusesOf(fixture, older).pipe(
+      Effect.map((all) => Object.fromEntries(Object.entries(all).filter(([key]) => key.startsWith('step')))),
+    );
+  const written = () => owner.writes.filter((entry) => entry.startsWith('older:step')).toSorted();
+  return { admin, cutOff, lease, newer, older, owner, statuses, step, worker, written };
+});
 
 /** Whether a newer job has overtaken a step of this one. */
 const isOvertaken = Effect.fnUntraced(function* isOvertaken({ admin, run }: Fixture, jobId: string) {
@@ -571,6 +765,106 @@ it.layer(NodeServices.layer)((suite) => {
       ),
     );
   }
+
+  for (const routeKey of ['customersBatch', 'productsBatch'] as const) {
+    for (const departed of ['settled', 'claimed'] as const) {
+      suite.effect(
+        `${routeKey}: never repeats a lost call for its current step while the overtaken one is ${departed}`,
+        () =>
+          Effect.gen(function* interruptedRecovery() {
+            const { cutOff, lease, older, owner, statuses, step, worker, written } = yield* overtakenCall(
+              routeKey,
+              'call',
+              1,
+            );
+            if (departed === 'settled') {
+              // The worker stops after it ended the overtaken step and before the current one left the call.
+              cutOff.add(step('step-2'));
+              yield* worker.deliver(older).pipe(Effect.flip);
+              cutOff.clear();
+              expect(yield* statuses()).toMatchObject({ 'step-1': 'stale', 'step-2': null });
+              yield* lease('step-2', -1);
+            } else {
+              yield* lease('step-1', 5);
+              yield* worker.deliver(older).pipe(Effect.flip);
+              expect(written()).toEqual(['older:step-2']);
+              yield* lease('step-1', -1);
+            }
+            yield* worker.deliver(older);
+            yield* worker.deliver(older);
+            expect(written()).toEqual(['older:step-2']);
+            expect(owner.sent).toEqual([['step-1', 'step-2'], ['step-2']]);
+            expect(yield* statuses()).toEqual({ 'step-1': 'stale', 'step-2': 'accepted_change' });
+          }).pipe(
+            Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+            withStandInDatabaseClock,
+            Effect.scoped,
+          ),
+      );
+    }
+
+    suite.effect(`${routeKey}: recovers both answers of a call its owner committed before a newer job came`, () =>
+      Effect.gen(function* committedCall() {
+        const { admin, older, owner, statuses, worker, written } = yield* overtakenCall(routeKey, 'reply', 1);
+        const [invocationId] = owner.committed.values();
+        yield* worker.deliver(older);
+        yield* worker.deliver(older);
+        expect(written()).toEqual(['older:step-1', 'older:step-2']);
+        expect(yield* statuses()).toEqual({ 'step-1': 'accepted_change', 'step-2': 'accepted_change' });
+        const invocations = yield* admin
+          .select({ invocationId: symmyJobEffects.ownerInvocationId })
+          .from(symmyJobEffects)
+          .where(sql`job_id = ${older}::uuid and effect ->> 'effectKey' like 'step-%'`);
+        expect(invocations).toEqual([{ invocationId }, { invocationId }]);
+      }).pipe(
+        Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+        withStandInDatabaseClock,
+        Effect.scoped,
+      ),
+    );
+
+    suite.effect(`${routeKey}: sends nothing of a lost call whose every step was overtaken`, () =>
+      Effect.gen(function* whollyOvertaken() {
+        const { older, owner, statuses, worker, written } = yield* overtakenCall(routeKey, 'call', 2);
+        yield* worker.deliver(older);
+        expect(written()).toEqual([]);
+        expect(owner.sent).toEqual([['step-1', 'step-2']]);
+        expect(yield* statuses()).toEqual({ 'step-1': 'stale', 'step-2': 'stale' });
+      }).pipe(
+        Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+        withStandInDatabaseClock,
+        Effect.scoped,
+      ),
+    );
+  }
+
+  suite.effect(
+    'repeats no lost call one of whose steps went out in another, also when nothing is overtaken any more',
+    () =>
+      Effect.gen(function* releasedStep() {
+        const { admin, cutOff, lease, newer, older, owner, statuses, step, worker, written } = yield* overtakenCall(
+          'productsBatch',
+          'call',
+          1,
+        );
+        // The current step left the call and was written. The overtaken one is still pinned when the worker stops.
+        cutOff.add(step('step-1'));
+        yield* worker.deliver(older).pipe(Effect.flip);
+        cutOff.clear();
+        expect(written()).toEqual(['older:step-2']);
+        yield* lease('step-1', -1);
+        yield* admin.execute(sql`update symmy_integration.job_effects
+        set outcome = jsonb_set(outcome, '{status}', '"denied"') where job_id = ${newer}::uuid`);
+        yield* worker.deliver(older);
+        expect(written()).toEqual(['older:step-1', 'older:step-2']);
+        expect(owner.sent).toEqual([['step-1', 'step-2'], ['step-2'], ['step-1']]);
+        expect(yield* statuses()).toEqual({ 'step-1': 'accepted_change', 'step-2': 'accepted_change' });
+      }).pipe(
+        Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+        withStandInDatabaseClock,
+        Effect.scoped,
+      ),
+  );
 
   suite.effect('lets newer customer jobs pass one whose worker a release cut off, and ends what they overtook', () =>
     Effect.gen(function* interruptedJob() {

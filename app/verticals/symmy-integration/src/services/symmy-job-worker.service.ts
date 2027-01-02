@@ -1445,12 +1445,29 @@ type ReopenedCall =
   | { readonly opened: OpenedCall; readonly status: 'send' }
   /** Core rejected the call for good before it wrote anything. */
   | { readonly status: 'rejected' }
-  /** Core holds no answer of the call, and a newer job has overtaken these effects since. */
+  /** Core holds no answer of the call, and not every effect of it may be sent again: a newer job overtook `superseded`. */
   | { readonly status: 'overtaken'; readonly superseded: ReadonlySet<string> };
+/** The effects of a call with their parents, those this delivery does not hold included. */
+const callSteps = (job: SymmyExecutionJob, { effectIds }: SymmyOwnerCall): readonly WrittenStep[] => {
+  const links = dependencyLinksOf(job);
+  const saved = new Map<string, SavedEffect>(job.effects.map((entry) => [entry.effect.ref.effectId, entry]));
+  return effectIds.flatMap((effectId) => {
+    const effect = saved.get(effectId)?.effect;
+    return effect === undefined ? [] : [{ dependencies: dependenciesFor(links, saved, effect), effect }];
+  });
+};
+/**
+ * Whether an effect left a call its owner never committed: it ended as overtaken, or was released to go out in another
+ * call. An earlier delivery may have stopped between the two, with the other effects still pinned.
+ */
+const leftCall = (call: SymmyOwnerCall, { outcome, ownerCall, state }: SavedEffect) =>
+  (state === 'settled' && Option.exists(outcome, ({ status }) => status === 'stale')) ||
+  !Option.exists(ownerCall ?? Option.none(), (own) => sameCall(own, call));
 /**
  * A pinned call after its answer was lost. The resend carries every effect it was sent with, whether or not this
  * delivery holds it, so that it is the same request: Core answers a committed one with its saved reply and runs an open
- * one once. A call Core has not committed is only sent while the job may still start new work.
+ * one once. A call Core has not committed is only sent while the job may still start new work and every effect it was
+ * sent with may still be written.
  */
 const reopenCall = Effect.fn('SymmyJobWorker.reopenCall')(function* reopenPinnedCall(
   bulk: SymmyBulkCallRecovery,
@@ -1483,11 +1500,7 @@ const reopenCall = Effect.fn('SymmyJobWorker.reopenCall')(function* reopenPinned
             }),
           { concurrency: 1 },
         ),
-        superseded: yield* supersededSteps(
-          store,
-          job,
-          held.map(({ attempt }) => attempt),
-        ),
+        superseded: yield* supersededSteps(store, job, callSteps(job, call)),
       };
     }),
   );
@@ -1495,17 +1508,18 @@ const reopenCall = Effect.fn('SymmyJobWorker.reopenCall')(function* reopenPinned
     return { status: 'rejected' };
   }
   const open = original === undefined || original === 'received' || original === 'running';
-  if (open && superseded.size > 0) {
+  const members = states.flatMap(Option.toArray);
+  if (open && (superseded.size > 0 || members.some((member) => leftCall(call, member)))) {
     return { status: 'overtaken', superseded };
   }
-  const effects = Option.getOrUndefined(symmyOwnerCallEffects(call, states.flatMap(Option.toArray)));
+  const effects = Option.getOrUndefined(symmyOwnerCallEffects(call, members));
   if (effects === undefined || (original !== 'succeeded' && !(open && mayExecute))) {
     return yield* symmyJobWorkerUnavailable();
   }
-  const members = held.flatMap((member) =>
+  const sending = held.flatMap((member) =>
     Option.toArray(member.attempt.authority.stored).map((stored) => ({ ...member, sent: symmySentEffect(stored) })),
   );
-  return { opened: { call, effects, members, original: identity }, status: 'send' };
+  return { opened: { call, effects, members: sending, original: identity }, status: 'send' };
 });
 
 /** Pins the call on every effect this delivery holds, in one transaction that also proves each claim still stands. */
