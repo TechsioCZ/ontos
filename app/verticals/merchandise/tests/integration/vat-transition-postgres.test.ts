@@ -109,7 +109,6 @@ const TABLES = [
   'market_product_offers',
 ] as const;
 const views = VAT_TRANSITION_VIEWS;
-const JsonRecordSchema = Schema.Record(Schema.String, Schema.Json);
 
 /** Tax's Czech baseline for the company: a payer from 1 January 2024 (Prague), standard 21 %, reduced 12 %. */
 const PRAGUE_2024 = DateTime.makeUnsafe('2023-12-31T23:00:00.000Z');
@@ -349,7 +348,7 @@ it.layer(nativeServices, { excludeTestServices: true })('VAT classification depl
           .pipe(Effect.map(([head]) => head?.revision ?? 0));
         // The same order as before the migration, placed net first (since 2026-12-17): the same products, quantities,
         // rates and shipping; each line stores the net contained in its former gross unit price, and the totals are
-        // the net-first rule's. Only its id (and, when placed again, its number) differs otherwise.
+        // the net-first rule's. Only its id and number differ otherwise.
         const placeSameOrder = Effect.fn('VatTransition.placeSameOrder')(function* placeSameOrder(
           entry: typeof FixtureOrderSchema.Type,
           clientRequestId: string,
@@ -376,9 +375,14 @@ it.layer(nativeServices, { excludeTestServices: true })('VAT classification depl
           return placed;
         });
         const placed = yield* placeSameOrder(fixture.order, 'vat-transition-order-1');
-        expect(placed?.orderNumber).toEqual(
-          (yield* Schema.decodeUnknownEffect(JsonRecordSchema)(fixture.order.storefrontOrder))['orderNumber'],
+        // The stored orders are all of 2026, so this one opens the series of its own year.
+        const [opening] = yield* admin.unsafe<{ readonly number: string }>(
+          `select to_char((document ->> 'createdAt')::timestamptz at time zone 'Europe/Prague', '"OBJ-"YYYY"-0001"') as number
+              from demo_merchandise.orders
+              where tenant_id = $1 and legal_entity_id = $2 and client_request_id = 'vat-transition-order-1'`,
+          [company.tenantId, company.legalEntityId],
         );
+        expect(placed?.orderNumber).toBe(opening?.number);
         // A jacket variant sells at 10 623,80 as before; the product with informational variants at its own price.
         const jacket = yield* placeSameOrder(fixture.jacketOrder, 'vat-transition-order-jacket');
         expect(jacket?.lines.map((line) => line.unitPriceMinor)).toEqual([
