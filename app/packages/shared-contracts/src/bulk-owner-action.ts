@@ -66,11 +66,13 @@ export const BulkOwnerActionAuditEvidenceSchema = Schema.Struct({
    */
   records: Schema.optionalKey(BulkOwnerActionAuditRecordsSchema),
   refused: Schema.Finite,
+  /** The caller's keys of the refused items, when there are any: for an integration effect, its effect id. */
+  refusedItems: BulkOwnerActionItemKeySchema.pipe(Schema.Array, Schema.optionalKey),
   unavailable: Schema.Finite,
 });
 
 /**
- * The audit evidence of a bulk Action: how its items ended, the hash of what the completed ones recorded and, when the
+ * The audit evidence of a bulk Action: how its items ended, which were refused, the hash of what the completed ones recorded and, when the
  * owner names them, the records each completed item acted on; `recordsOf` names none for an item that ended otherwise.
  */
 export const bulkOwnerActionAuditEvidence = <Answer extends { readonly itemKey: string; readonly outcome: string }>(
@@ -78,13 +80,15 @@ export const bulkOwnerActionAuditEvidence = <Answer extends { readonly itemKey: 
   itemEvidenceHash: string,
   recordsOf?: (answer: Answer) => readonly BulkOwnerActionAuditRef[],
 ): typeof BulkOwnerActionAuditEvidenceSchema.Encoded => {
-  const evidence = {
+  const refusedItems = answers.flatMap(({ itemKey, outcome }) => (outcome === 'REFUSED' ? [itemKey] : []));
+  const counted = {
     completed: answers.filter(({ outcome }) => outcome === 'COMPLETED').length,
     itemCount: answers.length,
     itemEvidenceHash,
-    refused: answers.filter(({ outcome }) => outcome === 'REFUSED').length,
+    refused: refusedItems.length,
     unavailable: answers.filter(({ outcome }) => outcome === 'UNAVAILABLE').length,
   };
+  const evidence = refusedItems.length === 0 ? counted : { ...counted, refusedItems };
   if (recordsOf === undefined) {
     return evidence;
   }

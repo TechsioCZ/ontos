@@ -1672,6 +1672,39 @@ it.layer(NodeServices.layer)((suite) => {
     ),
   );
 
+  suite.effect('lets a newer job that has started go on when the older one it passed comes back and waits for it', () =>
+    Effect.gen(function* passedJobReturns() {
+      const jobs = yield* jobsOfOneRecord({ newer: skuPlan, older: skuPlan });
+      const { admin, delivered } = jobs.fixture;
+      const older = jobs.idOf('older');
+      jobs.answer('older:sku', 'doubt');
+      jobs.answer('newer:sku', 'doubt');
+      expect(yield* jobs.deliver('older')).toBe('failed');
+      // Its worker is gone. It failed once just now, so only that lets the newer job pass.
+      yield* delivered(older, 'pending', [[0, failed]]);
+      expect(yield* jobs.waiting()).toEqual({ newerWaits: true, olderWaits: false });
+      yield* admin.execute(sql`update symmy_integration.job_effects set state = 'attempting', version = version + 1,
+        claim_token = ${crypto.randomUUID()}::uuid, lease_until = clock_timestamp() - interval '1 minute'
+        where job_id = ${older}::uuid`);
+      expect(yield* jobs.deliver('newer')).toBe('failed');
+      // It comes back, learns that its request never arrived, and waits. Its step is no longer claimed, so by itself it
+      // would hold the newer job again.
+      jobs.answer('older:sku', 'accepted');
+      expect(yield* jobs.deliver('older')).toBe('rests');
+      expect(yield* jobs.waiting()).toEqual({ newerWaits: false, olderWaits: true });
+      expect(yield* jobs.deliver('newer')).toBe('failed');
+      jobs.answer('newer:sku', 'accepted');
+      expect(yield* jobs.deliver('newer')).toBe('done');
+      expect(yield* jobs.deliver('older')).toBe('done');
+      expect(yield* jobs.statuses('older')).toEqual({ sku: 'stale' });
+      expect(jobs.written).toEqual(['newer:sku']);
+    }).pipe(
+      Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+      withStandInDatabaseClock,
+      Effect.scoped,
+    ),
+  );
+
   for (const { ends, olderSent, says, status, written } of [
     { ends: 'written', olderSent: false, says: 'was written', status: 'stale', written: ['newest:sku'] },
     {

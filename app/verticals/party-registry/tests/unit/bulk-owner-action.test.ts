@@ -73,7 +73,15 @@ it('states in the audit record how every item ended and hashes what the complete
   const hash = bulkOwnerActionItemEvidenceHash(answers, new Map([['a', { matched: 1 }]]));
   const evidence = bulkOwnerActionAuditEvidence(answers, hash);
   expect(Schema.is(BulkOwnerActionAuditEvidenceSchema)(evidence)).toBe(true);
-  expect(evidence).toMatchObject({ completed: 1, itemCount: 3, refused: 1, unavailable: 1 });
+  expect(evidence).toMatchObject({ completed: 1, itemCount: 3, refused: 1, refusedItems: ['b'], unavailable: 1 });
+  // Core takes at most 4096 bytes of evidence, also when a full call refused every item under the longest key.
+  const refused = Array.from({ length: BULK_OWNER_ACTION_ITEM_LIMIT }, (_, index) => ({
+    itemKey: `${index}`.padStart(200, 'x'),
+    outcome: 'REFUSED',
+  }));
+  expect(
+    new TextEncoder().encode(JSON.stringify(bulkOwnerActionAuditEvidence(refused, hash, () => []))).length,
+  ).toBeLessThan(4096);
   expect(bulkOwnerActionItemEvidenceHash(answers, new Map([['a', { matched: 2 }]]))).not.toBe(hash);
 });
 

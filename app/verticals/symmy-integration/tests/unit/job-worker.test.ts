@@ -3810,7 +3810,7 @@ describe('Symmy bulk owner calls', () => {
     }),
   );
 
-  it.effect('keeps a step a newer job has not ended yet out of a call, and takes it out of a lost one', () =>
+  it.effect('keeps a step a newer job has not ended yet out of a new call and out of the repeat of a lost one', () =>
     Effect.gen(function* keepsOutUndecided() {
       const fresh = harness();
       fresh.replaceJob({ ...customersJob(group(3)), routeKey: 'customersBatch' });
@@ -3829,6 +3829,24 @@ describe('Symmy bulk owner calls', () => {
         'accepted_change',
         'accepted_change',
       ]);
+
+      const sent = harness();
+      sent.replaceJob({ ...customersJob(group(2)), routeKey: 'customersBatch' });
+      const lost = bulkOwner(sent);
+      lost.lostAs(undecidable);
+      lost.deliver('request_lost');
+      const again = yield* lost.worker;
+      yield* again.execute({ jobId }, context).pipe(Effect.flip);
+      sent.undecidedSteps.add(customerId(0));
+      const next = yield* Effect.forkChild(again.execute({ jobId }, context).pipe(Effect.flip));
+      yield* TestClock.adjust('30 seconds');
+      expect(yield* Fiber.join(next)).toBeInstanceOf(OutboxWorkerDeferred);
+      expect(lost.calls.map(({ effectIds }) => effectIds)).toEqual([[customerId(0), customerId(1)], [customerId(1)]]);
+      sent.undecidedSteps.clear();
+      sent.supersededSteps.add(customerId(0));
+      yield* again.execute({ jobId }, context);
+      expect(lost.calls).toHaveLength(2);
+      expect([0, 1].map((index) => statusOf(sent, index))).toEqual(['stale', 'accepted_change']);
     }),
   );
 
