@@ -38,12 +38,16 @@ import {
   b2bRequestsKey as key,
 } from './b2b-request-panels.tsx';
 import {
+  approvalDonePrefix,
   approvalReason,
+  approvalRefusedComment,
+  approvalStartedComment,
   b2bRequestClaim,
   b2bRequestHolder,
   b2bRequestRows,
   canDecideB2bRequest,
   hasStatus,
+  isApprovalStarted,
   isPendingB2bRequest,
   isSameClaim,
   parseB2bRequest,
@@ -267,14 +271,31 @@ const onboardApplicant = Effect.fn('B2bRequests.onboard')(function* onboardAppli
   if (!('state' in profile) || profile.state !== 'ACTIVE') {
     return yield* new B2bDecisionRefused({ reason: 'profile' });
   }
-  // Nobody who lost the request may still invite its applicant.
-  yield* readClaimed(task.ref.resourceId, claim);
+  const { ref: taskRef } = task;
+  // Nobody who lost the request may still invite its applicant, and from here on nobody may reject it either.
+  const startedEarlier = isApprovalStarted((yield* readClaimed(taskRef.resourceId, claim)).task);
+  if (!startedEarlier) {
+    yield* writeClaimed(claim, { _tag: 'AddTaskComment', taskRef, text: approvalStartedComment });
+  }
   return yield* inviteApplicant(
-    task.ref.resourceId,
+    taskRef.resourceId,
     customer.counterpartyRef,
     `${contact.contactPointRef.resourceId}:${contact.revision}`,
+  ).pipe(
+    // A refusal says nothing about an earlier attempt whose answer was lost, so only this one's own start is undone.
+    Effect.tapError(({ reason }) =>
+      startedEarlier || reason === 'invitation'
+        ? Effect.void
+        : Effect.ignore(writeClaimed(claim, { _tag: 'AddTaskComment', taskRef, text: approvalRefusedComment })),
+    ),
   );
 });
+
+/** The applicant is invited by now, so a failed write tells the operator to complete the request. */
+const completing = <A, E, R>(write: Effect.Effect<A, E, R>) =>
+  Effect.mapError(write, (cause) =>
+    Schema.is(B2bDecisionRefused)(cause) ? cause : new B2bDecisionRefused({ cause, reason: 'completion' }),
+  );
 
 /** Finishes a claimed approval. Its comment follows the invitation, so a request that has it is already onboarded. */
 const finishApproval = Effect.fn('B2bRequests.finishApproval')(function* finishApproval(
@@ -284,12 +305,12 @@ const finishApproval = Effect.fn('B2bRequests.finishApproval')(function* finishA
   claim: B2bRequestRow['claim'],
 ) {
   const { task } = yield* readClaimed(taskRef.resourceId, claim);
-  const text = `B2B účet schválen. Ověřeno ARES${lead.dic === undefined ? '' : ' a VIES'}; přístup byl pozván na ${lead.email}.`;
+  const text = `${approvalDonePrefix} Ověřeno ARES${lead.dic === undefined ? '' : ' a VIES'}; přístup byl pozván na ${lead.email}.`;
   if (task.comments?.some((comment) => comment.text === text) !== true) {
     yield* onboardApplicant(task, lead, aresPrefill, claim);
-    yield* writeClaimed(claim, { _tag: 'AddTaskComment', taskRef, text });
+    yield* writeClaimed(claim, { _tag: 'AddTaskComment', taskRef, text }).pipe(completing);
   }
-  yield* writeClaimed(claim, { _tag: 'ChangeTaskState', state: 'DONE', taskRef });
+  yield* writeClaimed(claim, { _tag: 'ChangeTaskState', state: 'DONE', taskRef }).pipe(completing);
 });
 
 const approveRequest = Effect.fn('B2bRequests.approve')(function* approveRequest(
@@ -339,6 +360,9 @@ const decideRequest = Effect.fn('B2bRequests.decideOne')(function* decideRequest
     return yield* new B2bDecisionRefused({ reason: 'inProgress' });
   }
   if (decision.kind === 'reject') {
+    if (isApprovalStarted(task)) {
+      return yield* new B2bDecisionRefused({ reason: 'approvalStarted' });
+    }
     return yield* rejectRequest(task.ref, decision.reason, revision);
   }
   return yield* decision.kind === 'release' ? releaseRequest(task.ref, request.claim) : approveRequest(task.ref, lead);

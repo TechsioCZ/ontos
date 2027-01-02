@@ -50,7 +50,8 @@ interface B2bRequestActionsProps {
 
 /**
  * The actions of exactly one pending request, in its row and in its detail. One that somebody else is processing can
- * only be taken over; the operator who holds it can decide it or give it back.
+ * only be taken over; the operator who holds it can decide it or give it back. One whose applicant may already be invited
+ * is never rejected.
  */
 export const B2bRequestActions = ({
   busy,
@@ -81,9 +82,11 @@ export const B2bRequestActions = ({
       <Button disabled={busy} isLoading={loading} onClick={onApprove} severity="primary" size="sm">
         {t(`${key}.approve`)}
       </Button>
-      <Button appearance="outline" disabled={busy} onClick={onReject} severity="secondary" size="sm">
-        {t(`${key}.reject`)}
-      </Button>
+      {!request.approvalStarted && (
+        <Button appearance="outline" disabled={busy} onClick={onReject} severity="secondary" size="sm">
+          {t(`${key}.reject`)}
+        </Button>
+      )}
       {request.holder === 'ME' && (
         <Button appearance="outline" disabled={busy} onClick={onRelease} severity="secondary" size="sm">
           {t(`${key}.release`)}

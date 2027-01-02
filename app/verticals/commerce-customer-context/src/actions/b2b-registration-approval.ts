@@ -1,6 +1,6 @@
-import { OperationContextUnavailable } from '@app/core-runtime';
+import { OperationContextUnavailable, trustedNow } from '@app/core-runtime';
 import type { ActionServiceFactory, ActionServicePreparationContext, OperationalScope } from '@app/core-runtime';
-import { Effect, Option, Schema } from 'effect';
+import { DateTime, Effect, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { B2B_APPROVAL_PERMISSIONS } from '../../shared/domain/b2b-registration-approval.ts';
 import type { ApproveB2bRegistrationPayload } from '../../shared/domain/b2b-registration-approval.ts';
@@ -58,6 +58,23 @@ export const validateB2bApproval = Effect.fn('B2bRegistrationApproval.validate')
   return yield* validateInvitationOperation({ kind: 'CREATE', payload: invitation }, scope);
 });
 
+/**
+ * The owner keeps one pending invitation per contact, whoever issued it and for whatever access. Only one that still
+ * lets the applicant in as the approved buyer answers this approval.
+ */
+const answersApproval = (
+  pending: CreateCounterpartyAccessInvitationOutcome['invitation'],
+  approved: CreateCounterpartyAccessInvitationPayload,
+  now: DateTime.Utc,
+): boolean =>
+  pending.scope.kind === approved.scope.kind &&
+  pending.deliveryMethod === approved.deliveryMethod &&
+  approved.intendedPermissions.every((permission) => pending.intendedPermissions.includes(permission)) &&
+  DateTime.isGreaterThan(DateTime.makeUnsafe(pending.expiresAt), now);
+
+const unavailable = (reason: string) =>
+  new CounterpartyAccessUnavailable({ code: 'counterparty_access_unavailable', reason });
+
 const unprepared = () =>
   new OperationContextUnavailable({
     code: 'operation_context_unavailable',
@@ -100,15 +117,26 @@ export const prepareB2bApprovalServices = Effect.fn('B2bRegistrationApproval.pre
       const invite = port
         .createInvitation({ ...invitation, actionInvocationId, actor, contactRule: 'B2B_APPROVAL', legalEntityId })
         .pipe(
+          Effect.tap(({ invitation: pending, outcome }) =>
+            outcome === 'ALREADY_PENDING'
+              ? trustedNow.pipe(
+                  Effect.catchTag('OperationContextUnavailable', ({ reason }) => Effect.fail(unavailable(reason))),
+                  Effect.filterOrFail(
+                    (now) => answersApproval(pending, invitation, now),
+                    () =>
+                      new CounterpartyAccessContractViolation({
+                        code: 'invitation_revision_conflict',
+                        reason: 'Another pending invitation of this contact does not give the approved buyer access',
+                      }),
+                  ),
+                )
+              : Effect.void,
+          ),
           Effect.filterOrFail(
             (result) =>
               result.outcome === 'ALREADY_PENDING' ||
               sameInvitation({ ...invitation, expiresAt: result.invitation.expiresAt }, result.invitation),
-            () =>
-              new CounterpartyAccessUnavailable({
-                code: 'counterparty_access_unavailable',
-                reason: 'The stored invitation is not the approved one',
-              }),
+            () => unavailable('The stored invitation is not the approved one'),
           ),
         );
       return {

@@ -136,8 +136,27 @@ export const b2bRequestHolder = (
   return b2bRequestClaim(task)?.actorPrincipalRef.principalId === actor.principalId ? 'ME' : 'OTHER';
 };
 
+/**
+ * The approval writes the first comment before it asks for the invitation, and the second only when the owner refused it.
+ * In between, and after a lost answer, the applicant may already hold a valid invitation.
+ */
+export const approvalStartedComment =
+  'Schválení zahájeno, vystavuje se pozvánka k firemnímu přístupu. Žádost lze už jen dokončit schválením.';
+export const approvalRefusedComment = 'Pozvánka nebyla vystavena. Žádost lze znovu schválit, nebo zamítnout.';
+export const approvalDonePrefix = 'B2B účet schválen.';
+
+/** Whether an invitation may exist for this request, so it can only be completed and never rejected. */
+export const isApprovalStarted = ({ comments = [] }: Pick<Task, 'comments'>): boolean => {
+  const last = comments.findLast(
+    ({ text }) =>
+      text === approvalStartedComment || text === approvalRefusedComment || text.startsWith(approvalDonePrefix),
+  );
+  return last !== undefined && last.text !== approvalRefusedComment;
+};
+
 /** One B2B request as the table shows it. */
 export interface B2bRequestRow extends B2bRequestDetails {
+  readonly approvalStarted: boolean;
   readonly claim: HistoryEntry | undefined;
   readonly comments: NonNullable<Task['comments']>;
   readonly createdAt: Task['createdAt'];
@@ -157,6 +176,7 @@ export const b2bRequestRows = (
       : [
           {
             ...lead,
+            approvalStarted: isApprovalStarted(task),
             claim: b2bRequestClaim(task),
             comments: task.comments ?? [],
             createdAt: task.createdAt,
@@ -191,11 +211,30 @@ export const selectedPendingRequests = (
 export const hasStatus = (cause: unknown, status: number): boolean =>
   Predicate.hasProperty(cause, 'status') && cause.status === status;
 
-const approvalReasons = [
-  [403, 'approvalForbidden'],
-  [422, 'invitationContact'],
-  [503, 'invitationUnavailable'],
-] as const;
-/** Which message explains a refused approval: no right to approve, the applicant's contact, or invitations switched off. */
-export const approvalReason = (cause: unknown): string =>
-  approvalReasons.find(([status]) => hasStatus(cause, status))?.[1] ?? 'invitation';
+const hasCode = (cause: unknown, codes: readonly string[]): boolean =>
+  Predicate.hasProperty(cause, 'code') && codes.some((code) => code === cause.code);
+
+/** The owner's 503 answers given before it stored anything; any other one leaves the outcome open. */
+const nothingStoredCodes = [
+  'action_permission_check_failed',
+  'counterparty_access_unavailable',
+  'module_state_check_unavailable',
+  'operation_context_unavailable',
+];
+
+/**
+ * Which message explains a failed approval. Every reason but `invitation` is the owner's refusal, so no invitation was
+ * issued; `invitation` means that nobody knows.
+ */
+export const approvalReason = (cause: unknown): string => {
+  if (hasStatus(cause, 403)) {
+    return 'approvalForbidden';
+  }
+  if (hasStatus(cause, 422)) {
+    return 'invitationContact';
+  }
+  if (hasStatus(cause, 409) && hasCode(cause, ['invitation_revision_conflict'])) {
+    return 'invitationConflict';
+  }
+  return hasStatus(cause, 503) && hasCode(cause, nothingStoredCodes) ? 'invitationUnavailable' : 'invitation';
+};

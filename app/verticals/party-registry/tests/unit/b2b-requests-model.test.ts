@@ -83,6 +83,7 @@ it('maps task states to request statuses', () => {
 });
 
 const row = (id: string, status: B2bRequestStatus, lead: Partial<B2bRequestRow> = {}): B2bRequestRow => ({
+  approvalStarted: false,
   claim: undefined,
   comments: [],
   companyName: id,
@@ -123,12 +124,28 @@ it('a bulk decision covers only selected pending requests nobody else is process
   expect(selectedPendingRequests(rows, {})).toEqual([]);
 });
 
-it('explains a refused approval by what the owner answered', () => {
-  expect([403, 422, 503, 500].map((status) => approvalReason({ status }))).toEqual([
+it('explains a refused approval by what the owner answered, and an open outcome as unknown', () => {
+  const reasons = [
+    { status: 403 },
+    { status: 422 },
+    { code: 'invitation_revision_conflict', status: 409 },
+    { code: 'counterparty_access_unavailable', status: 503 },
+    // the commit may have happened
+    { code: 'action_transaction_failed', status: 503 },
+    { status: 503 },
+    { code: 'action_invocation_state_invalid', status: 409 },
+    { status: 500 },
+    new Error('offline'),
+  ].map(approvalReason);
+  expect(reasons).toEqual([
     'approvalForbidden',
     'invitationContact',
+    'invitationConflict',
     'invitationUnavailable',
     'invitation',
+    'invitation',
+    'invitation',
+    'invitation',
+    'invitation',
   ]);
-  expect(approvalReason(new Error('offline'))).toBe('invitation');
 });

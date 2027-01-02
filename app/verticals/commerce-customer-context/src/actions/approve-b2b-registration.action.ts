@@ -35,15 +35,16 @@ const handle = Effect.fn('ApproveB2bRegistration.handle')(function* handleApprov
 /**
  * The seller's decision on a B2B registration (#2457, #2493): it invites the applicant to the company's fixed buyer
  * access. Its own capability is the whole authority, so the approver holds no access management on any company, and a
- * company the approval has just created needs no administrator first.
+ * company the approval has just created needs no administrator first. It is no `admin` capability on purpose: Core admits
+ * owners and company administrators to those without any role cell, and only a granted cell may open this one.
  */
 export const approveB2bRegistrationAction = defineAction(
   {
     accessDeclaration: {
       key: 'commerce.customer-context.b2b-registration.approve',
-      kind: 'admin',
+      kind: 'action',
       meaningVersion: 'scope.required',
-      modes: ['run'],
+      modes: ['run', 'propose'],
       placement: { group: 'counterparty-access', level: 'manage' },
       risk: 'critical',
       selectors: [],

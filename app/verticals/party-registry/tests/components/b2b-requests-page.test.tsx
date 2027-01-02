@@ -112,7 +112,7 @@ const customers = { matching: 1 };
 const companyWrites: string[] = [];
 /** What the owner answers the approval instead of inviting the applicant. */
 const noRefusal = 0;
-const approval = { refusal: noRefusal };
+const approval = { committed: nothing, refusal: noRefusal };
 const approvals: unknown[] = [];
 /** Every invitation the owner was asked for, by its idempotency key; it refuses a key it has closed. */
 const invitationKeys: (string | undefined)[] = [];
@@ -285,7 +285,7 @@ const WorkActionApi = HttpApi.make('B2bRequestsWorkCommandTestApi')
   )
   .prefix('/work-tasks-api');
 const ApprovalConflictSchema = makeProblemDetailsSchema('ApproveB2bRegistrationActionConflictProblem', 409, {
-  code: Schema.Literal('action_invocation_state_invalid'),
+  code: Schema.Literals(['action_invocation_state_invalid', 'invitation_revision_conflict']),
 });
 const ApprovalForbiddenSchema = makeProblemDetailsSchema('ApproveB2bRegistrationActionForbiddenProblem', 403, {
   code: Schema.Literal('action_permission_denied'),
@@ -293,6 +293,7 @@ const ApprovalForbiddenSchema = makeProblemDetailsSchema('ApproveB2bRegistration
 const ApprovalIneligibleSchema = makeProblemDetailsSchema('ApproveB2bRegistrationActionIneligibleProblem', 422, {
   code: Schema.Literal('invitation_invalid'),
 });
+const ApprovalInternalSchema = makeProblemDetailsSchema('ApproveB2bRegistrationActionInternalProblem', 500);
 const CommerceActionsApi = HttpApi.make('B2bRequestsCommerceActionsTestApi')
   .add(
     HttpApiGroup.make('commerceActions').add(
@@ -301,7 +302,7 @@ const CommerceActionsApi = HttpApi.make('B2bRequestsCommerceActionsTestApi')
         success: CreateCounterpartyPurchasingProfileResultSchema,
       }),
       HttpApiEndpoint.post('invitation', '/commerce-customer-context/actions/approve-b2b-registration', {
-        error: [ApprovalConflictSchema, ApprovalForbiddenSchema, ApprovalIneligibleSchema],
+        error: [ApprovalConflictSchema, ApprovalForbiddenSchema, ApprovalIneligibleSchema, ApprovalInternalSchema],
         payload: Schema.Struct({
           counterpartyRef: Schema.Json,
           deliveryReference: Schema.String,
@@ -475,7 +476,16 @@ const network = browserNetwork(
                 ApprovalIneligibleSchema.make({ ...common, code: 'invitation_invalid', status: 422 }),
               );
             }
+            if (approval.refusal === 409) {
+              return yield* Effect.fail(
+                ApprovalConflictSchema.make({ ...common, code: 'invitation_revision_conflict', status: 409 }),
+              );
+            }
+            if (approval.refusal === 500) {
+              return yield* Effect.fail(ApprovalInternalSchema.make({ ...common, status: 500 }));
+            }
             approvals.push(payload);
+            approval.committed();
             return {
               invitation: {
                 catalogVersion: '1',
@@ -588,6 +598,7 @@ beforeEach(() => {
   customers.matching = 1;
   companyWrites.length = 0;
   approval.refusal = noRefusal;
+  approval.committed = nothing;
   approvals.length = 0;
   invitationKeys.length = 0;
   closedKeys.clear();
@@ -836,7 +847,7 @@ it.layer(network, { excludeTestServices: true })('B2B requests page', (suite) =>
         ['request-c', 'IN_PROGRESS'],
         ['request-c', 'DONE'],
       ]);
-      expect(stored('request-c').comments).toHaveLength(1);
+      expect(stored('request-c').comments).toHaveLength(2);
       expect(invitationKeys).toEqual([invitationKey]);
     }),
   );
@@ -912,6 +923,7 @@ it.layer(network, { excludeTestServices: true })('B2B requests page', (suite) =>
   for (const [refusal, message] of [
     [403, 'Nemáte oprávnění schvalovat B2B registrace.'],
     [422, 'protože není platným kontaktem této firmy'],
+    [409, 'už u této firmy čeká jiná pozvánka'],
   ] as const) {
     suite.effect(`a refused approval (${refusal}) says why and leaves the request pending`, () =>
       Effect.gen(function* refused() {
@@ -923,11 +935,78 @@ it.layer(network, { excludeTestServices: true })('B2B requests page', (suite) =>
         yield* networkIdle;
         expect(results()[0]).toContain(message);
         expect(stored('request-c').state).toBe('WAITING');
-        expect(stored('request-c').comments).toBeUndefined();
+        expect(stored('request-c').comments?.at(-1)?.text).toContain('Pozvánka nebyla vystavena.');
         expect(rowButton('Delta', 'Schválit')?.disabled).toBe(false);
+        expect(rowButton('Delta', 'Zamítnout')?.disabled).toBe(false);
       }),
     );
   }
+
+  for (const { message, name, prepare } of [
+    {
+      message: 'Nevíme, jestli se pozvánka k firemnímu přístupu vystavila.',
+      name: 'the answer of the approval is lost',
+      prepare: () => {
+        approval.refusal = 500;
+      },
+    },
+    {
+      message: 'Pozvánka je vystavená, ale žádost se nepodařilo uložit',
+      name: 'the invitation is issued but the request cannot be saved',
+      prepare: () => {
+        // one more conflict than a write is repeated
+        approval.committed = () => {
+          beforeNextCommand.push(unrelatedChange, unrelatedChange, unrelatedChange, unrelatedChange);
+        };
+      },
+    },
+  ]) {
+    suite.effect(`when ${name}, the request can only be completed`, () =>
+      Effect.gen(function* onlyCompleted() {
+        yield* openPage;
+        onboarding.reachable = true;
+        prepare();
+        yield* click(rowButton('Delta', 'Schválit'));
+        yield* waitUntil(() => results().length === 1);
+        yield* networkIdle;
+        expect(results()[0]).toContain(message);
+        expect(stored('request-c').state).toBe('WAITING');
+        expect(rowButton('Delta', 'Zamítnout')).toBeUndefined();
+
+        // a later refusal does not prove that the first attempt issued nothing
+        approval.committed = nothing;
+        approval.refusal = 422;
+        yield* click(rowButton('Delta', 'Schválit'));
+        yield* waitUntil(() => results()[0]?.includes('protože není platným kontaktem') === true);
+        yield* networkIdle;
+        expect(rowButton('Delta', 'Zamítnout')).toBeUndefined();
+
+        approval.refusal = noRefusal;
+        yield* click(rowButton('Delta', 'Schválit'));
+        yield* waitUntil(() => rowOf('Delta').textContent?.includes('Schváleno'));
+        yield* networkIdle;
+        expect(new Set(invitationKeys)).toEqual(new Set([invitationKey]));
+        expect(stored('request-c').state).toBe('DONE');
+      }),
+    );
+  }
+
+  suite.effect('a page loaded before the approval started cannot reject the request', () =>
+    Effect.gen(function* staleReject() {
+      yield* openPage;
+      const started = commentOf(
+        'Schválení zahájeno, vystavuje se pozvánka k firemnímu přístupu. Žádost lze už jen dokončit schválením.',
+      );
+      register.tasks.set('request-c', { ...stored('request-c'), comments: [started] });
+      yield* click(rowButton('Delta', 'Zamítnout'));
+      yield* confirmReject('Neúplné údaje');
+      yield* waitUntil(() => results().length === 1);
+      yield* networkIdle;
+      expect(results()[0]).toContain('Žádost nelze zamítnout');
+      expect(commands).toEqual([]);
+      expect(stored('request-c').state).toBe('NEW');
+    }),
+  );
 
   suite.effect('a company with two customer records is never linked by guess', () =>
     Effect.gen(function* ambiguousCompany() {

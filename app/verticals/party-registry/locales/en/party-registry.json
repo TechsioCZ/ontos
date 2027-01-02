@@ -388,7 +388,7 @@
           "generic": "An unexpected error interrupted the request. Check its state and try again.",
           "vies": "The VAT ID is not valid according to VIES. The request stays pending. Check the VAT ID with the customer or reject the request.",
           "profile": "The company purchasing profile could not be activated. The request stays pending.",
-          "invitation": "The company access invitation could not be created. The request stays pending, try again.",
+          "invitation": "It is not known whether the invitation to company access was issued. The request stays pending and cannot be rejected. Complete it with Approve, no second invitation is created.",
           "proposal": "The request could not be saved as completed (approval is required).",
           "ares": "ARES is not answering, so the company cannot be verified. The request stays pending, try again later.",
           "notPending": "The request is no longer pending, nothing was changed.",
@@ -403,6 +403,9 @@
           "approvalForbidden": "You are not allowed to approve B2B registrations. The request stays pending. Ask an administrator for the permission.",
           "invitationContact": "The applicant’s e-mail cannot be invited because it is not a valid contact of this company. The request stays pending. Check the company contacts.",
           "invitationUnavailable": "The company is ready, but invitations cannot be issued now. The request stays pending. Contact an administrator, invitations may not be enabled in this environment.",
+          "invitationConflict": "Another invitation for the applicant’s e-mail is already pending at this company, and it has expired or does not allow purchasing. The request stays pending. Ask an administrator to revoke it, then approve the request again.",
+          "approvalStarted": "The request cannot be rejected because the applicant may already have an invitation. Complete it with Approve.",
+          "completion": "The invitation is issued, but the request could not be saved as approved. Complete it with Approve, no second invitation is created.",
           "request": "The request could not be read or saved. Check its state and try again."
         },
         "status": {

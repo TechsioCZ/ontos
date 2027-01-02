@@ -220,6 +220,7 @@ const scenario = Effect.fn('InvitationTest.scenario')(function* scenario(
   const state = {
     allowed: true,
     answer: inviter === 'portal' || registration === approve ? tied : detail,
+    created: 'CREATED',
     grantRevision: 1,
     outcome: 'RESENT',
     row: { ...invitation },
@@ -237,7 +238,7 @@ const scenario = Effect.fn('InvitationTest.scenario')(function* scenario(
           expect(values).toEqual([invitationRef.resourceId, counterpartyRef.resourceId, null]);
           return [state.row];
         }),
-        Match.when('create_access_invitation', () => [{ ...state.row, operation_outcome: 'CREATED' }]),
+        Match.when('create_access_invitation', () => [{ ...state.row, operation_outcome: state.created }]),
         Match.when('mutate_access_invitation', () => {
           expect(values.slice(0, 7)).toEqual([
             invitationRef.resourceId,
@@ -490,6 +491,35 @@ it.layer(dependencies)((suite) => {
       expect(material.outboxMessages).toHaveLength(2);
     }).pipe(withStandInDatabaseClock),
   );
+
+  suite.effect('a B2B approval reuses only a pending invitation that still gives the approved buyer access', () =>
+    Effect.gen(function* pendingInvitation() {
+      yield* prepareInvitationTest;
+      const buyer = { requested_permission_codes: [...B2B_APPROVAL_PERMISSIONS, 'counterparty.cart.read'] };
+      for (const [row, reused] of [
+        [buyer, true],
+        [{ requested_permission_codes: ['counterparty.profile.read'] }, false],
+        [{ ...buyer, storefront_resource_id: 'shop' }, false],
+        [{ ...buyer, expires_at: now }, false],
+        [{ ...buyer, delivery_method: 'APPROVED_RECIPIENT_DISCOVERY' }, false],
+      ] as const) {
+        const test = yield* scenario(approve);
+        test.state.created = 'ALREADY_PENDING';
+        Object.assign(test.state.row, row);
+        const exit = yield* runApprove(test).pipe(Effect.result);
+        expect(exit).toMatchObject(
+          reused
+            ? { success: { result: { outcome: 'ALREADY_PENDING' } } }
+            : { failure: { code: 'invitation_revision_conflict' } },
+        );
+        expect(test.rules).toEqual([]);
+      }
+    }).pipe(withStandInDatabaseClock),
+  );
+
+  it('only a granted cell admits the B2B approval, never ownership or company administration', () => {
+    expect(approve.descriptor.accessDeclaration).toMatchObject({ kind: 'action', risk: 'critical' });
+  });
 
   suite.effect('a B2B approval is refused for a contact of another company and for anybody but the staff', () =>
     Effect.gen(function* refusedApproval() {

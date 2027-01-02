@@ -11271,9 +11271,10 @@
           "accessDeclaration": {
             "meaningVersion": "scope.required",
             "key": "commerce.customer-context.b2b-registration.approve",
-            "kind": "admin",
+            "kind": "action",
             "modes": [
-              "run"
+              "run",
+              "propose"
             ],
             "placement": {
               "group": "counterparty-access",

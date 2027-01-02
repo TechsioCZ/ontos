@@ -390,7 +390,7 @@
           "generic": "Zpracování žádosti přerušila neočekávaná chyba. Zkontrolujte stav žádosti a zkuste to znovu.",
           "vies": "DIČ není podle VIES platné. Žádost zůstává čekající. Ověřte DIČ u zákazníka, nebo žádost zamítněte.",
           "profile": "Firemní nákupní profil se nepodařilo aktivovat. Žádost zůstává čekající.",
-          "invitation": "Pozvánku k firemnímu přístupu se nepodařilo vytvořit. Žádost zůstává čekající, zkuste to znovu.",
+          "invitation": "Nevíme, jestli se pozvánka k firemnímu přístupu vystavila. Žádost zůstává čekající a nelze ji zamítnout. Dokončete ji tlačítkem Schválit, druhá pozvánka nevznikne.",
           "proposal": "Žádost se nepodařilo uložit jako hotovou (vyžaduje schválení).",
           "ares": "ARES teď neodpovídá, firmu nelze ověřit. Žádost zůstává čekající, zkuste to později.",
           "notPending": "Žádost už není čekající, nic se nezměnilo.",
@@ -405,6 +405,9 @@
           "approvalForbidden": "Nemáte oprávnění schvalovat B2B registrace. Žádost zůstává čekající. Požádejte o něj správce.",
           "invitationContact": "Na e-mail žadatele nelze pozvánku vystavit, protože není platným kontaktem této firmy. Žádost zůstává čekající. Zkontrolujte kontakty firmy.",
           "invitationUnavailable": "Firma je připravená, ale pozvánky teď nelze vystavit. Žádost zůstává čekající. Obraťte se na správce, pozvánky nemusí být na tomto prostředí zapnuté.",
+          "invitationConflict": "Na e-mail žadatele už u této firmy čeká jiná pozvánka, která vypršela nebo nedává přístup k nákupu. Žádost zůstává čekající. Požádejte správce, ať ji zruší, a pak žádost schvalte znovu.",
+          "approvalStarted": "Žádost nelze zamítnout, protože žadateli už mohla být vystavena pozvánka. Dokončete ji tlačítkem Schválit.",
+          "completion": "Pozvánka je vystavená, ale žádost se nepodařilo uložit jako schválenou. Dokončete ji tlačítkem Schválit, druhá pozvánka nevznikne.",
           "request": "Žádost se nepodařilo načíst nebo uložit. Zkontrolujte její stav a zkuste to znovu."
         },
         "status": {
