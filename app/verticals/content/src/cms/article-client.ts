@@ -779,7 +779,8 @@ const publishVariant = Effect.fn('ArticleClient.publishVariant')(function* publi
       variantId: variant.variantId,
     },
     auth.requestCorrelation,
-    { idempotencyKey: auth.idempotencyKey },
+    // reconcilePublication below reads the outcome.
+    { gateway: { uncertainCommit: 'caller' }, idempotencyKey: auth.idempotencyKey },
   ).pipe(Effect.flatMap(committed), Effect.result);
   if (Result.isFailure(reply)) {
     const { code, status } = statusAndCodeOf(reply.failure);
