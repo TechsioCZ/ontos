@@ -59,6 +59,7 @@ describe('Commerce Storefront released contract baseline', () => {
   // Demo category SEO texts, feed settings and feed runs (ADR-0037, amendment of 1 January 2027).
   // Demo portal account: the company the customer buys for (product owner's one-shop decision, #2526).
   // Demo staff sign-in as a customer (ADR-0037, amendment of 2 January 2027).
+  // Demo publication time and order-time availability (ADR-0037, amendment of 2 January 2027, awaiting confirmation).
   it.effect('keeps the complete published interface frozen during ADR-0041 alignment', () =>
     Effect.gen(function* frozenInterface() {
       expect(yield* currentContract).toStrictEqual(yield* releasedBaseline);
