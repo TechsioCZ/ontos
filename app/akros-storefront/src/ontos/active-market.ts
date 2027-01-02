@@ -23,7 +23,13 @@ import type {
 } from "./market";
 import type { ClientMarket } from "./market-context";
 import { localizeHref } from "./market-href";
-import { DEFAULT_MARKET_LOCALE, MARKET_LOCALE_HEADER, STORE_PATH_HEADER } from "./market-locale";
+import {
+  DEFAULT_MARKET_LOCALE,
+  MARKET_LOCALE_HEADER,
+  STORE_PATH_HEADER,
+  STORE_SEARCH_HEADER,
+} from "./market-locale";
+import { returnFrom, withReturn } from "./return-address";
 
 /**
  * The market of this request. AKROS always serves its Czech one. A ŠroubShop page gets the locale header from the proxy
@@ -127,6 +133,14 @@ export const getStorePath = async () => {
 /** Server-side internal href of the active market (`redirect(await marketHref("/prihlaseni"))`). */
 export const marketHref = async (href: string): Promise<string> =>
   localizeHref(href, await getStoreLocale());
+
+/** The sign-in page (`/prihlaseni`) that brings the visitor back to the page of this request. */
+export const signInHref = async (href: string): Promise<string> => {
+  const requestHeaders = await headers();
+  const path = requestHeaders.get(STORE_PATH_HEADER);
+  const search = requestHeaders.get(STORE_SEARCH_HEADER) ?? "";
+  return await marketHref(withReturn(href, path === null ? undefined : returnFrom(path, search)));
+};
 
 /** UI chrome strings of the request's market locale. */
 export const getDictionary = async () => dictionaryFor(await getStoreLocale());

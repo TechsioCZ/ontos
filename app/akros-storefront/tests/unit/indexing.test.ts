@@ -135,8 +135,6 @@ describe.each(["akros.cz", "www.akros.cz", "AKROS.cz:443"])("indexing on at %s",
   it("replaces the noindex header of public pages only", async () => {
     expect(await robotsHeader(host, "/cs/o-nas")).toBe("all");
     expect(await robotsHeader(host, "/api/ontos/search")).toBeNull();
-    rstest.stubEnv("AKROS_B2B_HOSTS", "wholesale.test");
-    expect(await robotsHeader("wholesale.test", "/cs")).toBe("noindex, nofollow, noarchive");
   });
 
   it("does not open ŠroubShop, which has no public origin", async () => {

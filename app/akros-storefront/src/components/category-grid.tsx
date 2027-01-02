@@ -1,5 +1,4 @@
 import Image from "next/image";
-import { needsMediaSession } from "@/ontos/media-path";
 import StoreLink from "@/components/store-link";
 
 import { categoryImage } from "@/lib/category-presentation";
@@ -10,11 +9,9 @@ import type { CatalogCategory } from "@/ontos/catalog-types";
 export const FIRST_VIEW_CATEGORIES = 4;
 
 export const CategoryGrid = ({
-  business,
   categories,
   dictionary,
 }: {
-  business?: boolean;
   categories: CatalogCategory[];
   /** The page's market dictionary (server component: no client context). */
   dictionary?: Dictionary;
@@ -40,7 +37,6 @@ export const CategoryGrid = ({
                 loading={index < FIRST_VIEW_CATEGORIES ? "eager" : "lazy"}
                 sizes="(max-width: 430px) 50vw, (max-width: 1100px) 25vw, 180px"
                 src={image.src}
-                unoptimized={needsMediaSession(image.src, business)}
                 width={180}
               />
             )}

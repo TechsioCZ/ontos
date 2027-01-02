@@ -18,12 +18,13 @@ import { resolveCartImport } from "@/ontos/cart-import";
 import { readCartProducts } from "@/ontos/catalog-server";
 import { resolveReorder } from "@/ontos/reorder";
 import { clearSharedReads } from "@/ontos/shared-read";
-import { fillSuggestionIndexes } from "@/ontos/suggestion-index";
+import { fillSuggestionIndex } from "@/ontos/suggestion-index";
 import { storefrontRuntime } from "@/ontos/runtime";
 import { activeMarketCatalog, catalogMarket } from "../support/active-market-catalog";
 import { serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
 import { ownerDouble, stubStorefrontClient } from "../support/owner-relay";
+import { portalAccountAnswer } from "../support/portal-account";
 import { StorefrontProviders } from "../support/storefront";
 import { suggestionRow } from "../support/suggestion-fixture";
 
@@ -169,6 +170,9 @@ beforeEach(async () => {
     });
   });
   network = await serveHttp(async (request) => {
+    if (new URL(request.url).pathname.endsWith("/portal-account")) {
+      return portalAccountAnswer();
+    }
     if (!new URL(request.url).pathname.endsWith("/portal-account/catalog-page-prices")) {
       return await owners(request);
     }
@@ -323,7 +327,7 @@ describe.each([
   beforeEach(async () => {
     groupPrices = { A: sibling, B: "20", C: "30" };
     clearSharedReads();
-    await fillSuggestionIndexes("cs");
+    await fillSuggestionIndex("cs");
   });
 
   it("is its whole group in a filtered category", async () => {

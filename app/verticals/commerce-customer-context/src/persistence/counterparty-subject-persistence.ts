@@ -125,7 +125,7 @@ export const readPrincipalCounterpartySubjects = (
   transaction: Pick<ScopedTransactionExecutor, 'invoke'>,
   tenantId: string,
   principalId: string,
-  storefrontId: string | undefined,
+  storefrontId?: string,
 ) =>
   principalCounterpartyRows(transaction, principalId, storefrontId).pipe(
     Effect.flatMap(

@@ -87,6 +87,7 @@ const processingTarget = (intent: SymmyPartyCommerceIntent): Target | null =>
       AddSavedRetailAddressFromProfileEffect: () => null,
       AssignCounterpartyPriceGroup: ({ payload }) =>
         target('COUNTERPARTY_PURCHASING_PROFILE', payload.profile.resourceId),
+      AssignCounterpartyPriceGroupFromProfileEffect: () => null,
       AssignCustomerPriceGroup: ({ payload }) => target('RETAIL_CUSTOMER_PROFILE', payload.profile.resourceId),
       CreateCounterpartyProfile: ({ payload }) => target('COUNTERPARTY', payload.subject.counterpartyRef.resourceId),
       CreateCounterpartyProfileFromCounterparty: () => null,
@@ -160,6 +161,7 @@ const deferredSource = (intent: SymmyPartyCommerceIntent, occurrenceId: string):
       AddSavedCounterpartyAddressFromProfileEffect: ({ payload }) => payload.source?.identity ?? null,
       AddSavedRetailAddressFromOwnerReceipts: ({ payload }) => payload.source?.identity ?? null,
       AddSavedRetailAddressFromProfileEffect: ({ payload }) => payload.source?.identity ?? null,
+      AssignCounterpartyPriceGroupFromProfileEffect: ({ payload }) => flattenProfileSource(payload.source),
       CreateCounterpartyProfileFromCounterparty: ({ payload }) => flattenProfileSource(payload.source),
       EnsureRetailProfileFromParty: ({ payload }) => flattenProfileSource(payload.source),
       ImportBuyerVatStatusFromCounterparty: ({ payload }) => ({

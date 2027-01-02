@@ -79,7 +79,9 @@ import { CustomerGroupDetailApi } from './apis/customer-group-detail.ts';
 import { CustomerGroupHistoryApi } from './apis/customer-group-history.ts';
 import { CustomerGroupMembersApi } from './apis/customer-group-members.ts';
 import { CustomerGroupMembershipSourceReceiptApi } from './apis/customer-group-membership-source-receipt.ts';
+import { CustomerImpersonationSessionsApi } from './apis/customer-impersonation-sessions.ts';
 import { CustomerPaymentTermEntitlementReadApi } from './apis/customer-payment-term-entitlement-read.ts';
+import { CustomerPortalAccountsApi } from './apis/customer-portal-accounts.ts';
 import { CustomerPriceGroupAssignmentReadApi } from './apis/customer-price-group-assignment-read.ts';
 import { CustomerPriceGroupAssignmentReceiptApi } from './apis/customer-price-group-assignment-receipt.ts';
 import { CustomerPriceGroupResolutionApi } from './apis/customer-price-group-resolution.ts';
@@ -114,8 +116,8 @@ import { GuestStorefrontDiscoveryContextApi } from '@app/commerce-customer-conte
 import { InventoryQualifiedContextApi } from '@app/commerce-customer-context-contracts/inventory-qualified-context';
 import { InvoiceRecipientResolutionApi } from './apis/invoice-recipient-resolution.ts';
 import { IssueGuestSessionActionApi } from './apis/issue-guest-session-action.ts';
-import { IssueStorefrontDiscoveryProofApi } from '@app/commerce-customer-context-contracts/issue-storefront-discovery-proof';
 import { IssuePurchasePurposeContextApi } from '@app/commerce-customer-context-contracts/issue-purchase-purpose-context';
+import { IssueStorefrontDiscoveryProofApi } from '@app/commerce-customer-context-contracts/issue-storefront-discovery-proof';
 import { MarketAffectedUseAssessmentApi } from '@app/customer-market-retirement-contracts/market-affected-use-assessment';
 import { MarketBootstrapPolicyCurrentApi } from './apis/market-bootstrap-policy-current.ts';
 import { MarketBootstrapResolutionApi } from './apis/market-bootstrap-resolution.ts';
@@ -198,6 +200,7 @@ import { SetDefaultBillingAddressActionApi } from './apis/set-default-billing-ad
 import { SetDefaultDeliveryDestinationActionApi } from './apis/set-default-delivery-destination-action.ts';
 import { SignedInStorefrontDiscoveryContextApi } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
 import { SourceProfileSubjectApi } from './apis/source-profile-subject.ts';
+import { StartCustomerImpersonationActionApi } from './apis/start-customer-impersonation-action.ts';
 import { StartPortalEnrollmentActionApi } from './apis/start-portal-enrollment-action.ts';
 import { StorefrontPurchasingContextApi } from './apis/storefront-purchasing-context.ts';
 import { SubmitPurchaseApprovalRequestActionApi } from './apis/submit-purchase-approval-request-action.ts';
@@ -416,6 +419,8 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof CustomerPurchasingContextApi
   | typeof CustomerProfileIcoApi
   | typeof CustomerProfileIcoMigrationApi
+  | typeof CustomerImpersonationSessionsApi
+  | typeof CustomerPortalAccountsApi
   | typeof CustomerProfileReadApi
   | typeof CustomerProfileSourceApi
   | typeof CustomerProfileSourceFactsApi
@@ -524,6 +529,7 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof SavedAddressSourceBindingsApi
   | typeof SavedAddressSourceReceiptApi
   | typeof SetCustomerProfileNoteActionApi
+  | typeof StartCustomerImpersonationActionApi
   | typeof SetDefaultBillingAddressActionApi
   | typeof SetDefaultDeliveryDestinationActionApi
   | typeof StartPortalEnrollmentActionApi
@@ -628,7 +634,9 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(CustomerGroupHistoryApi)
   .addHttpApi(CustomerGroupMembersApi)
   .addHttpApi(CustomerGroupMembershipSourceReceiptApi)
+  .addHttpApi(CustomerImpersonationSessionsApi)
   .addHttpApi(CustomerPaymentTermEntitlementReadApi)
+  .addHttpApi(CustomerPortalAccountsApi)
   .addHttpApi(CustomerPriceGroupAssignmentReadApi)
   .addHttpApi(CustomerPriceGroupAssignmentReceiptApi)
   .addHttpApi(CustomerPriceGroupResolutionApi)
@@ -663,8 +671,8 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(InventoryQualifiedContextApi)
   .addHttpApi(InvoiceRecipientResolutionApi)
   .addHttpApi(IssueGuestSessionActionApi)
-  .addHttpApi(IssueStorefrontDiscoveryProofApi)
   .addHttpApi(IssuePurchasePurposeContextApi)
+  .addHttpApi(IssueStorefrontDiscoveryProofApi)
   .addHttpApi(MarketAffectedUseAssessmentApi)
   .addHttpApi(MarketBootstrapPolicyCurrentApi)
   .addHttpApi(MarketBootstrapResolutionApi)
@@ -747,6 +755,7 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(SetDefaultDeliveryDestinationActionApi)
   .addHttpApi(SignedInStorefrontDiscoveryContextApi)
   .addHttpApi(SourceProfileSubjectApi)
+  .addHttpApi(StartCustomerImpersonationActionApi)
   .addHttpApi(StartPortalEnrollmentActionApi)
   .addHttpApi(StorefrontPurchasingContextApi)
   .addHttpApi(SubmitPurchaseApprovalRequestActionApi)

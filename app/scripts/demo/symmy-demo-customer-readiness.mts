@@ -85,6 +85,7 @@ export const symmyDemoDocumentedCustomers = Schema.decodeUnknownEffect(SymmyCust
     customerId: 'readiness-organization',
     kind: 'ORGANIZATION',
     officialIdentifiers: [{ identifierType: 'ICO', value: '12345679' }],
+    priceGroupCode: 'READINESS',
     vatPayer: false,
   },
 ]);
@@ -239,22 +240,32 @@ export const symmyDemoSourceSyncPolicyDates = (records: readonly unknown[], now:
   return { dated, refusals };
 };
 
-/** The Party source-privacy operation each Party write of the customer plan asks Privacy for. */
-const partyPrivacyOperationOf = new Map([
-  ['party.registry.add-contact-point', 'ADD_CONTACT_POINT'],
-  ['party.registry.counterparty-customer-onboard', 'ONBOARD_COUNTERPARTY_CUSTOMER'],
-  ['party.registry.create-party', 'CREATE'],
-  ['party.registry.update-party', 'UPDATE'],
+const partyRegistry = 'party.registry';
+/** The source-privacy operation each Party write and the price class of the customer plan ask Privacy for. */
+const privacyUseOf = new Map<string, readonly [consumer: keyof typeof sourceSyncOperations, operation: string]>([
+  ['commerce.customer-context.assign-counterparty-price-group', ['commerce.customer-context', 'PRICE_GROUP_ASSIGN']],
+  ['party.registry.add-contact-point', [partyRegistry, 'ADD_CONTACT_POINT']],
+  ['party.registry.counterparty-customer-onboard', [partyRegistry, 'ONBOARD_COUNTERPARTY_CUSTOMER']],
+  ['party.registry.create-party', [partyRegistry, 'CREATE']],
+  ['party.registry.update-party', [partyRegistry, 'UPDATE']],
 ]);
 
 /**
- * With an active source-sync policy every Party write of the import is decided by it: a write it does not answer is
- * refused client_source_privacy_denied (403) and its customer ends completed_partial. Each such write, by name.
+ * With an active source-sync policy every Party write and the price class of the import are decided by it: a write it
+ * does not answer is refused (403, client_source_privacy_denied or customer_price_group_source_privacy_denied) and its
+ * customer ends completed_partial. Each such write, by name.
  */
-export const symmyDemoSourceSyncUncoveredWrites = (plannedEntrypointKeys: readonly string[]) =>
+export const symmyDemoSourceSyncUncoveredWrites = (
+  plannedEntrypointKeys: readonly string[],
+  answered: Readonly<Record<keyof typeof sourceSyncOperations, readonly string[]>> = sourceSyncOperations,
+) =>
   [...new Set(plannedEntrypointKeys)].flatMap((entrypointKey) => {
-    const operation = partyPrivacyOperationOf.get(entrypointKey);
-    return operation === undefined || sourceSyncOperations['party.registry'].some((known) => known === operation)
+    const use = privacyUseOf.get(entrypointKey);
+    if (use === undefined) {
+      return [];
+    }
+    const [consumer, operation] = use;
+    return answered[consumer].includes(operation)
       ? []
       : [`privacy_use_refused: the source sync policy does not answer ${entrypointKey} (${operation})`];
   });

@@ -2,11 +2,13 @@ import { Effect, makeEffectHttpApiClient } from '@modern-js/bff-effect/effect-cl
 import { Context, Option, Redacted } from 'effect';
 import { HttpClient, HttpClientRequest } from 'effect/http';
 
-import { PortalSessionApi } from './portal-session.ts';
+import { CUSTOMER_WRITE_HEADER, PortalSessionApi } from './portal-session.ts';
 
 interface PortalSessionReadOptions {
   readonly baseUrl: URL;
   readonly requestCorrelation: string;
+  /** The change the caller is about to make for this customer; absent for a read. */
+  readonly write?: string;
 }
 
 /** The destination and proof of one read. They exist only in the fiber of that read, never on the client. */
@@ -22,11 +24,12 @@ const portalSessionClient = makeEffectHttpApiClient(PortalSessionApi, {
       Effect.map(
         Option.match({
           onNone: () => request,
-          onSome: ({ baseUrl, cookie, requestCorrelation }) =>
+          onSome: ({ baseUrl, cookie, requestCorrelation, write }) =>
             request.pipe(
               HttpClientRequest.prependUrl(baseUrl.toString()),
               HttpClientRequest.setHeader('cookie', Redacted.value(cookie)),
               HttpClientRequest.setHeader('x-correlation-id', requestCorrelation),
+              (sent) => (write === undefined ? sent : HttpClientRequest.setHeader(sent, CUSTOMER_WRITE_HEADER, write)),
             ),
         }),
       ),

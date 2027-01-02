@@ -249,6 +249,7 @@ export interface SourceProcessingEligibilityServices {
 
 const customerProfileSourceRead = 'customer-profile-source.read';
 const partyEvidenceRead = 'EVIDENCE_READ';
+const priceGroupAssign = 'PRICE_GROUP_ASSIGN';
 /** The operations the source-sync policy answers, per consumer; the boot self-check reads the same table. */
 export const sourceSyncOperations = {
   // Communications never inherits the demo's source-customer-sync authority.
@@ -262,6 +263,8 @@ export const sourceSyncOperations = {
     'saved-address-source.receipt',
     'customer-group-membership.write',
     'customer-group-membership.recover',
+    // The price class of a company in the same customer import (Symmy's price-group-assign step, priceGroupCode).
+    priceGroupAssign,
   ],
   'integration.symmy': ['CUSTOMER_SOURCE_INTAKE'],
   'party.registry': [
@@ -325,6 +328,10 @@ const isSourceSyncMembershipRouteUse = (request: SourceProcessingEligibilityRequ
   (request.consumerModuleId === commerceConsumer && request.operation === customerProfileSourceRead) ||
   (request.consumerModuleId === partyConsumer && request.operation === partyEvidenceRead);
 
+/** A price class belongs to a company: the policy never assigns one to a person's retail profile. */
+const isPersonPriceGroupUse = (request: SourceProcessingEligibilityRequest) =>
+  request.operation === priceGroupAssign && request.target?.kind !== 'COUNTERPARTY_PURCHASING_PROFILE';
+
 const sourceSyncRecordMatches = (
   policy: SourceSyncProcessingPolicy,
   request: SourceProcessingEligibilityRequest,
@@ -360,7 +367,7 @@ const sourceSyncRecordMatches = (
       (customerSource || groupSource)
     );
   }
-  return membership ? membershipSource : customerSource;
+  return membership ? membershipSource : customerSource && !isPersonPriceGroupUse(request);
 };
 
 const sourceSyncCallersMatch = (

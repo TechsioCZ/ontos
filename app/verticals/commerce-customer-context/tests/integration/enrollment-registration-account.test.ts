@@ -35,6 +35,7 @@ import { CommercePortalAuthAccountLookupService } from '../../api/portal-auth/pr
 import { CommercePortalAuthRecoveryRateLimitService } from '../../api/portal-auth/rate-limit-service.ts';
 import { commerceCustomerAuthorityLive } from '../../api/portal-auth/session/customer-authority.ts';
 import { portalAuthSessionApiLive } from '../../api/portal-auth/session/http.ts';
+import { CommerceSessionCompany } from '../../api/portal-auth/session/session-company.ts';
 import { CommercePortalAuthService } from '../../api/portal-auth/session/auth-service.ts';
 import {
   CommercePortalAuthSessionLifecycle,
@@ -676,6 +677,10 @@ const immediatelyAdmitsVerifiedEnrollmentScenario = Effect.gen(function* immedia
           resolveActionCommit: () => Effect.die('Account GET must not resolve an Action commit'),
           resolveActionExecution: () => Effect.die('Account GET must not resolve an Action'),
           runAction: () => Effect.die('Account GET must not execute an Action'),
+        }),
+        Layer.mock(CommerceSessionCompany, {
+          claimAfterEnrollment: () => Effect.void,
+          of: () => Effect.succeed({ state: 'NONE' as const }),
         }),
         Layer.succeed(CommercePortalAuthService, { api: auth.api }),
         Layer.succeed(CommercePortalAuthSessionLifecycle, lifecycle),

@@ -441,6 +441,50 @@ const exactListPrice = (request: CatalogPagePricesRequest, answer: CatalogPagePr
   );
 };
 
+/** The exact prices one list has for these Catalog variants, in the given order; the list must be a current one. */
+export const readPriceListPrices = Effect.fn('Merchandise.readPriceListPrices')(function* read(
+  { groups, scope }: PriceGroups,
+  listId: string,
+  selections: readonly { readonly catalogProductId: string; readonly catalogVariantId: string }[],
+) {
+  const group = groups.find((list) => list.id === listId);
+  if (group === undefined) {
+    return yield* Effect.fail('notFound' as const);
+  }
+  const { priceGroupRef } = group;
+  const { tenantId } = priceGroupRef;
+  const ref = <Kind extends string>(resourceType: Kind, resourceId: string) => ({
+    moduleId: 'commerce.catalog' as const,
+    resourceId,
+    resourceType,
+    tenantId,
+  });
+  const decoded = Schema.decodeUnknownOption(CatalogPagePricesRequestSchema)({
+    channelId: scope.channelId,
+    currencyCode: scope.currencyCode,
+    items: selections.map(({ catalogProductId, catalogVariantId }) => ({
+      catalogSelection: {
+        productRef: ref('commerce.catalog.product', catalogProductId),
+        variantRef: ref('commerce.catalog.variant', catalogVariantId),
+      },
+      unitBasis: basisFor(scope, tenantId),
+    })),
+    marketId: scope.marketId,
+    priceGroupRef,
+  });
+  if (Option.isNone(decoded)) {
+    return yield* Effect.fail('unavailable' as const);
+  }
+  const request = decoded.value;
+  const answer = yield* executeCatalogPagePrices(request, yield* newUuid).pipe(Effect.mapError(priceListFailure));
+  if (!Predicate.isTagged(answer, 'CATALOG_PAGE_PRICED') || answer.prices.length !== request.items.length) {
+    return yield* Effect.fail('unavailable' as const);
+  }
+  return Arr.zipWith(request.items, answer.prices, (item, price) =>
+    exactListPrice({ ...request, items: [item] }, { ...answer, prices: [price] }),
+  );
+});
+
 export type ComparedList = Group & { readonly price: ListPrice };
 
 const readGroupBatch = Effect.fn('Merchandise.readGroupBatch')(function* read(

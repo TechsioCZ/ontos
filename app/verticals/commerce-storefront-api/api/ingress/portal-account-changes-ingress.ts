@@ -8,6 +8,7 @@ import {
   StorefrontPortalEmailVerifiedSchema,
   StorefrontPortalPasswordResetOutcomeSchema,
   StorefrontPortalSignedInSchema,
+  StorefrontPortalStaffSignInSchema,
 } from '@app/commerce-storefront-api-contracts/portal-account-changes';
 import type {
   StorefrontPortalAddressCommand,
@@ -67,7 +68,8 @@ const sendChange = (
 ) =>
   requireShopperOrigin(channel, request).pipe(
     Effect.andThen(channel.change.forwarding),
-    Effect.andThen(callRealm(channel, request, call)),
+    // Named by its path alone: the query of an e-mail link carries the link's credential.
+    Effect.andThen(callRealm(channel, request, { ...call, write: call.path.slice(1).split('?', 1).join('') })),
   );
 
 /** One realm change answered `200` with the realm's body, decoded with the route's public schema. */
@@ -111,15 +113,31 @@ const enrollmentAt =
 const signInRefusal = (answer: RealmAnswer): OwnerCause | undefined =>
   answer.status === 401 ? { code: 'PORTAL_CREDENTIALS_INVALID' } : undefined;
 
+const isStaffSignIn = Schema.is(StorefrontPortalStaffSignInSchema);
+
 const signIn = (
   { payload, request }: Incoming<StorefrontPortalSignIn>,
   channel: StorefrontPublicChangeChannelContext,
 ) =>
-  sendChange(channel, request, {
-    body: { email: payload.email, password: Redacted.value(payload.password), rememberMe: payload.rememberMe ?? false },
-    method: 'POST',
-    path: '/sign-in/email',
-  }).pipe(
+  sendChange(
+    channel,
+    request,
+    isStaffSignIn(payload)
+      ? {
+          body: { code: Redacted.value(payload.staffCode) },
+          method: 'POST',
+          path: '/sign-in/staff-impersonation',
+        }
+      : {
+          body: {
+            email: payload.email,
+            password: Redacted.value(payload.password),
+            rememberMe: payload.rememberMe ?? false,
+          },
+          method: 'POST',
+          path: '/sign-in/email',
+        },
+  ).pipe(
     Effect.flatMap((answer) =>
       realmAnswer(channel, answer, StorefrontPortalSignedInSchema, 'change', signInRefusal).pipe(
         Effect.map((signedIn) =>

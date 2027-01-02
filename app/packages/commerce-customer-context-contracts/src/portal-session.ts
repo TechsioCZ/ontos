@@ -10,6 +10,11 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 export const COMMERCE_PORTAL_AUTHENTICATION_NAMESPACE_ID = 'ontos.commerce.portal.better-auth.v1';
 /** The name prefix of every cookie of the portal realm, with or without the `__Secure-` prefix. */
 export const COMMERCE_PORTAL_COOKIE_PREFIX = 'commerce-portal.';
+/**
+ * Names the change a channel is about to make for the session it presents. The realm records it, before it is made, for
+ * a staff member acting as the customer; for the customer's own session it means nothing.
+ */
+export const CUSTOMER_WRITE_HEADER = 'x-ontos-customer-write';
 
 // Branded identifiers, published as the plain strings the consumer view is read with.
 const providerSubjectId = Schema.toEncoded(

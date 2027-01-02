@@ -88,7 +88,7 @@ const customersAdmissionValid = (fields: AdmissionFields) =>
   fields.priceLists === undefined &&
   fields.priceBatch === undefined &&
   fields.reviseFacts === undefined &&
-  carriesNoProductSource(fields) &&
+  fields.products === undefined &&
   carriesNoFixtureSource(fields);
 /** The public customers of the selected group go to the group's membership route, with its code and nothing else. */
 const groupCustomersAdmissionValid = (fields: AdmissionFields) =>
@@ -154,7 +154,7 @@ export const AdmitSymmyJobPayloadSchema = Schema.Struct({
   plan: Schema.optionalKey(SymmyInternalExecutionPlanSchema),
   /** The public price batch: one price list and its DEFINE and REVISE items. */
   priceBatch: Schema.optionalKey(SymmyPriceBatchSchema),
-  /** The price list each price group code of the products names, read for the route. Never caller intent. */
+  /** The price list each price group code of the products or customers names, read for the route. Never caller intent. */
   priceGroupFacts: Schema.optionalKey(SymmyProductPriceGroupFactsSchema),
   /** The public price list rows. The route enrollment, not the caller, supplies every other price fact. */
   priceLists: Schema.optionalKey(SymmyPriceListRowsSchema),

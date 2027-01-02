@@ -180,6 +180,7 @@ it('publishes only the explicitly reviewed provider routes', () => {
     '/catalog-page-prices',
     '/refresh',
     '/sign-in/email',
+    '/sign-in/staff-impersonation',
     '/sign-out',
   ]);
   expect(COMMERCE_PORTAL_AUTH_SESSION_PUBLIC_ROUTE_ALLOWLIST).not.toContain('/sign-up/email');

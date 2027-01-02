@@ -11,7 +11,7 @@ import type { CommercePortalAuthDatabaseExecutor } from '../persistence/portal-a
 import type { CommercePortalAuthAuditEvent } from './audit-contracts.ts';
 import { commercePortalAuthAuditUnavailable } from './audit-unavailable.ts';
 import type { CommercePortalAuthAuditUnavailable } from './audit-unavailable.ts';
-import { commercePortalAuthAuditRow } from './audit-mapping.ts';
+import { commercePortalAuthAuditInsert } from './audit-insert.ts';
 import { portalAuthAuditEvent } from './audit-tables.ts';
 
 /**
@@ -114,7 +114,7 @@ export const makeCommercePortalAuthAuditRecorder = (
   record: (event: CommercePortalAuthAuditEvent) =>
     executor
       .insert(portalAuthAuditEvent)
-      .values(commercePortalAuthAuditRow(event))
+      .values(commercePortalAuthAuditInsert(event))
       .pipe(Effect.asVoid, Effect.mapError(commercePortalAuthAuditUnavailable)),
 });
 

@@ -6,7 +6,11 @@ import { NodeCrypto } from '@effect/platform-node';
 import { DateTime, Effect, Option } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import { publicationDisclosureCalls, runPublicationDisclosure } from '../../src/api/publication-disclosure.read.ts';
+import {
+  publicationDisclosureCalls,
+  publicationDisclosureRead,
+  runPublicationDisclosure,
+} from '../../src/api/publication-disclosure.read.ts';
 import type { PublicationDisclosureContext } from '../../src/api/publication-disclosure.read.ts';
 import { publicationSystemScope, publicationWorkloadScope } from '../support/publication-disclosure.ts';
 import { withStandInDatabaseClock } from '../support/trusted-clock.ts';
@@ -38,13 +42,13 @@ const admitted = (scope: OperationalScope, storefrontClientAdmitted = true) =>
   );
 
 /** The scope Core builds for a call another module relays for an API client, as a storefront's is. */
-const relayed = (appId: string) =>
+const relayed = (appId: string, authMethod: 'api_key' | 'session' = 'api_key') =>
   trustVerifiedGatewayPrincipalContext(
     {
       ...publicationSystemScope(tenantId),
       authBindingId: 'c9000000-0000-4000-8000-000000000000',
       authContextRef: 'better-auth-api-key:storefront',
-      authMethod: 'api_key',
+      authMethod,
     },
     'a'.repeat(64),
     undefined,
@@ -59,10 +63,17 @@ it.layer(NodeCrypto.layer)((suite) => {
       // Availability relays the builder's question: the Shell keeps its workload and names the relaying app as source.
       expect(yield* admitted(publicationWorkloadScope(tenantId, { sourceAppId: 'availability' }))).toBe('admitted');
       expect(yield* admitted(relayed('availability'))).toBe('admitted');
+      // Merchandise brings the staff member who previews homepage sections, never a storefront client
+      expect(yield* admitted(relayed('merchandise', 'session'))).toBe('admitted');
+      expect(publicationDisclosureRead.descriptor.accessActor).toMatchObject({
+        callers: ['channel-publication', 'availability', 'merchandise'],
+        subjectWorkloadCallers: ['channel-publication', 'availability'],
+      });
       // a relayed key Core did not select as an enrolled storefront client is no storefront client
       expect(yield* admitted(relayed('availability'), false)).toBe('ReadPermissionDenied');
       for (const refused of [
         relayed('commerce-search'),
+        relayed('merchandise'),
         publicationSystemScope(tenantId),
         { ...publicationSystemScope(tenantId), authMethod: 'api_key' as const },
         publicationWorkloadScope(tenantId, { workloadKey: 'commerce.search.catalog-projection' }),

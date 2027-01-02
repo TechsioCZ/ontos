@@ -34,7 +34,7 @@ import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { DateTime, Effect, Layer, Option, Redacted, Result, Schema } from 'effect';
+import { DateTime, Effect, Exit, Layer, Option, Redacted, Result, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { assert, expect, it } from 'effect-rstest';
 
@@ -2055,6 +2055,158 @@ it.layer(NodeServices.layer)((suite) => {
       );
       expect(yield* release(alone)).toBe(false);
       expect(yield* read(second)).toMatchObject({ ownerRequestHash: Option.some(identity.requestHash) });
+    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+  );
+
+  suite.effect('assigns a price class only to the profile and revision the profile effect of its item returned', () =>
+    Effect.gen(function* verifyPriceClassResolution() {
+      const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+      const admin = yield* openDatabase(connections.admin.connectionString);
+      const runtime = yield* openDatabase(connections.runtime.connectionString);
+      const tenantId = crypto.randomUUID();
+      const scope = makeScope(tenantId, crypto.randomUUID());
+      yield* Effect.addFinalizer(() =>
+        admin
+          .delete(symmyJobEffects)
+          .where(eq(symmyJobEffects.tenantId, tenantId))
+          .pipe(
+            Effect.andThen(admin.delete(symmyImportJobs).where(eq(symmyImportJobs.tenantId, tenantId))),
+            Effect.andThen(admin.delete(symmyJobRoutes).where(eq(symmyJobRoutes.tenantId, tenantId))),
+            Effect.orDie,
+          ),
+      );
+      const commerce = 'commerce.customer-context';
+      const ref = (moduleId: string, kind: string) => ({
+        moduleId,
+        resourceId: crypto.randomUUID(),
+        resourceType: `${moduleId}.${kind}`,
+        tenantId,
+      });
+      const profileRef = ref(commerce, 'counterparty-purchasing-profile');
+      const counterpartyRef = ref('party.registry', 'counterparty');
+      const operation = (name: string) => ({
+        entrypointKey: `${commerce}.${name}`,
+        moduleId: commerce,
+        schemaVersion: '1',
+      });
+      const fixturePlan = yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
+        items: [
+          {
+            effects: [
+              { effectKey: 'counterparty-profile', operation: operation('create-counterparty-purchasing-profile') },
+              {
+                dependsOn: ['counterparty-profile'],
+                effectKey: 'price-group-assign',
+                operation: operation('assign-counterparty-price-group'),
+              },
+            ],
+            itemKey: 'customer-0',
+            source: {
+              entityKind: 'customer',
+              issuerId: 'internal-issuer',
+              sourceNamespace: 'internal-fixtures',
+              sourceRecordId: 'customer-0',
+            },
+          },
+        ],
+      });
+      yield* admin.insert(symmyJobRoutes).values({
+        active: true,
+        fixtureIds: ['internal-class'],
+        fixturePlan,
+        mappingVersion: 'mapping-original',
+        principalId: scope.principalId,
+        routeId: crypto.randomUUID(),
+        routeKey: 'productsBatch',
+        routeRevision: 'route-original',
+        tenantId,
+      });
+      const scoped = <A, E>(run: (admission: AdmissionStore, execution: ExecutionStore) => Effect.Effect<A, E>) =>
+        withScopedStores(runtime, scope, run);
+      const { jobId } = yield* scoped((admission) =>
+        admission.admit({
+          fixtureId: 'internal-class',
+          idempotencyKey: 'internal-class-key',
+          routeKey: 'productsBatch',
+        }),
+      );
+      const job = Option.getOrThrow(yield* scoped((_admission, execution) => execution.load(jobId)));
+      const [profile, assign] = job.plan.items[0]?.effects ?? [];
+      assert(
+        profile !== undefined && assign !== undefined,
+        'the customer item must plan the profile and its price class',
+      );
+      const profileToken = crypto.randomUUID();
+      const profileClaim = yield* scoped((_admission, execution) =>
+        execution.claim(jobId, profile.ref.effectId, profileToken),
+      );
+      const outcome = yield* Schema.decodeUnknownEffect(SymmyEffectOutcomeSchema)({
+        effectId: profile.ref.effectId,
+        owner: commerce,
+        status: 'accepted_no_change',
+      });
+      yield* scoped((_admission, execution) =>
+        execution.settle(jobId, profile.ref.effectId, profileToken, profileClaim.version, outcome),
+      );
+      yield* admin.execute(
+        sql`update symmy_integration.job_effects set owner_receipt = ${JSON.stringify({
+          _tag: 'CounterpartyProfileCreated',
+          counterpartyRef,
+          profileRef,
+          revision: 2,
+        })}::jsonb where effect_id = ${profile.ref.effectId}::uuid`,
+      );
+      const token = crypto.randomUUID();
+      const claim = yield* scoped((_admission, execution) => execution.claim(jobId, assign.ref.effectId, token));
+      const payload = {
+        priceGroupRef: ref('pricing.price-group-catalog', 'price-group'),
+        reason: 'ERP price class',
+        source: {
+          effectId: assign.ref.effectId,
+          issuer: 'internal-issuer',
+          mappingRevision: 'mapping-original',
+          namespace: 'internal-fixtures',
+          occurrenceId: 'occurrence-1',
+          order: 1,
+          recordId: 'customer-0',
+          recordType: 'customer',
+          revision: 'source-1',
+          route: { id: 'route', revision: 'route-original' },
+        },
+      };
+      const dependent = {
+        _tag: 'AssignCounterpartyPriceGroupFromProfileEffect',
+        fromProfileEffect: { effectKey: 'counterparty-profile', itemKey: 'customer-0' },
+        payload,
+      };
+      yield* admin
+        .update(symmyJobEffects)
+        .set({ effect: pinnedWith(assign, dependent, null) })
+        .where(eq(symmyJobEffects.effectId, assign.ref.effectId));
+      const resolvedAt = (revision: number, target: typeof profileRef) =>
+        pinnedWith(
+          assign,
+          {
+            _tag: 'AssignCounterpartyPriceGroup',
+            authorizationSubject: { counterpartyRef, kind: 'COUNTERPARTY' },
+            payload: {
+              ...payload,
+              counterpartyRef,
+              expectedProfileRevision: revision,
+              profile: { ...target, kind: 'COUNTERPARTY' },
+            },
+          },
+          target,
+        );
+      const record = (effect: ReturnType<typeof resolvedAt>) =>
+        scoped((_admission, execution) =>
+          execution.recordResolvedEffect(jobId, assign.ref.effectId, token, claim.version, effect),
+        );
+      const another = { ...profileRef, resourceId: crypto.randomUUID() };
+      for (const foreign of [resolvedAt(1, profileRef), resolvedAt(2, another)]) {
+        expect(Exit.isFailure(yield* Effect.exit(record(foreign)))).toBe(true);
+      }
+      expect(yield* record(resolvedAt(2, profileRef))).toBe(true);
     }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
   );
 

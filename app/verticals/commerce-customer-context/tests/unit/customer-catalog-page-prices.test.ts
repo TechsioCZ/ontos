@@ -1,4 +1,10 @@
-import { ReadRuntime, scopedRoutineInvokerFromTransaction, TrustedPrincipalContextSchema } from '@app/core-runtime';
+import {
+  ActionRuntime,
+  PrincipalEligibility,
+  scopedRoutineInvokerFromTransaction,
+  TrustedPrincipalContextSchema,
+} from '@app/core-runtime';
+import { AccessPortalProjection } from '@app/core-runtime/access/portal';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import {
   CATALOG_PAGE_PRICES_USE_HEADER,
@@ -10,8 +16,13 @@ import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
 import { claimHostedModuleCredentials } from '../../../../packages/core-runtime/src/auth/hosted-module-credential-store.ts';
+import { commercePortalAuthPlatformCryptoLive } from '../../api/portal-auth/deployment.ts';
+import { CounterpartyInvitationProofSealer } from '../../shared/domain/access-port.ts';
+import { CommercePortalAuthVerifiedAddressService } from '../../src/portal-auth/persistence/portal-auth-verified-address.ts';
 import { EnrollmentResourceIdSchema } from '../../shared/enrollment-contracts.ts';
 import { readCustomerOwnCatalogPagePrices } from '../../api/portal-auth/session/customer-catalog-page-prices.ts';
+import { CommerceSessionCompany } from '../../api/portal-auth/session/session-company.ts';
+import type { SessionCompany } from '../../api/portal-auth/session/session-company.ts';
 import { CommerceEnrollmentOwnerTransactionRunner } from '../../src/enrollment/orchestration/owner-transition-production.ts';
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
@@ -42,6 +53,7 @@ const scope = {
     profileId: '66666666-6666-4666-8666-666666666666',
   },
   legalEntityId,
+  providerSubjectId: 'portal-user-1',
   sessionRef,
   tenantId,
   workloadPrincipal: verified('api_key', 'storefront-key', 'ontos.staff.better-auth.v1'),
@@ -107,7 +119,11 @@ const makeRead = Effect.fnUntraced(function* makeRead() {
     answered.resolve(true);
     return Promise.resolve(Response.json(priced));
   };
-  const read = (discount: Effect.Effect<readonly object[]>, use: Option.Option<'amounts'> = Option.none()) =>
+  const read = (
+    discount: Effect.Effect<readonly object[]>,
+    use: Option.Option<'amounts'> = Option.none(),
+    company?: SessionCompany,
+  ) =>
     Layer.build(
       Layer.mergeAll(
         ConfigProvider.layer(
@@ -118,7 +134,14 @@ const makeRead = Effect.fnUntraced(function* makeRead() {
         Layer.mock(CommerceEnrollmentOwnerTransactionRunner, {
           run: (_scope, body) => discount.pipe(Effect.flatMap((rows) => body(transactionOver(rows)))),
         }),
-        Layer.mock(ReadRuntime, {}),
+        Layer.mock(CommerceSessionCompany, { of: () => Effect.succeed(company ?? { state: 'NONE' }) }),
+        // What the real answer may need; the scripted one needs none of it.
+        Layer.mock(AccessPortalProjection, {}),
+        Layer.mock(ActionRuntime, {}),
+        Layer.mock(CommercePortalAuthVerifiedAddressService, {}),
+        Layer.mock(CounterpartyInvitationProofSealer, {}),
+        Layer.mock(PrincipalEligibility, {}),
+        commercePortalAuthPlatformCryptoLive,
         Layer.succeed(FetchHttpClient.Fetch, fetch),
         NodeCrypto.layer,
       ),
@@ -166,4 +189,56 @@ it.live('releases no price without the discount: it waits for a late one and ref
     // Every attempt asked Pricing once.
     expect(asked).toHaveLength(4);
   }).pipe(Effect.scoped),
+);
+
+const party = (kind: 'counterparty' | 'party', resourceId: string) => ({
+  moduleId: 'party.registry' as const,
+  resourceId,
+  resourceType: `party.registry.${kind}` as const,
+  tenantId,
+});
+const counterpartyRef = { ...party('counterparty', '55555555-5555-4555-8555-555555555555') } as const;
+const profileRef = {
+  moduleId: 'commerce.customer-context',
+  resourceId: '77777777-7777-4777-8777-777777777777',
+  resourceType: 'commerce.customer-context.counterparty-purchasing-profile',
+  tenantId,
+} as const;
+
+it.live(
+  'prices the ordinary shop page for the company of the session, and as retail while that company is unusable',
+  () =>
+    Effect.gen(function* companyPrices() {
+      const { asked, read } = yield* makeRead();
+      const company: SessionCompany = {
+        company: {
+          counterpartyRef: { ...counterpartyRef, resourceType: 'party.registry.counterparty' },
+          name: 'Testovací firma s.r.o.',
+          partyRef: { ...party('party', '88888888-8888-4888-8888-888888888888'), resourceType: 'party.registry.party' },
+          permissions: ['counterparty.profile.read'],
+          profileRef,
+        },
+        state: 'COMPANY',
+      };
+      expect(yield* read(discountOf(4500), Option.none(), company)).toMatchObject({ dealerDiscountBps: 4500 });
+      expect(
+        yield* Effect.promise(() => asked[0]?.json() ?? Promise.reject(new Error('Pricing was not asked'))),
+      ).toMatchObject({
+        channelId: 'B2C',
+        customer: {
+          authorizationSubject: { counterpartyRef, kind: 'COUNTERPARTY' },
+          profile: { ...profileRef, kind: 'COUNTERPARTY' },
+        },
+        marketId: 'cz',
+      });
+      expect(yield* read(discountOf(0), Option.none(), { state: 'UNUSABLE' })).toMatchObject({ prices: priced.prices });
+      expect(
+        yield* Effect.promise(() => asked[1]?.json() ?? Promise.reject(new Error('Pricing was not asked'))),
+      ).toMatchObject({
+        customer: {
+          authorizationSubject: { kind: 'RETAIL' },
+          profile: { kind: 'RETAIL', resourceId: scope.authority.profileId },
+        },
+      });
+    }),
 );

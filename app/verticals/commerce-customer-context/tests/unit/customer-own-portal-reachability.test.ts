@@ -47,10 +47,15 @@ it('each carrier admits only the Storefront API edge relaying the registered Sto
   }
 });
 
-it('MCP offers none of the five: the Actions are hidden and the reads are not module reads', () => {
+it('MCP offers none of them: the Actions are hidden and the reads are not module reads', () => {
   const actions = new Map<string, unknown>(Object.entries(commerceCustomerContextMcpContribution.actions));
   const reads = new Map<string, unknown>(Object.entries(commerceCustomerContextMcpContribution.reads));
-  for (const slug of ['change-own-customer-password', 'update-own-customer-consent', 'update-own-customer-profile']) {
+  for (const slug of [
+    'claim-company-by-verified-email',
+    'change-own-customer-password',
+    'update-own-customer-consent',
+    'update-own-customer-profile',
+  ]) {
     expect(actions.get(slug)).toBe('hidden');
   }
   for (const slug of ['customer-profile-read-own', 'customer-consent-read-own']) {

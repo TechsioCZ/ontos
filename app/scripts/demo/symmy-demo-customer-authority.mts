@@ -597,6 +597,9 @@ export const symmyDemoCustomerOperations = [
   // route plans no organization row and every company customer is refused as `symmy_job_route_denied`.
   operation(partyModule, 'party.registry.update-party'),
   operation('commerce.tax', 'commerce.tax.import-buyer-vat-status'),
+  // A company's price class: the list its code names, and the assignment of its profile to that list.
+  operation(commerceModule, 'commerce.customer-context.assign-counterparty-price-group'),
+  operation('pricing.price-group-catalog', 'pricing.price-group-catalog.api.price-group-source-associations'),
 ];
 const customerReadOperations = [
   operation(commerceModule, 'commerce.customer-context.api.customer-profile-source-page'),
@@ -1507,8 +1510,8 @@ export const bootstrapSymmyDemoCustomerAuthority = Effect.fn('SymmyDemoCustomerA
         Effect.flatMap(Schema.decodeUnknownEffect(StoredRetentionSchema)),
         Effect.map((stored) => stored.map(({ policy }) => policy)),
       );
-    // Both upgrades rotate the execution epoch. Check after locking the route so no admission
-    // can slip between this read and the update; an unchanged boot never needs to drain work.
+    // A replaced execution epoch refuses every effect admitted under the old one. Check after locking the route so no
+    // admission can slip between this read and the commit; an unchanged boot never needs to drain work.
     const requireIdleRoute = (routeId: string) =>
       Effect.gen(function* checkCustomerWork() {
         const work = yield* sql`select 1 from symmy_integration.import_jobs j
@@ -1523,6 +1526,56 @@ export const bootstrapSymmyDemoCustomerAuthority = Effect.fn('SymmyDemoCustomerA
         }
         return yield* Effect.void;
       });
+    /** The live execution gate of a route: its epoch, or none while the gate is missing or stopped. */
+    const readLiveEpoch = (routeId: string) =>
+      sql`select epoch::text as epoch from core.source_execution_gates
+        where tenant_id=${tenantId} and gate_id=${routeId} and active`.pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(Schema.Struct({ epoch: Schema.String })))),
+        Effect.map(([gate]) => Option.fromUndefinedOr(gate?.epoch)),
+      );
+    /** Whether this boot changes the stored customers route, which Symmy's import may be using right now. */
+    const changesCustomersRoute = (
+      { routeId, routeKey }: { readonly routeId: string; readonly routeKey: string },
+      encoded: typeof SymmyRouteExecutionConfigurationSchema.Encoded,
+    ) =>
+      mode === 'apply' && routeKey === 'customersBatch'
+        ? sql`select 1 from symmy_integration.job_routes
+            where tenant_id=${tenantId} and route_id=${routeId} and fixture_plan<>${sql.json(encoded)}::jsonb`.pipe(
+            Effect.map((changed) => changed.length > 0),
+          )
+        : Effect.succeed(false);
+    /**
+     * Appends this release's operations to a locked route, in place at its stored change token, with a replace record.
+     * The database decides whether the change keeps the execution epoch. Admitted jobs then run on, each from its own
+     * pinned plan; a replaced epoch over outstanding work fails here and rolls the change back.
+     */
+    const extendRoute = Effect.fn('SymmyDemoCustomerAuthority.extendRoute')(function* extendRoute(
+      { routeId, routeKey }: { readonly routeId: string; readonly routeKey: string },
+      changeToken: number,
+      encoded: typeof SymmyRouteExecutionConfigurationSchema.Encoded,
+    ) {
+      const epoch = yield* readLiveEpoch(routeId);
+      const updated = yield* sql`update symmy_integration.job_routes set fixture_plan=${sql.json(encoded)}
+        where tenant_id=${tenantId} and route_id=${routeId} and change_token=${changeToken} and active=true
+        returning change_token as "changeToken"`;
+      const [written] = yield* Schema.decodeUnknownEffect(Schema.Tuple([Schema.Struct({ changeToken: Schema.Int })]))(
+        updated,
+      ).pipe(Effect.mapError(() => fail(`The ${routeKey} route was not brought current`)));
+      if (written.changeToken === changeToken) {
+        return yield* fail(`The ${routeKey} route change token did not advance`);
+      }
+      const kept = yield* readLiveEpoch(routeId);
+      if (Option.isNone(epoch) || Option.isNone(kept) || epoch.value !== kept.value) {
+        yield* requireIdleRoute(routeId);
+      }
+      yield* sql`insert into symmy_integration.route_enrollment_records
+        (tenant_id,legal_entity_id,route_id,route_key,route_revision,change_token,change,
+          previous_change_token,previous_revision,stated_operator_ref,reason)
+        select tenant_id,legal_entity_id,route_id,route_key,route_revision,change_token,'replace',
+          ${changeToken},route_revision,${routeAttribution},${routeReason}
+        from symmy_integration.job_routes where tenant_id=${tenantId} and route_id=${routeId}`;
+      return yield* Effect.void;
+    });
     /**
      * Brings one group's internal-only membership route (enrolled by an earlier release of this bootstrap or
      * materialized by the database for a new group, with exactly that configuration) to its ERP membership route, in
@@ -1565,7 +1618,7 @@ export const bootstrapSymmyDemoCustomerAuthority = Effect.fn('SymmyDemoCustomerA
           updated,
         ).pipe(Effect.mapError(() => fail('A customer group membership route was not brought to its ERP route')));
         if (written.changeToken === stored.changeToken) {
-          return yield* fail('The customer group membership route epoch did not advance');
+          return yield* fail('The customer group membership route change token did not advance');
         }
         yield* sql`insert into symmy_integration.route_enrollment_records
           (tenant_id,legal_entity_id,route_id,route_key,route_revision,change_token,change,
@@ -1602,8 +1655,15 @@ export const bootstrapSymmyDemoCustomerAuthority = Effect.fn('SymmyDemoCustomerA
               }),
             ).pipe(Effect.flatMap(Schema.encodeEffect(SymmyRouteExecutionConfigurationSchema)))
           : undefined;
+      const changes = yield* changesCustomersRoute(request, encoded);
       yield* sql.withTransaction(
         Effect.gen(function* initializeRoute() {
+          if (changes) {
+            // An admission that reads the route before its change and locks it after is refused. An Action admits under
+            // the Tenant lock until it commits, so the change takes that lock first: an admission runs wholly before or
+            // after it. An unchanged boot holds nothing up.
+            yield* sql`select 1 from core.tenants where tenant_id=${tenantId} for no key update`;
+          }
           if (request.routeKey === 'customersBatch') {
             const lock = `integration.symmy.executor-workloads:${tenantId}`;
             yield* sql`select pg_advisory_xact_lock(hashtextextended(${lock},0))`;
@@ -1664,23 +1724,7 @@ export const bootstrapSymmyDemoCustomerAuthority = Effect.fn('SymmyDemoCustomerA
               Option.isSome(plannedConfiguration) &&
               symmyDemoRouteConfigurationExtends(storedConfiguration.value, plannedConfiguration.value)
             ) {
-              yield* requireIdleRoute(request.routeId);
-              const updated = yield* sql`update symmy_integration.job_routes set fixture_plan=${sql.json(encoded)}
-              where tenant_id=${tenantId} and route_id=${request.routeId} and change_token=${stored.changeToken}
-                and active=true
-              returning change_token as "changeToken"`;
-              const [written] = yield* Schema.decodeUnknownEffect(
-                Schema.Tuple([Schema.Struct({ changeToken: Schema.Int })]),
-              )(updated).pipe(Effect.mapError(() => fail(`The ${request.routeKey} route was not brought current`)));
-              if (written.changeToken === stored.changeToken) {
-                return yield* fail(`The ${request.routeKey} route epoch did not advance`);
-              }
-              yield* sql`insert into symmy_integration.route_enrollment_records
-              (tenant_id,legal_entity_id,route_id,route_key,route_revision,change_token,change,
-                previous_change_token,previous_revision,stated_operator_ref,reason)
-              select tenant_id,legal_entity_id,route_id,route_key,route_revision,change_token,'replace',
-                ${stored.changeToken},route_revision,${routeAttribution},${routeReason}
-              from symmy_integration.job_routes where tenant_id=${tenantId} and route_id=${request.routeId}`;
+              yield* extendRoute(request, stored.changeToken, encoded);
             }
             if (legacyMembership !== undefined) {
               yield* upgradeLegacyMembershipRoute(request.routeId, {

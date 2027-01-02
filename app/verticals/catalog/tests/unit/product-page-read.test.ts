@@ -55,7 +55,7 @@ const request = (fields: Partial<typeof ProductPageRequestSchema.Encoded> = {}):
   });
 
 /** A storefront BFF's API-key principal or a staff session: no company, because Catalog has none. */
-const principalOf = (authMethod: 'api_key' | 'session', relay = false) =>
+const principalOf = (authMethod: 'api_key' | 'session', relay?: string) =>
   trustVerifiedGatewayPrincipalContext(
     Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
       authBindingId: '44444444-4444-4444-8444-444444444444',
@@ -66,13 +66,13 @@ const principalOf = (authMethod: 'api_key' | 'session', relay = false) =>
     }),
     compositionRevision,
     undefined,
-    relay
-      ? {
-          appId: 'commerce-storefront-api',
+    relay === undefined
+      ? undefined
+      : {
+          appId: relay,
           buildMarker: 'test-build',
           principalId: '77777777-7777-4777-8777-777777777777',
-        }
-      : undefined,
+        },
   );
 
 /** The real Core gate over a scripted principal kind and workload registry (O73); no grant is ever read. */
@@ -113,10 +113,10 @@ const emptyPage = ({ sql }: ReadTestOwnerQuery) => {
 const runPage = Effect.fn('ProductPageTest.runPage')(function* runPage(
   input: ProductPageRequest,
   caller:
-    | { readonly gate: BoundAccessGate; readonly method: 'api_key'; readonly relay?: boolean }
+    | { readonly gate: BoundAccessGate; readonly method: 'api_key'; readonly relay?: string }
     | { readonly access: Readonly<Record<string, TestAccessOutcome>>; readonly method: 'session' },
 ) {
-  const principal = principalOf(caller.method, caller.method === 'api_key' && caller.relay === true);
+  const principal = principalOf(caller.method, caller.method === 'api_key' ? caller.relay : undefined);
   const harness = yield* makeReadTestHarness({
     ...('gate' in caller ? { accessDecision: caller.gate } : { access: caller.access }),
     compositionRevision,
@@ -201,6 +201,14 @@ describe('Catalog product page request', () => {
   });
 });
 
+/** One exact Product asked for the bound storefront workload by another module. */
+const exactPageRelayedBy = (relay: string) =>
+  runPage(request({ productIds: [activeProductId] }), {
+    gate: workloadGate('service', [storefrontWorkload]),
+    method: 'api_key',
+    relay,
+  });
+
 describe('Catalog product page admission and SQL', () => {
   it('declares the storefront workload beside the staff declaration, decided in the tenant context', () => {
     const { descriptor } = productPageRead;
@@ -258,7 +266,11 @@ describe('Catalog product page admission and SQL', () => {
 
     suite.effect('admits only exact ACTIVE ids when the Storefront API relays that same workload', () =>
       Effect.gen(function* relay() {
-        const caller = { gate: workloadGate('service', [storefrontWorkload]), method: 'api_key', relay: true } as const;
+        const caller = {
+          gate: workloadGate('service', [storefrontWorkload]),
+          method: 'api_key',
+          relay: 'commerce-storefront-api',
+        } as const;
         const exact = { productIds: [activeProductId] } as const;
         const admitted = yield* runPage(request(exact), caller);
         expect(admitted.exit).toEqual(Exit.succeed({ branches: [], count: 0, items: [] }));
@@ -271,6 +283,16 @@ describe('Catalog product page admission and SQL', () => {
           expect(deniedReason(denied.exit)).toBe('The Storefront API may request exact ACTIVE Products only');
           expect(denied.ownerQueries).toEqual([]);
         }
+      }),
+    );
+
+    suite.effect('admits Merchandise relaying the storefront workload, and no caller it does not name', () =>
+      Effect.gen(function* merchandiseRelay() {
+        const admitted = yield* exactPageRelayedBy('merchandise');
+        expect(admitted.exit).toEqual(Exit.succeed({ branches: [], count: 0, items: [] }));
+        const refused = yield* exactPageRelayedBy('commerce-search');
+        expect(Exit.isFailure(refused.exit)).toBe(true);
+        expect(refused.ownerQueries).toEqual([]);
       }),
     );
 
@@ -296,7 +318,7 @@ describe('Catalog product page admission and SQL', () => {
           const denied = yield* runPage(request({ productIds: [activeProductId], variantId }), {
             gate: workloadGate('service', [storefrontWorkload]),
             method: 'api_key',
-            relay: true,
+            relay: 'commerce-storefront-api',
           });
           expect(deniedReason(denied.exit)).toBe('Only staff may select a Product by Variant');
           expect(denied.ownerQueries).toEqual([]);

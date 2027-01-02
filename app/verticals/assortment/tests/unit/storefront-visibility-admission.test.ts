@@ -4,11 +4,14 @@ import { storefrontProductListingRead } from '../../src/api/storefront-product-l
 import { storefrontProductVisibilityRead } from '../../src/api/storefront-product-visibility.read.ts';
 import { assortmentManifest } from '../../vertical.manifest.ts';
 
-it('admits only the Storefront API edge relaying the storefront workload, under its company', () => {
-  for (const { descriptor } of [storefrontProductListingRead, storefrontProductVisibilityRead]) {
+it('admits only the Storefront API edge, and Merchandise for a listing, relaying the storefront workload under its company', () => {
+  for (const [{ descriptor }, callers] of [
+    [storefrontProductListingRead, ['commerce-storefront-api', 'merchandise']],
+    [storefrontProductVisibilityRead, ['commerce-storefront-api']],
+  ] as const) {
     expect(descriptor.legalEntityScope).toBe('required');
     expect(descriptor.accessActor).toMatchObject({
-      callers: ['commerce-storefront-api'],
+      callers,
       subject: 'rights',
       subjectWorkloads: ['commerce.storefront-client'],
     });

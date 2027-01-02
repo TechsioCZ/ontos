@@ -89,9 +89,6 @@ export const en: Dictionary = {
       addressesTitle: "Company addresses",
       addressManageForbidden:
         "You can only view company addresses. Managing them requires the address management permission.",
-      chooseCompany: "Choose the company account you want to open.",
-      companiesLabel: "Company accounts",
-      companyIdLabel: "Company identifier",
       companyLabel: "Company",
       completeness: { FULL: "Complete", PARTIAL: "Partial" },
       completenessLabel: "Profile completeness",
@@ -141,8 +138,6 @@ export const en: Dictionary = {
         return labels[state];
       },
       invitationsTitle: "Invitations",
-      loadFailed: "The company account could not be loaded.",
-      noCompanies: "You do not have active access to a company account.",
       noGrants: "The company has no permissions yet.",
       permissionLabel: (code: HeldCompanyPermission) => {
         const labels = {
@@ -752,6 +747,7 @@ export const en: Dictionary = {
   catalog: {
     categoryDescription: "Choose a subcategory or continue straight to the products.",
     categoryImageUnavailable: (name: string) => `Photo of the category ${name} is not available`,
+    continueToCategory: (name: string) => `Continue to ${name}`,
     emptyCategory: "There are currently no products in this category.",
     firstSteps: "Getting started",
     noFilteredProducts: "No products found. Adjust or clear the filters.",
@@ -1518,6 +1514,7 @@ export const en: Dictionary = {
   search: {
     allResults: (count: number) => `Show all products (${count.toLocaleString("en")})`,
     categories: "Categories",
+    corrected: (query: string) => `Showing results for ${query}`,
     failed: "Search failed.",
     label: "Search the catalogue",
     loading: "Searching the OntOS catalogue…",
@@ -1531,6 +1528,16 @@ export const en: Dictionary = {
     suggestions: "Products",
     unavailable: "OntOS search is unavailable right now.",
     variantMatch: (label: string, sku: string) => `Variant: ${label} · SKU ${sku}`,
+  },
+  staffSession: {
+    actingAs: (customer: string, staff: string) =>
+      `You are signed in as customer ${customer} (staff member ${staff})`,
+    actingUnknown: "You are signed in as a customer (staff)",
+    end: "End",
+    endFailed: "Ending failed. Try again.",
+    ending: "Ending…",
+    label: "Staff acting as a customer",
+    testOrders: "Orders are marked as TEST ORDERS.",
   },
   /** Messages the storefront server (route handlers, cart quote) sends to the browser. */
   server: {
@@ -1551,6 +1558,8 @@ export const en: Dictionary = {
         "This password link has expired or was already used. Please request a new one.",
       sessionLimit:
         "This account is signed in on too many devices. Please sign out on another device and try again.",
+      staffCodeInvalid:
+        "The link for acting as a customer is no longer valid. Open it again from the administration.",
       tooManyAttempts: "Too many attempts. Please try again later.",
       twoFactorRequired: "This account requires two-factor authentication in the customer portal.",
       unavailable: "The account service is temporarily unavailable. Please try again.",
@@ -1721,6 +1730,7 @@ export const en: Dictionary = {
       invalid: "Invalid request.",
       invalidFormat: "Invalid request format.",
       noAccountIdentifier: "The request must not contain an account identifier.",
+      staffSessionChanged: "The sign-in in this browser has changed meanwhile. Reload the page.",
       tooLarge: "The request is too large.",
       unknown: "Unknown request.",
     },

@@ -675,7 +675,8 @@ without `--apply`, and both resume: a rerun skips photos already on disk, in the
 
 ```bash
 # Count, size on disk and hours. --apply downloads one photo per 15 s; any refusal stops the run. --live reads the
-# live catalogue (staff credentials) instead of the checked-in one. Files from a hosting export are used as they are.
+# live catalogue (staff credentials) instead of the checked-in one. --concurrency 16 downloads in parallel instead:
+# from 4 requests at once up to 16, half as many and a 30 s wait after a refusal, stop after three in a row. Files from a hosting export are used as they are.
 node scripts/demo/prepare-akros-catalog.mts fetch-export --directory /export
 # Uploads to R2, proves every CDN address, then rewrites the product, variant and category references.
 node scripts/demo/prepare-akros-catalog.mts publish-cdn --directory /export
@@ -706,6 +707,14 @@ pages and refuses to replace removed selections or saved unselected revisions. R
 with staff in Content; this is a migration, not a sync. Page mode needs Content permissions only. The STABLE
 tenant and company are **not** the DEV defaults: use `AKROS` from `akros-staff-scope.mts` and explicit approval
 for that target.
+
+The 16 information pages only the old shop had are kept in `fixtures/akros-legacy-pages` (`posts.json` and `html/`, their
+text copied once, without the old layout). Copy that directory to the inventory and run the same commands. They link
+products, categories and PDF files, so the login also needs catalog read and the run needs the `MEDIA_CDN_*` settings of
+`publish-cdn`: PDFs go to the public bucket, images to Content. Publish them together with the release that carries the
+redirect map, which already sends their old addresses there. To drop a page, delete it from `posts.json` and `html/`, run
+`generate-legacy-redirects.mts` again, and withdraw it in Content if it was published. Sixteen more pages of the old
+shop (test, foreign, empty or outdated) are held until AKROS decides; their old addresses answer 410.
 
 ### Import the Czech AKROS blog into Content
 

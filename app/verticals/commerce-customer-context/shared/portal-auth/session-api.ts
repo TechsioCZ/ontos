@@ -10,6 +10,7 @@ import {
   CommercePortalAuthSessionMfaMethodSchema,
   CommercePortalAuthSignInInputSchema,
 } from '../../api/portal-auth/session/contracts.ts';
+import { StaffImpersonationViewSchema } from '../domain/customer-impersonation.ts';
 import { EnrollmentPartyResourceIdSchema, EnrollmentTenantIdSchema } from '../enrollment-contracts.ts';
 import { COMMERCE_AUTHENTICATION_NAMESPACE_ID, CommerceSessionReferenceSchema } from '../portal-auth-contracts.ts';
 import {
@@ -18,6 +19,9 @@ import {
   SavedAddressDefaultsSchema,
   SavedAddressPurposesSchema,
 } from '../domain/address-book.ts';
+import { PartyRefSchema } from '@app/party-registry/resources/party';
+import { CounterpartyRefSchema } from '../domain/access-contract.ts';
+import { CounterpartyPurchasingProfileRefSchema } from '../resources/counterparty-purchasing-profile.ts';
 import { SavedAddressRefSchema } from '../resources/saved-address.ts';
 import {
   CommercePortalAuthSessionAuthenticationProblemSchema,
@@ -112,6 +116,22 @@ const getSessionErrors = [
   CommercePortalAuthSessionUnavailableProblemSchema,
 ] as const;
 
+/** The company the signed-in account buys for. `UNAVAILABLE`: it has one, and nobody may be priced for it now. */
+const SessionCompanySchema = Schema.Union([
+  Schema.Struct({
+    /** The IČO. */
+    companyId: Schema.optionalKey(Schema.String.pipe(Schema.brand('CompanyIco'))),
+    counterpartyId: CounterpartyRefSchema.fields.resourceId,
+    name: Schema.String,
+    /** The organization Party the ERP import created; an order of the company names it. */
+    partyId: PartyRefSchema.fields.resourceId,
+    permissions: Schema.Array(Schema.String),
+    profileId: CounterpartyPurchasingProfileRefSchema.fields.resourceId,
+    state: Schema.Literal('ACTIVE'),
+  }),
+  Schema.Struct({ state: Schema.Literal('UNAVAILABLE') }),
+]);
+
 /**
  * The customer-facing session surface. `password` crosses the wire as its encoded string and is
  * re-decoded into `Schema.Redacted` by the owner contract inside the handler.
@@ -143,6 +163,14 @@ const commercePortalAuthSessionGroupDefinition = HttpApiGroup.make('portalAuthSe
           outcome: Schema.Literal('MFA_REQUIRED'),
         }),
       ]),
+    }),
+  )
+  /** A staff member's one-time code, once: it opens the staff session acting as the customer it was started for. */
+  .add(
+    HttpApiEndpoint.post('openStaffImpersonation', '/api/portal-auth/sign-in/staff-impersonation', {
+      error: signInErrors,
+      payload: Schema.Struct({ code: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{43}$/u)) }),
+      success: Schema.Struct({ outcome: Schema.Literal('SESSION_CREATED') }),
     }),
   )
   .add(
@@ -186,12 +214,15 @@ const commercePortalAuthSessionGroupDefinition = HttpApiGroup.make('portalAuthSe
         Schema.Struct({ state: Schema.Literal('anonymous') }),
         Schema.Struct({
           account: Schema.Struct({
+            company: Schema.optionalKey(SessionCompanySchema),
             email: Schema.String,
             id: CommercePortalAuthProviderSubjectIdSchema,
             name: Schema.String,
             partyId: EnrollmentPartyResourceIdSchema,
             tenantId: EnrollmentTenantIdSchema,
           }),
+          /** Present exactly while a staff member acts as this customer. */
+          impersonation: Schema.optionalKey(StaffImpersonationViewSchema),
           state: Schema.Literal('authenticated'),
         }),
       ]),

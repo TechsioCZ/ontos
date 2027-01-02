@@ -15,6 +15,7 @@ import type {
   CommercePortalAuthSessionAudited,
   CommercePortalAuthSessionStore,
 } from '../../../api/portal-auth/session/store-service.ts';
+import { staffImpersonationSessionIdOf } from '../../../shared/domain/customer-impersonation.ts';
 import type { CommercePortalAuthAuditEvent } from '../audit/audit-contracts.ts';
 import { writeCommercePortalAuthAuditRow } from '../audit/audit-transaction.ts';
 import { CommercePortalAuthAuditUnavailable } from '../audit/audit-unavailable.ts';
@@ -56,6 +57,7 @@ const sessionProjection = {
 const sessionActivityProjection = {
   createdAt: session.createdAt,
   expiresAt: session.expiresAt,
+  sessionId: session.id,
 } as const;
 
 interface SessionProjection {
@@ -193,7 +195,12 @@ export const makeCommercePortalAuthSessionStore = (
       .innerJoin(user, eq(session.userId, user.id))
       .where(eq(user.id, input.providerSubjectId))
       .pipe(Effect.mapError((cause) => unavailable('session-count', cause)));
-    return rows.filter((row) => isLiveForCount(row, epochMillis(input.now), input.absoluteLifetimeSeconds)).length;
+    // A staff member acting as the customer never uses up one of the customer's own devices.
+    return rows.filter(
+      (row) =>
+        staffImpersonationSessionIdOf(row.sessionId) === undefined &&
+        isLiveForCount(row, epochMillis(input.now), input.absoluteLifetimeSeconds),
+    ).length;
   });
 
   const touchIn = (

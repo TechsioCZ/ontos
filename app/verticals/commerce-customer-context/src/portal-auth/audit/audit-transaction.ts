@@ -2,7 +2,7 @@ import { Effect } from 'effect';
 
 import type { CommercePortalAuthDatabaseExecutor } from '../persistence/portal-auth-database-types.ts';
 import type { CommercePortalAuthAuditEvent } from './audit-contracts.ts';
-import { commercePortalAuthAuditRow } from './audit-mapping.ts';
+import { commercePortalAuthAuditInsert } from './audit-insert.ts';
 import { portalAuthAuditEvent } from './audit-tables.ts';
 import { commercePortalAuthAuditUnavailable } from './audit-unavailable.ts';
 import type { CommercePortalAuthAuditUnavailable } from './audit-unavailable.ts';
@@ -31,5 +31,5 @@ export const writeCommercePortalAuthAuditRow = (
     ? Effect.void
     : transaction
         .insert(portalAuthAuditEvent)
-        .values(commercePortalAuthAuditRow(audit))
+        .values(commercePortalAuthAuditInsert(audit))
         .pipe(Effect.asVoid, Effect.mapError(commercePortalAuthAuditUnavailable));

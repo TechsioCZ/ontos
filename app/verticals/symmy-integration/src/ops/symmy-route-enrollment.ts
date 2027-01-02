@@ -50,6 +50,7 @@ import type { symmyJobRoutes } from '../db/schema.ts';
 import {
   addAddressOperation,
   addContactOperation,
+  assignPriceGroupOperation,
   buyerVatOperation,
   counterpartyProfileOperation,
   createPartyOperation,
@@ -308,7 +309,7 @@ const customerGroupOperation = (entrypointKey: string): SymmyOwnerOperation => (
  * - productsBatch: the operations `buildSymmyProductPlan` and `priceContextOf` look up by entity kind; the Catalog
  *   source lookup the adapters make before and after a Catalog write (`readCatalogSourceProduct`,
  *   `verifyExistingCatalogTarget`); the association read the Shell makes for a price that names a price group
- *   (`readSymmyProductPriceGroupFacts`).
+ *   (`readSymmyPriceGroupFacts`).
  * - priceListsBatchUpsert: the Price Group create and Price define `buildSymmyPriceListPlan` looks up; the catalog
  *   head read before a create (`readCatalogHead`) and the association read that resolves a created list
  *   (`readCreatedPriceGroup`).
@@ -321,7 +322,8 @@ const customerGroupOperation = (entrypointKey: string): SymmyOwnerOperation => (
  *   profile) or an organization plan (Party create, Counterparty onboarding and profile) (`enrolledSource`); the
  *   current profile read before a company ICO change (`currentOrganizationIcoTarget`); the Privacy intake check the
  *   admission makes with the integration principal (`requireSymmyCustomerIntakePrivacy`), and its set form, which
- *   only the native Privacy receiver serves (`nativeReads`).
+ *   only the native Privacy receiver serves (`nativeReads`); the association read the Shell makes for a company
+ *   that names a price group (`readSymmyPriceGroupFacts`).
  * - customerGroupsBatch: the Customer Group create and update a synchronous admission executes (`syncIntentAllowed`);
  *   the definition read the Shell makes for each group code with the integration principal before it admits, which
  *   it makes only for a route that enrolls it and names a company (`readSymmyCustomerGroupDefinitionFacts`).
@@ -455,6 +457,8 @@ const symmyRouteInventories = new Map<SymmyEnrollmentRouteKey, Omit<SymmyRouteIn
         executor(counterpartyProfileOperation),
         executor(addAddressOperation),
         executor(buyerVatOperation),
+        executor(assignPriceGroupOperation),
+        shellRead(priceGroupModule, priceGroupAssociations.entrypointKey, 'optional'),
         executor(organizationIcoOperation, { reads: [read(customerProfileSourceRead)] }),
       ],
       uniformEntityKind: true,

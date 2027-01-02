@@ -65,9 +65,9 @@ export const runStorefrontProductListing = Effect.fn('StorefrontProductListingRe
 export const storefrontProductListingRead = defineRead(
   {
     accessActor: {
-      callers: ['commerce-storefront-api'],
+      callers: ['commerce-storefront-api', 'merchandise'],
       reason:
-        'The Commerce Storefront API edge asks which Products of one page an anonymous visitor of its storefront may see.',
+        'The Commerce Storefront API edge asks which Products of one page an anonymous visitor of its storefront may see, and Merchandise which Products of its homepage sections.',
       subject: 'rights',
       subjectWorkloads: ['commerce.storefront-client'],
     },

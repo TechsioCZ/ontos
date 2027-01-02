@@ -4,6 +4,8 @@ import { AuthPageLink } from "@/components/auth-form";
 import { PasswordRequestForm } from "@/components/password-reset-form";
 import { StorefrontWideShell } from "@/components/storefront-shell";
 import { getDictionary } from "@/ontos/active-market";
+import { storePath } from "@/ontos/market-href";
+import { returnAddress, withReturn } from "@/ontos/return-address";
 
 export const generateMetadata = async (): Promise<Metadata> => {
   const { auth } = await getDictionary();
@@ -13,8 +15,13 @@ export const generateMetadata = async (): Promise<Metadata> => {
   };
 };
 
-const PasswordRequestPage = async () => {
-  const { auth: copy } = await getDictionary();
+const PasswordRequestPage = async ({
+  searchParams,
+}: {
+  searchParams: Promise<{ returnTo?: string | string[] }>;
+}) => {
+  const [{ auth: copy }, query] = await Promise.all([getDictionary(), searchParams]);
+  const returnTo = returnAddress(query.returnTo, storePath);
   return (
     <StorefrontWideShell>
       <section className="sf-auth-page">
@@ -25,7 +32,9 @@ const PasswordRequestPage = async () => {
           </header>
           <PasswordRequestForm />
           <p>
-            <AuthPageLink href="/prihlaseni">{copy.backToLogin}</AuthPageLink>
+            <AuthPageLink href={withReturn("/prihlaseni", returnTo)}>
+              {copy.backToLogin}
+            </AuthPageLink>
           </p>
         </div>
       </section>

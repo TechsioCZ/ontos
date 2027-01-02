@@ -1,7 +1,10 @@
 import type { StorefrontProblem } from '@app/commerce-storefront-api-contracts';
 import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
 import { PORTAL_SET_COOKIES_HEADER } from '@app/commerce-storefront-api-contracts/portal-realm';
-import { COMMERCE_PORTAL_COOKIE_PREFIX } from '@app/commerce-customer-context-contracts/portal-session';
+import {
+  COMMERCE_PORTAL_COOKIE_PREFIX,
+  CUSTOMER_WRITE_HEADER,
+} from '@app/commerce-customer-context-contracts/portal-session';
 import { CATALOG_PAGE_PRICES_USE_HEADER } from '@app/pricing-contracts/catalog-page-prices';
 import type { CatalogPagePricesUse } from '@app/pricing-contracts/catalog-page-prices';
 import { ByteSize, Context, Duration, Effect, Match, Option, Predicate, Record, Redacted, Schema } from 'effect';
@@ -36,6 +39,8 @@ export interface RealmCall {
   readonly path: `/${string}`;
   /** Stated by a route that drops the rest of a priced page; never taken from the shopper's request. */
   readonly pricesUse?: CatalogPagePricesUse;
+  /** The change this call makes, by its operation name; absent for a read. */
+  readonly write?: string;
 }
 
 /** The realm's answer as the edge reads it. */
@@ -83,6 +88,7 @@ export const callRealm = Effect.fn('PortalRealm.call')(function* callRealm(
       Option.flatMap((value) => portalCredential(Redacted.make(value))),
       Option.map(Redacted.value),
     ),
+    [CUSTOMER_WRITE_HEADER]: Option.fromNullishOr(call.write),
     origin: Option.fromNullishOr(request.headers['origin']),
     'x-correlation-id': Option.some(channel.correlationId),
     'x-ontos-composition-revision': Option.some(delegation.compositionRevision),

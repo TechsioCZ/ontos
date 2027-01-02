@@ -29,6 +29,7 @@ import { fixtureCatalog, fixtureProducts } from "../support/catalog-fixture";
 import { serveHttp } from "../support/http";
 import { ownerDouble, stubStorefrontClient } from "../support/owner-relay";
 import { nextRequest } from "../support/next-request";
+import { activeCompany, portalAccountAnswer } from "../support/portal-account";
 import { unmarketedMarket } from "../support/market-fixture";
 
 const withVariants = fixtureProducts.find(
@@ -181,6 +182,8 @@ const catalogRead = Schema.Struct({
   }),
 });
 
+/** The signed-in customer buys for a company. */
+let buysForCompany = false;
 let network: Awaited<ReturnType<typeof serveHttp>>;
 let browser: Window | null = null;
 let screen: ReturnType<typeof within>;
@@ -236,6 +239,9 @@ beforeEach(async () => {
     });
   });
   network = await serveHttp(async (request) => {
+    if (new URL(request.url).pathname.endsWith("/portal-account")) {
+      return portalAccountAnswer(buysForCompany ? activeCompany : null);
+    }
     if (prices && new URL(request.url).pathname.endsWith("/portal-account/catalog-page-prices")) {
       const { variants } = Schema.decodeUnknownSync(
         Schema.Struct({ variants: Schema.Array(Schema.Struct({ variantId: Schema.String })) }),
@@ -336,7 +342,12 @@ const renderPage = async (
           <AppRouterContext.Provider value={router}>
             <PathnameContext.Provider value={localizedPathname}>
               <SearchParamsContext.Provider value={urlSearchParams}>
-                <MarketProvider market={{ ...unmarketedMarket }}>
+                <MarketProvider
+                  market={{
+                    ...unmarketedMarket,
+                    ...(buysForCompany && { brand: "akros", business: true }),
+                  }}
+                >
                   <BrandProvider brand={toClientBrand(akros, "cs")}>
                     <CatalogProvider
                       snapshot={{
@@ -581,6 +592,29 @@ describe("product detail page", () => {
       }
     },
   );
+  it("shows a company's buyer the net price first, and a guest asked next the retail page", async () => {
+    completePriceAnswer = true;
+    cardUndecided = false;
+    asked.length = 0;
+    cardReads = 0;
+    clearSharedReads();
+    stubCustomerPrices();
+    prices = Promise.withResolvers<Response>();
+    buysForCompany = true;
+    try {
+      const buyer = await renderPage(personal);
+      const main = buyer.container.querySelector(".sf-variant-table__amount")?.textContent;
+      expect(main).toContain("7,07");
+    } finally {
+      buysForCompany = false;
+      prices = null;
+    }
+    cleanup();
+    const guest = await renderPage(personal);
+    expect(guest.container.textContent).not.toContain("7,07");
+    expect(guest.container.textContent).not.toContain(activeCompany.name);
+    expect(guest.container.querySelector('script[type="application/ld+json"]')).not.toBeNull();
+  });
   it("shows the public prices of the product and its cards to a session that has ended", async () => {
     asked.length = 0;
     cardReads = 0;

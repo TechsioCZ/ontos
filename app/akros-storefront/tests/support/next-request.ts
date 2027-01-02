@@ -8,6 +8,10 @@ import { workUnitAsyncStorage } from "next/dist/server/app-render/work-unit-asyn
 /** The same request/work stores Next uses for headers(), cookies() and after(). */
 export const nextRequest = (url = "http://shop.test/", init?: RequestInit) => {
   const request = new NextRequest(new Request(url, init));
+  // Every HTTP request names its host; a constructed one does not.
+  if (!request.headers.has("host")) {
+    request.headers.set("host", new URL(url).host);
+  }
   const closed: (() => void)[] = [];
   const pending: Promise<unknown>[] = [];
   const errors: unknown[] = [];

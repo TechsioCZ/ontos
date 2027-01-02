@@ -233,9 +233,9 @@ const exactPrice = ({ priceGroupRef }: CatalogPagePricesRequest): CatalogPagePri
     }
   }
 };
-const owners = (count = 6) => {
+const owners = (count = 6, first = 10) => {
   const associations = Schema.decodeSync(PriceGroupSourceAssociationsResponseSchema.fields.associations)(
-    Array.from({ length: count }, (_, index) => association(10 + index)),
+    Array.from({ length: count }, (_, index) => association(first + index)),
   );
   const targets: (typeof PriceListTargetSchema.Encoded)[] = [
     { catalogVariantId: variantRef.resourceId, productId: product.id },
@@ -514,9 +514,9 @@ it.live(
       yield* pinTestDocument;
       const routeParams = { view: 'price-lists' };
       const context = { legalEntityId: id(17), principalId: id(27), tenantId };
-      yield* Effect.promise(() => preloadPage({ context, routeParams, search: '?size=100' }));
+      yield* Effect.promise(() => preloadPage({ context, routeParams, search: '?size=100&state=all' }));
       const { router } = yield* mountInRoute(<RecordsPage context={context} routeParams={routeParams} />, {
-        url: '/cs/cenotvorba/ceniky?size=100',
+        url: '/cs/cenotvorba/ceniky?size=100&state=all',
       });
       yield* loaded('Velkoobchod 110');
       expect(tableRows().slice(0, 3)).toEqual([
@@ -540,6 +540,40 @@ it.live(
     });
   },
 );
+
+it.live('shows only lists in force by default and the ended and scheduled ones through the status filter', () => {
+  const { network } = owners();
+  return Effect.gen(function* directoryStatus() {
+    yield* Layer.build(network);
+    yield* pinTestDocument;
+    yield* mountInRoute(<PriceLists />, { url: '/cs/cenotvorba/ceniky' });
+    yield* loaded('Velkoobchod 10');
+    // 12 and 13 are in force without prices yet; 14 has ended and 15 has not started.
+    expect(tableRows()).toEqual([
+      expect.stringContaining('T26 · Třída 2'),
+      expect.stringContaining('Velkoobchod 10'),
+      expect.stringContaining('Velkoobchod 12'),
+      expect.stringContaining('Velkoobchod 13'),
+    ]);
+    yield* selectState('retired');
+    yield* loaded('Velkoobchod 14');
+    expect(tableRows()).toEqual([expect.stringContaining('Velkoobchod 14')]);
+    yield* selectState('all');
+    yield* loaded('Velkoobchod 15');
+    expect(tableRows()).toHaveLength(6);
+  });
+});
+
+it.live('says that no list is active when every stored list has ended', () => {
+  const { network } = owners(1, 14);
+  return Effect.gen(function* onlyEnded() {
+    yield* Layer.build(network);
+    yield* pinTestDocument;
+    yield* mountInRoute(<PriceLists />, { url: '/cs/cenotvorba/ceniky' });
+    yield* loaded('Žádný ceník teď neplatí.');
+    expect(text()).not.toContain('Velkoobchod 14');
+  });
+});
 
 it.live('matches the translated name in a shared English price list search', () => {
   const { network } = owners();

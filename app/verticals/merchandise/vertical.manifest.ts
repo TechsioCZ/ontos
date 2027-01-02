@@ -4,6 +4,7 @@
 import { defineOntosModuleManifest } from '@app/core-runtime';
 import type { OntosModuleManifestInput } from '@app/core-runtime';
 // <generated-module-manifest-imports>
+import { HomepageSectionsPage } from './src/routes/[lang]/prodej/sekce-homepage/page.tsx';
 import { orderResourceDescriptor } from './shared/resources/order.ts';
 import { OrdersPage } from './src/routes/[lang]/prodej/objednavky/page.tsx';
 import { ProductDetailPage } from './src/routes/[lang]/provoz/produkty/[id]/page.tsx';
@@ -34,6 +35,7 @@ export const merchandiseManifest: OntosModuleManifestInput = defineOntosModuleMa
     ],
     components: {
       // <generated-module-manifest-components>
+      'page-homepage-sections': HomepageSectionsPage,
       'page-orders': OrdersPage,
       'page-product-detail': ProductDetailPage,
       'page-products': RecordsPage,

@@ -8,12 +8,15 @@ import { createHash } from 'node:crypto';
 import {
   cdnKey,
   downloadPhotos,
+  downloadPhotosInParallel,
+  nextLimit,
   planPhotoDownload,
   productPatch,
   proveNoOldPhotos,
   publishCatalogPhotos,
   publishPhoto,
   readLivePhotos,
+  startLimit,
 } from './akros-media-cdn.mts';
 import { photoSourcesOf } from './import-akros-media.mts';
 import type { SeedClient } from './seed-client.mts';
@@ -67,6 +70,32 @@ it.layer(NodeServices.layer)((suite) => {
       const again = yield* planPhotoDownload(root, sources);
       expect(again).toMatchObject({ bytesOnDisk: png.byteLength, gone: 1, onDisk: 1, total: 3 });
       expect(again.pending.map(({ src }) => src)).toEqual([`${shop}c.png`]);
+    }).pipe(Effect.scoped),
+  );
+  suite.effect('a parallel download retries a refused photo after a pause and stops after three refused rounds', () =>
+    Effect.gen(function* parallel() {
+      const root = yield* directory;
+      const sources = { category: new Set<string>(), product: new Set(['a', 'b', 'c'].map((n) => `${shop}${n}.png`)) };
+      const { pending } = yield* planPhotoDownload(root, sources);
+      let refusals = 0;
+      const shaky = respond(({ url }) => {
+        if (url.endsWith('b.png')) {
+          return new Response(null, { status: 404 });
+        }
+        refusals += url.endsWith('c.png') ? 1 : 0;
+        return url.endsWith('c.png') && refusals <= 3 ? new Response(null, { status: 503 }) : new Response(png);
+      });
+      const stopped = yield* downloadPhotosInParallel(pending, 16, Duration.zero).pipe(shaky.use, Effect.flip);
+      expect(stopped).toHaveProperty(
+        'reason',
+        'Old shop refused 3 rounds in a row (last: 503) after 1 photos; stopped. Rerun to resume.',
+      );
+      const again = yield* planPhotoDownload(root, sources);
+      expect(again).toMatchObject({ gone: 1, onDisk: 1 });
+      expect(yield* downloadPhotosInParallel(again.pending, 16, Duration.zero).pipe(shaky.use)).toEqual({
+        downloaded: 1,
+        highestClean: 1,
+      });
     }).pipe(Effect.scoped),
   );
   suite.effect('uploads immutable content once and refuses an address the CDN does not serve', () =>
@@ -179,6 +208,19 @@ it.layer(NodeServices.layer)((suite) => {
       expect(yield* proveNoOldPhotos({ call })).toBe(0);
     }).pipe(Effect.scoped, respond(() => new Response(png)).use),
   );
+  it('the limit rises by two per 50 clean answers up to the cap and halves on a refusal', () => {
+    const clean = { answers: 50, refused: 0 };
+    let state = startLimit(16);
+    const limits = Array.from({ length: 7 }, () => {
+      state = nextLimit(state, clean, 16);
+      return state.limit;
+    });
+    expect(limits).toEqual([6, 8, 10, 12, 14, 16, 16]);
+    const halved = nextLimit(state, { answers: 16, refused: 1 }, 16);
+    expect(halved).toEqual({ clean: 0, halvings: 1, limit: 8 });
+    expect(nextLimit(halved, { answers: 8, refused: 0 }, 16)).toEqual({ clean: 8, halvings: 0, limit: 8 });
+    expect(startLimit(2).limit).toBe(2);
+  });
   it('a mixed gallery swaps and drops old photos around its uploads', () => {
     const upload = 'media:00000000-0000-4000-8000-000000000001';
     const gallery = { id: 'screw', images: [`${shop}a.png`, upload, `${shop}b.png`], imageSrc: `${shop}a.png` };

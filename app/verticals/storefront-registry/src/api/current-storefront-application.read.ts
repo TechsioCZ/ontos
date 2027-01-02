@@ -414,9 +414,10 @@ export const currentStorefrontApplicationRead = defineRead(
         'content',
         'channel-publication',
         'inventory',
+        'merchandise',
       ],
       reason:
-        "Assortment, Market, customer, Storefront API edge, Content, Channel Publication and Inventory modules check the Current storefront application for a verified requester's channel.",
+        "Assortment, Market, customer, Storefront API edge, Content, Channel Publication, Inventory and Merchandise modules check the Current storefront application for a verified requester's channel.",
       subject: 'identity',
       subjectWorkloads: ['commerce.storefront-client', channelPublicationOwnerReadsWorkload],
     },

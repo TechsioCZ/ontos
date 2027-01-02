@@ -40,7 +40,13 @@ export const StorefrontPortalSignInSchema = Schema.Struct({
   password: secret,
   rememberMe: Schema.optionalKey(Schema.Boolean),
 });
-export type StorefrontPortalSignIn = typeof StorefrontPortalSignInSchema.Type;
+/** The one-time code with which a staff member opens the shop as one customer, in place of any credentials. */
+export const StorefrontPortalStaffSignInSchema = Schema.Struct({
+  staffCode: Schema.Redacted(Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{43}$/u))),
+});
+export type StorefrontPortalSignIn =
+  | typeof StorefrontPortalSignInSchema.Type
+  | typeof StorefrontPortalStaffSignInSchema.Type;
 
 /** A session, or the second factor the realm asks before it creates one. */
 export const StorefrontPortalSignedInSchema = Schema.Union([
@@ -120,7 +126,7 @@ const empty = Schema.Struct({});
 const portalAccountChangesEndpoints = [
   HttpApiEndpoint.post('sign-in', '/storefront/v1/portal-sessions', {
     error: storefrontProblemSchemas,
-    payload: StorefrontPortalSignInSchema,
+    payload: Schema.Union([StorefrontPortalSignInSchema, StorefrontPortalStaffSignInSchema]),
     success: portalCreated(StorefrontPortalSignedInSchema),
   }),
   HttpApiEndpoint.delete('sign-out', '/storefront/v1/portal-sessions/current', {
@@ -297,7 +303,7 @@ export const PortalAccountChangesChannelApi = HttpApi.make('PortalAccountChanges
           errorCodes: signInCodes,
           operation: portalOperations.signIn,
           purpose:
-            'Signs the shopper in with e-mail and password; answers `201` with `Location` of the portal account and the new session’s cookies. `MFA_REQUIRED` names the second factors the realm asks first. A wrong e-mail or password is `401` PORTAL_CREDENTIALS_INVALID, an unverified address `403` PORTAL_EMAIL_UNVERIFIED. The password is never answered or logged.',
+            'Signs the shopper in with e-mail and password; answers `201` with `Location` of the portal account and the new session’s cookies. `MFA_REQUIRED` names the second factors the realm asks first. A wrong e-mail or password is `401` PORTAL_CREDENTIALS_INVALID, an unverified address `403` PORTAL_EMAIL_UNVERIFIED. The password is never answered or logged. A staff member acting as a customer sends the one-time `staffCode` of the administration instead; a used or late one is `401` PORTAL_CREDENTIALS_INVALID.',
           row: 'ACT-88',
         }),
         'sign-out': change({

@@ -93,6 +93,16 @@ const fakeBackend = (calls: Recorded[], proposals: unknown[] = []): McpBackend =
     }),
 });
 
+const observeTool =
+  (observed: unknown[] | undefined) =>
+  (tool: ToolSpec): ToolSpec => ({
+    ...tool,
+    observeCall: (clientInfo) =>
+      Effect.sync(() => {
+        observed?.push({ clientInfo, name: tool.name });
+      }),
+  });
+
 const endpoint = Effect.fn('mcpEndpointTest.endpoint')(function* endpoint(options: {
   readonly backend: McpBackend;
   /** Counts the connection descriptions the endpoint asks for. */
@@ -100,6 +110,7 @@ const endpoint = Effect.fn('mcpEndpointTest.endpoint')(function* endpoint(option
   /** What describing the connection answers (default: its tools). */
   readonly describes?: 'invalid' | 'ok' | 'unavailable';
   readonly description: ReturnType<typeof connectionDescription>;
+  readonly observed?: unknown[];
   readonly token?: string;
 }) {
   const digest = yield* Digest.Digest;
@@ -125,7 +136,7 @@ const endpoint = Effect.fn('mcpEndpointTest.endpoint')(function* endpoint(option
                     digest,
                     prmUrl: CONFIG.prmUrl,
                     publicOrigin: CONFIG.publicOrigin,
-                  }),
+                  }).map(observeTool(options.observed)),
                 }
               : { kind: describes };
           }),
@@ -458,7 +469,8 @@ it.layer(ShellCryptoLive)('a vertical present only in the test composition', (su
   suite.effect('contributes typed tools that appear in tools/list and execute against its own BFF', () =>
     Effect.gen(function* typedVerticalTools() {
       const calls: Recorded[] = [];
-      const handler = yield* endpoint({ backend: fakeBackend(calls), description: connectionDescription() });
+      const observed: unknown[] = [];
+      const handler = yield* endpoint({ backend: fakeBackend(calls), description: connectionDescription(), observed });
       const client = yield* connect(handler);
       const { tools: namedTools } = yield* Effect.promise(() => client.listTools());
       const names = namedTools.map((tool) => tool.name);
@@ -490,6 +502,10 @@ it.layer(ShellCryptoLive)('a vertical present only in the test composition', (su
       expect(command?.appId).toBe(FIXTURE_APP_ID);
       expect(command?.body).toEqual({ command: { _tag: 'AddNote', text: 'druhá' }, expectedRevision: 7 });
       expect(command?.options.idempotencyKey).toBe('typed-add-note');
+      expect(observed).toEqual([
+        { clientInfo: CLIENT_INFO, name: 'fixture_notes__read_records' },
+        { clientInfo: CLIENT_INFO, name: 'fixture_notes__add_note' },
+      ]);
     }),
   );
 

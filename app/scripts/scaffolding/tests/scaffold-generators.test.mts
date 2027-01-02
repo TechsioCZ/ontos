@@ -1541,6 +1541,7 @@ const livePartyTransportsCase = Effect.fn(function* livePartyTransports() {
         'source-party-search-read-server.ts',
         'source-person-admission-read-server.ts',
         'source-profile-export-read-server.ts',
+        'storefront-company-read-server.ts',
         'vies-lookup-read-server.ts',
       ]);
       // A read Party Registry publishes in its contracts package keeps its contract and client there, as Catalog's do.

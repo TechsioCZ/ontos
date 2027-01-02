@@ -50,6 +50,9 @@ status: accepted
 > **Amendment accepted on 1 January 2027: [category SEO texts and product feeds](#amendment-1-january-2027-category-seo-texts-and-product-feeds-on-the-demo-branch).**
 > The product owner approved two optional category fields, one feed settings view and the feed-runs route for the demo branch.
 
+> **Amendment accepted on 2 January 2027: [staff sign-in as a customer](#amendment-2-january-2027-staff-sign-in-as-a-customer-on-the-demo-branch).**
+> The product owner approved one optional account field and one more sign-in credential for the demo branch.
+
 A storefront backend is the only system outside OntOS that this decision concerns. It connects through a standard
 REST API whose routes, fields, headers, errors and access facts are stated once, in Effect HttpApi definitions in
 code. The REST surface, its OpenAPI document and its documentation are artifacts derived from that definition,
@@ -587,6 +590,23 @@ all of them. Only a `suggestions` request fills the field.
 This addition is scoped to the demo branch. No route, permission, grant, header, error or required field changes,
 and existing requests and answers stay as they are.
 
+## Amendment, 1 January 2027: homepage sections on the demo branch
+
+> **Status.** `accepted`. Product owner Petr Glaser approved the route on 1 January 2027; the approval was relayed to the
+> implementing agent in its task for issue #2466.
+
+`GET /storefront/v1/merchandise/homepage-sections` (`storefront-merchandise.homepage-sections`) answers the sections of
+stock-variant cards a storefront's homepage shows now in the market named by `marketId`. The edge states the domain
+from the admitted storefront application and the customer from the portal session it has proven; the storefront names
+neither. Without `Ontos-Customer-Session` the answer is a guest's, and a presented session the realm does not admit
+answers `401` `CUSTOMER_SESSION_INVALID`, never a guest's answer. Merchandise resolves every request anew.
+
+A company's buyer uses the same shop, so there is no B2B answer: the cards, their order and the stated price are the
+public ones for every caller. The storefront reads a signed-in customer's or company's own price from the existing
+`portal-account/catalog-page-prices` and shows no amount where that price is withheld.
+
+This addition is scoped to the demo branch. No existing route, field, permission, header or error changes.
+
 ## Amendment, 1 January 2027: parcel measurements from the ERP on the demo branch
 
 > **Status.** Follows the product owner's decision of 1 January 2027 on issue #2511 that Symmy sends weights and
@@ -615,6 +635,23 @@ last build of one feed in one market for its administration. The storefront is t
 request names, and a run that started before the recorded one changes nothing.
 
 This addition is scoped to the demo branch. Existing requests and answers stay as they are.
+
+## Amendment, 2 January 2027: staff sign-in as a customer on the demo branch
+
+> **Status.** `accepted`. Product owner Petr Glaser decided on 2 January 2027 that staff can sign in to the shop as a
+> customer from the administration, fully logged; the decision was relayed to the implementing agent in its task for
+> pull request #2612.
+
+**Sign-in.** `POST /storefront/v1/portal-sessions` also accepts `staffCode` alone, in place of `email` and
+`password`: the one-time code the administration opened the shop with. The realm redeems it once, within 60 seconds, for
+a session of 30 minutes that is never renewed. A used, late or unknown code is the same `401` as a wrong password.
+
+**Account.** The `authenticated` answer of `GET /storefront/v1/portal-account` gains the optional `impersonation`
+(`staffName`, `expiresAt`, `testOrders`). It is present exactly while a staff member acts as the customer, and the
+storefront says so on every page. The account, its company and its prices are the customer's own.
+
+This addition is scoped to the demo branch. No route, permission, header, error or required answer field changes, and
+existing requests stay as they are.
 
 ## Considered options
 

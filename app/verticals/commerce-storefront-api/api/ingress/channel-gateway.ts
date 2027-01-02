@@ -733,6 +733,7 @@ const certainOwners = new Map<ChannelRouteKey, string>([
   ['storefront-catalog-reads.market-catalog', 'commerce-market-catalog'],
   ['storefront-merchandise.customer-carts', PORTAL_REALM],
   ['storefront-merchandise.customer-orders-currency', PORTAL_REALM],
+  ['storefront-merchandise.homepage-sections', MERCHANDISE],
   ['storefront-merchandise.records-currency', MERCHANDISE],
   ['storefront-orders.place-currency', MERCHANDISE],
   ['storefront-orders.save-carts', PORTAL_REALM],
@@ -1046,7 +1047,11 @@ const admitCustomer = Effect.fn('ChannelGateway.admitCustomer')(function* admitC
   if (presented === undefined) {
     return yield* refuse({ code: change ? 'ACTION_AUTHENTICATION_REQUIRED' : 'CUSTOMER_SESSION_REQUIRED' });
   }
-  const session = yield* verifyCustomerSession(Redacted.make(presented), correlationId).pipe(
+  const session = yield* verifyCustomerSession(
+    Redacted.make(presented),
+    correlationId,
+    change ? routeKey : undefined,
+  ).pipe(
     Effect.provideContext(credentialTransport(input)),
     Effect.catchTag('CustomerSessionRefused', ({ code }) => refuse({ code })),
   );

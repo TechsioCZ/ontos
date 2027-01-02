@@ -1,5 +1,6 @@
 import { availableOrderEmails } from '@app/shared-contracts/order-email-policy';
 import type {
+  OrderPlacedByStaff,
   StorefrontAppIdSchema,
   Availability,
   CustomerGroupPrice,
@@ -462,6 +463,8 @@ export interface MerchandiseCommandInput {
   /** PlaceStorefrontOrder with `marketId`: the market's price list and offer, resolved by persistence. */
   readonly market?: OrderMarketContext;
   readonly now: DateTime.Utc;
+  /** The staff member placing this order on the shop as its customer; set by persistence from the edge's payload. */
+  readonly placedByStaff?: OrderPlacedByStaff | undefined;
   /** Server-minted identity for commands that create a record (invocation id). */
   readonly resourceId: string;
   /** The company's e-shop brand (`storefrontBrandOf`), set by persistence; names personal pickup. */
@@ -4748,6 +4751,12 @@ const recordOrderErpImport = Effect.fn('Merchandise.recordOrderErpImport')(funct
   );
 });
 
+const TEST_ORDER_NOTE = 'TESTOVACÍ OBJEDNÁVKA';
+const NOTE_LENGTH = 1000;
+/** The note of a test order, which the ERP export carries: its mark comes first, so a long note never cuts it off. */
+const testOrderNote = (note: string | undefined) =>
+  (note === undefined || note === '' ? TEST_ORDER_NOTE : `${TEST_ORDER_NOTE} ${note}`).slice(0, NOTE_LENGTH);
+
 const withDeliveryInstructions = (
   order: StoredOrder,
   { deliveryRecipient, note, shipTogether }: CommandOf<'PlaceStorefrontOrder'>,
@@ -4755,7 +4764,8 @@ const withDeliveryInstructions = (
 ): StoredOrder => {
   const shipment = input.akrosStorefront === true ? { ...order, shipTogether: shipTogether ?? true } : order;
   const addressed = deliveryRecipient === undefined ? shipment : { ...shipment, deliveryRecipient };
-  return note === undefined || note === '' ? addressed : { ...addressed, note };
+  const stored = input.placedByStaff?.testOrders === true ? testOrderNote(note) : note;
+  return stored === undefined || stored === '' ? addressed : { ...addressed, note: stored };
 };
 
 const withOrderPayment = (order: StoredOrder, payment: OrderPayment | undefined): StoredOrder =>
@@ -5223,7 +5233,10 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
     deliveryAddress: value.deliveryAddress,
     history: [
       {
-        actorLabel: 'Zákazník – e-shop',
+        actorLabel:
+          input.placedByStaff === undefined
+            ? 'Zákazník – e-shop'
+            : `${input.placedByStaff.staffName} – obsluha jménem zákazníka`,
         after: orderStatusLabels.NEW,
         at: input.now,
         kind: 'CREATED',
@@ -5247,7 +5260,9 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
   const inMarket = market === undefined ? billed : { ...billed, market };
   const withAccount =
     value.customerAccountId === undefined ? inMarket : { ...inMarket, customerAccountId: value.customerAccountId };
-  const withWithdrawalInstruction = { ...withAccount, withdrawalInstructionProvided: true as const };
+  const byStaff =
+    input.placedByStaff === undefined ? withAccount : { ...withAccount, placedByStaff: input.placedByStaff };
+  const withWithdrawalInstruction = { ...byStaff, withdrawalInstructionProvided: true as const };
   const order = withOrderPayment(withDeliveryInstructions(withWithdrawalInstruction, value, input), payment);
   const entity = yield* entityIdOf(order.id);
   // Only locally fulfilled lines write an ORDER movement; cancellation refunds those debits alone.
@@ -7311,6 +7326,15 @@ export const planSourceImport = Effect.fn('Merchandise.planSourceImport')(functi
   return Option.some<SourceImportPlan>({ outcome, rowVersion });
 });
 
+/** The command's input with what the Storefront API edge alone states of it: the shop, and staff acting as its customer. */
+const asOrderedAt = (
+  input: MerchandiseCommandInput,
+  stated: Pick<MerchandiseCommandInput, 'placedByStaff' | 'storefrontAppId'> | undefined,
+): MerchandiseCommandInput =>
+  stated?.storefrontAppId === undefined
+    ? input
+    : { ...input, placedByStaff: stated.placedByStaff, storefrontAppId: stated.storefrontAppId };
+
 export const persistenceService = Effect.fn('Merchandise.persistenceService')(
   function* makePersistence(
     transaction: ScopedTransactionExecutor,
@@ -7324,6 +7348,7 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         readonly image?: PreparedProductImage | undefined;
         readonly payload: MerchandiseCommandPayload & {
           readonly acceptedCurrencies?: readonly string[];
+          readonly placedByStaff?: OrderPlacedByStaff;
           readonly storefrontAppId?: typeof StorefrontAppIdSchema.Type;
         };
         /** A source import worked out before the Tenant lock, on a catalog this transaction confirmed unchanged. */
@@ -7684,11 +7709,10 @@ export const persistenceService = Effect.fn('Merchandise.persistenceService')(
         resourceId,
         tax,
       });
-      const storefrontAppId = prepared?.payload.storefrontAppId;
       const change = yield* evolveMerchandiseState(
         working.state,
         command,
-        storefrontAppId === undefined ? commandInput : { ...commandInput, storefrontAppId },
+        asOrderedAt(commandInput, prepared?.payload),
       );
       // A replay can name a historical market snapshot rather than today's market.
       yield* admitCurrency(change.storefrontOrder?.market?.currency);

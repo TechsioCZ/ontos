@@ -131,19 +131,50 @@ export interface DescribedCategory {
   readonly children: readonly string[];
   /** Its short description. */
   readonly description?: string | undefined;
+  /** The heading its page shows. */
+  readonly heading?: string | undefined;
   readonly name: string;
   /** The names of the categories above it, the main one first. */
   readonly parents: readonly string[];
 }
 
-/** "DIN 84" or "A2" says nothing without the category above it. */
-const isDescriptive = (name: string) => /\p{L}{4,}|\p{Ll}{3,}/u.test(name);
+/** The standard, type or steel number a name starts with: "DIN 84", "Typ 310", "Materiál 1.4301". */
+const LEADING_CODE = /^(?:(?:AN|DIN|EN|ISO|Typ|Materiál)\s*)+\d[\d.]*/iu;
+/** An adjective on its own: "Pružné" below "Podložky". */
+const LONE_ADJECTIVE = /^\p{L}+é$/u;
+/** "DIN 84", "A2", "Materiál 1.4301" or "Pružné" says nothing without the category above it. */
+const isDescriptive = (name: string) =>
+  /\p{L}{4,}|\p{Ll}{3,}/u.test(name) && !LEADING_CODE.test(name) && !LONE_ADJECTIVE.test(name);
+/** Its name, led by the nearest category above that says what it sells. */
 const fullCategoryName = ({ name, parents }: DescribedCategory) => {
   if (isDescriptive(name)) {
     return name;
   }
   const nearest = parents.findLastIndex(isDescriptive);
-  return nearest === -1 ? name : [...parents.slice(nearest), name].join(' ');
+  if (nearest === -1) {
+    return name;
+  }
+  const names = [...parents.slice(nearest), name];
+  return names
+    .flatMap((part, index) => {
+      // "DIN 439 B" adds nothing before "DIN 439 B levý závit".
+      if (names[index + 1]?.startsWith(part) === true) {
+        return [];
+      }
+      return [index > 0 && LONE_ADJECTIVE.test(part) ? part.toLowerCase() : part];
+    })
+    .join(' ');
+};
+const compact = (text: string) => text.replaceAll(/[^\p{L}\d]/gu, '').toLowerCase();
+/** The page heading says more than the name ("DIN 84 Nerezové šrouby válcová hlava s drážkou"), unless it is another category's. */
+const categoryTitle = (category: DescribedCategory) => {
+  const heading = category.heading?.replaceAll(/\s+/gu, ' ').trim() ?? '';
+  const name = category.name.trim();
+  const code = LEADING_CODE.exec(name)?.[0].replace(/^Materiál/iu, '') ?? (isDescriptive(name) ? '' : name);
+  const saysMore = /\p{L}{4,}/u.test(heading) && compact(heading) !== compact(name);
+  return saysMore && (LONE_ADJECTIVE.test(name) || compact(heading).includes(compact(code)))
+    ? heading
+    : fullCategoryName(category);
 };
 /** The names that fit one after another into `length` characters. */
 const namesWithin = (names: readonly string[], length: number) => {
@@ -164,7 +195,7 @@ export const automaticCategorySeo = (category: DescribedCategory, akros: boolean
   if (!akros) {
     return { description: own === '' ? shopDescription : own, title: category.name };
   }
-  const title = fullCategoryName(category);
+  const title = categoryTitle(category);
   const offer = `${title} v e-shopu AKROS`;
   const children = namesWithin(category.children, DESCRIPTION_LENGTH - offer.length - 3);
   const above = category.parents.filter((name) => isDescriptive(name) && !title.startsWith(name));

@@ -7,7 +7,7 @@ import { stdout } from "node:process";
 import { Function as Fn, Option, Predicate, Schema } from "effect";
 import { Headers as HttpHeaders, HttpTraceContext } from "effect/http";
 import { workUnitAsyncStorage } from "next/dist/server/app-render/work-unit-async-storage.external";
-import { isDetached } from "./channel";
+import { isDetached } from "./detached";
 import { isWarmUpVisit, timingWindowMs } from "./shopper-requests";
 
 /**

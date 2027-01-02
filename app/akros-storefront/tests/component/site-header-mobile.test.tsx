@@ -79,7 +79,7 @@ describe("SiteHeader mobile navigation", () => {
     ).toEqual(
       expect.arrayContaining([
         "/cs/kategorie/nerezovy-spojovaci-material",
-        "/cs/prihlaseni",
+        "/cs/prihlaseni?returnTo=%2F",
         "/cs/muj-ucet",
         "/cs/oblibene",
         "/cs/kontakty",

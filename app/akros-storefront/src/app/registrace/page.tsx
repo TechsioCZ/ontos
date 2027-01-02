@@ -3,14 +3,21 @@ import type { Metadata } from "next";
 import { AuthPageLink, RegistrationForm } from "@/components/auth-form";
 import { StorefrontWideShell } from "@/components/storefront-shell";
 import { getDictionary } from "@/ontos/active-market";
+import { storePath } from "@/ontos/market-href";
+import { returnAddress, withReturn } from "@/ontos/return-address";
 
 export const generateMetadata = async (): Promise<Metadata> => {
   const { auth } = await getDictionary();
   return { title: auth.registrationTitle };
 };
 
-const RegistrationPage = async () => {
-  const { auth: copy } = await getDictionary();
+const RegistrationPage = async ({
+  searchParams,
+}: {
+  searchParams: Promise<{ returnTo?: string | string[] }>;
+}) => {
+  const [{ auth: copy }, query] = await Promise.all([getDictionary(), searchParams]);
+  const returnTo = returnAddress(query.returnTo, storePath);
   const benefits = [
     copy.benefits.orders,
     copy.benefits.faster,
@@ -28,7 +35,7 @@ const RegistrationPage = async () => {
           <RegistrationForm />
           <p>
             {copy.alreadyRegistered}{" "}
-            <AuthPageLink href="/prihlaseni">{copy.loginLink}</AuthPageLink>
+            <AuthPageLink href={withReturn("/prihlaseni", returnTo)}>{copy.loginLink}</AuthPageLink>
           </p>
         </div>
         <aside className="sf-benefit-card">

@@ -1,5 +1,9 @@
 import { executePriceGroupSourceAssociationsWithAuthorization } from '@app/price-group-catalog/api/client';
-import type { SymmyProductPriceGroupFacts, SymmyProductRows } from '@app/symmy-integration/symmy-internal-contracts';
+import type {
+  SymmyCustomerRows,
+  SymmyProductPriceGroupFacts,
+  SymmyProductRows,
+} from '@app/symmy-integration/symmy-internal-contracts';
 import { Effect, Redacted } from 'effect';
 
 import type { symmyUnavailableProblem, SymmyIngressProblem } from './contract.ts';
@@ -26,29 +30,34 @@ export const namedPriceGroupCodes = (products: SymmyProductRows): readonly strin
   ),
 ];
 
-export interface ProductBatchFactsInput {
+/** The distinct price group codes the companies name, in the order they first appear. */
+export const namedCustomerPriceGroupCodes = (customers: SymmyCustomerRows): readonly string[] => [
+  ...new Set(customers.flatMap(({ priceGroupCode }) => priceGroupCode ?? [])),
+];
+
+export interface PriceGroupFactsInput {
   readonly admission: SymmyIngressAdmission;
   readonly listScope: SymmySourceReadScope | undefined;
-  readonly products: SymmyProductRows;
-  /** The products route must independently enroll the association read. */
+  /** The codes the rows name (`namedPriceGroupCodes`, `namedCustomerPriceGroupCodes`). */
+  readonly named: readonly string[];
+  /** The products or customers route must independently enroll the association read. */
   readonly routeScope: SymmySourceReadScope;
 }
 
 /**
- * Resolves each price group code of the products to the price list the same principal’s price-list route created.
+ * Resolves each price group code of the products or customers to the price list the same principal’s price-list route created.
  * The catalog enforces uniqueness per tenant, issuer, namespace, source route and record key. A code no such list answers
- * to has no fact, and the price that names it ends unsupported instead of reaching an owner. Naming a code needs
+ * to has no fact, and the price or assignment that names it ends unsupported instead of reaching an owner. Naming a code needs
  * the route to enroll the association read (403 without it).
  *
  * Several codes are read from the pages of the route's lists. The codes its first page does not answer are read one
  * by one only when that takes no more reads than the pages left.
  */
-export const readSymmyProductPriceGroupFacts = Effect.fn('SymmyProductBatch.priceGroupFacts')(function* groupFacts(
-  input: ProductBatchFactsInput,
+export const readSymmyPriceGroupFacts = Effect.fn('SymmyProductBatch.priceGroupFacts')(function* groupFacts(
+  input: PriceGroupFactsInput,
   newRequestIdentifier: RequestIdentifier,
 ): Effect.fn.Return<SymmyProductPriceGroupFacts, SymmyIngressProblem> {
-  const { admission, products, routeScope } = input;
-  const named = namedPriceGroupCodes(products);
+  const { admission, named, routeScope } = input;
   if (named.length === 0) {
     return [];
   }

@@ -1,4 +1,5 @@
 // Typo tolerance of the search: a typed word that nothing holds is read as the nearest word the catalogue knows.
+import { foldSearchText } from "@app/merchandise-storefront-contracts/search-text";
 
 interface SearchTexts {
   readonly text: string;
@@ -137,4 +138,21 @@ export const correctedWords = <Product>(
   };
   const found = guessed([], hits);
   return found && new Map(unknown.map((typed, index) => [typed, found[index]]));
+};
+
+/** A folded word with the diacritics the names of the catalogue give it: „sroub“ is „šroub“, also from „Šrouby“. */
+export const spelledAs = (names: Iterable<string>, folded: string): string => {
+  let stem: string | undefined;
+  for (const name of names) {
+    for (const word of name.normalize("NFC").toLocaleLowerCase("cs").match(WORDS) ?? []) {
+      const read = foldSearchText(word);
+      if (read === folded) {
+        return word;
+      }
+      if (stem === undefined && read.startsWith(folded)) {
+        stem = word.slice(0, folded.length);
+      }
+    }
+  }
+  return stem ?? folded;
 };

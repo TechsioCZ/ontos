@@ -15,6 +15,11 @@ const commercePortalAuthAuditSchema = pgSchema('commerce_auth');
 export const portalAuthAuditEvent = commercePortalAuthAuditSchema.table(
   'portal_auth_audit_event',
   {
+    /**
+     * The staff member behind a staff impersonation session, read from the realm's own impersonation record by the
+     * insert itself: every row such a session writes names both the customer (`providerSubjectId`) and the staff member.
+     */
+    actingStaffPrincipalId: uuid('acting_staff_principal_id'),
     /** The Core Action invocation a storefront write's rows follow (its authorization row in Core's audit). */
     actionInvocationId: uuid('action_invocation_id'),
     auditEventId: uuid('audit_event_id').defaultRandom().primaryKey(),
@@ -44,5 +49,6 @@ export const portalAuthAuditEvent = commercePortalAuthAuditSchema.table(
     index('commerce_auth_audit_event_provider_subject_id_idx').on(table.providerSubjectId),
     index('commerce_auth_audit_event_correlation_digest_idx').on(table.correlationDigest),
     index('commerce_auth_audit_event_action_invocation_id_idx').on(table.actionInvocationId),
+    index('commerce_auth_audit_event_session_ref_idx').on(table.sessionRef),
   ],
 );

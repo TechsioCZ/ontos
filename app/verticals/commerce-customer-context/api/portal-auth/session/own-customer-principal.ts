@@ -1,6 +1,6 @@
 import { isVerifiedGatewayPrincipalContext } from '@app/core-runtime';
 import type { TrustedPrincipalContext } from '@app/core-runtime';
-import { Effect, Schema } from 'effect';
+import { Context, Effect, Schema } from 'effect';
 
 import {
   COMMERCE_AUTHENTICATION_NAMESPACE_ID,
@@ -12,10 +12,16 @@ import type { CurrentCustomerAuthority } from './customer-authority.ts';
 export interface CustomerOwnPortalScope {
   readonly authority: CurrentCustomerAuthority;
   readonly legalEntityId: string;
+  readonly providerSubjectId: string;
   readonly sessionRef: string;
   readonly tenantId: string;
   readonly workloadPrincipal: Readonly<TrustedPrincipalContext>;
 }
+
+/** The Storefront client whose request carried the session, for a lookup several requests of that session may join. */
+export class RelayingWorkload extends Context.Service<RelayingWorkload, Readonly<TrustedPrincipalContext>>()(
+  '@app/commerce-customer-context/api/portal-auth/session/own-customer-principal/RelayingWorkload',
+) {}
 
 /**
  * The freshly admitted customer's own verified principal: exactly the session, account binding, company and Tenant the

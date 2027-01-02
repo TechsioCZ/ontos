@@ -16,6 +16,24 @@ export const CATALOG = {
   product: { slug: 'srouby-se-sestihrannou-hlavou-din-933-a2', variantCode: '10093300020005' },
 } as const;
 
+/**
+ * The AKROS_B2B_TEST_* buyer's company: ABRA price class 3 and 45 % dealer discount, as for the first client. The cards'
+ * amounts are their class 3 prices in ABRA; when ABRA reprices one of them, this fixture follows.
+ */
+export const COMPANY = {
+  discountBps: 4_500,
+  /** nýt 5 x12, base price 1,63 Kč. The discounted price is 0,5775 Kč: shown 0,58, charged unrounded. */
+  card: { slug: 'nyty-trhaci-iso-15983-a2', code: '10733700050012', classNetMinor: 105, shownNetMinor: 58 },
+  /** ABRA excludes this card from discounts (`discountsexcluded`), base price 108,58 Kč. */
+  excludedCard: {
+    slug: 'kotvy-friulsider-jednokonusove-pruvlakove-typ-fm-a4',
+    code: '15FMNER4120160',
+    classNetMinor: 9_531,
+  },
+  /** 100 pieces of `card`: 100 x 1,05 x 0,55 rounded once. */
+  order: { quantity: 100, goodsNetMinor: 5_775 },
+} as const;
+
 export const CZ_MARKET = {
   vatRate: 21,
   minimumGoodsNetMinor: 5_000,

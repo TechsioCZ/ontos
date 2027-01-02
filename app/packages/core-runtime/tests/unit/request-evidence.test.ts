@@ -23,6 +23,7 @@ const fixture = () => {
       requestTelemetryMiddleware,
       HttpRouter.add('GET', '/reads/:id', observe),
       HttpRouter.add('GET', '/untraced', observe),
+      HttpRouter.add('GET', '/mcp', observe),
       Layer.succeed(HttpMiddleware.TracerDisabledWhen, (request) => request.url === '/untraced'),
       Logger.layer([Logger.formatJson.pipe(Logger.map((line) => logs.push(line)))]),
     ),
@@ -94,3 +95,39 @@ it('gives a browser one durable device ID and replaces a malformed one', () => {
   });
   expect(newDeviceCookie({}, false)?.options?.secure).toBe(false);
 });
+
+it.effect('uses sorted header names, not values or insertion order, and isolates MCP sessions', () =>
+  Effect.gen(function* nonBrowserEvidence() {
+    const { dispose, logs, seen, send } = fixture();
+    yield* send('/reads/1', {
+      accept: 'application/json',
+      'user-agent': 'python-requests/2.0',
+      'x-api-key': 'FAKE_SECRET_KEY',
+    });
+    yield* send('/reads/2', { accept: '*/*', 'user-agent': 'curl/8.1', 'x-api-key': 'FAKE_OTHER_KEY' });
+    const [first, second] = seen;
+    expect(first).toMatchObject({ clientKind: 'api', sdk: 'python-requests', version: 2 });
+    expect(second).toMatchObject({
+      clientKind: 'api',
+      headerFingerprint: first?.version === 2 ? first.headerFingerprint : null,
+      sdk: 'curl',
+    });
+    yield* Effect.all(
+      ['one', 'two'].map((name) =>
+        send('/mcp', {
+          authorization: 'Bearer FAKE_TOKEN',
+          'mcp-method': 'tools/call',
+          'mcp-name': name,
+          'mcp-protocol-version': '2026-07-28',
+          'mcp-session-id': `FAKE_SESSION_${name}`,
+        }),
+      ),
+      { concurrency: 'unbounded' },
+    );
+    const sessions = seen.flatMap((item) => (item?.version === 2 && item.mcp !== undefined ? [item.mcp] : []));
+    expect(new Set(sessions.map((item) => item.sessionDigest)).size).toBe(2);
+    expect(new Set(sessions.map((item) => item.name))).toEqual(new Set(['one', 'two']));
+    expect(yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({ logs, seen })).not.toContain('FAKE_');
+    yield* dispose;
+  }),
+);

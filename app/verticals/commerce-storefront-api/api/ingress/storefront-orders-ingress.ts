@@ -80,10 +80,29 @@ const provesOutcome = ({ entityIds, storefrontOrder }: typeof PlacedOrderAnswerS
     : written.length === 0 && storefrontOrder.orderId === undefined;
 };
 
+/** The channel the order is forwarded on, and the staff member acting as the proven customer, when one does. */
+interface AdmittedCustomer {
+  readonly admitted: StorefrontPublicChangeChannelContext;
+  readonly staff?: Effect.Success<ReturnType<typeof shopperAccount>>['impersonation'];
+}
+
+/** What the command changes, by name; a quote of an order and the opening of a payment change nothing. */
+const writeOf = (command: PlaceStorefrontOrderPayload['command']) => {
+  if (Schema.is(ApplyPlaceStorefrontOrderCommandSchema)(command)) {
+    return command.dryRun === true ? undefined : 'order.place';
+  }
+  if (Schema.is(ChangeStorefrontPaymentCommandSchema)(command)) {
+    return command.confirmation === undefined ? undefined : 'order.change-payment';
+  }
+  return Schema.is(AbandonStorefrontSubmissionCommandSchema)(command) ? 'order.settle-submission' : undefined;
+};
+
 /**
- * A guest order names no customer; one that does names exactly the proven account and, if any, its Party. Settling a
+ * A guest order names no customer; one that does names exactly the proven account and, if any, its Party or the Party of
+ * the company the realm states it buys for now. Settling a
  * submission or opening a payment names the account its order may belong to: the same proof, so no client learns
- * another customer's order. Answers the channel the order is forwarded on.
+ * another customer's order. Answers the channel the order is forwarded on and the staff member acting as the customer, if
+ * one does.
  */
 const admitCustomer = (
   { command }: PlaceStorefrontOrderPayload,
@@ -97,22 +116,24 @@ const admitCustomer = (
     Schema.is(StartStorefrontPaymentCommandSchema)(command)
       ? command
       : undefined;
+  const unacted: AdmittedCustomer = { admitted: channel };
   if (named === undefined) {
-    return Effect.succeed(channel);
+    return Effect.succeed(unacted);
   }
   const namedAccount: string | undefined = named.customerAccountId;
   const namedParty: string | undefined = Schema.is(ApplyPlaceStorefrontOrderCommandSchema)(named)
     ? named.partyId
     : undefined;
   if (namedAccount === undefined && namedParty === undefined) {
-    return Effect.succeed(channel);
+    return Effect.succeed(unacted);
   }
-  return shopperAccount(channel, request, MERCHANDISE).pipe(
-    Effect.flatMap(({ account, delegateNext }) => {
+  return shopperAccount(channel, request, MERCHANDISE, writeOf(named)).pipe(
+    Effect.flatMap(({ account, delegateNext, impersonation }) => {
       const provenAccount: string = account.id;
-      const provenParty: string = account.partyId;
-      return namedAccount === provenAccount && (namedParty === undefined || namedParty === provenParty)
-        ? Effect.succeed({ ...channel, delegate: delegateNext })
+      const provenParties: readonly string[] =
+        account.company?.state === 'ACTIVE' ? [account.partyId, account.company.partyId] : [account.partyId];
+      return namedAccount === provenAccount && (namedParty === undefined || provenParties.includes(namedParty))
+        ? Effect.succeed<AdmittedCustomer>({ admitted: { ...channel, delegate: delegateNext }, staff: impersonation })
         : channel.refuse({ code: 'CUSTOMER_SESSION_INVALID' });
     }),
   );
@@ -126,11 +147,13 @@ const placeOrder = Effect.fn('StorefrontOrdersIngress.place')(function* placeOrd
   channel: StorefrontPublicChangeChannelContext,
   acceptedCurrencies?: readonly string[],
 ) {
-  const admitted = yield* admitCustomer(payload, request, channel);
+  const { admitted, staff } = yield* admitCustomer(payload, request, channel);
   // The registration comes from the authenticated channel, never the shopper's command or a market lookup.
-  const orderPayload = Schema.is(ApplyPlaceStorefrontOrderCommandSchema)(payload.command)
+  const registered = Schema.is(ApplyPlaceStorefrontOrderCommandSchema)(payload.command)
     ? { ...payload, storefrontAppId: channel.storefrontAppId }
     : payload;
+  // From the realm's own session, so an order is marked as placed by staff whatever the storefront sends.
+  const orderPayload = staff === undefined ? registered : { ...registered, placedByStaff: staff };
   const answer = yield* forwardCustomerChange(
     channel,
     ownerJson(admitted, {
@@ -170,7 +193,7 @@ const saveCarts = Effect.fn('StorefrontOrdersIngress.saveCarts')(function* saveC
   },
   channel: StorefrontPublicChangeChannelContext,
 ) {
-  const { account, delegateNext } = yield* shopperAccount(channel, request, MERCHANDISE);
+  const { account, delegateNext } = yield* shopperAccount(channel, request, MERCHANDISE, 'cart.save');
   const subject: string = account.id;
   if (subject !== payload.command.customerAccountId) {
     return yield* channel.refuse({ code: 'CUSTOMER_SESSION_INVALID' });

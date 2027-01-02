@@ -11,7 +11,8 @@ import type { Operation } from "@ontos/storefront-runtime";
 import { createOperation, OWNER_WORK_LIMIT } from "@ontos/storefront-runtime";
 import { Effect, Result, Schema } from "effect";
 
-import { inChannel, requestChannel } from "./channel";
+import { plainText } from "@/feeds/feed-format";
+import { inDetached } from "./detached";
 import { OntosError, OperationError, storefrontRead } from "./gateway";
 import { storefrontRuntime } from "./runtime";
 import { renderOperation } from "./render-operation";
@@ -106,6 +107,17 @@ const seoText = (
   content: StorefrontContent,
   field: "description" | "title" | "shareTitle" | "shareDescription" | "summary",
 ) => content.seo?.entries.find((entry) => entry.field === field)?.text;
+/** Texts taken from the old shop end with its name; the page title adds the brand itself. */
+const seoTitle = (content: StorefrontContent, field: "title" | "shareTitle") => {
+  const text = seoText(content, field);
+  const end = text?.lastIndexOf("|") ?? -1;
+  return text !== undefined && end > 0 && /^AKROS(?: b2c)?$/iu.test(text.slice(end + 1).trim())
+    ? text.slice(0, end).trim()
+    : text;
+};
+/** Some of them carry markup, which a search result would show as text. */
+const seoDescription = (content: StorefrontContent, field: "description" | "shareDescription") =>
+  plainText(seoText(content, field));
 
 /** A published text is an article only when Content calls it one and it sits on a blog use. */
 export const articleOf = (content: StorefrontContent): Article | undefined => {
@@ -124,10 +136,10 @@ export const articleOf = (content: StorefrontContent): Article | undefined => {
     language: content.language,
     lead: summary === undefined ? lead : [{ text: summary, type: "text" }],
     perex: summary ?? perexOf(content.blocks),
-    seoDescription: seoText(content, "description"),
-    seoTitle: seoText(content, "title"),
-    shareDescription: seoText(content, "shareDescription"),
-    shareTitle: seoText(content, "shareTitle"),
+    seoDescription: seoDescription(content, "description"),
+    seoTitle: seoTitle(content, "title"),
+    shareDescription: seoDescription(content, "shareDescription"),
+    shareTitle: seoTitle(content, "shareTitle"),
     slug,
     title: content.title,
     updatedOn: content.attribution?.factualUpdatedOn,
@@ -144,7 +156,7 @@ const query = (params: Readonly<Record<string, string | undefined>>) => {
   return search.toString();
 };
 
-/** Published Content is the same for every visitor of a channel: shared like the catalogue, stale while refreshing. */
+/** Published Content is the same for every visitor: shared like the catalogue, stale while refreshing. */
 const CONTENT_TTL_MS = 15_000;
 
 /** Content that is not there in this language, or is no longer published, is a missing page. */
@@ -213,8 +225,8 @@ export const readPage = async (slug: string, language: string) => {
   return content && PAGE_KINDS.has(content.kind)
     ? {
         ...content,
-        seoDescription: seoText(content, "description"),
-        seoTitle: seoText(content, "title"),
+        seoDescription: seoDescription(content, "description"),
+        seoTitle: seoTitle(content, "title"),
       }
     : undefined;
 };
@@ -303,10 +315,9 @@ const loadListed = async (
 ): Promise<ListedRevision | undefined> => {
   const operation = storefrontRuntime.runSync(createOperation());
   try {
-    const channel = await requestChannel();
     const content = await unlessMissing(
       async () =>
-        await inChannel(channel, async () => await loadUse(useKey, language, contentId, operation)),
+        await inDetached(async () => await loadUse(useKey, language, contentId, operation)),
     );
     if (content?.useKey !== useKey || content.language !== language) {
       return undefined;
@@ -336,15 +347,7 @@ const readListed = async (
   caller?: Operation,
 ): Promise<ListedRevision | undefined> => {
   const { contentId, dependencies, language, revisionId, useKey, variantId } = entry;
-  const key = JSON.stringify([
-    await requestChannel(),
-    language,
-    useKey,
-    contentId,
-    variantId,
-    revisionId,
-    dependencies,
-  ]);
+  const key = JSON.stringify([language, useKey, contentId, variantId, revisionId, dependencies]);
   const held = listedRevisions.get(key);
   if (held !== undefined) {
     return held;

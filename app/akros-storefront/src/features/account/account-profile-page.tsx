@@ -11,6 +11,7 @@ import { AccountShell } from "@/components/account-shell";
 import { PasswordChange } from "./password-change";
 import { requestPasswordChange } from "./password-change-request";
 import type { CustomerAccount } from "@/ontos/account";
+import { staffSessionHeaders } from "@/lib/staff-session";
 import { isCustomerProfile } from "@/ontos/profile-model";
 import { publishHeaderSession } from "./header-session";
 import { resetCustomerData } from "@/features/cart/reset-customer-data";
@@ -55,7 +56,7 @@ export const AccountProfilePage = ({
     try {
       const response = await fetch("/api/ontos/account/profile", {
         body: JSON.stringify(values),
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", ...staffSessionHeaders() },
         method: "POST",
       });
       const result: unknown = await response.json();

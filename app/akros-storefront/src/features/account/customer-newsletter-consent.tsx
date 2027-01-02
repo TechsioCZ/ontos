@@ -7,6 +7,7 @@ import { FormCheckbox } from "@techsio/ui-kit/molecules/form-checkbox";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { confirmsNewsletterChoice, isCustomerNewsletterConsent } from "@/ontos/consent-model";
 import type { CustomerNewsletterConsent } from "@/ontos/consent-model";
+import { staffSessionHeaders } from "@/lib/staff-session";
 import { useDictionary } from "@/ontos/market-context";
 
 type NewsletterCopy = ReturnType<typeof useDictionary>["account"]["newsletter"];
@@ -99,7 +100,7 @@ const createConsentStore = (copy: NewsletterCopy) => {
       const result = await readResponse(
         await fetch("/api/ontos/account/consent", {
           body: JSON.stringify({ ...fields, requestId: request.requestId }),
-          headers: { "content-type": "application/json" },
+          headers: { "content-type": "application/json", ...staffSessionHeaders() },
           method: "POST",
           signal,
         }),

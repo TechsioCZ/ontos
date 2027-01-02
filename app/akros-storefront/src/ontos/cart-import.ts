@@ -14,7 +14,6 @@ import { getActiveMarketEntry } from "./active-market";
 import { createCatalog } from "./catalog-model";
 import { readCartProducts } from "./catalog-server";
 import type { CatalogProduct } from "./catalog-types";
-import { requestChannel } from "./channel";
 import { createMarketReadOperation } from "./market";
 import { resolveCartLine } from "./reorder";
 import type { ReorderSkipReason } from "./reorder";
@@ -64,11 +63,8 @@ const currentCatalog = {
   findCodes: async (codes: readonly string[], options: OperationOptions) => {
     const reads = createMarketReadOperation(options);
     try {
-      const [channel, { locale, marketId }] = await Promise.all([
-        requestChannel(),
-        getActiveMarketEntry(reads),
-      ]);
-      return await findCodes({ channel, locale, marketId }, codes, options.operation);
+      const { locale, marketId } = await getActiveMarketEntry(reads);
+      return await findCodes({ locale, marketId }, codes, options.operation);
     } finally {
       reads.dispose();
     }

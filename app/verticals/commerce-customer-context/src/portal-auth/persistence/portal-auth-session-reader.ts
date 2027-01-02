@@ -13,6 +13,7 @@ import {
   encodeCommerceSessionReference,
   parseCommerceSessionReference,
 } from '../../../api/portal-auth/provider/session-reference.ts';
+import { isSwitchedOffStaffSession } from '../impersonation/staff-impersonation-switch.ts';
 import { CommercePortalAuthDatabase } from './portal-auth-database-service.ts';
 import type { CommercePortalAuthDatabaseExecutor } from './portal-auth-database-types.ts';
 import { session, user } from './portal-auth-tables.ts';
@@ -24,6 +25,9 @@ const makeCommercePortalAuthSessionReader = (
   findBySessionId: Effect.fn('CommercePortalAuthSessionReader.findBySessionId')(function* findBySessionId(
     sessionId: string,
   ): Effect.fn.Return<Option.Option<CommercePortalAuthAuthoritativeSession>, CommercePortalAuthSessionReadUnavailable> {
+    if (yield* isSwitchedOffStaffSession(sessionId)) {
+      return Option.none();
+    }
     const rows = yield* database
       .select({
         banExpiresAt: user.banExpires,

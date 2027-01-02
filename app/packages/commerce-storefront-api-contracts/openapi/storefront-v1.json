@@ -817,6 +817,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -1193,6 +1194,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -1523,6 +1525,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -2060,6 +2063,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -2479,6 +2483,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -3027,6 +3032,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -3386,6 +3392,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -3822,6 +3829,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -4236,6 +4244,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -4585,6 +4594,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -5009,6 +5019,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -5358,6 +5369,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -5790,6 +5802,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -6169,6 +6182,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -6524,6 +6538,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -28910,6 +28925,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -29836,6 +29852,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -30186,6 +30203,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -31074,6 +31092,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -31484,6 +31503,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -50130,6 +50150,521 @@
         "x-ontos-permission": "demo.merchandise.place-storefront-order; the commerce.storefront-client workload relayed by this edge (accessActor)"
       }
     },
+    "/storefront/v1/merchandise/homepage-sections": {
+      "get": {
+        "tags": [
+          "storefront-merchandise"
+        ],
+        "operationId": "storefront-merchandise.homepage-sections",
+        "parameters": [
+          {
+            "name": "ontos-channel",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "B2C",
+                "B2B"
+              ]
+            },
+            "required": true,
+            "description": "The Channel the storefront calls for, `B2C` or `B2B`, exactly so. Required; an absent or unknown value is a `400`, and a Channel the route does not serve is a `403`."
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}$"
+            },
+            "required": false,
+            "description": "The W3C Trace Context `traceparent`, version 00. The request continues a valid one; an absent or malformed one starts a trace of its own."
+          },
+          {
+            "name": "x-correlation-id",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "maxLength": 128,
+              "pattern": "^[\\w.:-]+$"
+            },
+            "required": false,
+            "description": "A token of up to 128 letters, digits and `.:_-` that identifies the request in logs and authorizes nothing. It is stated back in the `X-Correlation-Id` of the answer; an absent or malformed one is replaced by one the edge makes."
+          },
+          {
+            "name": "marketId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+              "format": "uuid"
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "configured": {
+                      "type": "boolean"
+                    },
+                    "nextScheduleChangeAt": {
+                      "type": "string"
+                    },
+                    "resolvedAt": {
+                      "type": "string"
+                    },
+                    "sections": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "cards": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "catalogVariantId": {
+                                  "type": "string"
+                                },
+                                "detailPath": {
+                                  "type": "string"
+                                },
+                                "imageAlt": {
+                                  "type": "string"
+                                },
+                                "imageSrc": {
+                                  "type": "string"
+                                },
+                                "localizedProductName": {
+                                  "type": "object",
+                                  "properties": {
+                                    "en": {
+                                      "type": "object",
+                                      "properties": {
+                                        "name": {
+                                          "type": "string"
+                                        },
+                                        "slug": {
+                                          "type": "string",
+                                          "maxLength": 120,
+                                          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+                                        }
+                                      },
+                                      "required": [
+                                        "name"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    "sk": {
+                                      "type": "object",
+                                      "properties": {
+                                        "name": {
+                                          "type": "string"
+                                        },
+                                        "slug": {
+                                          "type": "string",
+                                          "maxLength": 120,
+                                          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+                                        }
+                                      },
+                                      "required": [
+                                        "name"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "localizedVariantName": {
+                                  "type": "object",
+                                  "properties": {
+                                    "en": {
+                                      "type": "object",
+                                      "properties": {
+                                        "name": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "name"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    "sk": {
+                                      "type": "object",
+                                      "properties": {
+                                        "name": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "name"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "parameters": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "label": {
+                                        "type": "string"
+                                      },
+                                      "unit": {
+                                        "type": "string"
+                                      },
+                                      "value": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": [
+                                      "label",
+                                      "unit",
+                                      "value"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "price": {
+                                  "type": "object",
+                                  "properties": {
+                                    "currency": {
+                                      "type": "string",
+                                      "pattern": "^[A-Z]{3}$"
+                                    },
+                                    "grossMinor": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "netMinor": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "originalGrossMinor": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "unit": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "currency",
+                                    "grossMinor",
+                                    "netMinor",
+                                    "unit"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "productName": {
+                                  "type": "string"
+                                },
+                                "variant": {
+                                  "type": "object",
+                                  "properties": {
+                                    "productId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 300
+                                    },
+                                    "variantId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 300
+                                    }
+                                  },
+                                  "required": [
+                                    "productId",
+                                    "variantId"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "variantCode": {
+                                  "type": "string"
+                                },
+                                "variantName": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "detailPath",
+                                "parameters",
+                                "productName",
+                                "variant",
+                                "variantCode"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "minItems": 1
+                          },
+                          "id": {
+                            "type": "string",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                            "format": "uuid"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "cards",
+                          "id",
+                          "name"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "configured",
+                    "resolvedAt",
+                    "sections"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "StorefrontInvalidRequestProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "StorefrontAuthenticationProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontAuthenticationProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "StorefrontForbiddenProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontForbiddenProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "StorefrontNotFoundProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontNotFoundProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "StorefrontConflictProblem | StorefrontActionAlreadyCommittedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontConflictProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionAlreadyCommittedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "StorefrontPreconditionFailedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionFailedProblem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "StorefrontRequestTooLargeProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontRequestTooLargeProblem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "StorefrontIneligibleProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontIneligibleProblem"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "StorefrontPreconditionProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "StorefrontRateLimitedProblem | StorefrontRetryableRateLimitedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontRateLimitedProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontRetryableRateLimitedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "StorefrontInternalProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInternalProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "StorefrontUnavailableProblem | StorefrontActionUnavailableProblem | StorefrontActionCommitUnconfirmedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionCommitUnconfirmedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "StorefrontTimeoutProblem | StorefrontActionTimeoutProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontTimeoutProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionTimeoutProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "The homepage sections of stock-variant cards this storefront application shows now in the market, in order, each with at least one card. Without `Ontos-Customer-Session` they are a guest’s; with one they are those of the account the Commerce Portal realm proves, a company’s buyer included, and a session it does not admit is refused (`401` `CUSTOMER_SESSION_INVALID`), never answered as a guest. The cards, their order and the stated price are the shop’s public ones for everybody; a signed-in customer’s own price is read from `/storefront/v1/portal-account/catalog-page-prices`. Resolved for each request: an answer is not shared between customers or reused.",
+        "x-ontos-acceptance": {
+          "negative": [
+            {
+              "file": "verticals/commerce-storefront-api/tests/unit/storefront-merchandise.test.ts",
+              "rows": [
+                "ID-03",
+                "ID-04",
+                "RD-08"
+              ]
+            }
+          ],
+          "positive": [
+            {
+              "file": "verticals/commerce-storefront-api/tests/unit/storefront-merchandise.test.ts",
+              "rows": [
+                "RD-11"
+              ]
+            }
+          ]
+        },
+        "x-ontos-audience": {
+          "actors": [
+            "guest"
+          ],
+          "channels": [
+            "B2C",
+            "B2B"
+          ]
+        },
+        "x-ontos-availability": {
+          "ownerIssues": [],
+          "state": "available",
+          "waitingComponents": []
+        },
+        "x-ontos-error-codes": [
+          "AUTHORIZATION_UNAVAILABLE",
+          "CUSTOMER_SESSION_INVALID",
+          "INTERNAL_ERROR",
+          "ORIGIN_NOT_ALLOWED",
+          "OWNER_SERVICE_TIMEOUT",
+          "PRODUCT_DATA_UNAVAILABLE",
+          "REQUEST_INVALID",
+          "REQUEST_LIMIT_EXCEEDED",
+          "REQUEST_TOO_LARGE",
+          "STOREFRONT_AUTHENTICATION_FAILED",
+          "STOREFRONT_CHANNEL_FORBIDDEN",
+          "STOREFRONT_CONFIGURATION_UNAVAILABLE",
+          "STOREFRONT_NOT_CURRENT",
+          "STOREFRONT_NOT_PERMITTED"
+        ],
+        "x-ontos-owner-attempt-budget": 4,
+        "x-ontos-owner-operations": [
+          "commerce.storefront-registry.api.current-storefront-application",
+          "commerce.customer-context.api.portal-auth-customer-account",
+          "commerce.customer-context.api.storefront-purchasing-context",
+          "demo.merchandise.api.resolved-homepage-sections"
+        ],
+        "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
+      }
+    },
     "/storefront/v1/merchandise/customer-orders": {
       "get": {
         "tags": [
@@ -66783,6 +67318,75 @@
                         "account": {
                           "type": "object",
                           "properties": {
+                            "company": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "companyId": {
+                                      "type": "string",
+                                      "maxLength": 64
+                                    },
+                                    "counterpartyId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 300
+                                    },
+                                    "name": {
+                                      "type": "string",
+                                      "maxLength": 300
+                                    },
+                                    "partyId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 300
+                                    },
+                                    "permissions": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string",
+                                        "maxLength": 200
+                                      }
+                                    },
+                                    "profileId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 300
+                                    },
+                                    "state": {
+                                      "type": "string",
+                                      "enum": [
+                                        "ACTIVE"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "counterpartyId",
+                                    "name",
+                                    "partyId",
+                                    "permissions",
+                                    "profileId",
+                                    "state"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "state": {
+                                      "type": "string",
+                                      "enum": [
+                                        "UNAVAILABLE"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "state"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              ]
+                            },
                             "email": {
                               "type": "string",
                               "maxLength": 320
@@ -66813,6 +67417,27 @@
                             "name",
                             "partyId",
                             "tenantId"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "impersonation": {
+                          "type": "object",
+                          "properties": {
+                            "expiresAt": {
+                              "type": "string"
+                            },
+                            "staffName": {
+                              "type": "string",
+                              "maxLength": 300
+                            },
+                            "testOrders": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "expiresAt",
+                            "staffName",
+                            "testOrders"
                           ],
                           "additionalProperties": false
                         },
@@ -70089,33 +70714,50 @@
             }
           }
         },
-        "description": "Demo storefronts only. Signs the shopper in with e-mail and password; answers `201` with `Location` of the portal account and the new session’s cookies. `MFA_REQUIRED` names the second factors the realm asks first. A wrong e-mail or password is `401` PORTAL_CREDENTIALS_INVALID, an unverified address `403` PORTAL_EMAIL_UNVERIFIED. The password is never answered or logged. The storefront forwards the shopper’s `Origin` (`403` ORIGIN_NOT_ALLOWED without one) and an Idempotency-Key; the change is sent once and the realm does not answer a repeat from it. Cookies the realm sets or clears come back in `Ontos-Portal-Set-Cookies`.",
+        "description": "Demo storefronts only. Signs the shopper in with e-mail and password; answers `201` with `Location` of the portal account and the new session’s cookies. `MFA_REQUIRED` names the second factors the realm asks first. A wrong e-mail or password is `401` PORTAL_CREDENTIALS_INVALID, an unverified address `403` PORTAL_EMAIL_UNVERIFIED. The password is never answered or logged. A staff member acting as a customer sends the one-time `staffCode` of the administration instead; a used or late one is `401` PORTAL_CREDENTIALS_INVALID. The storefront forwards the shopper’s `Origin` (`403` ORIGIN_NOT_ALLOWED without one) and an Idempotency-Key; the change is sent once and the realm does not answer a repeat from it. Cookies the realm sets or clears come back in `Ontos-Portal-Set-Cookies`.",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "properties": {
-                  "email": {
-                    "type": "string",
-                    "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
-                    "minLength": 2,
-                    "maxLength": 320
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "email": {
+                        "type": "string",
+                        "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                        "minLength": 2,
+                        "maxLength": 320
+                      },
+                      "password": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 2048
+                      },
+                      "rememberMe": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "email",
+                      "password"
+                    ],
+                    "additionalProperties": false
                   },
-                  "password": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 2048
-                  },
-                  "rememberMe": {
-                    "type": "boolean"
+                  {
+                    "type": "object",
+                    "properties": {
+                      "staffCode": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9_-]{43}$"
+                      }
+                    },
+                    "required": [
+                      "staffCode"
+                    ],
+                    "additionalProperties": false
                   }
-                },
-                "required": [
-                  "email",
-                  "password"
-                ],
-                "additionalProperties": false
+                ]
               }
             }
           },

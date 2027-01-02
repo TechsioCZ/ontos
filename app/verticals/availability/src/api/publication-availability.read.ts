@@ -36,6 +36,8 @@ const channelPublicationOwnerReadsWorkload = 'commerce.channel-publication.owner
 /** The edge asks for the anonymous product page of a public Channel, under the storefront's own workload. */
 const storefrontEdgeAppId = 'commerce-storefront-api';
 const storefrontClientWorkload = 'commerce.storefront-client';
+/** Merchandise previews the homepage sections of a storefront for its staff (#2466). */
+const merchandiseAppId = 'merchandise';
 
 export const publicationAvailabilityCalls = {
   backendConfiguration: declaredCall(
@@ -113,6 +115,15 @@ const isPublicationBuilder = (scope: OperationalScope): boolean => {
 };
 
 /**
+ * Merchandise relaying the staff member who previews homepage sections, whose own rights admit every owner read. It takes
+ * the Storefront Application from the Storefront Registry's answer, as the builder does.
+ */
+const isStaffPreview = (scope: OperationalScope): boolean =>
+  readVerifiedGatewayWorkload(scope) === undefined &&
+  readVerifiedGatewayActor(scope)?.appId === merchandiseAppId &&
+  scope.authMethod === 'session';
+
+/**
  * The storefront edge relaying its own storefront. The application it names is not trusted: the Storefront Registry is
  * asked, and only its Current application that states the asked Channel public is answered about.
  */
@@ -152,6 +163,7 @@ export const runPublicationAvailability = Effect.fn('PublicationAvailabilityRead
 ) {
   const admitted =
     isPublicationBuilder(context.scope) ||
+    isStaffPreview(context.scope) ||
     (yield* admitsStorefront(input, context.scope, (request) => context.call('storefrontApplication', request)));
   if (!admitted) {
     return yield* new ReadPermissionDenied({
@@ -187,10 +199,12 @@ const publicationAvailabilityEntrypoint = defineTenantModuleEntrypoint({
 export const publicationAvailabilityRead = defineRead(
   {
     accessActor: {
-      callers: [channelPublicationAppId, storefrontEdgeAppId],
+      callers: [channelPublicationAppId, storefrontEdgeAppId, merchandiseAppId],
       reason:
-        "Channel Publication states the availability of the offers it publishes, and the Commerce Storefront API edge the same answer on the anonymous product page of a public Channel, under each one's own workload.",
+        "Channel Publication states the availability of the offers it publishes, and the Commerce Storefront API edge the same answer on the anonymous product page of a public Channel, under each one's own workload. Merchandise relays the staff member who previews homepage sections, under that person's own rights.",
       subject: 'rights',
+      // Merchandise brings only a staff member here; it asks for a storefront through the current set read.
+      subjectWorkloadCallers: [channelPublicationAppId, storefrontEdgeAppId],
       subjectWorkloads: [channelPublicationOwnerReadsWorkload, storefrontClientWorkload],
     },
     accessDeclaration: {

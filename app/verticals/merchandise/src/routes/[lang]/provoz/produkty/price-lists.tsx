@@ -80,7 +80,7 @@ const ReadState = ({ reason }: { readonly reason?: PriceListFailure | undefined 
 };
 
 const classLabelKey = 'priceLists.classLabel';
-const directoryStates = ['all', 'current', 'noPrices', 'scheduled', 'retired'] as const;
+const directoryStates = ['current', 'noPrices', 'scheduled', 'retired', 'all'] as const;
 const comparisonStates = ['current', 'noPrices', 'unverified', 'scheduled', 'retired', 'all'] as const;
 const listFilters = (query: CatalogQuery, comparing: boolean) => {
   const states = comparing ? comparisonStates : directoryStates;
@@ -111,6 +111,10 @@ const listState = (list: PriceList | ComparedList) => {
   return list.status === 'current' && list.products === 0 ? 'noPrices' : list.status;
 };
 
+/** In the directory a list in force stays current even before it has prices; `noPrices` narrows to those without any. */
+const inState = (list: PriceList | ComparedList, status: string) =>
+  status === 'all' || listState(list) === status || ('products' in list && list.status === status);
+
 const priceListRank = (list: PriceList | ComparedList) => comparisonStates.indexOf(listState(list));
 const startOf = (list: PriceList | ComparedList) =>
   'price' in list && list.price.state === 'found' ? list.price.effectiveFrom : list.activeFrom;
@@ -133,7 +137,7 @@ const priceListSlice = <T extends PriceList | ComparedList>(
         fold(value).includes(needle),
       ),
   );
-  const matches = status === 'all' ? searchResults : searchResults.filter((list) => status === listState(list));
+  const matches = searchResults.filter((list) => inState(list, status));
   const sorted = matches.toSorted((left, right) => {
     const difference = {
       name: 0,
@@ -348,7 +352,7 @@ const Directory = ({ groups, url }: { readonly groups: PriceGroups; readonly url
   return (
     <PriceListTable
       count={slice.count}
-      empty={k('priceLists.empty')}
+      empty={k(answer.value.lists.length === 0 ? 'priceLists.empty' : 'priceLists.noneCurrent')}
       onClear={slice.filtered ? () => url.update({ page: null, q: null, state: null }) : undefined}
       page={slice.page}
       rows={slice.rows}

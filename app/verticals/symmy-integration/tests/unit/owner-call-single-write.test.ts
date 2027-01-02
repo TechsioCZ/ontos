@@ -3,7 +3,6 @@ import { Effect, FileSystem } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 const migrations = new URL('../../drizzle/', import.meta.url).pathname;
-const reviewed = '20261231155500_symmy-complete-source-products';
 const flat = (text: string) => text.replaceAll(/\s+/gu, ' ').trim();
 
 const creates = (statement: string, name: string) =>
@@ -37,12 +36,13 @@ const newest = Effect.fnUntraced(function* newestRoutine(name: string) {
 it.layer(NodeServices.layer)((suite) => {
   // An owner call checks the commands and receipts of a new product itself, to store them in its one write. Whoever
   // changes what the canonical routine accepts has to change the owner call with it, and then the names here.
-  for (const { blocks, call, canonical, own, theirs } of [
+  for (const { blocks, call, canonical, own, reviewed, theirs } of [
     {
       blocks: 5,
       call: 'pin_symmy_owner_call',
       canonical: 'record_symmy_resolved_effect',
       own: 'v_resolved',
+      reviewed: '20270101120000_symmy-company-price-group',
       theirs: 'p_resolved',
     },
     {
@@ -50,6 +50,7 @@ it.layer(NodeServices.layer)((suite) => {
       call: 'answer_symmy_owner_call',
       canonical: 'record_symmy_owner_receipt',
       own: 'v_receipt',
+      reviewed: '20261231155500_symmy-complete-source-products',
       theirs: 'p_receipt',
     },
   ]) {

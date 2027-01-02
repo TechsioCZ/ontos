@@ -170,7 +170,8 @@ const cases: readonly Case[] = [
   {
     name: 'the other Channel',
     seen: {
-      customerAction: '403 STOREFRONT_CHANNEL_FORBIDDEN',
+      // One shop (#2526): a company's buyer changes the company on the B2C Channel too.
+      customerAction: '201',
       customerRead: '200',
       publicRead: '200',
       versionedChange: '403 STOREFRONT_CHANNEL_FORBIDDEN',

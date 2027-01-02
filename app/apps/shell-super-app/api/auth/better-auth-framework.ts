@@ -17,6 +17,12 @@ import { mcpResourceUrlOf } from '../../shared/mcp-resource.ts';
 import { fetchClientMetadataResource as fetchClientMetadataOnNode } from './cimd-transport.node.ts';
 import { fetchClientMetadataResource as fetchClientMetadataOnWorkerd } from './cimd-transport.workerd.ts';
 import { StaffSessionObserver } from './db/staff-security-events.ts';
+import {
+  attributeSessionEnd,
+  grantSession,
+  passwordVerification,
+  withAuthWriteAttribution,
+} from './db/write-attribution.ts';
 import { AuthConfig } from './config.ts';
 import type { AuthConfigValue } from './config.ts';
 import { AUTH_OPERATION_TIMEOUT_MS, observeSignInPhase } from './observability.ts';
@@ -208,7 +214,9 @@ const makeShellBetterAuth = (configuration: AuthConfigValue, allowFixtureSignUp:
               Effect.Error<typeof bindings.sessionCreated>
             >).bind(undefined, bindings.sessionCreated);
           }, Fn.apply({})),
-          before: Fn.flow((session: BetterAuthSession) => {
+          before: Fn.flow((...creation: Parameters<typeof grantSession>) => {
+            const [session] = creation;
+            grantSession(...creation);
             const bindings = requestBindings();
             return (bindings.runResolverEffect<Effect.Success<ReturnType<ShellSessionCreateHook>>, APIError>).bind(
               undefined,
@@ -225,6 +233,13 @@ const makeShellBetterAuth = (configuration: AuthConfigValue, allowFixtureSignUp:
               Effect.Error<typeof Effect.void>
             >).bind(undefined, Effect.void);
           }, Fn.apply({})),
+          before: Fn.flow((...ending: Parameters<typeof attributeSessionEnd>) => {
+            attributeSessionEnd(...ending);
+            return (requestBindings().runResolverEffect<
+              Effect.Success<typeof Effect.void>,
+              Effect.Error<typeof Effect.void>
+            >).bind(undefined, Effect.void);
+          }, Fn.apply({})),
         },
       },
     },
@@ -236,7 +251,9 @@ const makeShellBetterAuth = (configuration: AuthConfigValue, allowFixtureSignUp:
       password: {
         verify: Fn.flow((input: Parameters<typeof verifyPassword>[0]) => {
           const bindings = requestBindings();
+          const verified = passwordVerification(input.hash);
           const verification = Effect.tryPromise(verifyPassword.bind(undefined, input)).pipe(
+            Effect.tap((matches) => (matches ? Effect.sync(verified) : Effect.void)),
             Effect.timeout(AUTH_OPERATION_TIMEOUT_MS),
             observeSignInPhase('credential-verify'),
           );
@@ -246,6 +263,8 @@ const makeShellBetterAuth = (configuration: AuthConfigValue, allowFixtureSignUp:
           >).bind(undefined, verification);
         }, Fn.apply({})),
       },
+      // Runs in the transaction of the password write, before it: either every old session ends or the password stays.
+      revokeSessionsOnPasswordReset: true,
     },
     logger: {
       disabled: true,
@@ -506,23 +525,25 @@ const makeBetterAuthFramework = Effect.fn('BetterAuthFramework.make')(function* 
   };
   const callAuth: BetterAuthDispatcher = (operation) => {
     const nativeOperation = () => operation(getAuth());
-    return Effect.withFiber((fiber) =>
-      Effect.callback(function dispatchNativeAuth(resume, signal) {
-        betterAuthRequest.run(
-          {
-            ...bindings,
-            observeSession: Context.get(fiber.context, StaffSessionObserver),
-            sessionCreation: { startedAt: null },
-          },
-          Effect.runCallbackWith(fiber.context),
-          Effect.suspend(nativeOperation),
-          {
-            onExit: resume,
-            scheduler: this,
-            signal,
-          },
-        );
-      }),
+    return withAuthWriteAttribution()(
+      Effect.withFiber((fiber) =>
+        Effect.callback(function dispatchNativeAuth(resume, signal) {
+          betterAuthRequest.run(
+            {
+              ...bindings,
+              observeSession: Context.get(fiber.context, StaffSessionObserver),
+              sessionCreation: { startedAt: null },
+            },
+            Effect.runCallbackWith(fiber.context),
+            Effect.suspend(nativeOperation),
+            {
+              onExit: resume,
+              scheduler: this,
+              signal,
+            },
+          );
+        }),
+      ),
     );
   };
   return { allowFixtureSignUp, callAuth, issuer: oauthIssuerFor(configuration.baseUrl) };

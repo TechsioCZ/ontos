@@ -21,8 +21,10 @@ import {
   Config,
   ConfigProvider,
   DateTime,
+  Deferred,
   Duration,
   Effect,
+  Fiber,
   Layer,
   Option,
   Redacted,
@@ -30,6 +32,7 @@ import {
   Stream,
 } from 'effect';
 import { HttpBody, HttpClient } from 'effect/http';
+import type { SqlError } from 'effect/sql/SqlError';
 
 import {
   SymmyFixtureAdmissionSchema,
@@ -70,6 +73,8 @@ import {
   seedCustomerFixtureProviderPrincipal as seedPrincipal,
 } from './symmy-c14-customer-native-authority.mts';
 import { nativePorts } from './native-fixture-ports.mts';
+import { bindFixtureRoutes } from './symmy-c14-route-identities.mts';
+import { recordSymmyRetentionPolicies } from './symmy-route-data-fixture.mts';
 import {
   buildProductOwner,
   buildProductWorker,
@@ -315,7 +320,7 @@ const seedDeployment = Effect.fn('SymmyCustomerImport.seedDeployment')(function*
     (tenant_id, legal_entity_id, principal_id, route_id, route_key, route_revision, mapping_version, fixture_ids, fixture_plan, active)
     values (${tenantId},${legalEntityId},${integration.principalId},${SYMMY_DEMO_GROUPS_ROUTE},'customerGroupsBatch',
       ${revision},${revision},array['source-template'],${admin.json(groups)},true)`;
-  return { integration, ownerId };
+  return { integration, ownerId, workerId };
 });
 
 /**
@@ -342,7 +347,9 @@ const seedStableHistory = Effect.fn('SymmyCustomerImport.seedStableHistory')(fun
       effects: item.effects.filter(
         ({ operation }) =>
           operation.entrypointKey !== 'party.registry.update-party' &&
-          operation.entrypointKey !== 'commerce.tax.import-buyer-vat-status',
+          operation.entrypointKey !== 'commerce.tax.import-buyer-vat-status' &&
+          operation.entrypointKey !== 'commerce.customer-context.assign-counterparty-price-group' &&
+          operation.entrypointKey !== 'pricing.price-group-catalog.api.price-group-source-associations',
       ),
     })),
   };
@@ -412,9 +419,9 @@ const observe = <Value, Failure, Requirements>(
 const acceptedStatuses = new Set<string>(['accepted_change', 'accepted_no_change', 'duplicate']);
 /** A finished job that did not accept every step, with each step it did not accept; none when all were accepted. */
 const notAllAccepted = (customerId: string, job: typeof SymmyFixtureJobStatusSchema.Type) => {
-  const refused = (job.items ?? []).flatMap(({ effects }) =>
-    effects.filter((effect) => !acceptedStatuses.has(effect.status)),
-  );
+  const refused = (job.items ?? [])
+    .flatMap((item) => item.effects)
+    .filter((effect) => !acceptedStatuses.has(effect.status));
   return job.status === 'completed_all' && refused.length === 0 ? [] : [{ customerId, refused, status: job.status }];
 };
 
@@ -482,10 +489,307 @@ const expectResumedOnNextAttempt = Effect.fn('SymmyCustomerImport.resumedOnNextA
   ).toEqual([{ attempts: 18, status: 'done' }]);
 });
 
+const priceGroupAssignment = 'commerce.customer-context.assign-counterparty-price-group';
+const priceGroupOperations = [priceGroupAssignment, 'pricing.price-group-catalog.api.price-group-source-associations'];
+/** The customers route without the price class operations, as the release before them enrolled it. */
+const withoutPriceGroups = (admin: PgClient.PgClient) =>
+  admin`update symmy_integration.job_routes r set fixture_plan=jsonb_set(r.fixture_plan,'{items,0,effects}',
+      (select jsonb_agg(effect order by position) from jsonb_array_elements(r.fixture_plan#>'{items,0,effects}')
+        with ordinality as enrolled(effect,position)
+        where effect#>>'{operation,entrypointKey}' <> all(${priceGroupOperations}::text[])))
+    where r.tenant_id=${tenantId} and r.route_id=${SYMMY_DEMO_CUSTOMERS_ROUTE}`;
+/** The customers route beside the plan of every job it has outstanding. */
+const customersImport = (admin: PgClient.PgClient) =>
+  admin`select g.epoch::text as epoch, g.active, r.change_token as token,
+      jsonb_path_query_array(r.fixture_plan,'$.items[*].effects[*].operation.entrypointKey') as operations,
+      (select count(*)::integer from symmy_integration.route_enrollment_records e
+        where e.tenant_id=r.tenant_id and e.route_id=r.route_id and e.change='replace') as replaced,
+      (select jsonb_object_agg(j.job_id,j.execution_plan) from symmy_integration.import_jobs j
+        where j.tenant_id=r.tenant_id and j.route_id=r.route_id) as plans
+    from symmy_integration.job_routes r
+    join core.source_execution_gates g on g.tenant_id=r.tenant_id and g.gate_id=r.route_id
+    where r.tenant_id=${tenantId} and r.route_id=${SYMMY_DEMO_CUSTOMERS_ROUTE}`.pipe(
+    Effect.flatMap(
+      Schema.decodeUnknownEffect(
+        Schema.Tuple([
+          Schema.Struct({
+            active: Schema.Boolean,
+            epoch: Schema.String,
+            operations: Schema.Array(Schema.String),
+            plans: Schema.Record(Schema.String, Schema.Json),
+            replaced: Schema.Int,
+            token: Schema.Int,
+          }),
+        ]),
+      ),
+    ),
+    Effect.map(([state]) => state),
+  );
+/** Another session holds what `lock` takes from now on, until the returned release. */
+const holdLock = (admin: PgClient.PgClient, lock: Effect.Effect<unknown, SqlError>) =>
+  Effect.gen(function* holdOpen() {
+    const held = yield* Deferred.make<boolean>();
+    const release = yield* Deferred.make<boolean>();
+    const holder = yield* admin
+      .withTransaction(lock.pipe(Effect.andThen(Deferred.succeed(held, true)), Effect.andThen(Deferred.await(release))))
+      .pipe(Effect.forkScoped);
+    yield* Deferred.await(held);
+    return Deferred.succeed(release, true).pipe(Effect.andThen(Fiber.join(holder)));
+  });
+const awaitLockWaiters = (admin: PgClient.PgClient, statement: string, count = 1) =>
+  observe(
+    admin`select 1 from pg_catalog.pg_stat_activity
+      where datname=current_database() and wait_event_type='Lock' and query ilike ${statement}`,
+    (waiting) => waiting.length >= count,
+    `Nothing waits on ${statement}`,
+    200,
+  );
+
+const liveCustomers = (['Organizace během vydání', 'Organizace po vydání'] as const).map((name, index) => ({
+  businessName: `AKROS-E2E TEST ${name}`,
+  customerId: `AKROS-E2E-ORG-LIVE-${String(index)}`,
+  kind: 'ORGANIZATION' as const,
+}));
+
+/**
+ * The release that appends the price class operations, twice, while the import keeps sending. Jobs admitted under the
+ * earlier route are outstanding, and a new batch and a resend of an admitted one arrive while the boot step is open:
+ * first the admission holds the Tenant and the step waits, then the step holds it and the admissions wait. Each is
+ * answered, a resend with its own job, and no job loses its plan or the epoch its steps are applied under.
+ */
+const releaseBesideImport = Effect.fn('SymmyCustomerImport.releaseBesideImport')(function* releaseBesideImport<
+  E,
+  R,
+  F,
+  S,
+>(input: {
+  readonly admin: PgClient.PgClient;
+  readonly boot: Effect.Effect<unknown, E, R>;
+  readonly resend: Effect.Effect<string, F, S>;
+  readonly resentJobId: string;
+  readonly submitNew: (customer: (typeof liveCustomers)[number]) => Effect.Effect<string, F, S>;
+}) {
+  const { admin, boot, resend, resentJobId, submitNew } = input;
+  const stepWaits = awaitLockWaiters(admin, 'select 1 from core.tenants%for no key update');
+  const release = Effect.fn('SymmyCustomerImport.release')(function* release(
+    customer: (typeof liveCustomers)[number],
+    hold: Effect.Effect<unknown, SqlError>,
+    admissionFirst: boolean,
+  ) {
+    const before = yield* customersImport(admin);
+    expect(before.operations).not.toEqual(expect.arrayContaining(priceGroupOperations));
+    const letGo = yield* holdLock(admin, hold);
+    const startBoot = boot.pipe(Effect.forkScoped);
+    const send = Effect.all([submitNew(customer), resend], { concurrency: 2 }).pipe(Effect.forkScoped);
+    let booting: Effect.Success<typeof startBoot>;
+    let sending: Effect.Success<typeof send>;
+    if (admissionFirst) {
+      sending = yield* send;
+      yield* awaitLockWaiters(admin, '%insert into "symmy_integration"."import_jobs"%');
+      booting = yield* startBoot;
+      yield* stepWaits;
+    } else {
+      booting = yield* startBoot;
+      yield* awaitLockWaiters(admin, 'select pg_advisory_xact_lock%');
+      sending = yield* send;
+      yield* awaitLockWaiters(admin, '%from "core"."tenants"%for no key update');
+    }
+    yield* letGo;
+    yield* Fiber.join(booting);
+    const [jobId, resent] = yield* Fiber.join(sending);
+    expect(resent).toBe(resentJobId);
+    expect(jobId).not.toBe(resentJobId);
+    const after = yield* customersImport(admin);
+    expect(after).toMatchObject({ active: true, epoch: before.epoch, replaced: before.replaced + 1 });
+    expect(after.token).toBeGreaterThan(before.token);
+    expect(after.operations).toEqual([...before.operations, ...priceGroupOperations]);
+    expect(after.plans).toMatchObject(before.plans);
+    expect(Object.keys(after.plans).toSorted()).toEqual([...Object.keys(before.plans), jobId].toSorted());
+    return { customer, jobId };
+  });
+  const [during, waiting] = liveCustomers;
+  if (during === undefined || waiting === undefined) {
+    return yield* unavailable('The release needs two new customers');
+  }
+  const first = yield* release(during, admin`lock table symmy_integration.import_jobs in share mode`, true);
+  // Put the earlier route back beside its outstanding jobs, its epoch included, as no writer but this fixture can.
+  yield* admin.withTransaction(
+    admin`set local session_replication_role=replica`.pipe(Effect.andThen(withoutPriceGroups(admin))),
+  );
+  const executorLock = `integration.symmy.executor-workloads:${tenantId}`;
+  const second = yield* release(
+    waiting,
+    admin`select pg_advisory_xact_lock(hashtextextended(${executorLock},0))`,
+    false,
+  );
+  return [first, second];
+});
+
+const priceListRoute = { policyId: 'akros-e2e-price-lists', revision } as const;
+/** The price list route an operator enrolls beside the customers route: the lists a price class code names. */
+const seedPriceListRoute = Effect.fn('SymmyCustomerImport.seedPriceListRoute')(function* seedPriceListRoute(
+  input: Omit<Parameters<typeof bindFixtureRoutes>[0], 'legalEntityId' | 'tenantId'>,
+) {
+  const routeId = yield* uuid;
+  const configuration = yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
+    items: [
+      {
+        effects: [
+          {
+            effectKey: 'group-create',
+            operation: {
+              entrypointKey: 'pricing.price-group-catalog.create-price-group',
+              moduleId: 'pricing.price-group-catalog',
+              schemaVersion: '1',
+            },
+          },
+        ],
+        itemKey: 'source-template',
+        source: { entityKind: 'PRICE_GROUP', issuerId: symmyIssuer, sourceNamespace, sourceRecordId: 'price-lists' },
+      },
+    ],
+    sourceMappingVersion: revision,
+    sourceRouteId: yield* uuid,
+    sourceRouteRevision: revision,
+  });
+  yield* input.admin`insert into symmy_integration.job_routes
+    (tenant_id, legal_entity_id, principal_id, route_id, route_key, route_revision, mapping_version, fixture_ids,
+      fixture_plan, lifecycle_policy, active)
+    values (${tenantId},${legalEntityId},${input.integration.principalId},${routeId},'priceListsBatchUpsert',${revision},
+      ${revision},array['INTERNAL_C14'],
+      ${input.admin.json(yield* Schema.encodeEffect(SymmyFixtureExecutionPlanSchema)(configuration))},
+      ${input.admin.json(priceListRoute)},true)`;
+  yield* recordSymmyRetentionPolicies(input.admin, [
+    {
+      ...priceListRoute,
+      governanceLegalEntityId: legalEntityId,
+      retentionMs: Duration.toMillis(Duration.days(30)),
+      routeId,
+      targetLegalEntityId: legalEntityId,
+      tenantId,
+    },
+  ]);
+  yield* bindFixtureRoutes({ ...input, legalEntityId, tenantId }, [
+    { configuration, routeKey: 'priceListsBatchUpsert' },
+  ]);
+});
+
+/** The jobs of the STABLE history are admitted by the release before the price class operations. */
+const seedEarlierRelease = (input: Parameters<typeof seedPriceListRoute>[0]) =>
+  withoutPriceGroups(input.admin).pipe(Effect.andThen(seedPriceListRoute(input)));
+
+const pricedCustomer = {
+  businessName: 'AKROS-E2E TEST Organizace s cenovou třídou',
+  customerId: 'AKROS-E2E-ORG-PRICED',
+  kind: 'ORGANIZATION',
+  priceGroupCode: 'AKROS-E2E-TRIDA_3',
+} as const;
+
+const unknownClassCustomer = {
+  businessName: 'AKROS-E2E TEST Organizace s neznámou třídou',
+  customerId: 'AKROS-E2E-ORG-UNKNOWN-CLASS',
+  kind: 'ORGANIZATION',
+  priceGroupCode: 'AKROS-E2E-NEZNAMA',
+} as const;
+type PricedCustomer = typeof pricedCustomer | typeof unknownClassCustomer;
+
+/**
+ * Creates the price list a class code names and sends a company of that class, then one of a class no list answers:
+ * the released route takes them at once.
+ */
+const sendPricedCompany = Effect.fn('SymmyCustomerImport.sendPricedCompany')(function* sendPricedCompany<
+  E,
+  R,
+  F,
+  S,
+>(input: {
+  readonly earlierJobIds: readonly string[];
+  readonly finishedJob: (jobId: string) => Effect.Effect<typeof SymmyFixtureJobStatusSchema.Type, E, R>;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly history: 'fresh' | 'stable';
+  readonly shellUrl: string;
+  readonly submit: (customer: PricedCustomer, idempotencyKey: string) => Effect.Effect<string, F, S>;
+}) {
+  if (input.history === 'fresh') {
+    return [];
+  }
+  // The worker takes jobs in order: an idle one creates the list before the list starts, as its owner requires.
+  yield* Effect.forEach(input.earlierJobIds, input.finishedJob, { concurrency: 1, discard: true });
+  const startsAt = DateTime.add(yield* DateTime.now, { seconds: 15 });
+  const client = yield* HttpClient.HttpClient;
+  const response = yield* client.post(`${input.shellUrl}/api/symmy/v1/price-lists/batch-upsert`, {
+    body: yield* HttpBody.json({
+      priceLists: [
+        {
+          businessCode: 'AKROS_E2E_TRIDA_3',
+          code: pricedCustomer.priceGroupCode,
+          description: 'AKROS-E2E TEST cenová třída',
+          effectiveFrom: DateTime.formatIso(startsAt),
+          name: 'AKROS-E2E TEST třída 3',
+          purpose: 'AKROS-E2E TEST třída 3',
+        },
+      ],
+    }),
+    headers: { ...input.headers, 'idempotency-key': 'AKROS-E2E-stable-price-list' },
+  });
+  expect(response.status).toBe(202);
+  const { jobId } = yield* response.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(SymmyFixtureAdmissionSchema)));
+  expect(notAllAccepted(pricedCustomer.priceGroupCode, yield* input.finishedJob(jobId))).toEqual([]);
+  yield* Effect.sleep(Duration.max(Duration.zero, DateTime.distance(yield* DateTime.now, startsAt)));
+  return yield* Effect.forEach(
+    [pricedCustomer, unknownClassCustomer],
+    (customer) =>
+      input
+        .submit(customer, `AKROS-E2E-stable-${customer.customerId}`)
+        .pipe(Effect.map((priced) => ({ customer, jobId: priced }))),
+    { concurrency: 1 },
+  );
+});
+
+/** The price class steps of the jobs so far. */
+const priceAssignmentSteps = (admin: PgClient.PgClient) =>
+  admin`select c.record_key as code from symmy_integration.job_effects e
+    left join price_group_catalog.price_group_source_correlations c on c.tenant_id=e.tenant_id
+      and c.price_group_id::text=e.effect#>>'{intent,payload,priceGroupRef,resourceId}'
+    where e.tenant_id=${tenantId} and e.effect#>>'{ref,operation,entrypointKey}'=${priceGroupAssignment}`;
+
+/**
+ * The class of the company is stored once, for its own profile; the company whose code no list answers is imported
+ * without one and told so. No other customer, no person among them, has a price group.
+ */
+const expectPriceClasses = Effect.fn('SymmyCustomerImport.expectPriceClasses')(function* expectPriceClasses<E, R>(
+  admin: PgClient.PgClient,
+  pricedJobs: readonly { readonly jobId: string }[],
+  finishedJob: (jobId: string) => Effect.Effect<typeof SymmyFixtureJobStatusSchema.Type, E, R>,
+) {
+  const [priced, unknownClass] = yield* Effect.forEach(pricedJobs, ({ jobId }) => finishedJob(jobId), {
+    concurrency: 1,
+  });
+  if (priced === undefined || unknownClass === undefined) {
+    return yield* unavailable('The price class check needs both companies');
+  }
+  expect(notAllAccepted(pricedCustomer.customerId, priced)).toEqual([]);
+  expect(notAllAccepted(unknownClassCustomer.customerId, unknownClass)).toMatchObject([
+    { refused: [{ branchKind: 'PriceHint', status: 'unsupported' }], status: 'completed_partial' },
+  ]);
+  expect(
+    yield* admin`select b.record_id as customer, c.record_key as code, a.lifecycle, a.effective_to as ends
+      from commerce_customer_context.customer_price_group_assignments a
+      left join commerce_customer_context.customer_profile_source_bindings b
+        on b.tenant_id=a.tenant_id and b.customer_profile_id=a.customer_profile_id
+      left join price_group_catalog.price_group_source_correlations c
+        on c.tenant_id=a.tenant_id and c.price_group_id::text=a.price_group_resource_id
+      where a.tenant_id=${tenantId}`,
+  ).toEqual([
+    { code: pricedCustomer.priceGroupCode, customer: pricedCustomer.customerId, ends: null, lifecycle: 'ACTIVE' },
+  ]);
+  return yield* Effect.void;
+});
+
 export const runSymmyCustomerImportFullPath = Effect.fn('SymmyCustomerImport.fullPath')(function* fullPath(
   history: 'fresh' | 'stable',
 ) {
-  const appIds = [...ownerAppIds, 'tax', symmyAppId] as const;
+  const appIds = [...ownerAppIds, 'tax', 'price-group-catalog', symmyAppId] as const;
   const ports = yield* nativePorts(appIds);
   const { contracts, snapshot } = yield* productComposition(
     Object.fromEntries([...ports].map(([appId, port]) => [appId, `http://127.0.0.1:${port}/`])),
@@ -506,7 +810,7 @@ export const runSymmyCustomerImportFullPath = Effect.fn('SymmyCustomerImport.ful
     requestDeadlineSeconds: 60,
     snapshotJson: yield* encodeProductComposition(snapshot),
   });
-  const { integration, ownerId } = yield* seedDeployment(admin, shell, {
+  const { integration, ownerId, workerId } = yield* seedDeployment(admin, shell, {
     runtimeConnectionString: isolated.connections.runtime.connectionString,
     snapshot,
   });
@@ -543,6 +847,10 @@ export const runSymmyCustomerImportFullPath = Effect.fn('SymmyCustomerImport.ful
     ).toEqual([{ status: 'revoked' }, { status: 'revoked' }]);
   }
 
+  yield* seedEarlierRelease({ admin, contracts, integration, systemId: workerId }).pipe(
+    Effect.when(Effect.succeed(history === 'stable')),
+  );
+
   const partyUrl = new URL(Redacted.value(yield* Config.Redacted('PARTY_REGISTRY_DATABASE_URL')));
   const partyWorkerUrl = new URL(Redacted.value(yield* Config.Redacted('PARTY_REGISTRY_WORKER_DATABASE_URL')));
   for (const url of [partyUrl, partyWorkerUrl]) {
@@ -568,6 +876,7 @@ export const runSymmyCustomerImportFullPath = Effect.fn('SymmyCustomerImport.ful
   const prefixes = {
     'commerce-customer-context': '/commerce-customer-context-api',
     'party-registry': '/party-registry-api',
+    'price-group-catalog': '/price-group-catalog-api',
     privacy: '/privacy-api',
     'symmy-integration': '/symmy-integration-api',
     tax: '/tax-api',
@@ -695,6 +1004,20 @@ export const runSymmyCustomerImportFullPath = Effect.fn('SymmyCustomerImport.ful
     expect((dead.items ?? []).flatMap(({ effects }) => effects.map(({ status }) => status))).not.toContain('waiting');
   }
 
+  // STABLE: the release arrives while those jobs are outstanding and Symmy keeps sending.
+  const liveJobs = yield* Effect.forEach(
+    stuckJobs.slice(0, 1),
+    ({ customer, jobId }) =>
+      releaseBesideImport({
+        admin,
+        boot: runCustomerBootstrap(connections),
+        resend: submit(customer, `AKROS-E2E-stable-stuck-${customer.customerId}`),
+        resentJobId: jobId,
+        submitNew: (live) => submit(live, `AKROS-E2E-stable-live-${live.customerId}`),
+      }),
+    { concurrency: 1 },
+  ).pipe(Effect.map((released) => released.flat()));
+
   // Why an owner refused the worker: the gate's own decisions and the Party and Privacy executors it chose from.
   const accessDiagnostics = Effect.all([
     admin`select capability_key, outcome, reasons_json, actor_principal_id, delegate_app_id, delegate_principal_id,
@@ -725,8 +1048,22 @@ export const runSymmyCustomerImportFullPath = Effect.fn('SymmyCustomerImport.ful
   // One request carrying several customers: one job, one request item per customer.
   const [batchLead] = batchedCustomerRequest;
   const batchJobId = yield* submit(batchLead, `AKROS-E2E-${history}-BATCH`, batchedCustomerRequest);
+  const finishedJob = (jobId: string) =>
+    observe(jobStatus(jobId), ({ status }) => finished(status), `The job ${jobId} did not finish`);
+  const pricedJobs = yield* sendPricedCompany({
+    earlierJobIds: [...jobs.map(({ jobId }) => jobId), batchJobId, ...stuckJobs.map(({ jobId }) => jobId)],
+    finishedJob,
+    headers,
+    history,
+    shellUrl: shell.baseUrl,
+    submit,
+  });
+  const releasedJobs = [...liveJobs, ...pricedJobs];
+  const priceSteps = yield* priceAssignmentSteps(admin);
+  // The price class the admission read is the one the company's one assignment step names; an unknown one plans none.
+  expect(priceSteps.map(({ code }) => code)).toEqual(pricedJobs.slice(0, 1).map(() => pricedCustomer.priceGroupCode));
   const unfinished: unknown[] = [];
-  for (const { customer, jobId } of [...jobs, { customer: batchLead, jobId: batchJobId }, ...stuckJobs]) {
+  for (const { customer, jobId } of [...jobs, { customer: batchLead, jobId: batchJobId }, ...stuckJobs, ...liveJobs]) {
     const status = yield* observe(
       jobStatus(jobId),
       ({ status: phase }) => finished(phase),
@@ -751,6 +1088,8 @@ export const runSymmyCustomerImportFullPath = Effect.fn('SymmyCustomerImport.ful
   }
   // Every job, the batch and the resumed one included, finished with every step accepted: the refused steps are named.
   expect(JSON.stringify(unfinished)).toBe('[]');
+
+  yield* expectPriceClasses(admin, pricedJobs, finishedJob).pipe(Effect.when(Effect.succeed(history === 'stable')));
 
   const batch = yield* jobStatus(batchJobId);
   expect(batch.items ?? []).toHaveLength(batchedCustomerRequest.length);
@@ -788,6 +1127,7 @@ export const runSymmyCustomerImportFullPath = Effect.fn('SymmyCustomerImport.ful
     ...documentedCustomerRequests,
     ...batchedCustomerRequest,
     ...stuckJobs.map((stuckJob) => stuckJob.customer),
+    ...releasedJobs.map(({ customer }) => customer),
   ];
   for (const customer of imported) {
     expect({ customerId: customer.customerId, read: read.has(customer.customerId) }).toEqual({

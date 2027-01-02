@@ -138,6 +138,7 @@ import {
   resolveSymmyCounterpartyProfileCounterparty,
   resolveSymmyRetailSavedAddress,
   resolveSymmyRetailSavedAddressFromProfile,
+  resolveSymmyCounterpartyPriceGroup,
   resolveSymmyCounterpartySavedAddress,
   resolveSymmyCounterpartySavedAddressFromProfile,
   resolveSymmyOrganizationProfileIco,
@@ -511,6 +512,7 @@ export const symmyPartyCommerceIntentMatchesEffect = (input: IntentScope, intent
         authorizationSubject.kind === 'COUNTERPARTY' &&
         authorizationSubject.counterpartyRef.resourceId === payload.counterpartyRef.resourceId &&
         authorizationSubject.counterpartyRef.tenantId === payload.profile.tenantId,
+      AssignCounterpartyPriceGroupFromProfileEffect: () => false,
       AssignCustomerPriceGroup: ({ authorizationSubject, payload }) =>
         targetMatches(input, payload.profile) &&
         profileSourceMatches(input, payload.source) &&
@@ -694,6 +696,7 @@ const nativeIdentityForIntent = (intent: SymmyPartyCommerceIntent) =>
       AddSavedRetailAddressFromOwnerReceipts: () => Effect.fail(symmyJobWorkerUnavailable()),
       AddSavedRetailAddressFromProfileEffect: () => Effect.fail(symmyJobWorkerUnavailable()),
       AssignCounterpartyPriceGroup: (selected) => assignCounterpartyPriceGroupRequestIdentity(selected.payload),
+      AssignCounterpartyPriceGroupFromProfileEffect: () => Effect.fail(symmyJobWorkerUnavailable()),
       AssignCustomerPriceGroup: (selected) => assignCustomerPriceGroupRequestIdentity(selected.payload),
       CreateCounterpartyProfile: (selected) => createCounterpartyPurchasingProfileRequestIdentity(selected.payload),
       CreateCounterpartyProfileFromCounterparty: () => Effect.fail(symmyJobWorkerUnavailable()),
@@ -918,6 +921,7 @@ const operationForIntent = (intent: SymmyPartyCommerceIntent) =>
       AddSavedRetailAddressFromOwnerReceipts: () => operations[16],
       AddSavedRetailAddressFromProfileEffect: () => operations[16],
       AssignCounterpartyPriceGroup: () => operations[11],
+      AssignCounterpartyPriceGroupFromProfileEffect: () => operations[11],
       AssignCustomerPriceGroup: () => operations[10],
       CreateCounterpartyProfile: () => operations[9],
       CreateCounterpartyProfileFromCounterparty: () => operations[9],
@@ -1013,6 +1017,11 @@ const saveOwnerReceipt = Effect.fn('SymmyPartyCommerceAdapters.saveReceipt')(fun
         }
         return restored;
       },
+    ),
+    // A receipt an earlier release saved has no revision; a repeat of it stays the same receipt.
+    Match.when(
+      { original: { _tag: 'CounterpartyProfileCreated' }, receipt: { _tag: 'CounterpartyProfileCreated' } },
+      (value) => (value.original.revision === undefined ? Struct.omit(value.receipt, ['revision']) : value.receipt),
     ),
     Match.orElse((value) => value.receipt),
   );
@@ -1606,6 +1615,19 @@ const resolveDependencies = Effect.fn('SymmyPartyCommerceAdapters.resolveDepende
           return Option.some<SymmyPartyCommerceIntent>(resolvedAddress.value);
         },
       ),
+      AssignCounterpartyPriceGroupFromProfileEffect: Effect.fn('SymmyPartyCommerceAdapters.resolvePriceGroup')(
+        function* resolvePriceGroup(pending) {
+          const profile = yield* Match.value(yield* dependencyReceipt(input, pending.fromProfileEffect)).pipe(
+            Match.tag('CounterpartyProfileCreated', (value) => Effect.succeed(value)),
+            Match.orElse(() => Effect.fail(symmyJobWorkerUnavailable())),
+          );
+          const assignment = resolveSymmyCounterpartyPriceGroup(pending, profile);
+          if (Option.isNone(assignment)) {
+            return yield* symmyJobWorkerUnavailable();
+          }
+          return Option.some<SymmyPartyCommerceIntent>(assignment.value);
+        },
+      ),
       CreateCounterpartyProfileFromCounterparty: Effect.fn('SymmyPartyCommerceAdapters.resolveCounterpartyProfile')(
         function* resolveCounterpartyProfile(pending) {
           return Option.some<SymmyPartyCommerceIntent>(
@@ -1680,8 +1702,11 @@ const resolveDependencies = Effect.fn('SymmyPartyCommerceAdapters.resolveDepende
   if (!canResolvePendingEffect(input)) {
     return yield* symmyJobWorkerUnavailable();
   }
-  // The company ICO is a write to one profile, so its resolved effect names that profile as its original target.
+  // The company ICO and its price group are writes to one profile, so the resolved effect names it as its target.
   const resolvedTarget = Match.value(resolved.value).pipe(
+    Match.tag('AssignCounterpartyPriceGroup', ({ payload: { profile } }) => ({
+      originalTarget: Struct.omit(profile, ['kind']),
+    })),
     Match.tag('OrganizationCustomerProfileIco', (value) => ({ originalTarget: value.payload.profileRef })),
     Match.tag('PartyUpdate', (value) => ({ originalTarget: value.payload.partyRef })),
     Match.orElse(() => ({})),
@@ -2053,6 +2078,7 @@ const executeIntent = Effect.fn('SymmyPartyCommerceAdapters.execute')(
             return yield* outcome(input, 'assignment' in result ? changedStatus(result.changed) : 'denied');
           },
         ),
+        AssignCounterpartyPriceGroupFromProfileEffect: () => Effect.fail(symmyJobWorkerUnavailable()),
         AssignCustomerPriceGroup: Effect.fn('SymmyPartyCommerceAdapters.AssignCustomerPriceGroup')(
           function* invokeCustomerPriceGroup(
             intent: Extract<SymmyPartyCommerceIntent, { readonly _tag: 'AssignCustomerPriceGroup' }>,
@@ -2085,6 +2111,7 @@ const executeIntent = Effect.fn('SymmyPartyCommerceAdapters.execute')(
                 _tag: 'CounterpartyProfileCreated',
                 counterpartyRef: payload.subject.counterpartyRef,
                 profileRef: result.profileRef,
+                revision: result.revision,
               });
             }
             return yield* outcome(
@@ -2686,6 +2713,7 @@ const recoverProfileMode = Effect.fn('SymmyPartyCommerceAdapters.recoverProfileM
             actionInvocationId: found.receipt.actionInvocationId,
             counterpartyRef: found.receipt.intent.subject.counterpartyRef,
             profileRef: found.receipt.result.profileRef,
+            revision: found.receipt.result.revision,
           });
           return {
             outcome: yield* outcome(input, changedStatus(found.receipt.result.outcome === 'PROFILE_CREATED')),
@@ -2724,6 +2752,7 @@ const recoverProfileMode = Effect.fn('SymmyPartyCommerceAdapters.recoverProfileM
               actionInvocationId: original.actionInvocationId,
               counterpartyRef: original.intent.subject.counterpartyRef,
               profileRef: original.result.profileRef,
+              revision: original.result.revision,
             }),
           ),
         );
@@ -2909,6 +2938,7 @@ const recoverIntent = Effect.fn('SymmyPartyCommerceAdapters.recover')(function* 
       AddSavedRetailAddressFromOwnerReceipts: () => Effect.succeed(unavailableRecovery),
       AddSavedRetailAddressFromProfileEffect: () => Effect.succeed(unavailableRecovery),
       AssignCounterpartyPriceGroup: (selected) => recoverAssignment(crypto, input, selected),
+      AssignCounterpartyPriceGroupFromProfileEffect: () => Effect.succeed(unavailableRecovery),
       AssignCustomerPriceGroup: (selected) => recoverAssignment(crypto, input, selected),
       CreateCounterpartyProfile: (selected) => recoverProfile(crypto, input, selected),
       CreateCounterpartyProfileFromCounterparty: () => Effect.succeed(unavailableRecovery),

@@ -10,6 +10,7 @@ import {
   symmyDemoSourceSyncPolicyDates,
   symmyDemoSourceSyncUncoveredWrites,
 } from './symmy-demo-customer-readiness.mts';
+import { sourceSyncOperations } from '../../verticals/privacy/src/api/source-processing-eligibility.read.ts';
 import { symmyCustomerPlannedOperations } from '../../verticals/symmy-integration/src/persistence/symmy-customer-plan.ts';
 
 it.effect('checks only the company-scoped buyer VAT call for a customer with vatPayer false', () =>
@@ -79,13 +80,38 @@ it.effect('flags the lapsing v2-style policy and accepts the open-ended policy t
   }),
 );
 
-it.effect('the active source-sync policy answers every Party write a documented customer plans', () =>
+it.effect('checks the executor and the Privacy permission of the price class, and names a missing permission', () =>
+  Effect.gen(function* test() {
+    const customers = yield* symmyDemoDocumentedCustomers;
+    const entrypointKey = 'commerce.customer-context.assign-counterparty-price-group';
+    expect(symmyDemoCustomerWorkerCalls(customers).filter((call) => call.entrypointKey === entrypointKey)).toEqual([
+      {
+        audience: 'commerce-customer-context',
+        company: true,
+        entrypointKey,
+        workloadKey: 'commerce.customer-context.source-write',
+      },
+    ]);
+    const planned = symmyCustomerPlannedOperations(customers).map((operation) => operation.entrypointKey);
+    expect(
+      symmyDemoSourceSyncUncoveredWrites(planned, {
+        ...sourceSyncOperations,
+        'commerce.customer-context': sourceSyncOperations['commerce.customer-context'].filter(
+          (operation) => operation !== 'PRICE_GROUP_ASSIGN',
+        ),
+      }),
+    ).toEqual([`privacy_use_refused: the source sync policy does not answer ${entrypointKey} (PRICE_GROUP_ASSIGN)`]);
+  }),
+);
+
+it.effect('the active source-sync policy answers every Party write and the price class of a documented customer', () =>
   Effect.gen(function* test() {
     const planned = symmyCustomerPlannedOperations(yield* symmyDemoDocumentedCustomers).map(
       ({ entrypointKey }) => entrypointKey,
     );
     // The organisation name update is planned and answered: before it was, every organisation ended completed_partial.
     expect(planned).toContain('party.registry.update-party');
+    expect(planned).toContain('commerce.customer-context.assign-counterparty-price-group');
     expect(symmyDemoSourceSyncUncoveredWrites(planned)).toEqual([]);
     expect(symmyDemoSourceSyncUncoveredWrites(['party.registry.correct-party-fact'])).toEqual([]);
   }),

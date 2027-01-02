@@ -24,7 +24,9 @@ service log names the missing operations (`missingOperations`). Every customer n
 `party.registry.counterparty-customer-onboard`; a person also needs
 `commerce.customer-context.ensure-retail-customer-profile`, while an organization (also one sent with only
 `businessName`) additionally needs `party.registry.update-party` and
-`commerce.customer-context.create-counterparty-purchasing-profile`.
+`commerce.customer-context.create-counterparty-purchasing-profile`. A company sent with `priceGroupCode` also needs
+`commerce.customer-context.assign-counterparty-price-group` and the read
+`pricing.price-group-catalog.api.price-group-source-associations`.
 The customer authority bootstrap enrolls them and, on every boot, appends to its own earlier customers route the
 operations it lacks (one `replace` enrollment record by `ontos:stage:symmy-demo-customer-authority:v1`). A customers
 route an operator enrolled is left alone: enable it again from the company's Integrace card, which enrolls the whole
@@ -63,7 +65,9 @@ version, legal basis, controller and applicability policies, the integration's a
 or ends within 30 days (`authority_ending_soon: <record> ends at <date>`). The source-sync policy answers only the
 per-use checks, and only while it is active and in force; otherwise the route's authorization decides. Under the same
 owner decision it has no end: `akros-symmy-source-sync-v3` (`validUntil: null`) replaced v2, which lapsed on
-2026-12-23T00:00Z. An organization sent without contacts or addresses needs no Privacy subject.
+2026-12-23T00:00Z. It answers a price class (`PRICE_GROUP_ASSIGN`, sent as `priceGroupCode`) only for a company's
+purchasing profile on the customers route, never for a person; the self-check fails the boot when that permission or
+the executor of the assignment is missing. An organization sent without contacts or addresses needs no Privacy subject.
 
 Every boot runs all Symmy bootstraps even when one fails, then fails the stage naming each failed one. Its last step
 settles each Symmy job whose execution delivery went dead with steps unfinished

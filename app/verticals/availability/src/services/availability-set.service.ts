@@ -26,9 +26,9 @@ interface AvailabilitySetExecution {
 }
 
 /**
- * Answers a set of exact Selection and Unit questions from live owner facts in one read. Every item is asked for one
- * unit INFORMATIONAL through the currentness pipeline, all items step by step together; no answer is retained beyond
- * this call.
+ * Answers a set of exact Selection and Unit questions from live owner facts in one read. Every item is asked for its
+ * required amount, or one unit, INFORMATIONAL through the currentness pipeline, all items step by step together; no
+ * answer is retained beyond this call.
  */
 export const availabilitySetService = Effect.fn('availabilitySetService')(function* availabilitySetService(
   request: AvailabilitySetRequest,
@@ -62,7 +62,7 @@ export const availabilitySetService = Effect.fn('availabilitySetService')(functi
     }
     const decoded = yield* Schema.decodeUnknownEffect(Schema.toType(AvailabilitySubjectSchema))({
       purchasingContext: resolved,
-      quantity: { amount: '1', unitRef: item.unitRef },
+      quantity: { amount: item.requiredAmount ?? '1', unitRef: item.unitRef },
       selection: item.selection,
     }).pipe(Effect.option);
     if (Option.isNone(decoded)) {

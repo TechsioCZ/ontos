@@ -128,11 +128,14 @@ const installAuth = Effect.fn('NativeHumanSessions.installAuth')(function* insta
     return yield* unavailable();
   }
   for (const migration of migrations) {
-    for (const sql of migration.sql) {
-      if (sql.trim().length > 0) {
-        yield* client.unsafe(sql).pipe(Effect.mapError(unavailable));
-      }
-    }
+    // As the release migrator does: one transaction per migration, which its `set local` and table locks rely on.
+    yield* client.withTransaction(
+      Effect.forEach(
+        migration.sql.filter((sql) => sql.trim().length > 0),
+        (sql) => client.unsafe(sql),
+        { discard: true },
+      ),
+    );
   }
   const passwords = new Map<string, Redacted.Redacted>();
   for (const identity of DATABASE_IDENTITIES) {

@@ -1,5 +1,5 @@
 import type { RequestEvidence } from '../http/request-evidence.ts';
-import { CurrentRequestEvidence } from '../http/request-evidence.ts';
+import { attributedEvidence, CurrentRequestEvidence } from '../http/request-evidence.ts';
 import { readVerifiedGatewayRecovery } from '../auth/system-principal-context-provenance.ts';
 import { and, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
 import { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
@@ -564,9 +564,11 @@ export const makeActionRepository = (crypto: SecureRandom.SecureRandom['Service'
     const transactionBody = Effect.fn('createOrResolveInvocation.transactionBody')(function* createOrResolveTransaction(
       transaction: CoreTransaction,
     ) {
-      const [recorded] = yield* recordInvocationOnce(transaction, input, yield* CurrentRequestEvidence).pipe(
-        Effect.mapError((cause) => persistenceFailure(failureReason, cause)),
-      );
+      const [recorded] = yield* recordInvocationOnce(
+        transaction,
+        input,
+        attributedEvidence(yield* CurrentRequestEvidence, input.principal),
+      ).pipe(Effect.mapError((cause) => persistenceFailure(failureReason, cause)));
       if (recorded !== undefined) {
         return recorded;
       }
@@ -963,7 +965,7 @@ export const makeActionRepository = (crypto: SecureRandom.SecureRandom['Service'
         .pipe(Effect.mapError((cause) => transactionFailure(failureReason, cause)));
 
       if (input.evidence.dataAccessEvents.length > 0) {
-        const requestEvidence = yield* CurrentRequestEvidence;
+        const requestEvidence = attributedEvidence(yield* CurrentRequestEvidence, input.principal);
         yield* transaction
           .insert(dataAccessEvents)
           .values(

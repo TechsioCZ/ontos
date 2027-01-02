@@ -2,7 +2,8 @@
 // the CDN keep them for a year. The catalogue then names the CDN address instead of the old shop's.
 import { detectImageMimeType } from '@app/core-runtime/media/image-contract';
 import type { MediaImageMimeType } from '@app/core-runtime/media/image-contract';
-import { ByteSize, Config, DateTime, Effect, FileSystem, Option, Path, Schema } from 'effect';
+import type { MediaDocumentMimeType } from '@app/core-runtime/media/document-contract';
+import { ByteSize, Config, Console, DateTime, Effect, FileSystem, Option, Path, Schema } from 'effect';
 import type { Duration } from 'effect';
 import { HttpClient, HttpClientRequest, HttpIncomingMessage } from 'effect/http';
 import { createHash } from 'node:crypto';
@@ -35,7 +36,7 @@ const fileOf = Effect.fn('AkrosCdn.file')(function* file(root: string, kind: Pho
 /** What is on disk, what the old shop answered 404 for, and what still has to be downloaded. */
 export const planPhotoDownload = Effect.fn('AkrosCdn.plan')(function* plan(root: string, sources: Sources) {
   const fs = yield* FileSystem.FileSystem;
-  const pending: { readonly file: string; readonly src: string }[] = [];
+  const pending: PendingPhoto[] = [];
   let bytesOnDisk = 0;
   let gone = 0;
   let onDisk = 0;
@@ -53,43 +54,142 @@ export const planPhotoDownload = Effect.fn('AkrosCdn.plan')(function* plan(root:
   return { bytesOnDisk, gone, onDisk, pending, total: sources.category.size + sources.product.size };
 });
 
-/** One request at a time with a pause between them. Any unexpected answer stops the run; a rerun resumes from disk. */
-export const downloadPhotos = Effect.fn('AkrosCdn.download')(function* download(
-  pending: readonly { readonly file: string; readonly src: string }[],
-  interval: Duration.Duration,
-) {
+interface PendingPhoto {
+  readonly file: string;
+  readonly src: string;
+}
+
+const isMissing = (status: number) => status === 404 || status === 410;
+/** Saves one photo, or an empty `.gone` for a missing one. Any other answer leaves nothing behind. */
+const savePhoto = Effect.fn('AkrosCdn.savePhoto')(function* save({ file, src }: PendingPhoto) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const http = yield* HttpClient.HttpClient;
+  yield* fs.makeDirectory(path.dirname(file), { recursive: true });
+  const response = yield* http.get(src).pipe(Effect.timeout(REQUEST_TIMEOUT));
+  const { status } = response;
+  if (isMissing(status)) {
+    yield* fs.writeFileString(`${file}.gone`, '');
+  }
+  if (status !== 200) {
+    return { saved: false, status };
+  }
+  const bytes = new Uint8Array(
+    yield* response.arrayBuffer.pipe(
+      Effect.timeout(REQUEST_TIMEOUT),
+      Effect.updateService(HttpIncomingMessage.MaxBodySize, () => ByteSize.bytes(25 * 1024 * 1024)),
+    ),
+  );
+  if (detectImageMimeType(bytes) === undefined) {
+    return { saved: false, status };
+  }
+  // A stopped run never leaves half a photo under its final name.
+  yield* fs.writeFile(`${file}.part`, bytes);
+  yield* fs.rename(`${file}.part`, file);
+  return { saved: true, status };
+});
+const unexpected = (status: number, src: string, downloaded: number) =>
+  fail(
+    status === 200
+      ? `Not an image: ${src}. Stopped after ${downloaded} photos; rerun to resume.`
+      : `Old shop answered ${status} after ${downloaded} photos; stopped. Rerun to resume.`,
+  );
+
+/** One request at a time with a pause between them. Any unexpected answer stops the run; a rerun resumes from disk. */
+export const downloadPhotos = Effect.fn('AkrosCdn.download')(function* download(
+  pending: readonly PendingPhoto[],
+  interval: Duration.Duration,
+) {
   let downloaded = 0;
-  for (const [index, { file, src }] of pending.entries()) {
+  for (const [index, photo] of pending.entries()) {
     if (index > 0) {
       yield* Effect.sleep(interval);
     }
-    yield* fs.makeDirectory(path.dirname(file), { recursive: true });
-    const response = yield* http.get(src).pipe(Effect.timeout(REQUEST_TIMEOUT));
-    if (response.status === 404 || response.status === 410) {
-      yield* fs.writeFileString(`${file}.gone`, '');
-      continue;
+    const { saved, status } = yield* savePhoto(photo);
+    if (saved) {
+      downloaded += 1;
+    } else if (!isMissing(status)) {
+      return yield* unexpected(status, photo.src, downloaded);
     }
-    if (response.status !== 200) {
-      return yield* fail(`Old shop answered ${response.status} after ${downloaded} photos; stopped. Rerun to resume.`);
-    }
-    const bytes = new Uint8Array(
-      yield* response.arrayBuffer.pipe(
-        Effect.timeout(REQUEST_TIMEOUT),
-        Effect.updateService(HttpIncomingMessage.MaxBodySize, () => ByteSize.bytes(25 * 1024 * 1024)),
-      ),
-    );
-    if (detectImageMimeType(bytes) === undefined) {
-      return yield* fail(`Not an image: ${src}. Stopped after ${downloaded} photos; rerun to resume.`);
-    }
-    // A stopped run never leaves half a photo under its final name.
-    yield* fs.writeFile(`${file}.part`, bytes);
-    yield* fs.rename(`${file}.part`, file);
-    downloaded += 1;
   }
   return downloaded;
+});
+
+const RAISE_AFTER = 50;
+const MAX_HALVINGS = 3;
+export const startLimit = (concurrency: number) => ({ clean: 0, halvings: 0, limit: Math.min(4, concurrency) });
+/** Two more requests at once after every 50 clean answers, half as many after a round with a refusal. */
+export const nextLimit = (
+  state: ReturnType<typeof startLimit>,
+  round: { readonly answers: number; readonly refused: number },
+  concurrency: number,
+) => {
+  if (round.refused > 0) {
+    return { clean: 0, halvings: state.halvings + 1, limit: Math.max(1, Math.floor(state.limit / 2)) };
+  }
+  const clean = state.clean + round.answers;
+  return clean < RAISE_AFTER
+    ? { ...state, clean, halvings: 0 }
+    : { clean: clean - RAISE_AFTER, halvings: 0, limit: Math.min(concurrency, state.limit + 2) };
+};
+/** A timeout or a dropped connection, which has no HTTP status. */
+const UNREACHABLE = 0;
+const isRefusal = (status: number) => status === UNREACHABLE || status === 403 || status === 429 || status >= 500;
+
+/** Rounds of parallel requests. A refusal backs off and is retried last; three refused rounds in a row stop the run. */
+export const downloadPhotosInParallel = Effect.fn('AkrosCdn.downloadInParallel')(function* parallel(
+  pending: readonly PendingPhoto[],
+  concurrency: number,
+  backOff: Duration.Duration,
+) {
+  const queue = [...pending];
+  let state = startLimit(concurrency);
+  let downloaded = 0;
+  let highestClean = 0;
+  while (queue.length > 0) {
+    const round = yield* Effect.forEach(
+      queue.splice(0, state.limit),
+      (photo) =>
+        savePhoto(photo).pipe(
+          Effect.catchTags({
+            HttpClientError: () => Effect.succeed({ saved: false, status: UNREACHABLE }),
+            TimeoutError: () => Effect.succeed({ saved: false, status: UNREACHABLE }),
+          }),
+          Effect.map((answer) => ({ ...answer, photo })),
+        ),
+      { concurrency: 'unbounded' },
+    );
+    downloaded += round.filter(({ saved }) => saved).length;
+    const refused = round.filter(({ status }) => isRefusal(status));
+    for (const { photo, saved, status } of round) {
+      if (!saved && !isMissing(status) && !isRefusal(status)) {
+        return yield* unexpected(status, photo.src, downloaded);
+      }
+    }
+    queue.push(...refused.map(({ photo }) => photo));
+    const before = state.limit;
+    state = nextLimit(state, { answers: round.length, refused: refused.length }, concurrency);
+    if (refused.length === 0) {
+      highestClean = Math.max(highestClean, round.length);
+    }
+    if (state.halvings === MAX_HALVINGS) {
+      return yield* fail(
+        `Old shop refused ${MAX_HALVINGS} rounds in a row (last: ${refused[0]?.status}) after ${downloaded} photos; stopped. Rerun to resume.`,
+      );
+    }
+    if (refused.length > 0 || state.limit !== before) {
+      yield* Console.log({
+        downloaded,
+        left: queue.length,
+        limit: state.limit,
+        refused: refused.map(({ status }) => status),
+      });
+    }
+    if (refused.length > 0) {
+      yield* Effect.sleep(backOff);
+    }
+  }
+  return { downloaded, highestClean };
 });
 
 const Origin = Schema.String.check(Schema.isPattern(/^https:\/\/[a-z0-9.-]+$/u));
@@ -102,7 +202,8 @@ export const cdnConfig = Config.all({
   secretAccessKey: Config.Redacted('MEDIA_CDN_S3_SECRET_ACCESS_KEY'),
 });
 type CdnConfig = Config.Success<typeof cdnConfig>;
-export const cdnKey = (hash: string, mime: MediaImageMimeType) => `images/${hash}.${EXTENSIONS[mime]}`;
+export const cdnKey = (hash: string, mime: MediaDocumentMimeType | MediaImageMimeType) =>
+  mime === 'application/pdf' ? `files/${hash}.pdf` : `images/${hash}.${EXTENSIONS[mime]}`;
 
 const s3 = Effect.fn('AkrosCdn.s3')(function* s3(
   config: CdnConfig,
@@ -132,7 +233,11 @@ const s3 = Effect.fn('AkrosCdn.s3')(function* s3(
 /** Uploads once, then proves the public address answers with the same bytes before anything may name it. */
 export const publishPhoto = Effect.fn('AkrosCdn.publish')(function* publish(
   config: CdnConfig,
-  photo: { readonly bytes: Uint8Array; readonly hash: string; readonly mime: MediaImageMimeType },
+  photo: {
+    readonly bytes: Uint8Array;
+    readonly hash: string;
+    readonly mime: MediaDocumentMimeType | MediaImageMimeType;
+  },
 ) {
   const key = cdnKey(photo.hash, photo.mime);
   const stored = yield* s3(config, 'HEAD', key);

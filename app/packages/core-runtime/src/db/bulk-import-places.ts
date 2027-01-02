@@ -15,8 +15,11 @@ export interface BulkImportPlaces {
   /**
    * Takes this Tenant's place until the scope closes. A Tenant has one: its next import could only wait for the Tenant
    * row that the running one holds, and another Tenant finds a place free whatever the first one queues.
+   *
+   * An import whose caller waits for its answer passes the Tenant's background imports: only one of those holds the
+   * place or queues for it at a time, so a backlog cannot use up the caller's wait, and still moves on.
    */
-  readonly take: (tenantId: string) => Effect.Effect<void, never, Scope.Scope>;
+  readonly take: (tenantId: string, callerWaits: boolean) => Effect.Effect<void, never, Scope.Scope>;
 }
 
 /** What a client that draws from a native pool carries beside the native interface. */
@@ -27,14 +30,17 @@ export interface BulkImportPool {
 export const openBulkImportPlaces = (): BulkImportPlaces => {
   const connections = Semaphore.makeUnsafe(BULK_IMPORT_CONNECTIONS);
   // One small entry for each Tenant that ever imported through this pool.
-  const tenants = MutableHashMap.empty<string, Semaphore.Semaphore>();
+  const tenants = MutableHashMap.empty<
+    string,
+    { readonly background: Semaphore.Semaphore; readonly place: Semaphore.Semaphore }
+  >();
   const tenantPlace = (tenantId: string) =>
     tenants.pipe(
       MutableHashMap.get(tenantId),
       Option.getOrElse(() => {
-        const place = Semaphore.makeUnsafe(1);
-        MutableHashMap.set(tenants, tenantId, place);
-        return place;
+        const queues = { background: Semaphore.makeUnsafe(1), place: Semaphore.makeUnsafe(1) };
+        MutableHashMap.set(tenants, tenantId, queues);
+        return queues;
       }),
     );
   let running = 0;
@@ -42,15 +48,16 @@ export const openBulkImportPlaces = (): BulkImportPlaces => {
   return {
     occupancy: () => ({ running, waiting }),
     // The Tenant's own place first: its second import waits there and keeps no connection from another Tenant.
-    take: (tenantId) =>
+    take: (tenantId, callerWaits) =>
       Effect.acquireUseRelease(
         Effect.sync(() => {
           waiting += 1;
         }),
-        () =>
-          tenantPlace(tenantId)
-            .takeScoped(1)
-            .pipe(Effect.andThen(connections.takeScoped(1))),
+        () => {
+          const { background, place } = tenantPlace(tenantId);
+          const inQueue = callerWaits ? Effect.void : background.takeScoped(1);
+          return inQueue.pipe(Effect.andThen(place.takeScoped(1)), Effect.andThen(connections.takeScoped(1)));
+        },
         () =>
           Effect.sync(() => {
             waiting -= 1;

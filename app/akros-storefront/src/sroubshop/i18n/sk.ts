@@ -87,9 +87,6 @@ export const sk: Dictionary = {
       addressesTitle: "Adresy firmy",
       addressManageForbidden:
         "Firemné adresy môžete len zobraziť. Na ich úpravu potrebujete oprávnenie spravovať adresy.",
-      chooseCompany: "Vyberte firmu, ktorej účet chcete otvoriť.",
-      companiesLabel: "Firemné účty",
-      companyIdLabel: "Identifikátor firmy",
       companyLabel: "Firma",
       completeness: { FULL: "Úplný", PARTIAL: "Čiastočný" },
       completenessLabel: "Úplnosť profilu",
@@ -139,8 +136,6 @@ export const sk: Dictionary = {
         return labels[state];
       },
       invitationsTitle: "Pozvánky",
-      loadFailed: "Firemný účet sa nepodarilo načítať.",
-      noCompanies: "Nemáte aktívny prístup k firemnému účtu.",
       noGrants: "Firma zatiaľ nemá žiadne oprávnenia.",
       permissionLabel: (code: HeldCompanyPermission) => {
         const labels = {
@@ -746,6 +741,7 @@ export const sk: Dictionary = {
   catalog: {
     categoryDescription: "Vyberte podkategóriu alebo pokračujte rovno k produktom.",
     categoryImageUnavailable: (name: string) => `Fotografia kategórie ${name} nie je k dispozícii`,
+    continueToCategory: (name: string) => `Pokračovať do kategórie ${name}`,
     emptyCategory: "V tejto kategórii momentálne nie sú žiadne produkty.",
     firstSteps: "Prvé kroky v e-shope",
     noFilteredProducts: "Nenašli sa žiadne produkty. Upravte alebo vymažte filtre.",
@@ -1514,6 +1510,7 @@ export const sk: Dictionary = {
   search: {
     allResults: (count: number) => `Zobraziť všetky produkty (${count.toLocaleString("sk-SK")})`,
     categories: "Kategórie",
+    corrected: (query: string) => `Zobrazujeme výsledky pre ${query}`,
     failed: "Vyhľadávanie sa nepodarilo.",
     label: "Vyhľadať v katalógu",
     loading: "Hľadám v katalógu OntOS…",
@@ -1527,6 +1524,16 @@ export const sk: Dictionary = {
     suggestions: "Produkty",
     unavailable: "Vyhľadávanie v OntOS je teraz nedostupné.",
     variantMatch: (label: string, sku: string) => `Variant: ${label} · SKU ${sku}`,
+  },
+  staffSession: {
+    actingAs: (customer: string, staff: string) =>
+      `Ste prihlásený ako zákazník ${customer} (zástup obsluhy ${staff})`,
+    actingUnknown: "Ste prihlásený ako zákazník (zástup obsluhy)",
+    end: "Ukončiť",
+    endFailed: "Ukončenie sa nepodarilo. Skúste to znova.",
+    ending: "Ukončujem…",
+    label: "Zástup obsluhy",
+    testOrders: "Objednávky sa označia ako TESTOVACIA OBJEDNÁVKA.",
   },
   /** Messages the storefront server (route handlers, cart quote) sends to the browser. */
   server: {
@@ -1545,6 +1552,8 @@ export const sk: Dictionary = {
         "Odkaz na nastavenie hesla vypršal alebo už bol použitý. Požiadajte prosím o nový.",
       sessionLimit:
         "Tento účet je prihlásený na príliš veľkom počte zariadení. Odhláste sa prosím na inom zariadení a skúste to znova.",
+      staffCodeInvalid:
+        "Odkaz na prihlásenie za zákazníka už neplatí. Otvorte ho znova z administrácie.",
       tooManyAttempts: "Príliš veľa pokusov. Skúste to prosím neskôr.",
       twoFactorRequired: "Účet vyžaduje dvojfaktorové overenie v zákazníckom portáli.",
       unavailable: "Spojenie s účtom je dočasne nedostupné. Skúste to prosím znova.",
@@ -1710,6 +1719,8 @@ export const sk: Dictionary = {
       invalid: "Neplatná požiadavka.",
       invalidFormat: "Neplatný formát požiadavky.",
       noAccountIdentifier: "Požiadavka nesmie obsahovať identifikátor účtu.",
+      staffSessionChanged:
+        "Prihlásenie v tomto prehliadači sa medzitým zmenilo. Načítajte stránku znova.",
       tooLarge: "Požiadavka je príliš veľká.",
       unknown: "Neznáma požiadavka.",
     },

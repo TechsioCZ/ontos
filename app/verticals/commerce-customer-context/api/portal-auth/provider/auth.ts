@@ -24,6 +24,7 @@ import type { CommercePortalAuthTwoFactorPlugin } from './mfa/plugin.ts';
 import type { CommercePortalAuthDatabaseAdapter } from '../../../src/portal-auth/persistence/portal-auth-database-types.ts';
 import { CommercePortalAuthEmailDeliveryService } from './email-delivery-service.ts';
 import { COMMERCE_PORTAL_AUTH_PUBLIC_BASE_PATH } from '../../../shared/deployment-paths.ts';
+import { staffImpersonationSessionIdOf } from '../../../shared/domain/customer-impersonation.ts';
 
 /**
  * Better Auth's callback is a foreign Promise boundary. The provider owns delivery, while the
@@ -426,7 +427,10 @@ const withAtomicSessionCreation = (
         const nowMillis = DateTime.toEpochMillis(now);
         const { maxActiveSessions } = COMMERCE_PORTAL_AUTH_POLICY.session.concurrentDevice;
         const oldestFirst = unexpiredSessions
-          .filter((row) => isActiveProviderSession(row, nowMillis))
+          // A staff member acting as the customer is no device of the customer: it neither counts nor is ended here.
+          .filter(
+            (row) => staffImpersonationSessionIdOf(row.id) === undefined && isActiveProviderSession(row, nowMillis),
+          )
           .toSorted(
             (left, right) =>
               epochMillis(left.createdAt) - epochMillis(right.createdAt) || left.id.localeCompare(right.id),

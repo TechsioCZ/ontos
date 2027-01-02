@@ -10,6 +10,8 @@ import {
 import { nextRequest } from "../support/next-request";
 
 const origin = "https://store.test";
+/** `šroub M16 x 40,(imbus + hr.), ISO 4027/A2`, SKU 10091400160040. */
+const hexSocketId = "item-9476";
 const legalEntityId = "71000000-0000-4000-8000-000000000024";
 const appId = "akros-storefront";
 const effectivePeriod = { startsAt: "2000-01-01T00:00:00.000Z" };
@@ -110,6 +112,39 @@ describe("market routing proxy", () => {
       expect(await relayedCalls(network.requests)).toHaveLength(0);
     });
 
+    it.each([
+      [
+        "/srouby-se-sestihrannou-hlavou-din-933-a2?utm_source=x",
+        "/cs/produkt/srouby-se-sestihrannou-hlavou-din-933-a2?utm_source=x",
+      ],
+      // Its name says ISO 4027 now; the address still says DIN 914.
+      [
+        "/sroub-m16-x-40-imbus-hr-din-914-a2?a=1&b=%2F",
+        `/cs/produkt/srouby-staveci-s-vnitrnim-sestihranem-a-hrotem-din-914-a2?variantDetail=${hexSocketId}&a=1&b=%2F#product-variants`,
+      ],
+      ["/srouby-s-metrickym-zavitem/", "/cs/kategorie/srouby-s-metrickym-zavitem"],
+      // Ends like a file name; the category opens without a listed product too.
+      ["/material-1.4404", "/cs/kategorie/material-1.4404"],
+      // Chosen by hand: the old category is closed.
+      ["/an-9809", "/cs/kategorie/an-9809-category-3689"],
+      ["/nerezove-srouby", "/cs/blog/nerezove-srouby"],
+      ["/zasady-ochrany-osobnich-udaju", "/cs/gdpr"],
+      // Kept its name.
+      ["/kontakty?a=1", "/cs/kontakty?a=1"],
+    ])("moves the old shop's address %s in one 301", async (path, target) => {
+      const response = await run(path);
+      expect(response.status).toBe(301);
+      expect(response.headers.get("location")).toBe(`${origin}${target}`);
+      expect(await relayedCalls(network.requests)).toHaveLength(0);
+    });
+
+    it("answers 410 for an old address nothing replaced", async () => {
+      const response = await run("/drzaky");
+      expect(response.status).toBe(410);
+      expect(response.headers.get("location")).toBeNull();
+      expect(await response.text()).toContain("Stránka už neexistuje");
+    });
+
     it("serves the Czech pages without asking which markets there are", async () => {
       expect(rewrite(await run("/cs"))).toBe(`${origin}/`);
       const page = await run("/cs/kosik/shrnuti");
@@ -138,11 +173,20 @@ describe("market routing proxy", () => {
       ["/cs/produkt/vrut?variant=3%2C5&x=a%20b", "/cs/produkt/vrut?variant=3%2C5&x=a%20b"],
       ["/", "/cs"],
       ["/produkt/vrut?variant=m6", "/cs/produkt/vrut?variant=m6"],
-      ["/nyty-trhaci-iso-15983-a2?x=1", "/cs/nyty-trhaci-iso-15983-a2?x=1"],
+      ["/nyty-trhaci-iso-15983-a2?x=1", "/cs/produkt/nyty-trhaci-iso-15983-a2?x=1"],
       ["/en/cart/summary?x=1", "/cs/kosik/shrnuti?x=1"],
       ["/cs/foo/?x=1", "/cs/foo?x=1"],
       ["/kosik/?x=1", "/cs/kosik?x=1"],
       ["/en/cart/summary/?x=1", "/cs/kosik/shrnuti?x=1"],
+      // The old shop's addresses, with the fragment of a variant.
+      [
+        "/sroub-m16-x-40-imbus-hr-din-914-a2?a=1",
+        `/cs/produkt/srouby-staveci-s-vnitrnim-sestihranem-a-hrotem-din-914-a2?variantDetail=${hexSocketId}&a=1#product-variants`,
+      ],
+      [
+        "/sroub-m16-x-40-imbus-hr-din-914-a2/?a=1",
+        `/cs/produkt/srouby-staveci-s-vnitrnim-sestihranem-a-hrotem-din-914-a2?variantDetail=${hexSocketId}&a=1#product-variants`,
+      ],
       ["/robots.txt", "/robots.txt"],
       ["/api/feeds/cz/heureka?x=1", "/api/feeds/cz/heureka?x=1"],
     ])("moves www %s to its final address on the apex in one 301", async (path, target) => {
@@ -150,6 +194,48 @@ describe("market routing proxy", () => {
       expect(response.status).toBe(301);
       expect(response.headers.get("location")).toBe(`https://akros.cz${target}`);
       expect(rewrite(response)).toBeNull();
+    });
+
+    it.each([
+      "https://www.akros.cz/drzaky",
+      "https://www.akros.cz/drzaky/",
+      "https://akros.cz/drzaky/",
+      "https://b2b.akros.cz/drzaky",
+      "https://b2b.akros.cz/drzaky/",
+    ])("answers 410 at once on %s, an old address nothing replaced", async (address) => {
+      const response = await run(address);
+      expect(response.status).toBe(410);
+      expect(response.headers.get("location")).toBeNull();
+    });
+
+    it.each([
+      [
+        "/sroub-m16-x-40-imbus-hr-din-914-a2?a=1",
+        `/produkt/srouby-staveci-s-vnitrnim-sestihranem-a-hrotem-din-914-a2?variantDetail=${hexSocketId}&a=1#product-variants`,
+      ],
+      ["/srouby-s-metrickym-zavitem/", "/kategorie/srouby-s-metrickym-zavitem"],
+      ["/", "/"],
+      ["/neznama-adresa?x=1", "/"],
+      // The old registration page: nobody returns to a sign-in page.
+      ["/registrace-noveho-uzivatele-1", "/"],
+      ["//evil.com/x", "/"],
+      ["/srouby-s-metrickym-zavitem?password=secret", "/kategorie/srouby-s-metrickym-zavitem"],
+    ])("moves b2b.akros.cz%s to the login form in one 301", async (path, returnTo) => {
+      const response = await run(`https://b2b.akros.cz${path}`);
+      expect(response.status).toBe(301);
+      const login = new URL(response.headers.get("location") ?? "");
+      expect(login.origin + login.pathname).toBe("https://akros.cz/cs/prihlaseni");
+      expect([...login.searchParams]).toEqual([["returnTo", returnTo]]);
+      // The login form itself answers: no further redirect.
+      const form = await run(login.href);
+      expect(form.status).toBe(200);
+      expect(rewrite(form)).toBe(`https://akros.cz/prihlaseni${login.search}`);
+    });
+
+    it("keeps the page's query for the sign-in that returns to it", async () => {
+      const page = await run("/cs/detail-objednavky?order=o-1", { "x-akros-store-search": "?x" });
+      expect(forwarded(page, "x-akros-store-path")).toBe("/detail-objednavky");
+      expect(forwarded(page, "x-akros-store-search")).toBe("?order=o-1");
     });
 
     it.each([
@@ -162,13 +248,6 @@ describe("market routing proxy", () => {
       expect(response.status).toBe(308);
       expect(response.headers.get("location")).toBe(`${host}${target}`);
       expect(rewrite(response)).toBeNull();
-    });
-
-    it("removes the trailing slash of a B2B address before its gate", async () => {
-      rstest.stubEnv("AKROS_B2B_HOSTS", "b2b.akros.cz");
-      const response = await run("https://b2b.akros.cz/cs/kosik/?x=1");
-      expect(response.status).toBe(308);
-      expect(response.headers.get("location")).toBe("https://b2b.akros.cz/cs/kosik?x=1");
     });
 
     it.each(["//evil.com/x", "//evil.com/", String.raw`/\evil.com`, "/cs//evil.com"])(

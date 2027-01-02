@@ -122,6 +122,15 @@ it.layer(NodeServices.layer)((suite) => {
   );
 });
 
+it('the AKROS shop operator role gains no right to sign in as a customer', () => {
+  for (const key of [
+    'commerce.customer-context.customer-portal-accounts.read',
+    'commerce.customer-context.customer-session.impersonate',
+  ]) {
+    expect(AKROS_SHOP_OPERATOR_ADDED_CAPABILITIES).not.toContain(key);
+  }
+});
+
 it('the AKROS login the stage bootstrap only attaches is admitted to the AKROS seller', () => {
   expect(ERP_EDITOR_ADMISSIONS).toEqual([{ email: ESHOP_EMAIL, ...AKROS }]);
   expect(ERP_EDITOR_ADMISSIONS.every(({ email }) => ERP_EDITOR_LOGINS.includes(email))).toBe(true);
@@ -273,6 +282,10 @@ it.layer(NodeServices.layer)((suite) => {
         'commerce.inventory.stock-position.receive',
         'commerce.inventory.stock-position.issue',
         'commerce.inventory.inventory-effect.read-outcome',
+        // The stock of the homepage sections' preview (#2466).
+        'commerce.inventory.stock-position.list-relevant',
+        'commerce.inventory.stock-position.read-availability-evidence',
+        'commerce.inventory.stock-sharing-eligibility.resolve',
       ];
       expect(companyCells.filter(({ capabilityKey }) => capabilityKey.startsWith('commerce.inventory.'))).toEqual(
         stockKeys.map((capabilityKey) => ({ capabilityKey, mode: 'run', selector: { _tag: 'all' } })),

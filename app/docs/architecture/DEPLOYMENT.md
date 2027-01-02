@@ -276,6 +276,8 @@ Rotation (human operator, during stage maintenance):
 
 `zerops.yaml` is shared with any future production project, which stays blocked until the same `app` secrets exist there.
 
+`ONTOS_STAFF_IMPERSONATION_ENABLED` (not secret, set nowhere) turns on staff signing in to the shop as a customer; unless it is `true`, Customer Context refuses every start, one-time code and staff session.
+
 ### Order-flow owner credentials
 
 Commerce Order, Customer Context, Commerce Cart and Pricing call each other through the Shell's delegated issuance. A calling module presents its own module credential, which the platform hands its process on a private channel (never an environment variable); the Shell binds each credential to exactly one module, build and release (see [Module credentials and bindings](#module-credentials-and-bindings)) and signs that module as the actor of the call, with the original person as its subject. The receiving owner admits the actor by module (for example, only `commerce-order` may consume an order approval, and only for the approval's buyer). No owner admits another by Principal ID, grant list or API-key namespace. `scripts/ops/owner-runtime-configuration.mts` names the other values each owner reads, and the app host derives each owner's API bases from it:

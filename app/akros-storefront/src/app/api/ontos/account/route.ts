@@ -1,4 +1,3 @@
-import { channelFor } from "@/ontos/channel";
 import { Console, Option, Result, Schema } from "effect";
 import { storefrontRuntime } from "@/ontos/runtime";
 import { createOperation } from "@ontos/storefront-runtime";
@@ -19,6 +18,7 @@ import {
   portalSetCookies,
   readAccountState,
   registrationInput,
+  staffSessionCookie,
 } from "@/ontos/account";
 import type {
   AccountSubmissionResponse,
@@ -28,9 +28,10 @@ import type {
   RegistrationCompany,
   RegistrationEnrollment,
 } from "@/ontos/account";
+import { staffSessionId } from "@/lib/staff-session";
 import type { Dictionary } from "@/i18n";
 import {
-  guard,
+  guardTransport,
   jsonBody,
   problem,
   RequestError,
@@ -61,6 +62,10 @@ const enrollmentSchema = Schema.Struct({
 });
 const isEnrollment = Schema.is(enrollmentSchema);
 const resendVerification = "resend-verification";
+/** A staff member opens the shop as one customer, with the administration's one-time code. */
+const staffLogin = "staff-login";
+const opensSession = ({ operation }: Schema.JsonObject) =>
+  operation === "login" || operation === staffLogin;
 const emailInput = (data: Schema.JsonObject, t: Dictionary) => {
   if (
     Object.keys(data).some((key) => key !== "operation" && key !== "email") ||
@@ -284,6 +289,11 @@ const accountWrite = (data: Schema.JsonObject, t: Dictionary): AccountWrite => {
       },
       route: "signIn",
     };
+  } else if (data.operation === staffLogin) {
+    if (!isString(data.code) || !/^[\w-]{43}$/u.test(data.code)) {
+      throw new RequestError(400, t.server.account.staffCodeInvalid);
+    }
+    return { body: { staffCode: data.code }, route: "signIn" };
   } else if (data.operation === resendVerification) {
     return { body: emailInput(data, t), route: "verificationRequest" };
   } else if (data.operation === "logout") {
@@ -408,9 +418,11 @@ const submissionRefusal = (
       registrationRefused &&
       (result.code === "ACTION_PERMISSION_DENIED" ||
         result.code === "CUSTOMER_ENROLLMENT_NOT_FOUND");
-    const message = offerAccountRecovery
-      ? t.server.account.registrationRefused
-      : accountMessage(t, response.status, result.code);
+    const refused =
+      data.operation === staffLogin && response.status === 401
+        ? t.server.account.staffCodeInvalid
+        : accountMessage(t, response.status, result.code);
+    const message = offerAccountRecovery ? t.server.account.registrationRefused : refused;
     return Response.json(rejectionBody(data, result, message, b2bRequest), {
       headers: responseHeaders,
       status: response.status,
@@ -423,7 +435,7 @@ const submissionRefusal = (
     return Response.json({ outcome: "EMAIL_VERIFICATION_REQUESTED" }, { headers: responseHeaders });
   }
   // Never return provider subjects, session references or credentials to browser JavaScript.
-  if (data.operation === "login" && result.outcome !== "SESSION_CREATED") {
+  if (opensSession(data) && result.outcome !== "SESSION_CREATED") {
     return Response.json(
       { message: t.server.account.twoFactorRequired },
       { headers: responseHeaders, status: 403 },
@@ -437,6 +449,24 @@ const submissionRefusal = (
     throw new Error("Enrollment start was not acknowledged");
   }
   return null;
+};
+
+/** The cookies an admitted write leaves: a new session's, and the mark of a staff member's one. */
+const appendSessionCookies = (
+  responseHeaders: Headers,
+  response: Response,
+  data: Schema.JsonObject,
+  request: Request,
+  origin: string,
+) => {
+  if (opensSession(data) || data.operation === "register") {
+    appendPortalCookies(responseHeaders, response.headers.getSetCookie());
+  }
+  // Every other way in or out of an account ends a staff member's session in this browser.
+  const staff = data.operation === staffLogin;
+  if (staff || staffSessionId(request.headers.get("cookie")) !== "") {
+    responseHeaders.append("set-cookie", staffSessionCookie(origin, staff));
+  }
 };
 
 export const POST = async (request: Request) => {
@@ -463,16 +493,13 @@ export const POST = async (request: Request) => {
   const lifetime = storefrontRuntime.runSync(createOperation({ signal: request.signal }));
   let b2bRequest: B2bRequestState | undefined;
   try {
-    guard(request, t);
+    // Nothing here acts as the customer a page shows: it signs in or out, or writes to an e-mail the person typed.
+    guardTransport(request, t);
     const origin = requestOrigin(request);
     if (request.headers.get("origin") !== origin) {
       throw new RequestError(403, t.server.request.foreignOrigin);
     }
     const data = await jsonBody(request, t, lifetime);
-    const b2b = channelFor(new URL(origin).host) === "B2B";
-    if (b2b && data.operation !== "login" && data.operation !== "logout") {
-      throw new RequestError(403, "Firemní účty zakládá pouze AKROS.");
-    }
     if (data.operation === "request-password-reset" || data.operation === "reset-password") {
       return await passwordResetSubmission(data, origin, request.headers.get("cookie"), t, {
         operation: lifetime,
@@ -497,12 +524,10 @@ export const POST = async (request: Request) => {
     if (refusal !== null) {
       return refusal;
     }
-    if (data.operation === "login" || data.operation === "register") {
-      appendPortalCookies(responseHeaders, response.headers.getSetCookie());
-    }
+    appendSessionCookies(responseHeaders, response, data, request, origin);
     // The person is signed in already: a failed wake is logged, and /dokonceni-registrace (where
     // sign-in lands) resumes the registration again.
-    if (!b2b && data.operation === "login") {
+    if (data.operation === "login") {
       await wakeVerifiedEnrollment(origin, response.headers.getSetCookie(), {
         operation: lifetime,
         responseHeaders,

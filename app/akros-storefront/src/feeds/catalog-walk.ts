@@ -21,6 +21,8 @@ import { amount, plainText } from "./feed-format";
 
 /** The market a feed is built for (resolved through market.ts from the path segment). */
 export interface FeedMarket {
+  /** ISO 3166-1 alpha-2 codes of the countries the market sells to. */
+  countries?: readonly string[];
   currency: StoreCurrency;
   locale: string;
   /** Absent only before any market exists (the whole published CZK catalogue). */
@@ -45,15 +47,21 @@ export interface FeedItem {
   /** Same-origin path (`/obrazky/…`) or absolute https URL; absent when OntOS has no photo. */
   imageSrc?: string;
   inStock: boolean;
+  /** Sales units in the first orderable quantity. */
+  minimumQuantity: number;
   /** Internal Czech page path with query (`/produkt/<slug>?variantDetail=<id>`); localize with `localizeHref`. */
   path: string;
-  /** Price with VAT for the first orderable quantity, in minor units of `currency`. */
+  /** Price with VAT for the whole first orderable quantity, in minor units of `currency`. */
   priceMinor: number;
   productName: string;
   sku: string;
   stockCount: number;
   /** Product name and variant label. */
   title: string;
+  /** Sales unit of `unitPriceMinor`, e.g. `ks` or `m`. */
+  unit: string;
+  /** Price with VAT of one sales unit, as the product page and its JSON-LD show it to a guest. */
+  unitPriceMinor: number;
 }
 
 /** One offer as the walk found it, before a feed's own settings apply. */
@@ -213,11 +221,14 @@ const variantItem = (
   groupId: product.id,
   id: variant.id,
   imageSrc: realImage(variant.imageSrc) ?? realImage(product.imageSrc),
+  minimumQuantity: variant.minimumQuantity,
   path: variantPath(product, variant),
   priceMinor,
   sku: variant.sku,
   stockCount: variant.stockCount,
   title: variantTitle(product, variant),
+  unit: variant.unit,
+  unitPriceMinor: variant.priceMinor,
 });
 
 /** The offers of one projected product: its variants, or the product itself without variants. */
@@ -250,11 +261,14 @@ const feedOffersOf = (
           ...describe(product, product.currency, description ?? product.name),
           id: product.id,
           imageSrc: realImage(product.imageSrc),
+          minimumQuantity: product.minimumQuantity,
           path: productPath(product),
           priceMinor,
           sku: product.sku,
           stockCount: product.stockCount,
           title: product.name,
+          unit: product.unit,
+          unitPriceMinor: product.priceMinor,
         })),
         name: product.name,
         sku: product.sku,

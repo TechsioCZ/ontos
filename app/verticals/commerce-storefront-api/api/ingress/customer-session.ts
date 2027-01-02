@@ -76,6 +76,8 @@ const provenSession = (view: PortalSessionView, credential: Redacted.Redacted) =
 export const verifyCustomerSession = Effect.fn('CustomerSession.verify')(function* verify(
   presented: Redacted.Redacted,
   requestCorrelation: string,
+  /** The change this request makes for the customer, which the realm records for a staff member acting as them. */
+  write?: string,
 ) {
   const credential = yield* presented.pipe(
     portalCredential,
@@ -85,9 +87,10 @@ export const verifyCustomerSession = Effect.fn('CustomerSession.verify')(functio
   const baseUrl = yield* portalBaseUrl.pipe(
     Effect.catchTag('ConfigError', () => refused('STOREFRONT_CONFIGURATION_UNAVAILABLE')),
   );
-  const view = yield* readPortalSession(credential, { baseUrl, requestCorrelation }).pipe(
-    Effect.catch((error) => refused(refusalOf(error))),
-  );
+  const view = yield* readPortalSession(
+    credential,
+    write === undefined ? { baseUrl, requestCorrelation } : { baseUrl, requestCorrelation, write },
+  ).pipe(Effect.catch((error) => refused(refusalOf(error))));
   return yield* provenSession(view, credential);
 });
 

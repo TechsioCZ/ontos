@@ -1,6 +1,6 @@
 import { AsyncResource } from 'node:async_hooks';
 
-import type { BetterAuthOptions, DBPrimitive, JoinConfig } from 'better-auth';
+import type { APIError, BetterAuthOptions, DBPrimitive, JoinConfig } from 'better-auth';
 import { createAdapterFactory } from 'better-auth/adapters';
 import type {
   AdapterFactoryConfig,
@@ -31,13 +31,14 @@ import {
   sql,
 } from 'drizzle-orm';
 import type { AnyRelations, SQL, SQLWrapper } from 'drizzle-orm';
+import type { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
 import type { EffectPgDatabase } from 'drizzle-orm/effect-postgres';
 import type { PgColumn, PgTable } from 'drizzle-orm/pg-core';
 import { Effect, flow, Option, Predicate, Schema } from 'effect';
 import type { SqlError } from 'effect/sql/SqlError';
 
 import { ConsumedRowSchema, EffectDrizzleAuthTransactionHooks } from './transaction-hooks.ts';
-import type { EffectDrizzleAuthTransaction } from './transaction-hooks.ts';
+import type { EffectDrizzleAuthTransaction, EffectDrizzleAuthWrite } from './transaction-hooks.ts';
 
 export { EffectDrizzleAuthTransactionHooks } from './transaction-hooks.ts';
 export type { EffectDrizzleAuthTransaction } from './transaction-hooks.ts';
@@ -56,6 +57,12 @@ export type EffectDrizzleAuthTables = Readonly<Record<string, PgTable>>;
 
 type Executor = Pick<EffectPgDatabase<AnyRelations>, 'delete' | 'insert' | 'select' | 'update'>;
 type Row = Record<string, DBPrimitive>;
+/** Runs one write on the executor it belongs to, after whatever the owner's `beforeWrite` hook puts before it. */
+type WriteRunner = <Value, Failure>(
+  operation: EffectDrizzleAuthWrite,
+  model: string,
+  write: (executor: Executor) => Effect.Effect<Value, Failure>,
+) => Effect.Effect<Value, APIError | EffectDrizzleQueryError | Failure | SqlError>;
 type FieldName = Parameters<AdapterFactoryCustomizeAdapterCreator>[0]['getFieldName'];
 
 interface ModelTable {
@@ -244,9 +251,11 @@ const makeOperations =
     {
       afterConsume,
       executor,
+      runWrite,
     }: {
       readonly afterConsume?: ((model: string, row: typeof ConsumedRowSchema.Type) => Effect.Effect<void>) | undefined;
       readonly executor: Executor;
+      readonly runWrite: WriteRunner;
     },
   ) =>
   (getFieldName: FieldName) => {
@@ -294,7 +303,9 @@ const makeOperations =
       }) {
         const target = yield* resolve(query.model);
         const { id, rows } = yield* firstMatchingId(target, query.where);
-        const [row] = yield* executor.delete(target.table).where(inArray(id, rows)).returning();
+        const [row] = yield* runWrite('consumeOne', query.model, (writer) =>
+          writer.delete(target.table).where(inArray(id, rows)).returning(),
+        );
         if (row !== undefined && afterConsume !== undefined) {
           yield* afterConsume(query.model, yield* Schema.decodeEffect(ConsumedRowSchema)(row));
         }
@@ -314,7 +325,9 @@ const makeOperations =
       create: Effect.fn('EffectDrizzleAuthAdapter.create')(function* create(mutation: { data: Row; model: string }) {
         const target = yield* resolve(mutation.model);
         yield* Effect.forEach(Object.keys(mutation.data), target.column, { concurrency: 1, discard: true });
-        const [row] = yield* executor.insert(target.table).values(mutation.data).returning();
+        const [row] = yield* runWrite('create', mutation.model, (writer) =>
+          writer.insert(target.table).values(mutation.data).returning(),
+        );
         return row;
       }),
       delete: Effect.fn('EffectDrizzleAuthAdapter.delete')(function* deleteRows(mutation: {
@@ -322,18 +335,21 @@ const makeOperations =
         where: CleanedWhere[];
       }) {
         const target = yield* resolve(mutation.model);
-        yield* executor.delete(target.table).where(yield* whereCondition(target, mutation.where));
+        const condition = yield* whereCondition(target, mutation.where);
+        yield* runWrite('delete', mutation.model, (writer) => writer.delete(target.table).where(condition));
       }),
       deleteMany: Effect.fn('EffectDrizzleAuthAdapter.deleteMany')(function* deleteMany(mutation: {
         model: string;
         where: CleanedWhere[];
       }) {
         const target = yield* resolve(mutation.model);
-        const id = yield* target.column('id');
-        const rows = yield* executor
-          .delete(target.table)
-          .where(yield* whereCondition(target, mutation.where))
-          .returning({ id });
+        // Both are pure schema lookups.
+        const [id, condition] = yield* Effect.all([target.column('id'), whereCondition(target, mutation.where)], {
+          concurrency: 1,
+        });
+        const rows = yield* runWrite('deleteMany', mutation.model, (writer) =>
+          writer.delete(target.table).where(condition).returning({ id }),
+        );
         return rows.length;
       }),
       findMany: Effect.fn('EffectDrizzleAuthAdapter.findMany')(function* findMany(query: {
@@ -398,11 +414,10 @@ const makeOperations =
         where: CleanedWhere[];
       }) {
         const target = yield* resolve(mutation.model);
-        const [row] = yield* executor
-          .update(target.table)
-          .set(mutation.update)
-          .where(yield* whereCondition(target, mutation.where))
-          .returning();
+        const condition = yield* whereCondition(target, mutation.where);
+        const [row] = yield* runWrite('update', mutation.model, (writer) =>
+          writer.update(target.table).set(mutation.update).where(condition).returning(),
+        );
         return row ?? null;
       }),
       updateMany: Effect.fn('EffectDrizzleAuthAdapter.updateMany')(function* updateMany(mutation: {
@@ -411,12 +426,13 @@ const makeOperations =
         where: CleanedWhere[];
       }) {
         const target = yield* resolve(mutation.model);
-        const id = yield* target.column('id');
-        const rows = yield* executor
-          .update(target.table)
-          .set(mutation.update)
-          .where(yield* whereCondition(target, mutation.where))
-          .returning({ id });
+        // Both are pure schema lookups.
+        const [id, condition] = yield* Effect.all([target.column('id'), whereCondition(target, mutation.where)], {
+          concurrency: 1,
+        });
+        const rows = yield* runWrite('updateMany', mutation.model, (writer) =>
+          writer.update(target.table).set(mutation.update).where(condition).returning({ id }),
+        );
         return rows.length;
       }),
     };
@@ -467,6 +483,10 @@ const transactionAdapter = Effect.fnUntraced(function* transactionAdapter(
       makeOperations(tables, {
         afterConsume: hooks === undefined ? undefined : (model, row) => hooks.afterConsume(transaction, model, row),
         executor: transaction,
+        runWrite: (operation, model, write) => {
+          const prepare = hooks?.beforeWrite?.(operation, model);
+          return prepare === undefined ? write(transaction) : Effect.andThen(prepare(transaction), write(transaction));
+        },
       }),
       Effect.runPromiseWith(services),
     ),
@@ -501,6 +521,13 @@ export const makeEffectDrizzleAuthAdapter = Effect.fn('EffectDrizzleAuthAdapter.
   tables: EffectDrizzleAuthTables,
 ): Effect.fn.Return<EffectDrizzleAuthAdapter> {
   const run = Effect.runPromiseWith(yield* Effect.context());
+  const hooks = Option.getOrUndefined(yield* Effect.serviceOption(EffectDrizzleAuthTransactionHooks));
+  const runWrite: WriteRunner = (operation, model, write) => {
+    const prepare = operation === 'consumeOne' ? undefined : hooks?.beforeWrite?.(operation, model);
+    return prepare === undefined
+      ? write(database)
+      : database.transaction((transaction) => Effect.andThen(prepare(transaction), write(transaction)));
+  };
   const runTransaction: <A>(effect: Effect.Effect<A, SqlError>) => ReturnType<typeof run<A, SqlError>> = run;
   return (options) => {
     const transaction = Effect.fnUntraced(function* betterAuthTransaction<Result>(
@@ -512,7 +539,7 @@ export const makeEffectDrizzleAuthAdapter = Effect.fn('EffectDrizzleAuthAdapter.
       return yield* database.transaction(transactionBody(tables, options, AsyncResource.bind(body)));
     }, runTransaction);
     return createAdapterFactory({
-      adapter: promiseAdapter(makeOperations(tables, { executor: database }), run),
+      adapter: promiseAdapter(makeOperations(tables, { executor: database, runWrite }), run),
       config: { ...factoryConfig, transaction },
     })(options);
   };

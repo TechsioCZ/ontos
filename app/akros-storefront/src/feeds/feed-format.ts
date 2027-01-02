@@ -11,6 +11,8 @@ export interface FeedContext {
   brandName: string;
   /** Store description. */
   channelDescription: string;
+  /** ISO 3166-1 alpha-2 codes of the countries the market sells to. */
+  countries: readonly string[];
   currency: StoreCurrency;
   locale: string;
   /** Public origin of the shop (`https://shop.example`), no trailing slash. */

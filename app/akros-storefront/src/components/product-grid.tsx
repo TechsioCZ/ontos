@@ -1,7 +1,6 @@
 "use client";
 
 import Image from "next/image";
-import { needsMediaSession } from "@/ontos/media-path";
 import StoreLink from "@/components/store-link";
 import { Badge } from "@techsio/ui-kit/atoms/badge";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
@@ -21,6 +20,8 @@ export interface ProductGridItem extends CatalogProductCard {
   detailHref?: string;
   /** Favourite target of the card: `null` = the whole product, absent = `variantId`. */
   favoriteVariantId?: string | null;
+  /** The sales unit of the price, where the card states no stock quantity. */
+  priceUnit?: string;
   /** The product name when `name` describes a variant. */
   productName?: string;
   /** Search results: which variant(s) of the group the query hit. */
@@ -113,6 +114,9 @@ const productCardStockLabel = (
   return stockStatusLabel(cs, product.stock.status, product.stock.belowPackage, product.stock.unit);
 };
 
+const priceUnitOf = ({ priceUnit = "", stock }: ProductGridItem) =>
+  (stock.kind === "quantity" ? stock.unit : priceUnit).trim();
+
 const ProductPriceContent = ({
   cs,
   money,
@@ -132,7 +136,7 @@ const ProductPriceContent = ({
     channel?.brand === "akros"
       ? displayedAmounts(product.priceMinor, product.priceExcludingVatMinor, channel, cs, money)
       : undefined;
-  const unit = amounts && product.stock.kind === "quantity" ? product.stock.unit.trim() : "";
+  const unit = amounts ? priceUnitOf(product) : "";
   const perUnit = unit === "" ? "" : ` /\u00A0${salesUnitLabel(unit)}`;
   const currentPrice = amounts ? (
     <span className="grid gap-1">
@@ -299,7 +303,6 @@ export const ProductGrid = ({
                     loading={index < eagerImages ? "eager" : "lazy"}
                     sizes={imageSizes}
                     src={product.imageSrc}
-                    unoptimized={needsMediaSession(product.imageSrc, channel?.business)}
                     width={480}
                   />
                   <ProductTags cs={cs} product={product} />

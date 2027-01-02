@@ -85,9 +85,6 @@ export const cs = {
       addressesTitle: "Adresy firmy",
       addressManageForbidden:
         "Firemní adresy můžete jen zobrazit. Pro jejich úpravu potřebujete oprávnění spravovat adresy.",
-      chooseCompany: "Vyberte firmu, jejíž účet chcete otevřít.",
-      companiesLabel: "Firemní účty",
-      companyIdLabel: "Identifikátor firmy",
       companyLabel: "Firma",
       completeness: { FULL: "Úplný", PARTIAL: "Částečný" },
       completenessLabel: "Úplnost profilu",
@@ -137,8 +134,6 @@ export const cs = {
         return labels[state];
       },
       invitationsTitle: "Pozvánky",
-      loadFailed: "Firemní účet se nepodařilo načíst.",
-      noCompanies: "Nemáte aktivní přístup k firemnímu účtu.",
       noGrants: "Firma zatím nemá žádná oprávnění.",
       permissionLabel: (code: HeldCompanyPermission) => {
         const labels = {
@@ -745,6 +740,7 @@ export const cs = {
   catalog: {
     categoryDescription: "Vyberte podkategorii nebo pokračujte rovnou k produktům.",
     categoryImageUnavailable: (name: string) => `Fotografie kategorie ${name} není k dispozici`,
+    continueToCategory: (name: string) => `Pokračovat do kategorie ${name}`,
     emptyCategory: "V této kategorii momentálně nejsou žádné produkty.",
     firstSteps: "První kroky v e-shopu",
     noFilteredProducts: "Nenalezeny žádné produkty. Upravte nebo vymažte filtry.",
@@ -1513,6 +1509,7 @@ export const cs = {
   search: {
     allResults: (count: number) => `Zobrazit všechny produkty (${count.toLocaleString("cs-CZ")})`,
     categories: "Kategorie",
+    corrected: (query: string) => `Zobrazujeme výsledky pro ${query}`,
     failed: "Vyhledávání se nepodařilo.",
     label: "Vyhledat v katalogu",
     loading: "Hledám v katalogu OntOS…",
@@ -1526,6 +1523,16 @@ export const cs = {
     suggestions: "Produkty",
     unavailable: "Vyhledávání v OntOS je teď nedostupné.",
     variantMatch: (label: string, sku: string) => `Varianta: ${label} · SKU ${sku}`,
+  },
+  staffSession: {
+    actingAs: (customer: string, staff: string) =>
+      `Jste přihlášen jako zákazník ${customer} (zástup obsluhy ${staff})`,
+    actingUnknown: "Jste přihlášen jako zákazník (zástup obsluhy)",
+    end: "Ukončit",
+    endFailed: "Ukončení se nepodařilo. Zkuste to znovu.",
+    ending: "Ukončuji…",
+    label: "Zástup obsluhy",
+    testOrders: "Objednávky se označí jako TESTOVACÍ OBJEDNÁVKA.",
   },
   /** Messages the storefront server (route handlers, cart quote) sends to the browser. */
   server: {
@@ -1544,6 +1551,8 @@ export const cs = {
         "Odkaz pro nastavení hesla vypršel nebo už byl použit. Požádejte prosím o nový.",
       sessionLimit:
         "Tento účet je přihlášený na příliš mnoha zařízeních. Odhlaste se prosím na jiném zařízení a zkuste to znovu.",
+      staffCodeInvalid:
+        "Odkaz pro přihlášení za zákazníka už neplatí. Otevřete ho znovu z administrace.",
       tooManyAttempts: "Příliš mnoho pokusů. Zkuste to prosím později.",
       twoFactorRequired: "Účet vyžaduje dvoufázové ověření v zákaznickém portálu.",
       unavailable: "Spojení s účtem je dočasně nedostupné. Zkuste to prosím znovu.",
@@ -1706,6 +1715,8 @@ export const cs = {
       invalid: "Neplatný požadavek.",
       invalidFormat: "Neplatný formát požadavku.",
       noAccountIdentifier: "Požadavek nesmí obsahovat identifikátor účtu.",
+      staffSessionChanged:
+        "Přihlášení v tomto prohlížeči se mezitím změnilo. Načtěte stránku znovu.",
       tooLarge: "Požadavek je příliš velký.",
       unknown: "Neznámý požadavek.",
     },

@@ -24,13 +24,30 @@ const unavailable = { code: 'AUTHORIZATION_UNAVAILABLE' } as const;
 
 const ShopperAccountAnswerSchema = Schema.Struct({
   account: Schema.Struct({
+    company: Schema.optionalKey(
+      Schema.Union([
+        Schema.Struct({
+          partyId: Schema.String.check(Schema.isMinLength(1)).pipe(Schema.brand('PartyId')),
+          state: Schema.Literal('ACTIVE'),
+        }),
+        Schema.Struct({ state: Schema.Literal('UNAVAILABLE') }),
+      ]),
+    ),
     id: Schema.String.check(Schema.isMinLength(1)).pipe(Schema.brand('CustomerAccountId')),
     partyId: Schema.String.check(Schema.isMinLength(1)).pipe(Schema.brand('PartyId')),
   }),
+  /** The staff member acting as this customer, when one does; the realm's word, never the storefront's. */
+  impersonation: Schema.optionalKey(
+    Schema.Struct({
+      staffName: Schema.String,
+      staffPrincipalId: Schema.String.check(Schema.isUUID()).pipe(Schema.brand('ActingStaffPrincipalId')),
+      testOrders: Schema.Boolean,
+    }),
+  ),
   state: Schema.Literal('authenticated'),
 });
 
-/** The account the portal realm admits for the presented session: its id and its Party. */
+/** The account the portal realm admits for the presented session: its id, its Party and the company it buys for. */
 export type ShopperAccount = (typeof ShopperAccountAnswerSchema.Type)['account'];
 
 /** The realm's refusal of the session as the public problem; anything else leaves the account unproven. */
@@ -49,11 +66,14 @@ const accountRefusal = <Failure extends { readonly _tag: string }>(failure: Fail
  *
  * `delegateNext` is the credential of `nextOwner`, which the route asks for this account: Shell issues it while the
  * realm proves the account, and it is taken once, so the owner is still called only after the proof.
+ *
+ * `write` names the change the route is about to make: the realm records it for a staff member acting as the customer.
  */
 export const shopperAccount = Effect.fn('StorefrontShopper.account')(function* shopperAccount(
   channel: Pick<StorefrontChannelRequestContext, 'correlationId' | 'delegate' | 'refuse'>,
   request: Pick<HttpServerRequest.HttpServerRequest, 'headers'>,
   nextOwner: string,
+  write?: string,
 ) {
   const presented = request.headers['ontos-customer-session'];
   const cookie = presented === undefined ? Option.none() : portalCredential(Redacted.make(presented));
@@ -68,9 +88,9 @@ export const shopperAccount = Effect.fn('StorefrontShopper.account')(function* s
       method: 'GET',
       owner: PORTAL_REALM,
       path: CUSTOMER_ACCOUNT_PATH,
-      shopper: { cookie: cookie.value, origin: request.headers['origin'] },
+      shopper: { cookie: cookie.value, origin: request.headers['origin'], write },
     }),
     accountRefusal,
   );
-  return { account: answer.account, delegateNext: () => next.answer };
+  return { account: answer.account, delegateNext: () => next.answer, impersonation: answer.impersonation };
 });

@@ -11,6 +11,7 @@ import { dictionaryFor } from "@/i18n";
 import type { Dictionary } from "@/i18n";
 import { cs } from "@/i18n/cs";
 import { hasSeveralMarkets } from "@/brand/market-policy";
+import { STAFF_SESSION_HEADER, staffSessionId } from "@/lib/staff-session";
 import { MARKET_LOCALE_HEADER } from "./market-locale";
 import { storefrontRuntime } from "./runtime";
 
@@ -55,7 +56,8 @@ export const localeDictionary = (locale: string | null | undefined): Dictionary 
 /** Dictionary for the messages of this request: the browser sends the market locale with every API call. */
 export const requestDictionary = (request: Request): Dictionary =>
   localeDictionary(request.headers.get(MARKET_LOCALE_HEADER));
-export const guard = (request: Request, t: Dictionary = requestDictionary(request)) => {
+/** A JSON request of this shop's own pages. */
+export const guardTransport = (request: Request, t: Dictionary = requestDictionary(request)) => {
   const origin = request.headers.get("origin");
   if (origin !== null && origin !== "" && origin !== requestOrigin(request)) {
     throw new RequestError(403, t.server.request.foreignOrigin);
@@ -65,6 +67,17 @@ export const guard = (request: Request, t: Dictionary = requestDictionary(reques
   }
   if (Number(request.headers.get("content-length") ?? 0) > 100_000) {
     throw new RequestError(413, t.server.request.tooLarge);
+  }
+};
+/**
+ * `guardTransport`, and the page that sent it still shows who the browser is signed in as: a tab left open from another
+ * staff session, or from before one, never writes as the customer that session acts for.
+ */
+export const guard = (request: Request, t: Dictionary = requestDictionary(request)) => {
+  guardTransport(request, t);
+  const shown = request.headers.get(STAFF_SESSION_HEADER) ?? "";
+  if (shown !== staffSessionId(request.headers.get("cookie"))) {
+    throw new RequestError(409, t.server.request.staffSessionChanged);
   }
 };
 /** The byte/JSON boundary accepts every JSON value; each endpoint owns its payload shape. */

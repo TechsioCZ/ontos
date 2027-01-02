@@ -1,12 +1,13 @@
 import { APIError, isAPIError } from 'better-auth/api';
 import { getCookies } from 'better-auth/cookies';
 import { HttpApiBuilder, HttpApiMiddleware, Layer } from '@modern-js/bff-effect/effect-edge';
-import { DateTime, Duration, Effect, Match, Option, Redacted, Result, Schema } from 'effect';
+import { Cause, DateTime, Duration, Effect, Match, Option, Redacted, Result, Schema } from 'effect';
 import type { ReadCoreError, TrustedPrincipalContext } from '@app/core-runtime';
 import { readVerifiedGatewayActor } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { statedCatalogPagePricesUse } from '@app/pricing-contracts/catalog-page-prices';
 import type { CatalogPagePricesPage } from '@app/pricing-contracts/catalog-page-prices';
 import { ExternalSessionCredentialSchema } from '@app/shared-contracts/external-identity';
+import { Headers as HttpHeaders } from 'effect/http';
 import type { HttpServerRequest } from 'effect/http';
 import { empty as emptyCookies, expireCookieUnsafe, toSetCookieHeaders } from 'effect/http/Cookies';
 
@@ -17,6 +18,7 @@ import { readCustomerOwnCatalogPagePrices } from './customer-catalog-page-prices
 import { logCustomerAddressBookBoundaryFailure } from './customer-address-book-diagnostics.ts';
 import { EnrollmentTenantIdSchema } from '../../../shared/enrollment-contracts.ts';
 import { commerceCustomerContextApi } from '../../../shared/api.ts';
+import { staffImpersonationSessionIdOf } from '../../../shared/domain/customer-impersonation.ts';
 import { CommerceSessionReferenceSchema } from '../../../shared/portal-auth-contracts.ts';
 import {
   CommercePortalAuthSessionApi,
@@ -67,7 +69,14 @@ import type {
 } from './contracts.ts';
 import { CommercePortalAuthSessionEvidenceRejected, CommercePortalAuthSessionInvalidRequest } from './errors.ts';
 import { CommercePortalAuthSessionLifecycle } from './lifecycle.ts';
+import {
+  endStaffImpersonation,
+  openStaffImpersonationSession,
+  readLiveStaffImpersonation,
+  recordStaffImpersonationWrite,
+} from './staff-impersonation.ts';
 import { CommerceCustomerAuthority, CustomerAuthorityRejected } from './customer-authority.ts';
+import { CommerceSessionCompany } from './session-company.ts';
 import type { RetailPortalPermissionCode } from '../../../shared/domain/profile-contracts.ts';
 import type { CommercePortalAuthSessionEvidenceFailure, CommercePortalAuthSessionFailure } from './lifecycle.ts';
 
@@ -474,9 +483,11 @@ const recordSignInEvidence = Effect.fn('CommercePortalAuthSessionHttp.recordSign
   },
 );
 
-const signIn = Effect.fn('CommercePortalAuthSessionHttp.signIn')(function* signInEffect(
+const signIn = Effect.fn('CommercePortalAuthSessionHttp.signIn')(function* signInEffect<Requirements>(
   payload: Schema.Codec.Encoded<typeof CommercePortalAuthSignInInputSchema>,
   request: HttpServerRequest.HttpServerRequest,
+  /** Runs with the cookies of an admitted session before the answer; it cannot fail the sign-in. */
+  afterSignIn: (setCookieHeaders: readonly string[]) => Effect.Effect<void, never, Requirements>,
 ) {
   yield* noStoreHeaders;
   // The origin gate runs before the budget is spent. These trusted origins are the only CSRF
@@ -560,8 +571,26 @@ const signIn = Effect.fn('CommercePortalAuthSessionHttp.signIn')(function* signI
   // registered after the outcome is known to be a success and never on a rejection.
   const response = yield* signInOutcomeResponse(result.outcome);
   yield* forwardSetCookieHeaders(result.setCookieHeaders);
+  if (response.outcome === 'SESSION_CREATED') {
+    yield* afterSignIn(result.setCookieHeaders);
+  }
   return response;
 });
+
+/** Opens the staff session a one-time code stands for, and hands its cookie to the shop the staff member is on. */
+const openStaffImpersonation = Effect.fn('CommercePortalAuthSessionHttp.openStaffImpersonation')(
+  function* openStaffImpersonationEffect(code: string, request: HttpServerRequest.HttpServerRequest) {
+    yield* noStoreHeaders;
+    yield* requireTrustedOrigin(request.headers, untrustedOriginProblem);
+    const configuration = yield* CommercePortalAuthConfig;
+    const cookies = yield* openStaffImpersonationSession(code, configuration).pipe(Effect.catch(answerUnavailable()));
+    if (Option.isNone(cookies)) {
+      return yield* Effect.fail(authenticationProblem('authentication_failed'));
+    }
+    yield* forwardSetCookieHeaders(cookies.value);
+    return { outcome: 'SESSION_CREATED' } as const;
+  },
+);
 
 const signOut = Effect.fn('CommercePortalAuthSessionHttp.signOut')(function* signOutEffect(
   request: HttpServerRequest.HttpServerRequest,
@@ -571,11 +600,17 @@ const signOut = Effect.fn('CommercePortalAuthSessionHttp.signOut')(function* sig
   const headers = requestHeaders(request.headers);
   const providerSession = yield* readProviderSession(headers, false);
   if (Option.isSome(providerSession)) {
-    const lifecycle = yield* CommercePortalAuthSessionLifecycle;
-    const sessionRef = yield* encodeSessionReference(providerSession.value.session.sessionId);
-    yield* lifecycle
-      .signOut(referenceInput(providerSession.value.session, sessionRef))
-      .pipe(Effect.matchEffect({ onFailure: answerUnavailable(), onSuccess: Effect.succeed }));
+    const { session } = providerSession.value;
+    const impersonated = staffImpersonationSessionIdOf(session.sessionId);
+    if (impersonated === undefined) {
+      const lifecycle = yield* CommercePortalAuthSessionLifecycle;
+      const sessionRef = yield* encodeSessionReference(session.sessionId);
+      yield* lifecycle
+        .signOut(referenceInput(session, sessionRef))
+        .pipe(Effect.matchEffect({ onFailure: answerUnavailable(), onSuccess: Effect.succeed }));
+    } else {
+      yield* endStaffImpersonation(impersonated).pipe(Effect.catch(answerUnavailable()));
+    }
   }
   yield* forwardSetCookieHeaders(yield* providerSignOutCookies(headers));
   return { outcome: 'SESSION_REVOKED' } as const;
@@ -631,6 +666,17 @@ const getSession = Effect.fn('CommercePortalAuthSessionHttp.getSession')(functio
     .pipe(Effect.result);
   if (Result.isFailure(evidence)) {
     return yield* answerEvidenceFailure(evidence.failure);
+  }
+  const impersonated = staffImpersonationSessionIdOf(sessionRef);
+  if (impersonated !== undefined) {
+    if (Option.isNone(yield* readLiveStaffImpersonation(impersonated).pipe(Effect.catch(answerUnavailable())))) {
+      return yield* Effect.fail(authenticationProblem('session_expired'));
+    }
+    // A change the shop is about to make is on record under both people before it is made, or it is not made.
+    yield* recordStaffImpersonationWrite(request.headers, {
+      providerSubjectId: evidence.success.providerSubjectId,
+      sessionRef,
+    }).pipe(Effect.catch(answerUnavailable()));
   }
   return {
     account: providerSession.value.session.account,
@@ -736,10 +782,102 @@ export const admitCustomerAccount = Effect.fn('CommercePortalAuthSessionHttp.adm
   },
 );
 
+/** The admitted session as the owner's own reads take it. */
+const ownPortalScopeOf = Effect.fnUntraced(function* ownPortalScopeOf(
+  current: Extract<Effect.Success<ReturnType<typeof admitCustomerAccount>>, { readonly state: 'authenticated' }>,
+) {
+  const { legalEntityId } = current.workloadPrincipal;
+  if (legalEntityId === undefined) {
+    return yield* Effect.fail(unavailableProblem());
+  }
+  return {
+    authority: current.customerAuthority,
+    legalEntityId,
+    providerSubjectId: current.session.providerSubjectId,
+    sessionRef: current.session.sessionRef,
+    tenantId: current.account.tenantId,
+    workloadPrincipal: current.workloadPrincipal,
+  };
+});
+
+/** The sign-in waits this long for its claim, the customer's admission included. */
+const CLAIM_AT_SIGN_IN_TIMEOUT = Duration.seconds(8);
+
+/** The company of the verified e-mail, for the session this request just created: admitted as its next request will be. */
+const claimCompanyAtSignIn = Effect.fn('CommercePortalAuthSessionHttp.claimCompanyAtSignIn')(
+  function* claimCompanyAtSignInEffect(
+    request: HttpServerRequest.HttpServerRequest,
+    setCookieHeaders: readonly string[],
+  ) {
+    const cookie = setCookieHeaders.map((header) => header.split(';')[0]).join('; ');
+    const current = yield* admitCustomerAccount(
+      request.modify({ headers: HttpHeaders.set(request.headers, 'cookie', cookie) }),
+    );
+    if (current.state === 'authenticated') {
+      const companies = yield* CommerceSessionCompany;
+      yield* companies.claimAtSignIn(yield* ownPortalScopeOf(current));
+    }
+  },
+  (claim) =>
+    claim.pipe(
+      // A person whose registration is not finished is no customer yet; its completion claims instead.
+      Effect.catchIf(Schema.is(CommercePortalAuthSessionForbiddenProblemSchema), () => Effect.void),
+      Effect.timeout(CLAIM_AT_SIGN_IN_TIMEOUT),
+      Effect.tapCause((cause) =>
+        Effect.logWarning('The company of a signed-in customer could not be claimed', Cause.pretty(cause)),
+      ),
+      Effect.exit,
+      Effect.asVoid,
+    ),
+);
+
 const getCustomerAccount = Effect.fn('CommercePortalAuthSessionHttp.getCustomerAccount')(
   function* getCustomerAccountEffect(request: HttpServerRequest.HttpServerRequest) {
     const current = yield* admitCustomerAccount(request);
-    return current.state === 'anonymous' ? current : ({ account: current.account, state: 'authenticated' } as const);
+    if (current.state === 'anonymous') {
+      return current;
+    }
+    const companies = yield* CommerceSessionCompany;
+    const scope = yield* ownPortalScopeOf(current);
+    const impersonated = staffImpersonationSessionIdOf(current.session.sessionRef);
+    // A staff member sees the company the customer holds; only the customer's own session ever claims one.
+    if (impersonated === undefined) {
+      yield* companies.claimAfterEnrollment(scope, DateTime.fromDateUnsafe(current.session.authenticatedAt));
+    }
+    const session = yield* companies.of(scope).pipe(Effect.catchTag('ReadHandlerUnavailable', answerUnavailable()));
+    const acting =
+      impersonated === undefined
+        ? {}
+        : yield* readLiveStaffImpersonation(impersonated).pipe(
+            Effect.catch(answerUnavailable()),
+            Effect.flatMap(
+              Option.match({
+                onNone: () => Effect.fail(authenticationProblem('session_expired')),
+                onSome: (impersonation) => Effect.succeed({ impersonation }),
+              }),
+            ),
+          );
+    const { account } = current;
+    if (session.state === 'NONE') {
+      return { account, ...acting, state: 'authenticated' } as const;
+    }
+    if (session.state === 'UNUSABLE') {
+      return { account: { ...account, company: { state: 'UNAVAILABLE' } }, ...acting, state: 'authenticated' } as const;
+    }
+    const { companyId, counterpartyRef, name, partyRef, permissions, profileRef } = session.company;
+    const company = {
+      counterpartyId: counterpartyRef.resourceId,
+      name,
+      partyId: partyRef.resourceId,
+      permissions,
+      profileId: profileRef.resourceId,
+      state: 'ACTIVE',
+    } as const;
+    return {
+      account: { ...account, company: companyId === undefined ? company : { ...company, companyId } },
+      ...acting,
+      state: 'authenticated',
+    } as const;
   },
 );
 
@@ -776,17 +914,9 @@ const getCustomerAddressBook = Effect.fn('CommercePortalAuthSessionHttp.getCusto
       yield* logCustomerAddressBookBoundaryFailure('provider_session', 'session_absent');
       return yield* Effect.fail(authenticationProblem('authentication_failed'));
     }
-    const { legalEntityId } = current.workloadPrincipal;
-    if (legalEntityId === undefined) {
-      return yield* Effect.fail(unavailableProblem());
-    }
-    return yield* readCustomerOwnAddressBook({
-      authority: current.customerAuthority,
-      legalEntityId,
-      sessionRef: current.session.sessionRef,
-      tenantId: current.account.tenantId,
-      workloadPrincipal: current.workloadPrincipal,
-    }).pipe(Effect.mapError(addressBookReadProblem));
+    return yield* readCustomerOwnAddressBook(yield* ownPortalScopeOf(current)).pipe(
+      Effect.mapError(addressBookReadProblem),
+    );
   },
 );
 
@@ -801,26 +931,12 @@ const changeCustomerAddressBook = Effect.fn('CommercePortalAuthSessionHttp.chang
     if (current.state === 'anonymous') {
       return yield* Effect.fail(authenticationProblem('authentication_failed'));
     }
-    const { legalEntityId } = current.workloadPrincipal;
-    if (legalEntityId === undefined) {
-      return yield* Effect.fail(unavailableProblem());
-    }
-    yield* changeCustomerOwnAddressBook(
-      {
-        authority: current.customerAuthority,
-        legalEntityId,
-        sessionRef: current.session.sessionRef,
-        tenantId: current.account.tenantId,
-        workloadPrincipal: current.workloadPrincipal,
-      },
-      input,
-      {
-        authentication: () => authenticationProblem('authentication_failed'),
-        forbidden: () => forbiddenProblem('account_disabled'),
-        invalid: invalidProblem,
-        unavailable: unavailableProblem,
-      },
-    );
+    yield* changeCustomerOwnAddressBook(yield* ownPortalScopeOf(current), input, {
+      authentication: () => authenticationProblem('authentication_failed'),
+      forbidden: () => forbiddenProblem('account_disabled'),
+      invalid: invalidProblem,
+      unavailable: unavailableProblem,
+    });
     return { outcome: 'SAVED' } as const;
   },
 );
@@ -850,18 +966,8 @@ const getCustomerCatalogPagePrices = Effect.fn('CommercePortalAuthSessionHttp.ge
     if (current.state !== 'authenticated') {
       return yield* Effect.fail(authenticationProblem('authentication_failed'));
     }
-    const { legalEntityId } = current.workloadPrincipal;
-    if (legalEntityId === undefined) {
-      return yield* Effect.fail(unavailableProblem());
-    }
     return yield* readCustomerOwnCatalogPagePrices(
-      {
-        authority: current.customerAuthority,
-        legalEntityId,
-        sessionRef: current.session.sessionRef,
-        tenantId: current.account.tenantId,
-        workloadPrincipal: current.workloadPrincipal,
-      },
+      yield* ownPortalScopeOf(current),
       page,
       catalogPagePricesUseOf(request, current.workloadPrincipal),
     ).pipe(Effect.catch(answerUnavailable()));
@@ -873,7 +979,10 @@ export const portalAuthSessionApiLive = HttpApiBuilder.group(
   'portalAuthSession',
   (handlers) =>
     handlers
-      .handle('signIn', ({ payload, request }) => signIn(payload, request))
+      .handle('signIn', ({ payload, request }) =>
+        signIn(payload, request, (setCookieHeaders) => claimCompanyAtSignIn(request, setCookieHeaders)),
+      )
+      .handle('openStaffImpersonation', ({ payload, request }) => openStaffImpersonation(payload.code, request))
       .handle('signOut', ({ request }) => signOut(request))
       .handle('refresh', ({ request }) => refresh(request))
       .handle('getSession', ({ request }) => getSession(request))
@@ -900,7 +1009,8 @@ export const portalAuthSessionStandaloneApiLive = HttpApiBuilder.group(
   'portalAuthSession',
   (handlers) =>
     handlers
-      .handle('signIn', ({ payload, request }) => signIn(payload, request))
+      .handle('signIn', ({ payload, request }) => signIn(payload, request, () => Effect.void))
+      .handle('openStaffImpersonation', ({ payload, request }) => openStaffImpersonation(payload.code, request))
       .handle('signOut', ({ request }) => signOut(request))
       .handle('refresh', ({ request }) => refresh(request))
       .handle('getSession', ({ request }) => getSession(request))

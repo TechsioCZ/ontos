@@ -16,7 +16,7 @@ import { Console, Option, Schema } from "effect";
 import { brandLocale, getBrand } from "@/brand";
 import { getBrandId } from "@/brand/market-policy";
 import type { BrandId } from "@/brand/types";
-import { inChannel } from "@/ontos/channel";
+import { inDetached } from "@/ontos/detached";
 import { resolveActiveStorefrontMarket } from "@/ontos/market";
 import { DEFAULT_MARKET_LOCALE } from "@/ontos/market-locale";
 import { searchMemoryFilled } from "@/ontos/catalog-turn";
@@ -36,6 +36,7 @@ const contextOf = (origin: string, market: FeedMarket): FeedContext => {
   return {
     brandName: brand.name,
     channelDescription: brand.metadata.description[brandLocale(market.locale)],
+    countries: market.countries ?? [],
     currency: market.currency,
     locale: market.locale,
     origin,
@@ -161,14 +162,14 @@ const recordRun =
     }
   };
 
-/** Starts the builds that are due now. Call it in the B2C channel: feeds carry public prices only. */
+/** Starts the builds that are due now. Call it detached: feeds carry public prices only. */
 const refreshMarketFeeds = (market: FeedMarket, plans: readonly FeedPlan[]) => {
   refreshFeeds(market, plans, (due) =>
     buildFeeds(market, due, { record: recordRun(market), turn: feedTurn }),
   );
 };
 
-/** One feed of a market, `undefined` while it is switched off. Call it in the B2C channel. */
+/** One feed of a market, `undefined` while it is switched off. Call it detached. */
 export const publicFeed = async (
   market: FeedMarket,
   feed: FeedName,
@@ -187,7 +188,7 @@ export const refreshAkrosFeeds = async (): Promise<void> => {
   if (getBrandId() !== "akros") {
     return;
   }
-  await inChannel("B2C", async () => {
+  await inDetached(async () => {
     const resolution = await resolveActiveStorefrontMarket(DEFAULT_MARKET_LOCALE);
     if (resolution.kind === "live") {
       const market = feedMarketOf(resolution.market);

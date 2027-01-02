@@ -11,7 +11,7 @@ import { Schema } from "effect";
 import SearchPage from "@/app/vyhledavani/page";
 import { CartProvider } from "@/features/cart/cart-provider";
 import type { ClientMarket } from "@/ontos/market-context";
-import { fillSuggestionIndexes } from "@/ontos/suggestion-index";
+import { fillSuggestionIndex } from "@/ontos/suggestion-index";
 import { activeMarketCatalog, catalogMarket } from "../support/active-market-catalog";
 import { serveHttp } from "../support/http";
 import { nextRequest } from "../support/next-request";
@@ -34,6 +34,8 @@ const vruty: FixtureProduct = {
   id: "vruty",
   name: "Vruty DIN 7997",
   sku: "7997",
+  // As merchandise adds a synonym: one more word of the product's own texts.
+  text: "wkret",
   variants: [
     { id: "v1", name: "vrut M8 × 30", sku: "7997-830", text: "pozinkovaný" },
     { id: "v2", name: "vrut M8 × 50", sku: "7997-850", text: "nerez" },
@@ -205,7 +207,7 @@ const visitWithTexts = async (query: { page?: string; q?: string }, cookie?: str
 
 describe("the results of a word", () => {
   beforeEach(async () => {
-    await fillSuggestionIndexes();
+    await fillSuggestionIndex();
     await network.idle();
     ownerCalls = [];
   });
@@ -267,6 +269,22 @@ describe("the results of a word", () => {
     expect(misspelled.hrefs).toEqual(several.hrefs);
   });
 
+  it("says which word the results are for when a typo was corrected, and only then", async () => {
+    const notice = "Zobrazujeme výsledky pro";
+    const corrected = await visit({ q: "srouub" });
+    expect(corrected.cards).toHaveLength(24);
+    expect(corrected.text).toContain("Dotaz: „srouub“");
+    expect(corrected.text).toContain(`${notice} šroub`);
+    // The rest of the query stays as it was typed.
+    const partly = await visit({ q: "Vruut DIN 7997" });
+    expect(partly.text).toContain(`${notice} vrut DIN 7997`);
+    // Without diacritics is no typo, nor is a synonym; a word without any hit is not corrected.
+    const typed = ["šroub", "sroub", "wkret", "neexistuje"];
+    const shown = await Promise.all(typed.map(async (q) => await visit({ q })));
+    expect(shown.map(({ cards }) => cards.length)).toEqual([24, 24, 1, 0]);
+    expect(shown.filter(({ text }) => text.includes(notice))).toEqual([]);
+  });
+
   it.each(["šroub 07", "vrut pozinkovany"])(
     "names a company the exact stock with the net price first, and a guest no count (%s)",
     async (q) => {
@@ -309,7 +327,7 @@ describe("a signed-in customer's results", () => {
         },
       }),
     );
-    await fillSuggestionIndexes();
+    await fillSuggestionIndex();
   });
 
   it("carry the customer's own price, and never leak it to a guest", async () => {
@@ -345,7 +363,7 @@ describe("a signed-in customer's results", () => {
 
 it("says that the search is unavailable, never that nothing was found, while no list can answer", async () => {
   outage = true;
-  await fillSuggestionIndexes();
+  await fillSuggestionIndex();
   const { cards, text } = await visit({ q: "šroub" });
   expect(cards).toEqual([]);
   expect(text).toContain("Vyhledávání v OntOS je teď nedostupné.");

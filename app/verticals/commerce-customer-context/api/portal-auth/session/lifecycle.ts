@@ -4,6 +4,7 @@ import {
   COMMERCE_AUTHENTICATION_NAMESPACE_ID,
   ExternalUserSubjectSchema,
 } from '../../../shared/portal-auth-contracts.ts';
+import { staffImpersonationSessionIdOf } from '../../../shared/domain/customer-impersonation.ts';
 import { withCause } from '../problems-support.ts';
 import { commercePortalAuthSessionOutcomeClass } from '../../../src/portal-auth/audit/audit-mapping.ts';
 import { auditedLayer, commercePortalAuthAuditEmitter } from '../../../src/portal-auth/audit/audit.ts';
@@ -12,6 +13,7 @@ import type {
   CommercePortalAuthAuditEvent,
   CommercePortalAuthAuditEventType,
 } from '../../../src/portal-auth/audit/audit-contracts.ts';
+import { isSwitchedOffStaffSession } from '../../../src/portal-auth/impersonation/staff-impersonation-switch.ts';
 import { COMMERCE_PORTAL_AUTH_POLICY } from '../provider/config.ts';
 import { encodeCommerceSessionReference, parseCommerceSessionReference } from '../provider/session-reference.ts';
 import type { CommercePortalAuthSessionReferenceError } from '../provider/session-reference.ts';
@@ -467,6 +469,10 @@ export const makeCommercePortalAuthSessionLifecycle = (
         },
       };
     }
+    // A staff member acting as the customer has a fixed time: the session ends then and is never renewed.
+    if (staffImpersonationSessionIdOf(record.id) !== undefined) {
+      return { audited: false, outcome: { outcome: 'AUTHENTICATION_FAILED' } };
+    }
 
     const touched = yield* store.touchWithAudit({
       audit: {
@@ -638,7 +644,11 @@ export const makeCommercePortalAuthSessionLifecycle = (
         return {};
       }
       const record = recordOption.value;
-      if (!expectedSubjectMatches(record, request.expectedProviderSubjectId)) {
+      // A new identifier would leave the impersonation behind, so a staff session never gets one.
+      if (
+        !expectedSubjectMatches(record, request.expectedProviderSubjectId) ||
+        staffImpersonationSessionIdOf(record.id) !== undefined
+      ) {
         return {};
       }
       const now = clock.now();
@@ -722,6 +732,9 @@ export const makeCommercePortalAuthSessionLifecycle = (
         onExcessProperty: 'error',
       })(input).pipe(Effect.mapError((cause) => invalidRequest(cause)));
       const sessionId = yield* parseSessionId(decoded);
+      if (yield* isSwitchedOffStaffSession(sessionId)) {
+        return yield* evidenceRejected('Commerce portal staff session is not accepted');
+      }
       const recordOption = yield* store.findById(sessionId);
       if (Option.isNone(recordOption)) {
         return yield* evidenceRejected('Commerce portal session is not present for this subject');

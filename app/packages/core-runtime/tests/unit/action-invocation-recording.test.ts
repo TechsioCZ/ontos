@@ -22,7 +22,7 @@ const completedAt = '2026-12-31 09:00:00+00';
 
 const principal = Schema.decodeSync(TrustedPrincipalContextSchema)({
   authBindingId,
-  authContextRef: 'api-key:import',
+  authContextRef: 'better-auth-api-key:import',
   authMethod: 'api_key',
   legalEntityId,
   principalId,
@@ -119,7 +119,7 @@ it.layer(NodeCrypto.layer)('Recording an Action invocation', (suite) => {
       expect(Object.fromEntries(bound.map(({ column, type, value }) => [column, { type, value }]))).toEqual({
         '"action_key"': { type: 'text', value: actionKey },
         '"auth_binding_id"': { type: 'uuid', value: authBindingId },
-        '"auth_context_ref"': { type: 'text', value: 'api-key:import' },
+        '"auth_context_ref"': { type: 'text', value: 'better-auth-api-key:import' },
         '"auth_method"': { type: 'text', value: 'api_key' },
         '"correlation_id"': { type: 'text', value: 'import' },
         '"idempotency_key"': { type: 'text', value: idempotencyKey },
@@ -128,7 +128,13 @@ it.layer(NodeCrypto.layer)('Recording an Action invocation', (suite) => {
         '"principal_id"': { type: 'uuid', value: principalId },
         '"request_evidence"': {
           type: 'jsonb',
-          value: yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(requestEvidence),
+          value: yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
+            ...requestEvidence,
+            apiKeyId: 'import',
+            authMethod: 'api_key',
+            clientKind: 'api',
+            clientReason: 'verified_api_key',
+          }),
         },
         '"request_hash"': { type: 'text', value: requestHash },
         '"status"': { type: 'text', value: 'received' },

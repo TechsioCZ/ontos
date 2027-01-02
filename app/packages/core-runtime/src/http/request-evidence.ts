@@ -10,7 +10,7 @@ import { computeCanonicalValueHash } from '../actions/canonical-value-hash.ts';
  * telemetry. Every value but `requestId` and `peerIp` is stated by the client or a proxy: it supports an
  * investigation, and is no identity and no input to authorization or throttling.
  */
-export interface RequestEvidence {
+interface RequestDetails {
   readonly acceptLanguage: string | null;
   readonly browser: string | null;
   readonly clientHints: Readonly<Record<string, string>>;
@@ -31,8 +31,92 @@ export interface RequestEvidence {
   readonly refererPath: string | null;
   readonly requestId: string;
   readonly userAgent: string | null;
-  readonly version: 1;
 }
+
+export type RequestEvidence = RequestDetails &
+  (
+    | { readonly version: 1 }
+    | {
+        readonly accept: string | null;
+        readonly acceptEncoding: string | null;
+        readonly apiKeyId?: string;
+        readonly authMethod?: string;
+        readonly clientId?: string;
+        readonly clientKind: 'api' | 'browser' | 'mcp' | 'server';
+        readonly clientReason: string;
+        readonly grantId?: string;
+        readonly headerFingerprint: string;
+        readonly httpVersion: string | null;
+        readonly mcp?: {
+          readonly clientInfo?: { readonly name: string; readonly title?: string; readonly version: string };
+          readonly method: string | null;
+          readonly name: string | null;
+          readonly protocolVersion: string | null;
+          readonly sessionDigest: string | null;
+        };
+        readonly overflowCount?: number;
+        readonly sdk: string | null;
+        readonly suppressedCount?: number;
+        readonly version: 2;
+      }
+  );
+
+const apiKeyPrefix = 'better-auth-api-key:';
+export const attributedEvidence = (
+  evidence: RequestEvidence | null,
+  principal: {
+    readonly authContextRef?: string | null | undefined;
+    readonly authMethod: string;
+    readonly connection?: { readonly clientId: string; readonly grantId: string } | undefined;
+  },
+): RequestEvidence | null => {
+  if (evidence?.version !== 2) {
+    return evidence;
+  }
+  const { authContextRef, authMethod, connection } = principal;
+  if (authMethod === 'api_key' && authContextRef?.startsWith(apiKeyPrefix) === true) {
+    return {
+      ...evidence,
+      apiKeyId: authContextRef.slice(apiKeyPrefix.length, apiKeyPrefix.length + 256),
+      authMethod,
+      clientKind: 'api',
+      clientReason: 'verified_api_key',
+    };
+  }
+  if (connection !== undefined) {
+    return {
+      ...evidence,
+      authMethod,
+      clientId: connection.clientId.slice(0, 256),
+      grantId: connection.grantId.slice(0, 256),
+    };
+  }
+  return { ...evidence, authMethod };
+};
+
+const classify = (
+  path: string,
+  headers: Readonly<Record<string, string>>,
+  browser: string | null,
+  sdk: string | null,
+) => {
+  if (path === '/mcp' || path.endsWith('/mcp')) {
+    return { clientKind: 'mcp', clientReason: 'mcp_endpoint' } as const;
+  }
+  if (headers['x-api-key'] !== undefined) {
+    return { clientKind: 'api', clientReason: 'api_key_header' } as const;
+  }
+  if (sdk !== null) {
+    return { clientKind: 'api', clientReason: 'sdk_marker' } as const;
+  }
+  if (browser !== null || headers['sec-fetch-site'] !== undefined) {
+    return { clientKind: 'browser', clientReason: 'browser_metadata' } as const;
+  }
+  if (headers['authorization'] !== undefined) {
+    return { clientKind: 'api', clientReason: 'authorization_header' } as const;
+  }
+  return { clientKind: 'server', clientReason: 'no_client_marker' } as const;
+};
 
 export const CurrentRequestEvidence = Context.Reference<RequestEvidence | null>(
   '@app/core-runtime/http/CurrentRequestEvidence',
@@ -126,31 +210,62 @@ const browserOf = (agent: string) => {
 export const captureRequestEvidence = (
   request: Pick<HttpServerRequest.HttpServerRequest, 'cookies' | 'method' | 'peerAddress' | 'url'> & {
     readonly headers: Readonly<Record<string, string>>;
+    readonly source?: object;
   },
 ) =>
-  Effect.sync((): RequestEvidence => {
+  Effect.sync((): Extract<RequestEvidence, { version: 2 }> => {
     const { headers } = request;
     const userAgent = bounded(headers['user-agent'], 512);
     const acceptLanguage = bounded(headers['accept-language'], 256);
     const clientHints = present(headers, CLIENT_HINTS);
     const device = deviceOf(request.cookies);
     const anonymous = userAgent === null && acceptLanguage === null && Object.keys(clientHints).length === 0;
-    return {
+    const path = pathOf(request.url.replace(ORIGIN, ''));
+    const browser = browserOf(userAgent ?? '');
+    const sdk =
+      /\b(?:curl|python-requests|python-httpx|node|undici|PostmanRuntime|axios|Go-http-client|okhttp|wget|Java|libwww-perl)\b/iu.exec(
+        userAgent ?? '',
+      )?.[0] ?? null;
+    const client = classify(path, headers, browser, sdk);
+    const { source } = request;
+    const session = headers['mcp-session-id'];
+    const details = {
+      ...client,
+      accept: bounded(headers['accept'], 256),
+      acceptEncoding: bounded(headers['accept-encoding'], 128),
       acceptLanguage,
-      browser: browserOf(userAgent ?? ''),
+      browser,
       clientHints,
       deviceId: device === undefined ? null : computeCanonicalValueHash(device),
       fetchMetadata: present(headers, FETCH_METADATA),
       fingerprint: anonymous ? null : computeCanonicalValueHash({ acceptLanguage, clientHints, userAgent }),
       forwardedFor: addressChain(headers['x-forwarded-for']),
+      headerFingerprint: computeCanonicalValueHash(Object.keys(headers).toSorted()),
+      httpVersion:
+        source !== undefined && 'httpVersion' in source && Schema.is(Schema.String)(source.httpVersion)
+          ? bounded(source.httpVersion, 16)
+          : null,
       method: request.method,
-      path: pathOf(request.url.replace(ORIGIN, '')),
+      path,
       peerIp: request.peerAddress.pipe(Option.getOrUndefined, address),
       platform: platforms.find((name) => userAgent?.includes(name) === true) ?? null,
       realIp: address(headers['x-real-ip']),
       refererPath: bounded(pathOf((headers['referer'] ?? '').replace(ORIGIN, '')), 512),
       requestId: SecureRandom.uuidV4Unsafe(),
+      sdk,
       userAgent,
-      version: 1,
+      version: 2 as const,
+    };
+    if (client.clientKind !== 'mcp') {
+      return details;
+    }
+    return {
+      ...details,
+      mcp: {
+        method: bounded(headers['mcp-method'], 80),
+        name: bounded(headers['mcp-name'], 200),
+        protocolVersion: bounded(headers['mcp-protocol-version'], 32),
+        sessionDigest: session !== undefined && session !== '' ? computeCanonicalValueHash(session) : null,
+      },
     };
   });

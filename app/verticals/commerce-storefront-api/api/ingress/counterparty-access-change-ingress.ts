@@ -116,9 +116,12 @@ export const counterpartyAccessChangeChannelIngressLive = HttpApiBuilder.group(
   'counterparty-access-change',
   (handlers) =>
     handlers
-      .handle('grant', customerAction({ channels: ['B2B'], routeKey: 'counterparty-access-change.grant' }, answerGrant))
+      .handle(
+        'grant',
+        customerAction({ channels: ['B2C', 'B2B'], routeKey: 'counterparty-access-change.grant' }, answerGrant),
+      )
       .handle(
         'revoke',
-        customerAction({ channels: ['B2B'], routeKey: 'counterparty-access-change.revoke' }, answerRevoke),
+        customerAction({ channels: ['B2C', 'B2B'], routeKey: 'counterparty-access-change.revoke' }, answerRevoke),
       ),
 ).pipe(Layer.provide(storefrontChannelBoundaryLive(counterpartyAccessChangeChannelEntrypoint)));

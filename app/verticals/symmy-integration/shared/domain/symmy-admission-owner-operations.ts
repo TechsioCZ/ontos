@@ -13,6 +13,7 @@ const priceGroupAssociationRead = {
  * Exact enrollment, installed access/version and the owner's published workload carrier remain mandatory.
  */
 export const symmyAdmissionOwnerOperations = [
+  { ...priceGroupAssociationRead, routeKey: 'customersBatch' },
   { ...priceGroupAssociationRead, routeKey: 'priceListPricesBatch' },
   { ...priceGroupAssociationRead, routeKey: 'productsBatch' },
   {

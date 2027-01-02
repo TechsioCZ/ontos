@@ -26,6 +26,7 @@ import { UpdatePartyPayloadSchema } from '../../../../../shared/actions/update-p
 import type { CustomerListItem } from '../../../../api/customers-client.ts';
 import { browserAtomRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { CompanyAccess } from './company-access.tsx';
+import { CustomerImpersonation } from './customer-impersonation.tsx';
 import { NAME_KEY, contactDraftKey, contactFieldNames, identifierDraftKey } from './customer-detail-draft.ts';
 import type { CustomerDetailSnapshot, useCustomerDetail } from './customers-data.ts';
 import {
@@ -374,6 +375,25 @@ const CustomerCompanyAccess = ({
     />
   );
 
+/** Acting as the customer on the shop: an archived customer has nobody to act for. */
+const CustomerShopSession = ({
+  archived,
+  detail,
+  subject,
+}: {
+  readonly archived: boolean;
+  readonly detail: CustomerDetailModel;
+  readonly subject: CustomerDetailSubject;
+}) =>
+  archived ? null : (
+    <CustomerImpersonation
+      counterpartyId={subject.counterpartyId}
+      disabled={detail.busy || detail.dirty}
+      key={subject.counterpartyId}
+      partyId={subject.partyId}
+    />
+  );
+
 export const CustomerDetailContent = ({
   detail,
   failure,
@@ -476,6 +496,7 @@ export const CustomerDetailContent = ({
             <CustomerFacts detail={detail} shown={shown} snapshot={snapshot} />
             {saveBar}
             <CustomerCompanyAccess archived={archived} detail={detail} snapshot={snapshot} subject={subject} />
+            <CustomerShopSession archived={archived} detail={detail} subject={subject} />
             {/* A dated list only: with no ended fact the panel and the page render no empty section title. */}
             {history.length > 0 && (
               <>

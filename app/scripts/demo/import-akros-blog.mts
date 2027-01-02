@@ -2,6 +2,7 @@
 /** From app: node scripts/demo/import-akros-blog.mts --inventory /path/to/inventory --dry-run
  * For system pages add --pages and use akros-pages.json as posts.json. Save each URL as html/<slug>.html,
  * except FAQ: use fixtures/akros-faq.html (the former Czech shop FAQ; the source site has none).
+ * The pages only the old shop had are in fixtures/akros-legacy-pages (posts.json + html), copied from it once.
  * Page imports keep existing Czech selections and never replace saved page revisions.
  * Then run with --download-covers before publishing.
  * Remove --dry-run to publish on DEV with ONTOS_STAFF_PASSWORD. Inventory is posts.json + html/<slug>.html.
@@ -39,7 +40,10 @@ import {
   ContentRevisionPreviewRequestSchema,
   ContentRevisionPreviewResponseSchema,
 } from '../../packages/content-contracts/src/apis/content-revision-preview.ts';
+import type { ContentDocument } from '../../packages/content-contracts/src/document/document.ts';
+import { ContentLinkTargetSchema } from '../../packages/content-contracts/src/document/inline.ts';
 import type { ContentLinkTarget } from '../../packages/content-contracts/src/document/inline.ts';
+import { blockTargets } from '../../packages/content-contracts/src/document/traversal.ts';
 import {
   GatewayContextRequestSchema,
   GatewayContextResponseSchema,
@@ -60,10 +64,14 @@ import {
 } from '../../verticals/content/shared/action-contracts.ts';
 
 import { convertArticle, articleUseKey } from './import-akros-article.mts';
-import { downloadCovers, readCover } from './akros-blog-covers.mts';
+import { downloadCovers, readCover, readDocument } from './akros-blog-covers.mts';
 import { blogCatalog } from './akros-blog-catalog.mts';
+import { cdnConfig, publishPhoto } from './akros-media-cdn.mts';
 import { connectSeedClient, DemoSeedError } from './seed-client.mts';
 
+const SOURCE = 'https://www.akros.cz';
+const CONTENT_MODULE = 'commerce.content';
+const CONTENT_TYPE = 'commerce.content.content';
 const TENANT_SCOPE = { kind: 'TENANT' } as const;
 
 const transportFailure = (e: DemoSeedError) => e.reason.endsWith('HttpClientError');
@@ -261,6 +269,98 @@ export const resolveImportTarget = (
     return { contentId, keep: false, selection, variant };
   });
 
+/** What pages still name on akros.cz in their own links: addresses of this shop and PDF files, by path without the slash. */
+export const pageAddresses = (documents: readonly ContentDocument[]) => {
+  const catalog = new Set<string>();
+  const files = new Set<string>();
+  const pages = new Set<string>();
+  for (const target of documents.flatMap(({ blocks }) => blocks.flatMap(blockTargets))) {
+    const url = target.type === 'external' ? new URL(target.url) : undefined;
+    if (url?.origin === SOURCE) {
+      const path = url.pathname.slice(1);
+      if (/^(?:kategorie|produkt)\/[^/]+$/u.test(path)) {
+        catalog.add(path);
+      } else if (/^data\/upload\/files\/[^/]+\.pdf$/u.test(path)) {
+        files.add(path);
+      } else if (/^[a-z0-9-]+$/u.test(path)) {
+        pages.add(path);
+      }
+    }
+  }
+  return { catalog, files, pages };
+};
+
+const contentTarget = (slug: string, contentId: string, tenantId: string, pages: boolean): ContentLinkTarget => ({
+  contentRef: {
+    moduleId: CONTENT_MODULE,
+    resourceId: contentId,
+    resourceType: CONTENT_TYPE,
+    tenantId,
+  },
+  type: 'content',
+  useKey: articleUseKey(slug, pages),
+});
+
+const sourceUrl = (path: string) => `${SOURCE}/${path}`;
+
+/** Content keeps images only, so a PDF goes to the shop's public bucket and the page links its CDN address. */
+const publishFiles = Effect.fn('AKROS.publishFiles')(function* publishFiles(
+  inventory: string,
+  files: ReadonlySet<string>,
+) {
+  const targets = new Map<string, ContentLinkTarget>();
+  if (files.size > 0) {
+    const cdn = yield* cdnConfig;
+    for (const path of files) {
+      const address = yield* publishPhoto(cdn, yield* readDocument(inventory, sourceUrl(path)));
+      targets.set(path, yield* Schema.decodeEffect(ContentLinkTargetSchema)({ type: 'external', url: address }));
+    }
+  }
+  return targets;
+});
+
+/** The product or category each address of this shop (`produkt/x`, `kategorie/x`) opens; an unknown one stops the run. */
+const catalogTargets = Effect.fn('AKROS.catalogTargets')(function* catalogTargets(
+  catalog: ReadonlyMap<string, ContentLinkTarget>,
+  paths: ReadonlySet<string>,
+) {
+  const targets = new Map<string, ContentLinkTarget>();
+  for (const path of paths) {
+    const [kind, slug = ''] = path.split('/');
+    const target = catalog.get(slug);
+    if (target?.type !== (kind === 'produkt' ? 'product' : 'productCategory')) {
+      return yield* fail(`/${path}: the catalogue has no such address`);
+    }
+    targets.set(path, target);
+  }
+  return targets;
+});
+
+/** Pages the shop already shows; any other address stays as the source wrote it. */
+const shownPages = Effect.fn('AKROS.shownPages')(function* shownPages(
+  call: ContentCall,
+  slugs: ReadonlySet<string>,
+  tenantId: string,
+) {
+  const targets = new Map<string, ContentLinkTarget>();
+  for (const slug of slugs) {
+    const contentId = (yield* selectionOf(call, slug, true))?.contentId;
+    if (contentId !== undefined) {
+      targets.set(slug, contentTarget(slug, contentId, tenantId, true));
+    }
+  }
+  return targets;
+});
+
+/** Adds targets, never over one the inventory itself holds. */
+const addTargets = (targets: Map<string, ContentLinkTarget>, found: ReadonlyMap<string, ContentLinkTarget>) => {
+  for (const [slug, target] of found) {
+    if (!targets.has(slug)) {
+      targets.set(slug, target);
+    }
+  }
+};
+
 const inventorySchema = Schema.fromJsonString(
   Schema.Array(
     Schema.Struct({ url: Schema.String.check(Schema.isPattern(/^https:\/\/www\.akros\.cz\/[a-z0-9-]+$/u)) }),
@@ -295,13 +395,7 @@ const command = Command.make(
             return yield* fail(`Duplicate ${slug}`);
           }
           const html = yield* fs.readFileString(`${options.inventory}/html/${slug}.html`);
-          const contentRef = {
-            moduleId: 'commerce.content',
-            resourceId: randomUUID(),
-            resourceType: 'commerce.content.content',
-            tenantId,
-          } as const;
-          targets.set(slug, { contentRef, type: 'content', useKey: articleUseKey(slug, pages) });
+          targets.set(slug, contentTarget(slug, randomUUID(), tenantId, pages));
           posts.push({ html, slug });
         }
         const placeholder = {
@@ -312,6 +406,7 @@ const command = Command.make(
         } as const;
 
         const covers: string[] = [];
+        const documents: ContentDocument[] = [];
         for (const post of posts) {
           const { document, warnings } = yield* convertArticle(
             post.html,
@@ -323,22 +418,27 @@ const command = Command.make(
             },
             pages,
           );
+          documents.push(document);
           if (options.dryRun) {
             yield* Console.log(
               `${post.slug}: ${document.blocks.length} blocks, ${document.coverImage ? 1 : 0} cover, ${document.blocks.filter((b) => b.type === 'mediaPlacement').length} inline, ${warnings.join('; ')}`,
             );
           }
         }
+        // Articles name the old shop's own addresses; only pages name this shop's.
+        const addresses = pageAddresses(pages ? documents : []);
         if (options.dryRun) {
-          return yield* Effect.void;
+          return yield* Console.log(
+            `Links: ${[...addresses.catalog, ...addresses.pages].join(', ')}; files: ${[...addresses.files].join(', ')}`,
+          );
         }
         if (options.downloadCovers) {
-          return yield* downloadCovers(options.inventory, covers);
+          return yield* downloadCovers(options.inventory, covers, new Set([...addresses.files].map(sourceUrl)));
         }
         const receipts = `${options.inventory}/uploads`;
         yield* fs.makeDirectory(receipts, { recursive: true });
         const password = yield* Config.Redacted('ONTOS_STAFF_PASSWORD');
-        if (!pages) {
+        if (!pages || addresses.catalog.size > 0) {
           const client = yield* connectSeedClient(
             { legalEntityId: options.company, shellUrl: options.origin, tenantId },
             options.email,
@@ -347,13 +447,11 @@ const command = Command.make(
           const catalog = yield* blogCatalog(client, tenantId, options.company).pipe(
             Effect.ensuring(client.signOut.pipe(Effect.ignore)),
           );
-          for (const [slug, target] of catalog) {
-            if (!targets.has(slug)) {
-              targets.set(slug, target);
-            }
-          }
+          addTargets(targets, pages ? yield* catalogTargets(catalog, addresses.catalog) : catalog);
         }
+        addTargets(targets, yield* publishFiles(options.inventory, addresses.files));
         const call = yield* openContent(options.origin, tenantId, options.email, password);
+        addTargets(targets, yield* shownPages(call, addresses.pages, tenantId));
         const verifyPublication = Effect.fn('AKROS.verifyPublication')(function* verify(
           slug: string,
           contentId: string,
@@ -441,16 +539,7 @@ const command = Command.make(
         for (const post of posts) {
           const { slug } = post;
           const { contentId, keep, selection, variant } = yield* resolveImportTarget(call, slug, pages, byName);
-          targets.set(slug, {
-            contentRef: {
-              moduleId: 'commerce.content',
-              resourceId: contentId,
-              resourceType: 'commerce.content.content',
-              tenantId,
-            },
-            type: 'content',
-            useKey: articleUseKey(slug, pages),
-          });
+          targets.set(slug, contentTarget(slug, contentId, tenantId, pages));
           if (keep) {
             yield* Console.log(`${slug}: kept existing page ${contentId}`);
             continue;

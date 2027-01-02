@@ -25,15 +25,15 @@ const product = {
   variantSummary: { count: 1, minGrossPriceMinor: 12_100, stockOnHand: 37, units: ["ks"] },
 };
 
-it("uses the selected offer's net amount on B2B and gross on B2C without changing shared evidence", async () => {
+it("uses the selected offer's net amount for a company's buyer and gross for retail without changing shared evidence", async () => {
   const { products } = projectProducts({
     market: testMarket,
     products: [{ ...product, searchMatch: { kind: "single", variant: offer } }],
   });
   const matches = await readSearchVariantMatches(products, offer.sku);
   const match = matches.get(product.id);
-  const business = toRemoteSuggestion(products[0], offer.sku, cs, match, "B2B");
-  const retail = toRemoteSuggestion(products[0], offer.sku, cs, match, "B2C");
+  const business = toRemoteSuggestion(products[0], offer.sku, cs, match, { business: true });
+  const retail = toRemoteSuggestion(products[0], offer.sku, cs, match, { business: false });
   expect(business).toMatchObject({
     priceExcludesVat: true,
     priceMinor: 10_000,

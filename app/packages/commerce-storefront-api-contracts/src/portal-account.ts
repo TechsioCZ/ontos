@@ -21,6 +21,8 @@ const idText = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(300
 const uuidText = Schema.String.check(Schema.isUUID());
 const portalSubjectId = Schema.toEncoded(idText.pipe(Schema.brand('PortalSubjectId')));
 const partyId = Schema.toEncoded(idText.pipe(Schema.brand('PartyId')));
+const counterpartyId = Schema.toEncoded(idText.pipe(Schema.brand('CounterpartyId')));
+const purchasingProfileId = Schema.toEncoded(idText.pipe(Schema.brand('PurchasingProfileId')));
 const tenantId = Schema.toEncoded(idText.pipe(Schema.brand('TenantId')));
 const marketId = Schema.toEncoded(idText.pipe(Schema.brand('MarketId')));
 const priceGroupId = Schema.toEncoded(idText.pipe(Schema.brand('PriceGroupId')));
@@ -70,11 +72,31 @@ export const StorefrontPortalNoticeVersionIdSchema = Schema.toEncoded(
   Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(100)).pipe(Schema.brand('NoticeVersionId')),
 );
 
+/**
+ * The one company the account buys for, as the realm decides it: `ACTIVE` with the Party its ERP customer is, or
+ * `UNAVAILABLE` when the account's companies name no single usable one, and then no price of its own can be stated.
+ */
+export const StorefrontPortalCompanySchema = Schema.Union([
+  Schema.Struct({
+    /** The company's registration number (IČO). */
+    companyId: Schema.optionalKey(text(64)),
+    counterpartyId,
+    name: text(300),
+    partyId,
+    permissions: Schema.Array(text(200)),
+    profileId: purchasingProfileId,
+    state: Schema.Literal('ACTIVE'),
+  }),
+  Schema.Struct({ state: Schema.Literal('UNAVAILABLE') }),
+]);
+
 /** The portal account the presented session proves, and whether the realm admits it as a customer of this Tenant. */
 export const StorefrontPortalAccountSchema = Schema.Union([
   Schema.Struct({ state: Schema.Literal('anonymous') }),
   Schema.Struct({
     account: Schema.Struct({
+      /** Absent for a customer who buys for themselves. */
+      company: Schema.optionalKey(StorefrontPortalCompanySchema),
       email: text(320),
       /** The realm's own subject of the account; never a credential. */
       id: portalSubjectId,
@@ -82,6 +104,17 @@ export const StorefrontPortalAccountSchema = Schema.Union([
       partyId,
       tenantId,
     }),
+    /**
+     * Present exactly while a staff member acts as this customer: the storefront says so on every page. The session ends
+     * at `expiresAt` and is never renewed.
+     */
+    impersonation: Schema.optionalKey(
+      Schema.Struct({
+        expiresAt: Schema.toEncoded(Schema.DateTimeUtcFromString),
+        staffName: text(300),
+        testOrders: Schema.Boolean,
+      }),
+    ),
     state: Schema.Literal('authenticated'),
   }),
 ]);

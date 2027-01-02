@@ -370,7 +370,7 @@ it.live('two owners over one native pool share its bulk import places, and anoth
     const party = yield* placesFor('party_registry_runtime');
     /** Whether an import of this company finds a place at once. */
     const placed = Effect.fnUntraced(function* placedAtOnce(places: typeof crm, tenantId: string) {
-      const run = yield* places.take(tenantId).pipe(Effect.scoped, Effect.forkChild({ startImmediately: true }));
+      const run = yield* places.take(tenantId, true).pipe(Effect.scoped, Effect.forkChild({ startImmediately: true }));
       const answer = run.pollUnsafe() !== undefined;
       yield* Fiber.interrupt(run);
       return answer;
@@ -378,9 +378,9 @@ it.live('two owners over one native pool share its bulk import places, and anoth
 
     yield* Effect.scoped(
       Effect.gen(function* holdBothPlaces() {
-        yield* crm.take('a');
+        yield* crm.take('a', true);
         expect(yield* placed(pricing, 'a')).toBe(false);
-        yield* pricing.take('b');
+        yield* pricing.take('b', true);
         expect(yield* placed(crm, 'c')).toBe(false);
         expect(yield* placed(party, 'a')).toBe(true);
       }),
@@ -408,8 +408,8 @@ it.live('counts one native pool once for all its owners, with the imports that w
         yield* crm.reserve;
         const checkout = yield* pricing.reserve.pipe(Effect.scoped, Effect.forkChild({ startImmediately: true }));
         const places = bulkImportPlacesOf(crm);
-        yield* places.take('a');
-        const queued = yield* places.take('a').pipe(Effect.scoped, Effect.forkChild({ startImmediately: true }));
+        yield* places.take('a', true);
+        const queued = yield* places.take('a', true).pipe(Effect.scoped, Effect.forkChild({ startImmediately: true }));
         expect(yield* registry.occupancy).toStrictEqual([
           {
             bulkImportsRunning: 1,

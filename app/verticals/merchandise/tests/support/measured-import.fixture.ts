@@ -103,10 +103,10 @@ export const measuredImports = Effect.fnUntraced(function* measuredImports() {
   const places = openBulkImportPlaces();
   const runtimeClient = Object.assign(yield* makeTestPgClient(connections.runtime.connectionString), {
     bulkImportPlaces: {
-      take: Effect.fnUntraced(function* takeMeasured(tenant: string) {
+      take: Effect.fnUntraced(function* takeMeasured(tenant: string, callerWaits: boolean) {
         const marks = yield* CurrentMarks;
         yield* stamp(marks, 'placeAsked');
-        yield* places.take(tenant);
+        yield* places.take(tenant, callerWaits);
         yield* stamp(marks, 'placeTaken');
         // Runs right before the place is given back.
         yield* Effect.addFinalizer(() => stamp(marks, 'placeLeft'));

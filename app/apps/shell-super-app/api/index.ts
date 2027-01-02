@@ -508,6 +508,7 @@ import {
 import { BetterAuthFrameworkLive } from './auth/better-auth-framework.ts';
 import { BetterAuthRuntimeLive } from './auth/better-auth-runtime.ts';
 
+import { AccessRefusalsLive } from './auth/db/access-refusals.ts';
 import { AuthenticationService, AuthenticationServiceLive } from './auth/service.ts';
 import { OAuthEndpointGuardsLive } from './auth/oauth-server/endpoint-guards.ts';
 import { OAuthAccessTokensLive } from './mcp/connection.ts';
@@ -6966,6 +6967,7 @@ export const makeShellAuthenticationApiRuntime = (
     ).pipe(
       // Building the MCP endpoint's route Layer registers it beside the other Shell routes.
       Layer.provide(mcpEndpointRoutesLive),
+      Layer.provide(AccessRefusalsLive),
       // The Symmy documentation routes are registered the same way, beside the Symmy mount's own routes.
       Layer.provide(SymmyDocsLive),
       Layer.provide(shellTransportServicesLive),

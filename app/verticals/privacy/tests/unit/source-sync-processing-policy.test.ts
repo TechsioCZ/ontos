@@ -751,6 +751,30 @@ it('answers under the group membership route only the reads and the write a memb
   // A customer intake is never answered under the membership route.
   expect(decide('customerGroupCustomersBatch', customerUse('integration.symmy', 'CUSTOMER_SOURCE_INTAKE'))).toBe(false);
 
+  // A price class: only for a company's purchasing profile and only on the customers route and source.
+  const priceClass = (kind: string, from: Readonly<Record<string, string>> = source) =>
+    decode({
+      consumerModuleId: 'commerce.customer-context',
+      operation: 'PRICE_GROUP_ASSIGN',
+      source: from,
+      target: { kind, resourceId: 'profile' },
+    });
+  const companyPriceClass = priceClass('COUNTERPARTY_PURCHASING_PROFILE');
+  expect(decide('customersBatch', companyPriceClass)).toBe(true);
+  expect(decide('customerGroupCustomersBatch', companyPriceClass)).toBe(false);
+  expect(decide('customersBatch', priceClass('RETAIL_CUSTOMER_PROFILE'))).toBe(false);
+  expect(decide('customersBatch', { ...companyPriceClass, target: null })).toBe(false);
+  expect(decide('customersBatch', { ...companyPriceClass, consumerModuleId: 'party.registry' })).toBe(false);
+  for (const other of [
+    { namespace: 'another-source' },
+    { recordType: 'CUSTOMER_GROUP' },
+    { routeRef: policy.groupRouteId },
+  ]) {
+    expect(decide('customersBatch', priceClass('COUNTERPARTY_PURCHASING_PROFILE', { ...source, ...other }))).toBe(
+      false,
+    );
+  }
+
   const membershipSource = {
     ...source,
     namespace: `erp-membership-v1:${policy.namespace}`,

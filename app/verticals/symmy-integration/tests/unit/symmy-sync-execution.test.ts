@@ -2,8 +2,9 @@ import { capturePrivateSymmySyncAdmission } from '../../api/admit-symmy-sync-act
 import { SymmySyncAdmissionResponseSchema } from '../../shared/apis/symmy-sync-admission.ts';
 import { symmySyncAdmissionRead } from '../../src/api/symmy-sync-admission.read.ts';
 import { SymmySyncAdmissionPrivateReceipt } from '../../src/services/symmy-sync-admission-private-receipt.ts';
-import { Effect, Option, Result, Schema } from 'effect';
+import { Effect, Fiber, Option, Result, Schema } from 'effect';
 import { assert, describe, expect, it } from 'effect-rstest';
+import { TestClock } from 'effect/testing';
 import { AdmitSymmySyncResultSchema } from '../../shared/actions/admit-symmy-sync.ts';
 import { SymmyEffectAdapters } from '../../src/services/symmy-effect-adapters.service.ts';
 import {
@@ -147,6 +148,65 @@ describe('synchronous fresh original invocation facts', () => {
         );
         expect(result.items[0].effects[0].status).toBe(dispatchPossible ? 'indeterminate' : 'unavailable');
       }
+    }),
+  );
+  it.effect('a request of many rows ends in time although every row waits for its turn', () =>
+    Effect.gen(function* manyRows() {
+      const rowOf = (index: number, record: string) => ({
+        ...firstItem,
+        effects: [
+          {
+            ...first,
+            itemId: `10000000-0000-4000-8000-0000000002${index}`,
+            ref: {
+              ...first.ref,
+              effectId: `10000000-0000-4000-8000-0000000001${index}`,
+              occurrence: {
+                occurrenceId: `occurrence-${index}`,
+                record: { ...first.ref.occurrence?.record, sourceRecordId: record },
+              },
+            },
+          },
+        ],
+        itemId: `10000000-0000-4000-8000-0000000002${index}`,
+        itemKey: `row-${index}`,
+      });
+      // The last row names the record of the first one again.
+      const request = yield* Schema.decodeUnknownEffect(Schema.toType(AdmitSymmySyncResultSchema))({
+        ...admitted,
+        plan: {
+          ...admitted.plan,
+          items: [10, 11, 12, 13, 14, 15, 16, 17].map((index) => rowOf(index, `row-${index === 17 ? 10 : index}`)),
+        },
+      });
+      const started: string[] = [];
+      const run = yield* executeSymmySyncAdmission(request, 'b'.repeat(64)).pipe(
+        Effect.provideService(SymmySyncOriginalInvocationFacts, { read: () => Effect.succeedNone }),
+        Effect.provideService(SymmyEffectAdapters, {
+          adapters: [
+            {
+              execute: ({ effect }) =>
+                Effect.sync(() => started.push(effect.ref.effectId.slice(-2))).pipe(
+                  Effect.andThen(Effect.sleep('5 seconds')),
+                  Effect.as({
+                    effectId: effect.ref.effectId,
+                    owner: effect.ref.operation.moduleId,
+                    status: 'accepted_change' as const,
+                  }),
+                ),
+              operation: first.ref.operation,
+              recover: () => Effect.fail(symmyJobWorkerUnavailable()),
+            },
+          ],
+        }),
+        Effect.timeoutOption('25 seconds'),
+        Effect.forkChild({ startImmediately: true }),
+      );
+      expect(started).toEqual(['10', '11', '12', '13']);
+      yield* TestClock.adjust('25 seconds');
+      const result = Option.getOrThrow(yield* Fiber.join(run));
+      expect(started).toHaveLength(8);
+      expect(result.items.map(({ itemId: id }) => id)).toEqual(request.plan.items.map(({ itemId: id }) => id));
     }),
   );
   it.effect('reads the just-committed current native identity instead of reusing the pre-admission snapshot', () =>
