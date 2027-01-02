@@ -1,6 +1,6 @@
 import "server-only";
 import { cookies } from "next/headers";
-import { readAccountState, requestPortal } from "@/ontos/account";
+import { readPageAccountState } from "@/ontos/account";
 import type { AccountState } from "@/ontos/account";
 import { staffSessionCookieName } from "@/lib/staff-session";
 import { StaffSessionBanner, StaffSessionWatch } from "./staff-session-banner";
@@ -10,10 +10,9 @@ import { StaffSessionBanner, StaffSessionWatch } from "./staff-session-banner";
  * asks who acts; when the owner cannot answer, the warning still shows, without the names.
  */
 const Banner = async () => {
-  const { cookie, origin } = await requestPortal();
   let current: AccountState | null = null;
   try {
-    current = await readAccountState(origin, cookie);
+    current = await readPageAccountState();
   } catch {
     // Unknown is not nobody: the warning below still shows.
   }

@@ -1,6 +1,8 @@
 import { cleanup, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "@rstest/core";
+import { startCartDocument } from "@/features/account/header-session";
+import { OPENING_QUOTE_HEADER, requestedChoices } from "@/lib/opening-quote";
 import { prepareAccountCarts } from "@/features/cart/account-carts";
 import { CartProvider, SessionCartProvider, useCart } from "@/features/cart/cart-provider";
 import { CheckoutProvider, useCheckout } from "@/features/checkout/checkout-provider";
@@ -189,7 +191,7 @@ describe("named demo carts", () => {
     document.body.dataset.sfCartAdmission = "";
     try {
       renderStorefront(
-        <SessionCartProvider hasPortalCookie storageScope="">
+        <SessionCartProvider storageScope="">
           <span data-testid="stable" />
         </SessionCartProvider>,
       );
@@ -202,11 +204,88 @@ describe("named demo carts", () => {
       delete document.body.dataset.sfCartAdmission;
     }
   });
+  it("starts both cart page reads before hydration and only merges after mount", async () => {
+    admissionResponse = Promise.resolve(
+      Response.json({
+        account: { email: "verified@example.test", id: "customer" },
+        state: "authenticated",
+      }),
+    );
+    const draft = { deliveryId: "PPL", paymentMethodId: "card" };
+    sessionStorage.setItem("sf-checkout-v2:cs:one", JSON.stringify({ draft }));
+    browserAt(`${network.origin}/cs/kosik`);
+    document.body.dataset.sfCartQuote = "";
+    const marker = document.createElement("span");
+    marker.dataset.staffSession = "";
+    document.body.append(marker);
+    try {
+      await import("@/instrumentation-client");
+      await waitFor(() => expect(network.requests).toHaveLength(2));
+      await network.idle();
+      expect(revision).toBe(0);
+      const [get] = calls("/api/ontos/carts");
+      expect(get.headers.get("x-akros-market-locale")).toBe("cs");
+      expect(requestedChoices(get.headers.get(OPENING_QUOTE_HEADER))).toEqual({ one: draft });
+      renderStorefront(
+        <SessionCartProvider storageScope="">
+          <span />
+        </SessionCartProvider>,
+      );
+      startCartDocument();
+      await waitFor(() => expect(revision).toBe(1));
+      expect(calls("/api/ontos/account")).toHaveLength(1);
+      expect(calls("/api/ontos/carts").map(({ method }) => method)).toEqual(["GET", "POST"]);
+    } finally {
+      marker.remove();
+      delete document.body.dataset.sfCartQuote;
+    }
+  });
+
+  it("does not start a guest, missing or different staff session and drops a hidden document's reads", async () => {
+    const marker = document.createElement("span");
+    marker.dataset.staffSession = "";
+    document.body.append(marker);
+    try {
+      startCartDocument();
+      document.body.dataset.sfCartQuote = "";
+      marker.remove();
+      startCartDocument();
+      marker.dataset.staffSession = "other";
+      document.body.append(marker);
+      startCartDocument();
+      await network.idle();
+      expect(network.requests).toHaveLength(0);
+      marker.dataset.staffSession = "";
+      admissionResponse = Promise.resolve(
+        Response.json({ account: { id: "customer" }, state: "authenticated" }),
+      );
+      startCartDocument();
+      startCartDocument();
+      await waitFor(() => expect(network.requests).toHaveLength(2));
+      await network.idle();
+      window.dispatchEvent(new Event("pagehide"));
+      admissionResponse = null;
+      renderStorefront(
+        <SessionCartProvider storageScope="">
+          <span />
+        </SessionCartProvider>,
+      );
+      await waitFor(() => expect(network.requests).toHaveLength(4));
+      await network.idle();
+      expect(calls("/api/ontos/carts").map(({ method }) => method)).toEqual(["GET", "GET"]);
+      expect(revision).toBe(0);
+    } finally {
+      marker.remove();
+      delete document.body.dataset.sfCartQuote;
+    }
+  });
+
   it("overlaps cart hydration with one admission shared by checkout and the header", async () => {
     const admission = Promise.withResolvers<Response>();
     admissionResponse = admission.promise;
+    document.body.dataset.sfCartQuote = "";
     renderStorefront(
-      <SessionCartProvider hasPortalCookie storageScope="">
+      <SessionCartProvider storageScope="">
         <CheckoutProvider>
           <Probe />
         </CheckoutProvider>

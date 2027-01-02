@@ -1,7 +1,6 @@
 import "server-only";
-import { cache } from "react";
 import { getBrandId } from "@/brand/market-policy";
-import { portalCookie, readAccount, requestPortal } from "./account";
+import { readRequestAccount } from "./account";
 import type { ActiveCompany, CustomerAccount } from "./account";
 import { isDetached } from "./detached";
 
@@ -28,15 +27,12 @@ export const orderPartyOf = (account: CustomerAccount | null): string | undefine
  * The company the signed-in visitor buys for, read once per render. A guest asks no owner, and a failed read throws: a
  * company's buyer is never shown the retail shop in its place. Shared work has no visitor, so it has no company.
  */
-export const readSessionCompany = cache(
-  async (): Promise<SessionCompany | "unavailable" | null> => {
-    if (isDetached() || getBrandId() !== "akros") {
-      return null;
-    }
-    const { cookie, origin } = await requestPortal();
-    return portalCookie(cookie) === "" ? null : companyOf(await readAccount(origin, cookie));
-  },
-);
+export const readSessionCompany = async (): Promise<SessionCompany | "unavailable" | null> => {
+  if (isDetached() || getBrandId() !== "akros") {
+    return null;
+  }
+  return companyOf(await readRequestAccount());
+};
 
 export const isBusinessSession = async (): Promise<boolean> => {
   const company = await readSessionCompany();
