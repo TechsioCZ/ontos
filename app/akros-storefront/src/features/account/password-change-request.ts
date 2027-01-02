@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { staffSessionHeaders } from "@/lib/staff-session";
 
 export interface PasswordChangeRequest {
   readonly currentPassword: string;
@@ -18,7 +19,7 @@ const isRefusalResponse = Schema.is(Schema.Struct({ message: Schema.String }));
 export const requestPasswordChange = async (request: PasswordChangeRequest): Promise<void> => {
   const response = await fetch("/api/ontos/account/password", {
     body: JSON.stringify(request),
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", ...staffSessionHeaders() },
     method: "POST",
   });
   if (!response.ok) {

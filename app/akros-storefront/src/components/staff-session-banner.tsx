@@ -5,6 +5,7 @@ import { Button } from "@techsio/ui-kit/atoms/button";
 import { publishHeaderSession } from "@/features/account/header-session";
 import { resetCustomerData } from "@/features/cart/reset-customer-data";
 import { cs } from "@/i18n/cs";
+import { staffSessionId } from "@/lib/staff-session";
 
 export interface ActingStaff {
   readonly customerName: string;
@@ -13,7 +14,7 @@ export interface ActingStaff {
   readonly testOrders: boolean;
 }
 
-/** The tab leaves the customer: nothing of theirs stays in this browser, and the page loads again as nobody's. */
+/** The tab leaves the customer: nothing of theirs stays in this browser, and the shop loads again as who is signed in. */
 const leave = () => {
   resetCustomerData();
   publishHeaderSession("anonymous");
@@ -21,6 +22,34 @@ const leave = () => {
 };
 
 const copy = cs.staffSession;
+
+/**
+ * All tabs share one session. A tab drawn for another staff session than the browser holds now (or for none) drops what
+ * it shows at once and loads again as who is signed in, with that session's banner.
+ */
+export const StaffSessionWatch = ({ shown }: { readonly shown: string }) => {
+  useEffect(() => {
+    const check = () => {
+      if (staffSessionId(document.cookie) !== shown) {
+        leave();
+      }
+    };
+    check();
+    // The cookie event reaches a tab nobody touches; the others a browser without it, and a page kept for "back".
+    const changes = "cookieStore" in window ? window.cookieStore : null;
+    changes?.addEventListener("change", check);
+    window.addEventListener("focus", check);
+    window.addEventListener("pageshow", check);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      changes?.removeEventListener("change", check);
+      window.removeEventListener("focus", check);
+      window.removeEventListener("pageshow", check);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [shown]);
+  return <span data-staff-session={shown} hidden />;
+};
 
 /** Leaves the customer by itself the moment the session's time is up. */
 const LeaveAt = ({ expiresAt }: { readonly expiresAt: string }) => {

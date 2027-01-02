@@ -1,8 +1,9 @@
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, expect, it, rstest } from "@rstest/core";
+import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 
-import { StaffSessionBanner } from "@/components/staff-session-banner";
+import { marketRequestHeaders } from "@/ontos/market-locale";
+import { StaffSessionBanner, StaffSessionWatch } from "@/components/staff-session-banner";
 import { browserAt, serveHttp } from "../support/http";
 
 const acting = {
@@ -76,4 +77,36 @@ it("leaves the customer by itself when the session's time is up", async () => {
     />,
   );
   expect(await left.promise).toBe("/cs");
+});
+
+describe("a session all tabs share", () => {
+  const cookie = "akros-staff-session";
+  beforeEach(() => {
+    browserAt("https://shop.example/cs");
+    window.localStorage.setItem("akros-demo-cart-v3:CZ", "customer cart");
+  });
+  afterEach(async () => {
+    await window.cookieStore.delete(cookie);
+  });
+
+  it("loads a tab again once another staff session replaced the one it shows", async () => {
+    await window.cookieStore.set(cookie, "first");
+    render(<StaffSessionWatch shown="first" />);
+    window.dispatchEvent(new Event("focus"));
+    expect(assigned).toEqual([]);
+    await window.cookieStore.set(cookie, "second");
+    expect(await left.promise).toBe("/cs");
+    expect(window.localStorage.getItem("akros-demo-cart-v3:CZ")).toBeNull();
+    // Until it has loaded again, the tab still names the session it shows, so the server refuses its writes.
+    expect(marketRequestHeaders()).toMatchObject({ "x-akros-staff-session": "first" });
+  });
+
+  it("loads an ordinary tab again once a staff session started", async () => {
+    render(<StaffSessionWatch shown="" />);
+    expect(marketRequestHeaders()).not.toHaveProperty("x-akros-staff-session");
+    window.dispatchEvent(new Event("focus"));
+    expect(assigned).toEqual([]);
+    await window.cookieStore.set(cookie, "first");
+    expect(await left.promise).toBe("/cs");
+  });
 });

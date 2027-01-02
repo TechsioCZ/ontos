@@ -1718,6 +1718,8 @@ export const cs = {
       invalid: "Neplatný požadavek.",
       invalidFormat: "Neplatný formát požadavku.",
       noAccountIdentifier: "Požadavek nesmí obsahovat identifikátor účtu.",
+      staffSessionChanged:
+        "Přihlášení v tomto prohlížeči se mezitím změnilo. Načtěte stránku znovu.",
       tooLarge: "Požadavek je příliš velký.",
       unknown: "Neznámý požadavek.",
     },

@@ -1722,6 +1722,8 @@ export const sk: Dictionary = {
       invalid: "Neplatná požiadavka.",
       invalidFormat: "Neplatný formát požiadavky.",
       noAccountIdentifier: "Požiadavka nesmie obsahovať identifikátor účtu.",
+      staffSessionChanged:
+        "Prihlásenie v tomto prehliadači sa medzitým zmenilo. Načítajte stránku znova.",
       tooLarge: "Požiadavka je príliš veľká.",
       unknown: "Neznáma požiadavka.",
     },

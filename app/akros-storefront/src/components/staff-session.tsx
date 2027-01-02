@@ -1,18 +1,15 @@
 import "server-only";
 import { cookies } from "next/headers";
-import { readAccountState, requestPortal, staffSessionCookieName } from "@/ontos/account";
+import { readAccountState, requestPortal } from "@/ontos/account";
 import type { AccountState } from "@/ontos/account";
-import { StaffSessionBanner } from "./staff-session-banner";
+import { staffSessionCookieName } from "@/lib/staff-session";
+import { StaffSessionBanner, StaffSessionWatch } from "./staff-session-banner";
 
 /**
  * The warning that a staff member acts as the customer, above every page. Only a browser that opened such a session
  * asks who acts; when the owner cannot answer, the warning still shows, without the names.
  */
-export const StaffSession = async () => {
-  const store = await cookies();
-  if (!store.has(staffSessionCookieName)) {
-    return null;
-  }
+const Banner = async () => {
   const { cookie, origin } = await requestPortal();
   let current: AccountState | null = null;
   try {
@@ -28,5 +25,17 @@ export const StaffSession = async () => {
   }
   return current.impersonation === undefined ? null : (
     <StaffSessionBanner acting={{ ...current.impersonation, customerName: current.account.name }} />
+  );
+};
+
+/** On every page: an ordinary tab, too, must notice that a staff session started in another one. */
+export const StaffSession = async () => {
+  const store = await cookies();
+  const shown = store.get(staffSessionCookieName)?.value ?? "";
+  return (
+    <>
+      <StaffSessionWatch shown={shown} />
+      {shown !== "" && <Banner />}
+    </>
   );
 };

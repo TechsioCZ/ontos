@@ -7,6 +7,7 @@ import type { OwnerRequestOptions } from "./gateway";
 import type { OperationOptions } from "@ontos/storefront-runtime";
 import type { Dictionary } from "@/i18n";
 import { cs } from "@/i18n/cs";
+import { staffSessionCookieName } from "@/lib/staff-session";
 import { RequestError } from "./http";
 import { marketHref } from "./active-market";
 
@@ -57,14 +58,12 @@ const decodeAccount = Schema.decodeUnknownOption(
 
 /**
  * Marks a browser whose portal session was opened by a staff member, for exactly as long as that session may live. It
- * only tells the layout to ask the owner who acts here, so a page of any other shopper never waits for that answer.
+ * only tells the layout to ask the owner who acts here, so a page of any other shopper never waits for that answer, and
+ * every open tab which session the browser holds now: scripts read it, it admits nobody.
  */
-export const staffSessionCookieName = "akros-staff-session";
-export const hasStaffSession = (cookie: string | null): boolean =>
-  (cookie ?? "").split(";").some((part) => part.trim().startsWith(`${staffSessionCookieName}=`));
 const STAFF_SESSION_SECONDS = 1800;
 export const staffSessionCookie = (origin: string, active: boolean): string =>
-  `${staffSessionCookieName}=${active ? "1" : ""}; Max-Age=${active ? STAFF_SESSION_SECONDS : 0}; Path=/; HttpOnly; SameSite=Lax${new URL(origin).protocol === "https:" ? "; Secure" : ""}`;
+  `${staffSessionCookieName}=${active ? crypto.randomUUID() : ""}; Max-Age=${active ? STAFF_SESSION_SECONDS : 0}; Path=/; SameSite=Lax${new URL(origin).protocol === "https:" ? "; Secure" : ""}`;
 
 /**
  * The Storefront API routes this storefront reaches the Commerce Portal realm through (demo `portal-account*` groups,

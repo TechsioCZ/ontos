@@ -6,7 +6,7 @@ import { Option, Schema } from "effect";
 import { channelFor } from "@/ontos/channel";
 import { storefrontAction } from "@/ontos/gateway";
 import {
-  guard,
+  guardTransport,
   jsonBody,
   problem,
   RequestError,
@@ -55,7 +55,7 @@ export const POST = async (request: Request) => {
   const t = requestDictionary(request);
   const operation = storefrontRuntime.runSync(createOperation({ signal: request.signal }));
   try {
-    guard(request, t);
+    guardTransport(request, t);
     if (request.headers.get("origin") !== requestOrigin(request)) {
       throw new RequestError(403, t.server.request.foreignOrigin);
     }

@@ -3,6 +3,7 @@
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { Result, Schema } from "effect";
 import { useEffect, useRef, useState } from "react";
+import { staffSessionHeaders } from "@/lib/staff-session";
 import { LoginForm } from "@/components/auth-form";
 
 const encode = Schema.encodeResult(Schema.fromJsonString(Schema.JsonObject));
@@ -47,7 +48,7 @@ export const InvitationForm = ({
     try {
       const { status } = await fetch("/api/ontos/account/invitation", {
         body: body.current,
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", ...staffSessionHeaders() },
         method: "POST",
         redirect: "error",
       });

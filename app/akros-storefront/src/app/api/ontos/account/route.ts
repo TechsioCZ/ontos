@@ -15,7 +15,6 @@ import {
   passwordResetCookie,
   passwordResetToken,
   appendPortalCookies,
-  hasStaffSession,
   portalRequest,
   portalSetCookies,
   readAccountState,
@@ -30,9 +29,10 @@ import type {
   RegistrationCompany,
   RegistrationEnrollment,
 } from "@/ontos/account";
+import { staffSessionId } from "@/lib/staff-session";
 import type { Dictionary } from "@/i18n";
 import {
-  guard,
+  guardTransport,
   jsonBody,
   problem,
   RequestError,
@@ -465,7 +465,7 @@ const appendSessionCookies = (
   }
   // Every other way in or out of an account ends a staff member's session in this browser.
   const staff = data.operation === staffLogin;
-  if (staff || hasStaffSession(request.headers.get("cookie"))) {
+  if (staff || staffSessionId(request.headers.get("cookie")) !== "") {
     responseHeaders.append("set-cookie", staffSessionCookie(origin, staff));
   }
 };
@@ -494,7 +494,8 @@ export const POST = async (request: Request) => {
   const lifetime = storefrontRuntime.runSync(createOperation({ signal: request.signal }));
   let b2bRequest: B2bRequestState | undefined;
   try {
-    guard(request, t);
+    // Nothing here acts as the customer a page shows: it signs in or out, or writes to an e-mail the person typed.
+    guardTransport(request, t);
     const origin = requestOrigin(request);
     if (request.headers.get("origin") !== origin) {
       throw new RequestError(403, t.server.request.foreignOrigin);

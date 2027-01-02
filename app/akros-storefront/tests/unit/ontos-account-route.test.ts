@@ -701,7 +701,9 @@ describe("owner-backed customer account transport", () => {
     expect(await sent.json()).toEqual({ staffCode: code });
     expect(response.headers.getSetCookie()).toEqual([
       "commerce-portal.session_token=staff; HttpOnly",
-      "akros-staff-session=1; Max-Age=1800; Path=/; HttpOnly; SameSite=Lax",
+      expect.stringMatching(
+        /^akros-staff-session=[\da-f-]{36}; Max-Age=1800; Path=\/; SameSite=Lax$/u,
+      ),
     ]);
     // A used or late code is said as such, never as a wrong password, and opens nothing.
     ownerAnswer = () => Response.json({ code: "PORTAL_CREDENTIALS_INVALID" }, { status: 401 });

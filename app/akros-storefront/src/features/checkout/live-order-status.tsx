@@ -5,6 +5,7 @@ import { Schema } from "effect";
 import { useState, useSyncExternalStore } from "react";
 import { useDictionary, useMoney } from "@/ontos/market-context";
 import { OrderErpDocumentKindSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
+import { staffSessionHeaders } from "@/lib/staff-session";
 import { useBrand } from "@/brand/brand-context";
 import { isOnlinePaymentDue, orderDocumentHref, showPaymentStatus } from "@/ontos/order-model";
 import type { CustomerOrderDocument } from "@/ontos/order-model";
@@ -93,7 +94,7 @@ const subscribeOrderStatus = ({ clientRequestId, orderId, setState }: OrderStatu
       const response = await fetch("/api/ontos/order-status", {
         body: JSON.stringify({ clientRequestId, orderId }),
         cache: "no-store",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", ...staffSessionHeaders() },
         method: "POST",
       });
       if (stopped) {

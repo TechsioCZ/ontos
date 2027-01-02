@@ -1733,6 +1733,7 @@ export const en: Dictionary = {
       invalid: "Invalid request.",
       invalidFormat: "Invalid request format.",
       noAccountIdentifier: "The request must not contain an account identifier.",
+      staffSessionChanged: "The sign-in in this browser has changed meanwhile. Reload the page.",
       tooLarge: "The request is too large.",
       unknown: "Unknown request.",
     },
