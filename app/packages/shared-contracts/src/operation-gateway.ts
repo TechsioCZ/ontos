@@ -26,11 +26,19 @@ export type OperationGatewayAttempt<Success, Failure> = (
   target: Pick<GatewayContextResponse, 'apiBaseUrl' | 'compositionRevision'>,
 ) => Effect.Effect<Success, Failure>;
 
+export interface OperationGatewayOptions extends GatewayContextClientOptions {
+  /**
+   * `'caller'`: an uncertain commit returns at once, for a caller that proves the outcome with its own governed reads.
+   * Omitted, the gateway asks again with the same idempotency key until Core can say whether the Action committed.
+   */
+  readonly uncertainCommit?: 'caller';
+}
+
 // eslint-disable-next-line effect-native/require-context-service-for-service-interface -- This browser gateway is an audience-bound value, not an injectable application service. expires: 2027-03-31.
 export interface OperationGateway<IssuerFailure> {
   readonly invoke: <Success, AttemptFailure>(
     attempt: OperationGatewayAttempt<Success, AttemptFailure>,
-    options?: GatewayContextClientOptions,
+    options?: OperationGatewayOptions,
   ) => Effect.Effect<Success, IssuerFailure | AttemptFailure | DocumentCompositionRevisionError | Schema.SchemaError>;
 }
 
@@ -120,6 +128,10 @@ const currentReleaseRevision = Effect.gen(function* readCurrentReleaseRevision()
   Effect.orElseSucceed((): string | undefined => undefined),
 );
 
+const isUncertainCommit = Schema.is(
+  Schema.Struct({ resolution: Schema.Literal('RESOLVE_COMMIT'), retryCommand: Schema.Literal(false) }),
+);
+
 /** Attempts of one call across a deploy: the release switch takes about a minute on stage. */
 const RECOVERY_ROUNDS = 6;
 const recoveryDelayMillis = (round: number) => (round === 0 ? 0 : 1500 * round);
@@ -129,15 +141,19 @@ const recoveryDelayMillis = (round: number) => (round === 0 ? 0 : 1500 * round);
  * caller's idempotency key included), so an open editor saves without a reload. When the new release still refuses
  * the tab after every round, the call fails as one `DocumentCompositionRevisionError` (`releaseGone`), whichever
  * refusal came last, so every editor offers the reload. Other failures pass through.
+ *
+ * An uncertain commit (503) is asked again too: for the same key Core answers a committed Action with its saved reply
+ * and never commits it twice, so this is how the caller learns that its Action went through.
  */
-const recoveringAcrossDeploys = <Success, Failure>(once: Effect.Effect<Success, Failure>) => {
+const recoveringAcrossDeploys = <Success, Failure>(
+  once: Effect.Effect<Success, Failure>,
+  uncertainCommit: OperationGatewayOptions['uncertainCommit'],
+) => {
   const recover = (
     error: Failure,
     round: number,
   ): Effect.Effect<Success, Failure | DocumentCompositionRevisionError> => {
-    // A commit-indeterminate Action also returns 503. Its contract requires
-    // resolution through governed reads before any further command.
-    if (!('document' in globalThis) || (Predicate.hasProperty(error, 'retryCommand') && error.retryCommand === false)) {
+    if (!('document' in globalThis) || (uncertainCommit === 'caller' && isUncertainCommit(error))) {
       return Effect.fail(error);
     }
     if (round >= RECOVERY_ROUNDS) {
@@ -182,7 +198,7 @@ const makeOperationGatewayWithIssuer = <Audience extends string, IssuerFailure>(
   return {
     invoke: <Success, AttemptFailure>(
       attempt: OperationGatewayAttempt<Success, AttemptFailure>,
-      options: GatewayContextClientOptions = {},
+      options: OperationGatewayOptions = {},
     ) =>
       recoveringAcrossDeploys(
         getDocumentCompositionRevision().pipe(
@@ -204,6 +220,7 @@ const makeOperationGatewayWithIssuer = <Audience extends string, IssuerFailure>(
             ),
           ),
         ),
+        options.uncertainCommit,
       ).pipe(withGatewaySpan),
   };
 };

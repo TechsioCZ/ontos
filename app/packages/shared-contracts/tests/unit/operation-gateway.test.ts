@@ -208,6 +208,31 @@ it.effect('rejects issuer admission for a different document before constructing
   }),
 );
 
+it.effect('asks an uncertain commit again until its outcome is known, unless the caller reads it itself', () =>
+  Effect.gen(function* uncertainCommitEffect() {
+    yield* pinDocumentCompositionRevision(compositionRevision);
+    const gateway = makeOperationGateway(audience, () =>
+      Effect.succeed({ ...approvedTarget, expiresAt: 1_700_000_300, token: 'test-token' }),
+    );
+    const uncertain = { resolution: 'RESOLVE_COMMIT', retryCommand: false, status: 503 } as const;
+    let attempts = 0;
+    const attempt = () =>
+      Effect.suspend(() => {
+        attempts += 1;
+        return attempts === 1 ? Effect.fail(uncertain) : Effect.succeed('saved reply' as const);
+      });
+    const resolving = yield* gateway.invoke(attempt).pipe(Effect.forkChild);
+    yield* TestClock.adjust('1 second');
+    expect(yield* Fiber.join(resolving)).toBe('saved reply');
+    expect(attempts).toBe(2);
+
+    attempts = 0;
+    const failure = yield* gateway.invoke(attempt, { uncertainCommit: 'caller' }).pipe(Effect.flip);
+    expect(failure).toEqual(uncertain);
+    expect(attempts).toBe(1);
+  }),
+);
+
 it.effect(
   'rejects an off-origin target from a custom issuer before exposing its credential to an owner invocation',
   () =>
