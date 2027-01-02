@@ -6750,7 +6750,7 @@ export const prepareCommandTax = Effect.fn('Merchandise.prepareCommandTax')(func
   }
   const { nextAttemptAt } = outcome.failure;
   if (outcome.failure.kind === 'CALLER') {
-    // The Shell refused this caller (session ended, no right here): not an outage of Tax.
+    // The Shell or Tax refused this caller (session ended, no right here): not an outage of Tax.
     yield* Effect.logInfo('Merchandise did not read VAT rates from Tax for this caller').pipe(
       Effect.annotateLogs({ reason: outcome.failure.refusal ?? 'unknown' }),
     );

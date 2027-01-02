@@ -632,7 +632,7 @@ const problem = (tag: string, status: number, type: string) => ({
   type,
 });
 
-it('only the Shell saying Tax is not installed for the tenant reads as not installed; every other refusal is an outage', () => {
+it('only the Shell saying Tax is not installed for the tenant reads as not installed; a refused caller is no outage, the rest is', () => {
   expect(taxCallFailureOf(problem('GatewayForbiddenProblem', 403, GATEWAY_MODULE_NOT_INSTALLED_TYPE))).toMatchObject({
     kind: 'REFUSED',
   });
@@ -651,12 +651,24 @@ it('only the Shell saying Tax is not installed for the tenant reads as not insta
     kind: 'UNAVAILABLE',
     refusal: 'GatewayAuthenticationRequiredProblem 401 https://ontos.dev/problems/auth',
   });
-  // Tax itself not admitting the caller or not finding what was asked.
-  for (const refused of [
-    problem('ApplicableTaxRuleSetForbiddenProblem', 403, 'about:blank'),
-    problem('TaxRuleHistoryNotFoundProblem', 404, 'about:blank'),
+  // Tax itself not admitting the caller, on any of the three reads: about the caller, never an outage.
+  for (const tag of [
+    'ApplicableTaxRuleSetForbiddenProblem',
+    'SellerVatRegimeAtInstantForbiddenProblem',
+    'TaxRuleHistoryForbiddenProblem',
   ]) {
-    expect(taxCallFailureOf(refused).kind).toBe('UNAVAILABLE');
+    expect(taxCallFailureOf(problem(tag, 403, 'about:blank'))).toMatchObject({
+      kind: 'CALLER',
+      refusal: `${tag} 403 about:blank`,
+    });
+  }
+  // Tax not finding what was asked, not accepting the Shell's context or failing itself: an outage.
+  for (const failed of [
+    problem('TaxRuleHistoryNotFoundProblem', 404, 'about:blank'),
+    problem('ApplicableTaxRuleSetAuthenticationProblem', 401, 'about:blank'),
+    problem('ApplicableTaxRuleSetUnavailableProblem', 503, 'about:blank'),
+  ]) {
+    expect(taxCallFailureOf(failed).kind).toBe('UNAVAILABLE');
   }
   // No module credential configured at all, or no answer: an outage without a refusal.
   expect(taxCallFailureOf(new Error('Gateway delegation transport is unavailable'))).toEqual(
@@ -828,6 +840,66 @@ it.effect("a session that ended mid-call is the caller's refusal: no outage, no 
     yield* readTaxRateBook(offline).pipe(Effect.provideService(TaxRateSource, down));
     expect((yield* knownTaxRateBook(offline).pipe(Effect.provideService(TaxRateSource, down))).waiting).toBe(true);
   }),
+);
+
+/** Two callers of one company, and a Tax that refuses the first one for a missing permission and answers the other. */
+const refusedAndAdmitted = Effect.gen(function* refusedAndAdmitted() {
+  const refused = scopeOf(randomUUID());
+  const admitted: OperationalScope = { ...refused, principalId: scopeOf(refused.tenantId).principalId };
+  const asked = yield* Ref.make<readonly string[]>([]);
+  const release = yield* Deferred.make<true>();
+  const source = {
+    read: (scope: OperationalScope) =>
+      Ref.update(asked, (callers) => [...callers, scope.principalId]).pipe(
+        Effect.andThen(
+          scope.principalId === refused.principalId
+            ? Deferred.await(release).pipe(
+                Effect.andThen(
+                  Effect.fail(taxCallFailureOf(problem('ApplicableTaxRuleSetForbiddenProblem', 403, 'about:blank'))),
+                ),
+              )
+            : Effect.succeed(TEST_TAX_BOOK),
+        ),
+      ),
+  };
+  return { admitted, asked, refused, release, source };
+});
+
+it.effect('a caller Tax refuses does not stop the next caller of the company from asking', () =>
+  Effect.gen(function* refusedThenAdmitted() {
+    const { admitted, refused, release, source } = yield* refusedAndAdmitted;
+    yield* Deferred.succeed(release, true);
+    const failure = yield* currentTaxRateBook(refused).pipe(Effect.provideService(TaxRateSource, source), Effect.flip);
+    expect(failure.kind).toBe('CALLER');
+    const order = yield* currentTaxRateBook(admitted).pipe(Effect.provideService(TaxRateSource, source));
+    expect(order.book).toBe(TEST_TAX_BOOK);
+  }),
+);
+
+it.effect(
+  "a caller waiting on a refresh Tax refuses for another caller asks with its own right; the refused one's own do not",
+  () =>
+    Effect.gen(function* joinedRefusal() {
+      for (const read of [
+        (scope: OperationalScope) => currentTaxRateBook(scope).pipe(Effect.map(({ book }) => book)),
+        (scope: OperationalScope) => readTaxRateBook(scope).pipe(Effect.map(({ fetched }) => fetched?.book)),
+      ]) {
+        const { admitted, asked, refused, release, source } = yield* refusedAndAdmitted;
+        const waiting = yield* Effect.forkChild(
+          Effect.all(
+            [Effect.result(currentTaxRateBook(refused)), Effect.result(currentTaxRateBook(refused)), read(admitted)],
+            { concurrency: 'unbounded' },
+          ).pipe(Effect.provideService(TaxRateSource, source)),
+        );
+        yield* TestClock.adjust('1 second');
+        expect(yield* Ref.get(asked)).toEqual([refused.principalId]);
+        yield* Deferred.succeed(release, true);
+        const [first, second, book] = yield* Fiber.join(waiting);
+        expect([Result.isFailure(first), Result.isFailure(second)]).toEqual([true, true]);
+        expect(book).toBe(TEST_TAX_BOOK);
+        expect(yield* Ref.get(asked)).toEqual([refused.principalId, admitted.principalId]);
+      }
+    }),
 );
 
 it.effect('an answer that does not price the company is used one minute, one that does twelve', () =>
