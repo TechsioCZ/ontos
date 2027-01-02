@@ -3,8 +3,10 @@
 import { useReducer, useSyncExternalStore } from "react";
 import { Option, Schema } from "effect";
 import { identity } from "effect/Function";
-import { FormCheckbox } from "@techsio/ui-kit/molecules/form-checkbox";
 import { Button } from "@techsio/ui-kit/atoms/button";
+import { StatusText } from "@techsio/ui-kit/atoms/status-text";
+import { FormCheckbox } from "@techsio/ui-kit/molecules/form-checkbox";
+import { Popover } from "@techsio/ui-kit/molecules/popover";
 import { confirmsNewsletterChoice, isCustomerNewsletterConsent } from "@/ontos/consent-model";
 import type { CustomerNewsletterConsent } from "@/ontos/consent-model";
 import { staffSessionHeaders } from "@/lib/staff-session";
@@ -161,60 +163,94 @@ const createConsentStore = (copy: NewsletterCopy) => {
   };
 };
 
-/** Only an actual owner projection reveals the control; unavailable authorization never becomes a default choice. */
-export const CustomerNewsletterConsentForm = () => {
-  const copy = useDictionary().account.newsletter;
+const useNewsletterConsent = (copy: NewsletterCopy) => {
   const [store] = useReducer(
     identity<ReturnType<typeof createConsentStore>>,
     copy,
     createConsentStore,
   );
-  const { consent, error, pending, saved } = useSyncExternalStore(
-    store.subscribe,
-    store.getSnapshot,
-    store.getSnapshot,
-  );
-  const choices = { ABSENT: copy.notGranted, GRANTED: copy.granted, WITHDRAWN: copy.withdrawn };
+  const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+  return { ...snapshot, choose: store.choose, reload: store.reload };
+};
+
+/** Only an actual owner projection reveals the control; unavailable authorization never becomes a default choice. */
+export const NewsletterConsentContent = () => {
+  const copy = useDictionary().account.newsletter;
+  const { choose, consent, error, pending, reload, saved } = useNewsletterConsent(copy);
   return (
-    <section aria-labelledby="newsletter-consent-heading" className="sf-auth-form">
-      <h2 id="newsletter-consent-heading">{copy.title}</h2>
+    <>
       {consent ? (
         <>
-          <p className="whitespace-pre-wrap" lang={consent.notice.language}>
-            {consent.notice.wording}
-          </p>
-          <p>{copy.acknowledgement}</p>
           <FormCheckbox
             checked={consent.decision === "GRANTED"}
             disabled={pending}
+            helpText={copy.helpText}
             id="account-newsletter"
             label={copy.label}
             name="newsletterConsent"
             onCheckedChange={(checked) => {
-              void store.choose(checked);
+              void choose(checked);
             }}
             size="sm"
           />
-          <p>
-            {copy.state} {choices[consent.decision]}.
-          </p>
+          <Popover border placement="bottom-start" shadow size="md">
+            <Popover.Trigger appearance="ghost" severity="secondary" size="sm">
+              {copy.detailsAction}
+            </Popover.Trigger>
+            <Popover.Positioner>
+              <Popover.Content>
+                <Popover.Title>{copy.detailsTitle}</Popover.Title>
+                <Popover.Description>
+                  <span className="block whitespace-pre-wrap" lang={consent.notice.language}>
+                    {consent.notice.wording}
+                  </span>
+                  <span className="mt-(--dimension-8) block text-(--sf-account-muted)">
+                    {copy.acknowledgement}
+                  </span>
+                </Popover.Description>
+                <Popover.CloseTrigger />
+              </Popover.Content>
+            </Popover.Positioner>
+          </Popover>
+          {saved && (
+            <StatusText size="sm" status="success">
+              {copy.saved}
+            </StatusText>
+          )}
         </>
       ) : (
-        <p>{pending ? copy.loading : copy.locked}</p>
+        <p className="text-(--sf-account-muted)">{pending ? copy.loading : copy.locked}</p>
       )}
-      {error && <p role="alert">{error}</p>}
+      {error && (
+        <StatusText size="sm" status="error">
+          {error}
+        </StatusText>
+      )}
       {!consent && !pending && (
-        <Button
-          onClick={() => {
-            void store.reload();
-          }}
-          size="sm"
-          type="button"
-        >
-          {copy.reload}
-        </Button>
+        <div>
+          <Button
+            appearance="outline"
+            onClick={() => {
+              void reload();
+            }}
+            severity="secondary"
+            size="sm"
+            type="button"
+          >
+            {copy.reload}
+          </Button>
+        </div>
       )}
-      {saved && <output>{copy.saved}</output>}
+    </>
+  );
+};
+
+export const CustomerNewsletterConsentForm = () => {
+  const copy = useDictionary().account.newsletter;
+  return (
+    <section aria-labelledby="newsletter-consent-heading" className="sf-auth-form">
+      <h2 id="newsletter-consent-heading">{copy.title}</h2>
+      <NewsletterConsentContent />
     </section>
   );
 };
