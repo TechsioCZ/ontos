@@ -465,6 +465,33 @@ it.layer(NodeServices.layer)((suite) => {
     }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make), withStandInDatabaseClock),
   );
 
+  suite.effect('lets a job with a denied step hold nobody, whether its owner denied it or its route did', () =>
+    Effect.gen(function* deniedStep() {
+      const { admin, admit, waits } = yield* makeFixture();
+      const older = yield* admit('productsBatch', 'older');
+      const newer = yield* admit('customersBatch', 'newer');
+      const denied = sql`jsonb_build_object('effectId', effect_id, 'owner', 'integration.symmy', 'status', 'denied')`;
+      const isFirst = sql`job_id = ${older}::uuid and effect #>> '{ref,occurrence,record,sourceRecordId}' = 'customer-1'`;
+      expect(yield* waits(newer)).toBe(true);
+      // One stopped step ends the hold of the whole job: its other steps belong to the same withdrawn route.
+      yield* admin.update(symmyJobEffects).set({ outcome: denied, state: 'blocked' }).where(isFirst);
+      expect(yield* waits(newer)).toBe(false);
+      // Running again, it holds again.
+      yield* admin.update(symmyJobEffects).set({ outcome: null, state: 'planned' }).where(isFirst);
+      expect(yield* waits(newer)).toBe(true);
+      // Denied by its owner, each step is finished.
+      yield* admin
+        .update(symmyJobEffects)
+        .set({ outcome: denied, state: 'settled' })
+        .where(eq(symmyJobEffects.jobId, older));
+      expect(yield* waits(newer)).toBe(false);
+    }).pipe(
+      Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+      withStandInDatabaseClock,
+      Effect.scoped,
+    ),
+  );
+
   suite.effect('lets a price or a product run beside an older customer job, even under the same record id', () =>
     Effect.gen(function* otherKinds() {
       const { admin, admit, waits } = yield* makeFixture();

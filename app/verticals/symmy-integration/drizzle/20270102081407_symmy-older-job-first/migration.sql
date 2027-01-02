@@ -12,9 +12,11 @@ SET LOCAL statement_timeout TO DEFAULT;--> statement-breakpoint
 -- or a product never waits for a customer. Two kinds of steps are left out. Group memberships have an order of their own
 -- in membership_source_orders, which may differ from the admission's. A planned price that is not in force yet waits
 -- for its date and not for a worker, so it holds nobody.
--- No job holds another for ever. One whose delivery an operator released never runs again and holds nobody. One that
--- keeps failing holds the newer ones for six hours from its first failed attempt, or for a day when it was not tried
--- again since: a long queue may reach the second attempt late. Waiting for an older job is no failure.
+-- No job holds another for ever. A step its owner denied is settled at once and never sent again. A job with a step
+-- stopped as denied before its owner was called (state blocked: its route or principal lost the authority) holds nobody,
+-- and neither does one whose delivery an operator released. One that keeps failing holds the newer ones for six hours
+-- from its first failed attempt, or for a day when it was not tried again since: a long queue may reach the second
+-- attempt late. Waiting for an older job is no failure.
 CREATE FUNCTION symmy_integration.symmy_job_waits_for_older(p_tenant uuid, p_job uuid)
 RETURNS TABLE(waits boolean) LANGUAGE plpgsql STABLE SECURITY DEFINER
 SET search_path = pg_catalog, symmy_integration, pg_temp SET row_security = on AS $$
@@ -56,6 +58,10 @@ BEGIN
             AND o.effect #>> '{ref,operation,entrypointKey}' = 'commerce.pricing.define-price'
             AND command.payload #>> '{sourceAssertion,lineage,kind}' = 'INITIAL'
             AND (command.payload ->> 'effectiveFrom')::timestamptz > clock_timestamp(), false)
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM symmy_integration.job_effects stopped
+        WHERE stopped.tenant_id = p_tenant AND stopped.job_id = older.job_id AND stopped.state = 'blocked'
       )
   )
   SELECT EXISTS (
