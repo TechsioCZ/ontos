@@ -1281,6 +1281,7 @@
       "title": "Nastavení hesla",
       "description": "Jednorázové nastavení hesla z pozvánky.",
       "newPassword": "Nové heslo",
+      "signedOutEverywhere": "Byli jste odhlášeni na všech zařízeních a připojené aplikace musíte připojit znovu.",
       "confirmPassword": "Zopakujte nové heslo"
     },
     "demoGuide": {

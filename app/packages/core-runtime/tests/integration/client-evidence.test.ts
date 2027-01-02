@@ -129,7 +129,7 @@ it.live('projects trusted IDs and HTTP evidence into read and connection rows wi
       });
       yield* send('/oauth/token', { authorization: 'Basic FAKE_OAUTH' });
       const rows = yield* admin.unsafe(
-        `select request_evidence as evidence from core.data_access_events where tenant_id=$1 union all select evidence_json->'requestEvidence' as evidence from core.audit_events where tenant_id=$1`,
+        `select request_evidence || jsonb_build_object('authMethod', auth_method, 'apiKeyId', replace(auth_context_ref, 'better-auth-api-key:', '')) as evidence from core.data_access_events where tenant_id=$1 union all select evidence_json->'requestEvidence' as evidence from core.audit_events where tenant_id=$1`,
         [tenantId],
       );
       expect(rows).toHaveLength(4);

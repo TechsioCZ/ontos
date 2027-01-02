@@ -5,7 +5,7 @@ import { Effect, Layer, Schema } from 'effect';
 
 import { compareAuthCatalog } from '../api/auth/db/catalog.ts';
 import { AuthDatabase, AuthDatabaseFromDatabaseConfigLive } from '../api/auth/db/client.ts';
-import { AUTH_SCHEMA_NAME, AUTH_TABLES, staffSecurityEvents } from '../api/auth/db/schema.ts';
+import { AUTH_SCHEMA_NAME, AUTH_TABLES, securityAlerts, staffSecurityEvents } from '../api/auth/db/schema.ts';
 
 class AuthDatabaseVerificationError extends Schema.TaggedError<AuthDatabaseVerificationError>()(
   'AuthDatabaseVerificationError',
@@ -27,12 +27,13 @@ const SECURITY_TRIGGERS = [
   'session.auth_staff_sessions_truncated',
 ];
 const SECURITY_TRAIL = `${AUTH_SCHEMA_NAME}.staff_security_events`;
+const SECURITY_ALERTS = `${AUTH_SCHEMA_NAME}.security_alerts`;
 
 const verification = Effect.gen(function* verifyAuthDatabase() {
   const database = yield* AuthDatabase;
 
   for (const table of AUTH_TABLES) {
-    if (table !== staffSecurityEvents) {
+    if (table !== staffSecurityEvents && table !== securityAlerts) {
       yield* database.executor.select().from(table).limit(0).pipe(Effect.mapError(typedVerificationFailed));
     }
   }
@@ -52,13 +53,14 @@ const verification = Effect.gen(function* verifyAuthDatabase() {
     .pipe(Effect.mapError(typedVerificationFailed));
   const [access] = yield* database.executor
     .execute<{ readonly append_only: boolean }>(
-      sql`select not has_table_privilege(${SECURITY_TRAIL}, 'select, update, delete, truncate') as append_only`,
+      sql`select not has_table_privilege(${SECURITY_TRAIL}, 'select, update, delete, truncate')
+        and not has_table_privilege(${SECURITY_ALERTS}, 'select, insert, update, delete, truncate') as append_only`,
       'objects',
     )
     .pipe(Effect.mapError(typedVerificationFailed));
   if (access?.append_only !== true) {
     return yield* new AuthDatabaseVerificationError({
-      reason: 'The runtime role must not read, change or delete staff security events',
+      reason: 'The runtime role must not read, change or delete staff security events, nor touch security alerts',
     });
   }
 

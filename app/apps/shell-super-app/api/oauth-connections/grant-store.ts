@@ -3,6 +3,7 @@ import {
   OAuthAuthenticationAuditUnavailable,
   OAuthGrantOwners,
   OAuthGrantRegistry,
+  OAuthGrantRegistryUnavailable,
   OAuthGrantModulesSchema,
 } from '@app/core-runtime';
 import type { OAuthGrantRecord } from '@app/core-runtime';
@@ -16,6 +17,7 @@ import { Context, Effect, Layer, Option, Schema } from 'effect';
 
 import { AgentConnectionStore, agentConnectionIdOfGrant } from '@app/core-runtime/access/intent/agent-connections';
 
+import { sessionGrantHolds } from '../auth/db/credential-sessions.ts';
 import { OAuthCredentials } from '../auth/db/oauth-credentials.ts';
 import { connectionScopeOf } from './connection-scope.ts';
 import { ConnectionUnavailable } from './errors.ts';
@@ -71,8 +73,18 @@ export const approveDraftGrant = Effect.fn('OAuthGrantStore.approveDraftGrant')(
   readonly actorPrincipalId: string;
   readonly grant: GrantRow;
 }) {
+  const { sessionId } = input.grant;
   const result = yield* (yield* OAuthGrantRegistry)
-    .approveDraftGrant({ ...input, grant: { ...input.grant, modules: yield* nativeModules(input.grant.modules) } })
+    .approveDraftGrant({
+      ...input,
+      grant: { ...input.grant, modules: yield* nativeModules(input.grant.modules) },
+      stillSignedIn: (transaction) =>
+        sessionId === null
+          ? Effect.succeed(false)
+          : sessionGrantHolds(transaction, { callerSessionId: sessionId, userId: input.grant.userId }).pipe(
+              Effect.mapError((cause) => new OAuthGrantRegistryUnavailable({ cause })),
+            ),
+    })
     .pipe(Effect.mapError(unavailable));
   return Option.getOrUndefined(
     result.pipe(
@@ -151,6 +163,8 @@ export class OAuthEndpointGuardData extends Context.Service<
       readonly sessionId: string;
       readonly userId: string;
     }) => Effect.Effect<boolean, ConnectionUnavailable>;
+    /** Whether the grant an access token carries is still active. */
+    readonly grantActive: (grantId: string) => Effect.Effect<boolean, ConnectionUnavailable>;
     readonly loadRefresh: (
       storageKey: string,
     ) => Effect.Effect<Option.Option<OAuthRefreshGuardRow>, ConnectionUnavailable>;
@@ -174,6 +188,10 @@ export const OAuthEndpointGuardDataLive = Layer.effect(
           Option.exists((grant) => grant.status === 'active'),
         );
       }),
+      grantActive: (grantId: string) =>
+        registry
+          .findGrant(grantId)
+          .pipe(Effect.mapError(unavailable), Effect.map(Option.exists((grant) => grant.status === 'active'))),
       loadRefresh: Effect.fn('OAuthEndpointGuardData.loadRefresh')(function* loadRefresh(storageKey: string) {
         const token = yield* credentials.loadRefresh(storageKey);
         if (Option.isNone(token)) {

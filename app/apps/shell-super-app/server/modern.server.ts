@@ -254,6 +254,12 @@ const shellRuntimeLifecycle: ReturnType<typeof effectServerPlugin> = {
   },
 };
 
+// The outer Node middleware runs with the caller's AbortSignal. Only a confirmed disconnect is a 499;
+// a timeout or interruption while the caller is still connected remains a server failure.
 export default {
+  onError: (error: Error, context: MiddlewareContext) =>
+    context.req.raw?.signal.aborted === true && error.message === 'All fibers interrupted without error'
+      ? new Response(null, { status: 499 })
+      : undefined,
   plugins: [shellRuntimeLifecycle, rejectIntegrationBatchAliases, boundStorefrontTokenBodies],
 };

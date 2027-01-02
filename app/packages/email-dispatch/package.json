@@ -11,6 +11,7 @@
     "./transport": "./src/transport.ts",
     "./dispatcher": "./src/dispatcher/dispatch.ts",
     "./deliveries": "./src/dispatcher/ledger.ts",
+    "./direct-email": "./src/direct-email.ts",
     "./contract": "./src/dispatcher/contract.ts",
     "./receipt-api": "./src/receipt-api.ts",
     "./receipt-client": "./src/receipt-client.ts"

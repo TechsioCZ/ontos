@@ -2,6 +2,7 @@ import { Cause, Clock, Effect, Exit, Match, Metric, Option, Predicate, Ref, Refe
 import type { Types } from 'effect';
 import {
   HttpBody,
+  HttpEffect,
   HttpMiddleware,
   HttpRouter,
   HttpServerError,
@@ -10,6 +11,7 @@ import {
 } from 'effect/http';
 
 import { captureRequestEvidence, CurrentRequestEvidence } from '../http/request-evidence.ts';
+import { RequestDiagnostics } from './request-diagnostics.ts';
 import { captureRoute, startSummary, RequestSummary, summaryFields } from './request-summary.ts';
 
 const withoutAmbientAttributes = Effect.updateService(Metric.CurrentMetricAttributes, () => ({}));
@@ -199,12 +201,40 @@ const observeRequest = Effect.fnUntraced(function* observeHttpRequest(
   );
 });
 
-/** Evidence covers every request, including those telemetry skips; it reaches durable audit rows, never a log. */
+/** Evidence covers every request, including those telemetry skips; only the console projects a diagnostic subset. */
 const auditAndObserveRequest = Effect.fnUntraced(function* auditAndObserveHttpRequest(
   next: Effect.Effect<HttpServerResponse.HttpServerResponse, Types.unhandled>,
 ) {
-  const evidence = yield* captureRequestEvidence(yield* HttpServerRequest.HttpServerRequest);
-  return yield* observeRequest(next).pipe(Effect.updateService(CurrentRequestEvidence, () => evidence));
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const evidence = yield* captureRequestEvidence(request);
+  const correlation = request.headers['x-correlation-id'] ?? '';
+  const diagnostics: NonNullable<typeof RequestDiagnostics.Service> = {
+    correlationId: /^[\w-]{1,128}$/u.test(correlation) ? correlation : 'missing',
+    durations: new Map(),
+    pending: [],
+    start: yield* Clock.currentTimeNanos,
+  };
+  yield* HttpEffect.appendPreResponseHandler((_request, response) =>
+    Clock.currentTimeNanos.pipe(
+      Effect.map((now) => {
+        const durationMs = Number(now - diagnostics.start) / 1_000_000;
+        diagnostics.completed = { durationMs, status: response.status };
+        for (const write of diagnostics.pending.splice(0)) {
+          write(response.status, durationMs);
+        }
+        return response;
+      }),
+    ),
+  );
+  const handled = next.pipe(
+    Effect.onError((cause) =>
+      Cause.hasInterruptsOnly(cause) ? Effect.void : Effect.logError('HTTP request failed', cause),
+    ),
+  );
+  return yield* observeRequest(handled).pipe(
+    Effect.updateService(RequestDiagnostics, () => diagnostics),
+    Effect.updateService(CurrentRequestEvidence, () => evidence),
+  );
 });
 
 /** Register once at the native HTTP router boundary. */

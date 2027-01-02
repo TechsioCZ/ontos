@@ -14,7 +14,7 @@ import { TrustedPrincipalContextSchema } from '../../src/actions/principal-conte
 import { defineGlobalPolicy, denyPolicy } from '../../src/actions/policy.ts';
 import { loadDatabaseConnectionPair } from '../../src/db/config.ts';
 import { applicationCompositionAuthority, coreRelations, dataAccessEvents } from '../../src/db/schema.ts';
-import { captureRequestEvidence, CurrentRequestEvidence } from '../../src/http/request-evidence.ts';
+import { captureRequestEvidence, CurrentRequestEvidence, storedEvidence } from '../../src/http/request-evidence.ts';
 import {
   drainApplicationCompositionAuthority,
   lockApplicationCompositionPublication,
@@ -190,7 +190,7 @@ it.layer(NodeCrypto.layer.pipe(Layer.provideMerge(NodeServices.layer)), { exclud
             outcome: 'allowed',
             outcome_code: 'read_allowed',
             query_hash: null,
-            request_evidence: { ...requestEvidence, authMethod: 'system' },
+            request_evidence: storedEvidence(requestEvidence, { authMethod: 'system' }),
             result_count: 1,
           },
         ]);

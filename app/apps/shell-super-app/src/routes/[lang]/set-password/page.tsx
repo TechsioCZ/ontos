@@ -83,6 +83,7 @@ const SetPasswordPage = () => {
               <StatusText status="success">
                 Heslo je nastavené. Nyní se přihlaste svým e-mailem. Přístup do firmy a role určuje správce.
               </StatusText>
+              <p>{t('shell.invitation.signedOutEverywhere')}</p>
               <Link href={`/${language}/login`}>Přejít na přihlášení</Link>
             </>
           )}

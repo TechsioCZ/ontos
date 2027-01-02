@@ -18,12 +18,15 @@ export const OAUTH_CONSENT_PAGE = '/cs/pripojit/souhlas';
 
 /** Checks the HTTP mount runs before Better Auth sees a token or consent request. Neither check ever fails. */
 export interface OAuthEndpointGuards {
+  /** `false` when the access token names a connection grant that is no longer active. */
+  readonly accessTokenLive: (accessToken: Redacted.Redacted) => Effect.Effect<boolean>;
   /** `true` when this browser session's connection grant is approved (status active); consent accept needs it. */
   readonly consentApproved: (headers: Headers) => Effect.Effect<boolean>;
   /**
    * `reused`: the refresh token was already rotated and the 30 s grace period is over; with `revokeOnReuse` the check
    * revokes that one grant (its tokens, binding and status) and writes audit `oauth.token.refresh_reuse` (§2.5).
-   * `dead`: revoked without rotation. `pass`: Better Auth decides (live token, replay grace, unknown token).
+   * `dead`: revoked without rotation, or its grant is no longer active. `pass`: Better Auth decides (live token,
+   * replay grace, unknown token).
    */
   readonly refreshTokenStatus: (
     refreshToken: Redacted.Redacted,

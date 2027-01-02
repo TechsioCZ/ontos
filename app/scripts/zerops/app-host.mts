@@ -345,7 +345,12 @@ type OwnerSecrets = typeof OwnerSecretsSchema.Type;
 const OWNED_KEYS = {
   // The Commerce receiver's key for its ERP membership decision attestation (symmy-demo-customer-authority.mts).
   'commerce-customer-context': ['ONTOS_COMMERCE_ERP_MEMBERSHIP_DECISION_KEY'],
-  [OUTBOX_HOST_ID]: ['PARTY_REGISTRY_WORKER_DATABASE_URL'],
+  [OUTBOX_HOST_ID]: [
+    'PARTY_REGISTRY_WORKER_DATABASE_URL',
+    // The alert worker alone reads the security evidence and knows whom to tell.
+    'SECURITY_ALERT_DATABASE_PASSWORD',
+    'ONTOS_SECURITY_ALERT_RECIPIENT',
+  ],
   'party-registry': ['PARTY_REGISTRY_DATABASE_URL'],
   [SHELL_ID]: ['SHELL_GATEWAY_ISSUER_DATABASE_URL', 'CORE_MEDIA_S3_ACCESS_KEY_ID', 'CORE_MEDIA_S3_SECRET_ACCESS_KEY'],
 } as const satisfies Readonly<Record<string, readonly string[]>>;

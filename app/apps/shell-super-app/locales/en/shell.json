@@ -1267,6 +1267,7 @@
       "title": "Set your password",
       "description": "Set your own password using your invitation.",
       "newPassword": "New password",
+      "signedOutEverywhere": "You were signed out everywhere, and connected apps must be connected again.",
       "confirmPassword": "Repeat the new password"
     },
     "demoGuide": {

@@ -385,6 +385,23 @@ const operableInTransaction = Effect.fn('AgentConnectionStore.operableInTransact
   return operated.map((agent) => operableOf(agent, profiles));
 });
 
+/** Ends a connection for good on the caller's transaction, already in its tenant; none or an ended one is left alone. */
+export const endAgentConnection = (
+  transaction: Pick<CoreTransaction, 'update'>,
+  tenantId: string,
+  connectionId: AgentConnectionId,
+) =>
+  transaction
+    .update(accessAgentConnections)
+    .set({ status: 'revoked' })
+    .where(
+      and(
+        eq(accessAgentConnections.tenantId, tenantId),
+        eq(accessAgentConnections.connectionId, connectionId),
+        eq(accessAgentConnections.status, 'active'),
+      ),
+    );
+
 export const makeAgentConnectionStore = (database: AccessIntentDatabase): AgentConnectionStoreService => {
   const open = Effect.fn('AgentConnectionStore.open')(function* openConnection(
     scope: OperationalScope,
@@ -430,17 +447,7 @@ export const makeAgentConnectionStore = (database: AccessIntentDatabase): AgentC
     connectionId: AgentConnectionId,
   ) {
     yield* runScoped(database, scope, CONNECTION_CONSTRAINTS, (transaction) =>
-      transaction
-        .update(accessAgentConnections)
-        .set({ status: 'revoked' })
-        .where(
-          and(
-            eq(accessAgentConnections.tenantId, scope.tenantId),
-            eq(accessAgentConnections.connectionId, connectionId),
-            eq(accessAgentConnections.status, 'active'),
-          ),
-        )
-        .pipe(durable(CONNECTION_CONSTRAINTS)),
+      endAgentConnection(transaction, scope.tenantId, connectionId).pipe(durable(CONNECTION_CONSTRAINTS)),
     );
   });
 

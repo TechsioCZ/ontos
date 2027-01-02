@@ -9,7 +9,7 @@ import type { RequestEvidence } from '@app/core-runtime/http/request-evidence';
 import { APIError } from 'better-auth';
 import type { BetterAuthOptions } from 'better-auth';
 import { sql } from 'drizzle-orm';
-import { Context, Effect, Predicate, Schema } from 'effect';
+import { Context, Effect, Predicate, Result, Schema } from 'effect';
 
 import { sessionGrantHolds } from './credential-sessions.ts';
 import type { SessionGrant } from './credential-sessions.ts';
@@ -98,7 +98,23 @@ export const attributeSessionEnd = (...[ended, context]: Parameters<SessionEndHo
   }
 };
 
-const encodeEvidence = Schema.encodeUnknownEffect(Schema.fromJsonString(Schema.Json));
+const encodeJson = Schema.encodeUnknownResult(Schema.fromJsonString(Schema.Json));
+/** Absent and `undefined` say the same, but JSON has no `undefined`. */
+const withoutUndefined = <Fields extends object>(fields: Fields): object =>
+  Object.fromEntries(
+    Object.entries(fields).flatMap(([key, item]) =>
+      item === undefined ? [] : [[key, Predicate.isObject(item) ? withoutUndefined(item) : item] as const],
+    ),
+  );
+/** Evidence describes a change and never decides it: what cannot be encoded is left out, and the person goes on. */
+const encodeEvidence = Effect.fnUntraced(function* encodeEvidence(evidence: RequestEvidence) {
+  const encoded = encodeJson(withoutUndefined(evidence));
+  if (Result.isSuccess(encoded)) {
+    return encoded.success;
+  }
+  yield* Effect.logError('Request evidence could not be encoded; the change is recorded without it');
+  return '';
+});
 
 /**
  * States the cause of the changes that follow in this transaction. The values are transaction-local: a pooled
@@ -108,7 +124,7 @@ export const setAuthWriteAttribution = Effect.fn('AuthDatabase.setWriteAttributi
   transaction: Pick<AuthDatabaseExecutor, 'execute'>,
   { applicationName, initiatorUserId, requestEvidence }: AuthWriteAttribution,
 ) {
-  const evidence = requestEvidence === null ? '' : yield* encodeEvidence(requestEvidence).pipe(Effect.orDie);
+  const evidence = requestEvidence === null ? '' : yield* encodeEvidence(requestEvidence);
   yield* transaction.execute(
     sql`select set_config('ontos.initiator_user_id', ${initiatorUserId ?? ''}, true), set_config('ontos.request_evidence', ${evidence}, true)`,
     'objects',

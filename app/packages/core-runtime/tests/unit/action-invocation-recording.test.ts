@@ -7,7 +7,7 @@ import { expect, it } from 'effect-rstest';
 import type { ActionTransportMetadata } from '../../src/actions/context.ts';
 import { TrustedPrincipalContextSchema } from '../../src/actions/principal-context.ts';
 import { makeActionRepository } from '../../src/actions/repository.ts';
-import { captureRequestEvidence, CurrentRequestEvidence } from '../../src/http/request-evidence.ts';
+import { captureRequestEvidence, CurrentRequestEvidence, storedEvidence } from '../../src/http/request-evidence.ts';
 import { makeTestDatabase } from '../support/database.ts';
 
 const tenantId = '00000000-0000-4000-8000-000000000001';
@@ -128,13 +128,9 @@ it.layer(NodeCrypto.layer)('Recording an Action invocation', (suite) => {
         '"principal_id"': { type: 'uuid', value: principalId },
         '"request_evidence"': {
           type: 'jsonb',
-          value: yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
-            ...requestEvidence,
-            apiKeyId: 'import',
-            authMethod: 'api_key',
-            clientKind: 'api',
-            clientReason: 'verified_api_key',
-          }),
+          value: yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(
+            storedEvidence(requestEvidence, { authContextRef: 'better-auth-api-key:import', authMethod: 'api_key' }),
+          ),
         },
         '"request_hash"': { type: 'text', value: requestHash },
         '"status"': { type: 'text', value: 'received' },

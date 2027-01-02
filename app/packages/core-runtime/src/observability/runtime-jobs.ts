@@ -9,6 +9,7 @@ const RuntimeJob = Schema.Literals([
   'composition-renewal',
   'release-access-verification',
   'access-fence-sweep',
+  'security-alerts',
 ]);
 const isRuntimeJob = Schema.is(RuntimeJob);
 const JobSchema = Schema.Literals([...RuntimeJob.literals, 'outbox-delivery', 'outbox-match', 'outbox-poll']);

@@ -274,7 +274,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) =>
         expect((yield* send('/mcp', 'node', { ...protocol, authorization: `Bearer ${token}` })).status).toBe(200);
         expect((yield* send('/mcp', 'node', { ...protocol, authorization: 'Bearer FAKE_TOKEN' })).status).toBe(401);
         const rows =
-          yield* admin`select request_evidence as evidence from core.data_access_events where tenant_id=${tenantId} union all select evidence_json->'requestEvidence' from core.audit_events where tenant_id=${tenantId}`;
+          yield* admin`select request_evidence || jsonb_build_object('apiKeyId', replace(auth_context_ref, 'better-auth-api-key:', '')) as evidence from core.data_access_events where tenant_id=${tenantId} union all select evidence_json->'requestEvidence' from core.audit_events where tenant_id=${tenantId}`;
         const refused =
           yield* admin`select * from auth.staff_security_events where request_evidence->>'userAgent' like ${suffix}`;
         const completeRows =

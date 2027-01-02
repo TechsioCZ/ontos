@@ -21,6 +21,8 @@ const CONSENT_PATH = `${OAUTH_BASE_PATH}/oauth2/consent`;
 const ERROR_PATH = `${OAUTH_BASE_PATH}/error`;
 const REVOKE_PATH = `${OAUTH_BASE_PATH}/oauth2/revoke`;
 const TOKEN_PATH = `${OAUTH_BASE_PATH}/oauth2/token`;
+const USERINFO_PATH = `${OAUTH_BASE_PATH}/oauth2/userinfo`;
+const BEARER = /^(?:Bearer|DPoP) +(?<token>\S+)$/iu;
 const BODY_READ_TIMEOUT = '10 seconds';
 const CONTENT_TYPE_HEADER = 'content-type';
 
@@ -64,6 +66,20 @@ const decodeAuthorizeError = Schema.decodeUnknownOption(
 
 const decodeText = (body: ArrayBuffer | undefined): string =>
   body === undefined ? '' : new TextDecoder().decode(body);
+
+/** Better Auth checks a signed access token by its session, which a refreshed one may not name. Its grant decides. */
+const guardUserInfo = Effect.fn('OAuth.guardUserInfo')(function* guardUserInfo(
+  guards: OAuthEndpointGuards | undefined,
+  request: Request,
+  body: ArrayBuffer | undefined,
+) {
+  const token =
+    BEARER.exec(request.headers.get('authorization') ?? '')?.groups?.['token'] ??
+    new URLSearchParams(decodeText(body)).get('access_token');
+  return guards === undefined || token === null || (yield* guards.accessTokenLive(Redacted.make(token)))
+    ? Option.none<Response>()
+    : Option.some(oauthJsonError(401, 'invalid_token', 'the connection has ended'));
+});
 
 /** A response that replaces Better Auth's, or none to let Better Auth answer. Invalid guard input fails closed. */
 const guardRequest = Effect.fn('OAuth.guardRequest')(function* guardRequest(
@@ -180,7 +196,11 @@ export const forwardOAuthRequest = (endpoint: OAuthServerEndpoint) =>
         request.method === 'GET' || request.method === 'HEAD'
           ? undefined
           : yield* Effect.tryPromise(request.arrayBuffer.bind(request)).pipe(Effect.timeout(BODY_READ_TIMEOUT));
-      const guarded = yield* guardRequest(endpoint.guards, path, request, payload).pipe(
+      const guard =
+        path === USERINFO_PATH
+          ? guardUserInfo(endpoint.guards, request, payload)
+          : guardRequest(endpoint.guards, path, request, payload);
+      const guarded = yield* guard.pipe(
         Effect.catchTag('SchemaError', (failure) =>
           Effect.logWarning('Invalid OAuth guard request', failure._tag).pipe(
             Effect.as(Option.some(oauthJsonError(400, 'invalid_request', 'invalid request body'))),
