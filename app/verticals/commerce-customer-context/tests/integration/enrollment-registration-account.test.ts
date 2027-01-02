@@ -679,7 +679,6 @@ const immediatelyAdmitsVerifiedEnrollmentScenario = Effect.gen(function* immedia
           runAction: () => Effect.die('Account GET must not execute an Action'),
         }),
         Layer.mock(CommerceSessionCompany, {
-          claimAfterEnrollment: () => Effect.void,
           of: () => Effect.succeed({ state: 'NONE' as const }),
         }),
         Layer.succeed(CommercePortalAuthService, { api: auth.api }),

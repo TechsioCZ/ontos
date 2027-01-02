@@ -27,7 +27,7 @@ export const storefrontCompanyRead = defineRead(
   {
     accessActor: {
       callers: ['commerce-customer-context'],
-      reason: 'Name the company of the customer whose session and verified e-mail the Commerce portal owner proved',
+      reason: 'Name the company the customer holds access to, whose session the Commerce portal owner proved',
       subject: 'workload',
       subjectWorkloads: ['commerce.storefront-client'],
     },

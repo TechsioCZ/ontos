@@ -1637,7 +1637,7 @@ export const makeCommerceCustomerContextApiRuntime = (
   ).pipe(Layer.provideMerge(activeApplicationCompositionLive));
   const apiHandlerGroupsLive = Layer.mergeAll(
     portalAuthSessionApiLive.pipe(
-      GovernedReadLayer.provide(Layer.mergeAll(commerceSessionCompanyLive, deploymentVerifiedAddressLive)),
+      GovernedReadLayer.provide(commerceSessionCompanyLive),
       GovernedReadLayer.provide(portalOwnerServicesLive),
       GovernedReadLayer.provide(governedReadRuntimeLive),
     ),

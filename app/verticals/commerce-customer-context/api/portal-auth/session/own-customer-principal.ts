@@ -12,7 +12,6 @@ import type { CurrentCustomerAuthority } from './customer-authority.ts';
 export interface CustomerOwnPortalScope {
   readonly authority: CurrentCustomerAuthority;
   readonly legalEntityId: string;
-  readonly providerSubjectId: string;
   readonly sessionRef: string;
   readonly tenantId: string;
   readonly workloadPrincipal: Readonly<TrustedPrincipalContext>;

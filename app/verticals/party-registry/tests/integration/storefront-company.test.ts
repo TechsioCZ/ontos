@@ -10,7 +10,6 @@ import {
   counterparties,
   counterpartyRolePeriods,
   parties,
-  partyContactPoints,
   partyOfficialIdentifiers,
   partyRelations,
 } from '../../src/db/schema.ts';
@@ -35,12 +34,10 @@ const accepted = {
   policyVersion: 'internal-fixture',
 };
 const [, NoCompany] = StorefrontCompanyResponseSchema.members;
-const noCompany = (reason: 'NONE' | 'SEVERAL') => NoCompany.make({ reason });
-const erp = { provenanceMethod: 'PROVIDER_OBSERVATION', provenanceSource: 'EXTERNAL_EVIDENCE' };
-const typedIn = { provenanceMethod: 'MANUAL_CONFIRMATION', provenanceSource: 'USER_ASSERTION' };
+const noCompany = NoCompany.make({});
 
 it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
-  suite.effect('names the one company whose ERP record states the verified e-mail, and no other match', () =>
+  suite.effect('names the current organization customer a Counterparty is, and nobody else', () =>
     Effect.gen(function* storefrontCompany() {
       const clients = yield* openPartyBoundaryClients();
       const { runtime } = yield* openBoundaryDatabases(
@@ -61,11 +58,7 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
         .transaction((transaction) =>
           Effect.gen(function* storefrontCompanyTransaction() {
             yield* establishPartyGatewayScope(transaction, grant);
-            const customer = Effect.fnUntraced(function* customer(
-              index: number,
-              email: Partial<typeof partyContactPoints.$inferInsert> & { readonly displayValue: string },
-              currentType = 'ORGANIZATION',
-            ) {
+            const customer = Effect.fnUntraced(function* customer(index: number, currentType = 'ORGANIZATION') {
               const partyId = idOf(5, index);
               const counterpartyId = idOf(6, index);
               yield* transaction.insert(parties).values({
@@ -100,23 +93,14 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
                 tenantId,
                 validFrom,
               });
-              yield* transaction.insert(partyContactPoints).values({
-                ...accepted,
-                ...erp,
-                contactPointType: 'EMAIL',
-                normalizationVersion: '1',
-                normalizedValue: email.displayValue,
-                partyId,
-                preferred: true,
-                privacyClassification: 'BUSINESS_SENSITIVE',
+              return {
+                moduleId: 'party.registry',
+                resourceId: counterpartyId,
+                resourceType: 'party.registry.counterparty',
                 tenantId,
-                validFrom,
-                ...email,
-              });
-              return counterpartyId;
+              } as const;
             });
-            const byEmail = (verifiedEmail: string) => readStorefrontCompany(transaction, scope, { verifiedEmail });
-            const first = yield* customer(1, { displayValue: 'Nakup@Firma-1.test' });
+            const counterpartyRef = yield* customer(1);
             yield* transaction.insert(partyOfficialIdentifiers).values({
               ...accepted,
               identifierTypeKey: 'ICO',
@@ -128,41 +112,26 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
               tenantId,
               validFrom,
             });
-            const counterpartyRef = {
-              moduleId: 'party.registry',
-              resourceId: first,
-              resourceType: 'party.registry.counterparty',
-              tenantId,
-            } as const;
-            const found = yield* byEmail(' nakup@firma-1.TEST ');
-            expect(found).toMatchObject({
+            expect(yield* readStorefrontCompany(transaction, scope, { counterpartyRef })).toMatchObject({
               companyId: '12345678',
               counterpartyRef,
               name: 'Firma 1',
               partyRef: { resourceId: idOf(5, 1) },
             });
-            expect(yield* readStorefrontCompany(transaction, scope, { counterpartyRef })).toEqual(found);
-
-            // The invoice mailbox, an e-mail somebody typed in, one that is not preferred and a person's own e-mail.
-            yield* customer(2, { displayValue: 'faktury@firma.test', emailUsage: 'DOCUMENTS', preferred: false });
-            yield* customer(3, { ...typedIn, displayValue: 'rucne@firma.test' });
-            yield* customer(4, { displayValue: 'vedlejsi@firma.test', preferred: false });
-            yield* customer(5, { displayValue: 'clovek@firma.test' }, 'PERSON');
-            for (const email of ['faktury', 'rucne', 'vedlejsi', 'clovek', 'nikdo']) {
-              expect(yield* byEmail(`${email}@firma.test`)).toEqual(noCompany('NONE'));
-            }
-
-            yield* customer(6, { displayValue: 'nakup@firma-1.test' });
-            expect(yield* byEmail('nakup@firma-1.test')).toEqual(noCompany('SEVERAL'));
+            const person = yield* customer(2, 'PERSON');
+            expect(yield* readStorefrontCompany(transaction, scope, { counterpartyRef: person })).toEqual(noCompany);
 
             // A company that is no longer a customer is nobody's company.
             yield* transaction
               .update(counterpartyRolePeriods)
               .set({ isCurrent: false, state: 'RETRACTED' })
               .where(
-                and(eq(counterpartyRolePeriods.tenantId, tenantId), eq(counterpartyRolePeriods.counterpartyId, first)),
+                and(
+                  eq(counterpartyRolePeriods.tenantId, tenantId),
+                  eq(counterpartyRolePeriods.counterpartyId, counterpartyRef.resourceId),
+                ),
               );
-            expect(yield* readStorefrontCompany(transaction, scope, { counterpartyRef })).toEqual(noCompany('NONE'));
+            expect(yield* readStorefrontCompany(transaction, scope, { counterpartyRef })).toEqual(noCompany);
             return yield* Effect.fail('ROLLBACK_FIXTURE' as const);
           }),
         )

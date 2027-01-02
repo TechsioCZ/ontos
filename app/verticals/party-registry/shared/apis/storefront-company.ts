@@ -6,14 +6,8 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { CounterpartyRefSchema } from '@app/party-registry-contracts/resources/counterparty';
 import { PartyRefSchema } from '../resources/party.ts';
 
-/**
- * Which company a storefront's signed-in customer stands for: the one whose ERP record names the customer's verified
- * e-mail as its preferred one, or the one of a Counterparty the customer already holds access to.
- */
-export const StorefrontCompanyRequestSchema = Schema.Union([
-  Schema.Struct({ verifiedEmail: Schema.Trim.check(Schema.isMinLength(3), Schema.isMaxLength(320)) }),
-  Schema.Struct({ counterpartyRef: CounterpartyRefSchema }),
-]);
+/** The company of a Counterparty a storefront's signed-in customer already holds access to. */
+export const StorefrontCompanyRequestSchema = Schema.Struct({ counterpartyRef: CounterpartyRefSchema });
 export type StorefrontCompanyRequest = typeof StorefrontCompanyRequestSchema.Type;
 export const StorefrontCompanyResponseSchema = Schema.Union([
   Schema.TaggedStruct('STOREFRONT_COMPANY', {
@@ -23,8 +17,8 @@ export const StorefrontCompanyResponseSchema = Schema.Union([
     name: Schema.NonEmptyString,
     partyRef: PartyRefSchema,
   }),
-  /** No current organization customer of this company matches, or more than one does. */
-  Schema.TaggedStruct('NO_STOREFRONT_COMPANY', { reason: Schema.Literals(['NONE', 'SEVERAL']) }),
+  /** The Counterparty is no current organization customer of this company. */
+  Schema.TaggedStruct('NO_STOREFRONT_COMPANY', {}),
 ]);
 export type StorefrontCompanyResponse = typeof StorefrontCompanyResponseSchema.Type;
 
