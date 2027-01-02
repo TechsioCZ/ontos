@@ -1510,6 +1510,7 @@ export const sk: Dictionary = {
   search: {
     allResults: (count: number) => `Zobraziť všetky produkty (${count.toLocaleString("sk-SK")})`,
     categories: "Kategórie",
+    corrected: (query: string) => `Zobrazujeme výsledky pre ${query}`,
     failed: "Vyhľadávanie sa nepodarilo.",
     label: "Vyhľadať v katalógu",
     loading: "Hľadám v katalógu OntOS…",

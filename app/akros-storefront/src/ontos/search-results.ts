@@ -207,14 +207,14 @@ const withCardTexts = async (scope: SuggestionScope, page: ProductPage): Promise
 export const readSearchPage = async (query: string, requested: number, operation: Operation) => {
   const { locale, marketId } = await getActiveMarketEntry(marketReadsFor(operation));
   const scope = { locale, marketId };
-  const { page: hits, readAs } = await searchSuggestions(
-    scope,
-    query,
-    SEARCH_PAGE_SIZE,
-    operation,
-    requested,
-  );
+  const {
+    corrected,
+    page: hits,
+    readAs,
+  } = await searchSuggestions(scope, query, SEARCH_PAGE_SIZE, operation, requested);
   return {
+    /** The corrected query for the visitor to read; none when the search took the query as typed. */
+    corrected,
     hits,
     /** What the hits hold: the query, or its correction when a word was misspelled. */
     readAs,

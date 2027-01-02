@@ -96,6 +96,7 @@ const SearchPage = async ({
         <div className="sf-category-heading">
           <h1 id="search-results-title">{cs.search.results}</h1>
           {q && <p>{cs.search.query(q)}</p>}
+          {result?.corrected !== undefined && <p>{cs.search.corrected(result.corrected)}</p>}
         </div>
         <CustomerPriceSection label={cs.product.priceLoading}>
           {renderResults()}

@@ -1514,6 +1514,7 @@ export const en: Dictionary = {
   search: {
     allResults: (count: number) => `Show all products (${count.toLocaleString("en")})`,
     categories: "Categories",
+    corrected: (query: string) => `Showing results for ${query}`,
     failed: "Search failed.",
     label: "Search the catalogue",
     loading: "Searching the OntOS catalogue…",
