@@ -293,6 +293,33 @@ it.effect('the imports of a company get its place in the order they came, past o
   }),
 );
 
+it.effect('a batch whose caller waits passes a backlog of job writes, and the backlog still moves on', () =>
+  Effect.gen(function* callerBeforeBacklog() {
+    const places = openBulkImportPlaces();
+    const order: string[] = [];
+    const start = Effect.fnUntraced(function* startImport(label: string, workload: string) {
+      const turn = yield* openBulkImportQueue(places)(
+        { reason: label, workloads: [WorkloadKeySchema.make(workload)] },
+        scope,
+      );
+      return yield* turn
+        .connect(Effect.sync(() => order.push(label)).pipe(Effect.andThen(Effect.sleep('2 seconds'))))
+        .pipe(Effect.exit, Effect.forkChild({ startImmediately: true }));
+    });
+    // Sixteen seconds of job writes: in the order they came, the admission would give up at fifteen.
+    const jobs = yield* Effect.forEach([1, 2, 3, 4, 5, 6, 7, 8], (job) =>
+      start(`job ${job}`, 'party.registry.source-write'),
+    );
+    const admission = yield* start('admission', 'integration.symmy-admit');
+    const stock = yield* start('stock', 'commerce.inventory.source-write');
+    yield* TestClock.adjust('30 seconds');
+    expect(Exit.isSuccess(yield* Fiber.join(admission))).toBe(true);
+    expect(Exit.isSuccess(yield* Fiber.join(stock))).toBe(true);
+    yield* Effect.forEach(jobs, (job) => Fiber.join(job), { discard: true });
+    expect(order.slice(0, 5)).toEqual(['job 1', 'admission', 'stock', 'job 2', 'job 3']);
+  }),
+);
+
 it.effect('the transactions of one Action share the limit, and its own work between them costs nothing of it', () =>
   Effect.gen(function* oneLimitForAnAction() {
     const deadlines: string[] = [];

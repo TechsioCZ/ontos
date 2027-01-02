@@ -2263,7 +2263,7 @@ it.effect('facts that keep moving cost an import among 14 others one wait and on
     const places = openBulkImportPlaces();
     // Fourteen importers, each of which sends its next import when its last one ended.
     yield* places
-      .take(principal.tenantId)
+      .take(principal.tenantId, true)
       .pipe(
         Effect.andThen(Effect.sleep('370 millis')),
         Effect.scoped,
