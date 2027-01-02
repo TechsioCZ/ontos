@@ -199,17 +199,16 @@ it.layer(NodeServices.layer)((suite) => {
     ),
   );
 
-  suite.effect('leaves out a job stuck for days, and never refuses when it is turned off', () =>
-    Effect.gen(function* stuckAndOff() {
+  suite.effect('counts work left open for days, and never refuses when it is turned off', () =>
+    Effect.gen(function* oldAndOff() {
       const { admin, admit, tenantId, wait } = yield* makeFixture();
       yield* admit('first');
-      expect(yield* paced('1', wait('new'))).toBe(60);
-      expect(yield* paced('0', wait('new'))).toBeUndefined();
       yield* admin
         .update(symmyImportJobs)
         .set({ admittedAt: sql`now() - interval '4 days'` })
         .where(eq(symmyImportJobs.tenantId, tenantId));
-      expect(yield* paced('1', wait('new'))).toBeUndefined();
+      expect(yield* paced('1', wait('new'))).toBe(60);
+      expect(yield* paced('0', wait('new'))).toBeUndefined();
     }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make), withStandInDatabaseClock),
   );
 });

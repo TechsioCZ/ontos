@@ -33,32 +33,25 @@ export const SymmyCustomerPaces = Context.Reference<Map<string, CustomerPace>>(
 );
 
 /**
- * The open effects of the customers route: each recent job looks its own up in the partial index of unsettled effects,
- * so the large table itself is never scanned. A job older than two days is stuck and waits for an operator, so it does
- * not hold new work back.
+ * The open effects of the customers route, however long ago they were admitted: work that does not settle is the very
+ * reason to hold new work back. Only the partial index of unsettled effects is read, never the large table itself.
  */
 const countOpenEffects = Effect.fn('SymmyCustomerPacing.countOpenEffects')(function* countOpenEffects(
   transaction: Pick<ScopedTransactionExecutor, 'select'>,
   tenantId: string,
 ) {
-  const openOfJob = transaction
+  const [row] = yield* transaction
     .select({ effects: count() })
     .from(symmyJobEffects)
+    .innerJoin(
+      symmyImportJobs,
+      and(eq(symmyImportJobs.tenantId, symmyJobEffects.tenantId), eq(symmyImportJobs.jobId, symmyJobEffects.jobId)),
+    )
     .where(
       and(
-        eq(symmyJobEffects.tenantId, symmyImportJobs.tenantId),
-        eq(symmyJobEffects.jobId, symmyImportJobs.jobId),
+        eq(symmyJobEffects.tenantId, tenantId),
         sql`${symmyJobEffects.state} <> 'settled'`,
-      ),
-    );
-  const [row] = yield* transaction
-    .select({ effects: sql<number>`coalesce(sum((${openOfJob})), 0)::integer` })
-    .from(symmyImportJobs)
-    .where(
-      and(
-        eq(symmyImportJobs.tenantId, tenantId),
         eq(symmyImportJobs.routeKey, 'customersBatch'),
-        sql`${symmyImportJobs.admittedAt} > now() - interval '2 days'`,
       ),
     );
   return row?.effects ?? 0;
