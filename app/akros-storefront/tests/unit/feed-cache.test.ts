@@ -1,7 +1,8 @@
-import { DateTime, Result, Schema } from "effect";
+import { DateTime, Option, Result, Schema } from "effect";
 import { beforeEach, describe, expect, it } from "@rstest/core";
 import {
   FeedExcludedItemsSchema,
+  StorefrontFeedRunRequestSchema,
   defaultFeedSettings,
 } from "@app/merchandise-storefront-contracts/feed-settings";
 import type {
@@ -11,6 +12,7 @@ import type {
 import { buildFeeds, refreshFeeds, servedFeed } from "@/feeds/feed-cache";
 import type { FeedBuild, FeedPlan } from "@/feeds/feed-cache";
 import type { FeedItem, FeedMarket, FeedOffer, WalkTotals } from "@/feeds/catalog-walk";
+import { feedRunRequest } from "@/feeds/feed-selection";
 import type { FeedRunReport } from "@/feeds/feed-selection";
 
 const MINUTE = 60_000;
@@ -105,6 +107,41 @@ beforeEach(() => {
   builds = [];
   latest = [];
   runs = [];
+});
+
+it("keeps the largest whole sample that fits the feed request in UTF-8, not just its character count", () => {
+  const request = {
+    feed: "heureka.xml",
+    marketId: "71000000-0000-4000-8000-000000000025",
+    run: {
+      counts: { excluded: 0, offers: 0, problems: 250, products: 250 },
+      failure: "Šroub".repeat(100),
+      finishedAt: "2027-01-01T00:01:00Z",
+      problems: Array.from({ length: 100 }, (_, i) => ({
+        name: '鋼"'.repeat(100),
+        productId: `p${i}`,
+        reason: "NO_PUBLIC_PRICE" as const,
+        sku: "ř\\".repeat(60),
+        variantId: "v1",
+      })),
+      result: "FAILED",
+      startedAt: "2027-01-01T00:00:00Z",
+    },
+  } satisfies typeof StorefrontFeedRunRequestSchema.Encoded;
+  const sample = (length: number) => ({
+    ...request,
+    run: { ...request.run, problems: request.run.problems.slice(0, length) },
+  });
+  const sent = feedRunRequest(request);
+  const kept = sent.run.problems.length;
+  expect(kept).toBeGreaterThan(0);
+  expect(sent).toEqual(sample(kept));
+  expect(Buffer.byteLength(JSON.stringify(sent))).toBeLessThanOrEqual(65_536);
+  expect(Buffer.byteLength(JSON.stringify(sample(kept + 1)))).toBeGreaterThan(65_536);
+  expect(Option.isSome(Schema.decodeUnknownOption(StorefrontFeedRunRequestSchema)(sent))).toBe(
+    true,
+  );
+  expect(feedRunRequest(sample(1))).toEqual(sample(1));
 });
 
 describe("feed cache", () => {

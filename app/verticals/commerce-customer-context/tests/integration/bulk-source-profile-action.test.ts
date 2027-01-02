@@ -164,11 +164,12 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
         });
         // The statements include Core's bookkeeping, which a bulk call pays once, and the database's time of every item.
         // Each call records its invocation in one statement, and none looks its key up in another.
+        // Each call locks the fences of its tenant and its company, and each lock resolves its scope in the same statement.
         expect({ bulk: bulk.cost, singles: singles.cost }).toEqual({
           bulk: {
             invocationLookups: 0,
             invocationRecordings: 1,
-            otherStatements: 70,
+            otherStatements: 68,
             ownerCalls: 2,
             ownerCallsUnderLock: 0,
             registerLocks: 1,
@@ -176,7 +177,7 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
           singles: {
             invocationLookups: 0,
             invocationRecordings: 16,
-            otherStatements: 368,
+            otherStatements: 336,
             ownerCalls: 32,
             ownerCallsUnderLock: 0,
             registerLocks: 0,

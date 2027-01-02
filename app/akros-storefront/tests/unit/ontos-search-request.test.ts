@@ -11,7 +11,8 @@ import { suggestionRow } from "../support/suggestion-fixture";
 import { ownerDouble, relayedCalls, stubStorefrontClient } from "../support/owner-relay";
 
 const searchPath = "/api/ontos/search";
-const limit = "x".repeat(200);
+/** A code, which the search never corrects as a typo: only the cap decides whether it is found. */
+const limit = "a1".repeat(100);
 let network: Awaited<ReturnType<typeof serveHttp>>;
 
 const ask = (body: string) =>

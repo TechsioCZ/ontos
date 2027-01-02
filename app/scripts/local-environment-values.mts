@@ -4,6 +4,7 @@ import {
   channelRouteOwnerAttempts,
   routingOwnerAttempts,
 } from '@app/commerce-storefront-api-contracts/deployment';
+import { FEED_RUN_BODY_BYTES } from '@app/merchandise-storefront-contracts/feed-settings';
 import { randomBytes } from 'node:crypto';
 
 import { Config, ConfigProvider, Effect, Option, Redacted } from 'effect';
@@ -69,7 +70,7 @@ const localStorefrontRouteLimits = () =>
   `{${channelRouteKeys
     .map(
       (routeKey) =>
-        `"${routeKey}":{"deadlineMillis":10000,"maxBodyBytes":16384,"maxOwnerAttempts":${isLocalizedResourceKey(routeKey) ? routingOwnerAttempts(true) : channelRouteOwnerAttempts(routeKey)}}`,
+        `"${routeKey}":{"deadlineMillis":10000,"maxBodyBytes":${routeKey === 'storefront-orders.record-feed-run' ? FEED_RUN_BODY_BYTES : 16_384},"maxOwnerAttempts":${isLocalizedResourceKey(routeKey) ? routingOwnerAttempts(true) : channelRouteOwnerAttempts(routeKey)}}`,
     )
     .join(',')}}`;
 

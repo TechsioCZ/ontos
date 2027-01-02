@@ -161,18 +161,19 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
         // One Party set, one Privacy set, and Privacy's decision about each new Profile, which has no id before it exists.
         // Every item is dated by the database once; source-sync dates each Privacy decision too, a bulk call once for all.
         // Each call records its invocation in one statement, and none looks its key up in another.
+        // Each call locks the fences of its tenant and its company, and each lock resolves its scope in the same statement.
         expect({ bulk: bulk.cost, singles: singles.cost }).toEqual({
           bulk: {
             invocationLookups: 0,
             invocationRecordings: 1,
-            otherStatements: 71,
+            otherStatements: 69,
             ownerCalls: 18,
             registerLocks: 1,
           },
           singles: {
             invocationLookups: 0,
             invocationRecordings: 16,
-            otherStatements: 384,
+            otherStatements: 352,
             ownerCalls: 64,
             registerLocks: 0,
           },

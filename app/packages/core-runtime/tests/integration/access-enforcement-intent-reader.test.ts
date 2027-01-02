@@ -83,10 +83,6 @@ const READ: CapabilityKey = CapabilityKeySchema.make('finance.invoice.read');
 const EXPORT: CapabilityKey = CapabilityKeySchema.make('finance.invoice.export');
 const PAY: CapabilityKey = CapabilityKeySchema.make('finance.invoice.pay');
 
-const assignmentEnd = DateTime.toDateUtc(DateTime.makeUnsafe('2027-06-01T00:00:00.000Z'));
-const delegationEnd = DateTime.toDateUtc(DateTime.makeUnsafe('2027-01-01T00:00:00.000Z'));
-const membershipEnd = DateTime.toDateUtc(DateTime.makeUnsafe('2027-03-01T00:00:00.000Z'));
-const companyMembershipEnd = DateTime.toDateUtc(DateTime.makeUnsafe('2027-05-01T00:00:00.000Z'));
 const janaHolder = { _tag: 'Principal' as const, principalId: JANA };
 
 type Json = Schema.Schema.Type<typeof Schema.Json>;
@@ -124,8 +120,15 @@ const scopeTagOf = (scope: AccessScope): string =>
   );
 
 /** One tenant with the intent the reader has to serve, plus a second tenant for isolation. */
-const seedFixtures = (admin: PgClient.PgClient): Effect.Effect<void> =>
+const seedFixtures = (admin: PgClient.PgClient) =>
   Effect.gen(function* seedAccessEnforcementFixtures() {
+    // The loader reads live time. Anchor every validity window to the same clock, not a calendar year.
+    const now = yield* TestClock.withLive(DateTime.now);
+    const atDay = (days: number) => now.pipe(DateTime.add({ days }), DateTime.toDateUtc);
+    const delegationEnd = atDay(5);
+    const membershipEnd = atDay(10);
+    const companyMembershipEnd = atDay(15);
+    const assignmentEnd = atDay(20);
     const statements = [
       `insert into core.tenants (tenant_id) values ('${TENANT_A}'), ('${TENANT_B}')`,
       `insert into core.legal_entities (tenant_id, legal_entity_id) values ('${TENANT_A}', '${COMPANY}')`,
@@ -155,18 +158,18 @@ const seedFixtures = (admin: PgClient.PgClient): Effect.Effect<void> =>
       `insert into core.access_delegations
          (delegation_id, tenant_id, scope_id, granted_by, manager_id, people, role_ids, capability_keys, status, valid_from, until)
          values ('${DELEGATION}', '${TENANT_A}', '${SCOPE_TENANT}', '${JANA}', '${EVA}', array['${JANA}']::uuid[],
-                 array['${DELEGATED_ROLE}']::uuid[], array['${PAY}']::text[], 'active', now() - interval '1 day',
+                 array['${DELEGATED_ROLE}']::uuid[], array['${PAY}']::text[], 'active', '${atDay(-1).toISOString()}',
                  '${delegationEnd.toISOString()}')`,
       `insert into core.access_assignments
          (incarnation_id, tenant_id, scope_id, role_id, role_revision_id, principal_id, assigned_by, status, valid_from, valid_until, delegated_by, delegation_envelope_json)
          values ('${ASSIGNMENT}', '${TENANT_A}', '${SCOPE_TENANT}', '${ROLE}', '${REVISION}', '${JANA}', '${EVA}', 'active',
-                 now() - interval '10 days', '${assignmentEnd.toISOString()}', null, null),
+                 '${atDay(-10).toISOString()}', '${assignmentEnd.toISOString()}', null, null),
                 ('${FUTURE_ASSIGNMENT}', '${TENANT_A}', '${SCOPE_TENANT}', '${ROLE}', '${REVISION}', '${EVA}', '${EVA}', 'active',
-                 '2099-01-01T00:00:00Z', '2099-06-01T00:00:00Z', null, null),
+                 '${atDay(1).toISOString()}', '${assignmentEnd.toISOString()}', null, null),
                 ('${REVOKED_ASSIGNMENT}', '${TENANT_A}', '${SCOPE_TENANT}', '${ROLE}', '${REVISION}', '${JANA}', '${EVA}', 'revoked',
-                 now() - interval '10 days', '${assignmentEnd.toISOString()}', null, null),
+                 '${atDay(-10).toISOString()}', '${assignmentEnd.toISOString()}', null, null),
                 ('${DELEGATED_ASSIGNMENT}', '${TENANT_A}', '${SCOPE_TENANT}', '${DELEGATED_ROLE}', '${DELEGATED_REVISION}', '${JANA}', '${EVA}', 'active',
-                 now() - interval '10 days', '${assignmentEnd.toISOString()}', '${DELEGATION}',
+                 '${atDay(-10).toISOString()}', '${assignmentEnd.toISOString()}', '${DELEGATION}',
                  '${cellJson({ amountCeiling: { currency: 'CZK', limitMinor: 120_000 }, capabilityKeys: [PAY], delegationId: DELEGATION, until: delegationEnd.toISOString() })}'::jsonb)`,
       `insert into core.access_grant_incarnations
          (grant_incarnation_id, tenant_id, scope_id, role_id, capability_key, mode, slot, cell_json, status)
@@ -176,9 +179,9 @@ const seedFixtures = (admin: PgClient.PgClient): Effect.Effect<void> =>
                 ('${GRANT_PAY}', '${TENANT_A}', '${SCOPE_TENANT}', '${DELEGATED_ROLE}', '${PAY}', 'run', 'all', '${cellJson(payCell)}'::jsonb, 'active')`,
       `insert into core.access_memberships
          (membership_id, tenant_id, scope_id, principal_id, kind, status, valid_from, valid_until, recorded_by)
-         values ('${MEMBER_TENANT}', '${TENANT_A}', '${SCOPE_TENANT}', '${JANA}', 'member', 'active', now() - interval '30 days', '${membershipEnd.toISOString()}', '${EVA}'),
-                ('${OWNER_TENANT}', '${TENANT_A}', '${SCOPE_TENANT}', '${JANA}', 'owner', 'active', now() - interval '30 days', null, '${EVA}'),
-                ('${MEMBER_COMPANY}', '${TENANT_A}', '${SCOPE_COMPANY}', '${JANA}', 'member', 'active', now() - interval '30 days', '${companyMembershipEnd.toISOString()}', '${EVA}')`,
+         values ('${MEMBER_TENANT}', '${TENANT_A}', '${SCOPE_TENANT}', '${JANA}', 'member', 'active', '${atDay(-30).toISOString()}', '${membershipEnd.toISOString()}', '${EVA}'),
+                ('${OWNER_TENANT}', '${TENANT_A}', '${SCOPE_TENANT}', '${JANA}', 'owner', 'active', '${atDay(-30).toISOString()}', null, '${EVA}'),
+                ('${MEMBER_COMPANY}', '${TENANT_A}', '${SCOPE_COMPANY}', '${JANA}', 'member', 'active', '${atDay(-30).toISOString()}', '${companyMembershipEnd.toISOString()}', '${EVA}')`,
       `insert into core.access_teams (team_id, tenant_id, scope_id, name, created_by) values
          ('${TEAM_JANA}', '${TENANT_A}', '${SCOPE_TENANT}', 'Obchod', '${EVA}'),
          ('${TEAM_EVA}', '${TENANT_A}', '${SCOPE_TENANT}', 'Sklad', '${EVA}')`,
@@ -188,17 +191,18 @@ const seedFixtures = (admin: PgClient.PgClient): Effect.Effect<void> =>
       `insert into core.access_agent_connections
          (connection_id, tenant_id, scope_id, agent_id, principal_id, revision, status, valid_from, valid_until, ceiling_json)
          values ('${CONNECTION}', '${TENANT_A}', '${SCOPE_TENANT}', '${JANA_AGENT}', '${JANA}', 2, 'active',
-                 now() - interval '1 day', '${delegationEnd.toISOString()}', '{"cells": []}'::jsonb),
+                 '${atDay(-1).toISOString()}', '${delegationEnd.toISOString()}', '{"cells": []}'::jsonb),
                 ('${STALE_CONNECTION}', '${TENANT_A}', '${SCOPE_TENANT}', '${JANA_AGENT}', '${JANA}', 1, 'active',
-                 now() - interval '1 day', '${delegationEnd.toISOString()}', '{}'::jsonb)`,
+                 '${atDay(-1).toISOString()}', '${delegationEnd.toISOString()}', '{}'::jsonb)`,
       `insert into core.access_consent_snapshots (tenant_id, connection_id, revision, ceiling_json, granted_at, granted_by) values
-         ('${TENANT_A}', '${CONNECTION}', 2, '{"cells": []}'::jsonb, now() - interval '1 day', '${JANA}'),
-         ('${TENANT_A}', '${STALE_CONNECTION}', 1, '{}'::jsonb, now() - interval '1 day', '${JANA}')`,
+         ('${TENANT_A}', '${CONNECTION}', 2, '{"cells": []}'::jsonb, '${atDay(-1).toISOString()}', '${JANA}'),
+         ('${TENANT_A}', '${STALE_CONNECTION}', 1, '{}'::jsonb, '${atDay(-1).toISOString()}', '${JANA}')`,
     ];
     yield* Effect.forEach(statements, (statement) => admin.unsafe(statement).pipe(Effect.orDie), {
       concurrency: 1,
       discard: true,
     });
+    return { assignmentEnd, companyMembershipEnd, delegationEnd, membershipEnd };
   });
 
 /**
@@ -264,7 +268,7 @@ const enforcementDatabase = Effect.gen(function* enforcementDatabaseEffect() {
   );
   const admin = yield* makeTestPgClient(replaceDatabase(connections.admin, name), { maxConnections: 2 });
   yield* applyAccessMigration(admin);
-  yield* seedFixtures(admin);
+  const deadlines = yield* seedFixtures(admin);
   const runtime = yield* makeTestPgClient(replaceDatabase(connections.runtime, name), { maxConnections: 2 });
   const database = yield* makeTestDatabaseFromClient(runtime, coreRelations);
   const loader = makeTenantIntentLoader({ enrollment: FIXTURE_DATABASE_IDENTITY_ENROLLMENT, executor: database });
@@ -280,7 +284,7 @@ const enforcementDatabase = Effect.gen(function* enforcementDatabaseEffect() {
     loadTeamIds: (scope, query) => TestClock.withLive(loader.loadTeamIds(scope, query)),
   };
   const intent: AccessIntentSource = { authorityFor: (scope) => decisionAuthorityOf(reads, scope) };
-  return intent;
+  return { intent, ...deadlines };
 });
 
 /** The trusted request scope the reader runs in: one acting person of one tenant (O66). */
@@ -313,7 +317,7 @@ const nativeServices = Layer.mergeAll(NodeServices.layer, SecureRandom.layerWebC
 it.layer(nativeServices)('access enforcement intent reader', (suite) => {
   suite.effect('reads the scope of one context with the membership that bounds it', () =>
     Effect.gen(function* readsScope() {
-      const intent = yield* enforcementDatabase;
+      const { companyMembershipEnd, intent, membershipEnd } = yield* enforcementDatabase;
       const scope = yield* scopeFor(JANA);
       const tenantScope = yield* intent.authorityFor(scope).readScope({ holders: [janaHolder], tenantId: TENANT_A });
       const resolved = Option.getOrThrow(tenantScope);
@@ -340,7 +344,7 @@ it.layer(nativeServices)('access enforcement intent reader', (suite) => {
 
   suite.effect('reads the live cells of the holder and drops every assignment that grants nothing', () =>
     Effect.gen(function* readsCells() {
-      const intent = yield* enforcementDatabase;
+      const { assignmentEnd, intent } = yield* enforcementDatabase;
       const scope = yield* scopeFor(JANA);
       const query = {
         capabilityKey: VOID,
@@ -368,7 +372,7 @@ it.layer(nativeServices)('access enforcement intent reader', (suite) => {
 
   suite.effect('narrows a delegated cell to the envelope it keeps forever', () =>
     Effect.gen(function* readsDelegatedCell() {
-      const intent = yield* enforcementDatabase;
+      const { delegationEnd, intent } = yield* enforcementDatabase;
       const scope = yield* scopeFor(JANA);
       const cells = yield* intent.authorityFor(scope).readCells({
         capabilityKey: PAY,
@@ -387,7 +391,7 @@ it.layer(nativeServices)('access enforcement intent reader', (suite) => {
 
   suite.effect('reads a fresh agent connection and refuses one whose frozen ceiling does not decode', () =>
     Effect.gen(function* readsConnection() {
-      const intent = yield* enforcementDatabase;
+      const { delegationEnd, intent } = yield* enforcementDatabase;
       const scope = yield* scopeFor(JANA);
       const fresh = yield* intent.authorityFor(scope).readConnection({ connectionId: CONNECTION, tenantId: TENANT_A });
       const connection = Option.getOrThrow(fresh);
@@ -406,7 +410,7 @@ it.layer(nativeServices)('access enforcement intent reader', (suite) => {
 
   suite.effect('reads the teams a holder takes part in inside this scope only', () =>
     Effect.gen(function* readsTeams() {
-      const intent = yield* enforcementDatabase;
+      const { intent } = yield* enforcementDatabase;
       const scope = yield* scopeFor(JANA);
       const teams: readonly AccessTeamId[] = yield* intent
         .authorityFor(scope)
@@ -417,7 +421,7 @@ it.layer(nativeServices)('access enforcement intent reader', (suite) => {
 
   suite.effect("never answers another tenant's intent, whatever ids the query names", () =>
     Effect.gen(function* isolatesTenants() {
-      const intent = yield* enforcementDatabase;
+      const { intent } = yield* enforcementDatabase;
       const otherScope = yield* scopeFor(JANA);
       const scopeB: OperationalScope = {
         ...otherScope,
@@ -449,7 +453,7 @@ it.layer(nativeServices)('access enforcement intent reader', (suite) => {
 
   suite.effect('refuses a non-member of the second tenant context', () =>
     Effect.gen(function* readsSecondTenantScope() {
-      const intent = yield* enforcementDatabase;
+      const { intent } = yield* enforcementDatabase;
       const scope = yield* scopeFor(JANA);
       const scopeB: OperationalScope = { ...scope, tenantId: TENANT_B };
       const resolved = yield* intent.authorityFor(scopeB).readScope({ holders: [janaHolder], tenantId: TENANT_B });

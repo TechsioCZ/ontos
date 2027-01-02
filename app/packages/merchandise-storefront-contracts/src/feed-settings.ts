@@ -133,6 +133,8 @@ export const FeedProblemSchema = Schema.Struct({
 export type FeedProblem = typeof FeedProblemSchema.Type;
 /** A run lists at most this many problems; `counts.problems` counts them all. */
 export const MAX_FEED_PROBLEMS = 100;
+/** UTF-8 bytes for the whole storefront request, including the sample of problems. */
+export const FEED_RUN_BODY_BYTES = 65_536;
 
 /** What of the saved settings a build could not apply, and built without. It does not make the run a failed one. */
 export const FeedRunNoteSchema = Schema.Literals([

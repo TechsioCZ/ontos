@@ -12,6 +12,7 @@ import {
 } from './local-environment-values.mts';
 import { loadStorefrontClientTokenLimits } from '../apps/shell-super-app/api/auth/storefront-client/limits.ts';
 import { channelRouteOwnerAttempts, ChannelRouteLimitsSchema } from '@app/commerce-storefront-api-contracts/deployment';
+import { FEED_RUN_BODY_BYTES } from '@app/merchandise-storefront-contracts/feed-settings';
 
 const spiceDbGrpcPort = '50052';
 const spiceDbHttpPort = '8444';
@@ -185,7 +186,7 @@ it.effect('derives no identity URL from a remote, malformed or missing runtime U
 
 const decodeRouteLimits = Schema.decodeUnknownSync(Schema.fromJsonString(ChannelRouteLimitsSchema));
 /** A priced answer that needs longer is too slow: fix its cause, never this number. */
-const checkListingBudget = (limits: typeof ChannelRouteLimitsSchema.Type) => {
+const checkRouteBudgets = (limits: typeof ChannelRouteLimitsSchema.Type) => {
   for (const key of [
     'search.list',
     'retail-product-price.read',
@@ -196,6 +197,7 @@ const checkListingBudget = (limits: typeof ChannelRouteLimitsSchema.Type) => {
   ] as const) {
     expect(limits[key].deadlineMillis, key).toBeLessThanOrEqual(10_000);
   }
+  expect(limits['storefront-orders.record-feed-run'].maxBodyBytes).toBe(FEED_RUN_BODY_BYTES);
   expect(limits['search.list'].maxOwnerAttempts).toBeGreaterThanOrEqual(channelRouteOwnerAttempts('search.list'));
 };
 
@@ -218,7 +220,7 @@ it.effect('writes storefront defaults the Shell reads back from dotenv, and keep
       Schema.fromJsonString(ChannelRouteLimitsSchema),
       'ONTOS_STOREFRONT_ROUTE_LIMITS',
     ).pipe(Effect.provideService(ConfigProvider.ConfigProvider, provider));
-    checkListingBudget(routeLimits);
+    checkRouteBudgets(routeLimits);
     expect(routeLimits['context.read'].maxOwnerAttempts).toBe(2);
     for (const key of ['products.detail', 'contents.read', 'contents.list'] as const) {
       expect(routeLimits[key].maxOwnerAttempts).toBe(51);
@@ -249,7 +251,7 @@ it('keeps the route limits of the environment template complete, because a missi
     .find((candidate) => candidate.startsWith('ONTOS_STOREFRONT_ROUTE_LIMITS='));
   expect(line).toBeDefined();
   const value = line?.slice('ONTOS_STOREFRONT_ROUTE_LIMITS='.length) ?? '';
-  checkListingBudget(decodeRouteLimits(value));
+  checkRouteBudgets(decodeRouteLimits(value));
 });
 
 it('keeps the deployed Zerops app route limits sufficient for every storefront route', () => {
@@ -265,5 +267,5 @@ it('keeps the deployed Zerops app route limits sufficient for every storefront r
   const { zerops } = Schema.decodeUnknownSync(deployment)(parse(contents));
   const app = zerops.find(({ setup }) => setup === 'app');
   const value = app?.run.envVariables['ONTOS_STOREFRONT_ROUTE_LIMITS'];
-  checkListingBudget(decodeRouteLimits(value));
+  checkRouteBudgets(decodeRouteLimits(value));
 });

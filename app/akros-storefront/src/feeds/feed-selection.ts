@@ -1,7 +1,11 @@
-import { MAX_FEED_PROBLEMS } from "@app/merchandise-storefront-contracts/feed-settings";
+import {
+  FEED_RUN_BODY_BYTES,
+  MAX_FEED_PROBLEMS,
+} from "@app/merchandise-storefront-contracts/feed-settings";
 import type {
   FeedProblemReason,
   FeedRunSchema,
+  StorefrontFeedRunRequestSchema,
   FeedSettings,
 } from "@app/merchandise-storefront-contracts/feed-settings";
 import { Result } from "effect";
@@ -10,6 +14,24 @@ import type { FeedItem, FeedOffer } from "./catalog-walk";
 /** The report of one run as it is sent to OntOS. */
 export type FeedRunReport = typeof FeedRunSchema.Encoded;
 type Problem = FeedRunReport["problems"][number];
+
+type FeedRunRequest = typeof StorefrontFeedRunRequestSchema.Encoded;
+
+/** Keep counts and diagnostics intact. Only the ordered sample of offers may be shortened. */
+export const feedRunRequest = ({ feed, marketId, run }: FeedRunRequest): FeedRunRequest => {
+  const problems: Problem[] = [];
+  const request = { feed, marketId, run: { ...run, problems } };
+  let remaining = FEED_RUN_BODY_BYTES - Buffer.byteLength(JSON.stringify(request));
+  for (const problem of run.problems) {
+    // The empty envelope already paid for both brackets, but not the commas.
+    remaining -= Buffer.byteLength(JSON.stringify(problem)) + (problems.length === 0 ? 0 : 1);
+    if (remaining < 0) {
+      break;
+    }
+    problems.push(problem);
+  }
+  return request;
+};
 
 const problemOf = (offer: FeedOffer, reason: FeedProblemReason): Problem => {
   const problem = {

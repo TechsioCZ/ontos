@@ -10,7 +10,6 @@ import type {
   EffectiveFeedSettings,
   FeedName,
   FeedRunNote,
-  StorefrontFeedRunRequestSchema,
 } from "@app/merchandise-storefront-contracts/feed-settings";
 import { createOperation } from "@ontos/storefront-runtime";
 import { Console, Option, Schema } from "effect";
@@ -28,6 +27,7 @@ import type { FeedMarket } from "./catalog-walk";
 import { buildFeeds, messageOf, refreshFeeds, servedFeed } from "./feed-cache";
 import type { FeedBody, FeedPlan } from "./feed-cache";
 import type { FeedContext } from "./feed-format";
+import { feedRunRequest } from "./feed-selection";
 import type { FeedRunReport } from "./feed-selection";
 import { feedMarketOf } from "./market-pages";
 
@@ -152,7 +152,7 @@ const recordRun =
     try {
       await storefrontAction(
         "/merchandise/feed-runs",
-        { feed, marketId, run } satisfies typeof StorefrontFeedRunRequestSchema.Encoded,
+        feedRunRequest({ feed, marketId, run }),
         `sf-feed-run-${randomUUID()}`,
         { operation },
       );

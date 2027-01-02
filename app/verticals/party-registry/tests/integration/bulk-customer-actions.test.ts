@@ -223,6 +223,8 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
         // Sixteen onboardings alone took the tenant's identity lock thirty-two times and waited for Privacy between them.
         // The statements include Core's bookkeeping, which a bulk call pays once; what is left per customer is the owner's.
         // Each call records its invocation in one statement, and none looks its key up in another.
+        // Each call locks its access fences, a create the tenant's and an onboarding also the company's, and each lock
+        // resolves its scope in the same statement.
         expect({
           create: { bulk: createdBulk.cost, singles: createSingles.cost },
           onboard: { bulk: onboardedBulk.cost, singles: onboardSingles.cost },
@@ -234,7 +236,7 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
               privacyUnderLock: 0,
               invocationLookups: 0,
               invocationRecordings: 1,
-              otherStatements: 359,
+              otherStatements: 358,
             },
             singles: {
               identityLocks: 16,
@@ -242,7 +244,7 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
               privacyUnderLock: 0,
               invocationLookups: 0,
               invocationRecordings: 16,
-              otherStatements: 704,
+              otherStatements: 688,
             },
           },
           onboard: {
@@ -252,7 +254,7 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
               privacyUnderLock: 0,
               invocationLookups: 0,
               invocationRecordings: 1,
-              otherStatements: 297,
+              otherStatements: 295,
             },
             singles: {
               identityLocks: 32,
@@ -260,7 +262,7 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
               privacyUnderLock: 0,
               invocationLookups: 0,
               invocationRecordings: 16,
-              otherStatements: 688,
+              otherStatements: 656,
             },
           },
         });
