@@ -157,6 +157,8 @@ describe('Commerce Storefront route table', () => {
         routeKey === 'storefront-catalog-reads.prices' ||
         routeKey === 'storefront-catalog-reads.product-groups' ||
         routeKey === 'storefront-catalog-reads.stock' ||
+        // A product feed carries public B2C prices, so only a B2C storefront builds one and records its run.
+        routeKey === 'storefront-orders.record-feed-run' ||
         routeKey.startsWith('products.') ||
         routeKey.startsWith('contents.') ||
         routeKey.startsWith('customer-enrollment') ||
