@@ -98,7 +98,7 @@ export const attributeSessionEnd = (...[ended, context]: Parameters<SessionEndHo
   }
 };
 
-const encodeEvidence = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+const encodeEvidence = Schema.encodeUnknownEffect(Schema.fromJsonString(Schema.Json));
 
 /**
  * States the cause of the changes that follow in this transaction. The values are transaction-local: a pooled

@@ -225,7 +225,7 @@ const holdTrail = Effect.fnUntraced(function* holdTrail({ admin }: World) {
     )
     .pipe(Effect.forkScoped);
   yield* Deferred.await(held);
-  return Deferred.succeed(release, true).pipe(Effect.andThen(Fiber.join(holder)));
+  return { release: Deferred.succeed(release, true).pipe(Effect.andThen(Fiber.join(holder))) };
 });
 /** Waits, in the database, until exactly this many of its connections wait for a lock. */
 const untilWaiting = ({ admin }: World, connections: 1 | 2) =>
@@ -292,12 +292,12 @@ const sessionDuringReplacement = (replace: Replace) =>
     const { attempt, proceed } = yield* verifiedSignIn(here, person);
     // The old sessions are to end, so there is one: the replacement stops at an event with its changes uncommitted.
     yield* here.addSession(person.id);
-    const releaseTrail = yield* holdTrail(here);
+    const trail = yield* holdTrail(here);
     const replacement = yield* replace(here, person, next).pipe(Effect.forkScoped);
     yield* untilWaiting(here, 1);
     yield* proceed;
     yield* untilWaiting(here, 2);
-    yield* releaseTrail;
+    yield* trail.release;
     yield* Fiber.join(replacement);
     expect(Exit.isFailure(yield* Fiber.join(attempt))).toBe(true);
     expect(yield* sessionsOf(here, person)).toBe(0);
@@ -307,13 +307,13 @@ const sessionBeforeReplacement = (replace: Replace) =>
   Effect.gen(function* sessionBeforeReplacementCase() {
     const { here, next, person } = yield* prepared;
     const { attempt, proceed } = yield* verifiedSignIn(here, person);
-    const releaseTrail = yield* holdTrail(here);
+    const trail = yield* holdTrail(here);
     yield* proceed;
     // The session is inserted but not committed, so the replacement cannot see it. It has to wait for it.
     yield* untilWaiting(here, 1);
     const replacement = yield* replace(here, person, next).pipe(Effect.forkScoped);
     yield* untilWaiting(here, 2);
-    yield* releaseTrail;
+    yield* trail.release;
     yield* Fiber.join(replacement);
     yield* Fiber.join(attempt);
     expect(yield* sessionsOf(here, person)).toBe(0);
@@ -331,12 +331,12 @@ const impersonationOfReplacedSupporter = Effect.gen(function* impersonationOfRep
   });
   yield* impersonate;
   expect(yield* sessionsOf(here, supporter)).toBe(2);
-  const releaseTrail = yield* holdTrail(here);
+  const trail = yield* holdTrail(here);
   const replacement = yield* replacements.invitation(here, supporter, next).pipe(Effect.forkScoped);
   yield* untilWaiting(here, 1);
   const late = yield* impersonate.pipe(Effect.exit, Effect.forkScoped);
   yield* untilWaiting(here, 2);
-  yield* releaseTrail;
+  yield* trail.release;
   yield* Fiber.join(replacement);
   expect(Exit.isFailure(yield* Fiber.join(late))).toBe(true);
   expect(yield* sessionsOf(here, supporter)).toBe(0);
@@ -346,12 +346,12 @@ const replacementsTogether = Effect.gen(function* replacementsTogetherCase() {
   const { here, next, person } = yield* prepared;
   yield* here.addSession(person.id);
   // Each stops at its first event. Taking account and session in opposite orders, they would now hold one each.
-  const releaseTrail = yield* holdTrail(here);
+  const trail = yield* holdTrail(here);
   const invitation = yield* replacements.invitation(here, person, next).pipe(Effect.forkScoped);
   yield* untilWaiting(here, 1);
   const operator = yield* replacements.operator(here, person, `${next}-later`).pipe(Effect.forkScoped);
   yield* untilWaiting(here, 2);
-  yield* releaseTrail;
+  yield* trail.release;
   yield* Fiber.join(invitation);
   yield* Fiber.join(operator);
   expect(yield* sessionsOf(here, person)).toBe(0);
