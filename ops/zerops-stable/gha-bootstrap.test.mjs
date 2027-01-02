@@ -1238,6 +1238,27 @@ test('an operator who revokes or disables the relay key keeps it off: the next r
   }
 });
 
+test('a replacement key switches a disabled relay on again, and a second principal of its name is refused', async () => {
+  // The Shell orders a principal's keys by creation, but a release must not depend on it.
+  for (const order of [(rows) => rows, (rows) => rows.toReversed()]) {
+    const project = legacyPortal();
+    const deps = { ...commercePortalDeps(project, []), portalDeployment: runPortalDeployment };
+    const run = () => commercePortal({ bundle: project.bundle, config, deps, log: () => {} });
+    await run();
+    const [{ email, principal }] = relaysOf(project);
+    principal.key.bindingStatus = 'disabled';
+    await run();
+    assert.deepEqual(relayGrants(project), []);
+    const others = project.shell.principals.get(email).filter((row) => row !== principal);
+    const replacement = { ...principal, key: { ...principal.key, authBindingId: 'replacement', bindingStatus: 'active' } };
+    project.shell.principals.set(email, [...others, ...order([principal, replacement])]);
+    await run();
+    assert.deepEqual(relayGrants(project).map(({ workloadPrincipalId }) => workloadPrincipalId), [principal.principalId]);
+    project.shell.seed(email, relayName, 'another-secret');
+    await assert.rejects(run(), operationalError);
+  }
+});
+
 test('a failed restart leaves the legacy keys live, so the running app keeps its working key', async () => {
   const project = legacyPortal();
   const calls = [];

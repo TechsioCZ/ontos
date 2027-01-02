@@ -837,8 +837,10 @@ export const ensureConsentRelay = async ({ bundle, config, log, provision, shell
   const owner = written.accounts.find(({ grants }) => grants.owner);
   const cookie = await shellClient.signIn(owner.email, bundle.passwords.get(owner.email.toLowerCase()));
   const found = (await shellClient.listManaged(cookie)).filter(({ displayName }) => displayName === CONSENT_RELAY_PRINCIPAL);
-  if (found.length > 1) fail(`tenant ${tenant.slug} has ${found.length} principals named ${CONSENT_RELAY_PRINCIPAL}`);
-  const [existing] = found;
+  // The Shell lists one row per active or disabled key, so a replaced key gives the same Principal a second row.
+  const principals = new Set(found.map((row) => row.principalId)).size;
+  if (principals > 1) fail(`tenant ${tenant.slug} has ${principals} principals named ${CONSENT_RELAY_PRINCIPAL}`);
+  const existing = found.find(({ key }) => key?.bindingStatus === 'active') ?? found[0];
   let principalId = existing?.principalId;
   if (existing === undefined) {
     if (!provision) return workloads;
