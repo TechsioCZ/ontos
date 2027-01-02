@@ -362,7 +362,11 @@ export const ImportNativeRowSchema = Schema.Union([
     variants: Schema.optionalKey(NativeNewVariantsSchema),
   }),
   UpdateNativeProductCommandSchema,
-  ApplyCreateCategoryCommandSchema,
+  Schema.TaggedStruct('CreateCategory', {
+    ...ApplyCreateCategoryCommandSchema.fields,
+    /** A category that exists is answered as it is, unchanged; without this it is refused. */
+    keepExisting: Schema.optionalKey(Schema.Boolean),
+  }),
 ]);
 export type ImportNativeRow = typeof ImportNativeRowSchema.Type;
 

@@ -6393,6 +6393,14 @@ const sourceProductsWorkingSetOf = (values: readonly CommandOf<'UpsertSourceProd
   };
 };
 
+/** One imported row's change; a category sent again with `keepExisting` changes nothing. */
+const evolveImportedRow = (state: MerchandiseState, row: ImportNativeRow, input: MerchandiseCommandInput) =>
+  Predicate.isTagged(row, 'CreateCategory') &&
+  row.keepExisting === true &&
+  (state.categories ?? []).some(({ id }) => id === row.id)
+    ? entityIdOf(row.id).pipe(Effect.map((id): MerchandiseChange => ({ entityIds: [id], state })))
+    : evolveMerchandiseState(state, row, input);
+
 /** How far an import got: `applied` is appended in place, one entry per saved row. */
 interface NativeRowsProgress {
   readonly applied: ImportedNativeRow[];
@@ -6422,7 +6430,7 @@ export const evolveNativeRows = Effect.fn('Merchandise.evolveNativeRows')(functi
       const { applied, state } = progress;
       const rowInput = { ...input, now: yield* DateTime.now, resourceId: nativeRowId(input.resourceId, index) };
       const outcome = yield* requireCurrentProductVersion(state, row).pipe(
-        Effect.andThen(evolveMerchandiseState(state, row, rowInput)),
+        Effect.andThen(evolveImportedRow(state, row, rowInput)),
         Effect.result,
       );
       if (Result.isFailure(outcome)) {

@@ -890,14 +890,26 @@ it.effect('accepts SEO texts of categories and products and sends the owner none
       SymmyDemoCategoriesBatchRequestSchema,
       strict,
     )({
-      categories: [{ code: 'SEO', name: 'Šrouby', seoDescription: null, seoTitle: 'Nerezové šrouby', slug: 'srouby' }],
+      categories: [
+        { code: 'SEO', name: 'Šrouby', seoDescription: null, slug: 'srouby' },
+        { code: 'PLAIN', name: 'Matice', slug: 'matice' },
+      ],
       expectedRevision: 7,
     });
     yield* executeSymmyDemoCategoriesBatch(context, categories).pipe(withFetch);
     expect(sent).toMatchObject([
       { command: { rows: [{ _tag: 'CreateProduct' }] } },
       { command: { rows: [{ _tag: 'UpdateNativeProduct', patch: {} }] } },
-      { command: { rows: [{ _tag: 'CreateCategory', name: 'Šrouby' }] } },
+      {
+        command: {
+          rows: [
+            { _tag: 'CreateCategory', keepExisting: true, name: 'Šrouby' },
+            { _tag: 'CreateCategory', keepExisting: false, name: 'Matice' },
+          ],
+        },
+      },
+      // The stub answers one row per call, so the second category goes again on its own.
+      { command: { rows: [{ _tag: 'CreateCategory', name: 'Matice' }] } },
     ]);
     expect(JSON.stringify(sent)).not.toMatch(/seo(?:Title|Description)/u);
   }),

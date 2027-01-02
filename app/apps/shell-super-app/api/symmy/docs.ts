@@ -736,7 +736,7 @@ These IDs are not engineered Catalog references.
 leave out shows the Czech name.
 
 \`seoTitle\` and \`seoDescription\` are ignored: SEO is managed in the e-shop administration.
-An existing \`code\` is refused with \`409\`.`,
+An existing \`code\` sent with either field is accepted and stays unchanged; sent without them it is refused with \`409\`.`,
     requestExamples: {
       category: {
         summary: 'Create a native storefront category at the revision you just read',

@@ -136,17 +136,21 @@ it.effect('a catalog update never changes a manual SEO text, also one that sends
   }),
 );
 
-it.effect('a manual SEO text of a category survives a category import, which refuses an existing category', () =>
+it.effect('a category sent again is kept as staff left it and the rows after it are imported', () =>
   Effect.gen(function* importedCategory() {
     const created = yield* importRows(empty, [category]);
     const edited = yield* apply(created.state, { _tag: 'UpdateCategory', id: category.id, patch: seo }, 'staff');
-    for (const texts of [{}, ...sentTexts]) {
-      const refused = yield* importRows(edited.state, [{ ...category, ...texts }]).pipe(Effect.flip);
-      expect(Schema.is(MerchandiseLifecycleConflict)(refused)).toBe(true);
+    const other = { ...category, id: 'category-2', slug: 'jina' };
+    for (const texts of sentTexts) {
+      const resent = { ...category, ...texts, keepExisting: true, name: 'Nový název z ABRY' };
+      const next = yield* importRows(edited.state, [resent, other]);
+      expect(next.applied.map(({ entityId }) => String(entityId))).toEqual([category.id, other.id]);
+      expect(next.state.categories?.[0]).toEqual(edited.state.categories?.[0]);
+      expect(next.state.categories).toHaveLength(2);
     }
-    const other = { ...category, id: 'category-2', seoTitle: 'Titulek z ABRY', slug: 'jina' };
-    const next = yield* importRows(edited.state, [other]);
-    expect(next.state.categories?.find(({ id }) => id === category.id)).toMatchObject(seo);
+    expect(edited.state.categories?.[0]).toMatchObject(seo);
+    const refused = yield* importRows(edited.state, [category]).pipe(Effect.flip);
+    expect(Schema.is(MerchandiseLifecycleConflict)(refused)).toBe(true);
   }),
 );
 

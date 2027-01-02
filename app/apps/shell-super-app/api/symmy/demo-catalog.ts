@@ -240,10 +240,13 @@ export const executeSymmyDemoCategoriesBatch = Effect.fn('SymmyDemoCatalog.categ
     category: SymmyDemoCategoriesBatchRequest['categories'][number],
   ) {
     const { code, parentCode, ...fields } = withoutSeo(category);
+    // Symmy sends an existing category again only with SEO texts; that stays accepted and changes nothing.
+    const keepExisting = category.seoTitle !== undefined || category.seoDescription !== undefined;
     return {
       ...fields,
       _tag: 'CreateCategory' as const,
       id: yield* symmyDemoCategoryId(context.scope, code),
+      keepExisting,
       parentId: parentCode === undefined ? null : yield* symmyDemoCategoryId(context.scope, parentCode),
       // Imported siblings share one position and so list in the order they arrived, in whichever call each one came.
       position: 0,
