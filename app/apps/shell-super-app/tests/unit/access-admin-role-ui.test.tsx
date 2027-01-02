@@ -149,6 +149,42 @@ const props = (): RoleEditorViewProps => ({
   writesAvailable: true,
 });
 
+it.effect('grants a right given only for named records by the records typed, and by no level', () =>
+  Effect.gen(function* namedRecords() {
+    const explicit: RoleCapabilityView = {
+      ...capability,
+      explicitGrantOnly: true,
+      key: 'commerce.customer-context.customer-session.act-as-customer',
+      kind: 'action',
+      risk: 'critical',
+      selectors: ['all'],
+    };
+    expect(addExactLevel([], [explicit], explicit.moduleKey, explicit.placement.level)).toEqual([]);
+    const base = props();
+    const previewed = Promise.withResolvers<readonly RoleCellView[]>();
+    const handlePreview = previewed.resolve;
+    renderCopy(
+      <RoleEditorView
+        {...base}
+        cells={[]}
+        entries={[explicit]}
+        onPreview={handlePreview}
+        previewedCells={[]}
+        role={{ ...base.role, cells: [] }}
+      />,
+    );
+    // Nothing to tick until a record is named: the right has no scope-wide cell.
+    expect(screen.queryAllByRole('checkbox')).toEqual([]);
+    const user = userEvent.setup();
+    yield* Effect.promise(() => user.type(screen.getByRole('textbox'), 'akros-storefront'));
+    yield* Effect.promise(() => user.click(screen.getByRole('checkbox')));
+    yield* Effect.promise(() => user.click(screen.getByRole('button', { name: 'shell.accessAdmin.common.preview' })));
+    expect(yield* Effect.promise(() => previewed.promise)).toEqual([
+      { capabilityKey: explicit.key, mode: 'run', selector: { _tag: 'targets', recordKeys: ['akros-storefront'] } },
+    ]);
+  }),
+);
+
 test('route is private, non-indexable and protected by its Shell administration declaration', () => {
   expect(routeMeta.public).toBe(false);
   expect(routeMeta.indexable).toBe(false);

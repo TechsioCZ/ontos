@@ -21,6 +21,8 @@ export class CustomerSessionRefused extends Schema.TaggedError<CustomerSessionRe
     'AUTHORIZATION_UNAVAILABLE',
     'CUSTOMER_SESSION_EXPIRED',
     'CUSTOMER_SESSION_INVALID',
+    /** The session stands, but what the route does is only the customer's, never a staff member's who acts as them. */
+    'STAFF_OPERATION_REFUSED',
     'STOREFRONT_CONFIGURATION_UNAVAILABLE',
   ]),
 }) {}
@@ -53,7 +55,9 @@ const portalBaseUrl = Config.schema(Schema.URLFromString, 'ONTOS_COMMERCE_CUSTOM
 
 const refusalOf = <Failure>(failure: Failure): CustomerSessionRefused['code'] => {
   if (Predicate.isTagged(failure, 'CommercePortalAuthSessionForbiddenProblem')) {
-    return 'CUSTOMER_SESSION_INVALID';
+    return Predicate.hasProperty(failure, 'code') && failure.code === 'staff_session_refused'
+      ? 'STAFF_OPERATION_REFUSED'
+      : 'CUSTOMER_SESSION_INVALID';
   }
   if (!Predicate.isTagged(failure, 'CommercePortalAuthSessionAuthenticationProblem')) {
     return 'AUTHORIZATION_UNAVAILABLE';

@@ -117,7 +117,7 @@ describe('Storefront orders (demo)', () => {
       expect((yield* acted.send({ ...named, path: '/currency-aware/orders' })).status).toBe(200);
       const [proof, order] = acted.calls;
       // The realm records the order under both people before Merchandise is asked to place it.
-      expect(proof?.headers?.['x-ontos-customer-write']).toBe('order.place');
+      expect(proof?.headers?.['x-ontos-customer-operation']).toBe('order.place');
       expect(order?.body).toMatchObject({
         placedByStaff: {
           staffName: 'Eva Obsluha',

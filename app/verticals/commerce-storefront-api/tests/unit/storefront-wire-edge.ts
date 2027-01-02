@@ -154,6 +154,8 @@ interface WireOptions {
   readonly holder?: typeof client;
   /** The Channels the Registry states as published to anyone; it states none by default. */
   readonly publicPublicationChannels?: readonly ('B2B' | 'B2C')[];
+  /** The realm's own answer to the proof of a presented session, by the request's headers; a proven customer without. */
+  readonly session?: (headers: Readonly<Record<string, string>>) => Response | null;
 }
 
 export const makeWireSigner = Effect.fnUntraced(function* makeWireSigner(compositionRevision: string) {
@@ -268,7 +270,10 @@ export const makeWire = Effect.fnUntraced(function* makeWire(
       });
     }
     if (pathname.endsWith('/api/portal-auth/get-session')) {
-      return json(200, { session: portalSession, state: 'authenticated' });
+      return (
+        options.session?.(Object.fromEntries(request.headers.entries())) ??
+        json(200, { session: portalSession, state: 'authenticated' })
+      );
     }
     // The Registry's own reads beside the Current application one are the test's owners to answer.
     if (pathname.startsWith('/storefront-registry-api') && pathname.endsWith('/reads/current-storefront-application')) {

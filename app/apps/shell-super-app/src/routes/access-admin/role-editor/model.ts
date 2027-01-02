@@ -27,6 +27,8 @@ export type RoleCellView = typeof RoleCellViewSchema.Encoded;
 
 export interface RoleCapabilityView {
   readonly amountInput?: string;
+  /** Given only to named records, by a role made for it alone. */
+  readonly explicitGrantOnly?: true;
   readonly fieldClass?: string;
   readonly key: string;
   readonly kind: string;
@@ -90,6 +92,34 @@ export const cellHasSelector = (cell: RoleCellView, selector: RoleSelector): boo
   );
 export const roleCellSlot = (cell: RoleCellView): string => `${cell.capabilityKey}:${cell.mode}:${cell.selector._tag}`;
 
+/** The record ids a person typed, separated by commas or spaces, each once. */
+export const typedRecordKeys = (typed: string): readonly string[] => [
+  ...new Set(typed.split(/[\s,]+/u).filter((key) => key !== '')),
+];
+/** The cell of a capability given only to named records; none while no record is named. */
+export const namedRecordsCell = (
+  capabilityKey: string,
+  mode: RoleMode,
+  recordKeys: readonly string[],
+): RoleCellView | undefined => {
+  const [first, ...rest] = recordKeys;
+  return first === undefined
+    ? undefined
+    : { capabilityKey, mode, selector: { _tag: 'targets', recordKeys: [first, ...rest] } };
+};
+/** Whether the editor shows this cell at its capability, rather than among the ones it can only keep or remove. */
+export const entryOffersCell = (entry: RoleCapabilityView, cell: RoleCellView): boolean => {
+  if (entry.key !== cell.capabilityKey || !entry.modes.includes(cell.mode)) {
+    return false;
+  }
+  if (entry.explicitGrantOnly === true) {
+    return targetRecordKeys(cell).length > 0;
+  }
+  return entry.selectors.length === 0
+    ? cellHasSelector(cell, 'all')
+    : entry.selectors.some((selector) => cellHasSelector(cell, selector));
+};
+
 /** A level materializes only the displayed snapshot; it never records a future-following rule. */
 export const cellsForLevel = (
   entries: readonly RoleCapabilityView[],
@@ -99,6 +129,7 @@ export const cellsForLevel = (
   entries.flatMap((entry) =>
     entry.moduleKey === moduleKey &&
     entry.placement.level === level &&
+    entry.explicitGrantOnly !== true &&
     entry.modes.includes('run') &&
     (entry.selectors.length === 0 || entry.selectors.includes('all'))
       ? [{ capabilityKey: entry.key, mode: 'run' as const, selector: { _tag: 'all' as const } }]

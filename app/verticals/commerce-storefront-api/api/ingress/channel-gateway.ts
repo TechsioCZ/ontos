@@ -116,7 +116,7 @@ import type {
   StorefrontPartialReason,
 } from './channel-telemetry.ts';
 import { customerGatewayRefusal, verifyCustomerSession } from './customer-session.ts';
-import type { VerifiedCustomerSession } from './customer-session.ts';
+import type { CustomerSessionRefused, VerifiedCustomerSession } from './customer-session.ts';
 import { isBodyTooLarge, sanitizeChannelDefect } from './http-error-seam.ts';
 import { beginOwnerWork } from './overlapped-owner-work.ts';
 import { SearchReadShares } from './search-read-shares.ts';
@@ -1032,6 +1032,20 @@ const decodeRouteKey = Schema.decodeUnknownOption(Schema.Literals(channelRouteKe
 
 type CustomerContext = Pick<StorefrontChannelRequestContext, 'change' | 'customer'>;
 
+const notStaffs = (routeKey: ChannelRouteKey): StorefrontProblemCause => ({
+  code: isChangeForm(channelRoutes[routeKey].form) ? 'ACTION_PERMISSION_DENIED' : 'PROFILE_ACCESS_DENIED',
+});
+
+/** The public meaning of a session the realm refused; a visitor's route knows no customer session to refuse. */
+const sessionRefusal = (routeKey: ChannelRouteKey, code: CustomerSessionRefused['code']): StorefrontProblemCause => {
+  if (code === 'STAFF_OPERATION_REFUSED') {
+    return notStaffs(routeKey);
+  }
+  return channelRoutes[routeKey].form === 'publicAction' && code.startsWith('CUSTOMER_SESSION_')
+    ? notStaffs(routeKey)
+    : { code };
+};
+
 /**
  * The session a request presents, proven at the pinned realm. For a staff member acting as the customer the realm also
  * asks which shop it is and what the route does, and records the browser: that proof is this workload's own credential,
@@ -1056,7 +1070,7 @@ const provenSession = Effect.fnUntraced(function* provenSession(
     shopProof,
   }).pipe(
     Effect.provideContext(credentialTransport(input)),
-    Effect.catchTag('CustomerSessionRefused', ({ code }) => input.refuse({ code })),
+    Effect.catchTag('CustomerSessionRefused', ({ code }) => input.refuse(sessionRefusal(input.routeKey, code))),
   );
 });
 
