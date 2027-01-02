@@ -90,7 +90,7 @@ Each trigger row says who caused it, in two independent ways:
 - `initiator_user_id` and `request_evidence` are what the application stated, through the transaction-local settings `ontos.initiator_user_id` and `ontos.request_evidence` (`apps/shell-super-app/api/auth/db/write-attribution.ts`). A null initiator means unknown. It is null for an invitation link, where nobody is signed in; the address and browser are still there. Never set these values for a whole session: a pooled connection would blame the next person. Evidence that is no JSON object is dropped, and the change still goes through.
 - `database_role` (the login, also under `SET ROLE`), `database_client` and `database_application` describe the database connection. The application name is stated by the client; `ontos-stage-accounts-bootstrap` marks that operator tool. A change under a login other than `ontos_runtime`, or without request evidence, points to an operator tool, a script or direct SQL.
 
-An attempted login is stored as the keyed digest of `staff_sign_in_limits`, never as the typed address. Join the trail to data access on `auth_context_ref = 'better-auth-session:' || session_id`. The application may only insert into it; reading needs the database administrator.
+An attempted login is stored as the keyed digest of `staff_sign_in_limits`, never as the typed address. Join the trail to data access on `auth_context_ref = 'better-auth-session:' || session_id`. The application may only insert into it; reading needs the database administrator or the [security alert worker](./SECURITY_ALERTS.md). When a sign-in or sign-out event cannot be written, the application logs the loss and adds one `audit_evidence_lost` row once the trail takes rows again.
 
 ## PostgreSQL Isolation
 

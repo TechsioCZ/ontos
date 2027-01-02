@@ -13,6 +13,7 @@ Read this guide, then only the rows that govern the task.
 | Typed failures and HTTP responses                     | [Effect Error and HTTP Contracts](docs/architecture/ERRORS.md)                                                      |
 | Access declarations, roles, approvals, and agents     | [Granular Authorization](docs/architecture/AUTHORIZATION.md)                                                        |
 | PostgreSQL ownership and governed access              | [Database Architecture](docs/architecture/DATABASE.md) and [Governed Data Access](docs/architecture/DATA_ACCESS.md) |
+| Security alert rules, delivery and dry run            | [Security Alerts](docs/architecture/SECURITY_ALERTS.md)                                                             |
 | Drizzle cohort, migration layout, and re-proof steps  | [Drizzle v1 Upgrade](docs/architecture/DRIZZLE_V1_UPGRADE.md)                                                       |
 | Asynchronous consumers                                | [Outbox Worker Architecture](docs/architecture/OUTBOX_WORKERS.md)                                                   |
 | Email transport and the Communications handoff to it  | [Messaging Adapter](docs/architecture/MESSAGING_ADAPTER.md)                                                         |

@@ -14,6 +14,9 @@ import {
   uuid,
 } from 'drizzle-orm/pg-core';
 
+import { SECURITY_ALERT_RULES, SECURITY_ALERT_SEVERITIES } from '../security-alerts/finding.ts';
+import type { SecurityAlertDetails } from '../security-alerts/finding.ts';
+
 export const AUTH_SCHEMA_NAME = 'auth';
 export const AUTH_TABLE_INVENTORY = [
   'user',
@@ -34,6 +37,7 @@ export const AUTH_TABLE_INVENTORY = [
   'gateway_assertion_redemptions',
   'staff_sign_in_limits',
   'staff_security_events',
+  'security_alerts',
 ] as const;
 
 export const authSchema = pgSchema(AUTH_SCHEMA_NAME);
@@ -441,6 +445,7 @@ export const staffSecurityEvents = authSchema.table(
         'credential_changed',
         'credential_removed',
         'credentials_truncated',
+        'audit_evidence_lost',
       ],
     }).notNull(),
     failureCode: text('failure_code'),
@@ -465,6 +470,46 @@ export const staffSecurityEvents = authSchema.table(
   ],
 );
 
+/**
+ * Suspected account thefts and data leaks, and the delivery of their e-mail. Written and read only by the security
+ * alert worker. It names no recipient: the address is deployment configuration. `details` holds the facts the e-mail
+ * shows, never customer data, secrets or raw evidence.
+ */
+export const securityAlerts = authSchema.table(
+  'security_alerts',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    raisedAt: timestamp('raised_at', { withTimezone: true }).defaultNow().notNull(),
+    rule: text('rule', { enum: SECURITY_ALERT_RULES }).notNull(),
+    severity: text('severity', { enum: SECURITY_ALERT_SEVERITIES }).notNull(),
+    /** What the rule watches, such as one device of one account; a repeat extends the alert already raised for it. */
+    subject: text('subject').notNull(),
+    /** What one e-mail is about, usually the account. */
+    incident: text('incident').notNull(),
+    accountId: text('account_id'),
+    firstEventAt: timestamp('first_event_at', { withTimezone: true }).notNull(),
+    lastEventAt: timestamp('last_event_at', { withTimezone: true }).notNull(),
+    eventCount: integer('event_count').notNull(),
+    details: jsonb('details').$type<SecurityAlertDetails>().notNull(),
+    /** `learning`, `quiet` and `not_configured` are final: switching e-mail on later never sends old alerts. */
+    deliveryState: text('delivery_state', {
+      enum: ['learning', 'quiet', 'not_configured', 'pending', 'suppressed', 'sending', 'sent'],
+    }).notNull(),
+    /** The one e-mail that carries this alert; every attempt reuses it, so a provider can drop a repeat. */
+    deliveryId: uuid('delivery_id'),
+    deliveryKind: text('delivery_kind', { enum: ['incident', 'summary'] }),
+    deliveryAttempts: integer('delivery_attempts').default(0).notNull(),
+    claimedAt: timestamp('claimed_at', { withTimezone: true }),
+    retryAt: timestamp('retry_at', { withTimezone: true }),
+    sentAt: timestamp('sent_at', { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex('auth_security_alerts_subject_uk').on(table.rule, table.subject, table.firstEventAt),
+    index('auth_security_alerts_delivery_idx').on(table.deliveryState, table.raisedAt),
+    index('auth_security_alerts_claimed_idx').on(table.claimedAt),
+  ],
+);
+
 export const authDatabaseSchema = {
   account,
   apikey,
@@ -481,6 +526,7 @@ export const authDatabaseSchema = {
   session,
   staffSignInLimits,
   staffSecurityEvents,
+  securityAlerts,
   supportImpersonationRecovery,
   user,
   verification,
@@ -538,4 +584,5 @@ export const AUTH_TABLES = [
   gatewayAssertionRedemptions,
   staffSignInLimits,
   staffSecurityEvents,
+  securityAlerts,
 ] as const;

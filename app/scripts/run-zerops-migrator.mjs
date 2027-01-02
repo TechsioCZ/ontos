@@ -18,6 +18,7 @@ import {
 import { runOwnerMigrationConvergence } from './migration-convergence-cli.mts';
 import { migrateOwnerFolder, migrationDatabaseLayer } from './migration-convergence.mts';
 import { bootstrapApplicationRoles } from './postgres/bootstrap-runtime-role.mts';
+import { reconcileSecurityAlertLogin } from './postgres/security-alert-login.mts';
 import { bootstrapSpiceDatabase } from './postgres/bootstrap-spicedb-database.mts';
 import { releaseStaffSearch } from './release-staff-search.mts';
 import { verifyApplicationDatabase } from './verify-application-db-schema.mts';
@@ -327,6 +328,8 @@ const migrations = Effect.gen(function* migrationsEffect() {
   yield* checkRoles.pipe(timedBootStage('migrator.runtime-role'));
   yield* ownerMigrations.pipe(timedBootStage('migrator.owner-migrations'));
   yield* checkRoles.pipe(timedBootStage('migrator.runtime-role-after-migrations'));
+  // Optional, and last of the roles: it reports its own failure and never fails the release.
+  yield* reconcileSecurityAlertLogin.pipe(timedBootStage('migrator.security-alert-login'));
   if (Option.isSome(portalAuthDatabase)) {
     yield* Effect.gen(function* portalAuthDatabaseEffect() {
       yield* migrate('verticals/commerce-customer-context', 'drizzle.portal-auth.config.ts');

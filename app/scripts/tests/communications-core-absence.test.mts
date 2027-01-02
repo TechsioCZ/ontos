@@ -564,6 +564,8 @@ const RELAY_AUDIT_SUBJECTS = [
   'portal-auth-communication-relay',
 ];
 const REVIEWED_COMMUNICATIONS_CONSTANTS = {
+  // The security alert rules count reads and exports of its records by module key.
+  'apps/shell-super-app/api/auth/security-alerts/evidence.ts': [COMMUNICATIONS_MODULE],
   // the invitation route scope (#1405): the finite, reviewed calls for which a worker may name the invitation's company
   'apps/shell-super-app/api/auth/gateway-invitation-route-scope.ts': INVITATION_ROUTE_IDENTIFIERS,
   'apps/shell-super-app/api/auth/gateway-privacy-dispatch-evidence.ts': [RECEIPT_TAG],
