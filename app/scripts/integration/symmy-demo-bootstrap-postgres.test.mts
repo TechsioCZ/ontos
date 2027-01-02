@@ -2,7 +2,7 @@ import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platf
 import { PgClient } from '@effect/sql-pg';
 import { sql } from 'drizzle-orm';
 import { expect, it } from 'effect-rstest';
-import { ConfigProvider, Effect, Layer, Redacted, Schema } from 'effect';
+import { ConfigProvider, Deferred, Duration, Effect, Fiber, FileSystem, Layer, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 
 import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../../database/identity-enrollment.ts';
@@ -14,6 +14,9 @@ import { provisionStockItemOperation } from '../../verticals/symmy-integration/s
 import { ApplicationCompositionAuthorityAdminDatabaseLive } from '../application-composition-authority-publication.mts';
 import { stageWorkloadBindingIds } from '../demo/register-stage-workloads.mts';
 import { SymmyFixtureExecutionPlanSchema } from '../../verticals/symmy-integration/shared/domain/symmy-job-execution.ts';
+import { symmyPlannedRouteRow } from '../../verticals/symmy-integration/src/ops/symmy-route-enrollment.ts';
+import { runCustomerBootstrap } from './support/symmy-c14-customer-native-authority.mts';
+import { symmyRouteExtensionExamples } from './support/symmy-route-extension-examples.mts';
 import {
   bootstrapSymmyDemoCustomerAuthority,
   buildSymmyDemoCustomerRoutes,
@@ -22,6 +25,8 @@ import {
   SYMMY_DEMO_GROUPS_ROUTE,
   SYMMY_DEMO_GROUPS_SOURCE_ROUTE,
   symmyDemoCustomerInternalWorkloadDeclarations,
+  symmyDemoLegacyMembershipConfiguration,
+  symmyDemoMembershipRouteId,
   SymmyDemoCustomerAuthorityLive,
   SymmyDemoCustomerDiscoveryLive,
 } from '../demo/symmy-demo-customer-authority.mts';
@@ -346,9 +351,238 @@ const bootstrapsScenario = Effect.gen(function* bootstraps() {
   return yield* Effect.void;
 });
 
+const JobEffectsSchema = Schema.Array(Schema.Struct({ effects: Schema.Array(Schema.Json) }));
+const unitExtensionMigration = 'verticals/symmy-integration/drizzle/20261231010739_symmy-unit-extension/migration.sql';
+const outstanding = (routeId: string) =>
+  `Customer route ${routeId} has outstanding work; cannot replace its execution epoch`;
+
+/** A job Symmy's import left half applied: one step settled, one waiting, one whose owner answer is unknown. */
+const admitHalfAppliedJob = Effect.fn('SymmyDemoBootstrap.admitHalfAppliedJob')(function* admitHalfAppliedJob(
+  admin: PgClient.PgClient,
+  routeId: string,
+) {
+  const jobId = crypto.randomUUID();
+  const itemId = crypto.randomUUID();
+  const admissionId = crypto.randomUUID();
+  const steps = ['settled', 'planned', 'indeterminate'].map((state) => ({
+    effect: { effectKey: `step-${state}`, itemId, ref: { effectId: crypto.randomUUID() } },
+    state,
+  }));
+  const plan = { items: [{ effects: steps.map(({ effect }) => effect), itemId, itemKey: 'customer-0' }] };
+  yield* admin`insert into core.action_invocations(action_invocation_id,tenant_id,principal_id,action_key,status,
+      request_hash,auth_context_ref,idempotency_key)
+    values(${admissionId},${tenantId},${principalId},'integration.symmy.admit-symmy-job','succeeded',${'a'.repeat(64)},
+      'api-key:stage-bootstrap-fixture',${admissionId})`;
+  yield* admin`insert into core.source_execution_fences(tenant_id,admission_invocation_id,state,gate_id,gate_epoch)
+    select tenant_id,${admissionId},'open',gate_id,epoch from core.source_execution_gates
+    where tenant_id=${tenantId} and gate_id=${routeId}`;
+  yield* admin`insert into symmy_integration.import_jobs(job_id,tenant_id,route_id,route_key,route_code,principal_id,
+      legal_entity_id,fixture_id,idempotency_digest,intent_digest,phase,mapping_version,route_revision,execution_plan)
+    select ${jobId},tenant_id,route_id,route_key,route_code,principal_id,legal_entity_id,'INTERNAL_C14',
+      encode(sha256(${jobId}::text::bytea),'hex'),${'d'.repeat(64)},'admitted',mapping_version,route_revision,${admin.json(plan)}
+    from symmy_integration.job_routes where tenant_id=${tenantId} and route_id=${routeId}`;
+  for (const { effect, state } of steps) {
+    yield* admin`insert into symmy_integration.job_effects(effect_id,tenant_id,job_id,item_id,effect_key,effect,state,
+        version,outcome)
+      values(${effect.ref.effectId},${tenantId},${jobId},${itemId},${effect.effectKey},${admin.json(effect)},${state},1,
+        ${state === 'planned' ? null : admin.json({ effectId: effect.ref.effectId, status: state === 'settled' ? 'accepted_change' : 'unavailable' })})`;
+  }
+  return {
+    // What an owner asks before it applies an effect of this job.
+    fenceHolds: admin.withTransaction(
+      admin`select set_config('ontos.tenant_id',${tenantId},true)`.pipe(
+        Effect.andThen(admin`select trust.lock_source_execution_fence(${tenantId},${admissionId}) as holds`),
+        Effect.map(([row]) => row?.['holds']),
+      ),
+    ),
+    stored: admin`select j.execution_plan as plan, jsonb_agg(to_jsonb(e) order by e.effect_id) as effects
+      from symmy_integration.import_jobs j join symmy_integration.job_effects e using (tenant_id,job_id)
+      where j.tenant_id=${tenantId} and j.job_id=${jobId} group by j.job_id`,
+  };
+});
+
+const routeState = (admin: PgClient.PgClient, routeId: string) =>
+  admin`select r.change_token as token, r.fixture_plan as plan, r.fixture_ids as fixtures, g.active, g.epoch::text as epoch,
+      array(select e.change from symmy_integration.route_enrollment_records e
+        where e.tenant_id=r.tenant_id and e.route_id=r.route_id order by e.change_token) as records
+    from symmy_integration.job_routes r
+    join core.source_execution_gates g on g.tenant_id=r.tenant_id and g.gate_id=r.route_id
+    where r.tenant_id=${tenantId} and r.route_id=${routeId}`.pipe(
+    Effect.flatMap(
+      Schema.decodeUnknownEffect(
+        Schema.Tuple([
+          Schema.Struct({
+            active: Schema.Boolean,
+            epoch: Schema.String,
+            fixtures: Schema.Array(Schema.String),
+            plan: Schema.Json,
+            records: Schema.Array(Schema.String),
+            token: Schema.Int,
+          }),
+        ]),
+      ),
+    ),
+    Effect.map(([state]) => state),
+  );
+
+/** Runs `beside` while another session holds the Tenant as an admission in flight does. */
+const whileTenantHeld = <A, E, R>(admin: PgClient.PgClient, beside: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* holdTenant() {
+    const held = yield* Deferred.make<boolean>();
+    const release = yield* Deferred.make<boolean>();
+    const holder = yield* admin
+      .withTransaction(
+        admin`select 1 from core.tenants where tenant_id=${tenantId} for no key update`.pipe(
+          Effect.andThen(Deferred.succeed(held, true)),
+          Effect.andThen(Deferred.await(release)),
+        ),
+      )
+      .pipe(Effect.forkScoped);
+    yield* Deferred.await(held);
+    const result = yield* beside;
+    yield* Deferred.succeed(release, true);
+    yield* Fiber.join(holder);
+    return result;
+  });
+
+const importContinuesScenario = Effect.gen(function* importContinues() {
+  const { connections } = yield* makeIsolatedNativeDatabaseFixture({
+    databaseIdentities: APP_DATABASE_IDENTITY_ENROLLMENT,
+    mode: 'schema-only',
+    purpose: 'demo-symmy-authority-bootstrap',
+  });
+  const admin = yield* PgClient.make({ url: Redacted.make(connections.admin.connectionString) });
+  yield* seedScope(admin);
+  yield* seedRoutes(admin);
+  const boot = runCustomerBootstrap({
+    admin: connections.admin.connectionString,
+    runtime: connections.runtime.connectionString,
+  });
+  const refusal = boot.pipe(
+    Effect.flip,
+    Effect.map((failure) => ('reason' in failure ? failure.reason : failure)),
+  );
+  const customers = routeState(admin, SYMMY_DEMO_CUSTOMERS_ROUTE);
+  const earlier = yield* customers;
+  const enroll = (plan: Schema.Json) =>
+    admin`update symmy_integration.job_routes set fixture_plan=${admin.json(plan)}
+      where tenant_id=${tenantId} and route_id=${SYMMY_DEMO_CUSTOMERS_ROUTE}`;
+  const expectRefusedUntouched = Effect.fn('SymmyDemoBootstrap.refusedUntouched')(function* refusedUntouched(
+    reason: string,
+  ) {
+    const job = yield* admitHalfAppliedJob(admin, SYMMY_DEMO_CUSTOMERS_ROUTE);
+    const before = { job: yield* job.stored, route: yield* customers };
+    expect(yield* refusal).toBe(reason);
+    expect({ job: yield* job.stored, route: yield* customers }).toEqual(before);
+    expect(yield* job.fenceHolds).toBe(true);
+  });
+
+  // A database that still rotates the epoch for an append refuses the release over outstanding work, whole.
+  const fs = yield* FileSystem.FileSystem;
+  const rotating = (yield* fs.readFileString(unitExtensionMigration)).split('--> statement-breakpoint').at(-1);
+  const [released] =
+    yield* admin`select pg_get_functiondef('symmy_integration.publish_route_execution_gate()'::regprocedure) as body`.pipe(
+      Effect.flatMap(Schema.decodeUnknownEffect(Schema.Tuple([Schema.Struct({ body: Schema.String })]))),
+    );
+  yield* admin.unsafe(rotating ?? '');
+  yield* expectRefusedUntouched(outstanding(SYMMY_DEMO_CUSTOMERS_ROUTE));
+  yield* admin.unsafe(released.body);
+
+  // The database keeps the epoch for exactly the changes the bootstrap makes.
+  for (const { extends: expected, name, planned, stored } of symmyRouteExtensionExamples) {
+    const [answer] = yield* admin`select symmy_integration.is_operation_extension('customersBatch',
+      ${admin.json(stored)},${admin.json(planned)}) as extends`;
+    expect({ ...answer, name }).toEqual({ extends: expected, name });
+  }
+
+  // A configuration that is not this bootstrap's own earlier one is never replaced.
+  const { items } = yield* Schema.decodeUnknownEffect(
+    Schema.StructWithRest(Schema.Struct({ items: JobEffectsSchema }), [Schema.Record(Schema.String, Schema.Json)]),
+  )(earlier.plan);
+  const reordered = items.map((item) => ({ ...item, effects: item.effects.toReversed() }));
+  yield* admin`update symmy_integration.job_routes
+    set fixture_plan=jsonb_set(fixture_plan,'{items,0,effects}',${admin.json(reordered[0]?.effects ?? [])})
+    where tenant_id=${tenantId} and route_id=${SYMMY_DEMO_CUSTOMERS_ROUTE}`;
+  yield* expectRefusedUntouched('Existing customersBatch enrollment differs; no route or epoch was replaced');
+
+  // The release appends its operations while the import has work outstanding: the jobs keep their plan and their fence.
+  yield* enroll(earlier.plan);
+  const job = yield* admitHalfAppliedJob(admin, SYMMY_DEMO_CUSTOMERS_ROUTE);
+  const importing = { job: yield* job.stored, route: yield* customers };
+  // An admission in flight is waited for before the route is touched, so it still locks the route it read.
+  const booting = yield* whileTenantHeld(
+    admin,
+    Effect.gen(function* waitForAdmission() {
+      const running = yield* boot.pipe(Effect.forkScoped);
+      const waiting = admin`select 1 from pg_catalog.pg_stat_activity where datname=current_database()
+        and wait_event_type='Lock' and query like 'select 1 from core.tenants%for no key update'`;
+      for (let attempt = 0; (yield* waiting).length === 0 && attempt < 300; attempt += 1) {
+        yield* Effect.sleep(Duration.millis(100));
+      }
+      expect(yield* waiting).toHaveLength(1);
+      expect(
+        yield* admin`select 1 as free from symmy_integration.job_routes
+          where tenant_id=${tenantId} and route_id=${SYMMY_DEMO_CUSTOMERS_ROUTE} for update nowait`,
+      ).toEqual([{ free: 1 }]);
+      return running;
+    }),
+  );
+  yield* Fiber.join(booting);
+  const extended = yield* customers;
+  expect(extended.epoch).toBe(importing.route.epoch);
+  expect(extended.active).toBe(true);
+  expect(extended.token).toBeGreaterThan(importing.route.token);
+  expect(extended.records).toEqual([...importing.route.records, 'replace']);
+  expect(
+    yield* admin`select jsonb_path_query_array(fixture_plan,'$.items[*].effects[*].operation.entrypointKey') @>
+      '["commerce.customer-context.assign-counterparty-price-group","pricing.price-group-catalog.api.price-group-source-associations"]'::jsonb as appended
+    from symmy_integration.job_routes where route_id=${SYMMY_DEMO_CUSTOMERS_ROUTE}`,
+  ).toEqual([{ appended: true }]);
+  expect(yield* job.stored).toEqual(importing.job);
+  expect(yield* job.fenceHolds).toBe(true);
+
+  // The next boot changes nothing and waits for no import: it completes while the Tenant is held.
+  yield* whileTenantHeld(admin, boot);
+  expect(yield* customers).toEqual(extended);
+
+  // The membership upgrade replaces the route's fixtures, so it still waits for outstanding work.
+  const group = { groupId: crypto.randomUUID(), recordId: 'STAGE-BOOTSTRAP-GROUP' };
+  const membershipRoute = symmyDemoMembershipRouteId(group.groupId);
+  yield* admin.withTransaction(
+    Effect.gen(function* seedLegacyMembership() {
+      // Only the group's binding and its earlier route matter here, not the group aggregate behind them.
+      yield* admin`set local session_replication_role=replica`;
+      yield* admin`insert into commerce_customer_context.customer_group_definition_source_bindings
+        (legal_entity_id,tenant_id,issuer,namespace,record_id,source_code,customer_group_id,source_order,source_revision,source_intent)
+        values(${legalEntityId},${tenantId},'symmy-akros','akros-erp',${group.recordId},${group.recordId},${group.groupId},0,'v1',
+          ${admin.json({ payload: { source: { route: { id: SYMMY_DEMO_GROUPS_SOURCE_ROUTE } } } })})`;
+    }),
+  );
+  const membership = (yield* buildSymmyDemoCustomerRoutes(principalId, [{ ...group, code: group.recordId }])).find(
+    ({ routeId }) => routeId === membershipRoute,
+  );
+  if (membership === undefined) {
+    return yield* Effect.die('The bootstrap builds no membership route for the group');
+  }
+  yield* admin`insert into symmy_integration.job_routes(tenant_id,legal_entity_id,principal_id,route_id,route_key,route_code,
+      route_revision,mapping_version,fixture_ids,fixture_plan,lifecycle_policy,active)
+    values(${tenantId},${legalEntityId},${principalId},${membershipRoute},'customerGroupCustomersBatch',
+      ${symmyPlannedRouteRow(membership).routeCode},${revision},${revision},array['INTERNAL_C14'],
+      ${admin.json(symmyDemoLegacyMembershipConfiguration(group))},${admin.json(membership.lifecyclePolicy ?? null)},true)`;
+  const member = yield* admitHalfAppliedJob(admin, membershipRoute);
+  const legacy = yield* routeState(admin, membershipRoute);
+  expect(yield* refusal).toBe(outstanding(membershipRoute));
+  expect(yield* routeState(admin, membershipRoute)).toEqual(legacy);
+  expect(yield* member.fenceHolds).toBe(true);
+  return yield* Effect.void;
+});
+
 it.layer(services, { excludeTestServices: true })((suite) => {
   suite.effect(
     'bootstraps AKROS twice under a prebuilt admin database and preserves native grants and route epochs',
     () => bootstrapsScenario.pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make), Effect.scoped),
+  );
+  suite.effect('appends the released operations to the customers route while its import has work outstanding', () =>
+    importContinuesScenario.pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make), Effect.scoped),
   );
 });

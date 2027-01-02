@@ -13,6 +13,7 @@ const privateRoutines = new Set([
   'forget_shop_copies',
   'guard_route_enrollment_record',
   'guard_symmy_membership_route',
+  'is_operation_extension',
   'is_unit_extension',
   'lock_membership_pin_authority',
   'materialize_demo_group_membership_route',
@@ -41,6 +42,7 @@ const invokerRoutines = new Set([
   'erase_symmy_plan_payload',
   'forget_shop_copies',
   'guard_route_enrollment_record',
+  'is_operation_extension',
   'is_unit_extension',
   'pin_symmy_fixture_plan',
   'queue_shop_copy',
@@ -61,7 +63,7 @@ const invokerRoutines = new Set([
 const routines: readonly SymmyExecutionRoutineFacts[] = `
 advance_route_change_token answer_symmy_owner_call can_execute_symmy_job_effect carry_variant_sales_terms checked_symmy_outcome
 claim_symmy_job_effect claim_symmy_job_notification claim_symmy_owner_call
-erase_symmy_effect_payload erase_symmy_plan_payload guard_route_enrollment_record is_unit_extension lock_symmy_enrollment_snapshot
+erase_symmy_effect_payload erase_symmy_plan_payload guard_route_enrollment_record is_operation_extension is_unit_extension lock_symmy_enrollment_snapshot
 lock_symmy_privacy_execution mark_symmy_job_effect_blocked mark_symmy_job_effect_indeterminate
 mark_symmy_job_effect_unavailable materialize_demo_group_membership_route pin_symmy_fixture_plan pin_symmy_owner_call
 publish_route_execution_gate purge_symmy_job_intents purge_symmy_sync_intents queue_shop_copy queue_stock_copy requeue_erased_job_copies
@@ -91,7 +93,7 @@ find_symmy_media_asset record_symmy_media_asset replace_symmy_media_asset
   }));
 
 it('accepts the joined migration inventory including the private definer materialization trigger', () => {
-  expect(routines).toHaveLength(70);
+  expect(routines).toHaveLength(71);
   expect(symmyExecutionRoutineMismatches(routines)).toEqual([]);
 });
 
