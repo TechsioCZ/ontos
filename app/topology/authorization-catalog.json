@@ -23421,6 +23421,7 @@
             ],
             "subjectWorkloads": [
               "commerce.storefront-client",
+              "demo.merchandise.symmy-catalog-import",
               "demo.storefront-client"
             ]
           }
@@ -23649,6 +23650,7 @@
             ],
             "subjectWorkloads": [
               "commerce.storefront-client",
+              "demo.merchandise.symmy-catalog-import",
               "demo.storefront-client"
             ]
           }

@@ -48,12 +48,17 @@ export const applicableTaxRuleSetRead = defineRead(
     accessActor: {
       callers: ['merchandise', 'finance-billing'],
       reason:
-        'Merchandise (and Finance for its clerks) reads the applicable Tax rates of the selling company for the staff member or registered Storefront it already admitted, to price its products and orders.',
+        'Merchandise (and Finance for its clerks) reads the applicable Tax rates of the selling company for the staff member, registered Storefront or Symmy catalog import it already admitted, to price its products and orders.',
       subject: 'identity',
       // Only Merchandise acts for a registered Storefront; Finance acts only for its staff. The Storefront is the subject
       // Merchandise admitted: the registered Storefront client the Storefront API edge relays, or the storefront BFF.
       subjectWorkloadCallers: ['merchandise'],
-      subjectWorkloads: ['commerce.storefront-client', 'demo.storefront-client'],
+      // The Symmy catalog import prices the goods it copies, so Merchandise may also bring that one registered workload.
+      subjectWorkloads: [
+        'commerce.storefront-client',
+        'demo.storefront-client',
+        'demo.merchandise.symmy-catalog-import',
+      ],
     },
     accessDeclaration: {
       key: 'commerce.tax.tax-rule-set.read',
