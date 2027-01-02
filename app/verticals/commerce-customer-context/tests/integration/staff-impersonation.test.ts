@@ -1,5 +1,5 @@
 import { HttpApiBuilder, HttpRouter, HttpServer } from '@modern-js/bff-effect/effect-edge';
-import { CUSTOMER_WRITE_HEADER } from '@app/commerce-customer-context-contracts/portal-session';
+import { CUSTOMER_OPERATION_HEADER } from '@app/commerce-customer-context-contracts/portal-session';
 import { eq } from 'drizzle-orm';
 import { Config, ConfigProvider, Context, DateTime, Effect, Layer, Option, Redacted } from 'effect';
 import type { Schema } from 'effect';
@@ -21,18 +21,23 @@ import {
 } from '../../api/portal-auth/session/lifecycle.ts';
 import { makeCommercePortalAuthSessionProvider } from '../../api/portal-auth/session/provider.ts';
 import { CommercePortalAuthSessionApi } from '../../shared/portal-auth/session-api.ts';
+import { StaffServingShop } from '../../api/portal-auth/session/staff-serving-shop-service.ts';
 import { portalAuthAuditEvent } from '../../src/portal-auth/audit/audit-tables.ts';
 import { CommercePortalAuthAudit, makeCommercePortalAuthAuditRecorder } from '../../src/portal-auth/audit/audit.ts';
 import { StaffImpersonations } from '../../src/portal-auth/impersonation/staff-impersonation-service.ts';
+import { staffImpersonationEnabled } from '../../src/portal-auth/impersonation/staff-impersonation-switch.ts';
 import { makeStaffImpersonationStore } from '../../src/portal-auth/impersonation/staff-impersonation-store.ts';
+import { endSwitchedOffStaffSessions } from '../../src/portal-auth/impersonation/staff-impersonation-off.ts';
 import { staffImpersonation } from '../../src/portal-auth/impersonation/staff-impersonation-tables.ts';
+import { StaffStanding } from '../../src/portal-auth/impersonation/staff-standing-service.ts';
 import { makeCommercePortalAuthDatabase } from '../../src/portal-auth/persistence/portal-auth-database.ts';
 import { makeCommercePortalAuthSessionStore } from '../../src/portal-auth/persistence/portal-auth-session-store.ts';
 import { session, user } from '../../src/portal-auth/persistence/portal-auth-tables.ts';
 
 /*
  * A staff member acting as a customer, over the real realm database, session provider and session routes: one code opens
- * one session, which names both people on every row, is never renewed and leaves the customer's own session alone.
+ * one session, which names both people on every row, is never renewed and leaves the customer's own session alone. The
+ * right, the shop's own proof and what ends a session are proven over real access in `act-as-customer-gate-postgres`.
  */
 
 const ORIGIN = 'http://localhost:3020';
@@ -92,6 +97,8 @@ const makeFixture = Effect.gen(function* makeFixture() {
     ).pipe(Effect.orDie),
   );
   const store = makeStaffImpersonationStore(executor, random);
+  const shop = { legalEntityId: randomUUID(), storefrontAppId: 'shop-a', tenantId: randomUUID() };
+  const fromShop = () => Effect.succeed(Option.some(shop));
   const recorder = makeCommercePortalAuthAuditRecorder(executor);
   const lifecycle = makeCommercePortalAuthSessionLifecycle(
     makeCommercePortalAuthSessionStore(executor, random),
@@ -106,6 +113,12 @@ const makeFixture = Effect.gen(function* makeFixture() {
           Layer.provide(
             Layer.mergeAll(
               Layer.succeed(StaffImpersonations, store),
+              Layer.succeed(StaffServingShop, { redeem: fromShop, verify: fromShop }),
+              // The switch is the one part of the standing this suite is about.
+              Layer.succeed(StaffStanding, {
+                of: () =>
+                  staffImpersonationEnabled.pipe(Effect.map((enabled) => (enabled ? 'STANDING' : 'SWITCHED_OFF'))),
+              }),
               Layer.succeed(CommercePortalAuthSessionLifecycle, lifecycle),
               Layer.succeed(CommercePortalAuthService, { api: auth.api }),
               Layer.succeed(CommercePortalAuthAudit, recorder),
@@ -132,24 +145,32 @@ const makeFixture = Effect.gen(function* makeFixture() {
     origin: ORIGIN,
     ...headers,
   });
-  const get = (path: string, headers: Record<string, string>) => ask(path, { headers: headersOf(headers) });
+  const get = (path: string, headers: Record<string, string>) =>
+    ask(path, { headers: headersOf({ [CUSTOMER_OPERATION_HEADER]: 'me.read', ...headers }) });
   const post = (path: string, headers: Record<string, string>, body: Schema.JsonObject = {}) =>
     ask(path, { body: JSON.stringify(body), headers: headersOf(headers), method: 'POST' });
   const staffPrincipalId = randomUUID();
-  const company = { legalEntityId: randomUUID(), tenantId: randomUUID() };
+  const company = { legalEntityId: shop.legalEntityId, tenantId: shop.tenantId };
   const code = randomBytes(32).toString('base64url');
-  const start = (handoffCode = code) =>
-    store.start({
-      ...company,
+  const start = Effect.fn('StaffImpersonationTest.start')(function* start(handoffCode: string = code) {
+    const started = yield* store.start({
+      ...shop,
       actionInvocationId: randomUUID(),
+      client: { deviceId: null, ip: '203.0.113.9', userAgent: null },
       customerPrincipalId: randomUUID(),
       handoffDigest: createHash('sha256').update(handoffCode).digest('hex'),
       providerSubjectId,
       reason: 'Ověření firemních cen',
       staffName: 'Eva Obsluha',
       staffPrincipalId,
+      staffSessionRef: 'better-auth-session:staff-sign-in',
       testOrders: true,
     });
+    if (Option.isSome(started)) {
+      yield* store.arm(started.value.impersonationId);
+    }
+    return started;
+  });
   const redeem = (handoffCode = code) => post('/sign-in/staff-impersonation', {}, { code: handoffCode });
   const rows = executor
     .select({
@@ -198,7 +219,7 @@ it.layer(commercePortalAuthPlatformCryptoLive, { excludeTestServices: true })((s
       const cookie = cookieOf(opened);
       expect(yield* stateOf(yield* fixture.get('/get-session', { cookie }))).toBe('authenticated');
 
-      yield* fixture.get('/get-session', { cookie, [CUSTOMER_WRITE_HEADER]: 'cart.save' });
+      yield* fixture.get('/get-session', { cookie, [CUSTOMER_OPERATION_HEADER]: 'cart.save' });
       // Never renewed: the customer's own sessions slide, this one does not.
       expect((yield* fixture.post('/refresh', { cookie })).status).toBe(401);
 
@@ -211,6 +232,7 @@ it.layer(commercePortalAuthPlatformCryptoLive, { excludeTestServices: true })((s
       expect(named).toEqual([
         ['commerce.portal-auth.staff-impersonation-started.v1', 'staff-impersonation'],
         ['commerce.portal-auth.staff-impersonation-opened.v1', 'staff-impersonation'],
+        ['commerce.portal-auth.staff-impersonation-read.v1', 'me.read'],
         ['commerce.portal-auth.staff-impersonation-write.v1', 'cart.save'],
         ['commerce.portal-auth.staff-impersonation-ended.v1', 'staff-impersonation'],
       ]);
@@ -245,6 +267,29 @@ it.layer(commercePortalAuthPlatformCryptoLive, { excludeTestServices: true })((s
       expect(yield* stateOf(yield* fixture.get('/get-session', { cookie }))).toBe('authenticated');
       yield* fixture.switchTo('false');
       expect((yield* fixture.get('/get-session', { cookie })).status).toBe(401);
+      // It ended there: switched on again, nothing of it is left.
+      yield* fixture.switchTo('true');
+      expect(yield* stateOf(yield* fixture.get('/get-session', { cookie }))).toBe('anonymous');
+    }),
+  );
+
+  suite.effect('a boot with the switch off ends what is open; a boot with it on ends nothing', () =>
+    Effect.gen(function* boots() {
+      const fixture = yield* makeFixture;
+      yield* fixture.start();
+      const cookie = cookieOf(yield* fixture.redeem());
+      const bootWith = (enabled: string) =>
+        endSwitchedOffStaffSessions.pipe(
+          Effect.provideService(StaffImpersonations, fixture.store),
+          Effect.provideService(
+            ConfigProvider.ConfigProvider,
+            ConfigProvider.fromUnknown({ ONTOS_STAFF_IMPERSONATION_ENABLED: enabled }),
+          ),
+        );
+      yield* bootWith('true');
+      expect(yield* stateOf(yield* fixture.get('/get-session', { cookie }))).toBe('authenticated');
+      yield* bootWith('false');
+      expect(yield* stateOf(yield* fixture.get('/get-session', { cookie }))).toBe('anonymous');
     }),
   );
 
