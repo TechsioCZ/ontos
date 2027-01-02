@@ -1,6 +1,6 @@
 // The Symmy catalog import runs in Merchandise as a registered service account and prices the goods it copies, so
 // Merchandise asks Tax for the company's rates with that account as the subject. Only that workload, only through
-// Merchandise and only in its registered company is admitted, and only on the two reads below.
+// Merchandise and only in its registered company is admitted, and only on the three reads below.
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { makeAccessDecisionService } from '@app/core-runtime/access/enforcement';
 import { LegalEntityIdSchema } from '@app/core-runtime/access/ids';
@@ -90,7 +90,7 @@ const answerOf = Effect.fn('SymmyImportRateRead.answer')(function* answerOf({ de
   return [decision.outcome, ...decision.reasons.map(({ code }) => code)];
 });
 
-for (const read of [applicableTaxRuleSetRead, sellerVatRegimeAtInstantRead]) {
+for (const read of [applicableTaxRuleSetRead, sellerVatRegimeAtInstantRead, taxRuleHistoryRead]) {
   const { readKey } = read.descriptor;
 
   it.effect(`${readKey} admits the Symmy catalog import through Merchandise in its company`, () =>
@@ -114,9 +114,3 @@ for (const read of [applicableTaxRuleSetRead, sellerVatRegimeAtInstantRead]) {
     }),
   );
 }
-
-it.effect('keeps the Tax Rule history closed to the Symmy catalog import', () =>
-  Effect.gen(function* keepsHistoryClosed() {
-    expect(yield* answerOf(taxRuleHistoryRead)).toEqual(['DENIED', 'deny.actor_subject_invalid']);
-  }),
-);

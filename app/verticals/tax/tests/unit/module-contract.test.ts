@@ -113,10 +113,11 @@ describe('Tax module contract', () => {
         reason: expect.any(String),
         subject: 'identity',
         subjectWorkloadCallers: ['merchandise'],
-        subjectWorkloads:
-          descriptor === taxRuleHistoryRead.descriptor
-            ? ['commerce.storefront-client', 'demo.storefront-client']
-            : ['commerce.storefront-client', 'demo.storefront-client', 'demo.merchandise.symmy-catalog-import'],
+        subjectWorkloads: [
+          'commerce.storefront-client',
+          'demo.storefront-client',
+          'demo.merchandise.symmy-catalog-import',
+        ],
       });
       expect(descriptor.legalEntityScope).toBe('required');
     }
