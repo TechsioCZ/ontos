@@ -1164,7 +1164,7 @@ it.layer(NodeServices.layer)((suite) => {
     Effect.gen(function* verifyTurns() {
       const { admin, run, scope, tenantId } = yield* makeFixture([planItem('product-0')]);
       const caller = { ...scope, legalEntityId: crypto.randomUUID() };
-      // 1,300 writes nobody can repeat now, half of them due longer than any check and half of them shorter, and 100
+      // 1,300 writes nobody can repeat now, half of them due longer than any check and half of them shorter, and 600
       // checks. No write ever goes: whatever a turn does with one, it is due again before the next turn.
       const insert = (from: number, to: number, columns: ReturnType<typeof sql>, age: ReturnType<typeof sql>) =>
         admin.execute(sql`insert into symmy_integration.shop_copies
@@ -1177,25 +1177,25 @@ it.layer(NodeServices.layer)((suite) => {
       const write = sql`'sent', false, 'request-' || n, repeat('a', 64), '{}'::jsonb`;
       yield* insert(1, 650, write, sql`interval '5 hours'`);
       yield* insert(651, 1300, write, sql`interval '0 hours'`);
-      yield* insert(1301, 1400, sql`'due', true, null, null, null::jsonb`, sql`interval '2 hours'`);
+      yield* insert(1301, 1900, sql`'due', true, null, null, null::jsonb`, sql`interval '2 hours'`);
       const turn = Effect.gen(function* checkTurn() {
         const { due } = yield* run((store) => store.recover(), caller).pipe(
           Effect.flatMap(Schema.decodeUnknownEffect(SymmyCopyRecoveryResponseSchema)),
         );
         const checks = due.filter(({ kind }) => kind === 'UNCHANGED');
-        expect(checks.length).toBeLessThanOrEqual(50);
+        expect(checks.length).toBeLessThanOrEqual(125);
         // As many as one run of the Shell checks.
-        const taken = checks.slice(0, 20);
+        const taken = checks.slice(0, 100);
         const checked = taken.filter(({ copyIds }) => copyIds.length > 0);
         if (checked.length > 0) {
           yield* run((store) => recordNow(store, copiedOf(checked)), caller);
         }
         return { checked: checked.length, repeated: taken.length - checked.length };
       });
-      const turns = yield* Effect.replicateEffect(turn, 9);
-      expect(turns.every(({ checked, repeated }) => checked >= 9 && repeated >= 9)).toBe(true);
+      const turns = yield* Effect.replicateEffect(turn, 7);
+      expect(turns.every(({ checked, repeated }) => checked >= 75 && repeated >= 25)).toBe(true);
       // The oldest checks go first, and the newest beside them: all are done, and then the writes have every turn.
-      expect(yield* Effect.replicateEffect(turn, 2)).toContainEqual({ checked: 0, repeated: 20 });
+      expect(yield* Effect.replicateEffect(turn, 2)).toContainEqual({ checked: 0, repeated: 25 });
       const left = yield* admin
         .select({ state: symmyShopCopies.state })
         .from(symmyShopCopies)
@@ -1614,6 +1614,69 @@ it.layer(NodeServices.layer)((suite) => {
         expect(yield* rows).toEqual([]);
         // One company's shop took it; the other's still waits for it.
         expect(yield* companies).toEqual([secondCompany]);
+
+        // The shop refuses the stock until its source changes: it stays, but nothing asks for it again and it is no failure.
+        const productId = ProductUuidSchema.make(crypto.randomUUID());
+        const counts = run((store) => store.recover(), caller).pipe(Effect.map(({ prices }) => prices));
+        yield* attempt;
+        const [refused] = yield* readAs(caller);
+        assert.isOk(refused);
+        const { readAt: readBeforeHeld } = yield* run((store) => store.recover(), caller);
+        yield* record({ codes: [], copyIds: refused.copyIds, outcome: 'HELD', reason: 'NO_PRICE' });
+        yield* admin.update(symmyShopCopies).set({ tries: 3 }).where(eq(symmyShopCopies.legalEntityId, legalEntityId));
+        expect(yield* readAs(caller)).toEqual([]);
+        expect(yield* counts).toMatchObject({ differing: 0, stockDue: 0, stockFailed: 0, stockHeld: 1 });
+        // A later count of the item is tried, and one record of the item is enough when it is refused too.
+        yield* admin.execute(sql`insert into symmy_integration.shop_copies
+          (tenant_id, principal_id, legal_entity_id, codes, admission_id, asked_effect_id, asked_at)
+          select ${tenantId}::uuid, ${scope.principalId}::uuid, ${legalEntityId}::uuid, array['SKU-1'], ${admissionId}::uuid,
+            gen_random_uuid(), now() - interval '2 days'`);
+        const [newer] = yield* readAs(caller);
+        assert.isOk(newer);
+        expect(newer).toMatchObject({ codes: ['SKU-1'], kind: 'STOCK' });
+        yield* record({ codes: [], copyIds: newer.copyIds, outcome: 'HELD', reason: 'NO_PRICE' });
+        expect((yield* rows).map(({ copyId }) => copyId)).toEqual(newer.copyIds);
+        // A report of the product, and a write that brought no stock, leave it.
+        const write = { attempt: { digest: 'f'.repeat(64), id: 'run', observedAt: {} }, catalogProductId: productId };
+        const sendProduct = run(
+          (store) => recordNow(store, [{ ...write, codes: [], copyIds: [], outcome: 'SENT' }]),
+          caller,
+        );
+        const answered = ({ sentId }: SymmySentCopy, stockCodes: readonly string[] = []) => ({
+          catalogProductId: productId,
+          codes: ['SKU-1'],
+          copyIds: [],
+          outcome: 'COPIED' as const,
+          sentIds: [sentId] as const,
+          stockCodes,
+        });
+        const [standing] = yield* sendProduct;
+        assert.isOk(standing);
+        yield* record({ ...answered(standing), outcome: 'DIFFERS', reason: 'NO_PRICE', variants: 1 });
+        const [next] = yield* sendProduct;
+        assert.isOk(next);
+        yield* record(answered(next));
+        expect(yield* counts).toMatchObject({ differing: 0, stockHeld: 1 });
+        // Neither does a write of a run that read Inventory before the stock was held: it can have brought an older count.
+        yield* run(
+          (store) => store.recordCopies({ copies: [answered(next, ['SKU-1'])], readAt: readBeforeHeld }),
+          caller,
+        );
+        expect(yield* counts).toMatchObject({ stockHeld: 1 });
+        yield* record(answered(next, ['SKU-1']));
+        expect(yield* rows.pipe(Effect.map((left) => left.filter(({ state }) => state !== 'sent')))).toEqual([]);
+        yield* admin
+          .delete(symmyShopCopies)
+          .where(and(eq(symmyShopCopies.tenantId, tenantId), eq(symmyShopCopies.legalEntityId, legalEntityId)));
+        // More products are to be checked than one answer named before: a run checks a hundred.
+        yield* admin.execute(sql`insert into symmy_integration.shop_copies
+          (tenant_id, principal_id, legal_entity_id, catalog_product_id, check_only)
+          select ${tenantId}::uuid, ${scope.principalId}::uuid, ${legalEntityId}::uuid, gen_random_uuid(), true
+          from generate_series(1, 250)`);
+        expect(yield* readAs(caller)).toHaveLength(100);
+        yield* admin
+          .delete(symmyShopCopies)
+          .where(and(eq(symmyShopCopies.tenantId, tenantId), eq(symmyShopCopies.legalEntityId, legalEntityId)));
 
         // A backlog of old stock that is due since yesterday: what was asked now still comes up in the next read.
         yield* admin.execute(sql`insert into symmy_integration.shop_copies
