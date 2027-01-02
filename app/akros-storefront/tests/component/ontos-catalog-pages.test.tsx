@@ -57,10 +57,15 @@ const listingQueries: OwnerQuery[] = [];
 const browsers: Window[] = [];
 
 let listingOutage = false;
+/** The categories the navigation leaves out, as none of their products is listed. */
+let withoutProducts: ReadonlySet<string> = new Set();
+const slugsOf = (document: Awaited<ReturnType<typeof renderPage>>, selector: string) =>
+  Array.from(document.querySelectorAll(selector), (link) => link.getAttribute("href"));
 
 beforeEach(async () => {
   listingQueries.length = 0;
   listingOutage = false;
+  withoutProducts = new Set();
   answerListing = () => listingPage(100);
   network = await serveHttp(
     ownerDouble(async (owner) => {
@@ -78,9 +83,12 @@ beforeEach(async () => {
           throw new Error("Missing storefront catalog query");
         }
         if (query.mode === "categories") {
-          return { categories: fixtureCategories };
+          return { categories: fixtureCategories.filter(({ slug }) => !withoutProducts.has(slug)) };
         }
         if (query.includeCategoryContent === true) {
+          if (query.categorySlug !== undefined && withoutProducts.has(query.categorySlug)) {
+            return { ...listingPage(0), categories: fixtureCategories, products: [] };
+          }
           return { ...listingPage(100), categories: fixtureCategories };
         }
         if (query.featured === true) {
@@ -142,6 +150,11 @@ const renderPage = async (page: () => Promise<ReactNode>) =>
     browsers.push(browser);
     return new browser.DOMParser().parseFromString(html, "text/html");
   });
+
+const hangerBolts = (query: { q?: string } = {}) => ({
+  params: Promise.resolve({ slug: "srouby-zavesne" }),
+  searchParams: Promise.resolve(query),
+});
 
 describe("OntOS category pages", () => {
   it.each([
@@ -215,6 +228,54 @@ describe("OntOS category pages", () => {
       "Nenalezeny žádné produkty. Upravte nebo vymažte filtry.",
     );
     expect(document.querySelector("main article")).toBeNull();
+  });
+  it.each([
+    {
+      empty: ["srouby-s-metrickym-zavitem", "srouby-zavesne"],
+      href: "/cs/kategorie/srouby",
+      label: "Pokračovat do kategorie Šrouby",
+      name: "its nearest ancestor with products",
+      query: {},
+    },
+    {
+      empty: ["srouby-s-metrickym-zavitem", "srouby-zavesne"],
+      href: "/cs/kategorie/srouby",
+      label: "Pokračovat do kategorie Šrouby",
+      name: "that ancestor from a search in it too",
+      query: { q: "DIN" },
+    },
+    {
+      empty: [
+        "nerezovy-spojovaci-material",
+        "srouby",
+        "srouby-s-metrickym-zavitem",
+        "srouby-zavesne",
+      ],
+      href: "/cs",
+      label: "Zpět na hlavní stránku",
+      name: "the homepage without such an ancestor",
+      query: {},
+    },
+  ])("leads from a category without products to $name", async ({ empty, href, label, query }) => {
+    withoutProducts = new Set(empty);
+    answerListing = () => ({ ...listingPage(0), products: [] });
+    const document = await renderPage(() => CategoryPage(hangerBolts(query)));
+    const state = document.querySelector("main [data-testid=empty-category]");
+    expect(state?.textContent).toContain("V této kategorii momentálně nejsou žádné produkty.");
+    expect(state?.querySelector("a")?.textContent).toBe(label);
+    expect(slugsOf(document, "main [data-testid=empty-category] a")).toEqual([href]);
+    expect(document.querySelector("main [data-testid=category-filters]")).toBeNull();
+    expect(slugsOf(document, "nav a")).toContain("/cs/kategorie/srouby-s-metrickym-zavitem");
+    const metadata = await request.run(async () => await generateMetadata(hangerBolts(query)));
+    expect(metadata.robots).toEqual({ follow: true, index: false });
+  });
+  it("lists a category with products and leaves it to the search engines", async () => {
+    const document = await renderPage(() => CategoryPage(hangerBolts()));
+    expect(document.querySelectorAll("main article").length).toBeGreaterThanOrEqual(3);
+    expect(document.querySelector("[data-testid=empty-category]")).toBeNull();
+    expect(document.querySelector("main [data-testid=category-filters]")).not.toBeNull();
+    const metadata = await request.run(async () => await generateMetadata(hangerBolts()));
+    expect(metadata).not.toHaveProperty("robots");
   });
   it("fails into the error view, never into „nothing found“, while the owner cannot search", async () => {
     listingOutage = true;
