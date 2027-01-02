@@ -16,6 +16,7 @@ import { Otlp } from 'effect/observability';
 import { Statement } from 'effect/sql';
 
 import { databaseTracer } from '../db/database-telemetry.ts';
+import { observeClient, ServingModule } from './request-diagnostics.ts';
 import { safeOtlpSerialization } from './otlp-projection.ts';
 import { nativeEvents, nativeSpans, service } from './otlp-values.ts';
 import { telemetryConfig, telemetryResource } from './telemetry-config.ts';
@@ -96,6 +97,9 @@ export const operationTracer = (delegate: Tracer.Tracer): Tracer.Tracer =>
     span(options) {
       const parent = Option.getOrUndefined(options.parent);
       const input = internalOperation(parent) ? { ...options, parent: parent.childParent } : options;
+      if (options.kind === 'client') {
+        return observeClient(delegate.span(input));
+      }
       return options.kind === 'internal' && parent !== undefined && !Object.hasOwn(nativeSpans, options.name)
         ? new InternalOperation(delegate, input)
         : delegate.span(input);
@@ -153,6 +157,9 @@ export const makeTelemetryLive = (serviceName: string): Layer.Layer<never> =>
           : inherited;
       return services.pipe(Context.add(Tracer.Tracer, tracer), Context.add(Statement.SpanPropagationEnabled, true));
     }),
-  ).pipe(Layer.catchCause(() => Layer.empty));
+  ).pipe(
+    Layer.catchCause(() => Layer.empty),
+    Layer.merge(Layer.succeed(ServingModule, serviceName)),
+  );
 
 export const OutboxWorkerTelemetryLive = makeTelemetryLive('outbox-worker-host');

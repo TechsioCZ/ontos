@@ -3,7 +3,7 @@ import { Deferred, Effect, Exit, Fiber, Layer, ManagedRuntime, Option } from 'ef
 import { expect, it } from 'effect-rstest';
 
 import { withRelayParent } from '../../api/relay-parent.ts';
-import { shellAliasRoutes, withoutPrebufferedTokenBody } from '../../server/modern.server.ts';
+import shellServer, { shellAliasRoutes, withoutPrebufferedTokenBody } from '../../server/modern.server.ts';
 import { isTelemetryRequest } from '../../server/telemetry-route.ts';
 import { registerShellRuntime } from '../../src/runtime/shell-server-runtime.ts';
 
@@ -130,5 +130,18 @@ it.effect('Modern shutdown releases just the middleware runtime registered by th
       });
     }
     expect(Exit.hasInterrupts(yield* Fiber.await(pending))).toBe(true);
+  }),
+);
+
+it.effect('only a caller disconnect turns a rejected middleware interruption into a closed request', () =>
+  Effect.sync(() => {
+    const controller = new AbortController();
+    const raw = new Request(origin, { signal: controller.signal });
+    const exchange = { req: { method: 'GET', path: '/', raw }, res: new Response() };
+    const failure = new Error('All fibers interrupted without error');
+    expect(shellServer.onError(failure, exchange)).toBeUndefined();
+    controller.abort();
+    expect(shellServer.onError(failure, exchange)?.status).toBe(499);
+    expect(shellServer.onError(new Error('unrelated'), exchange)).toBeUndefined();
   }),
 );
