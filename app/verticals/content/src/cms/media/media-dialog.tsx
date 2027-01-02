@@ -105,19 +105,23 @@ const selectImage = Effect.fn('ArticleMedia.select')(function* selectArticleImag
   return yield* uploadImage(file, (image) => storeImage(owner, image), progress);
 });
 
-const useUpload = (original: Placement | undefined, owner: MediaOwner | null, cover: Props['cover']) => {
-  const local = cover !== undefined;
-  const contentId = owner?.contentId;
-  const variantId = owner?.variantId;
+const assetOf = (block: Placement) => ('pending' in block ? block.pending : block.assetRef);
+
+const useUpload = ({ cover, metadataTitle, original }: Props, owner: MediaOwner | null) => {
+  const local = cover !== undefined || metadataTitle === undefined;
+  const contentId = local ? undefined : owner?.contentId;
+  const variantId = local ? undefined : owner?.variantId;
   const [alt, setAlt] = useState(cover?.pending?.alt ?? original?.alt ?? '');
   const [file, setFile] = useState<File | null>(null);
-  const [asset, setAsset] = useState<MediaAssetRef | PreparedImage | undefined>(cover?.pending ?? original?.assetRef);
+  const [asset, setAsset] = useState<MediaAssetRef | PreparedImage | undefined>(
+    cover?.pending?.file ?? (original && assetOf(original)),
+  );
   const [stage, setStage] = useState<UploadStage | 'error' | 'denied' | null>(null);
   useEffect(() => {
     if (file === null) {
       return constVoid;
     }
-    const target = local || contentId === undefined || variantId === undefined ? null : { contentId, variantId };
+    const target = contentId === undefined || variantId === undefined ? null : { contentId, variantId };
     const fiber = browserRuntime.runFork(
       Effect.match(selectImage(file, target, setStage), {
         onFailure: (error) => setStage(error === 'forbidden' ? 'denied' : 'error'),
@@ -132,7 +136,7 @@ const useUpload = (original: Placement | undefined, owner: MediaOwner | null, co
     return () => {
       browserRuntime.runFork(Fiber.interrupt(fiber));
     };
-  }, [file, contentId, variantId, local]);
+  }, [file, contentId, variantId]);
   const busy = stage === 'reading' || stage === 'uploading';
   const selectFile = (selected: File | null) => {
     if (busy || selected === null) {
@@ -180,28 +184,26 @@ const applySelection = (
   asset: MediaAssetRef | PreparedImage,
   fields: Description,
 ) => {
-  if ('image' in asset) {
+  if ('image' in asset && cover !== undefined) {
     const alt = fields.alt.trim();
-    return cover === undefined || alt === '' ? undefined : () => cover.apply({ ...asset, alt });
+    return alt === '' ? undefined : () => cover.apply({ alt, file: asset });
   }
+  const base = original ?? { blockId: 'image', type: 'mediaPlacement' as const };
   const result = describePlacement(
-    original === undefined
-      ? { assetRef: asset, blockId: 'image', type: 'mediaPlacement' }
-      : { ...original, assetRef: asset },
+    'image' in asset ? { ...base, pending: asset } : { ...base, assetRef: asset },
     fields,
   );
   return Option.isSome(result) ? () => onApply(result.value) : undefined;
 };
 
 export const MediaDialog = (props: Props) => {
-  const { cover, existing, metadataTitle, onClose, original } = props;
+  const { existing, metadataTitle, onClose, original } = props;
   const { t } = useModernI18n();
   const id = useId();
   const owner = use(ArticleMediaOwner);
   const { alt, asset, busy, requiresOwner, selectFile, setAlt, setAsset, setFile, setStage, stage } = useUpload(
-    original,
+    props,
     owner,
-    cover,
   );
   const [decorative, setDecorative] = useState(original?.decorative === true);
   const [caption, setCaption] = useState(original === undefined ? '' : captionOf(original));
@@ -262,10 +264,10 @@ export const MediaDialog = (props: Props) => {
                   {existing.map((block) => (
                     <Preview
                       alt={block.alt ?? ''}
-                      asset={block.assetRef}
+                      asset={assetOf(block)}
                       key={block.blockId}
                       pick={() => {
-                        setAsset(block.assetRef);
+                        setAsset(assetOf(block));
                         if (metadataTitle !== undefined) {
                           setAlt(block.alt ?? '');
                         }

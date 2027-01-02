@@ -36,7 +36,7 @@ import {
   shellGatewayIssuer,
 } from '@app/shared-contracts/testing/http-double';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { DateTime, Effect, Layer, Option, Record, Schema } from 'effect';
+import { DateTime, Deferred, Effect, Layer, Option, Record, Schema } from 'effect';
 import { afterEach, beforeEach, expect, it } from 'effect-rstest';
 
 import { ChangeSelectionActionApi } from '../../shared/apis/change-selection-action.ts';
@@ -47,7 +47,10 @@ import { SaveRevisionActionApi } from '../../shared/apis/save-revision-action.ts
 import { WithdrawPublicationActionApi } from '../../shared/apis/withdraw-publication-action.ts';
 import { createContentActionSchemaErrorLive } from '../../api/create-content-action-problems.ts';
 import { createVariantActionSchemaErrorLive } from '../../api/create-variant-action-problems.ts';
-import { saveRevisionActionSchemaErrorLive } from '../../api/save-revision-action-problems.ts';
+import {
+  saveRevisionActionProblem,
+  saveRevisionActionSchemaErrorLive,
+} from '../../api/save-revision-action-problems.ts';
 import { changeSelectionActionSchemaErrorLive } from '../../api/change-selection-action-problems.ts';
 import { publishRevisionActionSchemaErrorLive } from '../../api/publish-revision-action-problems.ts';
 import { withdrawPublicationActionSchemaErrorLive } from '../../api/withdraw-publication-action-problems.ts';
@@ -97,6 +100,8 @@ const variantOf = (article: StoredArticle) => uuid(Number(article.contentId.slic
 
 let articles: StoredArticle[] = [];
 let listRefused = false;
+let revisionGate: Effect.Effect<void> = Effect.void;
+let refuseRevision = false;
 const previews: ArticleImageRequest[] = [];
 type RecordedPayload =
   | typeof UploadArticleImagePayloadSchema.Encoded
@@ -117,6 +122,8 @@ const resetFixtures = () => {
     { ...stored(3, 'Obchodní podmínky', 'podminky', 'NEVER_PUBLISHED', 0), kind: 'PAGE' },
   ];
   listRefused = false;
+  refuseRevision = false;
+  revisionGate = Effect.void;
   previews.length = 0;
   calls.length = 0;
 };
@@ -359,8 +366,12 @@ const network = browserNetwork(
           }),
         )
         .handle('execute', ({ payload }) =>
-          Effect.sync(() => {
+          Effect.gen(function* save() {
             record('save-revision', payload);
+            yield* revisionGate;
+            if (refuseRevision) {
+              return yield* Effect.fail(saveRevisionActionProblem.internal());
+            }
             return {
               ...(payload.coverUpload && { coverAssetRef }),
               contentId: payload.contentId,
@@ -498,10 +509,11 @@ beforeEach(resetFixtures);
 afterEach(unmountAll);
 
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNg+A8AAQIBAEK+vGgAAAAASUVORK5CYII=';
-const chooseCover = (method: 'browse' | 'drop') =>
-  Effect.gen(function* selectCover() {
-    yield* acted(() => buttons('Vybrat obrázek')[0]?.click());
-    yield* waitUntil(() => buttons('Použít obrázek').length > 0);
+const chooseImage = (method: 'browse' | 'drop', bodyAlt?: string) =>
+  Effect.gen(function* selectImage() {
+    const apply = bodyAlt === undefined ? 'Použít obrázek' : 'Vložit obrázek';
+    yield* acted(() => buttons(bodyAlt === undefined ? 'Vybrat obrázek' : 'Obrázek')[0]?.click());
+    yield* waitUntil(() => buttons(apply).length > 0);
     yield* acted(() => {
       const file = new File([Uint8Array.fromBase64(png)], 'foto.png', { type: 'image/png' });
       if (method === 'drop') {
@@ -524,38 +536,63 @@ const chooseCover = (method: 'browse' | 'drop') =>
       picker.dispatchEvent(new Event('change', { bubbles: true }));
     });
     yield* waitUntil(() => document.querySelector('[role=dialog] img') !== null);
-    expect(buttons('Použít obrázek')[0]?.disabled).toBe(true);
-    yield* typeInto('input[id$="-alt"]', 'Šroubek');
-    yield* acted(() => buttons('Použít obrázek')[0]?.click());
-    yield* waitUntil(() => document.querySelector('aside img[alt="Šroubek"]') !== null);
+    expect(buttons(apply)[0]?.disabled).toBe(true);
+    yield* typeInto('input[id$="-alt"]', bodyAlt ?? 'Šroubek');
+    yield* acted(() => buttons(apply)[0]?.click());
+    yield* waitUntil(
+      () =>
+        document.querySelector(bodyAlt === undefined ? 'aside img[alt="Šroubek"]' : `figure img[alt="${bodyAlt}"]`) !==
+        null,
+    );
   });
 
-it.live('previews a new cover without writing media even when the editor is abandoned', () =>
+it.live('cancelling an image edit and abandoning a new article leave the cover and body files local', () =>
   Effect.gen(function* abandon() {
     yield* Layer.build(network);
     yield* mountNew;
-    yield* chooseCover('browse');
+    yield* chooseImage('browse');
     yield* acted(() => buttons('Upravit nebo nahradit')[0]?.click());
     yield* typeInto('input[id$="-alt"]', 'Nepoužívat');
     yield* acted(() => buttons('Zavřít')[0]?.click());
     yield* waitUntil(() => document.querySelector('[role=dialog]') === null);
     expect(document.querySelector('aside img')?.getAttribute('alt')).toBe('Šroubek');
+    yield* chooseImage('drop', 'Dílna');
     unmountAll();
     yield* networkIdle;
     expect(sent()).toEqual([]);
   }),
 );
 
-it.live('previews locally on a saved draft and attaches the cover to its current revision on save', () =>
+it.live('retries images on a saved draft and keeps edits made while the revision is in flight', () =>
   Effect.gen(function* savedCover() {
     yield* Layer.build(network);
     yield* mountEdit(uuid(2));
     yield* waitUntil(() => text().includes('Perex: Nerez'));
-    yield* chooseCover('browse');
+    yield* chooseImage('browse');
+    yield* chooseImage('browse', 'Detail');
     expect(sent()).toEqual([]);
     expect(previews).toEqual([]);
-    yield* acted(() => buttons(editor('actions.save'))[0]?.click());
+    const save = () => buttons(editor('actions.save'))[0]?.click();
+    refuseRevision = true;
+    yield* acted(save);
+    yield* waitUntil(() => text().includes(editor('errors.unavailable')));
+    expect(document.querySelector('aside img[alt="Šroubek"]')?.getAttribute('src')).toContain(png);
+    expect(document.querySelector('figure img[alt="Detail"]')?.getAttribute('src')).toContain(png);
+    const gate = yield* Deferred.make<boolean>();
+    revisionGate = Deferred.await(gate).pipe(Effect.asVoid);
+    refuseRevision = false;
+    yield* acted(save);
+    yield* waitUntil(() => sent().filter((action) => action === 'save-revision').length === 2);
+    yield* acted(() => buttons('Upravit obrázek')[0]?.click());
+    yield* typeInto('input[id$="-alt"]', 'Nový detail');
+    yield* acted(() => buttons('Uložit změny')[0]?.click());
+    yield* acted(() => buttons('Upravit nebo nahradit')[0]?.click());
+    yield* typeInto('input[id$="-alt"]', 'Nový popis');
+    yield* acted(() => buttons('Použít obrázek')[0]?.click());
+    yield* Deferred.succeed(gate, true);
     yield* networkIdle;
+    yield* waitUntil(() => text().includes(editor('actions.newerEdits')));
+    expect(buttons(editor('actions.publish'))[0]?.disabled).toBe(true);
     yield* waitUntil(() => previews.length > 0);
     expect(previews[0]).toEqual({ assetId: uuid(73), preview: true, rendition: 'full', variantId: uuid(102) });
     expect(payloadOf('save-revision')).toMatchObject({
@@ -564,6 +601,17 @@ it.live('previews locally on a saved draft and attaches the cover to its current
       expectedHeadRevisionId: uuid(52),
       variantId: uuid(102),
     });
+    yield* acted(save);
+    yield* networkIdle;
+    expect(sent()).toEqual(['upload-article-image', 'save-revision', 'save-revision', 'save-revision']);
+    expect(calls.at(-1)?.payload).toMatchObject({
+      document: {
+        blocks: expect.arrayContaining([expect.objectContaining({ alt: 'Nový detail', assetRef: coverAssetRef })]),
+        coverImage: { alt: 'Nový popis', assetRef: coverAssetRef },
+      },
+      expectedHeadRevisionId: NEW_REVISION,
+    });
+    expect(calls.at(-1)?.payload).not.toHaveProperty('coverUpload');
   }),
 );
 
@@ -708,7 +756,7 @@ it.live('saving a new article creates the Content, its Tenant variant, the revis
     yield* typeInto('#article-slug', 'novy-clanek-o-roubech');
     yield* pasteText(0, 'Krátký úvod článku.');
     yield* pasteText(1, 'Text prvního odstavce.');
-    yield* chooseCover('drop');
+    yield* chooseImage('drop');
     yield* acted(() => buttons(editor('actions.save'))[0]?.click());
     yield* networkIdle;
     yield* waitUntil(() => buttons(editor('actions.publish'))[0]?.disabled === false);
@@ -737,6 +785,31 @@ it.live('saving a new article creates the Content, its Tenant variant, the revis
       expectedHeadRevisionId: NEW_REVISION,
     });
     expect(calls.at(-1)?.payload).not.toHaveProperty('coverUpload');
+  }),
+);
+
+it.live('retries a failed first revision without creating another article or overwriting newer edits', () =>
+  Effect.gen(function* retry() {
+    yield* Layer.build(network);
+    yield* mountNew;
+    yield* typeInto('#article-title', 'Nový článek');
+    yield* typeInto('#article-slug', 'novy-clanek');
+    yield* pasteText(0, 'Perex nového článku.');
+    refuseRevision = true;
+    const save = () => buttons(editor('actions.save'))[0]?.click();
+    yield* acted(() => {
+      save();
+      save();
+    });
+    yield* waitUntil(() => text().includes(editor('errors.unavailable')));
+    yield* typeInto('#article-title', 'Upravený článek');
+    refuseRevision = false;
+    yield* acted(save);
+    yield* networkIdle;
+    expect(sent()).toEqual(['create-content', 'create-variant', 'save-revision', 'save-revision']);
+    expect(calls.at(-1)?.payload).toEqual(payloadOf('save-revision'));
+    expect(document.querySelector<HTMLInputElement>('#article-title')?.value).toBe('Upravený článek');
+    expect(buttons(editor('actions.publish'))[0]?.disabled).toBe(true);
   }),
 );
 

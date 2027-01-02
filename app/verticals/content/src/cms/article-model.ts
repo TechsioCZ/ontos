@@ -1,3 +1,4 @@
+import type { DraftBlock } from './media/placement.ts';
 import type { PreparedImage } from './media/upload.ts';
 import { SecureRandom } from 'effect/crypto';
 import type { EditorialKind, PublicationState } from '@app/content-contracts/content';
@@ -27,14 +28,16 @@ export type ArticleStatus = typeof ArticleStatusSchema.Type;
 type Seo = NonNullable<ContentDocument['seo']>;
 type SeoEntry = Seo['entries'][number];
 
+type DraftDocument = Omit<ContentDocument, 'blocks'> & { readonly blocks: readonly DraftBlock[] };
 type Paragraph = Extract<ContentBlock, { type: 'paragraph' }>;
 
-export interface PendingCover extends PreparedImage {
+export interface PendingCover {
   readonly alt: string;
+  readonly file: PreparedImage;
 }
 
 export interface ArticleDraft {
-  readonly body: readonly ContentBlock[];
+  readonly body: readonly DraftBlock[];
   /** What the document carries beside title, blocks and SEO (attribution, legal context): saved back as it was. */
   readonly extra: Omit<ContentDocument, 'blocks' | 'seo' | 'title'>;
   readonly pendingCover: PendingCover | null;
@@ -70,7 +73,7 @@ export const emptyArticleDraft = (): ArticleDraft => ({
 });
 
 /** The editor's view of a stored document: the first paragraph is the perex, every other block is the body. */
-export const draftFromDocument = (document: ContentDocument, kind: EditorialKind = ARTICLE_KIND): ArticleDraft => {
+export const draftFromDocument = (document: DraftDocument, kind: EditorialKind = ARTICLE_KIND): ArticleDraft => {
   const perexIndex = kind === ARTICLE_KIND ? document.blocks.findIndex((block) => block.type === 'paragraph') : -1;
   const first = document.blocks[perexIndex];
   const perex =
@@ -119,7 +122,7 @@ const seoOf = (draft: ArticleDraft): ContentDocument['seo'] | null => {
   return { entries, ...Record.getSomes({ publisher: Option.fromNullOr(draft.seoPublisher) }) };
 };
 
-export const documentFromDraft = (draft: ArticleDraft): ContentDocument => ({
+export const documentFromDraft = (draft: ArticleDraft): DraftDocument => ({
   ...draft.extra,
   blocks: [
     ...draft.body.slice(0, draft.perexIndex),
@@ -163,8 +166,8 @@ const slugIssues = (draft: ArticleDraft): readonly ArticleDraftIssue[] => {
     : [];
 };
 
-const blockIssues = (block: ContentBlock): readonly ArticleDraftIssue[] => {
-  if (Option.isSome(Schema.decodeUnknownOption(ContentBlockSchema)(block))) {
+const blockIssues = (block: DraftBlock): readonly ArticleDraftIssue[] => {
+  if ('pending' in block || Option.isSome(Schema.decodeUnknownOption(ContentBlockSchema)(block))) {
     return [];
   }
   const empty =

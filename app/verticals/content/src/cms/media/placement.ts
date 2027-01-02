@@ -1,16 +1,28 @@
 import { ContentBlockSchema } from '@app/content-contracts/document/block';
 import type { ContentBlock } from '@app/content-contracts/document/block';
-import { spanText } from '@app/content-contracts/document/inline';
+import { boundedText, slug } from '@app/content-contracts/text';
+import { PreparedImage } from './upload.ts';
+import { SpansSchema, spanText } from '@app/content-contracts/document/inline';
 import type { JSONContent } from '@tiptap/core';
 import { flow, Option, Record, Schema } from 'effect';
 
-export type Placement = Extract<ContentBlock, { readonly type: 'mediaPlacement' }>;
+// Local nodes retain their file identity across TipTap edits, moves and undo.
+const PendingPlacementSchema = Schema.Struct({
+  alt: Schema.optionalKey(boundedText(1000)),
+  blockId: slug(120),
+  caption: Schema.optionalKey(SpansSchema),
+  decorative: Schema.optionalKey(Schema.Literal(true)),
+  pending: Schema.instanceOf(PreparedImage),
+  type: Schema.Literal('mediaPlacement'),
+});
+export type DraftBlock = ContentBlock | typeof PendingPlacementSchema.Type;
+export type Placement = Extract<DraftBlock, { readonly type: 'mediaPlacement' }>;
 export const placementNode = (original: Placement): JSONContent => ({
   attrs: { blockId: original.blockId, original },
   type: 'mediaPlacement',
 });
 export const placementOf = flow(
-  Schema.decodeUnknownOption(ContentBlockSchema),
+  Schema.decodeUnknownOption(Schema.Union([PendingPlacementSchema, ContentBlockSchema])),
   Option.filter((block): block is Placement => block.type === 'mediaPlacement'),
 );
 export const captionOf = (block: Placement) => (block.caption === undefined ? '' : spanText(block.caption));

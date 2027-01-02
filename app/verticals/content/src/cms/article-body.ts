@@ -1,9 +1,9 @@
-import { placementNode } from './media/placement.ts';
+import type { DraftBlock } from './media/placement.ts';
+import { placementNode, placementOf } from './media/placement.ts';
 import { readTable, tableContent } from './table/mapping.ts';
 import { ContentBlockSchema } from '@app/content-contracts/document/block';
 import { ContentLinkSchema } from '@app/content-contracts/document/inline';
 import { SecureRandom } from 'effect/crypto';
-import type { ContentBlock } from '@app/content-contracts/document/block';
 import type { Spans } from '@app/content-contracts/document/inline';
 import { ExternalUrlSchema } from '@app/content-contracts/external-url';
 import type { JSONContent } from '@tiptap/core';
@@ -35,7 +35,7 @@ const listItem = (spans: Spans): JSONContent => ({
   content: [{ content: inline(spans), type: 'paragraph' }],
   type: 'listItem',
 });
-export const editorDocument = (blocks: readonly ContentBlock[]): JSONContent => ({
+export const editorDocument = (blocks: readonly DraftBlock[]): JSONContent => ({
   content:
     blocks.length === 0
       ? [{ type: 'paragraph' }]
@@ -96,11 +96,13 @@ const readInline = (node: JSONContent): Spans =>
     return [{ text, type: 'text' }];
   });
 
-export const contentBlocks = (doc: JSONContent): ContentBlock[] => {
+export const contentBlocks = (doc: JSONContent): DraftBlock[] => {
   const used = new Set<string>();
-  return (doc.content ?? []).flatMap<ContentBlock>((node) => {
-    const original = Option.getOrNull(originalOf(node.attrs?.['original']));
-    const id = Option.getOrNull(Schema.decodeUnknownOption(Schema.String)(node.attrs?.['blockId']));
+  return (doc.content ?? []).flatMap<DraftBlock>((node) => {
+    const { attrs = {} } = node;
+    const source: unknown = attrs['original'];
+    const original = Option.getOrNull(originalOf(source));
+    const id = Option.getOrNull(Schema.decodeUnknownOption(Schema.String)(attrs['blockId']));
     const blockId = id !== null && !used.has(id) ? id : freshId();
     used.add(blockId);
     const base = {
@@ -110,7 +112,10 @@ export const contentBlocks = (doc: JSONContent): ContentBlock[] => {
       }),
       ...Record.getSomes({ subjects: Option.fromNullishOr(original?.subjects) }),
     };
-    if ((node.type === 'card' || node.type === 'mediaPlacement') && original !== null) {
+    if (node.type === 'mediaPlacement') {
+      return [{ ...Option.getOrThrow(placementOf(source)), blockId }];
+    }
+    if (node.type === 'card' && original !== null) {
       return [{ ...original, blockId }];
     }
     if (node.type === 'table') {

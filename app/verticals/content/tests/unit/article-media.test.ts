@@ -31,7 +31,7 @@ describe('Article image placements', () => {
     );
     expect(edited).not.toHaveProperty('alt');
     expect(edited.caption).toEqual(placement.caption);
-    expect(edited.purpose).toBe(placement.purpose);
+    expect(edited).toMatchObject({ purpose: placement.purpose });
     expect(Option.isNone(describePlacement(edited, { alt: ' ', caption: '', decorative: false }))).toBe(true);
     const replaced = Option.getOrThrow(describePlacement(edited, { alt: 'Dílna', caption: '', decorative: false }));
     expect(replaced).not.toHaveProperty('decorative');

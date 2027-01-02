@@ -13,7 +13,11 @@ const MediaView = ({ deleteNode, node, updateAttributes }: NodeViewProps) => {
   return (
     <NodeViewWrapper className="my-200 rounded-md border border-border-primary p-200" contentEditable={false}>
       <figure data-drag-handle="">
-        <Preview alt={block.alt ?? ''} asset={block.assetRef} key={block.assetRef.resourceId} />
+        <Preview
+          alt={block.alt ?? ''}
+          asset={'pending' in block ? block.pending : block.assetRef}
+          key={'pending' in block ? block.blockId : block.assetRef.resourceId}
+        />
         {block.caption !== undefined && <figcaption>{captionOf(block)}</figcaption>}
       </figure>
       <div className="flex gap-100">

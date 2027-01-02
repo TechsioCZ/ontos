@@ -9,7 +9,7 @@ import { Button } from '@techsio/ui-kit/atoms/button';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
 import type { DateTime } from 'effect';
 import { Effect, Fiber, Option, Schema } from 'effect';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { browserRuntime } from '../runtime/browser-effect-runtime.ts';
@@ -17,7 +17,7 @@ import {
   loadArticleEditor,
   newArticleWorkspace,
   publishArticle,
-  saveArticleDraft,
+  articleSaveSession,
   slugOfVariant,
   withdrawVariant,
 } from './article-client.ts';
@@ -54,6 +54,7 @@ interface EditorState {
   readonly lastPublishedAt: Option.Option<DateTime.Utc>;
   readonly notice: Notice | null;
   readonly savedDrafts: Readonly<Record<string, ArticleDraft>>;
+  readonly saver: ReturnType<typeof articleSaveSession>;
   readonly submitted: boolean;
   readonly workspace: ArticleWorkspace;
 }
@@ -90,6 +91,7 @@ const initialStateOf = (data: EditorData): EditorState => {
     lastPublishedAt: data.lastPublishedAt,
     notice: null,
     savedDrafts: drafts,
+    saver: articleSaveSession(),
     submitted: false,
     workspace: data.workspace,
   };
@@ -237,15 +239,21 @@ const ArticleMetadata = ({
 };
 
 /** Runs one Action sequence for the editor: busy while it runs, a notice for how it ended. */
-const editorRunner =
-  (state: EditorState, patch: (change: Partial<EditorState>) => void) =>
-  <A,>(busy: Busy, work: Effect.Effect<A, ArticleFailure>, onDone: (value: A) => void) => {
-    if (state.busy !== null) {
+const useEditorRunner = (patch: (change: Partial<EditorState>) => void) => {
+  const running = useRef(false);
+  return <A,>(busy: Busy, work: Effect.Effect<A, ArticleFailure>, onDone: (value: A) => void) => {
+    if (running.current) {
       return;
     }
+    running.current = true;
     patch({ busy, notice: null });
     void browserRuntime.runPromise(
       work.pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            running.current = false;
+          }),
+        ),
         Effect.match({
           onFailure: (failure) => {
             patch({ busy: null, notice: { kind: 'error', messageKey: failureKey(failure) } });
@@ -255,14 +263,15 @@ const editorRunner =
       ),
     );
   };
+};
 
 const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
   const { language: uiLanguage, t } = useModernI18n();
   const navigate = useNavigate();
   const [state, setState] = useState<EditorState>(() => initialStateOf(initial));
   const patch = (change: Partial<EditorState>) => setState((current) => ({ ...current, ...change }));
-  const run = editorRunner(state, patch);
-  const { drafts, language, workspace } = state;
+  const run = useEditorRunner(patch);
+  const { drafts, language, saver, workspace } = state;
   const pages = workspace.kind !== 'ARTICLE';
   const draft = drafts[language] ?? emptyArticleDraft();
   const variant = workspace.variants.find((candidate) => candidate.language === language) ?? null;
@@ -274,27 +283,33 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
   const blocked = articleDraftIssues(draft, pages).length > 0;
 
   const canPublish =
-    !blocked && variant !== null && variant.headRevisionId !== null && state.savedDrafts[language] === draft;
-  const applySaved = (saved: SavedArticle, notice: string) =>
+    !saver.hasPending() &&
+    !blocked &&
+    variant !== null &&
+    variant.headRevisionId !== null &&
+    state.savedDrafts[language] === draft;
+  const applySaved = (saved: SavedArticle) =>
     setState((current) => {
-      const currentDraft = current.drafts[language];
-      let next = currentDraft ?? saved.draft;
-      if (currentDraft === draft) {
-        next = saved.draft;
-      } else if (
-        draft.pendingCover !== null &&
-        currentDraft?.pendingCover === draft.pendingCover &&
+      const key = saved.variant.language;
+      const currentDraft = current.drafts[key] ?? saved.submitted;
+      let next = currentDraft === saved.submitted ? saved.draft : saver.resolveImages(currentDraft);
+      if (
+        next.pendingCover !== null &&
+        next.pendingCover.file === saved.submitted.pendingCover?.file &&
         saved.draft.extra.coverImage !== undefined
       ) {
-        next = withArticleImage(currentDraft, 'coverImage', saved.draft.extra.coverImage);
+        next = withArticleImage(next, 'coverImage', {
+          alt: next.pendingCover.alt,
+          assetRef: saved.draft.extra.coverImage.assetRef,
+        });
       }
+      const messageKey = pages ? 'content.pages.system.actions.saved' : editorKey('actions.saved');
       return {
         ...current,
-        busy: null,
-        drafts: { ...current.drafts, [language]: next },
+        drafts: { ...current.drafts, [key]: next },
         lastChange: Option.some(saved.savedAt),
-        notice: { kind: 'success', messageKey: pages ? `content.pages.system.${notice}` : editorKey(notice) },
-        savedDrafts: { ...current.savedDrafts, [language]: saved.draft },
+        notice: { kind: 'success', messageKey: next === saved.draft ? messageKey : editorKey('actions.newerEdits') },
+        savedDrafts: { ...current.savedDrafts, [key]: saved.draft },
         workspace: saved.workspace,
       };
     });
@@ -302,7 +317,15 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
   const save = () => {
     patch({ submitted: true });
     if (!blocked) {
-      run('save', saveArticleDraft({ draft, language, workspace }), (saved) => applySaved(saved, 'actions.saved'));
+      run(
+        'save',
+        saver.saveArticleDraft(
+          { draft, language, workspace },
+          (confirmed) => patch({ workspace: confirmed }),
+          applySaved,
+        ),
+        () => patch({ busy: null }),
+      );
     }
   };
 
@@ -371,7 +394,7 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
       <EditorHeader
         busy={state.busy}
         canPublish={canPublish}
-        canWithdraw={workspace.contentId !== null && status === 'published'}
+        canWithdraw={!saver.hasPending() && workspace.contentId !== null && status === 'published'}
         isNew={workspace.contentId === null}
         onBack={() => {
           void navigate({ to: `/${uiLanguage}/obsah/${pages ? 'stranky' : 'clanky'}` });
@@ -400,7 +423,7 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
           <aside className="flex min-w-0 flex-col gap-250">
             {pages && (
               <SelectTemplate
-                disabled={workspace.contentId !== null || state.busy !== null}
+                disabled={saver.hasPending() || workspace.contentId !== null || state.busy !== null}
                 items={PAGE_KINDS.map((value) => ({ label: t(`content.pages.system.${value}`), value }))}
                 label={t('content.pages.system.kind')}
                 name="page-kind"

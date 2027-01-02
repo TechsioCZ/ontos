@@ -1,3 +1,4 @@
+import type { PreparedImage } from './media/upload.ts';
 import { isEditorialKind } from '@app/content-contracts/content';
 import type { EditorialKind } from '@app/content-contracts/content';
 import { ContentDocumentSchema } from '@app/content-contracts/document';
@@ -19,6 +20,7 @@ import { executeCreateContent } from '../api/create-content-action-client.ts';
 import { executeCreateVariant } from '../api/create-variant-action-client.ts';
 import { executePublishRevision } from '../api/publish-revision-action-client.ts';
 import { executeRenameContent } from '../api/rename-content-action-client.ts';
+import type { MediaAssetRef } from '@app/core-runtime/resources/media-asset';
 import type { MediaImageUpload } from '@app/core-runtime/media/image-contract';
 import { executeSaveRevision, executeUploadArticleImage } from '../api/save-revision-action-client.ts';
 import { executeWithdrawPublication } from '../api/withdraw-publication-action-client.ts';
@@ -79,7 +81,7 @@ const token = Effect.fn('ArticleClient.token')(function* tokenOf(scope: string) 
   return `${scope}:${first}:${second}`;
 });
 
-/** The correlation and idempotency key one Action call carries; a retry of the same call is a new call. */
+/** Allocate once per logical mutation. */
 const actionAuth = Effect.fn('ArticleClient.actionAuth')(function* actionAuthOf(scope: string) {
   return yield* Effect.all(
     { idempotencyKey: token(`${scope}:key`), requestCorrelation: token(`${scope}:call`) },
@@ -330,58 +332,10 @@ export interface SaveArticleDraftInput {
 export interface SavedArticle {
   readonly draft: ArticleDraft;
   readonly savedAt: DateTime.Utc;
+  readonly submitted: ArticleDraft;
   readonly variant: ArticleVariantState;
   readonly workspace: ArticleWorkspace & { readonly contentId: string };
 }
-
-const ensureContent = Effect.fn('ArticleClient.ensureContent')(function* ensureContentOf(
-  workspace: ArticleWorkspace,
-  title: string,
-) {
-  const { contentId, contentVersion, internalName } = workspace;
-  if (contentId === null) {
-    const auth = yield* actionAuth('create-content');
-    const created = yield* executeCreateContent(
-      { internalName: title, kind: workspace.kind },
-      auth.requestCorrelation,
-      {
-        idempotencyKey: auth.idempotencyKey,
-      },
-    ).pipe(Effect.flatMap(committed));
-    return { contentId: created.contentId, contentVersion: created.version };
-  }
-  if (internalName === title) {
-    return { contentId, contentVersion };
-  }
-  const auth = yield* actionAuth('rename-content');
-  const renamed = yield* executeRenameContent(
-    { contentId, expectedVersion: contentVersion, internalName: title },
-    auth.requestCorrelation,
-    { idempotencyKey: auth.idempotencyKey },
-  ).pipe(Effect.flatMap(committed));
-  return { contentId, contentVersion: renamed.version };
-});
-
-const ensureVariant = Effect.fn('ArticleClient.ensureVariant')(function* ensureVariantOf(
-  contentId: string,
-  language: string,
-  existing: ArticleVariantState | null,
-) {
-  if (existing !== null) {
-    return existing;
-  }
-  const auth = yield* actionAuth('create-variant');
-  const created = yield* executeCreateVariant({ contentId, language, scope: TENANT_TARGET }, auth.requestCorrelation, {
-    idempotencyKey: auth.idempotencyKey,
-  }).pipe(Effect.flatMap(committed));
-  return {
-    headRevisionId: null,
-    language,
-    publication: { publishedRevisionId: null, state: 'NEVER_PUBLISHED', version: created.publicationVersion },
-    scope: TENANT_TARGET,
-    variantId: created.variantId,
-  } satisfies ArticleVariantState;
-});
 
 export interface MediaOwner {
   readonly contentId: string;
@@ -396,26 +350,6 @@ export const storeImage = Effect.fn('ArticleClient.storeImage')(function* storeA
     idempotencyKey: auth.idempotencyKey,
   }).pipe(Effect.mapError(failureOf));
   return saved.mediaAssetRef;
-});
-
-const saveRevision = Effect.fn('ArticleClient.saveRevision')(function* saveRevisionOf(
-  contentId: string,
-  variant: ArticleVariantState,
-  document: ContentDocument,
-  pending: ArticleDraft['pendingCover'],
-) {
-  const auth = yield* actionAuth('save-revision');
-  return yield* executeSaveRevision(
-    {
-      contentId,
-      document,
-      ...(pending && { coverUpload: { alt: pending.alt, image: pending.image } }),
-      ...Record.getSomes({ expectedHeadRevisionId: Option.fromNullOr(variant.headRevisionId) }),
-      variantId: variant.variantId,
-    },
-    auth.requestCorrelation,
-    { idempotencyKey: auth.idempotencyKey },
-  ).pipe(Effect.flatMap(committed));
 });
 
 const unsetSelection = Effect.fn('ArticleClient.unsetSelection')(function* unsetSelectionOf(
@@ -480,45 +414,212 @@ const selectEditorialUse = Effect.fn('ArticleClient.selectEditorialUse')(functio
   return { ...base, version: changed.version } satisfies ArticleSelectionState;
 });
 
-const upsertBy = <A>(items: readonly A[], next: A, same: (item: A) => boolean): readonly A[] =>
-  items.some(same) ? items.map((item) => (same(item) ? next : item)) : [...items, next];
+type ConfirmedStep = ArticleWorkspace | SavedArticle;
+type ActionAuth = Effect.Success<ReturnType<typeof actionAuth>>;
 
-/** Saves the draft through Content's Actions: the Content, its Tenant variant, a revision (the blog address changes only on publication). */
-export const saveArticleDraft = Effect.fn('ArticleClient.saveArticleDraft')(function* saveArticleDraftOf(
-  input: SaveArticleDraftInput,
-) {
-  const { draft, language, workspace } = input;
-  const document = yield* Schema.decodeUnknownEffect(ContentDocumentSchema, { onExcessProperty: 'error' })(
-    documentFromDraft(draft),
-  ).pipe(Effect.mapError((cause) => ({ cause, status: 422 })));
-  const title = draft.title.trim();
-  const content = yield* ensureContent(workspace, title);
-  const existing = Arr.findFirst(workspace.variants, (variant) => variant.language === language);
-  const created = yield* ensureVariant(content.contentId, language, Option.getOrNull(existing));
-  const saved = yield* saveRevision(content.contentId, created, document, draft.pendingCover);
-  const variant = { ...created, headRevisionId: saved.revisionId };
-  let savedDraft = draft;
-  if (draft.pendingCover !== null) {
-    if (saved.coverAssetRef === undefined) {
-      return yield* Effect.fail({ status: 503 });
+const rejected = <E extends object>(error: E) => {
+  const { code, status } = statusAndCodeOf(error);
+  return status === 400 || status === 422 || CONFLICT_CODES.has(code);
+};
+
+const createVariant = (workspace: SavedArticle['workspace'], language: string) => (auth: ActionAuth) =>
+  executeCreateVariant(
+    { contentId: workspace.contentId, language, scope: TENANT_TARGET },
+    auth.requestCorrelation,
+    auth,
+  ).pipe(
+    Effect.flatMap(committed),
+    Effect.map((created) => {
+      const variant: ArticleVariantState = {
+        headRevisionId: null,
+        language,
+        publication: { publishedRevisionId: null, state: 'NEVER_PUBLISHED', version: created.publicationVersion },
+        scope: TENANT_TARGET,
+        variantId: created.variantId,
+      };
+      return { ...workspace, variants: [...workspace.variants, variant] };
+    }),
+  );
+
+const revisionDocument = (draft: ArticleDraft) =>
+  Schema.decodeUnknownEffect(ContentDocumentSchema, { onExcessProperty: 'error' })(
+    documentFromDraft(draft.pendingCover === null ? draft : withArticleImage(draft, 'coverImage', null)),
+  ).pipe(Effect.mapError((cause) => failureOf({ cause, status: 422 })));
+
+const saveRevision =
+  (
+    input: SaveArticleDraftInput,
+    variant: ArticleVariantState,
+    resolved: ArticleDraft,
+    payload: Parameters<typeof executeSaveRevision>[0],
+  ) =>
+  (auth: ActionAuth) =>
+    executeSaveRevision(payload, auth.requestCorrelation, auth).pipe(
+      Effect.flatMap(committed),
+      Effect.flatMap(
+        Effect.fnUntraced(function* confirm(saved) {
+          const { draft, workspace } = input;
+          const cover = draft.pendingCover;
+          let savedDraft = resolved;
+          if (cover !== null) {
+            if (saved.coverAssetRef === undefined) {
+              return yield* Effect.fail({ status: 503 });
+            }
+            savedDraft = withArticleImage(resolved, 'coverImage', { alt: cover.alt, assetRef: saved.coverAssetRef });
+          }
+          const next = { ...variant, headRevisionId: saved.revisionId };
+          return {
+            draft: savedDraft,
+            savedAt: yield* DateTime.now,
+            submitted: draft,
+            variant: next,
+            workspace: {
+              ...workspace,
+              contentId: payload.contentId,
+              variants: workspace.variants.map((item) => (item.variantId === next.variantId ? next : item)),
+            },
+          } satisfies SavedArticle;
+        }),
+      ),
+    );
+
+/** One editor owns one outstanding invocation. Re-run its exact payload and key before considering newer input. */
+export const articleSaveSession = () => {
+  let pending: Effect.Effect<ConfirmedStep, ArticleFailure> | null = null;
+  // TipTap can restore a local node from history even after a successful save.
+  const uploaded = new Map<string, MediaAssetRef>();
+
+  const step = Effect.fn('ArticleClient.step')(function* runStep<E extends object>(
+    scope: string,
+    invoke: (auth: ActionAuth) => Effect.Effect<ConfirmedStep, E>,
+  ) {
+    const auth = yield* actionAuth(scope);
+    pending = invoke(auth).pipe(
+      Effect.matchEffect({
+        onFailure: (failure) => {
+          if (rejected(failure)) {
+            pending = null;
+          }
+          return Effect.fail(failureOf(failure));
+        },
+        onSuccess: (confirmed) => {
+          pending = null;
+          return Effect.succeed(confirmed);
+        },
+      }),
+    );
+    return yield* pending;
+  });
+
+  const resolveImages = (draft: ArticleDraft): ArticleDraft => ({
+    ...draft,
+    body: draft.body.map((block) => {
+      if (!('pending' in block)) {
+        return block;
+      }
+      const { pending: file, ...placement } = block;
+      const assetRef = uploaded.get(file.uploadId);
+      return assetRef === undefined ? block : { ...placement, assetRef };
+    }),
+  });
+
+  const upload = (file: PreparedImage, workspace: ArticleWorkspace, owner: MediaOwner) => (auth: ActionAuth) =>
+    executeUploadArticleImage({ ...owner, image: file.image }, auth.requestCorrelation, auth).pipe(
+      Effect.map(({ mediaAssetRef }) => {
+        uploaded.set(file.uploadId, mediaAssetRef);
+        return workspace;
+      }),
+    );
+  const uploadBody = (draft: ArticleDraft, workspace: ArticleWorkspace, owner: MediaOwner) =>
+    Effect.forEach(
+      draft.body,
+      (block) =>
+        'pending' in block && !uploaded.has(block.pending.uploadId)
+          ? step('upload-article-image', upload(block.pending, workspace, owner))
+          : Effect.void,
+      { concurrency: 1, discard: true },
+    );
+
+  const saveArticleDraft = Effect.fn('ArticleClient.saveArticleDraft')(function* saveArticleDraftOf(
+    input: SaveArticleDraftInput,
+    checkpoint: (workspace: ArticleWorkspace) => void,
+    onSaved: (saved: SavedArticle) => void,
+  ) {
+    const { draft, language } = input;
+    let { workspace } = input;
+    const advance = (confirmed: ConfirmedStep) => {
+      if ('workspace' in confirmed) {
+        ({ workspace } = confirmed);
+        onSaved(confirmed);
+      } else {
+        workspace = confirmed;
+        checkpoint(workspace);
+      }
+    };
+    if (pending !== null) {
+      const confirmed = yield* pending;
+      advance(confirmed);
+      if ('workspace' in confirmed && confirmed.variant.language === language) {
+        return;
+      }
     }
-    savedDraft = withArticleImage(draft, 'coverImage', { alt: draft.pendingCover.alt, assetRef: saved.coverAssetRef });
-  }
-  const savedAt = yield* DateTime.now;
-  return {
-    draft: savedDraft,
-    savedAt,
-    variant,
-    workspace: {
-      contentId: content.contentId,
-      contentVersion: content.contentVersion,
-      internalName: title,
-      kind: workspace.kind,
-      selections: workspace.selections,
-      variants: upsertBy(workspace.variants, variant, (item) => item.variantId === variant.variantId),
-    },
-  } satisfies SavedArticle;
-}, Effect.mapError(failureOf));
+    const existing = resolveImages(draft);
+    const needsUpload = existing.body.some((block) => 'pending' in block);
+    const checked = yield* revisionDocument(
+      needsUpload ? { ...existing, body: existing.body.filter((block) => !('pending' in block)) } : existing,
+    );
+    const title = draft.title.trim();
+    const { contentId: currentId, contentVersion, internalName, kind } = workspace;
+    if (currentId === null) {
+      advance(
+        yield* step('create-content', (auth) =>
+          executeCreateContent({ internalName: title, kind }, auth.requestCorrelation, auth).pipe(
+            Effect.flatMap(committed),
+            Effect.map((created) => ({
+              ...workspace,
+              contentId: created.contentId,
+              contentVersion: created.version,
+              internalName: title,
+            })),
+          ),
+        ),
+      );
+    } else if (internalName !== title) {
+      advance(
+        yield* step('rename-content', (auth) =>
+          executeRenameContent(
+            { contentId: currentId, expectedVersion: contentVersion, internalName: title },
+            auth.requestCorrelation,
+            auth,
+          ).pipe(
+            Effect.flatMap(committed),
+            Effect.map((renamed) => ({ ...workspace, contentVersion: renamed.version, internalName: title })),
+          ),
+        ),
+      );
+    }
+    const contentId = Option.getOrThrow(Option.fromNullOr(workspace.contentId));
+    const findVariant = () => workspace.variants.find((variant) => variant.language === language);
+    if (findVariant() === undefined) {
+      advance(yield* step('create-variant', createVariant({ ...workspace, contentId }, language)));
+    }
+    const variant = Option.getOrThrow(Option.fromUndefinedOr(findVariant()));
+    const { headRevisionId, variantId } = variant;
+    yield* uploadBody(draft, workspace, { contentId, variantId });
+    const resolved = needsUpload ? resolveImages(draft) : existing;
+    const cover = draft.pendingCover;
+    const document = needsUpload ? yield* revisionDocument(resolved) : checked;
+    const payload = {
+      contentId,
+      document,
+      variantId,
+      ...(cover && { coverUpload: { alt: cover.alt, image: cover.file.image } }),
+      ...Record.getSomes({ expectedHeadRevisionId: Option.fromNullOr(headRevisionId) }),
+    };
+    advance(yield* step('save-revision', saveRevision({ ...input, workspace }, variant, resolved, payload)));
+  });
+  return { hasPending: () => pending !== null, resolveImages, saveArticleDraft };
+};
 
 /** Publishes the variant's head revision; already published as it is, nothing is sent. */
 export const publishVariant = Effect.fn('ArticleClient.publishVariant')(function* publishVariantOf(

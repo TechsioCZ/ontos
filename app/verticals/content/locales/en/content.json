@@ -115,6 +115,7 @@
         "actions": {
           "save": "Save draft",
           "saving": "Saving…",
+          "newerEdits": "Previous version saved. Save again to include your latest changes.",
           "saved": "Article was saved.",
           "publish": "Publish",
           "publishing": "Publishing…",

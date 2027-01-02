@@ -6,7 +6,8 @@ import {
 } from '@app/core-runtime/media/image-contract';
 import type { MediaImageUpload } from '@app/core-runtime/media/image-contract';
 import type { MediaAssetRef } from '@app/core-runtime/resources/media-asset';
-import { Effect, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
+import { Data, Effect, Schema } from 'effect';
 import { Base64 } from 'effect/encoding';
 
 export const articleImageConstraints = {
@@ -39,9 +40,11 @@ const dimensions = (src: string) =>
       image.src = '';
     });
   }).pipe(Effect.timeout('30 seconds'));
-export interface PreparedImage {
+export class PreparedImage extends Data.Class<{
   readonly image: MediaImageUpload;
   readonly src: string;
+}> {
+  readonly uploadId = SecureRandom.uuidV4Unsafe();
 }
 
 export const prepareImage = Effect.fn('ArticleMedia.prepare')(function* prepareImage(
@@ -64,7 +67,7 @@ export const prepareImage = Effect.fn('ArticleMedia.prepare')(function* prepareI
     filename: file.name,
     full: { ...size, contentBase64 },
   });
-  return { image, src } satisfies PreparedImage;
+  return new PreparedImage({ image, src });
 });
 
 export const uploadImage = Effect.fn('ArticleMedia.upload')(function* uploadImage<E, R>(
