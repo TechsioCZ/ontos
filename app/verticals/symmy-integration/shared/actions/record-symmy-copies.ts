@@ -65,6 +65,8 @@ export const RecordSymmyCopiesPayloadSchema = Schema.Struct({
       /**
        * COPIED: the shop holds what the owners hold. DIFFERS: the shop refused it and a repeat cannot change that.
        * FAILED: it stays due and is copied again after a pause. DUE: a product a copy of every product is to check.
+       * HELD: stock the shop refused for a `reason` that only a change of its source can end. Its records stay, are asked
+       * for no more, and go with the next write of the product that the shop takes the stock by (`stockCodes`).
        * KEPT: stock the shop was not shown to take. Its records stay as they are and are due again after a pause that
        * grows as that of a FAILED product. With a product it says all a failed copy left of one only its stock asked for.
        * SENT: a write of the product is about to be sent; it settles nothing. While the shop has not answered the standing
@@ -74,13 +76,18 @@ export const RecordSymmyCopiesPayloadSchema = Schema.Struct({
        * UNFINISHED: the import still works on the products of these records; they are looked at again after a pause, or
        * as soon as their last step settles.
        */
-      outcome: Schema.Literals(['COPIED', 'DIFFERS', 'DUE', 'FAILED', 'KEPT', 'LISTED', 'SENT', 'UNFINISHED']),
+      outcome: Schema.Literals(['COPIED', 'DIFFERS', 'DUE', 'FAILED', 'HELD', 'KEPT', 'LISTED', 'SENT', 'UNFINISHED']),
       reason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
       /**
        * The writes the record tells of, whether the shop answered them or not. When one of them no longer stands, another run has sent the product
        * since: nothing of the record is taken but the next price change, and what was due stays due.
        */
       sentIds: SymmyShopCopyIdSchema.pipe(Schema.NonEmptyArray, Schema.optionalKey),
+      /**
+       * The codes whose stock the shop took by the writes of `sentIds`, whatever else the product differs in: stock HELD
+       * for them since before `readAt` is settled, since the run read Inventory after that.
+       */
+      stockCodes: Schema.optionalKey(Schema.Array(CopyCodeSchema).check(Schema.isMaxLength(2000))),
       /** How many variants of the product a DUE record stands for. */
       variants: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
     }),

@@ -859,6 +859,8 @@ interface OwnedProduct {
   terms?: SymmyVariantSalesTermsResponse['items'][number]['salesTerms'];
   /** How many Variants the product has: one, unless it says so. */
   variantCount?: number;
+  /** Catalog holds no SKU of it. */
+  withoutSku?: boolean;
 }
 /** When the owners stated the figures of a product. */
 const figuresAt = (product: OwnedProduct | undefined) =>
@@ -915,6 +917,8 @@ interface LedgerRow {
   readonly catalogProductId: string | null;
   readonly codes: readonly string[];
   readonly copyId: string;
+  /** When its stock was held for a reason only its source can end, counted in calls. */
+  readonly heldAt?: number;
   /** Recorded by a copy of every product: no change of it is known. */
   readonly listed: boolean;
   readonly reason?: string | undefined;
@@ -939,6 +943,8 @@ const ledgerOf = () => {
   let rows: readonly LedgerRow[] = [];
   /** The one standing write of each product; a new `sentId` each time it is kept. */
   const sent = new Map<string, SymmySentCopy>();
+  /** Every product has a standing write of an earlier run that says the same. */
+  let isKeptBefore = false;
   /** When the last write of each product was kept, counted in calls: answered or not. */
   const keptAt = new Map<string, number>();
   /** When a write nothing else asks for makes its product due by itself, and how often it did in a row. */
@@ -989,6 +995,15 @@ const ledgerOf = () => {
         : row,
     );
   };
+  /** Refused stock: kept, and not asked for again. */
+  const hold = ({ copyIds, reason }: LedgerCopy) => {
+    const chosen = new Set<string>(copyIds);
+    rows = rows.map((row) => (chosen.has(row.copyId) ? { ...row, heldAt: calls, reason, state: 'differs' } : row));
+  };
+  /** Stock held before the run read the owners goes with a write the shop took it by. */
+  const settleHeld = ({ stockCodes = [] }: LedgerCopy, readAt: number) => {
+    rows = rows.filter((row) => row.heldAt === undefined || row.heldAt > readAt || !overlaps(row, stockCodes));
+  };
   /** Whether the list answers for what asks for one now. */
   const finishList = (copyIds: readonly string[]) => {
     lists += 1;
@@ -1008,7 +1023,8 @@ const ledgerOf = () => {
   const send = ({ attempt, catalogProductId }: LedgerCopy) => {
     assert.isOk(attempt);
     assert.isDefined(catalogProductId);
-    const standing = sent.get(catalogProductId)?.attempt;
+    const earlier = isKeptBefore ? { ...attempt, id: `earlier-${attempt.id}` } : undefined;
+    const standing = sent.get(catalogProductId)?.attempt ?? earlier;
     ids += 1;
     const write = {
       attempt: standing?.digest === attempt.digest ? standing : attempt,
@@ -1034,7 +1050,7 @@ const ledgerOf = () => {
     const { codes, copyIds, differences, outcome, reason, variants = 0 } = copy;
     const state = outcome === 'FAILED' ? 'failed' : 'differs';
     const replaced = rows.filter(
-      (row) => copyIds.some((id) => id === row.copyId) || (row.state === state && names(row, copy)),
+      (row) => copyIds.some((id) => id === row.copyId) || (row.state === state && !row.stock && names(row, copy)),
     );
     rows = rows.filter((row) => !replaced.includes(row));
     if (outcome === 'COPIED') {
@@ -1082,6 +1098,8 @@ const ledgerOf = () => {
       finishList(copyIds);
     } else if (outcome === 'UNFINISHED') {
       putOff(copyIds);
+    } else if (outcome === 'HELD') {
+      hold(copy);
     } else if (outcome === 'KEPT') {
       keep(copyIds);
     } else if (outcome === 'DUE') {
@@ -1170,8 +1188,9 @@ const ledgerOf = () => {
           failed: count('failed'),
           imprecise: differingFor(IMPRECISE_REASON),
           oldestDueSeconds: 0,
-          stockDue: rows.filter(({ stock }) => stock).length,
-          stockFailed: rows.filter(({ stock, tries }) => stock && tries > 0).length,
+          stockDue: rows.filter(({ heldAt, stock }) => stock && heldAt === undefined).length,
+          stockFailed: rows.filter(({ heldAt, stock, tries }) => stock && heldAt === undefined && tries > 0).length,
+          stockHeld: rows.filter(({ heldAt }) => heldAt !== undefined).length,
           unchecked: count('due', true),
           unfinished: 0,
           unpriced: differingFor(UNPRICED_REASON),
@@ -1198,6 +1217,7 @@ const ledgerOf = () => {
         // Another run has sent the product since: nothing is settled, and what was due stays due.
         if (counts(copy)) {
           writes.push(...(copy.outcome === 'SENT' ? [send(copy)] : []));
+          settleHeld(copy, readAt);
           note(copy);
           endOrPause(copy);
         }
@@ -1218,8 +1238,16 @@ const ledgerOf = () => {
       ),
     ),
     unchecked: () => count('due', true),
+    /** An earlier run kept the write of every product and did not send it. */
+    keptBefore: () => {
+      isKeptBefore = true;
+    },
+    /** How many products ever had a write kept. */
+    everKept: () => keptAt.size,
     /** How much accepted stock a copy failed to bring to the shop. */
-    stockFailed: () => rows.filter(({ stock, tries }) => stock && tries > 0).length,
+    stockFailed: () => rows.filter(({ heldAt, stock, tries }) => stock && heldAt === undefined && tries > 0).length,
+    /** How much accepted stock waits for a change of its source. */
+    stockHeld: () => rows.filter(({ heldAt }) => heldAt !== undefined).length,
     /** The codes of every record still kept. */
     waiting: () => rows.map(({ codes }) => codes),
   };
@@ -1318,7 +1346,10 @@ const ownersOf = (
     return {
       count: matching.length,
       items: page.map(
-        ([index, { code, recordId, secondVariantChangesAt, sku, sourceContinuation, variantCount = 1 }]) => {
+        ([
+          index,
+          { code, recordId, secondVariantChangesAt, sku, sourceContinuation, variantCount = 1, withoutSku },
+        ]) => {
           const productRef = {
             moduleId: 'commerce.catalog',
             resourceId: productIdOf(index),
@@ -1351,7 +1382,8 @@ const ownersOf = (
             source: { ...correlation, recordId: recordId ?? `product:erpId:${code}` },
             variantId: id,
             variantSources: ids.map((each, position) => ({
-              sku: position === 0 ? sku : `${sku}-${String(position + 1)}`,
+              // As JSON carries it: what is undefined is absent.
+              sku: withoutSku === true ? undefined : [sku, `${sku}-${String(position + 1)}`][Math.min(position, 1)],
               source: { ...correlation, recordId: `variant:variantId:${code}-V${String(position + 1)}` },
               sourceContinuation,
               variantId: each,
@@ -1688,14 +1720,21 @@ const codesOf = (written: readonly { readonly code: string }[]) => written.map((
 /** One Shell process: its own copies, the commits a test publishes to it, and what it logs as an error. */
 const shellProcess = Effect.fn('test.SymmyCopy.process')(function* shellProcess(
   owners: ReturnType<typeof ownersOf>,
-  test: (shell: { readonly commit: Effect.Effect<void>; readonly errors: readonly string[] }) => Effect.Effect<void>,
+  test: (shell: {
+    readonly commit: Effect.Effect<void>;
+    readonly errors: readonly string[];
+    readonly logs: readonly string[];
+  }) => Effect.Effect<void>,
 ) {
   const errors: string[] = [];
+  const logs: string[] = [];
   const quiet: Console.Console = Object.assign(Object.create(yield* Console.Console), {
     error: (line: string) => {
       errors.push(line);
     },
-    log: () => null,
+    log: (line: string) => {
+      logs.push(line);
+    },
   });
   const sinks: LiveChangeSink[] = [];
   const hub = Layer.mock(LiveChangeHub, {
@@ -1712,7 +1751,7 @@ const shellProcess = Effect.fn('test.SymmyCopy.process')(function* shellProcess(
   yield* Effect.gen(function* runProcess() {
     yield* Layer.build(SymmyMerchandiseCopyLive.pipe(Layer.provide(hub)));
     yield* settle;
-    yield* test({ commit, errors });
+    yield* test({ commit, errors, logs });
   }).pipe(
     Effect.scoped,
     Effect.provideService(SymmyCopyProcess, makeSymmyCopyProcess()),
@@ -1901,7 +1940,7 @@ it.effect(
 const HOUR = 60 * 60_000;
 
 it.effect(
-  'checks a few products a minute also while an import changes others all the time',
+  'checks products once a minute also while an import changes others all the time',
   () => {
     const products = ownedProducts(200);
     const owners = ownersOf(products);
@@ -1916,8 +1955,8 @@ it.effect(
         }).pipe(Effect.repeat({ times: 150 }));
         const checked = new Set(codesOf(owners.writes));
         expect(checked.size).toBeGreaterThan(20);
-        // At most 20 a minute, so the import keeps the shop's only write lane.
-        expect(checked.size).toBeLessThanOrEqual(121);
+        // One run a minute of at most 20 writes, so the import keeps the shop's only write lane.
+        expect(owners.sentTogether.length).toBeLessThanOrEqual(150 + 6 * 20);
       }),
     );
   },
@@ -2192,7 +2231,7 @@ it.effect(
 it.effect(
   'checks every product a little at a time behind what changes, and goes on after a restart where it stopped',
   () => {
-    const products = ownedProducts(350);
+    const products = ownedProducts(1050);
     const owners = ownersOf(products);
     owners.hooks.asked = (audience) => Effect.sleep(CALL_MS.get(audience) ?? 0);
     owners.ledger.everyProductAt(null);
@@ -2201,13 +2240,16 @@ it.effect(
         Effect.gen(function* interrupted() {
           yield* recoverSymmyCopies(owners.admission);
           yield* minutes(1);
-          // Four pages list the products; none is read whole at once.
-          expect(owners.catalogReads.slice(0, 4).map((read) => read.products)).toEqual([100, 100, 100, 50]);
-          expect(owners.ledger.unchecked()).toBe(350 - owners.writes.length);
-          const last = products.at(347);
+          // Eleven pages list the products; none is read whole at once.
+          expect(owners.catalogReads.slice(0, 11).map((read) => read.products)).toEqual([
+            ...Array.from({ length: 10 }, () => 100),
+            50,
+          ]);
+          expect(owners.ledger.unchecked()).toBe(1050 - owners.writes.length);
+          const last = products.at(1047);
           assert.isOk(last);
           last.price = '99';
-          owners.ledger.priced(owners.productIdOf(347));
+          owners.ledger.priced(owners.productIdOf(1047));
           yield* commit;
           yield* seconds(12);
           expect(owners.writes.some(({ code, price }) => code === last.code && price === 9900)).toBe(true);
@@ -2219,14 +2261,13 @@ it.effect(
         Effect.gen(function* resumed() {
           yield* recoverSymmyCopies(owners.admission);
           yield* minutes(1);
-          // At most 20 products, then at least 5 seconds of rest: never more than 240 a minute.
+          // At most 44 products, then at least 5 seconds of rest.
           expect(owners.writes.length - before).toBeGreaterThan(60);
-          expect(owners.writes.length - before).toBeLessThanOrEqual(240);
-          yield* minutes(3);
-          expect(new Set(codesOf(owners.writes)).size).toBe(350);
+          yield* minutes(5);
+          expect(new Set(codesOf(owners.writes)).size).toBe(1050);
           // The changed product is written for its change and once more for its check.
-          expect(owners.writes).toHaveLength(351);
-          expect(owners.catalogReads.filter((read) => read.named === 0)).toHaveLength(4);
+          expect(owners.writes).toHaveLength(1051);
+          expect(owners.catalogReads.filter((read) => read.named === 0)).toHaveLength(11);
           expect(owners.ledger.unchecked()).toBe(0);
         }),
       );
@@ -2263,7 +2304,7 @@ it.effect(
 );
 
 it.effect(
-  'leaves a busy shop to its customers: one slow write ends the checks for a minute, but not a change',
+  'leaves a busy shop to its customers: two slow writes in a row end the checks for a minute, but not a change',
   () => {
     const products = ownedProducts(100);
     const owners = ownersOf(products);
@@ -2296,9 +2337,9 @@ it.effect(
       Effect.gen(function* busyShop() {
         yield* recoverSymmyCopies(owners.admission);
         yield* minutes(10);
-        // Unhindered it is 20 products a run; now it is one a minute, one at a time.
-        expect(owners.writes.length).toBeGreaterThan(5);
-        expect(owners.writes.length).toBeLessThanOrEqual(10);
+        // Unhindered it is 44 products a run; now it is two a minute, one at a time.
+        expect(owners.writes.length).toBeGreaterThan(10);
+        expect(owners.writes.length).toBeLessThanOrEqual(20);
         expect(together).toBe(1);
         expect(owners.ledger.counts()).toEqual({ differing: 0, due: 0, failed: 0 });
         owners.ledger.priced(owners.productIdOf(99));
@@ -2406,8 +2447,8 @@ it.effect(
         owners.ledger.priced(uuidOf(3, 9999), true);
         yield* recoverSymmyCopies(owners.admission);
         yield* seconds(8);
-        expect(owners.writes).toHaveLength(1);
-        expect(owners.ledger.unchecked()).toBe(20);
+        expect(owners.writes).toHaveLength(2);
+        expect(owners.ledger.unchecked()).toBe(18);
         slow = false;
         yield* minutes(3);
         expect(new Set(codesOf(owners.writes)).size).toBe(20);
@@ -2578,6 +2619,33 @@ it.effect('leaves stock Inventory has not answered for, and keeps an item the sh
       expect(owners.ledger.waiting()).toHaveLength(2);
       expect(owners.ledger.waiting()).toContainEqual(['P-0000']);
       expect(owners.ledger.reasons()).toEqual(['NOT_IN_CATALOG']);
+      expect(owners.ledger.stockHeld()).toBe(1);
+    }),
+  );
+});
+
+it.effect('brings held stock with the import of its product, without the stock being sent again', () => {
+  const [other, late] = ownedProducts(2);
+  assert.isOk(other);
+  assert.isOk(late);
+  const products = [other];
+  const owners = ownersOf(products);
+  return shellProcess(owners, ({ commit }) =>
+    Effect.gen(function* lateProduct() {
+      owners.ledger.stock(['P-0001-V1']);
+      yield* copySymmyStockOnAccepted(owners.admission);
+      yield* seconds(60);
+      expect(owners.ledger.reasons()).toEqual(['NOT_IN_CATALOG']);
+      expect(owners.ledger.stockHeld()).toBe(1);
+      expect(owners.writes).toEqual([]);
+      // The product import brings it to Catalog and records the product alone.
+      products.push({ ...late, stock: '7' });
+      owners.ledger.due('P-0001');
+      yield* commit;
+      yield* seconds(60);
+      expect(owners.writes).toEqual([{ code: 'P-0001', price: 1000, sku: 'SKU-0001', stock: 7 }]);
+      expect(owners.ledger.stockHeld()).toBe(0);
+      expect(owners.ledger.waiting()).toEqual([]);
     }),
   );
 });
@@ -3150,25 +3218,202 @@ for (const newer of ['copied the product', 'failed to copy it'] as const) {
 }
 
 it.effect(
-  'keeps the stock of a product the shop does not hold due across a restart, until its first price brings it',
+  'holds the stock of a product the shop does not create across restarts without a retry, until its first price brings it',
   () => {
-    const owners = ownersOf(ownedProducts(1));
-    let holds = false;
-    owners.hooks.storesStock = () => holds;
-    owners.hooks.leavesOut = () =>
-      holds ? [] : [{ catalogVariantId: uuidOf(4, 0), figure: 'PRICE', reason: 'NOT_STORED' }];
-    owners.ledger.stock(['P-0000']);
+    const products = ownedProducts(3);
+    const [unpriced, unnamed, held] = products;
+    assert.isOk(unpriced);
+    assert.isOk(unnamed);
+    assert.isOk(held);
+    unpriced.price = 'NEVER';
+    unnamed.withoutSku = true;
+    const owners = ownersOf(products);
+    let isNative = true;
+    owners.hooks.storesStock = (code) => code !== unpriced.code || unpriced.price !== 'NEVER';
+    owners.hooks.replies = (answer) =>
+      isNative && owners.writes.at(-1)?.code === held.code
+        ? { ...answer, sourceUpsert: { outcome: 'REFUSED', productId: 'native', reason: 'SKU_HELD_BY_NATIVE_PRODUCT' } }
+        : answer;
+    owners.ledger.stock(codesOf(products));
     return Effect.gen(function* stockBeforePrice() {
       for (const _ of ['first', 'after a restart']) {
-        yield* shellProcess(owners, () => recoverSymmyCopies(owners.admission).pipe(Effect.andThen(minutes(5))));
-        expect(owners.ledger.waiting()).toContainEqual(['P-0000']);
-        expect(owners.ledger.stockFailed()).toBe(1);
+        yield* shellProcess(owners, () => recoverSymmyCopies(owners.admission).pipe(Effect.andThen(minutes(90))));
+        expect(owners.ledger.stockFailed()).toBe(0);
+        expect(owners.ledger.stockHeld()).toBe(3);
+        // Each was sent at most once: nothing is asked again while its source is the same.
+        expect(codesOf(owners.writes).toSorted()).toEqual([unpriced.code, held.code]);
       }
-      expect(owners.ledger.reasons()).toEqual(['NOT_STORED']);
-      holds = true;
-      yield* shellProcess(owners, () => recoverSymmyCopies(owners.admission).pipe(Effect.andThen(minutes(61))));
+      expect(new Set(owners.ledger.reasons())).toEqual(
+        new Set(['MISSING_VARIANT_SKU', 'NO_PRICE', 'SKU_HELD_BY_NATIVE_PRODUCT']),
+      );
+      // A count that comes meanwhile is tried once, as it is a change of the source.
+      unpriced.stock = '7';
+      owners.ledger.stock([unpriced.code]);
+      yield* shellProcess(owners, () => recoverSymmyCopies(owners.admission).pipe(Effect.andThen(minutes(90))));
+      expect(owners.writes).toHaveLength(3);
+      // The price, the SKU and the freed SKU each bring the product with the stock Inventory has now.
+      unpriced.price = '10';
+      unnamed.withoutSku = false;
+      isNative = false;
+      for (const index of products.keys()) {
+        owners.ledger.priced(owners.productIdOf(index));
+      }
+      yield* shellProcess(owners, () => recoverSymmyCopies(owners.admission).pipe(Effect.andThen(minutes(2))));
+      expect(owners.writes.slice(3).map(({ code, stock }) => ({ code, stock }))).toEqual([
+        { code: unpriced.code, stock: 7 },
+        { code: unnamed.code, stock: 1 },
+        { code: held.code, stock: 1 },
+      ]);
       expect(owners.ledger.waiting()).toEqual([]);
     });
+  },
+  LONG_TEST_MS,
+);
+
+for (const { kept, name, products: most, writeMs, writes } of [
+  { kept: 44, name: 'new writes', products: 44, writeMs: 60, writes: 20 },
+  { kept: 44, name: 'writes an earlier run left', products: 20, writeMs: 60, writes: 20 },
+  { kept: 12, name: 'writes that are nearly slow', products: 11, writeMs: 1900, writes: 11 },
+]) {
+  it.effect(`makes no more writes in one run of checks than before, and keeps no others: ${name}`, () => {
+    const owners = ownersOf(ownedProducts(100));
+    owners.hooks.asked = (audience) => (audience === 'merchandise' ? Effect.sleep(writeMs) : Effect.void);
+    for (let index = 0; index < 100; index += 1) {
+      owners.ledger.priced(owners.productIdOf(index), true);
+    }
+    if (name === 'writes an earlier run left') {
+      owners.ledger.keptBefore();
+    }
+    return shellProcess(owners, () =>
+      Effect.gen(function* oneRun() {
+        yield* recoverSymmyCopies(owners.admission);
+        // The run is over, and the rest after it is not.
+        yield* seconds(writeMs === 60 ? 4 : 24);
+        expect(owners.sentTogether).toHaveLength(writes);
+        expect(owners.writes).toHaveLength(most);
+        expect(owners.ledger.everKept()).toBe(kept);
+        expect(owners.ledger.unchecked()).toBe(100 - most);
+        yield* minutes(15);
+        expect(new Set(codesOf(owners.writes)).size).toBe(100);
+        expect(owners.ledger.unchecked()).toBe(0);
+      }),
+    );
+  });
+}
+
+const NOTHING_LEFT = { differing: 0, due: 0, failed: 0 };
+/** The products of these positions, each in a write of its own. */
+const aloneFrom = (from: number, to: number) => codesOf(ownedProducts(to).slice(from)).map((code) => [code]);
+for (const { alone, figures, name, next, refusedAt, refusesAlone, writeMs } of [
+  {
+    alone: [],
+    figures: /attempts=20 fallback=0 writeSum=\d+ writeMax=\d+ stop=count /u,
+    name: 'none after the 20th',
+    next: aloneFrom(40, 44),
+    refusedAt: 20,
+    refusesAlone: null,
+    writeMs: () => 60,
+  },
+  {
+    alone: aloneFrom(12, 13),
+    figures: /attempts=14 fallback=1 writeSum=21000 writeMax=2000 stop=time /u,
+    name: 'none once one of them crosses 20 s',
+    next: aloneFrom(13, 16),
+    refusedAt: 13,
+    refusesAlone: null,
+    // 18 s of single writes and a second of the group: the first product sent alone ends at 21 s.
+    writeMs: (write: number) => (write <= 6 || write === 14 ? 2000 : 1000),
+  },
+  {
+    alone: aloneFrom(12, 14),
+    figures: /attempts=15 fallback=2 writeSum=\d+ writeMax=\d+ stop=busy /u,
+    name: 'none after one the shop refuses alone too',
+    // The refused one fails for itself and is tried again, and its neighbours are only sent.
+    next: aloneFrom(13, 16),
+    refusedAt: 13,
+    refusesAlone: 'P-0013',
+    writeMs: () => 60,
+  },
+  {
+    // The four of the group, and three more while the shop has to show again that it takes them.
+    alone: aloneFrom(12, 19),
+    figures: /attempts=20 fallback=4 writeSum=\d+ writeMax=\d+ stop=count /u,
+    name: 'all of them while it may still write',
+    next: aloneFrom(19, 20),
+    refusedAt: 13,
+    refusesAlone: null,
+    writeMs: () => 60,
+  },
+]) {
+  it.effect(
+    `sends the products of a group refused in a run of checks alone within what the run may write: ${name}`,
+    () => {
+      const owners = ownersOf(ownedProducts(100));
+      let asked = 0;
+      let isFirstRun = true;
+      owners.hooks.asked = (audience) => {
+        asked += audience === 'merchandise' ? 1 : 0;
+        return audience === 'merchandise' ? Effect.sleep(writeMs(asked)) : Effect.void;
+      };
+      owners.hooks.refusesWrite = (code) =>
+        owners.sentTogether.length === refusedAt || (isFirstRun && code === refusesAlone);
+      owners.hooks.refusal = () => conflict('merchandise_lifecycle_conflict');
+      for (let index = 0; index < 100; index += 1) {
+        owners.ledger.priced(owners.productIdOf(index), true);
+      }
+      return shellProcess(owners, ({ logs }) =>
+        Effect.gen(function* refusedCheck() {
+          yield* recoverSymmyCopies(owners.admission);
+          // The run is over, and the rest after it is not.
+          yield* seconds(writeMs(1) === 60 ? 4 : 24);
+          expect(owners.sentTogether[refusedAt - 1]).toHaveLength(4);
+          expect(owners.sentTogether.slice(refusedAt)).toEqual(alone);
+          expect(logs.filter((line) => line.includes('attempts='))).toEqual([expect.stringMatching(figures)]);
+          const first = owners.sentTogether.length;
+          // Nothing the run did not write is settled: only what it wrote or was refused alone left the checks.
+          expect(owners.ledger.unchecked()).toBe(100 - owners.writes.length - (refusesAlone === null ? 0 : 1));
+          isFirstRun = false;
+          yield* minutes(15);
+          expect(owners.sentTogether.slice(first, first + next.length)).toEqual(next);
+          expect(new Set(codesOf(owners.writes)).size).toBe(100);
+          expect(owners.ledger.unchecked()).toBe(0);
+          expect(owners.ledger.counts()).toEqual(NOTHING_LEFT);
+        }),
+      );
+    },
+    LONG_TEST_MS,
+  );
+}
+
+it.effect(
+  'finds stock no record asks for within hours in a catalogue of 21,500 products, with a third of the time for it at most',
+  () => {
+    const products = ownedProducts(2150);
+    const owners = ownersOf(products);
+    let working = 0;
+    let writes = 0;
+    owners.hooks.asked = (audience) => {
+      // As long as the calls of the stage take, where one write in seventeen is slow while an import runs.
+      writes += audience === 'merchandise' ? 1 : 0;
+      const write = writes % 17 === 0 ? 4500 : 600;
+      const millis = audience === 'merchandise' ? write : 300;
+      working += millis;
+      return Effect.sleep(millis);
+    };
+    owners.ledger.everyProductAt(0);
+    return shellProcess(owners, () =>
+      Effect.gen(function* wholeCatalogue() {
+        yield* recoverSymmyCopies(owners.admission);
+        // A tenth of the catalogue in a tenth of eight hours.
+        yield* minutes(48);
+        expect(new Set(codesOf(owners.writes)).size).toBe(2150);
+        expect(owners.ledger.unchecked()).toBe(0);
+        expect(owners.ledger.waiting()).toEqual([]);
+        expect(working).toBeLessThan((48 * 60_000) / 2);
+        // 44 products are 12 writes of one and 8 of four.
+        expect(owners.sentTogether.length).toBeLessThanOrEqual(49 * 20);
+      }),
+    );
   },
   LONG_TEST_MS,
 );
@@ -3499,7 +3744,6 @@ const makeDue = (owners: ReturnType<typeof ownersOf>, products: readonly OwnedPr
 };
 /** Twelve products answered one by one, and the three under way beside the twelfth: the next ones go together. */
 const ALONE = 15;
-const NOTHING_LEFT = { differing: 0, due: 0, failed: 0 };
 
 type OwnerChange = Effect.Success<ReturnType<typeof evolveMerchandiseState>>;
 /** The shop as its owner keeps it: every product a write brings goes through the owner's own rules, in its order. */
@@ -3541,6 +3785,50 @@ const nativeShop = () => {
     state: () => state,
   };
 };
+
+it.effect(
+  'links every product the shop sells on its own under a SKU of the catalogue with the first check of every product',
+  () => {
+    const products = ownedProducts(1500);
+    // The last ones of a catalogue: the first check comes to them too, in minutes here.
+    const unlinked = products.slice(-95);
+    const skus = new Set(unlinked.map(({ sku }) => sku));
+    const owners = ownersOf(products);
+    const shop = nativeShop();
+    owners.hooks.saved = (command) => {
+      if (command.variants.some(({ sku }) => skus.has(sku))) {
+        shop.save(command);
+      }
+    };
+    owners.ledger.everyProductAt(0);
+    return Effect.gen(function* linkAll() {
+      for (const sku of skus) {
+        yield* shop.apply(
+          yield* Schema.decodeEffect(MerchandiseCommandSchema)({
+            _tag: 'CreateProduct',
+            active: true,
+            category: 'Ocel',
+            lowStockThreshold: 0,
+            name: sku,
+            priceMinor: 500,
+            sku,
+            taxClassificationCode: 'cz.vat.standard',
+            unit: 'ks',
+          }).pipe(Effect.orDie),
+        );
+      }
+      yield* shellProcess(owners, () => recoverSymmyCopies(owners.admission).pipe(Effect.andThen(minutes(4))));
+      yield* shop.settled;
+      const stored = shop.state().products;
+      expect(stored).toHaveLength(95);
+      expect(
+        stored.filter(({ catalogProductId, importedVia }) => catalogProductId === undefined || importedVia !== 'symmy'),
+      ).toEqual([]);
+      expect(new Set(stored.map(({ symmyStock = [] }) => symmyStock[0]?.onHand))).toEqual(new Set([1]));
+    });
+  },
+  LONG_TEST_MS,
+);
 
 it.effect(
   'brings 100 changed products to the shop in 37 writes instead of 100, each with its own price, SKU and stock',

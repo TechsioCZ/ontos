@@ -1,5 +1,5 @@
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
-import { and, arrayOverlaps, eq, inArray, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, arrayOverlaps, eq, inArray, isNotNull, isNull, lte, notInArray, or, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { Cause, DateTime, Effect, Option, Schema } from 'effect';
 import { END_UNKNOWN_REASON, IMPRECISE_REASON, UNPRICED_REASON } from '../../shared/apis/symmy-copy-recovery.ts';
@@ -48,10 +48,11 @@ const HALF_OF_CHANGES = 250;
 /** The most jobs whose plans one read opens, and the most changed products it answers. */
 const DUE_PRODUCTS = 100;
 /**
- * The most products without a known change one read answers, of those only checked and of those only a write asks for
- * each: more than one run checks. Neither takes the other's place, however many there are of it.
+ * The most products without a known change one read answers: more than one run checks, and a few that only a write asks
+ * for. Neither takes the other's place, however many there are of it.
  */
-const HALF_OF_CHECKS = 25;
+const CHECKS = 100;
+const LEFT_WRITES = 25;
 
 /** A copy of every product is due again this long after the last one listed them. */
 const EVERY_PRODUCT_AGAIN = sql`interval '1 day'`;
@@ -210,9 +211,9 @@ export const readDueShopCopies = (
         union
         (select * from due where changed order by retry_at, copy_id limit ${HALF_OF_CHANGES})
         union
-        (select * from due where not changed and not sent order by every_product desc, retry_at, copy_id limit ${HALF_OF_CHECKS})
+        (select * from due where not changed and not sent order by every_product desc, retry_at, copy_id limit ${CHECKS})
         union
-        (select * from due where sent order by retry_at, copy_id limit ${HALF_OF_CHECKS})
+        (select * from due where sent order by retry_at, copy_id limit ${LEFT_WRITES})
       ), planned as (
         select j.job_id, (item->>'itemId')::uuid as item_id, split_part(item->>'itemKey', '-', 2)::integer as position
         from (
@@ -286,6 +287,10 @@ export const readDueShopCopies = (
 /** An instant as the runs name it; a double holds every one of them exactly. */
 const microseconds = (instant: SQL | typeof symmyShopCopies.createdAt) => sql`extract(epoch from ${instant}) * 1000000`;
 const NOW = microseconds(sql`clock_timestamp()`);
+/** Stock the shop refused for a reason only its source can end, and stock that is still to be copied. */
+const isHeldStock = sql`(${symmyShopCopies.state} = 'differs' and ${symmyShopCopies.askedAt} is not null)`;
+const isStockDue = sql`(${symmyShopCopies.state} = 'due' and ${symmyShopCopies.askedAt} is not null)`;
+
 /** When the due records are read. */
 export const readClock = Effect.fn('SymmyShopCopies.clock')(function* clock(transaction: ScopedTransactionExecutor) {
   const [row] = yield* transaction
@@ -320,9 +325,9 @@ export const readShopPriceCounts = Effect.fn('SymmyShopCopies.counts')(function*
       imprecise: differingFor(IMPRECISE_REASON),
       oldestDueSeconds: sql<number>`coalesce(greatest(0, extract(epoch from clock_timestamp()
         - min(${symmyShopCopies.createdAt}) filter (where ${failed} or (${dueChange})))), 0)::integer`,
-      stockDue: sql<number>`(count(*) filter (where ${symmyShopCopies.askedAt} is not null))::integer`,
-      stockFailed: sql<number>`(count(*) filter (where ${symmyShopCopies.askedAt} is not null
-        and ${symmyShopCopies.tries} > 0))::integer`,
+      stockDue: sql<number>`(count(*) filter (where ${isStockDue}))::integer`,
+      stockFailed: sql<number>`(count(*) filter (where ${isStockDue} and ${symmyShopCopies.tries} > 0))::integer`,
+      stockHeld: sql<number>`(count(*) filter (where ${isHeldStock}))::integer`,
       unchecked: sumWhere(sql`${symmyShopCopies.checkOnly} and ${symmyShopCopies.state} = 'due'`),
       unfinished: sumWhere(
         sql`${symmyShopCopies.state} = 'due' and ${symmyShopCopies.jobId} is not null and ${symmyShopCopies.retryAt} > clock_timestamp()`,
@@ -341,6 +346,7 @@ export const readShopPriceCounts = Effect.fn('SymmyShopCopies.counts')(function*
       oldestDueSeconds: 0,
       stockDue: 0,
       stockFailed: 0,
+      stockHeld: 0,
       unchecked: 0,
       unfinished: 0,
       unpriced: 0,
@@ -384,7 +390,13 @@ const recordKept = Effect.fn('SymmyShopCopies.recordKept')(function* recordKept(
   state: 'differs' | 'failed',
 ) {
   const { catalogProductId, codes, copyIds, reason, variants = 0 } = copy;
-  const earlier = and(eq(symmyShopCopies.state, state), naming([copy]), isNull(symmyShopCopies.jobId));
+  // Held stock is no report of the product: it stays until the shop took it.
+  const earlier = and(
+    eq(symmyShopCopies.state, state),
+    naming([copy]),
+    isNull(symmyShopCopies.jobId),
+    isNull(symmyShopCopies.askedAt),
+  );
   const replaced = yield* transaction
     .delete(symmyShopCopies)
     .where(
@@ -727,6 +739,65 @@ const putOffWrites = (
     );
 
 /**
+ * Keeps refused stock without asking for it again: a retry would be refused alike. A record that was asked for anew
+ * meanwhile has a new id and stays due. One record a code is enough, whatever count it came with: the copy that settles
+ * it reads Inventory then.
+ */
+const holdStock = Effect.fn('SymmyShopCopies.holdStock')(function* holdStock(
+  transaction: ScopedTransactionExecutor,
+  scope: ShopCopyScope,
+  { copyIds, reason }: Copy,
+) {
+  const held = yield* transaction
+    .update(symmyShopCopies)
+    .set({ reason: reason ?? null, retryAt: sql`clock_timestamp()`, state: 'differs' })
+    .where(
+      and(
+        inScope(scope),
+        eq(symmyShopCopies.state, 'due'),
+        isNotNull(symmyShopCopies.askedAt),
+        inArray(symmyShopCopies.copyId, [...copyIds]),
+      ),
+    )
+    .returning({ codes: symmyShopCopies.codes, copyId: symmyShopCopies.copyId });
+  const codes = held.flatMap((row) => row.codes ?? []);
+  if (codes.length > 0) {
+    yield* transaction.delete(symmyShopCopies).where(
+      and(
+        inScope(scope),
+        isHeldStock,
+        arrayOverlaps(symmyShopCopies.codes, codes),
+        notInArray(
+          symmyShopCopies.copyId,
+          held.map(({ copyId }) => copyId),
+        ),
+      ),
+    );
+  }
+});
+
+/** Held stock goes with a write the shop took it by, when the run read Inventory after the stock was held. */
+const settleHeldStock = Effect.fn('SymmyShopCopies.settleHeldStock')(function* settleHeldStock(
+  transaction: ScopedTransactionExecutor,
+  scope: ShopCopyScope,
+  { copies, readAt }: RecordSymmyCopiesPayload,
+) {
+  const taken = copies.flatMap(({ sentIds, stockCodes = [] }) => (sentIds === undefined ? [] : stockCodes));
+  if (taken.length > 0) {
+    yield* transaction
+      .delete(symmyShopCopies)
+      .where(
+        and(
+          inScope(scope),
+          isHeldStock,
+          arrayOverlaps(symmyShopCopies.codes, taken),
+          sql`${microseconds(symmyShopCopies.retryAt)} <= ${readAt}::bigint`,
+        ),
+      );
+  }
+});
+
+/**
  * Records what a run left of each product. A copied product loses only the records the run read before it asked the
  * owners, and its earlier refusals; what was accepted since keeps its own record. Answers the writes to send.
  */
@@ -748,8 +819,21 @@ export const recordShopCopies = Effect.fn('SymmyShopCopies.record')(function* re
   if (shown.length > 0) {
     yield* transaction
       .delete(symmyShopCopies)
-      .where(and(inScope(scope), eq(symmyShopCopies.state, 'differs'), settledBySent(scope, shown)));
+      .where(
+        and(
+          inScope(scope),
+          eq(symmyShopCopies.state, 'differs'),
+          isNull(symmyShopCopies.askedAt),
+          settledBySent(scope, shown),
+        ),
+      );
   }
+  yield* settleHeldStock(transaction, scope, { copies, readAt: payload.readAt });
+  yield* Effect.forEach(
+    copies.filter(({ outcome }) => outcome === 'HELD'),
+    (copy) => holdStock(transaction, scope, copy),
+    { concurrency: 1, discard: true },
+  );
   const kept = copies.flatMap((copy) => (copy.outcome === 'KEPT' ? copy.copyIds : []));
   if (kept.length > 0) {
     yield* transaction
