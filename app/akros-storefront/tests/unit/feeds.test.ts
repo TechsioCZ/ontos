@@ -14,6 +14,8 @@ import { Schema } from "effect";
 import { constVoid } from "effect/Function";
 import { afterAll, afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import type { FeedItem } from "@/feeds/catalog-walk";
+import { productStructuredOffers } from "@/lib/product-structured-offers";
+import { projectProducts } from "@/ontos/catalog-projection";
 import type { FeedContext } from "@/feeds/feed-format";
 import { googleItem } from "@/feeds/google";
 import { heurekaItem } from "@/feeds/heureka";
@@ -27,6 +29,7 @@ import { ownerDouble, stubStorefrontClient } from "../support/owner-relay";
 const context: FeedContext = {
   brandName: "AKROS",
   channelDescription: "Spojovací materiál",
+  countries: ["SK"],
   currency: "EUR",
   locale: "sk",
   origin: "https://shop.test",
@@ -41,12 +44,15 @@ const variant: FeedItem = {
   id: "item-7904",
   imageSrc: "/obrazky/p1/0f9d2c1e-1111-4111-8111-111111111111",
   inStock: true,
+  minimumQuantity: 1,
   path: "/produkt/sroub-din-933-a2?variantDetail=item-7904",
   priceMinor: 12_345,
   productName: "Šroub DIN 933 A2",
   sku: "933A2M6",
   stockCount: 20,
   title: "Šroub DIN 933 A2 M6 x 20",
+  unit: "ks",
+  unitPriceMinor: 12_345,
 };
 const browser = new Window();
 afterAll(async () => {
@@ -317,6 +323,7 @@ const marketCatalog = () => {
     })),
     markets: entries.map((entry) => ({
       effectivePeriod,
+      jurisdictions: [{ code: entry.marketCode, kind: "COUNTRY" }],
       lifecycle: "ACTIVE",
       marketCode: entry.marketCode,
       marketRef: { resourceId: entry.marketId },
@@ -634,7 +641,7 @@ describe("feed route", () => {
       expect(item?.[google ? "G:LINK" : "URL"]).toBe(
         "https://akros.cz/cs/produkt/sroub-din-933-a2?variantDetail=v3",
       );
-      expect(item?.[google ? "G:PRICE" : "PRICE_VAT"]).toBe(google ? "100.00 CZK" : "100.00");
+      expect(item?.[google ? "G:PRICE" : "PRICE_VAT"]).toBe(google ? "1.00 CZK" : "100.00");
       const delivery = feed === "heureka.xml" ? "" : "-1";
       expect(item?.[google ? "G:AVAILABILITY" : "DELIVERY_DATE"]).toBe(
         google ? "backorder" : delivery,
@@ -656,7 +663,7 @@ describe("feed route", () => {
     },
   );
 
-  it("charges VAT once on the tier reached by the first whole lot in all three feeds", async () => {
+  it("charges VAT once on the tier reached by the first whole lot", async () => {
     const lot = {
       ...variantRecords[0],
       active: true,
@@ -711,13 +718,42 @@ describe("feed route", () => {
         "G:DESCRIPTION": expect.stringContaining(
           "0.24 CZK/ks. Minimální odběr: 100 ks. Na objednání",
         ),
-        "G:PRICE": "24.20 CZK",
+        "G:MINIMUM_ORDER_VALUE": "CZ24.20 CZK",
+        "G:PRICE": "0.24 CZK",
       },
     ]);
     const heureka = await readOffers("cs", "heureka.xml");
     const zbozi = await readOffers("cs", "zbozi.xml");
     expect(heureka).toMatchObject([{ DELIVERY_DATE: "", PRICE_VAT: "24.20" }]);
     expect(zbozi).toMatchObject([{ DELIVERY_DATE: "-1", PRICE_VAT: "24.20" }]);
+  });
+
+  it.each([
+    ["sold singly", { unit: "ks" }, {}],
+    [
+      "sold from 10 pieces",
+      { minimumQuantity: 10, unit: "ks" },
+      { "G:MINIMUM_ORDER_VALUE": "CZ12.10 CZK" },
+    ],
+    [
+      "sold by the metre",
+      { unit: "m" },
+      { "G:UNIT_PRICING_BASE_MEASURE": "1m", "G:UNIT_PRICING_MEASURE": "1m" },
+    ],
+  ])("gives Google the unit price of the product page for a product %s", async (_, sale, extra) => {
+    // 1.00 CZK without VAT is 1.21 CZK with it.
+    const product = { ...standalone, ...sale, currentPriceMinor: 100, grossPriceMinor: 121 };
+    pageProducts = [product];
+    const [item] = await readOffers("cs", "google.xml");
+    const [shown] = projectProducts({ market, products: [product], total: 1 }, "cs").products;
+    const jsonLd = productStructuredOffers(shown);
+    expect(jsonLd?.price).toBe("1.21");
+    expect(item["G:PRICE"]).toBe(`${jsonLd?.price} ${jsonLd?.priceCurrency}`);
+    expect(
+      Object.fromEntries(
+        Object.entries(item).filter(([name]) => /MINIMUM|UNIT_PRICING|MULTIPACK/u.test(name)),
+      ),
+    ).toEqual(extra);
   });
 
   it("does not publish another market's offers under the public market's URLs", async () => {
@@ -918,7 +954,13 @@ describe("feed route", () => {
     };
     for (const feed of FEED_NAMES) {
       // oxlint-disable-next-line no-await-in-loop -- one document after the other
-      expect(digest(await readXml(feed)), feed).toBe(before[feed]);
+      const xml = await readXml(feed);
+      // Since then only the price of a minimum quantity moved in Google's: from the price to the minimum order value.
+      const then = xml.replace(
+        /<g:price>1\.00 CZK<\/g:price><g:minimum_order_value><g:country>CZ<\/g:country>(?<price><g:price>100\.00 CZK<\/g:price>)<\/g:minimum_order_value>/u,
+        "$<price>",
+      );
+      expect(digest(then), feed).toBe(before[feed]);
     }
   });
 

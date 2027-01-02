@@ -36,6 +36,7 @@ const contextOf = (origin: string, market: FeedMarket): FeedContext => {
   return {
     brandName: brand.name,
     channelDescription: brand.metadata.description[brandLocale(market.locale)],
+    countries: market.countries ?? [],
     currency: market.currency,
     locale: market.locale,
     origin,

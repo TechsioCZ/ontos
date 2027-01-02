@@ -13,8 +13,10 @@ export interface SitemapPage {
 }
 
 /** A live market with the currency and id its feeds and sitemap are read in. */
-export const feedMarketOf = ({ currency, locale, marketId }: ActiveMarket): FeedMarket =>
-  marketId === undefined ? { currency, locale } : { currency, locale, marketId };
+export const feedMarketOf = ({ countries, currency, locale, marketId }: ActiveMarket): FeedMarket =>
+  marketId === undefined
+    ? { countries, currency, locale }
+    : { countries, currency, locale, marketId };
 
 /**
  * The homepage, every published page, blog article, category and product page of one market, by page key (`home`,
