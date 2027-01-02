@@ -1067,6 +1067,15 @@ it.effect('fails closed on an unusable set answer and never asks again one by on
       (uses) => Response.json({ decisions: uses.slice(1).map(allowed) }),
       (uses) => Response.json({ decisions: [...uses, ...uses.slice(0, 1)].map(allowed) }),
       (uses) => Response.json({ decisions: uses.toReversed().map(allowed) }),
+      ...[{ operation: 'EVIDENCE_READ' }, { consumerModuleId: 'party.registry' }].map(
+        (change) => (uses: readonly SourceProcessingEligibilityRequest[]) =>
+          Response.json({
+            decisions: uses.map((use) => {
+              const decision = allowed(use);
+              return { ...decision, evidence: { ...decision.evidence, ...change } };
+            }),
+          }),
+      ),
       (uses) => Response.json({ decisions: uses.map(() => ({ outcome: 'ALLOWED' })) }),
       () => new Response('not json', { headers: { 'content-type': 'application/json' } }),
       () => {

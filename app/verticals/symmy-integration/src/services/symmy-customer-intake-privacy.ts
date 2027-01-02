@@ -822,7 +822,9 @@ type Decisions = readonly SourceProcessingEligibilityResponse[];
 const answersUse = (decision: SourceProcessingEligibilityResponse, request: SourceProcessingEligibilityRequest) =>
   decision.outcome === 'DENIED' ||
   !Predicate.isTagged(decision.evidence, 'SOURCE_SYNC_PROCESSING_POLICY') ||
-  (computeCanonicalValueHash(decision.evidence.source) === computeCanonicalValueHash(request.source) &&
+  (decision.evidence.operation === request.operation &&
+    decision.evidence.consumerModuleId === request.consumerModuleId &&
+    computeCanonicalValueHash(decision.evidence.source) === computeCanonicalValueHash(request.source) &&
     computeCanonicalValueHash(decision.evidence.target) === computeCanonicalValueHash(request.target));
 
 /** Sends one sealed Read. A set that does not answer each of its uses answers none of them. */

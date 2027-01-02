@@ -505,6 +505,13 @@ const intakeSetScenario = Effect.gen(function* intakeSets() {
     }
     statements[use] = sizes;
     const [one] = sizes;
+    expect(one?.set).toBeGreaterThan(0);
+    expect(one?.each).toBeGreaterThan(0);
+    for (const { each, set, size } of sizes) {
+      if (size > 1) {
+        expect(set).toBeLessThan(each);
+      }
+    }
     expect(sizes.map(({ set }) => set)).toEqual(sizes.map(() => one?.set));
     expect(sizes.map(({ each }) => each)).toEqual(sizes.map(({ size }) => size * (one?.each ?? 0)));
   }
@@ -520,8 +527,8 @@ const intakeSetScenario = Effect.gen(function* intakeSets() {
   ) {
     return expect.unreachable('Expected two prepared contacts and their customer');
   }
-  const mixed = [...roots.slice(0, 5), ...children.slice(0, 5)];
-  const owners = [...subjectIds.slice(0, 5), ...subjectIds.slice(0, 5)];
+  const mixed = [...roots.slice(0, 4), ...children.slice(0, 6)];
+  const owners = [...subjectIds.slice(0, 4), ...subjectIds.slice(0, 6)];
   expect((yield* sameAnswers(ledger, mixed)).answers).toEqual(owners);
   expect((yield* sameAnswers(ledger, mixed.toReversed())).answers).toEqual(owners.toReversed());
   const foreignCommitment = { ...contactOne, preparation: contactTwo.preparation };
@@ -544,20 +551,30 @@ const intakeSetScenario = Effect.gen(function* intakeSets() {
     expect(decisions.map(answerOf)).toEqual(altered.map(() => 'AUTHORITY_NOT_CURRENT'));
   }
 
-  // Evidence only, never a gate: ten customers as the intake asked them before (eight at once) and as one set.
-  const ten = roots.slice(0, 10);
+  // A row held while Privacy answers, through the commit that releases it. Not a measurement of HTTP or
+  // the rest of the production Action. Alternate order so one path does not always pay the first-read cost.
   const eachMillis: number[] = [];
   const setMillis: number[] = [];
   for (let round = 0; round < TIMED_ROUNDS; round += 1) {
-    const [each] = yield* Effect.timed(checkEach(ten));
-    const [set] = yield* Effect.timed(checkSet(ten));
-    eachMillis.push(Duration.toMillis(each));
-    setMillis.push(Duration.toMillis(set));
+    const protocols = [
+      { read: checkEach(mixed), times: eachMillis },
+      { read: checkSet(mixed), times: setMillis },
+    ];
+    for (const { read, times } of round % 2 === 0 ? protocols : protocols.toReversed()) {
+      const { elapsed, value } = yield* ledger.underRowLock(read);
+      expect(value.decisions.map(answerOf)).toEqual(owners);
+      times.push(Duration.toMillis(elapsed));
+    }
   }
-  yield* Effect.logInfo('Privacy intake set evidence', {
-    medianMillisOfTen: { eachEightWide: median(eachMillis), set: median(setMillis) },
-    statements,
-  });
+  yield* Effect.logInfo(
+    'Privacy intake set evidence',
+    JSON.stringify({
+      eachMillis,
+      medianLockMillisOfTen: { eachEightWide: median(eachMillis), set: median(setMillis) },
+      setMillis,
+      statements,
+    }),
+  );
 
   // Facts that change after the preparation decide the recheck: each customer's own, for its record and its contact.
   const [restricted = '', erased = ''] = subjectIds.slice(1, 3);

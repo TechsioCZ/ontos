@@ -23,7 +23,19 @@ import type { SourceProcessingEligibilityRequest } from '@app/privacy-contracts/
 import { sourceProcessingEligibilitySetOperation } from '@app/privacy-contracts/source-processing-eligibility-set';
 import { SourceSyncProcessingPolicySchema } from '@app/privacy-contracts/domain/source-sync-processing-policy';
 import { PgClient } from '@effect/sql-pg';
-import { ConfigProvider, Context, DateTime, Effect, Layer, Option, Redacted, Ref, Schema } from 'effect';
+import {
+  Clock,
+  ConfigProvider,
+  Context,
+  DateTime,
+  Duration,
+  Effect,
+  Layer,
+  Option,
+  Redacted,
+  Ref,
+  Schema,
+} from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import { Statement } from 'effect/sql';
@@ -487,6 +499,33 @@ export const makeSymmyIntakeSetLedger = Effect.fn('PrivacyTests.symmyIntakeSetLe
     };
   });
 
+  // A separate pool holds the representative admission row. The real owner Reads above must still open
+  // independent transactions on CoreDatabase, not savepoints on the connection holding this lock.
+  const connections = yield* loadDatabaseConnectionPair();
+  const admin = Context.get(
+    yield* Layer.build(
+      PgClient.layer({ maxConnections: 1, url: Redacted.make(connections.admin.connectionString) }).pipe(
+        Layer.provide(Reactivity.layer),
+      ),
+    ),
+    PgClient.PgClient,
+  );
+  const underRowLock = <A, E, R>(read: Effect.Effect<A, E, R>) =>
+    Effect.gen(function* measureResidence() {
+      const { started: lockedAt, value } = yield* admin.withTransaction(
+        Effect.gen(function* holdRow() {
+          const locked = yield* admin`select policy_id from privacy.demo_source_processing_policies
+          where tenant_id = ${tenantId} and legal_entity_id = ${legalEntityId} for update`;
+          if (locked.length !== 1) {
+            return yield* Effect.die('Expected exactly one lock row');
+          }
+          const started = yield* Clock.currentTimeNanos;
+          return { started, value: yield* read };
+        }),
+      );
+      return { elapsed: Duration.nanos((yield* Clock.currentTimeNanos) - lockedAt), value };
+    });
+
   /**
    * The record the stage deployment provisions, already ended, so the standing authorization decides every use. Its
    * contract pins the demo company's ids, so a fresh company can hold the record but never match it. Only the
@@ -512,15 +551,6 @@ export const makeSymmyIntakeSetLedger = Effect.fn('PrivacyTests.symmyIntakeSetLe
         validUntil: '2026-11-02T00:00:00.000Z',
       });
       const record = yield* Schema.encodeEffect(SourceSyncProcessingPolicySchema)(policy);
-      const connections = yield* loadDatabaseConnectionPair();
-      const admin = Context.get(
-        yield* Layer.build(
-          PgClient.layer({ maxConnections: 1, url: Redacted.make(connections.admin.connectionString) }).pipe(
-            Layer.provide(Reactivity.layer),
-          ),
-        ),
-        PgClient.PgClient,
-      );
       yield* admin`insert into privacy.demo_source_processing_policies
         (tenant_id, legal_entity_id, policy_id, policy_record)
         values (${tenantId}, ${legalEntityId}, ${policy.policyId}, ${admin.json(record)})`;
@@ -602,5 +632,6 @@ export const makeSymmyIntakeSetLedger = Effect.fn('PrivacyTests.symmyIntakeSetLe
     roots,
     subjectIds: customers.map(({ subjectId }) => subjectId),
     unadmitted: intake(sourceOf('customer:unadmitted')),
+    underRowLock,
   };
 });
