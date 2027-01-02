@@ -437,6 +437,82 @@ describe("OntOS submission recovery", () => {
     },
   );
 
+  it.each([
+    { body: "readable", count: "1", lines: [{ productId: "q" }] },
+    // An order whose request cannot be read leaves every line, rather than guessing what it held.
+    { body: "unreadable", count: "2", lines: [{}, { productId: "q" }] },
+  ])(
+    "takes only the lines of the settled order out of the cart ($body)",
+    async ({ body, count, lines }) => {
+      const user = userEvent.setup();
+      await startNetwork(async (request) => {
+        const url = new URL(request.url).pathname;
+        if (url === "/api/ontos/orders/placement") {
+          return Response.json({ orderId: "order-1", orderNumber: "OBJ-1", state: "placed" });
+        }
+        if (url.endsWith("/checkout")) {
+          return Response.json({
+            paymentMethods: [
+              {
+                id: "CASH_ON_DELIVERY",
+                priceMinor: 0,
+                shippingMethodIds: ["PPL"],
+                title: "Dobírka",
+              },
+            ],
+            shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "PPL" }],
+          });
+        }
+        if (url.endsWith("/account")) {
+          return Response.json({ account: { email: "verified@example.test", id: "customer" } });
+        }
+        if (url.endsWith("/cart")) {
+          return Response.json({ canCheckout: true, issues: [], priceChanged: false });
+        }
+        return Response.redirect(disconnectUrl, 307);
+      });
+      render(
+        <CartProvider>
+          <CheckoutProvider>
+            <Probe />
+          </CheckoutProvider>
+        </CartProvider>,
+      );
+      await waitFor(() => expect(screen.getByTestId<HTMLDataElement>("methods").value).toBe("1"));
+      await user.click(screen.getByTestId("submit"));
+      await waitFor(() => expect(screen.getByTestId<HTMLDataElement>("failed").value).toBe("true"));
+      if (body === "unreadable") {
+        const pending = JSON.parse(sessionStorage.getItem("akros-ontos-pending:default") ?? "null");
+        sessionStorage.setItem(
+          "akros-ontos-pending:default",
+          JSON.stringify({ ...pending, body: "not json" }),
+        );
+      }
+      const cart = parseStoredCart(localStorage.getItem("akros-demo-cart-v3"));
+      const added = { ...cart.lines[0], name: "Matka", productId: "q", sku: "n", slug: "q" };
+      const value = JSON.stringify({ ...cart, lines: [...cart.lines, added] });
+      localStorage.setItem("akros-demo-cart-v3", value);
+      act(() => {
+        window.dispatchEvent(
+          new StorageEvent("storage", {
+            key: "akros-demo-cart-v3",
+            newValue: value,
+            storageArea: localStorage,
+          }),
+        );
+      });
+      await user.click(screen.getByTestId("submit"));
+      await waitFor(() =>
+        expect(screen.getByTestId<HTMLDataElement>("submitted").value).toBe("true"),
+      );
+      await settleBrowser();
+      expect(screen.getByTestId<HTMLDataElement>("count").value).toBe(count);
+      expect(parseStoredCart(localStorage.getItem("akros-demo-cart-v3")).lines).toMatchObject(
+        lines,
+      );
+    },
+  );
+
   it("finds the order of a lost answer when the market closed before the retry", async () => {
     const user = userEvent.setup();
     const requests: string[] = [];
@@ -856,6 +932,84 @@ describe("OntOS submission recovery", () => {
       orderId: "guest-order-1",
       orderNumber: "OBJ-2026-0100",
     });
+  });
+
+  it.each([
+    { delivered: true, name: "" },
+    { delivered: false, name: ", even before its event arrives" },
+  ])("keeps what another tab added while the order was on its way$name", async ({ delivered }) => {
+    const user = userEvent.setup();
+    const pendingOrder = Promise.withResolvers<Response>();
+    const orderArrived = Promise.withResolvers<null>();
+    await startNetwork(async (request) => {
+      const url = new URL(request.url).pathname;
+      if (url.endsWith("/checkout")) {
+        return Response.json({
+          paymentMethods: [
+            {
+              id: "CASH_ON_DELIVERY",
+              priceMinor: 0,
+              shippingMethodIds: ["PPL"],
+              title: "Dobírka",
+            },
+          ],
+          shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "PPL" }],
+        });
+      }
+      if (url.endsWith("/account")) {
+        return Response.json({ account: { email: "verified@example.test", id: "customer" } });
+      }
+      if (url.endsWith("/cart")) {
+        return Response.json({ canCheckout: true, issues: [], priceChanged: false });
+      }
+      orderArrived.resolve(null);
+      return await pendingOrder.promise;
+    });
+    render(
+      <CartProvider>
+        <CheckoutProvider>
+          <Probe />
+        </CheckoutProvider>
+      </CartProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId<HTMLDataElement>("methods").value).toBe("1"));
+    await user.click(screen.getByTestId("submit"));
+    await orderArrived.promise;
+    const cart = parseStoredCart(localStorage.getItem("akros-demo-cart-v3"));
+    const [ordered] = cart.lines;
+    const added = { ...ordered, name: "Matka", productId: "q", sku: "n", slug: "q" };
+    const value = JSON.stringify({ ...cart, lines: [{ ...ordered, quantity: 3 }, added] });
+    localStorage.setItem("akros-demo-cart-v3", value);
+    if (delivered) {
+      act(() => {
+        window.dispatchEvent(
+          new StorageEvent("storage", {
+            key: "akros-demo-cart-v3",
+            newValue: value,
+            storageArea: localStorage,
+          }),
+        );
+      });
+    }
+    await act(async () => {
+      pendingOrder.resolve(
+        Response.json({
+          orderId: "order-1",
+          orderNumber: "OBJ-1",
+          outcome: "PLACED",
+          totalMinor: 121,
+          totalVatMinor: 21,
+        }),
+      );
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId<HTMLDataElement>("submitted").value).toBe("true"),
+    );
+    expect(screen.getByTestId<HTMLDataElement>("count").value).toBe("2");
+    expect(parseStoredCart(localStorage.getItem("akros-demo-cart-v3")).lines).toMatchObject([
+      { productId: "p", quantity: 2 },
+      { productId: "q", quantity: 1 },
+    ]);
   });
 
   it("submits once and clears only the submitted cart after switching carts during an order request", async () => {

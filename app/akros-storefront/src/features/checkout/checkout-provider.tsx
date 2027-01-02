@@ -8,6 +8,7 @@ import { Option, Result, Schema } from "effect";
 import type { Dispatch, ReactNode } from "react";
 import type { Dictionary } from "@/i18n";
 import type { CartState } from "@/features/cart/cart-state";
+import { CartCutRequestSchema } from "@/features/cart/cart-state";
 import type {
   CheckoutDraft,
   DeliveryMethod,
@@ -39,6 +40,7 @@ import {
   useCheckoutAccount,
 } from "@/features/account/header-session";
 import { useCart } from "@/features/cart/cart-provider";
+import type { OrderedLine } from "@/features/cart/cart-provider";
 import {
   createCheckoutDraft,
   getDelivery,
@@ -106,8 +108,27 @@ const pendingSchema = Schema.fromJsonString(
 );
 type PendingOrder = NonNullable<typeof pendingSchema.Type>;
 
+const decodeOrderedLines = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      cart: Schema.Struct({
+        lines: Schema.Array(
+          Schema.Struct({
+            cut: Schema.optionalKey(CartCutRequestSchema),
+            productId: Schema.String,
+            quantity: Schema.Finite,
+            variantId: Schema.optionalKey(Schema.String),
+          }),
+        ),
+      }),
+    }),
+  ),
+);
+
 interface PlacedOrder {
   id: string;
+  /** The lines of the request OntOS placed, which may be fewer than the cart holds now. */
+  ordered: readonly OrderedLine[];
   orderId: string;
   redirectUrl?: string;
 }
@@ -696,7 +717,11 @@ const placedOrderOf = (
     );
   }
   setHasUnconfirmedOrder(false);
-  const placedOrder: PlacedOrder = { id: result.orderNumber, orderId: result.orderId };
+  const placedOrder: PlacedOrder = {
+    id: result.orderNumber,
+    ordered: Option.getOrUndefined(decodeOrderedLines(pending.body))?.cart.lines ?? [],
+    orderId: result.orderId,
+  };
   if (result.paymentRedirectUrl !== undefined) {
     placedOrder.redirectUrl = result.paymentRedirectUrl;
   }
@@ -978,7 +1003,7 @@ const useCheckoutContextValue = ({
     }
     completed.current = order;
     checkoutDispatch({ type: "submitted" });
-    clearCart(activeCartId);
+    clearCart(activeCartId, order.ordered);
     return order;
   };
 
