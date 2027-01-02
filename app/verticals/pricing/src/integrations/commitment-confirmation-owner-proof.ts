@@ -8,6 +8,7 @@ import { PricingCommercialTotalReadySchema } from '@app/pricing-contracts/domain
 import { PricingInstantSchema } from '@app/pricing-contracts/domain/currency-support';
 import { PricingQuotationIssuedSchema } from '@app/pricing-contracts/domain/quotation';
 import type { PricingQuotationIssued } from '@app/pricing-contracts/domain/quotation';
+import { localCrypto } from '@app/core-runtime/crypto/local-crypto';
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
@@ -15,7 +16,6 @@ import { Config, Effect, Redacted, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
 
 const reference = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(100), Schema.isTrimmed());
-const cryptoTimeoutMs = 5000;
 const configuration = Config.all({
   keyRef: Config.schema(reference, 'ONTOS_PRICING_CONFIRMATION_KEY_REF'),
   keyVersion: Config.schema(reference, 'ONTOS_PRICING_CONFIRMATION_KEY_VERSION'),
@@ -50,17 +50,12 @@ export const pricingCommitmentOwnerProof = Effect.gen(function* pricingCommitmen
     return yield* unavailable('Owner signing material is insufficient');
   }
   const { subtle } = globalThis.crypto;
-  const verificationKey = yield* Effect.tryPromise({
+  const verificationKey = yield* localCrypto({
     catch: unavailable,
     try: subtle.importKey.bind(subtle, 'raw', Uint8Array.from(secret), { hash: 'SHA-256', name: 'HMAC' }, false, [
       'verify',
     ]),
-  }).pipe(
-    Effect.timeoutOrElse({
-      duration: cryptoTimeoutMs,
-      orElse: () => Effect.fail(unavailable('Owner verification key import timed out')),
-    }),
-  );
+  });
   const metadata = {
     authority: 'EVIDENCE_ONLY' as const,
     issuerRef: 'commerce.pricing',
@@ -110,7 +105,7 @@ export const pricingCommitmentOwnerProof = Effect.gen(function* pricingCommitmen
     const signature = yield* Effect.fromResult(
       Hex.decode(confirmation.authenticity.proofRef.slice('pricing:confirmation-proof:'.length)),
     ).pipe(Effect.mapError(unavailable));
-    return yield* Effect.tryPromise({
+    return yield* localCrypto({
       catch: unavailable,
       try: subtle.verify.bind(
         subtle,
@@ -119,12 +114,7 @@ export const pricingCommitmentOwnerProof = Effect.gen(function* pricingCommitmen
         Uint8Array.from(signature),
         Uint8Array.from(utf8ToBytes(`commerce.pricing.commitment-confirmation.v1\u0000${canonical}`)),
       ),
-    }).pipe(
-      Effect.timeoutOrElse({
-        duration: cryptoTimeoutMs,
-        orElse: () => Effect.fail(unavailable('Owner proof verification timed out')),
-      }),
-    );
+    });
   });
   const quotationEvidence = (quotation: PricingQuotationIssued, verifiedAt: string) =>
     Schema.encodeEffect(Schema.fromJsonString(PricingQuotationIssuedSchema))(quotation).pipe(

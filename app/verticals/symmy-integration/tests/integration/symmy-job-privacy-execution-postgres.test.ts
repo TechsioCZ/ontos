@@ -441,7 +441,7 @@ it.layer(Layer.mergeAll(SymmyJobPrivacyLive, FetchHttpClient.layer, NodeCrypto.l
       expect(original).toHaveLength(1);
       for (const host of [
         webCryptoDigestFixture(() => Promise.reject(new Error('private digest failure'))),
-        webCryptoDigestFixture(() => Promise.withResolvers<ArrayBuffer>().promise),
+        webCryptoDigestFixture(),
       ]) {
         yield* state.firstDb.transaction((tx) =>
           Effect.gen(function* verifyHashBeforePersistence() {

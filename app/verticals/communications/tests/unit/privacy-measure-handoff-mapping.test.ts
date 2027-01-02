@@ -344,11 +344,11 @@ describe("the owner's answer in Privacy's own Owner Execution Outcome vocabulary
   });
 });
 
-it.effect('never records a Communications receipt when the native handoff hash rejects or stalls', () =>
+it.effect('never records a Communications receipt when the native handoff hash rejects or is missing', () =>
   Effect.gen(function* unrecordedHandoff() {
     for (const host of [
       webCryptoDigestFixture(() => Promise.reject(new Error('private digest failure'))),
-      webCryptoDigestFixture(() => Promise.withResolvers<ArrayBuffer>().promise),
+      webCryptoDigestFixture(),
     ]) {
       const fiber = yield* recordPrivacyMeasureHandoff(
         { invoke: () => Effect.die('unexpected receipt write') },

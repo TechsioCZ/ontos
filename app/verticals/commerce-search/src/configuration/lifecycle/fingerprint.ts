@@ -98,7 +98,7 @@ export const fingerprintConfigurationSection = Effect.fn('CommerceSearch.fingerp
         ),
       ),
     );
-    const digest = yield* sha256Bytes(globalThis.crypto, new TextEncoder().encode(encoded), '5 seconds');
+    const digest = yield* sha256Bytes(globalThis.crypto, new TextEncoder().encode(encoded));
     return Hex.encode(digest);
   },
 );

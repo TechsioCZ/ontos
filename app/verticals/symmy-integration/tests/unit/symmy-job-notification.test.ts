@@ -278,13 +278,11 @@ it.layer(NodeCrypto.layer)((suite) => {
 });
 
 it.layer(Layer.mergeAll(NodeCrypto.layer, FetchHttpClient.layer))((suite) => {
-  suite.effect('preserves the only delivery attempt when the idempotency digest alone stalls', () => {
-    const started = Promise.withResolvers<true>();
+  suite.effect('preserves the only delivery attempt when the idempotency digest alone fails', () => {
     const keyMaterial = `${tenantId}:${jobId}:${policy.policyId}:${policy.revision}`;
     const host = webCryptoDigestFixture((algorithm, data) => {
       if (new TextDecoder().decode(data) === keyMaterial) {
-        started.resolve(true);
-        return Promise.withResolvers<ArrayBuffer>().promise;
+        return Promise.reject(new Error('private digest failure'));
       }
       return globalThis.crypto.subtle.digest(algorithm, data);
     });
@@ -293,12 +291,8 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, FetchHttpClient.layer))((suite) => {
     let settlements = 0;
     const deliver = makeSymmyJobNotificationService([{ ...policy, maxAttempts: 1 }]).deliver(input);
     return Effect.gen(function* verifyAttemptSurvivesLocalOutage() {
-      const stalled = yield* Effect.forkChild(
-        deliver.pipe(Effect.provideService(WebCrypto.WebCrypto, host), Effect.flip),
-      );
-      yield* Effect.promise(() => started.promise);
-      yield* TestClock.adjust(Duration.seconds(5));
-      expect((yield* Fiber.join(stalled)).code).toBe('notification_configuration_unavailable');
+      const failed = yield* deliver.pipe(Effect.provideService(WebCrypto.WebCrypto, host), Effect.flip);
+      expect(failed.code).toBe('notification_configuration_unavailable');
       expect([claims, keys.length, settlements]).toEqual([0, 0, 0]);
       expect(yield* deliver).toBe('delivered');
       expect(keys).toEqual(['symmy-notification:a4f76d6ec407493a4738abf5a3c078e5230fd88c429215de823961e782a7c579']);

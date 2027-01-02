@@ -119,11 +119,9 @@ export const closeAndRecordFinalCartCandidate = Effect.fn('finalCartCandidateSer
     version: 'FINAL_CART_CANDIDATE.v1',
   }).pipe(Effect.mapError(unavailable));
   const materialJson = yield* Schema.encodeEffect(materialJsonSchema)(material).pipe(Effect.mapError(unavailable));
-  const digest = yield* sha256Bytes(
-    yield* WebCrypto.WebCrypto,
-    new TextEncoder().encode(materialJson),
-    '5 seconds',
-  ).pipe(Effect.mapError(unavailable));
+  const digest = yield* sha256Bytes(yield* WebCrypto.WebCrypto, new TextEncoder().encode(materialJson)).pipe(
+    Effect.mapError(unavailable),
+  );
   const candidateHash = Array.from(digest, (value) => value.toString(16).padStart(2, '0')).join('');
   const candidate = yield* Schema.decodeUnknownEffect(Schema.toType(FinalCartCandidateSchema))({
     ...material,

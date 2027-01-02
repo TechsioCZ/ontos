@@ -1,3 +1,4 @@
+import { whileProcessIsBusy } from '@app/core-runtime/testing/busy-process';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import { ReadPrincipalBindingResultSchema } from '@app/core-runtime/auth/external-identity-contracts';
@@ -17,7 +18,10 @@ import { SecureRandom } from 'effect/crypto';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 import { makeCommerceTenantWorkloadCredentials } from '../../api/tenant-workload-credentials.ts';
-import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '../../shared/portal-auth-contracts.ts';
+import {
+  COMMERCE_AUTHENTICATION_NAMESPACE_ID,
+  CommerceSessionReferenceSchema,
+} from '../../shared/portal-auth-contracts.ts';
 import {
   issueStorefrontDiscoveryProofRead,
   runIssueStorefrontDiscoveryProof,
@@ -664,4 +668,39 @@ it.effect('denies the next signed-in admission once the Market or the Storefront
       expect(yield* verify(token)).toEqual({ outcome: 'DENIED' });
     }
   }).pipe(withStandInDatabaseClock),
+);
+
+it.live(
+  'seals a discovery proof when the process is busy for longer than five seconds meanwhile',
+  () =>
+    Effect.scoped(
+      Effect.gen(function* busyProcess() {
+        const cipher = yield* makeDiscoveryCipher(Redacted.make('offline unit cipher material only')).pipe(
+          Effect.provideContext(yield* Layer.build(SecureRandom.layerWebCrypto)),
+        );
+        const sealed = yield* cipher
+          .seal(
+            { ...requested, compositionRevision, correlationId, sellingLegalEntityId: legalEntityId },
+            {
+              authBindingId,
+              bindingId,
+              bindingRevision: 1,
+              expiresAt: millis + 1000,
+              grantRevision: 1,
+              issuedAt: millis,
+              kind: 'RETAIL',
+              principalId: customer,
+              profileRevision: '1',
+              providerSubjectId: 'owner-subject',
+              retailProfileId,
+              sessionRef: yield* Schema.decodeEffect(CommerceSessionReferenceSchema)(
+                `better-auth-session:${COMMERCE_AUTHENTICATION_NAMESPACE_ID}:owner-session`,
+              ),
+            },
+          )
+          .pipe(whileProcessIsBusy({ count: 1, kinds: ['encrypt'], millis: 5500 }));
+        expect(Option.isSome(sealed)).toBe(true);
+      }),
+    ),
+  { timeout: 30_000 },
 );

@@ -371,27 +371,26 @@ it.effect('fails closed when the owner refuses the staged proof', () =>
   }),
 );
 
-it.effect('bounds invitation-proof hashing to five seconds before calling persistence', () =>
-  Effect.gen(function* boundedInvitationHash() {
-    const stalledDigest = makeCommerceAuthSha256(
-      webCryptoDigestFixture(() => Promise.withResolvers<ArrayBuffer>().promise),
-    );
+it.effect('calls persistence only once the invitation-proof hash is answered, however late', () =>
+  Effect.gen(function* lateInvitationHash() {
+    const answered = Promise.withResolvers<ArrayBuffer>();
+    const lateDigest = makeCommerceAuthSha256(webCryptoDigestFixture(() => answered.promise));
     const routineCalls: string[] = [];
     const redemption = counterpartyInvitationClaimRedemptionForTransaction(
       invokerWith((key) => {
         routineCalls.push(key);
         return [];
       }),
-      stalledDigest,
+      lateDigest,
       trustedRedemptionScope,
     );
-    const fiber = yield* redemption.redeem(redemptionInput).pipe(Effect.forkChild);
-    yield* TestClock.adjust('5 seconds');
-    expect(fiber.pollUnsafe()).toBeDefined();
-    const failure = yield* Fiber.join(fiber).pipe(Effect.flip);
-    expectUnavailable(failure);
+    const fiber = yield* redemption.redeem(redemptionInput).pipe(Effect.exit, Effect.forkChild);
+    yield* TestClock.adjust('30 seconds');
+    expect(fiber.pollUnsafe()).toBeUndefined();
     expect(routineCalls).toEqual([]);
-    expect(JSON.stringify(failure)).not.toContain(rawProofText);
+    answered.resolve(new ArrayBuffer(32));
+    yield* Fiber.join(fiber);
+    expect(routineCalls).toEqual(['counterparty-invitation-proof.redeem']);
   }),
 );
 

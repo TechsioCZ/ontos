@@ -1,3 +1,4 @@
+import { localCrypto } from '@app/core-runtime/crypto/local-crypto';
 import { Context, Effect, Layer, Option, Redacted, Ref, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { Base64Url } from 'effect/encoding';
@@ -35,8 +36,6 @@ const IV_BYTES = 12;
 const KEY_SALT = 'commerce.customer-context.portal-auth';
 const KEY_INFO = 'commerce.customer-context/portal-auth/communications/protected-value/v1';
 const SEAL_OPERATION = 'protected-value-seal';
-/** A local cipher call that does not answer in time is an unavailable sealer, never a hang of the flow. */
-const CIPHER_TIMEOUT = '5 seconds';
 
 const ProtectedValueSchema = Schema.fromJsonString(
   Schema.Struct({
@@ -55,23 +54,18 @@ const associatedDataOf = (issuance: PortalAuthIssuance) =>
 /** The failure keeps only its safe kind: a cipher or encoding failure must never carry the plain value. */
 const sealUnavailable = (cause: unknown) =>
   withSafeCause(new PortalAuthCommunicationUnavailable({ operation: SEAL_OPERATION }), cause);
-const timedOut = () => Effect.fail(sealUnavailable('timeout'));
-
-/** One WebCrypto call, bounded and typed. */
-const cipherCall = <Value>(call: () => Promise<Value>) =>
-  Effect.tryPromise({ catch: sealUnavailable, try: call }).pipe(
-    Effect.timeoutOrElse({ duration: CIPHER_TIMEOUT, orElse: timedOut }),
-  );
 
 /** The AES-GCM key of the realm secret; never exported. */
 const deriveKey = (secret: Redacted.Redacted) => {
   const { subtle } = globalThis.crypto;
-  return cipherCall(
-    subtle.importKey.bind(subtle, 'raw', secret.pipe(Redacted.value, utf8), 'HKDF', false, ['deriveKey']),
-  ).pipe(
+  return localCrypto({
+    catch: sealUnavailable,
+    try: subtle.importKey.bind(subtle, 'raw', secret.pipe(Redacted.value, utf8), 'HKDF', false, ['deriveKey']),
+  }).pipe(
     Effect.flatMap((base) =>
-      cipherCall(
-        subtle.deriveKey.bind(
+      localCrypto({
+        catch: sealUnavailable,
+        try: subtle.deriveKey.bind(
           subtle,
           { hash: 'SHA-256', info: utf8(KEY_INFO), name: 'HKDF', salt: utf8(KEY_SALT) },
           base,
@@ -79,7 +73,7 @@ const deriveKey = (secret: Redacted.Redacted) => {
           false,
           ['encrypt', 'decrypt'],
         ),
-      ),
+      }),
     ),
   );
 };
@@ -131,14 +125,15 @@ const makeProtectedValueSealer = Effect.fn('CommercePortalAuthProtectedValueSeal
       ],
       { concurrency: 1 },
     );
-    const body = yield* cipherCall(
-      subtle.encrypt.bind(
+    const body = yield* localCrypto({
+      catch: sealUnavailable,
+      try: subtle.encrypt.bind(
         subtle,
         { additionalData: associatedDataOf(held.issuance), iv: new Uint8Array(iv), name: 'AES-GCM' },
         derived,
         utf8(plain),
       ),
-    );
+    });
     return `${FORMAT}.${Base64Url.encode(iv)}.${Base64Url.encode(new Uint8Array(body))}`;
   });
 
@@ -152,14 +147,15 @@ const makeProtectedValueSealer = Effect.fn('CommercePortalAuthProtectedValueSeal
       return Option.none();
     }
     // a value that does not authenticate (another secret, another issuance, a tampered row) opens to nothing
-    const plain = yield* cipherCall(
-      subtle.decrypt.bind(
+    const plain = yield* localCrypto({
+      catch: sealUnavailable,
+      try: subtle.decrypt.bind(
         subtle,
         { additionalData: associatedDataOf(issuance), iv: parts.value.iv, name: 'AES-GCM' },
         derived.value,
         parts.value.body,
       ),
-    ).pipe(Effect.option);
+    }).pipe(Effect.option);
     return plain.pipe(Option.flatMap(openedValueOf));
   });
 

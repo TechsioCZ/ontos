@@ -1,5 +1,6 @@
 import { Effect, PlatformError, Schema } from 'effect';
-import type { Duration } from 'effect';
+
+import { localCrypto } from './local-crypto.ts';
 
 export { computeCanonicalValueHash } from '../actions/canonical-value-hash.ts';
 
@@ -13,20 +14,12 @@ const unavailable = (cause: unknown) =>
     module: 'WebCrypto',
   });
 
-/** SHA-256 for boundaries promising a typed outage. The caller owns the time budget. */
-export const sha256Bytes = (
-  crypto: Pick<typeof globalThis.crypto, 'subtle'>,
-  bytes: Uint8Array<ArrayBuffer>,
-  duration: Duration.Input,
-) =>
+/** SHA-256 for boundaries promising a typed outage. */
+export const sha256Bytes = (crypto: Pick<typeof globalThis.crypto, 'subtle'>, bytes: Uint8Array<ArrayBuffer>) =>
   Effect.try({
     catch: unavailable,
     try: () => crypto.subtle.digest.bind(crypto.subtle, 'SHA-256', bytes),
   }).pipe(
-    Effect.flatMap((digest) => Effect.tryPromise({ catch: unavailable, try: digest })),
-    Effect.timeoutOrElse({
-      duration,
-      orElse: () => Effect.fail(PlatformError.systemError({ _tag: 'TimedOut', method: 'digest', module: 'WebCrypto' })),
-    }),
+    Effect.flatMap((digest) => localCrypto({ catch: unavailable, try: digest })),
     Effect.map((result) => new Uint8Array(result)),
   );

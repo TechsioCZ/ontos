@@ -1403,9 +1403,7 @@ export const cartPopulationService = (transaction: ScopedTransactionExecutor, sc
     if (bytes.length > 2_097_152) {
       return yield* unavailable();
     }
-    const hashed = yield* sha256Bytes(yield* WebCrypto.WebCrypto, bytes, '5 seconds').pipe(
-      Effect.mapError(unavailable),
-    );
+    const hashed = yield* sha256Bytes(yield* WebCrypto.WebCrypto, bytes).pipe(Effect.mapError(unavailable));
     const digest = hexadecimalDigest(hashed);
     const observedAt = yield* trustedNow.pipe(Effect.mapError(unavailable));
     return yield* Schema.decodeUnknownEffect(OpenSelectionPopulationResponseSchema)({
@@ -1557,11 +1555,9 @@ export const cartPopulationService = (transaction: ScopedTransactionExecutor, sc
     const canonical = yield* Schema.encodeEffect(
       OpenSelectionPopulationV2EntrySchema.pipe(Schema.Array, Schema.fromJsonString),
     )(kept).pipe(Effect.mapError(unavailable));
-    const hashed = yield* sha256Bytes(
-      yield* WebCrypto.WebCrypto,
-      new TextEncoder().encode(canonical),
-      '5 seconds',
-    ).pipe(Effect.mapError(unavailable));
+    const hashed = yield* sha256Bytes(yield* WebCrypto.WebCrypto, new TextEncoder().encode(canonical)).pipe(
+      Effect.mapError(unavailable),
+    );
     const observedAt = yield* trustedNow.pipe(Effect.mapError(unavailable));
     return yield* Schema.decodeUnknownEffect(OpenSelectionPopulationV2ResponseSchema)({
       entries: encodedEntries,

@@ -111,7 +111,7 @@ describe('The enrollment verification issuance and its replay (#1406)', () => {
 
   for (const [name, digest] of [
     ['fails', () => Promise.reject(new Error('Host digest unavailable'))],
-    ['stalls', () => Promise.withResolvers<ArrayBuffer>().promise],
+    ['is missing', undefined],
   ] as const) {
     it.effect(`a host digest that ${name} reports unavailability without reserving an issuance`, () =>
       Effect.gen(function* boundedReplay() {

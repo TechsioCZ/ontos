@@ -216,8 +216,7 @@ export const ProcessCompositionValidationLive = Layer.effect(
 
 /**
  * The checked read behind `ActiveApplicationCompositionServiceContract.admittingText`, with its one entry. Only a
- * successful check is shared: callers presenting the same invalid text each run their own check, one after another,
- * each bounded by the check's own time budget.
+ * successful check is shared: callers presenting the same invalid text each run their own check, one after another.
  */
 const admitEachTextOnce = Effect.fn('ActiveApplicationComposition.admitEachTextOnce')(function* admitEachTextOnce<
   Service,

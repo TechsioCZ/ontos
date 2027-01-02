@@ -18,7 +18,7 @@ import {
 import { sha256Bytes } from '@app/core-runtime/crypto/sha256';
 import { PurchasePurposePricingVerificationRequestSchema } from '@app/pricing-contracts/domain/purchase-purpose-pricing';
 import { PurchasePurposeTaxVerificationRequestSchema } from '@app/tax-contracts/domain/purchase-purpose-tax-contracts';
-import { Duration, Effect, Schema } from 'effect';
+import { Effect, Schema } from 'effect';
 import {
   CartCandidateReceiptSchema,
   CartChangeCandidateMaterialSchema,
@@ -51,7 +51,7 @@ const hex = (bytes: Uint8Array): string => Array.from(bytes, (value) => value.to
  */
 export const candidateDigestOf = (material: CartChangeCandidateMaterial) =>
   encodeCartChangeCandidateMaterial(material).pipe(
-    Effect.flatMap((text) => sha256Bytes(globalThis.crypto, new TextEncoder().encode(text), Duration.seconds(2))),
+    Effect.flatMap((text) => sha256Bytes(globalThis.crypto, new TextEncoder().encode(text))),
     Effect.map(hex),
   );
 
@@ -61,7 +61,7 @@ export const candidateDigestOf = (material: CartChangeCandidateMaterial) =>
  */
 export const cartTransferCandidateDigestOf = (material: CartTransferCandidateMaterial) =>
   encodeCartTransferCandidateMaterial(material).pipe(
-    Effect.flatMap((text) => sha256Bytes(globalThis.crypto, new TextEncoder().encode(text), Duration.seconds(2))),
+    Effect.flatMap((text) => sha256Bytes(globalThis.crypto, new TextEncoder().encode(text))),
     Effect.map(hex),
   );
 
@@ -71,7 +71,7 @@ export const cartTransferCandidateDigestOf = (material: CartTransferCandidateMat
  */
 export const cartRepeatCandidateDigestOf = (material: CartRepeatCandidateMaterial) =>
   encodeCartRepeatCandidateMaterial(material).pipe(
-    Effect.flatMap((text) => sha256Bytes(globalThis.crypto, new TextEncoder().encode(text), Duration.seconds(2))),
+    Effect.flatMap((text) => sha256Bytes(globalThis.crypto, new TextEncoder().encode(text))),
     Effect.map(hex),
   );
 
@@ -80,7 +80,7 @@ const encodeRepeatLines = Schema.encodeEffect(Schema.fromJsonString(Schema.Array
 /** The digest of the source lines of one repeat, as the edge, the verification and the Action all compute it. */
 export const repeatLinesDigestOf = (lines: readonly RepeatHistoricalLine[]) =>
   encodeRepeatLines(lines).pipe(
-    Effect.flatMap((text) => sha256Bytes(globalThis.crypto, new TextEncoder().encode(text), Duration.seconds(2))),
+    Effect.flatMap((text) => sha256Bytes(globalThis.crypto, new TextEncoder().encode(text))),
     Effect.map(hex),
   );
 
@@ -108,7 +108,6 @@ export const repeatPurchaseIntentIdOf = (input: {
         input.idempotencyKey,
       ].join('\u0000'),
     ),
-    Duration.seconds(2),
   ).pipe(
     Effect.map((digest) => {
       const bytes = digest.slice(0, 16);
@@ -128,11 +127,7 @@ export const newOccurrenceIdsOf = (candidateDigest: string, count: number) =>
   Effect.forEach(
     Array.from({ length: count }, (_, index) => index),
     (index) =>
-      sha256Bytes(
-        globalThis.crypto,
-        new TextEncoder().encode(`cart-occurrence:v1:${candidateDigest}:${index}`),
-        Duration.seconds(2),
-      ).pipe(
+      sha256Bytes(globalThis.crypto, new TextEncoder().encode(`cart-occurrence:v1:${candidateDigest}:${index}`)).pipe(
         Effect.map((digest) => {
           const bytes = digest.slice(0, 16);
           // Version 4 and the RFC 4122 variant, set arithmetically on the high bits of bytes 6 and 8.

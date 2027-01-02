@@ -1,6 +1,6 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
-import { ConfigProvider, Context, DateTime, Effect, Layer, Schema } from 'effect';
+import { ConfigProvider, Context, DateTime, Effect, Fiber, Layer, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
 import { TestClock } from 'effect/testing';
 import { FetchHttpClient, HttpClient } from 'effect/http';
@@ -236,3 +236,17 @@ it.effect('builds the live authority service before source configuration is avai
     expect(requestCount).toBe(0);
   });
 });
+
+it.effect('ends a read the composition source never answers as unavailable after its own five seconds', () =>
+  Effect.gen(function* silentSource() {
+    yield* TestClock.setTime(Date.parse('2026-09-22T10:00:00.000Z'));
+    const authority = yield* configuredAuthority(environmentWithUrl, () => Promise.withResolvers<Response>().promise);
+    const waiting = yield* loadActiveApplicationComposition(authority).pipe(Effect.flip, Effect.forkChild);
+    yield* TestClock.adjust('4999 millis');
+    expect(waiting.pollUnsafe()).toBeUndefined();
+    yield* TestClock.adjust('1 millis');
+    const failure = yield* Fiber.join(waiting);
+    expect(Schema.is(ActiveApplicationCompositionUnavailableError)(failure)).toBe(true);
+    expect(Schema.is(ActiveApplicationCompositionSourceReadError)(failure.cause)).toBe(true);
+  }),
+);

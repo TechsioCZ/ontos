@@ -9,7 +9,7 @@ import { SymmyJobPrivacyExecutionError } from './symmy-job-privacy-execution-err
 export const symmyJobPrivacyDigest = Effect.fn('SymmyJobPrivacy.digest')(function* digest(value: string) {
   const host = yield* WebCrypto.WebCrypto;
   return Hex.encode(
-    yield* sha256Bytes(host, new TextEncoder().encode(value), '5 seconds').pipe(
+    yield* sha256Bytes(host, new TextEncoder().encode(value)).pipe(
       Effect.catchTag('PlatformError', () =>
         Effect.fail(new SymmyJobPrivacyExecutionError({ code: 'privacy_execution_unavailable' })),
       ),

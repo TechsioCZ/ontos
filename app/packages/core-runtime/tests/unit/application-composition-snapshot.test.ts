@@ -1,6 +1,6 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
-import { Cause, Clock, Context, DateTime, Effect, Exit, Fiber, Layer, Schema } from 'effect';
+import { Cause, Clock, Context, DateTime, Effect, Exit, Fiber, Layer, Result, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
 import { TestClock } from 'effect/testing';
 import { expect, it, rstest } from 'effect-rstest';
@@ -225,15 +225,17 @@ it.effect('rejects authority whose observation is in the future once its bundle 
   }),
 );
 
-it.effect('fails closed when immutable bundle verification exceeds its time budget', () =>
-  Effect.gen(function* boundStalledDigestVerification() {
+it.effect.each([
+  { accepted: true, bundle: 'the complete bundle' },
+  { accepted: false, bundle: 'another bundle' },
+])('waits for its own verification however late it is answered, and it names $bundle', ({ accepted }) =>
+  Effect.gen(function* lateDigest() {
     yield* TestClock.setTime(Date.parse(observedAt));
     const futureExpiry = yield* Schema.decodeEffect(Schema.DateTimeUtcFromString)('2026-10-02T13:00:00.000Z');
-    const input = {
-      ...snapshot(),
-      validUntil: futureExpiry,
-    };
-    const digestBytes = Uint8Array.from(Buffer.from(input.composition.revision, 'hex')).buffer;
+    const input = { ...snapshot(), validUntil: futureExpiry };
+    const digestBytes = Uint8Array.from(
+      Buffer.from(accepted ? input.composition.revision : 'f'.repeat(64), 'hex'),
+    ).buffer;
     const digestCompletion = Promise.withResolvers<ArrayBuffer>();
     const digest = rstest.spyOn(globalThis.crypto.subtle, 'digest').mockImplementation(() => digestCompletion.promise);
     yield* Effect.addFinalizer(() =>
@@ -242,13 +244,21 @@ it.effect('fails closed when immutable bundle verification exceeds its time budg
         digest.mockRestore();
       }),
     );
-    const validation = yield* validateActiveApplicationCompositionSnapshot(input).pipe(Effect.flip, Effect.forkChild);
+    const validation = yield* validateActiveApplicationCompositionSnapshot(input).pipe(Effect.result, Effect.forkChild);
     yield* Effect.yieldNow;
     expect(digest).toHaveBeenCalledTimes(1);
-    yield* TestClock.adjust('5 seconds');
-    const error = yield* Fiber.join(validation);
-    expect(error).toBeInstanceOf(ActiveApplicationCompositionUnavailableError);
-    expect(Schema.is(ApplicationCompositionValidationError)(error.cause)).toBe(true);
+    yield* TestClock.adjust('30 seconds');
+    expect(validation.pollUnsafe()).toBeUndefined();
+    digestCompletion.resolve(digestBytes);
+    const answer = yield* Fiber.join(validation);
+    if (Result.isSuccess(answer)) {
+      expect(accepted).toBe(true);
+      expect(answer.success).toEqual(input);
+    } else {
+      expect(accepted).toBe(false);
+      expect(answer.failure).toBeInstanceOf(ActiveApplicationCompositionUnavailableError);
+      expect(Schema.is(ApplicationCompositionValidationError)(answer.failure.cause)).toBe(true);
+    }
   }),
 );
 
