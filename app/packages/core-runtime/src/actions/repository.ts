@@ -1,7 +1,7 @@
 import type { StoredRequestEvidence } from '../http/request-evidence.ts';
 import { CurrentRequestEvidence, storedEvidence } from '../http/request-evidence.ts';
 import { readVerifiedGatewayRecovery } from '../auth/system-principal-context-provenance.ts';
-import { and, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
 import { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { Cause, Context, DateTime, Effect, Layer, Option, Schema } from 'effect';
@@ -24,7 +24,11 @@ import {
   getActionInvocationPersistenceErrorCause,
 } from './errors.ts';
 import type { ActionEvidenceSnapshot } from './events.ts';
-import { ReportableReasonCodesSchema, reportableReasonCodes } from '../access/enforcement/reason-codes.ts';
+import {
+  isOnlyWorkloadUnbound,
+  ReportableReasonCodesSchema,
+  reportableReasonCodes,
+} from '../access/enforcement/reason-codes.ts';
 import { OperationContextUnavailable } from '../operations/operation-context-unavailable.ts';
 import { ReadEvidencePersistenceError } from '../reads/read-evidence-persistence-error.ts';
 import {
@@ -635,16 +639,20 @@ export const makeActionRepository = (crypto: SecureRandom.SecureRandom['Service'
   const loadRecordedRejection: ActionRepositoryService['loadRecordedRejection'] = Effect.fn(
     'makeActionRepository.loadRecordedRejection',
   )(function* loadRecordedRejectionEffect(executor: Pick<CoreDatabaseExecutor, 'select'>, invocationId: string) {
-    const rows = yield* executor
-      .select({
-        evidence: auditEvents.evidenceJson,
-        outcomeCode: auditEvents.outcomeCode,
-        outcomeStage: auditEvents.outcomeStage,
-      })
-      .from(auditEvents)
-      .where(and(eq(auditEvents.actionInvocationId, invocationId), eq(auditEvents.eventType, 'action.rejected')))
-      .limit(1)
-      .pipe(Effect.mapError((cause) => persistenceFailure('Unable to load the recorded Action rejection', cause)));
+    const rows = yield* (
+      executor
+        .select({
+          evidence: auditEvents.evidenceJson,
+          outcomeCode: auditEvents.outcomeCode,
+          outcomeStage: auditEvents.outcomeStage,
+        })
+        .from(auditEvents)
+        .where(and(eq(auditEvents.actionInvocationId, invocationId), eq(auditEvents.eventType, 'action.rejected')))
+        // Refusals for a missing workload binding may precede the one that ended the invocation.
+        .orderBy(desc(auditEvents.occurredAt))
+        .limit(1)
+        .pipe(Effect.mapError((cause) => persistenceFailure('Unable to load the recorded Action rejection', cause)))
+    );
     const [rejection] = rows;
     if (rejection?.outcomeStage === 'authz') {
       const reasons: readonly string[] = hasRecordedReasonCodes(rejection.evidence)
@@ -805,9 +813,12 @@ export const makeActionRepository = (crypto: SecureRandom.SecureRandom['Service'
           })
           .pipe(Effect.mapError((cause) => transactionFailure(failureReason, cause)));
 
-        yield* markInvocationRejected(transaction, input.actionInvocationId).pipe(
-          Effect.mapError((cause) => transactionFailure(failureReason, cause)),
-        );
+        // The refusal is audited, and the invocation stays open: its key is admitted once the binding is in effect.
+        if (!isOnlyWorkloadUnbound(input.reasonCodes)) {
+          yield* markInvocationRejected(transaction, input.actionInvocationId).pipe(
+            Effect.mapError((cause) => transactionFailure(failureReason, cause)),
+          );
+        }
         return Option.none<ActionRecordedRejection>();
       },
     );

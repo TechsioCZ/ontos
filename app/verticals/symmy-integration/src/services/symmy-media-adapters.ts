@@ -36,6 +36,7 @@ import {
   symmyJobWorkerUnavailable,
 } from './symmy-job-worker-error.ts';
 import { SymmyMediaUploads } from './symmy-media-upload.service.ts';
+import { awaitsWorkloadBinding } from './symmy-owner-answer-settles.ts';
 
 const catalogAudience = 'catalog';
 const catalogModule = 'commerce.catalog';
@@ -636,6 +637,9 @@ const executeGallery = Effect.fn('SymmyMediaAdapters.execute')(function* execute
       // The worker's own answers, a continuation among them, are not an owner's.
       if (Schema.is(SymmyJobWorkerError)(error)) {
         return Effect.fail(error);
+      }
+      if (awaitsWorkloadBinding(input.context)(error)) {
+        return Effect.fail(symmyJobWorkerUnavailable(error));
       }
       return Option.match(
         Schema.decodeUnknownOption(problemStatus)(error).pipe(

@@ -1307,6 +1307,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
           new ActionPermissionDenied({
             code: 'action_permission_denied',
             reason: 'permission denied fixture',
+            reasons: ['deny.workload_unbound'],
           }),
           403,
           'PartyCommandForbiddenProblem',
@@ -1414,6 +1415,9 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
           expect(response.status, nextFailure.code).toBe(expectedStatus);
           const body = yield* Effect.promise(() => response.json());
           expect(Predicate.isTagged(body, expectedTag), nextFailure.code).toBe(true);
+          if (Schema.is(ActionPermissionDenied)(nextFailure)) {
+            expect(body).toMatchObject({ reasons: nextFailure.reasons });
+          }
         }),
       );
     }),

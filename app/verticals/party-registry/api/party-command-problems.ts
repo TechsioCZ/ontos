@@ -1,4 +1,4 @@
-import type { ActionCoreError } from '@app/core-runtime';
+import type { ActionCoreError, ActionPermissionDenied } from '@app/core-runtime';
 import { Effect, HttpApiMiddleware } from '@modern-js/bff-effect/effect-edge';
 import { Match, Schema } from 'effect';
 
@@ -62,6 +62,8 @@ export const partyCommandProblem = {
       title: 'Party Registry command forbidden',
       type: 'https://ontos.dev/problems/party-command-forbidden',
     }),
+  permissionDenied: ({ reasons = [] }: ActionPermissionDenied): ProblemOf<'PartyCommandForbiddenProblem'> =>
+    PartyCommandForbiddenProblemSchema.make({ ...partyCommandProblem.forbidden(), reasons }),
   notFound: (): ProblemOf<'PartyCommandNotFoundProblem'> =>
     PartyCommandNotFoundProblemSchema.make({
       detail: 'The requested Party Registry resource was not found.',
@@ -160,7 +162,7 @@ export const mapPartyActionProblem = (error: PartyActionError): PartyCommandProb
       ActionInvocationStateError: (failure) => partyCommandProblem.conflict(failure.code),
       ActionPayloadValidationError: partyCommandProblem.invalid,
       ActionPermissionCheckError: partyCommandProblem.unavailable,
-      ActionPermissionDenied: partyCommandProblem.forbidden,
+      ActionPermissionDenied: partyCommandProblem.permissionDenied,
       ActionPolicyDenied: () => partyCommandProblem.ineligible('action_policy_denied'),
       ActionPolicyEvaluationError: partyCommandProblem.unavailable,
       ActionRequestHashConflict: (failure) => partyCommandProblem.conflict(failure.code),

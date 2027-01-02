@@ -973,6 +973,13 @@ tenantSuite('access cutover scenarios', (suite) => {
             registration: workloadActionRegistration,
             transport: transport('workload-bound'),
           });
+          // The refusal for a missing binding ended nothing: its own key runs now that the binding is in effect.
+          yield* scenario.runAction({
+            payload: { value: 'workload' },
+            principal: workloadScope,
+            registration: workloadActionRegistration,
+            transport: transport('workload-unbound'),
+          });
           yield* scenario.runAction({
             payload: { value: 'workload' },
             principal: workloadScope,

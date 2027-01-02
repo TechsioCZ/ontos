@@ -156,7 +156,7 @@ import type {
   SymmyEffectAdapterInput,
 } from './symmy-effect-adapters.service.ts';
 import { symmyJobWorkerUnavailable } from './symmy-job-worker-error.ts';
-import { ownerRefused, SymmyOwnerAnswerSettles } from './symmy-owner-answer-settles.ts';
+import { awaitsWorkloadBinding, ownerRefused, SymmyOwnerAnswerSettles } from './symmy-owner-answer-settles.ts';
 import { readOriginalOwnerAttempt } from './symmy-owner-request-recovery.ts';
 import { symmyBulkAdapterOf } from './symmy-bulk-owner-adapter.ts';
 import { delegatedOwnerContext } from './symmy-delegated-owner-context.ts';
@@ -620,6 +620,7 @@ const ownerFailureSchema = Schema.Struct({
   code: Schema.optionalKey(Schema.String),
   status: Schema.optionalKey(Schema.Number),
 });
+const isStaleSourceCode = Schema.is(Schema.Literals(['SOURCE_STALE', 'customer_group_source_stale']));
 const ownerFailure = Effect.fn('SymmyPartyCommerceAdapters.ownerFailure')(function* ownerFailure(
   input: SymmyEffectAdapterInput,
   cause: unknown,
@@ -657,6 +658,9 @@ const ownerFailure = Effect.fn('SymmyPartyCommerceAdapters.ownerFailure')(functi
   if (Schema.is(PartyCommandUnprocessableProblemSchema)(cause)) {
     return yield* outcome(input, 'denied', cause.code);
   }
+  if (awaitsWorkloadBinding(input.context)(cause)) {
+    return yield* symmyJobWorkerUnavailable(cause);
+  }
   const failure = Schema.decodeUnknownOption(ownerFailureSchema)(cause);
   if (Option.isSome(failure)) {
     const { code, status } = failure.value;
@@ -666,7 +670,7 @@ const ownerFailure = Effect.fn('SymmyPartyCommerceAdapters.ownerFailure')(functi
     if (status === 404) {
       return yield* outcome(input, 'unresolved');
     }
-    if (code === 'SOURCE_STALE' || code === 'customer_group_source_stale') {
+    if (isStaleSourceCode(code)) {
       return yield* outcome(input, 'stale');
     }
     if (status === 409) {

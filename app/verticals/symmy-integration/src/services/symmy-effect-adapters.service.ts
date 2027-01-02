@@ -120,7 +120,9 @@ export type SymmyBulkOwnerReply =
   /** The owner committed the call and answers every effect of it. */
   | { readonly answers: readonly SymmyBulkOwnerAnswer[]; readonly status: 'answered' }
   /** The owner refused the call itself, which wrote nothing. */
-  | { readonly status: 'refused' };
+  | { readonly status: 'refused' }
+  /** The last attempt still found no workload binding: Core holds the call open and uncommitted, a resent one too. */
+  | { readonly status: 'unbound' };
 /** What it takes to end a bulk call that is pinned on its effects, whichever release pinned it. */
 export interface SymmyBulkCallRecovery {
   /** The bulk Action, as Core records the call. */

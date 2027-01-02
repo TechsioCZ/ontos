@@ -58,6 +58,7 @@ import type {
 } from '../permissions/context-access.ts';
 import { failClosedOwnerAuthorizationOverlay } from '../access/enforcement/owner-overlay.ts';
 import type { GateCarrier } from '../access/enforcement/contract.ts';
+import { isOnlyWorkloadUnbound } from '../access/enforcement/reason-codes.ts';
 import { bindScopedWorkloadAdmission } from '../access/enforcement/workload-admission.ts';
 import type { ScopedTransactionExecutor } from '../db/scoped-transaction.ts';
 import type { OperationalScope } from '../operations/context.ts';
@@ -525,6 +526,14 @@ const actionTestHarness = Effect.fn('ActionTestHarness.make')(
       invocations.set(input.actionInvocationId, { ...invocation, completedAt, status: 'rejected' });
       return Option.none<ActionRecordedRejection>();
     });
+    const rejectPermission: ActionRepositoryService['rejectPermissionDenied'] = (_executor, input) =>
+      // Like the repository: a missing workload binding leaves the invocation open for a same-key retry.
+      isOnlyWorkloadUnbound(input.reasonCodes)
+        ? Effect.sync(() => {
+            permissionDenials.push(input);
+            return Option.none<ActionRecordedRejection>();
+          })
+        : recordRejection(input, permissionDenials);
     const repository: ActionRepositoryService = {
       createOrResolveInvocation: (_executor, input) => Effect.suspend(() => prepare(input)),
       finalizePolicyDenial: (_executor, input) => recordRejection(input, policyDenials),
@@ -555,7 +564,7 @@ const actionTestHarness = Effect.fn('ActionTestHarness.make')(
             : Option.none();
         }),
       lockInvocation: (_transaction, id) => Effect.suspend(() => find(id)),
-      rejectPermissionDenied: (_executor, input) => recordRejection(input, permissionDenials),
+      rejectPermissionDenied: rejectPermission,
       resolveInvocation: (_executor, input) =>
         Effect.suspend(() => {
           const invocation = Predicate.hasProperty(input, 'invocationId')

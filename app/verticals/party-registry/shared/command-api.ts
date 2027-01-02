@@ -210,7 +210,10 @@ export const PartyCommandAuthenticationProblemSchema = makeProblemDetailsSchema(
   401,
 );
 
-export const PartyCommandForbiddenProblemSchema = makeProblemDetailsSchema('PartyCommandForbiddenProblem', 403);
+export const PartyCommandForbiddenProblemSchema = makeProblemDetailsSchema('PartyCommandForbiddenProblem', 403, {
+  /** The stable codes of the Core permission check that refused the command; absent for every other refusal. */
+  reasons: Schema.String.pipe(Schema.Array, Schema.optionalKey),
+});
 
 export const PartyCommandNotFoundProblemSchema = makeProblemDetailsSchema('PartyCommandNotFoundProblem', 404);
 
