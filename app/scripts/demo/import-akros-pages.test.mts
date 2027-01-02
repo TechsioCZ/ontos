@@ -1,7 +1,10 @@
+import { readFileSync } from 'node:fs';
+
 import { Effect } from 'effect';
 import { expect, it, rs } from 'effect-rstest';
 
-import { resolveImportTarget } from './import-akros-blog.mts';
+import { convertArticle } from './import-akros-article.mts';
+import { pageAddresses, resolveImportTarget } from './import-akros-blog.mts';
 
 const slug = 'obchodni-podminky';
 const byName = new Map([[`AKROS page: ${slug}`, 'named']]);
@@ -56,5 +59,57 @@ it.effect('resumes a named empty variant but never adopts a saved page revision 
       keep: false,
       variant,
     });
+  }),
+);
+
+const legacyPage = (page: string) =>
+  convertArticle(
+    readFileSync(new URL(`fixtures/akros-legacy-pages/html/${page}.html`, import.meta.url), 'utf-8'),
+    page,
+    new Map(),
+    () => ({
+      moduleId: 'core.media',
+      resourceId: '201a81a2-0645-4987-8764-7b89ee4aa87e',
+      resourceType: 'core.media.asset',
+      tenantId: '1fe914ae-6cc2-44a6-a206-92cf31195232',
+    }),
+    true,
+  ).pipe(Effect.map(({ document }) => document));
+
+it.effect('offers the PDF behind a catalogue picture and names the links the import has to resolve', () =>
+  Effect.gen(function* catalogues() {
+    const document = yield* legacyPage('katalogy-ke-stazeni');
+    expect(document.blocks.at(-1)).toMatchObject({
+      alt: 'Katalog solar',
+      caption: [{ link: { text: 'Stáhnout PDF: Katalog solar' }, type: 'link' }],
+      type: 'mediaPlacement',
+    });
+    expect(pageAddresses([document])).toEqual({
+      catalog: new Set(),
+      files: new Set([
+        'data/upload/files/katalog_spojovaci.pdf',
+        'data/upload/files/katalog_hutni.pdf',
+        'data/upload/files/solar.pdf',
+      ]),
+      pages: new Set(['kontakty']),
+    });
+    expect(pageAddresses([yield* legacyPage('mechanicke-vlastnosti')]).catalog).toEqual(
+      new Set(['kategorie/srouby', 'kategorie/matice']),
+    );
+  }),
+);
+
+it.effect('leaves an empty table cell out and keeps the values of its row in their columns', () =>
+  Effect.gen(function* emptyCell() {
+    const { blocks } = yield* legacyPage('mechanicke-vlastnosti');
+    const [, rows] = blocks.flatMap((block) => (block.type === 'comparisonTable' ? [block.rows] : []));
+    expect(rows?.[1]?.cells).not.toHaveProperty('c0');
+    expect(rows?.[1]?.cells['c1']).toEqual([{ text: 'A1, A2', type: 'text' }]);
+  }),
+);
+
+it.effect('publishes an information page the old shop left empty as its title alone', () =>
+  Effect.gen(function* emptyPage() {
+    expect(yield* legacyPage('kariera')).toMatchObject({ blocks: [], title: 'Kariéra' });
   }),
 );

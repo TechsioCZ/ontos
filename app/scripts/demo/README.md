@@ -707,6 +707,13 @@ with staff in Content; this is a migration, not a sync. Page mode needs Content 
 tenant and company are **not** the DEV defaults: use `AKROS` from `akros-staff-scope.mts` and explicit approval
 for that target.
 
+The 32 information pages only the old shop had are kept in `fixtures/akros-legacy-pages` (`posts.json` and `html/`, their
+text copied once, without the old layout). Copy that directory to the inventory and run the same commands. They link
+products, categories and PDF files, so the login also needs catalog read and the run needs the `MEDIA_CDN_*` settings of
+`publish-cdn`: PDFs go to the public bucket, images to Content. Publish them together with the release that carries the
+redirect map, which already sends their old addresses there. To drop a page, delete it from `posts.json` and `html/`, run
+`generate-legacy-redirects.mts` again, and withdraw it in Content if it was published.
+
 ### Import the Czech AKROS blog into Content
 
 Run from `app`. Save `https://www.akros.cz/blog-text-100` and inventory its article links in `posts.json`

@@ -15,6 +15,8 @@ const file = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 const SITEMAP_FILE = file("akros-legacy-sitemap.json");
 const CATALOG_FILE = file("../src/catalog-import/generated/catalog.generated.json");
 const CATEGORIES_FILE = file("../src/catalog-import/generated/categories.generated.json");
+/** Pages only the old shop had, copied into Content by scripts/demo/import-akros-blog.mts. Dropping one here makes it gone. */
+const COPIED_PAGES_FILE = file("../../scripts/demo/fixtures/akros-legacy-pages/posts.json");
 const OUTPUT_FILE = file("../src/catalog-import/generated/legacy-redirects.generated.json");
 
 /**
@@ -48,6 +50,7 @@ const PAGES = new Map(
     "/kategorie/rouna-brusna-a-lestici": ["rouna-cistici-nebrusne"],
     "/kategorie/zavitove-vruty": ["zavitove-vruty-category-3656", "an-9803", "a-2-category-3658"],
     "/kontakty": ["potrebujete-poradit", "prime-kontakty"],
+    "/motivation-sold-out": ["motivation_sold_out"],
     "/moznosti-vyroby": [
       "bysprint",
       "cenik-rezani",
@@ -115,6 +118,7 @@ const Categories = Schema.fromJsonString(
     ),
   }),
 );
+const CopiedPages = Schema.fromJsonString(Schema.Array(Schema.Struct({ url: Schema.String })));
 const Redirects = Schema.fromJsonString(
   Schema.Struct({
     categories: Schema.Array(Schema.String),
@@ -211,6 +215,13 @@ const command = Command.make(
           path.replace(/^\/cs(?=\/)/u, ""),
         ),
       );
+      // The map may be built before the copied pages are published, so the shop is not asked about them.
+      const copied = yield* Schema.decodeEffect(CopiedPages)(
+        yield* fs.readFileString(COPIED_PAGES_FILE),
+      );
+      for (const { url } of copied) {
+        live.add(new URL(url).pathname);
+      }
       const categorySlugs = new Set(categories.map(({ slug }) => slug));
       const candidates = [
         // One product without a slug has an address the shop cannot open.

@@ -35,6 +35,12 @@ const text = (n: Node): string => {
 };
 const label = (n: Node) => clean(text(n)).trim();
 export const articleUseKey = (slug: string, pages = false) => UseKeySchema.make(`${pages ? 'page' : 'blog'}-${slug}`);
+/** What the picture's own link opens: a scanned certificate or a PDF. */
+const imageCaption = (certificate: ContentLinkTarget | null, download: ContentLinkTarget | null, alt = '') => {
+  const target = certificate ?? download;
+  const words = certificate ? 'Zobrazit certifikát' : `Stáhnout PDF: ${alt}`;
+  return target ? Option.some([{ link: { target, text: words }, type: 'link' as const }]) : Option.none();
+};
 export const convertArticle = Effect.fn('AKROS.convertArticle')(function* convert(
   html: string,
   slug: string,
@@ -168,7 +174,7 @@ export const convertArticle = Effect.fn('AKROS.convertArticle')(function* conver
   ]);
   const place = (node: Node) => {
     const src = attr(node, 'src');
-    if (src === undefined || src === '' || node === hero || isPortrait(node)) {
+    if (src === undefined || src === '' || node === hero || (!pages && isPortrait(node))) {
       return;
     }
     const source = URL.parse(src, url);
@@ -183,12 +189,10 @@ export const convertArticle = Effect.fn('AKROS.convertArticle')(function* conver
     const alt = attr(node, 'alt');
     const parent = 'parentNode' in node ? node.parentNode : null;
     const href = pages && parent !== null && tag(parent) === 'a' ? attr(parent, 'href') : undefined;
-    const certificate = href !== undefined && href.startsWith('/data/upload/images/') ? resolve(href) : null;
+    const linkIn = (folder: string) => (href?.startsWith(`/data/upload/${folder}/`) === true ? resolve(href) : null);
     add({
       ...Record.getSomes({
-        caption: certificate
-          ? Option.some([{ link: { target: certificate, text: 'Zobrazit certifikát' }, type: 'link' as const }])
-          : Option.none(),
+        caption: imageCaption(linkIn('images'), linkIn('files'), alt),
       }),
       assetRef: assetFor(source.href),
       type: 'mediaPlacement',
@@ -214,7 +218,7 @@ export const convertArticle = Effect.fn('AKROS.convertArticle')(function* conver
       }),
       columns,
       rows: rows.map((row, i) => ({
-        cells: Object.fromEntries(row.map((cell, j) => [`c${j}`, spans(cell)])),
+        cells: Object.fromEntries(row.flatMap((cell, j) => (label(cell) ? [[`c${j}`, spans(cell)] as const] : []))),
         rowId: `r${i}`,
       })),
     });
@@ -296,7 +300,7 @@ export const convertArticle = Effect.fn('AKROS.convertArticle')(function* conver
   };
   const visit = (n: Node) => {
     const name = tag(n);
-    if (name === 'h3' && find(n, 'img').some(isPortrait)) {
+    if (!pages && name === 'h3' && find(n, 'img').some(isPortrait)) {
       author = true;
       return;
     }

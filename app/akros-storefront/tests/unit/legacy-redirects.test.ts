@@ -13,6 +13,12 @@ const decodeSitemap = Schema.decodeUnknownPromise(
     Schema.Struct({ products: Schema.Array(Schema.String), texts: Schema.Array(Schema.String) }),
   ),
 );
+const copiedPagesFile = fileURLToPath(
+  new URL("../../../scripts/demo/fixtures/akros-legacy-pages/posts.json", import.meta.url),
+);
+const decodeCopiedPages = Schema.decodeUnknownPromise(
+  Schema.fromJsonString(Schema.Array(Schema.Struct({ url: Schema.String }))),
+);
 
 const build = (live: string[], products: string[], texts: string[] = []) =>
   buildLegacyRedirects({
@@ -91,6 +97,22 @@ describe("legacy redirects", () => {
     const { redirects } = build(["/kategorie/prime-kontakty"], [], ["prime-kontakty"]);
     expect(redirects.categories).toEqual([]);
     expect(redirects.pages).toEqual(["/kontakty prime-kontakty"]);
+  });
+
+  it("sends every information page copied from the old shop to its copy", async () => {
+    const copied = await decodeCopiedPages(await readFile(copiedPagesFile, "utf-8"));
+    rstest.stubEnv("STOREFRONT_BRAND", "akros");
+    try {
+      const slugs = copied.map(({ url }) => new URL(url).pathname.slice(1));
+      expect(slugs).toHaveLength(32);
+      for (const slug of slugs) {
+        // Content use keys hold no underscore, so this one page has a new name.
+        const old = slug === "motivation-sold-out" ? "motivation_sold_out" : slug;
+        expect(legacyAddress(`/${old}`, "")).toEqual({ href: `/${slug}`, kind: "moved" });
+      }
+    } finally {
+      rstest.unstubAllEnvs();
+    }
   });
 
   it("knows every address of the old sitemap", async () => {
