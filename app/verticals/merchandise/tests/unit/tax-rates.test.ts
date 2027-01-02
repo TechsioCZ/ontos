@@ -865,6 +865,28 @@ const refusedAndAdmitted = Effect.gen(function* refusedAndAdmitted() {
   return { admitted, asked, refused, release, source };
 });
 
+it.effect("a caller whose assertion ran out on the way does not stop the company's next caller from asking", () =>
+  Effect.gen(function* expiredThenAdmitted() {
+    const expired = scopeOf(randomUUID());
+    const admitted: OperationalScope = { ...expired, principalId: scopeOf(expired.tenantId).principalId };
+    const source = {
+      read: (scope: OperationalScope) =>
+        scope.principalId === expired.principalId
+          ? Effect.fail(
+              taxCallFailureOf({
+                ...problem('GatewayAuthenticationRequiredProblem', 401, 'https://ontos.dev/problems/auth'),
+                reason: 'subject_authentication_ended',
+              }),
+            )
+          : Effect.succeed(TEST_TAX_BOOK),
+    };
+    const failure = yield* currentTaxRateBook(expired).pipe(Effect.provideService(TaxRateSource, source), Effect.flip);
+    expect(failure.kind).toBe('CALLER');
+    const order = yield* currentTaxRateBook(admitted).pipe(Effect.provideService(TaxRateSource, source));
+    expect(order.book).toBe(TEST_TAX_BOOK);
+  }),
+);
+
 it.effect('a caller Tax refuses does not stop the next caller of the company from asking', () =>
   Effect.gen(function* refusedThenAdmitted() {
     const { admitted, refused, release, source } = yield* refusedAndAdmitted;

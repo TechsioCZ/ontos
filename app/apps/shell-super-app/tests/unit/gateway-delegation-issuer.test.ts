@@ -1283,6 +1283,13 @@ const refusalReasons: readonly (readonly [string, DelegationCase, GatewayRefusal
   ['unbound-module-credential', { providerKeyId: 'unbound-key' }, 'module_credential_unbound'],
   ['human-caller-credential', { callerKind: 'human' }, 'caller_not_service'],
   ['wrong-signing-key', { wrongKey: true }, 'subject_assertion_unverified'],
+  // A genuine assertion that ran out is the caller's own end, no fault of the verification; a forged one is not.
+  ['expired', { source: { exp: delegationUnitNow, iat: delegationUnitNow - 300 } }, 'subject_authentication_ended'],
+  [
+    'expired-with-wrong-signing-key',
+    { source: { exp: delegationUnitNow, iat: delegationUnitNow - 300 }, wrongKey: true },
+    'subject_assertion_unverified',
+  ],
   ['wrong-header', { header: { typ: 'other' } }, 'subject_assertion_malformed'],
   ['wrong-source-build', { source: { targetBuildMarker: 'old-build' } }, 'subject_assertion_not_attested'],
   ['unavailable-auth-database', { authUnavailable: true }, 'subject_authentication_unavailable'],

@@ -20,7 +20,7 @@ import {
 } from '@app/shared-contracts';
 import type { GatewayActorClaim, SupportedGatewayContextClaims } from '@app/shared-contracts';
 import { Effect, Option, Redacted, Schema } from 'effect';
-import { jwtVerify } from 'jose';
+import { errors, jwtVerify } from 'jose';
 
 import type { RevalidatedSubjectContext } from './external-identity/delegated-session.ts';
 import { validateDelegationAuthentication } from './gateway-delegation-authentication.service.ts';
@@ -100,14 +100,25 @@ interface ModuleSourceAssertionInput {
   readonly requestedCompositionRevision: string;
 }
 
-/** The claims a calling module's assertion was signed with: signature, audience, lifetime and attested release. */
+const expiredAssertionSchema = Schema.instanceOf(errors.JWTExpired);
+
+/**
+ * The claims a calling module's assertion was signed with: signature, audience, lifetime and attested release. One that
+ * only ran out is the caller's ended authentication, never a failed verification: jose judges its time last.
+ */
 export const verifyModuleSourceAssertion = Effect.fn('GatewayDelegation.verifySourceAssertion')(
   function* verifySourceAssertion(input: ModuleSourceAssertionInput) {
     const verification = yield* GatewayDelegationVerification;
     const configuration = yield* verification.load;
     const verified = yield* localCrypto({
       catch: (cause) =>
-        new GatewayDelegationError({ cause, code: 'authentication_required', reason: 'subject_assertion_unverified' }),
+        new GatewayDelegationError({
+          cause,
+          code: 'authentication_required',
+          reason: Schema.is(expiredAssertionSchema)(cause)
+            ? 'subject_authentication_ended'
+            : 'subject_assertion_unverified',
+        }),
       try: jwtVerify.bind(undefined, Redacted.value(input.assertion), configuration.keys, {
         algorithms: ['EdDSA'],
         audience: input.binding.sourceAppId,
