@@ -28,8 +28,14 @@ export interface CommercePortalAuthSessionLifecycleService {
     Extract<CommercePortalAuthSessionOutcome, { readonly outcome: 'ACCOUNT_DISABLED' | 'AUTHENTICATION_FAILED' }>,
     CommercePortalAuthSessionFailure
   >;
+  /**
+   * `staff` is stated only by the transport that admitted a staff member's session for one named operation
+   * (`staff-impersonation.ts`). Every other caller asks for the customer's own session, so a route that knows nothing
+   * of staff sessions (the second factor, enrollment, invitations) refuses them, on record.
+   */
   readonly evidenceForSession: (
     input: Schema.Codec.Encoded<typeof CommercePortalAuthSessionReferenceInputSchema>,
+    holder?: 'customer' | 'staff',
   ) => Effect.Effect<CommercePortalAuthSessionEvidence, CommercePortalAuthSessionEvidenceFailure>;
   readonly refresh: (
     input: Schema.Codec.Encoded<typeof CommercePortalAuthSessionReferenceInputSchema>,

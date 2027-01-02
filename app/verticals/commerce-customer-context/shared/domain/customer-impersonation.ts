@@ -33,6 +33,12 @@ export const StaffImpersonationHandoffDigestSchema = Schema.String.check(Schema.
 );
 export const StaffImpersonationReasonSchema = Schema.Trim.check(Schema.isMinLength(3), Schema.isMaxLength(500));
 
+/** The shop a staff member acts in: the Storefront Application's own id, which the right is granted for. */
+export const ActingStorefrontAppIdSchema = Schema.String.check(
+  Schema.isMaxLength(200),
+  Schema.isPattern(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u),
+).pipe(Schema.brand('ActingStorefrontAppId'));
+
 /** What an impersonated session says about itself: who acts, until when, and whether its orders are test orders. */
 export const StaffImpersonationViewSchema = Schema.Struct({
   expiresAt: Schema.Date,

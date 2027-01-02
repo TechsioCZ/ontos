@@ -13,7 +13,6 @@ import type {
   CommercePortalAuthAuditEvent,
   CommercePortalAuthAuditEventType,
 } from '../../../src/portal-auth/audit/audit-contracts.ts';
-import { isSwitchedOffStaffSession } from '../../../src/portal-auth/impersonation/staff-impersonation-switch.ts';
 import { COMMERCE_PORTAL_AUTH_POLICY } from '../provider/config.ts';
 import { encodeCommerceSessionReference, parseCommerceSessionReference } from '../provider/session-reference.ts';
 import type { CommercePortalAuthSessionReferenceError } from '../provider/session-reference.ts';
@@ -727,12 +726,21 @@ export const makeCommercePortalAuthSessionLifecycle = (
   const evidenceForSession = Effect.fn('CommercePortalAuthSessionLifecycle.evidenceForSession')(
     function* evidenceForSession(
       input: Schema.Codec.Encoded<typeof CommercePortalAuthSessionReferenceInputSchema>,
+      holder: 'customer' | 'staff' = 'customer',
     ): Effect.fn.Return<CommercePortalAuthSessionEvidence, CommercePortalAuthSessionEvidenceFailure> {
       const decoded = yield* Schema.decodeEffect(CommercePortalAuthSessionReferenceInputSchema, {
         onExcessProperty: 'error',
       })(input).pipe(Effect.mapError((cause) => invalidRequest(cause)));
       const sessionId = yield* parseSessionId(decoded);
-      if (yield* isSwitchedOffStaffSession(sessionId)) {
+      if (staffImpersonationSessionIdOf(sessionId) !== undefined && holder !== 'staff') {
+        yield* emitAudit({
+          eventType: 'commerce.portal-auth.staff-impersonation-refused.v1',
+          occurredAt: clock.now(),
+          operation: 'customer-only',
+          outcome: 'staff_refused',
+          sessionRef: decoded.sessionRef,
+          staff: { refusalCode: 'operation_not_allowed' },
+        });
         return yield* evidenceRejected('Commerce portal staff session is not accepted');
       }
       const recordOption = yield* store.findById(sessionId);

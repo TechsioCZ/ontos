@@ -1,6 +1,6 @@
 import { OperationContextUnavailable, ReadHandlerUnavailable } from '@app/core-runtime';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
-import { DateTime, Effect } from 'effect';
+import { DateTime, Effect, Option, Schema } from 'effect';
 import type { Types } from 'effect';
 
 import type {
@@ -9,10 +9,12 @@ import type {
 } from '../../shared/apis/customer-portal-accounts.ts';
 import type { CustomerImpersonationSessionsResponse } from '../../shared/apis/customer-impersonation-sessions.ts';
 import {
+  ActingStorefrontAppIdSchema,
   ImpersonatedCustomerPrincipalIdSchema,
   ImpersonatingStaffPrincipalIdSchema,
   StaffImpersonationIdSchema,
 } from '../../shared/domain/customer-impersonation.ts';
+import { actingShopOf } from './customer-impersonation.service.ts';
 import { customerPortalAccountsOf } from '../persistence/customer-portal-accounts-persistence.ts';
 import { StaffImpersonations } from '../portal-auth/impersonation/staff-impersonation-service.ts';
 import type {
@@ -38,6 +40,8 @@ export interface CustomerPortalAccountsServices {
   readonly accountsOf: (
     customer: CustomerPortalAccountsRequest,
   ) => Effect.Effect<PortalAccounts, ReadHandlerUnavailable>;
+  /** The shop a staff member of this company may act in; none without one. */
+  readonly shop: Effect.Effect<Option.Option<typeof ActingStorefrontAppIdSchema.Type>>;
 }
 
 const knownAccount = (known: readonly StaffImpersonationAccount[], row: PortalAccountRow): PortalAccounts => {
@@ -65,10 +69,16 @@ const readAccounts = Effect.fn('CustomerPortalAccounts.read')(function* readAcco
   return rows.flatMap((row) => knownAccount(known, row));
 }, Effect.mapError(unavailable));
 
-export const customerPortalAccountsServices = (transaction: ScopedTransactionExecutor) =>
+const decodeAppId = Schema.decodeUnknownOption(ActingStorefrontAppIdSchema);
+
+export const customerPortalAccountsServices = (transaction: ScopedTransactionExecutor, scope: OperationalScope) =>
   StaffImpersonations.pipe(
     Effect.map((realm): CustomerPortalAccountsServices => ({
       accountsOf: (customer) => readAccounts(transaction, realm, customer),
+      shop: actingShopOf(scope).pipe(
+        Effect.map((shop) => shop.pipe(Option.flatMap(({ storefrontAppId }) => decodeAppId(storefrontAppId)))),
+        Effect.orElseSucceed(() => Option.none()),
+      ),
     })),
   );
 
@@ -78,8 +88,8 @@ const stateOf = ({ endedAt, endReason, openedAt }: StaffImpersonationRecord): Se
   if (endedAt === null) {
     return 'ACTIVE';
   }
-  if (endReason === 'ENDED') {
-    return 'ENDED';
+  if (endReason !== 'EXPIRED') {
+    return endReason === 'ENDED' ? 'ENDED' : 'REVOKED';
   }
   return openedAt === null ? 'UNUSED' : 'EXPIRED';
 };

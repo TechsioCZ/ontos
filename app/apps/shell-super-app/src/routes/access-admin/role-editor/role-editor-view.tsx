@@ -26,11 +26,13 @@ import {
   addExactLevel,
   amountEntries,
   canSaveRolePreview,
-  cellHasSelector,
+  entryOffersCell,
   invalidAmountSlots,
+  namedRecordsCell,
   roleCellSlot,
   RoleCellViewSchema,
   targetRecordKeys,
+  typedRecordKeys,
   withAmountCeilings,
 } from './model.ts';
 import { roleSaveState, sameRoleCells, useRoleDraft } from './role-save.ts';
@@ -39,6 +41,7 @@ import type {
   RoleCellView,
   RoleEditorStatus,
   RoleLevel,
+  RoleMode,
   RolePreviewView,
   RoleTemplateView,
   RoleView,
@@ -86,12 +89,14 @@ const roleEditForm = FormReact.make(
   FormBuilder.empty
     .addField('amounts', textEntries)
     .addField('cells', Schema.Array(RoleCellViewSchema))
-    .addField('currencies', textEntries),
+    .addField('currencies', textEntries)
+    .addField('records', textEntries),
   {
     fields: {
       amounts: EntryTextField,
       cells: makeMemberCheckboxField(roleCellSlot),
       currencies: EntryTextField,
+      records: EntryTextField,
     },
     onSubmit: (_submit, { encoded }) =>
       Effect.succeed(withAmountCeilings(encoded.cells, encoded.amounts, encoded.currencies)),
@@ -110,6 +115,7 @@ const noConfirmations: readonly string[] = [];
 const editedCells = roleEditForm.getFieldAtoms(roleEditForm.fields.cells);
 const typedAmounts = roleEditForm.getFieldAtoms(roleEditForm.fields.amounts);
 const typedCurrencies = roleEditForm.getFieldAtoms(roleEditForm.fields.currencies);
+const typedRecords = roleEditForm.getFieldAtoms(roleEditForm.fields.records).value;
 const confirmedEffects = rolePreviewForm.getFieldAtoms(rolePreviewForm.fields.confirmations).value;
 
 const CellSummary = ({ cells }: { readonly cells: readonly RoleCellView[] }) => {
@@ -185,6 +191,48 @@ const RoleAmountEditor = ({
   );
 };
 
+/** A capability given only to named records: the records are typed first, and its one cell then names exactly those. */
+const NamedRecordsCell = ({
+  cells,
+  disabled,
+  entry,
+  mode,
+}: {
+  readonly cells: readonly RoleCellView[];
+  readonly disabled: boolean;
+  readonly entry: RoleCapabilityView;
+  readonly mode: RoleMode;
+}) => {
+  const { t } = useModernI18n();
+  const slot = `${entry.key}:${mode}:targets`;
+  const typed = Option.getOrElse(useAtomValue(typedRecords), (): Readonly<Record<string, string>> => ({}));
+  const held = cells.find((cell) => roleCellSlot(cell) === slot);
+  const cell = held ?? namedRecordsCell(entry.key, mode, typedRecordKeys(typed[slot] ?? ''));
+  const name = [entry.key, t(`shell.accessAdmin.mode.${mode}`)].join(' · ');
+  return (
+    <div className="grid gap-150">
+      <p>{t('shell.accessAdmin.role.explicitGrantHelp')}</p>
+      {held === undefined ? (
+        <roleEditForm.records
+          disabled={disabled}
+          entry={slot}
+          helpText={t('shell.accessAdmin.role.namedRecordsHelp')}
+          id={`${slot}-records`}
+          label={`${t('shell.accessAdmin.role.namedRecords')} · ${name}`}
+        />
+      ) : null}
+      {cell === undefined ? null : (
+        <roleEditForm.cells
+          disabled={disabled}
+          id={slot}
+          label={`${name} · ${targetRecordKeys(cell).join(', ')}`}
+          member={cell}
+        />
+      )}
+    </div>
+  );
+};
+
 const RoleCapabilityCells = ({
   cells,
   disabled,
@@ -211,7 +259,12 @@ const RoleCapabilityCells = ({
           {t('shell.accessAdmin.role.fieldClass')}: {entry.fieldClass}
         </p>
       )}
-      {entry.modes.flatMap((mode) =>
+      {entry.explicitGrantOnly === true
+        ? entry.modes.map((mode) => (
+            <NamedRecordsCell cells={cells} disabled={disabled} entry={entry} key={mode} mode={mode} />
+          ))
+        : null}
+      {(entry.explicitGrantOnly === true ? [] : entry.modes).flatMap((mode) =>
         selectors.map((selector) => {
           const emptyCell: RoleCellView = { capabilityKey: entry.key, mode, selector: { _tag: selector } };
           const slot = roleCellSlot(emptyCell);
@@ -376,7 +429,7 @@ export const RoleEditorView = (props: RoleEditorViewProps) => {
     draft: roleDraft,
     navigation: blocker,
     onDiscard: () => {
-      setValues({ ...amountEntries(props.role.cells), cells: props.role.cells });
+      setValues({ ...amountEntries(props.role.cells), cells: props.role.cells, records: {} });
       props.onDiscard();
     },
   });
@@ -386,17 +439,7 @@ export const RoleEditorView = (props: RoleEditorViewProps) => {
   const blocked =
     busy || props.status === 'conflict' || props.status === 'forbidden' || props.status === 'unauthenticated';
   const modules = [...new Set(props.entries.map((entry) => entry.moduleKey))];
-  const unsupported = cells.filter(
-    (cell) =>
-      !props.entries.some(
-        (entry) =>
-          entry.key === cell.capabilityKey &&
-          entry.modes.includes(cell.mode) &&
-          (entry.selectors.length === 0
-            ? cellHasSelector(cell, 'all')
-            : entry.selectors.some((selector) => cellHasSelector(cell, selector))),
-      ),
-  );
+  const unsupported = cells.filter((cell) => !props.entries.some((entry) => entryOffersCell(entry, cell)));
   const statusKey = status === 'invalid' ? 'role.invalidEdit' : `common.${status}`;
   return (
     <section aria-label={props.role.name} className="grid gap-300">
@@ -438,7 +481,7 @@ export const RoleEditorView = (props: RoleEditorViewProps) => {
       </Button>
       <FormRoot
         className="grid gap-300"
-        defaultValues={{ ...amountEntries(props.cells), cells: props.cells }}
+        defaultValues={{ ...amountEntries(props.cells), cells: props.cells, records: {} }}
         form={roleEditForm}
         translateMessage={t}
       >
@@ -452,7 +495,7 @@ export const RoleEditorView = (props: RoleEditorViewProps) => {
               <Button
                 disabled={blocked || template.catalogSnapshotId !== props.catalogSnapshotId}
                 key={template.templateKey}
-                onClick={() => setValues({ ...amountEntries(template.cells), cells: template.cells })}
+                onClick={() => setValues({ ...amountEntries(template.cells), cells: template.cells, records: {} })}
                 severity="secondary"
                 type="button"
               >
@@ -491,6 +534,7 @@ export const RoleEditorView = (props: RoleEditorViewProps) => {
                             (entry) =>
                               entry.moduleKey === moduleKey &&
                               entry.placement.level === level &&
+                              entry.explicitGrantOnly !== true &&
                               entry.modes.includes('run') &&
                               (entry.selectors.length === 0 || entry.selectors.includes('all')),
                           )

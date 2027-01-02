@@ -188,6 +188,8 @@ const catalogEntryFields = Schema.Struct({
   meaningVersion: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9._-]{0,63}$/u))),
   /** Present only for a short-lived proof that cannot wait for an approval (O22). */
   ephemeral: Schema.optionalKey(Schema.Literal(true)),
+  /** Held only through a Role made for it alone, never by an automatic fill; see `AccessDeclaration.explicitGrantOnly`. */
+  explicitGrantOnly: Schema.optionalKey(Schema.Literal(true)),
   fieldClass: Schema.optionalKey(LabelSchema),
   /**
    * The result or payload paths a field group governs. They are part of what a release says, so a path

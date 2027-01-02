@@ -9,6 +9,7 @@ import {
   StartCustomerImpersonationPayloadSchema,
   StartCustomerImpersonationResultSchema,
 } from '../../shared/actions/start-customer-impersonation.ts';
+import { actAsCustomerAccessTarget } from '../../shared/domain/acting-as-customer.ts';
 import type { StartCustomerImpersonationPayload } from '../../shared/actions/start-customer-impersonation.ts';
 import { startCustomerImpersonationServices } from '../services/customer-impersonation.service.ts';
 import type { StartCustomerImpersonationServices } from '../services/customer-impersonation.service.ts';
@@ -24,11 +25,13 @@ const handleStartCustomerImpersonation = Effect.fn('StartCustomerImpersonation.h
   payload: StartCustomerImpersonationPayload,
   context: ActionHandlerContext<typeof domainEvents, StartCustomerImpersonationServices>,
 ) {
+  // The code opens nothing yet: the endpoint arms it after Core committed this evidence (`start-...-action-server.ts`).
   const started = yield* context.services.start(payload, context.actionInvocationId);
   yield* context.recordAuditEvidence({
     customerPrincipalId: payload.customerPrincipalId,
     impersonationId: started.impersonationId,
     reason: payload.reason,
+    storefrontAppId: payload.storefrontAppId,
     testOrders: payload.testOrders,
   });
   return started;
@@ -36,20 +39,24 @@ const handleStartCustomerImpersonation = Effect.fn('StartCustomerImpersonation.h
 
 export const startCustomerImpersonationAction = defineAction(
   {
-    // An `admin` capability: no agent ever runs or proposes it, and no Role but the tenant owner's full access has it.
+    // An Action of its own, never an `admin` one: no owner, administrator or broad Role has it. It is granted per shop,
+    // in a Role made for it alone, and proven in SpiceDB. Ephemeral and run-only: no agent ever runs or proposes it.
     accessDeclaration: {
-      key: 'commerce.customer-context.customer-session.impersonate',
-      kind: 'admin',
+      ephemeral: true,
+      explicitGrantOnly: true,
+      key: 'commerce.customer-context.customer-session.act-as-customer',
+      kind: 'action',
       meaningVersion: 'scope.required',
       modes: ['run'],
       placement: { group: 'customer-impersonation', level: 'manage' },
       risk: 'critical',
-      selectors: [],
+      selectors: ['all'],
     },
     accessEvidencePolicy: {
       captureMode: 'metadata_only',
       policyKey: 'commerce.customer-context.start-customer-impersonation.access.v1',
     },
+    accessTarget: ({ storefrontAppId }) => actAsCustomerAccessTarget(storefrontAppId),
     actionKey: 'commerce.customer-context.start-customer-impersonation',
     auditEvidenceSchema: StartedEvidenceSchema,
     auditProfile: 'standard',

@@ -4,6 +4,7 @@ import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { bindActionTestServices, makeActionTestHarness } from '@app/core-runtime/testing/actions';
 import { ConfigProvider, Context, Effect, Layer, Option, Schema } from 'effect';
+import { HttpServerRequest } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
 import { parseCommercePortalAuthConfig } from '../../api/portal-auth/provider/config.ts';
@@ -14,6 +15,7 @@ import { makeCommercePortalAuthSessionLifecycle } from '../../api/portal-auth/se
 import { openStaffImpersonationSession } from '../../api/portal-auth/session/staff-impersonation.ts';
 import { StartCustomerImpersonationPayloadSchema } from '../../shared/actions/start-customer-impersonation.ts';
 import { startCustomerImpersonationAction } from '../../src/actions/start-customer-impersonation.action.ts';
+import { unauditedCommercePortalAuthRecorder } from '../../src/portal-auth/audit/audit.ts';
 import { StaffImpersonations } from '../../src/portal-auth/impersonation/staff-impersonation-service.ts';
 import { CommercePortalAuthDatabase } from '../../src/portal-auth/persistence/portal-auth-database-service.ts';
 import { CommercePortalAuthSessionReaderLive } from '../../src/portal-auth/persistence/portal-auth-session-reader.ts';
@@ -29,7 +31,7 @@ const staffPrincipalId = '30000000-0000-4000-8000-000000000001';
 const customerPrincipalId = '30000000-0000-4000-8000-000000000002';
 const staffSession = {
   authBindingId: '30000000-0000-4000-8000-000000000003',
-  authContextRef: 'staff-session',
+  authContextRef: 'better-auth-session:staff-sign-in',
   authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
   authMethod: 'session',
   correlationId: 'impersonation-test',
@@ -42,6 +44,7 @@ const payload = Schema.decodeUnknownSync(StartCustomerImpersonationPayloadSchema
   customerPrincipalId,
   handoffDigest: 'a'.repeat(64),
   reason: 'Ověření cen',
+  storefrontAppId: 'shop-a',
   testOrders: true,
 });
 
@@ -52,16 +55,23 @@ const noCustomerAccount: ScopedTransactionExecutor = Schema.decodeUnknownSync(Sc
 const unused = () => Effect.die('The realm is not asked for a refused start');
 const realm = {
   accounts: unused,
+  arm: unused,
   end: unused,
-  find: unused,
+  endAll: unused,
+  held: unused,
+  heldInTenant: unused,
   list: unused,
   open: unused,
-  recordWrite: unused,
+  recordOperation: unused,
+  redeemable: unused,
+  // A refused start and a refused code are on record, and nothing else of the realm is touched.
+  refuse: () => Effect.void,
   settleExpired: Effect.die('The realm is not asked for a refused start'),
   start: unused,
 };
 
 const shop = {
+  ONTOS_AKROS_STOREFRONT_APP_ID: 'shop-a',
   ONTOS_AKROS_STOREFRONT_LEGAL_ENTITY_ID: staffSession.legalEntityId,
   ONTOS_STOREFRONT_ORIGIN: 'https://shop.example.test',
 };
@@ -116,12 +126,18 @@ it.effect('is refused without the capability, before its handler runs', () =>
   }),
 );
 
-it('is an admin capability only a person runs, never an agent or a proposal', () => {
+it('is a right of its own, asked per shop, that no owner, administrator, release or agent has by itself', () => {
   expect(startCustomerImpersonationAction.descriptor.accessDeclaration).toMatchObject({
-    key: 'commerce.customer-context.customer-session.impersonate',
-    kind: 'admin',
+    ephemeral: true,
+    explicitGrantOnly: true,
+    key: 'commerce.customer-context.customer-session.act-as-customer',
+    kind: 'action',
     modes: ['run'],
     risk: 'critical',
+  });
+  expect(startCustomerImpersonationAction.descriptor.accessTarget?.(payload, staffSession)).toEqual({
+    moduleKey: 'commerce.customer-context',
+    recordKey: 'shop-a',
   });
   expect(startCustomerImpersonationAction.descriptor.accessWorkload).toBeUndefined();
 });
@@ -148,6 +164,8 @@ it.effect('refuses an API key and a staff account as the customer', () =>
   }),
 );
 
+const redemption = HttpServerRequest.fromWeb(new Request('http://localhost:3020/redeem', { method: 'POST' }));
+
 /** Every store behind the switch is empty: a call past it would fail as a defect. */
 const untouched = Schema.decodeUnknownSync(Schema.Any)({});
 
@@ -160,7 +178,7 @@ it.effect('with the switch off, starts nothing, redeems no code and honours no s
     });
     const sessionId = staffImpersonationSessionId('existing');
     const sessionRef = yield* encodeCommerceSessionReference(sessionId);
-    const lifecycle = makeCommercePortalAuthSessionLifecycle(untouched, untouched, untouched);
+    const lifecycle = makeCommercePortalAuthSessionLifecycle(untouched, untouched, unauditedCommercePortalAuthRecorder);
     const reader = yield* Layer.build(
       CommercePortalAuthSessionReaderLive.pipe(Layer.provide(Layer.succeed(CommercePortalAuthDatabase, untouched))),
     );
@@ -170,7 +188,7 @@ it.effect('with the switch off, starts nothing, redeems no code and honours no s
       expect(yield* refusalFor(verified(staffSession), configuration)).toBe('customer_impersonation_disabled');
       const refused = yield* Effect.all(
         {
-          code: openStaffImpersonationSession('a-code', portal),
+          code: openStaffImpersonationSession('a-code', portal, redemption),
           evidence: lifecycle.evidenceForSession({ sessionRef }).pipe(Effect.flip),
           read: sessions.findBySessionId(sessionId),
         },

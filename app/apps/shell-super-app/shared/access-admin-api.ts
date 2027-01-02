@@ -174,6 +174,8 @@ export const GetAccessRoleResponseSchema = Schema.Struct({
 export const AccessCatalogEntrySchema = Schema.Struct({
   amountInput: Schema.optionalKey(text),
   capabilityKey: AccessCapabilityKeySchema,
+  /** Given only to named records, by a role made for it alone; no template or level ever adds it. */
+  explicitGrantOnly: Schema.optionalKey(Schema.Literal(true)),
   fieldClass: Schema.optionalKey(text),
   kind: Schema.Literals(['action', 'read', 'field_read', 'field_write', 'export', 'admin']),
   modes: Schema.NonEmptyArray(accessMode),
@@ -189,6 +191,7 @@ export const AccessDeclarationFactsSchema = Schema.Struct({
   amountInput: Schema.optionalKey(text),
   capabilityKey: AccessCapabilityKeySchema,
   ephemeral: Schema.optionalKey(Schema.Literal(true)),
+  explicitGrantOnly: Schema.optionalKey(Schema.Literal(true)),
   fieldClass: Schema.optionalKey(text),
   fields: text.pipe(Schema.Array, Schema.optionalKey),
   kind: AccessCatalogEntrySchema.fields.kind,

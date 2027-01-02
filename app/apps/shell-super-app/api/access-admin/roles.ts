@@ -446,7 +446,8 @@ const encodeCatalogEntry = (entry: CatalogSnapshotEntry) => {
     risk: entry.risk,
     selectors: [...entry.selectors],
   };
-  const withAmount = entry.amountInput === undefined ? plain : { ...plain, amountInput: entry.amountInput };
+  const granted = entry.explicitGrantOnly === undefined ? plain : { ...plain, explicitGrantOnly: true };
+  const withAmount = entry.amountInput === undefined ? granted : { ...granted, amountInput: entry.amountInput };
   return entry.fieldClass === undefined ? withAmount : { ...withAmount, fieldClass: entry.fieldClass };
 };
 

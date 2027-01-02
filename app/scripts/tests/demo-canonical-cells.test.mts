@@ -298,6 +298,33 @@ it.layer(NodeServices.layer)((suite) => {
     }),
   );
 
+  suite.effect('gives the right to act as a customer to no full owner and no demo role', () =>
+    Effect.gen(function* actAsCustomerCells() {
+      const key = 'commerce.customer-context.customer-session.act-as-customer';
+      const modules = yield* readAccessCatalogArtifact(fileURLToPath(new URL('../..', import.meta.url)));
+      const release = yield* Effect.fromResult(
+        buildAccessCatalogRelease({
+          installedModuleKeys: modules.map(({ moduleId }) => ModuleKeySchema.make(moduleId)),
+          modules,
+          publishedAt: new Date(0),
+        }),
+      );
+      expect(release.entries.find((entry) => entry.key === key)).toMatchObject({
+        explicitGrantOnly: true,
+        kind: 'action',
+        risk: 'critical',
+      });
+      const owner = yield* Effect.fromResult(compileFullAccessRole(release));
+      expect(owner.cells.map(({ capabilityKey }) => capabilityKey)).not.toContain(key);
+      const roles: { readonly cells: readonly { readonly capabilityKey: string }[] }[] = [];
+      yield* bootstrapDemoPermissionContexts(modules, ({ access }) => Effect.sync(() => roles.push(...access.roles)));
+      const granted = roles.flatMap(({ cells }) => cells.map(({ capabilityKey }) => capabilityKey));
+      // Some demo roles write the whole module, so the key would be among theirs without the exclusion.
+      expect(granted).toContain('commerce.customer-context.customer-profile.archive');
+      expect(granted).not.toContain(key);
+    }),
+  );
+
   suite.effect('lets the accountant read and work the Tasks assigned to her in Obchodní firma', () =>
     Effect.gen(function* accountantTaskCells() {
       const catalog = yield* releaseEntries;

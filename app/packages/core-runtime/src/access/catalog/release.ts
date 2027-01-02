@@ -77,6 +77,7 @@ const entryLine = (entry: CatalogSnapshotEntry, encoding: Encoding): string =>
     // outside the meaning-version alphabet, so neither optional segment can read as the other.
     ...(entry.searchAliasesRecorded === undefined ? [] : ['searchAliases=recorded']),
     ...(entry.admitsAdminSurface === undefined ? [] : [`admitsAdminSurface=${entry.admitsAdminSurface}`]),
+    ...(entry.explicitGrantOnly === undefined ? [] : ['explicitGrantOnly=true']),
   ].join(FIELD_SEPARATOR);
 
 /** The canonical text of a release: what its digest is computed over, and nothing else. */
@@ -148,7 +149,8 @@ export const verifiedRelease = (release: StoredRelease, previous?: CatalogSnapsh
       (entry) =>
         entry.meaningVersion === undefined &&
         entry.searchAliasesRecorded === undefined &&
-        entry.admitsAdminSurface === undefined,
+        entry.admitsAdminSurface === undefined &&
+        entry.explicitGrantOnly === undefined,
     ) &&
       (matches('ordered') ||
         // The demo trunk published releases without field paths that already retire capabilities, so a

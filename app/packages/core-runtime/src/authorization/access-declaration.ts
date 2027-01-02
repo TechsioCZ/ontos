@@ -163,6 +163,12 @@ const accessDeclarationFields = Schema.Struct({
   baseline: Schema.optionalKey(Schema.Literal(true)),
   /** A short-lived proof that cannot wait for an approval (O22). */
   ephemeral: Schema.optionalKey(Schema.Boolean),
+  /**
+   * A right nobody holds unless a person gave it on purpose, in a Role made for it alone: a short-lived critical Action
+   * the release never adds to "Plný přístup", no demo policy and no Role template names, and whose one cell always names
+   * its records (`access/changes/explicit-grant.ts`). Exactly `true` or absent.
+   */
+  explicitGrantOnly: Schema.optionalKey(Schema.Literal(true)),
   fieldClass: Schema.optionalKey(accessFieldClassSchema),
   key: AccessKeySchema,
   kind: Schema.Literals(ACCESS_KINDS),
@@ -230,6 +236,16 @@ const modesIssue = (declaration: AccessDeclarationFields): string | undefined =>
     : undefined;
 };
 
+const explicitGrantDeclarationIssue = (declaration: AccessDeclarationFields): string | undefined =>
+  declaration.explicitGrantOnly !== true ||
+  (declaration.kind === 'action' &&
+    declaration.risk === 'critical' &&
+    declaration.ephemeral === true &&
+    declaration.selectors.join(',') === 'all' &&
+    declaration.lineage === undefined)
+    ? undefined
+    : 'only an ephemeral critical Action with the all selector and no lineage may be explicitGrantOnly';
+
 /** Owner-independent classification rules; owner-bound rules live in accessDeclarationEntrypointIssue. */
 const declarationIssue = (declaration: AccessDeclarationFields): string | undefined => {
   const { fieldClass, kind, risk } = declaration;
@@ -254,7 +270,7 @@ const declarationIssue = (declaration: AccessDeclarationFields): string | undefi
   ) {
     return 'only a routine, basic read without record selectors may be baseline';
   }
-  return modesIssue(declaration) ?? lineageIssue(declaration);
+  return explicitGrantDeclarationIssue(declaration) ?? modesIssue(declaration) ?? lineageIssue(declaration);
 };
 
 const freezeLineage = (lineage: AccessLineage): AccessLineage =>

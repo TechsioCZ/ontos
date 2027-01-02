@@ -125,7 +125,7 @@ it.layer(NodeServices.layer)((suite) => {
 it('the AKROS shop operator role gains no right to sign in as a customer', () => {
   for (const key of [
     'commerce.customer-context.customer-portal-accounts.read',
-    'commerce.customer-context.customer-session.impersonate',
+    'commerce.customer-context.customer-session.act-as-customer',
   ]) {
     expect(AKROS_SHOP_OPERATOR_ADDED_CAPABILITIES).not.toContain(key);
   }

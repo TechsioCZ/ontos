@@ -141,6 +141,10 @@ import {
   portalAuthRealmConfigured,
 } from './portal-auth/provider/config.ts';
 import { StaffImpersonationsLive } from '../src/portal-auth/impersonation/staff-impersonation-store.ts';
+import { StaffImpersonationOffLive } from '../src/portal-auth/impersonation/staff-impersonation-off.ts';
+import { StaffStandingLive } from '../src/portal-auth/impersonation/staff-impersonation-standing.ts';
+import { StaffSessionReaderLive } from '../src/portal-auth/impersonation/staff-session-reader.ts';
+import { StaffServingShopLive } from './portal-auth/session/staff-serving-shop.ts';
 import { commercePortalAuthRealmUnavailableLive } from './portal-auth/realm-unavailable.ts';
 import type { CommercePortalAuthHandlerServices } from './portal-auth/realm-unavailable.ts';
 import { CommercePortalAuthEmailDeliveryLive } from './portal-auth/provider/recovery/email-delivery.ts';
@@ -1092,8 +1096,26 @@ const commerceEnrollmentOwnerTransitionPreparationUnavailableLive = Layer.succee
   CommerceEnrollmentOwnerTransitionPreparation,
   { prepare: () => Effect.succeed({ outcome: 'unavailable' as const }) },
 );
+/**
+ * Whether the staff member behind a session may still act as the customer: the deployment's own access gate, Core's
+ * membership and the staff sign-in, asked anew for every request and for Core's own verification of the session. A
+ * realm composed without it serves no staff session. It also ends what was open when the feature is switched off.
+ */
+const staffSessionRealmLive = Layer.mergeAll(StaffSessionReaderLive, StaffImpersonationOffLive).pipe(
+  Layer.provideMerge(
+    StaffStandingLive.pipe(
+      Layer.provide(Layer.mergeAll(accessEnforcementLive, corePersistenceLive)),
+      Layer.provide(DatabaseConfigLive),
+      Layer.provide(databaseIdentitiesLive),
+    ),
+  ),
+  Layer.provide(StaffImpersonationsLive),
+  Layer.provide(CommercePortalAuthDatabaseLive),
+  Layer.provide(commercePortalAuthPlatformCryptoLive),
+);
 /** The realm a host that opted in gets, with both operator configurations supplied. */
 const portalAuthConfiguredRuntimeLive = commercePortalAuthRealmLive.pipe(
+  Layer.provideMerge(staffSessionRealmLive),
   Layer.provideMerge(CommercePortalAuthConfigLive),
   // The deployment's installed mail transport; a test composition provides its own.
   Layer.provide(commercePortalAuthPlatformEmailDeliveryLive),
@@ -1904,6 +1926,9 @@ export const makeCommerceCustomerContextApiRuntime = (
     apiHandlerGroupsLive,
   ).pipe(
     Layer.provide(commerceCustomerContextStaffWritersLive),
+    // Every portal route that may serve a staff member's session proves the shop it comes from.
+    Layer.provide(StaffServingShopLive.pipe(Layer.provide(activeApplicationCompositionLive))),
+    Layer.provide(ownerTransactionRunnerLive),
     // The first build of the staff units runs for the lifetime of the handler layer; it serves no route.
     Layer.provide(staffFirstBuild ?? Layer.empty),
     // Core revalidates a presented session binding's authentication namespace before any

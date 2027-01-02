@@ -377,6 +377,17 @@ it.effect('carries an ephemeral proof so a consumer never re-derives a policy in
     const withoutProof = publishedEntryOf(withoutProofDeclaration);
     expect(catalogReleaseLines(withProof.entries)).not.toEqual(catalogReleaseLines(withoutProof.entries));
 
+    // So is the explicit-grant-only mark, which a release without it never states.
+    const explicit = publishedEntryOf({
+      ...proofDeclaration,
+      explicitGrantOnly: true,
+      risk: 'critical',
+      selectors: ['all'],
+    });
+    expect(explicit.entries[0]?.explicitGrantOnly).toBe(true);
+    expect(catalogReleaseLines(explicit.entries).join(',')).toContain('explicitGrantOnly=true');
+    expect(catalogReleaseLines(withProof.entries).join(',')).not.toContain('explicitGrantOnly');
+
     // Negative control: only an Action may be ephemeral, and an ephemeral proof is run-only (O22).
     expect(
       Result.isFailure(

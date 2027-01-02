@@ -26,8 +26,11 @@ export const CustomerImpersonationSessionsResponseSchema = Schema.Struct({
       staffName: Schema.String,
       staffPrincipalId: ImpersonatingStaffPrincipalIdSchema,
       startedAt: Schema.DateTimeUtcFromString,
-      /** `UNUSED`: its time ran out before the shop was ever opened with it. */
-      state: Schema.Literals(['ACTIVE', 'ENDED', 'EXPIRED', 'UNUSED']),
+      /**
+       * `UNUSED`: its time ran out before the shop was ever opened with it. `REVOKED`: the staff member's right, sign-in
+       * or membership ended, or the feature was switched off.
+       */
+      state: Schema.Literals(['ACTIVE', 'ENDED', 'EXPIRED', 'REVOKED', 'UNUSED']),
       testOrders: Schema.Boolean,
       writes: Schema.Array(Schema.Struct({ occurredAt: Schema.DateTimeUtcFromString, operation: Schema.String })),
     }),

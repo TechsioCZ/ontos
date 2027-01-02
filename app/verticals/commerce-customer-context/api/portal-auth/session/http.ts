@@ -51,6 +51,7 @@ import {
   commercePortalAuthSubjectDigest,
   emitCommercePortalAuthAudit,
 } from '../../../src/portal-auth/audit/audit.ts';
+import type { StaffImpersonationUnavailable } from '../../../src/portal-auth/impersonation/staff-impersonation-unavailable.ts';
 import { failureLogSummary } from '../problems-support.ts';
 import { consumeRateLimitBudget } from '../rate-limit-service.ts';
 import type { CommercePortalAuthRecoveryRateLimitRule } from '../rate-limit-service.ts';
@@ -70,11 +71,13 @@ import type {
 import { CommercePortalAuthSessionEvidenceRejected, CommercePortalAuthSessionInvalidRequest } from './errors.ts';
 import { CommercePortalAuthSessionLifecycle } from './lifecycle.ts';
 import {
+  admitStaffSession,
   endStaffImpersonation,
   openStaffImpersonationSession,
-  readLiveStaffImpersonation,
-  recordStaffImpersonationWrite,
+  staffRequestCorrelationOf,
+  StaffSessionRefused,
 } from './staff-impersonation.ts';
+import type { RealmOperation } from './staff-impersonation.ts';
 import { CommerceCustomerAuthority, CustomerAuthorityRejected } from './customer-authority.ts';
 import { CommerceSessionCompany } from './session-company.ts';
 import type { RetailPortalPermissionCode } from '../../../shared/domain/profile-contracts.ts';
@@ -130,7 +133,9 @@ const authenticationProblem = (code: 'authentication_failed' | 'session_expired'
     type: `${PROBLEM_TYPE_PREFIX}authentication`,
   });
 
-const forbiddenProblem = (code: 'account_disabled' | 'origin_not_trusted' | 'verification_required') =>
+const forbiddenProblem = (
+  code: 'account_disabled' | 'origin_not_trusted' | 'staff_session_refused' | 'verification_required',
+) =>
   CommercePortalAuthSessionForbiddenProblemSchema.make({
     code,
     detail: 'The Commerce portal session request is not allowed for this caller.',
@@ -583,7 +588,9 @@ const openStaffImpersonation = Effect.fn('CommercePortalAuthSessionHttp.openStaf
     yield* noStoreHeaders;
     yield* requireTrustedOrigin(request.headers, untrustedOriginProblem);
     const configuration = yield* CommercePortalAuthConfig;
-    const cookies = yield* openStaffImpersonationSession(code, configuration).pipe(Effect.catch(answerUnavailable()));
+    const cookies = yield* openStaffImpersonationSession(code, configuration, request).pipe(
+      Effect.catch(answerUnavailable()),
+    );
     if (Option.isNone(cookies)) {
       return yield* Effect.fail(authenticationProblem('authentication_failed'));
     }
@@ -609,7 +616,7 @@ const signOut = Effect.fn('CommercePortalAuthSessionHttp.signOut')(function* sig
         .signOut(referenceInput(session, sessionRef))
         .pipe(Effect.matchEffect({ onFailure: answerUnavailable(), onSuccess: Effect.succeed }));
     } else {
-      yield* endStaffImpersonation(impersonated).pipe(Effect.catch(answerUnavailable()));
+      yield* endStaffImpersonation(impersonated, request.headers).pipe(Effect.catch(answerUnavailable()));
     }
   }
   yield* forwardSetCookieHeaders(yield* providerSignOutCookies(headers));
@@ -648,41 +655,64 @@ const refresh = Effect.fn('CommercePortalAuthSessionHttp.refresh')(function* ref
   return response;
 });
 
+const answerStaffRefusal = Effect.fnUntraced(function* answerStaffRefusal(
+  failure: StaffImpersonationUnavailable | StaffSessionRefused,
+) {
+  if (!Schema.is(Schema.instanceOf(StaffSessionRefused))(failure)) {
+    return yield* answerUnavailable()(failure);
+  }
+  return failure.kind === 'FORBIDDEN'
+    ? yield* Effect.fail(forbiddenProblem('staff_session_refused'))
+    : yield* Effect.fail(authenticationProblem('session_expired'));
+});
+
+/**
+ * The live session of a request, or none. A staff member acting as the customer is admitted here and nowhere else, for
+ * the one operation the route names, and is refused before anything of the customer is read.
+ */
+const readPortalSession = Effect.fn('CommercePortalAuthSessionHttp.readPortalSession')(
+  function* readPortalSessionEffect(request: HttpServerRequest.HttpServerRequest, operation: RealmOperation) {
+    yield* noStoreHeaders;
+    const lifecycle = yield* CommercePortalAuthSessionLifecycle;
+    // Non-refreshing, like `/refresh`'s own first read: with `updateAgeSeconds: 0` a refreshing read
+    // would renew the provider session before `evidenceForSession` decides it may still be admitted.
+    // Renewal belongs to `/refresh` alone.
+    const providerSession = yield* readProviderSession(requestHeaders(request.headers), false);
+    if (Option.isNone(providerSession)) {
+      return { state: 'anonymous' } as const;
+    }
+    const { session } = providerSession.value;
+    const sessionRef = yield* encodeSessionReference(session.sessionId);
+    const impersonation =
+      staffImpersonationSessionIdOf(session.sessionId) === undefined
+        ? undefined
+        : yield* admitStaffSession(
+            request,
+            { providerSubjectId: session.providerSubjectId, sessionId: session.sessionId, sessionRef },
+            operation,
+          ).pipe(Effect.catch(answerStaffRefusal));
+    const evidence = yield* lifecycle
+      .evidenceForSession(referenceInput(session, sessionRef), impersonation === undefined ? 'customer' : 'staff')
+      .pipe(Effect.result);
+    if (Result.isFailure(evidence)) {
+      return yield* answerEvidenceFailure(evidence.failure);
+    }
+    return {
+      account: session.account,
+      impersonation,
+      session: toSessionSnapshot(evidence.success),
+      state: 'authenticated',
+    } as const;
+  },
+);
+
 const getSession = Effect.fn('CommercePortalAuthSessionHttp.getSession')(function* getSessionEffect(
   request: HttpServerRequest.HttpServerRequest,
 ) {
-  yield* noStoreHeaders;
-  const lifecycle = yield* CommercePortalAuthSessionLifecycle;
-  // Non-refreshing, like `/refresh`'s own first read: with `updateAgeSeconds: 0` a refreshing read
-  // would renew the provider session before `evidenceForSession` decides it may still be admitted.
-  // Renewal belongs to `/refresh` alone.
-  const providerSession = yield* readProviderSession(requestHeaders(request.headers), false);
-  if (Option.isNone(providerSession)) {
-    return { state: 'anonymous' } as const;
-  }
-  const sessionRef = yield* encodeSessionReference(providerSession.value.session.sessionId);
-  const evidence = yield* lifecycle
-    .evidenceForSession(referenceInput(providerSession.value.session, sessionRef))
-    .pipe(Effect.result);
-  if (Result.isFailure(evidence)) {
-    return yield* answerEvidenceFailure(evidence.failure);
-  }
-  const impersonated = staffImpersonationSessionIdOf(sessionRef);
-  if (impersonated !== undefined) {
-    if (Option.isNone(yield* readLiveStaffImpersonation(impersonated).pipe(Effect.catch(answerUnavailable())))) {
-      return yield* Effect.fail(authenticationProblem('session_expired'));
-    }
-    // A change the shop is about to make is on record under both people before it is made, or it is not made.
-    yield* recordStaffImpersonationWrite(request.headers, {
-      providerSubjectId: evidence.success.providerSubjectId,
-      sessionRef,
-    }).pipe(Effect.catch(answerUnavailable()));
-  }
-  return {
-    account: providerSession.value.session.account,
-    session: toSessionSnapshot(evidence.success),
-    state: 'authenticated',
-  } as const;
+  const current = yield* readPortalSession(request, 'stated');
+  return current.state === 'anonymous'
+    ? current
+    : ({ account: current.account, session: current.session, state: current.state } as const);
 });
 
 /** The portal-realm cookies of the request, the credential Core proves session possession with; no other cookie. */
@@ -701,15 +731,19 @@ const portalSessionCredential = (request: HttpServerRequest.HttpServerRequest) =
     ),
   );
 
-/** The live session proves the account; the redeemed gateway assertion supplies only tenant/LE scope. */
+/**
+ * The live session proves the account; the redeemed gateway assertion supplies only tenant/LE scope. `operation` is what
+ * the route does with it, which decides whether a staff member acting as the customer may.
+ */
 export const admitCustomerAccount = Effect.fn('CommercePortalAuthSessionHttp.admitCustomerAccount')(
   function* admitCustomerAccountEffect(
     request: HttpServerRequest.HttpServerRequest,
+    operation: RealmOperation,
     permission: RetailPortalPermissionCode = 'retail.profile.read',
     diagnostics: 'address-book' | 'none' = 'none',
   ) {
     const diagnoseAddressBook = diagnostics === 'address-book';
-    const current = yield* getSession(request).pipe(
+    const current = yield* readPortalSession(request, operation).pipe(
       Effect.tapError(() =>
         diagnoseAddressBook
           ? logCustomerAddressBookBoundaryFailure('provider_session', 'provider_session_rejected')
@@ -775,6 +809,7 @@ export const admitCustomerAccount = Effect.fn('CommercePortalAuthSessionHttp.adm
         tenantId,
       },
       customerAuthority,
+      impersonation: current.impersonation,
       session: current.session,
       state: 'authenticated',
       workloadPrincipal: principal,
@@ -812,6 +847,7 @@ const claimCompanyAtSignIn = Effect.fn('CommercePortalAuthSessionHttp.claimCompa
     const cookie = setCookieHeaders.map((header) => header.split(';')[0]).join('; ');
     const current = yield* admitCustomerAccount(
       request.modify({ headers: HttpHeaders.set(request.headers, 'cookie', cookie) }),
+      'company.claim',
     );
     if (current.state === 'authenticated') {
       const companies = yield* CommerceSessionCompany;
@@ -833,30 +869,19 @@ const claimCompanyAtSignIn = Effect.fn('CommercePortalAuthSessionHttp.claimCompa
 
 const getCustomerAccount = Effect.fn('CommercePortalAuthSessionHttp.getCustomerAccount')(
   function* getCustomerAccountEffect(request: HttpServerRequest.HttpServerRequest) {
-    const current = yield* admitCustomerAccount(request);
+    const current = yield* admitCustomerAccount(request, 'stated');
     if (current.state === 'anonymous') {
       return current;
     }
     const companies = yield* CommerceSessionCompany;
     const scope = yield* ownPortalScopeOf(current);
-    const impersonated = staffImpersonationSessionIdOf(current.session.sessionRef);
+    const { impersonation } = current;
     // A staff member sees the company the customer holds; only the customer's own session ever claims one.
-    if (impersonated === undefined) {
+    if (impersonation === undefined) {
       yield* companies.claimAfterEnrollment(scope, DateTime.fromDateUnsafe(current.session.authenticatedAt));
     }
     const session = yield* companies.of(scope).pipe(Effect.catchTag('ReadHandlerUnavailable', answerUnavailable()));
-    const acting =
-      impersonated === undefined
-        ? {}
-        : yield* readLiveStaffImpersonation(impersonated).pipe(
-            Effect.catch(answerUnavailable()),
-            Effect.flatMap(
-              Option.match({
-                onNone: () => Effect.fail(authenticationProblem('session_expired')),
-                onSome: (impersonation) => Effect.succeed({ impersonation }),
-              }),
-            ),
-          );
+    const acting = impersonation === undefined ? {} : { impersonation };
     const { account } = current;
     if (session.state === 'NONE') {
       return { account, ...acting, state: 'authenticated' } as const;
@@ -909,7 +934,7 @@ const getCustomerAddressBook = Effect.fn('CommercePortalAuthSessionHttp.getCusto
   function* getCustomerAddressBookEffect(request: HttpServerRequest.HttpServerRequest) {
     yield* noStoreHeaders;
     // Both address-book Reads ask `retail.address_book.use` themselves, in the transaction that reads the addresses.
-    const current = yield* admitCustomerAccount(request, 'retail.profile.read', 'address-book');
+    const current = yield* admitCustomerAccount(request, 'address-book.read', 'retail.profile.read', 'address-book');
     if (current.state !== 'authenticated') {
       yield* logCustomerAddressBookBoundaryFailure('provider_session', 'session_absent');
       return yield* Effect.fail(authenticationProblem('authentication_failed'));
@@ -927,16 +952,21 @@ const changeCustomerAddressBook = Effect.fn('CommercePortalAuthSessionHttp.chang
   ) {
     yield* noStoreHeaders;
     yield* requireTrustedOrigin(request.headers, untrustedOriginProblem);
-    const current = yield* admitCustomerAccount(request, 'retail.address_book.manage');
+    const current = yield* admitCustomerAccount(request, 'address-book.change', 'retail.address_book.manage');
     if (current.state === 'anonymous') {
       return yield* Effect.fail(authenticationProblem('authentication_failed'));
     }
-    yield* changeCustomerOwnAddressBook(yield* ownPortalScopeOf(current), input, {
-      authentication: () => authenticationProblem('authentication_failed'),
-      forbidden: () => forbiddenProblem('account_disabled'),
-      invalid: invalidProblem,
-      unavailable: unavailableProblem,
-    });
+    yield* changeCustomerOwnAddressBook(
+      yield* ownPortalScopeOf(current),
+      input,
+      {
+        authentication: () => authenticationProblem('authentication_failed'),
+        forbidden: () => forbiddenProblem('account_disabled'),
+        invalid: invalidProblem,
+        unavailable: unavailableProblem,
+      },
+      current.impersonation === undefined ? undefined : staffRequestCorrelationOf(request.headers),
+    );
     return { outcome: 'SAVED' } as const;
   },
 );
@@ -962,7 +992,7 @@ const getCustomerCatalogPagePrices = Effect.fn('CommercePortalAuthSessionHttp.ge
     page: CatalogPagePricesPage,
   ) {
     yield* noStoreHeaders;
-    const current = yield* admitCustomerAccount(request);
+    const current = yield* admitCustomerAccount(request, 'catalog.prices');
     if (current.state !== 'authenticated') {
       return yield* Effect.fail(authenticationProblem('authentication_failed'));
     }

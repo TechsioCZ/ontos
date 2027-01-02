@@ -7,7 +7,13 @@ import { CoreDatabase } from '../db/client.ts';
 import { DatabaseIdentityEnrollmentContext } from '../db/database-identities.ts';
 import { installOperationalScope } from '../db/scoped-transaction.ts';
 import type { OperationalScope } from '../operations/context.ts';
-import { accessAgentConnections, accessScopes, principalCompanyMemberships, principals } from '../db/schema.ts';
+import {
+  accessAgentConnections,
+  accessScopes,
+  principalAuthBindings,
+  principalCompanyMemberships,
+  principals,
+} from '../db/schema.ts';
 import type { PrincipalStatus } from '../db/schema.ts';
 import type { CompanyMembershipStatus } from '../permissions/company-membership.ts';
 import type { ScopedTransactionExecutor } from '../db/scoped-transaction.ts';
@@ -28,6 +34,7 @@ import { AccessEnforcementPortsLive } from '../operations/access-gate.ts';
 import type { AccessEnforcementPorts } from '../operations/access-gate.ts';
 import type { ActorContext } from '../access/model.ts';
 import type { PrincipalRef } from '../permissions/principal-ref.ts';
+import { STAFF_AUTHENTICATION_NAMESPACE_ID } from './staff-authentication-namespace.ts';
 
 export { AssigneeIneligible } from './assignee-ineligible.ts';
 export { AssignablePrincipalsUnavailable } from './assignable-principals-unavailable.ts';
@@ -142,6 +149,26 @@ export const loadAssignablePrincipalDirectory = Effect.fn('Core.loadAssignablePr
     } satisfies AssignablePrincipalDirectory;
   },
 );
+
+/** Whether a Principal of the Tenant has, or ever had, a staff sign-in: an employee, whatever company they work for. */
+export const holdsStaffSignIn = Effect.fn('Core.holdsStaffSignIn')(function* holdsStaffSignIn(
+  transaction: ScopedTransactionExecutor,
+  principalId: string,
+) {
+  const rows = yield* transaction
+    .select({ principalId: principalAuthBindings.principalId })
+    .from(principalAuthBindings)
+    .where(
+      and(
+        eq(principalAuthBindings.tenantId, transaction.scope.tenantId),
+        eq(principalAuthBindings.principalId, principalId),
+        eq(principalAuthBindings.authenticationNamespaceId, STAFF_AUTHENTICATION_NAMESPACE_ID),
+      ),
+    )
+    .limit(1)
+    .pipe(Effect.mapError(unavailable));
+  return rows.length > 0;
+});
 
 /** Short Core-owned preflight transaction. The owner's callback receives read-only scoped SQL. */
 export const loadAssignmentPreflightSnapshot = Effect.fn('Core.loadAssignmentPreflightSnapshot')(

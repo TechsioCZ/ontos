@@ -103,7 +103,10 @@ const invalidModeOverride = (
 const invalidSelectorOverride = (entry: CatalogSnapshotEntry | undefined, selector: RecordSelector): boolean =>
   entry === undefined || !entry.selectors.includes(selector);
 
-/** The capability keys a role's module access reaches: its own kind, or the whole module for write. */
+/**
+ * The capability keys a role's module access reaches: its own kind, or the whole module for write. A capability only a
+ * person's explicit grant may give is never one of them.
+ */
 const keysForModule = (
   role: PolicyRole,
   moduleId: string,
@@ -118,7 +121,9 @@ const keysForModule = (
     restricted || access === undefined
       ? []
       : moduleEntries.flatMap((entry) =>
-          (access !== 'read' || entry.kind === 'read' || entry.kind === 'field_read') && !withheld.has(entry.key)
+          entry.explicitGrantOnly !== true &&
+          (access !== 'read' || entry.kind === 'read' || entry.kind === 'field_read') &&
+          !withheld.has(entry.key)
             ? [entry.key]
             : [],
         );

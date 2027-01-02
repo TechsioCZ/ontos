@@ -44,6 +44,7 @@ const refusalCode = (_tag: string, change = false) => customerGatewayRefusal({ _
 interface Call {
   readonly cookie: string | null;
   readonly redirect: RequestRedirect | undefined;
+  readonly staff: readonly (string | null)[];
   readonly url: string;
 }
 
@@ -52,10 +53,21 @@ const ask = (presented: string, answer: () => Response, environment: Record<stri
     const calls: Call[] = [];
     const fetch: typeof globalThis.fetch = async (input, init) => {
       const request = new Request(input, init);
-      calls.push({ cookie: request.headers.get('cookie'), redirect: init?.redirect, url: request.url });
+      calls.push({
+        cookie: request.headers.get('cookie'),
+        redirect: init?.redirect,
+        staff: ['authorization', 'ontos-shopper-address', 'x-ontos-customer-operation'].map((name) =>
+          request.headers.get(name),
+        ),
+        url: request.url,
+      });
       return answer();
     };
-    const result = yield* verifyCustomerSession(Redacted.make(presented), 'support-42').pipe(
+    const result = yield* verifyCustomerSession(Redacted.make(presented), 'support-42', {
+      client: { 'ontos-shopper-address': '203.0.113.7' },
+      operation: 'me.read',
+      shopProof: Effect.succeed(Redacted.make('Bearer shop-proof')),
+    }).pipe(
       Effect.match({
         onFailure: (refusal) => ({ refused: refusal.code, text: JSON.stringify(refusal) }),
         onSuccess: (verified) => ({ verified }),
@@ -78,13 +90,25 @@ describe('Commerce Storefront customer session', () => {
       const presented = `staff.session_token=staff; ${cookie}; __Secure-commerce-portal.session_data=data; other=1`;
       const { calls, result } = yield* ask(presented, authenticated);
       const kept = `${cookie}; __Secure-commerce-portal.session_data=data`;
-      expect(calls).toStrictEqual([{ cookie: kept, redirect: 'manual', url: `${base}/api/portal-auth/get-session` }]);
+      expect(calls).toStrictEqual([
+        // A customer's own session is asked for nothing more, and nothing of their browser travels.
+        { cookie: kept, redirect: 'manual', staff: [null, null, null], url: `${base}/api/portal-auth/get-session` },
+      ]);
       expect(result).toMatchObject({
         verified: { providerSubjectId: 'portal-subject-1', sessionRef: session.sessionRef },
       });
       const verified = 'verified' in result ? result.verified : undefined;
       expect(verified === undefined ? '' : Redacted.value(verified.credential)).toBe(kept);
       expect(JSON.stringify(result)).not.toContain(token);
+    }),
+  );
+
+  it.effect('sends a staff session with the proof of the shop, its route and the browser', () =>
+    Effect.gen(function* staffSession() {
+      for (const name of ['commerce-portal', '__Secure-commerce-portal']) {
+        const { calls } = yield* ask(`${name}.session_token=staff-token.signature`, authenticated);
+        expect(calls.map(({ staff }) => staff)).toStrictEqual([['Bearer shop-proof', '203.0.113.7', 'me.read']]);
+      }
     }),
   );
 

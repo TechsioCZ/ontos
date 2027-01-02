@@ -1,4 +1,5 @@
 import { CommerceEnrollmentOwnerTransactionRunner } from '../../src/enrollment/orchestration/owner-transition-production.ts';
+import { CUSTOMER_OPERATION_HEADER } from '@app/commerce-customer-context-contracts/portal-session';
 import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { GatewayAssertionRedemptionService } from '@app/core-runtime/auth/gateway-assertion-redemption';
 import {
@@ -45,7 +46,10 @@ import {
   StaffImpersonationViewSchema,
   staffImpersonationSessionId,
 } from '../../shared/domain/customer-impersonation.ts';
+import { StaffServingShopLive } from '../../api/portal-auth/session/staff-serving-shop.ts';
 import { StaffImpersonations } from '../../src/portal-auth/impersonation/staff-impersonation-service.ts';
+import type { StaffShop } from '../../src/portal-auth/impersonation/staff-impersonation-service.ts';
+import { StaffStanding } from '../../src/portal-auth/impersonation/staff-standing-service.ts';
 import { CommercePortalAuthService } from '../../api/portal-auth/session/auth-service.ts';
 import { CommercePortalAuthSessionLifecycle } from '../../api/portal-auth/session/lifecycle.ts';
 import type { CommercePortalAuthSessionLifecycleService } from '../../api/portal-auth/session/lifecycle.ts';
@@ -181,6 +185,8 @@ const signedFixtureCustomer = Effect.fn('AddressBookFixture.signedCustomer')(fun
 
 const signInPath = '/sign-in/email';
 const accountPath = '/customer-account';
+/** The correlation the edge sends with the request. */
+const requestCorrelation = '00000000-0000-4000-8000-0000000000c0';
 const impersonation = Schema.decodeUnknownSync(Schema.toType(StaffImpersonationViewSchema))({
   expiresAt: new Date('2099-01-01T00:00:00Z'),
   impersonationId: '00000000-0000-4000-8000-000000000011',
@@ -352,6 +358,7 @@ const makeFixture = (
           legalEntityId,
           principalId: workloadPrincipalId,
           tenantId,
+          trustedStorefrontId: 'akros-storefront',
         },
         targetBuildMarker: ultramodernApiMarker.buildMarker,
         ver: EXTERNAL_GATEWAY_ASSERTION_VERSION,
@@ -404,13 +411,37 @@ const makeFixture = (
     const claimed: CustomerOwnPortalScope[] = [];
     const companyAsked: CustomerOwnPortalScope[] = [];
     const claimedAfterEnrollment: CustomerOwnPortalScope[] = [];
+    const staffShops: StaffShop[] = [];
+    const staffCorrelations: (string | undefined)[] = [];
+    const staffOperations: string[] = [];
     const services = Layer.mergeAll(
       // The claim's own services; the scripted company service never reaches them.
       Layer.mock(AccessPortalProjection, {}),
       Layer.mock(CommercePortalAuthVerifiedAddressService, {}),
       Layer.mock(CounterpartyInvitationProofSealer, {}),
       Layer.mock(PrincipalEligibility, {}),
-      Layer.mock(StaffImpersonations, { find: () => Effect.succeed(Option.some(impersonation)) }),
+      Layer.mock(StaffImpersonations, {
+        held: (sessionId, shop) =>
+          Effect.sync(() => {
+            staffShops.push(shop);
+            return Option.some({
+              basis: {
+                ...shop,
+                sessionId,
+                staffPrincipalId: impersonation.staffPrincipalId,
+                staffSessionRef: 'better-auth-session:staff-sign-in',
+                startedAt: new Date(epochMillis),
+              },
+              view: impersonation,
+            });
+          }),
+        recordOperation: ({ coreRequestRef, operation }) =>
+          Effect.sync(() => {
+            staffCorrelations.push(coreRequestRef);
+            staffOperations.push(operation);
+          }),
+      }),
+      Layer.succeed(StaffStanding, { of: () => Effect.succeed('STANDING') }),
       Layer.mock(CommerceSessionCompany, {
         claimAfterEnrollment: (scope) =>
           Effect.sync(() => {
@@ -427,7 +458,10 @@ const makeFixture = (
           }),
       }),
       Layer.succeed(ActionRuntime, actionRuntime),
-      Layer.mock(CommerceEnrollmentOwnerTransactionRunner, {}),
+      Layer.mock(CommerceEnrollmentOwnerTransactionRunner, {
+        // The clock an assertion that is only read is judged by.
+        runWorker: (operation) => operation(() => Effect.succeed([{ database_seconds: now }])),
+      }),
       Layer.succeed(CommercePortalAuthService, { api: realm.api }),
       Layer.succeed(CommercePortalAuthSessionLifecycle, lifecycle),
       Layer.succeed(CommerceCustomerAuthority, authority),
@@ -458,6 +492,8 @@ const makeFixture = (
     const api = HttpApi.make('CommerceCustomerContextApi').addHttpApi(CommercePortalAuthSessionApi);
     const layer = HttpApiBuilder.layer(api).pipe(
       Layer.provide(portalAuthSessionApiLive),
+      // The shop of a staff session is proven by this very assertion, signed and verified for real.
+      Layer.provide(StaffServingShopLive),
       Layer.provide(Layer.succeedContext(handlerContext)),
     );
     const app = yield* Effect.acquireRelease(
@@ -468,6 +504,10 @@ const makeFixture = (
       authorization: `Bearer ${assertion}`,
       cookie: mode === 'no-session' || path === signInPath ? '' : cookie,
     });
+    headers.set('x-correlation-id', requestCorrelation);
+    if (path === accountPath) {
+      headers.set(CUSTOMER_OPERATION_HEADER, 'account.read');
+    }
     if (write !== undefined) {
       headers.set('content-type', 'application/json');
       headers.set('origin', write.origin ?? origin);
@@ -488,6 +528,9 @@ const makeFixture = (
       providerSubjectId,
       reads,
       response,
+      staffCorrelations,
+      staffOperations,
+      staffShops,
     };
   });
 
@@ -670,6 +713,19 @@ it.effect('a sign-in of a person who is no customer yet succeeds and claims noth
   }).pipe(Effect.scoped),
 );
 
+it.effect('an address changed in a staff session reaches Core under the correlation of its recorded request', () =>
+  Effect.gen(function* staffAddressChange() {
+    const staff = yield* makeFixture('staff', { body: add });
+    expect(staff.response.status).toBe(200);
+    expect(staff.staffOperations).toEqual(['address-book.change']);
+    expect(staff.staffCorrelations).toEqual([requestCorrelation]);
+    expect(staff.actions).toMatchObject([{ transport: { correlationId: requestCorrelation } }]);
+    // The customer's own change keeps a correlation of its own, as before.
+    const own = yield* makeFixture('admitted', { body: add });
+    expect(own.actions).not.toMatchObject([{ transport: { correlationId: requestCorrelation } }]);
+  }).pipe(Effect.scoped),
+);
+
 it.effect('a staff session gets the company its customer gets, and claims none for the customer', () =>
   Effect.gen(function* staffCompany() {
     const own = yield* makeFixture('admitted', undefined, accountPath);
@@ -685,6 +741,10 @@ it.effect('a staff session gets the company its customer gets, and claims none f
     });
     expect(own.claimedAfterEnrollment).toHaveLength(1);
     expect(staff.claimedAfterEnrollment).toEqual([]);
+    // The shop comes from the workload's signed assertion, and the request is on record by its name; a customer's is not.
+    expect(staff.staffShops).toEqual([{ legalEntityId, storefrontAppId: 'akros-storefront', tenantId }]);
+    expect(staff.staffOperations).toEqual(['account.read']);
+    expect(own.staffShops).toEqual([]);
   }).pipe(Effect.scoped),
 );
 

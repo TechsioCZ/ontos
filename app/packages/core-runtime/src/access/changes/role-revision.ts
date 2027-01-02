@@ -45,6 +45,7 @@ import {
 } from './authority.ts';
 import { cellsWith, cellsWithout, toSortedCells } from './cells.ts';
 import { compareText } from './compare.ts';
+import { explicitGrantIssue } from './explicit-grant.ts';
 import type { AccessChangesError } from './errors.ts';
 import { accessChangesError } from './errors.ts';
 import { AccessChangesStore } from './persistence/store.ts';
@@ -270,6 +271,10 @@ const cellSetIssues = (catalog: CatalogSnapshot, cells: readonly Cell[]): readon
     if (tags.has('all') && tags.has('targets')) {
       issues.push(`capability ${slot} mixes a scope-wide and an explicit-target cell`);
     }
+  }
+  const explicitGrant = explicitGrantIssue(catalog.entries, cells);
+  if (explicitGrant !== undefined) {
+    issues.push(explicitGrant);
   }
   return issues;
 };

@@ -13480,8 +13480,10 @@
         {
           "accessDeclaration": {
             "meaningVersion": "scope.required",
-            "key": "commerce.customer-context.customer-session.impersonate",
-            "kind": "admin",
+            "ephemeral": true,
+            "explicitGrantOnly": true,
+            "key": "commerce.customer-context.customer-session.act-as-customer",
+            "kind": "action",
             "modes": [
               "run"
             ],
@@ -13490,7 +13492,9 @@
               "level": "manage"
             },
             "risk": "critical",
-            "selectors": []
+            "selectors": [
+              "all"
+            ]
           },
           "accessFieldGroups": [],
           "entrypoint": {

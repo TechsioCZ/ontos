@@ -277,10 +277,11 @@ const plainDeclaration = (entry: CatalogSnapshotEntry) => {
     meaning,
     entry.admitsAdminSurface === undefined ? {} : { admitsAdminSurface: entry.admitsAdminSurface },
   );
-  return withOptional(
+  const proof = withOptional(
     withOptional(admission, entry.parentKey === undefined ? {} : { parentKey: entry.parentKey }),
     entry.ephemeral === undefined ? {} : { ephemeral: entry.ephemeral },
   );
+  return withOptional(proof, entry.explicitGrantOnly === undefined ? {} : { explicitGrantOnly: true as const });
 };
 
 const plainDeclarationChange = ({ after, before }: AccessChangesItemView['declaration']) =>

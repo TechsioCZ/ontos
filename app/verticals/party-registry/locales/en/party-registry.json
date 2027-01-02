@@ -149,16 +149,17 @@
             "ACTIVE": "Active",
             "ENDED": "Ended",
             "EXPIRED": "Expired",
+            "REVOKED": "Withdrawn",
             "UNUSED": "Not opened"
           },
           "operations": {
             "order_place": "Order",
-            "order_change-payment": "Order payment change",
             "order_settle-submission": "Unfinished order settled",
             "cart_save": "Cart change",
-            "customer-profile": "Profile edit",
-            "customer-consent": "Consent change",
-            "customer-address-book": "Address book change"
+            "address-book_change": "Address book change",
+            "profile_update": "Profile edit",
+            "storefront-inquiries_submit": "Inquiry sent",
+            "storefront-orders_withdraw": "Withdrawal from the contract"
           }
         },
         "companyAccess": {

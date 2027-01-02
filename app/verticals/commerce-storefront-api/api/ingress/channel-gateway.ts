@@ -20,7 +20,11 @@ import type {
   StorefrontOwnerDelegation,
   StorefrontPublicChangeChannelContext,
 } from '@app/commerce-storefront-api-contracts/channel-request';
-import { COMMERCE_PORTAL_AUTHENTICATION_NAMESPACE_ID } from '@app/commerce-customer-context-contracts/portal-session';
+import {
+  COMMERCE_PORTAL_AUTHENTICATION_NAMESPACE_ID,
+  presentsStaffSession,
+  shopperClientHeadersOf,
+} from '@app/commerce-customer-context-contracts/portal-session';
 import { ModuleStateGate } from '@app/core-runtime';
 import type { TenantModuleEntrypoint } from '@app/core-runtime';
 import { RequestDeadline } from '@app/core-runtime/execution/request-deadline';
@@ -112,7 +116,7 @@ import type {
   StorefrontPartialReason,
 } from './channel-telemetry.ts';
 import { customerGatewayRefusal, verifyCustomerSession } from './customer-session.ts';
-import type { VerifiedCustomerSession } from './customer-session.ts';
+import type { CustomerSessionRefused, VerifiedCustomerSession } from './customer-session.ts';
 import { isBodyTooLarge, sanitizeChannelDefect } from './http-error-seam.ts';
 import { beginOwnerWork } from './overlapped-owner-work.ts';
 import { SearchReadShares } from './search-read-shares.ts';
@@ -1028,6 +1032,75 @@ const decodeRouteKey = Schema.decodeUnknownOption(Schema.Literals(channelRouteKe
 
 type CustomerContext = Pick<StorefrontChannelRequestContext, 'change' | 'customer'>;
 
+const notStaffs = (routeKey: ChannelRouteKey): StorefrontProblemCause => ({
+  code: isChangeForm(channelRoutes[routeKey].form) ? 'ACTION_PERMISSION_DENIED' : 'PROFILE_ACCESS_DENIED',
+});
+
+/** The public meaning of a session the realm refused; a visitor's route knows no customer session to refuse. */
+const sessionRefusal = (routeKey: ChannelRouteKey, code: CustomerSessionRefused['code']): StorefrontProblemCause => {
+  if (code === 'STAFF_OPERATION_REFUSED') {
+    return notStaffs(routeKey);
+  }
+  return channelRoutes[routeKey].form === 'publicAction' && code.startsWith('CUSTOMER_SESSION_')
+    ? notStaffs(routeKey)
+    : { code };
+};
+
+/**
+ * The session a request presents, proven at the pinned realm. For a staff member acting as the customer the realm also
+ * asks which shop it is and what the route does, and records the browser: that proof is this workload's own credential,
+ * taken only for such a session and outside the route's owner budget.
+ */
+const provenSession = Effect.fnUntraced(function* provenSession(
+  input: DelegationInput & {
+    readonly headers: HttpServerRequest.HttpServerRequest['headers'];
+    readonly routeKey: ChannelRouteKey;
+  },
+  presented: string,
+) {
+  const { correlationId } = yield* ChannelRequestIdentity;
+  const shopProof = Effect.gen(function* shopProof() {
+    const shopRequest = yield* (yield* SecureRandom.SecureRandom).uuidV4();
+    const delegate = yield* makeDelegate({ ...input, claimAttempt: Effect.void }, shopRequest);
+    return (yield* delegate(PORTAL_REALM)).authorization;
+  });
+  return yield* verifyCustomerSession(Redacted.make(presented), correlationId, {
+    client: shopperClientHeadersOf(input.headers),
+    operation: input.routeKey,
+    shopProof,
+  }).pipe(
+    Effect.provideContext(credentialTransport(input)),
+    Effect.catchTag('CustomerSessionRefused', ({ code }) => input.refuse(sessionRefusal(input.routeKey, code))),
+  );
+});
+
+/** The visitor's changes whose own handler proves a presented session at the realm, or never takes one. */
+const HANDLER_PROVEN_CHANGES: ReadonlySet<ChannelRouteKey> = new Set([
+  'customer-enrollments.start',
+  'storefront-orders.place',
+  'storefront-orders.place-currency',
+  'storefront-orders.save-carts',
+]);
+
+/**
+ * A visitor's change neither verifies nor refuses a presented session, but a staff member acting as a customer makes no
+ * change off the record: such a session is proven for the route, so the realm admits and records it, or refuses.
+ */
+const admitStaffChange = (
+  input: DelegationInput & {
+    readonly headers: HttpServerRequest.HttpServerRequest['headers'];
+    readonly routeKey: ChannelRouteKey;
+  },
+  presented: string | undefined,
+) =>
+  presented !== undefined &&
+  presentsStaffSession(presented) &&
+  isChangeForm(channelRoutes[input.routeKey].form) &&
+  !HANDLER_PROVEN_CHANGES.has(input.routeKey) &&
+  !input.routeKey.startsWith('portal-account-changes.')
+    ? provenSession(input, presented)
+    : Effect.void;
+
 /**
  * The customer half of a customer route: a presented portal session, proven at the pinned realm before any owner is
  * asked for the customer. A missing or unusable session is refused; the request never continues as a Guest.
@@ -1035,6 +1108,7 @@ type CustomerContext = Pick<StorefrontChannelRequestContext, 'change' | 'custome
 const admitCustomer = Effect.fn('ChannelGateway.admitCustomer')(function* admitCustomerSession(
   input: DelegationInput & {
     readonly expectedRevision: number | undefined;
+    readonly headers: HttpServerRequest.HttpServerRequest['headers'];
     readonly idempotencyKey: string | undefined;
     readonly presented: string | undefined;
     readonly routeKey: ChannelRouteKey;
@@ -1042,19 +1116,11 @@ const admitCustomer = Effect.fn('ChannelGateway.admitCustomer')(function* admitC
   },
 ) {
   const { expectedRevision, idempotencyKey, presented, refuse, routeKey, sent } = input;
-  const { correlationId } = yield* ChannelRequestIdentity;
   const change = isChangeForm(channelRoutes[routeKey].form);
   if (presented === undefined) {
     return yield* refuse({ code: change ? 'ACTION_AUTHENTICATION_REQUIRED' : 'CUSTOMER_SESSION_REQUIRED' });
   }
-  const session = yield* verifyCustomerSession(
-    Redacted.make(presented),
-    correlationId,
-    change ? routeKey : undefined,
-  ).pipe(
-    Effect.provideContext(credentialTransport(input)),
-    Effect.catchTag('CustomerSessionRefused', ({ code }) => refuse({ code })),
-  );
+  const session = yield* provenSession(input, presented);
   const customer = { delegate: yield* makeCustomerDelegate({ ...input, change, session }) };
   if (idempotencyKey === undefined) {
     return { customer } satisfies CustomerContext;
@@ -1251,11 +1317,15 @@ const applyBoundary = Effect.fn('StorefrontChannelBoundary.apply')(function* app
       // A visitor has no customer: a presented session is neither verified nor refused. A Guest-or-customer route
       // proves a presented session and refuses an unusable one; only a request that presented none is the visitor's.
       const guest = visitor || (isGuestOrCustomerForm(route.form) && presentedSession === undefined);
+      if (guest) {
+        yield* admitStaffChange({ ...delegation, headers: request.headers, routeKey }, presentedSession);
+      }
       const customer: CustomerContext = guest
         ? publicChangeOf(idempotencyKey, sent, expectedRevision)
         : yield* admitCustomer({
             ...delegation,
             expectedRevision,
+            headers: request.headers,
             idempotencyKey,
             presented: presentedSession,
             routeKey,

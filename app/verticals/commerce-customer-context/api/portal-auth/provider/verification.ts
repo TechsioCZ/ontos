@@ -5,6 +5,7 @@ import {
   VerifyExternalAuthenticationRequestSchema,
 } from '../../../shared/portal-auth-contracts.ts';
 import { COMMERCE_PORTAL_AUTH_VERIFY_OPERATION } from '../../../shared/portal-auth-verification.ts';
+import { staffImpersonationSessionIdOf } from '../../../shared/domain/customer-impersonation.ts';
 import type {
   VerifyExternalAuthenticationRequest,
   VerifyExternalAuthenticationResult,
@@ -23,6 +24,7 @@ import { CommercePortalAuthVerificationInvalidRequest } from './verification-inv
 import { CommercePortalAuthVerificationCaller } from './verification-caller-service.ts';
 import { CommercePortalAuthSessionReaderService } from './session-reader-service.ts';
 import type { CommercePortalAuthSessionReader } from './session-reader-service.ts';
+import { StaffSessionReader } from './staff-session-reader-service.ts';
 
 export { CommercePortalAuthVerificationCallerRejected } from './verification-caller-rejected.ts';
 export { CommercePortalAuthVerificationInvalidRequest } from './verification-invalid-request.ts';
@@ -180,6 +182,16 @@ export const makeCommercePortalAuthVerificationService = Effect.fn('CommercePort
     const possession = yield* CommercePortalAuthSessionPossessionService;
     const caller = yield* CommercePortalAuthVerificationCaller;
     const enrollmentProof = yield* CommerceEnrollmentProofService;
+    // A realm composed without the staff reader knows no staff session, so it verifies none.
+    const staffSessions = yield* Effect.serviceOption(StaffSessionReader);
+    /** A staff member's session is never read as a customer's own: it is proven anew, for the request's own Tenant. */
+    const readSession = (sessionId: string, tenantId: string) =>
+      staffImpersonationSessionIdOf(sessionId) === undefined
+        ? sessionReader.findBySessionId(sessionId)
+        : Option.match(staffSessions, {
+            onNone: () => Effect.succeedNone,
+            onSome: (reader) => reader.readStanding(sessionId, tenantId),
+          });
 
     /** A session reference that names an enrollment: only its reservation or activation, proved by its own binding. */
     const verifyEnrollmentReference = Effect.fn('CommercePortalAuthVerification.verifyEnrollmentReference')(
@@ -277,7 +289,7 @@ export const makeCommercePortalAuthVerificationService = Effect.fn('CommercePort
           ),
         ),
       );
-      const readResult = yield* sessionReader.findBySessionId(sessionId).pipe(
+      const readResult = yield* readSession(sessionId, request.tenantId).pipe(
         Effect.map((record) => ({ outcome: 'FOUND' as const, record })),
         Effect.catchTag('CommercePortalAuthSessionReadUnavailable', () =>
           Effect.succeed({ outcome: 'UNAVAILABLE' as const }),

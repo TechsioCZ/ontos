@@ -73,17 +73,17 @@ const requireStorefrontRealmCaller = <Failure, Requirements>(
   );
 
 /** Redeems an admitted storefront caller's assertion; any other one is refused before it is spent. */
-export const authenticateStorefrontRealmCaller = makeMicroverticalHttpPrincipalAuthentication(
-  (authorization: Redacted.Redacted<string | undefined>) =>
-    requireStorefrontRealmCaller(principalVerifier.readAssertionClaims(authorization)).pipe(
-      Effect.andThen(verifyOperationPrincipal(authorization)),
-      Effect.filterOrFail(
-        // These routes run no read of Core's before they answer, so nothing would judge the time of an unredeemed assertion.
-        (principal) => readGatewayReadLease(principal) === undefined,
-        () => ActionPrincipalInvalidErrorSchema.make({ reason: 'This assertion does not authenticate this route' }),
-      ),
+export const redeemStorefrontRealmCaller = (authorization: Redacted.Redacted<string | undefined>) =>
+  requireStorefrontRealmCaller(principalVerifier.readAssertionClaims(authorization)).pipe(
+    Effect.andThen(verifyOperationPrincipal(authorization)),
+    Effect.filterOrFail(
+      // These routes run no read of Core's before they answer, so nothing would judge the time of an unredeemed assertion.
+      (principal) => readGatewayReadLease(principal) === undefined,
+      () => ActionPrincipalInvalidErrorSchema.make({ reason: 'This assertion does not authenticate this route' }),
     ),
-);
+  );
+export const authenticateStorefrontRealmCaller =
+  makeMicroverticalHttpPrincipalAuthentication(redeemStorefrontRealmCaller);
 
 /**
  * The same audience-bound verification the governed Action transport performs, deliberately without
@@ -92,7 +92,7 @@ export const authenticateStorefrontRealmCaller = makeMicroverticalHttpPrincipalA
  * redeeming here would mark the assertion used and the Action that follows would refuse its own
  * caller as a replay. The governed Action still redeems exactly as it always did.
  */
-export const verifyStorefrontRealmCallerWithoutRedemption = makeMicroverticalHttpPrincipalAuthentication(
-  (authorization: Redacted.Redacted<string | undefined>) =>
-    requireStorefrontRealmCaller(principalVerifier.verifyAssertionClaims(authorization, { databaseTimeSeconds })),
-);
+export const readStorefrontRealmCaller = (authorization: Redacted.Redacted<string | undefined>) =>
+  requireStorefrontRealmCaller(principalVerifier.verifyAssertionClaims(authorization, { databaseTimeSeconds }));
+export const verifyStorefrontRealmCallerWithoutRedemption =
+  makeMicroverticalHttpPrincipalAuthentication(readStorefrontRealmCaller);

@@ -1,15 +1,19 @@
-import { and, asc, desc, eq, gt, inArray, isNull, lte } from 'drizzle-orm';
+import { STAFF_SESSION_TOKEN_PREFIX } from '@app/commerce-customer-context-contracts/portal-session';
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
 import { DateTime, Effect, Layer, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { Base64Url } from 'effect/encoding';
 
 import { encodeCommerceSessionReference } from '../../../api/portal-auth/provider/session-reference.ts';
+import { STAFF_SESSION_OPERATIONS } from '../../../shared/domain/acting-as-customer.ts';
 import {
   STAFF_IMPERSONATION_HANDOFF_SECONDS,
   STAFF_IMPERSONATION_LIFETIME_MINUTES,
   StaffImpersonationViewSchema,
   staffImpersonationSessionId,
 } from '../../../shared/domain/customer-impersonation.ts';
+import type { StaffRequestClient } from '../audit/audit-contracts.ts';
 import { portalAuthAuditEvent } from '../audit/audit-tables.ts';
 import { writeCommercePortalAuthAuditRow } from '../audit/audit-transaction.ts';
 import { commercePortalAuthAuditInsert } from '../audit/audit-insert.ts';
@@ -19,15 +23,19 @@ import { session, user } from '../persistence/portal-auth-tables.ts';
 import { StaffImpersonations } from './staff-impersonation-service.ts';
 import type {
   StaffImpersonationAccount,
+  StaffImpersonationBasis,
   StaffImpersonationStart,
   StaffImpersonationStore,
+  StaffShop,
 } from './staff-impersonation-service.ts';
 import { staffImpersonation } from './staff-impersonation-tables.ts';
+import type { StaffImpersonationEndReason } from './staff-impersonation-tables.ts';
 import { StaffImpersonationUnavailable } from './staff-impersonation-unavailable.ts';
 
 const LISTED_SESSIONS = 200;
 const SESSION_OPERATION = 'staff-impersonation';
 const WRITE_EVENT = 'commerce.portal-auth.staff-impersonation-write.v1';
+const READ_EVENT = 'commerce.portal-auth.staff-impersonation-read.v1';
 
 const failedAt =
   (operation: string) =>
@@ -62,6 +70,62 @@ const accountOf = (
   providerSubjectId: row.providerSubjectId,
   usable: row.emailVerified && !(row.banned === true && (row.banExpiresAt === null || row.banExpiresAt > now)),
 });
+
+const basisProjection = {
+  legalEntityId: staffImpersonation.legalEntityId,
+  sessionId: staffImpersonation.sessionId,
+  staffPrincipalId: staffImpersonation.staffPrincipalId,
+  staffSessionRef: staffImpersonation.staffSessionRef,
+  startedAt: staffImpersonation.startedAt,
+  storefrontAppId: staffImpersonation.storefrontAppId,
+  tenantId: staffImpersonation.tenantId,
+} as const;
+
+/** A record that names no shop or no staff sign-in proves nothing, so it is the same as none. */
+const basisOf = (row: {
+  readonly legalEntityId: string;
+  readonly sessionId: string;
+  readonly staffPrincipalId: string;
+  readonly staffSessionRef: string | null;
+  readonly startedAt: Date;
+  readonly storefrontAppId: string | null;
+  readonly tenantId: string;
+}): Option.Option<StaffImpersonationBasis> =>
+  row.staffSessionRef === null || row.storefrontAppId === null
+    ? Option.none()
+    : Option.some({
+        legalEntityId: row.legalEntityId,
+        sessionId: row.sessionId,
+        staffPrincipalId: row.staffPrincipalId,
+        staffSessionRef: row.staffSessionRef,
+        startedAt: row.startedAt,
+        storefrontAppId: row.storefrontAppId,
+        tenantId: row.tenantId,
+      });
+
+const inShop = (shop: StaffShop) =>
+  and(
+    eq(staffImpersonation.tenantId, shop.tenantId),
+    eq(staffImpersonation.legalEntityId, shop.legalEntityId),
+    eq(staffImpersonation.storefrontAppId, shop.storefrontAppId),
+  );
+
+/** A code that may be redeemed now, in this shop: armed, unused, in its time and of a start that has not ended. */
+const redeemableCode = (handoffDigest: string, shop: StaffShop, now: Date) =>
+  and(
+    eq(staffImpersonation.handoffDigest, handoffDigest),
+    inShop(shop),
+    isNotNull(staffImpersonation.armedAt),
+    isNotNull(staffImpersonation.staffSessionRef),
+    isNull(staffImpersonation.openedAt),
+    isNull(staffImpersonation.endedAt),
+    gt(staffImpersonation.handoffExpiresAt, now),
+  );
+
+const endedEvent = (reason: StaffImpersonationEndReason) =>
+  reason === 'EXPIRED'
+    ? 'commerce.portal-auth.staff-impersonation-expired.v1'
+    : 'commerce.portal-auth.staff-impersonation-ended.v1';
 
 const plus = (now: Date, duration: Parameters<typeof DateTime.add>[1]) =>
   DateTime.makeUnsafe(now).pipe(DateTime.add(duration), DateTime.toDate);
@@ -103,8 +167,10 @@ export const makeStaffImpersonationStore = (
       const expiresAt = plus(now, { minutes: STAFF_IMPERSONATION_LIFETIME_MINUTES });
       yield* database.transaction(
         Effect.fn('StaffImpersonationStore.start.transaction')(function* startTransaction(transaction) {
+          const { client, ...started } = input;
           yield* transaction.insert(staffImpersonation).values({
-            ...input,
+            ...started,
+            ...client,
             customerName: account.name,
             expiresAt,
             handoffExpiresAt: plus(now, { seconds: STAFF_IMPERSONATION_HANDOFF_SECONDS }),
@@ -120,6 +186,7 @@ export const makeStaffImpersonationStore = (
             outcome: 'success',
             providerSubjectId: input.providerSubjectId,
             sessionRef,
+            staff: { client },
           });
         }),
       );
@@ -129,23 +196,16 @@ export const makeStaffImpersonationStore = (
   );
 
   const open = Effect.fn('StaffImpersonationStore.open')(
-    function* open(handoffDigest: string) {
+    function* open(handoffDigest: string, shop: StaffShop, client: StaffRequestClient) {
       const now = yield* DateTime.nowAsDate;
-      const token = Base64Url.encode(yield* random.randomBytes(32));
+      const token = `${STAFF_SESSION_TOKEN_PREFIX}${Base64Url.encode(yield* random.randomBytes(32))}`;
       return yield* database.transaction(
         Effect.fn('StaffImpersonationStore.open.transaction')(function* openTransaction(transaction) {
           // The one statement that redeems the code: a second redemption finds it opened already.
           const [opened] = yield* transaction
             .update(staffImpersonation)
             .set({ openedAt: now })
-            .where(
-              and(
-                eq(staffImpersonation.handoffDigest, handoffDigest),
-                isNull(staffImpersonation.openedAt),
-                isNull(staffImpersonation.endedAt),
-                gt(staffImpersonation.handoffExpiresAt, now),
-              ),
-            )
+            .where(redeemableCode(handoffDigest, shop, now))
             .returning({
               expiresAt: staffImpersonation.expiresAt,
               providerSubjectId: staffImpersonation.providerSubjectId,
@@ -159,10 +219,10 @@ export const makeStaffImpersonationStore = (
             createdAt: now,
             expiresAt: opened.expiresAt,
             id: opened.sessionId,
-            ipAddress: null,
+            ipAddress: client.ip,
             token,
             updatedAt: now,
-            userAgent: null,
+            userAgent: client.userAgent,
             userId: opened.providerSubjectId,
           });
           yield* writeCommercePortalAuthAuditRow(transaction, {
@@ -172,6 +232,7 @@ export const makeStaffImpersonationStore = (
             outcome: 'success',
             providerSubjectId: opened.providerSubjectId,
             sessionRef: yield* encodeCommerceSessionReference(opened.sessionId),
+            staff: { client },
           });
           return Option.some({ expiresAt: opened.expiresAt, token });
         }),
@@ -180,35 +241,53 @@ export const makeStaffImpersonationStore = (
     Effect.mapError(failedAt('open')),
   );
 
-  const find = Effect.fn('StaffImpersonationStore.find')(
-    function* find(sessionId: string) {
+  const redeemable = Effect.fn('StaffImpersonationStore.redeemable')(
+    function* redeemable(handoffDigest: string, shop: StaffShop) {
+      const [row] = yield* database
+        .select(basisProjection)
+        .from(staffImpersonation)
+        .where(redeemableCode(handoffDigest, shop, yield* DateTime.nowAsDate))
+        .limit(1);
+      return row === undefined ? Option.none() : basisOf(row);
+    },
+    Effect.mapError(failedAt('redeemable')),
+  );
+
+  const readHeld = Effect.fnUntraced(
+    function* readHeld(sessionId: string, bounds: SQL | undefined) {
       const now = yield* DateTime.nowAsDate;
       const [row] = yield* database
         .select({
+          ...basisProjection,
           expiresAt: staffImpersonation.expiresAt,
           impersonationId: staffImpersonation.impersonationId,
           staffName: staffImpersonation.staffName,
-          staffPrincipalId: staffImpersonation.staffPrincipalId,
           testOrders: staffImpersonation.testOrders,
         })
         .from(staffImpersonation)
         .where(
           and(
             eq(staffImpersonation.sessionId, sessionId),
+            bounds,
+            isNotNull(staffImpersonation.armedAt),
+            isNotNull(staffImpersonation.openedAt),
             isNull(staffImpersonation.endedAt),
             gt(staffImpersonation.expiresAt, now),
           ),
         )
         .limit(1);
-      return row === undefined
-        ? Option.none()
-        : Option.some(
-            yield* Schema.decodeEffect(Schema.toType(StaffImpersonationViewSchema))({
-              ...row,
-              impersonationId: StaffImpersonationViewSchema.fields.impersonationId.make(row.impersonationId),
-              staffPrincipalId: StaffImpersonationViewSchema.fields.staffPrincipalId.make(row.staffPrincipalId),
-            }),
-          );
+      const basis = row === undefined ? Option.none() : basisOf(row);
+      if (row === undefined || Option.isNone(basis)) {
+        return Option.none();
+      }
+      const view = yield* Schema.decodeEffect(Schema.toType(StaffImpersonationViewSchema))({
+        expiresAt: row.expiresAt,
+        impersonationId: StaffImpersonationViewSchema.fields.impersonationId.make(row.impersonationId),
+        staffName: row.staffName,
+        staffPrincipalId: StaffImpersonationViewSchema.fields.staffPrincipalId.make(row.staffPrincipalId),
+        testOrders: row.testOrders,
+      });
+      return Option.some({ basis: basis.value, view });
     },
     Effect.mapError(failedAt('find')),
   );
@@ -216,7 +295,11 @@ export const makeStaffImpersonationStore = (
   /** Closes one impersonation once, together with its portal session and its audit row. */
   const close = Effect.fnUntraced(function* close(
     sessionId: string,
-    ended: { readonly at: Date; readonly reason: 'ENDED' | 'EXPIRED' },
+    ended: {
+      readonly at: Date;
+      readonly client?: StaffRequestClient | undefined;
+      readonly reason: StaffImpersonationEndReason;
+    },
   ) {
     return yield* database.transaction(
       Effect.fn('StaffImpersonationStore.close.transaction')(function* closeTransaction(transaction) {
@@ -230,15 +313,14 @@ export const makeStaffImpersonationStore = (
           return false;
         }
         yield* writeCommercePortalAuthAuditRow(transaction, {
-          eventType:
-            ended.reason === 'ENDED'
-              ? 'commerce.portal-auth.staff-impersonation-ended.v1'
-              : 'commerce.portal-auth.staff-impersonation-expired.v1',
+          eventType: endedEvent(ended.reason),
           occurredAt: ended.at,
           operation: SESSION_OPERATION,
-          outcome: ended.reason === 'ENDED' ? 'success' : 'session_expired',
+          outcome: ended.reason === 'EXPIRED' ? 'session_expired' : 'success',
           providerSubjectId: closed.providerSubjectId,
           sessionRef: yield* encodeCommerceSessionReference(sessionId),
+          // Why it ended; an end the staff member asked for refuses nothing.
+          staff: { client: ended.client, refusalCode: ended.reason === 'ENDED' ? undefined : ended.reason },
         });
         return true;
       }),
@@ -316,27 +398,80 @@ export const makeStaffImpersonationStore = (
       },
       Effect.mapError(failedAt('accounts')),
     ),
+    arm: Effect.fn('StaffImpersonationStore.arm')(
+      function* arm(impersonationId) {
+        const unended = and(
+          eq(staffImpersonation.impersonationId, impersonationId),
+          isNull(staffImpersonation.endedAt),
+        );
+        yield* database
+          .update(staffImpersonation)
+          .set({ armedAt: yield* DateTime.nowAsDate })
+          .where(and(unended, isNull(staffImpersonation.armedAt)));
+        const armed = yield* database
+          .select({ impersonationId: staffImpersonation.impersonationId })
+          .from(staffImpersonation)
+          .where(and(unended, isNotNull(staffImpersonation.armedAt)));
+        return armed.length === 1;
+      },
+      Effect.mapError(failedAt('arm')),
+    ),
     end: Effect.fn('StaffImpersonationStore.end')(
-      function* end(sessionId) {
-        return yield* close(sessionId, { at: yield* DateTime.nowAsDate, reason: 'ENDED' });
+      function* end(sessionId, reason, client) {
+        return yield* close(sessionId, { at: yield* DateTime.nowAsDate, client, reason });
       },
       Effect.mapError(failedAt('end')),
     ),
-    find,
+    endAll: Effect.fn('StaffImpersonationStore.endAll')(
+      function* endAll(reason) {
+        const at = yield* DateTime.nowAsDate;
+        const unended = yield* database
+          .select({ sessionId: staffImpersonation.sessionId })
+          .from(staffImpersonation)
+          .where(isNull(staffImpersonation.endedAt));
+        const closed = yield* Effect.forEach(unended, ({ sessionId }) => close(sessionId, { at, reason }), {
+          concurrency: 1,
+        });
+        return closed.filter(Boolean).length;
+      },
+      Effect.mapError(failedAt('end-all')),
+    ),
+    held: Effect.fn('StaffImpersonationStore.held')((sessionId, shop) => readHeld(sessionId, inShop(shop))),
+    heldInTenant: Effect.fn('StaffImpersonationStore.heldInTenant')((sessionId, tenantId) =>
+      readHeld(sessionId, eq(staffImpersonation.tenantId, tenantId)),
+    ),
     list,
     open,
-    recordWrite: Effect.fn('StaffImpersonationStore.recordWrite')(
-      function* recordWrite(write) {
+    recordOperation: Effect.fn('StaffImpersonationStore.recordOperation')(
+      function* recordOperation({ client, coreRequestRef, operation, ...subject }) {
         yield* database.insert(portalAuthAuditEvent).values(
           commercePortalAuthAuditInsert({
-            ...write,
-            eventType: WRITE_EVENT,
+            ...subject,
+            eventType: STAFF_SESSION_OPERATIONS[operation] === 'write' ? WRITE_EVENT : READ_EVENT,
             occurredAt: yield* DateTime.nowAsDate,
+            operation,
             outcome: 'requested',
+            staff: { client, coreRequestRef },
           }),
         );
       },
-      Effect.mapError(failedAt('record-write')),
+      Effect.mapError(failedAt('record-operation')),
+    ),
+    redeemable,
+    refuse: Effect.fn('StaffImpersonationStore.refuse')(
+      function* refuse({ attempt, client, code, operation, sessionRef }) {
+        yield* database.insert(portalAuthAuditEvent).values(
+          commercePortalAuthAuditInsert({
+            eventType: 'commerce.portal-auth.staff-impersonation-refused.v1',
+            occurredAt: yield* DateTime.nowAsDate,
+            operation: operation ?? SESSION_OPERATION,
+            outcome: 'staff_refused',
+            sessionRef,
+            staff: { attempt, client, refusalCode: code },
+          }),
+        );
+      },
+      Effect.mapError(failedAt('refuse')),
     ),
     settleExpired,
     start,
@@ -356,11 +491,16 @@ const unavailable = (operation: string) => Effect.fail(new StaffImpersonationUna
 /** A deployment without the portal realm has no customer accounts to act for. */
 export const StaffImpersonationsUnavailableLive = Layer.succeed(StaffImpersonations, {
   accounts: () => unavailable('accounts'),
+  arm: () => unavailable('arm'),
   end: () => unavailable('end'),
-  find: () => unavailable('find'),
+  endAll: () => unavailable('end-all'),
+  held: () => unavailable('held'),
+  heldInTenant: () => unavailable('held'),
   list: () => unavailable('list'),
   open: () => unavailable('open'),
-  recordWrite: () => unavailable('record-write'),
+  recordOperation: () => unavailable('record-operation'),
+  redeemable: () => unavailable('redeemable'),
+  refuse: () => unavailable('refuse'),
   settleExpired: unavailable('settle-expired'),
   start: () => unavailable('start'),
 });

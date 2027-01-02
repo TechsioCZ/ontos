@@ -20,6 +20,8 @@ export const CommercePortalAuthSessionForbiddenProblemSchema = makeProblemDetail
       'origin_not_trusted',
       /** The concurrent-device cap: distinct from the 429 throttle because waiting never clears it. */
       'session_limit_reached',
+      /** A staff member acting as the customer asked for something only the customer does. */
+      'staff_session_refused',
       'verification_required',
     ]),
   },

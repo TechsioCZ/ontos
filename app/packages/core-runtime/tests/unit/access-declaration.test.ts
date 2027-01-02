@@ -396,6 +396,26 @@ it('waives propose for ephemeral Actions that must be exactly run-only (O22)', (
   expectInvalid({ ...routine(), ephemeral: true, kind: 'export', risk: 'sensitive' }, readOwner);
 });
 
+it('lets only a short-lived critical Action over named records be explicit-grant-only', () => {
+  const explicit = {
+    ...routine(),
+    ephemeral: true,
+    explicitGrantOnly: true,
+    modes: ['run'],
+    risk: 'critical',
+    selectors: ['all'],
+  } as const;
+  expect(decode(explicit).explicitGrantOnly).toBe(true);
+  expectInvalid({ ...explicit, explicitGrantOnly: false });
+  expectInvalid({ ...explicit, risk: 'sensitive' });
+  expectInvalid({ ...explicit, selectors: [] });
+  expectInvalid({ ...explicit, selectors: ['all', 'assigned'] });
+  expectInvalid({ ...explicit, ephemeral: false, modes: ['run', 'propose'] });
+  expectInvalid({ ...explicit, kind: 'admin' });
+  // A rename would carry the access of today's holders over.
+  expectInvalid({ ...explicit, lineage: { renamedFrom: ['party-registry.party.old-note'] } });
+});
+
 it('permits a bounded property/index amount path on Actions only and validates lineage identities', () => {
   expect(decode({ ...routine(), amountInput: 'payment.total' }).amountInput).toBe('payment.total');
   expect(decode({ ...routine(), amountInput: 'derived.totalGross' }).amountInput).toBe('derived.totalGross');

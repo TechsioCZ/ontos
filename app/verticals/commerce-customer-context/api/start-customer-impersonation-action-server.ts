@@ -13,6 +13,7 @@ import {
   startCustomerImpersonationActionSchemaErrorLive,
   mapStartCustomerImpersonationActionProblem,
 } from './start-customer-impersonation-action-problems.ts';
+import { recordedStartRuntimeLive } from './start-customer-impersonation-record.ts';
 
 const runActionHttp = bindActionHttpRunner({
   authentication: startCustomerImpersonationActionProblem.authentication,
@@ -52,4 +53,4 @@ export const startCustomerImpersonationActionApiLive = HttpApiBuilder.group(
   commerceCustomerContextApi,
   'startCustomerImpersonationAction',
   (handlers) => handlers.handle('execute', ({ payload, request }) => execute(payload, request)),
-).pipe(Layer.provide(startCustomerImpersonationActionSchemaErrorLive));
+).pipe(Layer.provide(startCustomerImpersonationActionSchemaErrorLive), Layer.provide(recordedStartRuntimeLive));

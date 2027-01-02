@@ -53,7 +53,7 @@ const readAt =
 
 /** The account the session proves; a session the realm does not prove (or none) is an anonymous shopper. */
 const readSession = ({ request }: Incoming, channel: StorefrontChannelRequestContext) =>
-  callRealm(channel, request, { method: 'GET', path: '/customer-account' }).pipe(
+  callRealm(channel, request, { method: 'GET', operation: 'account.read', path: '/customer-account' }).pipe(
     Effect.flatMap((answer) =>
       answer.status === 401
         ? Effect.succeed(answerWithCookies({ state: 'anonymous' as const }, answer))

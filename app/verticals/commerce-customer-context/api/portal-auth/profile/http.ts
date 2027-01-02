@@ -45,9 +45,12 @@ const profileProblemOf = (error: { readonly _tag: string }) => {
   return isOwnPortalRefusal(error) ? profileForbidden() : profileUnavailable();
 };
 
-const admitted = Effect.fn('CustomerOwnProfile.admit')(function* admit(request: HttpServerRequest.HttpServerRequest) {
+const admitted = Effect.fn('CustomerOwnProfile.admit')(function* admit(
+  request: HttpServerRequest.HttpServerRequest,
+  operation: 'profile.read' | 'profile.update',
+) {
   yield* noStoreHeaders;
-  const current = yield* admitCustomerAccount(request).pipe(
+  const current = yield* admitCustomerAccount(request, operation).pipe(
     Effect.mapError((problem) => {
       if (problem.status === 401) {
         return profileAuthentication();
@@ -65,7 +68,7 @@ const admitted = Effect.fn('CustomerOwnProfile.admit')(function* admit(request: 
 });
 
 const read = Effect.fn('CustomerOwnProfile.read')(function* readProfile(request: HttpServerRequest.HttpServerRequest) {
-  const current = yield* admitted(request);
+  const current = yield* admitted(request, 'profile.read');
   const [session, { correlationId }] = yield* Effect.all(
     [ownSessionOf(current, profileUnavailable), ownPortalTransport()],
     { concurrency: 1 },
@@ -87,7 +90,7 @@ const update = Effect.fn('CustomerOwnProfile.update')(function* updateProfile(
 ) {
   yield* noStoreHeaders;
   yield* requireTrustedOrigin(request.headers, profileForbidden);
-  const current = yield* admitted(request);
+  const current = yield* admitted(request, 'profile.update');
   const payload = yield* Schema.encodeEffect(UpdateOwnCustomerProfilePayloadSchema)({
     session: yield* ownSessionOf(current, profileUnavailable),
     update: input,

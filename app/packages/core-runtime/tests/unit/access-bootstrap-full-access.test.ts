@@ -200,6 +200,23 @@ it.effect('names every capability of the release as its own switch at the widest
   }),
 );
 
+const keysWith = (added: CatalogSnapshotEntry) =>
+  Result.getOrThrow(compileFullAccessRole(catalogOf([...entries, added]))).cells.map(
+    ({ capabilityKey }) => capabilityKey,
+  );
+
+it('never names a capability only a person may grant explicitly', () => {
+  const explicit: CatalogSnapshotEntry = {
+    ...entry({ key: 'test.access.contact.act-as', modes: ['run'], risk: 'critical', selectors: ['all'] }),
+    ephemeral: true,
+    explicitGrantOnly: true,
+    kind: 'action',
+  };
+  expect(keysWith(explicit)).not.toContain(explicit.key);
+  const { explicitGrantOnly: _flag, ...ordinary } = explicit;
+  expect(keysWith(ordinary)).toContain(explicit.key);
+});
+
 it.effect('compiles one cell per declared mode, pinned to the release it was built from', () =>
   Effect.sync(() => {
     const compiled = Result.getOrThrow(compileFullAccessRole(catalogOf(entries)));

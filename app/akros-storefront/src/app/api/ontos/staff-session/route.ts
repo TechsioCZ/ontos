@@ -1,4 +1,7 @@
 import "server-only";
+import { randomUUID } from "node:crypto";
+import { requestOrigin } from "@/ontos/http";
+import { STAFF_DEVICE_COOKIE, staffDeviceOf } from "@/ontos/staff-client";
 
 /**
  * Where the administration's "Přihlásit se jako zákazník" opens the shop. The one-time code stands in the address's
@@ -22,9 +25,20 @@ const page = `<!doctype html>
  }catch{shown.textContent='E-shop se nepodařilo otevřít. Zkuste to znovu z administrace.'}
 })()</script></html>`;
 
-export const GET = () =>
+const DEVICE_SECONDS = 400 * 86_400;
+
+/** A browser a staff member enters by is marked once, so the record of every session says which one it was. */
+const deviceMark = (request: Request): Record<string, string> =>
+  staffDeviceOf(request.headers.get("cookie")) === undefined
+    ? {
+        "set-cookie": `${STAFF_DEVICE_COOKIE}=${randomUUID()}; Max-Age=${DEVICE_SECONDS}; Path=/; HttpOnly; SameSite=Lax${new URL(requestOrigin(request)).protocol === "https:" ? "; Secure" : ""}`,
+      }
+    : {};
+
+export const GET = (request: Request) =>
   new Response(page, {
     headers: {
+      ...deviceMark(request),
       "cache-control": "no-store",
       "content-type": "text/html; charset=utf-8",
       "referrer-policy": "no-referrer",

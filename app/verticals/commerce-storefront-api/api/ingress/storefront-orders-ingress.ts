@@ -1,3 +1,4 @@
+import { presentsStaffSession } from '@app/commerce-customer-context-contracts/portal-session';
 import { v1Currencies } from '@app/commerce-storefront-api-contracts/storefront-merchandise';
 import { V1OrderResultSchema } from '@app/commerce-storefront-api-contracts/storefront-orders';
 import type { StorefrontPublicChangeChannelContext } from '@app/commerce-storefront-api-contracts/channel-request';
@@ -86,16 +87,29 @@ interface AdmittedCustomer {
   readonly staff?: Effect.Success<ReturnType<typeof shopperAccount>>['impersonation'];
 }
 
-/** What the command changes, by name; a quote of an order and the opening of a payment change nothing. */
-const writeOf = (command: PlaceStorefrontOrderPayload['command']) => {
+/**
+ * What the command does, by name, for the realm's record of a staff member acting as the customer. The payment ones are
+ * only the customer's: the realm refuses them to staff, a quote of a payment change included.
+ */
+const operationOf = (command: PlaceStorefrontOrderPayload['command']) => {
   if (Schema.is(ApplyPlaceStorefrontOrderCommandSchema)(command)) {
-    return command.dryRun === true ? undefined : 'order.place';
+    return command.dryRun === true ? 'order.quote' : 'order.place';
   }
   if (Schema.is(ChangeStorefrontPaymentCommandSchema)(command)) {
-    return command.confirmation === undefined ? undefined : 'order.change-payment';
+    return 'order.change-payment';
   }
-  return Schema.is(AbandonStorefrontSubmissionCommandSchema)(command) ? 'order.settle-submission' : undefined;
+  return Schema.is(AbandonStorefrontSubmissionCommandSchema)(command) ? 'order.settle-submission' : 'payment.start';
 };
+
+/** A staff member acts as exactly one customer: an order that names none would be placed in nobody's name. */
+const requireNamedCustomer = (
+  request: HttpServerRequest.HttpServerRequest,
+  channel: StorefrontPublicChangeChannelContext,
+  unacted: AdmittedCustomer,
+) =>
+  presentsStaffSession(request.headers['ontos-customer-session'] ?? '')
+    ? channel.refuse({ code: 'CUSTOMER_SESSION_INVALID' })
+    : Effect.succeed(unacted);
 
 /**
  * A guest order names no customer; one that does names exactly the proven account and, if any, its Party or the Party of
@@ -118,16 +132,16 @@ const admitCustomer = (
       : undefined;
   const unacted: AdmittedCustomer = { admitted: channel };
   if (named === undefined) {
-    return Effect.succeed(unacted);
+    return requireNamedCustomer(request, channel, unacted);
   }
   const namedAccount: string | undefined = named.customerAccountId;
   const namedParty: string | undefined = Schema.is(ApplyPlaceStorefrontOrderCommandSchema)(named)
     ? named.partyId
     : undefined;
   if (namedAccount === undefined && namedParty === undefined) {
-    return Effect.succeed(unacted);
+    return requireNamedCustomer(request, channel, unacted);
   }
-  return shopperAccount(channel, request, MERCHANDISE, writeOf(named)).pipe(
+  return shopperAccount(channel, request, MERCHANDISE, operationOf(named)).pipe(
     Effect.flatMap(({ account, delegateNext, impersonation }) => {
       const provenAccount: string = account.id;
       const provenParties: readonly string[] =

@@ -125,7 +125,7 @@ const customerOrders = Effect.fn('StorefrontMerchandiseIngress.customerOrders')(
   }: { readonly query: StorefrontCustomerOrdersQuery; readonly request: HttpServerRequest.HttpServerRequest },
   channel: StorefrontChannelRequestContext,
 ) {
-  const { account, delegateNext } = yield* shopperAccount(channel, request, MERCHANDISE);
+  const { account, delegateNext } = yield* shopperAccount(channel, request, MERCHANDISE, 'order.read');
   const lookup = yield* decodeLookup({ ...query, customerAccountId: account.id }).pipe(
     Effect.catchTag('SchemaError', () => channel.refuse(unavailable)),
   );
@@ -150,7 +150,7 @@ const customerCarts = Effect.fn('StorefrontMerchandiseIngress.customerCarts')(fu
   },
   channel: StorefrontChannelRequestContext,
 ) {
-  const { account, delegateNext } = yield* shopperAccount(channel, request, MERCHANDISE);
+  const { account, delegateNext } = yield* shopperAccount(channel, request, MERCHANDISE, 'cart.read');
   const lookup = yield* Schema.decodeUnknownEffect(CartLookupSchema)({
     customerAccountId: account.id,
     marketId: query.marketId,
@@ -212,7 +212,7 @@ const homepageSections = Effect.fn('StorefrontMerchandiseIngress.homepageSection
   const shopper =
     request.headers['ontos-customer-session'] === undefined
       ? undefined
-      : yield* shopperAccount(channel, request, MERCHANDISE);
+      : yield* shopperAccount(channel, request, MERCHANDISE, 'homepage.read');
   const contextRef = yield* sectionsContextRef(channel, query.marketId);
   const body = yield* decodeSectionsRequest({
     ...(Option.isSome(contextRef) && { contextResolutionRef: contextRef.value }),

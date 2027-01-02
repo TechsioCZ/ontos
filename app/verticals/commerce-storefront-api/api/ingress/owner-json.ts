@@ -1,6 +1,6 @@
 import type { StorefrontProblemCause } from '@app/commerce-storefront-api-contracts';
 import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
-import { CUSTOMER_WRITE_HEADER } from '@app/commerce-customer-context-contracts/portal-session';
+import { CUSTOMER_OPERATION_HEADER } from '@app/commerce-customer-context-contracts/portal-session';
 import { ByteSize, Context, Data, Duration, Effect, Match, Option, Record, Redacted, Schema } from 'effect';
 import { HttpClient, HttpClientRequest, HttpIncomingMessage } from 'effect/http';
 
@@ -49,10 +49,12 @@ export interface OwnerJsonRequest<Answer> {
   readonly path: string;
   /** For the portal realm only: the shopper's portal cookies and the origin the boundary admitted. */
   readonly shopper?: {
+    /** The shopper's browser as the storefront stated it, for the realm's record of a staff member. */
+    readonly client: Readonly<Record<string, string>>;
     readonly cookie: Redacted.Redacted;
+    /** What is about to be read or changed for this customer, by its operation name. */
+    readonly operation: string;
     readonly origin: string | undefined;
-    /** The change about to be made for this customer, by its operation name; absent for a read. */
-    readonly write?: string | undefined;
   };
 }
 
@@ -73,9 +75,7 @@ export const ownerJson = Effect.fnUntraced(function* ownerJson<Answer>(
         Record.getSomes({
           authorization: delegation.authorization.pipe(Redacted.value, Option.some),
           cookie: Option.map(Option.fromNullishOr(call.shopper), ({ cookie }) => Redacted.value(cookie)),
-          [CUSTOMER_WRITE_HEADER]: Option.flatMap(Option.fromNullishOr(call.shopper), ({ write }) =>
-            Option.fromNullishOr(write),
-          ),
+          [CUSTOMER_OPERATION_HEADER]: Option.map(Option.fromNullishOr(call.shopper), ({ operation }) => operation),
           'idempotency-key': Option.fromNullishOr(call.idempotencyKey),
           origin: Option.flatMap(Option.fromNullishOr(call.shopper), ({ origin }) => Option.fromNullishOr(origin)),
           'x-correlation-id': Option.some(channel.correlationId),
@@ -83,6 +83,7 @@ export const ownerJson = Effect.fnUntraced(function* ownerJson<Answer>(
         }),
       ),
     ),
+    Effect.map(HttpClientRequest.setHeaders(call.shopper?.client ?? {})),
   );
   const response = yield* request.pipe(
     Effect.flatMap((sent) => HttpClient.execute(sent).pipe(Effect.timeout(OWNER_TIMEOUT))),
