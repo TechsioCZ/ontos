@@ -1,13 +1,12 @@
 import { APIError, isAPIError } from 'better-auth/api';
 import { getCookies } from 'better-auth/cookies';
 import { HttpApiBuilder, HttpApiMiddleware, Layer } from '@modern-js/bff-effect/effect-edge';
-import { Cause, DateTime, Duration, Effect, Match, Option, Redacted, Result, Schema } from 'effect';
+import { DateTime, Duration, Effect, Match, Option, Redacted, Result, Schema } from 'effect';
 import type { ReadCoreError, TrustedPrincipalContext } from '@app/core-runtime';
 import { readVerifiedGatewayActor } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { statedCatalogPagePricesUse } from '@app/pricing-contracts/catalog-page-prices';
 import type { CatalogPagePricesPage } from '@app/pricing-contracts/catalog-page-prices';
 import { ExternalSessionCredentialSchema } from '@app/shared-contracts/external-identity';
-import { Headers as HttpHeaders } from 'effect/http';
 import type { HttpServerRequest } from 'effect/http';
 import { empty as emptyCookies, expireCookieUnsafe, toSetCookieHeaders } from 'effect/http/Cookies';
 
@@ -483,11 +482,9 @@ const recordSignInEvidence = Effect.fn('CommercePortalAuthSessionHttp.recordSign
   },
 );
 
-const signIn = Effect.fn('CommercePortalAuthSessionHttp.signIn')(function* signInEffect<Requirements>(
+const signIn = Effect.fn('CommercePortalAuthSessionHttp.signIn')(function* signInEffect(
   payload: Schema.Codec.Encoded<typeof CommercePortalAuthSignInInputSchema>,
   request: HttpServerRequest.HttpServerRequest,
-  /** Runs with the cookies of an admitted session before the answer; it cannot fail the sign-in. */
-  afterSignIn: (setCookieHeaders: readonly string[]) => Effect.Effect<void, never, Requirements>,
 ) {
   yield* noStoreHeaders;
   // The origin gate runs before the budget is spent. These trusted origins are the only CSRF
@@ -571,9 +568,6 @@ const signIn = Effect.fn('CommercePortalAuthSessionHttp.signIn')(function* signI
   // registered after the outcome is known to be a success and never on a rejection.
   const response = yield* signInOutcomeResponse(result.outcome);
   yield* forwardSetCookieHeaders(result.setCookieHeaders);
-  if (response.outcome === 'SESSION_CREATED') {
-    yield* afterSignIn(result.setCookieHeaders);
-  }
   return response;
 });
 
@@ -793,43 +787,11 @@ const ownPortalScopeOf = Effect.fnUntraced(function* ownPortalScopeOf(
   return {
     authority: current.customerAuthority,
     legalEntityId,
-    providerSubjectId: current.session.providerSubjectId,
     sessionRef: current.session.sessionRef,
     tenantId: current.account.tenantId,
     workloadPrincipal: current.workloadPrincipal,
   };
 });
-
-/** The sign-in waits this long for its claim, the customer's admission included. */
-const CLAIM_AT_SIGN_IN_TIMEOUT = Duration.seconds(8);
-
-/** The company of the verified e-mail, for the session this request just created: admitted as its next request will be. */
-const claimCompanyAtSignIn = Effect.fn('CommercePortalAuthSessionHttp.claimCompanyAtSignIn')(
-  function* claimCompanyAtSignInEffect(
-    request: HttpServerRequest.HttpServerRequest,
-    setCookieHeaders: readonly string[],
-  ) {
-    const cookie = setCookieHeaders.map((header) => header.split(';')[0]).join('; ');
-    const current = yield* admitCustomerAccount(
-      request.modify({ headers: HttpHeaders.set(request.headers, 'cookie', cookie) }),
-    );
-    if (current.state === 'authenticated') {
-      const companies = yield* CommerceSessionCompany;
-      yield* companies.claimAtSignIn(yield* ownPortalScopeOf(current));
-    }
-  },
-  (claim) =>
-    claim.pipe(
-      // A person whose registration is not finished is no customer yet; its completion claims instead.
-      Effect.catchIf(Schema.is(CommercePortalAuthSessionForbiddenProblemSchema), () => Effect.void),
-      Effect.timeout(CLAIM_AT_SIGN_IN_TIMEOUT),
-      Effect.tapCause((cause) =>
-        Effect.logWarning('The company of a signed-in customer could not be claimed', Cause.pretty(cause)),
-      ),
-      Effect.exit,
-      Effect.asVoid,
-    ),
-);
 
 const getCustomerAccount = Effect.fn('CommercePortalAuthSessionHttp.getCustomerAccount')(
   function* getCustomerAccountEffect(request: HttpServerRequest.HttpServerRequest) {
@@ -840,10 +802,6 @@ const getCustomerAccount = Effect.fn('CommercePortalAuthSessionHttp.getCustomerA
     const companies = yield* CommerceSessionCompany;
     const scope = yield* ownPortalScopeOf(current);
     const impersonated = staffImpersonationSessionIdOf(current.session.sessionRef);
-    // A staff member sees the company the customer holds; only the customer's own session ever claims one.
-    if (impersonated === undefined) {
-      yield* companies.claimAfterEnrollment(scope, DateTime.fromDateUnsafe(current.session.authenticatedAt));
-    }
     const session = yield* companies.of(scope).pipe(Effect.catchTag('ReadHandlerUnavailable', answerUnavailable()));
     const acting =
       impersonated === undefined
@@ -979,9 +937,7 @@ export const portalAuthSessionApiLive = HttpApiBuilder.group(
   'portalAuthSession',
   (handlers) =>
     handlers
-      .handle('signIn', ({ payload, request }) =>
-        signIn(payload, request, (setCookieHeaders) => claimCompanyAtSignIn(request, setCookieHeaders)),
-      )
+      .handle('signIn', ({ payload, request }) => signIn(payload, request))
       .handle('openStaffImpersonation', ({ payload, request }) => openStaffImpersonation(payload.code, request))
       .handle('signOut', ({ request }) => signOut(request))
       .handle('refresh', ({ request }) => refresh(request))
@@ -1009,7 +965,7 @@ export const portalAuthSessionStandaloneApiLive = HttpApiBuilder.group(
   'portalAuthSession',
   (handlers) =>
     handlers
-      .handle('signIn', ({ payload, request }) => signIn(payload, request, () => Effect.void))
+      .handle('signIn', ({ payload, request }) => signIn(payload, request))
       .handle('openStaffImpersonation', ({ payload, request }) => openStaffImpersonation(payload.code, request))
       .handle('signOut', ({ request }) => signOut(request))
       .handle('refresh', ({ request }) => refresh(request))

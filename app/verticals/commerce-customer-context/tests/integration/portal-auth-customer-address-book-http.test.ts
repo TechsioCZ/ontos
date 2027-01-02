@@ -7,6 +7,7 @@ import {
   ReadPermissionDenied,
   ReadRuntime,
   makeActiveApplicationCompositionService,
+  scopedRoutineInvokerFromTransaction,
 } from '@app/core-runtime';
 import type { ActionRuntimeService, ReadRuntimeService } from '@app/core-runtime';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
@@ -18,15 +19,14 @@ import { EXTERNAL_GATEWAY_ASSERTION_VERSION } from '@app/shared-contracts';
 import { HttpApi, HttpApiBuilder, HttpRouter, HttpServer } from '@modern-js/bff-effect/effect-edge';
 import { betterAuth } from 'better-auth';
 import { memoryAdapter } from 'better-auth/adapters/memory';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { Clock, ConfigProvider, Effect, Layer, Match, Option, Redacted, Schema } from 'effect';
+import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
-import { AccessPortalProjection } from '@app/core-runtime/access/portal';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { randomUUID } from 'node:crypto';
 
-import { PrincipalEligibility } from '../../../../packages/core-runtime/src/index.ts';
-import { CounterpartyInvitationProofSealer } from '../../shared/domain/access-port.ts';
-import { CommercePortalAuthVerifiedAddressService } from '../../src/portal-auth/persistence/portal-auth-verified-address.ts';
+import { claimHostedModuleCredentials } from '../../../../packages/core-runtime/src/auth/hosted-module-credential-store.ts';
 import { commercePortalAuthPlatformCryptoLive } from '../../api/portal-auth/deployment.ts';
 import { CommercePortalAuthConfig } from '../../api/portal-auth/provider/config-service.ts';
 import { COMMERCE_PORTAL_AUTH_POLICY } from '../../api/portal-auth/provider/config.ts';
@@ -39,7 +39,7 @@ import type { CustomerAuthorityInput } from '../../api/portal-auth/session/custo
 import { CommercePortalAuthSessionEvidenceRejected } from '../../api/portal-auth/session/errors.ts';
 import { portalAuthSessionApiLive } from '../../api/portal-auth/session/http.ts';
 import type { CustomerOwnPortalScope } from '../../api/portal-auth/session/own-customer-principal.ts';
-import { CommerceSessionCompany } from '../../api/portal-auth/session/session-company.ts';
+import { CommerceSessionCompany, commerceSessionCompanyLive } from '../../api/portal-auth/session/session-company.ts';
 import type { SessionCompany } from '../../api/portal-auth/session/session-company.ts';
 import {
   StaffImpersonationViewSchema,
@@ -213,10 +213,119 @@ const grantedCompany = {
   },
   state: 'COMPANY',
 } as const satisfies SessionCompany;
+
+const catalogRef = (name: string, resourceId: string) => ({
+  moduleId: 'commerce.catalog',
+  resourceId,
+  resourceType: `commerce.catalog.${name}`,
+  tenantId,
+});
+const pricedItem = {
+  catalogSelection: {
+    productRef: catalogRef('product', '00000000-0000-4000-8000-000000000016'),
+    variantRef: catalogRef('variant', '00000000-0000-4000-8000-000000000017'),
+  },
+  unitBasis: { quantity: '1', unitRef: catalogRef('product-unit', '00000000-0000-4000-8000-000000000018') },
+};
+const pricesPage = { channelId: 'B2C', currencyCode: 'CZK', items: [pricedItem], marketId: 'cz' };
+
+interface CompanyWorld {
+  /** The applicant's B2B request in Work Tasks, which answers it to whoever asks. */
+  readonly b2bRequest?: 'CANCELLED' | 'OPEN';
+  /** Staff, an invitation or the bootstrap gave the account the company. */
+  readonly held?: boolean;
+  /** It signed in while its registration still ran; the registration finished before its next request. */
+  readonly justRegistered?: boolean;
+}
+
+/**
+ * The real company of the session over a scripted owner database, Shell, Pricing and Party. Party holds one company
+ * whose ERP e-mail is the verified e-mail of the account, and names it to whoever asks.
+ */
+const companyWorld = ({ b2bRequest, held = false }: CompanyWorld) => {
+  const asked: { readonly body: unknown; readonly path: string }[] = [];
+  const { counterpartyRef, name, partyRef, permissions, profileRef } = grantedCompany.company;
+  const fetchAt =
+    (compositionRevision: string): typeof globalThis.fetch =>
+    async (input, init) => {
+      const request = new Request(input, init);
+      const { pathname } = new URL(request.url);
+      if (pathname.endsWith('/gateway-context')) {
+        const { audience } = Schema.decodeUnknownSync(Schema.Struct({ audience: Schema.String }))(await request.json());
+        return Response.json({
+          apiBaseUrl: `/${audience}-api`,
+          compositionRevision,
+          expiresAt: 4_102_444_800,
+          token: 'delegated',
+        });
+      }
+      asked.push({ body: await request.json(), path: pathname });
+      if (pathname.includes('/pricing-api/')) {
+        return Response.json({
+          _tag: 'CATALOG_PAGE_PRICED',
+          effectiveAt: '2026-01-01T00:00:00.000Z',
+          prices: [{ _tag: 'NO_APPLICABLE_PRICE', ...pricedItem, retryable: false }],
+        });
+      }
+      return Response.json(
+        pathname.includes('/party-registry-api/')
+          ? { _tag: 'STOREFRONT_COMPANY', companyId: '12345678', counterpartyRef, name, partyRef }
+          : { state: b2bRequest },
+      );
+    };
+  const dialect = new PgDialect();
+  const rowsOf = (query: string): readonly object[] => {
+    if (query.includes('read_profile_dealer_discount')) {
+      return [{ dealer_discount_bps: held ? 4500 : 0 }];
+    }
+    return [
+      {
+        outcome: 'PRINCIPAL_COUNTERPARTIES_AVAILABLE',
+        payload: {
+          counterparties: held
+            ? [
+                {
+                  counterpartyId: counterpartyRef.resourceId,
+                  permissions,
+                  profileId: profileRef.resourceId,
+                  state: 'ACTIVE',
+                },
+              ]
+            : [],
+        },
+      },
+    ];
+  };
+  const statements: string[] = [];
+  const live = (compositionRevision: string) =>
+    Layer.mergeAll(
+      commerceSessionCompanyLive.pipe(Layer.provide(commercePortalAuthPlatformCryptoLive)),
+      Layer.mock(CommerceEnrollmentOwnerTransactionRunner, {
+        run: (_scope, body) =>
+          body(
+            scopedRoutineInvokerFromTransaction(
+              (statement) => {
+                const { sql: query } = dialect.sqlToQuery(statement);
+                statements.push(query);
+                return Effect.succeed(rowsOf(query));
+              },
+              { legalEntityId, tenantId },
+            ),
+          ),
+      }),
+      Layer.succeed(FetchHttpClient.Fetch, fetchAt(compositionRevision)),
+      ConfigProvider.layer(
+        ConfigProvider.fromUnknown({ ONTOS_SHELL_GATEWAY_BASE_URL: 'https://shell.example.test/shell-super-app-api' }),
+      ),
+    );
+  return { asked, live, statements };
+};
+
 const makeFixture = (
   mode: Mode,
   write?: { readonly body: unknown; readonly origin?: string },
   path = '/customer-address-book',
+  world?: ReturnType<typeof companyWorld>,
 ) =>
   Effect.gen(function* addressBookTransportFixture() {
     // The real provider stays entirely in memory and never has an e-mail dispatcher.
@@ -401,33 +510,21 @@ const makeFixture = (
         return Schema.decodeUnknownEffect(input.registration.descriptor.resultSchema)(result).pipe(Effect.orDie);
       },
     };
-    const claimed: CustomerOwnPortalScope[] = [];
     const companyAsked: CustomerOwnPortalScope[] = [];
-    const claimedAfterEnrollment: CustomerOwnPortalScope[] = [];
-    const services = Layer.mergeAll(
-      // The claim's own services; the scripted company service never reaches them.
-      Layer.mock(AccessPortalProjection, {}),
-      Layer.mock(CommercePortalAuthVerifiedAddressService, {}),
-      Layer.mock(CounterpartyInvitationProofSealer, {}),
-      Layer.mock(PrincipalEligibility, {}),
-      Layer.mock(StaffImpersonations, { find: () => Effect.succeed(Option.some(impersonation)) }),
+    const scriptedCompany = Layer.mergeAll(
       Layer.mock(CommerceSessionCompany, {
-        claimAfterEnrollment: (scope) =>
-          Effect.sync(() => {
-            claimedAfterEnrollment.push(scope);
-          }),
-        claimAtSignIn: (scope) =>
-          Effect.sync(() => {
-            claimed.push(scope);
-          }),
         of: (scope) =>
           Effect.sync(() => {
             companyAsked.push(scope);
             return grantedCompany;
           }),
       }),
-      Layer.succeed(ActionRuntime, actionRuntime),
       Layer.mock(CommerceEnrollmentOwnerTransactionRunner, {}),
+    );
+    const services = Layer.mergeAll(
+      world === undefined ? scriptedCompany : world.live(snapshot.composition.revision),
+      Layer.mock(StaffImpersonations, { find: () => Effect.succeed(Option.some(impersonation)) }),
+      Layer.succeed(ActionRuntime, actionRuntime),
       Layer.succeed(CommercePortalAuthService, { api: realm.api }),
       Layer.succeed(CommercePortalAuthSessionLifecycle, lifecycle),
       Layer.succeed(CommerceCustomerAuthority, authority),
@@ -481,8 +578,6 @@ const makeFixture = (
     return {
       actions,
       authorityCalls,
-      claimed,
-      claimedAfterEnrollment,
       companyAsked,
       evidenceCalls,
       providerSubjectId,
@@ -643,34 +738,7 @@ const accountOf = (response: Response) =>
 
 const credentials = { email: 'owner@example.test', password: 'offline-password'.repeat(2), rememberMe: false };
 
-it.effect('a sign-in claims the company for the session it created, admitted by that session’s own cookies', () =>
-  Effect.gen(function* signInClaims() {
-    const f = yield* makeFixture('admitted', { body: credentials }, signInPath);
-    expect(f.response.status).toBe(200);
-    expect(f.response.headers.getSetCookie().length).toBeGreaterThan(0);
-    expect(f.claimed).toMatchObject([
-      {
-        authority: { partyId, principalId: customerPrincipalId },
-        legalEntityId,
-        providerSubjectId: f.providerSubjectId,
-        sessionRef: f.authorityCalls[0]?.sessionRef,
-        tenantId,
-        workloadPrincipal: { principalId: workloadPrincipalId },
-      },
-    ]);
-  }).pipe(Effect.scoped),
-);
-
-it.effect('a sign-in of a person who is no customer yet succeeds and claims nothing', () =>
-  Effect.gen(function* signInBeforeEnrollment() {
-    const f = yield* makeFixture('denied', { body: credentials }, signInPath);
-    expect(f.response.status).toBe(200);
-    expect(f.response.headers.getSetCookie().length).toBeGreaterThan(0);
-    expect(f.claimed).toEqual([]);
-  }).pipe(Effect.scoped),
-);
-
-it.effect('a staff session gets the company its customer gets, and claims none for the customer', () =>
+it.effect('a staff session gets the company its customer gets', () =>
   Effect.gen(function* staffCompany() {
     const own = yield* makeFixture('admitted', undefined, accountPath);
     const staff = yield* makeFixture('staff', undefined, accountPath);
@@ -683,8 +751,6 @@ it.effect('a staff session gets the company its customer gets, and claims none f
       impersonation: { staffName: 'Eva Obsluha', testOrders: true },
       state: 'authenticated',
     });
-    expect(own.claimedAfterEnrollment).toHaveLength(1);
-    expect(staff.claimedAfterEnrollment).toEqual([]);
   }).pipe(Effect.scoped),
 );
 
@@ -694,5 +760,82 @@ it.effect('an anonymous request gets no company, and none is asked for', () =>
     expect(f.response.status).toBe(200);
     expect(yield* jsonBody(f.response)).toEqual({ state: 'anonymous' });
     expect(f.companyAsked).toEqual([]);
+  }).pipe(Effect.scoped),
+);
+
+/** What one signed-in account gets: its sign-in, its account, its address book and the prices of a page. */
+const visitShop = Effect.fnUntraced(function* visitShop(facts: CompanyWorld) {
+  yield* claimHostedModuleCredentials(['commerce-customer-context']).pipe(
+    Effect.flatMap((receiver) =>
+      receiver.accept({ credentials: { 'commerce-customer-context': Redacted.make('module-key') }, schemaVersion: 1 }),
+    ),
+    Effect.catchTag('HostedModuleCredentialsSealedError', () => Effect.void),
+  );
+  const world = companyWorld(facts);
+  const signedIn = yield* makeFixture(
+    facts.justRegistered === true ? 'denied' : 'admitted',
+    { body: credentials },
+    signInPath,
+    world,
+  );
+  const account = yield* makeFixture('admitted', undefined, accountPath, world);
+  const addresses = yield* makeFixture('admitted', undefined, undefined, world);
+  const prices = yield* makeFixture('admitted', { body: pricesPage }, '/catalog-page-prices', world);
+  const visits = [signedIn, account, addresses, prices];
+  expect(visits.map(({ response }) => response.status)).toEqual([200, 200, 200, 200]);
+  return {
+    account: (yield* accountOf(account.response)).account,
+    actions: visits.flatMap(({ actions }) => actions.map(({ key }) => key)),
+    addressBooks: addresses.reads.map(({ input }) => input),
+    asked: world.asked,
+    prices: yield* jsonBody(prices.response),
+    statements: world.statements,
+  };
+});
+
+for (const [situation, facts] of [
+  ['signs in', {}],
+  ['signs in while its B2B request is pending', { b2bRequest: 'OPEN' }],
+  ['signs in after its B2B request was rejected', { b2bRequest: 'CANCELLED' }],
+  ['just finished its registration', { justRegistered: true }],
+] as const satisfies readonly (readonly [string, CompanyWorld])[]) {
+  it.effect(`an account with the ERP e-mail of one company stays retail when it ${situation}`, () =>
+    Effect.gen(function* matchingEmail() {
+      const visit = yield* visitShop(facts);
+      expect(visit.account).toEqual({});
+      expect(visit.actions).toEqual([]);
+      expect(visit.addressBooks).toEqual([{ profile }, { profile }]);
+      expect(visit.prices).not.toHaveProperty('dealerDiscountBps');
+      // The account read asks for the grants the account holds, never for its registration.
+      expect(visit.statements.filter((statement) => statement.includes('enrollment'))).toEqual([]);
+      // Pricing alone was asked, for the retail customer: neither Party nor Work Tasks decides anything here.
+      expect(visit.asked).toEqual([
+        {
+          body: expect.objectContaining({
+            customer: expect.objectContaining({ authorizationSubject: { kind: 'RETAIL' } }),
+          }),
+          path: expect.stringContaining('/pricing-api/'),
+        },
+      ]);
+    }).pipe(Effect.scoped),
+  );
+}
+
+it.effect('an account that was given the company keeps it, with the company price and discount', () =>
+  Effect.gen(function* authorizedBuyer() {
+    const visit = yield* visitShop({ held: true });
+    const { counterpartyRef, name, permissions } = grantedCompany.company;
+    expect(visit.account.company).toMatchObject({
+      companyId: '12345678',
+      counterpartyId: counterpartyRef.resourceId,
+      name,
+      permissions,
+      state: 'ACTIVE',
+    });
+    expect(visit.actions).toEqual([]);
+    expect(visit.prices).toMatchObject({ dealerDiscountBps: 4500 });
+    expect(visit.asked.at(-1)?.body).toMatchObject({
+      customer: { authorizationSubject: { counterpartyRef, kind: 'COUNTERPARTY' } },
+    });
   }).pipe(Effect.scoped),
 );

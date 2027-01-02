@@ -85,7 +85,7 @@ it('admits delegated Customer Context calls to exactly the reviewed operations',
       'workload party.registry.api.owned-retail-party-result',
       // Demo: the portal reads the customer's own profile through the Storefront workload, attested by its session owner.
       'workload party.registry.api.retail-customer-profile',
-      // Demo: the portal names the company of the customer whose session and verified e-mail it proved.
+      // Demo: the portal names the company the customer of a session it proved holds access to.
       'workload party.registry.api.storefront-company',
       // Demo: self-enrolment enrols the verified retail customer through the Storefront workload.
       'workload party.registry.enroll-retail-customer',

@@ -16,7 +16,6 @@ import { deriveOntosModuleRelease } from '../../../../scripts/generate-ontos-mod
 
 const OPERATIONS: readonly string[] = Object.values(PORTAL_OWN_OPERATION);
 const SLUGS = [
-  'claim-company-by-verified-email',
   'change-own-customer-password',
   'update-own-customer-consent',
   'update-own-customer-profile',
@@ -38,7 +37,6 @@ it.layer(NodeServices.layer)('the published Customer Context release', (suite) =
       const carriers = surface.actions.filter(({ actionKey }) => OPERATIONS.includes(actionKey));
       expect(carriers.map(({ actionKey }) => actionKey).toSorted()).toEqual(
         [
-          PORTAL_OWN_OPERATION.claimCompany,
           PORTAL_OWN_OPERATION.credentialChange,
           PORTAL_OWN_OPERATION.updateConsent,
           PORTAL_OWN_OPERATION.updateProfile,

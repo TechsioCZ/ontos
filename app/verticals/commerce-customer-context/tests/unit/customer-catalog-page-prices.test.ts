@@ -1,10 +1,4 @@
-import {
-  ActionRuntime,
-  PrincipalEligibility,
-  scopedRoutineInvokerFromTransaction,
-  TrustedPrincipalContextSchema,
-} from '@app/core-runtime';
-import { AccessPortalProjection } from '@app/core-runtime/access/portal';
+import { scopedRoutineInvokerFromTransaction, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import {
   CATALOG_PAGE_PRICES_USE_HEADER,
@@ -17,8 +11,6 @@ import { expect, it } from 'effect-rstest';
 
 import { claimHostedModuleCredentials } from '../../../../packages/core-runtime/src/auth/hosted-module-credential-store.ts';
 import { commercePortalAuthPlatformCryptoLive } from '../../api/portal-auth/deployment.ts';
-import { CounterpartyInvitationProofSealer } from '../../shared/domain/access-port.ts';
-import { CommercePortalAuthVerifiedAddressService } from '../../src/portal-auth/persistence/portal-auth-verified-address.ts';
 import { EnrollmentResourceIdSchema } from '../../shared/enrollment-contracts.ts';
 import { readCustomerOwnCatalogPagePrices } from '../../api/portal-auth/session/customer-catalog-page-prices.ts';
 import { CommerceSessionCompany } from '../../api/portal-auth/session/session-company.ts';
@@ -53,7 +45,6 @@ const scope = {
     profileId: '66666666-6666-4666-8666-666666666666',
   },
   legalEntityId,
-  providerSubjectId: 'portal-user-1',
   sessionRef,
   tenantId,
   workloadPrincipal: verified('api_key', 'storefront-key', 'ontos.staff.better-auth.v1'),
@@ -135,12 +126,6 @@ const makeRead = Effect.fnUntraced(function* makeRead() {
           run: (_scope, body) => discount.pipe(Effect.flatMap((rows) => body(transactionOver(rows)))),
         }),
         Layer.mock(CommerceSessionCompany, { of: () => Effect.succeed(company ?? { state: 'NONE' }) }),
-        // What the real answer may need; the scripted one needs none of it.
-        Layer.mock(AccessPortalProjection, {}),
-        Layer.mock(ActionRuntime, {}),
-        Layer.mock(CommercePortalAuthVerifiedAddressService, {}),
-        Layer.mock(CounterpartyInvitationProofSealer, {}),
-        Layer.mock(PrincipalEligibility, {}),
         commercePortalAuthPlatformCryptoLive,
         Layer.succeed(FetchHttpClient.Fetch, fetch),
         NodeCrypto.layer,
