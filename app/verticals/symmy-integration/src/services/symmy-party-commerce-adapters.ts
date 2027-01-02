@@ -126,7 +126,7 @@ import { executeCustomerProfileIcoWithAuthorization } from '@app/commerce-custom
 import type { GatewayDelegationSubject } from '@app/shared-contracts/gateway-context-server';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
 import { SymmyCustomerDenialCodeSchema, SymmyEffectOutcomeSchema } from '@app/shared-contracts/symmy';
-import { Config, Context, Effect, Layer, Match, Option, Predicate, Schema, Struct } from 'effect';
+import { Config, Context, Effect, Layer, Match, Option, Predicate, Result, Schema, Struct } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import {
@@ -3052,10 +3052,17 @@ const makeBulkAdapter = (
     bulk,
     resolve: Effect.fn('SymmyPartyCommerceAdapters.resolveBulkItem')(function* resolveBulkItem(input) {
       const resolved = yield* resolveDependencies(crypto, input).pipe(
-        Effect.catchTag('SymmyOwnerAnswerSettles', symmyJobWorkerUnavailable),
+        Effect.map(Result.succeed),
+        // The effect ends without a call, such as the name of a company this job just created with it.
+        Effect.catchTag('SymmyOwnerAnswerSettles', ({ status }) =>
+          outcome(input, status).pipe(Effect.map(Result.fail)),
+        ),
       );
-      yield* decodeIntent(resolved, operation);
-      return resolved.effect;
+      if (Result.isFailure(resolved)) {
+        return resolved.failure;
+      }
+      yield* decodeIntent(resolved.success, operation);
+      return resolved.success.effect;
     }),
     settle: Effect.fn('SymmyPartyCommerceAdapters.settleBulkItem')(function* settleBulkItem(effect, answer) {
       const receipt = yield* answer.receipt.pipe(

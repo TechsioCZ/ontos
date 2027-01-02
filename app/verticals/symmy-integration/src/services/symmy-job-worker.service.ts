@@ -105,6 +105,8 @@ const boundary = 'symmy-job-worker';
  * the 2 minute lease an attempt of the earlier one holds its effect for.
  */
 const membershipOrderWaitMs = 120_000;
+/** How long a job rests while an older one that names the same source record is not finished. */
+const olderJobWaitMs = 60_000;
 /** The owner calls of one dependency wave have no order between them; a small bounded pool overlaps them. */
 const READY_EFFECT_CONCURRENCY = 4;
 /**
@@ -2234,8 +2236,7 @@ const executeWave = Effect.fn('SymmyJobWorker.executeWave')(function* wave(
     return yield* pauseOrEnd(state, now);
   }
   // A Price Group create fences on the tenant's current catalogue revision, read immediately before its owner call.
-  // Two such creates must not overlap, in this wave or in a job running beside this one: the worker's one lane
-  // serializes them while independent ready effects still overlap.
+  // Two such creates must not overlap: the worker's one lane serializes them while independent ready effects still do.
   const { adapters } = yield* SymmyEffectAdapters;
   const units = readyUnits(adapters, ready, now);
   const ended = yield* Ref.make<readonly (readonly RanEffect[])[]>([]);
@@ -2344,8 +2345,20 @@ const executeJob = Effect.fn('SymmyJobWorker.execute')(function* execute(
     return yield* symmyJobWorkerInvalid();
   }
   const persistence = yield* SymmyJobExecutionPersistence;
-  const { job, refused } = yield* inScope(context, (scope) =>
-    loadDelivered(persistence.storeFor(scope.routineInvoker, scope.tenantId), payload.jobId),
+  const { refused, snapshot, waits } = yield* inScope(
+    context,
+    Effect.fnUntraced(function* loadInTurn(scope) {
+      const store = persistence.storeFor(scope.routineInvoker, scope.tenantId);
+      const delivered = yield* loadDelivered(store, payload.jobId);
+      const loaded = delivered.job.pipe(Option.flatMap((job) => initialSnapshot(job, context)));
+      // A job with nothing left to write only reports, and waits for nobody.
+      const writes = Option.exists(loaded, ({ unsettled }) => unsettled.length > 0);
+      return {
+        refused: delivered.refused,
+        snapshot: loaded,
+        waits: writes && (yield* store.waitsForOlder(payload.jobId)),
+      };
+    }),
   );
   // Cached lazily: the effects of a delivery share one identity resolution and eligibility read for a bounded time,
   // while a job that needs no owner call or notification still performs none.
@@ -2353,11 +2366,11 @@ const executeJob = Effect.fn('SymmyJobWorker.execute')(function* execute(
   if (refused) {
     return yield* notifyCompletion(context, payload.jobId, Option.none(), readPrincipal);
   }
-  const initial = yield* job.pipe(
-    Option.flatMap((loaded) => initialSnapshot(loaded, context)),
-    Effect.fromOption,
-    Effect.mapError(symmyJobWorkerInvalid),
-  );
+  const initial = yield* Effect.fromOption(snapshot).pipe(Effect.mapError(symmyJobWorkerInvalid));
+  if (waits) {
+    // The deferral spends none of the delivery's retries, so a job outlasts whatever holds the older one.
+    return yield* new OutboxWorkerDeferred({ wakeAtMs: (yield* Clock.currentTimeMillis) + olderJobWaitMs });
+  }
   const links = dependencyLinksOf(initial.current);
   const runDelivery = Effect.gen(function* runDeliveryEffects() {
     const progress = yield* Ref.make<ExecutionWave>({
@@ -2459,7 +2472,7 @@ const traceWorkerDefect = Effect.fn('SymmyJobWorker.traceDefect')(function* trac
   return yield* Effect.logWarning({ boundary, faultClass: parsed.name, frames });
 });
 
-/** One worker runs several jobs at once; they share the lane that keeps catalogue-head creates apart. */
+/** One worker runs one job at a time. Its lane keeps the catalogue-head creates of a wave apart. */
 export const makeSymmyJobWorker = Effect.map(Semaphore.make(1), (catalogHeadTurns): SymmyJobWorkerService => ({
   execute: (payload, context) =>
     executeJob(payload, context, catalogHeadTurns).pipe(

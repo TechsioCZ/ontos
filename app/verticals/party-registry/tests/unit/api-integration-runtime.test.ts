@@ -21,7 +21,7 @@ import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/module
 import { ActiveApplicationCompositionSource } from '@app/core-runtime/testing/application-composition-source';
 import { makeOwnerApplicationCompositionFixture } from '@app/core-runtime/testing/module-contract';
 import { HttpApi, HttpApiBuilder, HttpRouter, HttpServer } from '@modern-js/bff-effect/effect-edge';
-import { Arbitrary, Clock, ConfigProvider, Context, Effect, Layer, Schema } from 'effect';
+import { Arbitrary, Clock, ConfigProvider, Context, Effect, Layer, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { assert, expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
@@ -550,6 +550,9 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
             },
           },
           '/party-registry/actions/add-contact-point': addContactPointPayload,
+          '/party-registry/actions/add-contact-points-bulk': {
+            items: [{ itemKey: 'runtime-assembly', payload: addContactPointPayload }],
+          },
           '/party-registry/actions/add-party-official-identifier': {
             identifier: {
               identifierType: 'ICO',
@@ -626,6 +629,21 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
             provenanceSource: 'runtime-assembly-proof',
             validFrom: '2026-09-07T00:00:00.000Z',
           },
+          '/party-registry/actions/update-parties-bulk': {
+            items: [
+              {
+                itemKey: 'runtime-assembly',
+                payload: {
+                  partyRef,
+                  businessName: 'Updated runtime assembly proof',
+                  expectedRevision: 1,
+                  provenanceMethod: 'DOCUMENT',
+                  provenanceSource: 'runtime-assembly-proof',
+                  validFrom: '2026-09-07T00:00:00.000Z',
+                },
+              },
+            ],
+          },
           '/party-registry/actions/update-contact-point': {
             change: { preferred: true, type: 'SET_CHANNEL_PREFERRED' },
             contactPointRef,
@@ -676,6 +694,23 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
           },
           '/reads/party-source-effect-receipt': { operation: 'CREATE', payload: { candidate } },
         } as const;
+        // A sampled value may encode to text its own schema refuses, such as a year of six digits; the next one is taken.
+        const wirePayloadOf = Effect.fnUntraced(function* wirePayloadOf(
+          schema: Schema.Codec<unknown, unknown>,
+          seed: number,
+        ) {
+          const samples = yield* Arbitrary.sampleEffect(Arbitrary.schema(schema), { count: 50, seed });
+          const encoded = yield* Effect.forEach(
+            samples,
+            (sample) =>
+              Schema.encodeEffect(schema)(sample).pipe(
+                Effect.tap((value) => Schema.decodeUnknownEffect(schema)(value)),
+                Effect.option,
+              ),
+            { concurrency: 1 },
+          );
+          return Option.getOrThrow(Option.firstSomeOf(encoded));
+        });
         for (const [index, { endpoint, group }] of endpoints.entries()) {
           const callsBefore: number = actionCalls + actionExecutionCalls + readCalls;
           const redemptionsBefore = redemptionCalls;
@@ -694,13 +729,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
           const sampledPayload =
             payloadSchema === undefined
               ? undefined
-              : (manualPayload ??
-                (yield* Schema.encodeEffect(payloadSchema)(
-                  (yield* Arbitrary.sampleEffect(Arbitrary.schema(payloadSchema), {
-                    count: 1,
-                    seed: index + 1,
-                  }))[0],
-                )));
+              : (manualPayload ?? (yield* wirePayloadOf(payloadSchema, index + 1)));
           // An audience-valid assertion cannot authenticate a different request composition.
           const payload = isOwnerApproval
             ? {

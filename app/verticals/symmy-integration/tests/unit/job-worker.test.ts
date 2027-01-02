@@ -405,6 +405,8 @@ const harness = () => {
   let systemEligible = true;
   let routeEligible = true;
   let orderReady = true;
+  /** Whether an older job that names a record of this one is still open. */
+  let olderJobOpen = false;
   /** What the claim makes of one effect: held by another delivery, waiting for an earlier order, or refused for good. */
   const lineage = new Map<string, 'busy' | 'free' | 'waiting' | 'refused'>();
   let notified = 0;
@@ -876,6 +878,11 @@ const harness = () => {
         };
         return true;
       }),
+    waitsForOlder: () =>
+      Effect.sync(() => {
+        statements += 1;
+        return olderJobOpen;
+      }),
   };
   /** The staff entry writer called once at delivery end; absent, delivery writes no staff entry. */
   let staffEntries: ((facts: SymmyJobStaffFacts) => Effect.Effect<void>) | undefined;
@@ -1042,6 +1049,9 @@ const harness = () => {
     },
     notified: () => notified,
     /** Every callback handed to the notification service, in order. */
+    olderJobOpen: (value: boolean) => {
+      olderJobOpen = value;
+    },
     orderReady: (value: boolean) => {
       orderReady = value;
     },
@@ -1133,6 +1143,26 @@ const waveIndex = (job: SymmyExecutionJob): ReadonlyMap<string, SymmyExecutionJo
   new Map(job.effects.map((saved) => [saved.effect.ref.effectId, saved]));
 
 describe('Symmy durable execution and original-effect recovery', () => {
+  it.effect('rests a job and calls no owner while an older job of the same record is open, then runs it', () =>
+    Effect.gen(function* olderJobFirst() {
+      const fixture = harness();
+      const worker = yield* fixture.makeWorker();
+      fixture.olderJobOpen(true);
+      const now = yield* Clock.currentTimeMillis;
+      const waiting = yield* worker.execute({ jobId }, context).pipe(Effect.flip);
+      assert(Schema.is(OutboxWorkerDeferred)(waiting));
+      expect(waiting.wakeAtMs).toBe(now + 60_000);
+      expect(fixture.claimed).toEqual([]);
+      expect(fixture.executed).toHaveLength(0);
+      fixture.olderJobOpen(false);
+      yield* worker.execute({ jobId }, context);
+      expect(fixture.executed.map(({ ref }) => ref.effectId)).toEqual([effectId]);
+      // Everything of it is written now, so it waits for nobody any more.
+      fixture.olderJobOpen(true);
+      yield* worker.execute({ jobId }, context);
+      expect(fixture.executed).toHaveLength(1);
+    }).pipe(Effect.scoped),
+  );
   it.effect('finishes a terminal denied remainder without dispatching owners or repeating accepted siblings', () =>
     Effect.gen(function* terminalDeniedRemainder() {
       const fixture = harness();
@@ -1965,26 +1995,26 @@ describe('Symmy durable execution and original-effect recovery', () => {
       const cases = [
         // Per update: claim with authority, request pins, proof with its invocation, outcome.
         {
-          after: { statements: 58, transactions: 8 },
+          after: { statements: 59, transactions: 8 },
           before: { statements: 73, transactions: 10 },
           effects: one,
           records: update,
         },
         {
-          after: { statements: 275, transactions: 36 },
+          after: { statements: 276, transactions: 36 },
           before: { statements: 395, transactions: 52 },
           effects: eightEffects,
           records: update,
         },
         // A dependent create also stores its resolved command, with the pins, and its receipt, with the outcome.
         {
-          after: { statements: 60, transactions: 8 },
+          after: { statements: 61, transactions: 8 },
           before: { statements: 87, transactions: 12 },
           effects: one,
           records: dependentCreate,
         },
         {
-          after: { statements: 291, transactions: 36 },
+          after: { statements: 292, transactions: 36 },
           before: { statements: 507, transactions: 68 },
           effects: eightEffects,
           records: dependentCreate,
@@ -2227,7 +2257,7 @@ describe('Symmy durable execution and original-effect recovery', () => {
         authorityReads: 0,
         effectReads: 0,
         originalEligibilityReads: 16,
-        statements: 274,
+        statements: 275,
         transactions: 16 * 2 + 5,
       });
     }),
@@ -2244,7 +2274,7 @@ describe('Symmy durable execution and original-effect recovery', () => {
       expect(fixture.executed).toHaveLength(8);
       expect(fixture.job().effects.every(({ state }) => state === 'settled')).toBe(true);
       // Before: 45 transactions and 338 statements.
-      expect(fixture.work()).toMatchObject({ statements: 218, transactions: 8 * 2 + 8 + 5 });
+      expect(fixture.work()).toMatchObject({ statements: 219, transactions: 8 * 2 + 8 + 5 });
     }),
   );
 
@@ -4010,7 +4040,11 @@ describe('Symmy bulk owner calls', () => {
             const owner = bulkOwner(
               fixture,
               operations.map((each) => ({
-                bulkActionKey: bulkForms ? symmyBulkOwnerOperationOf(each.entrypointKey)?.actionKey : undefined,
+                // A name that settles without its owner is in no call, in either form.
+                bulkActionKey:
+                  bulkForms && each.entrypointKey !== 'party.registry.update-party'
+                    ? symmyBulkOwnerOperationOf(each.entrypointKey)?.actionKey
+                    : undefined,
                 operation: each,
               })),
             );

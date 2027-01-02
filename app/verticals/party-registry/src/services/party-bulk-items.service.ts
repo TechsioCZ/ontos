@@ -2,9 +2,16 @@ import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runt
 import { Array as EffectArray, Effect, Result, Schema } from 'effect';
 
 import type { BulkOwnerActionAnswer, BulkOwnerActionItemKey } from '@app/shared-contracts/bulk-owner-action';
+import { PartyContactPointPersistenceUnavailable } from '../../shared/domain/contact-point-errors.ts';
 import { CounterpartyPersistenceUnavailable } from '../../shared/domain/counterparty-errors.ts';
 import { PartyPersistenceUnavailable } from '../../shared/domain/identity-contracts.ts';
 import type { PartyPersistenceUnavailableError } from '../../shared/domain/identity-contracts.ts';
+import {
+  PartyAliasResolutionBrokenChain,
+  PartyAliasResolutionCrossTenant,
+  PartyAliasResolutionCycle,
+  PartyAliasResolutionUnavailable,
+} from '../../shared/domain/merge-alias-resolution.ts';
 import { bulkOwnerActionItemInvocationId } from '@app/shared-contracts/bulk-owner-action-items';
 import { withPreparedPartySourceDecisions } from './party-client-source-evidence.service.ts';
 import type { PreparedPartySourceDecisions } from './party-client-source-evidence.service.ts';
@@ -12,7 +19,18 @@ import { withPartyBulkItem } from './party-client-source-privacy.service.ts';
 import { holdingTenantIdentityWrites } from './party-identifier-claim.service.ts';
 import { PartyItemSavepoints } from './party-item-savepoints.service.ts';
 
-const isUnavailable = Schema.is(Schema.Union([PartyPersistenceUnavailable, CounterpartyPersistenceUnavailable]));
+/** The failures a single command answers with 503. One Party whose alias chain is broken keeps no other item waiting. */
+const isUnavailable = Schema.is(
+  Schema.Union([
+    PartyPersistenceUnavailable,
+    CounterpartyPersistenceUnavailable,
+    PartyContactPointPersistenceUnavailable,
+    PartyAliasResolutionBrokenChain,
+    PartyAliasResolutionCrossTenant,
+    PartyAliasResolutionCycle,
+    PartyAliasResolutionUnavailable,
+  ]),
+);
 
 /** One item of a bulk Party Action: the single command, the key it was sent under and the id its rows carry. */
 export interface PartyBulkItemInput<Payload> {

@@ -138,6 +138,16 @@ const readRequest = defineScopedRoutine({
   resultSchema: Schema.Struct({ request: SymmyJobRequestSchema }),
   routineKey: 'symmy-job.read-request',
 });
+const waitsForOlder = defineScopedRoutine({
+  ...routineBase,
+  name: 'symmy_job_waits_for_older',
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
+  ],
+  resultSchema: Schema.Struct({ waits: Schema.Boolean }),
+  routineKey: 'symmy-job.waits-for-older',
+});
 const refusedItemsSchema = Schema.OptionFromNullOr(Schema.Int);
 const readOutcomes = defineScopedRoutine({
   ...routineBase,
@@ -641,6 +651,8 @@ interface SymmyJobExecutionStore {
     version: number,
     outcome: SymmyExecutionOutcome,
   ) => Effect.Effect<boolean, SymmyJobExecutionStoreError>;
+  /** Whether an older job that names one of this job's source records is not finished yet. */
+  readonly waitsForOlder: (jobId: string) => Effect.Effect<boolean, SymmyJobExecutionStoreError>;
 }
 
 export const symmyJobExecutionStore = (transaction: ScopedRoutineInvoker): SymmyJobExecutionStore => ({
@@ -900,5 +912,9 @@ export const symmyJobExecutionStore = (transaction: ScopedRoutineInvoker): Symmy
       .invoke(settleEffect, [jobId, effectId, claimToken, version, safeOutcome])
       .pipe(Effect.mapError(unavailable));
     return row?.applied ?? false;
+  }),
+  waitsForOlder: Effect.fn('SymmyJobExecution.waitsForOlder')(function* waitsForOlderJob(jobId: string) {
+    const [row] = yield* transaction.invoke(waitsForOlder, [jobId]).pipe(Effect.mapError(unavailable));
+    return row === undefined ? yield* unavailable() : row.waits;
   }),
 });

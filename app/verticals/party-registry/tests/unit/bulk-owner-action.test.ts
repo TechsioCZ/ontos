@@ -75,7 +75,12 @@ it('states in the audit record how every item ended and hashes what the complete
 
 it('lets a source writer ask Privacy about the items of a bulk Party Action in one declared set read', () => {
   const provider = 'privacy.core.api.source-processing-eligibility-set';
-  for (const action of ['create-parties-bulk', 'onboard-counterparty-customers-bulk']) {
+  for (const action of [
+    'add-contact-points-bulk',
+    'create-parties-bulk',
+    'onboard-counterparty-customers-bulk',
+    'update-parties-bulk',
+  ]) {
     expect(
       partyRegistryRuntimeManifest.requirements?.operations?.filter(
         (requirement) =>

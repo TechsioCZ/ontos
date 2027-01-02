@@ -28,6 +28,7 @@ import { partyMatchRead } from './src/api/party-match.read.ts';
 // <generated-module-manifest-imports>
 import { acceptRetailEnrollmentEvidenceAction } from './src/actions/accept-retail-enrollment-evidence.action.ts';
 import { addContactPointAction } from './src/actions/add-contact-point.action.ts';
+import { addContactPointsBulkAction } from './src/actions/add-contact-points-bulk.action.ts';
 import { addPartyOfficialIdentifierAction } from './src/actions/add-party-official-identifier.action.ts';
 import { applyRegisterEnrichmentAction } from './src/actions/apply-register-enrichment.action.ts';
 import { archiveOrganizationEngagementAction } from './src/actions/archive-organization-engagement.action.ts';
@@ -131,6 +132,7 @@ import { unarchiveOrganizationEngagementAction } from './src/actions/unarchive-o
 import { unarchivePartyAction } from './src/actions/unarchive-party.action.ts';
 import { unarchivePersonEngagementAction } from './src/actions/unarchive-person-engagement.action.ts';
 import { updateContactPointAction } from './src/actions/update-contact-point.action.ts';
+import { updatePartiesBulkAction } from './src/actions/update-parties-bulk.action.ts';
 import { updatePartyAction } from './src/actions/update-party.action.ts';
 import { updatePartyOfficialIdentifierAction } from './src/actions/update-party-official-identifier.action.ts';
 import { updatePartyRelationshipAction } from './src/actions/update-party-relationship.action.ts';
@@ -214,6 +216,7 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
       // <generated-module-manifest-actions>
       acceptRetailEnrollmentEvidenceAction,
       addContactPointAction,
+      addContactPointsBulkAction,
       addPartyOfficialIdentifierAction,
       applyRegisterEnrichmentAction,
       archiveOrganizationEngagementAction,
@@ -249,6 +252,7 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
       unarchivePartyAction,
       unarchivePersonEngagementAction,
       updateContactPointAction,
+      updatePartiesBulkAction,
       updatePartyAction,
       updatePartyOfficialIdentifierAction,
       updatePartyRelationshipAction,
@@ -342,6 +346,16 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
         apiKey: 'party-commands',
         operationKey: 'partyCommands.onboardCounterpartyCustomersBulk',
         registration: onboardCounterpartyCustomersBulkAction,
+      },
+      {
+        apiKey: 'party-commands',
+        operationKey: 'partyCommands.addContactPointsBulk',
+        registration: addContactPointsBulkAction,
+      },
+      {
+        apiKey: 'party-commands',
+        operationKey: 'partyCommands.updatePartiesBulk',
+        registration: updatePartiesBulkAction,
       },
       { apiKey: 'party-commands', operationKey: 'partyCommands.addContactPoint', registration: addContactPointAction },
       {
@@ -873,21 +887,21 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
           schemaVersion: '1',
         },
       },
-      {
+      ...[updatePartyAction, updatePartiesBulkAction].map(({ descriptor }) => ({
         condition: 'party.registry.condition.governed-organization-business-update',
-        entrypointKey: updatePartyAction.descriptor.entrypoint.entrypointKey,
+        entrypointKey: descriptor.entrypoint.entrypointKey,
         evidence: [
           'party.registry.evidence.current-qualified-source',
           'party.registry.evidence.current-organization-facts',
           'party.registry.evidence.current-organization-business-policy',
         ],
-        key: partyOrganizationPrivacyRequirementKey(updatePartyAction.descriptor.entrypoint.entrypointKey),
+        key: partyOrganizationPrivacyRequirementKey(descriptor.entrypoint.entrypointKey),
         provider: {
           entrypointKey: 'privacy.core.api.organization-business-applicability',
           moduleId: 'privacy.core',
           schemaVersion: '1',
         },
-      },
+      })),
       ...[
         createPartyAction,
         matchPartyAction,
@@ -896,6 +910,8 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
         counterpartyCustomerOnboardAction,
         createPartiesBulkAction,
         onboardCounterpartyCustomersBulkAction,
+        addContactPointsBulkAction,
+        updatePartiesBulkAction,
         addContactPointAction,
         updateContactPointAction,
         endContactPointAction,
@@ -941,6 +957,8 @@ export const partyRegistryRuntimeManifest: VerticalRuntimeRegistrationInput['man
         sourceProfileExportRead,
         createPartiesBulkAction,
         onboardCounterpartyCustomersBulkAction,
+        addContactPointsBulkAction,
+        updatePartiesBulkAction,
       ].map(({ descriptor }) => ({
         condition: 'party.registry.condition.client-source-processing',
         entrypointKey: descriptor.entrypoint.entrypointKey,

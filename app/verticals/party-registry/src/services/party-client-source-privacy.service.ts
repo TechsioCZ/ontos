@@ -988,7 +988,7 @@ export interface PartyBulkSourceCommand {
 }
 export const partyBulkSourceCommand = <Decoded, Encoded extends Schema.Json>(
   itemKey: string,
-  operation: 'CREATE' | 'ONBOARD_COUNTERPARTY_CUSTOMER',
+  operation: 'ADD_CONTACT_POINT' | 'CREATE' | 'ONBOARD_COUNTERPARTY_CUSTOMER' | 'UPDATE',
   schema: Schema.Codec<Decoded, Encoded>,
   payload: Decoded,
 ) =>
@@ -996,12 +996,19 @@ export const partyBulkSourceCommand = <Decoded, Encoded extends Schema.Json>(
     Effect.mapError(unavailable),
     Effect.map((encoded): PartyBulkSourceCommand => ({ itemKey, request: { operation, payload: encoded } })),
   );
-/** Binds one item's command around its check, as `withPartyClientSourceActionRequest` does for a running command. */
+const isUpdateRequest = Schema.is(Schema.Struct({ operation: Schema.Literal('UPDATE') }));
+/**
+ * Binds one item's command around its check, as `withPartyClientSourceActionRequest` does for a running command. An
+ * update binds its request without an invocation, as `preparePartySourceEffect` does, and a contact binds nothing.
+ */
 const withBulkSourceCommand =
   (command: PartyBulkSourceCommand | undefined) =>
   <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) => {
     if (command === undefined) {
       return effect;
+    }
+    if (isUpdateRequest(command.request)) {
+      return effect.pipe(withPartyClientSourceRequest(command.request));
     }
     return Schema.decodeUnknownEffect(SourceOrganizationActionInputSchema, { onExcessProperty: 'error' })(
       command.request,

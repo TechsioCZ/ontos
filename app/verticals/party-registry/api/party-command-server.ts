@@ -143,6 +143,9 @@ export const partyRegistryCommandsLive = HttpApiBuilder.group(partyRegistryApi, 
     .handle('acceptRetailEnrollmentEvidence', ({ payload, request }) =>
       runPartyCommand(partyCommandRegistrations.acceptRetailEnrollmentEvidence, payload, request),
     )
+    .handle('addContactPointsBulk', ({ payload, request }) =>
+      runWirePayloadPartyCommand(partyCommandRegistrations.addContactPointsBulk, payload, request),
+    )
     .handle('addContactPoint', ({ payload, request }) =>
       runWirePayloadPartyCommand(partyCommandRegistrations.addContactPoint, payload, request),
     )
@@ -217,6 +220,9 @@ export const partyRegistryCommandsLive = HttpApiBuilder.group(partyRegistryApi, 
     )
     .handle('updateContactPoint', ({ payload, request }) =>
       runPartyCommand(partyCommandRegistrations.updateContactPoint, payload, request),
+    )
+    .handle('updatePartiesBulk', ({ payload, request }) =>
+      runWirePayloadPartyCommand(partyCommandRegistrations.updatePartiesBulk, payload, request),
     )
     .handle('updateParty', ({ payload, request }) =>
       runWirePayloadPartyCommand(partyCommandRegistrations.updateParty, payload, request),

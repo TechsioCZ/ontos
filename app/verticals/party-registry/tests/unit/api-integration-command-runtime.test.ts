@@ -214,6 +214,7 @@ const actionPrincipalVerifierTestLayer = Layer.mergeAll(
 const actionSlugs = [
   'accept-retail-enrollment-evidence',
   'add-contact-point',
+  'add-contact-points-bulk',
   'add-party-official-identifier',
   'archive-party',
   'confirm-duplicate-parties',
@@ -238,6 +239,7 @@ const actionSlugs = [
   'resolve-duplicate-candidate-match',
   'unarchive-party',
   'update-contact-point',
+  'update-parties-bulk',
   'update-party',
   'update-party-official-identifier',
   'update-party-relationship',
@@ -246,6 +248,7 @@ const actionSlugs = [
 const endpointNames = [
   'acceptRetailEnrollmentEvidence',
   'addContactPoint',
+  'addContactPointsBulk',
   'addPartyOfficialIdentifier',
   'archiveParty',
   'confirmDuplicateParties',
@@ -270,6 +273,7 @@ const endpointNames = [
   'resolveDuplicateCandidateMatch',
   'unarchiveParty',
   'updateContactPoint',
+  'updatePartiesBulk',
   'updateParty',
   'updatePartyOfficialIdentifier',
   'updatePartyRelationship',

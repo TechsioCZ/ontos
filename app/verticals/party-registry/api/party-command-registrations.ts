@@ -17,6 +17,8 @@ import { endPartyOfficialIdentifierAction } from '../src/actions/end-party-offic
 import { endPartyRelationshipAction } from '../src/actions/end-party-relationship.action.ts';
 import { markDuplicateCandidateNeedsEvidenceAction } from '../src/actions/mark-duplicate-candidate-needs-evidence.action.ts';
 import { matchPartyAction } from '../src/actions/match-party.action.ts';
+import { addContactPointsBulkAction } from '../src/actions/add-contact-points-bulk.action.ts';
+import { updatePartiesBulkAction } from '../src/actions/update-parties-bulk.action.ts';
 import { onboardCounterpartyCustomersBulkAction } from '../src/actions/onboard-counterparty-customers-bulk.action.ts';
 import { replacePartyOfficialIdentifierAction } from '../src/actions/replace-party-official-identifier.action.ts';
 import { requestSearchRebuildAction } from '../src/actions/request-search-rebuild.action.ts';
@@ -33,6 +35,7 @@ import { updatePartyAction } from '../src/actions/update-party.action.ts';
 export const partyCommandRegistrations = {
   acceptRetailEnrollmentEvidence: acceptRetailEnrollmentEvidenceAction,
   addContactPoint: addContactPointAction,
+  addContactPointsBulk: addContactPointsBulkAction,
   addPartyOfficialIdentifier: addPartyOfficialIdentifierAction,
   archiveParty: archivePartyAction,
   confirmDuplicateParties: confirmDuplicatePartiesAction,
@@ -57,6 +60,7 @@ export const partyCommandRegistrations = {
   resolveDuplicateCandidateMatch: resolveDuplicateCandidateMatchAction,
   unarchiveParty: unarchivePartyAction,
   updateContactPoint: updateContactPointAction,
+  updatePartiesBulk: updatePartiesBulkAction,
   updateParty: updatePartyAction,
   updatePartyOfficialIdentifier: updatePartyOfficialIdentifierAction,
   updatePartyRelationship: updatePartyRelationshipAction,

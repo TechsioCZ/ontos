@@ -17,6 +17,10 @@ import {
 } from '../../shared/command-api.ts';
 import { CreatePartiesBulkPayloadSchema } from '../../shared/actions/create-parties-bulk.ts';
 import type { CreatePartiesBulkPayload } from '../../shared/actions/create-parties-bulk.ts';
+import { AddContactPointsBulkPayloadSchema } from '../../shared/actions/add-contact-points-bulk.ts';
+import { UpdatePartiesBulkPayloadSchema } from '../../shared/actions/update-parties-bulk.ts';
+import type { AddContactPointsBulkPayload } from '../../shared/actions/add-contact-points-bulk.ts';
+import type { UpdatePartiesBulkPayload } from '../../shared/actions/update-parties-bulk.ts';
 import type { OnboardCounterpartyCustomersBulkPayload } from '../../shared/actions/onboard-counterparty-customers-bulk.ts';
 import type {
   AcceptRetailEnrollmentEvidencePayload,
@@ -308,6 +312,20 @@ export const {
 
 export const { authorized: matchPartyWithAuthorization, execute: matchParty } = defineCommand(
   (client, payload: MatchPartyPayload) => client.partyCommands.matchParty({ payload }),
+);
+
+export const { authorized: addContactPointsBulkWithAuthorization, execute: addContactPointsBulk } = defineCommand(
+  (client, payload: AddContactPointsBulkPayload) =>
+    Schema.encodeUnknownEffect(AddContactPointsBulkPayloadSchema)(payload).pipe(
+      Effect.flatMap((endpointPayload) => client.partyCommands.addContactPointsBulk({ payload: endpointPayload })),
+    ),
+);
+
+export const { authorized: updatePartiesBulkWithAuthorization, execute: updatePartiesBulk } = defineCommand(
+  (client, payload: UpdatePartiesBulkPayload) =>
+    Schema.encodeUnknownEffect(UpdatePartiesBulkPayloadSchema)(payload).pipe(
+      Effect.flatMap((endpointPayload) => client.partyCommands.updatePartiesBulk({ payload: endpointPayload })),
+    ),
 );
 
 export const {
