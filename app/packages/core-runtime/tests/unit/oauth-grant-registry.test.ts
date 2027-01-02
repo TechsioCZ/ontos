@@ -16,6 +16,8 @@ import { coreRelations, oauthConnectionGrants, principalAuthBindings, principals
 import { scriptedPgClientLayer } from '../../src/testing/scripted-pg-client.ts';
 import { testSqlConnection } from '../support/sql-connection.ts';
 
+/** The approving person's sign-in still holds; its owner decides, and its own test proves it. */
+const stillSignedIn = () => Effect.succeed(true);
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const draft = {
   actingKind: 'human',
@@ -227,6 +229,7 @@ it.layer(Layer.merge(Reactivity.layer, NodeCrypto.layer))('OAuthGrantRegistry na
           return yield* (yield* OAuthGrantRegistry).approveDraftGrant({
             actorPrincipalId: draft.userPrincipalId,
             grant,
+            stillSignedIn,
           });
         }).pipe(Effect.provide(fixture.context), Effect.asVoid, Effect.flip);
         expect(error).toBeInstanceOf(OAuthGrantRegistryUnavailable);
@@ -275,7 +278,7 @@ it.layer(Layer.merge(Reactivity.layer, NodeCrypto.layer))('OAuthGrantRegistry na
       events: ['begin', 'execute', 'select', 'select', 'update', 'rollback'],
       name: 'active update',
       responsesBeforeResult: [[], [draft], [{ kind: 'human', principalId: draft.userPrincipalId, status: 'active' }]],
-      run: (registry) => registry.approveDraftGrant({ actorPrincipalId: draft.userPrincipalId, grant }),
+      run: (registry) => registry.approveDraftGrant({ actorPrincipalId: draft.userPrincipalId, grant, stillSignedIn }),
     },
     {
       events: ['begin', 'execute', 'select', 'select', 'update', 'update', 'rollback'],
@@ -286,7 +289,7 @@ it.layer(Layer.merge(Reactivity.layer, NodeCrypto.layer))('OAuthGrantRegistry na
         [{ kind: 'human', principalId: draft.userPrincipalId, status: 'active' }],
         [{ ...draft, status: 'active' }],
       ],
-      run: (registry) => registry.approveDraftGrant({ actorPrincipalId: draft.userPrincipalId, grant }),
+      run: (registry) => registry.approveDraftGrant({ actorPrincipalId: draft.userPrincipalId, grant, stillSignedIn }),
     },
   ];
   for (const malformed of malformedFacts) {
@@ -438,7 +441,11 @@ it.layer(Layer.merge(Reactivity.layer, NodeCrypto.layer))('OAuthGrantRegistry na
         ],
       ]);
       const error = yield* Effect.gen(function* approve() {
-        return yield* (yield* OAuthGrantRegistry).approveDraftGrant({ actorPrincipalId: draft.userPrincipalId, grant });
+        return yield* (yield* OAuthGrantRegistry).approveDraftGrant({
+          actorPrincipalId: draft.userPrincipalId,
+          grant,
+          stillSignedIn,
+        });
       }).pipe(Effect.provide(fixture.context), Effect.asVoid, Effect.flip);
       expect(Schema.isSchemaError(error.cause)).toBe(true);
       expect(fixture.events).toEqual(['begin', 'execute', 'select', 'select', 'update', 'update', 'rollback']);
@@ -494,7 +501,9 @@ it.layer(Layer.merge(Reactivity.layer, NodeCrypto.layer))('OAuthGrantRegistry na
           ),
         ).toBe(true);
         expect(
-          Option.isNone(yield* registry.approveDraftGrant({ actorPrincipalId: draft.userPrincipalId, grant })),
+          Option.isNone(
+            yield* registry.approveDraftGrant({ actorPrincipalId: draft.userPrincipalId, grant, stillSignedIn }),
+          ),
         ).toBe(true);
         expect(yield* registry.touchGrantLastUsed(draft.grantId)).toBe(false);
         expect(yield* registry.listGrants({ tenantId: draft.tenantId })).toEqual([]);
@@ -583,7 +592,7 @@ it.layer(Layer.merge(Reactivity.layer, NodeCrypto.layer))('OAuthGrantRegistry na
       }).pipe(Effect.provide(fixture.context));
       expect(fixture.events).toEqual(['begin', 'select', 'update', 'update', 'commit']);
       expect(fixture.queries[1]?.table).toBe(principalAuthBindings);
-      expect(parameterFor(fixture.queries[1], 'revoked_at')).toBe(null);
+      expect(parameterFor(fixture.queries[1], 'revoked_at')).toBeNull();
       expect(parameterFor(fixture.queries[1], 'status')).toBe('disabled');
       const binding = sqlOf(fixture.queries[1]);
       expect(binding.params).toEqual(
@@ -636,6 +645,7 @@ it.layer(Layer.merge(Reactivity.layer, NodeCrypto.layer))('OAuthGrantRegistry na
           return yield* (yield* OAuthGrantRegistry).approveDraftGrant({
             actorPrincipalId: draft.userPrincipalId,
             grant,
+            stillSignedIn,
           });
         }).pipe(Effect.provide(fixture.context));
         expect(Option.isSome(result)).toBe(true);
@@ -670,7 +680,11 @@ it.layer(Layer.merge(Reactivity.layer, NodeCrypto.layer))('OAuthGrantRegistry na
         [{ kind: 'human', principalId: draft.userPrincipalId, status: 'disabled' }],
       ]);
       const result = yield* Effect.gen(function* approve() {
-        return yield* (yield* OAuthGrantRegistry).approveDraftGrant({ actorPrincipalId: draft.userPrincipalId, grant });
+        return yield* (yield* OAuthGrantRegistry).approveDraftGrant({
+          actorPrincipalId: draft.userPrincipalId,
+          grant,
+          stillSignedIn,
+        });
       }).pipe(Effect.provide(fixture.context));
       expect(Option.isNone(result)).toBe(true);
       expect(fixture.queries.some((query) => query.kind === 'insert')).toBe(false);
@@ -734,7 +748,11 @@ it.layer(Layer.merge(Reactivity.layer, NodeCrypto.layer))('OAuthGrantRegistry na
         'fail',
       ]);
       const result = yield* Effect.gen(function* approve() {
-        return yield* (yield* OAuthGrantRegistry).approveDraftGrant({ actorPrincipalId: draft.userPrincipalId, grant });
+        return yield* (yield* OAuthGrantRegistry).approveDraftGrant({
+          actorPrincipalId: draft.userPrincipalId,
+          grant,
+          stillSignedIn,
+        });
       }).pipe(Effect.provide(fixture.context), Effect.exit);
       expect(Exit.isFailure(result)).toBe(true);
       expect(fixture.events.at(-1)).toBe('rollback');

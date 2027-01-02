@@ -26,6 +26,21 @@ The serializer reconstructs resources, spans, links, log events and metric point
 
 Shell intake requires the same origin and an authenticated session. Set the existing `BETTER_AUTH_URL` to the public Shell URL when TLS terminates at the host. The router otherwise checks its own request origin. Forwarded headers cannot change this decision. It checks size, freshness and signal structure, replaces identity with `browser`, and projects again before authenticated export. Per router, limits are 32 KiB and 32 records or points per batch, 16 concurrent requests, 600 attempts per minute and 30 batches per session per minute. Intake is excluded from request observation to avoid feedback.
 
+## Local request diagnostics
+
+Owner decision: only the application's local error and warning output may include the visitor's real IP,
+user agent, browser, platform, client kind and device cookie digest. These are untrusted diagnostic hints,
+not identity. Use the generated request ID to join the restricted audit row. The router takes this projection
+from the same request evidence used by the audit writer. It adds correlation, method, query-free path, route
+template, module, response status, elapsed time and projected failure details. A failed HTTP client exchange
+can also supply the target path, module, status and timing. A connection failure has no response status.
+
+Do not attach this projection to Effect annotations, spans or metrics. `makeTelemetryLive` merges an OTLP
+logger with the local loggers; its serializer exports only the allowed telemetry events and attributes, not
+the local console record. Server and SSR errors outside the router have no audit context and report only
+safe transport and error facts. An interrupted Shell request with a confirmed disconnect is a 499, not a
+server fault. Never print a header map, credential, query, body, SQL, arbitrary exception message or object.
+
 ## Verify delivery
 
 Check HTTP count, duration and active requests against a controlled workload. Compare statement and transaction counts, checkout waits, operation outcomes and worker lag against the same interval. Browser timings depend on PerformanceObserver support. INP is an approximation. Inspect `ontos.telemetry.dropped` and `ontos.telemetry.export.failures` for queue pressure and rejected batches. Neither can prove absence of loss during outages or process termination.

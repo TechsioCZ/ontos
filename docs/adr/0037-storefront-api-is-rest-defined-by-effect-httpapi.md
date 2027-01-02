@@ -53,6 +53,9 @@ status: accepted
 > **Amendment accepted on 2 January 2027: [staff sign-in as a customer](#amendment-2-january-2027-staff-sign-in-as-a-customer-on-the-demo-branch).**
 > The product owner approved one optional account field and one more sign-in credential for the demo branch.
 
+> **Amendment of 2 January 2027, awaiting the product owner's confirmation: [publication time and order-time availability](#amendment-2-january-2027-publication-time-and-order-time-availability-on-the-demo-branch).**
+> Two optional answer fields for the demo branch, already merged in #2550 and #2558.
+
 A storefront backend is the only system outside OntOS that this decision concerns. It connects through a standard
 REST API whose routes, fields, headers, errors and access facts are stated once, in Effect HttpApi definitions in
 code. The REST surface, its OpenAPI document and its documentation are artifacts derived from that definition,
@@ -652,6 +655,21 @@ storefront says so on every page. The account, its company and its prices are th
 
 This addition is scoped to the demo branch. No route, permission, header, error or required answer field changes, and
 existing requests stay as they are.
+
+## Amendment, 2 January 2027: publication time and order-time availability on the demo branch
+
+> **Status.** `proposed`. Awaiting confirmation by product owner Petr Glaser. Both fields are already merged, in pull
+> request #2550 (issue #2522) and pull request #2558 (issue #2556).
+
+**Publication time.** A `PUBLISHED` entry of `GET /storefront/v1/contents` (`contents.list`) gains the optional
+`publishedAt`: the UTC time its published revision was last published. A storefront sorts articles by it.
+
+**Order-time availability.** An order line in the shared records answer of `records`, `records-currency`,
+`customer-orders` and `customer-orders-currency` gains the optional `availabilityAtOrder` (`inStock`, `backordered`):
+how the ordered quantity split when the order was accepted. Lines without a recorded split omit it.
+
+This addition is scoped to the demo branch. No route, permission, header, error, request or required answer field
+changes, and existing answer fields stay as they are.
 
 ## Considered options
 

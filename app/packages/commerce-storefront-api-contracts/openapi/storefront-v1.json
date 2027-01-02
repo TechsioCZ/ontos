@@ -25719,6 +25719,9 @@
                                       "PUBLISHED"
                                     ]
                                   },
+                                  "publishedAt": {
+                                    "type": "string"
+                                  },
                                   "revisionId": {
                                     "type": "string",
                                     "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
@@ -39779,6 +39782,24 @@
                                     "bps"
                                   ],
                                   "additionalProperties": false
+                                },
+                                "availabilityAtOrder": {
+                                  "type": "object",
+                                  "properties": {
+                                    "backordered": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    "inStock": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    }
+                                  },
+                                  "required": [
+                                    "backordered",
+                                    "inStock"
+                                  ],
+                                  "additionalProperties": false
                                 }
                               },
                               "required": [
@@ -44117,6 +44138,24 @@
                                   "required": [
                                     "baseNetMinor",
                                     "bps"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "availabilityAtOrder": {
+                                  "type": "object",
+                                  "properties": {
+                                    "backordered": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    "inStock": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    }
+                                  },
+                                  "required": [
+                                    "backordered",
+                                    "inStock"
                                   ],
                                   "additionalProperties": false
                                 }
@@ -51619,6 +51658,24 @@
                                     "bps"
                                   ],
                                   "additionalProperties": false
+                                },
+                                "availabilityAtOrder": {
+                                  "type": "object",
+                                  "properties": {
+                                    "backordered": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    "inStock": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    }
+                                  },
+                                  "required": [
+                                    "backordered",
+                                    "inStock"
+                                  ],
+                                  "additionalProperties": false
                                 }
                               },
                               "required": [
@@ -55699,6 +55756,24 @@
                                   "required": [
                                     "baseNetMinor",
                                     "bps"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "availabilityAtOrder": {
+                                  "type": "object",
+                                  "properties": {
+                                    "backordered": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    },
+                                    "inStock": {
+                                      "type": "number",
+                                      "minimum": 0
+                                    }
+                                  },
+                                  "required": [
+                                    "backordered",
+                                    "inStock"
                                   ],
                                   "additionalProperties": false
                                 }

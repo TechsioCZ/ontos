@@ -1,4 +1,8 @@
 import { Schema } from 'effect';
+import type { Effect } from 'effect';
+
+import type { CoreTransaction } from '../db/types.ts';
+import type { OAuthGrantRegistryUnavailable } from './oauth-grant-registry-unavailable.ts';
 
 /** Core-owned retained issuer facts; no transport or Auth SQL types cross this boundary. */
 export const OAuthGrantModulesSchema = Schema.Union([
@@ -116,6 +120,13 @@ export interface OAuthGrantSession {
 export interface OAuthGrantApproval {
   readonly actorPrincipalId: string;
   readonly grant: OAuthGrantRecord;
+  /**
+   * Whether the approving person's sign-in still holds, decided by its owner inside the approval's transaction, first.
+   * A password change ends sign-ins and grants together; the answer must stay true until this transaction commits.
+   */
+  readonly stillSignedIn: (
+    transaction: Pick<CoreTransaction, 'execute' | 'select'>,
+  ) => Effect.Effect<boolean, OAuthGrantRegistryUnavailable>;
 }
 export interface OAuthGrantActivation {
   readonly active: OAuthGrantRecord;

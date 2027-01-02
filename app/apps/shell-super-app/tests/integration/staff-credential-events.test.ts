@@ -7,7 +7,7 @@ import { captureRequestEvidence, CurrentRequestEvidence } from '@app/core-runtim
 import { requestTelemetryMiddleware } from '@app/core-runtime/observability/request-telemetry';
 import { NodeCrypto } from '@effect/platform-node';
 import { and, asc, eq, gt, inArray, or, sql } from 'drizzle-orm';
-import { Context, Deferred, Effect, Exit, Fiber, Layer, Option, Redacted } from 'effect';
+import { Context, Deferred, Effect, Exit, Fiber, Layer, Logger, Option, Redacted } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { HttpRouter } from 'effect/http';
 
@@ -461,18 +461,10 @@ const passwordEndsSessions = Effect.gen(function* passwordEndsSessionsCase() {
   }
   expect(trail[0]?.requestEvidence).toMatchObject({ browser: 'Edg/159', realIp: '203.0.113.66' });
 
-  // What was tied to the browser session ends with it. A connected app holds offline access of its own and stays.
-  const [access] = yield* admin.select().from(oauthAccessToken).where(eq(oauthAccessToken.clientId, clientId));
-  expect(access?.revoked).toBeInstanceOf(Date);
-  const refresh = yield* admin
-    .select()
-    .from(oauthRefreshToken)
-    .where(eq(oauthRefreshToken.clientId, clientId))
-    .orderBy(asc(oauthRefreshToken.id));
-  expect(refresh.map(({ revoked, sessionId }) => ({ ended: revoked !== null, sessionId }))).toEqual([
-    { ended: true, sessionId: null },
-    { ended: false, sessionId: null },
-  ]);
+  // Nothing an app could still use is kept, offline access included; `password-connected-apps` proves the connections.
+  for (const table of [oauthAccessToken, oauthRefreshToken]) {
+    expect(yield* admin.$count(table, eq(table.clientId, clientId))).toBe(0);
+  }
 });
 
 const passwordKeptWhenSessionsStay = Effect.gen(function* passwordKeptWhenSessionsStayCase() {
@@ -722,6 +714,46 @@ const malformedEvidence = Effect.gen(function* malformedEvidenceCase() {
   }
 });
 
+const unencodableEvidence = Effect.gen(function* unencodableEvidenceCase() {
+  const { addSession, newUser, persistence, trailOf } = yield* world;
+  const person = yield* newUser;
+  const evidence = yield* from('/auth/sign-out', '192.0.2.9');
+  const logs: string[] = [];
+  const loggers = new Set([
+    Logger.make((entry) => {
+      logs.push(JSON.stringify(Logger.formatStructured.log(entry)));
+    }),
+  ]);
+  /** A field no type allows, as a later change could add it: undefined unless a value is given. */
+  const withField = (field: string, value?: bigint | typeof evidence) => {
+    const changed = { ...evidence };
+    Reflect.set(changed, field, value);
+    return changed;
+  };
+  const signOutWith = (requestEvidence: typeof evidence) =>
+    Effect.gen(function* endSession() {
+      yield* addSession(person.id);
+      const trail = yield* trailOf(
+        persistence.executor.transaction((transaction) =>
+          setAuthWriteAttribution(transaction, { initiatorUserId: person.id, requestEvidence }).pipe(
+            Effect.andThen(transaction.delete(session).where(eq(session.userId, person.id))),
+          ),
+        ),
+      );
+      return trail.map((event) => [event.kind, event.initiatorUserId, event.requestEvidence]);
+    }).pipe(Effect.provideService(Logger.CurrentLoggers, loggers));
+
+  expect(yield* signOutWith(withField('later'))).toEqual([['session_deleted', person.id, evidence]]);
+  expect(yield* signOutWith(withField('later', withField('hint')))).toEqual([
+    ['session_deleted', person.id, { ...evidence, later: evidence }],
+  ]);
+  expect(logs).toEqual([]);
+  expect(yield* signOutWith(withField('later', 1n))).toEqual([['session_deleted', person.id, null]]);
+  expect(logs).toHaveLength(1);
+  expect(logs[0]).toContain('Request evidence could not be encoded');
+  expect(logs[0]).not.toContain('192.0.2.9');
+});
+
 const pooledConnection = Effect.gen(function* pooledConnectionCase() {
   const { addSession, newUser, persistence, trailOf } = yield* world;
   const [first, second] = [yield* newUser, yield* newUser];
@@ -804,6 +836,9 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('staff credential even
   live.effect('records TRUNCATE of the sessions and the accounts', () => Effect.scoped(truncated));
   live.effect('keeps the change and the event when the stated evidence is malformed', () =>
     Effect.scoped(malformedEvidence),
+  );
+  live.effect('ends a session whose evidence cannot be encoded, and logs that without the evidence', () =>
+    Effect.scoped(unencodableEvidence),
   );
   live.effect('never carries one person to the next transaction of the same pooled connection', () =>
     Effect.scoped(pooledConnection),

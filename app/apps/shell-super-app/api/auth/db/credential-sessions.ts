@@ -1,13 +1,16 @@
+import { endOAuthGrantsForPasswordChange } from '@app/core-runtime';
+import type { RequestEvidence } from '@app/core-runtime/http/request-evidence';
 import { eq, or, sql } from 'drizzle-orm';
 import { Effect } from 'effect';
 
-import { account, session, user } from './schema.ts';
+import { account, oauthAccessToken, oauthConsent, oauthRefreshToken, session, user } from './schema.ts';
 import type { AuthDatabaseExecutor } from './types.ts';
 
 /**
  * LOCK ORDER of every transaction that issues or ends staff sessions or writes a staff password, for rows and for
- * table locks alike: `auth.user`, `auth.account`, `auth.session`, then `auth.staff_security_events`, which the audit
- * triggers write last. Skip what a transaction does not need; never go back. Migrations of these tables follow it too.
+ * table locks alike: `auth.user`, `auth.account`, Core's OAuth grants with their bindings and agent connections,
+ * `auth.session`, the OAuth tokens and consents, then `auth.staff_security_events`, which the audit triggers write last.
+ * Skip what a transaction does not need; never go back. Migrations of these tables follow it too.
  *
  * The credential row serializes one person: issuing a session shares it, replacing the password owns it. Passwords are
  * hashed and verified before either transaction begins, so nobody can hold this lock without having passed that check.
@@ -53,6 +56,35 @@ export const endImpersonationsBy = (transaction: Pick<Statements, 'delete'>, use
 /** The person's own sessions and their impersonations. */
 export const endSessionsOf = (transaction: Pick<Statements, 'delete'>, userId: string) =>
   transaction.delete(session).where(or(eq(session.userId, userId), eq(session.impersonatedBy, userId)));
+
+/**
+ * Disconnects every app the person connected, after `ownCredential`: an app must be connected again with a new sign-in.
+ * The grant decides every use of a connection, so ending it here ends issued access tokens at once. The tokens are
+ * deleted for the same reason the product deletes them on a revocation: nothing of an ended connection is kept usable.
+ */
+export const endConnectedAppsOf = Effect.fn('AuthDatabase.endConnectedAppsOf')(function* endConnectedAppsOf(
+  transaction: Pick<AuthTransaction, 'delete' | 'execute' | 'insert' | 'select' | 'update'>,
+  userId: string,
+) {
+  // The evidence `setAuthWriteAttribution` stated for this transaction; an operator tool states none.
+  const [stated] = yield* transaction.execute<{ readonly requestEvidence: RequestEvidence | null }>(
+    sql`select nullif(current_setting('ontos.request_evidence', true), '')::jsonb as "requestEvidence"`,
+    'objects',
+  );
+  yield* endOAuthGrantsForPasswordChange(transaction, {
+    requestEvidence: stated?.requestEvidence ?? null,
+    userId,
+  });
+  // Ending a session clears it from its tokens, so every session that is about to end is locked before the tokens.
+  yield* transaction
+    .select({ id: session.id })
+    .from(session)
+    .where(or(eq(session.userId, userId), eq(session.impersonatedBy, userId)))
+    .for('update');
+  yield* transaction.delete(oauthRefreshToken).where(eq(oauthRefreshToken.userId, userId));
+  yield* transaction.delete(oauthAccessToken).where(eq(oauthAccessToken.userId, userId));
+  yield* transaction.delete(oauthConsent).where(eq(oauthConsent.userId, userId));
+});
 
 /** What a new session was granted on. It must still hold when the session is committed. */
 export type SessionGrant =

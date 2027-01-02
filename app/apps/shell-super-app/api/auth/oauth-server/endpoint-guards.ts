@@ -7,11 +7,15 @@ import { utf8ToBytes } from '@noble/hashes/utils.js';
 import { Base64Url } from 'effect/encoding';
 
 import { OAuthAuthenticationAudit } from '@app/core-runtime';
-import { Clock, Context, Effect, Layer, Option, Redacted } from 'effect';
+import { OAUTH_GRANT_CLAIM } from '@app/shared-contracts/oauth-connections';
+import { Clock, Context, Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { decodeJwt } from 'jose';
 
 import { OAuthEndpointGuardData } from '../../oauth-connections/grant-store.ts';
 import { OAuthGuardSessions } from './guard-sessions.ts';
 import type { OAuthEndpointGuards as OAuthEndpointGuardsContract, RefreshTokenVerdict } from './policy.ts';
+
+const GrantClaim = Schema.Struct({ [OAUTH_GRANT_CLAIM]: Schema.String });
 
 /** Better Auth stores refresh tokens as unpadded base64url SHA-256 (`storeTokens: 'hashed'`, no prefix). */
 export const refreshTokenStorageKey = (token: string): string => Base64Url.encode(sha256(utf8ToBytes(token)));
@@ -68,12 +72,27 @@ const makeOAuthEndpointGuards = Effect.fn('OAuthEndpointGuards.make')(function* 
         // when cleanup fails. Disabled bindings do not gate this native observer and failures are not swallowed.
         yield* data.revokeFamily(row.value).pipe(Effect.ensuring(observe.pipe(Effect.orDie)));
       }
-      return verdict;
+      // A refresh that raced the end of its connection may have left a token behind. Without an active grant it is dead.
+      const ended = Option.exists(
+        row,
+        ({ grant, referenceId }) => referenceId !== null && !Option.exists(grant, ({ status }) => status === 'active'),
+      );
+      return verdict === 'pass' && ended ? 'dead' : verdict;
     },
     // A failed lookup, observation or cleanup must not enter Better Auth's global refresh-reuse path.
     Effect.orDie,
   );
   return {
+    accessTokenLive: Effect.fn('OAuthEndpointGuards.accessTokenLive')(function* accessTokenLive(
+      accessToken: Redacted.Redacted,
+    ) {
+      // Only ever refuses: Better Auth still verifies the signature of a token this lets through.
+      const claims = Option.flatMap(
+        accessToken.pipe(Redacted.value, Option.liftThrowable(decodeJwt)),
+        Schema.decodeUnknownOption(GrantClaim),
+      );
+      return Option.isNone(claims) ? true : yield* data.grantActive(claims.value[OAUTH_GRANT_CLAIM]);
+    }, Effect.orDie),
     consentApproved: Effect.fn('OAuthEndpointGuards.consentApproved')(
       function* consentApproved(headers: Headers) {
         const session = yield* sessions.read(headers);

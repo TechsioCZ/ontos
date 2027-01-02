@@ -1,6 +1,6 @@
 import { recoverSqlTransactionError } from '@app/core-runtime';
 import { CurrentRequestEvidence } from '@app/core-runtime/http/request-evidence';
-import { Context, Effect } from 'effect';
+import { Context, Duration, Effect, Ref, Schedule } from 'effect';
 
 import { AuthenticationUnavailableError } from '../errors.ts';
 import type { AuthenticationRuntimeError, StaffSignInThrottled } from '../errors.ts';
@@ -39,20 +39,44 @@ const recordStaffEvent = Effect.fn('StaffSecurityEvents.record')(function* recor
     .pipe(recoverSqlTransactionError, Effect.timeout('2 seconds'));
 });
 
-const reportLostEvent = () => Effect.logError('Staff security event was not recorded');
+/** Whether this process already waits to record a loss. A crash before that keeps only the log. */
+const LossReported = Context.Reference<Ref.Ref<boolean>>('@app/shell-super-app/auth/StaffEvidenceLossReported', {
+  defaultValue: () => Ref.makeUnsafe(false),
+});
+const RETRY_LOSS_REPORT = Schedule.exponential('5 seconds').pipe(
+  Schedule.modifyDelay(({ duration }) => Effect.succeed(duration.pipe(Duration.min(Duration.minutes(1))))),
+);
+
+/** Leaves the trail a mark that it has a gap, once it takes rows again. The security alerts report that mark. */
+const reportLostEvent = (executor: Pick<AuthDatabaseExecutor, 'insert'>) =>
+  Effect.fnUntraced(function* reportLoss() {
+    yield* Effect.logError('Staff security event was not recorded');
+    const reported = yield* LossReported;
+    if (yield* Ref.getAndSet(reported, true)) {
+      return;
+    }
+    yield* Effect.suspend(() => executor.insert(staffSecurityEvents).values({ kind: 'audit_evidence_lost' })).pipe(
+      Effect.timeout('2 seconds'),
+      Effect.retry(RETRY_LOSS_REPORT),
+      Effect.ensuring(Ref.set(reported, false)),
+      Effect.ignore,
+      Effect.forkDetach,
+    );
+  });
 /** The outcome already stands (a refusal, or cookies being cleared), so a lost audit row is reported, not returned. */
 export const recordSettledEvent = (executor: Pick<AuthDatabaseExecutor, 'insert'>, event: StaffEvent) =>
   recordStaffEvent(executor, event).pipe(
     Effect.catchTags({
-      EffectDrizzleQueryError: reportLostEvent,
-      SqlError: reportLostEvent,
-      TimeoutError: reportLostEvent,
+      EffectDrizzleQueryError: reportLostEvent(executor),
+      SqlError: reportLostEvent(executor),
+      TimeoutError: reportLostEvent(executor),
     }),
   );
 
 const withholdSignIn = () => Effect.fail(new AuthenticationUnavailableError({ reason: 'database_unavailable' }));
 const recordSignIn = (executor: Pick<AuthDatabaseExecutor, 'insert'>, event: StaffEvent) =>
   recordStaffEvent(executor, event).pipe(
+    Effect.tapError(reportLostEvent(executor)),
     Effect.catchTags({
       EffectDrizzleQueryError: withholdSignIn,
       SqlError: withholdSignIn,

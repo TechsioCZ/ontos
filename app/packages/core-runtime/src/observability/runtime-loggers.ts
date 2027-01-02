@@ -1,6 +1,8 @@
-import { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
-import { Cause, Logger, Predicate, Schema } from 'effect';
+import { Cause, Console, Context, Logger, Predicate, References, Schema } from 'effect';
 
+import { HttpRouter } from 'effect/http';
+import { CurrentRequestEvidence } from '../http/request-evidence.ts';
+import { outgoingFields, RequestDiagnostics, ServingModule } from './request-diagnostics.ts';
 import { keepBoundValuesOutOfQueryErrors } from '../db/query-error-redaction.ts';
 
 /*
@@ -37,7 +39,7 @@ const identifierFields = ['code', 'constraint', 'table', 'column', 'schema', 'ro
 const wrappingFields = ['cause', 'reason'] as const;
 const MAXIMUM_DEPTH = 8;
 /** A frame of a file or of Node itself, so that a line of a multi-line message is not mistaken for one. */
-const stackFrame = /^\s+at (?:.*\()?(?:\/|file:|node:)[^()]*:\d+:\d+\)?$/u;
+const stackFrame = /^\s+at (?:[\w.$<> ]+ \()?(?:\/|file:\/\/\/|node:)[\w./:@+-]+:\d+:\d+\)?$/u;
 
 const identifierOf = <Value>(value: Value, field: string): string | undefined => {
   if (!Predicate.hasProperty(value, field)) {
@@ -55,18 +57,13 @@ const textOf = <Value>(value: Value, field: string): string => {
   return isText(stated) ? stated : '';
 };
 
-const factsOf = <Value>(value: Value): string => {
-  // A database query error states its parameterized statement; the values bound to it stay unwritten.
-  if (Schema.is(EffectDrizzleQueryError)(value)) {
-    return `Failed query: ${value.query}`;
-  }
-  return identifierFields
+const factsOf = <Value>(value: Value): string =>
+  identifierFields
     .flatMap((field) => {
       const stated = identifierOf(value, field);
       return stated === undefined ? [] : [`${field}=${stated}`];
     })
     .join(' ');
-};
 
 const framesOf = <Value>(value: Value): readonly string[] => {
   const stack = textOf(value, 'stack');
@@ -144,11 +141,88 @@ export const redactingLogger = <Output>(logger: Logger.Logger<unknown, Output>):
     logger.log({ ...options, cause: redactDiagnosticCause(cause), message: redactLogged(message) }),
   );
 
+const ordinaryLogger = redactingLogger(Logger.defaultLogger);
+
+// Only the application console gets visitor fields. Never put them into annotations shared by the OTLP and span loggers.
+const clientKind = (agent: string | null) => {
+  if (agent === null) {
+    return 'unknown';
+  }
+  if (agent.includes('Headless')) {
+    return 'headless-browser';
+  }
+  return agent.startsWith('Mozilla/') ? 'browser' : 'server';
+};
+
+const failureOf = <Message>(cause: Cause.Cause<unknown>, message: Message) => {
+  const [reason] = cause.reasons;
+  if (reason === undefined) {
+    return Array.isArray(message) ? message.find(Predicate.isObjectKeyword) : message;
+  }
+  if (Cause.isFailReason(reason)) {
+    return reason.error;
+  }
+  return Cause.isDieReason(reason) ? reason.defect : reason;
+};
+
+const applicationLogger = Logger.make(({ cause, fiber, logLevel, message, ...rest }) => {
+  const evidence = fiber.getRef(CurrentRequestEvidence);
+  const diagnostics = fiber.getRef(RequestDiagnostics);
+  if (evidence === null || diagnostics === null || (logLevel !== 'Error' && logLevel !== 'Warn')) {
+    ordinaryLogger.log({ cause, fiber, logLevel, message, ...rest });
+    return;
+  }
+  const { browser, deviceId, method, path, platform, realIp, requestId, userAgent } = evidence;
+  const failure = failureOf(cause, message);
+  const annotations = fiber.getRef(References.CurrentLogAnnotations);
+  const diagnostic = describeFailure(failure);
+  const errorClass =
+    identifierOf(annotations, 'failureTag') ?? identifierOf(annotations, 'failureCause') ?? diagnostic.name;
+  const code =
+    identifierOf(failure, 'code') ??
+    identifierOf(annotations, 'failureCode') ??
+    identifierOf(annotations, 'failureReason') ??
+    identifierOf(annotations, 'code') ??
+    null;
+  const output = fiber.getRef(Console.Console);
+  const fields = {
+    browser,
+    clientKind: clientKind(userAgent),
+    code,
+    correlationId: diagnostics.correlationId,
+    deviceId,
+    diagnostic,
+    errorClass,
+    level: logLevel,
+    method,
+    module: fiber.getRef(ServingModule),
+    operation: identifierOf(annotations, 'operation'),
+    path,
+    platform,
+    realIp,
+    requestId,
+    route: Context.getOrUndefined(fiber.context, HttpRouter.RouteContext)?.route.path ?? 'unmatched',
+    stage: identifierOf(annotations, 'failureStage'),
+    userAgent,
+    ...outgoingFields(failure, diagnostics.durations),
+  };
+  const write = (status: number, durationMs: number) => {
+    const line = { ...fields, durationMs, status };
+    if (logLevel === 'Warn') {
+      output.warn(line);
+    } else {
+      output.error(line);
+    }
+  };
+  if (diagnostics.completed === undefined) {
+    diagnostics.pending.push(write);
+  } else {
+    write(diagnostics.completed.status, diagnostics.completed.durationMs);
+  }
+});
+
 /**
  * The platform's console and span loggers of a runtime process, which write no failure content. Each runtime root
  * installs them with `Logger.layer`.
  */
-export const redactingRuntimeLoggers = [
-  redactingLogger(Logger.defaultLogger),
-  redactingLogger(Logger.tracerLogger),
-] as const;
+export const redactingRuntimeLoggers = [applicationLogger, redactingLogger(Logger.tracerLogger)] as const;

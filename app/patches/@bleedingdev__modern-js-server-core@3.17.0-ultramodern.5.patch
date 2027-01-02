@@ -1,0 +1,147 @@
+diff --git a/dist/cjs/utils/error.js b/dist/cjs/utils/error.js
+--- a/dist/cjs/utils/error.js
++++ b/dist/cjs/utils/error.js
+@@ -77,11 +77,19 @@
+     ErrorDigest["ERENDER"] = "SSR render fallback";
+     return ErrorDigest;
+ }({});
+-function onError(digest, error, monitors, req, logger) {
+-    const headerData = req && (0, external_request_js_namespaceObject.getHeadersForErrorLog)(req, logger);
+-    if (monitors) monitors.error(req ? `Server Error - ${digest}, error = %s, req.url = %s, req.headers = %o` : `Server Error - ${digest}, error = %s`, error instanceof Error ? error.stack || error.message : error, req?.url, headerData);
+-    else if (req) console.error(`Server Error - ${digest}, error = ${error instanceof Error ? error.stack || error.message : error}, req.url = ${req.url}, req.headers = ${JSON.stringify(headerData)}`);
+-    else console.error(`Server Error - ${digest}, error = ${error instanceof Error ? error.stack || error.message : error} `);
++const disconnected = new WeakSet();
++function onError(digest, error, monitors, req) {
++    const aborted = req?.signal?.aborted && error instanceof Error && error.message === 'All fibers interrupted without error';
++    if (aborted && disconnected.has(req)) return;
++    if (aborted) disconnected.add(req);
++    const status = aborted ? 499 : digest === 'Page could not be found' ? 404 : 500;
++    const identifier = value => typeof value === 'string' && /^[a-zA-Z][\w-]{0,63}$/.test(value) ? value : undefined;
++    const stack = error instanceof Error && typeof error.stack === 'string' ? error.stack.split('\n').filter(line => /^\s+at (?:[\w.$<> ]+ \()?(?:file:\/\/\/|\/|node:)[\w./:@+-]+:\d+:\d+\)?$/.test(line)).slice(0, 20) : [];
++    const event = JSON.stringify({ event: aborted ? 'client_closed' : digest === 'SSR render fallback' ? 'render_error' : 'server_error',
++        method: req?.method, path: req?.url?.split(/[?#]/, 1)[0].replace(/^https?:\/\/[^/]*/, ''), status,
++        errorClass: aborted ? 'Interrupt' : identifier(error?.name) || 'Error', code: identifier(error?.code), stack: aborted ? [] : stack });
++    if (aborted) (monitors || console).info(event);
++    else (monitors || console).error(event);
+ }
+ exports.ErrorDigest = __rspack_exports.ErrorDigest;
+ exports.createErrorHtml = __rspack_exports.createErrorHtml;
+diff --git a/dist/cjs/plugins/render/render.js b/dist/cjs/plugins/render/render.js
+--- a/dist/cjs/plugins/render/render.js
++++ b/dist/cjs/plugins/render/render.js
+@@ -135,7 +135,7 @@
+             const finalForceCSR = routeInfo.entryName ? forceCSRMap?.get(routeInfo.entryName) ?? forceCSR : forceCSR;
+             const renderMode = await getRenderMode(req, fallbackHeader, routeInfo.isSSR, finalForceCSR, nodeReq, fallbackWrapper, contextForceCSR);
+             const onError = (e, key)=>{
+-                monitors?.error(`SSR Error - ${key || (e instanceof Error ? e.name : e)}, error = %s, req.url = %s, req.headers = %o`, e instanceof Error ? e.stack || e.message : e, forMatchpathname, (0, index_js_namespaceObject.getHeadersForErrorLog)(req, config.server?.logger));
++                index_js_namespaceObject.onError(index_js_namespaceObject.ErrorDigest.ERENDER, e, monitors, req);
+             };
+             const onTiming = (name, dur)=>{
+                 monitors?.timing(name, dur, 'SSR');
+diff --git a/dist/esm/utils/error.mjs b/dist/esm/utils/error.mjs
+--- a/dist/esm/utils/error.mjs
++++ b/dist/esm/utils/error.mjs
+@@ -1,4 +1,3 @@
+-import { getHeadersForErrorLog } from "./request.mjs";
+ const ERROR_PAGE_TEXT = {
+     404: 'This page could not be found.',
+     500: 'Internal Server Error.'
+@@ -43,10 +42,18 @@
+     ErrorDigest["ERENDER"] = "SSR render fallback";
+     return ErrorDigest;
+ }({});
+-function onError(digest, error, monitors, req, logger) {
+-    const headerData = req && getHeadersForErrorLog(req, logger);
+-    if (monitors) monitors.error(req ? `Server Error - ${digest}, error = %s, req.url = %s, req.headers = %o` : `Server Error - ${digest}, error = %s`, error instanceof Error ? error.stack || error.message : error, req?.url, headerData);
+-    else if (req) console.error(`Server Error - ${digest}, error = ${error instanceof Error ? error.stack || error.message : error}, req.url = ${req.url}, req.headers = ${JSON.stringify(headerData)}`);
+-    else console.error(`Server Error - ${digest}, error = ${error instanceof Error ? error.stack || error.message : error} `);
++const disconnected = new WeakSet();
++function onError(digest, error, monitors, req) {
++    const aborted = req?.signal?.aborted && error instanceof Error && error.message === 'All fibers interrupted without error';
++    if (aborted && disconnected.has(req)) return;
++    if (aborted) disconnected.add(req);
++    const status = aborted ? 499 : digest === 'Page could not be found' ? 404 : 500;
++    const identifier = value => typeof value === 'string' && /^[a-zA-Z][\w-]{0,63}$/.test(value) ? value : undefined;
++    const stack = error instanceof Error && typeof error.stack === 'string' ? error.stack.split('\n').filter(line => /^\s+at (?:[\w.$<> ]+ \()?(?:file:\/\/\/|\/|node:)[\w./:@+-]+:\d+:\d+\)?$/.test(line)).slice(0, 20) : [];
++    const event = JSON.stringify({ event: aborted ? 'client_closed' : digest === 'SSR render fallback' ? 'render_error' : 'server_error',
++        method: req?.method, path: req?.url?.split(/[?#]/, 1)[0].replace(/^https?:\/\/[^/]*/, ''), status,
++        errorClass: aborted ? 'Interrupt' : identifier(error?.name) || 'Error', code: identifier(error?.code), stack: aborted ? [] : stack });
++    if (aborted) (monitors || console).info(event);
++    else (monitors || console).error(event);
+ }
+ export { createErrorHtml, error_ErrorDigest as ErrorDigest, onError };
+diff --git a/dist/esm/plugins/render/render.mjs b/dist/esm/plugins/render/render.mjs
+--- a/dist/esm/plugins/render/render.mjs
++++ b/dist/esm/plugins/render/render.mjs
+@@ -2,7 +2,7 @@
+ import { TrieRouter } from "hono/router/trie-router";
+ import { getPath } from "hono/utils/url";
+ import { X_MODERNJS_RENDER } from "../../constants.mjs";
+-import { ErrorDigest, createErrorHtml, getHeadersForErrorLog, getRoutePath, getRuntimeEnv, parseQuery, sortRoutes, uniqueKeyByRoute } from "../../utils/index.mjs";
++import { ErrorDigest, createErrorHtml, onError as reportError, getRoutePath, getRuntimeEnv, parseQuery, sortRoutes, uniqueKeyByRoute } from "../../utils/index.mjs";
+ import { csrRscRender } from "./csrRscRender.mjs";
+ import { dataHandler } from "./dataHandler.mjs";
+ import { renderRscHandler } from "./renderRscHandler.mjs";
+@@ -85,7 +85,7 @@
+         const finalForceCSR = routeInfo.entryName ? forceCSRMap?.get(routeInfo.entryName) ?? forceCSR : forceCSR;
+         const renderMode = await getRenderMode(req, fallbackHeader, routeInfo.isSSR, finalForceCSR, nodeReq, fallbackWrapper, contextForceCSR);
+         const onError = (e, key)=>{
+-            monitors?.error(`SSR Error - ${key || (e instanceof Error ? e.name : e)}, error = %s, req.url = %s, req.headers = %o`, e instanceof Error ? e.stack || e.message : e, forMatchpathname, getHeadersForErrorLog(req, config.server?.logger));
++            reportError(ErrorDigest.ERENDER, e, monitors, req);
+         };
+         const onTiming = (name, dur)=>{
+             monitors?.timing(name, dur, 'SSR');
+diff --git a/dist/esm-node/utils/error.mjs b/dist/esm-node/utils/error.mjs
+--- a/dist/esm-node/utils/error.mjs
++++ b/dist/esm-node/utils/error.mjs
+@@ -1,5 +1,4 @@
+ import "node:module";
+-import { getHeadersForErrorLog } from "./request.mjs";
+ const ERROR_PAGE_TEXT = {
+     404: 'This page could not be found.',
+     500: 'Internal Server Error.'
+@@ -44,10 +43,18 @@
+     ErrorDigest["ERENDER"] = "SSR render fallback";
+     return ErrorDigest;
+ }({});
+-function onError(digest, error, monitors, req, logger) {
+-    const headerData = req && getHeadersForErrorLog(req, logger);
+-    if (monitors) monitors.error(req ? `Server Error - ${digest}, error = %s, req.url = %s, req.headers = %o` : `Server Error - ${digest}, error = %s`, error instanceof Error ? error.stack || error.message : error, req?.url, headerData);
+-    else if (req) console.error(`Server Error - ${digest}, error = ${error instanceof Error ? error.stack || error.message : error}, req.url = ${req.url}, req.headers = ${JSON.stringify(headerData)}`);
+-    else console.error(`Server Error - ${digest}, error = ${error instanceof Error ? error.stack || error.message : error} `);
++const disconnected = new WeakSet();
++function onError(digest, error, monitors, req) {
++    const aborted = req?.signal?.aborted && error instanceof Error && error.message === 'All fibers interrupted without error';
++    if (aborted && disconnected.has(req)) return;
++    if (aborted) disconnected.add(req);
++    const status = aborted ? 499 : digest === 'Page could not be found' ? 404 : 500;
++    const identifier = value => typeof value === 'string' && /^[a-zA-Z][\w-]{0,63}$/.test(value) ? value : undefined;
++    const stack = error instanceof Error && typeof error.stack === 'string' ? error.stack.split('\n').filter(line => /^\s+at (?:[\w.$<> ]+ \()?(?:file:\/\/\/|\/|node:)[\w./:@+-]+:\d+:\d+\)?$/.test(line)).slice(0, 20) : [];
++    const event = JSON.stringify({ event: aborted ? 'client_closed' : digest === 'SSR render fallback' ? 'render_error' : 'server_error',
++        method: req?.method, path: req?.url?.split(/[?#]/, 1)[0].replace(/^https?:\/\/[^/]*/, ''), status,
++        errorClass: aborted ? 'Interrupt' : identifier(error?.name) || 'Error', code: identifier(error?.code), stack: aborted ? [] : stack });
++    if (aborted) (monitors || console).info(event);
++    else (monitors || console).error(event);
+ }
+ export { createErrorHtml, error_ErrorDigest as ErrorDigest, onError };
+diff --git a/dist/esm-node/plugins/render/render.mjs b/dist/esm-node/plugins/render/render.mjs
+--- a/dist/esm-node/plugins/render/render.mjs
++++ b/dist/esm-node/plugins/render/render.mjs
+@@ -3,7 +3,7 @@
+ import { TrieRouter } from "hono/router/trie-router";
+ import { getPath } from "hono/utils/url";
+ import { X_MODERNJS_RENDER } from "../../constants.mjs";
+-import { ErrorDigest, createErrorHtml, getHeadersForErrorLog, getRoutePath, getRuntimeEnv, parseQuery, sortRoutes, uniqueKeyByRoute } from "../../utils/index.mjs";
++import { ErrorDigest, createErrorHtml, onError as reportError, getRoutePath, getRuntimeEnv, parseQuery, sortRoutes, uniqueKeyByRoute } from "../../utils/index.mjs";
+ import { csrRscRender } from "./csrRscRender.mjs";
+ import { dataHandler } from "./dataHandler.mjs";
+ import { renderRscHandler } from "./renderRscHandler.mjs";
+@@ -88,7 +88,7 @@
+         const finalForceCSR = routeInfo.entryName ? forceCSRMap?.get(routeInfo.entryName) ?? forceCSR : forceCSR;
+         const renderMode = await getRenderMode(req, fallbackHeader, routeInfo.isSSR, finalForceCSR, nodeReq, fallbackWrapper, contextForceCSR);
+         const onError = (e, key)=>{
+-            monitors?.error(`SSR Error - ${key || (e instanceof Error ? e.name : e)}, error = %s, req.url = %s, req.headers = %o`, e instanceof Error ? e.stack || e.message : e, forMatchpathname, getHeadersForErrorLog(req, config.server?.logger));
++            reportError(ErrorDigest.ERENDER, e, monitors, req);
+         };
+         const onTiming = (name, dur)=>{
+             monitors?.timing(name, dur, 'SSR');

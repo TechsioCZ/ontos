@@ -4193,6 +4193,11 @@
           "required": false,
           "type": "string"
         },
+        "200.entries[].publishedAt": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
         "200.entries[].revisionId": {
           "enum": [],
           "required": false,
@@ -18871,6 +18876,21 @@
           "required": true,
           "type": "object"
         },
+        "200.orders[].lines[].availabilityAtOrder": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.orders[].lines[].availabilityAtOrder.backordered": {
+          "enum": [],
+          "required": true,
+          "type": "number"
+        },
+        "200.orders[].lines[].availabilityAtOrder.inStock": {
+          "enum": [],
+          "required": true,
+          "type": "number"
+        },
         "200.orders[].lines[].customerGroupPrice": {
           "enum": [],
           "required": false,
@@ -22507,6 +22527,21 @@
           "enum": [],
           "required": true,
           "type": "object"
+        },
+        "200.orders[].lines[].availabilityAtOrder": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.orders[].lines[].availabilityAtOrder.backordered": {
+          "enum": [],
+          "required": true,
+          "type": "number"
+        },
+        "200.orders[].lines[].availabilityAtOrder.inStock": {
+          "enum": [],
+          "required": true,
+          "type": "number"
         },
         "200.orders[].lines[].customerGroupPrice": {
           "enum": [],
@@ -26763,6 +26798,21 @@
           "required": true,
           "type": "object"
         },
+        "200.orders[].lines[].availabilityAtOrder": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.orders[].lines[].availabilityAtOrder.backordered": {
+          "enum": [],
+          "required": true,
+          "type": "number"
+        },
+        "200.orders[].lines[].availabilityAtOrder.inStock": {
+          "enum": [],
+          "required": true,
+          "type": "number"
+        },
         "200.orders[].lines[].customerGroupPrice": {
           "enum": [],
           "required": false,
@@ -30627,6 +30677,21 @@
           "enum": [],
           "required": true,
           "type": "object"
+        },
+        "200.orders[].lines[].availabilityAtOrder": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.orders[].lines[].availabilityAtOrder.backordered": {
+          "enum": [],
+          "required": true,
+          "type": "number"
+        },
+        "200.orders[].lines[].availabilityAtOrder.inStock": {
+          "enum": [],
+          "required": true,
+          "type": "number"
         },
         "200.orders[].lines[].customerGroupPrice": {
           "enum": [],

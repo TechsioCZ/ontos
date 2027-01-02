@@ -263,6 +263,7 @@ export { OAuthAuthenticationAuditUnavailable } from './auth/oauth-authentication
 export { OAuthConnectionCompanies, OAuthConnectionCompaniesLive } from './auth/oauth-connection-companies.ts';
 export { OAuthGrantOwners } from './auth/oauth-grant-owners.ts';
 export { OAuthGrantRegistry } from './auth/oauth-grant-registry-service.ts';
+export { endOAuthGrantsForPasswordChange } from './auth/oauth-grant-password-ending.ts';
 export { OAuthGrantRegistryLive } from './auth/oauth-grant-registry-live.ts';
 export { OAuthGrantRegistryUnavailable } from './auth/oauth-grant-registry-unavailable.ts';
 export { OAuthGrantModulesSchema } from './auth/oauth-grant-registry-contract.ts';

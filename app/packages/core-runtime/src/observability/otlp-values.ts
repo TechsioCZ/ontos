@@ -108,6 +108,7 @@ export const jobFields = {
     'composition-renewal',
     'release-access-verification',
     'access-fence-sweep',
+    'security-alerts',
   ),
   'ontos.outcome': vocabulary('success', 'retry', 'deferred', 'dead', 'failure', 'defect', 'interrupted'),
 };

@@ -140,6 +140,8 @@ allowBuilds:
   sharp: true
   workerd: true
 patchedDependencies:
+  # upstream: https://github.com/ultramodernjs/ultramodern.js (project server and SSR failures before monitors or console).
+  '@bleedingdev/modern-js-server-core@3.17.0-ultramodern.5': patches/@bleedingdev__modern-js-server-core@3.17.0-ultramodern.5.patch
   # upstream: https://github.com/Effect-TS/effect/blob/main/packages/sql/pg/src/PgClient.ts
   # Reuse the driver's transaction liveness hook on reserved sessions until PgClient exports it.
   '@effect/sql-pg@4.2.2': patches/@effect__sql-pg@4.2.2.patch

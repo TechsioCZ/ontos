@@ -29,7 +29,7 @@ it.effect('keeps the type, identifiers, frames and wrapped failures of a cause a
     const text = printed(Cause.die(new Error('Account jana@example.test was not saved', { cause: query })));
 
     expect(text).toMatch(/^Error: $/mu);
-    expect(text).toContain('insert into accounts (email) values ($1)');
+    expect(text).not.toContain('insert into accounts');
     expect(text).toContain('UniqueViolation');
     expect(text).toContain('code=23505 constraint=accounts_email_unique table=accounts');
     expect(text).toMatch(/at .*runtime-loggers\.test\.ts:\d+:\d+/u);

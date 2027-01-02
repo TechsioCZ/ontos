@@ -198,7 +198,7 @@ export const connectAdmin = (connectionString: Redacted.Redacted) =>
     Effect.mapError(() => bootstrapFailure('Unable to connect to the administrative PostgreSQL database')),
   );
 
-const resetLoginRole = (
+export const resetLoginRole = (
   client: PgClient.PgClient,
   database: string,
   entry: DatabaseRoleGrantManifestEntry,

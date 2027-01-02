@@ -43,6 +43,11 @@ export const SHARED_RUNTIME_TABLE_GRANT_EXCEPTIONS = [
     table: 'auth.staff_security_events',
   },
   {
+    privileges: [],
+    reason: 'Only the security alert worker reads or writes the alerts it raises',
+    table: 'auth.security_alerts',
+  },
+  {
     privileges: ['select', 'insert'],
     reason: 'Access write provenance is append-only evidence',
     table: 'core.access_write_provenance',

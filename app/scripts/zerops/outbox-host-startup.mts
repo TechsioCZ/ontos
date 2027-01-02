@@ -5,6 +5,7 @@ import { startEmailDispatchTrigger } from '../email-dispatch-trigger.mts';
 import { startProcessDatabasePools } from './process-database-pools.mts';
 import { startProcessCompositionSourceReads } from './process-composition-source-reads.mts';
 import { startAccessFenceSweep } from './access-fence-sweep.mts';
+import { startSecurityAlerts } from './security-alerts.mts';
 
 export const startZeropsOutboxHost = () =>
   Effect.andThen(
@@ -18,7 +19,7 @@ export const startZeropsOutboxHost = () =>
     ),
     Effect.andThen(
       Effect.andThen(startProcessDatabasePools, startProcessCompositionSourceReads),
-      Effect.andThen(startEmailDispatchTrigger(), startAccessFenceSweep()),
+      Effect.andThen(startEmailDispatchTrigger(), Effect.andThen(startAccessFenceSweep(), startSecurityAlerts())),
     ),
   );
 
