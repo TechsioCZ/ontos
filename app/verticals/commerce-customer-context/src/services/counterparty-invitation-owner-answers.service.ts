@@ -267,7 +267,7 @@ const currentContact = Effect.fn('CounterpartyInvitationOwnerAnswers.currentCont
   if (Option.isNone(address)) {
     return refused('CONTACT_NOT_CURRENT');
   }
-  if (loaded.contactRule === 'COMPANY_TIE' && !(yield* contactTied(input, loaded))) {
+  if (loaded.contactRule !== 'PARTY_READ' && !(yield* contactTied(input, loaded))) {
     return refused('CONTACT_NOT_TIED');
   }
   return { endpoint: address.value, kind: 'CURRENT' as const };

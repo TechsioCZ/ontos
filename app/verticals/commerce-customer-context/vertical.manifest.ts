@@ -52,6 +52,7 @@ import { approvalDecisionResourceDescriptor } from './shared/resources/approval-
 import { approvalHierarchyResourceDescriptor } from './shared/resources/approval-hierarchy.ts';
 import { approvalRevalidationResourceDescriptor } from './shared/resources/approval-revalidation.ts';
 import { approvalRouteResourceDescriptor } from './shared/resources/approval-route.ts';
+import { approveB2bRegistrationAction } from './src/actions/approve-b2b-registration.action.ts';
 import { archiveCustomerGroupAction } from './src/actions/archive-customer-group.action.ts';
 import { archiveCustomerProfileAction } from './src/actions/archive-customer-profile.action.ts';
 import { assignCommerceQuantityRuleAction } from './src/actions/assign-commerce-quantity-rule.action.ts';
@@ -484,6 +485,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       administerPurchaseCurrencyPolicyAction,
       admitCustomerGroupMembershipSnapshotAction,
       applyCustomerGroupMembershipSourceAction,
+      approveB2bRegistrationAction,
       archiveCustomerGroupAction,
       archiveCustomerProfileAction,
       assignCommerceQuantityRuleAction,

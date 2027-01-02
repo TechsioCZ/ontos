@@ -782,14 +782,12 @@ const allowedCompositionSeams: readonly AllowedCompositionSeam[] = [
       'The customers screen shows the audit of staff acting as customers through the generated Customer Context read; Commerce owns that record.',
     specifier: `${commercePackageSpecifierPrefix}${subpath}`,
   })),
-  ...['create-counterparty-access-invitation-action', 'create-counterparty-purchasing-profile-action'].map(
-    (operation) => ({
-      importer: 'verticals/party-registry/src/routes/[lang]/prodej/b2b-zadosti/page.tsx',
-      reason:
-        'The B2B request review screen composes generated Customer Context clients; Commerce owns purchasing profile creation and access invitations.',
-      specifier: `${commercePackageSpecifierPrefix}/api/${operation}/client`,
-    }),
-  ),
+  ...['approve-b2b-registration-action', 'create-counterparty-purchasing-profile-action'].map((operation) => ({
+    importer: 'verticals/party-registry/src/routes/[lang]/prodej/b2b-zadosti/page.tsx',
+    reason:
+      'The B2B request review screen composes generated Customer Context clients; Commerce owns purchasing profile creation and the approval of a registration.',
+    specifier: `${commercePackageSpecifierPrefix}/api/${operation}/client`,
+  })),
   {
     importer: 'apps/shell-super-app/api/symmy/membership-customer-facts.ts',
     reason:

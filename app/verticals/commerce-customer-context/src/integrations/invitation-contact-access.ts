@@ -231,6 +231,17 @@ const askLinkAsInviter = (
   });
 
 /**
+ * The contact of an approved B2B applicant (#2493), asked as the approving person: Party Registry must tie it to the
+ * company of this Counterparty, so an approval never opens a company to an address that is not its own contact.
+ */
+export const requireTiedContactForScope = (
+  scope: OperationalScope,
+  crypto: SecureRandom.SecureRandom['Service'],
+  requirement: ContactLinkRequirementKey,
+  question: Pick<InvitationContactQuestion, 'contactPoint' | 'counterpartyRef'>,
+) => requireTiedInvitationContact(scope.tenantId, question, askLinkAsInviter(scope, crypto, requirement));
+
+/**
  * The rule of one Create or Resend: a portal administrator is held to the Counterparty's company contacts, staff to the
  * contacts they may read. Only the one Read the rule names is asked, and the rule that admitted the contact is answered.
  */

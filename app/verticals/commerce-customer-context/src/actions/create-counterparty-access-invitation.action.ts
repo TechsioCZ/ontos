@@ -20,26 +20,15 @@ import {
 import type { CreateInvitationServices as Services } from './invitation-contact-preflight.ts';
 import {
   accessManagementOwnerFacts,
-  auditEvidence,
   deniedAccessAuditEvidence,
   principalRefFromContext,
-  recordAccessRead,
 } from './access-action-support.ts';
-import { invitationDeliveryRequestedPayload, invitationMessageContactOf } from './invitation-action-support.ts';
-import {
-  CreateCounterpartyAccessInvitationCommerceCustomerContextCounterpartyAccessInvitationCreatedV1OutboxPayloadSchema as AccessInvitationCreatedEventSchema,
-  createCreateCounterpartyAccessInvitationCommerceCustomerContextCounterpartyAccessInvitationCreatedV1OutboxMessage as createInvitationCreatedOutboxMessage,
-} from './create-counterparty-access-invitation.commerce-customer-context-counterparty-access-invitation-created-v1.outbox-message.ts';
-
-import { createCreateCounterpartyAccessInvitationCommerceCustomerContextCounterpartyInvitationDeliveryRequestedV1OutboxMessage as createDeliveryRequestedOutboxMessage } from './create-counterparty-access-invitation-commerce-customer-context-counterparty-invitation-delivery-requested-v1.outbox-message.ts';
-
-const domainEvents = {
-  'commerce.customer-context.counterparty-access-invitation-created.v1': AccessInvitationCreatedEventSchema,
-} as const;
+import { invitationMessageContactOf } from './invitation-action-support.ts';
+import { invitationCreatedEvents, recordCreatedInvitation } from './created-invitation-record.ts';
 
 const handle = Effect.fn('CreateCounterpartyAccessInvitation.handle')(function* handleCreate(
   payload: CreateCounterpartyAccessInvitationPayload,
-  context: ActionHandlerContext<typeof domainEvents, Services>,
+  context: ActionHandlerContext<typeof invitationCreatedEvents, Services>,
 ) {
   const { actor, legalEntityId } = yield* validateInvitationOperation({ kind: 'CREATE', payload }, context.scope);
   // Only compare the exact prepared question here. A non-messageable binding still stops only the message.
@@ -59,62 +48,7 @@ const handle = Effect.fn('CreateCounterpartyAccessInvitation.handle')(function* 
     contactRule,
     legalEntityId,
   });
-  const { invitation } = result;
-  yield* recordAccessRead(context, payload.counterpartyRef, 'counterparty-access-invitation-create');
-  yield* context.recordAuditEvidence(
-    auditEvidence({
-      actor,
-      counterpartyRef: payload.counterpartyRef,
-      invitationRef: invitation.invitationRef,
-      outcome: result.outcome,
-      reason: payload.reason,
-      scope: payload.scope,
-    }),
-  );
-  if (result.outcome === 'CREATED') {
-    const eventPayload = {
-      catalogVersion: invitation.catalogVersion,
-      counterpartyRef: invitation.counterpartyRef,
-      createdAt: invitation.createdAt,
-      deliveryMethod: invitation.deliveryMethod,
-      deliveryReference: invitation.deliveryReference,
-      expiresAt: invitation.expiresAt,
-      intendedPermissions: invitation.intendedPermissions,
-      invitationRef: invitation.invitationRef,
-      invitedBy: invitation.invitedBy,
-      revision: invitation.revision,
-      scope: invitation.scope,
-    };
-    const event = yield* context.addDomainEvent({
-      eventType: 'commerce.customer-context.counterparty-access-invitation-created.v1',
-      payloadJson: eventPayload,
-      producerModuleKey: invitation.invitationRef.moduleId,
-      subjectModuleKey: invitation.invitationRef.moduleId,
-      subjectResourceId: invitation.invitationRef.resourceId,
-      subjectResourceType: invitation.invitationRef.resourceType,
-    });
-    yield* context.addOutboxMessage(event, createInvitationCreatedOutboxMessage(eventPayload));
-    // Commits with the invitation and the sealed proof; a rollback leaves no work that could release it (#1661).
-    if (result.deliveryRequest !== undefined && Option.isNone(contactPoint)) {
-      yield* context.services.recordMessageNotDeliverable({
-        invitationId: invitation.invitationRef.resourceId,
-        proofReference: result.deliveryRequest.proofReference,
-      });
-    } else if (result.deliveryRequest !== undefined) {
-      yield* context.addOutboxMessage(
-        event,
-        createDeliveryRequestedOutboxMessage(
-          invitationDeliveryRequestedPayload({
-            deliveryRequest: result.deliveryRequest,
-            invitation,
-            issueActionInvocationId: context.actionInvocationId,
-            legalEntityId,
-          }),
-        ),
-      );
-    }
-  }
-  return { invitation, outcome: result.outcome };
+  return yield* recordCreatedInvitation({ actor, legalEntityId, payload, result }, context);
 });
 
 export const createCounterpartyAccessInvitationAction = defineAction(
@@ -148,7 +82,7 @@ export const createCounterpartyAccessInvitationAction = defineAction(
       schema: AccessDeniedAuditEvidenceSchema,
     },
     domainErrorSchema: CounterpartyAccessDomainErrorSchema,
-    domainEvents,
+    domainEvents: invitationCreatedEvents,
     entrypoint: defineTenantModuleEntrypoint({
       access: 'write',
       authorization: { kind: 'protected' },

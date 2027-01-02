@@ -17,10 +17,15 @@ import { RecordsApi, RecordsResponseSchema } from '@app/work-tasks/contracts/rec
 import type { TaskSchema, TaskState } from '@app/work-tasks/contracts/records';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 import { fireEvent } from '@testing-library/react';
-import { DateTime, Effect, Predicate, Schema } from 'effect';
+import { DateTime, Effect, Layer, Predicate, Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { afterEach, beforeEach, expect, it } from 'effect-rstest';
 
+import { partyCommandSchemaErrorLive } from '../../api/party-command-problems.ts';
+import { AddContactPointResultSchema } from '../../shared/actions/add-contact-point.ts';
+import { CounterpartyCustomerOnboardResultSchema } from '../../shared/actions/counterparty-customer-onboard.ts';
+import { CreatePartyResultSchema } from '../../shared/actions/create-party.ts';
+import { PartyCommandSchemaErrorMiddleware, partyRegistryCommandsApi } from '../../shared/command-api.ts';
 import {
   AresLookupApi,
   AresLookupNotFoundProblemSchema,
@@ -102,10 +107,17 @@ const customerLookups: unknown[] = [];
 /** What happens while an approval is onboarding its applicant, and whether the customer register answers. */
 const nothing = (): void => {};
 const onboarding = { during: nothing, reachable: false };
+/** How many current customers carry the IČO of the request, and the writes that create one. */
+const customers = { matching: 1 };
+const companyWrites: string[] = [];
+/** What the owner answers the approval instead of inviting the applicant. */
+const noRefusal = 0;
+const approval = { refusal: noRefusal };
+const approvals: unknown[] = [];
 /** Every invitation the owner was asked for, by its idempotency key; it refuses a key it has closed. */
 const invitationKeys: (string | undefined)[] = [];
 const closedKeys = new Set<string>();
-const invitationKey = 'b2b-request:request-c:invite:74000000-0000-4000-8000-000000000003:1';
+const invitationKey = 'b2b-request:request-c:approve:74000000-0000-4000-8000-000000000003:1';
 
 const recordsFor = (resourceId: string | undefined) =>
   Schema.decodeUnknownSync(RecordsResponseSchema)({
@@ -148,7 +160,10 @@ const commentOf = (comment: string) => ({
   text: comment,
 });
 
-const partyRef = (resourceType: 'counterparty' | 'party' | 'party-contact-point', resourceId: string) => ({
+const partyRef = (
+  resourceType: 'counterparty' | 'counterparty-role-period' | 'party' | 'party-contact-point' | 'party-match-decision',
+  resourceId: string,
+) => ({
   moduleId: 'party.registry',
   resourceId,
   resourceType: `party.registry.${resourceType}`,
@@ -207,6 +222,31 @@ const applicantContact = Schema.decodeUnknownSync(PartyContactPointsResponseSche
   ],
 });
 
+const ownerRef = (moduleId: string, resourceType: string, resourceId: string) => ({
+  moduleId,
+  resourceId,
+  resourceType: `${moduleId}.${resourceType}`,
+  tenantId,
+});
+const partyCreated = Schema.decodeUnknownSync(CreatePartyResultSchema)({
+  decisionRef: partyRef('party-match-decision', '74000000-0000-4000-8000-000000000004'),
+  outcome: 'CREATED',
+  partyRef: customerParty,
+});
+const customerOnboarded = Schema.decodeUnknownSync(CounterpartyCustomerOnboardResultSchema)({
+  counterpartyCreated: true,
+  counterpartyRef: customerCounterparty,
+  legalEntityRef: ownerRef('core.identity', 'legal-entity', '74000000-0000-4000-8000-000000000005'),
+  partyRef: customerParty,
+  rolePeriodCreated: true,
+  rolePeriodRef: partyRef('counterparty-role-period', '74000000-0000-4000-8000-000000000006'),
+  roleType: 'CUSTOMER',
+  validFrom: at,
+  validTo: null,
+});
+const [applicantContactPoint] = applicantContact.items;
+const contactAdded = Schema.decodeUnknownSync(Schema.toType(AddContactPointResultSchema))(applicantContactPoint);
+
 const aresEvidence = (ico: string) =>
   Schema.decodeUnknownSync(AresLookupResponseSchema)({
     cacheAgeSeconds: 0,
@@ -244,11 +284,15 @@ const WorkActionApi = HttpApi.make('B2bRequestsWorkCommandTestApi')
     ),
   )
   .prefix('/work-tasks-api');
-const InvitationConflictSchema = makeProblemDetailsSchema(
-  'CreateCounterpartyAccessInvitationActionConflictProblem',
-  409,
-  { code: Schema.Literal('action_invocation_state_invalid') },
-);
+const ApprovalConflictSchema = makeProblemDetailsSchema('ApproveB2bRegistrationActionConflictProblem', 409, {
+  code: Schema.Literal('action_invocation_state_invalid'),
+});
+const ApprovalForbiddenSchema = makeProblemDetailsSchema('ApproveB2bRegistrationActionForbiddenProblem', 403, {
+  code: Schema.Literal('action_permission_denied'),
+});
+const ApprovalIneligibleSchema = makeProblemDetailsSchema('ApproveB2bRegistrationActionIneligibleProblem', 422, {
+  code: Schema.Literal('invitation_invalid'),
+});
 const CommerceActionsApi = HttpApi.make('B2bRequestsCommerceActionsTestApi')
   .add(
     HttpApiGroup.make('commerceActions').add(
@@ -256,21 +300,33 @@ const CommerceActionsApi = HttpApi.make('B2bRequestsCommerceActionsTestApi')
         payload: Schema.toEncoded(CreateCounterpartyPurchasingProfilePayloadSchema),
         success: CreateCounterpartyPurchasingProfileResultSchema,
       }),
-      HttpApiEndpoint.post('invitation', '/commerce-customer-context/actions/create-counterparty-access-invitation', {
-        error: InvitationConflictSchema,
+      HttpApiEndpoint.post('invitation', '/commerce-customer-context/actions/approve-b2b-registration', {
+        error: [ApprovalConflictSchema, ApprovalForbiddenSchema, ApprovalIneligibleSchema],
         payload: Schema.Struct({
           counterpartyRef: Schema.Json,
-          deliveryMethod: Schema.String,
           deliveryReference: Schema.String,
-          intendedPermissions: Schema.Array(Schema.String),
-          reason: Schema.String,
-          scope: Schema.Json,
+          requestReference: Schema.String,
         }),
         success: Schema.Json,
       }),
     ),
   )
   .prefix('/commerce-customer-context-api');
+const { endpoints } = partyRegistryCommandsApi.groups.partyCommands;
+const PartyWritesApi = HttpApi.make('B2bRequestsPartyWritesTestApi')
+  .add(
+    HttpApiGroup.make('partyCommands')
+      .add(endpoints.createParty)
+      .add(endpoints.counterpartyCustomerOnboard)
+      .add(endpoints.addContactPoint)
+      .middleware(PartyCommandSchemaErrorMiddleware),
+  )
+  .prefix('/party-registry-api');
+const companyWrite = <Result,>(name: string, result: Result) =>
+  Effect.sync(() => {
+    companyWrites.push(name);
+    return result;
+  });
 const ContactsApi = PartyContactPointsApi.prefix('/party-registry-api');
 const WorkRecordsApi = RecordsApi.prefix('/work-tasks-api');
 const AresApi = AresLookupApi.prefix('/party-registry-api');
@@ -351,7 +407,9 @@ const network = browserNetwork(
           customerLookups.push(payload);
           onboarding.during();
           if (onboarding.reachable) {
-            return Effect.succeed(existingCustomer);
+            return Effect.succeed({
+              items: [...existingCustomer.items, ...existingCustomer.items].slice(0, customers.matching),
+            });
           }
           return Effect.fail(
             CustomerListInternalProblemSchema.make({
@@ -364,6 +422,15 @@ const network = browserNetwork(
         }),
       ),
     ),
+  ),
+  serveApi(
+    PartyWritesApi,
+    HttpApiBuilder.group(PartyWritesApi, 'partyCommands', (group) =>
+      group
+        .handle('createParty', () => companyWrite('party', partyCreated))
+        .handle('counterpartyCustomerOnboard', () => companyWrite('customer', customerOnboarded))
+        .handle('addContactPoint', () => companyWrite('contact', contactAdded)),
+    ).pipe(Layer.provide(partyCommandSchemaErrorLive)),
   ),
   serveApi(
     ContactsApi,
@@ -389,28 +456,37 @@ const network = browserNetwork(
           }),
         )
         .handle('invitation', ({ payload, request }) =>
-          Effect.suspend(() => {
+          Effect.gen(function* approve() {
             const idempotencyKey = request.headers['idempotency-key'];
             invitationKeys.push(idempotencyKey);
+            const common = { detail: 'Refused', title: 'Refused', type: 'urn:test:approval-refused' };
             if (idempotencyKey !== undefined && closedKeys.has(idempotencyKey)) {
-              return Effect.fail(
-                InvitationConflictSchema.make({
-                  code: 'action_invocation_state_invalid',
-                  detail: 'Closed',
-                  status: 409,
-                  title: 'Closed',
-                  type: 'urn:test:invitation-key-closed',
-                }),
+              return yield* Effect.fail(
+                ApprovalConflictSchema.make({ ...common, code: 'action_invocation_state_invalid', status: 409 }),
               );
             }
-            return Effect.succeed({
+            if (approval.refusal === 403) {
+              return yield* Effect.fail(
+                ApprovalForbiddenSchema.make({ ...common, code: 'action_permission_denied', status: 403 }),
+              );
+            }
+            if (approval.refusal === 422) {
+              return yield* Effect.fail(
+                ApprovalIneligibleSchema.make({ ...common, code: 'invitation_invalid', status: 422 }),
+              );
+            }
+            approvals.push(payload);
+            return {
               invitation: {
-                ...payload,
                 catalogVersion: '1',
                 claimProofVersion: 'commerce-invitation-proof.v1',
+                counterpartyRef: payload.counterpartyRef,
                 createdAt: at,
+                deliveryMethod: 'VERIFIED_CONTACT_POINT',
+                deliveryReference: payload.deliveryReference,
                 expiresAt: '2027-01-06T08:00:00.000Z',
                 grantProgress: [],
+                intendedPermissions: ['counterparty.profile.read'],
                 invitationRef: {
                   moduleId: 'commerce.customer-context',
                   resourceId: 'invitation-c',
@@ -418,11 +494,13 @@ const network = browserNetwork(
                   tenantId,
                 },
                 invitedBy: actor,
+                reason: 'Schválení B2B registrace',
                 revision: 1,
+                scope: { kind: 'counterparty' },
                 state: 'PENDING',
               },
               outcome: 'CREATED',
-            });
+            };
           }),
         ),
     ),
@@ -507,6 +585,10 @@ beforeEach(() => {
   register.tasks = new Map(leadEntries.map(([id, { state }]) => [id, { state }]));
   onboarding.during = nothing;
   onboarding.reachable = false;
+  customers.matching = 1;
+  companyWrites.length = 0;
+  approval.refusal = noRefusal;
+  approvals.length = 0;
   invitationKeys.length = 0;
   closedKeys.clear();
   beforeNextCommand.length = 0;
@@ -600,8 +682,8 @@ it.layer(network, { excludeTestServices: true })('B2B requests page', (suite) =>
       yield* networkIdle;
       expect(aresLookups).toEqual(['27082440', '25596641']);
       expect(viesLookups).toEqual(['CZ25596641']);
-      expect(results()[0]).toContain('Firmu se nepodařilo ověřit v ARES.');
-      expect(results()[1]).toContain('DIČ se nepodařilo ověřit ve VIES.');
+      expect(results()[0]).toContain('Firmu s tímto IČO v ARES nelze najít.');
+      expect(results()[1]).toContain('DIČ není podle VIES platné.');
       expect(commands).toEqual([]);
       expect(text()).toContain('Vybráno: 2');
     }),
@@ -657,6 +739,7 @@ it.layer(network, { excludeTestServices: true })('B2B requests page', (suite) =>
         yield* waitUntil(() => results().length === 1);
         yield* networkIdle;
         expect(customerLookups).toHaveLength(1);
+        expect(results()[0]).toContain('Firmu se nepodařilo založit ani napojit');
         expect(decidedStates()).toEqual([
           ['request-c', 'IN_PROGRESS'],
           ['request-c', 'WAITING'],
@@ -796,6 +879,68 @@ it.layer(network, { excludeTestServices: true })('B2B requests page', (suite) =>
       yield* waitUntil(() => rowOf('Delta').textContent?.includes('Schváleno'));
       expect(invitationKeys).toHaveLength(2);
       expect(invitationKeys[0]).toBe(invitationKey);
+    }),
+  );
+
+  for (const { matching, name, writes } of [
+    { matching: 1, name: 'an existing company, without touching the company', writes: [] },
+    { matching: 0, name: 'a company the approval creates first', writes: ['party', 'customer', 'contact'] },
+  ]) {
+    suite.effect(`an approval invites the applicant of ${name}`, () =>
+      Effect.gen(function* approvedCompany() {
+        yield* openPage;
+        onboarding.reachable = true;
+        customers.matching = matching;
+        yield* click(rowButton('Delta', 'Schválit'));
+        yield* waitUntil(() => rowOf('Delta').textContent?.includes('Schváleno'));
+        yield* networkIdle;
+        expect(companyWrites).toEqual(writes);
+        // the operator names no permission and no right of their own: the approval is the whole request
+        expect(approvals).toEqual([
+          {
+            counterpartyRef: customerCounterparty,
+            deliveryReference: '74000000-0000-4000-8000-000000000003:1',
+            requestReference: 'request-c',
+          },
+        ]);
+        expect(stored('request-c').state).toBe('DONE');
+        expect(results()[0]).toContain('Zákazník získá přístup, až pozvánku z e-mailu přijme.');
+      }),
+    );
+  }
+
+  for (const [refusal, message] of [
+    [403, 'Nemáte oprávnění schvalovat B2B registrace.'],
+    [422, 'protože není platným kontaktem této firmy'],
+  ] as const) {
+    suite.effect(`a refused approval (${refusal}) says why and leaves the request pending`, () =>
+      Effect.gen(function* refused() {
+        yield* openPage;
+        onboarding.reachable = true;
+        approval.refusal = refusal;
+        yield* click(rowButton('Delta', 'Schválit'));
+        yield* waitUntil(() => results().length === 1);
+        yield* networkIdle;
+        expect(results()[0]).toContain(message);
+        expect(stored('request-c').state).toBe('WAITING');
+        expect(stored('request-c').comments).toBeUndefined();
+        expect(rowButton('Delta', 'Schválit')?.disabled).toBe(false);
+      }),
+    );
+  }
+
+  suite.effect('a company with two customer records is never linked by guess', () =>
+    Effect.gen(function* ambiguousCompany() {
+      yield* openPage;
+      onboarding.reachable = true;
+      customers.matching = 2;
+      yield* click(rowButton('Delta', 'Schválit'));
+      yield* waitUntil(() => results().length === 1);
+      yield* networkIdle;
+      expect(results()[0]).toContain('Firmě odpovídá víc záznamů');
+      expect(companyWrites).toEqual([]);
+      expect(approvals).toEqual([]);
+      expect(stored('request-c').state).toBe('WAITING');
     }),
   );
 });

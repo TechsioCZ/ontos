@@ -117,6 +117,7 @@ export const INVITATION_ORIGINAL_ADDRESS_REQUIREMENTS = {
  * inviter may read the delivery contact, with the inviter's own relayed identity.
  */
 const CREATE_INVITATION_ENTRYPOINT = 'commerce.customer-context.create-counterparty-access-invitation';
+const APPROVE_B2B_REGISTRATION_ENTRYPOINT = 'commerce.customer-context.approve-b2b-registration';
 const RESEND_INVITATION_ENTRYPOINT = 'commerce.customer-context.resend-counterparty-access-invitation';
 const partyRegistryProvider = <const Entrypoint extends string>(entrypointKey: Entrypoint) =>
   ({ entrypointKey, moduleId: 'party.registry', schemaVersion: '1' }) as const;
@@ -143,6 +144,12 @@ export const INVITATION_CONTACT_READ_REQUIREMENTS = {
  */
 const INVITATION_CONTACT_LINK_PROVIDER = partyRegistryProvider('party.registry.api.contact-point-counterparty-link');
 export const INVITATION_CONTACT_LINK_REQUIREMENTS = {
+  [APPROVE_B2B_REGISTRATION_ENTRYPOINT]: {
+    condition: 'commerce.customer-context.condition.approved-b2b-applicant-contact',
+    evidence: [COMPANY_CONTACT_EVIDENCE],
+    key: 'commerce.customer-context.requirement.approve-b2b-registration-contact-link',
+    provider: INVITATION_CONTACT_LINK_PROVIDER,
+  },
   [CREATE_INVITATION_ENTRYPOINT]: {
     condition: 'commerce.customer-context.condition.administrator-named-company-contact',
     evidence: [COMPANY_CONTACT_EVIDENCE],
@@ -162,6 +169,8 @@ export const CREATE_INVITATION_CONTACT_REQUIREMENTS = {
   link: INVITATION_CONTACT_LINK_REQUIREMENTS[CREATE_INVITATION_ENTRYPOINT].key,
   read: INVITATION_CONTACT_READ_REQUIREMENTS[CREATE_INVITATION_ENTRYPOINT].key,
 } as const;
+export const APPROVE_B2B_REGISTRATION_CONTACT_REQUIREMENT =
+  INVITATION_CONTACT_LINK_REQUIREMENTS[APPROVE_B2B_REGISTRATION_ENTRYPOINT].key;
 export const RESEND_INVITATION_CONTACT_REQUIREMENTS = {
   link: INVITATION_CONTACT_LINK_REQUIREMENTS[RESEND_INVITATION_ENTRYPOINT].key,
   read: INVITATION_CONTACT_READ_REQUIREMENTS[RESEND_INVITATION_ENTRYPOINT].key,

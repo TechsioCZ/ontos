@@ -62,6 +62,14 @@ export const CounterpartyAccessInvitationDeliveryMethodSchema = Schema.Literals(
   'APPROVED_RECIPIENT_DISCOVERY',
 ]);
 
+/** The capability to approve a B2B registration (#2493): the other authority an invitation may stand on. */
+export const B2B_REGISTRATION_APPROVAL_CAPABILITY = 'commerce.customer-context.b2b-registration.approve' as const;
+const InviterAuthorityPermissionSchema = Schema.Literals([
+  'counterparty.access.manage',
+  B2B_REGISTRATION_APPROVAL_CAPABILITY,
+]);
+export type InviterAuthorityPermission = typeof InviterAuthorityPermissionSchema.Type;
+
 export const VerifiedInvitationClaimAttestationSchema = Schema.Struct({
   attestationReference: safeReference,
   claimant: PrincipalRefSchema,
@@ -70,7 +78,7 @@ export const VerifiedInvitationClaimAttestationSchema = Schema.Struct({
   inviterAuthority: Schema.Struct({
     decision: Schema.Literal('ALLOWED'),
     inviter: PrincipalRefSchema,
-    permission: Schema.Literal('counterparty.access.manage'),
+    permission: InviterAuthorityPermissionSchema,
     scope: CounterpartyPermissionScopeSchema,
   }),
   proofVersion: Schema.Literal('commerce-invitation-proof.v1'),

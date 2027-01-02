@@ -2114,7 +2114,8 @@ const counterpartyInvitationClaimProofs = commerceCustomerContextSchema.table.wi
     /**
      * Which rule admitted the delivery contact at Create or Resend (#1405, owner decision 2026-12-02): a portal
      * administrator's contact is tied to the Counterparty's company (`COMPANY_TIE`), a staff inviter's is one they may read
-     * (`PARTY_READ`). The release asks the tie again only of a tie-admitted proof. Rows before it were all tie-admitted.
+     * (`PARTY_READ`). The release asks the tie again of every proof but a `PARTY_READ` one. Rows before it were all
+     * tie-admitted. `B2B_APPROVAL` (#2493) is a tied contact invited by the approval of a B2B registration.
      */
     contactRule: text('contact_rule').default('COMPANY_TIE').notNull(),
     counterpartyResourceId: text('counterparty_resource_id').notNull(),
@@ -2180,7 +2181,10 @@ const counterpartyInvitationClaimProofs = commerceCustomerContextSchema.table.wi
       sql`${table.sealedDeliveryMaterial} is null or (${table.deliveryState} = 'STAGED' and ${table.sealedDeliveryMaterial} ~ '^v1[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]+$')`,
     ),
     check('ccc_invitation_claim_proofs_version_ck', sql`${table.proofVersion} = 'commerce-invitation-proof.v1'`),
-    check('ccc_invitation_claim_proofs_contact_rule_ck', sql`${table.contactRule} in ('COMPANY_TIE', 'PARTY_READ')`),
+    check(
+      'ccc_invitation_claim_proofs_contact_rule_ck',
+      sql`${table.contactRule} in ('COMPANY_TIE', 'PARTY_READ', 'B2B_APPROVAL')`,
+    ),
     check(
       'ccc_invitation_claim_proofs_recipient_ck',
       sql`${table.recipientDigest} is null or (${table.deliveryState} = 'STAGED' and ${table.recipientDigest} ~ '^[0-9a-f]{64}$')`,

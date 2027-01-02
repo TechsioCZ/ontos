@@ -87,6 +87,7 @@ const decodeRoutineRows = <
 type RoutineHandler = (routineKey: string, values: readonly unknown[]) => readonly object[];
 
 const routineNames = new Map([
+  ['counterparty-invitation-proof.read-b2b-approval', 'read_invitation_b2b_approval'],
   ['counterparty-invitation-proof.consume', 'consume_invitation_claim_proof'],
   ['counterparty-invitation-proof.read-release', 'read_invitation_proof_release'],
   ['counterparty-invitation-proof.redeem', 'redeem_invitation_claim_secret'],
@@ -525,7 +526,7 @@ it.effect('rechecks current inviter authority and stops before consumption when 
         scope: permissionScope,
       },
     ]);
-    expect(routineCalls).toEqual([]);
+    expect(routineCalls).toEqual(['counterparty-invitation-proof.read-b2b-approval']);
   }),
 );
 
@@ -542,6 +543,30 @@ it.effect('owner pending revoke denies invitation claim before Core authority ca
     const failure = yield* Effect.flip(claimAuthority.verifyAndConsume(verificationInput));
 
     expectViolation(failure, 'inviter_authority_denied');
+  }),
+);
+
+it.effect('a B2B approval stands for an inviter without access management, and its attestation says so', () =>
+  Effect.gen(function* approvedRegistration() {
+    const asked: unknown[] = [];
+    const { claimAuthority } = counterpartyInvitationClaimServicesForTransaction(
+      invokerWith((key, values) => {
+        if (key === 'counterparty-invitation-proof.read-b2b-approval') {
+          asked.push(values);
+          return [{ approved: true }];
+        }
+        return [{ attestation_reference: 'attested', operation_outcome: 'CONSUMED', verified_at: issuedAt }];
+      }),
+      crypto,
+      digest,
+      sealerDouble(),
+      () => Effect.succeed('DENIED' as const),
+    );
+
+    const attestation = yield* claimAuthority.verifyAndConsume(verificationInput);
+
+    expect(asked).toEqual([[invitationId]]);
+    expect(attestation.inviterAuthority.permission).toBe('commerce.customer-context.b2b-registration.approve');
   }),
 );
 

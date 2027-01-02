@@ -1,4 +1,4 @@
-import { executeCreateCounterpartyAccessInvitation } from '@app/commerce-customer-context/api/create-counterparty-access-invitation-action/client';
+import { executeApproveB2bRegistration } from '@app/commerce-customer-context/api/approve-b2b-registration-action/client';
 import { executeCreateCounterpartyPurchasingProfile } from '@app/commerce-customer-context/api/create-counterparty-purchasing-profile-action/client';
 import { executeApplyCommand } from '@app/work-tasks/clients/apply-command';
 import { executeRecords } from '@app/work-tasks/clients/records';
@@ -20,7 +20,11 @@ import type { CellContext, ColumnDef, DataTableTranslations, Row } from '@techsi
 import { DateTime, Effect, Option, Predicate, Random, Schema } from 'effect';
 import { useEffect, useEffectEvent, useState } from 'react';
 import { FormBuilder, FormReact, FormRoot, TextField, useAtomSet, useAtomValue } from '@app/core-runtime/ui/form';
-import { createCustomer, ensureCustomerEmailContact } from '../../../../api/customers-client.ts';
+import {
+  CustomerCreateAmbiguous,
+  createCustomer,
+  ensureCustomerEmailContact,
+} from '../../../../api/customers-client.ts';
 import type { CreateCustomerAddress, CreateCustomerInput } from '../../../../api/customers-client.ts';
 import { partyRegistryI18nResources } from '../../../../i18n/resources.ts';
 import { browserAtomRuntime, browserRuntime } from '../../../../runtime/browser-effect-runtime.ts';
@@ -34,10 +38,12 @@ import {
   b2bRequestsKey as key,
 } from './b2b-request-panels.tsx';
 import {
+  approvalReason,
   b2bRequestClaim,
   b2bRequestHolder,
   b2bRequestRows,
   canDecideB2bRequest,
+  hasStatus,
   isPendingB2bRequest,
   isSameClaim,
   parseB2bRequest,
@@ -47,21 +53,28 @@ import {
 import type { B2bRequestDetails, B2bRequestRow } from './b2b-requests-model.ts';
 
 const tableKey = 'party-registry.pages.customers.table';
-const profileRead = 'counterparty.profile.read';
-const scope = { kind: 'counterparty' } as const;
-const invitationReason = 'Schválení B2B registrace AKROS';
-const permissions = [
-  profileRead,
-  'counterparty.purchase.prepare',
-  'counterparty.purchase.submit',
-  'counterparty.history.read_own',
-  'counterparty.access.read',
-] as const;
 
 class B2bDecisionRefused extends Schema.TaggedError<B2bDecisionRefused>()('B2bDecisionRefused', {
   cause: Schema.optionalKey(Schema.Defect()),
   reason: Schema.String,
 }) {}
+
+/** Every step names its own failure, so the operator reads what stopped the decision and never a general refusal. */
+const refusedAs =
+  (reasonOf: (cause: unknown) => string) =>
+  <A, E, R>(step: Effect.Effect<A, E, R>) =>
+    Effect.mapError(step, (cause) => new B2bDecisionRefused({ cause, reason: reasonOf(cause) }));
+
+/** A malformed IČO (400 or refused before the call) and one ARES does not know need a correction, not another try. */
+const aresReason = (cause: unknown) =>
+  Schema.isSchemaError(cause) || hasStatus(cause, 400) || hasStatus(cause, 404) ? 'aresNotFound' : 'ares';
+
+const companyReason = (step: 'contact' | 'customer' | 'profile') => (cause: unknown) => {
+  if (Schema.is(CustomerCreateAmbiguous)(cause)) {
+    return 'customerAmbiguous';
+  }
+  return hasStatus(cause, 403) ? 'companyForbidden' : step;
+};
 
 type EditableCustomerInput = { -readonly [K in keyof CreateCustomerInput]: CreateCustomerInput[K] };
 type EditableCustomerAddress = { -readonly [K in keyof CreateCustomerAddress]: CreateCustomerAddress[K] };
@@ -166,23 +179,20 @@ const releaseRequest = (taskRef: Task['ref'], claim: B2bRequestRow['claim']) =>
   writeClaimed(claim, { _tag: 'ChangeTaskState', state: 'WAITING', taskRef });
 
 const verifyCompany = Effect.fn('B2bRequests.verifyCompany')(function* verifyCompany(lead: B2bRequestDetails) {
-  const ares = yield* lookupAres(lead.ico).pipe(
-    Effect.mapError((cause) => new B2bDecisionRefused({ cause, reason: 'ares' })),
-  );
+  const ares = yield* lookupAres(lead.ico).pipe(refusedAs(aresReason));
   if (lead.dic !== undefined) {
-    const vies = yield* lookupVies(lead.dic).pipe(
-      Effect.mapError((cause) => new B2bDecisionRefused({ cause, reason: 'vies' })),
-    );
+    const vies = yield* lookupVies(lead.dic).pipe(refusedAs(() => 'viesUnavailable'));
     if (vies.status !== 'VALID') {
-      return yield* new B2bDecisionRefused({ reason: 'vies' });
+      return yield* new B2bDecisionRefused({ reason: vies.status === 'INVALID' ? 'vies' : 'viesUnavailable' });
     }
   }
   return prefillFromAres(ares);
 });
 
 /**
- * Sends the access invitation once per request. The key belongs to the request, so a repeated approval gets the first
- * answer; the owner also keeps one pending invitation per contact, whoever asks.
+ * Approves the registration with its owner, which invites the applicant on the approval's own right: the operator needs
+ * none on the company. The key belongs to the request, so a repeated approval gets the first answer; the owner also
+ * keeps one pending invitation per contact, whoever asks.
  */
 const inviteApplicant = Effect.fn('B2bRequests.invite')(function* inviteApplicant(
   requestId: B2bRequestRow['id'],
@@ -190,27 +200,18 @@ const inviteApplicant = Effect.fn('B2bRequests.invite')(function* inviteApplican
   deliveryReference: string,
 ) {
   const id = yield* correlation;
-  const invite = (idempotencyKey: string) =>
-    executeCreateCounterpartyAccessInvitation(
-      {
-        counterpartyRef,
-        deliveryMethod: 'VERIFIED_CONTACT_POINT',
-        deliveryReference,
-        intendedPermissions: [...permissions],
-        reason: invitationReason,
-        scope,
-      },
-      id,
-      { idempotencyKey },
-    );
-  return yield* invite(`b2b-request:${requestId}:invite:${deliveryReference}`).pipe(
+  const approve = (idempotencyKey: string) =>
+    executeApproveB2bRegistration({ counterpartyRef, deliveryReference, requestReference: requestId }, id, {
+      idempotencyKey,
+    });
+  return yield* approve(`b2b-request:${requestId}:approve:${deliveryReference}`).pipe(
     Effect.catchTags({
       // Sent by an earlier approval whose saved answer is gone.
-      CreateCounterpartyAccessInvitationActionAlreadyCommittedProblem: () => Effect.void,
+      ApproveB2bRegistrationActionAlreadyCommittedProblem: () => Effect.void,
       // Core closes a key for good when it refuses the permission; nothing was sent and the permission may be granted now.
-      CreateCounterpartyAccessInvitationActionConflictProblem: () => invite(`${id}:invite`),
+      ApproveB2bRegistrationActionConflictProblem: () => approve(`${id}:approve`),
     }),
-    Effect.mapError((cause) => new B2bDecisionRefused({ cause, reason: 'invitation' })),
+    refusedAs(approvalReason),
   );
 });
 
@@ -249,8 +250,10 @@ const onboardApplicant = Effect.fn('B2bRequests.onboard')(function* onboardAppli
   if (lead.dic !== undefined) {
     customerInput.vatId = lead.dic;
   }
-  const customer = yield* createCustomer(customerInput);
-  const contact = yield* ensureCustomerEmailContact(customer.partyRef, lead.email, evidenceReference);
+  const customer = yield* createCustomer(customerInput).pipe(refusedAs(companyReason('customer')));
+  const contact = yield* ensureCustomerEmailContact(customer.partyRef, lead.email, evidenceReference).pipe(
+    refusedAs(companyReason('contact')),
+  );
   const now = yield* DateTime.now;
   const profile = yield* executeCreateCounterpartyPurchasingProfile(
     {
@@ -260,7 +263,7 @@ const onboardApplicant = Effect.fn('B2bRequests.onboard')(function* onboardAppli
     },
     id,
     { idempotencyKey: `${id}:profile` },
-  );
+  ).pipe(refusedAs(companyReason('profile')));
   if (!('state' in profile) || profile.state !== 'ACTIVE') {
     return yield* new B2bDecisionRefused({ reason: 'profile' });
   }
@@ -362,11 +365,10 @@ const decideRequests = (
       Effect.sync(() => onStart(request, index)).pipe(
         Effect.andThen(decideRequest(request, decision)),
         Effect.match({
+          // Every step of an approval names its failure; what is left is Work Tasks refusing to read or save the request.
           onFailure: (error): B2bDecisionOutcome => ({
             decided: false,
-            messageKey: Schema.is(B2bDecisionRefused)(error)
-              ? `${key}.failed.${error.reason}`
-              : `${key}.failed.generic`,
+            messageKey: `${key}.failed.${Schema.is(B2bDecisionRefused)(error) ? error.reason : 'request'}`,
             request,
           }),
           onSuccess: (): B2bDecisionOutcome => ({
@@ -460,6 +462,9 @@ const B2bRequestsContent = () => {
     setDetailId(null);
     setRejecting([]);
     setOutcomes([]);
+    // A run that broke before it answered still tells the operator to check what became of the requests.
+    const interrupted = requests.map((request) => ({ decided: false, messageKey: `${key}.failed.generic`, request }));
+    const settled = (decided: readonly B2bDecisionOutcome[]) => (decided.length > 0 ? decided : interrupted);
     browserRuntime.runFork(
       decideRequests(requests, decision, (request, done) =>
         setProgress({ activeId: request.id, done, total: requests.length }),
@@ -467,7 +472,12 @@ const B2bRequestsContent = () => {
         Effect.tap((decided) => Effect.sync(() => setOutcomes(decided))),
         // Decisions stay locked until the table shows the saved states.
         Effect.andThen(refresh),
-        Effect.ensuring(Effect.sync(() => setProgress(null))),
+        Effect.ensuring(
+          Effect.sync(() => {
+            setProgress(null);
+            setOutcomes(settled);
+          }),
+        ),
       ),
     );
   };

@@ -37,6 +37,8 @@ import { withModuleOperationExecution } from '../../../../packages/core-runtime/
 import { holdTestModuleCredentials } from '../../../../packages/core-runtime/tests/support/module-credentials.ts';
 import { CounterpartyInvitationProofSealer } from '../../shared/domain/access-port.ts';
 import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '../../shared/portal-auth-contracts.ts';
+import { B2B_APPROVAL_PERMISSIONS } from '../../shared/domain/b2b-registration-approval.ts';
+import { approveB2bRegistrationAction as approve } from '../../src/actions/approve-b2b-registration.action.ts';
 import { createCounterpartyAccessInvitationAction as create } from '../../src/actions/create-counterparty-access-invitation.action.ts';
 import { resendCounterpartyAccessInvitationAction as resend } from '../../src/actions/resend-counterparty-access-invitation.action.ts';
 import { commerceAuthSha256Live } from '../../src/portal-auth/sha256.ts';
@@ -72,6 +74,11 @@ const createPayload = {
   intendedPermissions: ['counterparty.purchase.prepare'],
   reason: 'Invite buyer',
   scope,
+} as const;
+const approvePayload = {
+  counterpartyRef,
+  deliveryReference: `${contactPointId}:2`,
+  requestReference: 'b2b-request-1',
 } as const;
 const resendPayload = { counterpartyRef, expectedRevision: 1, invitationRef, scope } as const;
 const grant = {
@@ -186,7 +193,7 @@ const unexpectedCrud = (): never => {
 };
 
 const scenario = Effect.fn('InvitationTest.scenario')(function* scenario(
-  registration: typeof create | typeof resend,
+  registration: typeof approve | typeof create | typeof resend,
   inviter: 'staff' | 'portal' = 'staff',
 ) {
   const { applicationComposition } = yield* composition;
@@ -212,7 +219,7 @@ const scenario = Effect.fn('InvitationTest.scenario')(function* scenario(
   const rules: unknown[] = [];
   const state = {
     allowed: true,
-    answer: inviter === 'portal' ? tied : detail,
+    answer: inviter === 'portal' || registration === approve ? tied : detail,
     grantRevision: 1,
     outcome: 'RESENT',
     row: { ...invitation },
@@ -312,11 +319,13 @@ const scenario = Effect.fn('InvitationTest.scenario')(function* scenario(
   const withFetch = Effect.provideService(FetchHttpClient.Fetch, fakeFetch);
   const prepareCreate = getActionServicePreflight(create);
   const prepareResend = getActionServicePreflight(resend);
-  if (prepareCreate === undefined || prepareResend === undefined) {
-    throw new Error('Both invitation Actions must register service preparation');
+  const prepareApprove = getActionServicePreflight(approve);
+  if (prepareCreate === undefined || prepareResend === undefined || prepareApprove === undefined) {
+    throw new Error('Every invitation Action must register service preparation');
   }
   const createEffect = prepare(prepareCreate(createPayload, context));
   return {
+    approve: prepare(prepareApprove(approvePayload, context)).pipe(withFetch),
     calls,
     context,
     create: createEffect.pipe(withFetch),
@@ -378,6 +387,26 @@ const runCreate = Effect.fn('InvitationTest.runCreate')(function* runCreate(
   return { material: collector.snapshot(), result };
 });
 
+const runApprove = Effect.fn('InvitationTest.runApprove')(function* runApprove(
+  test: Effect.Success<ReturnType<typeof scenario>>,
+) {
+  const factory = yield* test.approve;
+  const collector = createActionCollector(
+    approve.descriptor.domainEvents,
+    'commerce.customer-context',
+    approve.descriptor.accessEvidencePolicy,
+    approve.descriptor.auditEvidenceSchema,
+    test.context.compositionRevision,
+  );
+  const result = yield* test.context.transaction((tx) =>
+    Effect.gen(function* commit() {
+      const services = yield* factory(tx, test.verified, test.context.compositionRevision);
+      return yield* getActionHandler(approve)(approvePayload, { ...test.context, ...collector, services });
+    }),
+  );
+  return { material: collector.snapshot(), result };
+});
+
 const { expiresAt: _chosenEnd, ...openEndedPayload } = createPayload;
 
 const prepareInvitationTest = holdTestModuleCredentials({
@@ -432,6 +461,46 @@ it.layer(dependencies)((suite) => {
         ]);
         expect(material.outboxMessages).toHaveLength(2);
       }).pipe(withStandInDatabaseClock),
+  );
+
+  suite.effect('a B2B approval invites the applicant of a company its approver holds no right on', () =>
+    Effect.gen(function* approval() {
+      yield* prepareInvitationTest;
+      const test = yield* scenario(approve);
+      test.state.allowed = false;
+      Object.assign(test.state.row, {
+        reason: 'Schválení B2B registrace, žádost b2b-request-1',
+        requested_permission_codes: B2B_APPROVAL_PERMISSIONS,
+      });
+      const { material, result } = yield* runApprove(test);
+      expect(result).toMatchObject({
+        invitation: { intendedPermissions: B2B_APPROVAL_PERMISSIONS },
+        outcome: 'CREATED',
+      });
+      // no grant is asked or written: the contact is tied to the company first, then the one invitation is stored
+      expect(test.calls).toEqual([
+        delegate,
+        link,
+        'create_access_invitation',
+        'register_invitation_claim_proof',
+        'stage_invitation_claim_proof_delivery',
+      ]);
+      expect(test.questions).toEqual([{ contactPointRef, counterpartyRef }]);
+      expect(test.rules).toEqual(['B2B_APPROVAL']);
+      expect(material.outboxMessages).toHaveLength(2);
+    }).pipe(withStandInDatabaseClock),
+  );
+
+  suite.effect('a B2B approval is refused for a contact of another company and for anybody but the staff', () =>
+    Effect.gen(function* refusedApproval() {
+      yield* prepareInvitationTest;
+      const untied = yield* scenario(approve);
+      Object.assign(untied.state, { answer: { outcome: 'NOT_TIED' } });
+      expect(yield* untied.approve.pipe(Effect.flip)).toMatchObject({ code: 'invitation_invalid' });
+      const customer = yield* scenario(approve, 'portal');
+      expect(yield* customer.approve.pipe(Effect.flip)).toMatchObject({ code: 'inviter_authority_denied' });
+      expect(customer.calls).toEqual([]);
+    }).pipe(withStandInDatabaseClock),
   );
 
   suite.effect('the same delegated call still dies if preparation is moved under the transaction guard', () =>

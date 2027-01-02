@@ -62,6 +62,8 @@ export const commerceCustomerContextMcpContribution = defineOntosMcpContribution
     'admit-customer-group-membership-snapshot': OntosMcpHidden,
     // Owner-to-owner or enrolled source-workload integration action; never a general agent tool.
     'apply-customer-group-membership-source': OntosMcpHidden,
+    // A person of the seller decides a B2B registration, never an agent.
+    'approve-b2b-registration': OntosMcpHidden,
     'archive-customer-group': {
       title: {
         cs: 'Archivovat zákaznickou skupinu',

@@ -25,6 +25,7 @@ import { AdministerCommerceQuantityRuleActionApi } from './apis/administer-comme
 import { AdministerPurchaseCurrencyPolicyActionApi } from './apis/administer-purchase-currency-policy-action.ts';
 import { AdmitCustomerGroupMembershipSnapshotActionApi } from './apis/admit-customer-group-membership-snapshot-action.ts';
 import { ApplyCustomerGroupMembershipSourceActionApi } from './apis/apply-customer-group-membership-source-action.ts';
+import { ApproveB2bRegistrationActionApi } from './apis/approve-b2b-registration-action.ts';
 import { ArchiveCustomerGroupActionApi } from './apis/archive-customer-group-action.ts';
 import { ArchiveCustomerProfileActionApi } from './apis/archive-customer-profile-action.ts';
 import { AssignConsentPortalRolesActionApi } from './apis/assign-consent-portal-roles-action.ts';
@@ -360,6 +361,7 @@ type CommerceCustomerContextApiGroups = GroupsOf<
   | typeof AdministerPurchaseCurrencyPolicyActionApi
   | typeof AdmitCustomerGroupMembershipSnapshotActionApi
   | typeof ApplyCustomerGroupMembershipSourceActionApi
+  | typeof ApproveB2bRegistrationActionApi
   | typeof ArchiveCustomerGroupActionApi
   | typeof ArchiveCustomerProfileActionApi
   | typeof AssignConsentPortalRolesActionApi
@@ -580,6 +582,7 @@ export const commerceCustomerContextApi: CommerceCustomerContextHttpApi = HttpAp
   .addHttpApi(AdministerPurchaseCurrencyPolicyActionApi)
   .addHttpApi(AdmitCustomerGroupMembershipSnapshotActionApi)
   .addHttpApi(ApplyCustomerGroupMembershipSourceActionApi)
+  .addHttpApi(ApproveB2bRegistrationActionApi)
   .addHttpApi(ArchiveCustomerGroupActionApi)
   .addHttpApi(ArchiveCustomerProfileActionApi)
   .addHttpApi(AssignConsentPortalRolesActionApi)

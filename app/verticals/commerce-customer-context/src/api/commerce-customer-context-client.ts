@@ -106,6 +106,7 @@ export {
 } from './administer-commerce-quantity-rule-action-client.ts';
 export type { AdministerCommerceQuantityRuleActionClientOptions } from './administer-commerce-quantity-rule-action-client.ts';
 export * from './start-customer-impersonation-action-client.ts';
+export * from './approve-b2b-registration-action-client.ts';
 // </generated-action-http-client-exports>
 export * from './commerce-quantity-resolution-client.ts';
 export * from './effective-customer-group-membership-set-v1-client.ts';

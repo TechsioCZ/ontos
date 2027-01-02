@@ -2,6 +2,7 @@ import { DateTime } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
+  approvalReason,
   b2bRequestStatus,
   isPendingB2bRequest,
   parseB2bRequest,
@@ -120,4 +121,14 @@ it('a bulk decision covers only selected pending requests nobody else is process
   ];
   expect(selectedPendingRequests(rows, { a: true, c: true, d: true, e: true }).map(({ id }) => id)).toEqual(['a']);
   expect(selectedPendingRequests(rows, {})).toEqual([]);
+});
+
+it('explains a refused approval by what the owner answered', () => {
+  expect([403, 422, 503, 500].map((status) => approvalReason({ status }))).toEqual([
+    'approvalForbidden',
+    'invitationContact',
+    'invitationUnavailable',
+    'invitation',
+  ]);
+  expect(approvalReason(new Error('offline'))).toBe('invitation');
 });

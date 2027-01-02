@@ -280,6 +280,7 @@ import { administerCommerceQuantityRuleActionApiLive } from './administer-commer
 import { administerPurchaseCurrencyPolicyActionApiLive } from './administer-purchase-currency-policy-action-server.ts';
 import { admitCustomerGroupMembershipSnapshotActionApiLive } from './admit-customer-group-membership-snapshot-action-server.ts';
 import { applyCustomerGroupMembershipSourceActionApiLive } from './apply-customer-group-membership-source-action-server.ts';
+import { approveB2bRegistrationActionApiLive } from './approve-b2b-registration-action-server.ts';
 import { archiveCustomerGroupActionApiLive } from './archive-customer-group-action-server.ts';
 import { archiveCustomerProfileActionApiLive } from './archive-customer-profile-action-server.ts';
 import { assignConsentPortalRolesActionApiLive } from './assign-consent-portal-roles-action-server.ts';
@@ -1704,6 +1705,7 @@ export const makeCommerceCustomerContextApiRuntime = (
     administerPurchaseCurrencyPolicyActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     admitCustomerGroupMembershipSnapshotActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     applyCustomerGroupMembershipSourceActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
+    approveB2bRegistrationActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     archiveCustomerGroupActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     archiveCustomerProfileActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),
     assignConsentPortalRolesActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),

@@ -1,6 +1,6 @@
 import { matchesSearch } from '@app/admin-ui';
 import type { HistoryEntry, Task, TaskState } from '@app/work-tasks/contracts/records';
-import { DateTime, Schema } from 'effect';
+import { DateTime, Predicate, Schema } from 'effect';
 
 export const b2bRequestTitlePrefix = 'Žádost o B2B účet: ';
 
@@ -186,3 +186,16 @@ export const selectedPendingRequests = (
   rows: readonly B2bRequestRow[],
   selection: Readonly<Record<string, boolean>>,
 ): readonly B2bRequestRow[] => rows.filter((row) => canDecideB2bRequest(row) && selection[row.id] === true);
+
+/** Whether an owner answered with this HTTP status. */
+export const hasStatus = (cause: unknown, status: number): boolean =>
+  Predicate.hasProperty(cause, 'status') && cause.status === status;
+
+const approvalReasons = [
+  [403, 'approvalForbidden'],
+  [422, 'invitationContact'],
+  [503, 'invitationUnavailable'],
+] as const;
+/** Which message explains a refused approval: no right to approve, the applicant's contact, or invitations switched off. */
+export const approvalReason = (cause: unknown): string =>
+  approvalReasons.find(([status]) => hasStatus(cause, status))?.[1] ?? 'invitation';

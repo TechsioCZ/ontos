@@ -136,6 +136,52 @@ describe('the invitation owner release', () => {
   );
 
   it.live(
+    '#2493: releases the invitation of a B2B approval although the approver manages no access of the company',
+    () =>
+      Effect.gen(function* approvedRegistration() {
+        const revision = yield* enrollmentApplicationCompositionRevision;
+        const fixture = yield* makeEnrollmentAcceptanceFixture({ tenantId: randomUUID() }, revision);
+        const realm = yield* makeCounterpartyInvitationRealm(fixture, `counterparty-${randomUUID()}`, false);
+        const capture = makeCapturingCounterpartyInvitationProofSealer();
+        const owner = yield* counterpartyAccessOwnerRun(realm);
+        const sealer = yield* Layer.build(capture.live).pipe(
+          Effect.map(Context.get(CounterpartyInvitationProofSealer)),
+        );
+        const releaseOf = (contactRule: 'B2B_APPROVAL' | 'PARTY_READ') =>
+          owner
+            .run((transaction) =>
+              withCounterpartyAccessPort(realm, transaction, capture.live, (port) =>
+                port.createInvitation({
+                  ...counterpartyInvitationOwnerRequest(realm),
+                  actionInvocationId: randomUUID(),
+                  contactRule,
+                  deliveryMethod: 'VERIFIED_CONTACT_POINT',
+                  deliveryReference: `contact-point-${randomUUID()}`,
+                  intendedPermissions: ['counterparty.purchase.submit'],
+                  reason: 'FICTIONAL approval acceptance',
+                }),
+              ).pipe(
+                Effect.orDie,
+                Effect.andThen(() => {
+                  const binding = capture.staged.at(-1)?.binding;
+                  return binding === undefined ? Effect.die('The owner sealed no proof') : Effect.succeed(binding);
+                }),
+              ),
+            )
+            .pipe(
+              Effect.flatMap((binding) =>
+                owner.run((transaction) =>
+                  releaseCounterpartyInvitationProof(transaction, realm, binding, sealer).pipe(Effect.result),
+                ),
+              ),
+            );
+        expect(yield* releaseOf('B2B_APPROVAL')).toMatchObject({ success: { kind: 'RELEASED' } });
+        expect(yield* releaseOf('PARTY_READ')).toEqual(refusedAs('AUTHORITY_LOST'));
+      }),
+    120_000,
+  );
+
+  it.live(
     'gives an invitation without a chosen end the full 7 days on the database clock',
     () =>
       Effect.gen(function* databaseLifetime() {

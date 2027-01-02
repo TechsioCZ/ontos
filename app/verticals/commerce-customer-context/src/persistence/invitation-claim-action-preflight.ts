@@ -19,7 +19,10 @@ import { Effect, Layer, Result, Schema } from 'effect';
 
 import { ClaimCounterpartyAccessInvitationPayloadSchema } from '../../shared/actions/claim-counterparty-access-invitation.ts';
 import { CounterpartyAccessContractViolation } from '../../shared/domain/access-error.ts';
-import { readVerifiedInvitationClaimProof } from './invitation-claim-authority-persistence.ts';
+import {
+  invitationIssuedByB2bApproval,
+  readVerifiedInvitationClaimProof,
+} from './invitation-claim-authority-persistence.ts';
 import { readCounterpartyAccessInvitationForScope, snapshotCurrentOwnerAccess } from './access-persistence.ts';
 import { stableRevision } from '../stable-revision.ts';
 import type { CounterpartyAccessDomainError } from '../../shared/domain/access-error.ts';
@@ -166,16 +169,19 @@ const runInvitationClaimPreflight = Effect.fn('InvitationClaimActionPreflight.ru
             scope: payload.scope,
           },
         );
-        if (owner.decision === 'DENIED') {
+        const approved =
+          owner.decision === 'DENIED' &&
+          (yield* invitationIssuedByB2bApproval(invoker, payload.invitationRef.resourceId));
+        if (owner.decision === 'DENIED' && !approved) {
           return yield* new CounterpartyAccessContractViolation({
             code: 'inviter_authority_denied',
             reason: 'The invitation grantor no longer has current administrative authority',
           });
         }
-        if (owner.decision !== 'ALLOWED') {
+        if (owner.decision !== 'ALLOWED' && !approved) {
           return yield* actionPermissionCheckUnavailable();
         }
-        return { invitation, owner, proof };
+        return { approved, invitation, owner, proof };
       },
     );
     const load = () => database.transaction(snapshotInScopedTransaction);
