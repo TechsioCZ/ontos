@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import { TrustedPrincipalContextSchema, loadDatabaseConnectionPair } from '@app/core-runtime';
 import type { OperationalScope, OutboxWorkerHandlerContext, ScopedTransactionExecutor } from '@app/core-runtime';
 import type { OutboxWorkerTenantScopeView } from '@app/core-runtime/outbox/worker';
@@ -17,15 +19,28 @@ import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { eq, sql } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Context, Effect, Layer, Option, Redacted, Result, Schema } from 'effect';
+import { Context, DateTime, Effect, Layer, Match, Option, Redacted, Result, Schema, Struct } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
+import {
+  SYMMY_EFFECT_ASSIGNED_AT_ADMISSION,
+  SymmyCustomerRowsSchema,
+} from '../../shared/domain/symmy-customer-batch.ts';
 import { SymmyFixtureExecutionPlanSchema, SymmyOwnerCallSchema } from '../../shared/domain/symmy-job-execution.ts';
-import type { SymmyExecutionOutcome, SymmyPinnedEffect } from '../../shared/domain/symmy-job-execution.ts';
+import type {
+  SymmyExecutionOutcome,
+  SymmyFixtureExecutionPlan,
+  SymmyPinnedEffect,
+} from '../../shared/domain/symmy-job-execution.ts';
 import { symmyImportJobs, symmyIntegrationRelations, symmyJobEffects, symmyJobRoutes } from '../../src/db/schema.ts';
+import {
+  assignPriceGroupOperation,
+  buildSymmyCustomerPlan,
+  counterpartyProfileOperation,
+} from '../../src/persistence/symmy-customer-plan.ts';
 import {
   SymmyJobExecutionStoreError,
   symmyJobExecutionStore,
@@ -818,6 +833,292 @@ const jobsOfOneRecord = Effect.fn('OlderJobFirstFixture.jobsOfOneRecord')(functi
     written,
   };
 });
+
+/** What one import states of the company. A discount left out is not in the profile at all. */
+interface CompanyFacts {
+  readonly dealerDiscountBps?: number;
+  readonly priceGroupCode?: string;
+}
+/**
+ * `down`: the owner was not reached. `lost`: the request went out and never arrived. `unanswered`: it was written and
+ * the reply was lost. Of the last two nobody knows what became of them until the answer is taken back.
+ */
+const CompanyAnswerSchema = Schema.Literals(['down', 'lost', 'unanswered']);
+type CompanyAnswer = typeof CompanyAnswerSchema.Type;
+const companySource = { issuer: 'internal-issuer', namespace: 'internal-fixtures', recordType: 'CUSTOMER' };
+const companyAuthority = { mappingRevision: 'mapping-1', routeId: 'internal-route', routeRevision: 'route-1' };
+
+const withoutIntents = ({ items }: SymmyFixtureExecutionPlan) =>
+  Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
+    items: items.map((item) => ({
+      ...item,
+      effects: item.effects.map((effect) => Struct.omit(effect, ['intent'])),
+    })),
+  });
+
+/**
+ * Imports of one company by name, the oldest first and three hours apart, planned by the planner of the customer route.
+ * The owner of the test holds the intents, as an admission takes them only on a route with a retention policy. The
+ * profile and the price class are written by the database routines of Commerce; Party accepts all it is sent.
+ */
+const jobsOfOneCompany = Effect.fn('OlderJobFirstFixture.jobsOfOneCompany')(function* jobsOfOneCompany<
+  Name extends string,
+>(imports: readonly (readonly [name: Name, facts: CompanyFacts])[]) {
+  const fixture = yield* makeFixture();
+  const { admin, principalId, tenantId } = fixture;
+  const [legalEntityId, counterpartyId, partyId, roleId] = [
+    crypto.randomUUID(),
+    crypto.randomUUID(),
+    crypto.randomUUID(),
+    crypto.randomUUID(),
+  ];
+  yield* Effect.addFinalizer(() =>
+    admin
+      .transaction((transaction) =>
+        Effect.gen(function* removeCompany() {
+          yield* transaction.execute(sql`set local session_replication_role = replica`);
+          for (const table of [
+            'customer_price_group_assignments',
+            'customer_profile_source_receipts',
+            'customer_profile_source_bindings',
+            'customer_profile_source_routes',
+            'customer_profile_lifecycle_history',
+            'counterparty_purchasing_profiles',
+            'customer_profiles',
+          ]) {
+            yield* transaction.execute(
+              sql`delete from commerce_customer_context.${sql.identifier(table)} where tenant_id = ${tenantId}::uuid`,
+            );
+          }
+        }),
+      )
+      .pipe(Effect.orDie),
+  );
+  yield* admin.execute(sql`insert into commerce_customer_context.customer_profile_source_routes (tenant_id,
+      legal_entity_id, active, issuer, namespace, record_type, mapping_revision, principal_id, route_id, route_revision)
+    values (${tenantId}::uuid, ${legalEntityId}::uuid, true, ${companySource.issuer}, ${companySource.namespace},
+      ${companySource.recordType}, ${companyAuthority.mappingRevision}, ${principalId}::uuid,
+      ${companyAuthority.routeId}, ${companyAuthority.routeRevision})`);
+  const codes = [...new Set(imports.flatMap(([, { priceGroupCode }]) => priceGroupCode ?? []))];
+  const classes = new Map(codes.map((code) => [code, crypto.randomUUID()]));
+  const codeOf = new Map<string, string>([...classes].map(([code, resourceId]) => [resourceId, code]));
+  const template = yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
+    items: [
+      {
+        effects: [createParty, updateParty, onboard, counterpartyProfileOperation, assignPriceGroupOperation].map(
+          (enrolled, index) => ({ effectKey: `enrolled-${index}`, operation: enrolled }),
+        ),
+        itemKey: 'customer',
+        source: customerSource('enrollment'),
+      },
+    ],
+  });
+  const ids = new Map<string, string>();
+  const intents = new Map<string, SymmyPinnedEffect['intent']>();
+  for (const [index, [name, facts]] of imports.entries()) {
+    const plan = yield* buildSymmyCustomerPlan({
+      authority: companyAuthority,
+      digest: (value) => Effect.sync(() => createHash('sha256').update(value).digest('hex')),
+      idempotencyKey: name,
+      legalEntityId,
+      priceGroups: [...classes].map(([code, resourceId]) => ({
+        code,
+        priceGroupRef: {
+          moduleId: 'pricing.price-group-catalog',
+          resourceId,
+          resourceType: 'pricing.price-group-catalog.price-group',
+          tenantId,
+        },
+      })),
+      receivedAt: DateTime.add(DateTime.makeUnsafe('2026-12-01T00:00:00.000Z'), { hours: index * 3 }),
+      rows: yield* Schema.decodeUnknownEffect(SymmyCustomerRowsSchema)([
+        {
+          addresses: [],
+          businessName: 'Internal company',
+          contacts: [],
+          customerId: 'company-1',
+          kind: 'ORGANIZATION',
+          officialIdentifiers: [],
+          ...facts,
+        },
+      ]),
+      template,
+      tenantId,
+    }).pipe(Effect.flatMap(Effect.fromOption));
+    yield* admin
+      .update(symmyJobRoutes)
+      .set({ fixturePlan: yield* withoutIntents(plan) })
+      .where(sql`tenant_id = ${tenantId}::uuid and route_key = 'customersBatch'`);
+    ids.set(name, yield* fixture.admit('customersBatch', name));
+    for (const { effectKey, intent } of plan.items.flatMap(({ effects }) => effects)) {
+      intents.set(`${name}:${effectKey}`, intent);
+    }
+  }
+  const idOf = (name: Name) => ids.get(name) ?? name;
+
+  /** Runs a routine of Commerce as its own Action does, in the verified scope of the company's seller. */
+  const commerce = (routine: ReturnType<typeof sql>) =>
+    admin
+      .transaction((transaction) =>
+        transaction
+          .execute(
+            sql`select set_config('ontos.tenant_id', ${tenantId}, true),
+              set_config('ontos.legal_entity_id', ${legalEntityId}, true)`,
+          )
+          .pipe(Effect.andThen(transaction.execute<{ readonly outcome: string }>(routine, 'objects'))),
+      )
+      .pipe(Effect.orDie);
+  const counterpartyRef = {
+    moduleId: 'party.registry',
+    resourceId: counterpartyId,
+    resourceType: 'party.registry.counterparty',
+    tenantId,
+  };
+  const proof = {
+    counterpartyResourceRevision: '1',
+    partyResourceId: partyId,
+    partyResourceRevision: '1',
+    roleResourceId: roleId,
+    roleResourceRevision: '1',
+  };
+  const writeCompany = (intent: SymmyPinnedEffect['intent'], effectId: string) =>
+    Match.value(intent).pipe(
+      Match.tag('CreateCounterpartyProfileFromCounterparty', ({ payload }) => {
+        const request = {
+          payload: { ...payload, subject: { ...payload.subject, counterpartyRef } },
+          profileKind: 'COUNTERPARTY',
+          proof,
+        };
+        return commerce(sql`select outcome
+          from commerce_customer_context.ensure_source_customer_profile(${tenantId}::uuid, ${legalEntityId}::uuid,
+            ${principalId}::uuid, ${crypto.randomUUID()}::uuid, now(),
+            replace(${JSON.stringify(request)}::text, ${SYMMY_EFFECT_ASSIGNED_AT_ADMISSION}, ${effectId}::text)::jsonb)`);
+      }),
+      Match.tag('AssignCounterpartyPriceGroupFromProfileEffect', ({ payload: { priceGroupRef, reason } }) =>
+        commerce(sql`select assigned.outcome
+          from commerce_customer_context.counterparty_purchasing_profiles profile
+          cross join lateral commerce_customer_context.assign_price_group(${tenantId}::uuid, ${legalEntityId}::uuid,
+            profile.counterparty_purchasing_profile_id::text, 'COUNTERPARTY', ${counterpartyId},
+            ${priceGroupRef.moduleId}, ${priceGroupRef.resourceType}, ${priceGroupRef.resourceId}, 1,
+            'internal-contract', 1, 1, now(), null, 1, ${reason}, now(), ${principalId}::uuid,
+            ${crypto.randomUUID()}::uuid) assigned
+          where profile.tenant_id = ${tenantId}::uuid`),
+      ),
+      Match.orElse(() => Effect.die('Commerce has no such step')),
+    );
+
+  const answers = new Map<string, CompanyAnswer>();
+  const replies = new Map<string, SymmyExecutionOutcome>();
+  /** Every answer of Commerce, with the import that asked. */
+  const answered: string[] = [];
+  const pinned = { authContextRef: 'job:fixture:run:1', executorPrincipalId: principalId, requestHash: 'b'.repeat(64) };
+  const write = Effect.fnUntraced(function* write(job: string, effect: SymmyPinnedEffect) {
+    const { effectId, operation: owned } = effect.ref;
+    if (owned.moduleId === 'party.registry') {
+      return accepted(effect);
+    }
+    const [row] = yield* writeCompany(intents.get(`${job}:${effect.effectKey}`), effectId);
+    const outcome = row?.outcome ?? 'NONE';
+    answered.push(`${job}:${outcome}`);
+    // The worker's Commerce adapter answers SOURCE_STALE as stale. No other refusal is expected here.
+    const reply: SymmyExecutionOutcome = /^(?:PROFILE_CREATED|PROFILE_ALREADY_EXISTS_ACTIVE|ASSIGNED|UNCHANGED)$/u.test(
+      outcome,
+    )
+      ? accepted(effect)
+      : { effectId, owner: owned.moduleId, status: outcome === 'SOURCE_STALE' ? 'stale' : 'conflict' };
+    replies.set(effectId, reply);
+    return reply;
+  });
+  const worker = yield* makeDelivery(fixture, (jobId) => {
+    const job = imports.find(([name]) => idOf(name) === jobId)?.[0] ?? jobId;
+    return [createParty, updateParty, onboard, counterpartyProfileOperation, assignPriceGroupOperation].map(
+      (owned): SymmyEffectAdapter => ({
+        execute: Effect.fnUntraced(function* execute({ effect, recordOwnerRequest }) {
+          const answer = answers.get(`${job}:${effect.effectKey}`);
+          if (answer === undefined) {
+            return yield* write(job, effect);
+          }
+          if (answer !== 'down') {
+            yield* recordOwnerRequest(pinned);
+          }
+          if (answer === 'unanswered') {
+            yield* write(job, effect);
+          }
+          return yield* symmyJobWorkerUnavailable();
+        }),
+        operation: owned,
+        recover: ({ effect }) => {
+          const reply = replies.get(effect.ref.effectId);
+          if (answers.has(`${job}:${effect.effectKey}`)) {
+            return Effect.fail(symmyJobWorkerUnavailable());
+          }
+          return Effect.succeed(
+            reply === undefined ? { status: 'not_committed' } : { outcome: reply, status: 'settled' },
+          );
+        },
+      }),
+    );
+  });
+  return {
+    /** Sets what becomes of a step from now on, or takes that back. */
+    answer: (job: Name, step: 'counterparty-profile' | 'price-group-assign', answer?: CompanyAnswer) =>
+      answer === undefined ? answers.delete(`${job}:${step}`) : answers.set(`${job}:${step}`, answer),
+    answered,
+    /** The worker of a job is gone: the step it was at stays claimed under a lease that ended. */
+    cutOff: (job: Name) =>
+      admin.execute(sql`update symmy_integration.job_effects set state = 'attempting', version = version + 1,
+        claim_token = ${crypto.randomUUID()}::uuid, lease_until = clock_timestamp() - interval '1 minute'
+        where job_id = ${idOf(job)}::uuid and effect ->> 'effectKey' = 'counterparty-profile'`),
+    deliver: (job: Name) =>
+      Effect.result(worker.deliver(idOf(job))).pipe(
+        Effect.map((ended) => {
+          if (Result.isSuccess(ended)) {
+            return 'done' as const;
+          }
+          return Schema.is(OutboxWorkerDeferred)(ended.failure) ? ('rests' as const) : ('failed' as const);
+        }),
+      ),
+    delivered: (job: Name, attempts: Parameters<Fixture['delivered']>[2]) =>
+      fixture.delivered(idOf(job), 'pending', attempts),
+    /** Core releases a delivery only by a decision an operator recorded, which this leaves out. */
+    setDelivery: (job: Name, status: 'dead' | 'pending' | 'released') =>
+      admin.transaction((transaction) =>
+        transaction.execute(sql`set local session_replication_role = replica`).pipe(
+          Effect.andThen(
+            transaction.execute(sql`update core.outbox_deliveries d set status = ${status} from core.outbox_messages m
+              where m.outbox_message_id = d.outbox_message_id and m.tenant_id = ${tenantId}::uuid
+                and m.payload_json ->> 'jobId' = ${idOf(job)}`),
+          ),
+        ),
+      ),
+    statuses: (job: Name) => statusesOf(fixture, idOf(job)),
+    /** What a price reads: the discount as read_profile_dealer_discount takes it from the profile, and the class in force. */
+    stored: () =>
+      admin
+        .execute<{ readonly discount: number; readonly priceClass: string | null }>(
+          sql`select coalesce((b.source_intent ->> 'dealerDiscountBps')::integer, 0) as discount,
+            (select a.price_group_resource_id from commerce_customer_context.customer_price_group_assignments a
+              where a.tenant_id = b.tenant_id and a.customer_profile_id = b.customer_profile_id
+                and a.lifecycle = 'ACTIVE' and a.effective_to is null) as "priceClass"
+          from commerce_customer_context.customer_profile_source_bindings b where b.tenant_id = ${tenantId}::uuid`,
+          'objects',
+        )
+        .pipe(
+          Effect.map((rows) =>
+            rows.map(({ discount, priceClass }) => ({ discount, priceClass: codeOf.get(priceClass ?? '') ?? null })),
+          ),
+        ),
+  };
+});
+const classThen = (code: string) => [{ discount: 0, priceClass: code }];
+/** Its failures have lasted longer than it may hold newer jobs: more than six hours, or a day after a single one. */
+const pastItsHold = {
+  'a day': [[25, failed]],
+  'six hours': [
+    [7, failed],
+    [1, failed],
+  ],
+} as const;
 
 it.layer(NodeServices.layer)((suite) => {
   suite.effect(
@@ -1784,4 +2085,234 @@ it.layer(NodeServices.layer)((suite) => {
       ),
     );
   }
+
+  for (const { correction, states } of [
+    { correction: { dealerDiscountBps: 0 }, states: 'an explicit discount of 0' },
+    { correction: {}, states: 'no discount' },
+  ]) {
+    const nonzero = { dealerDiscountBps: 1200 };
+    const zero = [{ discount: 0, priceClass: null }];
+
+    suite.effect(`(A) ends at 0 when an older discount is written first and a newer profile with ${states} after`, () =>
+      Effect.gen(function* inOrder() {
+        const jobs = yield* jobsOfOneCompany([
+          ['older', nonzero],
+          ['newer', correction],
+        ]);
+        expect(yield* jobs.deliver('newer')).toBe('rests');
+        expect(yield* jobs.deliver('older')).toBe('done');
+        expect(yield* jobs.stored()).toEqual([{ discount: 1200, priceClass: null }]);
+        expect(yield* jobs.deliver('newer')).toBe('done');
+        expect(yield* jobs.stored()).toEqual(zero);
+        expect(yield* jobs.deliver('older')).toBe('done');
+        expect(yield* jobs.stored()).toEqual(zero);
+      }).pipe(
+        Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+        withStandInDatabaseClock,
+        Effect.scoped,
+      ),
+    );
+
+    for (const limit of ['six hours', 'a day'] as const) {
+      suite.effect(`(A) keeps ${states} of a newer job that passed the older one after ${limit}`, () =>
+        Effect.gen(function* passed() {
+          const jobs = yield* jobsOfOneCompany([
+            ['older', nonzero],
+            ['newer', correction],
+          ]);
+          yield* jobs.delivered('older', pastItsHold[limit]);
+          expect(yield* jobs.deliver('newer')).toBe('done');
+          expect(yield* jobs.deliver('older')).toBe('done');
+          expect(yield* jobs.stored()).toEqual(zero);
+          expect(yield* jobs.statuses('older')).toMatchObject({ 'counterparty-profile': 'stale' });
+          // The worker ended the older step itself and never sent it.
+          expect(jobs.answered).toEqual(['newer:PROFILE_CREATED']);
+        }).pipe(
+          Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+          withStandInDatabaseClock,
+          Effect.scoped,
+        ),
+      );
+    }
+
+    for (const { answer, ends, says } of [
+      { answer: 'lost', ends: 'stale', says: 'before its profile arrived' },
+      { answer: 'unanswered', ends: 'accepted_change', says: 'after its profile was written' },
+    ] as const) {
+      suite.effect(`(A) keeps ${states} when the older job was cut off ${says} and resumes behind the newer one`, () =>
+        Effect.gen(function* resumed() {
+          const jobs = yield* jobsOfOneCompany([
+            ['older', nonzero],
+            ['newer', correction],
+          ]);
+          jobs.answer('older', 'counterparty-profile', answer);
+          expect(yield* jobs.deliver('older')).toBe('failed');
+          yield* jobs.delivered('older', [[0, interrupted]]);
+          yield* jobs.cutOff('older');
+          expect(yield* jobs.deliver('newer')).toBe('done');
+          expect(yield* jobs.stored()).toEqual(zero);
+          jobs.answer('older', 'counterparty-profile');
+          expect(yield* jobs.deliver('older')).toBe('done');
+          expect(yield* jobs.deliver('older')).toBe('done');
+          expect(yield* jobs.stored()).toEqual(zero);
+          expect(yield* jobs.statuses('older')).toMatchObject({ 'counterparty-profile': ends });
+        }).pipe(
+          Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+          withStandInDatabaseClock,
+          Effect.scoped,
+        ),
+      );
+    }
+
+    suite.effect(`(B) has Commerce refuse an older profile that is still sent after a newer one with ${states}`, () =>
+      Effect.gen(function* refused() {
+        // Only the older import states a price class. That step needs the profile, so the worker sends the older profile.
+        const jobs = yield* jobsOfOneCompany([
+          ['older', { ...nonzero, priceGroupCode: 'CLASS-OLD' }],
+          ['newer', correction],
+        ]);
+        yield* jobs.delivered('older', pastItsHold['six hours']);
+        expect(yield* jobs.deliver('newer')).toBe('done');
+        expect(yield* jobs.deliver('older')).toBe('done');
+        // Finished, with a result an operator reads on each step. Another delivery sends nothing.
+        expect(yield* jobs.deliver('older')).toBe('done');
+        expect(jobs.answered).toEqual(['newer:PROFILE_CREATED', 'older:SOURCE_STALE']);
+        expect(yield* jobs.statuses('older')).toMatchObject({
+          'counterparty-profile': 'stale',
+          'price-group-assign': 'unsupported',
+        });
+        expect(yield* jobs.stored()).toEqual(zero);
+      }).pipe(
+        Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+        withStandInDatabaseClock,
+        Effect.scoped,
+      ),
+    );
+
+    for (const ends of ['dead', 'released'] as const) {
+      for (const { afterwards, answer, says } of [
+        // The correction itself was never written, so the older value is the only one Commerce ever got.
+        { afterwards: 1200, answer: 'lost', says: 'writes the older discount' },
+        { afterwards: 0, answer: 'unanswered', says: 'keeps the newer 0' },
+      ] as const) {
+        suite.effect(`(C) ${says} when a newer profile with ${states} is ${answer} and its delivery ends ${ends}`, () =>
+          Effect.gen(function* inDoubt() {
+            const jobs = yield* jobsOfOneCompany([
+              ['older', nonzero],
+              ['newer', correction],
+            ]);
+            jobs.answer('newer', 'counterparty-profile', answer);
+            yield* jobs.delivered('older', pastItsHold['six hours']);
+            expect(yield* jobs.deliver('newer')).toBe('failed');
+            yield* jobs.delivered('newer', [
+              [5, failed],
+              [1, failed],
+            ]);
+            const before = answer === 'lost' ? [] : zero;
+            for (let round = 0; round < 3; round += 1) {
+              expect(yield* jobs.deliver('older')).toBe('rests');
+              expect(yield* jobs.deliver('newer')).toBe('failed');
+              expect(yield* jobs.stored()).toEqual(before);
+            }
+            yield* jobs.setDelivery('newer', ends);
+            expect(yield* jobs.deliver('older')).toBe('done');
+            expect(yield* jobs.stored()).toEqual([{ discount: afterwards, priceClass: null }]);
+            expect(yield* jobs.statuses('older')).toMatchObject({
+              'counterparty-profile': answer === 'lost' ? 'accepted_change' : 'stale',
+            });
+            if (ends === 'dead') {
+              // A dead delivery can be driven again, and then the newer job has the last word. A released one cannot.
+              jobs.answer('newer', 'counterparty-profile');
+              yield* jobs.setDelivery('newer', 'pending');
+              expect(yield* jobs.deliver('newer')).toBe('done');
+              expect(yield* jobs.stored()).toEqual(zero);
+            }
+          }).pipe(
+            Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+            withStandInDatabaseClock,
+            Effect.scoped,
+          ),
+        );
+      }
+    }
+
+    for (const order of [
+      ['older', 'newer', 'oldest'],
+      ['newer', 'oldest', 'older'],
+      ['newer', 'older', 'oldest'],
+    ] as const) {
+      suite.effect(`(D) keeps ${states} of the newest of three jobs that run as ${order.join(', ')}`, () =>
+        Effect.gen(function* third() {
+          const jobs = yield* jobsOfOneCompany([
+            ['oldest', { dealerDiscountBps: 700 }],
+            ['older', nonzero],
+            ['newer', correction],
+          ]);
+          yield* jobs.delivered('oldest', pastItsHold['six hours']);
+          yield* jobs.delivered('older', pastItsHold['six hours']);
+          for (const job of order) {
+            expect(yield* jobs.deliver(job)).toBe('done');
+          }
+          expect(yield* jobs.stored()).toEqual(zero);
+          expect(yield* jobs.statuses('oldest')).toMatchObject({ 'counterparty-profile': 'stale' });
+        }).pipe(
+          Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+          withStandInDatabaseClock,
+          Effect.scoped,
+        ),
+      );
+    }
+  }
+
+  suite.effect('keeps the price class of a newer job that passed the older one', () =>
+    Effect.gen(function* newerClass() {
+      const jobs = yield* jobsOfOneCompany([
+        ['older', { priceGroupCode: 'CLASS-OLD' }],
+        ['newer', { priceGroupCode: 'CLASS-NEW' }],
+      ]);
+      yield* jobs.delivered('older', pastItsHold['six hours']);
+      expect(yield* jobs.deliver('newer')).toBe('done');
+      expect(yield* jobs.deliver('older')).toBe('done');
+      expect(yield* jobs.stored()).toEqual(classThen('CLASS-NEW'));
+      expect(yield* jobs.statuses('older')).toMatchObject({ 'price-group-assign': 'stale' });
+    }).pipe(
+      Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+      withStandInDatabaseClock,
+      Effect.scoped,
+    ),
+  );
+
+  suite.effect(
+    'writes an older price class over a newer one whose reply was lost once the newer delivery is dead',
+    () =>
+      Effect.gen(function* olderClassReturns() {
+        const jobs = yield* jobsOfOneCompany([
+          ['older', { priceGroupCode: 'CLASS-OLD' }],
+          ['newer', { priceGroupCode: 'CLASS-NEW' }],
+        ]);
+        // The older profile is written, so unlike a whole older import its class does not stop at a refused profile.
+        jobs.answer('older', 'price-group-assign', 'down');
+        expect(yield* jobs.deliver('older')).toBe('failed');
+        yield* jobs.delivered('older', pastItsHold['six hours']);
+        jobs.answer('newer', 'price-group-assign', 'unanswered');
+        expect(yield* jobs.deliver('newer')).toBe('failed');
+        expect(yield* jobs.stored()).toEqual(classThen('CLASS-NEW'));
+        yield* jobs.delivered('newer', [[1, failed]]);
+        jobs.answer('older', 'price-group-assign');
+        expect(yield* jobs.deliver('older')).toBe('rests');
+        yield* jobs.setDelivery('newer', 'dead');
+        expect(yield* jobs.deliver('older')).toBe('done');
+        // A price class has no order of its own in Commerce, unlike the profile with the discount.
+        expect(yield* jobs.stored()).toEqual(classThen('CLASS-OLD'));
+        // Run again, the newer job finds its own step written and does not write it a second time.
+        jobs.answer('newer', 'price-group-assign');
+        yield* jobs.setDelivery('newer', 'pending');
+        expect(yield* jobs.deliver('newer')).toBe('done');
+        expect(yield* jobs.stored()).toEqual(classThen('CLASS-OLD'));
+      }).pipe(
+        Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+        withStandInDatabaseClock,
+        Effect.scoped,
+      ),
+  );
 });
