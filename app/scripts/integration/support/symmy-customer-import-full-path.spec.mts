@@ -693,6 +693,35 @@ const unknownClassCustomer = {
 } as const;
 type PricedCustomer = typeof pricedCustomer | typeof unknownClassCustomer;
 
+/** Creates price lists as Symmy does and waits until they are in effect. */
+const createPriceLists = Effect.fn('SymmyCustomerImport.createPriceLists')(function* createPriceLists<E, R>(input: {
+  readonly codes: readonly string[];
+  readonly finishedJob: (jobId: string) => Effect.Effect<typeof SymmyFixtureJobStatusSchema.Type, E, R>;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly idempotencyKey: string;
+  readonly shellUrl: string;
+}) {
+  const startsAt = DateTime.add(yield* DateTime.now, { seconds: 15 });
+  const client = yield* HttpClient.HttpClient;
+  const response = yield* client.post(`${input.shellUrl}/api/symmy/v1/price-lists/batch-upsert`, {
+    body: yield* HttpBody.json({
+      priceLists: input.codes.map((code) => ({
+        businessCode: code.replaceAll('-', '_'),
+        code,
+        description: 'AKROS-E2E TEST cenová třída',
+        effectiveFrom: DateTime.formatIso(startsAt),
+        name: `AKROS-E2E TEST ${code}`,
+        purpose: `AKROS-E2E TEST ${code}`,
+      })),
+    }),
+    headers: { ...input.headers, 'idempotency-key': input.idempotencyKey },
+  });
+  expect(response.status).toBe(202);
+  const { jobId } = yield* response.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(SymmyFixtureAdmissionSchema)));
+  expect(notAllAccepted(input.codes.join(','), yield* input.finishedJob(jobId))).toEqual([]);
+  yield* Effect.sleep(Duration.max(Duration.zero, DateTime.distance(yield* DateTime.now, startsAt)));
+});
+
 /**
  * Creates the price list a class code names and sends a company of that class, then one of a class no list answers:
  * the released route takes them at once.
@@ -715,27 +744,13 @@ const sendPricedCompany = Effect.fn('SymmyCustomerImport.sendPricedCompany')(fun
   }
   // The worker takes jobs in order: an idle one creates the list before the list starts, as its owner requires.
   yield* Effect.forEach(input.earlierJobIds, input.finishedJob, { concurrency: 1, discard: true });
-  const startsAt = DateTime.add(yield* DateTime.now, { seconds: 15 });
-  const client = yield* HttpClient.HttpClient;
-  const response = yield* client.post(`${input.shellUrl}/api/symmy/v1/price-lists/batch-upsert`, {
-    body: yield* HttpBody.json({
-      priceLists: [
-        {
-          businessCode: 'AKROS_E2E_TRIDA_3',
-          code: pricedCustomer.priceGroupCode,
-          description: 'AKROS-E2E TEST cenová třída',
-          effectiveFrom: DateTime.formatIso(startsAt),
-          name: 'AKROS-E2E TEST třída 3',
-          purpose: 'AKROS-E2E TEST třída 3',
-        },
-      ],
-    }),
-    headers: { ...input.headers, 'idempotency-key': 'AKROS-E2E-stable-price-list' },
+  yield* createPriceLists({
+    codes: [pricedCustomer.priceGroupCode],
+    finishedJob: input.finishedJob,
+    headers: input.headers,
+    idempotencyKey: 'AKROS-E2E-stable-price-list',
+    shellUrl: input.shellUrl,
   });
-  expect(response.status).toBe(202);
-  const { jobId } = yield* response.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(SymmyFixtureAdmissionSchema)));
-  expect(notAllAccepted(pricedCustomer.priceGroupCode, yield* input.finishedJob(jobId))).toEqual([]);
-  yield* Effect.sleep(Duration.max(Duration.zero, DateTime.distance(yield* DateTime.now, startsAt)));
   return yield* Effect.forEach(
     [pricedCustomer, unknownClassCustomer],
     (customer) =>
@@ -785,6 +800,97 @@ const expectPriceClasses = Effect.fn('SymmyCustomerImport.expectPriceClasses')(f
   ]);
   return yield* Effect.void;
 });
+
+const baseClassCode = 'AKROS-E2E-TRIDA_1';
+const otherClassCode = 'AKROS-E2E-TRIDA_0';
+/** The class in effect for the priced company and the discount its source asserts; null where it asserts none. */
+const storedPricing = (admin: PgClient.PgClient) =>
+  admin`select c.record_key as code, b.source_intent->'dealerDiscountBps' as discount
+    from commerce_customer_context.customer_profile_source_bindings b
+    left join commerce_customer_context.customer_price_group_assignments a
+      on a.tenant_id=b.tenant_id and a.customer_profile_id=b.customer_profile_id and a.lifecycle='ACTIVE'
+        and a.effective_from <= clock_timestamp() and (a.effective_to is null or a.effective_to > clock_timestamp())
+    left join price_group_catalog.price_group_source_correlations c
+      on c.tenant_id=a.tenant_id and c.price_group_id::text=a.price_group_resource_id
+    where b.tenant_id=${tenantId} and b.record_id=${pricedCustomer.customerId}`;
+
+/**
+ * What a later import does to the class and the discount a company already has. Only a code a price list answers to
+ * moves the class, the base class included; the discount follows each import on its own, whatever becomes of the class.
+ */
+const expectPriceClassReactions = Effect.fn('SymmyCustomerImport.expectPriceClassReactions')(
+  function* expectPriceClassReactions<E, R, F, S, G, T>(input: {
+    readonly admin: PgClient.PgClient;
+    readonly createLists: (codes: readonly string[]) => Effect.Effect<unknown, G, T>;
+    readonly finishedJob: (jobId: string) => Effect.Effect<typeof SymmyFixtureJobStatusSchema.Type, E, R>;
+    readonly headers: Readonly<Record<string, string>>;
+    readonly shellUrl: string;
+    readonly submit: (customer: { readonly customerId: string }, idempotencyKey: string) => Effect.Effect<string, F, S>;
+  }) {
+    const { businessName, customerId, kind, priceGroupCode: classThree } = pricedCustomer;
+    const company = { businessName, customerId, kind };
+    const resend = Effect.fn('SymmyCustomerImport.resendPriced')(function* resendPriced(
+      name: string,
+      stated: { readonly dealerDiscountBps?: number; readonly priceGroupCode?: string },
+      expected: { readonly code: string; readonly discount: number | null; readonly hint?: true },
+    ) {
+      // The source order is the admission's second: the next import of a company is a later one.
+      yield* Effect.sleep(Duration.seconds(1));
+      const jobId = yield* input.submit({ ...company, ...stated }, `AKROS-E2E-stable-class-${name}`);
+      const refused = notAllAccepted(customerId, yield* input.finishedJob(jobId));
+      expect({ name, refused }).toMatchObject({
+        name,
+        refused:
+          expected.hint === true
+            ? [{ refused: [{ branchKind: 'PriceHint', status: 'unsupported' }], status: 'completed_partial' }]
+            : [],
+      });
+      expect({ name, stored: yield* storedPricing(input.admin) }).toEqual({
+        name,
+        stored: [{ code: expected.code, discount: expected.discount }],
+      });
+    });
+    // No code keeps the class, while the discount is set and, left out, removed.
+    yield* resend('omitted-discount', { dealerDiscountBps: 4500 }, { code: classThree, discount: 4500 });
+    yield* resend('omitted', {}, { code: classThree, discount: null });
+    // A code without a price list keeps the class and says so; the base class without its list is no exception.
+    yield* resend(
+      'unknown',
+      { dealerDiscountBps: 1250, priceGroupCode: unknownClassCustomer.priceGroupCode },
+      { code: classThree, discount: 1250, hint: true },
+    );
+    yield* resend(
+      'base-without-list',
+      { dealerDiscountBps: 0, priceGroupCode: baseClassCode },
+      { code: classThree, discount: 0, hint: true },
+    );
+    // Null and an empty code are refused whole: no job, no change, the valid discount beside them included.
+    const jobCount = input.admin`select count(*)::integer as jobs from symmy_integration.import_jobs
+      where tenant_id=${tenantId}`;
+    const before = yield* jobCount;
+    const client = yield* HttpClient.HttpClient;
+    for (const [name, priceGroupCode] of [
+      ['null', null],
+      ['empty', ''],
+    ] as const) {
+      const response = yield* client.post(`${input.shellUrl}/api/symmy/v1/customers/batch`, {
+        body: yield* HttpBody.json({ customers: [{ ...company, dealerDiscountBps: 9999, priceGroupCode }] }),
+        headers: { ...input.headers, 'idempotency-key': `AKROS-E2E-stable-class-${name}` },
+      });
+      expect({ name, status: response.status }).toEqual({ name, status: 400 });
+    }
+    expect(yield* jobCount).toEqual(before);
+    expect(yield* storedPricing(input.admin)).toEqual([{ code: classThree, discount: 0 }]);
+    // Once their lists exist, another class and then the base class each replace the stored one.
+    yield* input.createLists([otherClassCode, baseClassCode]);
+    yield* resend(
+      'other-class',
+      { dealerDiscountBps: 300, priceGroupCode: otherClassCode },
+      { code: otherClassCode, discount: 300 },
+    );
+    yield* resend('base-with-list', { priceGroupCode: baseClassCode }, { code: baseClassCode, discount: null });
+  },
+);
 
 export const runSymmyCustomerImportFullPath = Effect.fn('SymmyCustomerImport.fullPath')(function* fullPath(
   history: 'fresh' | 'stable',
@@ -1089,7 +1195,26 @@ export const runSymmyCustomerImportFullPath = Effect.fn('SymmyCustomerImport.ful
   // Every job, the batch and the resumed one included, finished with every step accepted: the refused steps are named.
   expect(JSON.stringify(unfinished)).toBe('[]');
 
-  yield* expectPriceClasses(admin, pricedJobs, finishedJob).pipe(Effect.when(Effect.succeed(history === 'stable')));
+  yield* expectPriceClasses(admin, pricedJobs, finishedJob).pipe(
+    Effect.andThen(
+      expectPriceClassReactions({
+        admin,
+        createLists: (codes) =>
+          createPriceLists({
+            codes,
+            finishedJob,
+            headers,
+            idempotencyKey: 'AKROS-E2E-stable-more-price-lists',
+            shellUrl: shell.baseUrl,
+          }),
+        finishedJob,
+        headers,
+        shellUrl: shell.baseUrl,
+        submit,
+      }),
+    ),
+    Effect.when(Effect.succeed(history === 'stable')),
+  );
 
   const batch = yield* jobStatus(batchJobId);
   expect(batch.items ?? []).toHaveLength(batchedCustomerRequest.length);
