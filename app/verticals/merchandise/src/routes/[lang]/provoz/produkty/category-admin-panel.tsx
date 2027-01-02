@@ -308,7 +308,13 @@ const CategoryEditor = ({
   const setSeoTitle = useAtomSet(categorySeoTitleField.setValue);
   const setSeoDescription = useAtomSet(categorySeoDescriptionField.setValue);
   const automaticSeo = automaticCategorySeo(
-    { children: childNames, description: draft.description, name: draft.name.trim(), parents: parentNames },
+    {
+      children: childNames,
+      description: draft.description,
+      heading: draft.heading,
+      name: draft.name.trim(),
+      parents: parentNames,
+    },
     storefrontKind === 'akros',
     '',
   );

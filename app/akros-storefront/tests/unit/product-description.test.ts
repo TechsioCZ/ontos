@@ -118,6 +118,59 @@ describe("product SEO", () => {
     expect(seo({}, false).description).toBe("Obchod");
   });
 
+  // Names, trails and headings of the live shop; `before` is the title this generator gave without the heading.
+  it.each([
+    {
+      before: "Šrouby s válcovou hlavou DIN 84 A2",
+      category: {
+        heading: "DIN 84 - A2 - Nerezové šrouby válcová hlava s drážkou",
+        name: "A2",
+        parents: ["Šrouby s válcovou hlavou", "DIN 84"],
+      },
+      title: "DIN 84 - A2 - Nerezové šrouby válcová hlava s drážkou",
+    },
+    {
+      before: "Matice",
+      category: { heading: "Nerezové matice", name: "Matice", parents: [] },
+      title: "Nerezové matice",
+    },
+    {
+      before: "Materiál 1.4404",
+      category: {
+        heading: "Materiál 1.4404",
+        name: "Materiál 1.4404",
+        parents: ["Plechy", "Plechy leštěné IIId+F"],
+      },
+      title: "Plechy leštěné IIId+F Materiál 1.4404",
+    },
+    {
+      before: "Šestihranné matice DIN 439 B DIN 439 B levý závit A2",
+      category: {
+        name: "A2",
+        parents: ["Šestihranné matice", "DIN 439 B", "DIN 439 B levý závit"],
+      },
+      title: "Šestihranné matice DIN 439 B levý závit A2",
+    },
+    {
+      // The live heading of this A2 category names A4, so it is not used.
+      before: "Šrouby se šestihrannou hlavou DIN 933 SZ A2",
+      category: {
+        heading: "DIN 933 SZ nerez A4 - Šroub šestihranná hlava s drážkou, celý závit",
+        name: "A2",
+        parents: ["Šrouby se šestihrannou hlavou", "DIN 933 SZ"],
+      },
+      title: "Šrouby se šestihrannou hlavou DIN 933 SZ A2",
+    },
+  ])("titles the category titled '$before' as '$title'", ({ category, title }) => {
+    const seo = automaticCategorySeo({ children: [], ...category }, true, "Obchod");
+    expect(seo.title).toBe(title);
+    expect(seo.description.startsWith(`${title} v e-shopu AKROS`)).toBe(true);
+    expect(seo.description.length).toBeLessThanOrEqual(160);
+    expect(automaticCategorySeo({ children: [], ...category }, false, "Obchod").title).toBe(
+      category.name,
+    );
+  });
+
   it("lets each manual value win until it is cleared", () => {
     expect(effectiveSeo({ seoDescription: "", seoTitle: "Vlastní" }, automatic)).toEqual({
       ...automatic,
