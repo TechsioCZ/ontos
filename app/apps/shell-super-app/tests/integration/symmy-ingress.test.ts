@@ -5090,23 +5090,30 @@ it.effect('names the failing fields of a refused body in the log and the answer,
       ],
     ];
     const server = yield* acceptingServer();
-    const send = (body: string) =>
+    // A caller's key is free text, so it may hold a name or a customer number. The hashes are fixed: the first 12
+    // hexadecimal characters of the SHA-256 of each key.
+    const firstKey = { hash: '5351877e91ac', key: 'jan.novak-4711' };
+    const secondKey = { hash: '1eec8e9f79fa', key: 'jan.novak-4712' };
+    const send = (body: string, key: string) =>
       Effect.promise(() =>
         server.request(SYMMY_ROUTES.customersBatch.path, {
           body,
-          headers: { 'content-type': 'application/json', 'idempotency-key': idempotencyKey, 'x-api-key': validKey },
+          headers: { 'content-type': 'application/json', 'idempotency-key': key, 'x-api-key': validKey },
           method: 'POST',
         }),
       );
-    const refusal = Effect.fn(function* refusal(body: string) {
+    const refusal = Effect.fn(function* refusal(body: string, { hash, key } = firstKey) {
       server.logs.length = 0;
-      const response = yield* send(body);
+      const response = yield* send(body, key);
       const answer = yield* Effect.promise(() => response.text());
       expect(response.status).toBe(400);
       expect(response.headers.get('content-type')).toContain('application/problem+json');
       const lines = server.logs.filter(({ level }) => level === 'WARN');
       expect(lines).toHaveLength(1);
-      expect(lines[0]?.annotations).toMatchObject({ idempotencyKey, route: 'POST /api/symmy/v1/customers/batch' });
+      expect(lines[0]?.annotations).toMatchObject({
+        idempotencyKeyHash: hash,
+        route: 'POST /api/symmy/v1/customers/batch',
+      });
       const problem = yield* Schema.decodeEffect(
         Schema.fromJsonString(Schema.Struct({ detail: Schema.String, status: Schema.Number, type: Schema.String })),
       )(answer);
@@ -5116,7 +5123,9 @@ it.effect('names the failing fields of a refused body in the log and the answer,
       for (const text of [answer, JSON.stringify(server.logs)]) {
         expect(text).not.toContain(secret);
         expect(text).not.toContain(validKey);
+        expect(text).not.toContain(key);
       }
+      expect(answer).not.toContain(hash);
       return failures;
     });
     for (const [body, expected] of cases) {
@@ -5125,6 +5134,7 @@ it.effect('names the failing fields of a refused body in the log and the answer,
         expect(failures).toContain(text);
       }
     }
+    yield* refusal('{"customers":[]}', secondKey);
     const many = yield* refusal(
       JSON.stringify({ customers: Array.from({ length: 12 }, () => ({ ...person, lastName: 5 })) }),
     );

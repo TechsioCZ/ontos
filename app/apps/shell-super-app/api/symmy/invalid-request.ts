@@ -3,8 +3,10 @@ import { HttpServerRequest } from 'effect/http';
 import type { HttpApiEndpoint, HttpApiError } from 'effect/http-api';
 
 import { SymmyClientIdempotencyKeySchema, symmyInvalidProblem } from './contract.ts';
+import { symmyDigestOf } from './unit-rows.ts';
 
 const MAX_REPORTED_FAILURES = 10;
+const KEY_HASH_LENGTH = 12;
 const isIdempotencyKey = Schema.is(SymmyClientIdempotencyKeySchema);
 
 type Path = readonly PropertyKey[];
@@ -138,12 +140,15 @@ const describeSymmyFailures = (
     : distinct;
 };
 
-/** The caller's key, unless it is malformed or repeats the API key. */
-const loggableIdempotencyKey = ({ headers }: HttpServerRequest.HttpServerRequest): Option.Option<string> => {
+/**
+ * The start of the SHA-256 of the caller's key, unless the key is malformed or repeats the API key. The key is the
+ * caller's free text and may hold personal data, so it is never logged itself.
+ */
+const idempotencyKeyHashOf = ({ headers }: HttpServerRequest.HttpServerRequest): Option.Option<string> => {
   const key = headers['idempotency-key'];
   const credential = headers['x-api-key'];
   return isIdempotencyKey(key) && (credential === undefined || credential === '' || !key.includes(credential))
-    ? Option.some(key)
+    ? Option.some(symmyDigestOf(key).slice(0, KEY_HASH_LENGTH))
     : Option.none();
 };
 
@@ -158,9 +163,9 @@ export const refuseInvalidSymmyRequest = Effect.fn('SymmyIngress.refuseInvalidRe
     Effect.annotateLogs({
       failures,
       route: `${endpoint.method} ${endpoint.path}`,
-      ...Option.match(loggableIdempotencyKey(request), {
+      ...Option.match(idempotencyKeyHashOf(request), {
         onNone: () => ({}),
-        onSome: (idempotencyKey) => ({ idempotencyKey }),
+        onSome: (idempotencyKeyHash) => ({ idempotencyKeyHash }),
       }),
     }),
   );
