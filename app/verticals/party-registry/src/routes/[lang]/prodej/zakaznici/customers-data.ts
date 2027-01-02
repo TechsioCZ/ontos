@@ -78,8 +78,8 @@ import {
   withWritten,
 } from './customer-detail-draft.ts';
 import type { CustomerDraft, CustomerDraftChange, CustomerDraftSource } from './customer-detail-draft.ts';
-import { customerDetailBasis } from './customer-detail-content.tsx';
-import { reviewReason, useClearReviewReason } from './customer-identity-review-panel.tsx';
+import { customerDetailBasis } from './customer-detail-form.ts';
+import { reviewReason, useClearReviewReason } from './customer-review-reason.ts';
 import {
   customerContactEditable,
   customerContactRows,

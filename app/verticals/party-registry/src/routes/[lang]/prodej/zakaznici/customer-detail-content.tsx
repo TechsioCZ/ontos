@@ -3,31 +3,19 @@ import { ViesStatus } from './vies-status.tsx';
 import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
 import { useRouterState } from '@modern-js/plugin-tanstack/runtime';
 import { DetailList, SaveBar, UnsavedChangesDialog, formatDate, requiredLabelFor, saveLabelsFor } from '@app/admin-ui';
-import {
-  EntryTextField,
-  FormReact,
-  FormRoot,
-  TextField,
-  fromPayload,
-  useAtomSet,
-  useAtomSubscribe,
-  useAtomValue,
-} from '@app/core-runtime/ui/form';
+import { FormRoot, useAtomSet, useAtomSubscribe, useAtomValue } from '@app/core-runtime/ui/form';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import { Link } from '@techsio/ui-kit/atoms/link';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
-import { Effect, Option, Schema, Struct } from 'effect';
-import { Atom } from 'effect/reactivity';
+import { Option } from 'effect';
 import { useEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
 
-import { EndContactPointPayloadSchema } from '../../../../../shared/actions/end-contact-point.ts';
-import { UpdatePartyPayloadSchema } from '../../../../../shared/actions/update-party.ts';
 import type { CustomerListItem } from '../../../../api/customers-client.ts';
-import { browserAtomRuntime } from '../../../../runtime/browser-effect-runtime.ts';
 import { CompanyAccess } from './company-access.tsx';
 import { CustomerImpersonation } from './customer-impersonation.tsx';
 import { NAME_KEY, contactDraftKey, contactFieldNames, identifierDraftKey } from './customer-detail-draft.ts';
+import { customerDetailForm, emptyCustomerDetailValues } from './customer-detail-form.ts';
 import type { CustomerDetailSnapshot, useCustomerDetail } from './customers-data.ts';
 import {
   contactFieldsInvalid,
@@ -41,36 +29,6 @@ import {
 
 export const CUSTOMER_DETAIL_KEY = 'party-registry.pages.customers.detail';
 const STATUS_KEY = 'party-registry.pages.customers.status';
-
-/**
- * The editable customer detail: the change basis every save records (the reason and evidence the fact Actions take)
- * and the text of every editable fact, keyed like the detail's one draft. The detail's Uložit and its one-click
- * commands send them, so the form itself is never submitted.
- */
-const customerDetailForm = FormReact.make(
-  fromPayload(EndContactPointPayloadSchema.mapFields(Struct.pick(['reason'])))
-    .addField('evidence', UpdatePartyPayloadSchema.fields.provenanceSource)
-    .addField('facts', Schema.Record(Schema.String, Schema.String)),
-  {
-    fields: { evidence: TextField, facts: EntryTextField, reason: TextField },
-    onSubmit: () => Effect.void,
-    runtime: browserAtomRuntime,
-  },
-);
-
-/** A detail opens with no change basis; its facts come from the record. */
-const emptyCustomerDetailValues = { evidence: '', facts: {}, reason: '' };
-
-/** The change basis typed in the detail: the evidence and reason every save and one-click command records. */
-export const customerDetailBasis: Atom.Atom<{ readonly evidence: string; readonly reason: string }> =
-  customerDetailForm.values.pipe(
-    Atom.map(
-      Option.match({
-        onNone: () => emptyCustomerDetailValues,
-        onSome: ({ evidence, reason }) => ({ evidence, reason }),
-      }),
-    ),
-  );
 
 export type CustomerDetailModel = ReturnType<typeof useCustomerDetail>;
 
