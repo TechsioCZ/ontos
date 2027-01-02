@@ -30062,6 +30062,35 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.optional",
+            "key": "party.registry.contact-point.add-bulk",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "contact-data",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "party.registry.add-contact-points-bulk",
+            "moduleKey": "party.registry",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "party.registry.contact-point.end",
             "kind": "action",
             "modes": [
@@ -32246,6 +32275,35 @@
               "kind": "protected"
             },
             "entrypointKey": "party.registry.update-party",
+            "moduleKey": "party.registry",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.optional",
+            "key": "party.registry.party.update-bulk",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "party-identity",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "party.registry.update-parties-bulk",
             "moduleKey": "party.registry",
             "role": "action",
             "scope": "tenant"

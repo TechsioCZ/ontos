@@ -106,6 +106,8 @@ const commands = HttpApiBuilder.group(OwnerApi, 'partyCommands', (group) =>
     .handle('counterpartyRoleEnd', unexpectedCommand)
     .handle('createPartyRelationship', unexpectedCommand)
     .handle('createPartiesBulk', unexpectedCommand)
+    .handle('addContactPointsBulk', unexpectedCommand)
+    .handle('updatePartiesBulk', unexpectedCommand)
     .handle('createParty', unexpectedCommand)
     .handle('dismissDuplicateCandidate', unexpectedCommand)
     .handle('endContactPoint', unexpectedCommand)

@@ -7,6 +7,10 @@ import {
   bulkOwnerActionAuditEvidence,
   BulkOwnerActionAuditEvidenceSchema,
 } from '@app/shared-contracts/bulk-owner-action';
+import { addContactPointAction } from '../../src/actions/add-contact-point.action.ts';
+import { addContactPointsBulkAction } from '../../src/actions/add-contact-points-bulk.action.ts';
+import { updatePartiesBulkAction } from '../../src/actions/update-parties-bulk.action.ts';
+import { updatePartyAction } from '../../src/actions/update-party.action.ts';
 import { partyRegistryRegisteredWorkloadCalls } from '../../src/registered-workload-calls.ts';
 import {
   bulkOwnerActionItemEvidenceHash,
@@ -69,13 +73,26 @@ it('states in the audit record how every item ended and hashes what the complete
   const hash = bulkOwnerActionItemEvidenceHash(answers, new Map([['a', { matched: 1 }]]));
   const evidence = bulkOwnerActionAuditEvidence(answers, hash);
   expect(Schema.is(BulkOwnerActionAuditEvidenceSchema)(evidence)).toBe(true);
-  expect(evidence).toMatchObject({ completed: 1, itemCount: 3, refused: 1, unavailable: 1 });
+  expect(evidence).toMatchObject({ completed: 1, itemCount: 3, refused: 1, refusedItems: ['b'], unavailable: 1 });
+  // Core takes at most 4096 bytes of evidence, also when a full call refused every item under the longest key.
+  const refused = Array.from({ length: BULK_OWNER_ACTION_ITEM_LIMIT }, (_, index) => ({
+    itemKey: `${index}`.padStart(200, 'x'),
+    outcome: 'REFUSED',
+  }));
+  expect(
+    new TextEncoder().encode(JSON.stringify(bulkOwnerActionAuditEvidence(refused, hash, () => []))).length,
+  ).toBeLessThan(4096);
   expect(bulkOwnerActionItemEvidenceHash(answers, new Map([['a', { matched: 2 }]]))).not.toBe(hash);
 });
 
 it('lets a source writer ask Privacy about the items of a bulk Party Action in one declared set read', () => {
   const provider = 'privacy.core.api.source-processing-eligibility-set';
-  for (const action of ['create-parties-bulk', 'onboard-counterparty-customers-bulk']) {
+  for (const action of [
+    'add-contact-points-bulk',
+    'create-parties-bulk',
+    'onboard-counterparty-customers-bulk',
+    'update-parties-bulk',
+  ]) {
     expect(
       partyRegistryRuntimeManifest.requirements?.operations?.filter(
         (requirement) =>
@@ -88,4 +105,23 @@ it('lets a source writer ask Privacy about the items of a bulk Party Action in o
       (call) => call.entrypointKey === provider && call.sourceWorkloadKey === 'party.registry.source-write',
     ),
   ).toHaveLength(1);
+});
+
+it('opens a bulk contact or name command to nobody its single command does not serve', () => {
+  for (const [bulk, single] of [
+    [addContactPointsBulkAction.descriptor, addContactPointAction.descriptor],
+    [updatePartiesBulkAction.descriptor, updatePartyAction.descriptor],
+  ] as const) {
+    expect(bulk.accessWorkload?.workloads).toEqual(single.accessWorkload?.workloads);
+    // No caller may act for somebody else through it, and no Role level includes it: only a sensitive grant by name does.
+    expect('accessActor' in bulk).toBe(false);
+    expect(bulk.accessDeclaration).toMatchObject({
+      modes: single.accessDeclaration?.modes,
+      placement: single.accessDeclaration?.placement,
+      risk: 'sensitive',
+    });
+    expect(single.accessDeclaration?.risk).toBe('sensitive');
+    expect(bulk.legalEntityScope).toBe(single.legalEntityScope);
+    expect(bulk.policies).toEqual(single.policies);
+  }
 });

@@ -17,6 +17,7 @@ import {
 } from './application-migration-pending.mts';
 import { runOwnerMigrationConvergence } from './migration-convergence-cli.mts';
 import { migrateOwnerFolder, migrationDatabaseLayer } from './migration-convergence.mts';
+import { buildLiveIndex, SYMMY_JOB_RECORD_INDEX } from './migration-convergence-live-index.mts';
 import { bootstrapApplicationRoles } from './postgres/bootstrap-runtime-role.mts';
 import { reconcileSecurityAlertLogin } from './postgres/security-alert-login.mts';
 import { bootstrapSpiceDatabase } from './postgres/bootstrap-spicedb-database.mts';
@@ -178,6 +179,17 @@ const migrate = (relativeDirectory, config) =>
     return yield* Console.log(`[migrator] ${owner}: ${applied}`);
   });
 
+/** The running release writes this table all the time, so its index is built before, and outside, the migration. */
+const buildSymmyJobRecordIndex = buildLiveIndex(SYMMY_JOB_RECORD_INDEX).pipe(
+  Effect.tap((outcome) => Console.log(`[migrator] ${SYMMY_JOB_RECORD_INDEX.name}: ${outcome}`)),
+  Effect.mapError((cause) => new MigratorError(`${SYMMY_JOB_RECORD_INDEX.name} could not be built`, cause)),
+  Layer.effectDiscard,
+  Layer.provide(migrationDatabaseLayer('core')),
+  Layer.build,
+  Effect.scoped,
+  timedBootStage('migrator.symmy-job-record-index'),
+);
+
 /** @param {ReturnType<typeof createServer>} server - Readiness server owned by the Effect scope. */
 const closeServer = (server) =>
   Effect.callback((resume) => {
@@ -269,6 +281,7 @@ const checkAccessCatalogPublication = Effect.scoped(
 );
 
 const ownerMigrations = Effect.gen(function* ownerMigrationsEffect() {
+  yield* buildSymmyJobRecordIndex;
   yield* migrateConvergentOwner('core');
   yield* migrate('apps/shell-super-app', 'drizzle.auth.config.ts');
   yield* migrateConvergentOwner('party');

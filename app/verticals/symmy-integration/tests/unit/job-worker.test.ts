@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 
 import {
+  OutboxWake,
   OutboxWorkerDeferred,
   OutboxWorkerTenantScope,
   OutboxWorkerTenantScopeError,
@@ -61,7 +62,12 @@ import { SymmyRequestTenantSchema } from '../../shared/domain/symmy-price-list-b
 import { buildSymmyPriceBatchPlan } from '../../src/persistence/symmy-price-batch-plan.ts';
 import { SymmyCustomerRowsSchema } from '../../shared/domain/symmy-customer-batch.ts';
 import { buildSymmyCustomerPlan, symmyCustomerPlannedOperations } from '../../src/persistence/symmy-customer-plan.ts';
-import type { SymmyCallClaim, symmyJobExecutionStore } from '../../src/persistence/symmy-job-execution-store.ts';
+import type {
+  SymmyCallClaim,
+  SymmyComparedStep,
+  SymmyNewerJobVerdict,
+  symmyJobExecutionStore,
+} from '../../src/persistence/symmy-job-execution-store.ts';
 import {
   SymmyJobExecutionStoreError,
   projectSymmyExecutionJob,
@@ -405,6 +411,12 @@ const harness = () => {
   let systemEligible = true;
   let routeEligible = true;
   let orderReady = true;
+  /** Whether an older job that names a record of this one is still open. */
+  let olderJobOpen = false;
+  /** The steps a newer job has overtaken. */
+  const supersededSteps = new Set<string>();
+  /** The steps a newer job has started on and not ended yet. */
+  const undecidedSteps = new Set<string>();
   /** What the claim makes of one effect: held by another delivery, waiting for an earlier order, or refused for good. */
   const lineage = new Map<string, 'busy' | 'free' | 'waiting' | 'refused'>();
   let notified = 0;
@@ -667,6 +679,7 @@ const harness = () => {
         };
         return true;
       }),
+    nextJobInTurn: () => Effect.succeedNone,
     readEffect: (_jobId: string, markedId: string) =>
       Effect.suspend(() => {
         effectReads += 1;
@@ -876,6 +889,24 @@ const harness = () => {
         };
         return true;
       }),
+    supersededSteps: (_jobId: string, steps: readonly SymmyComparedStep[]) =>
+      Effect.sync(() => {
+        statements += 1;
+        const verdicts = new Map<string, SymmyNewerJobVerdict>();
+        for (const step of steps) {
+          if (supersededSteps.has(step.effectId)) {
+            verdicts.set(step.effectId, 'overtaken');
+          } else if (undecidedSteps.has(step.effectId)) {
+            verdicts.set(step.effectId, 'undecided');
+          }
+        }
+        return verdicts;
+      }),
+    waitsForOlder: () =>
+      Effect.sync(() => {
+        statements += 1;
+        return olderJobOpen;
+      }),
   };
   /** The staff entry writer called once at delivery end; absent, delivery writes no staff entry. */
   let staffEntries: ((facts: SymmyJobStaffFacts) => Effect.Effect<void>) | undefined;
@@ -993,6 +1024,7 @@ const harness = () => {
           storeFor: () => store,
         }),
         Effect.provideService(OutboxWorkerTenantScope, tenantScope),
+        Effect.provideService(OutboxWake, { advance: () => Effect.die('No job is called before its time') }),
         Effect.provideService(SymmyJobNotification, { deliver: deliverNotification }),
         Effect.provideService(SymmyJobNotificationStore, {
           claim: () => Effect.die('Unexpected native notification store'),
@@ -1042,6 +1074,9 @@ const harness = () => {
     },
     notified: () => notified,
     /** Every callback handed to the notification service, in order. */
+    olderJobOpen: (value: boolean) => {
+      olderJobOpen = value;
+    },
     orderReady: (value: boolean) => {
       orderReady = value;
     },
@@ -1084,10 +1119,12 @@ const harness = () => {
     },
     stateRefreshes: () => stateRefreshes,
     stateRefreshRows: () => stateRefreshRows,
+    supersededSteps,
     systemEligibilityReads: () => systemEligibilityReads,
     systemEligible: (value: boolean) => {
       systemEligible = value;
     },
+    undecidedSteps,
     /** Database work of every delivery so far: tenant transactions, all their statements, and the reads among them. */
     work: () => ({ authorityReads, effectReads, originalEligibilityReads, statements, transactions }),
   };
@@ -1133,6 +1170,26 @@ const waveIndex = (job: SymmyExecutionJob): ReadonlyMap<string, SymmyExecutionJo
   new Map(job.effects.map((saved) => [saved.effect.ref.effectId, saved]));
 
 describe('Symmy durable execution and original-effect recovery', () => {
+  it.effect('rests a job and calls no owner while an older job of the same record is open, then runs it', () =>
+    Effect.gen(function* olderJobFirst() {
+      const fixture = harness();
+      const worker = yield* fixture.makeWorker();
+      fixture.olderJobOpen(true);
+      const now = yield* Clock.currentTimeMillis;
+      const waiting = yield* worker.execute({ jobId }, context).pipe(Effect.flip);
+      assert(Schema.is(OutboxWorkerDeferred)(waiting));
+      expect(waiting.wakeAtMs).toBe(now + 60_000);
+      expect(fixture.claimed).toEqual([]);
+      expect(fixture.executed).toHaveLength(0);
+      fixture.olderJobOpen(false);
+      yield* worker.execute({ jobId }, context);
+      expect(fixture.executed.map(({ ref }) => ref.effectId)).toEqual([effectId]);
+      // Everything of it is written now, so it waits for nobody any more.
+      fixture.olderJobOpen(true);
+      yield* worker.execute({ jobId }, context);
+      expect(fixture.executed).toHaveLength(1);
+    }).pipe(Effect.scoped),
+  );
   it.effect('finishes a terminal denied remainder without dispatching owners or repeating accepted siblings', () =>
     Effect.gen(function* terminalDeniedRemainder() {
       const fixture = harness();
@@ -1961,30 +2018,30 @@ describe('Symmy durable execution and original-effect recovery', () => {
       const update = { receipt: false, resolved: false };
       const dependentCreate = { receipt: true, resolved: true };
       // `before` is what the same delivery spent when every fact, the authority and the claim had its own transaction.
-      // Load, system eligibility, wave refresh and staff entry are four transactions of every delivery.
+      // Load, system eligibility, wave refresh, staff entry and the call of the next job are five transactions of every delivery.
       const cases = [
         // Per update: claim with authority, request pins, proof with its invocation, outcome.
         {
-          after: { statements: 58, transactions: 8 },
+          after: { statements: 65, transactions: 9 },
           before: { statements: 73, transactions: 10 },
           effects: one,
           records: update,
         },
         {
-          after: { statements: 275, transactions: 36 },
+          after: { statements: 282, transactions: 37 },
           before: { statements: 395, transactions: 52 },
           effects: eightEffects,
           records: update,
         },
         // A dependent create also stores its resolved command, with the pins, and its receipt, with the outcome.
         {
-          after: { statements: 60, transactions: 8 },
+          after: { statements: 67, transactions: 9 },
           before: { statements: 87, transactions: 12 },
           effects: one,
           records: dependentCreate,
         },
         {
-          after: { statements: 291, transactions: 36 },
+          after: { statements: 298, transactions: 37 },
           before: { statements: 507, transactions: 68 },
           effects: eightEffects,
           records: dependentCreate,
@@ -2227,8 +2284,8 @@ describe('Symmy durable execution and original-effect recovery', () => {
         authorityReads: 0,
         effectReads: 0,
         originalEligibilityReads: 16,
-        statements: 274,
-        transactions: 16 * 2 + 5,
+        statements: 281,
+        transactions: 16 * 2 + 6,
       });
     }),
   );
@@ -2244,7 +2301,7 @@ describe('Symmy durable execution and original-effect recovery', () => {
       expect(fixture.executed).toHaveLength(8);
       expect(fixture.job().effects.every(({ state }) => state === 'settled')).toBe(true);
       // Before: 45 transactions and 338 statements.
-      expect(fixture.work()).toMatchObject({ statements: 218, transactions: 8 * 2 + 8 + 5 });
+      expect(fixture.work()).toMatchObject({ statements: 225, transactions: 8 * 2 + 8 + 6 });
     }),
   );
 
@@ -2252,8 +2309,8 @@ describe('Symmy durable execution and original-effect recovery', () => {
     Effect.gen(function* linearPlanWork() {
       // Before: 3,192 item key reads for 16 items and 176,064 for 128, with 199 and 1,543 transactions.
       for (const { count, transactions } of [
-        { count: 16, transactions: 135 },
-        { count: 128, transactions: 1031 },
+        { count: 16, transactions: 136 },
+        { count: 128, transactions: 1032 },
       ]) {
         const { job, reads } = countedImportJob(count);
         const fixture = harness();
@@ -3709,6 +3766,141 @@ describe('Symmy bulk owner calls', () => {
     30_000,
   );
 
+  it.effect('leaves what a newer job has overtaken out of a new call, but still recovers a call that was sent', () =>
+    Effect.gen(function* leavesOutSuperseded() {
+      const overtaken = harness();
+      overtaken.replaceJob({ ...customersJob(group(3)), routeKey: 'customersBatch' });
+      overtaken.supersededSteps.add(customerId(1));
+      const owner = bulkOwner(overtaken, [{ bulkActionKey, operation }]);
+      yield* (yield* owner.worker).execute({ jobId }, context);
+      expect(owner.calls.map(({ effectIds }) => effectIds)).toEqual([[customerId(0), customerId(2)]]);
+      expect([0, 1, 2].map((index) => statusOf(overtaken, index))).toEqual([
+        'accepted_change',
+        'stale',
+        'accepted_change',
+      ]);
+
+      for (const { answers, calls, delivery } of [
+        // The owner wrote the call and its reply was lost: it is recovered whatever a newer job did since.
+        {
+          answers: ['accepted_change', 'accepted_change'],
+          calls: [
+            [0, 1],
+            [0, 1],
+          ],
+          delivery: 'reply_lost' as const,
+        },
+        // The call never arrived: the overtaken effect is not sent again, and the other one goes without it.
+        { answers: ['stale', 'accepted_change'], calls: [[0, 1], [1]], delivery: 'request_lost' as const },
+      ]) {
+        const sent = harness();
+        sent.replaceJob({ ...customersJob(group(2)), routeKey: 'customersBatch' });
+        const lost = bulkOwner(sent);
+        lost.lostAs(undecidable);
+        lost.deliver(delivery);
+        const worker = yield* lost.worker;
+        yield* worker.execute({ jobId }, context).pipe(Effect.flip);
+        sent.supersededSteps.add(customerId(0));
+        const next = yield* Effect.forkChild(worker.execute({ jobId }, context));
+        yield* TestClock.adjust('30 seconds');
+        yield* Fiber.join(next);
+        expect(lost.calls.map(({ effectIds }) => effectIds)).toEqual(calls.map((call) => call.map(customerId)));
+        expect([0, 1].map((index) => statusOf(sent, index))).toEqual(answers);
+      }
+    }),
+  );
+
+  it.effect('logs how many steps ended stale and how many were not written behind one, by job id and counts only', () =>
+    Effect.gen(function* logsStale() {
+      const fixture = harness();
+      const behind = [0, 0, 1].map((parent, index) =>
+        customer(3 + index, [{ effectKey: 'step', itemKey: `customer-${parent}` }]),
+      );
+      // 3 and 4 need the stale step 0. 5 needs the refused step 1, which has nothing to do with a newer job.
+      fixture.replaceJob(customersJob([...group(3), ...behind]));
+      const refusals = new Map([
+        [customerId(0), 'stale' as const],
+        [customerId(1), 'denied' as const],
+      ]);
+      fixture.execute((effect) => {
+        const status = refusals.get(effect.ref.effectId);
+        return status === undefined
+          ? defaultExecute(effect)
+          : Effect.succeed({ effectId: effect.ref.effectId, owner: effect.ref.operation.moduleId, status });
+      });
+      const messages: unknown[] = [];
+      const logger = Logger.make(({ message }) => {
+        if (JSON.stringify(message).includes('symmy.job.steps_ended_stale')) {
+          messages.push(message);
+        }
+      });
+      const worker = yield* fixture.makeWorker();
+      const deliver = worker
+        .execute({ jobId }, context)
+        .pipe(Effect.provideService(References.CurrentLoggers, new Set([logger])));
+      yield* deliver;
+      expect([0, 1, 2, 3, 4, 5].map((index) => statusOf(fixture, index))).toEqual([
+        'stale',
+        'denied',
+        'accepted_change',
+        'unsupported',
+        'unsupported',
+        'unsupported',
+      ]);
+      const line = {
+        boundary: 'symmy-job-worker',
+        event: 'symmy.job.steps_ended_stale',
+        jobId,
+        steps: 1,
+        unsupportedBehindStale: 2,
+      };
+      expect(messages).toEqual([[line]]);
+      // Each delivery counts only what it ended itself.
+      yield* deliver;
+      expect(messages).toHaveLength(1);
+    }),
+  );
+
+  it.effect('keeps a step a newer job has not ended yet out of a new call and out of the repeat of a lost one', () =>
+    Effect.gen(function* keepsOutUndecided() {
+      const fresh = harness();
+      fresh.replaceJob({ ...customersJob(group(3)), routeKey: 'customersBatch' });
+      fresh.undecidedSteps.add(customerId(1));
+      const owner = bulkOwner(fresh, [{ bulkActionKey, operation }]);
+      const worker = yield* owner.worker;
+      expect(yield* worker.execute({ jobId }, context).pipe(Effect.flip)).toBeInstanceOf(OutboxWorkerDeferred);
+      expect(owner.calls.map(({ effectIds }) => effectIds)).toEqual([[customerId(0), customerId(2)]]);
+      expect(statusOf(fresh, 1)).toBeUndefined();
+      // The newer job was refused, so the step is this job's to write after all.
+      fresh.undecidedSteps.clear();
+      yield* worker.execute({ jobId }, context);
+      expect(owner.calls.map(({ effectIds }) => effectIds)).toEqual([[customerId(0), customerId(2)], [customerId(1)]]);
+      expect([0, 1, 2].map((index) => statusOf(fresh, index))).toEqual([
+        'accepted_change',
+        'accepted_change',
+        'accepted_change',
+      ]);
+
+      const sent = harness();
+      sent.replaceJob({ ...customersJob(group(2)), routeKey: 'customersBatch' });
+      const lost = bulkOwner(sent);
+      lost.lostAs(undecidable);
+      lost.deliver('request_lost');
+      const again = yield* lost.worker;
+      yield* again.execute({ jobId }, context).pipe(Effect.flip);
+      sent.undecidedSteps.add(customerId(0));
+      const next = yield* Effect.forkChild(again.execute({ jobId }, context).pipe(Effect.flip));
+      yield* TestClock.adjust('30 seconds');
+      expect(yield* Fiber.join(next)).toBeInstanceOf(OutboxWorkerDeferred);
+      expect(lost.calls.map(({ effectIds }) => effectIds)).toEqual([[customerId(0), customerId(1)], [customerId(1)]]);
+      sent.undecidedSteps.clear();
+      sent.supersededSteps.add(customerId(0));
+      yield* again.execute({ jobId }, context);
+      expect(lost.calls).toHaveLength(2);
+      expect([0, 1].map((index) => statusOf(sent, index))).toEqual(['stale', 'accepted_change']);
+    }),
+  );
+
   it.effect('ends what needs no call before the call, which carries the others alone', () =>
     Effect.gen(function* endsUnsent() {
       const fixture = harness();
@@ -3777,8 +3969,8 @@ describe('Symmy bulk owner calls', () => {
         Array.from({ length: 16 }, () => 'accepted_no_change'),
       );
       // The claim and the outcomes, with the end of the wave, are two transactions beside load, system eligibility and
-      // staff entry. Before: 21, and 6 while the end of the wave was read in one of its own.
-      expect(fixture.work().transactions).toBe(5);
+      // staff entry and the call of the next job. Before: 21, and 6 while the end of the wave was read in one of its own.
+      expect(fixture.work().transactions).toBe(6);
       expect(fixture.settleOrder).toEqual(group(16).map((_, index) => customerId(index)));
     }),
   );
@@ -4010,7 +4202,11 @@ describe('Symmy bulk owner calls', () => {
             const owner = bulkOwner(
               fixture,
               operations.map((each) => ({
-                bulkActionKey: bulkForms ? symmyBulkOwnerOperationOf(each.entrypointKey)?.actionKey : undefined,
+                // A name that settles without its owner is in no call, in either form.
+                bulkActionKey:
+                  bulkForms && each.entrypointKey !== 'party.registry.update-party'
+                    ? symmyBulkOwnerOperationOf(each.entrypointKey)?.actionKey
+                    : undefined,
                 operation: each,
               })),
             );
@@ -4038,9 +4234,9 @@ describe('Symmy bulk owner calls', () => {
       const fixture = harness();
       fixture.replaceJob(customersJob(group(16)));
       yield* (yield* bulkOwner(fixture).worker).execute({ jobId }, context);
-      // Claim, pins, and proof with outcomes are three transactions beside load, system eligibility and staff entry. The
-      // last of them reads the end of the wave as well: a transaction of its own did, which made seven.
-      expect(fixture.work().transactions).toBe(6);
+      // Claim, pins, and proof with outcomes are three transactions beside load, system eligibility, staff entry and the
+      // call of the next job. The last of them reads the end of the wave as well: a transaction of its own did before.
+      expect(fixture.work().transactions).toBe(7);
       const single = harness();
       single.replaceJob(customersJob(group(1)));
       yield* (yield* bulkOwner(single).worker).execute({ jobId }, context);
@@ -4065,7 +4261,7 @@ describe('Symmy bulk owner calls', () => {
       yield* Fiber.join(delivery);
       expect(owner.sizes()).toEqual([16, 16]);
       expect(fixture.attemptingAtRefresh).toEqual([0]);
-      expect(fixture.work().transactions).toBe(2 * 3 + 3);
+      expect(fixture.work().transactions).toBe(2 * 3 + 4);
       expect(allAccepted(fixture)).toBe(true);
     }),
   );
@@ -4084,7 +4280,7 @@ describe('Symmy bulk owner calls', () => {
         // Neither call sees the other committed, so neither keeps a state that misses it.
         expect(fixture.attemptingAtRefresh).toEqual([0, 0]);
         const [callTransactions, lastWaveRead] = local ? [2, 1] : [3, 0];
-        expect(fixture.work().transactions).toBe(3 * callTransactions + 3 + 1 + lastWaveRead);
+        expect(fixture.work().transactions).toBe(3 * callTransactions + 4 + 1 + lastWaveRead);
         expect(fixture.job().effects.every(({ state }) => state === 'settled')).toBe(true);
         expect(fixture.claimed).toHaveLength(33);
       }

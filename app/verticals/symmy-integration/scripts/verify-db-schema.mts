@@ -191,6 +191,7 @@ const verifyJobIndexes = Effect.fn('SymmySchema.verifyJobIndexes')(function* ver
   const [index] = yield* client<{
     readonly page_index: boolean;
     readonly recent_index: boolean;
+    readonly record_index: boolean;
     readonly unsettled_index: boolean;
   }>`
     select exists(select 1 from pg_catalog.pg_index i join pg_catalog.pg_class x on x.oid = i.indexrelid
@@ -209,6 +210,13 @@ const verifyJobIndexes = Effect.fn('SymmySchema.verifyJobIndexes')(function* ver
           and (select array_agg(pg_catalog.pg_get_indexdef(i.indexrelid, n, true) order by n)
             from generate_series(1,2) n) = array['tenant_id','settled_at']) as recent_index,
       exists(select 1 from pg_catalog.pg_index i
+        where i.indrelid = 'symmy_integration.job_effects'::regclass
+          and i.indexrelid = to_regclass('symmy_integration.symmy_job_effects_record_ix')
+          and i.indisvalid and not i.indisunique and i.indpred is null and i.indnkeyatts = 3
+          and (select array_agg(pg_catalog.pg_get_indexdef(i.indexrelid, n, true) order by n)
+            from generate_series(1,3) n)
+            = array['tenant_id','(effect #>> ''{ref,occurrence,record,sourceRecordId}''::text[])','job_id']) as record_index,
+      exists(select 1 from pg_catalog.pg_index i
         where i.indrelid = 'symmy_integration.import_jobs'::regclass
           and i.indexrelid = to_regclass('symmy_integration.symmy_import_jobs_page_ix')
           and i.indisvalid and not i.indisunique and i.indpred is null and i.indnkeyatts = 4
@@ -220,6 +228,9 @@ const verifyJobIndexes = Effect.fn('SymmySchema.verifyJobIndexes')(function* ver
   }
   if (index?.page_index !== true) {
     yield* new SymmySchemaVerificationError({ reason: 'Symmy import page index is absent or mismatched' });
+  }
+  if (index?.record_index !== true) {
+    yield* new SymmySchemaVerificationError({ reason: 'Symmy job effect record index is absent or mismatched' });
   }
   if (index?.unsettled_index !== true) {
     yield* new SymmySchemaVerificationError({ reason: 'Symmy unsettled job effect index is absent or mismatched' });
@@ -331,10 +342,13 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'settle_symmy_job_notification',
     'stamp_effect_settlement',
     'symmy_job_effect_pin',
+    'symmy_job_waits_for_older',
     'symmy_membership_ledger_namespace',
     'symmy_membership_lineage',
+    'symmy_next_job_in_turn',
     'symmy_original_route_active',
     'symmy_source_selector_code',
+    'symmy_superseded_steps',
   ];
   // Trigger and fixture routines the runtime role never calls directly.
   const privateRoutines = new Set([

@@ -597,6 +597,12 @@ export const symmyJobEffects = symmyIntegrationSchema.table.withRLS(
     index('symmy_job_effects_unsettled_ix')
       .on(table.tenantId, table.jobId)
       .where(sql`${table.state} <> 'settled'`),
+    // Which jobs name one source record: asked before a job runs, so that an older one of the same record runs first.
+    index('symmy_job_effects_record_ix').on(
+      table.tenantId,
+      sql`(${table.effect} #>> '{ref,occurrence,record,sourceRecordId}')`,
+      table.jobId,
+    ),
     foreignKey({
       columns: [table.tenantId, table.jobId],
       foreignColumns: [symmyImportJobs.tenantId, symmyImportJobs.jobId],

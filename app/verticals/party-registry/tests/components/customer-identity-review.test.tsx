@@ -353,6 +353,8 @@ const network = browserNetwork(
         .handle('counterpartyRoleEnd', () => Effect.die('Unexpected counterpartyRoleEnd'))
         .handle('createPartyRelationship', () => Effect.die('Unexpected createPartyRelationship'))
         .handle('createPartiesBulk', () => Effect.die('Unexpected createPartiesBulk'))
+        .handle('addContactPointsBulk', () => Effect.die('Unexpected addContactPointsBulk'))
+        .handle('updatePartiesBulk', () => Effect.die('Unexpected updatePartiesBulk'))
         .handle('createParty', () => Effect.die('Unexpected createParty'))
         .handle('dismissDuplicateCandidate', ({ payload }) =>
           Effect.gen(function* receive() {

@@ -1078,6 +1078,30 @@ export const symmyIntegrationRegisteredWorkloadCalls = [
     workerKey: integrationSymmyExecuteSymmyJob,
     workloadKey: partyRegistrySourceWrite,
   },
+  // The bulk form the job worker sends PartyUpdate effects in. A lost reply is recovered by the same call: the resend
+  // of its pinned request under its pinned key, which Core answers from the saved reply without a second write.
+  {
+    audience: partyRegistry,
+    declarationKey: 'party.registry.party.update-bulk',
+    entrypointKey: 'party.registry.update-parties-bulk',
+    jobKey: integrationSymmyExecuteSymmyJob,
+    legalEntityScope: 'optional',
+    schemaVersion: '1',
+    workerKey: integrationSymmyExecuteSymmyJob,
+    workloadKey: partyRegistrySourceWrite,
+  },
+  // The bulk form the job worker sends AddPartyContactPoint effects in. A lost reply is recovered by the same call: the resend
+  // of its pinned request under its pinned key, which Core answers from the saved reply without a second write.
+  {
+    audience: partyRegistry,
+    declarationKey: 'party.registry.contact-point.add-bulk',
+    entrypointKey: 'party.registry.add-contact-points-bulk',
+    jobKey: integrationSymmyExecuteSymmyJob,
+    legalEntityScope: 'optional',
+    schemaVersion: '1',
+    workerKey: integrationSymmyExecuteSymmyJob,
+    workloadKey: partyRegistrySourceWrite,
+  },
   // The bulk form the job worker sends OnboardCounterpartyCustomer effects in. A lost reply is recovered by the same call: the resend
   // of its pinned request under its pinned key, which Core answers from the saved reply without a second write.
   {

@@ -1,9 +1,8 @@
 import { Schema } from 'effect';
 
 /**
- * The one shape every bulk owner Action of an integration engine shares (`party.registry.create-parties-bulk`,
- * `party.registry.onboard-counterparty-customers-bulk`, `commerce.customer-context.ensure-retail-customer-profiles-bulk`,
- * `commerce.customer-context.create-counterparty-purchasing-profiles-bulk`, `commerce.pricing.define-prices-bulk`).
+ * The one shape every bulk owner Action of an integration engine shares, such as `party.registry.create-parties-bulk`
+ * or `commerce.pricing.define-prices-bulk`.
  *
  * - The payload is a list of one to `BULK_OWNER_ACTION_ITEM_LIMIT` items. An item is the single Action's own payload
  *   under the caller's stable key for it; no two items share a key.
@@ -45,24 +44,60 @@ export type BulkOwnerActionAnswer<Result, Refusal> =
   | { readonly itemKey: BulkOwnerActionItemKey; readonly outcome: 'REFUSED'; readonly refusal: Refusal }
   | { readonly itemKey: BulkOwnerActionItemKey; readonly outcome: 'UNAVAILABLE' };
 
+/** The ids of the records the completed items acted on, each once, under the type of the record. */
+const BulkOwnerActionAuditRecordsSchema = Schema.Record(
+  Schema.String,
+  Schema.Array(Schema.String.pipe(Schema.brand('BulkOwnerActionResourceId'))),
+);
+interface BulkOwnerActionAuditRef {
+  readonly resourceId: string;
+  readonly resourceType: string;
+}
+
 /** What the audit record of a bulk Action states of its items. */
 export const BulkOwnerActionAuditEvidenceSchema = Schema.Struct({
   completed: Schema.Finite,
   itemCount: Schema.Finite,
   /** The hash of every completed item's own audit evidence under its key; the owner rows hold the evidence itself. */
   itemEvidenceHash: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
+  /**
+   * Every record the completed items acted on; the domain events of the call say which of them changed. Ids alone: Core
+   * takes at most 4096 bytes of evidence, and a full call names two records for each of its 16 items.
+   */
+  records: Schema.optionalKey(BulkOwnerActionAuditRecordsSchema),
   refused: Schema.Finite,
+  /** The caller's keys of the refused items, when there are any: for an integration effect, its effect id. */
+  refusedItems: BulkOwnerActionItemKeySchema.pipe(Schema.Array, Schema.optionalKey),
   unavailable: Schema.Finite,
 });
 
-/** The audit evidence of a bulk Action: how its items ended, and the hash of what the completed ones recorded. */
-export const bulkOwnerActionAuditEvidence = (
-  answers: readonly { readonly itemKey: string; readonly outcome: string }[],
+/**
+ * The audit evidence of a bulk Action: how its items ended, which were refused, the hash of what the completed ones recorded and, when the
+ * owner names them, the records each completed item acted on; `recordsOf` names none for an item that ended otherwise.
+ */
+export const bulkOwnerActionAuditEvidence = <Answer extends { readonly itemKey: string; readonly outcome: string }>(
+  answers: readonly Answer[],
   itemEvidenceHash: string,
-): typeof BulkOwnerActionAuditEvidenceSchema.Type => ({
-  completed: answers.filter(({ outcome }) => outcome === 'COMPLETED').length,
-  itemCount: answers.length,
-  itemEvidenceHash,
-  refused: answers.filter(({ outcome }) => outcome === 'REFUSED').length,
-  unavailable: answers.filter(({ outcome }) => outcome === 'UNAVAILABLE').length,
-});
+  recordsOf?: (answer: Answer) => readonly BulkOwnerActionAuditRef[],
+): typeof BulkOwnerActionAuditEvidenceSchema.Encoded => {
+  const refusedItems = answers.flatMap(({ itemKey, outcome }) => (outcome === 'REFUSED' ? [itemKey] : []));
+  const counted = {
+    completed: answers.filter(({ outcome }) => outcome === 'COMPLETED').length,
+    itemCount: answers.length,
+    itemEvidenceHash,
+    refused: refusedItems.length,
+    unavailable: answers.filter(({ outcome }) => outcome === 'UNAVAILABLE').length,
+  };
+  const evidence = refusedItems.length === 0 ? counted : { ...counted, refusedItems };
+  if (recordsOf === undefined) {
+    return evidence;
+  }
+  const records = new Map<string, Set<string>>();
+  for (const { resourceId, resourceType } of answers.flatMap((answer) => recordsOf(answer))) {
+    records.set(resourceType, (records.get(resourceType) ?? new Set()).add(resourceId));
+  }
+  return {
+    ...evidence,
+    records: Object.fromEntries([...records].map(([resourceType, ids]) => [resourceType, [...ids]])),
+  };
+};

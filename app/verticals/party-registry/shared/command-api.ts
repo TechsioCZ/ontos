@@ -44,6 +44,11 @@ import {
 } from './actions/mark-duplicate-candidate-needs-evidence.ts';
 import { MatchPartyPayloadSchema, MatchPartyResultSchema } from './actions/match-party.ts';
 import {
+  AddContactPointsBulkPayloadSchema,
+  AddContactPointsBulkResultSchema,
+} from './actions/add-contact-points-bulk.ts';
+import { UpdatePartiesBulkPayloadSchema, UpdatePartiesBulkResultSchema } from './actions/update-parties-bulk.ts';
+import {
   OnboardCounterpartyCustomersBulkPayloadSchema,
   OnboardCounterpartyCustomersBulkResultSchema,
 } from './actions/onboard-counterparty-customers-bulk.ts';
@@ -411,6 +416,13 @@ export const partyRegistryCommandsApi = HttpApi.make('PartyRegistryCommandsApi')
       }),
     )
     .add(
+      HttpApiEndpoint.post('addContactPointsBulk', '/party-registry/actions/add-contact-points-bulk', {
+        error: commandErrors,
+        payload: Schema.toEncoded(AddContactPointsBulkPayloadSchema),
+        success: AddContactPointsBulkResultSchema,
+      }),
+    )
+    .add(
       HttpApiEndpoint.post('addPartyOfficialIdentifier', '/party-registry/actions/add-party-official-identifier', {
         error: commandErrors,
         payload: Schema.toEncoded(AddPartyOfficialIdentifierPayloadSchema),
@@ -621,6 +633,13 @@ export const partyRegistryCommandsApi = HttpApi.make('PartyRegistryCommandsApi')
         error: commandErrors,
         payload: Schema.toEncoded(UpdatePartyPayloadSchema),
         success: UpdatePartyResultSchema,
+      }),
+    )
+    .add(
+      HttpApiEndpoint.post('updatePartiesBulk', '/party-registry/actions/update-parties-bulk', {
+        error: commandErrors,
+        payload: Schema.toEncoded(UpdatePartiesBulkPayloadSchema),
+        success: UpdatePartiesBulkResultSchema,
       }),
     )
     .middleware(PartyCommandSchemaErrorMiddleware),

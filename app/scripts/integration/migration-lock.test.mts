@@ -7,6 +7,7 @@ import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
 import { makeTestPgSession } from '../../packages/core-runtime/tests/support/database.ts';
+import { buildLiveIndex } from '../migration-convergence-live-index.mts';
 import { migrateOwnerFolder } from '../migration-convergence.mts';
 
 /** Explicit disposable loopback cluster only; never consult workspace configuration or dotenv. */
@@ -155,6 +156,55 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServ
         }),
       ),
     300_000,
+  );
+
+  suite.effect(
+    'an index of a table in use is built while imports go on writing, and a cut-off build starts again',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* liveIndexProof() {
+          const { db, importer, migrator } = yield* ownDatabase;
+          const index = { keys: '(id)', name: 'live_probe_ix', schema: 'public', table: 'live_probe' };
+          const build = buildLiveIndex(index).pipe(Effect.provideService(PgClient.PgClient, migrator));
+          const valid = db`select indisvalid as valid from pg_index where indexrelid = to_regclass('public.live_probe_ix')`;
+          expect(yield* build).toBe('no table yet');
+          yield* db`create table live_probe(id int)`;
+          yield* db`insert into live_probe values (1), (1)`;
+
+          const ready = yield* Deferred.make<boolean>();
+          const finish = yield* Deferred.make<boolean>();
+          const writing = yield* importer
+            .withTransaction(
+              Effect.gen(function* openImport() {
+                yield* importer`insert into live_probe values (2)`;
+                yield* Deferred.succeed(ready, true);
+                yield* Deferred.await(finish);
+              }),
+            )
+            .pipe(Effect.forkScoped);
+          yield* Deferred.await(ready);
+          const building = yield* build.pipe(Effect.forkScoped);
+          yield* Effect.repeat(valid, {
+            schedule: Schedule.spaced('20 millis'),
+            until: (rows) => rows.length > 0,
+          }).pipe(Effect.timeout('5 seconds'));
+          // The build waits for the open import; a new one does not wait for the build.
+          yield* db`insert into live_probe values (3)`.pipe(Effect.timeout('1 second'));
+          expect(yield* valid).toEqual([{ valid: false }]);
+          yield* Deferred.succeed(finish, true);
+          yield* Fiber.join(writing);
+          expect(yield* Fiber.join(building)).toBe('built');
+          expect(yield* valid).toEqual([{ valid: true }]);
+          expect(yield* build).toBe('present');
+
+          // What a build that was cut off leaves behind: an index no query uses.
+          yield* db`drop index live_probe_ix`;
+          yield* db`create unique index concurrently live_probe_ix on live_probe (id)`.pipe(Effect.flip);
+          expect(yield* valid).toEqual([{ valid: false }]);
+          expect(yield* build).toBe('built');
+          expect(yield* valid).toEqual([{ valid: true }]);
+        }),
+      ),
   );
 
   suite.effect(

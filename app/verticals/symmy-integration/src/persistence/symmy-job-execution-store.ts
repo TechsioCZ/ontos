@@ -4,7 +4,7 @@ import { SymmyEffectOutcomeSchema, SymmyPartRefusalSchema, symmyRefusedItems } f
 import type { SymmyItemOutcome } from '@app/shared-contracts/symmy';
 import { Array as EffectArray, Effect, Option, Schema } from 'effect';
 
-import { SymmyJobIdSchema } from '../../shared/domain/symmy-job-identities.ts';
+import { SymmyJobIdSchema, symmyCustomerIntakeRoutes } from '../../shared/domain/symmy-job-identities.ts';
 import { SymmyJobLifecyclePolicyRefSchema } from '../../shared/domain/symmy-job-notification.ts';
 import {
   SymmyEffectClaimSchema,
@@ -137,6 +137,39 @@ const readRequest = defineScopedRoutine({
   ],
   resultSchema: Schema.Struct({ request: SymmyJobRequestSchema }),
   routineKey: 'symmy-job.read-request',
+});
+const waitsForOlder = defineScopedRoutine({
+  ...routineBase,
+  name: 'symmy_job_waits_for_older',
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
+  ],
+  resultSchema: Schema.Struct({ waits: Schema.Boolean }),
+  routineKey: 'symmy-job.waits-for-older',
+});
+const nextJobInTurn = defineScopedRoutine({
+  ...routineBase,
+  name: 'symmy_next_job_in_turn',
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'input', type: 'text[]' },
+    { source: 'input', type: 'boolean' },
+  ],
+  resultSchema: Schema.Struct({ due_at: Schema.Date, job_id: SymmyJobIdSchema }),
+  routineKey: 'symmy-job.next-in-turn',
+});
+const supersededSteps = defineScopedRoutine({
+  ...routineBase,
+  name: 'symmy_superseded_steps',
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'uuid[]' },
+    { source: 'input', type: 'uuid[]' },
+  ],
+  resultSchema: Schema.Struct({ effect_id: Schema.String, waits: Schema.Boolean }),
+  routineKey: 'symmy-job.superseded-steps',
 });
 const refusedItemsSchema = Schema.OptionFromNullOr(Schema.Int);
 const readOutcomes = defineScopedRoutine({
@@ -528,6 +561,15 @@ export interface SymmyOwnerRequest {
   readonly requestHash: string;
 }
 
+/** A step as it is compared with newer jobs, and the step of its job that names its customer, or itself. */
+export interface SymmyComparedStep {
+  readonly customerEffectId: string;
+  readonly effectId: string;
+}
+/** A newer job wrote the same: the step ends stale. Or that is not known yet: the step waits. */
+export const SymmyNewerJobVerdictSchema = Schema.Literals(['overtaken', 'undecided']);
+export type SymmyNewerJobVerdict = typeof SymmyNewerJobVerdictSchema.Type;
+
 interface SymmyJobExecutionStore {
   readonly answerCall: (
     jobId: string,
@@ -565,6 +607,10 @@ interface SymmyJobExecutionStore {
     version: number,
     availability?: 'unavailable' | 'indeterminate',
   ) => Effect.Effect<boolean, SymmyJobExecutionStoreError>;
+  /** The due job to run next before its time, with the due time that puts it first, or none when the order is right. */
+  readonly nextJobInTurn: (
+    customersTurn: boolean,
+  ) => Effect.Effect<Option.Option<{ readonly dueAt: Date; readonly jobId: string }>, SymmyJobExecutionStoreError>;
   readonly pinCall: (
     jobId: string,
     claimToken: string,
@@ -641,6 +687,13 @@ interface SymmyJobExecutionStore {
     version: number,
     outcome: SymmyExecutionOutcome,
   ) => Effect.Effect<boolean, SymmyJobExecutionStoreError>;
+  /** What newer jobs make of the given steps; one that is this job's to write now has no entry. */
+  readonly supersededSteps: (
+    jobId: string,
+    steps: readonly SymmyComparedStep[],
+  ) => Effect.Effect<ReadonlyMap<string, SymmyNewerJobVerdict>, SymmyJobExecutionStoreError>;
+  /** Whether an older job that names one of this job's source records is not finished yet. */
+  readonly waitsForOlder: (jobId: string) => Effect.Effect<boolean, SymmyJobExecutionStoreError>;
 }
 
 export const symmyJobExecutionStore = (transaction: ScopedRoutineInvoker): SymmyJobExecutionStore => ({
@@ -725,6 +778,12 @@ export const symmyJobExecutionStore = (transaction: ScopedRoutineInvoker): Symmy
       ])
       .pipe(Effect.mapError(unavailable));
     return row?.applied ?? false;
+  }),
+  nextJobInTurn: Effect.fn('SymmyJobExecution.nextJobInTurn')(function* nextInTurn(customersTurn: boolean) {
+    const [row] = yield* transaction
+      .invoke(nextJobInTurn, [symmyCustomerIntakeRoutes, customersTurn])
+      .pipe(Effect.mapError(unavailable));
+    return row === undefined ? Option.none() : Option.some({ dueAt: row.due_at, jobId: row.job_id });
   }),
   pinCall: Effect.fn('SymmyJobExecution.pinCall')(function* pinOwnerCall(
     jobId: string,
@@ -900,5 +959,24 @@ export const symmyJobExecutionStore = (transaction: ScopedRoutineInvoker): Symmy
       .invoke(settleEffect, [jobId, effectId, claimToken, version, safeOutcome])
       .pipe(Effect.mapError(unavailable));
     return row?.applied ?? false;
+  }),
+  supersededSteps: Effect.fn('SymmyJobExecution.supersededSteps')(function* supersededStepsOf(
+    jobId: string,
+    steps: readonly SymmyComparedStep[],
+  ) {
+    const rows = yield* transaction
+      .invoke(supersededSteps, [
+        jobId,
+        steps.map(({ effectId }) => effectId),
+        steps.map(({ customerEffectId }) => customerEffectId),
+      ])
+      .pipe(Effect.mapError(unavailable));
+    return new Map(
+      rows.map(({ effect_id: effectId, waits }) => [effectId, waits ? 'undecided' : 'overtaken'] as const),
+    );
+  }),
+  waitsForOlder: Effect.fn('SymmyJobExecution.waitsForOlder')(function* waitsForOlderJob(jobId: string) {
+    const [row] = yield* transaction.invoke(waitsForOlder, [jobId]).pipe(Effect.mapError(unavailable));
+    return row === undefined ? yield* unavailable() : row.waits;
   }),
 });

@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 
 import { isTrustedSystemPrincipalContext, isVerifiedOutboxWorkerHandlerContext } from '@app/core-runtime';
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
-import { OutboxWorkerDeferred, OutboxWorkerTenantScope } from '@app/core-runtime/outbox/worker';
+import { OutboxWake, OutboxWorkerDeferred, OutboxWorkerTenantScope } from '@app/core-runtime/outbox/worker';
 import type { OutboxWorkerTenantScopeView } from '@app/core-runtime/outbox/worker';
 import { SymmyEffectOutcomeSchema } from '@app/shared-contracts/symmy';
 import {
@@ -32,6 +32,13 @@ import {
   SymmyPinnedEffectSchema,
 } from '../../shared/domain/symmy-job-execution.ts';
 import { symmyOwnerCallEffects, symmySentEffect } from '../../shared/domain/symmy-bulk-owner-request.ts';
+import {
+  counterpartyProfileOperation,
+  createPartyOperation,
+  onboardOperation,
+  retailProfileOperation,
+  updateOrganizationNameOperation,
+} from '../persistence/symmy-customer-plan.ts';
 import { priceOperation } from '../persistence/symmy-price-list-plan.ts';
 import type {
   SymmyExecutionEffectStateUpdate,
@@ -61,7 +68,7 @@ import type { SymmyJobWorkerError } from './symmy-job-worker-error.ts';
 import { SymmyWorkerIdentity, symmyJobRetryPolicy, symmyJobWorkerKey } from './symmy-worker-identity.service.ts';
 import { observeProductCompletion } from './symmy-product-completion.ts';
 import { SymmyJobNotification } from './symmy-job-notification.service.ts';
-import { SymmyJobIdSchema } from '../../shared/domain/symmy-job-identities.ts';
+import { isSymmyCustomerIntakeRoute, SymmyJobIdSchema } from '../../shared/domain/symmy-job-identities.ts';
 import {
   countSymmyItemOutcomes,
   noSymmyItemsCounted,
@@ -79,6 +86,7 @@ import type {
   SymmyCallAnswer,
   SymmyJobExecutionStoreError,
   SymmyJobRequest,
+  SymmyNewerJobVerdict,
   SymmyPartOutcomes,
 } from '../persistence/symmy-job-execution-store.ts';
 
@@ -105,6 +113,14 @@ const boundary = 'symmy-job-worker';
  * the 2 minute lease an attempt of the earlier one holds its effect for.
  */
 const membershipOrderWaitMs = 120_000;
+/** How long a job rests while an older one that names the same source record is not finished. */
+const olderJobWaitMs = 60_000;
+/**
+ * How many product, price and other jobs run in a row before a due customer job gets its turn. They go first because a
+ * customer import queues thousands of jobs, and a price must not wait for all of them; one turn in five keeps the
+ * customers moving under any stream of them.
+ */
+const OTHER_JOBS_IN_A_ROW = 4;
 /** The owner calls of one dependency wave have no order between them; a small bounded pool overlaps them. */
 const READY_EFFECT_CONCURRENCY = 4;
 /**
@@ -151,6 +167,7 @@ type WorkerRequirements =
   | SymmyWorkerIdentity
   | SymmyEffectAdapters
   | SymmyJobExecutionPersistence
+  | OutboxWake
   | OutboxWorkerTenantScope
   | SymmyJobNotification
   | SymmyJobNotificationStore
@@ -312,6 +329,16 @@ const settledDependencyAccepted = (saved: SavedEffect): boolean => {
     (outcome.status === 'accepted_change' || outcome.status === 'accepted_no_change' || outcome.status === 'duplicate')
   );
 };
+
+/**
+ * Whether a parent lets its dependents run. A company name that ended stale does too: a newer job wrote the name, and
+ * the steps behind it only come after it and read nothing from it.
+ */
+const dependencySatisfied = (saved: SavedEffect): boolean =>
+  settledDependencyAccepted(saved) ||
+  (saved.state === 'settled' &&
+    Option.exists(saved.outcome, ({ status }) => status === 'stale') &&
+    sameOperation(saved.effect.ref.operation, updateOrganizationNameOperation));
 
 interface AdapterOptionalContext {
   inventoryBackendId?: string;
@@ -490,6 +517,105 @@ interface EffectAttempt {
   readonly version: number;
 }
 
+/**
+ * What a job other than an import of customers writes over whatever its owner holds. Catalog itself orders texts and
+ * lifecycles by the admission of their jobs, a create only finds what is there, and memberships have their own order.
+ */
+const replacesValue = Schema.is(
+  Schema.Literals([
+    'commerce.assortment.import-symmy-rule',
+    'commerce.catalog.assign-catalog-media',
+    'commerce.catalog.assign-sku',
+    'commerce.catalog.confirm-gtin',
+    'commerce.pricing.define-price',
+    'commerce.pricing.revise-price',
+    'commerce.tax.import-seller-vat-regime-declarations',
+  ]),
+);
+/** The steps of a customer whose receipt names the Party, customer or profile that later steps write to. */
+const namesTarget = ({ ref }: SymmyPinnedEffect) =>
+  [createPartyOperation, onboardOperation, retailProfileOperation, counterpartyProfileOperation].some((known) =>
+    sameOperation(ref.operation, known),
+  );
+/**
+ * What newer jobs make of the steps of a customer. A contact and an address are records of their own, so the step that
+ * names their customer goes with them. A step that names the target of others is left out only when none of them has to
+ * be written any more: without its receipt they could not be.
+ */
+const customerVerdicts = Effect.fn('SymmyJobWorker.customerVerdicts')(function* customerVerdicts(
+  store: SymmyJobExecutionStore,
+  job: SymmyExecutionJob,
+  effectIds: readonly string[],
+) {
+  const links = dependencyLinksOf(job);
+  const saved = new Map<string, SavedEffect>(job.effects.map((entry) => [entry.effect.ref.effectId, entry]));
+  const openDependents = new Map<string, string[]>();
+  for (const { effect, state } of job.effects) {
+    for (const parent of state === 'settled' ? [] : (links.get(effect.ref.effectId) ?? [])) {
+      openDependents.set(parent.effectId, [...(openDependents.get(parent.effectId) ?? []), effect.ref.effectId]);
+    }
+  }
+  const dependentsOf = (effectId: string): readonly string[] => {
+    const entry = saved.get(effectId);
+    return entry !== undefined && namesTarget(entry.effect) ? (openDependents.get(effectId) ?? []) : [];
+  };
+  // A Set also visits what is added to it while it is walked.
+  const asked = new Set(effectIds);
+  for (const effectId of asked) {
+    for (const dependent of dependentsOf(effectId)) {
+      asked.add(dependent);
+    }
+  }
+  const verdicts = yield* store.supersededSteps(
+    job.jobId,
+    [...asked].map((effectId) => ({ customerEffectId: links.get(effectId)?.[0]?.effectId ?? effectId, effectId })),
+  );
+  const verdictOf = (effectId: string): SymmyNewerJobVerdict | undefined => {
+    const own = verdicts.get(effectId);
+    if (own !== 'overtaken') {
+      return own;
+    }
+    const dependents = new Set(dependentsOf(effectId).map(verdictOf));
+    if (dependents.has(undefined)) {
+      return undefined;
+    }
+    return dependents.has('undecided') ? 'undecided' : own;
+  };
+  return new Map(
+    effectIds.flatMap((effectId) => {
+      const verdict = verdictOf(effectId);
+      return verdict === undefined ? [] : [[effectId, verdict] as const];
+    }),
+  );
+});
+/** What newer jobs make of these steps of a job. A step without a verdict is the job's to write now. */
+const newerJobVerdicts = Effect.fn('SymmyJobWorker.newerJobVerdicts')(function* newerJobVerdicts(
+  store: SymmyJobExecutionStore,
+  job: SymmyExecutionJob,
+  effects: readonly SymmyPinnedEffect[],
+) {
+  if (job.routeKey === 'customersBatch') {
+    return yield* customerVerdicts(
+      store,
+      job,
+      effects.map(({ ref }) => ref.effectId),
+    );
+  }
+  const asked = effects.flatMap(({ ref: { effectId, operation } }) =>
+    replacesValue(operation.entrypointKey) ? [{ customerEffectId: effectId, effectId }] : [],
+  );
+  return asked.length === 0 ? new Map<string, SymmyNewerJobVerdict>() : yield* store.supersededSteps(job.jobId, asked);
+});
+/**
+ * How a step ends that a newer job has overtaken: its value is older than what the record holds. Only one its owner
+ * has not written; what the owner did write is recovered as ever.
+ */
+const supersededOutcome = ({ ref }: SymmyPinnedEffect): SymmyExecutionOutcome => ({
+  effectId: ref.effectId,
+  owner: ref.operation.moduleId,
+  status: 'stale',
+});
+
 /** After a recovery, one transaction answers whether the claim may call its owner now and what the effect recorded. */
 const readOriginalAuthority = ({ claimToken, effect, job, ledger, version }: EffectAttempt) =>
   ledger.transact(
@@ -501,7 +627,8 @@ const readOriginalAuthority = ({ claimToken, effect, job, ledger, version }: Eff
         canExecuteNewEffects,
         stored: canExecuteNewEffects ? yield* store.readEffect(job.jobId, effect.ref.effectId) : Option.none(),
       };
-      return authority;
+      const verdicts = yield* newerJobVerdicts(store, job, [effect]);
+      return { authority, verdict: verdicts.get(effect.ref.effectId) };
     }),
   );
 
@@ -669,7 +796,11 @@ const recoverOrExecute = Effect.fn('SymmyJobWorker.recoverOrExecute')(function* 
     return yield* symmyJobWorkerUnavailable();
   }
   // Read after the recovery and immediately before the owner call: an authority recovery saw is never reused here.
-  return yield* executeNewEffect(attempt, yield* readOriginalAuthority(attempt));
+  const { authority, verdict } = yield* readOriginalAuthority(attempt);
+  if (verdict === 'undecided') {
+    return verdict;
+  }
+  return verdict === 'overtaken' ? supersededOutcome(attempt.effect) : yield* executeNewEffect(attempt, authority);
 });
 
 // Native adapters persist their executor and request identity before any Action HTTP call.
@@ -785,6 +916,10 @@ const hasOwnerRequest = (saved: SavedEffect): boolean => {
 const hasOwnerAttempt = (saved: SavedEffect): boolean =>
   hasOwnerRequest(saved) || Option.isSome(saved.resolvedEffect ?? Option.none());
 
+/** Whether an earlier claim may have sent the step: it is then recovered before anything else is decided about it. */
+const mayBeSent = (saved: SavedEffect): boolean =>
+  saved.state !== 'planned' && saved.state !== 'blocked' && hasOwnerRequest(saved);
+
 const priceInstantMillis = (effectiveFrom: string) => DateTime.toEpochMillis(DateTime.makeUnsafe(effectiveFrom));
 
 /** The price identity is already fixed before its Product or Price Group dependency is resolved. */
@@ -854,6 +989,10 @@ const beginEffect = Effect.fn('SymmyJobWorker.beginEffect')(function* begin(
   | Effect.Error<ReturnType<typeof originalPrincipalEligible>>
 > {
   const { effectId } = saved.effect.ref;
+  const verdict = (yield* newerJobVerdicts(store, job, [saved.effect])).get(effectId);
+  if (verdict === 'undecided' && !dependencyRejected && !mayBeSent(saved)) {
+    return { status: 'waiting' };
+  }
   const claim = yield* store.claim(job.jobId, effectId, claimToken);
   if (claim.mode === 'waiting' || claim.mode === 'settled') {
     return { status: claim.mode === 'settled' ? 'alreadySettled' : 'waiting' };
@@ -866,6 +1005,13 @@ const beginEffect = Effect.fn('SymmyJobWorker.beginEffect')(function* begin(
     return { status: 'refused' };
   }
   const { version } = claim;
+  if (verdict === 'overtaken') {
+    const held = yield* claimedState(store, job, saved, version);
+    if (Option.exists(held, (current) => !hasOwnerRequest(current))) {
+      yield* requireApplied(store.settle(job.jobId, effectId, claimToken, version, supersededOutcome(effect)));
+      return { status: 'settled' };
+    }
+  }
   if (dependencyRejected) {
     yield* requireApplied(
       store.settle(job.jobId, effectId, claimToken, version, {
@@ -963,12 +1109,23 @@ const endAttempt = Effect.fn('SymmyJobWorker.endAttempt')(function* end<Requirem
   return yield* settleAttempt(attempt, outcome);
 });
 
-const finishAttempt = (attempt: EffectAttempt, saved: SavedEffect) =>
-  endAttempt(
-    attempt,
-    saved,
-    recoverOrExecute(attempt).pipe(Effect.flatMap((answer) => storeDeferredFacts(attempt, answer))),
-  );
+const finishAttempt = Effect.fn('SymmyJobWorker.finishAttempt')(function* finish(
+  attempt: EffectAttempt,
+  saved: SavedEffect,
+) {
+  const answer = yield* Effect.result(recoverOrExecute(attempt));
+  if (Result.isFailure(answer)) {
+    return yield* endAttempt(attempt, saved, Effect.fail(answer.failure));
+  }
+  const { success } = answer;
+  if (success === 'undecided') {
+    // Its owner has not written it, and a newer job has not ended the same step yet. A later delivery recovers it again.
+    yield* attempt.ledger.abandon;
+    yield* releaseAttempt(attempt, 'indeterminate');
+    return 'waiting' as const;
+  }
+  return yield* endAttempt(attempt, saved, storeDeferredFacts(attempt, success));
+});
 
 /** Why a claim that holds nothing ends its effect's attempt, or nothing when the effect is settled. */
 const unclaimed = (status: Exclude<BegunEffect['status'], 'claimed'>): Effect.Effect<void, SymmyJobWorkerError> => {
@@ -991,7 +1148,7 @@ const processEffect = Effect.fn('SymmyJobWorker.processEffect')(function* proces
   if (dependencies.some((entry) => entry.state !== 'settled')) {
     return yield* symmyJobWorkerUnavailable();
   }
-  const dependencyRejected = !dependencies.every(settledDependencyAccepted);
+  const dependencyRejected = !dependencies.every(dependencySatisfied);
   if (!dependencyRejected) {
     yield* adapterFor(saved.effect);
     const due = futureInitialPrice(saved);
@@ -1054,6 +1211,8 @@ interface EndedMember {
   readonly alreadySettled?: boolean;
   readonly effectId: string;
   readonly result: Result.Result<void, SymmyJobWorkerError>;
+  /** Not claimed: a newer job has not ended the same step yet. */
+  readonly waiting?: boolean;
 }
 /** How a call goes on: sent, or ended without being sent because Core holds what became of it. */
 interface OpenedCall {
@@ -1187,7 +1346,7 @@ const failMembers = (
 const claimCall = Effect.fn('SymmyJobWorker.claimCall')(function* claimMembers(
   context: OutboxWorkerHandlerContext,
   job: SymmyExecutionJob,
-  { members }: ReadyCall,
+  { members, status }: ReadyCall,
   readPrincipal: CachedSystemPrincipal,
 ) {
   const crypto = yield* SecureRandom.SecureRandom;
@@ -1197,12 +1356,23 @@ const claimCall = Effect.fn('SymmyJobWorker.claimCall')(function* claimMembers(
     context,
     Effect.fnUntraced(function* claimInScope(scope) {
       const store = persistence.storeFor(scope.routineInvoker, scope.tenantId);
-      const ids = members.map(({ saved }) => saved.effect.ref.effectId);
+      const effects = members.map(({ saved }) => saved.effect);
+      const verdicts = yield* newerJobVerdicts(store, job, effects);
+      // A call that was sent is recovered whole, whatever a newer job does.
+      const waiting = effects.flatMap(({ ref: { effectId } }) =>
+        status === 'new' && verdicts.get(effectId) === 'undecided' ? [effectId] : [],
+      );
+      const claiming = members.filter(({ saved }) => !waiting.includes(saved.effect.ref.effectId));
+      const waits = new Map<string, BegunEffect>(waiting.map((effectId) => [effectId, { status: 'waiting' }]));
+      if (claiming.length === 0) {
+        return waits;
+      }
+      const ids = claiming.map(({ saved }) => saved.effect.ref.effectId);
       const rows = yield* store.claimCall(job.jobId, ids, claimToken);
       const eligible = yield* originalPrincipalEligible(scope, job);
       return yield* Effect.reduce(
-        members,
-        () => new Map<string, BegunEffect>(),
+        claiming,
+        () => waits,
         Effect.fnUntraced(function* acceptClaim(begun, { saved }) {
           const { effectId } = saved.effect.ref;
           const row = rows.get(effectId);
@@ -1218,7 +1388,12 @@ const claimCall = Effect.fn('SymmyJobWorker.claimCall')(function* claimMembers(
             return yield* symmyJobWorkerUnavailable();
           }
           const { version } = stored;
-          if (row.mode === 'execute' && !eligible) {
+          if (verdicts.get(effectId) === 'overtaken' && !hasOwnerRequest(stored)) {
+            yield* requireApplied(
+              store.settle(job.jobId, effectId, claimToken, version, supersededOutcome(stored.effect)),
+            );
+            begun.set(effectId, { status: 'settled' });
+          } else if (row.mode === 'execute' && !eligible) {
             yield* requireApplied(store.markBlocked(job.jobId, effectId, claimToken, version));
             begun.set(effectId, { status: 'blocked' });
           } else {
@@ -1239,6 +1414,10 @@ const claimCall = Effect.fn('SymmyJobWorker.claimCall')(function* claimMembers(
     Effect.fnUntraced(function* attemptOf({ dependencies, saved }) {
       const { effect } = saved;
       const claim = claims.get(effect.ref.effectId) ?? { status: 'refused' };
+      if (claim.status === 'waiting') {
+        const ended: EndedMember = { effectId: effect.ref.effectId, result: Result.void, waiting: true };
+        return { ended: [ended], held: [] };
+      }
       if (claim.status !== 'claimed') {
         const ended: EndedMember = {
           alreadySettled: claim.status === 'settled',
@@ -1366,11 +1545,27 @@ const pinnedIdentity = (
 type ReopenedCall =
   | { readonly opened: OpenedCall; readonly status: 'send' }
   /** Core rejected the call for good before it wrote anything. */
-  | { readonly status: 'rejected' };
+  | { readonly status: 'rejected' }
+  /**
+   * Core holds no answer of the call, and not every effect of it may be sent again: a newer job overtook `superseded`,
+   * or has not ended the same step yet.
+   */
+  | { readonly status: 'overtaken'; readonly superseded: ReadonlySet<string> };
+/** The effects of a call, those this delivery does not hold included. */
+const callEffects = (job: SymmyExecutionJob, { effectIds }: SymmyOwnerCall): readonly SymmyPinnedEffect[] =>
+  job.effects.flatMap(({ effect }) => (effectIds.includes(effect.ref.effectId) ? [effect] : []));
+/**
+ * Whether an effect left a call its owner never committed: it ended as overtaken, or was released to go out in another
+ * call. An earlier delivery may have stopped between the two, with the other effects still pinned.
+ */
+const leftCall = (call: SymmyOwnerCall, { outcome, ownerCall, state }: SavedEffect) =>
+  (state === 'settled' && Option.exists(outcome, ({ status }) => status === 'stale')) ||
+  !Option.exists(ownerCall ?? Option.none(), (own) => sameCall(own, call));
 /**
  * A pinned call after its answer was lost. The resend carries every effect it was sent with, whether or not this
  * delivery holds it, so that it is the same request: Core answers a committed one with its saved reply and runs an open
- * one once. A call Core has not committed is only sent while the job may still start new work.
+ * one once. A call Core has not committed is only sent while the job may still start new work and every effect it was
+ * sent with may still be written.
  */
 const reopenCall = Effect.fn('SymmyJobWorker.reopenCall')(function* reopenPinnedCall(
   bulk: SymmyBulkCallRecovery,
@@ -1386,7 +1581,7 @@ const reopenCall = Effect.fn('SymmyJobWorker.reopenCall')(function* reopenPinned
   const known = new Map<string, Option.Option<SavedEffect>>(
     held.map(({ attempt, saved }) => [saved.effect.ref.effectId, attempt.authority.stored]),
   );
-  const { mayExecute, original, states } = yield* ledger.transact(
+  const { mayExecute, original, states, verdicts } = yield* ledger.transact(
     Effect.fnUntraced(function* readPinnedCall(store, scope) {
       const read = yield* scope.readOriginalActionInvocation(originalCallOf(bulk, call, identity));
       return {
@@ -1403,6 +1598,7 @@ const reopenCall = Effect.fn('SymmyJobWorker.reopenCall')(function* reopenPinned
             }),
           { concurrency: 1 },
         ),
+        verdicts: yield* newerJobVerdicts(store, job, callEffects(job, call)),
       };
     }),
   );
@@ -1410,14 +1606,21 @@ const reopenCall = Effect.fn('SymmyJobWorker.reopenCall')(function* reopenPinned
     return { status: 'rejected' };
   }
   const open = original === undefined || original === 'received' || original === 'running';
-  const effects = Option.getOrUndefined(symmyOwnerCallEffects(call, states.flatMap(Option.toArray)));
+  const members = states.flatMap(Option.toArray);
+  if (open && (verdicts.size > 0 || members.some((member) => leftCall(call, member)))) {
+    return {
+      status: 'overtaken',
+      superseded: new Set([...verdicts].flatMap(([effectId, verdict]) => (verdict === 'overtaken' ? [effectId] : []))),
+    };
+  }
+  const effects = Option.getOrUndefined(symmyOwnerCallEffects(call, members));
   if (effects === undefined || (original !== 'succeeded' && !(open && mayExecute))) {
     return yield* symmyJobWorkerUnavailable();
   }
-  const members = held.flatMap((member) =>
+  const sending = held.flatMap((member) =>
     Option.toArray(member.attempt.authority.stored).map((stored) => ({ ...member, sent: symmySentEffect(stored) })),
   );
-  return { opened: { call, effects, members, original: identity }, status: 'send' };
+  return { opened: { call, effects, members: sending, original: identity }, status: 'send' };
 });
 
 /** Pins the call on every effect this delivery holds, in one transaction that also proves each claim still stands. */
@@ -1591,6 +1794,30 @@ const sendCall = Effect.fn('SymmyJobWorker.sendCall')(function* sendOpenedCall(
   return yield* storeAnswers(answered, proof, Option.some(waveEnd));
 });
 
+/**
+ * Ends a call that is not sent again because a newer job has overtaken some of its effects or may still. The others
+ * leave it, to wait or to be sent in a call of their own: a call is repeated whole or not at all.
+ */
+const endOvertaken = (members: readonly CallMember[], superseded: ReadonlySet<string>) =>
+  Effect.forEach(
+    members,
+    Effect.fnUntraced(function* endOvertakenMember(member) {
+      const { claimToken, effect, job, ledger, version } = member.attempt;
+      const { effectId } = effect.ref;
+      if (superseded.has(effectId)) {
+        return yield* endDecidedMember({ member, outcome: supersededOutcome(effect) });
+      }
+      const released = yield* Effect.result(
+        ledger.transact((store) => requireApplied(store.releaseOwnerCall(job.jobId, effectId, claimToken, version))),
+      );
+      return {
+        effectId,
+        result: Result.fail(Result.isFailure(released) ? released.failure : rolledBack()),
+      } satisfies EndedMember;
+    }),
+    { concurrency: READY_EFFECT_CONCURRENCY },
+  );
+
 /** Runs the call of the effects this delivery holds, from their pins or as a new one. */
 const runCall = Effect.fn('SymmyJobWorker.runCall')(function* runHeldCall(
   context: OutboxWorkerHandlerContext,
@@ -1613,7 +1840,12 @@ const runCall = Effect.fn('SymmyJobWorker.runCall')(function* runHeldCall(
       Effect.andThen(reopenCall(ready.bulk, held, ready.call)),
       Effect.matchEffect({
         onFailure: (failure) => failMembers(held, failure),
-        onSuccess: (reopened) => (reopened.status === 'rejected' ? denyMembers(held, waveEnd) : send(reopened.opened)),
+        onSuccess: (reopened) => {
+          if (reopened.status === 'overtaken') {
+            return endOvertaken(held, reopened.superseded);
+          }
+          return reopened.status === 'rejected' ? denyMembers(held, waveEnd) : send(reopened.opened);
+        },
       }),
     );
   }
@@ -1880,7 +2112,7 @@ interface ExecutionWave extends SymmyWaveSnapshot {
   readonly retryUntilMs: number;
   /** Successful, fenced ledger settlements made by this delivery, not merely seen on refresh. */
   readonly settlements: number;
-  /** A membership waits for an earlier order of its lineage. */
+  /** A membership waits for an earlier order of its lineage, or a step for the same step of a newer job. */
   readonly waiting: boolean;
 }
 type WaveProgress = Pick<ExecutionWave, 'firstFailure' | 'waiting' | 'priceWakeAtMs'>;
@@ -1959,7 +2191,7 @@ const executeReadyCall = Effect.fn('SymmyJobWorker.executeReadyCall')(function* 
 ): Effect.fn.Return<readonly RanEffect[], never, WorkerRequirements> {
   const ended = yield* processCall(context, current, call, readPrincipal, waveEnd);
   const pause = yield* retryPause;
-  return ended.map(({ alreadySettled, effectId, result }) => ({
+  return ended.map(({ alreadySettled, effectId, result, waiting }) => ({
     effectId,
     result: Result.match(result, {
       onFailure: (failure) => ({
@@ -1967,7 +2199,12 @@ const executeReadyCall = Effect.fn('SymmyJobWorker.executeReadyCall')(function* 
         failure: Option.some(failure),
         retry: nextRetry(failure, retries.get(effectId), pause),
       }),
-      onSuccess: () => (alreadySettled === true ? idleEffect : settledEffect),
+      onSuccess: () => {
+        if (waiting === true) {
+          return { ...idleEffect, waiting };
+        }
+        return alreadySettled === true ? idleEffect : settledEffect;
+      },
     }),
   }));
 });
@@ -2027,7 +2264,7 @@ const readyUnits = (
   const units: ReadyUnit[] = [];
   const open = new Map<string, ReadyEffect[]>();
   for (const entry of ready) {
-    const unit = entry.dependencies.every(settledDependencyAccepted) ? callFor(adapters, entry, now) : Option.none();
+    const unit = entry.dependencies.every(dependencySatisfied) ? callFor(adapters, entry, now) : Option.none();
     if (Option.isNone(unit)) {
       units.push({ kind: 'effect', ready: entry });
     } else {
@@ -2234,8 +2471,7 @@ const executeWave = Effect.fn('SymmyJobWorker.executeWave')(function* wave(
     return yield* pauseOrEnd(state, now);
   }
   // A Price Group create fences on the tenant's current catalogue revision, read immediately before its owner call.
-  // Two such creates must not overlap, in this wave or in a job running beside this one: the worker's one lane
-  // serializes them while independent ready effects still overlap.
+  // Two such creates must not overlap: the worker's one lane serializes them while independent ready effects still do.
   const { adapters } = yield* SymmyEffectAdapters;
   const units = readyUnits(adapters, ready, now);
   const ended = yield* Ref.make<readonly (readonly RanEffect[])[]>([]);
@@ -2335,29 +2571,75 @@ const loadDelivered = Effect.fn('SymmyJobWorker.loadDelivered')(function* loadDe
     : yield* job.failure;
 });
 
+const endedAs = ({ outcome, state }: SavedEffect, ended: 'stale' | 'unsupported') =>
+  state === 'settled' && Option.exists(outcome, ({ status }) => status === ended);
+
+/** How many steps ended stale, and how many were not written because a step they need did. */
+const countStale = (links: DependencyLinks, savedEffects: SavedEffects) => {
+  let [stale, unsupported] = [0, 0];
+  for (const saved of savedEffects.values()) {
+    stale += endedAs(saved, 'stale') ? 1 : 0;
+    unsupported +=
+      endedAs(saved, 'unsupported') &&
+      dependenciesFor(links, savedEffects, saved.effect).some(
+        (parent) => endedAs(parent, 'stale') && !dependencySatisfied(parent),
+      )
+        ? 1
+        : 0;
+  }
+  return { stale, unsupported };
+};
+
+/**
+ * Counts a delivery toward the turns of the two classes, one that only waits for an older job too: a queue of waiting
+ * jobs must not keep the other class from its turn. One whose job was not read counts for the class it was called for.
+ */
+const takeTurn = (otherJobsInARow: Ref.Ref<number>, job: Option.Option<SymmyExecutionJob>) =>
+  Ref.update(otherJobsInARow, (count) => {
+    const customers = Option.match(job, {
+      onNone: () => count >= OTHER_JOBS_IN_A_ROW,
+      onSome: ({ routeKey }) => isSymmyCustomerIntakeRoute(routeKey),
+    });
+    return customers ? 0 : count + 1;
+  });
+
 const executeJob = Effect.fn('SymmyJobWorker.execute')(function* execute(
   payload: { readonly jobId: string },
   context: OutboxWorkerHandlerContext,
   catalogHeadTurns: Semaphore.Semaphore,
+  otherJobsInARow: Ref.Ref<number>,
 ) {
   if (!validDelivery(context)) {
     return yield* symmyJobWorkerInvalid();
   }
   const persistence = yield* SymmyJobExecutionPersistence;
-  const { job, refused } = yield* inScope(context, (scope) =>
-    loadDelivered(persistence.storeFor(scope.routineInvoker, scope.tenantId), payload.jobId),
-  );
+  const { refused, snapshot, waits } = yield* inScope(
+    context,
+    Effect.fnUntraced(function* loadInTurn(scope) {
+      const store = persistence.storeFor(scope.routineInvoker, scope.tenantId);
+      const delivered = yield* loadDelivered(store, payload.jobId);
+      const loaded = delivered.job.pipe(Option.flatMap((job) => initialSnapshot(job, context)));
+      // A job with nothing left to write only reports, and waits for nobody.
+      const writes = Option.exists(loaded, ({ unsettled }) => unsettled.length > 0);
+      return {
+        refused: delivered.refused,
+        snapshot: loaded,
+        waits: writes && (yield* store.waitsForOlder(payload.jobId)),
+      };
+    }),
+  ).pipe(Effect.tapError(() => takeTurn(otherJobsInARow, Option.none())));
+  yield* takeTurn(otherJobsInARow, snapshot.pipe(Option.map(({ current }) => current)));
   // Cached lazily: the effects of a delivery share one identity resolution and eligibility read for a bounded time,
   // while a job that needs no owner call or notification still performs none.
   const readPrincipal = yield* Effect.cachedWithTTL(systemPrincipal(context), systemPrincipalMaxAge);
   if (refused) {
     return yield* notifyCompletion(context, payload.jobId, Option.none(), readPrincipal);
   }
-  const initial = yield* job.pipe(
-    Option.flatMap((loaded) => initialSnapshot(loaded, context)),
-    Effect.fromOption,
-    Effect.mapError(symmyJobWorkerInvalid),
-  );
+  const initial = yield* Effect.fromOption(snapshot).pipe(Effect.mapError(symmyJobWorkerInvalid));
+  if (waits) {
+    // The deferral spends none of the delivery's retries, so a job outlasts whatever holds the older one.
+    return yield* new OutboxWorkerDeferred({ wakeAtMs: (yield* Clock.currentTimeMillis) + olderJobWaitMs });
+  }
   const links = dependencyLinksOf(initial.current);
   const runDelivery = Effect.gen(function* runDeliveryEffects() {
     const progress = yield* Ref.make<ExecutionWave>({
@@ -2381,6 +2663,19 @@ const executeJob = Effect.fn('SymmyJobWorker.execute')(function* execute(
     if (initial.current.routeKey === 'productsBatch') {
       yield* observeProductCompletion(initial.current, final.savedEffects, final.settlements);
     }
+    const before = countStale(links, initial.savedEffects);
+    const after = countStale(links, final.savedEffects);
+    const steps = after.stale - before.stale;
+    const unsupportedBehindStale = after.unsupported - before.unsupported;
+    if (steps > 0 || unsupportedBehindStale > 0) {
+      yield* Effect.logInfo({
+        boundary,
+        event: 'symmy.job.steps_ended_stale',
+        jobId: payload.jobId,
+        steps,
+        unsupportedBehindStale,
+      });
+    }
     // A scheduled price must not turn a real sibling failure into budget-free retries.
     if (!final.waiting && Option.isSome(final.firstFailure)) {
       return yield* final.firstFailure.value;
@@ -2388,7 +2683,8 @@ const executeJob = Effect.fn('SymmyJobWorker.execute')(function* execute(
     // A membership that waits for an earlier order of its lineage keeps the delivery alive, whatever else the job did:
     // the delivery is deferred, as for a notification not yet due, and spends none of its retry budget, so a sibling
     // that fails on the last attempt cannot leave the waiting membership without a wake. The claim bounds the wait and
-    // then refuses the membership for good, after which a failure counts again.
+    // then refuses the membership for good, after which a failure counts again. A step that waits for a newer job waits
+    // the same way, at most until the newer job has settled it or spent its own attempts.
     if ((final.waiting || final.priceWakeAtMs !== null) && final.unsettled.length !== 0) {
       const now = yield* Clock.currentTimeMillis;
       const retryWake = final.waiting ? now + membershipOrderWaitMs : Infinity;
@@ -2415,6 +2711,43 @@ const executeJob = Effect.fn('SymmyJobWorker.execute')(function* execute(
       onSuccess: (value) => refreshStaffEntry.pipe(Effect.as(value)),
     }),
   );
+});
+
+/**
+ * Puts the job whose turn it is in front of the queue, which Core works off by due time. Core has one due time and no
+ * classes, so this moves the due time of one delivery of this worker and of nobody else's.
+ */
+const moveNextJob = Effect.fn('SymmyJobWorker.moveNextJob')(function* moveNext(
+  context: OutboxWorkerHandlerContext,
+  customersTurn: boolean,
+) {
+  const persistence = yield* SymmyJobExecutionPersistence;
+  const wake = yield* OutboxWake;
+  const first = yield* inScope(context, (scope) =>
+    persistence.storeFor(scope.routineInvoker, scope.tenantId).nextJobInTurn(customersTurn),
+  );
+  if (Option.isSome(first)) {
+    yield* wake.advance({
+      consumerModuleKey: owner,
+      payloadEquals: { jobId: first.value.jobId },
+      producerModuleKey: owner,
+      tenantId: context.tenantId,
+      topic,
+      wakeAt: first.value.dueAt,
+      workerKey: symmyJobWorkerKey,
+    });
+  }
+});
+/** Runs at the end of every delivery, on a queue that holds all that came meanwhile. A failure leaves the due times. */
+const callNextJob = Effect.fn('SymmyJobWorker.callNextJob')(function* callNext(
+  context: OutboxWorkerHandlerContext,
+  otherJobsInARow: Ref.Ref<number>,
+) {
+  const customersTurn = (yield* Ref.get(otherJobsInARow)) >= OTHER_JOBS_IN_A_ROW;
+  const moved = yield* Effect.result(moveNextJob(context, customersTurn));
+  if (Result.isFailure(moved)) {
+    yield* Effect.logWarning({ boundary, failure: moved.failure._tag, refusal: 'next_job_not_called' });
+  }
 });
 
 const WorkerDefectDiagnosticSchema = Schema.Struct({
@@ -2459,16 +2792,23 @@ const traceWorkerDefect = Effect.fn('SymmyJobWorker.traceDefect')(function* trac
   return yield* Effect.logWarning({ boundary, faultClass: parsed.name, frames });
 });
 
-/** One worker runs several jobs at once; they share the lane that keeps catalogue-head creates apart. */
-export const makeSymmyJobWorker = Effect.map(Semaphore.make(1), (catalogHeadTurns): SymmyJobWorkerService => ({
-  execute: (payload, context) =>
-    executeJob(payload, context, catalogHeadTurns).pipe(
-      Effect.tapDefect((defect) =>
-        Result.match(Schema.decodeUnknownResult(WorkerDefectDiagnosticSchema)(defect), {
-          onFailure: () => traceWorkerDefect({ name: 'unclassified' }),
-          onSuccess: traceWorkerDefect,
-        }),
+/** One worker runs one job at a time. Its lane keeps the catalogue-head creates of a wave apart. */
+export const makeSymmyJobWorker = Effect.gen(function* makeWorker() {
+  const catalogHeadTurns = yield* Semaphore.make(1);
+  const otherJobsInARow = yield* Ref.make(0);
+  const service: SymmyJobWorkerService = {
+    execute: (payload, context) =>
+      executeJob(payload, context, catalogHeadTurns, otherJobsInARow).pipe(
+        Effect.tapDefect((defect) =>
+          Result.match(Schema.decodeUnknownResult(WorkerDefectDiagnosticSchema)(defect), {
+            onFailure: () => traceWorkerDefect({ name: 'unclassified' }),
+            onSuccess: traceWorkerDefect,
+          }),
+        ),
+        Effect.tapError(() => callNextJob(context, otherJobsInARow)),
+        Effect.tap(() => callNextJob(context, otherJobsInARow)),
       ),
-    ),
-}));
+  };
+  return service;
+});
 export const SymmyJobWorkerLive = Layer.effect(SymmyJobWorker, makeSymmyJobWorker);

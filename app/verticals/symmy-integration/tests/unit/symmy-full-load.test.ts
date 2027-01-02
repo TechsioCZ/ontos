@@ -1,4 +1,4 @@
-import { OutboxWorkerTenantScope } from '@app/core-runtime/outbox/worker';
+import { OutboxWake, OutboxWorkerTenantScope } from '@app/core-runtime/outbox/worker';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { NodeCrypto } from '@effect/platform-node';
 import { Cause, Effect, Exit, Layer, Option, Schema } from 'effect';
@@ -115,6 +115,7 @@ const deliver = Effect.fnUntraced(function* deliver(job: EncodedJob) {
             tenantId: '10000000-0000-4000-8000-000000000001',
           }),
       }),
+      Effect.provideService(OutboxWake, { advance: unused }),
       Effect.provideService(SymmyJobNotification, { deliver: unused }),
       Effect.provideService(SymmyJobNotificationStore, { claim: unused, settle: unused }),
       Effect.provideContext(platform),

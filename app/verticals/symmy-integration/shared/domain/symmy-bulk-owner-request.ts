@@ -13,8 +13,10 @@ import {
 import { computeActionRequestHash, computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import type { ActionRequestHashInput } from '@app/core-runtime/actions/canonical-value-hash';
 import {
+  addContactPointsBulkRequestIdentity,
   createPartiesBulkRequestIdentity,
   onboardCounterpartyCustomersBulkRequestIdentity,
+  updatePartiesBulkRequestIdentity,
 } from '@app/party-registry/api/native-action-request-identity';
 import { provisionSourceStockItemsBulkRequestIdentity } from '@app/inventory/source-request-identity';
 import { definePricesBulkRequestIdentity } from '@app/pricing/source-request-identity';
@@ -44,10 +46,12 @@ const readinessStep = (
 const commandOf = (intent: typeof BulkIntentSchema.Type): Option.Option<ResolvedCommand> =>
   Match.value(intent).pipe(
     Match.tag(
+      'AddPartyContactPoint',
       'CreateCounterpartyProfile',
       'EnsureRetailProfile',
       'OnboardCounterpartyCustomer',
       'PartyCreate',
+      'PartyUpdate',
       'PriceDefine',
       'CatalogAssignVariantSku',
       'CatalogCreateProduct',
@@ -97,6 +101,8 @@ export const symmyBulkOwnerRequestHash = (
   const payload = { items };
   return Match.value(operation.intentTag).pipe(
     Match.when('PartyCreate', () => createPartiesBulkRequestIdentity(payload)),
+    Match.when('PartyUpdate', () => updatePartiesBulkRequestIdentity(payload)),
+    Match.when('AddPartyContactPoint', () => addContactPointsBulkRequestIdentity(payload)),
     Match.when('OnboardCounterpartyCustomer', () => onboardCounterpartyCustomersBulkRequestIdentity(payload)),
     Match.when('EnsureRetailProfile', () => ensureRetailCustomerProfilesBulkRequestIdentity(payload)),
     Match.when('CreateCounterpartyProfile', () => createCounterpartyPurchasingProfilesBulkRequestIdentity(payload)),

@@ -150,8 +150,8 @@ const cuts = [
   { split: false, unitItems: SYMMY_PRODUCT_UNIT_ITEMS },
 ] as const;
 type Cut = (typeof cuts)[number];
-/** Load, system eligibility and staff entry. The end of a wave of bulk calls is read with its last answers. */
-const DELIVERY_TRANSACTIONS = 3;
+/** Load, system eligibility, staff entry and the call of the next job. The end of a wave of bulk calls is read with its last answers. */
+const DELIVERY_TRANSACTIONS = 4;
 /** Claim, pins, and proof with answers. */
 const BULK_CALL_TRANSACTIONS = 3;
 /** Claim and outcomes of up to sixteen effects that need no call. */

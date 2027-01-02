@@ -33,7 +33,9 @@ export const partyRegistryMcpContribution = defineOntosMcpContribution({
     },
     // Only the declared CRM intake workload may create its owned Party decision; never a general agent tool.
     'create-crm-client-party': OntosMcpHidden,
-    // Integration engines carry their items' keys; an agent creates one Party at a time.
+    // Integration engines carry their items' keys; an agent runs each of these commands for one Party at a time.
+    'add-contact-points-bulk': OntosMcpHidden,
+    'update-parties-bulk': OntosMcpHidden,
     'create-parties-bulk': OntosMcpHidden,
     'create-party': { title: { cs: 'Založit subjekt', en: 'Create a party' } },
     'create-party-relationship': { title: { cs: 'Vytvořit vztah mezi subjekty', en: 'Create a party relationship' } },

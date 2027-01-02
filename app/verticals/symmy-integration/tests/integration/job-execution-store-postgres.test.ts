@@ -1,4 +1,4 @@
-import { OutboxWorkerTenantScope, OutboxWorkerTenantScopeError } from '@app/core-runtime/outbox/worker';
+import { OutboxWake, OutboxWorkerTenantScope, OutboxWorkerTenantScopeError } from '@app/core-runtime/outbox/worker';
 import { trustResolvedSystemPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { FetchHttpClient } from 'effect/http';
@@ -2523,6 +2523,7 @@ const deliverProvision = (
         storeFor: symmyJobExecutionStore,
       }),
       Effect.provideService(OutboxWorkerTenantScope, provisionTenantScope(runtime, scope)),
+      Effect.provideService(OutboxWake, { advance: () => Effect.die('No job is called before its time') }),
       Effect.provideService(SymmyJobNotification, { deliver: () => Effect.die('Unexpected delivery') }),
       Effect.provideService(SymmyJobNotificationStore, {
         claim: () => Effect.die('Unexpected callback'),

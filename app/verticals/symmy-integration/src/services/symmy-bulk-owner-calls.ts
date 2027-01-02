@@ -20,13 +20,19 @@ import { EnsureRetailCustomerProfilesBulkPayloadSchema } from '@app/commerce-cus
 import type { EnsureRetailCustomerProfilesBulkResult } from '@app/commerce-customer-context/actions/ensure-retail-customer-profiles-bulk';
 import { executeCreateCounterpartyPurchasingProfilesBulkWithAuthorization } from '@app/commerce-customer-context/api/create-counterparty-purchasing-profiles-bulk-action/client';
 import { executeEnsureRetailCustomerProfilesBulkWithAuthorization } from '@app/commerce-customer-context/api/ensure-retail-customer-profiles-bulk-action/client';
+import { AddContactPointsBulkPayloadSchema } from '@app/party-registry/actions/add-contact-points-bulk';
+import type { AddContactPointsBulkResult } from '@app/party-registry/actions/add-contact-points-bulk';
 import { CreatePartiesBulkPayloadSchema } from '@app/party-registry/actions/create-parties-bulk';
 import type { CreatePartiesBulkResult } from '@app/party-registry/actions/create-parties-bulk';
 import { OnboardCounterpartyCustomersBulkPayloadSchema } from '@app/party-registry/actions/onboard-counterparty-customers-bulk';
 import type { OnboardCounterpartyCustomersBulkResult } from '@app/party-registry/actions/onboard-counterparty-customers-bulk';
+import { UpdatePartiesBulkPayloadSchema } from '@app/party-registry/actions/update-parties-bulk';
+import type { UpdatePartiesBulkResult } from '@app/party-registry/actions/update-parties-bulk';
 import {
+  addContactPointsBulkWithAuthorization,
   createPartiesBulkWithAuthorization,
   onboardCounterpartyCustomersBulkWithAuthorization,
+  updatePartiesBulkWithAuthorization,
 } from '@app/party-registry/api/client';
 import { DefinePricesBulkPayloadSchema } from '@app/pricing/actions/define-prices-bulk';
 import type { DefinePricesBulkResult } from '@app/pricing/actions/define-prices-bulk';
@@ -97,6 +103,8 @@ const refused = (itemKey: ItemKey, settledAs: SymmyOwnerStatus, refusalCode: str
 const unavailable = (itemKey: ItemKey): SymmyBulkOwnerItemAnswer => ({ itemKey, status: 'unavailable' });
 
 type PartyRefusal =
+  | Extract<AddContactPointsBulkResult['items'][number], { readonly outcome: 'REFUSED' }>['refusal']
+  | Extract<UpdatePartiesBulkResult['items'][number], { readonly outcome: 'REFUSED' }>['refusal']
   | Extract<CreatePartiesBulkResult['items'][number], { readonly outcome: 'REFUSED' }>['refusal']
   | Extract<OnboardCounterpartyCustomersBulkResult['items'][number], { readonly outcome: 'REFUSED' }>['refusal'];
 /** Party states a single command's refusal as a Problem: 409 is a conflict, 404 unresolved, 403 and 422 a denial. */
@@ -113,8 +121,14 @@ const partyRefusalStatus = (refusal: PartyRefusal): SymmyOwnerStatus =>
       CounterpartyTemporalConflict: () => 'conflict' as const,
       DuplicateCandidateConflict: () => 'conflict' as const,
       PartyAliasWriteRejected: () => 'conflict' as const,
+      PartyContactPointAlreadyExists: () => 'conflict' as const,
+      PartyContactPointInvalid: () => 'denied' as const,
+      PartyContactPointLifecycleConflict: () => 'conflict' as const,
+      PartyContactPointPartyNotFound: () => 'unresolved' as const,
       PartyEvidenceInsufficient: ({ reason }) =>
         reason === 'client_source_effect_identity_conflict' ? ('conflict' as const) : ('denied' as const),
+      PartyLifecycleConflict: () => 'conflict' as const,
+      PartyNotFound: () => 'unresolved' as const,
     }),
     Match.exhaustive,
   );
@@ -136,19 +150,21 @@ const profileRefusalStatus = ({ code }: ProfileRefusal): SymmyOwnerStatus => {
   return isProfileConflict(code) ? 'conflict' : 'denied';
 };
 
+const partyRefused = (itemKey: ItemKey, refusal: PartyRefusal): SymmyBulkOwnerItemAnswer =>
+  refused(
+    itemKey,
+    partyRefusalStatus(refusal),
+    Match.value(refusal).pipe(
+      Match.tag('PartyEvidenceInsufficient', ({ reason }) => reason),
+      Match.orElse(({ code }) => code),
+    ),
+  );
 const createdParty = (item: CreatePartiesBulkResult['items'][number]): SymmyBulkOwnerItemAnswer => {
   if (item.outcome === 'UNAVAILABLE') {
     return unavailable(item.itemKey);
   }
   if (item.outcome === 'REFUSED') {
-    return refused(
-      item.itemKey,
-      partyRefusalStatus(item.refusal),
-      Match.value(item.refusal).pipe(
-        Match.tag('PartyEvidenceInsufficient', ({ reason }) => reason),
-        Match.orElse(({ code }) => code),
-      ),
-    );
+    return partyRefused(item.itemKey, item.refusal);
   }
   const { result } = item;
   const receipt = Match.value(result).pipe(
@@ -165,14 +181,7 @@ const onboardedCustomer = (item: OnboardCounterpartyCustomersBulkResult['items']
     return unavailable(item.itemKey);
   }
   if (item.outcome === 'REFUSED') {
-    return refused(
-      item.itemKey,
-      partyRefusalStatus(item.refusal),
-      Match.value(item.refusal).pipe(
-        Match.tag('PartyEvidenceInsufficient', ({ reason }) => reason),
-        Match.orElse(({ code }) => code),
-      ),
-    );
+    return partyRefused(item.itemKey, item.refusal);
   }
   const { counterpartyCreated, counterpartyRef, legalEntityRef, partyRef, rolePeriodCreated, rolePeriodRef } =
     item.result;
@@ -180,6 +189,21 @@ const onboardedCustomer = (item: OnboardCounterpartyCustomersBulkResult['items']
     item.itemKey,
     changedStatus(counterpartyCreated || rolePeriodCreated),
     Option.some({ _tag: 'CounterpartyCustomerOnboarded', counterpartyRef, legalEntityRef, partyRef, rolePeriodRef }),
+  );
+};
+const addedContact = (item: AddContactPointsBulkResult['items'][number]): SymmyBulkOwnerItemAnswer => {
+  if (item.outcome === 'UNAVAILABLE') {
+    return unavailable(item.itemKey);
+  }
+  if (item.outcome === 'REFUSED') {
+    return partyRefused(item.itemKey, item.refusal);
+  }
+  const { contactPointRef, partyRef, revision, sourceChanged } = item.result;
+  // The owner says so for every contact of a source record, and the import sends no other.
+  return completed(
+    item.itemKey,
+    changedStatus(sourceChanged !== false),
+    Option.some({ _tag: 'PartyContactPointAdded', contactPointRef, partyRef, revision }),
   );
 };
 
@@ -202,6 +226,40 @@ const sendCreateParties = Effect.fn('SymmyBulkOwnerCalls.createParties')(functio
     correlationId: requestCorrelation,
   });
   return Option.some(reply.items.map(createdParty));
+});
+const sendAddContacts = Effect.fn('SymmyBulkOwnerCalls.addContacts')(function* addContacts(
+  items: readonly SymmyBulkOwnerItem[],
+  { authorization, requestCorrelation, ...options }: SymmyBulkOwnerTransport,
+) {
+  const payload = yield* Schema.decodeUnknownEffect(AddContactPointsBulkPayloadSchema)({ items });
+  const reply = yield* addContactPointsBulkWithAuthorization(payload, Redacted.value(authorization), {
+    ...options,
+    correlationId: requestCorrelation,
+  });
+  return Option.some(reply.items.map(addedContact));
+});
+const sendUpdateParties = Effect.fn('SymmyBulkOwnerCalls.updateParties')(function* updateParties(
+  items: readonly SymmyBulkOwnerItem[],
+  { authorization, requestCorrelation, ...options }: SymmyBulkOwnerTransport,
+) {
+  const payload = yield* Schema.decodeUnknownEffect(UpdatePartiesBulkPayloadSchema)({ items });
+  const reply = yield* updatePartiesBulkWithAuthorization(payload, Redacted.value(authorization), {
+    ...options,
+    correlationId: requestCorrelation,
+  });
+  const revisions = new Map(payload.items.map((item) => [item.itemKey, item.payload.expectedRevision]));
+  return Option.some(
+    reply.items.map((item): SymmyBulkOwnerItemAnswer => {
+      if (item.outcome === 'UNAVAILABLE') {
+        return unavailable(item.itemKey);
+      }
+      if (item.outcome === 'REFUSED') {
+        return partyRefused(item.itemKey, item.refusal);
+      }
+      const changed = item.result.revision !== revisions.get(item.itemKey);
+      return completed(item.itemKey, changedStatus(changed), Option.none());
+    }),
+  );
 });
 const sendOnboardCustomers = Effect.fn('SymmyBulkOwnerCalls.onboardCustomers')(function* onboardCustomers(
   items: readonly SymmyBulkOwnerItem[],
@@ -429,6 +487,8 @@ export const sendSymmyBulkOwnerCall = (
 ) =>
   Match.value(intentTag).pipe(
     Match.when('PartyCreate', () => sendCreateParties(items, transport)),
+    Match.when('PartyUpdate', () => sendUpdateParties(items, transport)),
+    Match.when('AddPartyContactPoint', () => sendAddContacts(items, transport)),
     Match.when('OnboardCounterpartyCustomer', () => sendOnboardCustomers(items, transport)),
     Match.when('EnsureRetailProfile', () => sendEnsureRetailProfiles(items, transport)),
     Match.when('CreateCounterpartyProfile', () => sendCreateCounterpartyProfiles(items, transport)),

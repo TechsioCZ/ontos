@@ -241,7 +241,7 @@ const receiver = Layer.effectDiscard(
         write: '/actions/change-organization-customer-profile-ico',
       },
       'party-create': { read: partyReceiptRead, write: '/actions/create-parties-bulk' },
-      'party-update': { read: partyReceiptRead, write: '/actions/update-party' },
+      'party-update': { read: partyReceiptRead, write: '/actions/update-parties-bulk' },
       'tax-import': { read: null, write: '/actions/import-seller-vat-regime-declarations' },
     } as const;
     const faultPath = faultPaths[faultOperation];

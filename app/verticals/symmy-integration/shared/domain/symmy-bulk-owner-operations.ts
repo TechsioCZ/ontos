@@ -1,6 +1,7 @@
 import { symmyProductCompletionOperation } from './symmy-source-product-completion.ts';
 
 const catalog = 'commerce.catalog';
+const party = 'party.registry';
 /** The one Action that carries every readiness step but the name. */
 const readiness = {
   actionKey: 'commerce.catalog.prepare-source-products-bulk',
@@ -17,14 +18,28 @@ export const symmyBulkOwnerOperations = [
     actionKey: 'party.registry.create-parties-bulk',
     declarationKey: 'party.registry.party.create-bulk',
     intentTag: 'PartyCreate',
-    moduleId: 'party.registry',
+    moduleId: party,
     singleActionKey: 'party.registry.create-party',
+  },
+  {
+    actionKey: 'party.registry.update-parties-bulk',
+    declarationKey: 'party.registry.party.update-bulk',
+    intentTag: 'PartyUpdate',
+    moduleId: party,
+    singleActionKey: 'party.registry.update-party',
+  },
+  {
+    actionKey: 'party.registry.add-contact-points-bulk',
+    declarationKey: 'party.registry.contact-point.add-bulk',
+    intentTag: 'AddPartyContactPoint',
+    moduleId: party,
+    singleActionKey: 'party.registry.add-contact-point',
   },
   {
     actionKey: 'party.registry.onboard-counterparty-customers-bulk',
     declarationKey: 'party.registry.counterparty.onboard-bulk',
     intentTag: 'OnboardCounterpartyCustomer',
-    moduleId: 'party.registry',
+    moduleId: party,
     singleActionKey: 'party.registry.counterparty-customer-onboard',
   },
   {

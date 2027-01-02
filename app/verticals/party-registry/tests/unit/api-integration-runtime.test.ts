@@ -155,6 +155,17 @@ it.effect('serves readiness without business dependencies', () =>
   }),
 );
 
+// A sampled value may encode to text its own schema refuses, such as a year of six digits; another seed is tried.
+const wirePayloadOf = (schema: Schema.Codec<unknown, unknown>, seed: number) =>
+  Effect.firstSuccessOf(
+    Array.from({ length: 20 }, (_, attempt) =>
+      Arbitrary.sampleEffect(Arbitrary.schema(schema), { count: 1, seed: seed + attempt * 1000 }).pipe(
+        Effect.flatMap(([sample]) => Schema.encodeEffect(schema)(sample)),
+        Effect.tap((value) => Schema.decodeUnknownEffect(schema)(value)),
+      ),
+    ),
+  );
+
 it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
   suite.effect(
     'builds every declared handler and preserves owner-local CORS through the injectable runtime',
@@ -550,6 +561,9 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
             },
           },
           '/party-registry/actions/add-contact-point': addContactPointPayload,
+          '/party-registry/actions/add-contact-points-bulk': {
+            items: [{ itemKey: 'runtime-assembly', payload: addContactPointPayload }],
+          },
           '/party-registry/actions/add-party-official-identifier': {
             identifier: {
               identifierType: 'ICO',
@@ -626,6 +640,21 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
             provenanceSource: 'runtime-assembly-proof',
             validFrom: '2026-09-07T00:00:00.000Z',
           },
+          '/party-registry/actions/update-parties-bulk': {
+            items: [
+              {
+                itemKey: 'runtime-assembly',
+                payload: {
+                  partyRef,
+                  businessName: 'Updated runtime assembly proof',
+                  expectedRevision: 1,
+                  provenanceMethod: 'DOCUMENT',
+                  provenanceSource: 'runtime-assembly-proof',
+                  validFrom: '2026-09-07T00:00:00.000Z',
+                },
+              },
+            ],
+          },
           '/party-registry/actions/update-contact-point': {
             change: { preferred: true, type: 'SET_CHANNEL_PREFERRED' },
             contactPointRef,
@@ -694,13 +723,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
           const sampledPayload =
             payloadSchema === undefined
               ? undefined
-              : (manualPayload ??
-                (yield* Schema.encodeEffect(payloadSchema)(
-                  (yield* Arbitrary.sampleEffect(Arbitrary.schema(payloadSchema), {
-                    count: 1,
-                    seed: index + 1,
-                  }))[0],
-                )));
+              : (manualPayload ?? (yield* wirePayloadOf(payloadSchema, index + 1)));
           // An audience-valid assertion cannot authenticate a different request composition.
           const payload = isOwnerApproval
             ? {

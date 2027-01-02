@@ -409,8 +409,9 @@ const prepareLifecycle = Effect.fn('PartySourceLifecycle.prepare')(function* pre
   const sourceProjection = yield* authorizePartyClientSourceReferenceWithProjection(reference, scope, {
     operation: 'EVIDENCE_READ',
   });
-  // Both Privacy answers come before the tenant lock, which every write of the tenant waits for. The payload names
-  // the Party, or the Contact Point does, and a Contact Point never moves to another Party.
+  // Both Privacy answers come before Party's identity lock. A bulk Action prepared them before its transaction; a single
+  // one asks here, inside Core's tenant lock, which every write of the tenant waits for. The payload names the Party, or
+  // the Contact Point does, and a Contact Point never moves to another Party.
   const partyId = yield* lifecyclePartyId(transaction, scope, input);
   const targetProjection = yield* authorizePartyClientSourceReferenceWithProjection(
     reference,
