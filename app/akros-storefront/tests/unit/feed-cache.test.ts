@@ -23,12 +23,15 @@ const item: FeedItem = {
   currency: "CZK",
   id: "v1",
   inStock: true,
+  minimumQuantity: 1,
   path: "/produkt/sroub?variantDetail=v1",
   priceMinor: 121,
   productName: "Šroub",
   sku: "S1",
   stockCount: 4,
   title: "Šroub",
+  unit: "ks",
+  unitPriceMinor: 121,
 };
 const offer: FeedOffer = {
   categoryIds: ["c1"],
@@ -44,6 +47,7 @@ const planOf = (feed: FeedName, settings: Partial<EffectiveFeedSettings> = {}): 
   context: {
     brandName: "AKROS",
     channelDescription: "Spojovací materiál",
+    countries: ["CZ"],
     currency: "CZK",
     locale: "cs",
     origin: "https://shop.test",
