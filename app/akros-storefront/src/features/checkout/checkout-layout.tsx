@@ -118,8 +118,7 @@ const CheckoutStepContent = ({
 
 const canAdvanceWithQuote = (quote: ReturnType<typeof useCartQuote>) =>
   quote?.canContinue !== false &&
-  (quote?.enabled !== true ||
-    (quote.status === "ready" && quote.quote?.canCheckout === true && !quote.quote.priceChanged));
+  (quote?.enabled !== true || (quote.status === "ready" && quote.quote?.canCheckout === true));
 
 const CheckoutNavigation = ({ step }: { step: number }) => {
   const cs = useDictionary();

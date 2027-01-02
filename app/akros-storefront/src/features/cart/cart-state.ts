@@ -387,6 +387,33 @@ export const getLineNet = (line: CartLine): number | null => {
   return priced === null ? null : orderLineNetMinor(priced);
 };
 
+/**
+ * What the same quantity of the line cost before and costs now, when the shop raised it; null otherwise. Compared in
+ * the amounts an order charges, net for a business. A line its customer took below the quantity break it was priced at
+ * costs more by that choice, not by the shop. Told per unit where the line shows its net unit price ("Vaše cena") and
+ * that rose; otherwise for the whole quantity, as the line total.
+ */
+export const getPriceRise = (previous: CartLine, line: CartLine, business: boolean) => {
+  if (previous.quantity !== line.quantity || (previous.quantityPriceFrom ?? 0) > line.quantity) {
+    return null;
+  }
+  const amount = business ? getLineNet : getLineTotal;
+  const from = amount(previous);
+  const to = amount(line);
+  if (from === null || to === null || to <= from) {
+    return null;
+  }
+  const unitFrom = previous.priceExcludingVatMinor;
+  const unitTo = line.priceExcludingVatMinor;
+  return line.cut === undefined &&
+    line.yourPrice === true &&
+    unitFrom !== undefined &&
+    unitTo !== undefined &&
+    unitTo > unitFrom
+    ? { excludingVat: true, from: unitFrom, quantity: 1, to: unitTo }
+    : { excludingVat: business, from, quantity: line.quantity, to };
+};
+
 /** The goods' gross: the lines' nets plus VAT once per rate, as the owner computes the order. */
 export const getCartSubtotal = (cart: CartState): number | null => {
   const lines = cart.lines.map(pricedLine);

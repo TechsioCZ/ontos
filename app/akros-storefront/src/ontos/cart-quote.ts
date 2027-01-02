@@ -37,6 +37,7 @@ export interface Quote {
   cart: CartState;
   issues: string[];
   lineIssues?: QuoteLineIssue[];
+  /** The cart asked about carries another price than `cart`, which has the current ones. */
   priceChanged: boolean;
   totals?: typeof QuoteTotalsSchema.Type | null;
 }
@@ -103,6 +104,5 @@ export const isCartQuote = Schema.is(
 );
 
 /** Pricing and cart edits remain available below the order minimum. Only canCheckout permits checkout. */
-export const hasVerifiedPrices = (
-  quote: Pick<Quote, "belowMinimum" | "canCheckout" | "priceChanged">,
-) => !quote.priceChanged && (quote.canCheckout || quote.belowMinimum === true);
+export const hasVerifiedPrices = (quote: Pick<Quote, "belowMinimum" | "canCheckout">) =>
+  quote.canCheckout || quote.belowMinimum === true;

@@ -472,11 +472,18 @@ it("checks again when the shopper returns to the tab and shows a price change as
     asked.resolve(null);
     await answer.promise;
     return Response.json({
-      canCheckout: false,
-      cart: { ...posted, lines: posted.lines.map((line) => ({ ...line, priceMinor: 133 })) },
+      canCheckout: true,
+      cart: {
+        ...posted,
+        lines: posted.lines.map((line) => ({
+          ...line,
+          priceExcludingVatMinor: 110,
+          priceMinor: 133,
+        })),
+      },
       issues: [],
       priceChanged: true,
-      totals: null,
+      totals: { netMinor: 110, shippingMinor: null, totalMinor: 133, totalVatMinor: 23 },
     });
   });
   browserAt(network.origin);
@@ -504,8 +511,9 @@ it("checks again when the shopper returns to the tab and shows a price change as
     answer.resolve(null);
     await network?.idle();
   });
-  expect(screen.getByRole("alert")).toBeTruthy();
-  expect(screen.getByTestId<HTMLDataElement>("continue").value).toBe("false");
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByTestId<HTMLDataElement>("amount").value).toBe("133");
+  expect(screen.getByTestId<HTMLDataElement>("continue").value).toBe("true");
 });
 
 it("checks again when the shopper enters the next checkout step", async () => {

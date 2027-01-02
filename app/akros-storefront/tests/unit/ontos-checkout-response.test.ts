@@ -220,7 +220,6 @@ describe("connected checkout response boundary", () => {
     {},
     null,
     { canCheckout: true },
-    { canCheckout: true, issues: [], priceChanged: true },
     { canCheckout: true, issues: ["blocked"], priceChanged: false },
   ])("rejects invalid quotes %j", async (body) => {
     await expectUnconfirmed(Response.json(body), readCheckoutQuote);

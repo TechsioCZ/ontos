@@ -669,6 +669,8 @@ export const cs = {
     orderLimit: (quantity: string, unit: string) => `Lze objednat nejvýše ${quantity} ${unit}.`,
     price: "Cena",
     priceCheckNote: "Aktuální cenu ověří košík",
+    priceRaised: (before: string, now: string, quantity: string, unit: string) =>
+      `Cena se zvýšila z ${before} na ${now} za ${quantity} ${unit}.`,
     product: "Produkt",
     quantity: "Množství",
     quantityAdjusted: (requested: string, quantity: string, unit: string) =>
@@ -678,12 +680,10 @@ export const cs = {
     quantityStep: (quantity: string, unit: string) => `Po ${quantity} ${unit}`,
     quantityStockLimit: (quantity: string, unit: string) => `Skladem je jen ${quantity} ${unit}.`,
     quote: {
-      acceptPrices: "Přijmout nové ceny",
       blocked: {
         checking: "Počkejte, ověřuji košík v OntOS…",
         error: "Pokračovat lze až po úspěšném ověření košíku.",
         issues: "Nejprve vyřešte položky, které nelze objednat.",
-        priceChanged: "Nejprve potvrďte nové ceny.",
       },
       blockedHint:
         "Upravte množství nebo blokované položky z košíku odeberte. Pokračovat lze, až OntOS potvrdí celý košík.",
@@ -693,18 +693,12 @@ export const cs = {
         `${error} Pokračovat k dopravě a platbě lze až po úspěšném ověření.`,
       errorTitle: "Ceny a dostupnost se teď nepodařilo ověřit.",
       failure: "Ověření košíku v OntOS se nepodařilo. Košík zůstává zachovaný.",
-      goodsTotal: "Celkem za zboží",
       label: "Aktuální ceny a dostupnost z OntOS",
       notConfirmed: (failure: string) => `OntOS košík nepotvrdil. ${failure}`,
-      priceChangedHint:
-        "Ceny s DPH. Nové ceny použijeme až po vašem souhlasu; objednávka se zatím neodeslala.",
-      priceChangedTitle: "Cena se změnila – přijmout novou cenu",
-      priceChangeLine: (quantity: string, unit: string) => `Za ${quantity} ${unit}:`,
       refreshFailed:
         "Ověření se nepodařilo. Zobrazené ceny jsou z posledního ověření. Chcete-li pokračovat, zkuste to znovu.",
       retry: retryLabel,
       sectionLabel: "Ověření košíku v OntOS",
-      unitPriceLine: (unit: string) => `Za ${unit}:`,
       verified: "Ceny, množství a dostupnost byly ověřeny v OntOS.",
     },
     remove: "Odebrat",
@@ -870,11 +864,10 @@ export const cs = {
         "Některé zboží není v nabídce tohoto trhu. Odeberte ho z košíku a objednávku odešlete znovu.",
       notPlaced:
         "Předchozí objednávka nebyla v OntOS vytvořena: nic nebylo objednáno ani zaplaceno. Můžete pokračovat s aktuálním košíkem a objednávku odeslat znovu.",
-      ownerPriceChanged:
-        "Cena zboží nebo dopravy se změnila. Vraťte se do košíku, ověřte aktuální ceny a odešlete objednávku znovu.",
       ownerRejected:
         "OntOS objednávku odmítl. Zkontrolujte položky, množství a aktuální ceny v košíku a odešlete objednávku znovu.",
-      priceChanged: "Cena se změnila – přijmout novou cenu v ověření košíku a zkusit znovu.",
+      priceChanged:
+        "Ceny v košíku se změnily, objednávku jsme proto neodeslali. Zkontrolujte aktuální ceny a odešlete ji znovu.",
       saveUnconfirmed:
         "Uložení objednávky se nepodařilo potvrdit. Košík zůstává zachovaný. Zkuste to znovu; opakované odeslání nevytvoří další objednávku.",
       stockAdjust: (messages: string) =>
@@ -1593,9 +1586,8 @@ export const cs = {
       paymentShippingMismatch:
         "Zvolený způsob platby nelze použít se zvolenou dopravou. Vyberte prosím jiný.",
       priceChanged: (label: string, previous: string, current: string) =>
-        `${label}: cena se změnila z ${previous} na ${current}. Potvrďte prosím novou cenu.`,
-      priceChangedPlain: (label: string) =>
-        `${label}: cena se změnila. Potvrďte prosím novou cenu.`,
+        `${label}: cena se změnila z ${previous} na ${current}. Ověřte prosím košík znovu.`,
+      priceChangedPlain: (label: string) => `${label}: cena se změnila. Ověřte prosím košík znovu.`,
       priceUnavailable: (label: string, reason: string) =>
         `${label}: cena není dostupná. ${reason}`.trim(),
       quantityRejected: (label: string) =>

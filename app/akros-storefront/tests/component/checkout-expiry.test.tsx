@@ -138,15 +138,24 @@ beforeEach(async () => {
       const { cart }: { cart: CartState } = await request.json();
       await quoteHold;
       if (quoteMode === "priceChanged") {
-        const repriced = {
-          ...cart,
-          lines: cart.lines.map((line) => ({ ...line, priceMinor: 150 })),
-        };
         return Response.json({
-          canCheckout: false,
-          cart: repriced,
+          canCheckout: true,
+          cart: {
+            ...cart,
+            lines: cart.lines.map((line) => ({
+              ...line,
+              priceExcludingVatMinor: 124,
+              priceMinor: 150,
+            })),
+          },
           issues: [],
-          priceChanged: true,
+          priceChanged: cart.lines[0].priceMinor !== 150,
+          totals: {
+            netMinor: 13_024,
+            shippingMinor: 12_900,
+            totalMinor: 13_050,
+            totalVatMinor: 26,
+          },
         });
       }
       const [goods] = cart.lines;
@@ -416,6 +425,22 @@ describe("step 2 shipping and payment options", () => {
 
 const orderPosts = () =>
   network.requests.filter((request) => new URL(request.url).pathname === "/api/ontos/orders");
+const plain = (element: Element | null) => element?.textContent?.replaceAll("\u00A0", " ");
+/** The recap shows the raised price (121 → 150 hellers) and total; the next submit, reading list `read`, orders at it. */
+const expectRaisedThenOrder = async (read: number) => {
+  await waitFor(() => expect(submitButton().disabled).toBe(false));
+  expect(plain(document.querySelector("[data-sf-price-rise]"))).toBe(
+    "Cena se zvýšila z 1,21 Kč na 1,50 Kč za 1 ks.",
+  );
+  expect(plain(document.querySelector("[data-sf-checkout-review] dl"))).toContain("130,50 Kč");
+  shipping.call(read).reply.resolve(methodsPage([ppl]));
+  await act(async () => submitButton().click());
+  await network.idle();
+  const last = JSON.parse((await orderPosts().at(-1)?.clone().text()) ?? "null");
+  expect(last.terms.totalMinor).toBe(13_050);
+  expect(last.cart.lines[0].priceExcludingVatMinor).toBe(124);
+  await waitFor(() => expect(route()).toBe("/cs/potvrzeni-objednavky?order=order-1"));
+};
 const shippingChange = () => document.querySelector("[data-sf-checkout-terms-change]");
 const submitDisabled = () => submitButton().disabled;
 const pendingKey = "akros-ontos-pending:default";
@@ -617,7 +642,7 @@ describe("recap terms", () => {
     await waitFor(() => expect(route()).toBe("/cs/kosik/doprava-platba"));
   });
 
-  it("offers the new goods prices found right before sending at once, instead of failing every resubmit", async () => {
+  it("sends no order at a price that changed right before sending, shows the new one and sends the next submit at it", async () => {
     shipping.call(0).reply.resolve(methodsPage([ppl]));
     await openCheckout("summary", true);
     await waitFor(() => expect(submitDisabled()).toBe(false));
@@ -627,10 +652,8 @@ describe("recap terms", () => {
     await act(async () => submitButton().click());
     await network.idle();
     expect(orderPosts()).toEqual([]);
-    expect(button('[data-sf-cart-quote] [role="alert"]:has(ul) button')).toHaveProperty(
-      "disabled",
-      false,
-    );
+    await expectRaisedThenOrder(2);
+    expect(orderPosts()).toHaveLength(1);
   });
 
   it("replays a sent order whose answer was lost and ends on that one order, although the price changed since", async () => {
@@ -698,7 +721,7 @@ describe("recap terms", () => {
     await waitFor(() => expect(route()).toBe("/cs/potvrzeni-objednavky?order=order-1"));
   });
 
-  it("offers the new goods prices when the owner refuses the order for a changed goods price", async () => {
+  it("shows the new goods price when the owner refuses the order for it, and sends the next submit at it", async () => {
     shipping.call(0).reply.resolve(methodsPage([ppl]));
     await openCheckout("summary", true);
     await waitFor(() => expect(submitDisabled()).toBe(false));
@@ -717,12 +740,8 @@ describe("recap terms", () => {
     await act(async () => submitButton().click());
     await network.idle();
     expect(orderPosts()).toHaveLength(1);
-    await waitFor(() =>
-      expect(button('[data-sf-cart-quote] [role="alert"]:has(ul) button')).toHaveProperty(
-        "disabled",
-        false,
-      ),
-    );
+    await expectRaisedThenOrder(3);
+    expect(orderPosts()).toHaveLength(2);
   });
 });
 

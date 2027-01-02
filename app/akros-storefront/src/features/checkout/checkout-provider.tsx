@@ -452,7 +452,7 @@ const orderSignature = ({
     ]),
   );
 
-/** A fresh cart quote; its answer also replaces the shown one, so the page offers what it found (new prices). */
+/** A fresh cart quote; its answer also replaces the shown one, so the page shows what it found (new prices). */
 const requestCartQuote = async (
   cart: CartState,
   draft: CheckoutDraft,
@@ -489,7 +489,8 @@ const checkCartQuote = async (
   }: Pick<PresendInput, "acceptedTerms" | "errors" | "refreshShippingOptions">,
 ) => {
   const check = await readCheckoutQuote(answer, errors);
-  if (!check.canCheckout) {
+  // The order carries the prices the shopper was shown: at any other price it is not sent, only shown again.
+  if (check.priceChanged || !check.canCheckout) {
     throw new CartCheckError(
       check.priceChanged
         ? errors.priceChanged
@@ -522,7 +523,7 @@ const showCurrentTerms = async ({
 
 /**
  * OntOS refused a shown price (shipping/payment terms or a goods price): show the current ones, so the recap offers
- * "Přijmout nové podmínky" or the cart panel "Přijmout nové ceny".
+ * "Přijmout nové podmínky" or shows the current goods prices.
  */
 const showRefusedTerms = async (
   error: CheckoutRejectionError,

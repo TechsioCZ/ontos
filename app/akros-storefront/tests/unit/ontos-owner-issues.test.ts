@@ -66,7 +66,7 @@ const rejected = {
         currentUnitPriceMinor: 130,
         expectedUnitPriceMinor: 121,
         message:
-          "Vruty (3,5 × 16): cena se změnila z 1,21 Kč na 1,30 Kč. Potvrďte prosím novou cenu.",
+          "Vruty (3,5 × 16): cena se změnila z 1,21 Kč na 1,30 Kč. Ověřte prosím košík znovu.",
         productId: "p",
         variantId: "v",
       },

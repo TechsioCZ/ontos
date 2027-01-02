@@ -112,11 +112,7 @@ const checkoutQuote = Schema.Struct({
   issues: Schema.mutable(Schema.Array(Schema.String)),
   priceChanged: Schema.Boolean,
   totals: Schema.optional(Schema.NullOr(QuoteTotalsSchema)),
-}).check(
-  Schema.makeFilter(
-    (value) => !value.canCheckout || (!value.priceChanged && value.issues.length === 0),
-  ),
-);
+}).check(Schema.makeFilter((value) => !value.canCheckout || value.issues.length === 0));
 // Validation retains the original quote, including owner extras and optional properties.
 const checkoutQuoteResponse = Schema.declare(Schema.is(checkoutQuote));
 
@@ -156,7 +152,7 @@ const json = async <A>(
         throw new CheckoutRejectionError(errors.invalidVatId, "vatId");
       }
       if (issues.some((issue) => String(issue.code) === "PRICE_CHANGED")) {
-        throw new CheckoutPriceError(errors.ownerPriceChanged);
+        throw new CheckoutPriceError(errors.priceChanged);
       }
       if (
         issues.some((issue) =>

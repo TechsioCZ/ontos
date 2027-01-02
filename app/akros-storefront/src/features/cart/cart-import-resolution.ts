@@ -150,6 +150,7 @@ export const quoteCartImport = async (
   const quote: unknown = response.ok ? await response.json() : null;
   if (
     !isCartQuote(quote) ||
+    quote.priceChanged ||
     !hasVerifiedPrices(quote) ||
     (quote.lineIssues?.length ?? 0) > 0 ||
     (quote.issues.length > 0 && !quote.belowMinimum) ||

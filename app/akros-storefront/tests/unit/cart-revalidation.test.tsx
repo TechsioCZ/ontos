@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, expect, it } from "@rstest/core";
-import { act, cleanup, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { Request as BrowserRequest } from "happy-dom";
 import type { ReactNode } from "react";
 import { publishHeaderSession } from "@/features/account/header-session";
@@ -40,7 +40,7 @@ const confirmed = (cart: CartState): Quote => ({
   priceChanged: false,
 });
 const changed = (cart: CartState): Quote => ({
-  canCheckout: false,
+  canCheckout: true,
   cart,
   issues: [],
   priceChanged: true,
@@ -125,7 +125,8 @@ it("does not let a delayed focus response undo a newer price change for the same
   act(() => result.current.receive(scopeOf(result.current.cart), newer));
   await act(async () => pending.resolve(confirmed(cartOf(guest))));
   expect(result.current.quote).toEqual(newer);
-  expect(result.current.canContinue).toBe(false);
+  expect(result.current.cart).toEqual(newer.cart);
+  expect(result.current.canContinue).toBe(true);
   expect(result.current.checking).toBe(false);
 });
 
@@ -138,10 +139,11 @@ it("keeps the refreshed price change when an earlier order check returns last", 
   await focus();
   act(() => previous.receive(scopeOf(previous.cart), confirmed(previous.cart)));
   expect(result.current.quote).toEqual(newer);
-  expect(result.current.canContinue).toBe(false);
+  expect(result.current.cart).toEqual(newer.cart);
+  expect(result.current.canContinue).toBe(true);
 });
 
-it("shows the changed line when a group switch changes the discount but not the rounded unit", async () => {
+it("applies a group switch that changes the discount but not the rounded unit", async () => {
   const line = { ...guest, priceExcludingVatMinor: 10, priceMinor: 12, quantity: 100 };
   const discounted = {
     ...line,
@@ -152,11 +154,7 @@ it("shows the changed line when a group switch changes the discount but not the 
   quotes(changed(cartOf(discounted)));
   const result = renderCart(line);
   await focus();
-  expect(result.current.canContinue).toBe(false);
-  expect(screen.getByRole("listitem").textContent).toContain("Bolt");
-  expect(screen.getByRole("listitem").textContent).toContain("11,98");
-  expect(getCartSubtotal(result.current.cart)).toBe(1210);
-  act(() => screen.getByRole("button").click());
+  expect(result.current.canContinue).toBe(true);
   expect(getCartSubtotal(result.current.cart)).toBe(1198);
 });
 
@@ -255,19 +253,18 @@ it("does not undo a quantity edit batched with a quote completion", async () => 
   expect(result.current.canContinue).toBe(false);
 });
 
-it("cannot accept the old price during a newer list check", async () => {
-  const pending = Promise.withResolvers<Quote>();
+it("keeps the price shown before the latest change until the shopper changes the cart", async () => {
   const first = { ...guest, priceExcludingVatMinor: 240, priceMinor: 290 };
   const next = { ...guest, priceExcludingVatMinor: 250, priceMinor: 303 };
-  quotes(changed(cartOf(first)), pending.promise);
+  quotes(changed(cartOf(first)), changed(cartOf(next)));
   const result = renderCart();
+  const before = () => result.current.previousLine(result.current.cart.lines[0])?.priceMinor;
   await focus();
+  expect([before(), result.current.cart.lines[0].priceMinor]).toEqual([242, 290]);
   await focus();
-  act(() => screen.getByRole("button").click());
-  expect(result.current.cart.lines[0].priceMinor).toBe(242);
-  await act(async () => pending.resolve(changed(cartOf(next))));
-  act(() => screen.getByRole("button").click());
-  expect(result.current.cart.lines[0].priceMinor).toBe(303);
+  expect([before(), result.current.cart.lines[0].priceMinor]).toEqual([290, 303]);
+  act(() => result.current.dispatch({ ...guest, quantity: 41, type: "set-quantity" }));
+  expect(before()).toBeUndefined();
 });
 
 it("retains discounted goods below the minimum without allowing shipping to unlock checkout", async () => {
