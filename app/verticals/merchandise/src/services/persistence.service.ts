@@ -166,6 +166,7 @@ import {
   nextOrderNumber,
   orderLineGrossesMinor,
   orderLineNetMinor,
+  orderNumberPrefix,
   orderTotals,
 } from '../../shared/domain/order-totals.ts';
 import {
@@ -397,11 +398,12 @@ const referenceUnavailable = (cause?: unknown) =>
     { enumerable: false, value: cause },
   );
 
-/** Next order number above every order of the company (the working set carries the highest stored one). */
-const nextOrderNumberOf = (state: MerchandiseState) =>
-  nextOrderNumber(
-    state.lastOrderNumber === undefined ? state.orders : [...state.orders, { number: state.lastOrderNumber }],
-  );
+/** Next number of the order's year, above every order of the company (the working set carries the highest stored ones). */
+const nextOrderNumberOf = (state: MerchandiseState, now: DateTime.Utc) =>
+  nextOrderNumber(orderNumberPrefix(now), [
+    ...state.orders,
+    ...(state.lastOrderNumbers ?? []).map((number) => ({ number })),
+  ]);
 
 /** An imported source catalog names personal pickup after the company's own e-shop brand. */
 const isSourceCatalog = (state: MerchandiseState) =>
@@ -2931,7 +2933,7 @@ const placeOrder = Effect.fn('Merchandise.placeOrder')(function* placeOrder(
   if (state.orders.some((entry) => entry.id === value.id)) {
     return yield* conflict('Order id already exists');
   }
-  const number = nextOrderNumberOf(state);
+  const number = nextOrderNumberOf(state, input.now);
   const initial: OrderBuild = { lines: [], movements: state.movements };
   const build = yield* Effect.reduce(
     value.lines,
@@ -5212,7 +5214,7 @@ const placeStorefrontOrder = Effect.fn('Merchandise.placeStorefrontOrder')(funct
   if (state.orders.some((entry) => entry.id === id)) {
     return yield* conflict('Order id already exists');
   }
-  const number = nextOrderNumberOf(state);
+  const number = nextOrderNumberOf(state, input.now);
   const checkout = {
     channel: 'STOREFRONT',
     checkoutFingerprint: checkoutFingerprint(value),
@@ -6206,7 +6208,7 @@ export const workingSetRequestOf = (
         categorySlugs: [value.slug],
       }),
       CreateOrder: (value): WorkingSetRequest => ({
-        lastOrderNumber: true,
+        lastOrderNumbers: true,
         movements: true,
         orderIds: [value.id],
         productIds: value.lines.map((line) => line.productId),
@@ -6256,7 +6258,7 @@ export const workingSetRequestOf = (
       LinkOrderCustomer: (value): WorkingSetRequest => ({ orderIds: [value.id] }),
       // The order itself; a quote is priced from its own snapshot (`quoteOrder`).
       PlaceStorefrontOrder: (value): WorkingSetRequest => ({
-        lastOrderNumber: true,
+        lastOrderNumbers: true,
         movements: true,
         orderClientRequestId: value.clientRequestId,
         orderIds: [resourceId],

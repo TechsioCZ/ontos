@@ -58,7 +58,7 @@ const state = Schema.decodeUnknownSync(MerchandiseStateSchema)({
     },
   ],
 });
-const place = (quantity: number, expectedUnitPriceMinor: number, inputState = state) =>
+const place = (quantity: number, expectedUnitPriceMinor: number, inputState = state, placedAt = at) =>
   evolveMerchandiseState(
     inputState,
     Schema.decodeUnknownSync(MerchandiseCommandSchema)({
@@ -70,8 +70,27 @@ const place = (quantity: number, expectedUnitPriceMinor: number, inputState = st
       partyId: 'test-customer-party',
       shippingMethod: 'OSOBNI_ODBER',
     }),
-    { actor, now: DateTime.makeUnsafe(at), resourceId: 'order-1', tax: TEST_TAX },
+    { actor, now: DateTime.makeUnsafe(placedAt), resourceId: 'order-1', tax: TEST_TAX },
   );
+
+it.effect('numbers an order in the series of its Prague year and gives a retry after New Year its old number', () =>
+  Effect.gen(function* ordersAcrossNewYear() {
+    const earlier = { ...state, lastOrderNumbers: ['OBJ-2026-0125'] };
+    const beforeMidnight = '2026-12-31T22:59:59.999Z';
+    const midnight = '2026-12-31T23:00:00.000Z';
+
+    const fresh = yield* place(100, 6, earlier, midnight);
+    expect(fresh.storefrontOrder?.orderNumber).toBe('OBJ-2027-0001');
+    const old = yield* place(100, 6, earlier, beforeMidnight);
+    expect(old.storefrontOrder?.orderNumber).toBe('OBJ-2026-0126');
+    const next = yield* place(100, 6, { ...state, lastOrderNumbers: ['OBJ-2026-0125', 'OBJ-2027-0001'] }, midnight);
+    expect(next.storefrontOrder?.orderNumber).toBe('OBJ-2027-0002');
+
+    const retried = yield* place(100, 6, old.state, midnight);
+    expect(retried.storefrontOrder).toMatchObject({ orderNumber: 'OBJ-2026-0126', outcome: 'REPLAYED' });
+    expect(retried.state.orders).toHaveLength(1);
+  }),
+);
 
 const profile = {
   cuttingNetMinorPerCut: 3000,

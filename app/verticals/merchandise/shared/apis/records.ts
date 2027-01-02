@@ -364,10 +364,10 @@ export const MerchandiseStateSchema = Schema.Struct({
   products: Schema.Array(ProductSchema),
   storefrontCatalogSettings: Schema.optionalKey(StorefrontCatalogSettingsSchema),
   /**
-   * Working-set facts a command needs beyond its loaded rows: the highest order number of the company and
-   * whether its catalog is an imported source catalog (AKROS pickup label). Seeds and resets leave them out.
+   * Working-set facts a command needs beyond its loaded rows: the highest order number of each year's series
+   * of the company and whether its catalog is an imported source catalog (AKROS pickup label). Seeds and resets leave them out.
    */
-  lastOrderNumber: Schema.optionalKey(Schema.String),
+  lastOrderNumbers: Schema.String.pipe(Schema.Array, Schema.optionalKey),
   sourceCatalog: Schema.optionalKey(Schema.Boolean),
   /** Storefront submission ids settled without an order (loaded for the one submission a command names). */
   abandonedSubmissions: Schema.String.pipe(Schema.Array, Schema.optionalKey),

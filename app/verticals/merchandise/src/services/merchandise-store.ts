@@ -7,7 +7,7 @@ import type { AgentHistoryRequest } from '@app/shared-contracts/agent-proposals'
 // only the rows a command changed. Bounded reads live in merchandise-queries.ts.
 import { agentHistoryPageSql } from '@app/core-runtime';
 import type { ReadServiceFactory } from '@app/core-runtime';
-import { and, asc, desc, eq, exists, getColumns, inArray, isNotNull, isNull, notInArray, or, sql } from 'drizzle-orm';
+import { and, asc, eq, exists, getColumns, inArray, isNotNull, isNull, notInArray, or, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { Clock, Data, DateTime, Effect, Equal, Option, Predicate, Ref, Result, Schema, SchemaIssue } from 'effect';
@@ -34,7 +34,6 @@ import type {
   StockMovement,
   StorefrontCatalogSettings,
 } from '@app/merchandise-storefront-contracts/merchandise-model';
-import { ORDER_NUMBER_PREFIX } from '../../shared/domain/order-totals.ts';
 import {
   abandonedSubmissions,
   catalogHeads,
@@ -1623,7 +1622,7 @@ export interface WorkingSetRequest {
   readonly categorySlugPrefixes?: readonly string[];
   /** Load scoped category slug collisions before creation: every category answering to one of these in any language. */
   readonly categorySlugs?: readonly string[];
-  readonly lastOrderNumber?: boolean;
+  readonly lastOrderNumbers?: boolean;
   /** Load every movement of the loaded products (stock checks and order ledgers). */
   readonly movements?: boolean;
   /** The orders of one storefront submission and whether it was abandoned. */
@@ -1960,6 +1959,37 @@ const withProductRows = (
     ? { ...working, rows: new Map(loaded.map(({ product, rows }) => [product.id, rows] as const)) }
     : working;
 
+const decodeOrderNumberFloors = Schema.decodeUnknownEffect(Schema.Record(Schema.String, Schema.Int));
+
+/** The highest number of every year's order series this company used: stored here, or recorded as a floor. */
+const highestOrderNumbers = Effect.fn('MerchandiseStore.highestOrderNumbers')(function* highestOrderNumbers(
+  db: MerchandiseReader,
+  scope: StoreScope,
+) {
+  const series = sql`substring(${orders.number} from '^OBJ-[0-9]{4}-')`.mapWith(orders.number);
+  const highest = sql`max(substring(${orders.number} from '[0-9]+$')::numeric)`.mapWith(orders.number);
+  const [stored, [head]] = yield* Effect.all(
+    [
+      query(
+        db
+          .select({ highest, series })
+          .from(orders)
+          .where(and(whereScope(orders, scope), sql`${orders.number} ~ '^OBJ-[0-9]{4}-[0-9]+$'`))
+          .groupBy(series),
+      ),
+      query(
+        db.select({ floors: catalogHeads.orderNumberFloors }).from(catalogHeads).where(whereScope(catalogHeads, scope)),
+      ),
+    ],
+    { concurrency: 1 },
+  );
+  const floors = yield* query(decodeOrderNumberFloors(head?.floors ?? {}), 'Order number floors do not decode');
+  return [
+    ...stored.map((row) => `${row.series}${row.highest}`),
+    ...Object.entries(floors).map(([prefix, floor]) => `${prefix}${String(floor)}`),
+  ];
+});
+
 export const loadWorkingSet = Effect.fn('MerchandiseStore.loadWorkingSet')(function* loadWorkingSet(
   db: MerchandiseReader,
   scope: StoreScope,
@@ -2055,18 +2085,7 @@ export const loadWorkingSet = Effect.fn('MerchandiseStore.loadWorkingSet')(funct
     ],
     { concurrency: 1 },
   );
-  const orderNumberPattern = `^${ORDER_NUMBER_PREFIX}[0-9]+$`;
-  const lastOrderNumber =
-    request.lastOrderNumber === true
-      ? (yield* query(
-          db
-            .select({ number: orders.number })
-            .from(orders)
-            .where(and(whereScope(orders, scope), sql`${orders.number} ~ ${orderNumberPattern}`))
-            .orderBy(desc(sql`substring(${orders.number} from ${ORDER_NUMBER_PREFIX.length + 1})::numeric`))
-            .limit(1),
-        ))[0]?.number
-      : undefined;
+  const lastOrderNumbers = request.lastOrderNumbers === true ? yield* highestOrderNumbers(db, scope) : undefined;
   const sourceCatalog =
     request.sourceCatalog === true
       ? (yield* query(
@@ -2089,8 +2108,8 @@ export const loadWorkingSet = Effect.fn('MerchandiseStore.loadWorkingSet')(funct
   if (request.aiChanges === true && head.aiChanges !== undefined) {
     state = { ...state, aiChanges: head.aiChanges };
   }
-  if (lastOrderNumber !== undefined) {
-    state = { ...state, lastOrderNumber };
+  if (lastOrderNumbers !== undefined) {
+    state = { ...state, lastOrderNumbers };
   }
   if (sourceCatalog !== undefined) {
     state = { ...state, sourceCatalog };
