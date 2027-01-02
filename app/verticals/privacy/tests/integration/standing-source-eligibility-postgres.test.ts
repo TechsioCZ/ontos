@@ -1,7 +1,7 @@
-import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
+import { ReadHandlerUnavailable, trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Layer, Option, Schema } from 'effect';
+import { Duration, Effect, Layer, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 import {
@@ -9,10 +9,7 @@ import {
   readSourceProtections,
   sourceProcessingEligibilityServices,
 } from '../../src/api/source-processing-eligibility.read.ts';
-import {
-  AntiResurrectionProtectionSchema,
-  createAntiResurrectionProtection,
-} from '../../shared/domain/anti-resurrection.ts';
+import { AntiResurrectionProtectionSchema } from '../../shared/domain/anti-resurrection.ts';
 import { PrivacySubjectRecordSchema } from '../../shared/domain/privacy-subject.ts';
 import { antiResurrectionProtections, privacySubjects } from '../../src/database/schema.ts';
 import type { SourceProcessingEligibilityRequest } from '@app/privacy-contracts/source-processing-eligibility';
@@ -28,6 +25,7 @@ import {
 } from '../support/privacy-ledger-scope.ts';
 import type { PrivacyLedgerScope } from '../support/privacy-ledger-scope.ts';
 import { makeStandingSourceFixture } from '../support/standing-source-fixture.ts';
+import { makeSymmyIntakeSetLedger, ownerErasureProtection } from '../support/symmy-intake-set-ledger.fixture.ts';
 import { standInDatabaseClock } from '../support/trusted-clock.ts';
 
 /**
@@ -337,70 +335,11 @@ const nativeSourceProcessingScenario = Effect.gen(function* nativeSourceProcessi
   expect(yield* read()).toMatchObject({ outcome: 'DENIED', reason: 'PROCESSING_NOT_ALLOWED' });
 
   // Valid owner-enforcement receipt fixture persisted only inside this owner's native setup.
-  const handoff = {
+  const protection = yield* ownerErasureProtection({
+    at: fixture.from,
     contentScopeRefs: fixture.authorization.scopeTemplate.dataCategoryRefs,
-    controllerObligationRef: 'fixture:erasure-obligation',
-    dispositionDecision: 'DELETE' as const,
-    expectedEvidenceRefs: ['fixture:owner-erasure-proof'],
-    idempotencyKey: `fixture:erasure:${tenantId}`,
-    kind: 'DELETE' as const,
-    measureId: `fixture:erasure:${tenantId}`,
-    owningCapability: 'party.registry',
-    preconditionRefs: ['fixture:erasure-authorized'],
-    requestedAt: fixture.from,
-    requestedResult: 'irreversible disposition',
-    resourceRefs: [subjectOne],
-    right: 'ERASURE' as const,
-    sourceDecisionRef: 'fixture:erasure-decision',
-    sourceDecisionRevision: 1,
-    subjectRef: subjectOne,
-    taskId: `fixture:erase-task:${tenantId}`,
+    subjectId: subjectOne,
     tenantId,
-  };
-  const outcome = {
-    attempt: 1,
-    evidenceRefs: ['fixture:owner-erasure-proof'],
-    idempotencyKey: handoff.idempotencyKey,
-    includedResourceRefs: handoff.resourceRefs,
-    measureId: handoff.measureId,
-    occurredAt: fixture.from,
-    outcomeId: `fixture:erased:${tenantId}`,
-    owningCapability: handoff.owningCapability,
-    reason: 'Explicit native erasure-enforcement receipt fixture',
-    recordedAt: fixture.from,
-    remainingResourceRefs: [],
-    sourceDecisionRef: handoff.sourceDecisionRef,
-    sourceDecisionRevision: 1,
-    status: 'SUCCEEDED' as const,
-    taskId: handoff.taskId,
-  };
-  const protection = yield* createAntiResurrectionProtection({
-    authority: {
-      authorityRef: 'fixture:owner-erasure-authority',
-      contentScopeRefs: handoff.contentScopeRefs,
-      evidenceRefs: outcome.evidenceRefs,
-      outcome,
-      receiptRef: outcome.outcomeId,
-      resourceRefs: handoff.resourceRefs,
-      subjectRef: handoff.subjectRef,
-      tenantId,
-    },
-    enforcementReceipt: {
-      authorityRef: 'fixture:owner-enforcement',
-      contentScopeRefs: handoff.contentScopeRefs,
-      evidenceRefs: ['fixture:all-recovery-gates'],
-      measure: 'DELETE',
-      operations: ['IMPORT', 'REPLAY', 'PROJECTION_REBUILD', 'BACKUP_RECOVERY'],
-      ownerModuleId: handoff.owningCapability,
-      receiptRef: 'fixture:all-recovery-enforced',
-      resourceRefs: handoff.resourceRefs,
-      subjectRef: handoff.subjectRef,
-      taskId: handoff.taskId,
-      tenantId,
-    },
-    handoff,
-    protectedAt: fixture.from,
-    protectionId: `fixture:protection:${tenantId}`,
   });
   yield* prepareOwner((transaction) =>
     transaction.insert(antiResurrectionProtections).values({
@@ -514,9 +453,137 @@ const nativeSourceProcessingScenario = Effect.gen(function* nativeSourceProcessi
   });
 });
 
+type IntakeLedger = Effect.Success<ReturnType<typeof makeSymmyIntakeSetLedger>>;
+type IntakeRequests = IntakeLedger['roots'];
+type IntakeDecision = Effect.Success<ReturnType<IntakeLedger['checkEach']>>['decisions'][number];
+
+/** The subject an allowed answer was decided for, or the reason of a refusal. */
+const answerOf = (decision: IntakeDecision) => {
+  if (decision.outcome === 'DENIED') {
+    return decision.reason;
+  }
+  return 'evaluatedScope' in decision.evidence
+    ? decision.evidence.evaluatedScope.subjectRef.resourceId
+    : 'no evaluated subject';
+};
+
+/** Asks both protocols the same requests: the set must return the complete single answers, evidence included, in order. */
+const sameAnswers = Effect.fn('PrivacyTests.sameIntakeAnswers')(function* sameAnswers(
+  ledger: IntakeLedger,
+  requests: IntakeRequests,
+) {
+  const each = yield* ledger.checkEach(requests);
+  const set = yield* ledger.checkSet(requests);
+  expect(set.decisions).toEqual(each.decisions);
+  return { answers: set.decisions.map(answerOf), each: each.statements, set: set.statements };
+});
+
+const INTAKE_SIZES = [1, 10, 16] as const;
+const TIMED_ROUNDS = 5;
+const median = (values: readonly number[]) =>
+  values.toSorted((left, right) => left - right)[Math.floor(values.length / 2)] ?? 0;
+
+const intakeSetScenario = Effect.gen(function* intakeSets() {
+  const ledger = yield* makeSymmyIntakeSetLedger(16, makeStandingSourceFixture);
+  const { checkEach, checkSet, children, roots, subjectIds, unadmitted } = ledger;
+
+  // Without the stage switch, or with the switch but no provisioned record, no set is answered at all.
+  for (const syncEnabled of [false, true]) {
+    const refused = yield* checkSet(roots, { syncEnabled }).pipe(Effect.flip);
+    expect(refused).toBeInstanceOf(ReadHandlerUnavailable);
+  }
+  yield* ledger.recordEndedSourceSyncPolicy;
+
+  // Same answers as one at a time; the round trips of a set do not grow with it, those of single checks do.
+  const statements: Record<string, { readonly each: number; readonly set: number; readonly size: number }[]> = {};
+  for (const [use, all] of Object.entries({ children, roots })) {
+    const sizes = [];
+    for (const size of INTAKE_SIZES) {
+      const { answers, each, set } = yield* sameAnswers(ledger, all.slice(0, size));
+      expect(answers).toEqual(subjectIds.slice(0, size));
+      sizes.push({ each, set, size });
+    }
+    statements[use] = sizes;
+    const [one] = sizes;
+    expect(sizes.map(({ set }) => set)).toEqual(sizes.map(() => one?.set));
+    expect(sizes.map(({ each }) => each)).toEqual(sizes.map(({ size }) => size * (one?.each ?? 0)));
+  }
+
+  // One set carries customers and their prepared contacts, and refuses one use without touching its neighbours.
+  const [contactOne, contactTwo] = children;
+  const [customerOne] = roots;
+  if (
+    contactOne?.preparation === undefined ||
+    contactTwo?.preparation === undefined ||
+    contactTwo.describedSubjectSource === undefined ||
+    customerOne === undefined
+  ) {
+    return expect.unreachable('Expected two prepared contacts and their customer');
+  }
+  const mixed = [...roots.slice(0, 5), ...children.slice(0, 5)];
+  const owners = [...subjectIds.slice(0, 5), ...subjectIds.slice(0, 5)];
+  expect((yield* sameAnswers(ledger, mixed)).answers).toEqual(owners);
+  expect((yield* sameAnswers(ledger, mixed.toReversed())).answers).toEqual(owners.toReversed());
+  const foreignCommitment = { ...contactOne, preparation: contactTwo.preparation };
+  const otherPreparation = {
+    ...contactOne,
+    preparation: { ...contactOne.preparation, preparationId: contactOne.preparation.invocationId },
+  };
+  const otherParent = { ...contactOne, describedSubjectSource: contactTwo.describedSubjectSource };
+  const notPrepared = [unadmitted, foreignCommitment, otherPreparation, otherParent];
+  expect((yield* sameAnswers(ledger, [customerOne, ...notPrepared, contactTwo])).answers).toEqual([
+    subjectIds[0],
+    ...notPrepared.map(() => 'AUTHORITY_NOT_CURRENT'),
+    subjectIds[1],
+  ]);
+
+  // The credential seals the whole ordered envelope: no reordered, shortened, extended or altered set is answered.
+  const pair = [customerOne, contactTwo];
+  for (const altered of [[contactTwo, customerOne], [customerOne], [...pair, contactOne], [customerOne, contactOne]]) {
+    const { decisions } = yield* checkSet(altered, { signed: pair });
+    expect(decisions.map(answerOf)).toEqual(altered.map(() => 'AUTHORITY_NOT_CURRENT'));
+  }
+
+  // Evidence only, never a gate: ten customers as the intake asked them before (eight at once) and as one set.
+  const ten = roots.slice(0, 10);
+  const eachMillis: number[] = [];
+  const setMillis: number[] = [];
+  for (let round = 0; round < TIMED_ROUNDS; round += 1) {
+    const [each] = yield* Effect.timed(checkEach(ten));
+    const [set] = yield* Effect.timed(checkSet(ten));
+    eachMillis.push(Duration.toMillis(each));
+    setMillis.push(Duration.toMillis(set));
+  }
+  yield* Effect.logInfo('Privacy intake set evidence', {
+    medianMillisOfTen: { eachEightWide: median(eachMillis), set: median(setMillis) },
+    statements,
+  });
+
+  // Facts that change after the preparation decide the recheck: each customer's own, for its record and its contact.
+  const [restricted = '', erased = ''] = subjectIds.slice(1, 3);
+  yield* ledger.restrict(restricted);
+  yield* ledger.protect(erased);
+  const afterwards = owners.map(
+    (owner) =>
+      new Map([
+        [restricted, 'PROCESSING_NOT_ALLOWED'],
+        [erased, 'PROTECTED_MATERIAL'],
+      ]).get(owner) ?? owner,
+  );
+  expect((yield* sameAnswers(ledger, mixed)).answers).toEqual(afterwards);
+  yield* ledger.revoke;
+  expect((yield* sameAnswers(ledger, mixed)).answers).toEqual(mixed.map(() => 'AUTHORITY_NOT_CURRENT'));
+  return yield* Effect.void;
+});
+
 it.layer(Layer.merge(layer, standInDatabaseClock), { excludeTestServices: true })((suite) => {
   suite.effect(
     'checks standing source-route authorization against the native Privacy ledgers',
     () => nativeSourceProcessingScenario,
+  );
+  suite.effect(
+    'answers a signed Symmy intake set exactly as its single checks, in a fixed number of statements',
+    () => intakeSetScenario,
+    { timeout: 120_000 },
   );
 });

@@ -1,4 +1,4 @@
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNull, or, sql } from 'drizzle-orm';
 import { actionInvocations } from '../../db/schema.ts';
 import { Effect, Option, Schema } from 'effect';
 
@@ -115,6 +115,20 @@ export const readScopedSourceExecutionFence = Effect.fn('SourceExecutionFence.re
   },
 );
 
+/** The one succeeded invocation, with a committed result, that this fence stands for. */
+const admissionReceipt = (transaction: Pick<ScopedTransactionExecutor, 'scope'>, fence: SourceExecutionFenceFact) =>
+  and(
+    eq(actionInvocations.tenantId, transaction.scope.tenantId),
+    eq(actionInvocations.actionInvocationId, fence.admissionInvocationId),
+    eq(actionInvocations.actionKey, fence.actionKey),
+    eq(actionInvocations.principalId, fence.originalPrincipalId),
+    Option.isSome(fence.legalEntityId)
+      ? eq(actionInvocations.legalEntityId, fence.legalEntityId.value)
+      : isNull(actionInvocations.legalEntityId),
+    eq(actionInvocations.status, 'succeeded'),
+    sql`${actionInvocations.committedReplyJson}->>'kind' = 'result'`,
+  );
+
 /** The native admission accepted this exact preparation, not merely a concurrent attempt at the same invocation.
  * A cancelled fence is still historical proof. This never grants authority to execute or to process a new use. */
 export const readScopedPreparedSourceExecutionFence = Effect.fn('SourceExecutionFence.readPreparedSnapshot')(
@@ -133,15 +147,8 @@ export const readScopedPreparedSourceExecutionFence = Effect.fn('SourceExecution
       .from(actionInvocations)
       .where(
         and(
-          eq(actionInvocations.tenantId, transaction.scope.tenantId),
-          eq(actionInvocations.actionInvocationId, fence.value.admissionInvocationId),
-          eq(actionInvocations.actionKey, fence.value.actionKey),
-          eq(actionInvocations.principalId, fence.value.originalPrincipalId),
-          Option.isSome(fence.value.legalEntityId)
-            ? eq(actionInvocations.legalEntityId, fence.value.legalEntityId.value)
-            : isNull(actionInvocations.legalEntityId),
-          eq(actionInvocations.status, 'succeeded'),
-          sql`${actionInvocations.committedReplyJson}->>'kind' = 'result' and ${actionInvocations.committedReplyJson}->'encoded'->>'sourcePreparationId' = ${preparationId} and ${actionInvocations.committedReplyJson}->'encoded'->'sourceBindingCommitments' @> to_jsonb(array[${bindingCommitment}::text])`,
+          admissionReceipt(transaction, fence.value),
+          sql`${actionInvocations.committedReplyJson}->'encoded'->>'sourcePreparationId' = ${preparationId} and ${actionInvocations.committedReplyJson}->'encoded'->'sourceBindingCommitments' @> to_jsonb(array[${bindingCommitment}::text])`,
         ),
       )
       .limit(1)
@@ -150,6 +157,125 @@ export const readScopedPreparedSourceExecutionFence = Effect.fn('SourceExecution
       return yield* unavailable();
     }
     return receipt === undefined ? Option.none<SourceExecutionFenceFact>() : fence;
+  },
+);
+
+export interface PreparedSourceExecutionProof {
+  readonly bindingCommitment: string;
+  readonly invocationId: string;
+  readonly originalPrincipalId: string;
+  readonly preparationId: string;
+}
+interface PreparedAdmissionReceipt {
+  readonly commitments: ReadonlySet<unknown>;
+  readonly fence: SourceExecutionFenceFact;
+  readonly preparationId: string | null;
+}
+
+/**
+ * For each history of alternative proofs, in the order given, the fence of the first one its native admission accepted:
+ * the same proof as `readScopedPreparedSourceExecutionFence`, for the named Action in this transaction's Legal Entity.
+ * Each distinct invocation is fenced once and its receipt read once, however many proofs name it. A history advances to
+ * an older invocation only when its newer ones proved nothing, so a long proven history costs its newest receipt alone.
+ */
+export const readScopedPreparedSourceExecutionFences = Effect.fn('SourceExecutionFence.readPreparedSnapshots')(
+  function* readPreparedSet(
+    transaction: ScopedTransactionExecutor,
+    actionKey: string,
+    histories: readonly (readonly PreparedSourceExecutionProof[])[],
+  ) {
+    const observed = new Map<string, Option.Option<PreparedAdmissionReceipt>>();
+    const proves = (receipt: Option.Option<PreparedAdmissionReceipt>, proof: PreparedSourceExecutionProof) =>
+      Option.exists(
+        receipt,
+        ({ commitments, fence, preparationId }) =>
+          fence.originalPrincipalId === proof.originalPrincipalId &&
+          preparationId === proof.preparationId &&
+          commitments.has(proof.bindingCommitment),
+      );
+    /** Drops the leading proofs already refuted; what remains starts with a proven or a not yet observed one. */
+    const advance = (history: readonly PreparedSourceExecutionProof[]) => {
+      const next = history.findIndex((proof) => {
+        const receipt = observed.get(proof.invocationId);
+        return receipt === undefined || proves(receipt, proof);
+      });
+      return next === -1 ? [] : history.slice(next);
+    };
+    const unobserved = (remaining: readonly (readonly PreparedSourceExecutionProof[])[]) => [
+      ...new Set(
+        remaining.flatMap(([proof]) =>
+          proof === undefined || observed.has(proof.invocationId) ? [] : [proof.invocationId],
+        ),
+      ),
+    ];
+    const observe = Effect.fnUntraced(function* observeReceipts(invocationIds: readonly string[]) {
+      const fences = yield* Effect.forEach(
+        invocationIds,
+        (invocationId) => readScopedSourceExecutionFence(transaction, invocationId),
+        { concurrency: 1 },
+      );
+      const admitted = fences.flatMap((fence, index) => {
+        const invocationId = invocationIds[index];
+        return invocationId !== undefined &&
+          Option.isSome(fence) &&
+          fence.value.actionKey === actionKey &&
+          Option.getOrUndefined(fence.value.legalEntityId) === transaction.scope.legalEntityId
+          ? [{ fence: fence.value, invocationId }]
+          : [];
+      });
+      const rows =
+        admitted.length === 0
+          ? []
+          : yield* transaction
+              .select({
+                commitments: sql<unknown>`${actionInvocations.committedReplyJson}->'encoded'->'sourceBindingCommitments'`,
+                id: actionInvocations.actionInvocationId,
+                preparationId: sql<
+                  string | null
+                >`${actionInvocations.committedReplyJson}->'encoded'->>'sourcePreparationId'`,
+              })
+              .from(actionInvocations)
+              .where(or(...admitted.map(({ fence }) => admissionReceipt(transaction, fence))))
+              .pipe(Effect.mapError(unavailable));
+      if (!isLiveScopedOperationTransaction(transaction)) {
+        return yield* unavailable();
+      }
+      const receipts = new Map(rows.map((row) => [row.id, row]));
+      for (const invocationId of invocationIds) {
+        observed.set(invocationId, Option.none());
+      }
+      for (const { fence, invocationId } of admitted) {
+        const receipt = receipts.get(fence.admissionInvocationId);
+        if (receipt !== undefined) {
+          observed.set(
+            invocationId,
+            Option.some({
+              commitments: new Set<unknown>(Array.isArray(receipt.commitments) ? receipt.commitments : []),
+              fence,
+              preparationId: receipt.preparationId,
+            }),
+          );
+        }
+      }
+      return yield* Effect.void;
+    });
+    const settle = (
+      pending: readonly (readonly PreparedSourceExecutionProof[])[],
+    ): Effect.Effect<readonly (readonly PreparedSourceExecutionProof[])[], OperationContextUnavailable> => {
+      const remaining = pending.map((history) => advance(history));
+      const invocationIds = unobserved(remaining);
+      return invocationIds.length === 0
+        ? Effect.succeed(remaining)
+        : observe(invocationIds).pipe(Effect.flatMap(() => settle(remaining)));
+    };
+    const settled = yield* settle(histories);
+    return settled.map(([proof]) =>
+      proof === undefined
+        ? Option.none<SourceExecutionFenceFact>()
+        : (observed.get(proof.invocationId) ?? Option.none<PreparedAdmissionReceipt>()).pipe(
+            Option.map(({ fence }) => fence),
+          ),
+    );
   },
 );
 

@@ -11,8 +11,13 @@ import {
   SymmyCustomerSourceIntakeConsumerModule,
   SymmyCustomerSourceIntakeOperation,
 } from '@app/privacy-contracts/source-processing-eligibility';
-import type { SourceProcessingEligibilityRequest } from '@app/privacy-contracts/source-processing-eligibility';
+import type {
+  SourceProcessingEligibilityRequest,
+  SourceProcessingEligibilityResponse,
+} from '@app/privacy-contracts/source-processing-eligibility';
 import { executeSourceProcessingEligibilityWithAuthorization } from '@app/privacy-contracts/source-processing-eligibility/client';
+import { isSymmyIntakeSetItem, SYMMY_INTAKE_SET_MAX } from '@app/privacy-contracts/source-processing-eligibility-set';
+import { executeSourceProcessingEligibilitySetWithAuthorization } from '@app/privacy-contracts/source-processing-eligibility-set/client';
 import { executeAdmitSourceProcessingSubjectsWithAuthorization } from '@app/privacy/api/client';
 import type { AdmitSourceProcessingSubjectsPayloadSchema } from '@app/privacy/api/admit-source-processing-subjects-action';
 import {
@@ -22,8 +27,20 @@ import {
   SOURCE_PROCESSING_SUBJECT_SET_MAX,
 } from '@app/privacy/api/admit-source-processing-subjects-action';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
+import { readVerifiedGatewayRouteScope } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { acquireDelegatedGatewayContext } from '@app/shared-contracts/gateway-context-server';
-import { Array as EffectArray, Config, Context, Effect, Match, Option, Predicate, Redacted, Schema } from 'effect';
+import {
+  Array as EffectArray,
+  Config,
+  Context,
+  Effect,
+  Match,
+  Option,
+  Predicate,
+  Redacted,
+  Result,
+  Schema,
+} from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import type { SymmyPinnedEffect, SymmyPinnedJobPlan } from '../../shared/domain/symmy-job-execution.ts';
@@ -265,6 +282,7 @@ const customerIntakeRequest = Effect.fn('SymmyCustomerIntakePrivacy.request')(fu
 
 const requestEquivalent = Schema.toEquivalence(SourceProcessingEligibilityRequestSchema);
 const customerIntakePrivacyRequirement = 'integration.symmy.requirement.customer-intake-privacy';
+const customerIntakePrivacySetRequirement = 'integration.symmy.requirement.customer-intake-privacy-set';
 /**
  * Bounded concurrency for the independent Privacy eligibility Reads of one intake. Subjects and child records are
  * admitted as one set instead: every admission holds the route's authorization row and the tenant write lock.
@@ -587,11 +605,11 @@ const isPersonalUse = (request: SourceProcessingEligibilityRequest) => request.o
  * answers the intake of a group membership record itself, for a person as for an organisation. A membership then binds
  * no child to the member's Privacy subject, so its item is never admitted; outside that mode it is.
  */
-const membershipAdmitted = Config.Boolean('ONTOS_PRIVACY_SOURCE_SYNC_PROCESSING_ENABLED').pipe(
+const sourceSyncEnabled = Config.Boolean('ONTOS_PRIVACY_SOURCE_SYNC_PROCESSING_ENABLED').pipe(
   Config.withDefault(false),
-  Effect.map((sourceSync) => !sourceSync),
   Effect.mapError(unavailable),
 );
+const membershipAdmitted = sourceSyncEnabled.pipe(Effect.map((sourceSync) => !sourceSync));
 const isMembershipItem = (item: Item) => itemOccurrence(item)?.record.entityKind === 'CUSTOMER_GROUP_MEMBERSHIP';
 
 /**
@@ -655,7 +673,12 @@ export const projectSymmyCustomerIntakeRequests = (scope: OperationalScope, plan
  * Admits each customer under the route's standing authorization and checks every exact use before C14 writes any new
  * personal input. Native owners still recheck at dispatch.
  */
-/** One use the job transaction rechecks, with the gateway context Shell sealed to exactly that request. */
+/**
+ * The uses one Privacy Read of the recheck answers, in order. One use is asked with the single Read, more than one
+ * with one current decision set.
+ */
+export type SymmyIntakeUses = EffectArray.NonEmptyReadonlyArray<SourceProcessingEligibilityRequest>;
+/** One Read of the job transaction, with the gateway context Shell sealed to exactly its request body. */
 export interface SymmyAuthorizedIntakeCheck {
   readonly gateway: {
     readonly apiBaseUrl: string;
@@ -663,7 +686,7 @@ export interface SymmyAuthorizedIntakeCheck {
     readonly compositionRevision: string;
     readonly requestCorrelation: string;
   };
-  readonly request: SourceProcessingEligibilityRequest;
+  readonly uses: SymmyIntakeUses;
 }
 /** A preparation belongs to this exact Core invocation; it never supplies a reusable Privacy allowance. */
 export interface SymmyCustomerIntakePreparation {
@@ -706,18 +729,70 @@ export class SymmyPreparedCustomerIntake extends Context.Service<
 
 const requireIntakeReadScope = Effect.fn('SymmyCustomerIntakePrivacy.requireReadScope')(function* requireReadScope(
   scope: OperationalScope,
+  requirementKeys: readonly string[],
 ) {
   if (scope.authMethod !== 'api_key' || scope.legalEntityId === undefined) {
     return yield* unavailable();
   }
-  return yield* requireModuleOperation(customerIntakePrivacyRequirement).pipe(Effect.mapError(unavailable));
+  return yield* Effect.forEach(
+    requirementKeys,
+    (key) => requireModuleOperation(key).pipe(Effect.mapError(unavailable)),
+    { concurrency: 1, discard: true },
+  );
 });
 
-/** Seals one gateway context to one exact request. Shell reads the current route for it, so no transaction waits here. */
+const isSet = (uses: SymmyIntakeUses) => uses.length > 1;
+const readRequirement = (uses: SymmyIntakeUses) =>
+  isSet(uses) ? customerIntakePrivacySetRequirement : customerIntakePrivacyRequirement;
+const readRequirements = (reads: readonly SymmyIntakeUses[]) => EffectArray.dedupe(reads.map(readRequirement));
+
+/**
+ * The source route whose uses may join a set: that of the customers route Shell signed for this exact caller, without
+ * a group selector. A customer group route, a selected route and a scope without a signed route have none.
+ */
+const setSourceRoute = (scope: OperationalScope) => {
+  const route = readVerifiedGatewayRouteScope(scope);
+  return route !== undefined &&
+    route.routeKey === 'customersBatch' &&
+    route.routeCode === undefined &&
+    route.nativeReadReceiver === undefined &&
+    route.tenantId === scope.tenantId &&
+    route.principalId === scope.principalId &&
+    route.legalEntityId !== undefined &&
+    route.legalEntityId === scope.legalEntityId
+    ? Option.some(route.sourceRouteId)
+    : Option.none();
+};
+
+/**
+ * The Reads that recheck these uses. Under source sync, the uses a Privacy set admits are cut in order into sets, only
+ * on the signed customers route and only for records of its source route; every other use, and one left over, stays a
+ * single Read. The protocol is chosen before anything is authorized.
+ */
+export const planSymmyIntakeReads = Effect.fn('SymmyCustomerIntakePrivacy.planReads')(function* planReads(
+  scope: OperationalScope,
+  requests: readonly SourceProcessingEligibilityRequest[],
+) {
+  const sourceSync = yield* sourceSyncEnabled;
+  const setRoute = sourceSync ? setSourceRoute(scope) : Option.none();
+  const joinsSet = (request: SourceProcessingEligibilityRequest) =>
+    Option.exists(setRoute, (sourceRouteId) => request.source?.routeRef === sourceRouteId) &&
+    isSymmyIntakeSetItem(request);
+  const [joined, singles] = EffectArray.partition(requests, (request) =>
+    joinsSet(request) ? Result.succeed(request) : Result.fail(request),
+  );
+  const reads: readonly SymmyIntakeUses[] = [
+    ...EffectArray.chunksOf(joined, SYMMY_INTAKE_SET_MAX),
+    ...singles.map((request) => EffectArray.of(request)),
+  ];
+  return reads;
+});
+
+/** Seals one gateway context to one exact Read. Shell reads the current route for it, so no transaction waits here. */
 const authorizeIntakeCheck = Effect.fn('SymmyCustomerIntakePrivacy.authorizeCheck')(function* authorizeCheck(
   scope: OperationalScope,
   crypto: SecureRandom.SecureRandom['Service'],
-  request: SourceProcessingEligibilityRequest,
+  uses: SymmyIntakeUses,
 ) {
   const requestCorrelation = yield* crypto.uuidV4();
   const { apiBaseUrl, authorization, compositionRevision } = yield* acquireDelegatedGatewayContext(
@@ -728,8 +803,8 @@ const authorizeIntakeCheck = Effect.fn('SymmyCustomerIntakePrivacy.authorizeChec
       requestCorrelation,
       subject: {
         _tag: 'NativeRouteRead',
-        operationRequirementKey: customerIntakePrivacyRequirement,
-        requestHash: computeCanonicalValueHash(request),
+        operationRequirementKey: readRequirement(uses),
+        requestHash: computeCanonicalValueHash(isSet(uses) ? { requests: uses } : uses[0]),
         scope,
       },
     },
@@ -737,31 +812,60 @@ const authorizeIntakeCheck = Effect.fn('SymmyCustomerIntakePrivacy.authorizeChec
   ).pipe(Effect.mapError(unavailable));
   const check: SymmyAuthorizedIntakeCheck = {
     gateway: { apiBaseUrl, authorization: Redacted.make(authorization), compositionRevision, requestCorrelation },
-    request,
+    uses,
   };
   return check;
 });
 
-/** Asks Privacy for its current decision on one use. */
-const readIntakeCheck = Effect.fn('SymmyCustomerIntakePrivacy.readCheck')(function* readCheck({
-  gateway,
-  request,
-}: SymmyAuthorizedIntakeCheck) {
-  const { apiBaseUrl, authorization, compositionRevision, requestCorrelation } = gateway;
+type Decisions = readonly SourceProcessingEligibilityResponse[];
+/** A set answers by position. Source-sync evidence also names its use, so a decision of another use is no answer. */
+const answersUse = (decision: SourceProcessingEligibilityResponse, request: SourceProcessingEligibilityRequest) =>
+  decision.outcome === 'DENIED' ||
+  !Predicate.isTagged(decision.evidence, 'SOURCE_SYNC_PROCESSING_POLICY') ||
+  (computeCanonicalValueHash(decision.evidence.source) === computeCanonicalValueHash(request.source) &&
+    computeCanonicalValueHash(decision.evidence.target) === computeCanonicalValueHash(request.target));
+
+/** Sends one sealed Read. A set that does not answer each of its uses answers none of them. */
+const exchangeIntakeRead = ({ gateway, uses }: SymmyAuthorizedIntakeCheck) => {
+  const { apiBaseUrl, compositionRevision, requestCorrelation } = gateway;
+  const authorization = Redacted.value(gateway.authorization);
+  const options = { baseUrl: apiBaseUrl, compositionRevision };
+  return isSet(uses)
+    ? executeSourceProcessingEligibilitySetWithAuthorization(
+        { requests: uses },
+        authorization,
+        requestCorrelation,
+        options,
+      ).pipe(
+        Effect.map(({ decisions }): Decisions => decisions),
+        Effect.mapError(unavailable),
+        Effect.filterOrFail(
+          (decisions) =>
+            decisions.length === uses.length &&
+            EffectArray.zip(decisions, uses).every(([decision, use]) => answersUse(decision, use)),
+          () => unavailable(),
+        ),
+      )
+    : executeSourceProcessingEligibilityWithAuthorization(uses[0], authorization, requestCorrelation, options).pipe(
+        Effect.map((decision): Decisions => [decision]),
+        Effect.mapError(unavailable),
+      );
+};
+
+/** Asks Privacy for its current decision on every use of one Read; the first denial in use order refuses it. */
+const readIntakeCheck = Effect.fn('SymmyCustomerIntakePrivacy.readCheck')(function* readCheck(
+  check: SymmyAuthorizedIntakeCheck,
+) {
   // Declared in-transaction evidence call (demo divergence, DEPLOYMENT.md); see ../declared-evidence-calls.ts.
-  const outcome = yield* executeSourceProcessingEligibilityWithAuthorization(
-    request,
-    Redacted.value(authorization),
-    requestCorrelation,
-    { baseUrl: apiBaseUrl, compositionRevision },
-  ).pipe(symmyIntegrationEvidenceCall.customerIntakePrivacy, Effect.mapError(unavailable));
-  if (outcome.outcome === 'DENIED') {
+  const decisions = yield* exchangeIntakeRead(check).pipe(symmyIntegrationEvidenceCall.customerIntakePrivacy);
+  const refusal = decisions.find((decision) => decision.outcome === 'DENIED');
+  if (refusal !== undefined) {
     yield* Effect.logWarning({
       boundary: 'symmy-customer-intake',
-      reason: outcome.reason,
+      reason: refusal.reason,
       refusal: 'privacy_source_use',
     });
-    return yield* outcome.reason === 'AUTHORITY_NOT_CURRENT'
+    return yield* refusal.reason === 'AUTHORITY_NOT_CURRENT'
       ? new SymmyJobStoreError({ code: 'unavailable', refusal: 'privacy_authority_not_current' })
       : denied('privacy_use_refused');
   }
@@ -829,28 +933,51 @@ export const prepareSymmyCustomerIntakePrivacy = Effect.fn('SymmyCustomerIntakeP
   if (intake.admissions.length > 0) {
     yield* requireModuleOperation(customerIntakeAdmissionRequirement).pipe(Effect.mapError(unavailable));
   }
-  yield* requireIntakeReadScope(scope);
+  yield* requireIntakeReadScope(scope, [customerIntakePrivacyRequirement]);
   const crypto = yield* SecureRandom.SecureRandom;
-  const authorize = (request: SourceProcessingEligibilityRequest) => authorizeIntakeCheck(scope, crypto, request);
+  const authorize = (uses: SymmyIntakeUses) => authorizeIntakeCheck(scope, crypto, uses);
   const bindingCommitments = yield* settleSymmyCustomerIntake(
     intake,
     {
       admit: (payload, idempotencyKey) => admitSubjects(scope, payload, idempotencyKey, crypto),
-      check: (request) => authorize(request).pipe(Effect.flatMap(readIntakeCheck)),
+      check: (request) => authorize([request]).pipe(Effect.flatMap(readIntakeCheck)),
     },
     preparation,
   );
-  const authorizedChecks = yield* Effect.forEach(
+  const reads = yield* planSymmyIntakeReads(
+    scope,
     yield* symmyCustomerIntakeRechecks(intake, bindingCommitments, preparation),
-    authorize,
-    { concurrency: PRIVACY_CHECK_CONCURRENCY },
   );
+  yield* requireIntakeReadScope(scope, readRequirements(reads));
+  const authorizedChecks = yield* Effect.forEach(reads, authorize, { concurrency: PRIVACY_CHECK_CONCURRENCY });
   return { authorizedChecks, bindingCommitments, intake };
 });
 
 /** Asks Privacy again for every use; the first use it no longer allows refuses the whole intake. */
 export const recheckSymmyCustomerIntake = (checks: readonly SymmyAuthorizedIntakeCheck[]) =>
   Effect.forEach(checks, readIntakeCheck, { concurrency: PRIVACY_CHECK_CONCURRENCY, discard: true });
+
+/** The sealed Reads must be exactly those of the current intake and its commitments: none missing, extra or changed. */
+export const requireSymmyIntakeCoverage = Effect.fn('SymmyCustomerIntakePrivacy.requireCoverage')(
+  function* requireCoverage(
+    scope: OperationalScope,
+    intake: Effect.Success<ReturnType<typeof projectSymmyCustomerIntake>>,
+    prepared: Pick<SymmyCustomerIntakePreparation, 'authorizedChecks' | 'bindingCommitments' | 'preparationId'>,
+    actionInvocationId: string,
+  ) {
+    const expected = yield* planSymmyIntakeReads(
+      scope,
+      yield* symmyCustomerIntakeRechecks(intake, prepared.bindingCommitments, {
+        invocationId: actionInvocationId,
+        preparationId: prepared.preparationId,
+      }),
+    );
+    return computeCanonicalValueHash(prepared.authorizedChecks.map(({ uses }) => uses)) ===
+      computeCanonicalValueHash(expected)
+      ? expected
+      : yield* denied('request_outside_route');
+  },
+);
 
 /** Rechecks Current Privacy inside Symmy's normal serialized write, but performs no nested write there. */
 export const requireSymmyCustomerIntakePrivacy = Effect.fn('SymmyCustomerIntakePrivacy.require')(
@@ -864,7 +991,8 @@ export const requireSymmyCustomerIntakePrivacy = Effect.fn('SymmyCustomerIntakeP
       return yield* unavailable();
     }
     const selected = yield* prepared.value.verify({ actionInvocationId, intake, scope });
-    yield* requireIntakeReadScope(scope);
+    const reads = yield* requireSymmyIntakeCoverage(scope, intake, selected, actionInvocationId);
+    yield* requireIntakeReadScope(scope, readRequirements(reads));
     yield* recheckSymmyCustomerIntake(selected.authorizedChecks);
     return intake.admissions.some(hasChildren)
       ? Option.some({

@@ -150,9 +150,10 @@ export {
 export { requireScopedSourceExecutionFenceOpen } from '../workloads/source-execution-fence.ts';
 export {
   readScopedPreparedSourceExecutionFence,
+  readScopedPreparedSourceExecutionFences,
   readScopedSourceExecutionFence,
 } from '../workloads/source-execution-fence.ts';
-export type { SourceExecutionFenceFact } from '../workloads/source-execution-fence.ts';
+export type { PreparedSourceExecutionProof, SourceExecutionFenceFact } from '../workloads/source-execution-fence.ts';
 export { readScopedSourceAdmissionEnrollment } from '../workloads/source-admission-enrollment.ts';
 export type { SourceAdmissionEnrollmentFact } from '../workloads/source-admission-enrollment.ts';
 

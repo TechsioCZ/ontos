@@ -442,6 +442,82 @@ describe('Symmy route bindings', () => {
     expect(symmyBindingWorkloads(plan.bindings)).not.toContain(groupRead);
   });
 
+  it('serves the Privacy set check of a customers route by its native receiver, without a binding of its own', () => {
+    const inventory = inventoryOf('customersBatch');
+    const setKey = 'privacy.core.api.source-processing-eligibility-set';
+    const setRequirement: Requirement = {
+      entrypointKey: 'integration.symmy.admit-symmy-job',
+      key: 'integration.symmy.requirement.customer-intake-privacy-set',
+      provider: { entrypointKey: setKey, moduleId: 'privacy.core', schemaVersion: '1' },
+    };
+    const setCarrier = (workloads: readonly string[], schemaVersion = '1') =>
+      carrier(setKey, workloads, 'privacy.core.source-processing-eligibility-set.read', schemaVersion);
+    const published = setCarrier([privacyCheck.workloadKey]);
+    const plan = (
+      requirements: readonly Requirement[],
+      sets: NonNullable<Surface['operationContracts']>,
+      route = inventory,
+    ) =>
+      deriveSymmyRouteBindings({
+        companyScoped: true,
+        contracts: [
+          symmyWith(symmyIntegrationRegisteredWorkloadCalls, [...requires(SYMMY_JOB_KEY, jobCalls), ...requirements]),
+          contract('privacy', 'privacy.core', {
+            operationContracts: [
+              carrier(
+                privacyCheck.entrypointKey,
+                [privacyCheck.workloadKey, privacyIntake],
+                privacyCheck.declarationKey,
+                privacyCheck.schemaVersion,
+              ),
+              carrier('privacy.core.admit-source-processing-subjects', [privacyIntake]),
+              ...sets,
+            ],
+          }),
+        ],
+        // The intake checks alone: no owner operation is enrolled, so no other owner is reached.
+        enrolled: [],
+        inventory: route,
+      });
+    const served = plan([setRequirement], [published]);
+    expect(served.refusals).toEqual([]);
+    expect(served.moduleKeys).toEqual(['integration.symmy', 'privacy.core']);
+    const { nativeReads: _nativeReads, ...singleOnly } = inventory;
+    expect(served.bindings).toEqual(plan([], [], singleOnly).bindings);
+    expect(workloadsOf(served.bindings, 'integration')).not.toContain(privacyCheck.workloadKey);
+    expect(workloadsOf(served.bindings, 'executor')).toEqual([privacyCheck.workloadKey, SYMMY_JOB_KEY]);
+    // Without its receiver the route is refused, whatever the integration principal holds.
+    expect(integrationRefusals(served.bindings, 'binding')).toContainEqual(
+      expect.objectContaining({ code: 'executor_binding_missing', workloads: [privacyCheck.workloadKey] }),
+    );
+
+    const provided = (provider: Partial<Requirement['provider']>): Requirement => ({
+      ...setRequirement,
+      provider: { ...setRequirement.provider, ...provider },
+    });
+    for (const requirements of [
+      [],
+      [setRequirement, setRequirement],
+      [{ ...setRequirement, key: 'integration.symmy.requirement.customer-intake-privacy' }],
+      [{ ...setRequirement, entrypointKey: SYMMY_JOB_KEY }],
+      [provided({ schemaVersion: '2' })],
+      [provided({ moduleId: 'party.registry' })],
+      [provided({ entrypointKey: privacyCheck.entrypointKey })],
+    ]) {
+      expect(plan(requirements, [published]).refusals.map(({ code }) => code)).toEqual(['call_not_declared']);
+    }
+    for (const sets of [
+      [],
+      [published, published],
+      [setCarrier([privacyCheck.workloadKey], '2')],
+      [setCarrier([privacyIntake])],
+      [setCarrier(['privacy.core.communications-source-processing-check'])],
+      [{ ...published, entrypoint: { access: 'write', entrypointKey: setKey } }],
+    ]) {
+      expect(plan([setRequirement], sets).refusals.map(({ code }) => code)).toEqual(['operation_not_published']);
+    }
+  });
+
   it('refuses by name a requirement of a reached operation its owner registers no call for', () => {
     // Pricing requires its market read for define-price but omits the call to it.
     const sourceWrite = 'commerce.pricing.source-write';

@@ -17,6 +17,9 @@
  * names as an intrinsic requirement, which the gateway admits from any of its operations, is followed when it is
  * registered.
  *
+ * A native read of the admission (`nativeReads`) is neither: the installed Symmy must name it by its exact requirement
+ * and its owner publish it once, as a read, for the receiving workload. It adds no binding to either identity.
+ *
  * The integration principal needs one published workload of every Symmy carrier and Shell read the route uses,
  * including reads relayed for that same principal.
  * For delegated calls the gateway proves the original source admission and independently selects the one active SYSTEM
@@ -60,6 +63,7 @@ import type {
   SymmyRouteCallRef,
   SymmyRouteInventory,
   SymmyRouteInventoryOperation,
+  SymmyRouteNativeRead,
 } from './symmy-route-enrollment.ts';
 
 const SYMMY_MODULE = 'integration.symmy';
@@ -352,7 +356,7 @@ interface RouteBindingInput {
 }
 type CustomerExportHop = (typeof symmyCustomerExportHops)[number];
 const isPublishedRead = Schema.is(Schema.Struct({ entrypoint: Schema.Struct({ access: Schema.Literal('read') }) }));
-const customerExportReadPublished = (contract: Contract, operation: RequiredOperation, workloadKey: string) => {
+const exactReadPublished = (contract: Contract, operation: RequiredOperation, workloadKey: string) => {
   const reads = contract.manifest.publicSurface.operationContracts?.filter(publishedAs(operation)) ?? [];
   const [read] = reads;
   return (
@@ -416,12 +420,8 @@ const customerExportInstalledCall = (contracts: readonly Contract[], hop: Custom
     return Option.none();
   }
   if (
-    !customerExportReadPublished(
-      consumer,
-      { entrypointKey: hop.sourceOperation, schemaVersion: '1' },
-      hop.sourceWorkload,
-    ) ||
-    !customerExportReadPublished(
+    !exactReadPublished(consumer, { entrypointKey: hop.sourceOperation, schemaVersion: '1' }, hop.sourceWorkload) ||
+    !exactReadPublished(
       destination,
       { entrypointKey: hop.operation, schemaVersion: hop.schemaVersion },
       hop.workload,
@@ -446,7 +446,7 @@ const customerExportPageEnrolled = (input: RouteBindingInput): boolean => {
     page.schemaVersion === '1' &&
     page.legalEntityScope === 'required' &&
     owner !== undefined &&
-    customerExportReadPublished(owner, page, firstHop.sourceWorkload)
+    exactReadPublished(owner, page, firstHop.sourceWorkload)
   );
 };
 /** Only the finite native export graph is relevant to this purpose; Privacy and profile detail are terminal. */
@@ -561,6 +561,41 @@ const symmyRouteCalls = (input: RouteBindingInput): RouteCalls => {
   return state;
 };
 
+/**
+ * Why the active composition cannot serve a native read of the job admission. The single form of the check already
+ * gives the executor its receiving workload, so a missing or ambiguous receiver is refused there, and none is granted.
+ */
+const nativeReadRefusals = (
+  contracts: readonly Contract[],
+  read: SymmyRouteNativeRead,
+): readonly SymmyRouteEnrollmentRefusal[] => {
+  const byModule = (moduleId: string) => contracts.find((contract) => contract.manifest.module.id === moduleId);
+  const requirements = (byModule(SYMMY_MODULE)?.manifest.requirements?.operations ?? []).filter(
+    ({ key }) => key === read.requirementKey,
+  );
+  const [requirement] = requirements;
+  const owner = byModule(read.moduleId);
+  return [
+    ...(requirements.length === 1 &&
+    requirement?.entrypointKey === admitSymmyJobAction.descriptor.entrypoint.entrypointKey &&
+    requirement.provider.moduleId === read.moduleId &&
+    sameVersion(requirement.provider, read)
+      ? []
+      : [
+          notDeclared(
+            `The installed ${SYMMY_MODULE} does not name ${providerName(read)} by exactly one requirement ${read.requirementKey}`,
+          ),
+        ]),
+    ...(owner !== undefined && exactReadPublished(owner, read, read.workloadKey)
+      ? []
+      : [
+          notPublished(
+            `${symmyOperationName(read)} is not published by ${read.moduleId} as one read for ${read.workloadKey}`,
+          ),
+        ]),
+  ];
+};
+
 /** The calls of every workload, named for the operator. */
 const purposeOf = (workloadKey: string, calls: readonly RouteCall[]) =>
   [...new Set(calls.flatMap(({ call }) => (call.workloadKey === workloadKey ? [symmyOperationName(call)] : [])))].join(
@@ -643,6 +678,9 @@ const deriveCustomerExportReadBindings = (input: RouteBindingInput): SymmyRouteB
   };
 };
 
+const nativeReadModules = (inventory: SymmyRouteInventory) =>
+  (inventory.nativeReads ?? []).map(({ moduleId }) => moduleId);
+
 /**
  * Derives every binding the route's integration principal and executors need, with the modules the route reaches,
  * or the reasons the active composition cannot serve the route.
@@ -653,7 +691,7 @@ export const deriveSymmyRouteBindings = (input: RouteBindingInput): SymmyRouteBi
   }
   const { contracts, enrolled, inventory } = input;
   const byModule = (moduleId: string) => contracts.find((contract) => contract.manifest.module.id === moduleId);
-  const moduleKeys = new Set([SYMMY_MODULE]);
+  const moduleKeys = new Set([SYMMY_MODULE, ...nativeReadModules(inventory)]);
   const { bindings, refusals } = deriveSymmyOriginalCarrierBindings(input);
   const reads: readonly SymmyRouteAdmissionRead[] = [
     ...enrolled.flatMap((operation) => (operation.caller === 'integration' ? [operation] : [])),
@@ -690,6 +728,8 @@ export const deriveSymmyRouteBindings = (input: RouteBindingInput): SymmyRouteBi
       });
     }
   }
+  const nativeReads = inventory.nativeReads ?? [];
+  refusals.push(...nativeReads.flatMap((read) => nativeReadRefusals(contracts, read)));
   const route = symmyRouteCalls(input);
   refusals.push(...route.refusals);
   for (const moduleKey of route.moduleKeys) {

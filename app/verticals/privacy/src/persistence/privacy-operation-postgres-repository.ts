@@ -12,6 +12,8 @@ import { PrivacyOperationRepository, PrivacyOperationPersistenceError } from './
 import type { PrivacyOperationRepositoryService } from './privacy-operation-repository.ts';
 import type { DataAccessEventInput, OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import { capturePrivacyRead } from './privacy-read-evidence.ts';
+import { batchEligibilityFacts } from './privacy-eligibility-facts-batch.ts';
+import type { EligibilityFacts, EligibilityFactsQuery } from './privacy-eligibility-facts-batch.ts';
 import { OperationContextUnavailable, trustedNow } from '@app/core-runtime';
 import { and, asc, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import { Array as Arr, DateTime, Effect, Option, Result, Schema } from 'effect';
@@ -626,9 +628,32 @@ const materializeAndValidateDsrOwnerTask = (
   return authorityError === undefined ? Effect.succeed({ request, task }) : Effect.fail(conflict(authorityError));
 };
 
+/** Selects one query's facts from batch rows; row order is the statement order. */
+const eligibilityFactsForQuery = (
+  rows: Pick<EligibilityFacts, 'applicabilityRows' | 'basisHistory'> & {
+    readonly consentRows: readonly { readonly record: StoredPrivacyRecord; readonly scopeRef: string }[];
+    readonly interventionRows: readonly { readonly matches: string; readonly record: StoredPrivacyRecord }[];
+  },
+  { decisionRef, intendedScope }: EligibilityFactsQuery,
+  index: number,
+): Effect.Effect<EligibilityFacts, PrivacyOperationPersistenceError> => {
+  const consentRecords = rows.consentRows.flatMap(({ record, scopeRef }) =>
+    scopeRef === intendedScope.processingScopeRef.scopeId ? [record] : [],
+  );
+  return decodeAll(ConsentDecisionSchema, consentRecords, consentDecisionLabel).pipe(
+    Effect.map((history) => ({
+      applicabilityRows: rows.applicabilityRows.filter(({ decisionId }) => decisionId === decisionRef),
+      basisHistory: rows.basisHistory,
+      consentResolution: resolveCurrentConsent(history),
+      interventionRows: rows.interventionRows.filter(({ matches }) => matches[index] === '1'),
+    })),
+  );
+};
+
 const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(function* makeRepositoryEffect(
   transaction: ScopedTransaction,
   configuration: {
+    readonly batchEligibility?: true;
     readonly readEvidence?: DataAccessEventInput[] | undefined;
     readonly scope: OperationalScope;
     readonly subjectPreparation?: PreparedPrivacySubject;
@@ -2117,6 +2142,130 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
       : yield* conflict('Privacy Measure idempotency conflict');
   });
 
+  const readCurrentConsent: PrivacyOperationRepositoryService['readCurrentConsent'] = Effect.fn(
+    'PrivacyOperationPostgresRepository.readCurrentConsent',
+  )(function* readCurrentConsentEffect(tenantId, legalEntityId, scopeRef) {
+    return resolveCurrentConsent(yield* loadConsentHistory(tenantId, legalEntityId, scopeRef));
+  });
+
+  // Callers assert the requested scope first, so the trusted scope is the requested one.
+  const { tenantId: factsTenantId } = trustedScope;
+  const factsLegalEntityId = trustedScope.legalEntityId ?? '';
+
+  const loadScalarEligibilityFacts = Effect.fn('PrivacyOperationPostgresRepository.loadEligibilityFacts')(
+    function* loadScalarEligibilityFactsEffect({ decisionRef, intendedScope, standing }: EligibilityFactsQuery) {
+      const [applicabilityRows, basisHistory, consentResolution, interventionRows] = yield* Effect.all(
+        [
+          transaction
+            .select({ decisionId: applicabilityDecisions.decisionId, record: applicabilityDecisions.decisionRecord })
+            .from(applicabilityDecisions)
+            .where(
+              and(
+                eq(applicabilityDecisions.tenantId, factsTenantId),
+                eq(applicabilityDecisions.legalEntityId, factsLegalEntityId),
+                eq(applicabilityDecisions.decisionId, decisionRef),
+              ),
+            )
+            .limit(1)
+            .pipe(
+              Effect.mapError((cause) => persistenceFailure('Applicability Decision could not be resolved', cause)),
+            ),
+          listLegalBasisAssignments(factsTenantId, factsLegalEntityId),
+          readCurrentConsent(factsTenantId, factsLegalEntityId, intendedScope.processingScopeRef.scopeId),
+          transaction
+            .select({ record: processingInterventions.interventionRecord })
+            .from(processingInterventions)
+            .where(
+              and(
+                eq(processingInterventions.tenantId, factsTenantId),
+                eq(processingInterventions.legalEntityId, factsLegalEntityId),
+                interventionUsePredicate(intendedScope, standing),
+              ),
+            )
+            .orderBy(desc(processingInterventions.observedAt))
+            .pipe(
+              Effect.mapError((cause) => persistenceFailure('Processing Interventions could not be resolved', cause)),
+            ),
+        ],
+        { concurrency: 1 },
+      );
+      const facts: EligibilityFacts = { applicabilityRows, basisHistory, consentResolution, interventionRows };
+      return facts;
+    },
+  );
+
+  /** Reads the same facts as the scalar loader for every query with one statement per fact kind. */
+  const loadEligibilityFactsBatch = Effect.fn('PrivacyOperationPostgresRepository.loadEligibilityFactsBatch')(
+    function* loadEligibilityFactsBatchEffect(queries: readonly EligibilityFactsQuery[]) {
+      const decisionRefs = [...new Set(queries.map(({ decisionRef }) => decisionRef))];
+      const consentScopeRefs = [
+        ...new Set(queries.map(({ intendedScope }) => intendedScope.processingScopeRef.scopeId)),
+      ];
+      const interventionUses = queries.map(({ intendedScope, standing }) =>
+        interventionUsePredicate(intendedScope, standing),
+      );
+      const [applicabilityRows, basisHistory, consentRows, interventionRows] = yield* Effect.all(
+        [
+          transaction
+            .select({ decisionId: applicabilityDecisions.decisionId, record: applicabilityDecisions.decisionRecord })
+            .from(applicabilityDecisions)
+            .where(
+              and(
+                eq(applicabilityDecisions.tenantId, factsTenantId),
+                eq(applicabilityDecisions.legalEntityId, factsLegalEntityId),
+                inArray(applicabilityDecisions.decisionId, decisionRefs),
+              ),
+            )
+            .pipe(
+              Effect.mapError((cause) => persistenceFailure('Applicability Decision could not be resolved', cause)),
+            ),
+          listLegalBasisAssignments(factsTenantId, factsLegalEntityId),
+          transaction
+            .select({ record: consentDecisions.decisionRecord, scopeRef: consentDecisions.scopeRef })
+            .from(consentDecisions)
+            .where(
+              and(
+                eq(consentDecisions.tenantId, factsTenantId),
+                eq(consentDecisions.legalEntityId, factsLegalEntityId),
+                inArray(consentDecisions.scopeRef, consentScopeRefs),
+              ),
+            )
+            .orderBy(asc(consentDecisions.effectiveAt), asc(consentDecisions.recordedAt))
+            .pipe(Effect.mapError((cause) => persistenceFailure('Consent history could not be loaded', cause))),
+          transaction
+            .select({
+              // One '1' or '0' per query, in query order: PostgreSQL alone decides which evaluations a row belongs to.
+              matches: sql<string>`${sql.join(
+                interventionUses.map((use) => sql`case when ${use} then '1' else '0' end`),
+                sql` || `,
+              )}`,
+              record: processingInterventions.interventionRecord,
+            })
+            .from(processingInterventions)
+            .where(
+              and(
+                eq(processingInterventions.tenantId, factsTenantId),
+                eq(processingInterventions.legalEntityId, factsLegalEntityId),
+                or(...interventionUses),
+              ),
+            )
+            .orderBy(desc(processingInterventions.observedAt))
+            .pipe(
+              Effect.mapError((cause) => persistenceFailure('Processing Interventions could not be resolved', cause)),
+            ),
+        ],
+        { concurrency: 1 },
+      );
+      const rows = { applicabilityRows, basisHistory, consentRows, interventionRows };
+      return queries.map((query, index) => eligibilityFactsForQuery(rows, query, index));
+    },
+  );
+
+  const loadEligibilityFacts =
+    configuration.batchEligibility === true
+      ? batchEligibilityFacts(loadEligibilityFactsBatch)
+      : loadScalarEligibilityFacts;
+
   const repository: PrivacyOperationRepositoryService = {
     admitMeasureDispatch,
     assignDsrResolver: Effect.fn('PrivacyOperationPostgresRepository.assignDsrResolver')(
@@ -2633,11 +2782,7 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
         return (yield* loadConsentHistory(tenantId, legalEntityId, scopeRef)).length;
       },
     ),
-    readCurrentConsent: Effect.fn('PrivacyOperationPostgresRepository.readCurrentConsent')(
-      function* readCurrentConsentEffect(tenantId, legalEntityId, scopeRef) {
-        return resolveCurrentConsent(yield* loadConsentHistory(tenantId, legalEntityId, scopeRef));
-      },
-    ),
+    readCurrentConsent,
     recordAntiResurrectionProtection: Effect.fn('PrivacyOperationPostgresRepository.recordAntiResurrectionProtection')(
       function* recordProtectionEffect(
         tenantId,
@@ -3646,41 +3791,11 @@ const makeRepository = Effect.fn('PrivacyOperationPostgresRepository.make')(func
           authority,
           'Applicability Eligibility Authority',
         );
-        const [applicabilityRows, basisHistory, consentResolution, interventionRows] = yield* Effect.all(
-          [
-            transaction
-              .select({ decisionId: applicabilityDecisions.decisionId, record: applicabilityDecisions.decisionRecord })
-              .from(applicabilityDecisions)
-              .where(
-                and(
-                  eq(applicabilityDecisions.tenantId, tenantId),
-                  eq(applicabilityDecisions.legalEntityId, legalEntityId),
-                  eq(applicabilityDecisions.decisionId, authorityResult.decisionRef),
-                ),
-              )
-              .limit(1)
-              .pipe(
-                Effect.mapError((cause) => persistenceFailure('Applicability Decision could not be resolved', cause)),
-              ),
-            listLegalBasisAssignments(tenantId, legalEntityId),
-            repository.readCurrentConsent(tenantId, legalEntityId, intendedScope.processingScopeRef.scopeId),
-            transaction
-              .select({ record: processingInterventions.interventionRecord })
-              .from(processingInterventions)
-              .where(
-                and(
-                  eq(processingInterventions.tenantId, tenantId),
-                  eq(processingInterventions.legalEntityId, legalEntityId),
-                  interventionUsePredicate(intendedScope, standing),
-                ),
-              )
-              .orderBy(desc(processingInterventions.observedAt))
-              .pipe(
-                Effect.mapError((cause) => persistenceFailure('Processing Interventions could not be resolved', cause)),
-              ),
-          ],
-          { concurrency: 1 },
-        );
+        const { applicabilityRows, basisHistory, consentResolution, interventionRows } = yield* loadEligibilityFacts({
+          decisionRef: authorityResult.decisionRef,
+          intendedScope,
+          standing,
+        });
         const interventions = yield* decodeAll(
           PrivacyProcessingInterventionSchema,
           interventionRows.map(({ record }) => record),
@@ -4059,6 +4174,20 @@ export const privacyOperationRepositoryForScope = (
         Effect.map((repository) => PrivacyOperationRepository.of(repository)),
       );
 };
+
+/**
+ * The same owner service for one intake envelope: concurrent `resolveEligibilityInputs` calls share their reads.
+ * Batches live only in the returned instance, so construct it once per request transaction.
+ */
+export const privacyIntakeRepositoryForScope = (
+  transaction: ScopedTransaction,
+  scope: OperationalScope,
+): Effect.Effect<PrivacyOperationRepositoryService, OperationContextUnavailable, SecureRandom.SecureRandom> =>
+  scope.legalEntityId === undefined
+    ? Effect.fail(scopeUnavailable())
+    : makeRepository(transaction, { batchEligibility: true, scope }).pipe(
+        Effect.map((repository) => PrivacyOperationRepository.of(repository)),
+      );
 
 /** Collect only actual owner SQL observations for the invoking Action. */
 export const privacyOperationRepositoryWithReadEvidence = (

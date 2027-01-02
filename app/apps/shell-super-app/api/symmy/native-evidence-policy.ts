@@ -40,10 +40,31 @@ import type {
 } from '../auth/gateway-native-evidence.ts';
 import type { GatewayRegisteredWorkloadRule } from '../auth/gateway-delegation-policy.ts';
 
-const intakeRequirement = 'integration.symmy.requirement.customer-intake-privacy';
 const intakeAction = 'integration.symmy.admit-symmy-job';
-const privacyReadVersion = '2';
-const privacyRead = 'privacy.core.api.source-processing-eligibility';
+interface IntakePrivacyRead {
+  readonly entrypointKey: string;
+  readonly routeKeys: readonly string[];
+  readonly schemaVersion: string;
+}
+/** Each intake requirement names its one Privacy Read. A set is admitted only on the route without a group selector. */
+const intakePrivacyReads: ReadonlyMap<string, IntakePrivacyRead> = new Map([
+  [
+    'integration.symmy.requirement.customer-intake-privacy',
+    {
+      entrypointKey: 'privacy.core.api.source-processing-eligibility',
+      routeKeys: ['customersBatch', 'customerGroupCustomersBatch'],
+      schemaVersion: '2',
+    },
+  ],
+  [
+    'integration.symmy.requirement.customer-intake-privacy-set',
+    {
+      entrypointKey: 'privacy.core.api.source-processing-eligibility-set',
+      routeKeys: ['customersBatch'],
+      schemaVersion: '1',
+    },
+  ],
+]);
 const privacyModule = 'privacy.core';
 export const symmyIntakeReadWorkload = 'privacy.core.source-processing-check';
 const symmyAudience = 'symmy-integration';
@@ -364,6 +385,7 @@ const intakeDestinationContractAllows = (
   consumer: InstalledContract | undefined,
   destination: InstalledContract | undefined,
   requirements: readonly OperationRequirement[],
+  privacyRead: IntakePrivacyRead,
 ): boolean => {
   const [requirement] = requirements;
   return (
@@ -371,15 +393,14 @@ const intakeDestinationContractAllows = (
     consumer.manifest.module.id === symmyModule &&
     destination?.manifest.module.id === privacyModule &&
     input.audience === 'privacy' &&
-    input.operationRequirementKey === intakeRequirement &&
     requirements.length === 1 &&
     requirement !== undefined &&
     requirement.entrypointKey === intakeAction &&
     requirement.provider.moduleId === privacyModule &&
-    requirement.provider.entrypointKey === privacyRead &&
-    requirement.provider.schemaVersion === privacyReadVersion &&
+    requirement.provider.entrypointKey === privacyRead.entrypointKey &&
+    requirement.provider.schemaVersion === privacyRead.schemaVersion &&
     gatewayPublishedOperationAccess(consumer, intakeAction, '1') === 'write' &&
-    gatewayPublishedOperationAccess(destination, privacyRead, privacyReadVersion) === 'read'
+    gatewayPublishedOperationAccess(destination, privacyRead.entrypointKey, privacyRead.schemaVersion) === 'read'
   );
 };
 
@@ -519,21 +540,24 @@ const requireIntakeReadEligibility = Effect.fn('GatewayDelegation.requireIntakeR
       workloadKey: profileWorkload,
     };
   }
+  const privacyRead = intakePrivacyReads.get(input.operationRequirementKey);
   if (
+    privacyRead === undefined ||
+    !privacyRead.routeKeys.includes(signedRoute.routeKey) ||
     input.actor.appId !== symmyAudience ||
     !signedRoute.operations.some(
       (operation) => operation.entrypointKey === intakeAction && operation.schemaVersion === '1',
     ) ||
-    !intakeDestinationContractAllows(input, consumer, destination, requirements)
+    !intakeDestinationContractAllows(input, consumer, destination, requirements, privacyRead)
   ) {
     return yield* delegationForbidden('conditional_requirement_refused')();
   }
   return {
     destinationModuleId: privacyModule,
-    entrypointKey: privacyRead,
+    entrypointKey: privacyRead.entrypointKey,
     originalWorkloadKey: admissionWorkload,
     routeRequest,
-    schemaVersion: privacyReadVersion,
+    schemaVersion: privacyRead.schemaVersion,
     signedRoute,
     source,
     sourceModuleId: symmyModule,

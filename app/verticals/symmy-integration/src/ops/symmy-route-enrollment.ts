@@ -174,6 +174,16 @@ export interface SymmyOwnerOperation extends SymmyRouteCallRef {
 export interface SymmyRouteAdmissionRead extends SymmyOwnerOperation {
   readonly legalEntityScope: LegalEntityScope;
 }
+/**
+ * A published read the job admission makes only through the native receiver the Shell selects, under the named
+ * requirement of the installed Symmy. It needs no workload of the integration principal and no registered call, so
+ * the connector can never make it with its own assertion.
+ */
+export interface SymmyRouteNativeRead extends SymmyRouteAdmissionRead {
+  readonly requirementKey: string;
+  /** The receiving workload, which the route's executor bindings already name for its registered calls. */
+  readonly workloadKey: string;
+}
 /** An owner operation the route's executor calls. */
 export interface SymmyRouteExecutorOperation extends SymmyOwnerOperation {
   readonly caller: 'executor';
@@ -203,6 +213,8 @@ export interface SymmyRouteInventory {
   /** The complete owner plans of which the route enrolls at least one, each serving a request alone. */
   readonly completePlans?: readonly (readonly SymmyOwnerOperation[])[];
   readonly family?: SourceFamily;
+  /** Reads of the admission served by a native receiver alone, apart from what the integration principal calls. */
+  readonly nativeReads?: readonly SymmyRouteNativeRead[];
   readonly operations: readonly SymmyRouteInventoryOperation[];
   /** The finite public route whose original workload policy this inventory enrolls. */
   readonly routeKey: SymmyEnrollmentRouteKey;
@@ -252,21 +264,33 @@ const shellRead = (
   schemaVersion: '1',
 });
 const read = (entrypointKey: string): SymmyRouteCallRef => ({ entrypointKey, schemaVersion: '1' });
+const privacyModuleId = 'privacy.core';
 const customerIntakeOperations: NonNullable<SymmyRouteInventory['admissionOperations']> = [
   // 2: the source-processing Read grew the Communications intended use (AD-1); Symmy's request is unchanged
   {
     access: 'read',
     entrypointKey: 'privacy.core.api.source-processing-eligibility',
     legalEntityScope: 'required',
-    moduleId: 'privacy.core',
+    moduleId: privacyModuleId,
     schemaVersion: '2',
   },
   {
     access: 'write',
     entrypointKey: 'privacy.core.admit-source-processing-subjects',
     legalEntityScope: 'required',
-    moduleId: 'privacy.core',
+    moduleId: privacyModuleId,
     schemaVersion: '1',
+  },
+];
+/** The set form of the intake check, which only the customers route makes; its single form stays the connector's. */
+const customerIntakeNativeReads: NonNullable<SymmyRouteInventory['nativeReads']> = [
+  {
+    entrypointKey: 'privacy.core.api.source-processing-eligibility-set',
+    legalEntityScope: 'required',
+    moduleId: privacyModuleId,
+    requirementKey: 'integration.symmy.requirement.customer-intake-privacy-set',
+    schemaVersion: '1',
+    workloadKey: 'privacy.core.source-processing-check',
   },
 ];
 const catalogSourceProducts = read('commerce.catalog.api.catalog-source-products');
@@ -296,7 +320,8 @@ const customerGroupOperation = (entrypointKey: string): SymmyOwnerOperation => (
  *   its Party create, which builds no plan without the route's company and needs a person plan (Party create, Retail
  *   profile) or an organization plan (Party create, Counterparty onboarding and profile) (`enrolledSource`); the
  *   current profile read before a company ICO change (`currentOrganizationIcoTarget`); the Privacy intake check the
- *   admission makes with the integration principal (`requireSymmyCustomerIntakePrivacy`).
+ *   admission makes with the integration principal (`requireSymmyCustomerIntakePrivacy`), and its set form, which
+ *   only the native Privacy receiver serves (`nativeReads`).
  * - customerGroupsBatch: the Customer Group create and update a synchronous admission executes (`syncIntentAllowed`);
  *   the definition read the Shell makes for each group code with the integration principal before it admits, which
  *   it makes only for a route that enrolls it and names a company (`readSymmyCustomerGroupDefinitionFacts`).
@@ -520,7 +545,11 @@ export const symmyRouteInventoryOf = (routeKey: SymmyEnrollmentRouteKey): Option
   Option.fromUndefinedOr(symmyRouteInventories.get(routeKey)).pipe(
     Option.map((inventory) => {
       const route = { ...inventory, routeKey };
-      return isSymmyCustomerIntakeRoute(routeKey) ? { ...route, admissionOperations: customerIntakeOperations } : route;
+      if (!isSymmyCustomerIntakeRoute(routeKey)) {
+        return route;
+      }
+      const intake = { ...route, admissionOperations: customerIntakeOperations };
+      return routeKey === 'customersBatch' ? { ...intake, nativeReads: customerIntakeNativeReads } : intake;
     }),
   );
 

@@ -171,15 +171,15 @@ const contact = 'party.registry.add-contact-point';
 const address = 'commerce.customer-context.add-saved-address';
 const companyIco = 'commerce.customer-context.change-organization-customer-profile-ico';
 
-/** One read the integration principal makes, where the inventory states it, with the scope it states. */
+/** One read made for the integration principal, by itself or by a native receiver, where the inventory states it, with the scope it states. */
 interface StatedRead {
-  readonly kind: 'admission' | 'executor' | 'shell';
+  readonly kind: 'admission' | 'executor' | 'native' | 'shell';
   readonly read: SymmyRouteAdmissionRead;
   readonly routeKey: SymmyEnrollmentRouteKey;
 }
 /**
  * Every read the integration principal makes for any route kind, as its inventory states it: the Shell reads of the
- * route's dispatch, the admission reads, and the reads the Shell makes before it admits an executor operation.
+ * route's dispatch, the admission reads, its native reads, and the reads the Shell makes before it admits an executor operation.
  */
 const statedReads = (): readonly StatedRead[] =>
   SymmyRouteContextRequestSchema.fields.routeKey.literals.flatMap((routeKey) => {
@@ -187,7 +187,7 @@ const statedReads = (): readonly StatedRead[] =>
     if (!Option.isOption(found) || Option.isNone(found)) {
       return [];
     }
-    const { admissionOperations = [], operations } = found.value;
+    const { admissionOperations = [], nativeReads = [], operations } = found.value;
     return [
       ...operations.flatMap((operation) =>
         operation.caller === 'integration' ? [{ kind: 'shell' as const, read: operation, routeKey }] : [],
@@ -195,6 +195,7 @@ const statedReads = (): readonly StatedRead[] =>
       ...admissionOperations
         .filter(({ access }) => access === 'read')
         .map((read) => ({ kind: 'admission' as const, read, routeKey })),
+      ...nativeReads.map((read) => ({ kind: 'native' as const, read, routeKey })),
       ...operations.flatMap((operation) =>
         operation.caller === 'executor'
           ? (operation.integrationReads ?? []).map((read) => ({ kind: 'executor' as const, read, routeKey }))
@@ -222,14 +223,14 @@ const scopeDrift = (reads: readonly StatedRead[], published: readonly PublishedR
 
 const enrollmentOnMain = Effect.gen(function* enrolledOnMain() {
   const contracts = yield* mainContracts;
-  // Admission requires both the eligibility Read and the admission Action as operation contracts. An Action in
+  // Admission requires the single and set eligibility Reads and the admission Action as operation contracts. An Action in
   // publicSurface.actions alone is callable over HTTP but cannot satisfy requireModuleOperation.
   const symmy = contracts.find(({ manifest }) => manifest.module.id === 'integration.symmy');
   const intakeRequirements = (symmy?.manifest.requirements?.operations ?? []).filter(
     ({ entrypointKey, provider }) =>
       entrypointKey === 'integration.symmy.admit-symmy-job' && provider.moduleId === 'privacy.core',
   );
-  expect(intakeRequirements).toHaveLength(2);
+  expect(intakeRequirements).toHaveLength(3);
   for (const { provider } of intakeRequirements) {
     const owner = contracts.find(({ manifest }) => manifest.module.id === provider.moduleId);
     expect(
@@ -355,6 +356,25 @@ const enrollmentOnMain = Effect.gen(function* enrolledOnMain() {
     code: 'operation_not_published',
     detail: expect.stringContaining(`${admission}@1`),
   });
+  // The set is a native read of the customers route alone: the integration gains no binding and Symmy no registered
+  // call for it. Nested owners may still register their own.
+  const eligibilitySet = 'privacy.core.api.source-processing-eligibility-set';
+  expect(
+    person.bindings.filter(({ identity, purpose }) => identity === 'integration' && purpose.includes(eligibilitySet)),
+  ).toEqual([]);
+  expect(
+    symmy?.manifest.registeredWorkloadCalls?.filter(({ entrypointKey }) => entrypointKey === eligibilitySet),
+  ).toEqual([]);
+  for (const changed of [
+    published(eligibilitySet),
+    published(eligibilitySet, [subject], '2'),
+    published(eligibilitySet, ['privacy.core.source-processing-intake'], '1'),
+  ]) {
+    expect(requiredOnly('customersBatch', changed, enrolling(...personPlan))).toContainEqual({
+      code: 'operation_not_published',
+      detail: expect.stringContaining(`${eligibilitySet}@1`),
+    });
+  }
   // The integration carries intake authority; the native receiver runs the eligibility Read.
   const customer = symmyRouteInventoryOf('customersBatch');
   if (!Option.isOption(customer) || Option.isNone(customer)) {
@@ -457,7 +477,7 @@ it.layer(NodeServices.layer)((suite) => {
         const published = yield* mainReadScopes;
         const reads = statedReads();
         // Every kind of read is compared, so a read kind the walk stops reaching fails here.
-        expect(new Set(reads.map(({ kind }) => kind))).toEqual(new Set(['admission', 'executor', 'shell']));
+        expect(new Set(reads.map(({ kind }) => kind))).toEqual(new Set(['admission', 'executor', 'native', 'shell']));
         expect(scopeDrift(reads, published)).toEqual([]);
         // The comparison names a read whose stated scope its owner does not publish, and one no owner Read publishes.
         const [first] = reads;

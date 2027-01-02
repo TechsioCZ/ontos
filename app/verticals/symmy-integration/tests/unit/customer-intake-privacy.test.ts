@@ -1,9 +1,16 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
+import {
+  RegisteredGatewayRouteScopeSchema,
+  trustVerifiedGatewayPrincipalContext,
+} from '@app/core-runtime/auth/system-principal-context-provenance';
 import { AdmitSourceProcessingSubjectsPayloadSchema } from '@app/privacy/api/admit-source-processing-subjects-action';
+import { SourceProcessingEligibilityRequestSchema } from '@app/privacy-contracts/source-processing-eligibility';
+import type { SourceProcessingEligibilityRequest } from '@app/privacy-contracts/source-processing-eligibility';
+import { SourceProcessingEligibilitySetRequestSchema } from '@app/privacy-contracts/source-processing-eligibility-set';
 import { OrganizationBusinessSourceStatement } from '@app/party-registry/apis/organization-record-facts';
-import { Effect, Redacted, Schema, Struct } from 'effect';
+import { ConfigProvider, Effect, Redacted, Result, Schema, Struct } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { assert, expect, it } from 'effect-rstest';
 
@@ -15,11 +22,16 @@ import {
   projectSymmyCustomerIntakeRequests,
   settleSymmyCustomerIntake,
   customerIntakePreparationMatches,
+  planSymmyIntakeReads,
   recheckSymmyCustomerIntake,
   requireSymmyCustomerIntakePrivacy,
+  requireSymmyIntakeCoverage,
   symmyCustomerIntakeRechecks,
 } from '../../src/services/symmy-customer-intake-privacy.ts';
-import type { SymmyCustomerIntakePrivacyCalls } from '../../src/services/symmy-customer-intake-privacy.ts';
+import type {
+  SymmyCustomerIntakePrivacyCalls,
+  SymmyIntakeUses,
+} from '../../src/services/symmy-customer-intake-privacy.ts';
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const legalEntityId = '10000000-0000-4000-8000-000000000002';
@@ -760,6 +772,18 @@ it.effect('knows every recheck of the job transaction before it opens, each chil
   }),
 );
 
+/** Reads as the preparation hands them to the job transaction, each under a credential of its own. */
+const sealed = (reads: readonly SymmyIntakeUses[]) =>
+  reads.map((uses, index) => ({
+    gateway: {
+      apiBaseUrl: 'https://privacy.example.test/privacy-api',
+      authorization: Redacted.make(`Bearer sealed-before-the-transaction-${index}`),
+      compositionRevision: 'a'.repeat(64),
+      requestCorrelation: `recheck-${index}`,
+    },
+    uses,
+  }));
+
 it.effect('refuses the job when a use allowed before the transaction is withdrawn at the recheck', () =>
   Effect.gen(function* withdrawnBeforeRecheck() {
     const intake = yield* projectSymmyCustomerIntake(scope, yield* customerWithContact('customer:one'));
@@ -768,15 +792,7 @@ it.effect('refuses the job when a use allowed before the transaction is withdraw
       [computeCanonicalValueHash(sourceRecord('contact:one'))],
       attempt,
     );
-    const checks = requests.map((request, index) => ({
-      gateway: {
-        apiBaseUrl: 'https://privacy.example.test/privacy-api',
-        authorization: Redacted.make(`sealed-before-the-transaction-${index}`),
-        compositionRevision: 'a'.repeat(64),
-        requestCorrelation: `recheck-${index}`,
-      },
-      request,
-    }));
+    const checks = sealed(requests.map((request) => [request] as const));
     const recheck = (reason: 'AUTHORITY_NOT_CURRENT' | 'PROCESSING_NOT_ALLOWED') => {
       let asked = 0;
       const privacyNow: typeof globalThis.fetch = () => {
@@ -797,6 +813,272 @@ it.effect('refuses the job when a use allowed before the transaction is withdraw
       code: 'unavailable',
       refusal: 'privacy_authority_not_current',
     });
+  }),
+);
+
+const sourceSync = (enabled: boolean) =>
+  Effect.provideService(
+    ConfigProvider.ConfigProvider,
+    ConfigProvider.fromUnknown({ ONTOS_PRIVACY_SOURCE_SYNC_PROCESSING_ENABLED: String(enabled) }),
+  );
+/** New customers: uses without a native target, the only shape a Privacy set admits. */
+const newCustomers = (count: number) =>
+  Effect.forEach(
+    customerIndexes(count),
+    (index) =>
+      Schema.decodeUnknownEffect(SourceProcessingEligibilityRequestSchema)({
+        consumerModuleId: 'integration.symmy',
+        operation: 'CUSTOMER_SOURCE_INTAKE',
+        source: { ...source, occurrenceId: fixtureId(300 + index), recordId: `customer:${index}` },
+        target: null,
+      }),
+    { concurrency: 1 },
+  );
+/** The caller's scope as the gateway verifier leaves it, with the route Shell signed for the request. */
+const signedScope = (route: {
+  readonly routeCode?: string;
+  readonly routeKey: string;
+  readonly sourceRouteId?: string;
+}) =>
+  trustVerifiedGatewayPrincipalContext(
+    { ...scope, authenticationNamespaceId: 'internal.symmy.test' },
+    'a'.repeat(64),
+    undefined,
+    undefined,
+    undefined,
+    Schema.decodeUnknownSync(RegisteredGatewayRouteScopeSchema)({
+      legalEntityId,
+      operations: [{ entrypointKey: 'integration.symmy.admit-symmy-job', schemaVersion: '1' }],
+      principalId: scope.principalId,
+      routeId: fixtureId(500),
+      routeRevision: 'route-v1',
+      sourceRouteId: routeRef,
+      sourceRouteRevision: 'route-v1',
+      tenantId,
+      ...route,
+    }),
+  );
+const customersScope = signedScope({ routeKey: 'customersBatch' });
+const readSizes = (reads: readonly SymmyIntakeUses[]) => reads.map((uses) => uses.length);
+
+it.effect('cuts the rechecks into ordered sets of at most 16 and keeps a lone use single', () =>
+  Effect.gen(function* setBoundaries() {
+    const expected: readonly (readonly [number, readonly number[]])[] = [
+      [0, []],
+      [1, [1]],
+      [10, [10]],
+      [16, [16]],
+      [17, [16, 1]],
+      [18, [16, 2]],
+    ];
+    for (const [count, sizes] of expected) {
+      const requests = yield* newCustomers(count);
+      const reads = yield* planSymmyIntakeReads(customersScope, requests).pipe(sourceSync(true));
+      expect(readSizes(reads)).toEqual(sizes);
+      expect(reads.flat()).toEqual(requests);
+    }
+  }),
+);
+
+it.effect('keeps every use single without source sync, and a use with a native target single always', () =>
+  Effect.gen(function* singleProtocol() {
+    const [first, second, third] = yield* newCustomers(3);
+    assert.isOk(first !== undefined && second !== undefined && third !== undefined);
+    const targeted = { ...second, target: { kind: 'PARTY' as const, resourceId: partyRef.resourceId } };
+    const requests = [first, targeted, third];
+    expect(readSizes(yield* planSymmyIntakeReads(customersScope, requests).pipe(sourceSync(false)))).toEqual([1, 1, 1]);
+    expect(yield* planSymmyIntakeReads(customersScope, requests).pipe(sourceSync(true))).toEqual([
+      [first, third],
+      [targeted],
+    ]);
+  }),
+);
+
+it.effect('selects a set only on the signed customers route without a group selector', () =>
+  Effect.gen(function* setRouteOnly() {
+    const requests = yield* newCustomers(3);
+    expect(yield* planSymmyIntakeReads(customersScope, requests)).toEqual([requests]);
+    for (const other of [
+      signedScope({ routeCode: 'WHOLESALE', routeKey: 'customerGroupCustomersBatch' }),
+      signedScope({ routeKey: 'customerGroupCustomersBatch' }),
+      signedScope({ routeCode: 'WHOLESALE', routeKey: 'customersBatch' }),
+      signedScope({ routeKey: 'customerGroupsBatch' }),
+      // The signed route names another source route than the planned records.
+      signedScope({ routeKey: 'customersBatch', sourceRouteId: fixtureId(501) }),
+      // The same facts without the verified signature.
+      scope,
+    ]) {
+      expect(yield* planSymmyIntakeReads(other, requests)).toEqual(requests.map((request) => [request]));
+    }
+  }).pipe(sourceSync(true)),
+);
+
+it.effect('refuses a sealed set when the job transaction runs under a customer group route', () =>
+  Effect.gen(function* groupRouteCoverage() {
+    const intake = { admissions: [], requests: yield* newCustomers(2) };
+    const reads = yield* planSymmyIntakeReads(customersScope, intake.requests);
+    const prepared = {
+      authorizedChecks: sealed(reads),
+      bindingCommitments: [],
+      preparationId: attempt.preparationId,
+    };
+    expect(readSizes(reads)).toEqual([2]);
+    expect(yield* requireSymmyIntakeCoverage(customersScope, intake, prepared, attempt.invocationId)).toEqual(reads);
+    const groupScope = signedScope({ routeCode: 'WHOLESALE', routeKey: 'customerGroupCustomersBatch' });
+    expect(
+      yield* requireSymmyIntakeCoverage(groupScope, intake, prepared, attempt.invocationId).pipe(Effect.flip),
+    ).toMatchObject({ code: 'route_denied', refusal: 'request_outside_route' });
+  }).pipe(sourceSync(true)),
+);
+
+/** An intake of one new customer and its contact, the contact still only prepared. */
+const newCustomerWithContact = Effect.gen(function* newCustomerIntake() {
+  const intake = yield* projectSymmyCustomerIntake(scope, yield* customerWithContact('customer:one'));
+  return { ...intake, requests: intake.requests.map((request) => ({ ...request, target: null })) };
+});
+
+it.effect('joins a prepared contact to the set of its customer and refuses any other coverage of the intake', () =>
+  Effect.gen(function* preparedCoverage() {
+    const intake = yield* newCustomerWithContact;
+    const bindingCommitments = [computeCanonicalValueHash(sourceRecord('contact:one'))];
+    const requests = yield* symmyCustomerIntakeRechecks(intake, bindingCommitments, attempt);
+    const reads = yield* planSymmyIntakeReads(customersScope, requests);
+    expect(reads).toEqual([requests]);
+    expect(requests[1]?.preparation).toEqual({ bindingCommitment: bindingCommitments[0], ...attempt });
+
+    const { preparationId } = attempt;
+    const cover = (covered: readonly SymmyIntakeUses[], invocationId = attempt.invocationId) =>
+      requireSymmyIntakeCoverage(
+        customersScope,
+        intake,
+        { authorizedChecks: sealed(covered), bindingCommitments, preparationId },
+        invocationId,
+      );
+    expect(yield* cover(reads)).toEqual(reads);
+    const [customer, contact] = requests;
+    const [, unprepared] = intake.requests;
+    assert.isOk(customer !== undefined && contact !== undefined && unprepared !== undefined);
+    const otherCoverage: readonly (readonly SymmyIntakeUses[])[] = [
+      [],
+      [...reads, ...reads],
+      [[customer]],
+      [[contact, customer]],
+      [[customer], [contact]],
+      [[customer, unprepared]],
+    ];
+    for (const covered of otherCoverage) {
+      expect(yield* cover(covered).pipe(Effect.flip)).toMatchObject({ code: 'route_denied' });
+    }
+    expect(yield* cover(reads, itemId).pipe(Effect.flip)).toMatchObject({ code: 'route_denied' });
+  }).pipe(sourceSync(true)),
+);
+
+const allowed = (request: SourceProcessingEligibilityRequest) => ({
+  authorityIncarnation: 'akros-symmy-source-sync-v3',
+  authorityRevision: 'v3',
+  evaluatedAt: observedAt,
+  evidence: {
+    _tag: 'SOURCE_SYNC_PROCESSING_POLICY',
+    consumerModuleId: request.consumerModuleId,
+    dataUse: 'SOURCE_CUSTOMER_SYNC',
+    legalEntityId: 'c0c78a3e-6e2a-57e0-9d0d-86253499fee7',
+    operation: request.operation,
+    policyId: 'akros-symmy-source-sync-v3',
+    policyRevision: 'v3',
+    purpose: 'CUSTOMER_IMPORT',
+    source: request.source,
+    target: request.target,
+    tenantId: 'bceaa540-13eb-5508-9ac0-9ed7e40a2ee9',
+    trustedDecisionTime: observedAt,
+    validUntil: null,
+  },
+  outcome: 'ALLOWED',
+});
+const refusedFor = (reason: string) => ({ evaluatedAt: observedAt, outcome: 'DENIED', reason });
+
+/** Rechecks sealed Reads against a Privacy that answers each set with `answer`, and records what was asked. */
+const recheckSets = Effect.fnUntraced(function* recheckSets(
+  reads: readonly SymmyIntakeUses[],
+  answer: (requests: readonly SourceProcessingEligibilityRequest[]) => Response,
+) {
+  const asked: {
+    authorization: string | null;
+    path: string;
+    requests: readonly SourceProcessingEligibilityRequest[];
+  }[] = [];
+  const privacyNow: typeof globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    const { requests } = Schema.decodeUnknownSync(SourceProcessingEligibilitySetRequestSchema)(await request.json());
+    asked.push({
+      authorization: request.headers.get('authorization'),
+      path: new URL(request.url).pathname,
+      requests,
+    });
+    return answer(requests);
+  };
+  const result = yield* recheckSymmyCustomerIntake(sealed(reads)).pipe(
+    Effect.result,
+    Effect.provideService(FetchHttpClient.Fetch, privacyNow),
+  );
+  return { asked, result };
+});
+
+it.effect('asks Privacy once for each sealed set, with its exact ordered uses, again at every recheck', () =>
+  Effect.gen(function* oneReadPerSet() {
+    const requests = yield* newCustomers(32);
+    const reads = yield* planSymmyIntakeReads(customersScope, requests).pipe(sourceSync(true));
+    for (const _attempt of [1, 2]) {
+      const { asked, result } = yield* recheckSets(reads, (uses) => Response.json({ decisions: uses.map(allowed) }));
+      expect(Result.isSuccess(result)).toBe(true);
+      expect(asked).toHaveLength(2);
+      for (const [index, chunk] of [requests.slice(0, 16), requests.slice(16)].entries()) {
+        expect(asked).toContainEqual({
+          authorization: `Bearer sealed-before-the-transaction-${index}`,
+          path: '/privacy-api/reads/source-processing-eligibility-set',
+          requests: chunk,
+        });
+      }
+    }
+  }),
+);
+
+it.effect('refuses the whole job for one denied use of a set and keeps a retry apart from a refusal', () =>
+  Effect.gen(function* mixedDecisions() {
+    const reads = yield* planSymmyIntakeReads(customersScope, yield* newCustomers(3)).pipe(sourceSync(true));
+    for (const { failure, reason } of [
+      { failure: { code: 'route_denied', refusal: 'privacy_use_refused' }, reason: 'PROCESSING_NOT_ALLOWED' },
+      { failure: { code: 'route_denied', refusal: 'privacy_use_refused' }, reason: 'PROTECTED_MATERIAL' },
+      { failure: { code: 'unavailable', refusal: 'privacy_authority_not_current' }, reason: 'AUTHORITY_NOT_CURRENT' },
+    ]) {
+      const { asked, result } = yield* recheckSets(reads, (uses) =>
+        Response.json({ decisions: uses.map((use, index) => (index === 2 ? refusedFor(reason) : allowed(use))) }),
+      );
+      assert.isOk(Result.isFailure(result));
+      expect(result.failure).toMatchObject(failure);
+      expect(asked).toHaveLength(1);
+    }
+  }),
+);
+
+it.effect('fails closed on an unusable set answer and never asks again one by one', () =>
+  Effect.gen(function* unusableAnswers() {
+    const reads = yield* planSymmyIntakeReads(customersScope, yield* newCustomers(3)).pipe(sourceSync(true));
+    const answers: readonly ((uses: readonly SourceProcessingEligibilityRequest[]) => Response)[] = [
+      (uses) => Response.json({ decisions: uses.slice(1).map(allowed) }),
+      (uses) => Response.json({ decisions: [...uses, ...uses.slice(0, 1)].map(allowed) }),
+      (uses) => Response.json({ decisions: uses.toReversed().map(allowed) }),
+      (uses) => Response.json({ decisions: uses.map(() => ({ outcome: 'ALLOWED' })) }),
+      () => new Response('not json', { headers: { 'content-type': 'application/json' } }),
+      () => {
+        throw new DOMException('The Privacy read timed out', 'TimeoutError');
+      },
+    ];
+    for (const answer of answers) {
+      const { asked, result } = yield* recheckSets(reads, answer);
+      assert.isOk(Result.isFailure(result));
+      expect(result.failure.code).toBe('unavailable');
+      expect(asked).toHaveLength(1);
+    }
   }),
 );
 
