@@ -347,6 +347,7 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'symmy_membership_lineage',
     'symmy_original_route_active',
     'symmy_source_selector_code',
+    'symmy_superseded_customers',
   ];
   // Trigger and fixture routines the runtime role never calls directly.
   const privateRoutines = new Set([

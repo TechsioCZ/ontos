@@ -57,6 +57,40 @@ const plans = {
   productsBatch: ['customer-1', 'contact-1-old'],
 } as const;
 type PlannedRoute = keyof typeof plans;
+const party = (entrypointKey: string) => ({ entrypointKey, moduleId: 'party.registry', schemaVersion: '1' });
+const createParty = party('party.registry.create-party');
+const updateParty = party('party.registry.update-party');
+const addContact = party('party.registry.add-contact-point');
+const customerSource = (sourceRecordId: string) => ({
+  entityKind: 'CUSTOMER',
+  issuerId: 'internal-issuer',
+  sourceNamespace: 'internal-fixtures',
+  sourceRecordId,
+});
+/** One customer as an import plans it: the Party, its name, and a contact that is a record of its own. */
+const customerPlan = {
+  items: [
+    {
+      effects: [{ effectKey: 'party', operation: createParty }],
+      itemKey: 'customer',
+      source: customerSource('customer-1'),
+    },
+    {
+      effects: [
+        { dependsOn: [{ effectKey: 'party', itemKey: 'customer' }], effectKey: 'name', operation: updateParty },
+      ],
+      itemKey: 'name',
+      source: customerSource('customer-1'),
+    },
+    {
+      effects: [
+        { dependsOn: [{ effectKey: 'party', itemKey: 'customer' }], effectKey: 'contact', operation: addContact },
+      ],
+      itemKey: 'contact',
+      source: customerSource('contact-1'),
+    },
+  ],
+};
 
 const openDatabase = (connectionString: string) =>
   PgClient.makeClient({ url: Redacted.make(connectionString) }).pipe(
@@ -65,7 +99,7 @@ const openDatabase = (connectionString: string) =>
     ),
   );
 
-const makeFixture = Effect.fn('OlderJobFirstFixture.make')(function* makeFixture() {
+const makeFixture = Effect.fn('OlderJobFirstFixture.make')(function* makeFixture(customers?: typeof customerPlan) {
   const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
   const admin = yield* openDatabase(connections.admin.connectionString);
   const runtime = yield* openDatabase(connections.runtime.connectionString);
@@ -111,18 +145,17 @@ const makeFixture = Effect.fn('OlderJobFirstFixture.make')(function* makeFixture
     yield* admin.insert(symmyJobRoutes).values({
       active: true,
       fixtureIds: [fixtureId],
-      fixturePlan: yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
-        items: plans[routeKey].map((sourceRecordId, index) => ({
-          effects: [{ effectKey: 'write', operation }],
-          itemKey: `item-${index}`,
-          source: {
-            entityKind: 'CUSTOMER',
-            issuerId: 'internal-issuer',
-            sourceNamespace: 'internal-fixtures',
-            sourceRecordId,
-          },
-        })),
-      }),
+      fixturePlan: yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)(
+        customers !== undefined && routeKey === 'customersBatch'
+          ? customers
+          : {
+              items: plans[routeKey].map((sourceRecordId, index) => ({
+                effects: [{ effectKey: 'write', operation }],
+                itemKey: `item-${index}`,
+                source: customerSource(sourceRecordId),
+              })),
+            },
+      ),
       mappingVersion: 'mapping-1',
       principalId,
       routeId: crypto.randomUUID(),
@@ -190,11 +223,10 @@ const makeFixture = Effect.fn('OlderJobFirstFixture.make')(function* makeFixture
 type Fixture = Effect.Success<ReturnType<typeof makeFixture>>;
 
 const unused = () => Effect.die('Not part of this test');
-const accepted = (effect: SymmyPinnedEffect): SymmyExecutionOutcome => ({
-  effectId: effect.ref.effectId,
-  owner: operation.moduleId,
-  status: 'accepted_change',
-});
+const accepted = (
+  { ref }: SymmyPinnedEffect,
+  status: 'accepted_change' | 'accepted_no_change' = 'accepted_change',
+): SymmyExecutionOutcome => ({ effectId: ref.effectId, owner: ref.operation.moduleId, status });
 const noInvocation = () => Effect.succeedNone;
 const eligible = () => Effect.succeed(true);
 const scopeFailed = () =>
@@ -205,11 +237,10 @@ const scopeFailed = () =>
   });
 
 /** The genuine worker over the real ledger, its owner a register that keeps the last value of each customer. */
-const makeDelivery = Effect.fn('OlderJobFirstFixture.delivery')(function* makeDelivery({
-  principalId,
-  run,
-  tenantId,
-}: Fixture) {
+const makeDelivery = Effect.fn('OlderJobFirstFixture.delivery')(function* makeDelivery(
+  { principalId, run, tenantId }: Fixture,
+  owners?: (jobId: string) => readonly SymmyEffectAdapter[],
+) {
   const register = new Map<string, string>();
   const writes: string[] = [];
   const jobNames = new Map<string, string>();
@@ -263,7 +294,7 @@ const makeDelivery = Effect.fn('OlderJobFirstFixture.delivery')(function* makeDe
     });
     return makeSymmyJobWorker.pipe(
       Effect.flatMap((worker) => worker.execute({ jobId }, context)),
-      Effect.provideService(SymmyEffectAdapters, { adapters: [adapterFor(jobId)] }),
+      Effect.provideService(SymmyEffectAdapters, { adapters: owners?.(jobId) ?? [adapterFor(jobId)] }),
       Effect.provideService(SymmyWorkerIdentity, {
         resolve: () =>
           Effect.succeed(
@@ -298,6 +329,53 @@ const makeDelivery = Effect.fn('OlderJobFirstFixture.delivery')(function* makeDe
     writes,
   };
 });
+
+/**
+ * Party holds the name A. The older import states B and fails at it; the newer one states A again, which Party answers
+ * without any trace. `became` says what the older request of the name came to.
+ */
+const partyOwner = (principalId: string, older: string, became: 'lost' | 'unsent' | 'written') => {
+  let name = 'A';
+  let down = true;
+  const calls: string[] = [];
+  const pinned = { authContextRef: 'job:fixture:run:1', executorPrincipalId: principalId, requestHash: 'b'.repeat(64) };
+  const fails = (
+    owned: typeof createParty,
+    recordOwnerRequest: Parameters<SymmyEffectAdapter['execute']>[0]['recordOwnerRequest'],
+  ) =>
+    (became !== 'unsent' && owned === updateParty ? recordOwnerRequest(pinned) : Effect.void).pipe(
+      Effect.andThen(Effect.fail(symmyJobWorkerUnavailable())),
+    );
+  const writes = (job: 'newer' | 'older', owned: typeof createParty, effect: SymmyPinnedEffect) =>
+    Effect.sync(() => {
+      calls.push(`${job}:${effect.effectKey}`);
+      const stated = job === 'older' ? 'B' : 'A';
+      const unchanged = owned === updateParty && name === stated;
+      name = owned === updateParty ? stated : name;
+      return accepted(effect, unchanged ? 'accepted_no_change' : 'accepted_change');
+    });
+  return {
+    adapters: (jobId: string): readonly SymmyEffectAdapter[] =>
+      [createParty, updateParty, addContact].map((owned) => ({
+        execute: ({ effect, recordOwnerRequest }) =>
+          down && owned !== createParty
+            ? fails(owned, recordOwnerRequest)
+            : writes(jobId === older ? 'older' : 'newer', owned, effect),
+        operation: owned,
+        recover: ({ effect }) =>
+          Effect.succeed(
+            became === 'written' && owned === updateParty
+              ? { outcome: accepted(effect), status: 'settled' }
+              : { status: 'retry_original_key' },
+          ),
+      })),
+    calls,
+    name: () => name,
+    up: () => {
+      down = false;
+    },
+  };
+};
 
 it.layer(NodeServices.layer)((suite) => {
   suite.effect(
@@ -341,6 +419,51 @@ it.layer(NodeServices.layer)((suite) => {
         Effect.scoped,
       ),
   );
+
+  for (const { became, says } of [
+    { became: 'unsent', says: 'keeps the name a newer import confirmed when an older one comes back' },
+    { became: 'lost', says: 'keeps that name also when the older request was pinned but never reached its owner' },
+    { became: 'written', says: 'still recovers the answer of an older request its owner had written' },
+  ] as const) {
+    suite.effect(says, () =>
+      Effect.gen(function* overtakenOlderJob() {
+        const fixture = yield* makeFixture(customerPlan);
+        const older = yield* fixture.admit('customersBatch', 'older');
+        const newer = yield* fixture.admit('customersBatch', 'newer');
+        const owner = partyOwner(fixture.principalId, older, became);
+        const worker = yield* makeDelivery(fixture, owner.adapters);
+        yield* worker.deliver(older).pipe(Effect.flip);
+        expect(yield* fixture.waits(newer)).toBe(true);
+        yield* fixture.delivered(older, 'pending', [
+          [7, failed],
+          [1, failed],
+        ]);
+        owner.up();
+        yield* worker.deliver(newer);
+        yield* worker.deliver(older);
+        expect(owner.name()).toBe('A');
+        expect(owner.calls.toSorted()).toEqual(['newer:contact', 'newer:name', 'newer:party', 'older:party']);
+        const steps = yield* fixture.admin
+          .select({
+            key: sql<string>`${symmyJobEffects.effect} ->> 'effectKey'`,
+            state: symmyJobEffects.state,
+            status: sql<string>`${symmyJobEffects.outcome} ->> 'status'`,
+          })
+          .from(symmyJobEffects)
+          .where(eq(symmyJobEffects.jobId, older))
+          .orderBy(sql`1`);
+        expect(steps).toEqual([
+          { key: 'contact', state: 'settled', status: 'stale' },
+          { key: 'name', state: 'settled', status: became === 'written' ? 'accepted_change' : 'stale' },
+          { key: 'party', state: 'settled', status: 'accepted_change' },
+        ]);
+      }).pipe(
+        Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+        withStandInDatabaseClock,
+        Effect.scoped,
+      ),
+    );
+  }
 
   suite.effect('holds a job for the whole older job of its record, and for no other', () =>
     Effect.gen(function* wholeOlderJob() {

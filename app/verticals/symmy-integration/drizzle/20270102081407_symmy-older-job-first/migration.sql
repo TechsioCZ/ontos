@@ -100,3 +100,36 @@ $$;
 REVOKE ALL ON FUNCTION symmy_integration.symmy_job_waits_for_older(uuid, uuid) FROM PUBLIC;
 --> statement-breakpoint
 GRANT EXECUTE ON FUNCTION symmy_integration.symmy_job_waits_for_older(uuid, uuid) TO ontos_runtime;
+--> statement-breakpoint
+-- The customers of a job, each named by one of its steps, that a newer job has written. A job let past an older one
+-- that kept failing must stay the last word when the older one comes back, also when it changed nothing: an owner that
+-- finds the value it holds keeps no trace of who confirmed it last. The ledger does. Every other write of a customer
+-- waits for its create-party, so that step is settled as accepted before the newer job sends anything else.
+CREATE FUNCTION symmy_integration.symmy_superseded_customers(p_tenant uuid, p_job uuid, p_effects uuid[])
+RETURNS TABLE(effect_id uuid) LANGUAGE plpgsql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, symmy_integration, pg_temp SET row_security = on AS $$
+BEGIN
+  IF p_tenant IS DISTINCT FROM nullif(current_setting('ontos.tenant_id', true), '')::uuid THEN
+    RAISE EXCEPTION 'tenant scope mismatch' USING ERRCODE = '42501';
+  END IF;
+  RETURN QUERY
+  SELECT mine.effect_id FROM symmy_integration.import_jobs j
+  JOIN symmy_integration.job_effects mine ON mine.tenant_id = j.tenant_id AND mine.job_id = j.job_id
+  WHERE j.tenant_id = p_tenant AND j.job_id = p_job AND mine.effect_id = ANY(p_effects)
+    AND EXISTS (
+      SELECT 1 FROM symmy_integration.job_effects e
+      JOIN symmy_integration.import_jobs newer ON newer.tenant_id = e.tenant_id AND newer.job_id = e.job_id
+      WHERE e.tenant_id = p_tenant
+        AND e.effect #>> '{ref,occurrence,record,sourceRecordId}' = mine.effect #>> '{ref,occurrence,record,sourceRecordId}'
+        AND (e.effect #> '{ref,occurrence,record}') - 'route' = (mine.effect #> '{ref,occurrence,record}') - 'route'
+        AND e.effect #>> '{ref,operation,entrypointKey}' = 'party.registry.create-party'
+        AND e.state = 'settled' AND e.outcome ->> 'status' IN ('accepted_change', 'accepted_no_change', 'duplicate')
+        AND (newer.admitted_at, coalesce(newer.request_part, 0), newer.job_id)
+          > (j.admitted_at, coalesce(j.request_part, 0), j.job_id)
+    );
+END;
+$$;
+--> statement-breakpoint
+REVOKE ALL ON FUNCTION symmy_integration.symmy_superseded_customers(uuid, uuid, uuid[]) FROM PUBLIC;
+--> statement-breakpoint
+GRANT EXECUTE ON FUNCTION symmy_integration.symmy_superseded_customers(uuid, uuid, uuid[]) TO ontos_runtime;

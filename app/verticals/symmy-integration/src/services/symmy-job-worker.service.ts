@@ -492,8 +492,35 @@ interface EffectAttempt {
   readonly version: number;
 }
 
+/** A step with its parents, as the question whether a newer job has overtaken it needs it. */
+type WrittenStep = Pick<EffectAttempt, 'dependencies' | 'effect'>;
+/** The step that names the customer a step writes: a contact and an address are records of their own, their parent's not. */
+const customerStepOf = ({ dependencies: [parent], effect }: WrittenStep): string =>
+  (parent?.effect ?? effect).ref.effectId;
+/** The steps about a customer that a newer job has written. Only an import of customers has any. */
+const supersededSteps = Effect.fn('SymmyJobWorker.supersededSteps')(function* superseded(
+  store: SymmyJobExecutionStore,
+  job: SymmyExecutionJob,
+  steps: readonly WrittenStep[],
+) {
+  if (job.routeKey !== 'customersBatch') {
+    return new Set<string>();
+  }
+  const customers = yield* store.supersededCustomers(job.jobId, [...new Set(steps.map(customerStepOf))]);
+  return new Set(steps.flatMap((step) => (customers.has(customerStepOf(step)) ? [step.effect.ref.effectId] : [])));
+});
+/**
+ * How a step ends that a newer job has overtaken: its value is older than what the customer holds. Only one its owner
+ * has not written; what the owner did write is recovered as ever.
+ */
+const supersededOutcome = ({ ref }: SymmyPinnedEffect): SymmyExecutionOutcome => ({
+  effectId: ref.effectId,
+  owner: ref.operation.moduleId,
+  status: 'stale',
+});
+
 /** After a recovery, one transaction answers whether the claim may call its owner now and what the effect recorded. */
-const readOriginalAuthority = ({ claimToken, effect, job, ledger, version }: EffectAttempt) =>
+const readOriginalAuthority = ({ claimToken, dependencies, effect, job, ledger, version }: EffectAttempt) =>
   ledger.transact(
     Effect.fn('SymmyJobWorker.currentOriginalAuthority')(function* currentAuthority(store, scope) {
       const canExecuteNewEffects =
@@ -503,7 +530,8 @@ const readOriginalAuthority = ({ claimToken, effect, job, ledger, version }: Eff
         canExecuteNewEffects,
         stored: canExecuteNewEffects ? yield* store.readEffect(job.jobId, effect.ref.effectId) : Option.none(),
       };
-      return authority;
+      const overtaken = yield* supersededSteps(store, job, [{ dependencies, effect }]);
+      return { authority, superseded: overtaken.size > 0 };
     }),
   );
 
@@ -671,7 +699,8 @@ const recoverOrExecute = Effect.fn('SymmyJobWorker.recoverOrExecute')(function* 
     return yield* symmyJobWorkerUnavailable();
   }
   // Read after the recovery and immediately before the owner call: an authority recovery saw is never reused here.
-  return yield* executeNewEffect(attempt, yield* readOriginalAuthority(attempt));
+  const { authority, superseded } = yield* readOriginalAuthority(attempt);
+  return superseded ? supersededOutcome(attempt.effect) : yield* executeNewEffect(attempt, authority);
 });
 
 // Native adapters persist their executor and request identity before any Action HTTP call.
@@ -846,7 +875,7 @@ const beginEffect = Effect.fn('SymmyJobWorker.beginEffect')(function* begin(
   scope: OutboxWorkerTenantScopeView,
   store: SymmyJobExecutionStore,
   job: SymmyExecutionJob,
-  saved: SavedEffect,
+  { dependencies, saved }: ReadyEffect,
   claimToken: string,
   dependencyRejected: boolean,
 ): Effect.fn.Return<
@@ -868,6 +897,13 @@ const beginEffect = Effect.fn('SymmyJobWorker.beginEffect')(function* begin(
     return { status: 'refused' };
   }
   const { version } = claim;
+  if ((yield* supersededSteps(store, job, [{ dependencies, effect }])).size > 0) {
+    const held = yield* claimedState(store, job, saved, version);
+    if (Option.exists(held, (current) => !hasOwnerRequest(current))) {
+      yield* requireApplied(store.settle(job.jobId, effectId, claimToken, version, supersededOutcome(effect)));
+      return { status: 'settled' };
+    }
+  }
   if (dependencyRejected) {
     yield* requireApplied(
       store.settle(job.jobId, effectId, claimToken, version, {
@@ -1012,7 +1048,7 @@ const processEffect = Effect.fn('SymmyJobWorker.processEffect')(function* proces
       scope,
       persistence.storeFor(scope.routineInvoker, scope.tenantId),
       job,
-      saved,
+      { dependencies, saved },
       claimToken,
       dependencyRejected,
     ),
@@ -1201,7 +1237,11 @@ const claimCall = Effect.fn('SymmyJobWorker.claimCall')(function* claimMembers(
       const store = persistence.storeFor(scope.routineInvoker, scope.tenantId);
       const ids = members.map(({ saved }) => saved.effect.ref.effectId);
       const rows = yield* store.claimCall(job.jobId, ids, claimToken);
-      const eligible = yield* originalPrincipalEligible(scope, job);
+      const steps = members.map(({ dependencies, saved }) => ({ dependencies, effect: saved.effect }));
+      const { eligible, superseded } = yield* Effect.all(
+        { eligible: originalPrincipalEligible(scope, job), superseded: supersededSteps(store, job, steps) },
+        { concurrency: 1 },
+      );
       return yield* Effect.reduce(
         members,
         () => new Map<string, BegunEffect>(),
@@ -1220,7 +1260,12 @@ const claimCall = Effect.fn('SymmyJobWorker.claimCall')(function* claimMembers(
             return yield* symmyJobWorkerUnavailable();
           }
           const { version } = stored;
-          if (row.mode === 'execute' && !eligible) {
+          if (superseded.has(effectId) && !hasOwnerRequest(stored)) {
+            yield* requireApplied(
+              store.settle(job.jobId, effectId, claimToken, version, supersededOutcome(stored.effect)),
+            );
+            begun.set(effectId, { status: 'settled' });
+          } else if (row.mode === 'execute' && !eligible) {
             yield* requireApplied(store.markBlocked(job.jobId, effectId, claimToken, version));
             begun.set(effectId, { status: 'blocked' });
           } else {
@@ -1368,7 +1413,9 @@ const pinnedIdentity = (
 type ReopenedCall =
   | { readonly opened: OpenedCall; readonly status: 'send' }
   /** Core rejected the call for good before it wrote anything. */
-  | { readonly status: 'rejected' };
+  | { readonly status: 'rejected' }
+  /** Core holds no answer of the call, and a newer job has written the customers of these effects since. */
+  | { readonly status: 'overtaken'; readonly superseded: ReadonlySet<string> };
 /**
  * A pinned call after its answer was lost. The resend carries every effect it was sent with, whether or not this
  * delivery holds it, so that it is the same request: Core answers a committed one with its saved reply and runs an open
@@ -1388,7 +1435,7 @@ const reopenCall = Effect.fn('SymmyJobWorker.reopenCall')(function* reopenPinned
   const known = new Map<string, Option.Option<SavedEffect>>(
     held.map(({ attempt, saved }) => [saved.effect.ref.effectId, attempt.authority.stored]),
   );
-  const { mayExecute, original, states } = yield* ledger.transact(
+  const { mayExecute, original, states, superseded } = yield* ledger.transact(
     Effect.fnUntraced(function* readPinnedCall(store, scope) {
       const read = yield* scope.readOriginalActionInvocation(originalCallOf(bulk, call, identity));
       return {
@@ -1405,6 +1452,11 @@ const reopenCall = Effect.fn('SymmyJobWorker.reopenCall')(function* reopenPinned
             }),
           { concurrency: 1 },
         ),
+        superseded: yield* supersededSteps(
+          store,
+          job,
+          held.map(({ attempt }) => attempt),
+        ),
       };
     }),
   );
@@ -1412,6 +1464,9 @@ const reopenCall = Effect.fn('SymmyJobWorker.reopenCall')(function* reopenPinned
     return { status: 'rejected' };
   }
   const open = original === undefined || original === 'received' || original === 'running';
+  if (open && superseded.size > 0) {
+    return { status: 'overtaken', superseded };
+  }
   const effects = Option.getOrUndefined(symmyOwnerCallEffects(call, states.flatMap(Option.toArray)));
   if (effects === undefined || (original !== 'succeeded' && !(open && mayExecute))) {
     return yield* symmyJobWorkerUnavailable();
@@ -1593,6 +1648,30 @@ const sendCall = Effect.fn('SymmyJobWorker.sendCall')(function* sendOpenedCall(
   return yield* storeAnswers(answered, proof, Option.some(waveEnd));
 });
 
+/**
+ * Ends a call that is not sent again because a newer job has overtaken some of its effects. The others leave it, to be
+ * sent in a call of their own: a call is repeated whole or not at all.
+ */
+const endOvertaken = (members: readonly CallMember[], superseded: ReadonlySet<string>) =>
+  Effect.forEach(
+    members,
+    Effect.fnUntraced(function* endOvertakenMember(member) {
+      const { claimToken, effect, job, ledger, version } = member.attempt;
+      const { effectId } = effect.ref;
+      if (superseded.has(effectId)) {
+        return yield* endDecidedMember({ member, outcome: supersededOutcome(effect) });
+      }
+      const released = yield* Effect.result(
+        ledger.transact((store) => requireApplied(store.releaseOwnerCall(job.jobId, effectId, claimToken, version))),
+      );
+      return {
+        effectId,
+        result: Result.fail(Result.isFailure(released) ? released.failure : rolledBack()),
+      } satisfies EndedMember;
+    }),
+    { concurrency: READY_EFFECT_CONCURRENCY },
+  );
+
 /** Runs the call of the effects this delivery holds, from their pins or as a new one. */
 const runCall = Effect.fn('SymmyJobWorker.runCall')(function* runHeldCall(
   context: OutboxWorkerHandlerContext,
@@ -1615,7 +1694,12 @@ const runCall = Effect.fn('SymmyJobWorker.runCall')(function* runHeldCall(
       Effect.andThen(reopenCall(ready.bulk, held, ready.call)),
       Effect.matchEffect({
         onFailure: (failure) => failMembers(held, failure),
-        onSuccess: (reopened) => (reopened.status === 'rejected' ? denyMembers(held, waveEnd) : send(reopened.opened)),
+        onSuccess: (reopened) => {
+          if (reopened.status === 'overtaken') {
+            return endOvertaken(held, reopened.superseded);
+          }
+          return reopened.status === 'rejected' ? denyMembers(held, waveEnd) : send(reopened.opened);
+        },
       }),
     );
   }

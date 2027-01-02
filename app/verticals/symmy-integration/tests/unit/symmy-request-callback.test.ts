@@ -230,6 +230,7 @@ const makeRequest = (verdicts: readonly (readonly Verdict[])[]) => {
       ledger.state = values.at(3) === true ? 'delivered' : 'pending';
       return [{ applied: true }];
     },
+    'symmy-job.superseded-customers': () => [],
     'symmy-job.waits-for-older': () => [{ waits: false }],
   };
   const routineOf = new Map(Object.entries(routines));

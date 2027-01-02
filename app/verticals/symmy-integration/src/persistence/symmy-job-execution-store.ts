@@ -148,6 +148,17 @@ const waitsForOlder = defineScopedRoutine({
   resultSchema: Schema.Struct({ waits: Schema.Boolean }),
   routineKey: 'symmy-job.waits-for-older',
 });
+const supersededCustomers = defineScopedRoutine({
+  ...routineBase,
+  name: 'symmy_superseded_customers',
+  parameters: [
+    { source: 'tenantId', type: 'uuid' },
+    { source: 'input', type: 'uuid' },
+    { source: 'input', type: 'uuid[]' },
+  ],
+  resultSchema: Schema.Struct({ effect_id: Schema.String }),
+  routineKey: 'symmy-job.superseded-customers',
+});
 const refusedItemsSchema = Schema.OptionFromNullOr(Schema.Int);
 const readOutcomes = defineScopedRoutine({
   ...routineBase,
@@ -651,6 +662,11 @@ interface SymmyJobExecutionStore {
     version: number,
     outcome: SymmyExecutionOutcome,
   ) => Effect.Effect<boolean, SymmyJobExecutionStoreError>;
+  /** Those of the given steps whose own source record is a customer that a newer job has written. */
+  readonly supersededCustomers: (
+    jobId: string,
+    effectIds: readonly string[],
+  ) => Effect.Effect<ReadonlySet<string>, SymmyJobExecutionStoreError>;
   /** Whether an older job that names one of this job's source records is not finished yet. */
   readonly waitsForOlder: (jobId: string) => Effect.Effect<boolean, SymmyJobExecutionStoreError>;
 }
@@ -912,6 +928,13 @@ export const symmyJobExecutionStore = (transaction: ScopedRoutineInvoker): Symmy
       .invoke(settleEffect, [jobId, effectId, claimToken, version, safeOutcome])
       .pipe(Effect.mapError(unavailable));
     return row?.applied ?? false;
+  }),
+  supersededCustomers: Effect.fn('SymmyJobExecution.supersededCustomers')(function* supersededCustomersOf(
+    jobId: string,
+    effectIds: readonly string[],
+  ) {
+    const rows = yield* transaction.invoke(supersededCustomers, [jobId, effectIds]).pipe(Effect.mapError(unavailable));
+    return new Set(rows.map(({ effect_id: effectId }) => effectId));
   }),
   waitsForOlder: Effect.fn('SymmyJobExecution.waitsForOlder')(function* waitsForOlderJob(jobId: string) {
     const [row] = yield* transaction.invoke(waitsForOlder, [jobId]).pipe(Effect.mapError(unavailable));

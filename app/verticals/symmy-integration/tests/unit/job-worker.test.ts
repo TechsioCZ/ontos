@@ -407,6 +407,8 @@ const harness = () => {
   let orderReady = true;
   /** Whether an older job that names a record of this one is still open. */
   let olderJobOpen = false;
+  /** The steps that name a customer a newer job has written. */
+  const supersededCustomers = new Set<string>();
   /** What the claim makes of one effect: held by another delivery, waiting for an earlier order, or refused for good. */
   const lineage = new Map<string, 'busy' | 'free' | 'waiting' | 'refused'>();
   let notified = 0;
@@ -878,6 +880,11 @@ const harness = () => {
         };
         return true;
       }),
+    supersededCustomers: (_jobId: string, ids: readonly string[]) =>
+      Effect.sync(() => {
+        statements += 1;
+        return new Set(ids.filter((id) => supersededCustomers.has(id)));
+      }),
     waitsForOlder: () =>
       Effect.sync(() => {
         statements += 1;
@@ -1094,6 +1101,7 @@ const harness = () => {
     },
     stateRefreshes: () => stateRefreshes,
     stateRefreshRows: () => stateRefreshRows,
+    supersededCustomers,
     systemEligibilityReads: () => systemEligibilityReads,
     systemEligible: (value: boolean) => {
       systemEligible = value;
@@ -3737,6 +3745,50 @@ describe('Symmy bulk owner calls', () => {
         }),
       ),
     30_000,
+  );
+
+  it.effect('leaves what a newer job has overtaken out of a new call, but still recovers a call that was sent', () =>
+    Effect.gen(function* leavesOutSuperseded() {
+      const overtaken = harness();
+      overtaken.replaceJob({ ...customersJob(group(3)), routeKey: 'customersBatch' });
+      overtaken.supersededCustomers.add(customerId(1));
+      const owner = bulkOwner(overtaken, [{ bulkActionKey, operation }]);
+      yield* (yield* owner.worker).execute({ jobId }, context);
+      expect(owner.calls.map(({ effectIds }) => effectIds)).toEqual([[customerId(0), customerId(2)]]);
+      expect([0, 1, 2].map((index) => statusOf(overtaken, index))).toEqual([
+        'accepted_change',
+        'stale',
+        'accepted_change',
+      ]);
+
+      for (const { answers, calls, delivery } of [
+        // The owner wrote the call and its reply was lost: it is recovered whatever a newer job did since.
+        {
+          answers: ['accepted_change', 'accepted_change'],
+          calls: [
+            [0, 1],
+            [0, 1],
+          ],
+          delivery: 'reply_lost' as const,
+        },
+        // The call never arrived: the overtaken effect is not sent again, and the other one goes without it.
+        { answers: ['stale', 'accepted_change'], calls: [[0, 1], [1]], delivery: 'request_lost' as const },
+      ]) {
+        const sent = harness();
+        sent.replaceJob({ ...customersJob(group(2)), routeKey: 'customersBatch' });
+        const lost = bulkOwner(sent);
+        lost.lostAs(undecidable);
+        lost.deliver(delivery);
+        const worker = yield* lost.worker;
+        yield* worker.execute({ jobId }, context).pipe(Effect.flip);
+        sent.supersededCustomers.add(customerId(0));
+        const next = yield* Effect.forkChild(worker.execute({ jobId }, context));
+        yield* TestClock.adjust('30 seconds');
+        yield* Fiber.join(next);
+        expect(lost.calls.map(({ effectIds }) => effectIds)).toEqual(calls.map((call) => call.map(customerId)));
+        expect([0, 1].map((index) => statusOf(sent, index))).toEqual(answers);
+      }
+    }),
   );
 
   it.effect('ends what needs no call before the call, which carries the others alone', () =>
