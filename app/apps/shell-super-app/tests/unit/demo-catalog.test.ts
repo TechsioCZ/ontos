@@ -866,7 +866,7 @@ it.effect('accepts SEO texts of categories and products and sends the owner none
     const fetch: typeof globalThis.fetch = async (input, init) => {
       const body: unknown = await new Request(input, init).json();
       sent.push(body);
-      const id = /"id":"(?<id>[^"]+)"/u.exec(JSON.stringify(body))?.groups?.['id'];
+      const id = /"id":"(?<id>[^"]+)"/u.exec(JSON.stringify(body))?.groups?.['id'] ?? 'created';
       return Response.json({
         entityIds: [id],
         revision: 8,

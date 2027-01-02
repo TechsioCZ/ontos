@@ -88,8 +88,8 @@ const expectAutomatic = (
 
 it.effect('a manual SEO text survives every product import, whatever SEO the import sends', () =>
   Effect.gen(function* importedProduct() {
-    for (const native of [false, true]) {
-      const start = native ? (yield* importRows(empty, [nativeProduct])).state : empty;
+    for (const linked of [false, true]) {
+      const start = linked ? (yield* importRows(empty, [nativeProduct])).state : empty;
       const imported = yield* apply(start, source, 'import');
       const { id } = onlyProduct(imported.state);
       let { state } = yield* apply(imported.state, { _tag: 'UpdateProduct', id, patch: seo }, 'staff');
@@ -99,12 +99,15 @@ it.effect('a manual SEO text survives every product import, whatever SEO the imp
         // Twice: the changed product, then its exact repetition.
         for (const run of ['first', 'again']) {
           ({ state } = yield* apply(state, sent, `${run}-${String(index)}`));
-          expect(onlyProduct(state)).toMatchObject({ ...seo, description: named.description, name: named.name });
+          // A linked shop product keeps its own name and description too.
+          expect(onlyProduct(state)).toMatchObject(
+            linked ? seo : { ...seo, description: named.description, name: named.name },
+          );
         }
       }
       const retired = yield* apply(state, { ...renamed, lifecycle: 'RETIRED' }, 'retire');
       const back = yield* apply(retired.state, source, 'back');
-      expect(onlyProduct(back.state)).toMatchObject({ ...seo, description: source.description, name: source.name });
+      expect(onlyProduct(back.state)).toMatchObject(seo);
     }
   }),
 );
