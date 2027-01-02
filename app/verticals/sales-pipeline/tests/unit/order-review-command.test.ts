@@ -200,3 +200,40 @@ it.effect('re-reads once on revision conflict but never starts a new command for
     expect(review).toEqual(Array.from({ length: 7 }, () => review[0]));
   }),
 );
+
+it.effect('never starts a new command when resolving an indeterminate commit meets a revision conflict', () =>
+  Effect.gen(function* conflictAfterIndeterminateCommit() {
+    yield* Layer.build(network);
+    yield* pinTestDocument;
+    reviewAnswer = Effect.suspend(() =>
+      Effect.fail(
+        review.length === 1
+          ? ReviewOrderChangesActionCommitIndeterminateProblemSchema.make({
+              detail: 'Resolve this invocation before another attempt.',
+              invocationId: '60000000-0000-4000-8000-000000000002',
+              resolution: 'RESOLVE_COMMIT',
+              retryCommand: false,
+              status: 503,
+              title: 'Action commit uncertain',
+              type: 'https://ontos.dev/problems/action-commit-indeterminate',
+            })
+          : ReviewOrderChangesActionConflictProblemSchema.make({
+              code: 'merchandise_revision_conflict',
+              detail: 'The order revision changed.',
+              status: 409,
+              title: 'Action conflict',
+              type: 'https://ontos.dev/problems/action-conflict',
+            }),
+      ),
+    );
+    const pending = yield* sendOrderReview(command).pipe(Effect.flip, Effect.forkChild);
+    yield* networkIdle;
+    yield* TestClock.adjust('8 seconds');
+    const failure = yield* Fiber.join(pending);
+    yield* networkIdle;
+    expect(Schema.is(ReviewOrderChangesActionCommitIndeterminateProblemSchema)(failure)).toBe(true);
+    expect(records).toHaveLength(1);
+    expect(review).toHaveLength(2);
+    expect(review[1]).toEqual(review[0]);
+  }),
+);

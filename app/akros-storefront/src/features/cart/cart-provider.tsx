@@ -12,6 +12,7 @@ import { Equal, Result, Schema } from "effect";
 
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -27,6 +28,7 @@ import {
   createEmptyCart,
   getCartItemCount,
   isCartLineTarget,
+  normalizeOrderQuantity,
 } from "@/features/cart/cart-state";
 import type { CartAction, CartState, CartLine, CartSelection } from "@/features/cart/cart-state";
 
@@ -72,7 +74,7 @@ interface CartContextValue {
   ) => Promise<boolean>;
   cart: CartState;
   carts: CartCollection["carts"];
-  clearCart: (id: string) => void;
+  clearCart: (id: string, ordered: readonly OrderedLine[]) => void;
   dismissRemove: (id: number) => void;
   dispatch: Dispatch<CartEdit>;
   feedback: CartFeedback | null;
@@ -88,6 +90,9 @@ interface CartContextValue {
   transfer: (line: CartLine, id: string, move: boolean) => boolean;
   undoRemove: (id: number) => void;
 }
+
+/** What of a line an order took: which line, and how much of it. */
+export type OrderedLine = Pick<CartLine, "productId" | "variantId" | "cut" | "quantity">;
 
 interface CartFeedback {
   id: number;
@@ -106,7 +111,7 @@ interface RemovedCartItem {
 const CartContext = createContext<CartContextValue | null>(null);
 
 // Cart quantities support six decimal places; ignore subtraction's floating-point noise.
-const getAddedQuantity = (line: CartLine, previous?: CartLine) =>
+const getAddedQuantity = (line: CartLine, previous?: Pick<CartLine, "quantity">) =>
   Math.round((line.quantity - (previous?.quantity ?? 0)) * 1_000_000) / 1_000_000;
 
 interface CartProviderState extends CartCollection {
@@ -129,7 +134,7 @@ type CartProviderAction =
   | { id: string; name: string; type: "rename-cart" }
   | { id: string; line: CartLine; move: boolean; type: "transfer" }
   | { id: string; type: "remove-cart" }
-  | { id: string; type: typeof clearCartAction }
+  | { id: string; ordered: readonly OrderedLine[]; type: typeof clearCartAction }
   | { id: number; type: "undo-remove" }
   | { id: number; type: "dismiss-remove" };
 
@@ -191,6 +196,45 @@ const reduceCartSelection = (
     removedItem: null,
   };
 };
+
+/** What was added while the order was on its way stays, as an orderable quantity: the stored cart reads it so. */
+const withoutOrdered = (
+  cart: CartState,
+  ordered: readonly OrderedLine[],
+  backorders: boolean,
+): CartState => ({
+  ...cart,
+  lines: cart.lines.flatMap((line) => {
+    const bought = ordered.find((entry) => cartLineKey(entry) === cartLineKey(line));
+    if (!bought) {
+      return [line];
+    }
+    const left = getAddedQuantity(line, bought);
+    const quantity =
+      line.cut === undefined ? normalizeOrderQuantity(line, left, backorders) : Math.max(left, 0);
+    return quantity > 0 ? [{ ...line, quantity }] : [];
+  }),
+});
+
+const clearOrderedLines = (
+  state: CartProviderState,
+  { id, ordered }: Extract<CartProviderAction, { type: typeof clearCartAction }>,
+): CartProviderState =>
+  id === state.activeCartId
+    ? {
+        ...state,
+        cart: withoutOrdered(state.cart, ordered, state.backorders),
+        feedback: null,
+        removedItem: null,
+      }
+    : {
+        ...state,
+        carts: state.carts.map((entry) =>
+          entry.id === id
+            ? { ...entry, cart: withoutOrdered(entry.cart, ordered, state.backorders) }
+            : entry,
+        ),
+      };
 
 const undoCartRemoval = (state: CartProviderState, removalId: number): CartProviderState => {
   const removed = state.removedItem;
@@ -292,7 +336,9 @@ const reduceCartAction = (
       ...state,
       ...action.collection,
       cart: getActiveCart(action.collection),
+      feedback: null,
       ready: true,
+      removedItem: null,
     };
   }
   if (
@@ -308,15 +354,10 @@ const reduceCartAction = (
   if (action.type === "undo-remove") {
     return undoCartRemoval(state, action.id);
   }
-  if (action.type === clearCartAction && action.id !== state.activeCartId) {
-    return {
-      ...state,
-      carts: state.carts.map((entry) =>
-        entry.id === action.id ? { ...entry, cart: createEmptyCart() } : entry,
-      ),
-    };
+  if (action.type === clearCartAction) {
+    return clearOrderedLines(state, action);
   }
-  if (action.type === "clear" || action.type === clearCartAction) {
+  if (action.type === "clear") {
     return { ...state, cart: createEmptyCart(), feedback: null, removedItem: null };
   }
   if (action.type === "reorder") {
@@ -511,7 +552,11 @@ const useCartContextValue = (
   useLayoutEffect(() => {
     stateRef.current = state;
   }, [state]);
+  /** The guest cart string this tab last read or wrote; the shown cart is stored right after it is committed. */
+  const lastStored = useRef<string | null>(null);
   const addBusy = useRef(false);
+  /** Takes a guest cart another tab stored, and says whether it did; set only while this tab owns a guest cart. */
+  const readGuestCart = useRef<(() => boolean) | null>(null);
   const addItem = async (
     item: CartSelection,
     quantity: number,
@@ -550,7 +595,9 @@ const useCartContextValue = (
     }
     if (
       stateRef.current.cart !== current.cart ||
-      stateRef.current.activeCartId !== current.activeCartId
+      stateRef.current.activeCartId !== current.activeCartId ||
+      // Another tab may have stored its cart without this tab having had the event yet.
+      readGuestCart.current?.() === true
     ) {
       setPurchaseError(cs.cart.add.cartChanged);
       return false;
@@ -575,9 +622,21 @@ const useCartContextValue = (
       providerDispatch({ id, type: "remove-cart" });
     }
   };
-  const clearCart = (id: string) => providerDispatch({ id, type: clearCartAction });
-  const dispatch: Dispatch<CartEdit> = providerDispatch;
-  const undoRemove = (id: number) => providerDispatch({ id, type: "undo-remove" });
+  const clearCart = (id: string, ordered: readonly OrderedLine[]) => {
+    // So that the order is taken out of what is stored now, not only out of what this tab last saw.
+    readGuestCart.current?.();
+    providerDispatch({ id, ordered, type: clearCartAction });
+  };
+  // An edit applies to what is stored now: the reducer takes the hydrate first. Stable, because effects depend on it.
+  const dispatch = useCallback((edit: CartEdit) => {
+    readGuestCart.current?.();
+    providerDispatch(edit);
+  }, []);
+  const undoRemove = (id: number) => {
+    // Another tab's cart drops the undo, as when its event arrives.
+    readGuestCart.current?.();
+    providerDispatch({ id, type: "undo-remove" });
+  };
   const dismissRemove = (id: number) => providerDispatch({ id, type: "dismiss-remove" });
   const [syncFailed, setSyncFailed] = useState(false);
   // Reset only the cart, before descendants can observe a previous owner's state. Replacing
@@ -594,7 +653,9 @@ const useCartContextValue = (
   useEffect(() => {
     const controller = new AbortController();
     const local = storage === undefined ? window.localStorage : storage;
-    const guest = parseStoredCart(local?.getItem(cartKey) ?? null, backorders);
+    const stored = local?.getItem(cartKey) ?? null;
+    const guest = parseStoredCart(stored, backorders);
+    lastStored.current = stored;
     writer.current = null;
     previous.current = null;
 
@@ -643,20 +704,54 @@ const useCartContextValue = (
       return () => inactive.abort();
     }
     const local = storage === undefined ? window.localStorage : storage;
-    const syncGuestCart = (event: StorageEvent) => {
-      if (event.storageArea !== local || event.key !== cartKey) {
-        return;
+    const readStored = () => {
+      if (!local) {
+        return false;
       }
-      const guest = parseStoredCart(event.newValue, backorders);
+      const stored = local.getItem(cartKey);
+      const { cart: shown, ready: hydrated } = stateRef.current;
+      // Nobody else has written: the shown cart is this one, or a newer one the effect below has yet to store.
+      if (hydrated && stored === lastStored.current) {
+        return false;
+      }
+      lastStored.current = stored;
+      const guest = parseStoredCart(stored, backorders);
       // The same goods keep their cart: a new one would be checked again and refuse an addition on its way.
-      if (stateRef.current.ready && Equal.equals(guest, stateRef.current.cart)) {
-        return;
+      // Both sides go through the parser, which may lower a quantity this tab still shows.
+      if (hydrated && Equal.equals(guest, parseStoredCart(JSON.stringify(shown), backorders))) {
+        return false;
       }
       fromOtherTab.current = guest;
       providerDispatch({ collection: createGuestCart(guest, defaultName), type: "hydrate" });
+      return true;
     };
-    window.addEventListener("storage", syncGuestCart);
-    return () => window.removeEventListener("storage", syncGuestCart);
+    // Reads storage, not `event.newValue`: this tab may have written since, and a late event must not undo that.
+    const onStorage = (event: StorageEvent) => {
+      if (event.storageArea === local && event.key === cartKey) {
+        readStored();
+      }
+    };
+    // A tab back from the back/forward cache or from the background may have missed the events.
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        readStored();
+      }
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        readStored();
+      }
+    };
+    const listening = new AbortController();
+    const { signal } = listening;
+    window.addEventListener("storage", onStorage, { signal });
+    window.addEventListener("pageshow", onPageShow, { signal });
+    document.addEventListener("visibilitychange", onVisibilityChange, { signal });
+    readGuestCart.current = readStored;
+    return () => {
+      readGuestCart.current = null;
+      listening.abort();
+    };
   }, [accountBacked, backorders, cartKey, defaultName, storage]);
 
   useEffect(
@@ -682,7 +777,9 @@ const useCartContextValue = (
         return;
       }
       const local = storage === undefined ? window.localStorage : storage;
-      local?.setItem(cartKey, JSON.stringify(cart));
+      const stored = JSON.stringify(cart);
+      local?.setItem(cartKey, stored);
+      lastStored.current = stored;
       return;
     }
     const snapshot = snapshotCartCollection({ activeCartId, carts: state.carts }, cart);
