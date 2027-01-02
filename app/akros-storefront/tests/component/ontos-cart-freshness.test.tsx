@@ -183,7 +183,7 @@ describe("a cart page opened by a signed-in customer", () => {
     browserAt(network.origin);
     document.body.dataset.sfCartQuote = "";
     render(
-      <SessionCartProvider hasPortalCookie storageScope="">
+      <SessionCartProvider storageScope="">
         <CartQuoteProvider>
           <CartRevalidation />
           <Probe />
@@ -314,7 +314,7 @@ it("asks for a guest's total as soon as the page is live, once, without asking w
   document.body.dataset.sfGuest = "";
   rstest.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   render(
-    <SessionCartProvider hasPortalCookie={false} storageScope="">
+    <SessionCartProvider storageScope="">
       <CheckoutProvider>
         <CartQuoteProvider>
           <Probe />

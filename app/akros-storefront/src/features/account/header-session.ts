@@ -1,7 +1,13 @@
 "use client";
 
 import { resetCustomerData } from "@/features/cart/reset-customer-data";
-import { admitFromCart } from "@/features/cart/account-carts";
+import { sameStaffSession } from "@/lib/staff-session";
+import {
+  admitFromCart,
+  prepareAccountCarts,
+  readOpeningCarts,
+  OPENING_QUOTE_MS,
+} from "@/features/cart/account-carts";
 import { CUSTOMER_CART_HEADER } from "@/lib/opening-quote";
 import { useSyncExternalStore } from "react";
 import { Result, Schema } from "effect";
@@ -27,12 +33,16 @@ const decodeSession = Schema.decodeUnknownResult(
 
 /** `null` when it could not be read: unknown is never taken for "nobody signed in". */
 const readSession = async (signal: AbortSignal) => {
-  const response = await fetch("/api/ontos/account", { cache: "no-store", signal });
-  if (!response.ok) {
+  try {
+    const response = await fetch("/api/ontos/account", { cache: "no-store", signal });
+    if (!response.ok) {
+      return null;
+    }
+    const decoded = decodeSession(await response.text());
+    return Result.isSuccess(decoded) ? decoded.success : null;
+  } catch {
     return null;
   }
-  const decoded = decodeSession(await response.text());
-  return Result.isSuccess(decoded) ? decoded.success : null;
 };
 
 /**
@@ -44,12 +54,38 @@ const listeners = new Set<() => void>();
 let current: Session | null = null;
 let reading: AbortController | null = null;
 let checkoutAccount: { cartOwner?: string; email: string | null } | null = null;
-let initialRead: ReturnType<typeof refreshHeaderSession> | null = null;
-
-export const pendingInitialAdmission = () => initialRead;
+// These are reads, not an admission. Nothing is published or merged before the first subscription.
+const openCart = () => {
+  const controller = new AbortController();
+  return {
+    carts: readOpeningCarts(controller.signal, true),
+    controller,
+    session: readSession(controller.signal),
+    started: performance.now(),
+  };
+};
+let opening: ReturnType<typeof openCart> | null = null;
+const discardOpening = () => {
+  if (!opening) {
+    return;
+  }
+  window.removeEventListener("pagehide", discardOpening);
+  opening.controller.abort();
+  opening = null;
+};
+export const startCartDocument = () => {
+  if (
+    document.body?.dataset.sfCartQuote !== undefined &&
+    !opening &&
+    !reading &&
+    sameStaffSession()
+  ) {
+    opening = openCart();
+    window.addEventListener("pagehide", discardOpening, { once: true });
+  }
+};
 
 const notify = (session: Session | null, accountEmail?: string, cartOwner?: string) => {
-  initialRead = null;
   checkoutAccount = {
     cartOwner,
     email: session === "authenticated" && accountEmail !== "" ? (accountEmail ?? null) : null,
@@ -61,42 +97,55 @@ const notify = (session: Session | null, accountEmail?: string, cartOwner?: stri
 };
 
 export const publishHeaderSession = (session: Session | null) => {
+  discardOpening();
   reading?.abort();
   reading = null;
   notify(session);
 };
 
+const takeOpening = () => {
+  const pending = opening;
+  if (pending && performance.now() - pending.started < OPENING_QUOTE_MS && sameStaffSession()) {
+    window.removeEventListener("pagehide", discardOpening);
+    opening = null;
+    return pending;
+  }
+  // A suspended document must not apply an old account or quote on resume.
+  discardOpening();
+  return openCart();
+};
+
 /** Reads who is signed in again, for every mounted header entry. */
-export const refreshHeaderSession = (fromCart = false) => {
+export const refreshHeaderSession = (source: "account" | "cart" | "opening" = "account") => {
   reading?.abort();
-  initialRead = null;
-  reading = new AbortController();
+  const cart = source === "opening" ? takeOpening() : null;
+  discardOpening();
+  reading = cart?.controller ?? new AbortController();
   const { signal } = reading;
   const load = async () => {
-    let session = null;
-    try {
-      if (fromCart) {
-        const id = await admitFromCart(signal);
-        if (signal.aborted) {
-          return null;
-        }
-        if (id) {
-          notify("authenticated", undefined, id);
-          return id;
-        }
-        // A refusal could mean an expired cookie or unfinished enrollment; only the portal knows.
+    if (source === "cart") {
+      const id = await admitFromCart(signal);
+      if (signal.aborted) {
+        return null;
       }
-      session = await readSession(signal);
-    } catch {
-      // A failed admission stays unknown, never anonymous.
+      if (id) {
+        notify("authenticated", undefined, id);
+        return id;
+      }
+      // A refusal could mean an expired cookie or unfinished enrollment; only the portal knows.
     }
+    const session = await (cart?.session ?? readSession(signal));
     if (signal.aborted) {
       return null;
     }
     notify(session?.state ?? null, session?.account?.email);
     return session?.state === "authenticated" ? (session.account?.id ?? null) : null;
   };
-  return { accountId: load(), fromCart, signal };
+  const admission = { accountId: load(), signal };
+  if (cart) {
+    prepareAccountCarts(admission, cart.carts);
+  }
+  return admission;
 };
 
 /** Browser only: the header of a cart check made while the page shows a customer. */
@@ -113,8 +162,12 @@ export const recheckRefusedSession = () => {
 const subscribe = (listener: () => void) => {
   listeners.add(listener);
   if (listeners.size === 1) {
-    if (document.body.dataset.sfGuest === undefined) {
-      initialRead = refreshHeaderSession(document.body.dataset.sfCartAdmission !== undefined);
+    const { dataset } = document.body;
+    if (dataset.sfCartQuote !== undefined) {
+      delete dataset.sfCartQuote;
+      refreshHeaderSession("opening");
+    } else if (dataset.sfGuest === undefined) {
+      refreshHeaderSession(dataset.sfCartAdmission === undefined ? "account" : "cart");
     } else {
       // The document's request carried no session: the account route could only repeat that. It speaks for this first
       // read alone, never for a later sign-in.
@@ -128,7 +181,6 @@ const subscribe = (listener: () => void) => {
       reading?.abort();
       reading = null;
       current = null;
-      initialRead = null;
       checkoutAccount = null;
     }
   };
@@ -158,12 +210,7 @@ export const useCheckoutAccount = () =>
 
 // A soft navigation from a catalogue page needs the email only when checkout opens.
 export const loadCheckoutEmail = async (owner: string, signal: AbortSignal) => {
-  let session = null;
-  try {
-    session = await readSession(signal);
-  } catch {
-    /* No admission. */
-  }
+  const session = await readSession(signal);
   if (signal.aborted || checkoutAccount?.cartOwner !== owner) {
     return;
   }

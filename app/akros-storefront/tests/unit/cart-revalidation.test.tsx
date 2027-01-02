@@ -214,9 +214,7 @@ it("merges guest quantities into the recipient's price group on login, re-quotes
   const { result } = renderHook(useProbe, {
     wrapper: ({ children }) => (
       <MarketProvider market={market}>
-        <SessionCartProvider hasPortalCookie={false} storageScope="AKROS-CZ">
-          {panel(children)}
-        </SessionCartProvider>
+        <SessionCartProvider storageScope="AKROS-CZ">{panel(children)}</SessionCartProvider>
       </MarketProvider>
     ),
   });
