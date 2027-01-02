@@ -41,6 +41,8 @@ import {
   resolveVatRate,
   sellableRatesAt,
   TAX_CALL_TIMEOUT,
+  TAX_CALLER_PAUSE,
+  TAX_CALLER_PAUSES_MAX,
   TAX_NEGATIVE_FRESHNESS,
   TAX_REFRESH_TIMEOUT,
   shownTaxRates,
@@ -832,7 +834,8 @@ it.effect("a session that ended mid-call is the caller's refusal: no outage, no 
     // The next caller asks Tax again at once (no back-off), and gets the company's answer.
     yield* Effect.yieldNow;
     answer = Effect.succeed(TEST_TAX_BOOK);
-    const next = yield* readTaxRateBook(company).pipe(Effect.provideService(TaxRateSource, source));
+    const other: OperationalScope = { ...company, principalId: scopeOf(company.tenantId).principalId };
+    const next = yield* readTaxRateBook(other).pipe(Effect.provideService(TaxRateSource, source));
     expect(next.fetched?.book).toBe(TEST_TAX_BOOK);
     // Tax unreachable is an outage: the company waits before the next attempt.
     const offline = scopeOf(randomUUID());
@@ -922,6 +925,52 @@ it.effect(
         expect(yield* Ref.get(asked)).toEqual([refused.principalId, admitted.principalId]);
       }
     }),
+);
+
+it.effect(
+  'a refused caller gets its refusal back without asking Tax until its pause ends; another caller asks at once',
+  () =>
+    Effect.gen(function* callerPause() {
+      const { admitted, asked, refused, release, source } = yield* refusedAndAdmitted;
+      yield* Deferred.succeed(release, true);
+      const attempt = currentTaxRateBook(refused).pipe(Effect.provideService(TaxRateSource, source), Effect.flip);
+      const first = yield* attempt;
+      yield* TestClock.adjust(Duration.subtract(TAX_CALLER_PAUSE, Duration.seconds(1)));
+      // No path of the same caller reaches Tax: a write, a read, a background refresh or a sync asked for by hand.
+      expect(yield* attempt).toMatchObject({ kind: 'CALLER', refusal: first.refusal });
+      yield* Effect.all([
+        readTaxRateBook(refused),
+        knownTaxRateBook(refused),
+        Effect.flip(refreshedTaxRateBook(refused)),
+      ]).pipe(Effect.provideService(TaxRateSource, source));
+      yield* Effect.yieldNow;
+      expect(yield* Ref.get(asked)).toEqual([refused.principalId]);
+      yield* TestClock.adjust('1 second');
+      yield* attempt;
+      expect(yield* Ref.get(asked)).toEqual([refused.principalId, refused.principalId]);
+      const order = yield* currentTaxRateBook(admitted).pipe(Effect.provideService(TaxRateSource, source));
+      expect(order.book).toBe(TEST_TAX_BOOK);
+      expect(yield* Ref.get(asked)).toEqual([refused.principalId, refused.principalId, admitted.principalId]);
+    }),
+);
+
+it.effect('remembers a fixed number of refused callers: the oldest one is dropped and may ask again', () =>
+  Effect.gen(function* boundedPauses() {
+    const { asked, refused, release, source } = yield* refusedAndAdmitted;
+    yield* Deferred.succeed(release, true);
+    const attempt = (sessionNumber: number) =>
+      currentTaxRateBook({ ...refused, authContextRef: `session:${String(sessionNumber)}` }).pipe(
+        Effect.provideService(TaxRateSource, source),
+        Effect.flip,
+      );
+    yield* Effect.forEach(EffectArray.range(0, TAX_CALLER_PAUSES_MAX), attempt, { concurrency: 1, discard: true });
+    const filled = TAX_CALLER_PAUSES_MAX + 1;
+    expect(yield* Ref.get(asked)).toHaveLength(filled);
+    yield* attempt(1);
+    expect(yield* Ref.get(asked)).toHaveLength(filled);
+    yield* attempt(0);
+    expect(yield* Ref.get(asked)).toHaveLength(filled + 1);
+  }),
 );
 
 it.effect('an answer that does not price the company is used one minute, one that does twelve', () =>
