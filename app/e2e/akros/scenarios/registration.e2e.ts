@@ -15,7 +15,7 @@ test(
     await browser.goto(destination.href, { waitUntil: 'domcontentloaded' });
     const form = browser.locator('form:has(#register-email)');
     await expect(form).toBeVisible();
-    await form.locator('#register-b2b').click();
+    await browser.locator('form:has(#register-email) #register-b2b').click();
     await expect(form.getByRole('textbox', { name: /^IČO?(?:\s|\*|$)/u })).toBeVisible();
   },
 );

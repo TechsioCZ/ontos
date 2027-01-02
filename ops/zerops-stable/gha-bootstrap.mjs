@@ -798,7 +798,7 @@ export const ensureCommercePortal = async ({ resume = false, activating = false,
       const entries = await store.list(config.services.storefront);
       const variable = 'ONTOS_STOREFRONT_CLIENT_ID';
       const name = 'akros-storefront-client';
-      const ids = entries.filter(({ key }) => key === variable);
+      const ids = entries.filter((/** @type {{ key: string }} */ { key }) => key === variable);
       if (ids.length > 0) {
         const client = managed.find((item) => item.principalId === ids[0].content);
         if (ids.length !== 1 || client?.displayName !== name || client.kind !== 'service' || client.principalStatus !== 'active' || client.key?.bindingStatus !== 'active') {

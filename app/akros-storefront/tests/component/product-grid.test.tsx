@@ -100,7 +100,7 @@ describe("ProductGrid", () => {
   });
 
   it.each([true, false])(
-    "keeps protected photos out of the public image cache (business: %s)",
+    "serves product photos optimized to every buyer of the one shop (business: %s)",
     (business) => {
       const imageSrc = "/obrazky/product-123/0192f3a0-0000-7000-8000-000000000001";
       render(
@@ -109,10 +109,8 @@ describe("ProductGrid", () => {
         </MarketProvider>,
       );
       const img = screen.getByRole("article").querySelector("img");
-      expect(img?.hasAttribute("srcset")).toBe(!business);
-      expect(img?.getAttribute("src")).toContain(
-        business ? imageSrc : encodeURIComponent(imageSrc),
-      );
+      expect(img?.hasAttribute("srcset")).toBe(true);
+      expect(img?.getAttribute("src")).toContain(encodeURIComponent(imageSrc));
     },
   );
 

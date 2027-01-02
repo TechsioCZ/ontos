@@ -7,8 +7,8 @@ import { readVerifiedGatewayActor } from '@app/core-runtime/auth/system-principa
 import { statedCatalogPagePricesUse } from '@app/pricing-contracts/catalog-page-prices';
 import type { CatalogPagePricesPage } from '@app/pricing-contracts/catalog-page-prices';
 import { ExternalSessionCredentialSchema } from '@app/shared-contracts/external-identity';
+import { Headers as HttpHeaders } from 'effect/http';
 import type { HttpServerRequest } from 'effect/http';
-import { set as setRequestHeader } from 'effect/http/Headers';
 import { empty as emptyCookies, expireCookieUnsafe, toSetCookieHeaders } from 'effect/http/Cookies';
 
 import { authenticateStorefrontRealmCaller, STOREFRONT_API_EDGE_APP_ID } from '../../auth/action-principal.ts';
@@ -772,7 +772,7 @@ const claimCompanyAtSignIn = Effect.fn('CommercePortalAuthSessionHttp.claimCompa
   ) {
     const cookie = setCookieHeaders.map((header) => header.split(';')[0]).join('; ');
     const current = yield* admitCustomerAccount(
-      request.modify({ headers: setRequestHeader(request.headers, 'cookie', cookie) }),
+      request.modify({ headers: HttpHeaders.set(request.headers, 'cookie', cookie) }),
     );
     if (current.state === 'authenticated') {
       const companies = yield* CommerceSessionCompany;

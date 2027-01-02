@@ -234,6 +234,7 @@ const storeSecret = async (store, serviceId, held, key, value) => {
 export const ensureStorefrontAccess = async ({ config, log, remote = runRemote, storefront, store }) => {
   const origin = config.origins.shell;
   const { owner } = storefront;
+  /** @type {{ application?: any; clientId?: any; origin: any; registeredOrigin?: any; secrets?: any; service: any; storefrontAppId: any; token?: number; unregisteredOrigin?: any }} */
   const step = { origin: storefront.origin, service: storefront.service, storefrontAppId: storefront.storefrontAppId };
   remote(modulesScript({ email: owner.email, moduleKeys: ACCESS_MODULES, password: owner.password, tenantId: storefront.tenantId }, true));
   log(`${storefront.service}: ${ACCESS_MODULES.join(', ')} active`);
@@ -359,7 +360,7 @@ const main = async () => {
   const only = values.only === undefined || values.only === '' ? undefined : values.only.split(',');
   const log = (line) => process.stderr.write(`${line}\n`);
   const results = [];
-  const selected = storefrontsOf(bundle, config).filter(({ service }) => only === undefined || only.includes(service));
+  const selected = storefrontsOf(bundle, config).filter((/** @type {{ service: string }} */ { service }) => only === undefined || only.includes(service));
   if (selected.length === 0) fail('No storefront selected');
   for (const storefront of selected) {
     try {

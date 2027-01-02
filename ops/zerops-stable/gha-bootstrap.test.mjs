@@ -585,7 +585,7 @@ test('each storefront tenant gets one native Commerce portal key, kept in the ap
   const id = newId();
   const clients = principals.get(akros.accounts.find(({ grants }) => grants.owner).email);
   clients.push({ displayName: 'akros-storefront-client', principalId: id, kind: 'service', principalStatus: 'active', key: { bindingStatus: 'active' } });
-  const channelStore = { list: (service) => service === config.services.storefront ? [{ key: 'ONTOS_STOREFRONT_CLIENT_ID', content: id }] : store.list(service) };
+  const channelStore = { list: (/** @type {string} */ service) => service === config.services.storefront ? [{ key: 'ONTOS_STOREFRONT_CLIENT_ID', content: id }] : store.list() };
   const reconcile = () => ensureCommercePortal({ bundle, config, log: () => {}, persist, shellClient, store: channelStore });
   const channel = await reconcile();
   const enrolled = withPortalWorkloads({ tenants: accounts.tenants.map(({ tenantId }) => ({ tenantId, workloads: [] })) }, channel.workloads);
