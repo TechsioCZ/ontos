@@ -1,4 +1,5 @@
 import { NodeCrypto } from '@effect/platform-node';
+import { BULK_OWNER_ACTION_ITEM_LIMIT } from '@app/shared-contracts/bulk-owner-action';
 import { PgClient } from '@effect/sql-pg';
 import { DefaultServices, make } from 'drizzle-orm/effect-postgres';
 import { Effect, Layer, Option, Predicate } from 'effect';
@@ -110,7 +111,7 @@ const makeSuite = Effect.gen(function* makeSuite() {
       readonly actor: string;
       readonly changed: readonly string[];
       readonly dated: boolean;
-      readonly records: readonly Readonly<Record<string, string>>[];
+      readonly records: Readonly<Record<string, readonly string[]>>;
     }>`select a.principal_id::text as actor, a.occurred_at is not null as dated, a.evidence_json->'records' as records,
         (select array_agg(e.subject_resource_id) from core.domain_events e
           where e.tenant_id = a.tenant_id and e.action_invocation_id = a.action_invocation_id) as changed
@@ -163,9 +164,12 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
         expect({ all: single.all, inTenantTurn: single.inTenantTurn }).toEqual({ all: 2, inTenantTurn: 2 });
         const afterOne = yield* written;
 
-        const items = [contact(company, 'bulk-0'), contact(other, 'bulk-1'), contact(company, 'bulk-2')];
+        // A full call, so that its audit record with the most names still fits what Core takes.
+        const items = Array.from({ length: BULK_OWNER_ACTION_ITEM_LIMIT }, (_, index) =>
+          contact(index % 2 === 0 ? company : other, `bulk-${index}`),
+        );
         const bulk = yield* questions(addBulk({ items }, 'contacts'));
-        expect({ all: bulk.all, inTenantTurn: bulk.inTenantTurn }).toEqual({ all: 6, inTenantTurn: 0 });
+        expect({ all: bulk.all, inTenantTurn: bulk.inTenantTurn }).toEqual({ all: 2 * items.length, inTenantTurn: 0 });
         expect(bulk.value.items).toMatchObject(
           items.map(({ itemKey, payload }) => ({
             itemKey,
@@ -176,10 +180,10 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
         // The same rows, events and receipts per contact as alone, and one invocation for all of them.
         const afterBulk = yield* written;
         expect(afterBulk).toMatchObject({
-          contacts: afterOne.contacts + 3,
-          events: afterOne.events + 3 * (afterOne.events - before.events),
+          contacts: afterOne.contacts + items.length,
+          events: afterOne.events + items.length * (afterOne.events - before.events),
           invocations: afterOne.invocations + 1,
-          receipts: afterOne.receipts + 3,
+          receipts: afterOne.receipts + items.length,
         });
 
         // The one audit record of the call names every company and contact, who changed them and when.
@@ -189,12 +193,10 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
         const [audit, ...others] = yield* auditOf('contacts');
         expect(others).toEqual([]);
         expect(audit).toMatchObject({ actor: principal.principalId, dated: true });
-        expect(audit?.records).toEqual(
-          items.flatMap(({ itemKey, payload }, index) => [
-            { itemKey, resourceId: payload.partyRef.resourceId, resourceType: 'party.registry.party' },
-            { itemKey, resourceId: contactRefs[index], resourceType: 'party.registry.party-contact-point' },
-          ]),
-        );
+        expect(audit?.records).toEqual({
+          'party.registry.party': [...new Set(items.map(({ payload }) => payload.partyRef.resourceId))],
+          'party.registry.party-contact-point': contactRefs,
+        });
         // And each changed contact has an event of its own that leads to this call.
         expect(audit?.changed.toSorted()).toEqual(contactRefs.toSorted());
 
@@ -203,7 +205,7 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
         expect(yield* written).toEqual(afterBulk);
         // Under another key the owner still knows every contact of a record.
         const again = yield* addBulk({ items }, 'contacts-again');
-        expect(again.items.map(({ outcome }) => outcome)).toEqual(['COMPLETED', 'COMPLETED', 'COMPLETED']);
+        expect(again.items.every(({ outcome }) => outcome === 'COMPLETED')).toBe(true);
         expect(yield* written).toMatchObject({ contacts: afterBulk.contacts, events: afterBulk.events });
       }),
     );
@@ -277,7 +279,7 @@ it.layer(Layer.merge(NodeCrypto.layer, standInDatabaseClock), { excludeTestServi
         expect(yield* auditOf('names')).toMatchObject([
           {
             changed: [parties[0].resourceId],
-            records: [{ itemKey: 'name-0', resourceId: parties[0].resourceId, resourceType: 'party.registry.party' }],
+            records: { 'party.registry.party': [parties[0].resourceId] },
           },
         ]);
         const after = yield* written;
