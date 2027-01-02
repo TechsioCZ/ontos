@@ -2571,13 +2571,23 @@ const loadDelivered = Effect.fn('SymmyJobWorker.loadDelivered')(function* loadDe
     : yield* job.failure;
 });
 
-/** How many steps ended stale. */
-const countStale = (effects: Iterable<SavedEffect>) => {
-  let count = 0;
-  for (const { outcome, state } of effects) {
-    count += state === 'settled' && Option.exists(outcome, ({ status }) => status === 'stale') ? 1 : 0;
+const endedAs = ({ outcome, state }: SavedEffect, ended: 'stale' | 'unsupported') =>
+  state === 'settled' && Option.exists(outcome, ({ status }) => status === ended);
+
+/** How many steps ended stale, and how many were not written because a step they need did. */
+const countStale = (links: DependencyLinks, savedEffects: SavedEffects) => {
+  let [stale, unsupported] = [0, 0];
+  for (const saved of savedEffects.values()) {
+    stale += endedAs(saved, 'stale') ? 1 : 0;
+    unsupported +=
+      endedAs(saved, 'unsupported') &&
+      dependenciesFor(links, savedEffects, saved.effect).some(
+        (parent) => endedAs(parent, 'stale') && !dependencySatisfied(parent),
+      )
+        ? 1
+        : 0;
   }
-  return count;
+  return { stale, unsupported };
 };
 
 /**
@@ -2653,9 +2663,18 @@ const executeJob = Effect.fn('SymmyJobWorker.execute')(function* execute(
     if (initial.current.routeKey === 'productsBatch') {
       yield* observeProductCompletion(initial.current, final.savedEffects, final.settlements);
     }
-    const stale = countStale(final.savedEffects.values()) - countStale(initial.savedEffects.values());
-    if (stale > 0) {
-      yield* Effect.logInfo({ boundary, event: 'symmy.job.steps_ended_stale', jobId: payload.jobId, steps: stale });
+    const before = countStale(links, initial.savedEffects);
+    const after = countStale(links, final.savedEffects);
+    const steps = after.stale - before.stale;
+    const unsupportedBehindStale = after.unsupported - before.unsupported;
+    if (steps > 0 || unsupportedBehindStale > 0) {
+      yield* Effect.logInfo({
+        boundary,
+        event: 'symmy.job.steps_ended_stale',
+        jobId: payload.jobId,
+        steps,
+        unsupportedBehindStale,
+      });
     }
     // A scheduled price must not turn a real sibling failure into budget-free retries.
     if (!final.waiting && Option.isSome(final.firstFailure)) {

@@ -142,8 +142,10 @@ GRANT EXECUTE ON FUNCTION symmy_integration.symmy_job_waits_for_older(uuid, uuid
 --   * still open there, in doubt included: nobody knows yet, so the older step waits (waits = true);
 --   * anything else, such as denied, or not stated there at all: no row, the older step is the one to write.
 -- A contact or an address is a record of its own that changes with its value. One the newer job does not name is compared
--- with the contacts or the addresses the newer job states for the same customer. p_customers holds, for each step, the
--- step of its job that names its customer, or the step itself.
+-- with those of its kind the newer job states for the same customer: contacts of the same type and usage, addresses of
+-- the same purposes. An import may leave out what did not change, so another kind says nothing about it: a new e-mail
+-- ends no phone, and a new delivery address no billing address. p_customers holds, for each step, the step of its job
+-- that names its customer, or the step itself.
 -- A step waits only for a job that has started, and such a job waits for no older one (symmy_job_waits_for_older). It
 -- waits no longer once that job's delivery is dead or released: its attempts are spent then, after about a day, and
 -- nobody would end the wait.
@@ -161,6 +163,7 @@ BEGIN
     SELECT e.effect_id AS id, e.effect #>> '{ref,operation,entrypointKey}' AS operation,
       (e.effect #> '{ref,occurrence,record}') - 'route' AS record,
       (c.effect #> '{ref,occurrence,record}') - 'route' AS customer,
+      e.effect #> '{intent,payload,contactPoint}' AS contact, e.effect #> '{intent,payload,purposes}' AS purposes,
       coalesce(e.effect #>> '{intent,request,payload,effectiveFrom}', e.effect #>> '{intent,payload,effectiveFrom}') AS starts
     FROM unnest(p_effects, p_customers) AS asked(effect_id, customer_id)
     JOIN symmy_integration.job_effects e ON e.tenant_id = p_tenant AND e.job_id = p_job AND e.effect_id = asked.effect_id
@@ -193,7 +196,8 @@ BEGIN
     CROSS JOIN LATERAL (
       SELECT e.effect #>> '{ref,operation,entrypointKey}' AS operation,
         coalesce(e.effect #>> '{intent,request,payload,effectiveFrom}', e.effect #>> '{intent,payload,effectiveFrom}') AS starts,
-        (e.effect #> '{ref,occurrence,record}') - 'route' = m.record AS same_record
+        (e.effect #> '{ref,occurrence,record}') - 'route' = m.record AS same_record,
+        e.effect #> '{intent,payload,contactPoint}' AS contact, e.effect #> '{intent,payload,purposes}' AS purposes
     ) its
     WHERE CASE
         -- A record of a price is one price, whether a job defines or revises it.
@@ -202,7 +206,11 @@ BEGIN
           AND its.starts::timestamptz BETWEEN m.starts::timestamptz AND clock_timestamp()
         ELSE its.operation = m.operation
       END
-      AND (its.same_record OR (m.customer <> m.record AND EXISTS (
+      AND (its.same_record OR (m.customer <> m.record AND (
+        (its.contact ->> 'type' = m.contact ->> 'type'
+          AND its.contact ->> 'usage' IS NOT DISTINCT FROM m.contact ->> 'usage')
+        OR (its.purposes @> m.purposes AND its.purposes <@ m.purposes)
+      ) AND EXISTS (
         SELECT 1 FROM symmy_integration.job_effects customer
         JOIN symmy_integration.import_jobs job ON job.tenant_id = p_tenant AND job.job_id = customer.job_id
         CROSS JOIN LATERAL jsonb_array_elements(job.execution_plan -> 'items') item

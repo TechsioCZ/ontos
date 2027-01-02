@@ -40,6 +40,7 @@ import {
   assignPriceGroupOperation,
   buildSymmyCustomerPlan,
   counterpartyProfileOperation,
+  symmyCustomerPlannedOperations,
 } from '../../src/persistence/symmy-customer-plan.ts';
 import {
   SymmyJobExecutionStoreError,
@@ -795,11 +796,13 @@ const jobsOfOneRecord = Effect.fn('OlderJobFirstFixture.jobsOfOneRecord')(functi
   });
   const worker = yield* makeDelivery(fixture, (jobId) => {
     const job = names.find((name) => idOf(name) === jobId) ?? jobId;
-    return [createParty, updateParty, addContact, onboard, saveAddress, assignSku].map((owned) => ({
-      execute: (input) => execute(job, input),
-      operation: owned,
-      recover: (input) => recover(job, input),
-    }));
+    return [createParty, updateParty, addContact, onboard, counterpartyProfileOperation, saveAddress, assignSku].map(
+      (owned) => ({
+        execute: (input) => execute(job, input),
+        operation: owned,
+        recover: (input) => recover(job, input),
+      }),
+    );
   });
   /** Runs one delivery: the job is done, rests for another one, or failed and is tried again. */
   const deliver = (name: string) =>
@@ -855,6 +858,150 @@ const withoutIntents = ({ items }: SymmyFixtureExecutionPlan) =>
       effects: item.effects.map((effect) => Struct.omit(effect, ['intent'])),
     })),
   });
+
+/** One import of a company as the customer route plans it, each contact and address a record named by its value. */
+const planStating = Effect.fn('OlderJobFirstFixture.planStating')(function* planStating(
+  name: string,
+  stated: { readonly addresses?: readonly object[]; readonly contacts?: readonly object[] },
+) {
+  const rows = yield* Schema.decodeUnknownEffect(SymmyCustomerRowsSchema)([
+    {
+      addresses: [],
+      businessName: 'Internal company',
+      contacts: [],
+      customerId: 'company-1',
+      kind: 'ORGANIZATION',
+      officialIdentifiers: [],
+      ...stated,
+    },
+  ]);
+  return yield* buildSymmyCustomerPlan({
+    authority: companyAuthority,
+    digest: (value) => Effect.sync(() => createHash('sha256').update(value).digest('hex')),
+    idempotencyKey: name,
+    legalEntityId: crypto.randomUUID(),
+    priceGroups: [],
+    receivedAt: DateTime.makeUnsafe('2026-12-01T00:00:00.000Z'),
+    rows,
+    template: yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
+      items: [
+        {
+          effects: symmyCustomerPlannedOperations(rows).map((enrolled, index) => ({
+            effectKey: `enrolled-${index}`,
+            operation: enrolled,
+          })),
+          itemKey: 'customer',
+          source: customerSource('enrollment'),
+        },
+      ],
+    }),
+    tenantId: crypto.randomUUID(),
+  }).pipe(Effect.flatMap(Effect.fromOption));
+});
+/** Puts what a job states of its contact or address in the ledger, as an admission with a retention policy does. */
+const keepStated = Effect.fn('OlderJobFirstFixture.keepStated')(function* keepStated(
+  { admin }: Fixture,
+  jobId: string,
+  { items }: SymmyFixtureExecutionPlan,
+  step: string,
+) {
+  const intent = items.flatMap(({ effects }) => effects).find(({ effectKey }) => effectKey === step)?.intent;
+  yield* admin.execute(sql`update symmy_integration.job_effects set effect = jsonb_set(effect, '{intent}',
+      replace(${JSON.stringify(intent)}::text, ${SYMMY_EFFECT_ASSIGNED_AT_ADMISSION}, effect_id::text)::jsonb)
+    where job_id = ${jobId}::uuid and effect ->> 'effectKey' = ${step}`);
+  yield* admin.execute(sql`update symmy_integration.import_jobs j
+    set execution_plan = jsonb_set(j.execution_plan, '{items}', (
+      select jsonb_agg(jsonb_set(item.value, '{effects}', coalesce((
+        select jsonb_agg(e.effect) from symmy_integration.job_effects e
+        where e.job_id = j.job_id and e.item_id::text = item.value ->> 'itemId' and e.effect ? 'intent'
+      ), item.value -> 'effects')) order by item.ordinality)
+      from jsonb_array_elements(j.execution_plan -> 'items') with ordinality item
+    )) where j.job_id = ${jobId}::uuid`);
+});
+const phone = (value: string) => ({ contacts: [{ preferred: false, type: 'PHONE', value }] });
+const email = (value: string) => ({ contacts: [{ preferred: false, type: 'EMAIL', value }] });
+const documentsEmail = (value: string) => ({
+  contacts: [{ preferred: false, type: 'EMAIL', usage: 'DOCUMENTS', value }],
+});
+const address = (addressLine1: string, ...purposes: readonly ('BILLING' | 'DELIVERY')[]) => ({
+  addresses: [{ postalAddress: { addressLine1, city: 'Brno', countryCode: 'CZ', postalCode: '60200' }, purposes }],
+});
+/** An import may leave out what did not change, so only the same kind in the newer one says the older value is old. */
+const kinds = [
+  {
+    ends: 'accepted_change',
+    newer: email('new@partner.example'),
+    older: phone('+420777000001'),
+    says: 'phone, newer e-mail',
+  },
+  {
+    ends: 'accepted_change',
+    newer: email('new@partner.example'),
+    older: documentsEmail('old@partner.example'),
+    says: 'DOCUMENTS e-mail, newer general one',
+  },
+  {
+    ends: 'accepted_change',
+    newer: address('New 1', 'DELIVERY'),
+    older: address('Old 1', 'BILLING'),
+    says: 'billing address, newer delivery address',
+  },
+  {
+    ends: 'accepted_change',
+    newer: address('New 1', 'BILLING', 'DELIVERY'),
+    older: address('Old 1', 'BILLING'),
+    says: 'billing address, newer one for billing and delivery',
+  },
+  { ends: 'stale', newer: phone('+420777000002'), older: phone('+420777000001'), says: 'phone, newer phone' },
+  {
+    ends: 'stale',
+    newer: email('new@partner.example'),
+    older: email('old@partner.example'),
+    says: 'general e-mail, newer general one',
+  },
+  {
+    ends: 'stale',
+    newer: documentsEmail('new@partner.example'),
+    older: documentsEmail('old@partner.example'),
+    says: 'DOCUMENTS e-mail, newer DOCUMENTS e-mail',
+  },
+  {
+    ends: 'stale',
+    newer: address('New 1', 'DELIVERY', 'BILLING'),
+    older: address('Old 1', 'BILLING', 'DELIVERY'),
+    says: 'address, newer one of the same purposes in another order',
+  },
+] as const;
+/** The newer job passes the older one. While its value of the same kind is still open, the older step waits for it. */
+const endsByKind = Effect.fn('OlderJobFirstFixture.endsByKind')(function* endsByKind(
+  { newer, older }: Pick<(typeof kinds)[number], 'newer' | 'older'>,
+  newerIs: 'accepted' | 'down',
+  ends: (typeof kinds)[number]['ends'],
+) {
+  const step = 'contacts' in older ? 'contact-add' : 'address-add';
+  const newerPlan = yield* planStating('newer', newer);
+  const olderPlan = yield* planStating('older', older);
+  const jobs = yield* jobsOfOneRecord({
+    newer: yield* withoutIntents(newerPlan),
+    older: yield* withoutIntents(olderPlan),
+  });
+  yield* keepStated(jobs.fixture, jobs.idOf('newer'), newerPlan, step);
+  yield* keepStated(jobs.fixture, jobs.idOf('older'), olderPlan, step);
+  jobs.answer(`older:${step}`, 'down');
+  expect(yield* jobs.deliver('older')).toBe('failed');
+  yield* jobs.passable();
+  jobs.answer(`newer:${step}`, newerIs);
+  expect(yield* jobs.deliver('newer')).toBe(newerIs === 'down' ? 'failed' : 'done');
+  jobs.answer(`older:${step}`, 'accepted');
+  if (newerIs === 'down' && ends === 'stale') {
+    expect(yield* jobs.deliver('older')).toBe('rests');
+    jobs.answer(`newer:${step}`, 'accepted');
+    expect(yield* jobs.deliver('newer')).toBe('done');
+  }
+  expect(yield* jobs.deliver('older')).toBe('done');
+  expect(yield* jobs.statuses('older')).toMatchObject({ [step]: ends });
+  expect(jobs.written.includes(`older:${step}`)).toBe(ends === 'accepted_change');
+});
 
 /**
  * Imports of one company by name, the oldest first and three hours apart, planned by the planner of the customer route.
@@ -1830,14 +1977,6 @@ it.layer(NodeServices.layer)((suite) => {
       says: 'still writes the older name when the newer one was denied',
       written: ['older:name'],
     },
-    {
-      // The contact is a record named by its value, so another contact of the customer is another record.
-      expected: { contact: 'stale', name: 'stale', party: 'accepted_change' },
-      name: 'accepted',
-      newerItems: [customerItem, nameItem, customerStep('contact', addContact, 'contact-9')],
-      says: 'ends the older contact when the newer import wrote another one of the same customer',
-      written: [],
-    },
   ] as const) {
     suite.effect(says, () =>
       Effect.gen(function* perStep() {
@@ -1859,6 +1998,18 @@ it.layer(NodeServices.layer)((suite) => {
         Effect.scoped,
       ),
     );
+  }
+
+  for (const { ends, newer, older, says } of kinds) {
+    for (const newerIs of ['accepted', 'down'] as const) {
+      suite.effect(`older ${says} that is ${newerIs}: the older one ends ${ends}`, () =>
+        endsByKind({ newer, older }, newerIs, ends).pipe(
+          Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+          withStandInDatabaseClock,
+          Effect.scoped,
+        ),
+      );
+    }
   }
 
   suite.effect('lets the older name wait while the newer one is open, and writes the contact only it states', () =>

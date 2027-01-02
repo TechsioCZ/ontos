@@ -3810,6 +3810,57 @@ describe('Symmy bulk owner calls', () => {
     }),
   );
 
+  it.effect('logs how many steps ended stale and how many were not written behind one, by job id and counts only', () =>
+    Effect.gen(function* logsStale() {
+      const fixture = harness();
+      const behind = [0, 0, 1].map((parent, index) =>
+        customer(3 + index, [{ effectKey: 'step', itemKey: `customer-${parent}` }]),
+      );
+      // 3 and 4 need the stale step 0. 5 needs the refused step 1, which has nothing to do with a newer job.
+      fixture.replaceJob(customersJob([...group(3), ...behind]));
+      const refusals = new Map([
+        [customerId(0), 'stale' as const],
+        [customerId(1), 'denied' as const],
+      ]);
+      fixture.execute((effect) => {
+        const status = refusals.get(effect.ref.effectId);
+        return status === undefined
+          ? defaultExecute(effect)
+          : Effect.succeed({ effectId: effect.ref.effectId, owner: effect.ref.operation.moduleId, status });
+      });
+      const messages: unknown[] = [];
+      const logger = Logger.make(({ message }) => {
+        if (JSON.stringify(message).includes('symmy.job.steps_ended_stale')) {
+          messages.push(message);
+        }
+      });
+      const worker = yield* fixture.makeWorker();
+      const deliver = worker
+        .execute({ jobId }, context)
+        .pipe(Effect.provideService(References.CurrentLoggers, new Set([logger])));
+      yield* deliver;
+      expect([0, 1, 2, 3, 4, 5].map((index) => statusOf(fixture, index))).toEqual([
+        'stale',
+        'denied',
+        'accepted_change',
+        'unsupported',
+        'unsupported',
+        'unsupported',
+      ]);
+      const line = {
+        boundary: 'symmy-job-worker',
+        event: 'symmy.job.steps_ended_stale',
+        jobId,
+        steps: 1,
+        unsupportedBehindStale: 2,
+      };
+      expect(messages).toEqual([[line]]);
+      // Each delivery counts only what it ended itself.
+      yield* deliver;
+      expect(messages).toHaveLength(1);
+    }),
+  );
+
   it.effect('keeps a step a newer job has not ended yet out of a new call and out of the repeat of a lost one', () =>
     Effect.gen(function* keepsOutUndecided() {
       const fresh = harness();
