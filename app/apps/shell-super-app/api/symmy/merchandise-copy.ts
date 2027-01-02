@@ -118,6 +118,8 @@ export interface SymmyVariantFigures {
   readonly orderMultiple?: string | null;
   /** The ERP's pieces per pack (decimal text), or null when it states none; absent when it stated nothing. */
   readonly packageQuantity?: string | null;
+  /** Pricing proved that the Variant has no price under the company's price key and never had one. */
+  readonly priceMissing?: true;
   readonly priceNetMinor?: number | null;
   /** Pricing proved that the Variant had a price under the company's price key, and has none now. */
   readonly priceRemoved?: true;
@@ -380,12 +382,17 @@ const salesTermsFieldsOf = ({
 };
 
 type PriceFields = {
-  -readonly [Field in 'priceNetMinor' | 'priceRemoved' | 'priceSource']?: UpsertCommand['variants'][number][Field];
+  -readonly [
+    Field in 'priceMissing' | 'priceNetMinor' | 'priceRemoved' | 'priceSource'
+  ]?: UpsertCommand['variants'][number][Field];
 };
 
 /** The price of one Variant as the command carries it: an exact one, null when the shop cannot hold it, or removed. */
-const priceFieldsOf = ({ priceNetMinor, priceRemoved, priceSource, priceTiers }: SymmyVariantFigures) => {
+const priceFieldsOf = ({ priceMissing, priceNetMinor, priceRemoved, priceSource, priceTiers }: SymmyVariantFigures) => {
   const fields: PriceFields = {};
+  if (priceMissing !== undefined) {
+    fields.priceMissing = priceMissing;
+  }
   const exact = hasImpreciseTier(priceTiers) ? null : priceNetMinor;
   if (exact !== undefined) {
     fields.priceNetMinor = exact;
@@ -403,6 +410,7 @@ const priceFieldsOf = ({ priceNetMinor, priceRemoved, priceSource, priceTiers }:
  * The UpsertSourceProduct command of one Catalog product, or undefined when it has no source-correlated Variant
  * or a known Inventory balance cannot be represented by Merchandise.
  * A Variant without a known price sends none: the upsert keeps the stored price (and a never-priced row unpublished).
+ * One Pricing proved to have no price says so, and the AKROS shop hides it until it has one.
  * A Variant whose price the shop cannot hold exactly sends null: the upsert keeps the last good one. The product goes
  * off sale when Pricing ended the very price the row stores.
  */
@@ -668,7 +676,7 @@ export const symmyNetPricesOf = (
 /**
  * What Pricing says of the no-group price of each Variant of one page, by Catalog Variant id. A Variant is removed only
  * when Pricing proved that this very price key had a price that ended: one without any price under the key, because it
- * never had one or because the company's key changed, states nothing and is reported as unpriced. `unproven` holds those
+ * never had one or because the company's key changed, is missing and reported as unpriced. `unproven` holds those
  * Pricing could not answer for: their price is read again.
  */
 const readPricePage = Effect.fn('SymmyMerchandiseCopy.pricePage')(function* pricePage(
@@ -731,12 +739,19 @@ const readPricePage = Effect.fn('SymmyMerchandiseCopy.pricePage')(function* pric
     figures.set(variantId, { ...figures.get(variantId), ...stated });
   const observedAt = answer.effectiveAt;
   const priceKey = [key.marketId, key.channelId, key.currencyCode, key.unitId, key.unitQuantity].join('|');
+  const absent = new Set(
+    answer.prices.flatMap((price) =>
+      Predicate.isTagged(price, 'NO_APPLICABLE_PRICE') ? [price.catalogSelection.variantRef.resourceId] : [],
+    ),
+  );
   for (const { ended, nextChangeAt, variantId } of answer.baseStates ?? []) {
     if (nextChangeAt !== undefined) {
       add(variantId, { nextPriceChangeAt: nextChangeAt });
     }
     if (ended !== undefined) {
       add(variantId, { priceRemoved: true, priceSource: { ...ended, observedAt, priceKey } });
+    } else if (absent.has(variantId)) {
+      add(variantId, { priceMissing: true, priceSource: { observedAt, priceKey } });
     }
   }
   const netPrices = symmyNetPricesOf(found, key.currencyCode);
@@ -1454,17 +1469,25 @@ const isWithheld = (
   (incomplete.has(product.productRef.resourceId) && variantSources[0]?.sourceContinuation !== undefined);
 
 /**
- * A write of Merchandise that takes this long shows it busy (its median is a third of a second): products that are only
- * checked wait then, and leave their owners to the customers.
+ * A write of Merchandise that takes this long is slow (its median is a third of a second); one of several products may
+ * take twice as long. So many slow ones in a row show it busy: products that are only checked wait then, and leave their
+ * owners to the customers. A single one comes up every few writes while an import runs, and the checks would never end.
  */
 const BUSY_WRITE_MS = 2000;
+const BUSY_WRITES = 2;
+/**
+ * What a run that only checks products may ask of Merchandise, whether or not an import runs: so many writes, a repeated
+ * one and one of several products alike, for so long together. A group the shop refuses as a whole is first sent one by one.
+ */
+const CHECK_WRITES = 20;
+const CHECK_WRITING_MS = 20_000;
 
 /**
  * One copy run; `copies` says what it left of each product, and `failedForThemselves` counts the writes that failed for
  * their product and not for the run. It selects its routes as a run of its own: the request whose admission it uses can
  * still be admitting other units. Every call, and so every write, is proved with the route its owner holds then: a
  * retired route or import stops the run's writes. A run that only `checks` products no change is known of writes one at
- * a time and ends at the first sign of a `busy` owner; any run ends when the shop answers nobody (`gaveUp`).
+ * a time and ends once an owner is `busy` or its CHECK_WRITES are made; any run ends when the shop answers nobody (`gaveUp`).
  * `unreached` holds the products it read and did not come to, or that another run has sent since.
  */
 const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<RecordFailure>(
@@ -1473,7 +1496,7 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
   checks: boolean,
   /** The names of the products to send last. */
   last: ReadonlySet<string>,
-  /** Keeps the writes before the first one is sent and answers what to send; nothing is sent when that fails. */
+  /** Keeps writes before the first of them is sent and answers what to send; none of them is sent when that fails. */
   remember: (
     wanted: ReadonlyMap<string, SymmyCopyAttempt>,
   ) => Effect.Effect<ReadonlyMap<string, SentWrite>, RecordFailure>,
@@ -1508,10 +1531,22 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
       commands.set(item.product.productRef.resourceId, command);
     }
   }
-  const writes =
-    commands.size === 0
-      ? new Map<string, SentWrite>()
-      : yield* remember(new Map([...commands].map(([productId, command]) => [productId, attemptOf(command, runId)])));
+  const commandFor = (item: SourceProduct | undefined) => commands.get(item?.product.productRef.resourceId ?? '');
+  let writes: ReadonlyMap<string, SentWrite> = new Map();
+  const keepWrites = Effect.fnUntraced(function* keepWrites(some: readonly SourceProduct[]) {
+    const wanted = new Map(
+      some.flatMap((item) => {
+        const command = commandFor(item);
+        return command === undefined ? [] : [[item.product.productRef.resourceId, attemptOf(command, runId)] as const];
+      }),
+    );
+    if (wanted.size > 0) {
+      writes = new Map([...writes, ...(yield* remember(wanted))]);
+    }
+  });
+  /** The products before this one have their writes kept: a check keeps only those it can still send. */
+  let reserved = checks ? 0 : products.length;
+  yield* keepWrites(products.slice(0, reserved));
   // The writes are proved with the products import route, selected now: still enrolled, still the same company.
   const write = yield* selectRoute(admission, 'productsBatch');
   if (write.tenantId !== tenantId || write.legalEntityId !== legalEntityId || !enrolledForImport(write)) {
@@ -1524,7 +1559,14 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
     ['REFUSED', 0],
   ]);
   const count = (outcome: string) => outcomes.set(outcome, (outcomes.get(outcome) ?? 0) + 1);
-  const pressure = { busy: false };
+  const pressure = { busy: false, slow: 0, writes: 0, writingMs: 0 };
+  /** What a write says of the shop: a failed one shows it busy, and so do slow ones in a row. */
+  const noteWrite = (isFailed: boolean, ms: number, slowMs: number) => {
+    pressure.writes += 1;
+    pressure.writingMs += ms;
+    pressure.slow = ms > slowMs ? pressure.slow + 1 : 0;
+    pressure.busy ||= isFailed || pressure.slow >= BUSY_WRITES;
+  };
   /**
    * Whether the shop said anything of a product, how many it took one by one in a row, and of how many products in a
    * row it has said nothing since.
@@ -1534,7 +1576,8 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
     shop.answered ||= isAnswer;
     shop.unanswered = isAnswer ? 0 : shop.unanswered + sent;
   };
-  const isOver = () => (checks && pressure.busy) || shop.unanswered >= UNANSWERED_WRITES;
+  const isSpent = () => pressure.writes >= CHECK_WRITES || pressure.writingMs >= CHECK_WRITING_MS;
+  const isOver = () => (checks && (pressure.busy || isSpent())) || shop.unanswered >= UNANSWERED_WRITES;
   const unreached: ProductName[] = [];
   let failedForThemselves = 0;
   const refused: string[] = [];
@@ -1637,9 +1680,7 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
     );
     noteAnswer(isAnswer || result.outcome !== 'FAILED');
     shop.taken = result.outcome === 'FAILED' || result.outcome === 'WAITS' ? 0 : shop.taken + 1;
-    if (result.outcome === 'FAILED' || (yield* Clock.currentTimeMillis) - askedAt > BUSY_WRITE_MS) {
-      pressure.busy = true;
-    }
+    noteWrite(result.outcome === 'FAILED', (yield* Clock.currentTimeMillis) - askedAt, BUSY_WRITE_MS);
     settle(ready, result, ended);
   });
   /**
@@ -1652,6 +1693,7 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
     group: EffectArray.NonEmptyReadonlyArray<ReadyWrite>,
   ) {
     let isAnswer = false;
+    const askedAt = yield* Clock.currentTimeMillis;
     const answers = yield* upsertGroup(
       { ...write, legalEntityId },
       admission,
@@ -1668,6 +1710,7 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
     );
     // Every product of a group counts, so a shop that falls silent is sent no more of them than one by one.
     noteAnswer(isAnswer || answers !== 'FAILED', group.length);
+    noteWrite(answers === 'FAILED', (yield* Clock.currentTimeMillis) - askedAt, 2 * BUSY_WRITE_MS);
     if (answers === 'FAILED' || answers === null) {
       shop.taken = 0;
       if (isAnswer) {
@@ -1696,16 +1739,11 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
   });
   let position = 0;
   /** A write no run has sent before: a kept one is repeated alone, as the very request it was. */
-  const newCommandOf = (item: SourceProduct | undefined) => {
-    const productId = item?.product.productRef.resourceId ?? '';
-    return writes.get(productId)?.attempt.id === runId ? commands.get(productId) : undefined;
-  };
-  /**
-   * How many products the next write takes: one, or as many new ones in a row as Merchandise takes together. A write
-   * sent before stays one of one product, and so does every write of a shop that has not shown it takes them.
-   */
-  const nextTogether = (): number => {
-    const command = checks || isOver() || shop.taken < PROVEN_WRITES ? undefined : newCommandOf(products[position]);
+  const newCommandOf = (item: SourceProduct | undefined) =>
+    writes.get(item?.product.productRef.resourceId ?? '')?.attempt.id === runId ? commandFor(item) : undefined;
+  /** How many products in a row from there on Merchandise takes in one write, of those with such a command. */
+  const togetherFrom = (from: number, commandOf: typeof commandFor): number => {
+    const command = commandOf(products[from]);
     if (command === undefined) {
       return 1;
     }
@@ -1713,7 +1751,7 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
     let held = command.variants.length;
     let together = 1;
     while (together < SOURCE_UPSERT_GROUP_PRODUCTS) {
-      const next = newCommandOf(products[position + together]);
+      const next = commandOf(products[from + together]);
       held += next?.variants.length ?? 0;
       if (next === undefined || held > SOURCE_UPSERT_GROUP_VARIANTS || roots.has(rootOf(next))) {
         break;
@@ -1723,6 +1761,28 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
     }
     return together;
   };
+  /**
+   * How many products the next write takes: one, or as many new ones in a row as Merchandise takes together. A write
+   * sent before stays one of one product, and so does every write of a shop that has not shown it takes them.
+   */
+  const nextTogether = () => (isOver() || shop.taken < PROVEN_WRITES ? 1 : togetherFrom(position, newCommandOf));
+  /**
+   * Keeps the next writes of a check, no more than the run can still make: of one product each until the shop has shown
+   * it takes several. Of a run that is over, none: the rest of its products is only named as not come to.
+   */
+  const reserveNext = Effect.fnUntraced(function* reserveNext() {
+    if (isOver()) {
+      reserved = products.length;
+      return;
+    }
+    const isProven = shop.taken >= PROVEN_WRITES;
+    let left = Math.min(CHECK_WRITES - pressure.writes, isProven ? CHECK_WRITES : PROVEN_WRITES - shop.taken);
+    while (left > 0 && reserved < products.length) {
+      left -= commandFor(products[reserved]) === undefined ? 0 : 1;
+      reserved += isProven ? togetherFrom(reserved, commandFor) : 1;
+    }
+    yield* keepWrites(products.slice(position, reserved));
+  });
   const copyNext = Effect.fnUntraced(function* copyNext(together: number) {
     const from = position;
     position += together;
@@ -1738,13 +1798,16 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
       Effect.whileLoop({
         body: () => copyNext(1),
         step: EffectFunction.constVoid,
-        while: () => position < products.length && nextTogether() === 1,
+        while: () => position < reserved && nextTogether() === 1,
       }),
     { concurrency: TARGETED_WRITES, discard: true },
   );
   // A group goes alone, once every single write is answered: never more products are under way than one by one.
   yield* Effect.whileLoop({
     body: () => {
+      if (position === reserved) {
+        return reserveNext();
+      }
       const together = nextTogether();
       return together === 1 ? copyOneByOne : copyNext(together);
     },
@@ -1825,10 +1888,12 @@ const CALL_NAMES = 10_000;
 const recordParts = (copy: CopyRecord): readonly CopyRecord[] => {
   const codes = EffectArray.chunksOf(copy.codes, RECORD_CODES);
   const copyIds = EffectArray.chunksOf(copy.copyIds, RECORD_IDS);
-  const parts = Math.max(1, codes.length, copyIds.length);
-  const { endsWrite, ...rest } = copy;
+  const { endsWrite, stockCodes, ...rest } = copy;
+  const taken = EffectArray.chunksOf(stockCodes ?? [], RECORD_CODES);
+  const parts = Math.max(1, codes.length, copyIds.length, taken.length);
   return Array.from({ length: parts }, (_, index) => {
-    const part = { ...rest, codes: codes[index] ?? [], copyIds: copyIds[index] ?? [] };
+    const named = { ...rest, codes: codes[index] ?? [], copyIds: copyIds[index] ?? [] };
+    const part = taken[index] === undefined ? named : { ...named, stockCodes: taken[index] };
     return endsWrite === true && index === parts - 1 ? { ...part, endsWrite } : part;
   });
 };
@@ -1915,10 +1980,12 @@ const recordCopies = Effect.fn('SymmyMerchandiseCopy.recordCopies')(function* re
  * Whether the shop shows the prices Pricing holds, as the log and the traces always answer it: the variants still due,
  * those whose last copy failed and those the shop holds differently. All are 0 when it does. `unchecked` ones have no
  * known change; a copy of every product has yet to come to them. `unpriced` ones are among the differing: Pricing never
- * held a price of theirs under the company's price key. The shop keeps what it has, so this is a report and not a
- * removal: after a change of the market, unit, channel or currency the prices are still to be entered under the new key.
+ * held a price of theirs under the company's price key. AKROS hides them until they have one, any other shop keeps what
+ * it has: after a change of the market, unit, channel or currency the prices are still to be entered under the new key.
  * `imprecise` ones have a price of more than two decimals and `endUnknown` ones a price that ended without the shop
- * knowing that it stores that one: both stay on sale at what the shop has, and are reported until Pricing is corrected.
+ * knowing that it stores that one (never in AKROS, which hides them): both stay on sale at what the shop has, and are reported until Pricing is corrected.
+ * `stockFailed` is stock whose copy failed and is tried again; `stockHeld` is stock the shop refused until its source
+ * changes (no price, no SKU, a SKU of a product the shop has on its own): nothing of that is tried again meanwhile.
  */
 const notePrices = Effect.fn('SymmyMerchandiseCopy.prices')(function* notePrices(
   { key, ledger }: Company,
@@ -1931,6 +1998,7 @@ const notePrices = Effect.fn('SymmyMerchandiseCopy.prices')(function* notePrices
     oldestDueSeconds,
     stockDue,
     stockFailed,
+    stockHeld,
     unchecked,
     unfinished,
     unpriced,
@@ -1946,11 +2014,12 @@ const notePrices = Effect.fn('SymmyMerchandiseCopy.prices')(function* notePrices
     oldestDueSeconds,
     stockDue,
     stockFailed,
+    stockHeld,
     unchecked,
     unfinished,
     unpriced,
   });
-  const counted = `due=${String(due)} failed=${String(failed)} differing=${String(differing)} unpriced=${String(unpriced)} imprecise=${String(imprecise)} endUnknown=${String(endUnknown)} stockDue=${String(stockDue)} stockFailed=${String(stockFailed)}`;
+  const counted = `due=${String(due)} failed=${String(failed)} differing=${String(differing)} unpriced=${String(unpriced)} imprecise=${String(imprecise)} endUnknown=${String(endUnknown)} stockDue=${String(stockDue)} stockFailed=${String(stockFailed)} stockHeld=${String(stockHeld)}`;
   if (counted !== ledger.counted || now - ledger.countedAt >= COUNTS_MS) {
     ledger.counted = counted;
     ledger.countedAt = now;
@@ -1959,7 +2028,7 @@ const notePrices = Effect.fn('SymmyMerchandiseCopy.prices')(function* notePrices
     );
     if (unpriced > 0) {
       yield* Console.error(
-        `${LOG} configuration of ${key}: ${String(unpriced)} variants never had a price in Pricing under the company's market, unit, channel and currency; the shop was left as it is`,
+        `${LOG} configuration of ${key}: ${String(unpriced)} variants never had a price in Pricing under the company's market, unit, channel and currency; the AKROS shop hides them, any other was left as it is`,
       );
     }
     if (imprecise > 0) {
@@ -2018,9 +2087,33 @@ const SEVERITY = { COPIED: 0, DIFFERS: 1, FAILED: 2 } as const;
 const priceChangeOf = (catalogProductId: string, at: string) => ({ at: DateTime.makeUnsafe(at), catalogProductId });
 
 /**
+ * What is left of due stock whose products were all answered for: nothing when the shop took it for every one of them,
+ * else the reason of the products that refuse it until their source changes, or another try.
+ */
+const stockRecordOf = (
+  copyIds: CopyRecord['copyIds'],
+  named: readonly { readonly code: string; readonly copy: ProductCopy }[],
+): CopyRecord => {
+  const missing = named.flatMap(({ code, copy }) => (copy.stockCodes?.includes(code) === true ? [] : [copy]));
+  const [first, ...others] = named.flatMap(({ copy }) => copy.sentIds ?? []);
+  const [refused] = missing;
+  if (refused === undefined || missing.some(({ outcome }) => outcome !== 'DIFFERS')) {
+    return refused === undefined && first !== undefined
+      ? { codes: [], copyIds, outcome: 'COPIED', sentIds: [first, ...others] }
+      : { codes: [], copyIds, outcome: 'KEPT' };
+  }
+  const reason = refused.reason ?? refused.differences?.[0].reason ?? 'unknown';
+  const held = { codes: [], copyIds, outcome: 'HELD', reason } as const;
+  // Only while no other run has sent the product since: that one can have brought the stock.
+  return first === undefined ? held : { ...held, sentIds: [first, ...others] };
+};
+
+/**
  * What a run records: each product once, with the due records it answers. A due product Catalog does not hold is kept as
- * different, stock too; a price of a product this integration does not hold is not its to copy. Stock is settled only by a
- * write the shop said it took it by, for the very item: after any other, also a failed one, its records stay stock. What
+ * different; a price of a product this integration does not hold is not its to copy. Stock is settled only by a
+ * write the shop said it took it by, for the very item: after any other, also a failed one, its records stay stock:
+ * they are due again after a failure, and held when the shop or Catalog refuses the product as it is now, since only a
+ * change of its source ends that and the copy of that change brings the stock too. What
  * a write settled counts only while no other run has sent the product since. All of it is said only of a product Catalog was read for: one the run did not come to keeps its records.
  */
 const recordsOf = (
@@ -2053,25 +2146,21 @@ const recordsOf = (
       const missing = { codes, copyIds, outcome: 'DIFFERS', reason: 'NOT_IN_CATALOG', variants: 0 } as const;
       const known = catalogProductId === null ? missing : { ...missing, catalogProductId };
       // With no record of its own, only a write that waits asked for it, and it cannot be sent again.
-      unknown.push(codes.length > 0 || copyIds.length === 0 ? known : { codes, copyIds, outcome: 'COPIED' });
+      const left = codes.length > 0 || copyIds.length === 0 ? known : ({ codes, copyIds, outcome: 'COPIED' } as const);
+      unknown.push(kind === 'STOCK' ? { codes: [], copyIds, outcome: 'HELD', reason: missing.reason } : left);
     } else if (kind === 'STOCK' && worst.outcome === 'FAILED') {
       stock.set(worst, [...(stock.get(worst) ?? []), ...copyIds]);
     } else if (kind === 'STOCK') {
       const named = codes.flatMap((code) => (byCode.get(code) ?? []).map((copy) => ({ code, copy })));
-      const [first, ...others] = named.flatMap(({ copy }) => copy.sentIds ?? []);
-      const taken = named.every(({ code, copy }) => copy.stockCodes?.includes(code) === true);
-      unknown.push(
-        taken && first !== undefined
-          ? { codes: [], copyIds, outcome: 'COPIED', sentIds: [first, ...others] }
-          : { codes: [], copyIds, outcome: 'KEPT' },
-      );
+      unknown.push(stockRecordOf(copyIds, named));
     } else {
       answered.set(worst, [...(answered.get(worst) ?? []), ...copyIds]);
     }
   }
   const known = copies.flatMap((copied): CopyRecord[] => {
-    const { nextPriceChangeAt, productId, stockCodes: _stock, ...left } = copied;
-    const copy = { ...left, catalogProductId: ProductUuidSchema.make(productId) };
+    const { nextPriceChangeAt, productId, stockCodes = [], ...left } = copied;
+    const named = { ...left, catalogProductId: ProductUuidSchema.make(productId) };
+    const copy = stockCodes.length === 0 ? named : { ...named, stockCodes };
     const copyIds = answered.get(copied) ?? [];
     const stockIds = stock.get(copied);
     if (stockIds !== undefined && copyIds.length === 0) {
@@ -2098,8 +2187,13 @@ const recordsOf = (
   return [...unknown, ...known];
 };
 
-/** The most products one run checks that no change is known of: a change that arrives meanwhile waits a few seconds. */
-const CHECKED_PRODUCTS = 20;
+/**
+ * The most products one run checks that no change is known of: what its writes carry when each takes one product until
+ * the shop has shown it takes several, and every other one as many as it takes together.
+ */
+const CHECKED_PRODUCTS = PROVEN_WRITES + (CHECK_WRITES - PROVEN_WRITES) * SOURCE_UPSERT_GROUP_PRODUCTS;
+/** The most pages of products one run lists: a page is two reads and one record. */
+const LISTED_PAGES = 5;
 /** Between two such runs the owners rest twice as long as the last one took, so a slower owner is asked less. */
 const CHECK_REST = 2;
 const CHECK_REST_MS = { busy: 60_000, maximum: 300_000, minimum: 5000 } as const;
@@ -2133,12 +2227,12 @@ const readScheduledPrices = Effect.fn('SymmyMerchandiseCopy.scheduledPrices')(fu
 });
 
 /**
- * A copy of every product, recorded product by product, a page a run: the runs after it check them behind whatever
+ * A copy of every product, recorded product by product, one page of it: the runs after it check them behind whatever
  * changes, and go on where they stopped after an error or a restart. The checks take hours, so what Pricing has
  * scheduled is recorded here already: a price that starts or ends meanwhile makes its product due at that instant. The
  * request leaves only when all are recorded; a restart before that lists them from the first page again.
  */
-const recordEveryProduct = Effect.fn('SymmyMerchandiseCopy.recordEveryProduct')(function* recordEveryProduct(
+const recordPage = Effect.fn('SymmyMerchandiseCopy.recordPage')(function* recordPage(
   admission: SymmyIngressAdmission,
   company: Company,
   requests: readonly DueProduct[],
@@ -2162,7 +2256,7 @@ const recordEveryProduct = Effect.fn('SymmyMerchandiseCopy.recordEveryProduct')(
     return { ...page, scheduled: prices };
   }).pipe(asSymmyBackgroundRun);
   if (scheduled === null) {
-    return true;
+    return 'BUSY' as const;
   }
   const listed = ledger.listed + products.length;
   const every = products.length === 0 || listed >= count;
@@ -2191,7 +2285,24 @@ const recordEveryProduct = Effect.fn('SymmyMerchandiseCopy.recordEveryProduct')(
   if (every) {
     yield* Console.log(`${LOG} every product of ${company.key} is to be checked: ${String(listed)}`);
   }
-  return false;
+  return every ? ('DONE' as const) : ('MORE' as const);
+});
+
+/** The next pages of a copy of every product; answers whether an owner is busy. */
+const recordEveryProduct = Effect.fn('SymmyMerchandiseCopy.recordEveryProduct')(function* recordEveryProduct(
+  admission: SymmyIngressAdmission,
+  company: Company,
+  requests: readonly DueProduct[],
+) {
+  const results: Effect.Success<ReturnType<typeof recordPage>>[] = [];
+  yield* Effect.whileLoop({
+    body: () => recordPage(admission, company, requests),
+    step: (result) => {
+      results.push(result);
+    },
+    while: () => results.length < LISTED_PAGES && results.every((result) => result === 'MORE'),
+  });
+  return results.includes('BUSY');
 });
 
 /**
@@ -2318,7 +2429,7 @@ const dueTogether = (due: readonly DueProduct[], untaken: ReadonlySet<string> | 
   return due.filter((entry) => taken.has(entry));
 };
 
-/** One run: what changed first; else a page of a copy of every product, or its next checks. */
+/** One run: what changed first; else a few pages of a copy of every product, or its next checks. */
 const runDue = Effect.fn('SymmyMerchandiseCopy.runDue')(function* runDue(
   company: Company,
   { admission }: Credentials,

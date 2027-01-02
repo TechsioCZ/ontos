@@ -44,7 +44,10 @@ const isOlder = (said: NonNullable<SourceVariant['priceSource']>, taken: TakenSo
   return (
     observedAt !== undefined &&
     (saidAt < observedAt ||
-      (saidAt === observedAt && said.priceId === taken.priceId && said.revision < (taken.revision ?? 0)))
+      (saidAt === observedAt &&
+        said.revision !== undefined &&
+        said.priceId === taken.priceId &&
+        said.revision < (taken.revision ?? 0)))
   );
 };
 
@@ -175,11 +178,23 @@ const withoutForeignCount = (variant: SourceVariant, counted: SourceRow['counted
 
 /** The variant without a price: its row keeps the one it has. */
 const withoutPrice = ({
+  priceMissing: _missing,
   priceNetMinor: _price,
   priceRemoved: _removed,
   priceSource: _source,
   ...rest
 }: SourceVariant): SourceVariant => rest;
+
+/** Whether the price Pricing named is the very one the shop took last and still stores. */
+const isTakenPrice = (
+  said: SourceVariant['priceSource'],
+  last: TakenSourcePrice | undefined,
+  storedMinor: number | undefined,
+): boolean =>
+  said?.priceId !== undefined &&
+  last?.priceId === said.priceId &&
+  last.priceKey === said.priceKey &&
+  last.priceMinor === storedMinor;
 
 /**
  * Judges the command by what the shop took last. Two copies can run at once and the one that read earlier can write
@@ -188,6 +203,8 @@ const withoutPrice = ({
  * still stores. Of any other price (stored before this record, under another price key, or set by staff) the end is not
  * known here: nothing is taken off sale, and the variants are named in `unconfirmed` to be reported. When Pricing said
  * it is still recorded, so an older answer cannot put the price that ended back.
+ * A shop that `hidesUnpriced` variants (AKROS) sells nothing Pricing has no price of: there an end counts whatever price
+ * the row stores, and so does a price Pricing never had.
  * Terms that could not be read never undo those the shop took: another unit is left out with them, and so are its count
  * and its price. A price names no unit but the one stated beside it, and the copy itself sends none of a variant whose
  * units are known to differ. The end of the very price the shop took needs no unit.
@@ -197,11 +214,12 @@ export const judgeSourcePrices = (
   taken: TakenSourcePrices,
   stored: StoredSourcePrice,
   rowOf: SourceRowOf,
+  hidesUnpriced: boolean,
 ) => {
   const unconfirmed = new Map<string, SourceVariant['priceSource']>();
   const leftOut: SourceNotApplied[] = [];
   const variants = command.variants.map((variant) => {
-    const { catalogVariantId, priceNetMinor, priceRemoved, priceSource } = variant;
+    const { catalogVariantId, priceMissing, priceNetMinor, priceRemoved, priceSource } = variant;
     const last = taken.get(catalogVariantId);
     const row = variant.termsUnread === true ? rowOf(catalogVariantId) : undefined;
     const isForeign = isForeignUnit(variant, last, row);
@@ -216,7 +234,7 @@ export const judgeSourcePrices = (
       leftOut.push({ catalogVariantId, figure: 'PRICE', reason: priceReason });
       return withoutPrice(current);
     }
-    if (priceRemoved === undefined) {
+    if (priceRemoved === undefined && !(hidesUnpriced && priceMissing === true)) {
       if (!isForeign) {
         return current;
       }
@@ -226,16 +244,11 @@ export const judgeSourcePrices = (
       }
       return withoutPrice(current);
     }
-    if (
-      priceSource !== undefined &&
-      last?.priceId === priceSource.priceId &&
-      last.priceKey === priceSource.priceKey &&
-      last.priceMinor === stored(catalogVariantId)
-    ) {
+    if (isTakenPrice(priceSource, last, stored(catalogVariantId))) {
       return current;
     }
     unconfirmed.set(catalogVariantId, priceSource);
-    return withoutPrice(current);
+    return hidesUnpriced ? { ...withoutPrice(current), priceRemoved: true as const } : withoutPrice(current);
   });
   const judged: SourceCommand = { ...command, variants };
   return { command: judged, leftOut, unconfirmed };
@@ -273,6 +286,9 @@ const priceTaken = (
     return last;
   }
   const { observedAt, priceId, priceKey, revision } = priceSource;
+  if (priceId === undefined || revision === undefined) {
+    return last;
+  }
   // A revision that stopped being Current never is again, so the same one was Current all the time in between.
   return last.priceId === priceId &&
     last.priceKey === priceKey &&

@@ -495,8 +495,9 @@ export const ProductSchema = Schema.Struct({
   offSaleBy: Schema.optionalKey(Schema.Literals(['STAFF', 'SOURCE'])),
   /**
    * Server-owned: Catalog variants of the row whose price the shop may not use, because Pricing ended it, or that have
-   * none yet while no other has. The row is off sale while there is one, whatever anyone asks; `publish` is what the shop wants
-   * besides that, and holds again once every price is back.
+   * none yet while no other has. AKROS hides just those variants, and the row once none of its variants has a price; in
+   * any other shop the row is off sale while there is one. Nobody can overrule it; `publish` is what the shop wants
+   * besides that, and holds again once the price is back.
    */
   priceHold: Schema.optionalKey(
     Schema.Struct({ catalogVariantIds: Schema.Array(CatalogVariantIdReferenceSchema), publish: Schema.Boolean }),

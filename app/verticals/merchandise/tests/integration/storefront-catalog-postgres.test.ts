@@ -465,6 +465,41 @@ it.live('filters the real Akros Matice import while retaining standalone main pr
   }),
 );
 
+it.live('shows a variant that waits for its price in no listing, search, product read or feed walk', () => {
+  const [base] = catalogInput.products;
+  const unpriced = '30000000-0000-4000-8000-000000000001';
+  const variants = [
+    { attributes: '', catalogVariantId: unpriced, id: 'waits', name: 'Bezcenný', priceMinor: 100, sku: 'WAITS' },
+    { attributes: '', id: 'sells', name: 'Prodejný', priceMinor: 200, sku: 'SELLS' },
+  ];
+  const priceHold = { catalogVariantIds: [unpriced], publish: true };
+  const row = { ...base, priceHold, slug: 'partly', variants };
+  const state = decodeState({
+    ...catalogInput,
+    movements: [],
+    orders: [],
+    products: [
+      row,
+      // None of its variants has a price: the import took the whole product off sale.
+      { ...row, id: 'none', published: false, sku: 'NONE', slug: 'none', variants: [] },
+    ],
+  });
+  return withMerchandise(state, (fixture) =>
+    Effect.gen(function* unpricedHidden() {
+      const cards = yield* catalogPage(fixture, { fields: 'card' });
+      expect(staffProductIds(cards)).toEqual(['p1']);
+      expect(firstVariantSummary(cards)).toMatchObject({ count: 1, minNetPriceMinor: Option.some(200) });
+      expect(cards.products[0]?.storefrontVariantPreview?.variants.map(({ id }) => id)).toEqual(['sells']);
+      expect(yield* idsOf(fixture, { categorySlug: 'metricke' })).toEqual(['p1']);
+      expect(yield* idsOf(fixture, { q: 'WAITS' })).toEqual([]);
+      expect(yield* idsOf(fixture, { q: 'SELLS' })).toEqual(['p1']);
+      const detail = yield* catalogPage(fixture, { fields: 'full', slug: 'partly' });
+      expect(detail.products[0]?.variantRecords?.flatMap(({ active, id }) => (active ? [id] : []))).toEqual(['sells']);
+      expect((yield* catalogPage(fixture, { fields: 'full', slug: 'none' })).total).toBe(0);
+    }),
+  );
+});
+
 it.live('previews only the first three active sellable variant names without hydrating card variants', () => {
   const variants = [
     { active: false, attributes: '', id: 'hidden-size', name: 'Hidden size', priceMinor: 100 },

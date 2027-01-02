@@ -5,8 +5,10 @@ import { MerchandiseCommandSchema, MerchandiseLifecycleConflict } from '../../sh
 import type { ApplyUpsertSourceProductCommandSchema } from '../../shared/actions/apply-command.ts';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
 import { evolveMerchandiseState } from '../../src/services/persistence.service.ts';
+import { productSearchText } from '../../src/services/merchandise-store.ts';
 import type { TakenSourcePrice } from '../../src/services/source-price-order.ts';
-import { TEST_TAX } from '../support/tax-fixtures.ts';
+import { toProductRecord } from '../../src/services/stock-levels.ts';
+import { TEST_RATES, TEST_TAX } from '../support/tax-fixtures.ts';
 
 // What the copy of Pricing's prices leaves in the shop, command after command, as persistence applies them: each one
 // sees what the shop took with those before it.
@@ -62,7 +64,8 @@ const native = {
   unit: 'ks',
 } as const;
 
-const makeShop = () => {
+/** `akros`: the shop that shows nothing Pricing has no price of. */
+const makeShop = ({ akros = false } = {}) => {
   const taken = new Map<string, TakenSourcePrice>();
   let state: MerchandiseState = { movements: [], orders: [], products: [] };
   let step = 0;
@@ -74,6 +77,7 @@ const makeShop = () => {
         principalId: '20000000-0000-4000-8000-000000000002',
         tenantId: '20000000-0000-4000-8000-000000000001',
       },
+      akrosStorefront: akros,
       now: DateTime.add(start, { hours: step }),
       resourceId: `step-${String(step)}`,
       takenSourcePrices: taken,
@@ -99,7 +103,14 @@ const makeShop = () => {
       const { offSaleBy: _offSaleBy, ...row } = product();
       state = { ...state, products: [row] };
     },
+    /** The product as the storefront reads it: undefined when it is hidden, else its offered variants. */
     run,
+    shown: () => {
+      const record = toProductRecord(product(), { total: 0, variants: new Map() }, TEST_RATES, {});
+      return record.published === false
+        ? undefined
+        : (record.variantRecords ?? []).flatMap(({ active, sku }) => (active ? [sku] : []));
+    },
     taken,
   };
 };
@@ -560,4 +571,115 @@ it.effect('lets no undated price create a product whose end it heard, and keeps 
     yield* linked.run(one({ priceNetMinor: 10_000 }));
     expect(linked.product()).toMatchObject({ currentPriceMinor: 12_000, published: false });
   }),
+);
+
+/** Pricing proved that it never had a price of the variant under the shop's key. */
+const missing = (minute: number) => ({
+  priceMissing: true as const,
+  priceSource: { observedAt: instant(minute), priceKey: 'CZ|B2C|CZK|piece|1' },
+});
+const akrosShop = () => makeShop({ akros: true });
+
+it.effect('hides an AKROS product sold at an old price Pricing does not have, until a price arrives', () =>
+  Effect.gen(function* oldPrice() {
+    const own = akrosShop();
+    const linked = akrosShop();
+    yield* linked.run(native);
+    for (const shop of [own, linked]) {
+      yield* shop.run(one({ priceNetMinor: 10_000 }));
+      expect(shop.shown()).toEqual([]);
+      expect(yield* shop.run(one(missing(2)))).toMatchObject({ outcome: 'UPDATED' });
+      expect(shop.product()).toMatchObject({ currentPriceMinor: 10_000, published: false });
+      // Neither a price that was not read nor one read before it was missing brings it back.
+      yield* shop.run(one(silent));
+      yield* shop.run(one(costs(9000, 1)));
+      expect(shop.shown()).toBeUndefined();
+      yield* shop.run(one(costs(11_000, 3)));
+      expect(shop.shown()).toEqual([]);
+      expect(shop.product()).toMatchObject({ currentPriceMinor: 11_000 });
+      // The end of a price the shop did not know to be its own, and a price of 0, hide it too.
+      expect(yield* shop.run(one(ended(4, priceB)))).not.toHaveProperty('priceEndsUnknown');
+      expect(shop.shown()).toBeUndefined();
+      yield* shop.run(one(costs(12_000, 5)));
+      expect(shop.shown()).toEqual([]);
+      yield* shop.run(one(costs(0, 6)));
+      expect(shop.shown()).toBeUndefined();
+    }
+  }),
+);
+
+it.effect('hides only the AKROS variants without a price, and the product once none has one', () =>
+  Effect.gen(function* partlyPriced() {
+    const shop = akrosShop();
+    const copy = (first: Partial<Variant>, second: Partial<Variant>) =>
+      shop.run(source([variant(first, 'V1'), variant(second, 'V2')]));
+    yield* copy(costs(10_000, 1), costs(20_000, 1));
+    expect(shop.shown()).toEqual(['ERP-V1', 'ERP-V2']);
+    yield* copy(missing(2), costs(20_000, 2));
+    expect(shop.shown()).toEqual(['ERP-V2']);
+    expect(productSearchText(shop.product())).not.toContain('erp-v1');
+    // Staff may still edit and publish it; the variant stays hidden.
+    yield* shop.publish(true);
+    expect(shop.shown()).toEqual(['ERP-V2']);
+    yield* copy(missing(3), ended(3));
+    expect(shop.shown()).toBeUndefined();
+    yield* copy(costs(10_000, 4), missing(4));
+    expect(shop.shown()).toEqual(['ERP-V1']);
+    yield* copy(costs(10_000, 5), costs(0, 5));
+    yield* copy(silent, silent);
+    expect(shop.shown()).toEqual(['ERP-V1']);
+    yield* copy(costs(10_000, 6), costs(20_000, 6));
+    expect(shop.shown()).toEqual(['ERP-V1', 'ERP-V2']);
+    expect(shop.product().priceHold).toBeUndefined();
+  }),
+);
+
+it.effect('hides an AKROS product that became a group of variants none of which has a price yet', () =>
+  Effect.gen(function* becameGroup() {
+    const shop = akrosShop();
+    const split = (first: Partial<Variant>) => shop.run(source([variant(first, 'V2'), variant(missing(2), 'V3')]));
+    yield* shop.run(one({ ...costs(10_000, 1), stockOnHand: 0 }));
+    expect(shop.shown()).toEqual([]);
+    yield* split(missing(2));
+    expect(shop.product().variants).toHaveLength(2);
+    expect(shop.shown()).toBeUndefined();
+    yield* split(costs(20_000, 3));
+    expect(shop.shown()).toEqual(['ERP-V2']);
+  }),
+);
+
+it.effect('sells no old price of an AKROS variant that is unlinked while it waits for one', () =>
+  Effect.gen(function* unlinkedVariant() {
+    const shop = akrosShop();
+    yield* shop.run(group);
+    yield* shop.run(part('A', costs(700, 1)));
+    yield* shop.run(part('B', missing(1)));
+    expect(shop.shown()).toEqual(['A']);
+    yield* shop.run({ _tag: 'SetSymmyLink', action: 'UNLINK', id: shop.product().id });
+    expect(shop.shown()).toEqual(['A']);
+  }),
+);
+
+it.effect('keeps an AKROS product staff hid hidden when its price arrives', () =>
+  Effect.gen(function* hiddenByStaff() {
+    const shop = akrosShop();
+    yield* shop.run(one(costs(10_000, 1)));
+    yield* shop.publish(false);
+    yield* shop.run(one(costs(11_000, 2)));
+    expect(shop.shown()).toBeUndefined();
+    yield* shop.run(one(missing(3)));
+    yield* shop.run(one(costs(12_000, 4)));
+    expect(shop.shown()).toBeUndefined();
+  }),
+);
+
+it.effect('leaves a product of another shop as it is when Pricing never had its price', () =>
+  eachRow(
+    Effect.fnUntraced(function* otherShop(shop, kind) {
+      yield* shop.run(one(costs(10_000, 1)));
+      const before = shop.product();
+      expect(yield* shop.run(one(missing(2))), kind).toMatchObject({ outcome: 'UNCHANGED', recorded: 0 });
+      expect(shop.product(), kind).toBe(before);
+    }),
+  ),
 );

@@ -36,7 +36,7 @@ export const SymmyCopyRecoveryResponseSchema = Schema.Struct({
        */
       kind: Schema.Literals(['CHANGED', 'EVERY_PRODUCT', 'STOCK', 'UNCHANGED', 'UNFINISHED']),
     }),
-  ).check(Schema.isMaxLength(300)),
+  ).check(Schema.isMaxLength(400)),
   /** Whether the shop holds the prices the owners hold, counted over what is not copied yet: all 0 when it does. */
   prices: Schema.Struct({
     /** Refused by the shop, which keeps another price or none. */
@@ -52,6 +52,8 @@ export const SymmyCopyRecoveryResponseSchema = Schema.Struct({
     /** Accepted stock the shop was not shown to take yet, by item, and how much of it a copy already failed to bring. */
     stockDue: CountSchema,
     stockFailed: CountSchema,
+    /** Accepted stock the shop refused for a reason only its source can end: it waits for that and is not among the due. */
+    stockHeld: CountSchema,
     /** No change is known; a copy of every product has not come to them yet. */
     unchecked: CountSchema,
     /** Accepted by an import that still works on the product: it is copied when its last step settles. */
