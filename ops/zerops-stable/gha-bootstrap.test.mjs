@@ -1163,6 +1163,13 @@ test('commercePortal stores, registers and restarts first, revokes the legacy ke
 });
 
 const relayName = 'commerce-consent-relay';
+/** @typedef {ReturnType<typeof legacyPortal>} Project */
+/** @typedef {{ operation: string; receivingAudience: string; sourceAudience: string; targetAudience: string; tenantId: string; workloadPrincipalId: string }} Grant */
+/** @typedef {{ displayName: string; key: { bindingStatus: string } | null; principalId: string }} Principal */
+/**
+ * @param {Project} project
+ * @returns {{ deployment: { grants: Grant[]; providerEndpointAudience: string }; verification: { grants: Grant[] } }}
+ */
 const portalSettings = (project) => {
   const owners = JSON.parse(project.state.content);
   return {
@@ -1170,15 +1177,22 @@ const portalSettings = (project) => {
     verification: JSON.parse(owners['commerce-customer-context'].COMMERCE_PORTAL_VERIFICATION_WORKLOAD_GRANTS),
   };
 };
+/** @param {Project} project */
 const relayGrants = (project) => portalSettings(project).deployment.grants.filter(({ operation }) => operation === 'delegation-revalidate');
-const akrosOwner = accounts.tenants.find(({ slug }) => slug === 'akros');
+const akrosOwner = accounts.tenants.find((/** @type {{ slug: string }} */ { slug }) => slug === 'akros');
+/**
+ * @param {Project} project
+ * @returns {any[]}
+ */
 const relaysOf = (project) =>
-  [...project.shell.principals].flatMap(([email, list]) => list.filter(({ displayName }) => displayName === relayName).map((principal) => ({ email, principal })));
+  [...project.shell.principals].flatMap(([email, list]) => list.filter((/** @type {Principal} */ { displayName }) => displayName === relayName).map((/** @type {Principal} */ principal) => ({ email, principal })));
 
 test('a release switches on the own consents of existing AKROS customers, and of no other tenant', async () => {
   const project = legacyPortal();
+  /** @type {string[]} */
   const calls = [];
   const deps = { ...commercePortalDeps(project, calls), portalDeployment: runPortalDeployment };
+  /** @type {string[]} */
   const registered = [];
   deps.remote = (script) => { calls.push('workloads'); registered.push(script); };
   await commercePortal({ bundle: project.bundle, config, deps, log: () => {} });
@@ -1191,7 +1205,7 @@ test('a release switches on the own consents of existing AKROS customers, and of
     [['privacy', 'commerce-customer-context', akrosOwner.tenantId, principal.principalId]],
   );
   const { deployment, verification } = portalSettings(project);
-  assert.equal(grants[0].receivingAudience, deployment.providerEndpointAudience);
+  assert.equal(grants[0]?.receivingAudience, deployment.providerEndpointAudience);
   assert.equal(deployment.grants.filter(({ workloadPrincipalId }) => workloadPrincipalId === principal.principalId).length, 1, 'the relay holds nothing else');
   assert.equal(verification.grants.filter(({ workloadPrincipalId }) => workloadPrincipalId === principal.principalId).length, 1, 'Customer Context answers it');
   assert.ok(registered.every((script) => !script.includes(principal.principalId)), 'the relay gets no workload');
@@ -1206,26 +1220,27 @@ test('a release switches on the own consents of existing AKROS customers, and of
 test('an AKROS-only delivery adds the relay to a prepared portal and changes no other tenant', async () => {
   const project = legacyPortal();
   const deps = { ...commercePortalDeps(project, []), portalDeployment: runPortalDeployment };
-  const run = (options) => commercePortal({ bundle: project.bundle, config, deps, log: () => {}, ...options });
+  const run = (/** @type {{ phase?: string; resume?: string; scope?: string }} */ options) => commercePortal({ bundle: project.bundle, config, deps, log: () => {}, ...options });
   await run({});
   // The state of a project the previous release left: everything but the relay.
   const { email } = relaysOf(project)[0];
-  project.shell.principals.set(email, project.shell.principals.get(email).filter(({ displayName }) => displayName !== relayName));
+  project.shell.principals.set(email, project.shell.principals.get(email).filter((/** @type {Principal} */ { displayName }) => displayName !== relayName));
   await run({ resume: 'apply' });
   assert.deepEqual(relayGrants(project), [], 'a resume creates no Principal');
   assert.deepEqual(relaysOf(project), []);
   const before = portalSettings(project).deployment.grants;
   assert.equal((await run({ phase: 'prepare', scope: 'app-akros' })).changed, true);
   const [relay] = relayGrants(project);
-  assert.deepEqual(portalSettings(project).deployment.grants.filter((grant) => grant.workloadPrincipalId !== relay.workloadPrincipalId), before);
+  assert.deepEqual(portalSettings(project).deployment.grants.filter((grant) => grant.workloadPrincipalId !== relay?.workloadPrincipalId), before);
   assert.deepEqual(await run({ phase: 'activate', scope: 'app-akros' }), { changed: false, retired: [] });
   assert.equal((await run({ phase: 'prepare', scope: 'app-akros' })).changed, false);
 });
 
 test('an operator who revokes or disables the relay key keeps it off: the next release removes the grant and issues no key', async () => {
-  for (const switchOff of [(principal) => { principal.key = null; }, (principal) => { principal.key.bindingStatus = 'disabled'; }]) {
+  for (const switchOff of [(/** @type {any} */ principal) => { principal.key = null; }, (/** @type {any} */ principal) => { principal.key.bindingStatus = 'disabled'; }]) {
     const project = legacyPortal();
     const deps = { ...commercePortalDeps(project, []), portalDeployment: runPortalDeployment };
+    /** @type {string[]} */
     const lines = [];
     const run = () => commercePortal({ bundle: project.bundle, config, deps, log: (line) => lines.push(line) });
     await run();
@@ -1240,7 +1255,7 @@ test('an operator who revokes or disables the relay key keeps it off: the next r
 
 test('a replacement key switches a disabled relay on again, and a second principal of its name is refused', async () => {
   // The Shell orders a principal's keys by creation, but a release must not depend on it.
-  for (const order of [(rows) => rows, (rows) => rows.toReversed()]) {
+  for (const order of [(/** @type {Principal[]} */ rows) => rows, (/** @type {Principal[]} */ rows) => rows.toReversed()]) {
     const project = legacyPortal();
     const deps = { ...commercePortalDeps(project, []), portalDeployment: runPortalDeployment };
     const run = () => commercePortal({ bundle: project.bundle, config, deps, log: () => {} });
@@ -1249,7 +1264,7 @@ test('a replacement key switches a disabled relay on again, and a second princip
     principal.key.bindingStatus = 'disabled';
     await run();
     assert.deepEqual(relayGrants(project), []);
-    const others = project.shell.principals.get(email).filter((row) => row !== principal);
+    const others = project.shell.principals.get(email).filter((/** @type {Principal} */ row) => row !== principal);
     const replacement = { ...principal, key: { ...principal.key, authBindingId: 'replacement', bindingStatus: 'active' } };
     project.shell.principals.set(email, [...others, ...order([principal, replacement])]);
     await run();
@@ -1291,7 +1306,7 @@ const checkAfterApp = async (config, bundle) => {
         return { pending: [] };
       },
       shellClient: {
-        listManaged: async (cookie) => [principal('commerce-identity-provider'), principal(relayName), principal('sroubshop-storefront'), principal('akros-storefront'), principal('n1-storefront')].filter(() => cookie),
+        listManaged: async (/** @type {string} */ cookie) => [principal('commerce-identity-provider'), principal(relayName), principal('sroubshop-storefront'), principal('akros-storefront'), principal('n1-storefront')].filter(() => cookie),
         signIn: async () => 'session',
       },
       store: {
