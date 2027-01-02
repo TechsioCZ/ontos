@@ -18,20 +18,7 @@ import {
   executeSellerVatRegimeAtInstantWithAuthorization,
   executeTaxRuleHistoryWithAuthorization,
 } from '@app/tax/api/client';
-import {
-  Context,
-  DateTime,
-  Deferred,
-  Duration,
-  Effect,
-  Exit,
-  Match,
-  Option,
-  Redacted,
-  Ref,
-  Result,
-  Schema,
-} from 'effect';
+import { Context, DateTime, Deferred, Duration, Effect, Match, Option, Redacted, Ref, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
 import { TaxRuleRevisionIdSchema, VatPercentSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
@@ -803,7 +790,7 @@ const refreshOf = (scope: OperationalScope, explicit = false) =>
       }
       yield* runRefresh(scope, created, explicit).pipe(
         Effect.interruptible,
-        Effect.onExit((exit) => (Exit.isSuccess(exit) ? Effect.void : settleLostRefresh(key, created, explicit))),
+        Effect.onError(() => settleLostRefresh(key, created, explicit)),
         Effect.forkDetach,
       );
       return created;
