@@ -102,7 +102,7 @@ const makeOwnConsentAuthority = (
 ) =>
   OwnConsentAuthority.of({
     digest: (text) =>
-      sha256Bytes(crypto, new TextEncoder().encode(text), '5 seconds').pipe(
+      sha256Bytes(crypto, new TextEncoder().encode(text)).pipe(
         Effect.map(Hex.encode),
         Effect.mapError(ownConsentUnavailable),
       ),

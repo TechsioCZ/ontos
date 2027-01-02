@@ -47,7 +47,7 @@ export const fingerprintCommunicationsOwnerHandoff = Effect.fn('Privacy.Communic
   function* fingerprint(handoff: PrivacyMeasureHandoff) {
     const encoded = yield* encodeHandoff(normalizePrivacyMeasureHandoff(handoff)).pipe(Effect.mapError(unavailable));
     return Hex.encode(
-      yield* sha256Bytes(yield* WebCrypto.WebCrypto, new TextEncoder().encode(encoded), '5 seconds').pipe(
+      yield* sha256Bytes(yield* WebCrypto.WebCrypto, new TextEncoder().encode(encoded)).pipe(
         Effect.mapError(unavailable),
       ),
     );

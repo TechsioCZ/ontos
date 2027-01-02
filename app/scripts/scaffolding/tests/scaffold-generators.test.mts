@@ -663,6 +663,7 @@ const inventoryHandlerRootFile = 'verticals/inventory-stock/api/index.ts';
 const appRoot = path.resolve(import.meta.dirname, '..', '..', '..');
 /** Core source directories outside the explicitly linked set that the linked Core sources import. */
 const LINKED_CORE_SOURCE_DIRECTORIES = [
+  'crypto',
   'generated-reads',
   'http',
   'install',

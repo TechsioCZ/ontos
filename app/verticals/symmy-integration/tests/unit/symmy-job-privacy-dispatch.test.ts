@@ -363,7 +363,7 @@ it.layer(NodeCrypto.layer)((suite) => {
       const fixture = yield* harness;
       for (const host of [
         webCryptoDigestFixture(() => Promise.reject(new Error('private digest failure'))),
-        webCryptoDigestFixture(() => Promise.withResolvers<ArrayBuffer>().promise),
+        webCryptoDigestFixture(),
       ]) {
         const fiber = yield* fixture
           .run()

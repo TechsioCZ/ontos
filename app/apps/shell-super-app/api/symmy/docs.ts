@@ -272,6 +272,8 @@ AKROS fills in the ABRA ids still blank:
 **Order identity and retries.** \`id\` (UUID) is the immutable OntOS identity of an order; use it in \`/orders/{id}\`
 and \`/orders/{id}/erp-import\`. \`number\` is unique within the company and never reused. Write it to ABRA
 \`receivedorders.externalnumber\` (ExternalNumber): it is the deduplication key on the ABRA side.
+- \`number\` is text to store and compare whole. It reads \`OBJ-2027-0001\`: the Europe/Prague year of \`createdAt\` and a
+  count that starts again each year. Orders placed in the first days of 2027, before this rule, keep their \`OBJ-2026-…\`.
 - Before creating a received order, look one up with \`externalnumber eq '<number>'\`. If one exists, create nothing
   and report its document number with \`erp-import\`.
 - After a timeout or a lost answer from ABRA, look the order up again before any retry.

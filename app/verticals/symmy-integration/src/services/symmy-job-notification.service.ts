@@ -46,7 +46,7 @@ export class SymmyJobNotification extends Context.Service<SymmyJobNotification, 
 
 const digest = Effect.fn('SymmyJobNotification.digest')(function* hash(content: string) {
   const host = yield* WebCrypto.WebCrypto;
-  return yield* sha256Bytes(host, new TextEncoder().encode(content), '5 seconds').pipe(
+  return yield* sha256Bytes(host, new TextEncoder().encode(content)).pipe(
     Effect.map(Hex.encode),
     Effect.catchTag('PlatformError', () => Effect.fail(failure('notification_configuration_unavailable'))),
   );

@@ -614,22 +614,21 @@ it.effect('refuses a nonempty upload with a typed outage before sending bytes if
   ),
 );
 
-it.effect('bounds a stalled payload hash independently of the provider request timeout', () =>
-  Effect.gen(function* stalledPayloadHash() {
+it.effect('sends an upload whose payload hash is answered late, and nothing before it', () =>
+  Effect.gen(function* latePayloadHash() {
+    const answered = Promise.withResolvers<ArrayBuffer>();
+    const host = webCryptoDigestFixture(() => answered.promise);
     const { requests, storage } = storageOn(configWith(), () => ok());
-    const fiber = yield* (yield* storage)
-      .put({ body: Stream.make(new Uint8Array([1])), contentType: 'a/b', key })
-      .pipe(Effect.flip, Effect.forkChild);
-    yield* TestClock.adjust(4999);
+    const fiber = yield* storage.pipe(
+      Effect.flatMap((adapter) => adapter.put({ body: Stream.make(new Uint8Array([1])), contentType: 'a/b', key })),
+      Effect.provideService(WebCrypto.WebCrypto, host),
+      Effect.forkChild,
+    );
+    yield* TestClock.adjust('30 seconds');
     expect(fiber.pollUnsafe()).toBeUndefined();
-    yield* TestClock.adjust(1);
-    expect(fiber.pollUnsafe()).toBeDefined();
-    expect(yield* Fiber.join(fiber)).toBeInstanceOf(ObjectStorageServerError);
     expect(requests).toEqual([]);
-  }).pipe(
-    Effect.provideService(
-      WebCrypto.WebCrypto,
-      webCryptoDigestFixture(() => Promise.withResolvers<ArrayBuffer>().promise),
-    ),
-  ),
+    answered.resolve(new ArrayBuffer(32));
+    yield* Fiber.join(fiber);
+    expect(requests).not.toEqual([]);
+  }),
 );

@@ -1,5 +1,6 @@
 import { Effect, Option, Predicate, Redacted, Ref, Schema } from 'effect';
 
+import { localCrypto } from '../crypto/local-crypto.ts';
 import {
   ApplicationCompositionSchema,
   ApplicationCompositionValidationError,
@@ -7,7 +8,6 @@ import {
   freezeApplicationCompositionArtifact,
   ONTOS_APPLICATION_COMPOSITION_MAX_BYTES,
   ONTOS_APPLICATION_COMPOSITION_MAX_CONTRACT_BYTES,
-  ONTOS_APPLICATION_COMPOSITION_VALIDATION_TIMEOUT_MS,
   validateApplicationCompositionCandidate,
 } from './application-composition.ts';
 import type { ApplicationComposition, ApplicationCompositionCandidateEvidence } from './application-composition.ts';
@@ -28,15 +28,11 @@ const invalid = (reason: string, cause?: unknown): ApplicationCompositionValidat
 };
 
 const sha256Hex = (bytes: Uint8Array<ArrayBuffer>) =>
-  Effect.tryPromise({
+  localCrypto({
     catch: (cause) => invalid('Application Composition content digest could not be verified', cause),
     try: globalThis.crypto.subtle.digest.bind(globalThis.crypto.subtle, 'SHA-256', bytes),
   }).pipe(
     Effect.map((digest) => [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')),
-    Effect.timeoutOrElse({
-      duration: ONTOS_APPLICATION_COMPOSITION_VALIDATION_TIMEOUT_MS,
-      orElse: () => Effect.fail(invalid('Application Composition validation exceeded its time budget')),
-    }),
   );
 
 /** The immutable revision includes the exact contract source, not a parsed/re-encoded approximation. */
@@ -239,9 +235,5 @@ export const buildApplicationCompositionCatalog = Effect.fn(
         ? Ref.update(validatedCatalogs, (catalogs) => catalogs.set(composition, catalog))
         : Effect.void,
     ),
-    Effect.timeoutOrElse({
-      duration: ONTOS_APPLICATION_COMPOSITION_VALIDATION_TIMEOUT_MS,
-      orElse: () => Effect.fail(invalid('Application Composition validation exceeded its time budget')),
-    }),
   );
 });

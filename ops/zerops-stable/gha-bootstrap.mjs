@@ -819,6 +819,66 @@ export const ensureCommercePortal = async ({ resume = false, activating = false,
   return { changed: changed || retired.length > 0, credentials, retired, workloads };
 };
 
+/** The Principal the Shell asks as before Privacy may relay an AKROS customer to Customer Context (ADR-0035). */
+export const CONSENT_RELAY_PRINCIPAL = 'commerce-consent-relay';
+
+/**
+ * The AKROS tenant's consent relay: a service Principal with one managed key, no workload and no other grant. Its grant
+ * lets signed-in customers read and change their own Consent (docs/runbooks/commerce-storefront-client-credentials.md,
+ * "Own Consent"). Nobody presents the key, so its value is discarded. Only a release that may write (`provision`)
+ * creates the Principal. An existing one without an active key was switched off by an operator, or its creation was cut
+ * off: it stays off, because issuing a key here would undo the operator's decision. Returns the portal workloads with
+ * the relay named where it is on.
+ *
+ * @typedef {{ key?: { bindingStatus: string } | null; displayName: string; kind: string; principalId: string; principalStatus: string }} ManagedPrincipal
+ * @typedef {{ consentRelayPrincipalId?: string; principalId: string; tenantId: string }} PortalWorkload
+ * @typedef {{ slug: string; storefronts: { service: string }[] }} SpecTenant
+ * @typedef {{ accounts: { email: string; grants: { owner?: boolean } }[]; slug: string; tenantId: string }} WrittenTenant
+ * @param {{
+ *   bundle: { accounts: { tenants: WrittenTenant[] }; passwords: Map<string, string>; spec: { tenants: SpecTenant[] } };
+ *   config: { projectId: string };
+ *   log: (line: string) => void;
+ *   provision: boolean;
+ *   shellClient: {
+ *     createServicePrincipal: (cookie: string, name: string, idempotencyKey: string) => Promise<string>;
+ *     issueManagedKey: (cookie: string, principalId: string, name: string) => Promise<unknown>;
+ *     listManaged: (cookie: string) => Promise<ManagedPrincipal[]>;
+ *     signIn: (email: string, password: string | undefined) => Promise<string>;
+ *   };
+ *   workloads: PortalWorkload[];
+ * }} input
+ */
+export const ensureConsentRelay = async ({ bundle, config, log, provision, shellClient, workloads }) => {
+  const tenant = bundle.spec.tenants.find(({ storefronts }) => storefronts.some(({ service }) => service === 'storefront'));
+  if (tenant === undefined) return workloads;
+  const written = bundle.accounts.tenants.find(({ slug }) => slug === tenant.slug);
+  const owner = written?.accounts.find(({ grants }) => grants.owner === true);
+  if (written === undefined || owner === undefined) return fail(`tenant ${tenant.slug} has no owner account`);
+  const cookie = await shellClient.signIn(owner.email, bundle.passwords.get(owner.email.toLowerCase()));
+  const found = (await shellClient.listManaged(cookie)).filter(({ displayName }) => displayName === CONSENT_RELAY_PRINCIPAL);
+  // The Shell lists one row per active or disabled key, so a replaced key gives the same Principal a second row.
+  const principals = new Set(found.map((row) => row.principalId)).size;
+  if (principals > 1) fail(`tenant ${tenant.slug} has ${principals} principals named ${CONSENT_RELAY_PRINCIPAL}`);
+  const existing = found.find(({ key }) => key?.bindingStatus === 'active') ?? found[0];
+  let principalId = existing?.principalId;
+  if (existing === undefined) {
+    if (!provision) return workloads;
+    principalId = await shellClient.createServicePrincipal(
+      cookie,
+      CONSENT_RELAY_PRINCIPAL,
+      `stable-${CONSENT_RELAY_PRINCIPAL}-${config.projectId}-${written.tenantId}`,
+    );
+    await shellClient.issueManagedKey(cookie, principalId, CONSENT_RELAY_PRINCIPAL);
+    log(`created ${CONSENT_RELAY_PRINCIPAL} of ${tenant.slug} (key value discarded)`);
+  } else if (existing.kind !== 'service' || existing.principalStatus !== 'active' || existing.key?.bindingStatus !== 'active') {
+    log(`::warning::${CONSENT_RELAY_PRINCIPAL} of ${tenant.slug} has no active key, so customers cannot read or change their own consents. Issue it a key to switch them on.`);
+    return workloads;
+  }
+  return workloads.map((workload) =>
+    workload.tenantId === written.tenantId ? { ...workload, consentRelayPrincipalId: principalId } : workload,
+  );
+};
+
 /**
  * Revokes the keys of the legacy portal principals ensureCommercePortal replaced. It runs only once the app runs the
  * new key, and it is the last step.
@@ -1134,8 +1194,19 @@ const scopedPortalSettings = (live, desired, tenantId) => {
  * verification grants, the Shell's identity deployment). Merged per owner (secrets.mjs mergeOwnerSecrets): the stored
  * auth secrets and every other setting stay. Returns ensureCommercePortal's answer, `changed` also when only the
  * derived secrets changed.
+ *
+ * @param {{
+ *   activating?: boolean;
+ *   bundle: any;
+ *   config: any;
+ *   deps: any;
+ *   log: (line: string) => void;
+ *   provision?: boolean;
+ *   resume?: boolean | string;
+ *   scoped?: boolean;
+ * }} input
  */
-const storeCommercePortal = async ({ resume, activating, bundle, config, deps, log, scoped }) => {
+const storeCommercePortal = async ({ resume, activating, bundle, config, deps, log, provision = true, scoped }) => {
   const storeOwnerSecrets = (owners, provisionStorefrontKeys = false) =>
     deps.applySecrets({
       apply: true,
@@ -1155,7 +1226,8 @@ const storeCommercePortal = async ({ resume, activating, bundle, config, deps, l
     shellClient: deps.shellClient,
     store: deps.store,
   });
-  const owners = portalOwnerSecrets(portal.credentials, deps.portalDeployment(portal.workloads));
+  const deployed = await ensureConsentRelay({ bundle, config, log, provision, shellClient: deps.shellClient, workloads: portal.workloads });
+  const owners = portalOwnerSecrets(portal.credentials, deps.portalDeployment(deployed));
   if (activating) {
     // Nothing may change the new container's environment after the rolling push. Also check the
     // container itself below: a matching provider store alone does not mean the app received it.
@@ -1197,6 +1269,8 @@ const storeCommercePortal = async ({ resume, activating, bundle, config, deps, l
  * settings the app already holds (stage-commerce-portal.mjs preservePortalSettings). `activate` then proves them
  * against the new app exactly as always, and fails the delivery when they needed a change that was never prepared; the
  * next delivery, with the app up again, prepares it.
+ *
+ * @param {{ bundle: any; config: any; deps: any; log: (line: string) => void; phase?: string; resume?: string; scope?: string }} input
  */
 export const commercePortal = async ({ resume, bundle, config, deps, log, scope = 'all', phase = 'install' }) => {
   if (scope !== 'all' && scope !== 'app-akros') fail('Invalid portal delivery scope');
@@ -1216,7 +1290,16 @@ export const commercePortal = async ({ resume, bundle, config, deps, log, scope 
     return { changed: false, prepared: false };
   }
   const activating = phase === 'activate';
-  const portal = await storeCommercePortal({ resume: resume || scoped, activating, bundle, config, deps, log, scoped });
+  const portal = await storeCommercePortal({
+    resume: resume || scoped,
+    activating,
+    bundle,
+    config,
+    deps,
+    log,
+    provision: !resume && !activating,
+    scoped,
+  });
   if (phase === 'prepare') return { changed: portal.changed };
   if (resume === 'check') return { changed: false };
   const registrations = {

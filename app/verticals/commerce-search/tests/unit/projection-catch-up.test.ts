@@ -1507,7 +1507,7 @@ it.effect('patches a BY_REFS candidate only when its assembled content matches t
     const productRef = product(1);
     const decoded = yield* Schema.decodeUnknownEffect(CatalogSearchCandidateSchema)(candidate(productRef));
     const digestInput = Result.getOrThrow(catalogSearchDocumentDigestInput(decoded));
-    const bytes = yield* sha256Bytes(globalThis.crypto, new TextEncoder().encode(digestInput), '1 second');
+    const bytes = yield* sha256Bytes(globalThis.crypto, new TextEncoder().encode(digestInput));
     const docDigest = Hex.encode(bytes);
     const part = { _tag: 'CANDIDATE_PART', docDigest, parts: 2, productRef } as const;
     const text = JSON.stringify({ ...candidate(productRef), docDigest });

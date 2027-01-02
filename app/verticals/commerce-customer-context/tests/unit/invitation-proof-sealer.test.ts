@@ -1,3 +1,4 @@
+import { whileProcessIsBusy } from '@app/core-runtime/testing/busy-process';
 import { Context, Layer, Effect, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
@@ -113,4 +114,22 @@ it.effect('seals and opens nothing without a usable deployment secret', () =>
       { concurrency: 1, discard: true },
     );
   }),
+);
+
+it.live(
+  'seals, opens and refuses a proof as always when the process is busy for longer than five seconds meanwhile',
+  () =>
+    Effect.gen(function* busyProcess() {
+      const sealer = yield* sealerFor();
+      const sealed = yield* sealer
+        .seal(binding, rawProof)
+        .pipe(whileProcessIsBusy({ count: 1, kinds: ['encrypt'], millis: 5500 }));
+      const [opened, refused] = yield* Effect.all(
+        [sealer.open(binding, sealed), Effect.flip(sealer.open({ ...binding, tenantId: otherUuid }, sealed))],
+        { concurrency: 2 },
+      ).pipe(whileProcessIsBusy({ count: 2, kinds: ['decrypt'], millis: 5500 }));
+      expect(Redacted.value(opened)).toBe(Redacted.value(rawProof));
+      expectUnavailable(refused);
+    }),
+  { timeout: 30_000 },
 );

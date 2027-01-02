@@ -48,7 +48,7 @@ export const fingerprintSymmyOwnerHandoff = Effect.fn('Privacy.SymmyOwnerReceipt
     resourceRefs: handoff.resourceRefs.toSorted(),
   }).pipe(Effect.mapError(unavailable));
   return Hex.encode(
-    yield* sha256Bytes(yield* WebCrypto.WebCrypto, new TextEncoder().encode(encoded), '5 seconds').pipe(
+    yield* sha256Bytes(yield* WebCrypto.WebCrypto, new TextEncoder().encode(encoded)).pipe(
       Effect.mapError(unavailable),
     ),
   );

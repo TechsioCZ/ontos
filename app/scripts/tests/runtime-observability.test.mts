@@ -66,9 +66,11 @@ it.effect('reads what the machine was short of and leaves out what the kernel do
       'some avg10=0.00 avg60=0.00 avg300=0.00 total=80\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=60\n',
     ],
     ['/proc/stat', 'cpu  10 20 30 40 50 60 70 88 0 0\ncpu0 1 2 3 4 5 6 7 8 0 0\n'],
-    ['/proc/vmstat', 'pgfault 1000\npgmajfault 12\npswpin 3\n'],
+    // The whole machine's paging, other containers included: not what this one was short of.
+    ['/proc/vmstat', 'pgfault 9000\npgmajfault 8232624\npswpin 1637702\n'],
     ['/sys/fs/cgroup/memory.events', 'low 0\nhigh 41\nmax 0\noom 0\n'],
     ['/sys/fs/cgroup/memory.high', '4026531840\n'],
+    ['/sys/fs/cgroup/memory.stat', 'anon 700\nworkingset_refault_anon 3\npgfault 1000\npgmajfault 12\n'],
   ]);
   const kernel = FileSystem.makeNoop({
     readDirectory: () => Effect.succeed(['7', '9', 'meminfo']),

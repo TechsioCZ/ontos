@@ -5,6 +5,7 @@ import {
   readVerifiedGatewayRecovery,
   readVerifiedGatewayWorkload,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
+import { localCrypto } from '@app/core-runtime/crypto/local-crypto';
 import { safeFailureOf } from '../../api/portal-auth/provider/safe-failure.ts';
 import {
   AuthBindingIdSchema,
@@ -123,8 +124,6 @@ const associatedData = (scope: DiscoveryScope) =>
     scope.marketId,
     scope.languageTag,
   ]).pipe(Effect.map(utf8));
-const cipher = <T>(run: () => Promise<T>) =>
-  Effect.tryPromise({ catch: safeFailureOf, try: run }).pipe(Effect.timeout('5 seconds'));
 const decodePart = (text: string) => {
   const bytes = Base64Url.decode(text);
   return Result.isSuccess(bytes) && Base64Url.encode(bytes.success) === text
@@ -138,12 +137,14 @@ export const makeDiscoveryCipher = Effect.fn('StorefrontDiscovery.makeCipher')(f
 ) {
   const random = yield* SecureRandom.SecureRandom;
   const { subtle } = globalThis.crypto;
-  const key = cipher(
-    subtle.importKey.bind(subtle, 'raw', secret.pipe(Redacted.value, utf8), 'HKDF', false, ['deriveKey']),
-  ).pipe(
+  const key = localCrypto({
+    catch: safeFailureOf,
+    try: subtle.importKey.bind(subtle, 'raw', secret.pipe(Redacted.value, utf8), 'HKDF', false, ['deriveKey']),
+  }).pipe(
     Effect.flatMap((base) =>
-      cipher(
-        subtle.deriveKey.bind(
+      localCrypto({
+        catch: safeFailureOf,
+        try: subtle.deriveKey.bind(
           subtle,
           { hash: 'SHA-256', info: utf8(purpose), name: 'HKDF', salt: utf8('commerce.customer-context.portal-auth') },
           base,
@@ -151,7 +152,7 @@ export const makeDiscoveryCipher = Effect.fn('StorefrontDiscovery.makeCipher')(f
           false,
           ['encrypt', 'decrypt'],
         ),
-      ),
+      }),
     ),
   );
   const seal = Effect.fn('StorefrontDiscovery.seal')(function* seal(scope: DiscoveryScope, facts: DiscoveryProof) {
@@ -159,9 +160,10 @@ export const makeDiscoveryCipher = Effect.fn('StorefrontDiscovery.makeCipher')(f
     const iv = new Uint8Array(yield* random.randomBytes(12));
     const plain = yield* Schema.encodeEffect(Proof)(facts);
     const derived = yield* key;
-    const body = yield* cipher(
-      subtle.encrypt.bind(subtle, { additionalData, iv, name: 'AES-GCM' }, derived, utf8(plain)),
-    );
+    const body = yield* localCrypto({
+      catch: safeFailureOf,
+      try: subtle.encrypt.bind(subtle, { additionalData, iv, name: 'AES-GCM' }, derived, utf8(plain)),
+    });
     return `${prefix}${Base64Url.encode(iv)}.${Base64Url.encode(new Uint8Array(body))}`;
   });
   const open = Effect.fn('StorefrontDiscovery.open')(function* open(scope: DiscoveryScope, token: string) {
@@ -176,9 +178,10 @@ export const makeDiscoveryCipher = Effect.fn('StorefrontDiscovery.makeCipher')(f
     }
     const additionalData = yield* associatedData(scope);
     const derived = yield* key;
-    const plain = yield* cipher(
-      subtle.decrypt.bind(subtle, { additionalData, iv: iv.value, name: 'AES-GCM' }, derived, bytes.value),
-    ).pipe(Effect.option);
+    const plain = yield* localCrypto({
+      catch: safeFailureOf,
+      try: subtle.decrypt.bind(subtle, { additionalData, iv: iv.value, name: 'AES-GCM' }, derived, bytes.value),
+    }).pipe(Effect.option);
     if (Option.isNone(plain)) {
       return Option.none();
     }

@@ -175,7 +175,7 @@ export const ownerScopeCanonicalText = ({ lookups, measure }: DispatchedMeasure)
 
 export const sha256Hex = Effect.fn('Communications.PrivacyMeasure.sha256')(function* sha256Hex(text: string) {
   const host = yield* WebCrypto.WebCrypto;
-  return Hex.encode(yield* sha256Bytes(host, new TextEncoder().encode(text), '5 seconds'));
+  return Hex.encode(yield* sha256Bytes(host, new TextEncoder().encode(text)));
 });
 
 const encodeHandoff = Schema.encodeEffect(Schema.fromJsonString(PrivacyMeasureHandoffSchema));

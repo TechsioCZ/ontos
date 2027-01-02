@@ -156,7 +156,7 @@ const fixture = (selectedCompany: string) =>
     return { db, statements };
   });
 
-it.effect('rolls back the Cart close and never inserts a candidate if its material hash rejects or stalls', () =>
+it.effect('rolls back the Cart close and never inserts a candidate if its material hash rejects or is missing', () =>
   Effect.gen(function* candidateSettlement() {
     const { db, statements } = yield* fixture(legalEntityId);
     const crypto = yield* Layer.build(NodeCrypto.layer);
@@ -171,7 +171,7 @@ it.effect('rolls back the Cart close and never inserts a candidate if its materi
       .pipe(Effect.provideContext(crypto));
     for (const host of [
       webCryptoDigestFixture(() => Promise.reject(new Error('private digest failure'))),
-      webCryptoDigestFixture(() => Promise.withResolvers<ArrayBuffer>().promise),
+      webCryptoDigestFixture(),
     ]) {
       const fiber = yield* settle.pipe(Effect.provideService(WebCrypto.WebCrypto, host), Effect.flip, Effect.forkChild);
       yield* TestClock.adjust('5 seconds');
@@ -211,7 +211,7 @@ it.effect('returns the distinct unavailable contracts for Cart population and pr
     expect((yield* population).entries).toEqual([]);
     for (const host of [
       webCryptoDigestFixture(() => Promise.reject(new Error('private digest failure'))),
-      webCryptoDigestFixture(() => Promise.withResolvers<ArrayBuffer>().promise),
+      webCryptoDigestFixture(),
     ]) {
       const fiber = yield* Effect.all(
         { observation: Effect.flip(observe), population: Effect.flip(population) },

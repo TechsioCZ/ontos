@@ -138,7 +138,7 @@ it.effect('independently reads the exact Communications outcome and rejects forg
     expect((yield* read()).outcome).toEqual(outcome);
     for (const host of [
       webCryptoDigestFixture(() => Promise.reject(new Error('private digest failure'))),
-      webCryptoDigestFixture(() => Promise.withResolvers<ArrayBuffer>().promise),
+      webCryptoDigestFixture(),
     ]) {
       const fiber = yield* read().pipe(Effect.provideService(WebCrypto.WebCrypto, host), Effect.flip, Effect.forkChild);
       yield* TestClock.adjust('5 seconds');

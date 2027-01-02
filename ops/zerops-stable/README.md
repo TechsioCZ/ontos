@@ -50,6 +50,11 @@ whatever it is named; a stored key that no principal lists is dead and is replac
 is named `portal-replaces-<first characters of the old key>`, so a run cut off before the revocation still finds the
 old key. Rerunning changes nothing.
 
+The same reconcile gives the AKROS tenant the `commerce-consent-relay` principal, which lets its signed-in customers read
+and change their own consents. It holds one key, whose value nobody keeps, and no workload. Disabling or revoking that
+key switches the consents off, and no later release switches them on again
+([runbook](../../docs/runbooks/commerce-storefront-client-credentials.md#own-consent-privacy-to-customer-context)).
+
 The release's owner-map sync (`stage-owner-secrets.mjs`) writes `DEMO_IMMUTABLE_RELEASE_SECRETS` to the app except the
 settings that reconcile writes (`COMMERCE_TENANT_CREDENTIALS`, the portal verification grants and the Shell's external
 identity deployment): the app's own values stay. Do not edit them in the GitHub map.

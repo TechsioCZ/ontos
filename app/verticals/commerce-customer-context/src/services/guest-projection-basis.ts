@@ -159,7 +159,7 @@ export const guestMaterialBasisKey = Effect.fn('GuestProjectionBasis.key')(funct
     revisions.marketDefinitionRevisionId,
     interval.validUntil === undefined ? null : DateTime.formatIso(interval.validUntil),
   ]);
-  const digest = yield* sha256Bytes(globalThis.crypto, new TextEncoder().encode(encoded), '5 seconds');
+  const digest = yield* sha256Bytes(globalThis.crypto, new TextEncoder().encode(encoded));
   return `v1:${Hex.encode(digest)}`;
 });
 

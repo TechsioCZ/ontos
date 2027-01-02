@@ -99,11 +99,9 @@ export const preapprovalCartObservationService = (transaction: ScopedTransaction
           Effect.mapError(unavailable),
         );
 
-        const bytes = yield* sha256Bytes(
-          yield* WebCrypto.WebCrypto,
-          new TextEncoder().encode(encoded),
-          '5 seconds',
-        ).pipe(Effect.mapError(unavailable));
+        const bytes = yield* sha256Bytes(yield* WebCrypto.WebCrypto, new TextEncoder().encode(encoded)).pipe(
+          Effect.mapError(unavailable),
+        );
         return {
           cart,
           materialHash: Array.from(bytes, (value) => value.toString(16).padStart(2, '0')).join(''),

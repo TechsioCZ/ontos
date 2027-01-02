@@ -3,6 +3,10 @@ import { Clock, Console, Effect, FileSystem, Schedule, Schema } from 'effect';
 /*
  * What the machine under the processes was short of. When every process stalls at once with little CPU of its own, only
  * these counters tell a missing CPU, paging and a slow disk apart. All are totals since boot: two records are subtracted.
+ *
+ * CPU and memory counters are this container's own. The disk waits are the whole machine's, other containers included:
+ * the kernel keeps none per container here (a container 9 minutes old showed 35 minutes of them). Paging must come from
+ * the cgroup for the same reason: `/proc/vmstat` counts every container, and its jumps were read as this one's.
  */
 
 /** `some avg10=0.00 … total=123`: microseconds in which at least one task (`some`) or every task (`full`) waited. */
@@ -57,7 +61,7 @@ export const hostPressure = Effect.fn('Zerops.hostPressure')(function* hostPress
       read('/proc/pressure/cpu'),
       read('/proc/pressure/io'),
       read('/proc/pressure/memory'),
-      read('/proc/vmstat'),
+      read('/sys/fs/cgroup/memory.stat'),
       read('/sys/fs/cgroup/cpu.stat'),
       read('/proc/meminfo'),
       read('/proc/stat'),
@@ -84,7 +88,8 @@ export const hostPressure = Effect.fn('Zerops.hostPressure')(function* hostPress
     memoryShmemKb: kilobytes(memoryInfo, 'Shmem'),
     memoryTotalKb: kilobytes(memoryInfo, 'MemTotal'),
     memoryWaitedUs: pressureTotal(memory, 'some'),
-    swappedInPages: counter(paging, 'pswpin'),
+    // Pages of the processes' own memory that had been swapped out and were needed again.
+    swappedInPages: counter(paging, 'workingset_refault_anon'),
   };
   return Object.fromEntries([
     ...Object.entries(counters).flatMap(([name, value]) =>

@@ -2,11 +2,15 @@
 // round-trip, and command writes that must touch only the rows the command changed.
 import { randomUUID } from 'node:crypto';
 
+import { loadDatabaseConnectionPair } from '@app/core-runtime';
 import { PrincipalRefSchema } from '@app/core-runtime/permissions/principal-ref';
+import { PgClient } from '@effect/sql-pg';
 import { and, asc, eq, sql } from 'drizzle-orm';
 import { Array as Arr, DateTime, Effect, Exit, Match, Order, Predicate, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
+import { makeTestPgClient } from '../../../../packages/core-runtime/tests/support/database.ts';
+import { raiseOrderNumberFloor } from '../../../../scripts/zerops/order-number-floor.mts';
 import {
   MerchandiseCommandSchema,
   MerchandiseLifecycleConflict,
@@ -132,6 +136,7 @@ const runCommand = (
   fixture: MerchandiseFixture,
   input: typeof MerchandiseCommandSchema.Encoded,
   resourceId: string = randomUUID(),
+  appliedAt = now,
 ) =>
   Effect.gen(function* applyFixtureCommand() {
     const command = yield* decodeWorkingCommand(input);
@@ -147,11 +152,16 @@ const runCommand = (
           head,
           workingSetRequestOf(command, resourceId),
         );
-        const change = yield* evolveMerchandiseState(working.state, command, { actor, now, resourceId, tax: TEST_TAX });
+        const change = yield* evolveMerchandiseState(working.state, command, {
+          actor,
+          now: appliedAt,
+          resourceId,
+          tax: TEST_TAX,
+        });
         const revision =
           change.state === working.state
             ? working.revision
-            : yield* persistChange(transaction, fixture.scope, working, change.state, now, TEST_RATES, {});
+            : yield* persistChange(transaction, fixture.scope, working, change.state, appliedAt, TEST_RATES, {});
         return { change, revision, working };
       }),
     );
@@ -952,7 +962,7 @@ it.live('both order creation paths advance past the highest numeric sequence aft
           lines: [{ productId: 'p1', quantity: 1, variantId: 'v1' }],
           partyId: 'test-customer-party',
         });
-        expect(staff.working.state.lastOrderNumber).toBe('OBJ-2026-10000');
+        expect(staff.working.state.lastOrderNumbers).toEqual(['OBJ-2026-10000']);
         expect(staff.change.state.orders.find((order) => order.id === staffOrderId)?.number).toBe('OBJ-2026-10001');
 
         const storefront = yield* runCommand(fixture, {
@@ -964,7 +974,7 @@ it.live('both order creation paths advance past the highest numeric sequence aft
           partyId: 'test-customer-party',
           shippingMethod: 'OSOBNI_ODBER',
         });
-        expect(storefront.working.state.lastOrderNumber).toBe('OBJ-2026-10001');
+        expect(storefront.working.state.lastOrderNumbers).toEqual(['OBJ-2026-10001']);
         expect(storefront.change.storefrontOrder?.orderNumber).toBe('OBJ-2026-10002');
         const stored = yield* rowsOf(fixture);
         expect(stored.orders.map((order) => order.number)).toEqual([
@@ -974,6 +984,60 @@ it.live('both order creation paths advance past the highest numeric sequence aft
           'OBJ-2026-10002',
         ]);
       }),
+  ),
+);
+
+it.live('the first order of 2027 starts its own series, above a floor recorded from ABRA that never sinks', () =>
+  withMerchandise(
+    decodeState({
+      ...catalogInput,
+      orders: catalogInput.orders.map((order, index) => ({
+        ...order,
+        number: index === 0 ? 'OBJ-2026-0124' : 'OBJ-2026-0125',
+      })),
+    }),
+    (fixture) =>
+      Effect.gen(function* yearlyOrderNumbers() {
+        const place = (placedAt: string) =>
+          runCommand(
+            fixture,
+            {
+              _tag: 'CreateOrder',
+              id: randomUUID(),
+              lines: [{ productId: 'p1', quantity: 1, variantId: 'v1' }],
+              partyId: 'test-customer-party',
+            },
+            randomUUID(),
+            DateTime.makeUnsafe(placedAt),
+          );
+        const numbers = rowsOf(fixture).pipe(Effect.map((rows) => rows.orders.map((order) => order.number)));
+        yield* place('2026-12-31T23:00:00.000Z');
+        yield* place('2027-01-02T10:00:00.000Z');
+        yield* place('2026-12-31T22:59:59.999Z');
+        const placed = ['OBJ-2026-0124', 'OBJ-2026-0125', 'OBJ-2027-0001', 'OBJ-2027-0002', 'OBJ-2026-0126'];
+        expect(yield* numbers).toEqual(placed);
+
+        const connections = yield* loadDatabaseConnectionPair();
+        const admin = yield* makeTestPgClient(connections.admin.connectionString, { maxConnections: 1 });
+        const raise = (abraHighest: number, apply: boolean) =>
+          raiseOrderNumberFloor({
+            abraHighest,
+            apply,
+            legalEntityId: fixture.scope.legalEntityId,
+            series: 'OBJ-2027-',
+          }).pipe(Effect.provideService(PgClient.PgClient, admin));
+        expect(yield* raise(57, false)).toEqual({ floor: 57, next: 58, previousFloor: 0 });
+        expect(yield* raise(57, true)).toEqual({ floor: 57, next: 58, previousFloor: 0 });
+        expect(yield* raise(3, true)).toEqual({ floor: 57, next: 58, previousFloor: 57 });
+        const sunk = yield* fixture.db
+          .update(catalogHeads)
+          .set({ orderNumberFloors: {} })
+          .where(whereScope(catalogHeads, fixture.scope))
+          .pipe(Effect.exit);
+        expect(Exit.isFailure(sunk)).toBe(true);
+        yield* place('2027-01-02T10:00:00.000Z');
+        expect(yield* numbers).toEqual([...placed, 'OBJ-2027-0058']);
+      }).pipe(Effect.scoped),
   ),
 );
 
