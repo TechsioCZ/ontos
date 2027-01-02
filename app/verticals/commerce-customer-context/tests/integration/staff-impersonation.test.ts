@@ -1,7 +1,7 @@
 import { HttpApiBuilder, HttpRouter, HttpServer } from '@modern-js/bff-effect/effect-edge';
 import { CUSTOMER_WRITE_HEADER } from '@app/commerce-customer-context-contracts/portal-session';
 import { eq } from 'drizzle-orm';
-import { Config, Context, DateTime, Effect, Layer, Option, Redacted } from 'effect';
+import { Config, ConfigProvider, Context, DateTime, Effect, Layer, Option, Redacted } from 'effect';
 import type { Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
@@ -36,7 +36,12 @@ import { session, user } from '../../src/portal-auth/persistence/portal-auth-tab
  */
 
 const ORIGIN = 'http://localhost:3020';
-const requestContext = Context.makeUnsafe<unknown>(new Map());
+const requestContextWith = (enabled: string) =>
+  Context.makeUnsafe<unknown>(
+    new Map([
+      [ConfigProvider.ConfigProvider.key, ConfigProvider.fromUnknown({ ONTOS_STAFF_IMPERSONATION_ENABLED: enabled })],
+    ]),
+  );
 const DATABASE_URL = Config.Redacted('COMMERCE_PORTAL_AUTH_DATABASE_URL').pipe(
   Config.orElse(() => Config.Redacted('DATABASE_URL')),
 );
@@ -115,6 +120,11 @@ const makeFixture = Effect.gen(function* makeFixture() {
     ),
     (webHandler) => Effect.promise(webHandler.dispose.bind(webHandler)).pipe(Effect.orDie),
   );
+  let requestContext = requestContextWith('true');
+  const switchTo = (enabled: 'false' | 'true') =>
+    Effect.sync(() => {
+      requestContext = requestContextWith(enabled);
+    });
   const ask = (path: string, init: RequestInit) =>
     Effect.promise(() => app.handler(new Request(`${ORIGIN}/api/portal-auth${path}`, init), requestContext));
   const headersOf = (headers: Record<string, string>) => ({
@@ -163,6 +173,7 @@ const makeFixture = Effect.gen(function* makeFixture() {
     staffPrincipalId,
     start,
     store,
+    switchTo,
   };
 });
 
@@ -220,6 +231,20 @@ it.layer(commercePortalAuthPlatformCryptoLive, { excludeTestServices: true })((s
         .from(session)
         .where(eq(session.userId, fixture.providerSubjectId));
       expect(own).toEqual([{ id: fixture.ownSessionId }]);
+    }),
+  );
+
+  suite.effect('switched off, redeems no code and stops honouring a session that is already open', () =>
+    Effect.gen(function* switchedOff() {
+      const fixture = yield* makeFixture;
+      yield* fixture.start();
+      yield* fixture.switchTo('false');
+      expect((yield* fixture.redeem()).status).toBe(401);
+      yield* fixture.switchTo('true');
+      const cookie = cookieOf(yield* fixture.redeem());
+      expect(yield* stateOf(yield* fixture.get('/get-session', { cookie }))).toBe('authenticated');
+      yield* fixture.switchTo('false');
+      expect((yield* fixture.get('/get-session', { cookie })).status).toBe(401);
     }),
   );
 

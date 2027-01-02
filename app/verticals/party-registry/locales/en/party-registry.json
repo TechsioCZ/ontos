@@ -125,6 +125,7 @@
           "noAccount": "The customer has no account in the shop.",
           "noUsableAccount": "The customer account is blocked or its e-mail is not verified.",
           "customer_impersonation_account_ineligible": "You cannot sign in as this account.",
+          "customer_impersonation_disabled": "Signing in as a customer is switched off for now.",
           "customer_impersonation_shop_unavailable": "This shop is not set up for this company.",
           "customer_impersonation_staff_session_required": "Only a signed-in employee of this company can start it."
         },

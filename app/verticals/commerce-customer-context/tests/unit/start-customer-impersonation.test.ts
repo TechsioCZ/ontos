@@ -3,12 +3,21 @@ import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runt
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { bindActionTestServices, makeActionTestHarness } from '@app/core-runtime/testing/actions';
-import { ConfigProvider, Effect, Schema } from 'effect';
+import { ConfigProvider, Context, Effect, Layer, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
+import { parseCommercePortalAuthConfig } from '../../api/portal-auth/provider/config.ts';
+import { encodeCommerceSessionReference } from '../../api/portal-auth/provider/session-reference.ts';
+import { CommercePortalAuthSessionReaderService } from '../../api/portal-auth/provider/session-reader-service.ts';
+import { CommercePortalAuthSessionEvidenceRejected } from '../../api/portal-auth/session/errors.ts';
+import { makeCommercePortalAuthSessionLifecycle } from '../../api/portal-auth/session/lifecycle.ts';
+import { openStaffImpersonationSession } from '../../api/portal-auth/session/staff-impersonation.ts';
 import { StartCustomerImpersonationPayloadSchema } from '../../shared/actions/start-customer-impersonation.ts';
 import { startCustomerImpersonationAction } from '../../src/actions/start-customer-impersonation.action.ts';
 import { StaffImpersonations } from '../../src/portal-auth/impersonation/staff-impersonation-service.ts';
+import { CommercePortalAuthDatabase } from '../../src/portal-auth/persistence/portal-auth-database-service.ts';
+import { CommercePortalAuthSessionReaderLive } from '../../src/portal-auth/persistence/portal-auth-session-reader.ts';
+import { staffImpersonationSessionId } from '../../shared/domain/customer-impersonation.ts';
 import {
   isStaffBrowserSession,
   startCustomerImpersonationServices,
@@ -52,16 +61,22 @@ const realm = {
   start: unused,
 };
 
-const shop = ConfigProvider.fromUnknown({
+const shop = {
   ONTOS_AKROS_STOREFRONT_LEGAL_ENTITY_ID: staffSession.legalEntityId,
   ONTOS_STOREFRONT_ORIGIN: 'https://shop.example.test',
-});
+};
+const switchedOn = ConfigProvider.fromUnknown({ ...shop, ONTOS_STAFF_IMPERSONATION_ENABLED: 'true' });
+const switchedOff = [
+  ConfigProvider.fromUnknown(shop),
+  ConfigProvider.fromUnknown({ ...shop, ONTOS_STAFF_IMPERSONATION_ENABLED: 'false' }),
+  ConfigProvider.fromUnknown({ ...shop, ONTOS_STAFF_IMPERSONATION_ENABLED: 'maybe' }),
+];
 
-const refusalFor = (scope: OperationalScope) =>
+const refusalFor = (scope: OperationalScope, configuration = switchedOn) =>
   startCustomerImpersonationServices(noCustomerAccount, scope).pipe(
     Effect.flatMap(({ start }) => start(payload, '90000000-0000-4000-8000-000000000001')),
     Effect.provideService(StaffImpersonations, realm),
-    Effect.provideService(ConfigProvider.ConfigProvider, shop),
+    Effect.provideService(ConfigProvider.ConfigProvider, configuration),
     Effect.flip,
     Effect.map(({ code }) => code),
   );
@@ -130,5 +145,43 @@ it.effect('refuses an API key and a staff account as the customer', () =>
       'customer_impersonation_staff_session_required',
     );
     expect(yield* refusalFor(verified(staffSession))).toBe('customer_impersonation_account_ineligible');
+  }),
+);
+
+/** Every store behind the switch is empty: a call past it would fail as a defect. */
+const untouched = Schema.decodeUnknownSync(Schema.Any)({});
+
+it.effect('with the switch off, starts nothing, redeems no code and honours no staff session', () =>
+  Effect.gen(function* dormant() {
+    const portal = yield* parseCommercePortalAuthConfig({
+      COMMERCE_PORTAL_AUTH_DATABASE_URL: 'postgresql://portal@localhost:5432/portal',
+      COMMERCE_PORTAL_AUTH_SECRET: 's'.repeat(64),
+      COMMERCE_PORTAL_AUTH_URL: 'http://localhost:3020',
+    });
+    const sessionId = staffImpersonationSessionId('existing');
+    const sessionRef = yield* encodeCommerceSessionReference(sessionId);
+    const lifecycle = makeCommercePortalAuthSessionLifecycle(untouched, untouched, untouched);
+    const reader = yield* Layer.build(
+      CommercePortalAuthSessionReaderLive.pipe(Layer.provide(Layer.succeed(CommercePortalAuthDatabase, untouched))),
+    );
+    const sessions = Context.get(reader, CommercePortalAuthSessionReaderService);
+    for (const configuration of switchedOff) {
+      // The scope is a verified staff browser session; the harness of the Action has already let it through.
+      expect(yield* refusalFor(verified(staffSession), configuration)).toBe('customer_impersonation_disabled');
+      const refused = yield* Effect.all(
+        {
+          code: openStaffImpersonationSession('a-code', portal),
+          evidence: lifecycle.evidenceForSession({ sessionRef }).pipe(Effect.flip),
+          read: sessions.findBySessionId(sessionId),
+        },
+        { concurrency: 1 },
+      ).pipe(
+        Effect.provideService(StaffImpersonations, realm),
+        Effect.provideService(ConfigProvider.ConfigProvider, configuration),
+      );
+      expect(Option.isNone(refused.code)).toBe(true);
+      expect(Schema.is(CommercePortalAuthSessionEvidenceRejected)(refused.evidence)).toBe(true);
+      expect(Option.isNone(refused.read)).toBe(true);
+    }
   }),
 );

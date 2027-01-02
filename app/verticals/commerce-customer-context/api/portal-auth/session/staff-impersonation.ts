@@ -7,6 +7,7 @@ import { DateTime, Duration, Effect, Option, Redacted } from 'effect';
 import { empty as emptyCookies, setUnsafe, toSetCookieHeaders } from 'effect/http/Cookies';
 
 import { StaffImpersonations } from '../../../src/portal-auth/impersonation/staff-impersonation-service.ts';
+import { staffImpersonationEnabled } from '../../../src/portal-auth/impersonation/staff-impersonation-switch.ts';
 import { StaffImpersonationUnavailable } from '../../../src/portal-auth/impersonation/staff-impersonation-unavailable.ts';
 import type { CommercePortalAuthRequestHeaders } from '../http-transport.ts';
 import { COMMERCE_PORTAL_AUTH_POLICY } from '../provider/config.ts';
@@ -92,11 +93,14 @@ const sessionCookie = Effect.fn('StaffImpersonation.sessionCookie')(function* se
   );
 });
 
-/** Redeems the one-time code once; its session's cookies, or none for a used, late or unknown code. */
+/** Redeems the one-time code once; its session's cookies, or none for a used, late or unknown code, or switched off. */
 export const openStaffImpersonationSession = Effect.fn('StaffImpersonation.open')(function* open(
   code: string,
   configuration: CommercePortalAuthConfigValue,
 ) {
+  if (!(yield* staffImpersonationEnabled)) {
+    return Option.none<readonly string[]>();
+  }
   const store = yield* impersonations;
   const opened = yield* store.open(bytesToHex(sha256(utf8ToBytes(code))));
   if (Option.isNone(opened)) {

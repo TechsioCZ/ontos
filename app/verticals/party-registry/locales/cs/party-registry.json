@@ -127,6 +127,7 @@
           "noAccount": "Zákazník nemá na e-shopu žádný účet.",
           "noUsableAccount": "Účet zákazníka je zablokovaný nebo nemá ověřený e-mail.",
           "customer_impersonation_account_ineligible": "Za tento účet se přihlásit nelze.",
+          "customer_impersonation_disabled": "Přihlášení jako zákazník je zatím vypnuté.",
           "customer_impersonation_shop_unavailable": "Pro tuto firmu není tento e-shop nastavený.",
           "customer_impersonation_staff_session_required": "Zástup může začít jen přihlášený zaměstnanec této firmy."
         },

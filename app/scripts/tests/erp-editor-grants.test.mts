@@ -122,6 +122,15 @@ it.layer(NodeServices.layer)((suite) => {
   );
 });
 
+it('the AKROS shop operator role gains no right to sign in as a customer', () => {
+  for (const key of [
+    'commerce.customer-context.customer-portal-accounts.read',
+    'commerce.customer-context.customer-session.impersonate',
+  ]) {
+    expect(AKROS_SHOP_OPERATOR_ADDED_CAPABILITIES).not.toContain(key);
+  }
+});
+
 it('the AKROS login the stage bootstrap only attaches is admitted to the AKROS seller', () => {
   expect(ERP_EDITOR_ADMISSIONS).toEqual([{ email: ESHOP_EMAIL, ...AKROS }]);
   expect(ERP_EDITOR_ADMISSIONS.every(({ email }) => ERP_EDITOR_LOGINS.includes(email))).toBe(true);

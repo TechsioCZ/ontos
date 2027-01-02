@@ -15,6 +15,7 @@ import type {
 import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '../../shared/portal-auth-contracts.ts';
 import { customerPortalAccountOf } from '../persistence/customer-portal-accounts-persistence.ts';
 import { StaffImpersonations } from '../portal-auth/impersonation/staff-impersonation-service.ts';
+import { staffImpersonationEnabled } from '../portal-auth/impersonation/staff-impersonation-switch.ts';
 
 const rejected = (code: CustomerImpersonationRejected['code'], reason: string, cause?: unknown) =>
   Object.defineProperty(new CustomerImpersonationRejected({ code, reason }), 'cause', {
@@ -75,6 +76,9 @@ export const startCustomerImpersonationServices = Effect.fn('CustomerImpersonati
     payload: StartCustomerImpersonationPayload,
     actionInvocationId: string,
   ) {
+    if (!(yield* staffImpersonationEnabled)) {
+      return yield* rejected('customer_impersonation_disabled', 'Acting as a customer is switched off');
+    }
     const { legalEntityId, principalId, tenantId } = scope;
     if (!isStaffBrowserSession(scope) || legalEntityId === undefined) {
       return yield* rejected(

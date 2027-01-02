@@ -13,6 +13,7 @@ import type {
   CommercePortalAuthAuditEvent,
   CommercePortalAuthAuditEventType,
 } from '../../../src/portal-auth/audit/audit-contracts.ts';
+import { isSwitchedOffStaffSession } from '../../../src/portal-auth/impersonation/staff-impersonation-switch.ts';
 import { COMMERCE_PORTAL_AUTH_POLICY } from '../provider/config.ts';
 import { encodeCommerceSessionReference, parseCommerceSessionReference } from '../provider/session-reference.ts';
 import type { CommercePortalAuthSessionReferenceError } from '../provider/session-reference.ts';
@@ -731,6 +732,9 @@ export const makeCommercePortalAuthSessionLifecycle = (
         onExcessProperty: 'error',
       })(input).pipe(Effect.mapError((cause) => invalidRequest(cause)));
       const sessionId = yield* parseSessionId(decoded);
+      if (yield* isSwitchedOffStaffSession(sessionId)) {
+        return yield* evidenceRejected('Commerce portal staff session is not accepted');
+      }
       const recordOption = yield* store.findById(sessionId);
       if (Option.isNone(recordOption)) {
         return yield* evidenceRejected('Commerce portal session is not present for this subject');

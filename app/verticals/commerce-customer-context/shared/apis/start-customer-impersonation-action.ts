@@ -53,6 +53,7 @@ export const StartCustomerImpersonationActionIneligibleProblemSchema = makeProbl
     code: Schema.Literals([
       'action_policy_denied',
       'customer_impersonation_account_ineligible',
+      'customer_impersonation_disabled',
       'customer_impersonation_shop_unavailable',
       'customer_impersonation_staff_session_required',
     ]),
