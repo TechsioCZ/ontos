@@ -6,7 +6,10 @@ import { readFile } from "node:fs/promises";
 import { Schema } from "effect";
 import { chromium } from "playwright-core";
 
-const base = process.env.AKROS_TEST_BASE_URL ?? "http://localhost:3000/cs";
+const {
+  AKROS_CHROMIUM_PATH: chromiumPath,
+  AKROS_TEST_BASE_URL: base = "http://localhost:3000/cs",
+} = process.env;
 const decodeCatalog = Schema.decodeUnknownSync(
   Schema.fromJsonString(
     Schema.Struct({
@@ -23,8 +26,8 @@ const { products } = decodeCatalog(
 const slug = "srouby-kaliskove-becher-an-500-a4";
 assert.ok(products.some((item) => item.slug === slug));
 const browser = await chromium.launch(
-  process.env.AKROS_CHROMIUM_PATH !== undefined && process.env.AKROS_CHROMIUM_PATH !== ""
-    ? { executablePath: process.env.AKROS_CHROMIUM_PATH }
+  chromiumPath !== undefined && chromiumPath !== ""
+    ? { executablePath: chromiumPath }
     : { channel: "chrome" },
 );
 /** @type {string[]} */
