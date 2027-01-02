@@ -53,8 +53,9 @@ status: accepted
 > **Amendment accepted on 2 January 2027: [staff sign-in as a customer](#amendment-2-january-2027-staff-sign-in-as-a-customer-on-the-demo-branch).**
 > The product owner approved one optional account field and one more sign-in credential for the demo branch.
 
-> **Amendment of 2 January 2027, awaiting the product owner's confirmation: [publication time and order-time availability](#amendment-2-january-2027-publication-time-and-order-time-availability-on-the-demo-branch).**
-> Two optional answer fields for the demo branch, already merged in #2550 and #2558.
+> **Amendment accepted on 2 January 2027: [publication time and order-time availability](#amendment-2-january-2027-publication-time-and-order-time-availability-on-the-demo-branch).**
+> The product owner approved two optional answer fields for the demo branch: `publishedAt` (#2550, #2522) and
+> `availabilityAtOrder` (#2558, #2556).
 
 A storefront backend is the only system outside OntOS that this decision concerns. It connects through a standard
 REST API whose routes, fields, headers, errors and access facts are stated once, in Effect HttpApi definitions in
@@ -658,8 +659,8 @@ existing requests stay as they are.
 
 ## Amendment, 2 January 2027: publication time and order-time availability on the demo branch
 
-> **Status.** `proposed`. Awaiting confirmation by product owner Petr Glaser. Both fields are already merged, in pull
-> request #2550 (issue #2522) and pull request #2558 (issue #2556).
+> **Status.** `accepted`. Product owner Petr Glaser approved both fields on 2 January 2027: `publishedAt`, merged in pull
+> request #2550 (issue #2522), and `availabilityAtOrder`, merged in pull request #2558 (issue #2556).
 
 **Publication time.** A `PUBLISHED` entry of `GET /storefront/v1/contents` (`contents.list`) gains the optional
 `publishedAt`: the UTC time its published revision was last published. A storefront sorts articles by it.
