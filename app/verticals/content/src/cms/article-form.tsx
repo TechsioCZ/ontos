@@ -21,17 +21,21 @@ const HeadFields = ({
   languages,
   onDraftChange,
   onLanguageChange,
+  onSlugBlur,
   pages,
+  slugIssue,
 }: IssueText & {
   readonly draft: ArticleDraft;
   readonly language: string;
   readonly languages: readonly string[];
   readonly onDraftChange: (next: ArticleDraft) => void;
   readonly onLanguageChange: (next: string) => void;
+  readonly onSlugBlur: () => void;
   readonly pages: boolean;
+  readonly slugIssue: string;
 }) => {
   const { t } = useModernI18n();
-  const slugIssues = issuesFor('slug');
+  const slugIssues = issuesFor('slug') || slugIssue;
   return (
     <section className="flex flex-col gap-200">
       <div className="grid grid-cols-1 gap-200 sm:grid-cols-[minmax(0,1fr)_10rem]">
@@ -64,6 +68,7 @@ const HeadFields = ({
         id="article-slug"
         label={t(pages ? 'content.pages.system.slug' : editorKey('fields.slug'))}
         maxLength={ARTICLE_SLUG_MAX_LENGTH}
+        onBlur={onSlugBlur}
         onChange={(event) => onDraftChange({ ...draft, slug: event.target.value })}
         placeholder={t(editorKey('placeholders.slug'))}
         required
@@ -131,7 +136,9 @@ export interface ArticleFormProps {
   readonly languages: readonly string[];
   readonly onDraftChange: (next: ArticleDraft) => void;
   readonly onLanguageChange: (next: string) => void;
+  readonly onSlugBlur: () => void;
   readonly pages: boolean;
+  readonly slugIssue: string;
 }
 
 /** The article's title, address, perex, body and search texts in one language. */

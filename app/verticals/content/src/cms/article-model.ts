@@ -187,6 +187,7 @@ export const articleDraftIssues = (draft: ArticleDraft, pages = false): readonly
 ];
 
 export interface ArticleVariantState {
+  readonly draftSlug?: string | null;
   readonly headRevisionId: string | null;
   readonly language: string;
   readonly publication: {

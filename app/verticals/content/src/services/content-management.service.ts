@@ -163,6 +163,7 @@ const makeService = (transaction: ScopedTransactionExecutor, tenantId: string) =
   ) {
     const rows = yield* transaction
       .select({
+        draftSlug: contentVariants.draftSlug,
         headRevisionId: contentVariants.headRevisionId,
         language: contentVariants.language,
         publicationState: contentVariants.publicationState,

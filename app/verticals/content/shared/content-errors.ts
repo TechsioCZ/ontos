@@ -29,6 +29,13 @@ export const StaleRevision = Schema.TaggedError<typeof staleRevisionContract.Typ
   staleRevisionFields,
 );
 
+const addressConflictFields = { code: Schema.Literals(['page_address_occupied', 'page_address_reserved']) };
+const addressConflictContract = Schema.TaggedStruct('PageAddressConflict', addressConflictFields);
+export const PageAddressConflict = Schema.TaggedError<typeof addressConflictContract.Type>()(
+  'PageAddressConflict',
+  addressConflictFields,
+);
+
 const staleVersionFields = { code: Schema.Literal('stale_version') };
 const staleVersionContract = Schema.TaggedStruct('StaleVersion', staleVersionFields);
 /** A name, publication, selection or host changed since the caller read its version. */
@@ -131,6 +138,7 @@ export const ContentDomainErrorSchema = Schema.Union([
   ContentUnavailable,
   ForeignTenantReference,
   NotPublished,
+  PageAddressConflict,
   PublishedTextTooLarge,
   StaleRevision,
   StaleVersion,
@@ -149,6 +157,7 @@ export const CONTENT_ERROR_STATUS = {
   ContentUnavailable: 503,
   ForeignTenantReference: 422,
   NotPublished: 409,
+  PageAddressConflict: 409,
   PublishedTextTooLarge: 422,
   StaleRevision: 409,
   StaleVersion: 409,

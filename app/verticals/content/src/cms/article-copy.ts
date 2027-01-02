@@ -11,6 +11,8 @@ const FAILURE_COPY = {
   forbidden: 'errors.forbidden',
   invalid: 'errors.invalid',
   notFound: 'errors.notFound',
+  occupied: 'errors.occupied',
+  reserved: 'errors.reserved',
   unavailable: 'errors.unavailable',
 } as const satisfies Record<ArticleFailure, string>;
 

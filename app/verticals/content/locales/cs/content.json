@@ -124,11 +124,13 @@
           "withdrawn": "Článek byl stažen z e-shopu."
         },
         "errors": {
+          "occupied": "Tuto adresu už používá jiná stránka nebo je zablokovaná. Zvolte jinou adresu.",
+          "reserved": "E-shop vyžaduje pevnou adresu. Ponechte původní adresu nebo zvolte jinou volnou adresu.",
           "address": "Revize je publikovaná, ale adresu na e-shopu se nepodařilo potvrdit.",
           "forbidden": "K této akci nemáte oprávnění.",
-          "conflict": "Článek mezitím změnil někdo jiný. Načtěte aktuální stav a zkuste to znovu.",
+          "conflict": "Obsah mezitím změnil někdo jiný. Načtěte aktuální stav a zkuste to znovu.",
           "invalid": "Zkontrolujte vyplněná pole a zkuste to znovu.",
-          "notFound": "Článek nebyl nalezen.",
+          "notFound": "Obsah nebyl nalezen.",
           "unavailable": "Obsah je dočasně nedostupný. Zkuste to prosím znovu."
         },
         "validation": {
@@ -171,6 +173,8 @@
         "kind": "Typ stránky",
         "PAGE": "Informační stránka",
         "SERVICE_PAGE": "Servisní stránka",
+        "publishFailed": "Stránka nebyla zveřejněna.",
+        "savedFailure": "{{detail}} Změny jsou uložené v konceptu.",
         "draftSaved": "Změny jsou uložené v konceptu.",
         "LEGAL_PAGE": "Právní stránka",
         "slug": "Adresa stránky (slug)",

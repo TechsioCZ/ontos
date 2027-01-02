@@ -4,7 +4,15 @@ import { preloadPage as preloadSystemPages, SystemPage } from '../../src/routes/
 // @rstest-environment happy-dom
 // The staff article pages ("Články") run under the module's real i18n and router. Their clients reach the owner
 // contracts through in-process HTTP, so what is asserted is what Content's own Actions and reads receive.
-import { acted, buttons, text, unmountAll, waitUntil } from '@app/admin-ui/testing/module-ui';
+import {
+  acted,
+  buttons,
+  passFakeTime,
+  settleOnFakeTimers,
+  text,
+  unmountAll,
+  waitUntil,
+} from '@app/admin-ui/testing/module-ui';
 import { spanText } from '@app/content-contracts/document/inline';
 import { ArticleImageApi } from '@app/content-contracts/article-image';
 import { downloadImage } from '../../src/cms/media/media-client.ts';
@@ -29,6 +37,7 @@ import {
   ContentSelectionListApi,
   ContentSelectionListForbiddenProblemSchema,
   ContentSelectionListResponseSchema,
+  ContentSelectionListUnavailableProblemSchema,
 } from '@app/content-contracts/content-selection-list';
 import {
   browserNetwork,
@@ -39,7 +48,7 @@ import {
 } from '@app/shared-contracts/testing/http-double';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 import { DateTime, Effect, Layer, Option, Record, Schema } from 'effect';
-import { afterEach, beforeEach, expect, it } from 'effect-rstest';
+import { afterEach, beforeEach, expect, it, rstest } from 'effect-rstest';
 
 import { ChangeSelectionActionApi } from '../../shared/apis/change-selection-action.ts';
 import { CreateContentActionApi } from '../../shared/apis/create-content-action.ts';
@@ -78,15 +87,17 @@ const editor = (key: string) => t(`content.pages.articleEditor.${key}`);
 
 const uuid = (n: number) => `c0000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const PRINCIPAL = uuid(900);
+const NEW_ARTICLE = uuid(70);
 const TENANT = { kind: 'TENANT' } as const;
 
 interface StoredArticle {
   readonly contentId: string;
-  readonly head: string;
+  draftSlug?: string | null;
+  head: string;
   readonly kind: 'ARTICLE' | 'LEGAL_PAGE';
   publishedAt: DateTime.Utc | null;
   publishedRevision: string | null;
-  readonly slug: string;
+  slug: string;
   state: 'NEVER_PUBLISHED' | 'PUBLISHED' | 'WITHDRAWN';
   readonly title: string;
   version: number;
@@ -107,7 +118,7 @@ const variantOf = (article: StoredArticle) => uuid(Number(article.contentId.slic
 
 let articles: StoredArticle[] = [];
 let listRefused = false;
-let refusedOperation: 'save' | 'publish' | 'selection' | null = null;
+let refusedOperation: 'save' | 'publish' | 'selection' | 'unavailable' | 'occupied' | null = null;
 type RecordedPayload =
   | typeof UploadArticleImagePayloadSchema.Encoded
   | typeof ChangeSelectionPayloadSchema.Encoded
@@ -159,6 +170,7 @@ const detailResponse = (contentId: string) => {
     ],
     variants: [
       {
+        ...Record.getSomes({ draftSlug: Option.fromNullishOr(article.draftSlug) }),
         headRevisionId: article.head,
         language: 'cs',
         publication: {
@@ -197,6 +209,9 @@ const listResponse = (overview: boolean) =>
     }),
   });
 const historyResponse = (contentId: string) => {
+  if (contentId === NEW_ARTICLE) {
+    return Schema.decodeUnknownSync(ContentHistoryResponseSchema)({ contentId, events: [] });
+  }
   const article = found(contentId);
   return Schema.decodeUnknownSync(ContentHistoryResponseSchema)({
     contentId,
@@ -205,11 +220,11 @@ const historyResponse = (contentId: string) => {
         ? []
         : [
             {
-              changePosition: 1,
+              changePosition: article.version === 3 ? 1 : 3,
               kind: 'PUBLISHED',
               principalId: PRINCIPAL,
               recordedAt: DateTime.formatIso(article.publishedAt),
-              revisionId: article.head,
+              revisionId: article.publishedRevision,
               type: 'PUBLICATION',
               variantId: variantOf(article),
             },
@@ -288,7 +303,29 @@ const selectionRefusal = Schema.decodeUnknownSync(ContentSelectionListForbiddenP
   _tag: 'ContentSelectionListForbiddenProblem',
 });
 
-const NEW_ARTICLE = uuid(70);
+const selectionUnavailable = Schema.decodeUnknownSync(ContentSelectionListUnavailableProblemSchema)({
+  ...refusal,
+  _tag: 'ContentSelectionListUnavailableProblem',
+  retryable: true,
+  status: 503,
+  title: 'Unavailable',
+});
+const emptyAddress = Schema.decodeUnknownSync(ContentSelectionListResponseSchema)({ events: [], selections: [] });
+const occupiedAddress = Schema.decodeUnknownSync(ContentSelectionListResponseSchema)({
+  events: [],
+  selections: [
+    {
+      choice: 'VARIANT',
+      language: 'cs',
+      selectionId: uuid(98),
+      target: TENANT,
+      use: { useKey: 'page-obsazena' },
+      variantId: uuid(99),
+      version: 4,
+    },
+  ],
+});
+
 const NEW_VARIANT = uuid(71);
 const NEW_REVISION = uuid(72);
 
@@ -343,12 +380,17 @@ const network = browserNetwork(
   serveApi(
     SelectionApi,
     HttpApiBuilder.group(SelectionApi, 'contentSelectionList', (group) =>
-      group.handle('execute', () =>
-        refusedOperation === 'selection'
-          ? Effect.fail(selectionRefusal)
-          : Effect.succeed(
-              Schema.decodeUnknownSync(ContentSelectionListResponseSchema)({ events: [], selections: [] }),
-            ),
+      group.handle('execute', ({ payload }) =>
+        Effect.gen(function* selection() {
+          if (refusedOperation === 'selection') {
+            return yield* Effect.fail(selectionRefusal);
+          }
+          if (refusedOperation === 'unavailable') {
+            return yield* Effect.fail(selectionUnavailable);
+          }
+          const occupied = refusedOperation === 'occupied' && payload.useKey === 'page-obsazena';
+          return occupied ? occupiedAddress : emptyAddress;
+        }),
       ),
     ),
   ),
@@ -405,9 +447,17 @@ const network = browserNetwork(
             if (refusedOperation === 'save') {
               return yield* Effect.fail(saveRefusal);
             }
+            const article = articleOf(payload.contentId);
+            const revisionId =
+              payload.pageAddress?.addressOnly === true && article !== undefined ? article.head : NEW_REVISION;
+            if (article !== undefined) {
+              article.draftSlug = payload.pageAddress?.slug ?? null;
+              article.head = revisionId;
+            }
             return {
               contentId: payload.contentId,
-              revisionId: NEW_REVISION,
+              revisionId,
+              ...(payload.pageAddress?.addressOnly !== true && { savedAt: '2026-12-17T10:00:00Z' }),
               sequence: 1,
               variantId: payload.variantId,
             };
@@ -436,16 +486,22 @@ const network = browserNetwork(
             return yield* Effect.fail(publishRefusal);
           }
           const article = articleOf(payload.contentId);
-          if (article !== undefined) {
+          const changed = article?.publishedRevision !== payload.revisionId;
+          if (article !== undefined && payload.pageAddress !== undefined) {
+            article.slug = payload.pageAddress.destination.slug;
+            article.draftSlug = null;
+          }
+          if (article !== undefined && changed) {
             article.state = 'PUBLISHED';
             article.publishedRevision = payload.revisionId;
             article.publishedAt = DateTime.makeUnsafe('2026-12-19T10:00:00Z');
             article.version += 1;
           }
           return {
-            changePosition: 3,
+            ...(payload.pageAddress && { addressVersion: 1 }),
+            ...(changed && { changePosition: 3 }),
             contentId: payload.contentId,
-            publicationVersion: (article?.version ?? 0) + 1,
+            publicationVersion: article?.version ?? 1,
             revisionId: payload.revisionId,
             variantId: payload.variantId,
           };
@@ -800,13 +856,17 @@ it.live('publishes the saved page under its own root address without requiring a
     expect(payloadOf('create-content')).toEqual({ internalName: 'O nás', kind: 'PAGE' });
     yield* acted(() => buttons(editor('actions.publish'))[0]?.click());
     yield* networkIdle;
-    expect(payloadOf('change-selection')).toMatchObject({ use: { useKey: 'page-o-nas' }, variantId: NEW_VARIANT });
+    expect(payloadOf('publish-revision')).toMatchObject({
+      pageAddress: { destination: { expectedVersion: 0, slug: 'o-nas' }, language: 'cs' },
+      variantId: NEW_VARIANT,
+    });
   }),
 );
 
 it.live('publishes the new revision after editing only the title of a published page', () =>
   Effect.gen(function* publishEditedTitle() {
     yield* mountLegalPage;
+    refusedOperation = 'selection';
     const title = 'Obchodní podmínky fdas';
     yield* typeInto('#article-title', title);
     const [publish] = buttons(editor('actions.publish'));
@@ -821,6 +881,8 @@ it.live('publishes the new revision after editing only the title of a published 
       variantId: variantOf(found(uuid(3))),
     });
     expect(text()).toContain(t('content.pages.system.actions.published'));
+    expect(text()).toContain('19. 12. 2026');
+    expect(publish?.disabled).toBe(true);
   }),
 );
 
@@ -860,6 +922,8 @@ it.live('a refused save stops publication even when a previous draft exists', ()
     yield* acted(() => buttons(editor('actions.publish'))[0]?.click());
     yield* networkIdle;
     expect(sent()).toEqual(['save-revision']);
+    expect(text()).toContain('Stránka nebyla zveřejněna.');
+    expect(text()).not.toContain(t('content.pages.system.draftSaved'));
     expect(text()).toContain(editor('errors.forbidden'));
   }),
 );
@@ -886,23 +950,110 @@ it.live('a refused publication keeps the new draft for retry and the old revisio
   }),
 );
 
-it.live('a failed address check after publication retries the address without republishing the revision', () =>
-  Effect.gen(function* retryAddress() {
+it.live(
+  'address refusal saves both edits without publishing and retries the saved head with the original URL intact',
+  () =>
+    Effect.gen(function* retryAddress() {
+      const page = found(uuid(3));
+      page.slug = 'puvodni';
+      refusedOperation = 'selection';
+      yield* mountLegalPage;
+      yield* typeInto('#article-slug', 'nova');
+      yield* pasteText(0, 'Test ');
+      yield* acted(() => buttons(editor('actions.publish'))[0]?.click());
+      yield* networkIdle;
+      expect(sent()).toEqual(['save-revision']);
+      expect(page.publishedRevision).toBe(uuid(53));
+      expect(page.slug).toBe('puvodni');
+      expect(text()).toContain('Stránka nebyla zveřejněna.');
+      expect(text()).toContain(editor('errors.forbidden'));
+      expect(text()).toContain(t('content.pages.system.draftSaved'));
+      expect(text()).toContain('5. 12. 2026');
+      expect(text()).toContain('17. 12. 2026');
+      refusedOperation = null;
+      unmountAll();
+      yield* mountLegalPage;
+      expect(document.querySelector<HTMLInputElement>('#article-slug')?.value).toBe('nova');
+      yield* acted(() => buttons(editor('actions.publish'))[0]?.click());
+      yield* networkIdle;
+      expect(sent()).toEqual(['save-revision', 'publish-revision']);
+      expect(payloadOf('publish-revision')).toMatchObject({
+        pageAddress: {
+          destination: { expectedVersion: 0, slug: 'nova' },
+          source: { expectedVersion: 1, slug: 'puvodni' },
+        },
+        revisionId: NEW_REVISION,
+      });
+      expect(page.slug).toBe('nova');
+      expect(text()).toContain(t('content.pages.system.actions.published'));
+    }),
+);
+
+it.live('a slug-only change preserves the publication date and publishes no duplicate text', () =>
+  Effect.gen(function* slugOnly() {
+    const page = found(uuid(3));
+    page.slug = 'stara';
+    yield* mountLegalPage;
+    yield* typeInto('#article-slug', 'nova');
+    yield* acted(() => buttons(editor('actions.publish'))[0]?.click());
+    yield* networkIdle;
+    expect(page.slug).toBe('nova');
+    expect(page.publishedRevision).toBe(uuid(53));
+    expect(text()).toContain('5. 12. 2026');
+    expect(buttons(editor('actions.publish'))[0]?.disabled).toBe(true);
+  }),
+);
+
+it.live('an occupied address is explained at the field, and a failed recheck leaves the page live', () =>
+  Effect.gen(function* blockedAddress() {
+    const page = found(uuid(3));
+    page.slug = 'puvodni';
+    refusedOperation = 'occupied';
+    yield* mountLegalPage;
+    yield* typeInto('#article-slug', 'obsazena');
+    yield* acted(() => {
+      document.querySelector('#article-slug')?.dispatchEvent(new Event('focusout', { bubbles: true }));
+    });
+    yield* networkIdle;
+    expect(text()).toContain(editor('errors.occupied'));
+    expect(sent()).toEqual([]);
+    yield* typeInto('#article-slug', 'jina');
+    expect(text()).not.toContain(editor('errors.occupied'));
+    refusedOperation = 'unavailable';
+    yield* pasteText(0, 'Test ');
+    rstest.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      yield* acted(() => buttons(editor('actions.publish'))[0]?.click(), settleOnFakeTimers);
+      yield* networkIdle;
+      yield* passFakeTime('30 seconds', { between: networkIdle });
+    } finally {
+      rstest.useRealTimers();
+    }
+    expect(sent()).toEqual(['save-revision']);
+    expect(page.publishedRevision).toBe(uuid(53));
+    expect(page.slug).toBe('puvodni');
+    expect(text()).toContain('Stránka nebyla zveřejněna.');
+    expect(text()).toContain(editor('errors.unavailable'));
+    expect(text()).toContain(t('content.pages.system.draftSaved'));
+  }),
+);
+
+it.live('unchanged and reverted pages keep their dates and cannot publish', () =>
+  Effect.gen(function* unchangedPage() {
     refusedOperation = 'selection';
     yield* mountLegalPage;
-    yield* pasteText(0, 'Test ');
-    yield* acted(() => buttons(editor('actions.publish'))[0]?.click());
+    const before = text();
+    const [publish] = buttons(editor('actions.publish'));
+    expect(publish?.disabled).toBe(true);
+    yield* typeInto('#article-title', 'Nový název');
+    expect(publish?.disabled).toBe(false);
+    yield* typeInto('#article-title', ' Obchodní podmínky ');
+    yield* typeInto('#article-slug', 'nove-podminky');
+    yield* typeInto('#article-slug', 'obchodni-podminky');
+    expect(publish?.disabled).toBe(true);
+    yield* acted(() => publish?.click());
     yield* networkIdle;
-    expect(found(uuid(3)).publishedRevision).toBe(NEW_REVISION);
-    expect(text()).not.toContain(t('content.pages.system.draftSaved'));
-    expect(text()).not.toContain(t('content.pages.system.actions.published'));
-    expect(text()).toContain(editor('errors.address'));
-    expect(text()).toContain(editor('errors.forbidden'));
-
-    refusedOperation = null;
-    yield* acted(() => buttons(editor('actions.publish'))[0]?.click());
-    yield* networkIdle;
-    expect(sent()).toEqual(['save-revision', 'publish-revision', 'change-selection']);
-    expect(text()).toContain(t('content.pages.system.actions.published'));
+    expect(sent()).toEqual([]);
+    expect(text()).toBe(before);
   }),
 );
