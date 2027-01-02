@@ -77,7 +77,7 @@ BEGIN
   FROM commerce_customer_context.customer_profiles AS profile
   WHERE profile.tenant_id = p_tenant_id
     AND profile.legal_entity_id = p_legal_entity_id
-    AND profile.customer_profile_id::text = p_profile_id
+    AND profile.customer_profile_id = commerce_customer_context.resource_uuid(p_profile_id)
     AND profile.profile_kind = p_profile_kind
   FOR UPDATE;
 
