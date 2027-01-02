@@ -8,7 +8,7 @@ import { Button } from '@techsio/ui-kit/atoms/button';
 import { Tooltip } from '@techsio/ui-kit/atoms/tooltip';
 import { useId, useState } from 'react';
 import { Option, Schema } from 'effect';
-import type { ContentBlock } from '@app/content-contracts/document/block';
+import type { DraftBlock } from './media/placement.ts';
 import { EditorContent, useEditor } from '@tiptap/react';
 import type { ReactNode } from 'react';
 import { contentBlocks, editorDocument, externalUrl, freshId, sanitizePaste } from './article-body.ts';
@@ -34,10 +34,10 @@ const button = (title: string, icon: ReactNode, click: () => boolean, active = f
   </Tooltip>
 );
 interface Props {
-  readonly blocks: readonly ContentBlock[];
+  readonly blocks: readonly DraftBlock[];
   readonly compact?: boolean;
   readonly label: string;
-  readonly onChange: (blocks: readonly ContentBlock[]) => void;
+  readonly onChange: (blocks: readonly DraftBlock[]) => void;
 }
 export const ArticleBodyEditor = ({ blocks, compact = false, label, onChange }: Props) => {
   const { t } = useModernI18n();

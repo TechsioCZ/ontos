@@ -115,6 +115,7 @@
         "actions": {
           "save": "Uložit koncept",
           "saving": "Ukládám…",
+          "newerEdits": "Předchozí verze byla uložena. Novější změny ještě uložte.",
           "saved": "Článek byl uložen.",
           "publish": "Publikovat",
           "publishing": "Publikuji…",

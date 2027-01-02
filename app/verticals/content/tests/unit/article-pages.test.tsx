@@ -14,6 +14,7 @@ import {
   waitUntil,
 } from '@app/admin-ui/testing/module-ui';
 import { spanText } from '@app/content-contracts/document/inline';
+import type { ArticleImageRequest } from '@app/content-contracts/article-image';
 import { ArticleImageApi } from '@app/content-contracts/article-image';
 import { downloadImage } from '../../src/cms/media/media-client.ts';
 import { storeImage } from '../../src/cms/article-client.ts';
@@ -47,7 +48,7 @@ import {
   shellGatewayIssuer,
 } from '@app/shared-contracts/testing/http-double';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { DateTime, Effect, Layer, Option, Record, Schema } from 'effect';
+import { DateTime, Deferred, Effect, Layer, Option, Record, Schema } from 'effect';
 import { afterEach, beforeEach, expect, it, rstest } from 'effect-rstest';
 
 import { ChangeSelectionActionApi } from '../../shared/apis/change-selection-action.ts';
@@ -71,7 +72,10 @@ import { WithdrawPublicationActionApi } from '../../shared/apis/withdraw-publica
 import { createContentActionSchemaErrorLive } from '../../api/create-content-action-problems.ts';
 import { createVariantActionSchemaErrorLive } from '../../api/create-variant-action-problems.ts';
 import { renameContentActionSchemaErrorLive } from '../../api/rename-content-action-problems.ts';
-import { saveRevisionActionSchemaErrorLive } from '../../api/save-revision-action-problems.ts';
+import {
+  saveRevisionActionProblem,
+  saveRevisionActionSchemaErrorLive,
+} from '../../api/save-revision-action-problems.ts';
 import { changeSelectionActionSchemaErrorLive } from '../../api/change-selection-action-problems.ts';
 import { publishRevisionActionSchemaErrorLive } from '../../api/publish-revision-action-problems.ts';
 import { withdrawPublicationActionSchemaErrorLive } from '../../api/withdraw-publication-action-problems.ts';
@@ -131,6 +135,9 @@ let publicationReply: 'lost' | 'unknown' | 'wrongAddress' | null = null;
 let delayedReply = Promise.withResolvers<null>();
 const renames: number[] = [];
 let refusedOperation: 'save' | 'publish' | 'selection' | 'unavailable' | 'occupied' | null = null;
+let revisionGate: Effect.Effect<void> = Effect.void;
+let refuseRevision = false;
+const previews: ArticleImageRequest[] = [];
 type RecordedPayload =
   | typeof UploadArticleImagePayloadSchema.Encoded
   | typeof ChangeSelectionPayloadSchema.Encoded
@@ -155,6 +162,9 @@ const resetFixtures = () => {
   delayedReply = Promise.withResolvers<null>();
   renames.length = 0;
   refusedOperation = null;
+  refuseRevision = false;
+  revisionGate = Effect.void;
+  previews.length = 0;
   calls.length = 0;
 };
 
@@ -360,6 +370,12 @@ const occupiedAddress = Schema.decodeUnknownSync(ContentSelectionListResponseSch
 
 const NEW_VARIANT = uuid(71);
 const NEW_REVISION = uuid(72);
+const coverAssetRef = {
+  moduleId: 'core.media',
+  resourceId: uuid(73),
+  resourceType: 'core.media.asset',
+  tenantId: uuid(74),
+} as const;
 
 const record = (action: string, payload: RecordedPayload) => {
   calls.push({ action, payload });
@@ -372,7 +388,7 @@ const network = browserNetwork(
     HttpApiBuilder.group(ImageApi, 'articleImage', (group) =>
       group.handle('execute', ({ payload }) =>
         Effect.sync(() => {
-          expect(payload).toEqual({ assetId: uuid(73), preview: true, rendition: 'full', variantId: NEW_VARIANT });
+          previews.push(payload);
           return { contentBase64: '/9j/', mimeType: 'image/jpeg' as const };
         }),
       ),
@@ -479,19 +495,16 @@ const network = browserNetwork(
         .handle('uploadArticleImage', ({ payload }) =>
           Effect.sync(() => {
             record('upload-article-image', payload);
-            return {
-              mediaAssetRef: {
-                moduleId: 'core.media',
-                resourceId: uuid(73),
-                resourceType: 'core.media.asset',
-                tenantId: uuid(74),
-              },
-            } as const;
+            return { mediaAssetRef: coverAssetRef };
           }),
         )
         .handle('execute', ({ payload }) =>
           Effect.gen(function* saveRevision() {
             record('save-revision', payload);
+            yield* revisionGate;
+            if (refuseRevision) {
+              return yield* Effect.fail(saveRevisionActionProblem.internal());
+            }
             if (delaySave) {
               yield* Effect.promise(() => delayedReply.promise);
             }
@@ -506,6 +519,7 @@ const network = browserNetwork(
               article.head = revisionId;
             }
             return {
+              ...(payload.coverUpload && { coverAssetRef }),
               contentId: payload.contentId,
               revisionId,
               ...(payload.pageAddress?.addressOnly !== true && { savedAt: '2026-12-17T10:00:00Z' }),
@@ -693,6 +707,113 @@ const rowButton = (title: string, label: string) => {
 beforeEach(resetFixtures);
 afterEach(unmountAll);
 
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNg+A8AAQIBAEK+vGgAAAAASUVORK5CYII=';
+const chooseImage = (method: 'browse' | 'drop', bodyAlt?: string) =>
+  Effect.gen(function* selectImage() {
+    const apply = bodyAlt === undefined ? 'Použít obrázek' : 'Vložit obrázek';
+    yield* acted(() => buttons(bodyAlt === undefined ? 'Vybrat obrázek' : 'Obrázek')[0]?.click());
+    yield* waitUntil(() => buttons(apply).length > 0);
+    yield* acted(() => {
+      const file = new File([Uint8Array.fromBase64(png)], 'foto.png', { type: 'image/png' });
+      if (method === 'drop') {
+        for (const type of ['dragover', 'drop']) {
+          const drop = Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
+            dataTransfer: {
+              items: [{ getAsFile: () => file, kind: 'file', webkitGetAsEntry: () => ({ isFile: true }) }],
+              types: ['Files'],
+            },
+          });
+          document.querySelector('[data-part="dropzone"]')?.dispatchEvent(drop);
+        }
+        return;
+      }
+      const transfer = new DataTransfer();
+      transfer.items.add(file);
+      const picker = Option.getOrThrow(Option.fromNullOr(document.querySelector<HTMLInputElement>('input[type=file]')));
+      picker.files = transfer.files;
+      picker.dispatchEvent(new Event('input', { bubbles: true }));
+      picker.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    yield* waitUntil(() => document.querySelector('[role=dialog] img') !== null);
+    expect(buttons(apply)[0]?.disabled).toBe(true);
+    yield* typeInto('input[id$="-alt"]', bodyAlt ?? 'Šroubek');
+    yield* acted(() => buttons(apply)[0]?.click());
+    yield* waitUntil(
+      () =>
+        document.querySelector(bodyAlt === undefined ? 'aside img[alt="Šroubek"]' : `figure img[alt="${bodyAlt}"]`) !==
+        null,
+    );
+  });
+
+it.live('cancelling an image edit and abandoning a new article leave the cover and body files local', () =>
+  Effect.gen(function* abandon() {
+    yield* Layer.build(network);
+    yield* mountNew;
+    yield* chooseImage('browse');
+    yield* acted(() => buttons('Upravit nebo nahradit')[0]?.click());
+    yield* typeInto('input[id$="-alt"]', 'Nepoužívat');
+    yield* acted(() => buttons('Zavřít')[0]?.click());
+    yield* waitUntil(() => document.querySelector('[role=dialog]') === null);
+    expect(document.querySelector('aside img')?.getAttribute('alt')).toBe('Šroubek');
+    yield* chooseImage('drop', 'Dílna');
+    unmountAll();
+    yield* networkIdle;
+    expect(sent()).toEqual([]);
+  }),
+);
+
+it.live('retries images on a saved draft and keeps edits made while the revision is in flight', () =>
+  Effect.gen(function* savedCover() {
+    yield* Layer.build(network);
+    yield* mountEdit(uuid(2));
+    yield* waitUntil(() => text().includes('Perex: Nerez'));
+    yield* chooseImage('browse');
+    yield* chooseImage('browse', 'Detail');
+    expect(sent()).toEqual([]);
+    expect(previews).toEqual([]);
+    const save = () => buttons(editor('actions.save'))[0]?.click();
+    refuseRevision = true;
+    yield* acted(save);
+    yield* waitUntil(() => text().includes(editor('errors.unavailable')));
+    expect(document.querySelector('aside img[alt="Šroubek"]')?.getAttribute('src')).toContain(png);
+    expect(document.querySelector('figure img[alt="Detail"]')?.getAttribute('src')).toContain(png);
+    const gate = yield* Deferred.make<boolean>();
+    revisionGate = Deferred.await(gate).pipe(Effect.asVoid);
+    refuseRevision = false;
+    yield* acted(save);
+    yield* waitUntil(() => sent().filter((action) => action === 'save-revision').length === 2);
+    yield* acted(() => buttons('Upravit obrázek')[0]?.click());
+    yield* typeInto('input[id$="-alt"]', 'Nový detail');
+    yield* acted(() => buttons('Uložit změny')[0]?.click());
+    yield* acted(() => buttons('Upravit nebo nahradit')[0]?.click());
+    yield* typeInto('input[id$="-alt"]', 'Nový popis');
+    yield* acted(() => buttons('Použít obrázek')[0]?.click());
+    yield* Deferred.succeed(gate, true);
+    yield* networkIdle;
+    yield* waitUntil(() => text().includes(editor('actions.newerEdits')));
+    expect(buttons(editor('actions.publish'))[0]?.disabled).toBe(true);
+    yield* waitUntil(() => previews.length > 0);
+    expect(previews[0]).toEqual({ assetId: uuid(73), preview: true, rendition: 'full', variantId: uuid(102) });
+    expect(payloadOf('save-revision')).toMatchObject({
+      contentId: uuid(2),
+      coverUpload: { alt: 'Šroubek', image: { full: { contentBase64: png } } },
+      expectedHeadRevisionId: uuid(52),
+      variantId: uuid(102),
+    });
+    yield* acted(save);
+    yield* networkIdle;
+    expect(sent()).toEqual(['upload-article-image', 'save-revision', 'save-revision', 'save-revision']);
+    expect(calls.at(-1)?.payload).toMatchObject({
+      document: {
+        blocks: expect.arrayContaining([expect.objectContaining({ alt: 'Nový detail', assetRef: coverAssetRef })]),
+        coverImage: { alt: 'Nový popis', assetRef: coverAssetRef },
+      },
+      expectedHeadRevisionId: NEW_REVISION,
+    });
+    expect(calls.at(-1)?.payload).not.toHaveProperty('coverUpload');
+  }),
+);
+
 it.live('uploads to the saved variant and reads private bytes through its staff preview', () =>
   Effect.gen(function* articleImage() {
     yield* Layer.build(network);
@@ -703,6 +824,7 @@ it.live('uploads to the saved variant and reads private bytes through its staff 
     const ref = yield* storeImage(owner, image);
     expect(payloadOf('upload-article-image')).toEqual({ ...owner, image });
     const preview = yield* downloadImage(owner.variantId, ref.resourceId);
+    expect(previews[0]).toEqual({ assetId: uuid(73), preview: true, rendition: 'full', variantId: NEW_VARIANT });
     expect(preview.type).toBe('image/jpeg');
     expect(preview.size).toBe(3);
   }),
@@ -833,6 +955,7 @@ it.live('saving a new article creates the Content, its Tenant variant, the revis
     yield* typeInto('#article-slug', 'novy-clanek-o-roubech');
     yield* pasteText(0, 'Krátký úvod článku.');
     yield* pasteText(1, 'Text prvního odstavce.');
+    yield* chooseImage('drop');
     yield* acted(() => buttons(editor('actions.save'))[0]?.click());
     yield* networkIdle;
     yield* waitUntil(() => buttons(editor('actions.publish'))[0]?.disabled === false);
@@ -841,6 +964,10 @@ it.live('saving a new article creates the Content, its Tenant variant, the revis
     expect(payloadOf('create-variant')).toEqual({ contentId: NEW_ARTICLE, language: 'cs', scope: TENANT });
     expect(payloadOf('save-revision')).toMatchObject({
       contentId: NEW_ARTICLE,
+      coverUpload: {
+        alt: 'Šroubek',
+        image: { filename: 'foto.png', full: { contentBase64: png, height: 1, width: 1 } },
+      },
       document: {
         blocks: [
           { spans: [{ text: 'Krátký úvod článku.', type: 'text' }], type: 'paragraph' },
@@ -850,6 +977,38 @@ it.live('saving a new article creates the Content, its Tenant variant, the revis
       },
       variantId: NEW_VARIANT,
     });
+    yield* acted(() => buttons(editor('actions.save'))[0]?.click());
+    yield* networkIdle;
+    expect(calls.at(-1)?.payload).toMatchObject({
+      document: { coverImage: { alt: 'Šroubek', assetRef: coverAssetRef } },
+      expectedHeadRevisionId: NEW_REVISION,
+    });
+    expect(calls.at(-1)?.payload).not.toHaveProperty('coverUpload');
+  }),
+);
+
+it.live('retries a failed first revision without creating another article or overwriting newer edits', () =>
+  Effect.gen(function* retry() {
+    yield* Layer.build(network);
+    yield* mountNew;
+    yield* typeInto('#article-title', 'Nový článek');
+    yield* typeInto('#article-slug', 'novy-clanek');
+    yield* pasteText(0, 'Perex nového článku.');
+    refuseRevision = true;
+    const save = () => buttons(editor('actions.save'))[0]?.click();
+    yield* acted(() => {
+      save();
+      save();
+    });
+    yield* waitUntil(() => text().includes(editor('errors.unavailable')));
+    yield* typeInto('#article-title', 'Upravený článek');
+    refuseRevision = false;
+    yield* acted(save);
+    yield* networkIdle;
+    expect(sent()).toEqual(['create-content', 'create-variant', 'save-revision', 'save-revision']);
+    expect(calls.at(-1)?.payload).toEqual(payloadOf('save-revision'));
+    expect(document.querySelector<HTMLInputElement>('#article-title')?.value).toBe('Upravený článek');
+    expect(buttons(editor('actions.publish'))[0]?.disabled).toBe(true);
   }),
 );
 
@@ -1253,5 +1412,104 @@ it.live('a save completing after newer edits cannot publish the older text', () 
     expect(text()).toContain(editor('errors.newerEdits'));
     expect(document.querySelector<HTMLInputElement>('#article-title')?.value).toBe('Novější znění');
     expect(buttons(editor('actions.publish'))[0]?.disabled).toBe(false);
+  }),
+);
+
+it.live('recovery of an older page revision does not publish over edits or forget a pending URL', () =>
+  Effect.gen(function* replayPage() {
+    const page = found(uuid(3));
+    page.slug = 'puvodni';
+    yield* mountLegalPage;
+    yield* typeInto('#article-title', 'První verze');
+    yield* typeInto('#article-slug', 'nova');
+    refuseRevision = true;
+    yield* acted(() => buttons(editor('actions.publish'))[0]?.click());
+    yield* networkIdle;
+    yield* typeInto('#article-title', 'Novější verze');
+    expect(buttons(editor('actions.publish'))[0]?.disabled).toBe(true);
+    refuseRevision = false;
+    yield* acted(() => buttons(editor('actions.save'))[0]?.click());
+    yield* networkIdle;
+    expect(sent()).toEqual(['save-revision', 'save-revision']);
+    expect(calls.at(-1)?.payload).toEqual(payloadOf('save-revision'));
+    expect(page.slug).toBe('puvodni');
+    expect(page.publishedRevision).toBe(uuid(53));
+    expect(page.draftSlug).toBe('nova');
+    expect(document.querySelector<HTMLInputElement>('#article-title')?.value).toBe('Novější verze');
+    yield* acted(() => buttons(editor('actions.publish'))[0]?.click());
+    yield* networkIdle;
+    expect(calls.at(-2)?.payload).toMatchObject({
+      document: { title: 'Novější verze' },
+      pageAddress: { expectedDraftSlug: 'nova', slug: 'nova' },
+    });
+    expect(page.slug).toBe('nova');
+    expect(renames).toEqual([2, 3]);
+  }),
+);
+
+it.live('publishes a new inline image once and preserves its revision when only the address changes', () =>
+  Effect.gen(function* inlineOnly() {
+    const page = found(uuid(3));
+    page.slug = 'puvodni';
+    yield* mountLegalPage;
+    yield* chooseImage('drop', 'Detail');
+    const publishLabel = editor('actions.publish');
+    yield* acted(() => buttons(publishLabel)[0]?.click());
+    yield* networkIdle;
+    expect(payloadOf('save-revision')).toMatchObject({ pageAddress: { addressOnly: false } });
+    expect(page.publishedRevision).toBe(NEW_REVISION);
+    expect(buttons(publishLabel)[0]?.disabled).toBe(true);
+
+    const changeAlt = (alt: string) =>
+      Effect.gen(function* changeInlineAlt() {
+        yield* acted(() => buttons('Upravit obrázek')[0]?.click());
+        yield* typeInto('input[id$="-alt"]', alt);
+        yield* acted(() => buttons('Uložit změny')[0]?.click());
+        yield* waitUntil(() => document.querySelector('figure img')?.getAttribute('alt') === alt);
+      });
+    yield* changeAlt('Jiný detail');
+    expect(buttons(publishLabel)[0]?.disabled).toBe(false);
+    yield* changeAlt('Detail');
+    expect(buttons(publishLabel)[0]?.disabled).toBe(true);
+
+    yield* typeInto('#article-slug', 'nova');
+    yield* acted(() => buttons(publishLabel)[0]?.click());
+    yield* networkIdle;
+    expect(sent()).toEqual([
+      'upload-article-image',
+      'save-revision',
+      'publish-revision',
+      'save-revision',
+      'publish-revision',
+    ]);
+    expect(calls.at(-2)?.payload).toMatchObject({ pageAddress: { addressOnly: true, slug: 'nova' } });
+    expect(calls.at(-1)?.payload).toMatchObject({ revisionId: NEW_REVISION });
+    expect(page.slug).toBe('nova');
+  }),
+);
+
+it.live('publishing a page with cover and inline media and an address uses one resolved revision', () =>
+  Effect.gen(function* mediaPage() {
+    const page = found(uuid(3));
+    page.slug = 'puvodni';
+    yield* mountLegalPage;
+    yield* chooseImage('browse');
+    expect(buttons(editor('actions.publish'))[0]?.disabled).toBe(false);
+    yield* chooseImage('drop', 'Detail');
+    yield* typeInto('#article-slug', 'nova');
+    yield* acted(() => buttons(editor('actions.publish'))[0]?.click());
+    yield* networkIdle;
+    expect(sent()).toEqual(['upload-article-image', 'save-revision', 'publish-revision']);
+    expect(payloadOf('save-revision')).toMatchObject({
+      coverUpload: { alt: 'Šroubek' },
+      pageAddress: { addressOnly: false, slug: 'nova' },
+    });
+    const { document } = yield* Schema.decodeUnknownEffect(SaveRevisionPayloadSchema)(payloadOf('save-revision'));
+    expect(document.blocks).toContainEqual(expect.objectContaining({ alt: 'Detail', assetRef: coverAssetRef }));
+    expect(payloadOf('publish-revision')).toMatchObject({
+      pageAddress: { destination: { slug: 'nova' } },
+      revisionId: NEW_REVISION,
+    });
+    expect(buttons(editor('actions.publish'))[0]?.disabled).toBe(true);
   }),
 );

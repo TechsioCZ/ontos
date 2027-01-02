@@ -11,25 +11,26 @@ import { browserRuntime } from '../../runtime/browser-effect-runtime.ts';
 import { storeImage } from '../article-client.ts';
 import type { MediaOwner } from '../article-client.ts';
 import { downloadImage } from './media-client.ts';
-import type { UploadStage } from './upload.ts';
-import { articleImageConstraints, uploadImage } from './upload.ts';
+import type { PendingCover } from '../article-model.ts';
+import type { PreparedImage, UploadStage } from './upload.ts';
+import { articleImageConstraints, prepareImage, uploadImage } from './upload.ts';
 import { captionOf, describePlacement } from './placement.ts';
-import type { Placement } from './placement.ts';
+import type { Description, Placement } from './placement.ts';
 
 export const ArticleMediaOwner = createContext<MediaOwner | null>(null);
 interface PreviewProps {
   readonly alt: string;
-  readonly asset: MediaAssetRef;
+  readonly asset: MediaAssetRef | PreparedImage;
   readonly pick?: () => void;
 }
 export const Preview = ({ alt, asset, pick }: PreviewProps) => {
   const [url, setUrl] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
-  const { resourceId } = asset;
+  const resourceId = 'resourceId' in asset ? asset.resourceId : undefined;
   const variantId = use(ArticleMediaOwner)?.variantId;
   useEffect(() => {
-    if (variantId === undefined) {
+    if (variantId === undefined || resourceId === undefined) {
       return constVoid;
     }
     let source: string | undefined;
@@ -55,7 +56,8 @@ export const Preview = ({ alt, asset, pick }: PreviewProps) => {
   if (failure !== null) {
     return <span>{failure}</span>;
   }
-  if (url === null) {
+  const source = 'src' in asset ? asset.src : url;
+  if (source === null) {
     return <span>Načítám náhled…</span>;
   }
   return (
@@ -65,7 +67,7 @@ export const Preview = ({ alt, asset, pick }: PreviewProps) => {
         className="max-h-64 max-w-full object-contain"
         onError={() => setFailure('Soubor nelze zobrazit jako obrázek.')}
         onLoad={() => setLoaded(true)}
-        src={url}
+        src={source}
       />
       {pick !== undefined && (
         <Button disabled={!loaded} onClick={pick} type="button">
@@ -82,35 +84,60 @@ const stages = {
   uploading: 'Nahrávám a ověřuji obrázek…',
 };
 interface Props {
+  readonly cover?: {
+    readonly apply: (cover: PendingCover) => void;
+    readonly pending: PendingCover | null;
+  };
   readonly existing?: readonly Placement[];
   readonly metadataTitle?: string;
   readonly onApply: (block: Placement) => void;
   readonly onClose: () => void;
   readonly original?: Placement;
 }
-const useUpload = (original: Placement | undefined, owner: MediaOwner | null) => {
-  const contentId = owner?.contentId;
-  const variantId = owner?.variantId;
+const selectImage = Effect.fn('ArticleMedia.select')(function* selectArticleImage(
+  file: File,
+  owner: MediaOwner | null,
+  progress: (stage: UploadStage) => void,
+) {
+  if (owner === null) {
+    return yield* prepareImage(file);
+  }
+  return yield* uploadImage(file, (image) => storeImage(owner, image), progress);
+});
+
+const assetOf = (block: Placement) => ('pending' in block ? block.pending : block.assetRef);
+
+const useUpload = ({ cover, metadataTitle, original }: Props, owner: MediaOwner | null) => {
+  const local = cover !== undefined || metadataTitle === undefined;
+  const contentId = local ? undefined : owner?.contentId;
+  const variantId = local ? undefined : owner?.variantId;
+  const [alt, setAlt] = useState(cover?.pending?.alt ?? original?.alt ?? '');
   const [file, setFile] = useState<File | null>(null);
-  const [asset, setAsset] = useState<MediaAssetRef | undefined>(original?.assetRef);
+  const [asset, setAsset] = useState<MediaAssetRef | PreparedImage | undefined>(
+    cover?.pending?.file ?? (original && assetOf(original)),
+  );
   const [stage, setStage] = useState<UploadStage | 'error' | 'denied' | null>(null);
   useEffect(() => {
-    if (file === null || contentId === undefined || variantId === undefined) {
+    if (file === null) {
       return constVoid;
     }
+    const target = contentId === undefined || variantId === undefined ? null : { contentId, variantId };
     const fiber = browserRuntime.runFork(
-      uploadImage(file, (image) => storeImage({ contentId, variantId }, image), setStage).pipe(
-        Effect.match({
-          onFailure: (error) => setStage(error === 'forbidden' ? 'denied' : 'error'),
-          onSuccess: setAsset,
-        }),
-      ),
+      Effect.match(selectImage(file, target, setStage), {
+        onFailure: (error) => setStage(error === 'forbidden' ? 'denied' : 'error'),
+        onSuccess: (selection) => {
+          setAsset(selection);
+          if ('image' in selection) {
+            setStage(null);
+          }
+        },
+      }),
     );
     return () => {
       browserRuntime.runFork(Fiber.interrupt(fiber));
     };
   }, [file, contentId, variantId]);
-  const busy = stage !== null && stage !== 'error' && stage !== 'denied' && stage !== 'ready';
+  const busy = stage === 'reading' || stage === 'uploading';
   const selectFile = (selected: File | null) => {
     if (busy || selected === null) {
       return;
@@ -119,7 +146,18 @@ const useUpload = (original: Placement | undefined, owner: MediaOwner | null) =>
     setStage('reading');
     setFile(selected);
   };
-  return { asset, busy, selectFile, setAsset, setFile, setStage, stage };
+  return {
+    alt,
+    asset,
+    busy,
+    requiresOwner: !local && owner === null,
+    selectFile,
+    setAlt,
+    setAsset,
+    setFile,
+    setStage,
+    stage,
+  };
 };
 const UploadStatus = ({ busy, stage }: Pick<ReturnType<typeof useUpload>, 'busy' | 'stage'>) => {
   const { t } = useModernI18n();
@@ -141,39 +179,39 @@ const actionLabel = (metadataTitle: string | undefined, original: Placement | un
   }
   return original === undefined ? 'Vložit obrázek' : 'Uložit změny';
 };
-export const MediaDialog = ({ existing, metadataTitle, onApply, onClose, original }: Props) => {
+const applySelection = (
+  { cover, onApply, original }: Props,
+  asset: MediaAssetRef | PreparedImage,
+  fields: Description,
+) => {
+  if ('image' in asset && cover !== undefined) {
+    const alt = fields.alt.trim();
+    return alt === '' ? undefined : () => cover.apply({ alt, file: asset });
+  }
+  const base = original ?? { blockId: 'image', type: 'mediaPlacement' as const };
+  const result = describePlacement(
+    'image' in asset ? { ...base, pending: asset } : { ...base, assetRef: asset },
+    fields,
+  );
+  return Option.isSome(result) ? () => onApply(result.value) : undefined;
+};
+
+export const MediaDialog = (props: Props) => {
+  const { existing, metadataTitle, onClose, original } = props;
   const { t } = useModernI18n();
   const id = useId();
   const owner = use(ArticleMediaOwner);
-  const { asset, busy, selectFile, setAsset, setFile, setStage, stage } = useUpload(original, owner);
-  const [alt, setAlt] = useState(original?.alt ?? '');
+  const { alt, asset, busy, requiresOwner, selectFile, setAlt, setAsset, setFile, setStage, stage } = useUpload(
+    props,
+    owner,
+  );
   const [decorative, setDecorative] = useState(original?.decorative === true);
   const [caption, setCaption] = useState(original === undefined ? '' : captionOf(original));
-  const result =
-    asset === undefined
-      ? Option.none<Placement>()
-      : describePlacement(
-          original === undefined
-            ? {
-                assetRef: asset,
-                blockId: 'image',
-                type: 'mediaPlacement',
-              }
-            : { ...original, assetRef: asset },
-          { alt, caption, decorative },
-        );
+  const apply = asset === undefined ? undefined : applySelection(props, asset, { alt, caption, decorative });
   return (
     <Dialog
       actions={
-        <Button
-          disabled={Option.isNone(result)}
-          onClick={() => {
-            if (Option.isSome(result)) {
-              onApply(result.value);
-            }
-          }}
-          type="button"
-        >
+        <Button disabled={apply === undefined} onClick={apply} type="button">
           {actionLabel(metadataTitle, original)}
         </Button>
       }
@@ -190,7 +228,7 @@ export const MediaDialog = ({ existing, metadataTitle, onApply, onClose, origina
       <div className="flex flex-col gap-200">
         {(original === undefined || metadataTitle !== undefined) && (
           <>
-            {owner === null ? (
+            {requiresOwner ? (
               <p>Nejdříve uložte koncept článku, pak můžete nahrát obrázek.</p>
             ) : (
               <FileUpload
@@ -226,10 +264,10 @@ export const MediaDialog = ({ existing, metadataTitle, onApply, onClose, origina
                   {existing.map((block) => (
                     <Preview
                       alt={block.alt ?? ''}
-                      asset={block.assetRef}
+                      asset={assetOf(block)}
                       key={block.blockId}
                       pick={() => {
-                        setAsset(block.assetRef);
+                        setAsset(assetOf(block));
                         if (metadataTitle !== undefined) {
                           setAlt(block.alt ?? '');
                         }
@@ -243,7 +281,9 @@ export const MediaDialog = ({ existing, metadataTitle, onApply, onClose, origina
             )}
           </>
         )}
-        {asset !== undefined && <Preview alt={decorative ? '' : alt} asset={asset} key={asset.resourceId} />}
+        {asset !== undefined && (
+          <Preview alt={decorative ? '' : alt} asset={asset} key={'resourceId' in asset ? asset.resourceId : 'local'} />
+        )}
         {metadataTitle === undefined && (
           <Switch checked={decorative} name={`${id}-decorative`} onCheckedChange={setDecorative}>
             Dekorativní obrázek

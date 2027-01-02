@@ -6,7 +6,8 @@ import {
 } from '@app/core-runtime/media/image-contract';
 import type { MediaImageUpload } from '@app/core-runtime/media/image-contract';
 import type { MediaAssetRef } from '@app/core-runtime/resources/media-asset';
-import { Effect, Schema } from 'effect';
+import { SecureRandom } from 'effect/crypto';
+import { Data, Effect, Schema } from 'effect';
 import { Base64 } from 'effect/encoding';
 
 export const articleImageConstraints = {
@@ -39,14 +40,17 @@ const dimensions = (src: string) =>
       image.src = '';
     });
   }).pipe(Effect.timeout('30 seconds'));
-/** The Content action owns both storage and the link. No reference is insertable until it commits. */
-export const uploadImage = Effect.fn('ArticleMedia.upload')(function* uploadImage<E, R>(
+export class PreparedImage extends Data.Class<{
+  readonly image: MediaImageUpload;
+  readonly src: string;
+}> {
+  readonly uploadId = SecureRandom.uuidV4Unsafe();
+}
+
+export const prepareImage = Effect.fn('ArticleMedia.prepare')(function* prepareImage(
   file: File,
-  store: (image: MediaImageUpload) => Effect.Effect<MediaAssetRef, E, R>,
-  progress: (stage: UploadStage) => void,
   measure: typeof dimensions = dimensions,
 ) {
-  yield* Effect.sync(() => progress('reading'));
   if (file.size > articleImageConstraints.maxFileSize) {
     return yield* Effect.fail('too-large');
   }
@@ -57,11 +61,23 @@ export const uploadImage = Effect.fn('ArticleMedia.upload')(function* uploadImag
     return yield* Effect.fail('unsupported-image');
   }
   const contentBase64 = Base64.encode(bytes);
-  const size = yield* measure(`data:${mime};base64,${contentBase64}`);
+  const src = `data:${mime};base64,${contentBase64}`;
+  const size = yield* measure(src);
   const image = yield* Schema.decodeUnknownEffect(MediaImageUploadSchema)({
     filename: file.name,
     full: { ...size, contentBase64 },
   });
+  return new PreparedImage({ image, src });
+});
+
+export const uploadImage = Effect.fn('ArticleMedia.upload')(function* uploadImage<E, R>(
+  file: File,
+  store: (image: MediaImageUpload) => Effect.Effect<MediaAssetRef, E, R>,
+  progress: (stage: UploadStage) => void,
+  measure: typeof dimensions = dimensions,
+) {
+  yield* Effect.sync(() => progress('reading'));
+  const { image } = yield* prepareImage(file, measure);
   yield* Effect.sync(() => progress('uploading'));
   const asset = yield* store(image);
   yield* Effect.sync(() => progress('ready'));
