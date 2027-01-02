@@ -34,7 +34,7 @@ const slovak = publishedArticle({
 });
 const aboutUs = publishedArticle({ kind: "PAGE", title: "O nás", useKey: "page-o-nas" });
 
-let published: (ContentJson & { readonly revisionId: string })[];
+let published: (ContentJson & { readonly publishedAt?: string; readonly revisionId: string })[];
 let refusal: Response | null;
 /** Use keys whose text the edge refuses with the owner's 403, the way an article naming a Product does without Assortment. */
 let forbidden: string[];
@@ -69,7 +69,8 @@ const contentsRoute = (request: Request): Response | undefined => {
       entries: [
         ...matching.slice(start, end).map((content) => ({
           ...publishedEntry(content.useKey, content.language, content.contentId),
-          ...("revisionId" in content && { revisionId: content.revisionId }),
+          publishedAt: content.publishedAt,
+          revisionId: content.revisionId,
         })),
         { language: "cs", outcome: "NO_SELECTION", useKey: "blog-bez-vyberu" },
         {
@@ -220,18 +221,23 @@ describe("blog articles from OntOS Content", () => {
   });
 
   it.each([1, 2, 3])(
-    "shows page %i of 59 articles in discovery order, reading only visible bodies",
+    "shows page %i of 59 articles newest first, reading only visible bodies",
     async (page) => {
       const BlogPage = runtime.listPage.default;
-      published = Array.from({ length: 59 }, (_, index) =>
-        publishedArticle({ title: `Článek ${index}`, useKey: `blog-clanek-${index}` }),
+      const newestFirst = Array.from({ length: 59 }, (_, index) =>
+        publishedArticle({
+          publishedAt: new Date(Date.UTC(2027, 0, 1, 12, 0, -Math.ceil(index / 2))).toISOString(),
+          title: `Článek ${index}`,
+          useKey: `blog-clanek-${index}`,
+        }),
       );
+      published = [...newestFirst.slice(7), ...newestFirst.slice(0, 7)];
       const { container } = await runtime.renderPage(
         <BlogPage searchParams={Promise.resolve({ page: String(page) })} />,
       );
       const links = articleLinks(container);
       expect(links).toEqual(
-        published
+        newestFirst
           .slice((page - 1) * 24, page * 24)
           .map((content) => `/cs/blog/${content.useKey.slice(5)}`),
       );

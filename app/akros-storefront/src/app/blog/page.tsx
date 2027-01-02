@@ -42,7 +42,7 @@ export const generateMetadata = async (props: BlogPageProps): Promise<Metadata> 
 };
 
 /**
- * The articles staff published in OntOS Content for this market's language, in Content's order. A blog Content cannot
+ * The articles staff published in OntOS Content for this market's language, newest first. A blog Content cannot
  * be read for is the outage message with a retry: never an empty blog, never the generic error page.
  */
 const BlogPage = async (props: BlogPageProps) => {

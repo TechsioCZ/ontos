@@ -15,6 +15,7 @@ import {
   readCompanyProfile,
 } from "@/ontos/company-account";
 import { readCustomerProfile } from "@/ontos/customer-profile";
+import { OntosError } from "@/ontos/gateway";
 import { companyOf } from "@/ontos/session-company";
 import type { SessionCompany } from "@/ontos/session-company";
 import { readCustomerRetailConsents } from "@/ontos/retail-consents";
@@ -27,7 +28,13 @@ export const generateMetadata = async (): Promise<Metadata> => {
 
 const readConsents = async () => {
   const { locale } = await getActiveMarket();
-  return await readCustomerRetailConsents(locale);
+  try {
+    return { consents: await readCustomerRetailConsents(locale), kind: "ready" as const };
+  } catch (error) {
+    return OntosError.is(error) && error.status === 403
+      ? { kind: "newsletter" as const }
+      : { kind: "unavailable" as const };
+  }
 };
 /** Starts every owner read of the page at once; each settles on its own, so none holds back the others. */
 const readDetails = () => ({
@@ -50,15 +57,14 @@ const Addresses = async ({ read }: { read: Details["addressBook"] }) => {
   );
 };
 const Consents = async ({ read }: { read: Details["consents"] }) => {
-  const [consents] = await read;
-  return (
-    <CustomerConsents
-      initial={
-        consents.status === "fulfilled"
-          ? { consents: consents.value, state: "ready" }
-          : { state: "unavailable" }
-      }
-    />
+  const [result] = await read;
+  if (result.status === "rejected") {
+    return <CustomerConsents initial={{ state: "unavailable" }} />;
+  }
+  return result.value.kind === "ready" ? (
+    <CustomerConsents initial={{ consents: result.value.consents, state: "ready" }} />
+  ) : (
+    <CustomerConsents initial={{ state: result.value.kind }} />
   );
 };
 

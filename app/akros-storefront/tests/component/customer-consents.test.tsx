@@ -3,6 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { Option, Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "@rstest/core";
 import { CustomerConsents } from "@/features/account/customer-consents";
+import { cs } from "@/i18n/cs";
+import type { CustomerNewsletterConsent } from "@/ontos/consent-model";
 import type { RetailConsent } from "@/ontos/retail-consent-model";
 import { renderStorefront as render } from "../support/storefront";
 import { browserAt, serveHttp } from "../support/http";
@@ -37,6 +39,12 @@ const ChangeSchema = Schema.Struct({
 type Change = typeof ChangeSchema.Type;
 const decodeChange = Schema.decodeUnknownOption(ChangeSchema);
 
+const ConsentChoiceSchema = Schema.Struct({
+  decision: Schema.Literals(["GRANTED", "WITHDRAWN"]),
+  expectedRevision: Schema.Number,
+});
+const decodeConsentChoice = Schema.decodeUnknownOption(ConsentChoiceSchema);
+
 const updated = (item: RetailConsent, state: "GIVEN" | "WITHDRAWN"): RetailConsent => {
   if (state === "GIVEN") {
     const { notice: _notice, ...withoutNotice } = item;
@@ -48,16 +56,55 @@ const updated = (item: RetailConsent, state: "GIVEN" | "WITHDRAWN"): RetailConse
 describe("customer consents UI", () => {
   let network: Awaited<ReturnType<typeof serveHttp>>;
   let consents: RetailConsent[];
+  let newsletter: CustomerNewsletterConsent;
+  let denied: boolean;
   let requests: Change[];
   let reads: number;
 
   beforeEach(async () => {
     consents = [emailConsent, otherConsent];
+    newsletter = {
+      decision: "ABSENT",
+      notice: {
+        language: "cs",
+        noticeVersionId: "newsletter.cs.v1",
+        wording: "Text newsletterového souhlasu.",
+      },
+      revision: 0,
+    };
+    denied = false;
     requests = [];
     reads = 0;
     network = await serveHttp(async (request) => {
-      if (new URL(request.url).pathname !== "/api/ontos/account/consents") {
+      const path = new URL(request.url).pathname;
+      if (path === "/api/ontos/account/consent") {
+        if (request.method === "GET") {
+          return Response.json({ consent: newsletter });
+        }
+        const choice = Option.getOrNull(
+          decodeConsentChoice(await request.json().catch(() => null)),
+        );
+        if (choice === null) {
+          return Response.json({ message: "Invalid" }, { status: 400 });
+        }
+        if (choice.expectedRevision !== newsletter.revision) {
+          return Response.json({ message: "Stav se změnil." }, { status: 409 });
+        }
+        newsletter = {
+          decision: choice.decision,
+          notice: newsletter.notice,
+          revision: newsletter.revision + 1,
+        };
+        return Response.json({ consent: newsletter });
+      }
+      if (path !== "/api/ontos/account/consents") {
         return new Response("Not found", { status: 404 });
+      }
+      if (denied) {
+        return Response.json(
+          { message: "Tuto změnu souhlasu nemáte oprávnění provést." },
+          { status: 403 },
+        );
       }
       if (request.method === "GET") {
         reads += 1;
@@ -132,5 +179,48 @@ describe("customer consents UI", () => {
     await user.click(screen.getByRole("button", { name: "Zkusit znovu" }));
     await waitFor(() => expect(screen.getByText("Text e-mailového souhlasu.")).toBeTruthy());
     expect(reads).toBe(1);
+  });
+
+  it("shows and saves the newsletter consent when the consent list is forbidden", async () => {
+    denied = true;
+    const newsletterCopy = cs.account.newsletter;
+    const user = userEvent.setup();
+    render(<CustomerConsents initial={{ state: "newsletter" }} />);
+    expect(screen.getByRole("heading", { level: 2, name: "Souhlasy" })).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    const checkbox = await screen.findByRole<HTMLInputElement>("checkbox", {
+      checked: false,
+      name: newsletterCopy.label,
+    });
+    expect(screen.queryByText("Text newsletterového souhlasu.")).toBeNull();
+    await user.click(checkbox);
+    await waitFor(() => expect(screen.getByText(newsletterCopy.saved)).toBeTruthy());
+    expect(newsletter).toMatchObject({ decision: "GRANTED", revision: 1 });
+    await user.click(screen.getByRole("button", { name: newsletterCopy.detailsAction }));
+    expect(await screen.findByText("Text newsletterového souhlasu.")).toBeTruthy();
+    expect(screen.getByText(newsletterCopy.acknowledgement)).toBeTruthy();
+    cleanup();
+    render(<CustomerConsents initial={{ state: "newsletter" }} />);
+    const reloaded = await screen.findByRole<HTMLInputElement>("checkbox", {
+      checked: true,
+      name: newsletterCopy.label,
+    });
+    expect(reloaded.checked).toBe(true);
+  });
+
+  it("falls back to the newsletter consent when the consent list becomes forbidden", async () => {
+    denied = true;
+    const newsletterCopy = cs.account.newsletter;
+    const user = userEvent.setup();
+    render(<CustomerConsents initial={{ state: "unavailable" }} />);
+    expect(screen.getByRole("alert").textContent).toContain("Souhlasy se teď nepodařilo načíst");
+    await user.click(screen.getByRole("button", { name: "Zkusit znovu" }));
+    const checkbox = await screen.findByRole<HTMLInputElement>("checkbox", {
+      checked: false,
+      name: newsletterCopy.label,
+    });
+    expect(checkbox.checked).toBe(false);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText("Text newsletterového souhlasu.")).toBeNull();
   });
 });

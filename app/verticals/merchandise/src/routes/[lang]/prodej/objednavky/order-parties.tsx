@@ -12,6 +12,8 @@ import { orderCustomerName, pendingFreight } from './order-eshop.ts';
 
 const key = (path: string) => `merchandise.pages.orders.detail.${path}`;
 
+const deliveryInstruction = (together: boolean) => key(together ? 'shipTogether' : 'partialDelivery');
+
 interface PartyRow {
   readonly label: string;
   readonly value: string | undefined;
@@ -136,6 +138,10 @@ export const OrderParties = ({
                 value: deliveryAddress === undefined ? undefined : addressLine(deliveryAddress),
               },
               { label: t('merchandise.ui.shipping'), value: shipping },
+              {
+                label: t(key('deliveryInstruction')),
+                value: order.shipTogether === undefined ? undefined : t(deliveryInstruction(order.shipTogether)),
+              },
               {
                 label: t(key('parcelReview')),
                 value: parcelWarning(order, t(key('parcelReviewDetails'))),
