@@ -342,7 +342,9 @@ const seedStableHistory = Effect.fn('SymmyCustomerImport.seedStableHistory')(fun
       effects: item.effects.filter(
         ({ operation }) =>
           operation.entrypointKey !== 'party.registry.update-party' &&
-          operation.entrypointKey !== 'commerce.tax.import-buyer-vat-status',
+          operation.entrypointKey !== 'commerce.tax.import-buyer-vat-status' &&
+          operation.entrypointKey !== 'commerce.customer-context.assign-counterparty-price-group' &&
+          operation.entrypointKey !== 'pricing.price-group-catalog.api.price-group-source-associations',
       ),
     })),
   };
