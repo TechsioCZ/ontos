@@ -752,6 +752,7 @@ export const en: Dictionary = {
   catalog: {
     categoryDescription: "Choose a subcategory or continue straight to the products.",
     categoryImageUnavailable: (name: string) => `Photo of the category ${name} is not available`,
+    continueToCategory: (name: string) => `Continue to ${name}`,
     emptyCategory: "There are currently no products in this category.",
     firstSteps: "Getting started",
     noFilteredProducts: "No products found. Adjust or clear the filters.",

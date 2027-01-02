@@ -745,6 +745,7 @@ export const cs = {
   catalog: {
     categoryDescription: "Vyberte podkategorii nebo pokračujte rovnou k produktům.",
     categoryImageUnavailable: (name: string) => `Fotografie kategorie ${name} není k dispozici`,
+    continueToCategory: (name: string) => `Pokračovat do kategorie ${name}`,
     emptyCategory: "V této kategorii momentálně nejsou žádné produkty.",
     firstSteps: "První kroky v e-shopu",
     noFilteredProducts: "Nenalezeny žádné produkty. Upravte nebo vymažte filtry.",

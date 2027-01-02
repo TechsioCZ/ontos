@@ -746,6 +746,7 @@ export const sk: Dictionary = {
   catalog: {
     categoryDescription: "Vyberte podkategóriu alebo pokračujte rovno k produktom.",
     categoryImageUnavailable: (name: string) => `Fotografia kategórie ${name} nie je k dispozícii`,
+    continueToCategory: (name: string) => `Pokračovať do kategórie ${name}`,
     emptyCategory: "V tejto kategórii momentálne nie sú žiadne produkty.",
     firstSteps: "Prvé kroky v e-shope",
     noFilteredProducts: "Nenašli sa žiadne produkty. Upravte alebo vymažte filtre.",

@@ -9,6 +9,7 @@ import { CategoryFilters } from "@/components/category-filters";
 import { parseCategoryFilters, categoryFilterParams } from "@/ontos/category-filters";
 import type { CategoryFilters as Filters, CategoryQuery } from "@/ontos/category-filters";
 import { CatalogPagination } from "@/components/catalog-pagination";
+import { PrimaryLinkButton } from "@/components/primary-link-button";
 import { ProductGrid } from "@/components/product-grid";
 import { StorefrontBreadcrumbs } from "@/components/storefront-breadcrumbs";
 import { StorefrontShell } from "@/components/storefront-shell";
@@ -65,6 +66,12 @@ const readListing = cache(async (categorySlug: string, q: string, requested: num
   return { currentPage: Math.min(requested, lastPage), itemCount: listing.total, listing };
 });
 
+/** The shared navigation holds exactly the categories with products, their own or their subcategories'. */
+const hasProducts = async (categoryId: string) => {
+  const stocked = await getCategoryModel("");
+  return stocked.getCategoryById(categoryId) !== undefined;
+};
+
 export const generateMetadata = async ({
   params,
   searchParams,
@@ -106,7 +113,32 @@ export const generateMetadata = async ({
     brand.metadata.description[brandLocale(await getStoreLocale())],
   );
   const seo = effectiveSeo(category, automatic);
-  return alternates === undefined ? seo : { alternates, ...seo };
+  const indexed = await hasProducts(category.id);
+  return {
+    ...(alternates !== undefined && { alternates }),
+    ...(!indexed && { robots: { follow: true, index: false } }),
+    ...seo,
+  };
+};
+
+/** In place of the listing of a category without products: the way on, to its nearest ancestor that has some. */
+const EmptyCategory = async ({ slug }: { slug: string }) => {
+  const [cs, navigation, stocked] = await Promise.all([
+    getDictionary(),
+    getNavigationModel(slug),
+    getCategoryModel(""),
+  ]);
+  const category = navigation.getCategoryBySlug(slug);
+  const ancestors = category ? navigation.getCategoryTrail(category).slice(0, -1) : [];
+  const target = ancestors.findLast(({ id }) => stocked.getCategoryById(id) !== undefined);
+  return (
+    <div className="sf-empty-state grid justify-items-start gap-4" data-testid="empty-category">
+      <p className="m-0">{cs.catalog.emptyCategory}</p>
+      <PrimaryLinkButton href={target ? categoryPath(target.slug) : "/"}>
+        {target ? cs.catalog.continueToCategory(target.name) : cs.errorPages.backHome}
+      </PrimaryLinkButton>
+    </div>
+  );
 };
 
 const CategoryPage = async ({ params, searchParams }: CategoryPageProps) => {
@@ -150,6 +182,10 @@ const CategoryPage = async ({ params, searchParams }: CategoryPageProps) => {
         throw result.reason;
       }
       const { currentPage, itemCount, listing } = result.value;
+      // No search either: there is nothing to search in.
+      if (itemCount === 0 && (!filtersActive || !(await hasProducts(node.id)))) {
+        return <EmptyCategory slug={slug} />;
+      }
       const { products, sessionRefused } = await withCustomerPrices(listing, renderOperation());
       return (
         <CategoryFilters
@@ -176,9 +212,7 @@ const CategoryPage = async ({ params, searchParams }: CategoryPageProps) => {
               />
             </section>
           ) : (
-            <p className="sf-empty-state">
-              {filtersActive ? cs.catalog.noFilteredProducts : cs.catalog.emptyCategory}
-            </p>
+            <p className="sf-empty-state">{cs.catalog.noFilteredProducts}</p>
           )}
         </CategoryFilters>
       );
