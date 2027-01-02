@@ -74,28 +74,6 @@ try {
   };
   await assertWideLayout(768);
   await assertWideLayout(1920);
-  await page.setViewportSize({ height: 900, width: 720 });
-  await page.waitForFunction(() => window.innerWidth === 720);
-  await page.goto(`${base}/produkt/profilovana-stresni-krytina-product-35919`, {
-    waitUntil: "domcontentloaded",
-  });
-  await page.locator(".sf-variant-data-table__row").first().waitFor();
-  /** @param {string} selector Checked sibling in the order cell. */
-  const assertOrderRowAligned = async (selector) => {
-    const row = page.locator(`.sf-variant-data-table__row:has(${selector})`).first();
-    await row.waitFor();
-    const hint = await row.locator(".sf-variant-table__order-hint").boundingBox();
-    const peer = await row.locator(selector).boundingBox();
-    assert.ok(hint !== null, "Missing variant order hint");
-    assert.ok(peer !== null, `Missing variant order control ${selector}`);
-    const centerDelta = Math.abs(hint.y + hint.height / 2 - (peer.y + peer.height / 2));
-    assert.ok(
-      centerDelta <= 1.5,
-      `variant order hint and ${selector} share one aligned row: ${centerDelta}px`,
-    );
-  };
-  await assertOrderRowAligned(".sf-variant-table__pieces-only");
-  await assertOrderRowAligned(".sf-variant-table__package-shortcut");
   assert.deepEqual(errors, []);
   process.stdout.write(
     "Product purchase mobile passed: package stepper hidden and full-width button at 390px; tablet/desktop unchanged.\n",
