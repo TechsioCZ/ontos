@@ -5,6 +5,7 @@ import {
   foldSearchText,
   holdsWords,
   readSearchQuery,
+  SEARCH_QUERY_MAX_LENGTH,
   searchRankOf,
   technicalSearchText,
 } from "@app/merchandise-storefront-contracts/search-text";
@@ -34,7 +35,7 @@ import {
 import { createMarketReadOperation, selectMarketEntry } from "./market";
 import { DEFAULT_MARKET_LOCALE } from "./market-locale";
 import { storefrontRuntime } from "./runtime";
-import { correctedWords, searchVocabularyOf } from "./search-typos";
+import { correctedWords, searchVocabularyOf, spelledAs } from "./search-typos";
 import type { SearchVocabulary } from "./search-typos";
 import { joined, MAX_STALE_MS } from "./shared-read";
 
@@ -47,7 +48,11 @@ const suggestionSchema = Schema.Struct({
   ...StorefrontSuggestionSchema.fields,
   /** The card as it travels: `projectProducts` reads the wire form, like every other catalogue answer. */
   product: Schema.StructWithRest(
-    Schema.Struct({ id: Schema.String, sku: Schema.optionalKey(Schema.String) }),
+    Schema.Struct({
+      id: Schema.String,
+      name: Schema.optionalKey(Schema.String),
+      sku: Schema.optionalKey(Schema.String),
+    }),
     [recordSchema],
   ),
 });
@@ -729,16 +734,36 @@ const isHit = ({ text, variants }: IndexedProduct, words: readonly string[]) => 
   );
 };
 
+/** The names that can hold a folded word, the products' own before those of their variants. */
+const namesHolding = (products: readonly IndexedProduct[], word: string): readonly string[] => [
+  ...products.flatMap(({ nameKey, product: { name } }) =>
+    name !== undefined && nameKey.includes(word) ? [name] : [],
+  ),
+  ...products.flatMap(({ variants }) =>
+    variants.flatMap((variant) => (textOf(variant).includes(word) ? [variant[1]] : [])),
+  ),
+];
+
+interface ReadQuery {
+  /** The corrected query for the visitor to read, with diacritics; none when the query is taken as typed. */
+  readonly corrected?: string;
+  /** What the search looks for. */
+  readonly term: string;
+}
 /**
  * The query as the search reads it: as typed while it finds anything, else with its misspelled words corrected. A word
  * that a category or a published text names is no typo, although no product holds it.
  */
-const readAs = (catalogue: Catalogue, titles: readonly PublishedTitle[], query: string): string => {
+const readQuery = (
+  catalogue: Catalogue,
+  titles: readonly PublishedTitle[],
+  query: string,
+): ReadQuery => {
   const { products } = catalogue;
   const { needle, words } = readSearchQuery(query);
   const hasHit = (asked: readonly string[]) => products.some((product) => isHit(product, asked));
   if (getBrandId() !== "akros" || words.length === 0 || hasHit(words)) {
-    return query;
+    return { term: query };
   }
   const names = [
     ...catalogue.categories.getCategories().map(({ name }) => name),
@@ -756,12 +781,24 @@ const readAs = (catalogue: Catalogue, titles: readonly PublishedTitle[], query: 
     products,
     isHit,
   );
-  return corrections === undefined
-    ? query
-    : needle
-        .split(/\s+/u)
-        .map((word) => corrections.get(word) ?? word)
-        .join(" ");
+  if (corrections === undefined) {
+    return { term: query };
+  }
+  return {
+    corrected: query
+      .slice(0, SEARCH_QUERY_MAX_LENGTH)
+      .trim()
+      .split(/\s+/u)
+      .map((typed) => {
+        const word = corrections.get(technicalSearchText(typed));
+        return word === undefined ? typed : spelledAs(namesHolding(products, word), word);
+      })
+      .join(" "),
+    term: needle
+      .split(/\s+/u)
+      .map((word) => corrections.get(word) ?? word)
+      .join(" "),
+  };
 };
 
 const searchCatalogue = (
@@ -803,6 +840,7 @@ const searchCatalogue = (
 /**
  * What the index answers for one query: a page of hits as the owner's search would give them (past the end the last
  * page), and all it can name. `readAs` is the query with its typos corrected: what the hits hold.
+ * `corrected` is that query as the visitor reads it, only when a typo was corrected.
  */
 export const searchSuggestions = async (
   scope: SuggestionScope,
@@ -814,9 +852,10 @@ export const searchSuggestions = async (
   const slot = slotOf(scope);
   const catalogue = await joined(catalogueOf(slot), caller);
   const titles = (slot.titles && usable(slot.titles)?.value) ?? [];
-  const term = readAs(catalogue, titles, query);
+  const { corrected, term } = readQuery(catalogue, titles, query);
   return {
     categories: catalogue.categories,
+    corrected,
     page: searchCatalogue(catalogue, scope.locale, term, pageSize, requested),
     readAs: term,
     titles,

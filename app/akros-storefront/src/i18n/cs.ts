@@ -1513,6 +1513,7 @@ export const cs = {
   search: {
     allResults: (count: number) => `Zobrazit všechny produkty (${count.toLocaleString("cs-CZ")})`,
     categories: "Kategorie",
+    corrected: (query: string) => `Zobrazujeme výsledky pro ${query}`,
     failed: "Vyhledávání se nepodařilo.",
     label: "Vyhledat v katalogu",
     loading: "Hledám v katalogu OntOS…",

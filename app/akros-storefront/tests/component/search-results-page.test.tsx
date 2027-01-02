@@ -34,6 +34,8 @@ const vruty: FixtureProduct = {
   id: "vruty",
   name: "Vruty DIN 7997",
   sku: "7997",
+  // As merchandise adds a synonym: one more word of the product's own texts.
+  text: "wkret",
   variants: [
     { id: "v1", name: "vrut M8 × 30", sku: "7997-830", text: "pozinkovaný" },
     { id: "v2", name: "vrut M8 × 50", sku: "7997-850", text: "nerez" },
@@ -265,6 +267,22 @@ describe("the results of a word", () => {
     // A misspelled word finds the same, and its link filters by the corrected word.
     const misspelled = await visitWithTexts({ q: "vruut nerez" });
     expect(misspelled.hrefs).toEqual(several.hrefs);
+  });
+
+  it("says which word the results are for when a typo was corrected, and only then", async () => {
+    const notice = "Zobrazujeme výsledky pro";
+    const corrected = await visit({ q: "srouub" });
+    expect(corrected.cards).toHaveLength(24);
+    expect(corrected.text).toContain("Dotaz: „srouub“");
+    expect(corrected.text).toContain(`${notice} šroub`);
+    // The rest of the query stays as it was typed.
+    const partly = await visit({ q: "Vruut DIN 7997" });
+    expect(partly.text).toContain(`${notice} vrut DIN 7997`);
+    // Without diacritics is no typo, nor is a synonym; a word without any hit is not corrected.
+    const typed = ["šroub", "sroub", "wkret", "neexistuje"];
+    const shown = await Promise.all(typed.map(async (q) => await visit({ q })));
+    expect(shown.map(({ cards }) => cards.length)).toEqual([24, 24, 1, 0]);
+    expect(shown.filter(({ text }) => text.includes(notice))).toEqual([]);
   });
 
   it.each(["šroub 07", "vrut pozinkovany"])(
