@@ -11,7 +11,8 @@ import { Array as Arr, DateTime, Option, Record, Schema } from 'effect';
 export const ARTICLE_KIND = 'ARTICLE';
 export const BLOG_USE_PREFIX = 'blog-';
 export const prefixFor = (kind: EditorialKind) => (kind === ARTICLE_KIND ? BLOG_USE_PREFIX : 'page-');
-export const publicPath = (kind: EditorialKind, slug: string) => (kind === ARTICLE_KIND ? `/blog/${slug}` : `/${slug}`);
+export const publicPath = (kind: EditorialKind, slug: string, language: string) =>
+  kind === ARTICLE_KIND ? `/blog/${slug}` : `/${language}/${slug}`;
 export const ARTICLE_LANGUAGES = ['cs', 'sk', 'en'] as const;
 
 export const ARTICLE_SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
@@ -220,17 +221,25 @@ const isSelectionOfTenant = (selection: ArticleSelectionState, kind: EditorialKi
   selection.target.kind === 'TENANT' && Option.isSome(articleSlugOfUseKey(selection.useKey, kind));
 
 /** The slug of the article's blog use at the Tenant; the preferred language's when several languages differ. */
+export const editorialSelection = (
+  selections: readonly ArticleSelectionState[],
+  preferredLanguage: string,
+  kind: EditorialKind = ARTICLE_KIND,
+): Option.Option<ArticleSelectionState> => {
+  const candidates = selections.filter((selection) => isSelectionOfTenant(selection, kind));
+  return Option.fromNullishOr(candidates.find((selection) => selection.language === preferredLanguage)).pipe(
+    Option.orElse(() => Arr.head(candidates)),
+  );
+};
+
 export const articleSlugOfSelections = (
   selections: readonly ArticleSelectionState[],
   preferredLanguage: string,
   kind: EditorialKind = ARTICLE_KIND,
-): Option.Option<string> => {
-  const candidates = selections.filter((selection) => isSelectionOfTenant(selection, kind));
-  const chosen = Option.fromNullishOr(candidates.find((selection) => selection.language === preferredLanguage)).pipe(
-    Option.orElse(() => Arr.head(candidates)),
+) =>
+  editorialSelection(selections, preferredLanguage, kind).pipe(
+    Option.flatMap((selection) => articleSlugOfUseKey(selection.useKey, kind)),
   );
-  return chosen.pipe(Option.flatMap((selection) => articleSlugOfUseKey(selection.useKey, kind)));
-};
 
 /** The slug the article is addressed by in one language, from that language's variant selection. */
 export const articleSlugForVariant = (

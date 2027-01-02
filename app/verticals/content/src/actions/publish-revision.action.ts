@@ -62,7 +62,11 @@ const handlePublishRevision = Effect.fn('PublishRevisionAction.handle')(function
   }
   const { publicationVersion } = variant;
   const named = { contentId, revisionId, variantId };
-  if (publicationVersion !== expectedPublicationVersion) {
+  // A stale client must never publish a draft at its old URL after an address edit.
+  if (
+    publicationVersion !== expectedPublicationVersion ||
+    (pageAddress === undefined && variant.draftSlug !== null && variant.headRevisionId === revisionId)
+  ) {
     yield* context.recordAuditEvidence({
       ...named,
       ...replacedRevision(variant),

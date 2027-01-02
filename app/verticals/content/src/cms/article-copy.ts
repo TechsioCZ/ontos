@@ -10,8 +10,10 @@ const FAILURE_COPY = {
   conflict: 'errors.conflict',
   forbidden: 'errors.forbidden',
   invalid: 'errors.invalid',
+  newerEdits: 'errors.newerEdits',
   notFound: 'errors.notFound',
   occupied: 'errors.occupied',
+  publicationUnknown: 'errors.publicationUnknown',
   reserved: 'errors.reserved',
   unavailable: 'errors.unavailable',
 } as const satisfies Record<ArticleFailure, string>;

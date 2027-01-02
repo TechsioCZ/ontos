@@ -62,7 +62,10 @@ const HeadFields = ({
       <FormInput
         helpText={
           slugIssues === ''
-            ? t(pages ? 'content.pages.system.slugHelp' : editorKey('help.slug'), { slug: draft.slug.trim() || '...' })
+            ? t(pages ? 'content.pages.system.slugHelp' : editorKey('help.slug'), {
+                language,
+                slug: draft.slug.trim() || '...',
+              })
             : slugIssues
         }
         id="article-slug"

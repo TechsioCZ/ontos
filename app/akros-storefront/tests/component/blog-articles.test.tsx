@@ -302,6 +302,19 @@ describe("blog articles from OntOS Content", () => {
     ]);
   });
 
+  it.each(["blog-text-100", "a-2-248"])(
+    "serves the selected page at its localized canonical address for %s",
+    async (slug) => {
+      const { default: Page, generateMetadata } = await import("@/app/[slug]/page");
+      published = [
+        publishedArticle({ kind: "PAGE", title: "Vybraná stránka", useKey: `page-${slug}` }),
+      ];
+      const { screen } = await runtime.renderPage(<Page {...props(slug)} />);
+      expect(screen.getByRole("heading", { name: "Vybraná stránka" })).toBeTruthy();
+      const metadata = await runtime.request.run(async () => await generateMetadata(props(slug)));
+      expect(metadata.alternates?.canonical).toBe(`https://shop.test/cs/${slug}`);
+    },
+  );
   it("answers the shipping page before its tariffs are read", async () => {
     const { default: Page } = await import("@/app/[slug]/page");
     published = [

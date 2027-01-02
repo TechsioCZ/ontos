@@ -59,6 +59,7 @@ interface EditorState {
   readonly notice: Notice | null;
   readonly savedDrafts: Readonly<Record<string, ArticleDraft>>;
   readonly submitted: boolean;
+  readonly unresolved: readonly string[];
   readonly workspace: ArticleWorkspace;
 }
 
@@ -98,6 +99,7 @@ const initialStateOf = (data: EditorData): EditorState => {
     notice: null,
     savedDrafts: drafts,
     submitted: false,
+    unresolved: [],
     workspace: data.workspace,
   };
 };
@@ -231,7 +233,7 @@ const ArticleMetadata = ({
           {t(`content.languages.${language}`, { defaultValue: language })}
         </MetadataRow>
         <MetadataRow label={t(editorKey('metadata.slugPreview'))}>
-          {slug === '' ? t(editorKey('metadata.slugPreviewEmpty')) : publicPath(kind, slug)}
+          {slug === '' ? t(editorKey('metadata.slugPreviewEmpty')) : publicPath(kind, slug, language)}
         </MetadataRow>
         <MetadataRow label={t(editorKey('metadata.lastPublished'))}>
           {Option.isNone(lastPublishedAt)
@@ -300,6 +302,7 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
   const navigate = useNavigate();
   const toast = useToast();
   const addressCheck = useRef(0);
+  const edits = useRef(new Map<string, ArticleDraft>());
   const [addressIssue, setAddressIssue] = useState<string | null>(null);
   const [state, setState] = useState<EditorState>(() => initialStateOf(initial));
   const patch = (change: Partial<EditorState>) => setState((current) => ({ ...current, ...change }));
@@ -318,6 +321,7 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
     draft,
     variant,
   );
+  const unresolved = state.unresolved.includes(language);
   const checkAddress = () => {
     if (!pages) {
       return;
@@ -353,17 +357,24 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
     addressCheck.current += 1;
     setAddressIssue(null);
   };
-  const saveDraft = saveArticleDraft({
-    addressOnly,
-    draft,
-    language,
-    workspace,
-  }).pipe(
+  const updateDraft = (next: ArticleDraft) => {
+    edits.current.set(language, next);
+    patch({ drafts: { ...drafts, [language]: next } });
+  };
+  const saveDraft = saveArticleDraft(
+    {
+      addressOnly,
+      draft,
+      language,
+      workspace,
+    },
+    (confirmed) => patch({ workspace: confirmed }),
+  ).pipe(
     Effect.tap((revision) =>
       Effect.sync(() =>
         patch({
           lastChange: Option.orElse(revision.savedAt, () => state.lastChange),
-          savedDrafts: { ...state.savedDrafts, [language]: draft },
+          savedDrafts: { ...state.savedDrafts, [revision.variant.language]: revision.submitted },
           workspace: revision.workspace,
         }),
       ),
@@ -387,11 +398,12 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
 
   const publish = () => {
     patch({ submitted: true });
-    if (!canPublish || workspace.contentId === null || variant === null) {
+    if (unresolved || !canPublish || workspace.contentId === null || variant === null) {
       return;
     }
     clearAddressIssue();
     const check = addressCheck.current;
+    const whenSubmitted = edits.current.get(language);
     let draftCommitted = hasDraft;
     const work = saved
       ? publishArticle(workspace, workspace.contentId, variant, slug)
@@ -402,12 +414,18 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
             }),
           ),
           Effect.flatMap((revision) =>
-            publishArticle(revision.workspace, revision.workspace.contentId, revision.variant, slug),
+            revision.submitted === draft && edits.current.get(language) === whenSubmitted
+              ? publishArticle(revision.workspace, revision.workspace.contentId, revision.variant, slug)
+              : Effect.fail('newerEdits' as const),
           ),
         );
     run('publish', Effect.result(work), (result) => {
       if (Result.isFailure(result)) {
         const { failure } = result;
+        if (failure === 'publicationUnknown') {
+          patch({ busy: null, unresolved: [...state.unresolved, language] });
+          return;
+        }
         if (pages) {
           const messageKey = 'content.pages.system.publishFailed';
           const detailKey = failureKey(failure);
@@ -415,9 +433,10 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
             setAddressIssue(detailKey);
           }
           toast.create({
-            description: draftCommitted
-              ? t('content.pages.system.savedFailure', { detail: t(detailKey) })
-              : t(detailKey),
+            description:
+              draftCommitted && failure !== 'newerEdits'
+                ? t('content.pages.system.savedFailure', { detail: t(detailKey) })
+                : t(detailKey),
             title: t(messageKey),
             type: 'error',
           });
@@ -427,11 +446,11 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
         }
         return;
       }
-      const { addressFailure, at, published, selections } = result.success;
+      const { addressFailure, at, lastChange, published, selections } = result.success;
       setState((current) => ({
         ...current,
         busy: null,
-        lastChange: Option.isSome(at) ? at : current.lastChange,
+        lastChange: Option.isSome(lastChange) ? lastChange : current.lastChange,
         lastPublishedAt: Option.isSome(at) ? at : current.lastPublishedAt,
         notice:
           addressFailure === null
@@ -486,8 +505,8 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-250 px-200 py-400 sm:px-400 lg:px-550">
       <EditorHeader
         busy={state.busy}
-        canPublish={canPublish}
-        canWithdraw={workspace.contentId !== null && status === 'published'}
+        canPublish={canPublish && !unresolved}
+        canWithdraw={!unresolved && workspace.contentId !== null && status === 'published'}
         isNew={workspace.contentId === null}
         onBack={() => {
           void navigate({ to: `/${uiLanguage}/obsah/${pages ? 'stranky' : 'clanky'}` });
@@ -497,6 +516,11 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
         onWithdraw={withdraw}
         pages={pages}
       />
+      {unresolved && (
+        <StatusText aria-live="polite" showIcon status="error">
+          {t(failureKey('publicationUnknown'))}
+        </StatusText>
+      )}
       {state.notice === null ? null : (
         <StatusText aria-live="polite" showIcon status={state.notice.kind}>
           {t(state.notice.messageKey)}
@@ -514,7 +538,7 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
               if (next.slug !== draft.slug) {
                 clearAddressIssue();
               }
-              patch({ drafts: { ...drafts, [language]: next } });
+              updateDraft(next);
             }}
             onLanguageChange={(next) => {
               clearAddressIssue();
@@ -550,11 +574,7 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
               status={status}
               uiLanguage={uiLanguage}
             />
-            <ArticleImages
-              draft={draft}
-              key={language}
-              onChange={(next) => patch({ drafts: { ...drafts, [language]: next } })}
-            />
+            <ArticleImages draft={draft} key={language} onChange={updateDraft} />
           </aside>
         </ArticleMediaOwner>
       </div>

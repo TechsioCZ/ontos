@@ -71,6 +71,7 @@ const makeService = (transaction: ScopedTransactionExecutor, tenantId: string) =
     const variantRows = transaction
       .select({
         contentId: contentVariants.contentId,
+        draftSlug: contentVariants.draftSlug,
         headRevisionId: contentVariants.headRevisionId,
         headSavedAt: contentRevisions.createdAt,
         language: contentVariants.language,

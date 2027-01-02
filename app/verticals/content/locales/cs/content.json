@@ -124,6 +124,8 @@
           "withdrawn": "Článek byl stažen z e-shopu."
         },
         "errors": {
+          "newerEdits": "Během ukládání vznikly další změny. Zkontrolujte je a publikujte znovu.",
+          "publicationUnknown": "Výsledek publikování se nepodařilo ověřit. Před dalším publikováním zkontrolujte stav po opětovném otevření editoru.",
           "occupied": "Tuto adresu už používá jiná stránka nebo je zablokovaná. Zvolte jinou adresu.",
           "reserved": "E-shop vyžaduje pevnou adresu. Ponechte původní adresu nebo zvolte jinou volnou adresu.",
           "address": "Revize je publikovaná, ale adresu na e-shopu se nepodařilo potvrdit.",
@@ -178,7 +180,7 @@
         "draftSaved": "Změny jsou uložené v konceptu.",
         "LEGAL_PAGE": "Právní stránka",
         "slug": "Adresa stránky (slug)",
-        "slugHelp": "Adresa na e-shopu: /{{slug}}. Jen malá písmena, číslice a pomlčky.",
+        "slugHelp": "Adresa na e-shopu: /{{language}}/{{slug}}. Jen malá písmena, číslice a pomlčky.",
         "body": "Obsah stránky",
         "metadata": "Informace o stránce",
         "editor": {

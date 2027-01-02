@@ -7,6 +7,7 @@ import { inspect } from 'node:util';
 
 import { contentRevisions, contentVariants } from '../../src/database/schema.ts';
 import { publishRevisionAction } from '../../src/actions/publish-revision.action.ts';
+import { contentManagementListRead } from '../../src/api/content-management-list.read.ts';
 import { contentManagementDetailRead } from '../../src/api/content-management-detail.read.ts';
 import { saveRevisionAction } from '../../src/actions/save-revision.action.ts';
 import { ContentRecordNotFound, ContentUnavailable, NotPublished, StaleVersion } from '../../shared/content-errors.ts';
@@ -391,6 +392,15 @@ it.layer(nativeServices, { excludeTestServices: true })('page publication and ad
       const model = yield* newModel();
       const { command, original, page } = yield* pageMove(model, 'puvodni', false);
       const before = yield* model.feed;
+      const list = yield* model.actions.read(contentManagementListRead, { overview: true });
+      expect(list.contents[0]?.overview?.variants[0]).toMatchObject({
+        draftSlug: 'nova',
+        headRevisionId: command.revisionId,
+      });
+      const { pageAddress: _address, ...withoutAddress } = command;
+      expect(yield* Effect.flip(model.actions.run(publishRevisionAction, withoutAddress))).toMatchObject({
+        code: 'stale_version',
+      });
       model.actions.rollBackNextAction();
       expect(yield* Effect.isFailure(model.actions.run(publishRevisionAction, command))).toBe(true);
       expect(yield* original).toMatchObject({ revisionId: page.revisionId });
