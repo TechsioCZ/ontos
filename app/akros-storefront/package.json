@@ -16,6 +16,7 @@
     "test:carousel": "node tests/browser/home-carousel.mjs",
     "test:favorites": "node tests/browser/favorites.mjs",
     "test:product-actions": "node tests/browser/product-actions.mjs",
+    "test:product-purchase-mobile": "node tests/browser/product-purchase-mobile.mjs",
     "test:variant-detail": "node tests/browser/variant-detail.mjs",
     "test:variant-list": "node tests/browser/variant-list.mjs",
     "test:variant-filters": "node tests/browser/variant-filters.mjs",
@@ -26,7 +27,7 @@
     "format": "oxfmt --write .",
     "format:check": "oxfmt --check .",
     "check": "pnpm run format:check && pnpm run lint && pnpm run typecheck && pnpm run test && pnpm run build",
-    "test:browser": "pnpm run test:carousel && pnpm run test:favorites && pnpm run test:product-actions && pnpm run test:variant-detail && pnpm run test:variant-list && pnpm run test:variant-filters && pnpm run test:search-routing && pnpm run test:favorites-routing && pnpm run test:account",
+    "test:browser": "pnpm run test:carousel && pnpm run test:favorites && pnpm run test:product-actions && pnpm run test:product-purchase-mobile && pnpm run test:variant-detail && pnpm run test:variant-list && pnpm run test:variant-filters && pnpm run test:search-routing && pnpm run test:favorites-routing && pnpm run test:account",
     "test:addresses": "node tests/browser/address-autocomplete-live.mjs"
   },
   "dependencies": {
