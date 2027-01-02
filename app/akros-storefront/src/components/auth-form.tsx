@@ -4,7 +4,7 @@ import { useRef, useState } from "react";
 import type { ReactNode, SubmitEvent } from "react";
 import { Predicate, Result, Schema } from "effect";
 import { useRouter } from "next/navigation";
-import { useDictionary, useStoreHref } from "@/ontos/market-context";
+import { useDictionary, useMarket, useStoreHref } from "@/ontos/market-context";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import { FormCheckbox } from "@techsio/ui-kit/molecules/form-checkbox";
@@ -175,6 +175,7 @@ const nonBlankPattern = String.raw`.*\S.*`;
 export const RegistrationForm = () => {
   const copy = useDictionary().auth;
   const [b2b, setB2b] = useState(false);
+  const phoneRequired = useMarket()?.brand === "akros" || b2b;
   const [b2bRequest, setB2bRequest] = useState<typeof accountResponseSchema.Type.b2bRequest>();
   const [submitted, setSubmitted] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
@@ -292,8 +293,8 @@ export const RegistrationForm = () => {
           id="register-phone"
           label={copy.phone}
           name="phone"
-          pattern={b2b ? nonBlankPattern : undefined}
-          required={b2b}
+          pattern={phoneRequired ? nonBlankPattern : undefined}
+          required={phoneRequired}
           size="sm"
           type="tel"
         />
