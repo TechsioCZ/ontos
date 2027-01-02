@@ -1,8 +1,8 @@
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
+import { symmyCustomerOpenEffectsLimit } from '@app/shared-contracts/symmy';
 import { and, count, eq, sql } from 'drizzle-orm';
 import { Clock, Context, Duration, Effect, Option, Semaphore } from 'effect';
 
-import { symmyCustomerOpenEffectsLimit } from '../../shared/domain/symmy-admission-units.ts';
 import { symmyImportJobs, symmyJobEffects } from '../db/schema.ts';
 
 /**

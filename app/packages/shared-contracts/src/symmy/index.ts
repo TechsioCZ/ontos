@@ -12,6 +12,7 @@ export {
   symmyCustomerRecordSeed,
   symmyCustomerSourceRecordId,
 } from './customer-record.ts';
+export { symmyCustomerOpenEffectsLimit } from './customer-pacing.ts';
 export {
   pinSymmyOwnerEffect,
   qualifySymmySourceRecord,

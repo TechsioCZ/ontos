@@ -8,6 +8,7 @@ import {
   SYMMY_REST_PREFIX,
   SYMMY_ROUTES,
   symmyRefusedItems,
+  symmyCustomerOpenEffectsLimit,
 } from '@app/shared-contracts/symmy';
 import type { SymmyItemOutcome, SymmyPartRefusal, SymmyRouteKey } from '@app/shared-contracts/symmy';
 import {
@@ -17,7 +18,6 @@ import {
   SYMMY_SMALL_CUSTOMERS_REQUEST,
   symmyAdmissionUnitKey,
   symmyAdmissionUnits,
-  symmyCustomerOpenEffectsLimit,
   symmyCustomerPlanItems,
   symmyPriceListRowPlanItems,
   symmyProductPlanItems,
