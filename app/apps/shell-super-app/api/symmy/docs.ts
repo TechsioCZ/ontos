@@ -579,11 +579,11 @@ omission keeps the current list. The company pays the class price less its \`dea
 | \`2100000101\` | 2. prodejní cena | \`SYMMY-T26-TRIDA_2\` |
 | \`3100000101\` | 3. prodejní cena | \`SYMMY-T26-TRIDA_3\` |
 
-An e-mail you send is a contact of the company only and gives nobody access to it, even when a person signs in to the
-shop with the same address. A person buys as a company only after AKROS staff approve their B2B request. Send the two
-ABRA e-mails as two distinct contacts: the main e-mail (\`ResidenceAddress_ID.EMail\`) as \`EMAIL\` with
-\`preferred: true\`, and the e-mail for documents (\`ElectronicAddress_ID.EMail\`) as \`EMAIL\` with \`preferred: false\` and
-\`usage: "DOCUMENTS"\`. Neither gives access.
+Neither imported e-mail, the main one nor the one for documents, gives anybody access to the company, even when a person
+signs in to the shop with the same address. A new B2B registration needs manual approval by AKROS staff. Access that
+already exists, including access given by invitation, is not affected. Send the two e-mails as two distinct contacts,
+\`EMAIL\` with \`preferred: true\` and \`EMAIL\` with \`preferred: false\` and \`usage: "DOCUMENTS"\`, as the table under
+"E-mail for electronic documents" above shows.
 
 Create \`TRIDA_1\` once with \`POST /price-lists/batch-upsert\` and send no prices to it: its companies then pay the base
 price. In a full import leave the code out for class 1; send \`TRIDA_1\` when a firm's class changes back to 1.
