@@ -11,11 +11,23 @@ it('bounds rotating sources and reports suppressed attempts on the next sample',
   expect(admit('192.0.2.1', 'api_key_refused', 60_000)).toEqual({ overflowCount: 0, suppressedCount: 100 });
   let writes = 0;
   for (let i = 0; i < 5000; i += 1) {
-    if (admit(`192.0.2.1:device-${i}`, 'api_key_refused', 60_001) !== null) {
+    if (admit(`source-${i}`, 'api_key_refused', 60_001) !== null) {
       writes += 1;
     }
   }
-  expect(writes).toBe(4095);
+  expect(writes).toBe(299);
   expect(admit('rotated', 'mcp_refused', 119_999)).toBeNull();
-  expect(admit('rotated', 'mcp_refused', 120_000)).toEqual({ overflowCount: 906, suppressedCount: 0 });
+  expect(admit('rotated', 'mcp_refused', 120_000)).toEqual({ overflowCount: 4702, suppressedCount: 0 });
+});
+
+it('leaves room for another address when one visitor rotates devices', () => {
+  const admit = makeRefusalWindow();
+  let writes = 0;
+  for (let i = 0; i < 5000; i += 1) {
+    if (admit(`device-${i}`, 'api_key_refused', i, '192.0.2.1') !== null) {
+      writes += 1;
+    }
+  }
+  expect(writes).toBe(30);
+  expect(admit('another', 'mcp_refused', 5000, '192.0.2.2')).toEqual({ overflowCount: 4970, suppressedCount: 0 });
 });

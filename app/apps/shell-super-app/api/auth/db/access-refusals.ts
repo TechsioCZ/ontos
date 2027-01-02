@@ -51,12 +51,13 @@ const refusalReason = (
 
 // Insertion order is admission order. Only evict a sample after its full minute has elapsed.
 export const makeRefusalWindow = () => {
-  const buckets = new Map<string, { suppressed: number; until: number }>();
+  const buckets = new Map<string, { address: string; suppressed: number; until: number }>();
   let overflow = 0;
   return function sample(
     source: string,
     reason: NativeRefusal | NonNullable<ReturnType<typeof refusalReason>>,
     now: number,
+    address = source,
   ) {
     const key = `${source}:${reason}`;
     const bucket = buckets.get(key);
@@ -64,9 +65,20 @@ export const makeRefusalWindow = () => {
       bucket.suppressed += 1;
       return null;
     }
+    // Rotating device identifiers at one address must leave room for other addresses.
+    let active = 0;
+    for (const entry of buckets.values()) {
+      if (entry.address === address && entry.until > now) {
+        active += 1;
+      }
+      if (active >= 30) {
+        overflow += 1;
+        return null;
+      }
+    }
     if (bucket !== undefined) {
       buckets.delete(key);
-    } else if (buckets.size >= 4096) {
+    } else if (buckets.size >= 300) {
       const oldest = buckets.entries().next();
       if (oldest.done === true || oldest.value[1].until > now) {
         overflow += 1;
@@ -75,7 +87,7 @@ export const makeRefusalWindow = () => {
       overflow += oldest.value[1].suppressed;
       buckets.delete(oldest.value[0]);
     }
-    buckets.set(key, { suppressed: 0, until: now + 60_000 });
+    buckets.set(key, { address, suppressed: 0, until: now + 60_000 });
     const counts = { overflowCount: overflow, suppressedCount: bucket?.suppressed ?? 0 };
     overflow = 0;
     return counts;
@@ -98,11 +110,8 @@ const recordRefusal = Effect.fnUntraced(function* recordRefusal(
   }
   const evidence = yield* captureRequestEvidence(request);
   const client = evidence.deviceId ?? `${evidence.fingerprint}:${evidence.headerFingerprint}`;
-  const counts = admit(
-    `${evidence.realIp ?? evidence.peerIp ?? 'unknown'}:${client}`,
-    failureCode,
-    yield* Clock.currentTimeMillis,
-  );
+  const address = evidence.realIp ?? evidence.peerIp ?? 'unknown';
+  const counts = admit(`${address}:${client}`, failureCode, yield* Clock.currentTimeMillis, address);
   if (counts !== null) {
     yield* recordSettledEvent(executor, { failureCode, kind: 'access_refused' }).pipe(
       Effect.updateService(CurrentRequestEvidence, () => ({ ...evidence, ...counts })),
