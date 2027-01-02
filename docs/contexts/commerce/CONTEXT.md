@@ -1655,6 +1655,20 @@ Counterparty, not an automatically earned level, campaign, voucher or loyalty st
 Price Group and Counterparty benefits are independent and stack with each other and with any
 Group-specific base Price; the base-Price lookup does not remove the actual contractual audience.
 
+**Individual line discount** — In the [#2482 scope](https://github.com/TechsioCZ/ontos/issues/2482#issuecomment-8305681196),
+a Pricing-owned reduction for a particular buyer on one eligible Pricing Line. Its monetary amount
+is determined from the line including VAT after Price and Quantity Tier selection. It precedes
+[Promotion](../promotion/GLOSSARY.md#monetary-meaning). A Price Group can select a Price without
+granting such a reduction. The ordinary pre-Tax **Discountable Line Basis** remains the rule
+outside this scope.
+_Avoid_: per-piece saving, whole-purchase allocation, Product Voucher, price-list selection as a discount.
+
+**Final gross line amount** — The amount the buyer owes for one Purchase Demand Occurrence including
+goods VAT after all applicable reductions and its share of any cart benefit. Shipping is separate.
+The reduction seen by the buyer is the difference between the original and final gross amounts.
+A change in the pre-Tax Line Commercial Value alone does not measure that saving.
+_Avoid_: amount payable for the entire purchase, additional Pricing total, displayed unit price after discounts.
+
 **Pricing Discount Scope** — Declared application scope: VARIANT_LINE applies to an eligible original
 Variant-based Pricing Line, while WHOLE_PURCHASE applies once to the whole Pricing Decision. Launch
 permits Price Group or Counterparty VARIANT_LINE percentage/fixed effects, and only exact Counterparty

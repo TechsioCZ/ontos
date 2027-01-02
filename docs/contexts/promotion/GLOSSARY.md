@@ -103,7 +103,7 @@ The positive monetary value still available to receive a particular benefit on i
 _Avoid_: original undiscounted value, rounded display as exact capacity, negative capacity repaired through ordinary voucher application, carry-over credit.
 
 **Applied Monetary Benefit**:
-The actual attributable monetary reduction from a Promotion Application after eligibility and capacity limits, retained at supported calculation precision. It is distinct from the configured benefit and from subsequent price-rounding differences, which never rewrite it.
+The actual attributable monetary reduction from a Promotion Application after eligibility and capacity limits, retained at supported calculation precision. It is distinct from the configured benefit and from subsequent price-rounding differences, which never rewrite it. A cart benefit is a single grant across eligible occurrences. Its allocations describe how much each occurrence receives.
 _Avoid_: configured fixed amount as necessarily fully applied, independently rounded savings as a second deduction, rounding adjustment as a Promotion benefit, negative contribution notation as a second benefit.
 
 **Published Merchandise Value**:
@@ -141,6 +141,10 @@ _Avoid_: recalculating accepted benefits from current policy, historical evidenc
 **Original Product Line**:
 A descriptive alias for the existing Commerce Purchase Demand Occurrence used as a product-voucher target or merchandise allocation recipient. Pricing Line is Pricing's view of that same occurrence, not a new Promotion identity.
 _Avoid_: Product ID, SKU, display-row position or price equality as occurrence identity; merging equal-valued occurrences.
+
+**Individual line discount**:
+A [Pricing-owned reduction](../commerce/CONTEXT.md#commerce-domains) already reflected in the eligible amount presented to Promotion. It consumes no Product Voucher or Cart Promotion slot.
+_Avoid_: recording the same saving as a Promotion Application, granting a benefit again during allocation.
 
 **Pricing Rounding Adjustment**:
 The Pricing-owned signed difference between an original line's published commercial value and its exact pre-publication value. It is neither another discount nor a cart-allocation remainder or Tax rounding.

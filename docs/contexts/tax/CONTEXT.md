@@ -242,6 +242,12 @@ regime, one-treatment Set as a separate term.
 
 ## Monetary boundaries
 
+**Unit VAT** — In the [#2482 scope](https://github.com/TechsioCZ/ontos/issues/2482#issuecomment-8305681196),
+the VAT on one pricing Unit of merchandise, such as a piece or a metre, rounded before multiplying
+by the quantity expressed in that Unit. One **Taxable Supply Unit** may cover many such pieces
+or a fractional length. Its identity stays the same when a discount changes the basis of its VAT.
+_Avoid_: VAT for the whole occurrence divided by quantity, one Taxable Supply Unit per physical piece.
+
 **Tax Rounding** — Tax-owned rounding meaning for tax amounts, separate from Pricing's final line
 rounding and Pricing Line Rounding Adjustment. Under [ADR-0029](../../adr/0029-tax-launch-seller-regime-and-shipping-basis.md)
 revision 2, TAX rounds goods VAT per Taxable Supply Unit and Shipping VAT once per VAT rate,
