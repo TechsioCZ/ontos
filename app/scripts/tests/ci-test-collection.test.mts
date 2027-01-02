@@ -254,6 +254,7 @@ const manual = new Map([
     'home-carousel',
     'newsletter-consent',
     'product-actions',
+    'product-purchase-mobile',
     'search-routing',
     'variant-detail',
     'variant-filters',
