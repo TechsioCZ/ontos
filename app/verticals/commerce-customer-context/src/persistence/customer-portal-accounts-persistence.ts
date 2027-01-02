@@ -21,14 +21,12 @@ const listAccountsRoutine = defineScopedRoutine({
   schema: 'commerce_customer_context',
 });
 
-type Invoker = Pick<ScopedTransactionExecutor, 'invoke'>;
-
 /** The one customer account of this Principal; none for a Principal that is no enrolled customer, such as staff. */
-export const customerPortalAccountOf = (transaction: Invoker, principalId: string) =>
+export const customerPortalAccountOf = (transaction: Pick<ScopedTransactionExecutor, 'invoke'>, principalId: string) =>
   transaction.invoke(listAccountsRoutine, [principalId, null, null]);
 
 /** The customer accounts of a customer record: the person's own, and the buyers of the company. */
 export const customerPortalAccountsOf = (
-  transaction: Invoker,
+  transaction: Pick<ScopedTransactionExecutor, 'invoke'>,
   customer: { readonly counterpartyId: string; readonly partyId: string },
 ) => transaction.invoke(listAccountsRoutine, [null, customer.counterpartyId, customer.partyId]);
