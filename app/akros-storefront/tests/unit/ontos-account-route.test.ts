@@ -349,6 +349,7 @@ describe("owner-backed customer account transport", () => {
     ).toBe("commerce-portal.session_token=one; __Secure-commerce-portal.session_data=two");
   });
   it("stages real names and phone but takes selling scope only from server configuration", async () => {
+    rstest.stubEnv("STOREFRONT_BRAND", "akros");
     ownerAnswer = () =>
       Response.json({
         attempt: { state: "IN_PROGRESS" },
@@ -358,6 +359,7 @@ describe("owner-backed customer account transport", () => {
     const response = await submit({
       ...registration,
       partyId: "attacker",
+      phone: " 777 123 456 ",
       sellingLegalEntityId: "attacker",
     });
     expect(response.status).toBe(200);
@@ -370,7 +372,7 @@ describe("owner-backed customer account transport", () => {
       email: "real@example.test",
       journey: "RETAIL_SELF_ENROLLMENT",
       password: registration.password,
-      phone: registration.phone,
+      phone: "777 123 456",
     });
     const { headers } = sent;
     expect(headers.get("cookie")).toBe("commerce-portal.session_token=customer");
@@ -378,8 +380,26 @@ describe("owner-backed customer account transport", () => {
     expect(headers.get("idempotency-key")).not.toContain(registration.password);
     expect(response.headers.get("cache-control")).toBe("no-store");
   });
+  it.each([undefined, "", "   ", "---", "77712345", "+0123456789", "777123456x"])(
+    "rejects an invalid AKROS phone before B2C enrollment or a B2B lead (%j)",
+    async (phone) => {
+      rstest.stubEnv("STOREFRONT_BRAND", "akros");
+      const contact = phone === undefined ? registrationWithoutPhone : { ...registration, phone };
+      const consumer = await submit(contact);
+      const business = await submit({
+        ...contact,
+        b2b: true,
+        companyName: "AKROS Test s.r.o.",
+        ico: "12345678",
+      });
+      expect(consumer.status).toBe(400);
+      expect(business.status).toBe(400);
+      expect(ownerRequests).toHaveLength(0);
+      expect(issuerRequests).toHaveLength(0);
+    },
+  );
   it.each([undefined, "", "   "])(
-    "requires a phone before filing a B2B lead but accepts B2C without one (%j)",
+    "ŠroubShop requires a phone before filing a B2B lead but accepts B2C without one (%j)",
     async (phone) => {
       ownerAnswer = b2bOwnerAnswer();
       const contact = phone === undefined ? registrationWithoutPhone : { ...registration, phone };
@@ -413,6 +433,7 @@ describe("owner-backed customer account transport", () => {
   it.each(invalidRegistrations)(
     "rejects invalid registration before any owner call (%j)",
     async (invalid) => {
+      rstest.stubEnv("STOREFRONT_BRAND", "akros");
       const response = await submit(invalid);
       expect(response.status).toBe(400);
       expect(ownerRequests).toHaveLength(0);
@@ -420,6 +441,7 @@ describe("owner-backed customer account transport", () => {
     },
   );
   it("stages declared B2B company details with the retail enrollment and normalizes the optional VAT id", async () => {
+    rstest.stubEnv("STOREFRONT_BRAND", "akros");
     ownerAnswer = b2bOwnerAnswer();
     const response = await submit({
       ...registration,
@@ -447,6 +469,7 @@ describe("owner-backed customer account transport", () => {
     });
   });
   it("accepts a B2B registration without the optional VAT id", async () => {
+    rstest.stubEnv("STOREFRONT_BRAND", "akros");
     ownerAnswer = b2bOwnerAnswer();
     const response = await submit({
       ...registration,
@@ -1128,7 +1151,7 @@ describe("verification resend transport", () => {
   });
 });
 
-it("lets the owner apply Party phone rules and preserves invalid-number rejection", async () => {
+it("ŠroubShop lets the owner apply Party phone rules and preserves invalid-number rejection", async () => {
   ownerAnswer = () => Response.json({ code: "invalid_request" }, { status: 400 });
   const response = await submit({ ...registration, phone: "---" });
   expect(response.status).toBe(400);
