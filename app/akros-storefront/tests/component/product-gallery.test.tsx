@@ -75,19 +75,4 @@ describe("ProductGallery", () => {
       expect(image.getAttribute("src")).toContain("/_next/image?");
     }
   });
-
-  it.each(["/obrazky/", "/novinky-z-erp/obrazky/"])(
-    "keeps private %s drawings out of the optimizer and public photos responsive",
-    async (prefix) => {
-      const drawing = `${prefix}product/asset`;
-      render(<ProductGallery {...product} business secondaryImageSrc={drawing} />);
-      const button = screen.getByRole("button", { name: "Technický nákres: Vrut" });
-      expect(button.querySelector("img")?.getAttribute("src")).toBe(`${drawing}?velikost=nahled`);
-      expect(button.querySelector("img")?.hasAttribute("srcset")).toBe(false);
-      await userEvent.click(button);
-      expect(mainImage().getAttribute("src")).toBe(drawing);
-      expect(mainImage().hasAttribute("srcset")).toBe(false);
-      expect(button.querySelector("img")?.getAttribute("srcset")).toContain("/_next/image?");
-    },
-  );
 });

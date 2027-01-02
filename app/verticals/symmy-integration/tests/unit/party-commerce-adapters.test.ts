@@ -4174,6 +4174,7 @@ it.layer(NodeCrypto.layer)((suite) => {
           tenantId,
         },
         profileRef: organizationIcoProfile,
+        revision: 3,
       }),
     ),
     state: 'settled',
@@ -4538,6 +4539,52 @@ it.layer(NodeCrypto.layer)((suite) => {
           expect(peer.hashes).toHaveLength(1);
           expect(peer.factReads).toBe(0);
         }).pipe(asSymmyWorker),
+    );
+    suite.effect('assigns the class of the ERP record to the exact profile and revision the same job returned', () =>
+      Effect.gen(function* resolvedPriceClass() {
+        reset();
+        peer.counterpartyAssignment.succeed(organizationAssignmentResult);
+        const adapter = yield* counterpartyAssignmentAdapter;
+        const { payload } = yield* Schema.decodeUnknownEffect(
+          SymmyPartyCommerceIntentSchema.pipe(Schema.toTaggedUnion('_tag')).cases.AssignCounterpartyPriceGroup,
+        )(organizationAssignmentIntent);
+        const { source } = payload;
+        const pending = yield* Schema.decodeUnknownEffect(SymmyPinnedEffectSchema)({
+          ...organizationAssignmentEffect,
+          dependsOn: ['counterparty-profile'],
+          intent: {
+            _tag: 'AssignCounterpartyPriceGroupFromProfileEffect',
+            fromProfileEffect: { effectKey: 'counterparty-profile', itemKey: 'customer-1' },
+            payload: { priceGroupRef, reason: 'ERP price class', source },
+          },
+          ref: Struct.omit(organizationAssignmentEffect.ref, ['originalTarget']),
+        });
+        const recorded: unknown[] = [];
+        const result = yield* adapter.execute({
+          ...input(),
+          dependencies: [counterpartyProfileParent('accepted_no_change')],
+          effect: pending,
+          legalEntityId: sellingLegalEntityId,
+          recordResolvedEffect: (value) =>
+            Effect.sync(() => {
+              recorded.push(value);
+            }),
+        });
+        expect(result.status).toBe('accepted_change');
+        expect(recorded).toMatchObject([
+          {
+            intent: { _tag: 'AssignCounterpartyPriceGroup' },
+            ref: { originalTarget: organizationIcoProfile },
+          },
+        ]);
+        expect(peer.counterpartyAssignment.bodies[0]).toMatchObject({
+          counterpartyRef: { resourceId: '10000000-0000-4000-8000-000000000072' },
+          expectedProfileRevision: 3,
+          priceGroupRef,
+          profile: organizationAssignmentProfile,
+          source: { effectId, recordId: 'customer-1' },
+        });
+      }).pipe(asSymmyWorker),
     );
     suite.effect('validates malformed company commands before any credential or owner HTTP call', () =>
       Effect.gen(function* malformedCompanyBoundary() {

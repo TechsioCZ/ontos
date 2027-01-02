@@ -9,7 +9,7 @@ import type { Dictionary } from "@/i18n";
 import { cs } from "@/i18n/cs";
 import { staffSessionCookieName } from "@/lib/staff-session";
 import { RequestError } from "./http";
-import { marketHref } from "./active-market";
+import { signInHref } from "./active-market";
 
 /** `PENDING`: this submission filed the request. `ALREADY_PENDING`: an earlier one did, and nothing new was filed. */
 export type B2bRequestState = "ALREADY_PENDING" | "PENDING";
@@ -29,7 +29,23 @@ export type AccountSubmissionResponse =
     };
 
 const accountText = Schema.String.check(Schema.isMinLength(1));
+const activeCompanySchema = Schema.Struct({
+  /** IČO. */
+  companyId: Schema.optionalKey(Schema.String),
+  counterpartyId: accountText,
+  name: accountText,
+  /** The ORGANIZATION Party imported from the ERP: its orders carry it. */
+  partyId: accountText,
+  permissions: Schema.Array(Schema.String),
+  profileId: accountText,
+  state: Schema.Literal("ACTIVE"),
+});
+export type ActiveCompany = typeof activeCompanySchema.Type;
 const customerAccountSchema = Schema.Struct({
+  /** The company the account buys for, decided by Commerce; absent for a retail customer. */
+  company: Schema.optionalKey(
+    Schema.Union([activeCompanySchema, Schema.Struct({ state: Schema.Literal("UNAVAILABLE") })]),
+  ),
   email: accountText,
   /** Stable owner-authenticated provider subject; never accepted from a browser request body. */
   id: accountText,
@@ -95,7 +111,6 @@ const portalRoutes = {
   profileChange: { change: true, method: "PUT", path: "/portal-account/profile" },
   signIn: { change: true, method: "POST", path: "/portal-sessions" },
   signOut: { change: true, method: "DELETE", path: "/portal-sessions/current" },
-  subjects: { change: false, method: "GET", path: "/me" },
   verification: { change: true, method: "POST", path: "/email-verifications" },
   verificationRequest: { change: true, method: "POST", path: "/email-verification-requests" },
 } as const satisfies Record<
@@ -372,16 +387,10 @@ export const readAccountState = async (
   if (value.state === "anonymous") {
     return { account: null, state: "anonymous" };
   }
-  const account = {
-    email: value.account.email,
-    id: value.account.id,
-    name: value.account.name,
-    partyId: value.account.partyId,
-    tenantId: value.account.tenantId,
-  };
-  return value.impersonation === undefined
+  const { account, impersonation } = value;
+  return impersonation === undefined
     ? { account, state: "authenticated" }
-    : { account, impersonation: value.impersonation, state: "authenticated" };
+    : { account, impersonation, state: "authenticated" };
 };
 
 /** The admitted customer, or null: a guest and a signed-in person Commerce does not admit have no customer context. */
@@ -422,10 +431,10 @@ export const requireCustomerAccount = async (
   const current = await readAccountState(origin, cookie, options);
   // Signed in with an unfinished registration: the shop offers to finish it rather than a second sign-in.
   if (current.state === "enrollment") {
-    redirect(await marketHref("/dokonceni-registrace"));
+    redirect(await signInHref("/dokonceni-registrace"));
   }
   if (current.state === "anonymous") {
-    redirect(await marketHref("/prihlaseni"));
+    redirect(await signInHref("/prihlaseni"));
   }
   return current.account;
 };

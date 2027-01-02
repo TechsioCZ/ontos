@@ -28,7 +28,16 @@ const apply = (state: MerchandiseState, command: typeof MerchandiseCommandSchema
 
 const clientRequestId = 'synthetic-order-export';
 const note = 'Šrouby Ø 10 mm\nPřibalit podložky.';
+/** The first client: ABRA class 3 at 1.05 CZK net less 45 %, for 100 pieces. */
+const companyLine = {
+  customerGroupPrice: { catalogVariantId: 'small', netMinor: 105, priceGroupId: 'class-3' },
+  dealerDiscountBps: 4500,
+  expectedUnitPriceMinor: 58,
+  quantity: 100,
+};
 const place = (options: {
+  /** The company that buys `companyLine` instead of the retail lines. */
+  partyId?: string;
   paymentMethod: 'BANK_TRANSFER_ADVANCE' | 'CASH_ON_DELIVERY' | 'ONLINE_GATEWAY';
   shipTogether?: boolean;
 }) =>
@@ -64,6 +73,16 @@ const place = (options: {
     assert.isDefined(large);
     assert.isDefined(small.id);
     assert.isDefined(large.id);
+    const article = { productId: product.id, variantId: small.id };
+    const retailLines = [
+      {
+        dealerDiscountBps: 1000,
+        expectedUnitPriceMinor: 277,
+        quantity: 10,
+        ...article,
+      },
+      { expectedUnitPriceMinor: 2000, productId: product.id, quantity: 3, variantId: large.id },
+    ];
     const placed = yield* apply(
       catalog.state,
       {
@@ -72,16 +91,7 @@ const place = (options: {
         contact: { email: 'checkout@example.invalid', name: 'Test' },
         customerAccountId: 'test-account',
         deliveryAddress: { city: 'Test', postalCode: '11000', street: 'Test 1' },
-        lines: [
-          {
-            dealerDiscountBps: 1000,
-            expectedUnitPriceMinor: 277,
-            productId: product.id,
-            quantity: 10,
-            variantId: small.id,
-          },
-          { expectedUnitPriceMinor: 2000, productId: product.id, quantity: 3, variantId: large.id },
-        ],
+        lines: options.partyId === undefined ? retailLines : [{ ...companyLine, ...article }],
         note,
         shippingMethod: 'PPL',
         ...options,
@@ -179,6 +189,18 @@ it.effect('Symmy import reports conflict until the same AKROS order is paid on a
     const imported = yield* report(paid.state);
     expect(imported.state.orders).toMatchObject([
       { erpImport: { _tag: 'Imported', documentNumber: 'TEST-17/2026' }, id: exported.id },
+    ]);
+  }),
+);
+
+it.effect("a company's order reaches Symmy as the company's, with its discount and ABRA's own line total", () =>
+  Effect.gen(function* companyOrder() {
+    const { order } = yield* place({ partyId: 'company-party', paymentMethod: 'BANK_TRANSFER_ADVANCE' });
+    const exported = exportOrder(order);
+    expect(exported.customerId).toBe('company-party');
+    // 100 x 1.05 x 0.55 rounded once: 57.75 CZK, not 100 times the displayed 0.58.
+    expect(exported.lines).toMatchObject([
+      { dealerDiscount: { baseNetMinor: 105, bps: 4500 }, quantity: 100, totalNetMinor: 5775, unitPriceMinor: 58 },
     ]);
   }),
 );

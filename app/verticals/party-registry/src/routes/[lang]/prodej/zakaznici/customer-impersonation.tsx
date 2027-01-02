@@ -39,11 +39,10 @@ const correlation = Effect.all([Random.nextInt, Random.nextInt], { concurrency: 
 const startForm = FormReact.make(
   FormBuilder.empty
     .addField('account', Schema.String)
-    .addField('channel', Schema.String)
     .addField('reason', Schema.String)
     .addField('testOrders', Schema.Boolean),
   {
-    fields: { account: ChoiceField, channel: ChoiceField, reason: TextAreaField, testOrders: CheckboxField },
+    fields: { account: ChoiceField, reason: TextAreaField, testOrders: CheckboxField },
     onSubmit: () => Effect.void,
     runtime: browserAtomRuntime,
   },
@@ -54,7 +53,6 @@ const start = Effect.fn('CustomerImpersonation.start')(function* start(draft: ty
   const id = yield* correlation;
   const started = yield* executeStartCustomerImpersonation(
     {
-      channel: draft.channel === 'B2B' ? 'B2B' : 'B2C',
       customerPrincipalId: ImpersonatedCustomerPrincipalIdSchema.make(draft.account),
       handoffDigest: StaffImpersonationHandoffDigestSchema.make(handoffDigest),
       reason: draft.reason.trim(),
@@ -85,11 +83,9 @@ const failureKey = (error: Effect.Error<ReturnType<typeof start>>) =>
 /** The start: for whom, why, and whether orders are only a test. Its button opens the shop in a tab of its own. */
 const StartDialog = ({
   accounts,
-  company,
   onClose,
 }: {
   readonly accounts: readonly Account[];
-  readonly company: boolean;
   readonly onClose: () => void;
 }) => {
   const { t } = useModernI18n();
@@ -154,7 +150,6 @@ const StartDialog = ({
         className="flex flex-col gap-200"
         defaultValues={{
           account: accounts[0]?.principalId ?? '',
-          channel: company ? 'B2B' : 'B2C',
           reason: '',
           testOrders: true,
         }}
@@ -165,15 +160,6 @@ const StartDialog = ({
           items={accounts.map(({ email, name, principalId }) => ({ label: `${name} (${email})`, value: principalId }))}
           label={t(`${key}.account`)}
         />
-        {company && (
-          <startForm.channel
-            items={[
-              { label: t(`${key}.channels.B2B`), value: 'B2B' },
-              { label: t(`${key}.channels.B2C`), value: 'B2C' },
-            ]}
-            label={t(`${key}.channel`)}
-          />
-        )}
         <startForm.reason
           id="customer-impersonation-reason"
           label={t(`${key}.reason`)}
@@ -194,12 +180,10 @@ const StartDialog = ({
 
 /** "Přihlásit se jako zákazník" of one customer record: its shop accounts are read on the click, then the start asked. */
 export const CustomerImpersonation = ({
-  company,
   counterpartyId,
   disabled,
   partyId,
 }: {
-  readonly company: boolean;
   readonly counterpartyId: string;
   readonly disabled: boolean;
   readonly partyId: string;
@@ -256,7 +240,7 @@ export const CustomerImpersonation = ({
         </Button>
       </div>
       {notice !== '' && <StatusText status="error">{t(`${key}.${notice}`)}</StatusText>}
-      {accounts !== null && <StartDialog accounts={accounts} company={company} onClose={() => setAccounts(null)} />}
+      {accounts !== null && <StartDialog accounts={accounts} onClose={() => setAccounts(null)} />}
     </section>
   );
 };

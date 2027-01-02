@@ -111,11 +111,6 @@
           "title": "Sign in as the customer",
           "description": "The shop opens in a new tab for 30 minutes. The start, the end and every change are recorded under your name and the customer’s.",
           "account": "Customer account",
-          "channel": "Shop",
-          "channels": {
-            "B2B": "Company (B2B)",
-            "B2C": "Retail"
-          },
           "reason": "Reason (required)",
           "testOrders": "Test order",
           "testOrdersHelp": "The order note starts with TESTOVACÍ OBJEDNÁVKA and the customer gets no e-mails about it.",

@@ -2,7 +2,7 @@
 import { OntosMcpHidden, defineOntosMcpContribution } from '@app/core-runtime';
 
 export const merchandiseMcpContribution = defineOntosMcpContribution({
-  actions: { 'bootstrap-playground-catalog': 'hidden' },
+  actions: { 'bootstrap-playground-catalog': 'hidden', 'manage-homepage-sections': 'hidden' },
   approvalReview: { read: 'agent-review' },
   approvals: true,
   approvalsPage: { label: { cs: 'Otevřít v Prodeji', en: 'Open in Sales' }, path: '/prodej/schvalovani-ai' },
@@ -137,6 +137,9 @@ export const merchandiseMcpContribution = defineOntosMcpContribution({
     'agent-review': OntosMcpHidden,
     'demo-catalog-revision': OntosMcpHidden,
     'demo-order-export': OntosMcpHidden,
+    'homepage-section-variants': OntosMcpHidden,
+    'homepage-sections': OntosMcpHidden,
+    'homepage-sections-preview': OntosMcpHidden,
     media: OntosMcpHidden,
     'order-detail': OntosMcpHidden,
     'product-detail': OntosMcpHidden,
@@ -147,6 +150,8 @@ export const merchandiseMcpContribution = defineOntosMcpContribution({
       },
       title: { cs: 'Přehled produktů, skladu a objednávek', en: 'Products, stock and orders overview' },
     },
+    'resolved-homepage-sections': OntosMcpHidden,
+    'variant-sales-ranking': OntosMcpHidden,
   },
   revision: { query: { view: { limit: 0, ordersLimit: 0, totals: [] } }, read: 'records' },
 });

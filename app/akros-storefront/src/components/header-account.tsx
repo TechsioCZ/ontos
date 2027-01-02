@@ -1,19 +1,28 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
 import StoreLink from "@/components/store-link";
 import { publishHeaderSession, useHeaderSession } from "@/features/account/header-session";
 import { resetCustomerData } from "@/features/cart/reset-customer-data";
-import { useDictionary, useStoreHref } from "@/ontos/market-context";
+import { useDictionary, useMarket, useStoreHref, useStorePathname } from "@/ontos/market-context";
+import { returnFrom, withReturn } from "@/ontos/return-address";
 
 export const HeaderAccount = ({ block = false }: { readonly block?: boolean }) => {
   const copy = useDictionary().header;
   const router = useRouter();
   const storeHref = useStoreHref();
   const session = useHeaderSession();
+  const companyName = useMarket()?.companyName;
+  const [fragment, setFragment] = useState("");
+  const query = useSearchParams()?.toString() ?? "";
+  const returnTo = returnFrom(useStorePathname(), query === "" ? "" : `?${query}`, fragment);
+  // Only the browser knows the fragment, and a soft navigation changes it without an event: read as the link is used.
+  const readFragment = () => {
+    setFragment(window.location.hash);
+  };
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
 
@@ -28,7 +37,9 @@ export const HeaderAccount = ({ block = false }: { readonly block?: boolean }) =
         data-sf-header-login
         // Absent while it is not known who is here: only a known guest's cart is kept by a sign-in.
         data-sf-header-session={session ?? undefined}
-        href="/prihlaseni"
+        href={withReturn("/prihlaseni", returnTo)}
+        onFocus={readFragment}
+        onPointerDown={readFragment}
         severity="secondary"
         size="sm"
         {...look}
@@ -66,6 +77,11 @@ export const HeaderAccount = ({ block = false }: { readonly block?: boolean }) =
 
   return (
     <span className="sf-header__session" data-sf-header-session={session}>
+      {companyName !== undefined && session === "authenticated" && (
+        <span className="max-w-60 truncate text-sm" data-sf-header-company>
+          {companyName}
+        </span>
+      )}
       <LinkButton
         as={StoreLink}
         href={session === "authenticated" ? "/muj-ucet" : "/dokonceni-registrace"}

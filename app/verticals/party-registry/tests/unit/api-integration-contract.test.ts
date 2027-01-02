@@ -62,6 +62,7 @@ const apiNames = [
   'sourcePartySearch',
   'sourcePersonAdmission',
   'sourceProfileExport',
+  'storefrontCompany',
   'updateRetailCustomerProfileAction',
   'viesLookup',
 ] as const;

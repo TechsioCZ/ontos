@@ -1,8 +1,7 @@
 import { headers } from "next/headers";
 import { portalCookie } from "@/ontos/account";
 import { StaffSession } from "@/components/staff-session";
-import { requestChannel } from "@/ontos/channel";
-import { isCompanyInfoPage } from "@/ontos/public-company-pages";
+import { readSessionCompany } from "@/ontos/session-company";
 import { getShellSnapshot } from "@/ontos/catalog-server";
 import { CatalogProvider } from "@/ontos/catalog-provider";
 import localFont from "next/font/local";
@@ -61,6 +60,15 @@ const inter = localFont({
 export { generateMetadata } from "./storefront-metadata";
 
 export const dynamic = "force-dynamic";
+/** Navigation needs only the live directory entry: it starts alongside the offer reads. */
+const readNavigation = async () => {
+  const selected = selectMarketEntry(
+    await getStoreLocale(),
+    await marketReadsFor(renderOperation()).directory(),
+  );
+  return selected.kind === "live" ? await getShellSnapshot() : null;
+};
+
 const RootLayout = async ({ children }: Readonly<{ children: ReactNode }>) => {
   const path = await getStorePath();
   if (path.startsWith("/pozvanka/")) {
@@ -73,23 +81,12 @@ const RootLayout = async ({ children }: Readonly<{ children: ReactNode }>) => {
       </html>
     );
   }
-  const [requestHeaders, channel] = await Promise.all([headers(), requestChannel()]);
-  const companyPage = isCompanyInfoPage(path) && channel === "B2B";
-  // Navigation needs only the live directory entry. Start it alongside the offer reads.
-  const navigation = async () => {
-    if (companyPage) {
-      return null;
-    }
-    const selected = selectMarketEntry(
-      await getStoreLocale(),
-      await marketReadsFor(renderOperation()).directory(),
-    );
-    return selected.kind === "live" ? await getShellSnapshot() : null;
-  };
-  const [previewTheme, resolution, snapshot] = await Promise.all([
+  const requestHeaders = await headers();
+  const [previewTheme, resolution, snapshot, company] = await Promise.all([
     getRequestTheme(),
     getMarketResolution(),
-    navigation(),
+    readNavigation(),
+    readSessionCompany(),
   ]);
   const themeSelector =
     previewTheme === undefined ? null : (
@@ -126,28 +123,21 @@ const RootLayout = async ({ children }: Readonly<{ children: ReactNode }>) => {
       </html>
     );
   }
+  // An unusable company gets the retail shop; Commerce withholds its prices (customer-prices.ts).
+  const buyer = company === "unavailable" ? null : company;
   const market = {
     ...toClientMarket(resolution),
     brand: brand.id,
-    business: channel === "B2B",
+    business: buyer !== null,
+    companyName: buyer?.name,
   };
-  if (companyPage) {
-    return (
-      <html className={`${inter.variable} light bg-base`} lang="cs">
-        <body>
-          <StaffSession />
-          <MarketProvider market={market}>{children}</MarketProvider>
-        </body>
-      </html>
-    );
-  }
   if (snapshot === null) {
     throw new Error("Missing live navigation");
   }
   const hasPortalCookie = portalCookie(requestHeaders.get("cookie")) !== "";
   const shop = (
     <CatalogProvider snapshot={snapshot}>
-      {/* Each market keeps its own carts: B2C and B2B prices differ, and so do ŠroubShop's currencies. */}
+      {/* Each market keeps its own carts: ŠroubShop's currencies differ. */}
       <SessionCartProvider hasPortalCookie={hasPortalCookie} storageScope={market.marketCode}>
         {children}
         <CartNotifications />

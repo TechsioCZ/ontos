@@ -38,7 +38,6 @@ export const isStaffBrowserSession = (scope: OperationalScope): boolean =>
 
 /** The deployment's AKROS shop and the one company it sells for; the app host gives both to every owner process. */
 const shopConfiguration = Config.all({
-  b2bOrigin: Config.schema(Schema.URLFromString, 'AKROS_B2B_ORIGIN').pipe(Config.option),
   legalEntityId: Config.String('ONTOS_AKROS_STOREFRONT_LEGAL_ENTITY_ID'),
   origin: Config.schema(Schema.URLFromString, 'ONTOS_STOREFRONT_ORIGIN'),
 });
@@ -46,20 +45,12 @@ const shopConfiguration = Config.all({
 const noShop = (cause?: unknown) =>
   rejected('customer_impersonation_shop_unavailable', 'This company has no shop a customer session opens on', cause);
 
-const shopOriginOf = Effect.fnUntraced(function* shopOriginOf(
-  scope: OperationalScope,
-  channel: StartCustomerImpersonationPayload['channel'],
-) {
+const shopOriginOf = Effect.fnUntraced(function* shopOriginOf(scope: OperationalScope) {
   const shop = yield* shopConfiguration.pipe(Effect.mapError(noShop));
   if (shop.legalEntityId !== scope.legalEntityId) {
     return yield* noShop();
   }
-  return channel === 'B2C'
-    ? shop.origin.origin
-    : yield* Option.match(shop.b2bOrigin, {
-        onNone: () => Effect.fail(noShop()),
-        onSome: ({ origin }) => Effect.succeed(origin),
-      });
+  return shop.origin.origin;
 });
 
 const ineligible = () =>
@@ -93,7 +84,7 @@ export const startCustomerImpersonationServices = Effect.fn('CustomerImpersonati
     }
     const [shopOrigin, accounts] = yield* Effect.all(
       [
-        shopOriginOf(scope, payload.channel),
+        shopOriginOf(scope),
         customerPortalAccountOf(transaction, payload.customerPrincipalId).pipe(Effect.mapError(unavailable)),
       ],
       { concurrency: 1 },

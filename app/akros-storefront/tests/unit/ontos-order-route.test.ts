@@ -53,9 +53,17 @@ let currency = "CZK";
 let marketState: "ACTIVE" | "SUSPENDED" | "RETIRED" | "REPLACED" | "FAILED";
 /** The Market owner's answer waits for this. */
 let marketGate: Promise<unknown> | null = null;
-let channel: "B2B" | "B2C" = "B2C";
+const buyingCompany = {
+  counterpartyId: "company-counterparty",
+  name: "První čestná s.r.o.",
+  partyId: "company-party",
+  permissions: ["counterparty.profile.read"],
+  profileId: "company-profile",
+};
+/** What Commerce says the admitted account buys for. */
+let accountCompany: Schema.JsonObject | null = null;
 const marketNow = () => ({
-  appId: channel === "B2B" ? "business-cz" : "akros-storefront",
+  appId: "akros-storefront",
   czechId:
     marketState === "REPLACED" ? "71000000-0000-4000-8000-000000000025" : testMarket.marketId,
   lifecycle: marketState === "REPLACED" ? "ACTIVE" : marketState,
@@ -251,7 +259,7 @@ beforeEach(async () => {
   currency = "CZK";
   marketState = "ACTIVE";
   marketGate = null;
-  channel = "B2C";
+  accountCompany = null;
   admissionGate = null;
   cartPriced = () => {};
   ownerRefusal = null;
@@ -272,7 +280,10 @@ beforeEach(async () => {
       }
       return Response.json(
         call.cookie === "commerce-portal.session_token=admitted"
-          ? { account, state: "authenticated" }
+          ? {
+              account: accountCompany === null ? account : { ...account, company: accountCompany },
+              state: "authenticated",
+            }
           : { state: "anonymous" },
       );
     },
@@ -319,7 +330,7 @@ beforeEach(async () => {
               associations: unmarketed
                 ? []
                 : entries.map((entry) => ({
-                    channel,
+                    channel: "B2C",
                     effectivePeriod,
                     marketRef: entry.marketRef,
                     sellingLegalEntityRef,
@@ -761,18 +772,21 @@ describe("real order boundary", () => {
     },
   );
 
-  it("refuses a company order in a suspended B2B market", async () => {
-    channel = "B2B";
-    rstest.stubEnv("AKROS_B2B_HOSTS", new URL(network.origin).hostname);
-    rstest.stubEnv("AKROS_B2B_APP_ID", "business-cz");
-    rstest.stubEnv("AKROS_B2B_CLIENT_ID", "business");
-    rstest.stubEnv("AKROS_B2B_CLIENT_SECRET", "test-only");
-    await openCheckout();
-    await expect(submit()).resolves.toMatchObject({ status: 200 });
-    marketState = "SUSPENDED";
-    await expect(submit()).resolves.toMatchObject({ status: 409 });
-    expect(await actions()).toHaveLength(1);
-  });
+  it.each([
+    { company: { ...buyingCompany, state: "ACTIVE" }, partyId: buyingCompany.partyId },
+    { company: { state: "UNAVAILABLE" }, partyId: account.partyId },
+  ])(
+    "places the order for the Party of the company the session buys for: $company.state",
+    async (buyer) => {
+      rstest.stubEnv("STOREFRONT_BRAND", "akros");
+      accountCompany = buyer.company;
+      const response = await submit();
+      expect(response.status).toBe(200);
+      expect(await actionPayload()).toMatchObject({
+        command: { customerAccountId: account.id, partyId: buyer.partyId },
+      });
+    },
+  );
 
   it("places no order when the market cannot be read now, and says to try again", async () => {
     await openCheckout();

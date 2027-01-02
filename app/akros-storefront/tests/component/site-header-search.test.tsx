@@ -377,7 +377,7 @@ describe("SiteHeader search", () => {
   it("names sign-in, account and favourites links for assistive technology", () => {
     renderHeader();
     expect(screen.getByRole("link", { name: "Přihlášení" }).getAttribute("href")).toBe(
-      "/cs/prihlaseni",
+      "/cs/prihlaseni?returnTo=%2F",
     );
     expect(screen.getByRole("link", { name: "Můj účet" }).getAttribute("href")).toBe(
       "/cs/muj-ucet",

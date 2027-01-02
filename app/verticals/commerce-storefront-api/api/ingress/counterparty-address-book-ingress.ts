@@ -25,40 +25,43 @@ export const counterpartyAddressBookChannelIngressLive = HttpApiBuilder.group(
   'counterparty-address-book',
   (handlers) =>
     handlers
-      .handle('add', customerAction({ channels: ['B2B'], routeKey: 'counterparty-address-book.add' }, changes.add))
+      .handle(
+        'add',
+        customerAction({ channels: ['B2C', 'B2B'], routeKey: 'counterparty-address-book.add' }, changes.add),
+      )
       .handle(
         'update',
-        customerAction({ channels: ['B2B'], routeKey: 'counterparty-address-book.update' }, changes.update),
+        customerAction({ channels: ['B2C', 'B2B'], routeKey: 'counterparty-address-book.update' }, changes.update),
       )
       .handle(
         'remove',
-        customerAction({ channels: ['B2B'], routeKey: 'counterparty-address-book.remove' }, changes.remove),
+        customerAction({ channels: ['B2C', 'B2B'], routeKey: 'counterparty-address-book.remove' }, changes.remove),
       )
       .handle(
         'set-default-billing',
         customerAction(
-          { channels: ['B2B'], routeKey: 'counterparty-address-book.set-default-billing' },
+          { channels: ['B2C', 'B2B'], routeKey: 'counterparty-address-book.set-default-billing' },
           changes.setDefaultBilling,
         ),
       )
       .handle(
         'set-default-delivery',
         customerAction(
-          { channels: ['B2B'], routeKey: 'counterparty-address-book.set-default-delivery' },
+          { channels: ['B2C', 'B2B'], routeKey: 'counterparty-address-book.set-default-delivery' },
           changes.setDefaultDelivery,
         ),
       )
       .handle(
         'clear-default-billing',
         customerAction(
-          { channels: ['B2B'], routeKey: 'counterparty-address-book.clear-default-billing' },
+          { channels: ['B2C', 'B2B'], routeKey: 'counterparty-address-book.clear-default-billing' },
           changes.clearDefaultBilling,
         ),
       )
       .handle(
         'clear-default-delivery',
         customerAction(
-          { channels: ['B2B'], routeKey: 'counterparty-address-book.clear-default-delivery' },
+          { channels: ['B2C', 'B2B'], routeKey: 'counterparty-address-book.clear-default-delivery' },
           changes.clearDefaultDelivery,
         ),
       ),

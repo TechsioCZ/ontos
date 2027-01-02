@@ -17,6 +17,8 @@
  *   company: the page and its navigation entry, prices, stock, the current image). Each is created empty and revised
  *   through Core's own role writers (`writeRoleCreation`, `writeRoleRevision`) authored by the tenant owner; a cell
  *   added by hand is removed again;
+ * - the same pair of roles lets the operator manage the homepage sections (/cs/prodej/sekce-homepage) and run their
+ *   preview, whose owner reads Core decides partly in the tenant context and partly in the company (#2466);
  * - each operator holds one live assignment of the tenant role in the tenant context and of each company role in its
  *   company, made through Core's people commands (`assignRole`);
  * - the authority made by hand before this step owned these grants (`RETIRED_ERP_AUTHORITY`) ends through the same
@@ -220,6 +222,14 @@ export const ERP_EDITOR_TENANT_CAPABILITIES: readonly string[] = [
   // erp-variant-editor.tsx: the stock source authority and the ERP stock assertion.
   'commerce.inventory.staff-stock-source-authority.grant',
   'commerce.inventory.source-assertion.import',
+  // Sekce na homepage (#2466), the preview: who may see and buy each Variant, its Market and its stock binding, asked
+  // by Merchandise, Assortment and Availability under the person's own rights.
+  'commerce.assortment.publication-disclosure.read',
+  'commerce.catalog.assortment-product-classification-batch-v1.read',
+  'commerce.catalog.catalog-publication-source.read',
+  'commerce.inventory.backend-configuration.read',
+  'commerce.inventory.catalog-to-stock-binding.resolve',
+  'commerce.market-catalog.market.resolve',
 ];
 
 /**
@@ -251,6 +261,18 @@ export const ERP_EDITOR_COMPANY_CAPABILITIES: readonly string[] = [
   'commerce.inventory.stock-position.issue',
   // Resolve an uncertain receipt or issue using its original effect ID and intent.
   'commerce.inventory.inventory-effect.read-outcome',
+  // Sekce na homepage (#2466): the page, the sections and their management, the Variant search and the preview.
+  'demo.merchandise.navigation-homepage-sections.read',
+  'demo.merchandise.page-homepage-sections.read',
+  'demo.merchandise.homepage-sections.read',
+  'demo.merchandise.homepage-section-variants.read',
+  'demo.merchandise.homepage-sections.manage',
+  'demo.merchandise.homepage-sections-preview.read',
+  // The preview's stock, asked by Merchandise and Availability under the person's own rights.
+  'commerce.availability.publication-availability.read',
+  'commerce.inventory.stock-position.list-relevant',
+  'commerce.inventory.stock-position.read-availability-evidence',
+  'commerce.inventory.stock-sharing-eligibility.resolve',
 ];
 
 export const CUSTOMER_REGISTER_ROLE_NAME = 'Zákazníci e-shopu';

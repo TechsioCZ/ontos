@@ -12,7 +12,7 @@ import {
   sharedEntries,
   sharedReadsSettled,
 } from "@/ontos/shared-read";
-import { inChannel } from "@/ontos/channel";
+import { inDetached } from "@/ontos/detached";
 import { internalOrigin, observeCatalogWork, warmUpHeaders } from "@/ontos/shopper-requests";
 import type { CatalogWorkWindow } from "@/ontos/shopper-requests";
 import { nextRequest } from "../support/next-request";
@@ -531,7 +531,7 @@ it("tells the warm-up from a visitor who uses its name, and from detached work",
     );
     await inRequest(
       own,
-      async () => await inChannel("B2C", async () => await sharedRead("c", 100, async () => "c")),
+      async () => await inDetached(async () => await sharedRead("c", 100, async () => "c")),
     );
   });
   expect(seen).toEqual({

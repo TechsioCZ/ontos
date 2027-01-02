@@ -26,7 +26,6 @@ const handleStartCustomerImpersonation = Effect.fn('StartCustomerImpersonation.h
 ) {
   const started = yield* context.services.start(payload, context.actionInvocationId);
   yield* context.recordAuditEvidence({
-    channel: payload.channel,
     customerPrincipalId: payload.customerPrincipalId,
     impersonationId: started.impersonationId,
     reason: payload.reason,

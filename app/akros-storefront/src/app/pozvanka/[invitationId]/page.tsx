@@ -1,3 +1,4 @@
+import { marketHref } from "@/ontos/active-market";
 import { InvitationForm } from "./invitation-form";
 
 export const metadata = {
@@ -7,10 +8,7 @@ export const metadata = {
 } as const;
 
 const InvitationPage = async ({ params }: { params: Promise<{ invitationId: string }> }) => {
-  const { invitationId } = await params;
-  // Enrollment is a B2C operation. Only the deployed seller's retail origin can receive a new password.
-  const retail = process.env.AKROS_RETAIL_ORIGIN;
-  const registration = retail === undefined ? undefined : new URL("/cs/registrace", retail).href;
+  const [{ invitationId }, registration] = await Promise.all([params, marketHref("/registrace")]);
   return (
     <section className="sf-auth-page">
       <div className="sf-auth-card">

@@ -4,7 +4,6 @@ import { MarketCurrencySchema } from "@app/merchandise-storefront-contracts/mark
 import { SEARCH_QUERY_MAX_LENGTH } from "@app/merchandise-storefront-contracts/search-text";
 import { Predicate, Result, Schema, Struct } from "effect";
 import Image from "next/image";
-import { needsMediaSession } from "@/ontos/media-path";
 import StoreLink from "@/components/store-link";
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState, useTransition } from "react";
@@ -138,7 +137,7 @@ const suggestionIcons = {
 } as const;
 
 type SuggestionSlot = NonNullable<SearchSuggestionsProps<SuggestionData>["resultSlot"]>;
-const renderSuggestion = (item: Parameters<SuggestionSlot>[0], business = false) =>
+const renderSuggestion = (item: Parameters<SuggestionSlot>[0]) =>
   item.data !== undefined && (
     <span
       className="flex w-full min-w-0 items-center gap-(--dimension-12)"
@@ -150,7 +149,6 @@ const renderSuggestion = (item: Parameters<SuggestionSlot>[0], business = false)
           className="size-(--dimension-48) shrink-0 rounded-sm bg-base object-contain"
           height={48}
           src={item.data.imageSrc}
-          unoptimized={needsMediaSession(item.data.imageSrc, business)}
           width={48}
         />
       ) : (
@@ -369,7 +367,7 @@ export const HeaderSearch = ({ initialQuery = "" }: { initialQuery?: string }) =
   const cs = useDictionary();
   const href = useStoreHref();
   const market = useMarket();
-  // A refresh can replace the provider object. Channel and market, not object identity or language alone, scope results.
+  // A refresh can replace the provider object. Buyer and market, not object identity or language alone, scope results.
   const searchMarket = JSON.stringify([
     market?.brand,
     market?.business,
@@ -610,7 +608,7 @@ export const HeaderSearch = ({ initialQuery = "" }: { initialQuery?: string }) =
               open={open && (ready || history.length > 0)}
               openOnClick={history.length > 0}
               placeholder={cs.search.placeholder}
-              resultSlot={(item) => renderSuggestion(item, market?.business)}
+              resultSlot={renderSuggestion}
               retryLabel={cs.search.retry}
               size="md"
             />

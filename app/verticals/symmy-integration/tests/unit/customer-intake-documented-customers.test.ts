@@ -48,6 +48,7 @@ const template = Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)({
         operation('commerce.customer-context', 'commerce.customer-context.add-saved-address'),
         operation('commerce.customer-context', 'commerce.customer-context.change-organization-customer-profile-ico'),
         operation('party.registry', 'party.registry.update-party'),
+        operation('commerce.customer-context', 'commerce.customer-context.assign-counterparty-price-group'),
       ].map((enrolled, index) => ({ effectKey: `operation-${index}`, operation: enrolled })),
       itemKey: 'source-template',
       source: {
@@ -74,6 +75,12 @@ const documentedCustomers = {
     addresses: [address('Testovací 6')],
     businessName: 'Org',
     kind: 'ORGANIZATION',
+  },
+  'organization with a price class and a discount': {
+    businessName: 'Org',
+    dealerDiscountBps: 4500,
+    kind: 'ORGANIZATION',
+    priceGroupCode: 'SYMMY-T26-TRIDA_3',
   },
   'organization with e-mail, phone and address': {
     addresses: [address('Testovací 3')],
@@ -197,6 +204,17 @@ it.effect('classifies every documented kind of customer for Privacy, an organiza
         digest,
         idempotencyKey: `AKROS-E2E-${name.replaceAll(/[^a-z]/gu, '-')}`,
         legalEntityId,
+        priceGroups: [
+          {
+            code: 'SYMMY-T26-TRIDA_3',
+            priceGroupRef: {
+              moduleId: 'pricing.price-group-catalog',
+              resourceId: '10000000-0000-4000-8000-000000000009',
+              resourceType: 'pricing.price-group-catalog.price-group',
+              tenantId,
+            },
+          },
+        ],
         receivedAt: DateTime.makeUnsafe('2026-12-17T15:00:00.000Z'),
         rows: rowsOf(customer),
         template,

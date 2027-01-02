@@ -13,7 +13,7 @@ export const InvitationForm = ({
   registration,
 }: {
   invitationId: string;
-  registration: string | undefined;
+  registration: string;
 }) => {
   const body = useRef<string | null>(null);
   const [state, setState] = useState<
@@ -76,16 +76,14 @@ export const InvitationForm = ({
       <>
         {state === "denied" && <p role="alert">Pro tento účet se pozvánku nepodařilo přijmout.</p>}
         <p>Přihlaste se ověřeným e-mailem, na který vám přišla pozvánka.</p>
-        {registration !== undefined && (
-          <p>
-            Ještě nemáte účet AKROS?{" "}
-            <a href={registration} rel="noopener noreferrer" target="_blank">
-              Vytvořte si účet a nastavte heslo
-            </a>{" "}
-            v nové kartě. Použijte e-mail z pozvánky. Po ověření e-mailu se vraťte na tuto kartu a
-            přihlaste se. Pokud jste ji zavřeli, otevřete znovu odkaz z pozvánky.
-          </p>
-        )}
+        <p>
+          Ještě nemáte účet AKROS?{" "}
+          <a href={registration} rel="noopener noreferrer" target="_blank">
+            Vytvořte si účet a nastavte heslo
+          </a>{" "}
+          v nové kartě. Použijte e-mail z pozvánky. Po ověření e-mailu se vraťte na tuto kartu a
+          přihlaste se. Pokud jste ji zavřeli, otevřete znovu odkaz z pozvánky.
+        </p>
         <LoginForm
           onSignedIn={() => {
             void accept();

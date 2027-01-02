@@ -1,8 +1,15 @@
 import { CartLookupSchema } from '@app/merchandise-storefront-contracts/storefront-order';
 import { V1RecordsSchema } from '@app/commerce-storefront-api-contracts/storefront-merchandise';
-import type { StorefrontCustomerOrdersQuery } from '@app/commerce-storefront-api-contracts/storefront-merchandise';
+import type {
+  StorefrontCustomerOrdersQuery,
+  StorefrontHomepageSectionsQuery,
+} from '@app/commerce-storefront-api-contracts/storefront-merchandise';
 import type { StorefrontProblemCause } from '@app/commerce-storefront-api-contracts';
 import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
+import {
+  ResolvedHomepageSectionsRequestSchema,
+  ResolvedHomepageSectionsResponseSchema,
+} from '@app/merchandise-storefront-contracts/homepage-sections/resolution';
 import {
   StorefrontOrderDocumentSchema,
   StorefrontProductMediaSchema,
@@ -22,14 +29,16 @@ import type {
 } from '@app/merchandise-storefront-contracts/storefront-records';
 import { defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { HttpApiBuilder, Layer } from '@modern-js/bff-effect/effect-edge';
-import { Effect, Schema } from 'effect';
+import { Clock, Duration, Effect, Option, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import type { HttpServerRequest } from 'effect/http';
 
 import { commerceStorefrontApiApi } from '../../shared/api.ts';
 import { callStorefrontOwner, publicRead, storefrontChannelBoundaryLive } from './channel-gateway.ts';
 import { ownerJson, ownerReadCause } from './owner-json.ts';
+import { askStorefrontPurchasingContext, issuedPriceContext } from './purchasing-context.ts';
 import { shopperAccount } from './storefront-shopper.ts';
+import { finishByOf } from './visible-product.ts';
 
 /*
  * Demo divergence (demo/sales-crm only), see the contract `storefront-merchandise.ts`: each route asks Merchandise one
@@ -166,6 +175,64 @@ const customerCarts = Effect.fn('StorefrontMerchandiseIngress.customerCarts')(fu
   return carts;
 }, Effect.scoped);
 
+const HOMEPAGE_SECTIONS_ROUTE = 'storefront-merchandise.homepage-sections';
+const decodeSectionsRequest = Schema.decodeUnknownEffect(ResolvedHomepageSectionsRequestSchema);
+
+/** The guest's display purchasing context as the Product listings ask it, also for a signed-in customer; none on failure. */
+const sectionsContextRef = Effect.fn('StorefrontMerchandiseIngress.sectionsContextRef')(
+  function* sectionsContextRef(channel: StorefrontChannelRequestContext, marketId: string) {
+    const finishBy = yield* finishByOf(HOMEPAGE_SECTIONS_ROUTE, channel.startedAtMillis);
+    const remaining = Math.max(0, finishBy - (yield* Clock.currentTimeMillis));
+    const view = yield* askStorefrontPurchasingContext(channel, marketId).pipe(
+      Effect.timeout(Duration.millis(remaining)),
+    );
+    if (view.outcome !== 'ISSUED') {
+      yield* Effect.logWarning('No purchasing context was issued for the homepage sections', { outcome: view.outcome });
+    }
+    return Option.map(issuedPriceContext(view), ({ purchasingContext }) => purchasingContext.contextRef);
+  },
+  Effect.tapError(({ _tag }) =>
+    Effect.logWarning('The purchasing context of the homepage sections was not answered', { failure: _tag }),
+  ),
+  Effect.orElseSucceed(() => Option.none<string>()),
+);
+
+/**
+ * The homepage sections of this storefront application for a guest, or for the account the presented portal session
+ * proves: a presented session is never downgraded to a guest. Without a purchasing context Merchandise still answers,
+ * with no card it cannot verify. Nothing is held between requests.
+ */
+const homepageSections = Effect.fn('StorefrontMerchandiseIngress.homepageSections')(function* homepageSections(
+  {
+    query,
+    request,
+  }: { readonly query: StorefrontHomepageSectionsQuery; readonly request: HttpServerRequest.HttpServerRequest },
+  channel: StorefrontChannelRequestContext,
+) {
+  const shopper =
+    request.headers['ontos-customer-session'] === undefined
+      ? undefined
+      : yield* shopperAccount(channel, request, MERCHANDISE);
+  const contextRef = yield* sectionsContextRef(channel, query.marketId);
+  const body = yield* decodeSectionsRequest({
+    ...(Option.isSome(contextRef) && { contextResolutionRef: contextRef.value }),
+    customer: shopper === undefined ? { kind: 'guest' } : { customerAccountId: shopper.account.id, kind: 'account' },
+    domain: channel.storefrontAppId,
+    marketId: query.marketId,
+  }).pipe(Effect.catchTag('SchemaError', () => channel.refuse(unavailable)));
+  return yield* callStorefrontOwner(
+    channel,
+    ownerJson(shopper === undefined ? channel : { ...channel, delegate: shopper.delegateNext }, {
+      answer: ResolvedHomepageSectionsResponseSchema,
+      body,
+      method: 'POST',
+      owner: MERCHANDISE,
+      path: '/reads/resolved-homepage-sections',
+    }),
+    readCause({ code: 'STOREFRONT_NOT_PERMITTED' }),
+  );
+}, Effect.scoped);
+
 export const storefrontMerchandiseChannelIngressLive = HttpApiBuilder.group(
   commerceStorefrontApiApi,
   'storefront-merchandise',
@@ -188,6 +255,10 @@ export const storefrontMerchandiseChannelIngressLive = HttpApiBuilder.group(
       .handle(
         'customer-carts',
         publicRead({ channels: ['B2C', 'B2B'], routeKey: 'storefront-merchandise.customer-carts' }, customerCarts),
+      )
+      .handle(
+        'homepage-sections',
+        publicRead({ channels: ['B2C', 'B2B'], routeKey: HOMEPAGE_SECTIONS_ROUTE }, homepageSections),
       )
       .handle('records', publicRead({ channels: ['B2C', 'B2B'], routeKey: 'storefront-merchandise.records' }, records))
       .handle('media', publicRead({ channels: ['B2C', 'B2B'], routeKey: 'storefront-merchandise.media' }, media))

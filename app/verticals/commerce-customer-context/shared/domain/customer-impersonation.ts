@@ -32,7 +32,6 @@ export const StaffImpersonationHandoffDigestSchema = Schema.String.check(Schema.
   Schema.brand('StaffImpersonationHandoffDigest'),
 );
 export const StaffImpersonationReasonSchema = Schema.Trim.check(Schema.isMinLength(3), Schema.isMaxLength(500));
-export const StaffImpersonationShopChannelSchema = Schema.Literals(['B2C', 'B2B']);
 
 /** What an impersonated session says about itself: who acts, until when, and whether its orders are test orders. */
 export const StaffImpersonationViewSchema = Schema.Struct({

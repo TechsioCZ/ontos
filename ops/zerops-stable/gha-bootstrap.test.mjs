@@ -584,8 +584,8 @@ test('each storefront tenant gets one native Commerce portal key, kept in the ap
   const akros = accounts.tenants.find(({ slug }) => slug === 'akros');
   const id = newId();
   const clients = principals.get(akros.accounts.find(({ grants }) => grants.owner).email);
-  clients.push({ displayName: 'akros-b2b-client', principalId: id, kind: 'service', principalStatus: 'active', key: { bindingStatus: 'active' } });
-  const channelStore = { list: (service) => service === config.services.storefront ? [{ key: 'AKROS_B2B_CLIENT_ID', content: id }] : store.list(service) };
+  clients.push({ displayName: 'akros-storefront-client', principalId: id, kind: 'service', principalStatus: 'active', key: { bindingStatus: 'active' } });
+  const channelStore = { list: (/** @type {string} */ service) => service === config.services.storefront ? [{ key: 'ONTOS_STOREFRONT_CLIENT_ID', content: id }] : store.list() };
   const reconcile = () => ensureCommercePortal({ bundle, config, log: () => {}, persist, shellClient, store: channelStore });
   const channel = await reconcile();
   const enrolled = withPortalWorkloads({ tenants: accounts.tenants.map(({ tenantId }) => ({ tenantId, workloads: [] })) }, channel.workloads);
@@ -1504,13 +1504,13 @@ test('portal install repairs only a missing storefront key and refuses malformed
   }
 });
 
-test('app-akros registers only AKROS and its configured B2B client, preserving shared settings and credentials', async () => {
+test('app-akros registers only AKROS and its storefront client, preserving shared settings and credentials', async () => {
   const project = legacyPortal();
   const { bundle, shell, state, credentials } = project;
   const { tenantId } = bundle.accounts.tenants.find(({ slug }) => slug === 'akros');
   const { email } = portalOwnerEmails(bundle).find((owner) => owner.tenantId === tenantId);
   shell.principals.get(email)[0].displayName = 'commerce-identity-provider';
-  shell.seed(email, 'akros-b2b-client', 'client-secret');
+  shell.seed(email, 'akros-storefront-client', 'client-secret');
   const [portal, client] = shell.principals.get(email);
   const other = { tenantId: Object.keys(credentials).find((id) => id !== tenantId), workloadPrincipalId: newId() };
   const held = { attesterPrincipalId: other.workloadPrincipalId, grants: [other], providerEndpointAudience: 'shell' };
@@ -1520,7 +1520,7 @@ test('app-akros registers only AKROS and its configured B2B client, preserving s
   const deps = commercePortalDeps(project, calls);
   deps.shellClient.signIn = async (login) => { assert.equal(login, email); return login; };
   deps.store.list = (id) => {
-    if (id === config.services.storefront) return [{ key: 'AKROS_B2B_CLIENT_ID', content: client.principalId }];
+    if (id === config.services.storefront) return [{ key: 'ONTOS_STOREFRONT_CLIENT_ID', content: client.principalId }];
     assert.equal(id, config.services.app);
     return state.store.list(id);
   };

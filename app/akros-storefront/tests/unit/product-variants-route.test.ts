@@ -6,6 +6,7 @@ import { GET } from "@/app/api/ontos/product-variants/[slug]/route";
 import type { readProducts } from "@/ontos/catalog-server";
 import type { CatalogProduct } from "@/ontos/catalog-types";
 import { fixtureProducts } from "../support/catalog-fixture";
+import { nextRequest } from "../support/next-request";
 
 const withVariants = fixtureProducts.find((product) => product.detail.variants.length > 1);
 const noVariants = fixtureProducts.find((product) => product.detail.variants.length === 0);
@@ -30,8 +31,17 @@ const decodeVariantIds = Schema.decodeUnknownSync(
 const decodeVariants = Schema.decodeUnknownSync(
   Schema.Struct({ variants: Schema.Array(Schema.Unknown) }),
 );
+/** The route as Next calls it: inside the request whose headers it reads. */
+const get = async (request: Request, context: Parameters<typeof GET>[1]) => {
+  const next = nextRequest(request.url);
+  try {
+    return await next.run(() => GET(request, context));
+  } finally {
+    await next.close();
+  }
+};
 const call = (slug: string, read: typeof readProducts) =>
-  GET(new Request(`https://shop.test/api/ontos/product-variants/${slug}`), {
+  get(new Request(`https://shop.test/api/ontos/product-variants/${slug}`), {
     params: Promise.resolve({ slug }),
     read,
   });
@@ -129,7 +139,7 @@ describe("GET /api/ontos/product-variants/[slug]", () => {
 
   it("never offers public prices when the customer's own could not be read", async () => {
     const asked: unknown[] = [];
-    const response = await GET(
+    const response = await get(
       new Request(`https://shop.test/api/ontos/product-variants/${withVariants.slug}`),
       {
         params: Promise.resolve({ slug: withVariants.slug }),
@@ -152,7 +162,7 @@ describe("GET /api/ontos/product-variants/[slug]", () => {
   it.each([true, undefined])(
     "says beside the public prices whether the session was refused (%s)",
     async (sessionRefused) => {
-      const response = await GET(
+      const response = await get(
         new Request(`https://shop.test/api/ontos/product-variants/${withVariants.slug}`),
         {
           params: Promise.resolve({ slug: withVariants.slug }),
@@ -175,7 +185,7 @@ describe("GET /api/ontos/product-variants/[slug]", () => {
   it("cancels the product read when the caller disconnects", async () => {
     const caller = new AbortController();
     const started = Promise.withResolvers<boolean>();
-    const response = GET(
+    const response = get(
       new Request(`https://shop.test/api/ontos/product-variants/${plain.slug}`, {
         signal: caller.signal,
       }),

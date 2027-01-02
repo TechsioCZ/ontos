@@ -10,6 +10,10 @@ import { CartSnapshotSchema } from '@app/merchandise-storefront-contracts/storef
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
+import {
+  HomepageSectionContextSchema,
+  ResolvedHomepageSectionsResponseSchema,
+} from '@app/merchandise-storefront-contracts/homepage-sections/resolution';
 import { OrderMarketSchema, StorefrontMarketSchema } from '@app/merchandise-storefront-contracts/market-offers';
 import {
   OrderIdSchema,
@@ -30,7 +34,7 @@ import {
 
 import { storefrontEndpoints } from './annotations.ts';
 import { StorefrontChannelBoundary } from './channel-boundary.ts';
-import { CUSTOMER_CONTEXT, edgeTest, publicRead } from './endpoint-facts.ts';
+import { CUSTOMER_CONTEXT, edgeTest, publicRead, STOREFRONT_PURCHASING_CONTEXT } from './endpoint-facts.ts';
 import type { StorefrontProblemCode } from './error-catalogue.ts';
 import { storefrontProblemSchemas } from './problems.ts';
 
@@ -105,6 +109,12 @@ export const StorefrontCustomerOrdersQuerySchema = Schema.Struct({
 });
 export type StorefrontCustomerOrdersQuery = typeof StorefrontCustomerOrdersQuerySchema.Type;
 
+/** The market the homepage is shown in. The domain and the customer are never named by the storefront. */
+export const StorefrontHomepageSectionsQuerySchema = Schema.Struct({
+  marketId: HomepageSectionContextSchema.fields.marketId,
+});
+export type StorefrontHomepageSectionsQuery = typeof StorefrontHomepageSectionsQuerySchema.Type;
+
 const recordsFacts = publicRead({
   audience,
   errorCodes: readCodes,
@@ -151,6 +161,11 @@ const storefrontMerchandiseEndpoints = [
     query: Schema.Struct({ marketId: CartSnapshotSchema.fields.marketId }),
     success: CartSnapshotSchema,
   }),
+  HttpApiEndpoint.get('homepage-sections', '/storefront/v1/merchandise/homepage-sections', {
+    error: storefrontProblemSchemas,
+    query: StorefrontHomepageSectionsQuerySchema,
+    success: ResolvedHomepageSectionsResponseSchema,
+  }),
   HttpApiEndpoint.get('customer-orders', '/storefront/v1/merchandise/customer-orders', {
     error: storefrontProblemSchemas,
     query: StorefrontCustomerOrdersQuerySchema,
@@ -180,6 +195,19 @@ export const StorefrontMerchandiseChannelApi = HttpApi.make('StorefrontMerchandi
         }),
         'customer-orders': customerOrdersFacts,
         'customer-orders-currency': customerOrdersFacts,
+        'homepage-sections': publicRead({
+          audience,
+          errorCodes: [...readCodes, 'CUSTOMER_SESSION_INVALID'],
+          negative: [edgeTest(TEST_FILE, 'ID-03', 'ID-04', 'RD-08')],
+          ownerOperations: [
+            PORTAL_CUSTOMER_ACCOUNT,
+            STOREFRONT_PURCHASING_CONTEXT,
+            'demo.merchandise.api.resolved-homepage-sections',
+          ],
+          positive: [edgeTest(TEST_FILE, 'RD-11')],
+          purpose:
+            'The homepage sections of stock-variant cards this storefront application shows now in the market, in order, each with at least one card. Without `Ontos-Customer-Session` they are a guest’s; with one they are those of the account the Commerce Portal realm proves, a company’s buyer included, and a session it does not admit is refused (`401` `CUSTOMER_SESSION_INVALID`), never answered as a guest. The cards, their order and the stated price are the shop’s public ones for everybody; a signed-in customer’s own price is read from `/storefront/v1/portal-account/catalog-page-prices`. Resolved for each request: an answer is not shared between customers or reused.',
+        }),
         media: publicRead({
           audience,
           errorCodes: [...readCodes, 'PRODUCT_NOT_FOUND_OR_VISIBLE'],

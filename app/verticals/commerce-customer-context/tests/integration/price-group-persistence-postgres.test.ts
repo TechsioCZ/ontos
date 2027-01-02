@@ -310,6 +310,36 @@ it.live('proves exact-current resolution and temporal assignment idempotency in 
           .pipe(Effect.map(one)),
       );
       expect(retroactive).toMatchObject({ changed: false, outcome: 'RETROACTIVE_SCHEDULE' });
+
+      // Every ERP import repeats the price class of a company, each time from its own instant and without an end.
+      const importClass = (priceClass: string, at: string, invocationId: string) =>
+        inScope((transaction) =>
+          transaction
+            .execute<RoutineOutcome>(
+              sql`select * from commerce_customer_context.assign_price_group(
+                  ${tenantId}::uuid, ${legalEntityId}::uuid, ${replacementProfileId}::text,
+                  'RETAIL'::text, null::text, 'pricing.catalog'::text,
+                  'pricing.catalog.price-group'::text, ${priceClass}::text,
+                  1, 'commerce.customer-price-group-assignment.v1'::text, 1, 1,
+                  ${at}::timestamptz, null::timestamptz, 1, 'ERP price class'::text,
+                  ${at}::timestamptz, ${principalId}::uuid, ${invocationId}::uuid
+                )`,
+              'objects',
+            )
+            .pipe(Effect.map(one)),
+        );
+      const imported = yield* importClass('class-3', '2030-01-02T08:00:00Z', 'c9300000-0000-4000-8000-000000000013');
+      expect(imported).toMatchObject({ changed: true, outcome: 'ASSIGNED' });
+      expect(
+        yield* importClass('class-3', '2030-01-02T09:00:00Z', 'c9300000-0000-4000-8000-000000000014'),
+      ).toMatchObject({ assignment_id: imported.assignment_id, changed: false, outcome: 'UNCHANGED' });
+      expect(
+        yield* importClass('class-2', '2030-01-02T10:00:00Z', 'c9300000-0000-4000-8000-000000000015'),
+      ).toMatchObject({
+        changed: true,
+        outcome: 'ASSIGNED',
+        replaced_assignment_id: imported.assignment_id,
+      });
     }),
   ),
 );

@@ -1,5 +1,3 @@
-import type { Channel } from "./channel";
-import { requestChannel } from "./channel";
 import "server-only";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Effect } from "effect";
@@ -29,7 +27,6 @@ interface State<A> {
   polling: boolean;
 }
 export interface FreshReadTiming {
-  channel?: Channel;
   intervalMs: number;
   keepAliveMs: number;
   maxAgeMs: number;
@@ -201,7 +198,7 @@ export const createFreshReader = <A>() => {
     const now = Date.now();
     current.demandAt = now;
     if (timing.owners !== undefined) {
-      startLiveChanges(timing.channel ?? (await requestChannel()));
+      startLiveChanges();
     }
     void poll(current, timing, store[EPOCH] ?? 0);
     const young = (startedAt: number) => holds(timing, startedAt, now);

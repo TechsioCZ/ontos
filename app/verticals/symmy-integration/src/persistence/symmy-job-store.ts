@@ -869,6 +869,7 @@ const admissionPlanSource = Effect.fn('SymmyJobStore.admissionPlanSource')(funct
       digest: hash,
       idempotencyKey: input.idempotencyKey,
       legalEntityId: scope.legalEntityId,
+      priceGroups: input.priceGroupFacts ?? [],
       receivedAt: yield* receivedNow,
       rows: input.customers,
       template,

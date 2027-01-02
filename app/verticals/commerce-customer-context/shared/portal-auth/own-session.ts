@@ -1,5 +1,6 @@
 import { Schema } from 'effect';
 
+import { CounterpartyRefSchema } from '../domain/access-contract.ts';
 import type { RetailPortalPermissionCode } from '../domain/profile-contracts.ts';
 import { UpdateCustomerOwnConsentSchema } from './consent-api.ts';
 import { UpdateCustomerOwnProfileSchema } from './profile-api.ts';
@@ -127,6 +128,20 @@ export const ChangeOwnCustomerPasswordPayloadSchema = Schema.Struct({ session: C
 export type ChangeOwnCustomerPasswordPayload = typeof ChangeOwnCustomerPasswordPayloadSchema.Type;
 
 /**
+ * The company the portal route matched to the session's own verified e-mail. The payload names no address: the route
+ * proved it from the session and Party Registry answered with the one company.
+ */
+export const ClaimCompanyByVerifiedEmailPayloadSchema = Schema.Struct({
+  counterpartyRef: CounterpartyRefSchema,
+  session: CustomerPortalOwnSessionSchema,
+});
+export type ClaimCompanyByVerifiedEmailPayload = typeof ClaimCompanyByVerifiedEmailPayloadSchema.Type;
+/** `COMPANY_HELD`: the account already acts for a company. `REVOKED_BEFORE`: somebody took this access away. */
+export const ClaimCompanyByVerifiedEmailResultSchema = Schema.Struct({
+  outcome: Schema.Literals(['GRANTED', 'COMPANY_HELD', 'REVOKED_BEFORE']),
+});
+
+/**
  * What a portal write commits: that this session's own write was authorized and evidenced. The owner routine runs once
  * the commit holds, so a recorded result never claims the change itself, and a same-key retry never re-runs it.
  */
@@ -151,8 +166,9 @@ export const portalSessionOwnerFacts = (session: CustomerPortalOwnSession) =>
     [PORTAL_SESSION_FACT.sessionRefDigest]: session.sessionRefDigest,
   }) satisfies Readonly<Record<string, string>>;
 
-/** The operation keys of the five portal self-service carriers, and the retail right each needs of the session. */
+/** The operation keys of the portal self-service carriers, and the retail right each needs of the session. */
 export const PORTAL_OWN_OPERATION = {
+  claimCompany: 'commerce.customer-context.claim-company-by-verified-email',
   credentialChange: 'commerce.customer-context.change-own-customer-password',
   readConsent: 'commerce.customer-context.api.customer-consent-read-own',
   readProfile: 'commerce.customer-context.api.customer-profile-read-own',
@@ -168,6 +184,7 @@ export const PORTAL_OWN_OPERATION = {
 const PROFILE_READ: RetailPortalPermissionCode = 'retail.profile.read';
 const CONSENT_MANAGE: RetailPortalPermissionCode = 'retail.consent.manage';
 export const portalOwnPermissionByOperation: ReadonlyMap<string, RetailPortalPermissionCode> = new Map([
+  [PORTAL_OWN_OPERATION.claimCompany, PROFILE_READ],
   [PORTAL_OWN_OPERATION.credentialChange, PROFILE_READ],
   [PORTAL_OWN_OPERATION.readConsent, CONSENT_MANAGE],
   [PORTAL_OWN_OPERATION.readProfile, PROFILE_READ],

@@ -19,8 +19,7 @@ import { createCatalog } from "./catalog-model";
 import { inCatalogTurn } from "./catalog-turn";
 import { projectCategories, projectProducts } from "./catalog-projection";
 import type { ProductPage } from "./catalog-projection";
-import { inChannel } from "./channel";
-import type { Channel } from "./channel";
+import { inDetached } from "./detached";
 import { getConfig } from "./config";
 import { storefrontRead } from "./gateway";
 import {
@@ -38,7 +37,7 @@ import { correctedWords, searchVocabularyOf } from "./search-typos";
 import type { SearchVocabulary } from "./search-typos";
 import { joined, MAX_STALE_MS } from "./shared-read";
 
-// The header's suggestions are answered from memory: the whole published catalogue of a channel, its category tree and
+// The header's suggestions are answered from memory: the whole published catalogue of a market, its category tree and
 // the titles of its published texts. A typed word asks no owner. The index is read again in the background when the
 // owner announces a change, and checked every minute besides; the last one keeps answering meanwhile.
 
@@ -66,14 +65,6 @@ const pageSchema = Schema.Struct({
 });
 const decodePage = Schema.decodeUnknownPromise(pageSchema);
 const decodeRecord = Schema.decodeUnknownPromise(recordSchema);
-/** What a listing of no particular product tells: how many products this shop lists, at which revision. */
-const decodeCount = Schema.decodeUnknownPromise(
-  Schema.Struct({
-    market: Schema.Struct({ marketId: Schema.String }),
-    revision: Schema.Finite,
-    total: Schema.Int,
-  }),
-);
 const decodeHead = Schema.decodeUnknownPromise(Schema.Struct({ revision: Schema.Finite }));
 
 interface Catalogue {
@@ -92,7 +83,6 @@ interface Catalogue {
 
 /** The market whose offer an index holds. */
 export interface SuggestionScope {
-  readonly channel: Channel;
   readonly locale: string;
   readonly marketId: string;
 }
@@ -101,7 +91,7 @@ export interface SuggestionScope {
 
 type OwnerQuery = Readonly<Record<string, boolean | number | string>>;
 const readRecords = async (
-  { channel, marketId }: SuggestionScope,
+  { marketId }: SuggestionScope,
   query: OwnerQuery,
   operation: Operation,
 ) =>
@@ -110,7 +100,7 @@ const readRecords = async (
     {
       view: {
         storefront: true,
-        storefrontCatalog: { ...query, marketId, storefrontAppId: getConfig(channel).appId },
+        storefrontCatalog: { ...query, marketId, storefrontAppId: getConfig().appId },
       },
     },
     { once: true, operation },
@@ -197,7 +187,7 @@ const REFRESH_MS = 60_000;
 const REREAD_MS = 4 * 60_000;
 
 // Merchandise announces every write (live-changes.ts), so an edit is read at once instead of at the next minute. An
-// import announces hundreds a minute, and one whole read is about 5 MB per channel: the announcements fold together.
+// import announces hundreds a minute, and one whole read is about 5 MB: the announcements fold together.
 /** Checks of the owner's revision, one row, start at least this far apart. */
 const CHECK_GAP_MS = 2000;
 /**
@@ -261,18 +251,16 @@ const mustRead = async (scope: SuggestionScope, held: Catalogue, pace: Pace): Pr
 };
 
 interface Turns {
-  /** The newest list of a market and language, and the channel it was read for. */
-  readonly latest: Map<string, { readonly catalogue: Catalogue; readonly channel: Channel }>;
   /** Ends with the last walk that asked for its turn. */
   tail: Promise<null>;
 }
 const TURNS = Symbol.for("ontos.akros-storefront.suggestion-turns");
 // SAFETY: this module alone initializes the process-wide TURNS symbol with the declared type.
 const turnStore = globalThis as typeof globalThis & { [TURNS]?: Turns };
-turnStore[TURNS] ??= { latest: new Map(), tail: Promise.resolve(null) };
+turnStore[TURNS] ??= { tail: Promise.resolve(null) };
 const turns = turnStore[TURNS];
 
-/** One walk of the search at a time in this process, so the second channel can take the list of the first. */
+/** One walk of the search at a time in this process. */
 const inTurn = async <A>(work: () => Promise<A>): Promise<A> => {
   const before = turns.tail;
   const turn = Promise.withResolvers<null>();
@@ -285,38 +273,7 @@ const inTurn = async <A>(work: () => Promise<A>): Promise<A> => {
   }
 };
 
-/**
- * The list the other channel has just read, when this one sells exactly the same. In one market the two shops differ
- * only in whether orphan source variants are listed too (`mainSourceProductsOnly` of merchandise), so one list always
- * holds the other, and equal counts at one revision are equal lists. Prices are those of the market, not of a channel.
- */
-const sameAsOther = async (
-  scope: SuggestionScope,
-  held: Catalogue | undefined,
-): Promise<Catalogue | undefined> => {
-  const other = turns.latest.get(JSON.stringify([scope.marketId, scope.locale]));
-  if (
-    other === undefined ||
-    other.channel === scope.channel ||
-    other.catalogue.mixed ||
-    other.catalogue.readAt <= (held?.readAt ?? 0) ||
-    other.catalogue.readAt < namedChangeAt(MERCHANDISE_OWNERS) ||
-    Date.now() - other.catalogue.readAt >= REFRESH_MS
-  ) {
-    return undefined;
-  }
-  const { catalogue } = other;
-  const { market, revision, total } = await decodeCount(
-    await read(scope, { fields: "card", includeCategories: false, pageSize: 1 }),
-  );
-  return market.marketId === catalogue.market.marketId &&
-    revision === catalogue.revision &&
-    total === catalogue.products.length
-    ? catalogue
-    : undefined;
-};
-
-/** What a channel keeps between two looks at the owner. */
+/** What an index keeps between two looks at the owner. */
 interface Reading {
   readonly pace: Pace;
   walk?: Walk;
@@ -328,12 +285,6 @@ const readWhole = async (
   reading: Reading,
 ): Promise<Catalogue> => {
   const { pace } = reading;
-  const shared = reading.walk === undefined ? await sameAsOther(scope, held) : undefined;
-  if (shared !== undefined) {
-    pace.checkedAt = shared.readAt;
-    delete pace.dueAt;
-    return shared;
-  }
   // Pages read before a long outage would leave the finished list little time to serve.
   if (reading.walk === undefined || Date.now() - reading.walk.startedAt >= REREAD_MS) {
     const startedAt = Date.now();
@@ -363,7 +314,7 @@ const readWhole = async (
     pace.dueAt = pace.readForChangeAt + pace.gap;
     pace.moved = true;
   }
-  const catalogue = {
+  return {
     categories: createCatalog({ homepageFeaturedProductIds: [], products: [] }, { categories }),
     market: first.market,
     mixed,
@@ -371,11 +322,6 @@ const readWhole = async (
     readAt,
     revision: first.revision,
   };
-  turns.latest.set(JSON.stringify([scope.marketId, scope.locale]), {
-    catalogue,
-    channel: scope.channel,
-  });
-  return catalogue;
 };
 
 const readCatalogue = async (
@@ -431,7 +377,7 @@ interface Slot {
   readonly key: string;
   /** Stops listening to the owner's announcements. */
   stop: () => void;
-  /** Only the AKROS retail shop publishes texts. */
+  /** Only AKROS publishes texts. */
   readonly titles?: Kept<readonly PublishedTitle[]>;
 }
 
@@ -512,13 +458,12 @@ export const clearSuggestionIndexes = () => {
   for (const slot of slots.values()) {
     drop(slot);
   }
-  turns.latest.clear();
   turns.tail = Promise.resolve(null);
 };
 
 const slotOf = (scope: SuggestionScope): Slot => {
-  const { channel, locale, marketId } = scope;
-  const key = JSON.stringify([channel, marketId, locale]);
+  const { locale, marketId } = scope;
+  const key = JSON.stringify([marketId, locale]);
   const found = slots.get(key);
   if (found !== undefined) {
     found.askedAt = Date.now();
@@ -530,10 +475,7 @@ const slotOf = (scope: SuggestionScope): Slot => {
     askedAt: Date.now(),
     catalogue: {
       load: async (held) => {
-        const value = await inChannel(
-          channel,
-          async () => await readCatalogue(scope, held, reading),
-        );
+        const value = await inDetached(async () => await readCatalogue(scope, held, reading));
         return { at: value.readAt, value };
       },
       nextAt: () => {
@@ -551,18 +493,14 @@ const slotOf = (scope: SuggestionScope): Slot => {
     },
     key,
     stop: constVoid,
-    ...(getBrandId() === "akros" &&
-      channel === "B2C" && {
-        titles: {
-          load: async () => {
-            const at = Date.now();
-            return {
-              at,
-              value: await inChannel(channel, async () => await publishedTitles(locale)),
-            };
-          },
+    ...(getBrandId() === "akros" && {
+      titles: {
+        load: async () => {
+          const at = Date.now();
+          return { at, value: await inDetached(async () => await publishedTitles(locale)) };
         },
-      }),
+      },
+    }),
   };
   slots.set(key, slot);
   // A read that is running already looks again when it ends.
@@ -573,7 +511,7 @@ const slotOf = (scope: SuggestionScope): Slot => {
       });
     }
   });
-  startLiveChanges(channel);
+  startLiveChanges();
   if (slot.titles !== undefined) {
     // Its own timer reads it again after a failure.
     void Promise.allSettled([renew(slot, slot.titles)]);
@@ -619,36 +557,25 @@ const catalogueOf = async (slot: Slot): Promise<Catalogue> => {
   }
 };
 
-const fillChannel = async (channel: Channel, language: string) =>
-  await inChannel(channel, async () => {
+/** Reads one language's index, so the first shopper of a new container finds it filled. */
+export const fillSuggestionIndex = async (language = DEFAULT_MARKET_LOCALE): Promise<void> =>
+  await inDetached(async () => {
     const reads = createMarketReadOperation();
     try {
       const selected = selectMarketEntry(language, await reads.directory());
       if (selected.kind === "live") {
         const { locale, marketId } = selected.market;
-        const slot = slotOf({ channel, locale, marketId });
+        const slot = slotOf({ locale, marketId });
         if (usable(slot.catalogue) === undefined) {
           await fill(slot);
         }
       }
     } catch {
-      // Kept in `failed`; the retail shop's own search then refuses the readiness mark (instrumentation.ts).
+      // Kept in `failed`: its timer, the next warm-up or a shopper reads it again. The shop's own search then refuses the readiness mark (instrumentation.ts).
     } finally {
       reads.dispose();
     }
   });
-
-/**
- * Reads one language's index of every configured channel, so the first shopper of a new container finds it filled. A channel
- * that cannot be read never holds back the other one: its own timer, the next warm-up or a shopper reads it again.
- */
-export const fillSuggestionIndexes = async (language = DEFAULT_MARKET_LOCALE): Promise<void> => {
-  // One after the other: the second one mostly finds its list read by the first.
-  await fillChannel("B2C", language);
-  if ((process.env.AKROS_B2B_HOSTS?.trim() ?? "") !== "") {
-    await fillChannel("B2B", language);
-  }
-};
 
 // ------------------------------------------------------------------------------------------------ the owner's search
 

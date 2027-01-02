@@ -3,7 +3,6 @@ import type { StorefrontCatalogStockQuestion } from "@app/commerce-storefront-ap
 import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { storefrontRuntime } from "@/ontos/runtime";
 import { Exit, Schema } from "effect";
-import { inChannel } from "@/ontos/channel";
 import { readOwnerStock } from "@/ontos/owner-stock";
 import { browserAt, serveHttp } from "../support/http";
 import { stubStorefrontClient, tokenAnswer } from "../support/owner-relay";
@@ -114,11 +113,7 @@ describe("stock of exact Catalog selections", () => {
     expect(Exit.isFailure(await storefrontRuntime.runPromiseExit(conflict))).toBe(true);
     expect(asked).toHaveLength(2);
   });
-  it("never borrows B2C stock for a business channel and batches by the published set limit", async () => {
-    const business = await inChannel("B2B", () =>
-      storefrontRuntime.runPromise(readOwnerStock(marketId, [variant(1)])),
-    );
-    expect(business.get(selection(1).variantId)).toStrictEqual({ availabilityUnknown: true });
+  it("batches by the published set limit", async () => {
     const empty = await storefrontRuntime.runPromise(readOwnerStock(marketId, []));
     expect(empty.size).toBe(0);
     expect(asked).toHaveLength(0);

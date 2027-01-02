@@ -75,6 +75,7 @@ import { changeOrganizationCustomerProfileIcoAction } from './src/actions/change
 import { changeOwnCustomerPasswordAction } from './src/actions/change-own-customer-password.action.ts';
 import { changePrincipalPurchaseLimitOverrideAction } from './src/actions/change-principal-purchase-limit-override.action.ts';
 import { changeRetailPaymentTermPreferenceAction } from './src/actions/change-retail-payment-term-preference.action.ts';
+import { claimCompanyByVerifiedEmailAction } from './src/actions/claim-company-by-verified-email.action.ts';
 import { claimCounterpartyAccessInvitationAction } from './src/actions/claim-counterparty-access-invitation.action.ts';
 import { claimPortalEnrollmentTransitionAction } from './src/actions/claim-portal-enrollment-transition.action.ts';
 import { clearDefaultBillingAddressAction } from './src/actions/clear-default-billing-address.action.ts';
@@ -499,6 +500,7 @@ export const commerceCustomerContextManifest: OntosModuleManifestInput = defineO
       changeOrganizationCustomerProfileIcoAction,
       changePrincipalPurchaseLimitOverrideAction,
       changeRetailPaymentTermPreferenceAction,
+      claimCompanyByVerifiedEmailAction,
       claimCounterpartyAccessInvitationAction,
       claimPortalEnrollmentTransitionAction,
       clearDefaultBillingAddressAction,

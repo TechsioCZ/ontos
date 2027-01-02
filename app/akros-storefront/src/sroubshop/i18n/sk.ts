@@ -87,9 +87,6 @@ export const sk: Dictionary = {
       addressesTitle: "Adresy firmy",
       addressManageForbidden:
         "Firemné adresy môžete len zobraziť. Na ich úpravu potrebujete oprávnenie spravovať adresy.",
-      chooseCompany: "Vyberte firmu, ktorej účet chcete otvoriť.",
-      companiesLabel: "Firemné účty",
-      companyIdLabel: "Identifikátor firmy",
       companyLabel: "Firma",
       completeness: { FULL: "Úplný", PARTIAL: "Čiastočný" },
       completenessLabel: "Úplnosť profilu",
@@ -139,8 +136,6 @@ export const sk: Dictionary = {
         return labels[state];
       },
       invitationsTitle: "Pozvánky",
-      loadFailed: "Firemný účet sa nepodarilo načítať.",
-      noCompanies: "Nemáte aktívny prístup k firemnému účtu.",
       noGrants: "Firma zatiaľ nemá žiadne oprávnenia.",
       permissionLabel: (code: HeldCompanyPermission) => {
         const labels = {

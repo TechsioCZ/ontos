@@ -10,12 +10,7 @@ import type {
 import { Effect, Schema } from "effect";
 import { OntosError, storefrontRead } from "./gateway";
 import type { OperationOptions } from "./gateway";
-import {
-  ownerReadFailure,
-  ownerReadOperation,
-  readOwnerProducts,
-  requireRetail,
-} from "./owner-products";
+import { ownerReadFailure, ownerReadOperation, readOwnerProducts } from "./owner-products";
 import type { OwnerProductMarket, OwnerProductQuery } from "./owner-products";
 
 export type OwnerGroupQuery = Pick<StorefrontProductGroupsQuestion, "selector" | "cursor">;
@@ -68,7 +63,6 @@ export const readOwnerProductGroups = Effect.fn("akros.readOwnerProductGroups")(
     query: OwnerGroupQuery,
     options: OperationOptions = {},
   ) {
-    yield* requireRetail();
     const question = yield* Schema.decodeUnknownEffect(StorefrontProductGroupsQuestionSchema)(
       { ...query, locale: market.formatLocale, marketId: market.marketId },
       { onExcessProperty: "error" },

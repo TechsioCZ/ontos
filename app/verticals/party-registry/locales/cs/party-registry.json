@@ -113,11 +113,6 @@
           "title": "Přihlásit se jako zákazník",
           "description": "E-shop se otevře v nové kartě na 30 minut. Začátek, konec i každá změna se zapíšou pod vaším jménem i jménem zákazníka.",
           "account": "Účet zákazníka",
-          "channel": "E-shop",
-          "channels": {
-            "B2B": "Firemní (B2B)",
-            "B2C": "Maloobchodní"
-          },
           "reason": "Důvod (povinný)",
           "testOrders": "Testovací objednávka",
           "testOrdersHelp": "Poznámka objednávky začne textem TESTOVACÍ OBJEDNÁVKA a zákazník k ní nedostane e-maily.",

@@ -189,18 +189,6 @@ const props = (slug: string) => ({
   searchParams: Promise.resolve({}),
 });
 describe("blog articles from OntOS Content", () => {
-  it("keeps public company page selections and canonical URLs on the requested domain", async () => {
-    rstest.stubEnv("AKROS_B2B_HOSTS", "shop.test");
-    rstest.stubEnv("AKROS_B2B_CLIENT_ID", "company-test-client");
-    rstest.stubEnv("AKROS_B2B_CLIENT_SECRET", "company-test-secret");
-    const { generateMetadata } = await import("@/app/[slug]/page");
-    const metadata = await runtime.request.run(async () => await generateMetadata(props("o-nas")));
-    const selection = runtime.network.requests.find((request) =>
-      new URL(request.url).pathname.endsWith("/contents/page-o-nas"),
-    );
-    expect(selection?.headers.get("ontos-channel")).toBe("B2B");
-    expect(metadata.alternates?.canonical).toBe("https://shop.test/cs/o-nas");
-  });
   it("renders only published pages at root and excludes article selections from the page sitemap", async () => {
     const { default: Page } = await import("@/app/[slug]/page");
     const { publishedPages } = await import("@/ontos/articles");
@@ -522,26 +510,6 @@ it("renders governed images in the list, detail, social preview and body", async
       .querySelector('figure img[width="400"][height="200"][loading="lazy"]')
       ?.getAttribute("srcset"),
   ).toContain(`/_next/image?url=${encodeURIComponent(coverImage.path)}`);
-});
-
-it("keeps company page images available without going through the gated optimizer", async () => {
-  rstest.stubEnv("AKROS_B2B_HOSTS", "shop.test");
-  rstest.stubEnv("AKROS_B2B_CLIENT_ID", "company-test-client");
-  rstest.stubEnv("AKROS_B2B_CLIENT_SECRET", "company-test-secret");
-  const coverImage = {
-    alt: "Pobočka",
-    height: 200,
-    path: "/obrazky/clanky/page-o-nas/cs/a/b/c/full",
-    width: 400,
-  };
-  published = [
-    publishedArticle({ coverImage, kind: "PAGE", title: "O nás", useKey: "page-o-nas" }),
-  ];
-  const { default: Page } = await import("@/app/[slug]/page");
-  const { screen } = await runtime.renderPage(<Page {...props("o-nas")} />);
-  const photo = screen.getByRole("img", { name: "Pobočka" });
-  expect(photo.getAttribute("src")).toBe(coverImage.path);
-  expect(photo.hasAttribute("srcset")).toBe(false);
 });
 
 it("renders a caption without treating an asset identity as a file grant", async () => {

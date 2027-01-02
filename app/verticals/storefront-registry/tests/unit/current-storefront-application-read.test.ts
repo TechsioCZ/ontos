@@ -219,6 +219,9 @@ const askedByPublicationIntegration = (scopeOverride: OperationalScope) =>
     Effect.catchIf(Schema.is(ReadPermissionDenied), () => Effect.succeed('DENIED')),
   );
 
+const askedByMerchandise = (relayedScope: OperationalScope) =>
+  guestOutcome(request, persistence(Option.some(active)), noClient, relayedBy('merchandise', relayedScope));
+
 describe('Current Storefront Application governed owner read', () => {
   it.effect('reads B2C and B2B application applicability for a projection build without a pinned identity', () =>
     Effect.forEach(
@@ -908,6 +911,15 @@ describe('Current Storefront Application governed owner read', () => {
     }),
   );
 
+  it.effect('answers Merchandise for its staff and for the storefront it serves, never for another one', () =>
+    Effect.gen(function* merchandiseCaller() {
+      const { trustedStorefrontId: _storefront, ...withoutStorefront } = clientScope;
+      expect(yield* askedByMerchandise({ ...withoutStorefront, authMethod: 'session' })).toBe('CURRENT');
+      expect(yield* askedByMerchandise(clientScope)).toBe('CURRENT');
+      expect(yield* askedByMerchandise({ ...clientScope, trustedStorefrontId: 'shop-sk' })).toBe('DENIED');
+    }),
+  );
+
   it.effect('answers Assortment proving a staff Binding only for the application the proof pins', () =>
     Effect.gen(function* staffBindingProof() {
       const storefrontApplicationId = '66666666-6666-4666-8666-666666666666';
@@ -1001,7 +1013,7 @@ describe('Current Storefront Application governed owner read', () => {
     ).toBe(false);
   });
 
-  it('is relayed by the Assortment, Availability, Market, customer, Storefront API edge, Content, Channel Publication and Inventory modules only', () => {
+  it('is relayed by the Assortment, Availability, Market, customer, Storefront API edge, Content, Channel Publication, Inventory and Merchandise modules only', () => {
     const { accessActor, accessWorkload } = currentStorefrontApplicationRead.descriptor;
     expect({
       callers: accessActor?.callers,
@@ -1019,6 +1031,7 @@ describe('Current Storefront Application governed owner read', () => {
         'content',
         'channel-publication',
         'inventory',
+        'merchandise',
       ],
       relaysWorkloads: true,
       subject: 'identity',

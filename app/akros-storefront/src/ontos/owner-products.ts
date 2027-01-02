@@ -27,7 +27,6 @@ import type {
   CatalogProduct,
   CatalogProductVariant,
 } from "./catalog-types";
-import { requestChannel } from "./channel";
 import { getConfig } from "./config";
 import { OntosError, storefrontRead } from "./gateway";
 import type { OperationOptions } from "./gateway";
@@ -90,14 +89,6 @@ export interface OwnerProductQuery extends Pick<
 const invalid = () => new OntosError("Invalid Catalog product answer", 502, "invalid_product");
 export const ownerReadFailure = (cause: unknown) =>
   isOperationError(cause) || OntosError.is(cause) ? cause : invalid();
-export const requireRetail = () =>
-  Effect.tryPromise({ catch: ownerReadFailure, try: requestChannel }).pipe(
-    Effect.filterOrFail(
-      (channel) => channel === "B2C",
-      () => new OntosError("Public product reads require B2C", 403, "wrong_channel"),
-    ),
-    Effect.asVoid,
-  );
 export const ownerReadOperation = (options: OperationOptions, signal: AbortSignal) => ({
   operation: options.operation,
   signal: options.signal === undefined ? signal : AbortSignal.any([signal, options.signal]),
@@ -190,7 +181,6 @@ export const readOwnerProductsByIds = Effect.fn("akros.readOwnerProductsByIds")(
     ids: readonly string[],
     options: OperationOptions = {},
   ) {
-    yield* requireRetail();
     const products = new Map<string, OwnerProduct>();
     const variants = new Set<string>();
     const branches = new Map<string, StorefrontProductFacts["categories"][number]>();
@@ -275,7 +265,6 @@ export const readOwnerProducts = Effect.fn("akros.readOwnerProducts")(function* 
   query: OwnerProductQuery = {},
   options: OperationOptions = {},
 ) {
-  yield* requireRetail();
   const { cursor, limit = STOREFRONT_PRODUCT_FACTS_MAXIMUM, sort } = query;
   const text = query.query?.trim() ?? "";
   const locale = market.formatLocale;
@@ -394,7 +383,6 @@ export const readOwnerProductBySlug = Effect.fn("akros.readOwnerProductBySlug")(
     slug: string,
     options: OperationOptions = {},
   ) {
-    yield* requireRetail();
     if (!/^[a-z0-9-]+$/u.test(slug)) {
       return { _tag: "UNKNOWN" } as const;
     }

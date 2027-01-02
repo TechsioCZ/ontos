@@ -12,6 +12,8 @@ import { staffSessionHeaders } from "@/lib/staff-session";
 export const MARKET_LOCALE_HEADER = "x-akros-market-locale";
 /** Proxy → render: the storefront path without the locale prefix (canonical). */
 export const STORE_PATH_HEADER = "x-akros-store-path";
+/** Proxy → render: the query of that page (`?order=…`, or empty). */
+export const STORE_SEARCH_HEADER = "x-akros-store-search";
 /**
  * Proxy rewrite targets that read no market data: an unknown locale matches no route (root 404 status),
  * an inactive market renders an empty page (200, noindex) whose content the root layout replaces.

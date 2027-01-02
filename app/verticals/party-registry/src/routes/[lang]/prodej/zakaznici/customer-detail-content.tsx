@@ -379,17 +379,14 @@ const CustomerCompanyAccess = ({
 const CustomerShopSession = ({
   archived,
   detail,
-  snapshot,
   subject,
 }: {
   readonly archived: boolean;
   readonly detail: CustomerDetailModel;
-  readonly snapshot: CustomerDetailSnapshot;
   readonly subject: CustomerDetailSubject;
 }) =>
   archived ? null : (
     <CustomerImpersonation
-      company={snapshot.counterparty.party.partyType === 'ORGANIZATION'}
       counterpartyId={subject.counterpartyId}
       disabled={detail.busy || detail.dirty}
       key={subject.counterpartyId}
@@ -499,7 +496,7 @@ export const CustomerDetailContent = ({
             <CustomerFacts detail={detail} shown={shown} snapshot={snapshot} />
             {saveBar}
             <CustomerCompanyAccess archived={archived} detail={detail} snapshot={snapshot} subject={subject} />
-            <CustomerShopSession archived={archived} detail={detail} snapshot={snapshot} subject={subject} />
+            <CustomerShopSession archived={archived} detail={detail} subject={subject} />
             {/* A dated list only: with no ended fact the panel and the page render no empty section title. */}
             {history.length > 0 && (
               <>

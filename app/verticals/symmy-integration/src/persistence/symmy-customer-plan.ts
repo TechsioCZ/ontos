@@ -30,6 +30,7 @@ import type {
   SymmyCustomerRows,
 } from '../../shared/domain/symmy-customer-batch.ts';
 import { SymmyFixtureExecutionPlanSchema } from '../../shared/domain/symmy-job-execution.ts';
+import type { SymmyProductPriceGroupFacts } from '../../shared/domain/symmy-product-batch.ts';
 import type { SymmyFixtureExecutionPlan } from '../../shared/domain/symmy-job-execution.ts';
 import { uuidFromDigest } from './derived-identity.ts';
 import { enrolledItem } from './symmy-price-list-plan.ts';
@@ -49,6 +50,10 @@ export const counterpartyProfileOperation = operation(
   commerce,
   'commerce.customer-context.create-counterparty-purchasing-profile',
 );
+export const assignPriceGroupOperation = operation(
+  commerce,
+  'commerce.customer-context.assign-counterparty-price-group',
+);
 export const addAddressOperation = operation(commerce, 'commerce.customer-context.add-saved-address');
 export const organizationIcoOperation = operation(
   commerce,
@@ -60,8 +65,11 @@ const organizationNameKey = 'organization-name-update';
 const retailProfileKey = 'retail-profile';
 const onboardKey = 'counterparty-onboard';
 const counterpartyProfileKey = 'counterparty-profile';
+const priceGroupKey = 'price-group-assign';
 const addressKey = 'address-add';
 const contactKey = 'contact-add';
+/** The audited reason of every assignment; the company's price class in ABRA is its only source. */
+const PRICE_GROUP_REASON = 'The ERP customer record names the price class of this company';
 /** A source record id the owners accept: bounded to the Party source identifier and free of surrounding blanks. */
 
 type TemplateSource = SymmyFixtureExecutionPlan['items'][number]['source'];
@@ -188,7 +196,14 @@ const partyCreateIntent = (facts: ItemFacts, row: SymmyCustomerRow) => {
   };
 };
 
-const profileEffects = (facts: ItemFacts, row: SymmyCustomerRow, itemKey: string) => {
+type PriceGroupRef = SymmyProductPriceGroupFacts[number]['priceGroupRef'];
+
+const profileEffects = (
+  facts: ItemFacts,
+  row: SymmyCustomerRow,
+  itemKey: string,
+  priceGroupRef: PriceGroupRef | undefined,
+) => {
   const provenance = { evidenceReference: facts.recordId, source: facts.context.routeId };
   if (row.kind === 'PERSON') {
     return [
@@ -300,6 +315,20 @@ const profileEffects = (facts: ItemFacts, row: SymmyCustomerRow, itemKey: string
             operation: buyerVatOperation,
           },
         ]),
+    ...(priceGroupRef === undefined
+      ? []
+      : [
+          {
+            dependsOn: [onboardKey, counterpartyProfileKey],
+            effectKey: priceGroupKey,
+            intent: {
+              _tag: 'AssignCounterpartyPriceGroupFromProfileEffect',
+              fromProfileEffect: { effectKey: counterpartyProfileKey, itemKey },
+              payload: { priceGroupRef, reason: PRICE_GROUP_REASON, source: profileSource(facts) },
+            },
+            operation: assignPriceGroupOperation,
+          },
+        ]),
   ];
 };
 
@@ -380,23 +409,36 @@ const identifiersUnwritten = (row: SymmyCustomerRow) =>
       identifierType === 'ICO' && (!validIco(value) || Option.isNone(organizationIco(row))),
   );
 
-const customerItem = (facts: ItemFacts, row: SymmyCustomerRow, itemKey: string) => ({
+/** The parts of a customer no effect writes, each reported instead of dropped. */
+const unwrittenParts = (row: SymmyCustomerRow, priceGroupRef: PriceGroupRef | undefined) => [
+  // A person's ICO, or two different ICOs of one organization.
+  ...(identifiersUnwritten(row) ? [{ branchKey: 'identifier', kind: 'IdentifierHint' }] : []),
+  // A code no price list of this source answers to.
+  ...(row.priceGroupCode !== undefined && priceGroupRef === undefined
+    ? [{ branchKey: 'price-group', kind: 'PriceHint' }]
+    : []),
+];
+
+const customerItem = (
+  facts: ItemFacts,
+  row: SymmyCustomerRow,
+  itemKey: string,
+  priceGroupRef: PriceGroupRef | undefined,
+) => ({
   effects: [
     {
       effectKey: partyKey,
       intent: partyCreateIntent(facts, row),
       operation: createPartyOperation,
     },
-    ...profileEffects(facts, row, itemKey),
+    ...profileEffects(facts, row, itemKey, priceGroupRef),
   ],
   itemKey,
   source: itemSource(facts),
   sourceOccurrenceId: facts.occurrenceId,
-  // An ICO the item does not write is reported instead of dropped: a person's ICO, or two different ICOs of one
-  // organization.
   ...present(
     'unsupportedBranches',
-    identifiersUnwritten(row) ? [{ branchKey: 'identifier', kind: 'IdentifierHint' }] : undefined,
+    unwrittenParts(row, priceGroupRef).length === 0 ? undefined : unwrittenParts(row, priceGroupRef),
   ),
 });
 
@@ -455,6 +497,7 @@ interface CustomerFacts<Failure> {
   readonly digest: Digest<Failure>;
   readonly idempotencyKey: string;
   readonly index: number;
+  readonly priceGroups: ReadonlyMap<string, PriceGroupRef>;
   readonly row: SymmyCustomerRow;
 }
 
@@ -466,13 +509,14 @@ const occurrenceOf = <Failure>(digest: Digest<Failure>, idempotencyKey: string, 
 const buildCustomer = Effect.fn('SymmyCustomerPlan.customer')(function* buildCustomer<Failure>(
   facts: CustomerFacts<Failure>,
 ) {
-  const { context, digest, idempotencyKey, index, row } = facts;
+  const { context, digest, idempotencyKey, index, priceGroups, row } = facts;
   const itemKey = `customer-${index}`;
   const recordId = yield* symmyCustomerSourceRecordId(row.customerId, digest);
   const customer = customerItem(
     { context, occurrenceId: yield* occurrenceOf(digest, idempotencyKey, itemKey), recordId },
     row,
     itemKey,
+    row.priceGroupCode === undefined ? undefined : priceGroups.get(row.priceGroupCode),
   );
   const nameItemKey = `customer-name-${index}`;
   const names =
@@ -535,6 +579,8 @@ export interface SymmyCustomerPlanInput<Failure> {
   readonly idempotencyKey: string;
   /** The selling legal entity of every profile. It comes from the route scope, never from the body. */
   readonly legalEntityId: string | undefined;
+  /** The price list each named price group code resolves to. A code without one is reported, never guessed. */
+  readonly priceGroups: SymmyProductPriceGroupFacts;
   /** The instant of the first admission. A replay never reaches this builder, it reads the saved plan. */
   readonly receivedAt: DateTime.Utc;
   readonly rows: SymmyCustomerRows;
@@ -556,6 +602,7 @@ export const symmyCustomerPlannedOperations = (rows: SymmyCustomerRows) => [
     ? [updateOrganizationNameOperation, counterpartyProfileOperation]
     : []),
   ...(rows.some(({ vatPayer }) => vatPayer !== undefined) ? [buyerVatOperation] : []),
+  ...(rows.some(({ priceGroupCode }) => priceGroupCode !== undefined) ? [assignPriceGroupOperation] : []),
   ...(rows.some(({ contacts }) => contacts.length > 0) ? [addContactOperation] : []),
   ...(rows.some(({ addresses }) => addresses.length > 0) ? [addAddressOperation] : []),
 ];
@@ -599,7 +646,7 @@ export const enrolledCustomerSource = (
 export const buildSymmyCustomerPlan = Effect.fn('SymmyCustomerPlan.build')(function* buildSymmyCustomerPlan<Failure>(
   input: SymmyCustomerPlanInput<Failure>,
 ) {
-  const { authority, digest, idempotencyKey, legalEntityId, receivedAt, rows, template, tenantId } = input;
+  const { authority, digest, idempotencyKey, legalEntityId, priceGroups, receivedAt, rows, template, tenantId } = input;
   const source = enrolledCustomerSource(rows, template);
   if (Result.isFailure(source) || legalEntityId === undefined) {
     return Option.none<SymmyFixtureExecutionPlan>();
@@ -620,9 +667,14 @@ export const buildSymmyCustomerPlan = Effect.fn('SymmyCustomerPlan.build')(funct
     routeRevision: authority.routeRevision,
     source: source.success,
   };
+  const groups = new Map(
+    priceGroups.flatMap(({ code, priceGroupRef }) =>
+      priceGroupRef.tenantId === tenantId ? [[code, priceGroupRef] as const] : [],
+    ),
+  );
   const customers = yield* Effect.forEach(
     rows,
-    (row, index) => buildCustomer({ context, digest, idempotencyKey, index, row }),
+    (row, index) => buildCustomer({ context, digest, idempotencyKey, index, priceGroups: groups, row }),
     { concurrency: 1 },
   );
   return Schema.decodeUnknownOption(SymmyFixtureExecutionPlanSchema)({ items: EffectArray.flatten(customers) });

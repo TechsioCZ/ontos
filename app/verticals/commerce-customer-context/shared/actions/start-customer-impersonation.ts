@@ -5,11 +5,9 @@ import {
   StaffImpersonationHandoffDigestSchema,
   StaffImpersonationIdSchema,
   StaffImpersonationReasonSchema,
-  StaffImpersonationShopChannelSchema,
 } from '../domain/customer-impersonation.ts';
 
 export const StartCustomerImpersonationPayloadSchema = Schema.Struct({
-  channel: StaffImpersonationShopChannelSchema,
   customerPrincipalId: ImpersonatedCustomerPrincipalIdSchema,
   handoffDigest: StaffImpersonationHandoffDigestSchema,
   reason: StaffImpersonationReasonSchema,

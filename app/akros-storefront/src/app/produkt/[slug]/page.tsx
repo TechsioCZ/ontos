@@ -23,14 +23,13 @@ import { StorefrontBreadcrumbs } from "@/components/storefront-breadcrumbs";
 import { StorefrontShell } from "@/components/storefront-shell";
 import { StructuredData } from "@/components/structured-data";
 import { akrosProductDescription, productSeo } from "@/lib/akros-product-description";
-import { isImagePlaceholder, needsMediaSession } from "@/ontos/media-path";
+import { isImagePlaceholder } from "@/ontos/media-path";
 import { CategoryBranch } from "@/ontos/category-branch";
 import { ProductPurchaseForm } from "@/features/cart/product-purchase-form";
 import { ProductVariantsProvider } from "@/features/cart/product-variants-context";
 import { FavoriteButton } from "@/features/favorites/favorite-button";
 import { formatPrice, formatWeight, priceUnavailableText } from "@/lib/format";
 import { getProductDescriptionParagraphs } from "@app/merchandise-storefront-contracts/storefront-seo";
-import { requestChannel } from "@/ontos/channel";
 import { displayedAmounts } from "@/lib/product-price";
 import { getProductStockStatus, itemStockLabel, showsWarehouseDetails } from "@/lib/product-stock";
 import { productStructuredOffers } from "@/lib/product-structured-offers";
@@ -52,6 +51,7 @@ import {
 } from "@/ontos/catalog-server";
 import { purchaseProductOf, purchaseVariantOf, sentVariantOf } from "@/ontos/catalog-projection";
 import { renderOperation } from "@/ontos/render-operation";
+import { isBusinessSession } from "@/ontos/session-company";
 import { pendingWarehouseStock } from "@/ontos/warehouse-stock";
 import type { CatalogProduct, CatalogPurchaseVariant } from "@/ontos/catalog-types";
 import {
@@ -76,16 +76,16 @@ interface ProductPageProps {
 
 /** The one `full` read: this product with its variants, parameters and description (metadata and page share it). */
 const getProductDetail = cache(async (slug: string) => {
-  const page = await readProducts({ pageSize: 1, slug }, "full", false, { shared: true });
+  const page = await readProducts({ pageSize: 1, slug }, "full", false, {
+    business: await isBusinessSession(),
+    shared: true,
+  });
   return { page, product: createCatalog(page, { categories: [] }).getProductBySlug(slug) };
 });
 
 type Dictionary = Awaited<ReturnType<typeof getDictionary>>;
-const descriptionForPage = (
-  product: CatalogProduct,
-  channel: { brand: string; business: boolean },
-) =>
-  channel.brand === "akros" && !channel.business
+const descriptionForPage = (product: CatalogProduct, brand: string) =>
+  brand === "akros"
     ? akrosProductDescription(product)
     : getProductDescriptionParagraphs(product.detail.descriptionParagraphs);
 
@@ -293,7 +293,7 @@ const shownOffer = (
 };
 const loadProductPage = async ({ params, searchParams }: ProductPageProps, offers = false) => {
   const { slug } = await params;
-  const [{ page, product }, categories, cs, money, search, requestHeaders, businessChannel] =
+  const [{ page, product }, categories, cs, money, search, requestHeaders, business] =
     await Promise.all([
       getProductDetail(slug),
       getCategoryTree(),
@@ -301,7 +301,7 @@ const loadProductPage = async ({ params, searchParams }: ProductPageProps, offer
       getMoney(),
       searchParams,
       headers(),
-      requestChannel(),
+      isBusinessSession(),
     ]);
   const { getCategoryById, getCategoryTrail } = createCatalog(page, { categories });
   if (!product) {
@@ -314,7 +314,7 @@ const loadProductPage = async ({ params, searchParams }: ProductPageProps, offer
   const brand = getBrand();
   const channel = {
     brand: brand.id,
-    business: businessChannel === "B2B",
+    business,
     formatLocale: money.locale,
   };
   const purchase = getPurchaseState(product, cs, money, channel);
@@ -359,7 +359,7 @@ const loadProductPage = async ({ params, searchParams }: ProductPageProps, offer
         new Set(shownVariants.map(({ id }) => id)),
       )
     : undefined;
-  const productDescriptionParagraphs = descriptionForPage(product, channel);
+  const productDescriptionParagraphs = descriptionForPage(product, brand.id);
   const productPath = await marketHref(`/produkt/${product.slug}`);
   const build = (item: CatalogProduct) => {
     const state = item === product ? purchase : getPurchaseState(item, cs, money, channel);
@@ -935,7 +935,6 @@ const ProductPrintSheet = ({ data }: { data: ProductPageData }) => {
         loading="eager"
         sizes="(max-width: 760px) 100vw, 50vw"
         src={product.imageSrc}
-        unoptimized={needsMediaSession(product.imageSrc, data.channel.business)}
         width={1000}
       />
       <p>{cs.productPage.printSku(purchaseItem.sku)}</p>
@@ -1082,11 +1081,11 @@ const ProductPage = async (props: ProductPageProps) => {
     ...categoryTrail.map((item) => ({ href: `/kategorie/${item.slug}`, label: item.name })),
     { label: product.name },
   ];
-  const retail = data.brand.id === "akros" && !data.channel.business;
+  const akros = data.brand.id === "akros";
   const page = (
     <StorefrontShell activeCategorySlug={category?.slug}>
-      {retail && <meta content="product" property="og:type" />}
-      {retail && !pending && <StructuredData data={await productSchema(data, breadcrumbs)} />}
+      {akros && <meta content="product" property="og:type" />}
+      {akros && !pending && <StructuredData data={await productSchema(data, breadcrumbs)} />}
       <StorefrontBreadcrumbs className="sf-product-detail-breadcrumb" items={breadcrumbs} />
 
       <article className="sf-product-detail">
@@ -1101,7 +1100,6 @@ const ProductPage = async (props: ProductPageProps) => {
         <section aria-labelledby="product-title" className="sf-product-detail__overview">
           <ProductGallery
             additionalImageSrcs={product.additionalImageSrcs}
-            business={data.channel.business}
             imageAlt={product.imageAlt}
             imageSrc={product.imageSrc}
             key={product.id}

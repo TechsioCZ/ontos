@@ -1,4 +1,3 @@
-import { channelFor } from "@/ontos/channel";
 import { Console, Option, Result, Schema } from "effect";
 import { storefrontRuntime } from "@/ontos/runtime";
 import { createOperation } from "@ontos/storefront-runtime";
@@ -501,10 +500,6 @@ export const POST = async (request: Request) => {
       throw new RequestError(403, t.server.request.foreignOrigin);
     }
     const data = await jsonBody(request, t, lifetime);
-    const b2b = channelFor(new URL(origin).host) === "B2B";
-    if (b2b && !opensSession(data) && data.operation !== "logout") {
-      throw new RequestError(403, "Firemní účty zakládá pouze AKROS.");
-    }
     if (data.operation === "request-password-reset" || data.operation === "reset-password") {
       return await passwordResetSubmission(data, origin, request.headers.get("cookie"), t, {
         operation: lifetime,
@@ -532,7 +527,7 @@ export const POST = async (request: Request) => {
     appendSessionCookies(responseHeaders, response, data, request, origin);
     // The person is signed in already: a failed wake is logged, and /dokonceni-registrace (where
     // sign-in lands) resumes the registration again.
-    if (!b2b && data.operation === "login") {
+    if (data.operation === "login") {
       await wakeVerifiedEnrollment(origin, response.headers.getSetCookie(), {
         operation: lifetime,
         responseHeaders,

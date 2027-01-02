@@ -10,6 +10,7 @@ import {
   boolean,
   check,
   doublePrecision,
+  foreignKey,
   index,
   integer,
   jsonb,
@@ -473,6 +474,95 @@ export const marketProductOffers = merchandiseSchema.table.withRLS(
   ],
 );
 
+/**
+ * Homepage product sections (#2466), in `position` order per company. Every company gets the default „Nejprodávanější“
+ * once, with its catalog head (trigger `catalog_heads_homepage_section`); a deleted or changed one never comes back.
+ */
+export const homepageSections = merchandiseSchema.table.withRLS(
+  'homepage_sections',
+  {
+    ...scopeColumns,
+    active: boolean('active').notNull(),
+    /** Filters and order of the automatic selection (`HomepageSectionAutomaticRulesSchema`); null in manual mode. */
+    automatic: jsonb('automatic'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+    id: uuid('id').notNull(),
+    maximumCards: integer('maximum_cards').notNull(),
+    minimumStock: doublePrecision('minimum_stock'),
+    mode: text('mode').notNull(),
+    name: text('name').notNull(),
+    position: integer('position').notNull(),
+    revision: integer('revision').default(1).notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
+    /** Included. */
+    validFrom: timestamp('valid_from', { withTimezone: true }),
+    /** The first moment outside. */
+    validUntil: timestamp('valid_until', { withTimezone: true }),
+  },
+  (table) => [
+    primaryKey({ columns: [table.tenantId, table.legalEntityId, table.id] }),
+    check(
+      'demo_merchandise_homepage_section_mode',
+      sql`${table.mode} in ('manual', 'automatic', 'combined') and (${table.mode} = 'manual') = (${table.automatic} is null)`,
+    ),
+    check('demo_merchandise_homepage_section_position', sql`${table.position} >= 1`),
+    check('demo_merchandise_homepage_section_revision', sql`${table.revision} >= 1`),
+    check('demo_merchandise_homepage_section_validity', sql`${table.validFrom} < ${table.validUntil}`),
+    ...tenantLegalEntityRlsPolicies('demo_merchandise_homepage_section_scope', table.tenantId, table.legalEntityId),
+  ],
+);
+
+/** The registered storefront applications a section is shown on. */
+export const homepageSectionDomains = merchandiseSchema.table.withRLS(
+  'homepage_section_domains',
+  {
+    ...scopeColumns,
+    domain: text('domain').notNull(),
+    sectionId: uuid('section_id').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.tenantId, table.legalEntityId, table.sectionId, table.domain] }),
+    foreignKey({
+      columns: [table.tenantId, table.legalEntityId, table.sectionId],
+      foreignColumns: [homepageSections.tenantId, homepageSections.legalEntityId, homepageSections.id],
+      name: 'demo_merchandise_homepage_domain_section',
+    }).onDelete('cascade'),
+    ...tenantLegalEntityRlsPolicies('demo_merchandise_homepage_domain_scope', table.tenantId, table.legalEntityId),
+  ],
+);
+
+/**
+ * The manually selected variants of a section. `position` is their order, and in combined mode the pinned card.
+ * No reference to the catalog rows: an import rewrites them, and a missing variant keeps its place.
+ */
+export const homepageSectionItems = merchandiseSchema.table.withRLS(
+  'homepage_section_items',
+  {
+    ...scopeColumns,
+    position: integer('position').notNull(),
+    productId: text('product_id').notNull(),
+    sectionId: uuid('section_id').notNull(),
+    /** The product's id for a product sold without variants. */
+    variantId: text('variant_id').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.tenantId, table.legalEntityId, table.sectionId, table.position] }),
+    uniqueIndex('demo_merchandise_homepage_items_variant').on(
+      table.tenantId,
+      table.legalEntityId,
+      table.sectionId,
+      table.variantId,
+    ),
+    foreignKey({
+      columns: [table.tenantId, table.legalEntityId, table.sectionId],
+      foreignColumns: [homepageSections.tenantId, homepageSections.legalEntityId, homepageSections.id],
+      name: 'demo_merchandise_homepage_item_section',
+    }).onDelete('cascade'),
+    check('demo_merchandise_homepage_item_position', sql`${table.position} >= 1`),
+    ...tenantLegalEntityRlsPolicies('demo_merchandise_homepage_item_scope', table.tenantId, table.legalEntityId),
+  ],
+);
+
 export const gatewayAssertionRedemptions = merchandiseSchema.table(
   'gateway_assertion_redemptions',
   {
@@ -508,6 +598,9 @@ export const merchandiseRelations = defineRelations({
   categories,
   customerCarts,
   gatewayAssertionRedemptions,
+  homepageSectionDomains,
+  homepageSectionItems,
+  homepageSections,
   marketProductOffers,
   marketSettings,
   orders,

@@ -25,6 +25,7 @@ import { CustomerPriceGroupAssignmentReceiptRequestSchema } from '@app/commerce-
 import { ApplyCustomerGroupMembershipSourcePayloadSchema } from '@app/commerce-customer-context/api/apply-customer-group-membership-source-action';
 import { ChangeCustomerProfileIcoPayloadSchema } from '@app/commerce-customer-context/api/change-customer-profile-ico-action';
 import { CreateCounterpartyPurchasingProfilePayloadSchema } from '@app/commerce-customer-context/api/create-counterparty-purchasing-profile-action';
+import { CreateCounterpartyPurchasingProfileResultSchema } from '@app/commerce-customer-context/actions/create-counterparty-purchasing-profile';
 import { CreateCustomerGroupPayloadSchema } from '@app/commerce-customer-context/api/create-customer-group-action';
 import { EnsureRetailCustomerProfilePayloadSchema } from '@app/commerce-customer-context/api/ensure-retail-customer-profile-action';
 import { UpdateCustomerGroupPayloadSchema } from '@app/commerce-customer-context/api/update-customer-group-action';
@@ -83,6 +84,14 @@ const organizationIcoFromProfilePayload = Schema.Struct({
   identifier: organizationIcoSet.fields.identifier,
   operation: organizationIcoSet.fields.operation,
   originalInput: organizationIcoSet.fields.originalInput,
+});
+
+/** A company's price class: the profile and its revision are facts the same job's profile effect returns. */
+const [personalAssignment] = AssignCounterpartyPriceGroupPayloadSchema.members;
+const priceGroupFromProfilePayload = Schema.Struct({
+  priceGroupRef: personalAssignment.fields.priceGroupRef,
+  reason: personalAssignment.fields.reason,
+  source: personalAssignment.fields.source.schema,
 });
 
 const savedAddressFromReceiptsPayload = Schema.Struct({
@@ -168,6 +177,10 @@ export const SymmyPartyCommerceIntentSchema = Schema.Union([
     authorizationSubject: CustomerPriceGroupAssignmentReceiptRequestSchema.fields.authorizationSubject,
     payload: Schema.toEncoded(AssignCounterpartyPriceGroupPayloadSchema),
   }),
+  Schema.TaggedStruct('AssignCounterpartyPriceGroupFromProfileEffect', {
+    fromProfileEffect: partyDependency,
+    payload: Schema.toEncoded(priceGroupFromProfilePayload),
+  }),
   Schema.TaggedStruct('PartyCreate', { payload: Schema.toEncoded(CreatePartyPayloadSchema) }),
   Schema.TaggedStruct('PartyMatch', { payload: Schema.toEncoded(MatchPartyPayloadSchema) }),
   Schema.TaggedStruct('PartyUpdate', { payload: Schema.toEncoded(UpdatePartyPayloadSchema) }),
@@ -241,6 +254,8 @@ export const SymmyPartyCommerceOwnerReceiptSchema = Schema.Union([
     actionInvocationId: invocationId,
     counterpartyRef: CounterpartyRefSchema,
     profileRef: CounterpartyPurchasingProfileRefSchema,
+    /** The revision the owner answered; a price group assignment states it as the one it was decided on. */
+    revision: Schema.optionalKey(CreateCounterpartyPurchasingProfileResultSchema.fields.revision),
   }),
 ]);
 export type SymmyPartyCommerceOwnerReceipt = typeof SymmyPartyCommerceOwnerReceiptSchema.Type;
@@ -278,6 +293,10 @@ export const materializeSymmyPartyCommerceIntent = (
         value.payload.source === undefined
           ? value
           : { ...value, payload: { ...value.payload, source: { ...value.payload.source, effectId: ref.effectId } } },
+      AssignCounterpartyPriceGroupFromProfileEffect: (value) => ({
+        ...value,
+        payload: { ...value.payload, source: { ...value.payload.source, effectId: ref.effectId } },
+      }),
       AssignCustomerPriceGroup: (value) =>
         value.payload.source === undefined
           ? value
@@ -446,6 +465,31 @@ export const resolveSymmyOrganizationProfileIco = (
   payload: { ...intent.payload, effectId, profileRef: profile.profileRef },
   sourceReference: intent.sourceReference,
 });
+
+/**
+ * The price class goes to the actual company profile the parent effect created or found, at the revision the owner
+ * answered. A receipt saved without one decides nothing.
+ */
+export const resolveSymmyCounterpartyPriceGroup = (
+  intent: Extract<SymmyPartyCommerceIntent, { readonly _tag: 'AssignCounterpartyPriceGroupFromProfileEffect' }>,
+  {
+    counterpartyRef,
+    profileRef,
+    revision,
+  }: Extract<SymmyPartyCommerceOwnerReceipt, { readonly _tag: 'CounterpartyProfileCreated' }>,
+): Option.Option<Extract<SymmyPartyCommerceIntent, { readonly _tag: 'AssignCounterpartyPriceGroup' }>> =>
+  revision === undefined || counterpartyRef.tenantId !== profileRef.tenantId
+    ? Option.none()
+    : Option.some({
+        _tag: 'AssignCounterpartyPriceGroup',
+        authorizationSubject: { counterpartyRef, kind: 'COUNTERPARTY' },
+        payload: {
+          ...intent.payload,
+          counterpartyRef,
+          expectedProfileRevision: revision,
+          profile: { ...profileRef, kind: 'COUNTERPARTY' },
+        },
+      });
 
 /** A Retail saved address belongs to the actual profile the parent effect returned, in that profile's Tenant. */
 export const resolveSymmyRetailSavedAddressFromProfile = (

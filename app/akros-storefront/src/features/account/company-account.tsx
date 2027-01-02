@@ -613,7 +613,10 @@ export const CompanyAccount = ({
   readonly grants: CompanyGrantsInitial;
   readonly profile: CompanyProfile | null;
 }) => {
-  const copy = useDictionary().account.company;
+  const {
+    account: { company: copy },
+    auth,
+  } = useDictionary();
   const canUseAddresses = company.permissions.includes("counterparty.address_book.use");
   const canManageAddresses = company.permissions.includes("counterparty.address_book.manage");
   const canManageInvitations = company.permissions.includes("counterparty.access.manage");
@@ -628,11 +631,15 @@ export const CompanyAccount = ({
         <h2>{copy.profileTitle}</h2>
         <dl className="mt-(--dimension-16) grid gap-(--dimension-8)">
           <div>
-            <dt className="font-bold">{copy.companyIdLabel}</dt>
-            <dd>
-              <code className="wrap-anywhere">{company.counterpartyId}</code>
-            </dd>
+            <dt className="font-bold">{copy.companyLabel}</dt>
+            <dd className="wrap-anywhere">{company.name}</dd>
           </div>
+          {company.companyId !== undefined && (
+            <div>
+              <dt className="font-bold">{auth.ico}</dt>
+              <dd>{company.companyId}</dd>
+            </div>
+          )}
           <div>
             <dt className="font-bold">{copy.yourPermissions}</dt>
             <dd>

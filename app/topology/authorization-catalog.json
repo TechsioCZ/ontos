@@ -744,9 +744,14 @@
           "actor": {
             "callers": [
               "availability",
-              "channel-publication"
+              "channel-publication",
+              "merchandise"
             ],
             "subject": "rights",
+            "subjectWorkloadCallers": [
+              "availability",
+              "channel-publication"
+            ],
             "subjectWorkloads": [
               "commerce.channel-publication.owner-reads",
               "commerce.storefront-client"
@@ -1049,7 +1054,8 @@
           },
           "actor": {
             "callers": [
-              "commerce-storefront-api"
+              "commerce-storefront-api",
+              "merchandise"
             ],
             "subject": "rights",
             "subjectWorkloads": [
@@ -1348,7 +1354,8 @@
           },
           "actor": {
             "callers": [
-              "commerce-storefront-api"
+              "commerce-storefront-api",
+              "merchandise"
             ],
             "subject": "rights",
             "subjectWorkloads": [
@@ -1420,9 +1427,14 @@
           "actor": {
             "callers": [
               "channel-publication",
-              "commerce-storefront-api"
+              "commerce-storefront-api",
+              "merchandise"
             ],
             "subject": "rights",
+            "subjectWorkloadCallers": [
+              "channel-publication",
+              "commerce-storefront-api"
+            ],
             "subjectWorkloads": [
               "commerce.channel-publication.owner-reads",
               "commerce.storefront-client"
@@ -6660,7 +6672,8 @@
           },
           "actor": {
             "callers": [
-              "commerce-storefront-api"
+              "commerce-storefront-api",
+              "merchandise"
             ],
             "subject": "rights",
             "subjectWorkloads": [
@@ -22567,7 +22580,8 @@
               "commerce-market-catalog",
               "commerce-storefront-api",
               "content",
-              "inventory"
+              "inventory",
+              "merchandise"
             ],
             "subject": "identity",
             "subjectWorkloads": [
@@ -26732,6 +26746,116 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "demo.merchandise.homepage-section-variants.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "merchandise",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "demo.merchandise.api.homepage-section-variants",
+            "moduleKey": "demo.merchandise",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "demo.merchandise.homepage-sections-preview.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "merchandise",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "demo.merchandise.api.homepage-sections-preview",
+            "moduleKey": "demo.merchandise",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "demo.merchandise.homepage-sections.manage",
+            "kind": "action",
+            "modes": [
+              "run",
+              "propose",
+              "approve"
+            ],
+            "placement": {
+              "group": "homepage-sections",
+              "level": "extended"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "demo.merchandise.manage-homepage-sections",
+            "moduleKey": "demo.merchandise",
+            "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "demo.merchandise.homepage-sections.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "merchandise",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "demo.merchandise.api.homepage-sections",
+            "moduleKey": "demo.merchandise",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "demo.merchandise.markets.manage",
             "kind": "action",
             "modes": [
@@ -26755,6 +26879,32 @@
             "entrypointKey": "demo.merchandise.manage-markets",
             "moduleKey": "demo.merchandise",
             "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "key": "demo.merchandise.navigation-homepage-sections.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "merchandise",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "demo.merchandise.page.homepage-sections",
+            "moduleKey": "demo.merchandise",
+            "role": "page",
             "scope": "tenant"
           }
         },
@@ -26950,6 +27100,32 @@
         },
         {
           "accessDeclaration": {
+            "key": "demo.merchandise.page-homepage-sections.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "merchandise",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "demo.merchandise.page.homepage-sections",
+            "moduleKey": "demo.merchandise",
+            "role": "page",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "demo.merchandise.page-merchandise-home.read",
             "kind": "read",
             "modes": [
@@ -27108,6 +27284,42 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "demo.merchandise.resolved-homepage-sections.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "merchandise",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "demo.merchandise.api.resolved-homepage-sections",
+            "moduleKey": "demo.merchandise",
+            "role": "api",
+            "scope": "tenant"
+          },
+          "actor": {
+            "callers": [
+              "commerce-storefront-api"
+            ],
+            "subject": "identity",
+            "subjectWorkloads": [
+              "commerce.storefront-client"
+            ]
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "demo.merchandise.source-catalog.import",
             "kind": "action",
             "modes": [
@@ -27197,6 +27409,33 @@
             "subjectWorkloads": [
               "commerce.storefront-client"
             ]
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "demo.merchandise.variant-sales-ranking.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "merchandise",
+              "level": "basic"
+            },
+            "risk": "routine",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "demo.merchandise.api.variant-sales-ranking",
+            "moduleKey": "demo.merchandise",
+            "role": "api",
+            "scope": "tenant"
           }
         }
       ],

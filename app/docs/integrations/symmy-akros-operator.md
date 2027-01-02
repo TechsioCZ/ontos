@@ -24,7 +24,9 @@ service log names the missing operations (`missingOperations`). Every customer n
 `party.registry.counterparty-customer-onboard`; a person also needs
 `commerce.customer-context.ensure-retail-customer-profile`, while an organization (also one sent with only
 `businessName`) additionally needs `party.registry.update-party` and
-`commerce.customer-context.create-counterparty-purchasing-profile`.
+`commerce.customer-context.create-counterparty-purchasing-profile`. A company sent with `priceGroupCode` also needs
+`commerce.customer-context.assign-counterparty-price-group` and the read
+`pricing.price-group-catalog.api.price-group-source-associations`.
 The customer authority bootstrap enrolls them and, on every boot, appends to its own earlier customers route the
 operations it lacks (one `replace` enrollment record by `ontos:stage:symmy-demo-customer-authority:v1`). A customers
 route an operator enrolled is left alone: enable it again from the company's Integrace card, which enrolls the whole

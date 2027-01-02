@@ -1,4 +1,4 @@
-import { defineScopedRoutine, ReadHandlerUnavailable, ReadRuntime } from '@app/core-runtime';
+import { defineScopedRoutine, ReadHandlerUnavailable } from '@app/core-runtime';
 import type {
   CatalogPageCustomer,
   CatalogPagePricesPage,
@@ -12,15 +12,12 @@ import { Effect, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { HttpClient, HttpClientRequest } from 'effect/http';
 
-import { PortalCounterpartySubjectsResponseSchema } from '../../../shared/apis/portal-counterparty-subjects.ts';
-import type { PortalCounterpartySubjectsResponse } from '../../../shared/apis/portal-counterparty-subjects.ts';
-import { portalCounterpartySubjectsRead } from '../../../src/api/portal-counterparty-subjects.read.ts';
-import { COUNTERPARTY_PRICE_PERMISSION } from '../../../src/services/storefront-purchasing-context.service.ts';
 import { DealerDiscountBpsSchema } from '../../../shared/domain/customer-profile-source.ts';
 import { attemptUnavailable } from '../../../src/enrollment/attempts/errors.ts';
 import { CommerceEnrollmentOwnerTransactionRunner } from '../../../src/enrollment/orchestration/owner-transition-production.ts';
 import { admittedCustomerPrincipal } from './own-customer-principal.ts';
 import type { CustomerOwnPortalScope } from './own-customer-principal.ts';
+import { CommerceSessionCompany } from './session-company.ts';
 
 const unavailable = (cause?: unknown) =>
   Object.defineProperty(
@@ -72,29 +69,6 @@ const readDealerDiscount = Effect.fn('CustomerOwnCatalogPagePrices.discount')(fu
   return row.dealer_discount_bps;
 });
 
-/** A storefront without a company picker cannot choose among two employers, or use a Retail price instead. */
-export const companyPriceCustomer = (
-  subjects: PortalCounterpartySubjectsResponse,
-  tenantId: string,
-): CatalogPageCustomer | undefined => {
-  if (!('counterparties' in subjects) || subjects.counterparties.length !== 1) {
-    return undefined;
-  }
-  const [company] = subjects.counterparties;
-  if (
-    company?.state !== 'ACTIVE' ||
-    !company.permissions.includes(COUNTERPARTY_PRICE_PERMISSION) ||
-    company.counterpartyRef.tenantId !== tenantId ||
-    company.profileRef.tenantId !== tenantId
-  ) {
-    return undefined;
-  }
-  return {
-    authorizationSubject: { counterpartyRef: company.counterpartyRef, kind: 'COUNTERPARTY' },
-    profile: { ...company.profileRef, kind: 'COUNTERPARTY' },
-  };
-};
-
 /** The release Shell issued for the call, and beside the call what the page is used for, when that was stated. */
 const pricingTransport = (
   { apiBaseUrl, compositionRevision }: { readonly apiBaseUrl: string; readonly compositionRevision: string },
@@ -110,42 +84,33 @@ const pricingTransport = (
   });
 };
 
+/** Whom the page is priced for: the session's company, or the customer's own retail profile. Never the page's Channel. */
 const priceCustomer = Effect.fn('CustomerOwnCatalogPagePrices.customer')(function* priceCustomer(
   scope: CustomerOwnPortalScope,
-  page: CatalogPagePricesPage,
 ) {
-  const principal = yield* admittedCustomerPrincipal(scope, unavailable);
-  if (page.channelId !== 'B2B') {
-    return {
-      authorizationSubject: { kind: 'RETAIL' },
-      profile: {
-        kind: 'RETAIL',
-        moduleId: 'commerce.customer-context',
-        resourceId: scope.authority.profileId,
-        resourceType: 'commerce.customer-context.retail-customer-profile',
-        tenantId: scope.tenantId,
-      },
-    } satisfies CatalogPageCustomer;
-  }
-  const runtime = yield* ReadRuntime;
-  const correlationId = yield* SecureRandom.SecureRandom.use((random) => random.uuidV4());
-  const subjects = yield* runtime
-    .runRead({
-      audience: 'commerce-customer-context',
-      input: {},
-      principal,
-      registration: portalCounterpartySubjectsRead,
-      transport: { correlationId },
-    })
-    .pipe(
-      Effect.flatMap(Schema.decodeUnknownEffect(PortalCounterpartySubjectsResponseSchema)),
-      Effect.mapError(unavailable),
-    );
-  const customer = companyPriceCustomer(subjects, scope.tenantId);
-  if (customer === undefined) {
+  yield* admittedCustomerPrincipal(scope, unavailable);
+  const companies = yield* CommerceSessionCompany;
+  const session = yield* companies.of(scope);
+  if (session.state === 'UNUSABLE') {
     return yield* unavailable();
   }
-  return customer;
+  if (session.state === 'COMPANY') {
+    const { counterpartyRef, profileRef } = session.company;
+    return {
+      authorizationSubject: { counterpartyRef, kind: 'COUNTERPARTY' },
+      profile: { ...profileRef, kind: 'COUNTERPARTY' },
+    } satisfies CatalogPageCustomer;
+  }
+  return {
+    authorizationSubject: { kind: 'RETAIL' },
+    profile: {
+      kind: 'RETAIL',
+      moduleId: 'commerce.customer-context',
+      resourceId: scope.authority.profileId,
+      resourceType: 'commerce.customer-context.retail-customer-profile',
+      tenantId: scope.tenantId,
+    },
+  } satisfies CatalogPageCustomer;
 });
 
 /**
@@ -162,7 +127,7 @@ export const readCustomerOwnCatalogPagePrices = Effect.fn('CustomerOwnCatalogPag
 ) {
   const crypto = yield* SecureRandom.SecureRandom;
   const { customer, requestCorrelation } = yield* Effect.all(
-    { customer: priceCustomer(scope, page), requestCorrelation: crypto.uuidV4() },
+    { customer: priceCustomer(scope), requestCorrelation: crypto.uuidV4() },
     { concurrency: 2 },
   );
   // The discount depends only on the admitted profile, not the delegated Pricing round trip.

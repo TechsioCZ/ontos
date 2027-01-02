@@ -1,7 +1,6 @@
 import { categoryReferenceId } from "@app/merchandise-storefront-contracts/category-reference";
 import { cache, Fragment } from "react";
 import { getCategoryTree, getCatalogPage } from "@/ontos/catalog-server";
-import { requestChannel } from "@/ontos/channel";
 import { getConfig } from "@/ontos/config";
 import Image from "next/image";
 
@@ -30,9 +29,6 @@ const productPath = cache(async (id: string) => {
 });
 
 const CatalogLink = async ({ link }: LinkSpan) => {
-  if ((await requestChannel()) === "B2B") {
-    return link.text;
-  }
   const { target } = link;
   let path: string | undefined;
   try {
@@ -225,8 +221,7 @@ const ResultBlock = ({ block }: { block: Extract<ArticleBlock, { type: "testResu
   </aside>
 );
 
-// Public company pages admit the original Content route, not a sessionless optimizer request.
-export const ArticleImage = async ({
+export const ArticleImage = ({
   image,
   sizes,
 }: {
@@ -240,7 +235,6 @@ export const ArticleImage = async ({
     loading="lazy"
     sizes={sizes ?? `(max-width: ${image.width}px) 100vw, ${image.width}px`}
     src={image.path}
-    unoptimized={(await requestChannel()) === "B2B"}
     width={image.width}
   />
 );

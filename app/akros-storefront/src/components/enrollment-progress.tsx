@@ -10,6 +10,7 @@ import { Button } from "@techsio/ui-kit/atoms/button";
 import { refreshHeaderSession } from "@/features/account/header-session";
 import { staffSessionHeaders } from "@/lib/staff-session";
 import StoreLink from "@/components/store-link";
+import { withReturn } from "@/ontos/return-address";
 
 type Operation = "read" | "resume" | "restart";
 type EnrollmentCopy = Dictionary["auth"]["enrollment"];
@@ -137,6 +138,7 @@ const observeProgress = async (
 interface ProgressCheck {
   copy: EnrollmentCopy;
   request: RefObject<EnrollmentCheck | null>;
+  returnTo: string | undefined;
   router: ReturnType<typeof useRouter>;
   setError: Dispatch<SetStateAction<string>>;
   setPending: Dispatch<SetStateAction<boolean>>;
@@ -218,7 +220,9 @@ class EnrollmentCheck {
       signal.throwIfAborted();
       if (result.state === "ADMITTED") {
         refreshHeaderSession();
-        check.router.replace(check.storeHref("/muj-ucet"));
+        check.router.replace(check.storeHref(check.returnTo ?? "/muj-ucet"));
+        // The finished registration may have made the person a company's buyer.
+        check.router.refresh();
       }
     } catch (error) {
       if (!signal.aborted) {
@@ -266,7 +270,8 @@ const progressMessage = (progress: Progress, pending: boolean, copy: EnrollmentC
   }
 };
 
-export const EnrollmentProgress = () => {
+/** `returnTo`: where an admitted customer continues, an address checked by `returnAddress`; the account without one. */
+export const EnrollmentProgress = ({ returnTo }: { returnTo?: string }) => {
   const router = useRouter();
   const storeHref = useStoreHref();
   const copy = useDictionary().auth.enrollment;
@@ -282,6 +287,7 @@ export const EnrollmentProgress = () => {
     const check = new EnrollmentCheck({
       copy,
       request,
+      returnTo,
       router,
       setError,
       setPending,
@@ -294,7 +300,7 @@ export const EnrollmentProgress = () => {
       request.current?.abort();
       request.current = null;
     };
-  }, [copy, router, storeHref]);
+  }, [copy, returnTo, router, storeHref]);
 
   const refresh = (operation: Operation) => {
     if (request.current?.waiting === true) {
@@ -311,6 +317,7 @@ export const EnrollmentProgress = () => {
     const check = new EnrollmentCheck({
       copy,
       request,
+      returnTo,
       router,
       setError,
       setPending,
@@ -362,7 +369,7 @@ export const EnrollmentProgress = () => {
           {copy.restart}
         </Button>
       )}
-      <StoreLink href="/prihlaseni">{copy.logIn}</StoreLink>
+      <StoreLink href={withReturn("/prihlaseni", returnTo)}>{copy.logIn}</StoreLink>
     </div>
   );
 };

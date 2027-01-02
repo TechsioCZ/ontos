@@ -733,6 +733,7 @@ const certainOwners = new Map<ChannelRouteKey, string>([
   ['storefront-catalog-reads.market-catalog', 'commerce-market-catalog'],
   ['storefront-merchandise.customer-carts', PORTAL_REALM],
   ['storefront-merchandise.customer-orders-currency', PORTAL_REALM],
+  ['storefront-merchandise.homepage-sections', MERCHANDISE],
   ['storefront-merchandise.records-currency', MERCHANDISE],
   ['storefront-orders.place-currency', MERCHANDISE],
   ['storefront-orders.save-carts', PORTAL_REALM],

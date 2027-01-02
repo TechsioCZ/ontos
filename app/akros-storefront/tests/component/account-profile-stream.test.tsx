@@ -75,7 +75,7 @@ it("shows the profile before a slow address book, and neither before admission",
     await request.run(async () => {
       let admitted = false;
       const open = async () => {
-        const element = await AccountPage({});
+        const element = await AccountPage();
         admitted = true;
         return element;
       };

@@ -3,7 +3,6 @@ import { Option, Schema } from "effect";
 import { createOperation } from "@ontos/storefront-runtime";
 import "server-only";
 import { getBrandId } from "@/brand/market-policy";
-import { channelFor } from "@/ontos/channel";
 import { CART_FILE_MAX_ROWS } from "@/features/cart/cart-file";
 import { resolveCartImport } from "@/ontos/cart-import";
 import {
@@ -14,6 +13,7 @@ import {
   requestDictionary,
   requestOrigin,
 } from "@/ontos/http";
+import { isBusinessSession } from "@/ontos/session-company";
 import { storefrontRuntime } from "@/ontos/runtime";
 
 const decodeImportRequest = Schema.decodeUnknownOption(
@@ -44,8 +44,8 @@ export const POST = async (request: Request) => {
     if (request.headers.get("origin") !== requestOrigin(request)) {
       throw new RequestError(403, t.server.request.foreignOrigin);
     }
-    // The proxy admits only active company members on B2B. The public retail host has no import endpoint.
-    if (getBrandId() === "akros" && channelFor(request.headers.get("host") ?? "") !== "B2B") {
+    // At AKROS only a company's buyer imports files: for anyone else this address does not exist.
+    if (getBrandId() === "akros" && !(await isBusinessSession())) {
       return new Response(null, { headers: noStore, status: 404 });
     }
     const input = Option.getOrUndefined(decodeImportRequest(await jsonBody(request, t, lifetime)));

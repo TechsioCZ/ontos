@@ -89,9 +89,6 @@ export const en: Dictionary = {
       addressesTitle: "Company addresses",
       addressManageForbidden:
         "You can only view company addresses. Managing them requires the address management permission.",
-      chooseCompany: "Choose the company account you want to open.",
-      companiesLabel: "Company accounts",
-      companyIdLabel: "Company identifier",
       companyLabel: "Company",
       completeness: { FULL: "Complete", PARTIAL: "Partial" },
       completenessLabel: "Profile completeness",
@@ -141,8 +138,6 @@ export const en: Dictionary = {
         return labels[state];
       },
       invitationsTitle: "Invitations",
-      loadFailed: "The company account could not be loaded.",
-      noCompanies: "You do not have active access to a company account.",
       noGrants: "The company has no permissions yet.",
       permissionLabel: (code: HeldCompanyPermission) => {
         const labels = {

@@ -234,6 +234,10 @@ const visit = async () =>
     return await pendingWarehouseStock([unit], renderOperation(), page.warehouseDisplay)(unit)
       .pendingStockLocations?.locations;
   });
+const readAs = async ({ business }: { business: boolean }) =>
+  await inRequest(() =>
+    readProducts({ pageSize: 1, slug: "p1" }, "full", false, { business, warehouses: true }),
+  );
 const saveAndVisit = async (choice: string) => {
   warehouseDisplay = choice;
   revision += 1;
@@ -255,27 +259,19 @@ describe("warehouse stock on a product detail read", () => {
     expect(inventoryReads).toEqual([]);
   });
 
-  it("gives AKROS B2B exact quantities per warehouse even when the shop setting withholds amounts", async () => {
+  it("gives an AKROS company's buyer exact quantities per warehouse even when the shop setting withholds amounts", async () => {
     rstest.stubEnv("STOREFRONT_BRAND", "akros");
-    rstest.stubEnv("AKROS_B2B_APP_ID", storefrontAppId);
-    rstest.stubEnv("AKROS_B2B_CLIENT_ID", "storefront-test-client");
-    rstest.stubEnv("AKROS_B2B_CLIENT_SECRET", "storefront-test-secret");
     warehouseDisplay = "availability";
-    const { inChannel } = await import("@/ontos/channel");
-    expect(await inChannel("B2B", () => visit())).toEqual([
-      { name: "Sklad Praha", quantity: "837" },
-      { name: "Sklad Brno", quantity: "19" },
-    ]);
-    const page = await inChannel("B2B", () =>
-      inRequest(() =>
-        readProducts({ pageSize: 1, slug: "p1" }, "full", false, { warehouses: true }),
-      ),
-    );
+    const page = await readAs({ business: true });
     expect(page.warehouseDisplay).toBe("quantity");
     expect(page.products[0]?.detail.variants[0]?.stockLocations).toEqual([
       { name: "Sklad Praha", quantity: "837" },
       { name: "Sklad Brno", quantity: "19" },
     ]);
+    // The same shared answer, asked next by anyone else, still names no warehouse.
+    const guest = await readAs({ business: false });
+    expect(guest.warehouseDisplay).toBe("hidden");
+    expect(JSON.stringify(guest)).not.toContain("Sklad");
   });
   it("never asks Inventory for a variant supplied only in the chooser URL", async () => {
     const { GET } = await import("@/app/api/ontos/product-variants/[slug]/route");

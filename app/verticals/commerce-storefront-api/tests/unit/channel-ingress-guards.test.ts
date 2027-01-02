@@ -144,7 +144,7 @@ describe('Commerce Storefront route table', () => {
     expect(channelRoutes['context.read'].form).toBe('publicRead');
   });
 
-  it('keeps Retail profile and anonymous Product and Content routes B2C only and Counterparty and invitation routes B2B only', () => {
+  it('keeps Retail profile and anonymous Product and Content routes B2C only and opens Counterparty and invitation routes on both Channels', () => {
     for (const routeKey of routeKeys) {
       const { channels, form } = channelRoutes[routeKey];
       // The anonymous answers of a public B2B Channel are their own routes, and only read.
@@ -163,7 +163,7 @@ describe('Commerce Storefront route table', () => {
         routeKey.startsWith('contents.') ||
         routeKey.startsWith('customer-enrollment') ||
         // Demo divergence: the demo storefronts' Commerce Portal realm routes serve B2C storefronts only, except the
-        // session, its sign-in and sign-out and the signed-in prices, which the AKROS B2B storefront also uses.
+        // session, its sign-in and sign-out and the signed-in prices, which a B2B storefront also uses.
         (routeKey.startsWith('portal-account') &&
           ![
             'portal-account-changes.sign-in',
@@ -174,8 +174,8 @@ describe('Commerce Storefront route table', () => {
       ) {
         expect(channels).toEqual(['B2C']);
       } else if (routeKey.startsWith('counterparty') || routeKey.startsWith('invitation-')) {
-        // an invitation is accepted on a B2B storefront of the inviting company
-        expect(channels).toEqual(['B2B']);
+        // A company's buyer uses the one shop of either Channel: the customer's own access decides.
+        expect(channels).toEqual(['B2C', 'B2B']);
       } else {
         // The market context, the signed-in customer's own subjects and Search (a Guest of B2C or the buyer of one
         // company on B2B) answer both Channels, and change nothing.
@@ -273,9 +273,7 @@ describe('Commerce Storefront header admission', () => {
       expect(yield* rejection(admit('retail-profile.read', { 'ontos-channel': 'B2B' }))).toBe(
         'STOREFRONT_CHANNEL_FORBIDDEN',
       );
-      expect(yield* rejection(admit('counterparty-profile.read', { 'ontos-channel': 'B2C' }))).toBe(
-        'STOREFRONT_CHANNEL_FORBIDDEN',
-      );
+      expect(yield* admit('counterparty-profile.read', { 'ontos-channel': 'B2C' })).toEqual({ channel: 'B2C' });
       for (const headers of [{}, { 'ontos-channel': 'b2c' }, { 'ontos-channel': 'B2C, B2B' }]) {
         expect(yield* rejection(admit('context.read', headers))).toBe('REQUEST_INVALID');
       }

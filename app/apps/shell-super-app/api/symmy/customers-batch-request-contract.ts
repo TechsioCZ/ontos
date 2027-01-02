@@ -2,6 +2,7 @@ import { EnsureRetailCustomerProfilePayloadSchema } from '@app/commerce-customer
 import { AddSavedAddressPayloadSchema } from '@app/commerce-customer-context/api/add-saved-address-action';
 import { AddContactPointPayloadSchema } from '@app/party-registry/actions/add-contact-point';
 import { CreatePartyPayloadSchema } from '@app/party-registry/actions/create-party';
+import { SymmyPriceListCodeSchema } from '@app/symmy-integration/symmy-internal-contracts';
 import { OfficialIdentifierInputSchema } from '@app/party-registry/domain/identifier-contracts';
 import { Result, Schema } from 'effect';
 
@@ -85,6 +86,12 @@ const SymmyCustomerSchema = Schema.Union([
     ...shared,
     businessName,
     kind: Schema.Literal('ORGANIZATION'),
+    priceGroupCode: Schema.optionalKey(
+      SymmyPriceListCodeSchema.annotate({
+        description:
+          'The OntOS list code of the ABRA price class of this organization (firms.price_id). Omit to keep the current one.',
+      }),
+    ),
     vatPayer: Schema.optionalKey(
       Schema.Boolean.annotate({ description: 'ABRA vatpayor for this organization. Omit to keep the current value.' }),
     ),

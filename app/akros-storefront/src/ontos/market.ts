@@ -1,8 +1,6 @@
-import { requestChannel } from "./channel";
-import type { Channel } from "./channel";
 import "server-only";
 // Storefront market resolution (owner: commerce.market-catalog; offer/currency: merchandise).
-//   1. `current-market-catalog {at}` (once per operation): associations of this storefront (configured app id), selected channel,
+//   1. `current-market-catalog {at}` (once per operation): associations of this storefront (configured app id), channel B2C,
 //      effective now, sold by the configured legal entity → the market whose primary locale (supportedLocales[0]) is the path.
 //   2. The market's own definition decides: ACTIVE and effective now = live market, SUSPENDED or outside its validity =
 //      „dočasně nedostupný“, a locale without an association = unknown (404). (`resolve-commerce-market` needs a
@@ -14,7 +12,7 @@ import { Option, Schema } from "effect";
 import { countriesOfRegion } from "@app/commerce-storefront-api-contracts/jurisdiction-regions";
 import { hasSeveralMarkets } from "@/brand/market-policy";
 import { getConfig } from "./config";
-import { createOperation, OntosError, storefrontRead } from "./gateway";
+import { createOperation, OntosError, STOREFRONT_CHANNEL, storefrontRead } from "./gateway";
 import type { OperationOptions } from "./gateway";
 import { DEFAULT_MARKET_LOCALE, isLocaleSegment } from "./market-locale";
 import { isStoreCurrency } from "@/lib/format";
@@ -55,7 +53,7 @@ const recordOf = <Input>(value: Input): OwnerRecord => (isOwnerRecord(value) ? v
 const text = <Input>(value: Input): string =>
   Option.getOrElse(Schema.decodeUnknownOption(Schema.String)(value), () => "");
 
-/** One market this storefront is associated with (selected channel, effective now), as the market catalog describes it. */
+/** One market this storefront is associated with (channel B2C, effective now), as the market catalog describes it. */
 export interface StorefrontMarketEntry {
   /**
    * The countries the market sells to (ISO 3166-1 alpha-2): its COUNTRY jurisdictions and the member countries of its
@@ -94,7 +92,6 @@ export interface ActiveMarket {
 /** Which storefront this instance is in the market catalog (`getConfig()`: app id and selling legal entity). */
 export interface StorefrontIdentity {
   appId: string;
-  channel?: Channel;
   legalEntityId: string;
 }
 
@@ -138,13 +135,13 @@ const marketsById = (entries: OwnerRecord[]) => {
 
 /**
  * Markets of this storefront from a `current-market-catalog` response: active associations of
- * `identity.appId`, selected channel, effective at `now`, sold by `identity.legalEntityId`; retired markets are excluded.
+ * `identity.appId`, channel B2C, effective at `now`, sold by `identity.legalEntityId`; retired markets are excluded.
  * Two markets with the same path locale: an ACTIVE one wins, then the lower market code.
  */
 export const storefrontMarkets = <Input>(
   catalog: Input,
   now: number,
-  { appId, channel = "B2C", legalEntityId }: StorefrontIdentity,
+  { appId, legalEntityId }: StorefrontIdentity,
 ): StorefrontMarketEntry[] => {
   const body = recordOf(catalog);
   const markets = marketsById(rows(body.markets));
@@ -157,7 +154,7 @@ export const storefrontMarkets = <Input>(
     if (
       market === undefined ||
       text(storefront.appId) !== appId ||
-      association.channel !== channel ||
+      association.channel !== STOREFRONT_CHANNEL ||
       text(seller.resourceId) !== legalEntityId ||
       !effectiveAt(association.effectivePeriod, now) ||
       (market.lifecycle !== "ACTIVE" && market.lifecycle !== "SUSPENDED") ||
@@ -231,16 +228,13 @@ export const marketOfferOf = <Input>(body: Input, marketId: string): MarketOffer
 /** Read the directory at this operation's instant; a denial is never proof of an empty installation. */
 export const loadMarketDirectory = async (options: OperationOptions): Promise<MarketDirectory> => {
   const now = Date.now();
-  const channel = await requestChannel();
-  const { appId, legalEntityId } = getConfig(channel);
-  const identity: StorefrontIdentity = { appId, channel, legalEntityId };
   // Only the owner's empty catalog proves a pre-market installation; any refusal is surfaced, never widened.
   const body = await storefrontRead(
     "/catalog-reads/market-catalog",
     { at: new Date(now).toISOString() },
     options,
   );
-  const entries = storefrontMarkets(body, now, identity);
+  const entries = storefrontMarkets(body, now, getConfig());
   return {
     entries: hasSeveralMarkets()
       ? entries

@@ -60,7 +60,10 @@ export const requiresSymmyPriceGroupRouteProof = (
   audience: string,
 ): boolean =>
   audience === priceGroupAudience &&
-  (routeKey === 'priceLists' || routeKey === 'priceListPricesBatch' || routeKey === 'productsBatch');
+  (routeKey === 'customersBatch' ||
+    routeKey === 'priceLists' ||
+    routeKey === 'priceListPricesBatch' ||
+    routeKey === 'productsBatch');
 
 type SymmyOwnerRouteAdmission =
   | { readonly kind: 'refused' }

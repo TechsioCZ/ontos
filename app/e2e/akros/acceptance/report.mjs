@@ -190,7 +190,7 @@ export function render(ctx, result, notes = []) {
     .filter((n) => !n.priority)
     .map((n) => `<li>${observation(n)}</li>`)
     .join('')}</ul></details>
-  <p class="muted">Jde o výchozí stav. Pro novou sestavu se každý výsledek dokládá znovu. Kontroly spouštějte z app/e2e/akros s nastaveným AKROS_URL, pro registraci také AKROS_B2B_URL, pro srovnání AKROS_BLOOD_URL.</p></section>`
+  <p class="muted">Jde o výchozí stav. Pro novou sestavu se každý výsledek dokládá znovu. Kontroly spouštějte z app/e2e/akros s nastaveným AKROS_URL, pro srovnání AKROS_BLOOD_URL.</p></section>`
       : ''
   }
   <h2>Běhy prohlížeče · odděleně od akceptace</h2>${signals.length ? signalBlock(signals[0], true) : '<p>Žádné importované běhy.</p>'}

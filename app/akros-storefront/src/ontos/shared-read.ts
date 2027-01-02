@@ -1,6 +1,6 @@
 import "server-only";
 import { workUnitAsyncStorage } from "next/dist/server/app-render/work-unit-async-storage.external";
-import { requestChannel, inChannel, isDetached } from "./channel";
+import { inDetached, isDetached } from "./detached";
 import { createOperation } from "@ontos/storefront-runtime";
 import type { Operation } from "@ontos/storefront-runtime";
 import { storefrontRuntime } from "./runtime";
@@ -558,25 +558,15 @@ export const createSharedReader = <A>(entries = sharedEntries<A>()) => {
       waitMs,
     }: ReadOptions = {},
   ): Promise<A> => {
-    const channel = await requestChannel();
+    // Every visitor gets this answer, so its read never sees the session of the one who asked first.
     const scoped = async (operation: Operation) =>
-      await inChannel(channel, async () => await load(operation));
+      await inDetached(async () => await load(operation));
     const visit: Visit = { origin: catalogWorkOrigin(), projection, reason: "miss" };
     return await measureCatalogWork(
       () => ({ ...visit, phase: "visit" }),
       async () =>
         await joined(
-          read(
-            `${channel}:${key}`,
-            ttlMs,
-            scoped,
-            stale,
-            generation,
-            waitMs,
-            renewable,
-            ownTurns,
-            visit,
-          ),
+          read(key, ttlMs, scoped, stale, generation, waitMs, renewable, ownTurns, visit),
           caller,
         ),
       caller?.signal,

@@ -104,7 +104,7 @@ export const InvitationAcceptanceChannelApi = HttpApi.make('InvitationAcceptance
             negative: [composed('refusals', 'ID-03', 'ID-04', 'RD-08')],
             positive: [composed('invitation-acceptance', 'ACT-06')],
           },
-          // a B2B storefront's signed-in customer, who may hold no Counterparty access yet or only a Retail profile
+          // the signed-in customer of any storefront, who may hold no Counterparty access yet or only a Retail profile
           audience: counterparty,
           errorCodes: acceptCodes,
           ownerIssues: [COUNTERPARTY_PERMISSION_CATALOG],

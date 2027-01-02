@@ -1,6 +1,6 @@
 import "server-only";
 import { AKROS_ORIGIN, getBrandId } from "@/brand/market-policy";
-import { hostname } from "./channel";
+import { hostname } from "./hostname";
 
 /** One shopper's pages (internal Czech paths, each with everything below it): never in a search engine. */
 export const PRIVATE_PAGES = [

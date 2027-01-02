@@ -5,9 +5,9 @@ import { Option, Schema } from "effect";
 import { getBrandId } from "@/brand/market-policy";
 import { portalCookie } from "@/ontos/account";
 import { getActiveMarketEntry, marketReadsFor } from "@/ontos/active-market";
-import { requestChannel } from "@/ontos/channel";
 import { withSearchHitPrices } from "@/ontos/customer-prices";
 import { guard, jsonValue, problem, requestDictionary } from "@/ontos/http";
+import { isBusinessSession } from "@/ontos/session-company";
 import { storefrontRuntime } from "@/ontos/runtime";
 import { SEARCH_QUERY_MIN_LENGTH } from "@/ontos/search-query";
 import {
@@ -43,8 +43,8 @@ export const POST = async (request: Request) => {
         headers: noStore,
       });
     }
-    const [channel, { formatLocale, locale, marketId }] = await Promise.all([
-      requestChannel(),
+    const [business, { formatLocale, locale, marketId }] = await Promise.all([
+      isBusinessSession(),
       getActiveMarketEntry(marketReadsFor(lifetime)),
     ]);
     const {
@@ -52,7 +52,7 @@ export const POST = async (request: Request) => {
       page,
       readAs,
       titles,
-    } = await searchSuggestions({ channel, locale, marketId }, term, SUGGESTIONS, lifetime);
+    } = await searchSuggestions({ locale, marketId }, term, SUGGESTIONS, lifetime);
     const products = placeholdersLast(page.products);
     // Only a product linked to the main Catalog can have a customer's own price. Its hit is answered at once without
     // an amount; the header's one follow-up reads the price, and one that stays undecided stays without an amount.
@@ -75,7 +75,7 @@ export const POST = async (request: Request) => {
     const shown = products.map((product) => decided.get(product.id) ?? product);
     // Every card carries validated attribution plus at most one market-priced presentation offer.
     const matches = await readSearchVariantMatches(shown, term);
-    const akrosChannel = getBrandId() === "akros" ? channel : undefined;
+    const buyer = getBrandId() === "akros" ? { business } : undefined;
     const withheld = new Set(own.flatMap(({ id }) => (decided.has(id) ? [] : [id])));
     const response: RemoteSearchResponse = {
       // The navigation tree is matched here so the browser never needs it.
@@ -86,7 +86,7 @@ export const POST = async (request: Request) => {
           readAs,
           t,
           matches.get(product.id),
-          akrosChannel,
+          buyer,
           formatLocale,
         );
         return withheld.has(product.id)

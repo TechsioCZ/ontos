@@ -4,6 +4,7 @@
 // Merchandise shares one owner-authored backend declaration across its API and full UI view.
 import { OwnerActionApprovalApi } from '@app/core-runtime/access/approvals/owner-api';
 import {
+  ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY,
   defineVerticalRuntimeRegistration,
   ShellNavigationContributionSchema,
   ShellPageContributionSchema,
@@ -19,26 +20,37 @@ import { bootstrapPlaygroundCatalogAction } from './src/actions/bootstrap-playgr
 import { changeOrderStatusAction } from './src/actions/change-order-status.action.ts';
 import { changeProductImagesAction } from './src/actions/change-product-images.action.ts';
 import { cleanupDemoAction } from './src/actions/cleanup-demo.action.ts';
-import { DemoOrderExportApi } from './shared/apis/demo-order-export.ts';
 import { DemoCatalogRevisionApi } from './shared/apis/demo-catalog-revision.ts';
 import { demoCatalogRevisionRead } from './src/api/demo-catalog-revision.read.ts';
+import { DemoOrderExportApi } from './shared/apis/demo-order-export.ts';
 import { demoOrderExportRead } from './src/api/demo-order-export.read.ts';
+import { HomepageSectionsApi } from './shared/apis/homepage-sections.ts';
+import { HomepageSectionsPreviewApi } from './shared/apis/homepage-sections-preview.ts';
+import { homepageSectionsPreviewRead } from './src/api/homepage-sections-preview.read.ts';
+import { homepageSectionsRead } from './src/api/homepage-sections.read.ts';
+import { HomepageSectionVariantsApi } from './shared/apis/homepage-section-variants.ts';
+import { homepageSectionVariantsRead } from './src/api/homepage-section-variants.read.ts';
 import { importSourceCatalogAction } from './src/actions/import-source-catalog.action.ts';
 import { manageCatalogAction } from './src/actions/manage-catalog.action.ts';
+import { manageHomepageSectionsAction } from './src/actions/manage-homepage-sections.action.ts';
 import { manageMarketsAction } from './src/actions/manage-markets.action.ts';
 import { MediaApi } from './shared/apis/media.ts';
+import { mediaRead } from './src/api/media.read.ts';
 import { OrderDetailApi } from './shared/apis/order-detail.ts';
 import { orderDetailRead } from './src/api/order-detail.read.ts';
+import { placeStorefrontOrderAction } from './src/actions/place-storefront-order.action.ts';
 import { ProductDetailApi } from './shared/apis/product-detail.ts';
 import { productDetailRead } from './src/api/product-detail.read.ts';
-import { mediaRead } from './src/api/media.read.ts';
-import { placeStorefrontOrderAction } from './src/actions/place-storefront-order.action.ts';
 import { proposeOrderChangesAction } from './src/actions/propose-order-changes.action.ts';
+import { recordOrderErpImportAction } from './src/actions/record-order-erp-import.action.ts';
 import { RecordsApi } from './shared/apis/records.ts';
 import { recordsRead } from './src/api/records.read.ts';
-import { recordOrderErpImportAction } from './src/actions/record-order-erp-import.action.ts';
 import { recordStockMovementAction } from './src/actions/record-stock-movement.action.ts';
+import { ResolvedHomepageSectionsApi } from './shared/apis/resolved-homepage-sections.ts';
+import { resolvedHomepageSectionsRead } from './src/api/resolved-homepage-sections.read.ts';
 import { reviewOrderChangesAction } from './src/actions/review-order-changes.action.ts';
+import { VariantSalesRankingApi } from './shared/apis/variant-sales-ranking.ts';
+import { variantSalesRankingRead } from './src/api/variant-sales-ranking.read.ts';
 // </generated-module-manifest-imports>
 // <generated-module-registration-imports>
 // </generated-module-registration-imports>
@@ -52,10 +64,84 @@ const pageContribution = (value: PageContributionInput) =>
   Result.getOrThrow(Schema.decodeResult(ShellPageContributionSchema)(value));
 
 const moduleKey = 'demo.merchandise';
+const commerceNavigationGroup = 'shell.navigation.commerce';
 const recordsPageKey = 'demo.merchandise.page.products';
 const ordersPageKey = 'demo.merchandise.page.orders';
+const homepageSectionsPageKey = 'demo.merchandise.page.homepage-sections';
 
 const productDetailPageKey = 'demo.merchandise.page.product-detail';
+
+const previewRead = 'homepage-sections-preview';
+const storefrontRead = 'resolved-homepage-sections';
+
+const homepageSectionRequirement = (
+  read: typeof previewRead | typeof storefrontRead,
+  name: string,
+  provider: { readonly api: string; readonly moduleId: string },
+  legalEntityScope: 'subject' | 'tenant',
+  evidence: string,
+) => ({
+  callers: [{ kind: 'person' as const, legalEntityScope }],
+  condition: 'demo.merchandise.condition.homepage-sections',
+  entrypointKey: `demo.merchandise.api.${read}`,
+  evidence: [evidence],
+  key: `demo.merchandise.requirement.${read}-${name}`,
+  provider: {
+    entrypointKey: `${provider.moduleId}.api.${provider.api}`,
+    moduleId: provider.moduleId,
+    schemaVersion: '1',
+  },
+});
+const assortmentModuleId = 'commerce.assortment';
+const availabilityModuleId = 'commerce.availability';
+
+/** What the two homepage section reads ask other owners; without an answer a section shows no card. */
+const homepageSectionRequirements = [
+  ...([previewRead, storefrontRead] as const).flatMap((read) => [
+    homepageSectionRequirement(
+      read,
+      'application',
+      { api: 'current-storefront-application', moduleId: 'commerce.storefront-registry' },
+      'subject',
+      'commerce.storefront-registry.storefront-application.read-current',
+    ),
+    homepageSectionRequirement(
+      read,
+      'products',
+      { api: 'product-page', moduleId: 'commerce.catalog' },
+      'tenant',
+      'commerce.catalog.product-page.read',
+    ),
+  ]),
+  homepageSectionRequirement(
+    previewRead,
+    'disclosure',
+    { api: 'publication-disclosure', moduleId: assortmentModuleId },
+    'tenant',
+    'commerce.assortment.publication-disclosure.read',
+  ),
+  homepageSectionRequirement(
+    previewRead,
+    'offer',
+    { api: 'publication-availability', moduleId: availabilityModuleId },
+    'subject',
+    'commerce.availability.publication-availability.read',
+  ),
+  homepageSectionRequirement(
+    storefrontRead,
+    'stock',
+    { api: 'current-availability-set', moduleId: availabilityModuleId },
+    'subject',
+    'commerce.availability.current-availability-set.read',
+  ),
+  homepageSectionRequirement(
+    storefrontRead,
+    'visibility',
+    { api: 'storefront-product-listing', moduleId: assortmentModuleId },
+    'subject',
+    'commerce.assortment.storefront-product-listing.read',
+  ),
+];
 
 export const merchandiseRuntimeManifest: VerticalRuntimeRegistrationInput['manifest'] = {
   module: {
@@ -75,6 +161,7 @@ export const merchandiseRuntimeManifest: VerticalRuntimeRegistrationInput['manif
       cleanupDemoAction,
       importSourceCatalogAction,
       manageCatalogAction,
+      manageHomepageSectionsAction,
       manageMarketsAction,
       placeStorefrontOrderAction,
       proposeOrderChangesAction,
@@ -88,34 +175,50 @@ export const merchandiseRuntimeManifest: VerticalRuntimeRegistrationInput['manif
       'agent-review': AgentReviewApi,
       'demo-catalog-revision': DemoCatalogRevisionApi,
       'demo-order-export': DemoOrderExportApi,
+      'homepage-section-variants': HomepageSectionVariantsApi,
+      'homepage-sections': HomepageSectionsApi,
+      'homepage-sections-preview': HomepageSectionsPreviewApi,
       media: MediaApi,
       'order-detail': OrderDetailApi,
       'owner-action-approvals': OwnerActionApprovalApi,
       'product-detail': ProductDetailApi,
       records: RecordsApi,
+      'resolved-homepage-sections': ResolvedHomepageSectionsApi,
+      'variant-sales-ranking': VariantSalesRankingApi,
       // </generated-module-manifest-apis>
     },
     operationContracts: [
       // <generated-module-manifest-operation-contracts>
-      {
-        apiKey: 'demo-catalog-revision',
-        operationKey: 'demoCatalogRevision.execute',
-        registration: demoCatalogRevisionRead,
-      },
       {
         apiKey: 'agent-review',
         operationKey: 'agentReview.execute',
         registration: agentReviewRead,
       },
       {
-        apiKey: 'media',
-        operationKey: 'media.execute',
-        registration: mediaRead,
+        apiKey: 'demo-catalog-revision',
+        operationKey: 'demoCatalogRevision.execute',
+        registration: demoCatalogRevisionRead,
       },
       {
         apiKey: 'demo-order-export',
         operationKey: 'demoOrderExport.execute',
         registration: demoOrderExportRead,
+      },
+      {
+        apiKey: 'homepage-section-variants',
+        operationKey: 'homepageSectionVariants.execute',
+        registration: homepageSectionVariantsRead,
+      },
+      {
+        apiKey: 'homepage-sections-preview',
+        operationKey: 'homepageSectionsPreview.execute',
+        registration: homepageSectionsPreviewRead,
+      },
+      { apiKey: 'homepage-sections', operationKey: 'homepageSections.execute', registration: homepageSectionsRead },
+      {
+        apiKey: 'media',
+        operationKey: 'media.execute',
+        registration: mediaRead,
       },
       {
         apiKey: 'order-detail',
@@ -132,12 +235,46 @@ export const merchandiseRuntimeManifest: VerticalRuntimeRegistrationInput['manif
         operationKey: 'records.execute',
         registration: recordsRead,
       },
+      {
+        apiKey: 'resolved-homepage-sections',
+        operationKey: 'resolvedHomepageSections.execute',
+        registration: resolvedHomepageSectionsRead,
+      },
+      {
+        apiKey: 'variant-sales-ranking',
+        operationKey: 'variantSalesRanking.execute',
+        registration: variantSalesRankingRead,
+      },
       // </generated-module-manifest-operation-contracts>
     ],
     shellContributions: {
       mediaAttachments: [],
       navigation: [
         // <generated-module-shell-navigation>
+        navigationContribution({
+          accessDeclaration: {
+            key: 'demo.merchandise.navigation-homepage-sections.read',
+            kind: 'read',
+            modes: ['run'],
+            placement: { group: 'merchandise', level: 'basic' },
+            risk: 'routine',
+            selectors: [],
+          },
+          contributionKey: 'demo.merchandise.navigation.homepage-sections',
+          entrypoint: {
+            access: 'read',
+            authorization: { kind: 'protected' },
+            entrypointKey: homepageSectionsPageKey,
+            moduleKey,
+            role: 'page',
+            scope: 'tenant',
+          },
+          groupKey: commerceNavigationGroup,
+          icon: 'icon-[mdi--view-carousel-outline]',
+          label: { cs: 'Sekce na homepage', en: 'Homepage sections' },
+          order: 508,
+          pageKey: homepageSectionsPageKey,
+        }),
         navigationContribution({
           accessDeclaration: {
             key: 'demo.merchandise.navigation-orders.read',
@@ -156,7 +293,7 @@ export const merchandiseRuntimeManifest: VerticalRuntimeRegistrationInput['manif
             role: 'page',
             scope: 'tenant',
           },
-          groupKey: 'shell.navigation.commerce',
+          groupKey: commerceNavigationGroup,
           homeStart: 70,
           icon: 'icon-[mdi--cart-outline]',
           label: { cs: 'Objednávky', en: 'Orders' },
@@ -181,7 +318,7 @@ export const merchandiseRuntimeManifest: VerticalRuntimeRegistrationInput['manif
             role: 'page',
             scope: 'tenant',
           },
-          groupKey: 'shell.navigation.commerce',
+          groupKey: commerceNavigationGroup,
           homeStart: 110,
           icon: 'icon-[mdi--package-variant-closed]',
           label: { cs: 'Produkty', en: 'Products' },
@@ -192,6 +329,29 @@ export const merchandiseRuntimeManifest: VerticalRuntimeRegistrationInput['manif
       ],
       pages: [
         // <generated-module-shell-pages>
+        pageContribution({
+          accessDeclaration: {
+            key: 'demo.merchandise.page-homepage-sections.read',
+            kind: 'read',
+            modes: ['run'],
+            placement: { group: 'merchandise', level: 'basic' },
+            risk: 'routine',
+            selectors: [],
+          },
+          componentKey: 'demo.merchandise.page-homepage-sections',
+          contributionKey: homepageSectionsPageKey,
+          entrypoint: {
+            access: 'read',
+            authorization: { kind: 'protected' },
+            entrypointKey: homepageSectionsPageKey,
+            moduleKey,
+            role: 'page',
+            scope: 'tenant',
+          },
+          expose: './PageHomepageSections',
+          rendering: 'browser',
+          routePath: '/prodej/sekce-homepage',
+        }),
         pageContribution({
           accessDeclaration: {
             key: 'demo.merchandise.page-orders.read',
@@ -298,6 +458,12 @@ export const merchandiseRuntimeManifest: VerticalRuntimeRegistrationInput['manif
       timelines: [],
     },
   },
+  requirements: {
+    coreCapabilities: [ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY],
+    intrinsic: [],
+    operations: homepageSectionRequirements,
+    schemaVersion: '1',
+  },
 };
 
 export const merchandiseRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
@@ -312,10 +478,15 @@ export const merchandiseRuntimeDeclaration: VerticalRuntimeRegistrationInput = {
     agentReviewRead,
     demoCatalogRevisionRead,
     demoOrderExportRead,
+    homepageSectionsPreviewRead,
+    homepageSectionsRead,
+    homepageSectionVariantsRead,
     mediaRead,
     orderDetailRead,
     productDetailRead,
     recordsRead,
+    resolvedHomepageSectionsRead,
+    variantSalesRankingRead,
     // </generated-module-registration-reads>
   ],
 };

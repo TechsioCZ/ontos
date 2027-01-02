@@ -25,7 +25,7 @@ const shopEvents = OrderEmailEventSchema.pick([
   'ERP_DOCUMENT',
 ]);
 export const availableOrderEmails = (appId: string): readonly OrderEmailEvent[] => {
-  if (appId === 'akros-storefront' || appId === 'akros-b2b') {
+  if (appId === 'akros-storefront') {
     return akrosEvents.literals;
   }
   return appId === 'sroubshop-storefront' ? shopEvents.literals : commonEvents.literals;

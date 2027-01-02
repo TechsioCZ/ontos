@@ -30,7 +30,6 @@ const staffSession = {
 } as const;
 const verified = (scope: OperationalScope) => trustVerifiedGatewayPrincipalContext(scope, 'c'.repeat(64));
 const payload = Schema.decodeUnknownSync(StartCustomerImpersonationPayloadSchema)({
-  channel: 'B2C',
   customerPrincipalId,
   handoffDigest: 'a'.repeat(64),
   reason: 'Ověření cen',

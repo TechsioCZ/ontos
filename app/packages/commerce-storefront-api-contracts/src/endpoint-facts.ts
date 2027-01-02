@@ -203,9 +203,12 @@ const retailChangeTests = [composed('actions', 'ACT-01', 'ACT-04', 'ACT-05')];
 const counterpartyReadTests = [counterpartyTest('ID-08', PROFILE_READ_ROW)];
 const counterpartyChangeTests = [counterpartyTest('ACT-01', 'ACT-04', 'ACT-05')];
 
-/** Retail customers act on `B2C` only and Counterparty representatives on `B2B` only. */
+/**
+ * Retail customers act on `B2C` only. A Counterparty representative acts on either Channel: a shop that serves both
+ * kinds of customer keeps one Channel, and the customer's own Counterparty access decides, never the Channel.
+ */
 export const retail = { actors: ['retail'], channels: ['B2C'] } as const satisfies StorefrontAudienceFacts;
-export const counterparty = { actors: ['b2b'], channels: ['B2B'] } as const satisfies StorefrontAudienceFacts;
+export const counterparty = { actors: ['b2b'], channels: ['B2C', 'B2B'] } as const satisfies StorefrontAudienceFacts;
 /** An anonymous visitor of a B2C storefront. */
 export const anonymousVisitor = { actors: ['guest'], channels: ['B2C'] } as const satisfies StorefrontAudienceFacts;
 /** An anonymous visitor of a B2B storefront whose application states that Channel public. */
