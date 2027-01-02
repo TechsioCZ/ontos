@@ -55,12 +55,6 @@ const databaseTimeSeconds = enrollmentDatabaseTimeSeconds.pipe(
   ),
 );
 
-/** The same principal read again without spending its assertion: for a record of a request, never to admit one. */
-export const verifyOperationPrincipalWithoutRedemption = (authorization: Redacted.Redacted<string | undefined>) =>
-  principalVerifier
-    .verifyAssertionClaims(authorization, { databaseTimeSeconds })
-    .pipe(Effect.map(({ principal }) => principal));
-
 /*
  * A route that reads an assertion itself is not behind Core's gate, so it states its own `accessActor` here: the
  * Storefront client's own assertion, or the Storefront API edge relaying it (ADR-0035, ADR-0039). Any other calling

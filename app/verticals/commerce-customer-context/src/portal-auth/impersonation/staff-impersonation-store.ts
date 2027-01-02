@@ -6,12 +6,12 @@ import { SecureRandom } from 'effect/crypto';
 import { Base64Url } from 'effect/encoding';
 
 import { encodeCommerceSessionReference } from '../../../api/portal-auth/provider/session-reference.ts';
+import { STAFF_SESSION_OPERATIONS } from '../../../shared/domain/acting-as-customer.ts';
 import {
   STAFF_IMPERSONATION_HANDOFF_SECONDS,
   STAFF_IMPERSONATION_LIFETIME_MINUTES,
   StaffImpersonationViewSchema,
   staffImpersonationSessionId,
-  STAFF_SESSION_OPERATIONS,
 } from '../../../shared/domain/customer-impersonation.ts';
 import type { StaffRequestClient } from '../audit/audit-contracts.ts';
 import { portalAuthAuditEvent } from '../audit/audit-tables.ts';

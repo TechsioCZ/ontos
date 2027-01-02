@@ -9,7 +9,7 @@ import {
   StartCustomerImpersonationPayloadSchema,
   StartCustomerImpersonationResultSchema,
 } from '../../shared/actions/start-customer-impersonation.ts';
-import { actAsCustomerAccessTarget } from '../../shared/domain/customer-impersonation.ts';
+import { actAsCustomerAccessTarget } from '../../shared/domain/acting-as-customer.ts';
 import type { StartCustomerImpersonationPayload } from '../../shared/actions/start-customer-impersonation.ts';
 import { startCustomerImpersonationServices } from '../services/customer-impersonation.service.ts';
 import type { StartCustomerImpersonationServices } from '../services/customer-impersonation.service.ts';

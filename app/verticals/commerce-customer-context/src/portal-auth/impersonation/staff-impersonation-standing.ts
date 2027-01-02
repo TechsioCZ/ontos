@@ -7,7 +7,7 @@ import { sql } from 'drizzle-orm';
 import { DateTime, Effect, Layer, Match, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 
-import { actAsCustomerAccessTarget, staffSignInIdOf } from '../../../shared/domain/customer-impersonation.ts';
+import { actAsCustomerAccessTarget, staffSignInIdOf } from '../../../shared/domain/acting-as-customer.ts';
 import { startCustomerImpersonationAction } from '../../actions/start-customer-impersonation.action.ts';
 import { CommercePortalAuthDatabase } from '../persistence/portal-auth-database-service.ts';
 import type { StaffImpersonationBasis } from './staff-impersonation-service.ts';

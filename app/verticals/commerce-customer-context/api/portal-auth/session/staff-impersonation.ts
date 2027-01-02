@@ -16,8 +16,8 @@ import { staffImpersonationEnabled } from '../../../src/portal-auth/impersonatio
 import { StaffImpersonationUnavailable } from '../../../src/portal-auth/impersonation/staff-impersonation-unavailable.ts';
 import { StaffStanding } from '../../../src/portal-auth/impersonation/staff-standing-service.ts';
 import type { StaffAttempt, StaffRequestClient } from '../../../src/portal-auth/audit/audit-contracts.ts';
-import { isStaffSessionOperation } from '../../../shared/domain/customer-impersonation.ts';
-import type { StaffSessionOperation } from '../../../shared/domain/customer-impersonation.ts';
+import { isStaffSessionOperation } from '../../../shared/domain/acting-as-customer.ts';
+import type { StaffSessionOperation } from '../../../shared/domain/acting-as-customer.ts';
 import type { CommercePortalAuthRequestHeaders } from '../http-transport.ts';
 import { COMMERCE_PORTAL_AUTH_POLICY } from '../provider/config.ts';
 import type { CommercePortalAuthConfigValue } from '../provider/config.ts';

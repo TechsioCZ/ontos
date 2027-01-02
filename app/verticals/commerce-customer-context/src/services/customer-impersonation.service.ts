@@ -13,7 +13,7 @@ import type {
   StartCustomerImpersonationPayload,
   StartCustomerImpersonationResult,
 } from '../../shared/actions/start-customer-impersonation.ts';
-import { staffSignInIdOf } from '../../shared/domain/customer-impersonation.ts';
+import { staffSignInIdOf } from '../../shared/domain/acting-as-customer.ts';
 import { COMMERCE_AUTHENTICATION_NAMESPACE_ID } from '../../shared/portal-auth-contracts.ts';
 import { customerPortalAccountOf } from '../persistence/customer-portal-accounts-persistence.ts';
 import { StaffImpersonations } from '../portal-auth/impersonation/staff-impersonation-service.ts';

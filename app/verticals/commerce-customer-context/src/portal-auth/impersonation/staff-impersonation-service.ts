@@ -1,7 +1,8 @@
 import { Context } from 'effect';
 import type { Effect, Option } from 'effect';
 
-import type { StaffImpersonationView, StaffSessionOperation } from '../../../shared/domain/customer-impersonation.ts';
+import type { StaffSessionOperation } from '../../../shared/domain/acting-as-customer.ts';
+import type { StaffImpersonationView } from '../../../shared/domain/customer-impersonation.ts';
 import type { StaffAttempt, StaffRequestClient } from '../audit/audit-contracts.ts';
 import type { StaffImpersonationEndReason } from './staff-impersonation-tables.ts';
 import type { StaffImpersonationUnavailable } from './staff-impersonation-unavailable.ts';
