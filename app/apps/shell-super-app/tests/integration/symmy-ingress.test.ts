@@ -1415,7 +1415,10 @@ it.effect('refuses a caller key of the shape OntOS names its units by, on every 
       const payload = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json))(routeBody(path).body);
       const refused = yield* post(path, payload, derived);
       expect(refused.status, path).toBe(400);
-      expect(yield* Effect.promise(() => refused.json()), path).toEqual(symmyInvalidProblem);
+      expect(yield* Effect.promise(() => refused.json()), path).toEqual({
+        ...symmyInvalidProblem,
+        detail: `${symmyInvalidProblem.detail} Failing fields: headers idempotency-key: expected a key without the shape of a key OntOS derives.`,
+      });
       expect(dispatched, path).toEqual([]);
       // The same body reaches its owner under a key that only resembles it.
       yield* post(path, payload, `${derived}0`);
@@ -5048,6 +5051,97 @@ it.effect('authenticates and admits the caller of every route before decoding or
     // Each admission names the matched endpoint, whose workload it checks before decoding.
     expect(server.admissionRoutes).toEqual(routes.flatMap(([route]) => attempts.map(() => route)));
     expect(forwarded).toEqual([]);
+  }),
+);
+
+it.effect('names the failing fields of a refused body in the log and the answer, and never a value', () =>
+  Effect.gen(function* namesFailingFields() {
+    const secret = 'Tajnovlasova';
+    const person = { customerId: secret, firstName: secret, kind: 'PERSON', lastName: secret };
+    const cases: readonly (readonly [Schema.Json, readonly string[]])[] = [
+      [{ customers: [] }, ['customers: must not be empty']],
+      [
+        { customers: [person, { ...person, contacts: [{ preferred: true, type: 'EMAIL', value: { text: secret } }] }] },
+        ['customers[1].contacts[0].value: expected '],
+      ],
+      [
+        { customers: [{ ...person, contacts: [{ preferred: true, type: 'EMAIL', value: secret }] }] },
+        ['customers[0].contacts[0].value: expected '],
+      ],
+      [
+        { customers: [{ ...person, [`${secret} @ 1`]: secret }] },
+        ['customers[0].(unknown field): is not allowed for kind "PERSON"'],
+      ],
+      // A name shaped like a field name may be personal data too, such as a surname or a tax number.
+      [{ customers: [{ ...person, [secret]: 1 }] }, ['customers[0].(unknown field): is not allowed for kind "PERSON"']],
+      [{ customers: [person], [secret]: [] }, ['(unknown field): is not a known field']],
+      [
+        { customers: [{ ...person, priceGroupCode: secret }] },
+        ['customers[0].priceGroupCode: is not allowed for kind "PERSON"'],
+      ],
+      [{ customers: [{ ...person, kind: secret }] }, ['customers[0]: expected kind "PERSON" or kind "ORGANIZATION"']],
+      [
+        { customers: [{ ...person, officialIdentifiers: [{ type: 'CZ_DIC', value: secret }] }] },
+        ['customers[0].officialIdentifiers[0]: expected a valid CZ_DIC value'],
+      ],
+      [
+        { customers: [{ customerId: secret, kind: 'PERSON', lastName: secret }] },
+        ['customers[0].firstName: is required'],
+      ],
+    ];
+    const server = yield* acceptingServer();
+    // A caller's key is free text, so it may hold a name or a customer number. The hashes are fixed: the first 12
+    // hexadecimal characters of the SHA-256 of each key.
+    const firstKey = { hash: '5351877e91ac', key: 'jan.novak-4711' };
+    const secondKey = { hash: '1eec8e9f79fa', key: 'jan.novak-4712' };
+    const send = (body: string, key: string) =>
+      Effect.promise(() =>
+        server.request(SYMMY_ROUTES.customersBatch.path, {
+          body,
+          headers: { 'content-type': 'application/json', 'idempotency-key': key, 'x-api-key': validKey },
+          method: 'POST',
+        }),
+      );
+    const refusal = Effect.fn(function* refusal(body: string, { hash, key } = firstKey) {
+      server.logs.length = 0;
+      const response = yield* send(body, key);
+      const answer = yield* Effect.promise(() => response.text());
+      expect(response.status).toBe(400);
+      expect(response.headers.get('content-type')).toContain('application/problem+json');
+      const lines = server.logs.filter(({ level }) => level === 'WARN');
+      expect(lines).toHaveLength(1);
+      expect(lines[0]?.annotations).toMatchObject({
+        idempotencyKeyHash: hash,
+        route: 'POST /api/symmy/v1/customers/batch',
+      });
+      const problem = yield* Schema.decodeEffect(
+        Schema.fromJsonString(Schema.Struct({ detail: Schema.String, status: Schema.Number, type: Schema.String })),
+      )(answer);
+      expect(problem).toMatchObject({ status: 400, type: 'https://ontos.dev/problems/symmy-invalid' });
+      const failures = String(lines[0]?.annotations['failures']);
+      expect(problem.detail).toContain(failures);
+      for (const text of [answer, JSON.stringify(server.logs)]) {
+        expect(text).not.toContain(secret);
+        expect(text).not.toContain(validKey);
+        expect(text).not.toContain(key);
+      }
+      expect(answer).not.toContain(hash);
+      return failures;
+    });
+    for (const [body, expected] of cases) {
+      const failures = yield* refusal(JSON.stringify(body));
+      for (const text of expected) {
+        expect(failures).toContain(text);
+      }
+    }
+    yield* refusal('{"customers":[]}', secondKey);
+    const many = yield* refusal(
+      JSON.stringify({ customers: Array.from({ length: 12 }, () => ({ ...person, lastName: 5 })) }),
+    );
+    expect(many.split('; ')).toHaveLength(11);
+    expect(many).toContain('customers[9].lastName: expected ');
+    expect(many).not.toContain('customers[10]');
+    expect(many.endsWith('; more fields fail')).toBe(true);
   }),
 );
 

@@ -173,7 +173,9 @@ export const SymmyClientIdempotencyKeySchema = Schema.String.check(Schema.isPatt
 );
 /** The key a caller may send with a write: any but one of the shape OntOS names the units of a cut request by. */
 const symmyCallerIdempotencyKeySchema = SymmyClientIdempotencyKeySchema.check(
-  Schema.makeFilter((key) => !isSymmyAdmissionUnitKey(key) || 'This key has the shape of a key OntOS derives'),
+  Schema.makeFilter((key) => !isSymmyAdmissionUnitKey(key) || 'This key has the shape of a key OntOS derives', {
+    expected: 'a key without the shape of a key OntOS derives',
+  }),
 );
 const query = Schema.Struct({}).check(Schema.isMaxProperties(0));
 /** Paging fields shared by every read route, so each route's own query schema pages the same way. */

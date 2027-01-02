@@ -166,6 +166,7 @@ import type { SymmyDemoCatalogContext } from './demo-catalog.ts';
 
 import { SymmyAdmittedCaller } from './admitted-caller.ts';
 import { SymmyRouteNotFoundProblemSchema, symmyRouteNotFoundProblem } from './defect-boundary.ts';
+import { refuseInvalidSymmyRequest } from './invalid-request.ts';
 import { isSymmyRefusedRow, isSymmyUnresolvedRow, symmyDigestOf, symmyUnitIdOf } from './unit-rows.ts';
 
 export const SymmyHostMount = Context.Reference<boolean>('@app/shell-super-app/api/symmy/transport/SymmyHostMount', {
@@ -1653,8 +1654,9 @@ export const SymmyIngressHandlersLive = HttpApiBuilder.group(ShellAuthentication
       ),
     ),
 );
-export const SymmyIngressSchemaErrorLive = HttpApiMiddleware.layerSchemaErrorTransform(SymmySchemaError, () =>
-  Effect.fail(symmyInvalidProblem),
+export const SymmyIngressSchemaErrorLive = HttpApiMiddleware.layerSchemaErrorTransform(
+  SymmySchemaError,
+  refuseInvalidSymmyRequest,
 );
 
 // The fallback depends on the trusted host mount and emits only typed route errors.
