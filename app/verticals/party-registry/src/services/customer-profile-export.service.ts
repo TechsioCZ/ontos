@@ -1,4 +1,4 @@
-import { ReadHandlerUnavailable, trustedNow } from '@app/core-runtime';
+import { ReadHandlerUnavailable, ReadPermissionDenied, trustedNow } from '@app/core-runtime';
 import type { OperationalScope, ReadServiceFactory } from '@app/core-runtime';
 import {
   readVerifiedGatewayActor,
@@ -49,6 +49,17 @@ export const customerExportUnavailable = (cause?: unknown) =>
     'cause',
     { value: cause },
   );
+/** No current authority covers the export. It is refused, not out of reach: a repeat of the same read cannot cure it. */
+export const customerExportDenied = (cause?: unknown) =>
+  Object.defineProperty(
+    new ReadPermissionDenied({
+      code: 'read_permission_denied',
+      reason: 'No current authority covers this customer export',
+    }),
+    'cause',
+    { value: cause },
+  );
+export type CustomerExportFailure = ReadHandlerUnavailable | ReadPermissionDenied;
 export interface ExportPartyIdentity {
   readonly counterpartyId: string;
   readonly nativeOrganizationFacts?: NativeOrganizationCustomerFacts;
@@ -77,13 +88,13 @@ const assertCurrentDisclosurePermission = Effect.fn('CustomerProfileExport.curre
 );
 
 export interface CustomerExportPorts {
-  readonly profileCurrent: (input: CustomerProfileExportRowRequest) => Effect.Effect<boolean, ReadHandlerUnavailable>;
+  readonly profileCurrent: (input: CustomerProfileExportRowRequest) => Effect.Effect<boolean, CustomerExportFailure>;
   readonly identity: (
     input: CustomerProfileExportRowRequest,
   ) => Effect.Effect<Option.Option<ExportPartyIdentity>, ReadHandlerUnavailable>;
   readonly permitted: (
     identity: ExportPartyIdentity,
-  ) => Effect.Effect<CustomerExportPermission | false, ReadHandlerUnavailable>;
+  ) => Effect.Effect<CustomerExportPermission | false, CustomerExportFailure>;
   readonly details: (
     input: CustomerProfileExportRowRequest,
     identity: ExportPartyIdentity,
@@ -95,7 +106,7 @@ export interface CustomerExportPorts {
 export const exportCustomerProfile = Effect.fn('CustomerProfileExport.export')(function* exportProfile(
   input: CustomerProfileExportRowRequest,
   ports: CustomerExportPorts,
-): Effect.fn.Return<CustomerProfileExportRowResponse, ReadHandlerUnavailable> {
+): Effect.fn.Return<CustomerProfileExportRowResponse, CustomerExportFailure> {
   if (!(yield* ports.profileCurrent(input))) {
     return { outcome: 'NOT_AVAILABLE' };
   }
@@ -430,15 +441,13 @@ const nativeOrganizationExportMatches = (
   evidence.counterpartyRef.resourceId === use.identity.counterpartyId &&
   evidence.originalIntegrationPrincipalId === use.originalIntegrationPrincipalId;
 
-/** Unknown authority is unavailable. Corporate name authority is not a personal-data or SOURCE_SYNC permit. */
+/** Missing authority is refused and unknown authority is unavailable. Corporate name authority is not a personal-data or SOURCE_SYNC permit. */
 export const nativeProfileExportPermission = (
   decision: SourceProcessingEligibilityResponse,
   use: NativeCustomerExportUse,
-): Effect.Effect<CustomerExportPermission | false, ReadHandlerUnavailable> => {
+): Effect.Effect<CustomerExportPermission | false, CustomerExportFailure> => {
   if (decision.outcome === 'DENIED') {
-    return decision.reason === 'AUTHORITY_NOT_CURRENT'
-      ? Effect.fail(customerExportUnavailable())
-      : Effect.succeed(false);
+    return decision.reason === 'AUTHORITY_NOT_CURRENT' ? Effect.fail(customerExportDenied()) : Effect.succeed(false);
   }
   const { profileExportFields: fields } = decision;
   if (fields === undefined || fields.length === 0) {
@@ -491,10 +500,10 @@ export const customerExportReadServices: ReadServiceFactory<CustomerExportLocalS
 export interface CustomerExportEvidencePorts {
   readonly profile: (
     input: CustomerProfileExportRowRequest,
-  ) => Effect.Effect<Option.Option<CustomerProfileReadResponse>, ReadHandlerUnavailable>;
+  ) => Effect.Effect<Option.Option<CustomerProfileReadResponse>, CustomerExportFailure>;
   readonly privacy: (
     input: SourceProcessingEligibilityRequest,
-  ) => Effect.Effect<SourceProcessingEligibilityResponse, ReadHandlerUnavailable>;
+  ) => Effect.Effect<SourceProcessingEligibilityResponse, CustomerExportFailure>;
 }
 
 /** Remote ports are declared SDK calls; local ports open independent, budgeted owner transactions. */
@@ -565,7 +574,7 @@ export const exportCustomerProfiles = Effect.fn('CustomerProfileExport.batch')(f
   input: CustomerProfileExportRequest,
   scope: Pick<OperationalScope, 'tenantId' | 'legalEntityId'>,
   ports: CustomerExportPorts,
-): Effect.fn.Return<CustomerProfileExportResponse, ReadHandlerUnavailable> {
+): Effect.fn.Return<CustomerProfileExportResponse, CustomerExportFailure> {
   const batch = yield* Schema.decodeUnknownEffect(CustomerProfileExportRequestSchema)(input).pipe(
     Effect.mapError(customerExportUnavailable),
   );

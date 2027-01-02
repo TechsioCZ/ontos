@@ -1,7 +1,7 @@
 import { loadModule, parseSync } from 'libpg-query';
 import { column, predicates, queryPlan } from '../support/query-contract.ts';
-import { DateTime, Effect, Exit, Layer, Option, Schema } from 'effect';
-import { extractVerticalRuntimeSafeDescriptors, ReadHandlerUnavailable } from '@app/core-runtime';
+import { DateTime, Effect, Exit, Layer, Option, Predicate, Schema } from 'effect';
+import { extractVerticalRuntimeSafeDescriptors, ReadHandlerUnavailable, ReadPermissionDenied } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import type { CallFailure, CallOutcome } from '@app/core-runtime/sdk';
 import { LegalEntityIdSchema } from '@app/core-runtime/access/ids';
@@ -363,10 +363,10 @@ const denied = (reason: 'AUTHORITY_NOT_CURRENT' | 'PROCESSING_NOT_ALLOWED' | 'PR
     outcome: 'DENIED',
     reason,
   });
-it.effect('the actual native decision mapper never turns unknown authority into an empty customer success', () =>
+it.effect('the actual native decision mapper refuses missing authority, never as an empty customer success', () =>
   Effect.gen(function* authorityFailureMapping() {
     expect(
-      Schema.is(ReadHandlerUnavailable)(
+      Schema.is(ReadPermissionDenied)(
         yield* Effect.flip(nativeProfileExportPermission(denied('AUTHORITY_NOT_CURRENT'), nativeUse)),
       ),
     ).toBe(true);
@@ -907,6 +907,10 @@ describe.each<NonNullable<BatchKernelOptions['failure']>>([
       Effect.gen(function* failedCalls() {
         const observed = yield* runBatch(batchRows(2));
         expect(Exit.isFailure(observed.exit)).toBe(true);
+        const failure = observed.exit.pipe(Exit.findErrorOption, Option.getOrThrow);
+        // Only an owner's refusal is a refusal. An owner that did not answer stays unavailable.
+        expect(Schema.is(ReadPermissionDenied)(failure)).toBe(Predicate.isTagged(outcome, 'Forbidden'));
+        expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(!Predicate.isTagged(outcome, 'Forbidden'));
         expect(observed.requests).toHaveLength(name === 'profile' ? 1 : 2);
         expect(observed.transactions).toBe(name === 'profile' ? 0 : 1);
       }),

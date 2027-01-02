@@ -1549,8 +1549,16 @@ export const evaluateNativeOrganizationProfileExport = Effect.fn('Privacy.evalua
         context.principalId === originalIntegrationPrincipalId &&
         context.authMethod === 'api_key',
     );
-    if (selected.length === 0) {
-      return request.nativeOrganizationFacts === undefined ? Option.none() : yield* unavailable();
+    if (selected.length === 0 && request.nativeOrganizationFacts === undefined) {
+      return Option.none();
+    }
+    // Nobody granted this export, or every grant has ended: a decision an operator changes, not an outage to retry.
+    if (selected.every((context) => !isPrivacyInstantAfter(context.validUntil, evaluatedAt))) {
+      return Option.some<SourceProcessingEligibilityResponse>({
+        evaluatedAt,
+        outcome: 'DENIED',
+        reason: 'AUTHORITY_NOT_CURRENT',
+      });
     }
     const [context] = selected;
     if (

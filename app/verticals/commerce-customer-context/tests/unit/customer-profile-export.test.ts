@@ -1,4 +1,4 @@
-import { ReadHandlerUnavailable, TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { ReadHandlerUnavailable, ReadPermissionDenied, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { Array as Arr, Effect, Option, Order, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
@@ -23,7 +23,10 @@ import {
 } from '../../shared/domain/customer-profile-export-candidate.ts';
 import type { CustomerExportCandidate } from '../../shared/domain/customer-profile-export-candidate.ts';
 import { SellingLegalEntityRefSchema } from '../../shared/domain/profile-contracts.ts';
-import { pageEligibleCustomers as readOwnerPage } from '../../src/api/customer-profile-export-page.read.ts';
+import {
+  pageEligibleCustomers as readOwnerPage,
+  partyExportAnswer,
+} from '../../src/api/customer-profile-export-page.read.ts';
 import type { CustomerExportCursor } from '../../src/persistence/customer-profile-export-persistence.ts';
 import {
   customerExportBatchSize,
@@ -725,6 +728,22 @@ describe('canonical company customer export', () => {
       );
     }
   }
+  it.effect('keeps the refusal of Party a refusal and its outage an outage', () =>
+    Effect.gen(function* partyOutcomes() {
+      const refused = yield* Effect.flip(partyExportAnswer({ _tag: 'Forbidden', reason: 'not granted' }));
+      expect(Schema.is(ReadPermissionDenied)(refused)).toBe(true);
+      for (const outcome of [
+        { _tag: 'Unavailable', reason: 'unreachable', retryable: true },
+        { _tag: 'NotFound', reason: 'absent' },
+        { _tag: 'Rejected', code: 'not_current', reason: 'rejected' },
+      ] as const) {
+        const failure = yield* Effect.flip(partyExportAnswer(outcome));
+        expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
+      }
+      const value = { profiles: [] };
+      expect(yield* partyExportAnswer({ _tag: 'Ok', value })).toBe(value);
+    }),
+  );
   it.effect('does not convert owner failure or cross-company/tenant candidates to empty success', () =>
     Effect.gen(function* scopeAndFailure() {
       const local = candidate('a');

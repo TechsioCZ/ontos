@@ -48,6 +48,12 @@ export const SymmyUnavailableProblemSchema = makeRetryableProblemDetailsSchema('
 export const SymmyRouteDeniedProblemSchema = makeProblemDetailsSchema('SymmyRouteDeniedProblem', 403, {
   reason: SymmyAdmissionRefusalSchema,
 });
+/** The customer export nobody enabled for the calling account. The code says no more than that. */
+export const SymmyCustomerExportNotEnabledProblemSchema = makeProblemDetailsSchema(
+  'SymmyCustomerExportNotEnabledProblem',
+  403,
+  { reason: Schema.Literal('customer_export_not_enabled') },
+);
 const stockRowProblemFields = {
   itemKey: SymmyStockRowSchema.fields.itemKey,
   locationKey: SymmyStockRowSchema.fields.locationKey,
@@ -117,6 +123,15 @@ export const symmyRouteDeniedProblem = (reason: SymmyAdmissionRefusal) =>
     type: 'https://ontos.dev/problems/symmy-route-denied',
   });
 
+/** An owner refused the export for want of a current authority: an operator has to enable it, a retry never does. */
+export const symmyCustomerExportNotEnabledProblem = SymmyCustomerExportNotEnabledProblemSchema.make({
+  detail: 'The customer export is not enabled for this account. An operator must enable it; a retry does not help.',
+  reason: 'customer_export_not_enabled',
+  status: SymmyCustomerExportNotEnabledProblemSchema.fields.status.literal,
+  title: 'Customer export not enabled',
+  type: 'https://ontos.dev/problems/symmy-customer-export-not-enabled',
+});
+
 export const symmyMethodNotAllowedProblem = SymmyMethodNotAllowedProblemSchema.make({
   detail: 'This integration path does not support the requested method.',
   status: SymmyMethodNotAllowedProblemSchema.fields.status.literal,
@@ -160,6 +175,7 @@ export const ingressProblems = [
   GatewayRateLimitedProblemSchema,
   GatewayUnavailableProblemSchema,
   SymmyRouteDeniedProblemSchema,
+  SymmyCustomerExportNotEnabledProblemSchema,
   SymmyUnavailableProblemSchema,
   SymmyStockInputProblemSchema,
   SymmyStockSourceUnavailableProblemSchema,

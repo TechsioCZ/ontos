@@ -1,4 +1,9 @@
-import { defineScopedRoutine, OperationContextUnavailable, ReadHandlerUnavailable } from '@app/core-runtime';
+import {
+  defineScopedRoutine,
+  OperationContextUnavailable,
+  ReadHandlerUnavailable,
+  ReadPermissionDenied,
+} from '@app/core-runtime';
 import type { ReadServiceFactory, ScopedTransactionExecutor } from '@app/core-runtime';
 import { readVerifiedGatewayRouteScope } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { Effect, Option, Schema } from 'effect';
@@ -11,6 +16,16 @@ export const customerExportPageUnavailable = (cause?: unknown) =>
     new ReadHandlerUnavailable({
       code: 'read_handler_unavailable',
       reason: 'Current company customer export is unavailable',
+    }),
+    'cause',
+    { value: cause },
+  );
+/** An owner refused the export for want of current authority. A repeat of the same read cannot cure it. */
+export const customerExportPageDenied = (cause?: unknown) =>
+  Object.defineProperty(
+    new ReadPermissionDenied({
+      code: 'read_permission_denied',
+      reason: 'No current authority covers this company customer export',
     }),
     'cause',
     { value: cause },

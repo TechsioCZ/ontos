@@ -13,6 +13,7 @@ import {
 } from '../../shared/apis/customer-profile-export.ts';
 import type { CustomerProfileExportRequest } from '../../shared/apis/customer-profile-export.ts';
 import {
+  customerExportDenied,
   customerExportReadServices,
   customerExportUnavailable,
   exportCustomerProfiles,
@@ -58,7 +59,7 @@ export const runCustomerProfileExport = Effect.fn('CustomerProfileExportRead.run
             Match.valueTags(outcome, {
               Ok: ({ value }) => Effect.succeed(Option.some(value)),
               NotFound: () => Effect.succeed(Option.none()),
-              Forbidden: (failure) => Effect.fail(customerExportUnavailable(failure)),
+              Forbidden: (failure) => Effect.fail(customerExportDenied(failure)),
               Rejected: (failure) => Effect.fail(customerExportUnavailable(failure)),
               Unavailable: (failure) => Effect.fail(customerExportUnavailable(failure)),
             }),
@@ -70,7 +71,7 @@ export const runCustomerProfileExport = Effect.fn('CustomerProfileExportRead.run
             Match.valueTags(outcome, {
               Ok: ({ value }) => Effect.succeed(value),
               NotFound: (failure) => Effect.fail(customerExportUnavailable(failure)),
-              Forbidden: (failure) => Effect.fail(customerExportUnavailable(failure)),
+              Forbidden: (failure) => Effect.fail(customerExportDenied(failure)),
               Rejected: (failure) => Effect.fail(customerExportUnavailable(failure)),
               Unavailable: (failure) => Effect.fail(customerExportUnavailable(failure)),
             }),

@@ -4,13 +4,13 @@ import {
   CustomerProfileExportPageResponseSchema,
 } from '@app/commerce-customer-context/api/customer-profile-export-page';
 import { makeGovernedEffectBffClient } from '@app/shared-contracts/client-runtime';
-import { DateTime, Effect, Option, Redacted, Schema } from 'effect';
+import { DateTime, Effect, Option, Predicate, Redacted, Schema } from 'effect';
 import {
   CustomerProfileSourcePageApi,
   CustomerProfileSourcePageRequestSchema,
   CustomerProfileSourcePageResponseSchema,
 } from '@app/commerce-customer-context/api/customer-profile-source-page';
-import { symmyInvalidProblem, symmyUnavailableProblem } from './contract.ts';
+import { symmyCustomerExportNotEnabledProblem, symmyInvalidProblem, symmyUnavailableProblem } from './contract.ts';
 import type { SymmyIngressProblem } from './contract.ts';
 import { mapSymmyCustomerExportProjection } from './customer-export-public-contract.ts';
 import type { SymmyCustomerExportResponseSchema } from './customer-export-public-contract.ts';
@@ -177,7 +177,11 @@ export const projectSymmyCustomerExport = Effect.fn('SymmyCustomerExport.project
     { baseUrl: assertion.apiBaseUrl, compositionRevision: assertion.compositionRevision },
   ).pipe(
     Effect.flatMap((client) => client.customerProfileExportPage.execute({ payload: input })),
-    Effect.mapError(mapSymmyOwnerReadProblem),
+    Effect.mapError((error) =>
+      Predicate.isTagged(error, 'CustomerProfileExportPageForbiddenProblem')
+        ? symmyCustomerExportNotEnabledProblem
+        : mapSymmyOwnerReadProblem(error),
+    ),
   );
   const result = yield* Schema.decodeUnknownEffect(Schema.toType(CustomerProfileExportPageResponseSchema))(raw).pipe(
     Effect.catchTag('SchemaError', () => Effect.fail(symmyUnavailableProblem)),
