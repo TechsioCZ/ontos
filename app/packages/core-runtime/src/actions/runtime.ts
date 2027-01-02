@@ -2906,7 +2906,11 @@ export const makeActionRuntime = (...construction: ActionRuntimeConstruction): A
           if (extra !== undefined) {
             // Only prepare. The handler decides whether this operation requires the extra permission,
             // and consumes the exact carrier/target proof against the transaction's current authority.
-            yield* decideInvocationAccess({ ...extra, now, scope });
+            yield* Effect.forEach(
+              EffectArray.ensure(extra),
+              (question) => decideInvocationAccess({ ...question, now, scope }),
+              { concurrency: 1, discard: true },
+            );
           }
         }
         if (targetSet !== undefined) {

@@ -9,6 +9,7 @@ import { ContentIdSchema } from '../domain/identity.ts';
 import { ContentLanguageSchema } from '../domain/language.ts';
 import { ContentScopeSchema } from '../domain/scope.ts';
 import { ProductSubjectSchema } from '../domain/subject.ts';
+import { slug } from '../domain/text.ts';
 import { ContentUseSchema } from '../domain/use.ts';
 
 /** Variants, and determinations, per page of one Content's detail. */
@@ -28,7 +29,11 @@ export type ContentManagementDetailRequest = typeof ContentManagementDetailReque
 
 const positive = Schema.Finite.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1));
 
+export const PageSlugSchema = slug(115);
+
 export const VariantStateSchema = Schema.Struct({
+  /** Pending editorial address. Never used to resolve public content. */
+  draftSlug: Schema.optionalKey(PageSlugSchema),
   /** Absent until the first revision is saved. */
   headRevisionId: Schema.optionalKey(ContentIdSchema),
   language: ContentLanguageSchema,

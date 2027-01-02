@@ -154,8 +154,10 @@ const mapDomainIdentity = (identity: DomainProblemIdentity): PublishRevisionActi
 const mapDomainProblem = (error: DomainError): PublishRevisionActionProblem =>
   Match.value(error).pipe(
     Match.tags({
+      ContentContextForbidden: () => publishRevisionActionProblem.forbidden('content_context_forbidden'),
       ContentRecordNotFound: () => publishRevisionActionProblem.notFound('content_record_not_found'),
       ContentUnavailable: (failure) => mapDomainIdentity(contentUnavailableProblemByCode[failure.code]),
+      PageAddressConflict: (failure) => publishRevisionActionProblem.conflict(failure.code),
       PublishedTextTooLarge: () => publishRevisionActionProblem.ineligible('published_content_too_large'),
       StaleVersion: () => publishRevisionActionProblem.conflict('stale_version'),
     }),

@@ -124,10 +124,15 @@
           "withdrawn": "Article was withdrawn from the storefront."
         },
         "errors": {
+          "newerEdits": "The draft changed during the save. Review the latest edits and publish again.",
+          "publicationUnknown": "We could not confirm the publication outcome. Reopen the editor to check the status before publishing again.",
+          "occupied": "This address is in use or blocked. Choose another address.",
+          "reserved": "The shop requires a fixed address. Keep the original address or choose another available address.",
+          "address": "The revision is published, but the storefront address could not be confirmed.",
           "forbidden": "You do not have permission for this action.",
-          "conflict": "Someone else changed the article in the meantime. Load the current state and try again.",
+          "conflict": "Someone else changed the content in the meantime. Load the current state and try again.",
           "invalid": "Check the filled-in fields and try again.",
-          "notFound": "Article was not found.",
+          "notFound": "Content was not found.",
           "unavailable": "Content is temporarily unavailable. Please try again."
         },
         "validation": {
@@ -170,9 +175,12 @@
         "kind": "Page type",
         "PAGE": "Information page",
         "SERVICE_PAGE": "Service page",
+        "publishFailed": "The page was not published.",
+        "savedFailure": "{{detail}} Changes are saved as a draft.",
+        "draftSaved": "Changes are saved as a draft.",
         "LEGAL_PAGE": "Legal page",
         "slug": "Page address (slug)",
-        "slugHelp": "Storefront address: /{{slug}}. Lowercase letters, numbers and hyphens only.",
+        "slugHelp": "Storefront address: /{{language}}/{{slug}}. Lowercase letters, numbers and hyphens only.",
         "body": "Page content",
         "metadata": "Page information",
         "editor": {

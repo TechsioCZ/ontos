@@ -313,8 +313,10 @@ export interface ActionDescriptor<
    * own grant the owner rule checks. They grant nothing and never reach the decision engine.
    */
   readonly accessOwnerFacts?: ActionOwnerFactsResolver<PayloadSchema['Type']>;
-  /** Extra capability the handler rechecks on this record. Prepare remote evidence before opening its transaction. */
-  readonly accessOwnerQuestion?: (payload: PayloadSchema['Type']) => Parameters<ActionOwnAccessQuestion>[0] | undefined;
+  /** Prepare evidence for each extra capability and record the handler rechecks in its transaction. */
+  readonly accessOwnerQuestion?: (
+    payload: PayloadSchema['Type'],
+  ) => Parameters<ActionOwnAccessQuestion>[0] | readonly Parameters<ActionOwnAccessQuestion>[0][] | undefined;
   /**
    * Whether this exact payload *reduces* the acting person's own authority, so no grant may block it
    * (O35, O71): ending an impersonation, revoking one's own credential, withdrawing one's own

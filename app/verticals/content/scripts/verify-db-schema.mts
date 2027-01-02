@@ -23,7 +23,13 @@ const redemptionTable = getTableConfig(gatewayAssertionRedemptions).name;
 const UPDATABLE_COLUMNS = {
   change_position: ['position'],
   content: ['internal_name', 'version'],
-  content_variant: ['head_revision_id', 'publication_state', 'publication_version', 'published_revision_id'],
+  content_variant: [
+    'draft_slug',
+    'head_revision_id',
+    'publication_state',
+    'publication_version',
+    'published_revision_id',
+  ],
   external_host: ['allowed', 'version'],
   use_selection: ['choice', 'storefront_application_id', 'variant_id', 'version'],
 } satisfies Partial<Record<(typeof CONTENT_TABLE_INVENTORY)[number], readonly string[]>>;

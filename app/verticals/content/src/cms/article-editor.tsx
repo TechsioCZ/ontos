@@ -1,3 +1,5 @@
+import { ContentDocumentSchema } from '@app/content-contracts/document';
+import { useToast } from '@techsio/ui-kit/molecules/toast';
 import { PAGE_KINDS } from '@app/content-contracts/content';
 import { SelectTemplate } from '@app/admin-ui/select-template';
 import { ArticleImages } from './media/article-images.tsx';
@@ -8,12 +10,13 @@ import { useNavigate } from '@modern-js/plugin-tanstack/runtime';
 import { Button } from '@techsio/ui-kit/atoms/button';
 import { StatusText } from '@techsio/ui-kit/atoms/status-text';
 import type { DateTime } from 'effect';
-import { Effect, Fiber, Option, Schema } from 'effect';
-import { useEffect, useState } from 'react';
+import { Effect, Fiber, Option, Result, Schema } from 'effect';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { browserRuntime } from '../runtime/browser-effect-runtime.ts';
 import {
+  checkPageAddress,
   loadArticleEditor,
   newArticleWorkspace,
   publishArticle,
@@ -21,7 +24,7 @@ import {
   slugOfVariant,
   withdrawVariant,
 } from './article-client.ts';
-import type { ArticleFailure, ArticleWorkspace, EditorData, SavedArticle } from './article-client.ts';
+import type { ArticleFailure, ArticleWorkspace, EditorData } from './article-client.ts';
 import { editorKey, failureKey } from './article-copy.ts';
 import { ArticleForm } from './article-form.tsx';
 import {
@@ -30,6 +33,7 @@ import {
   articleLanguagesFor,
   articleSlugOfSelections,
   articleStatusOf,
+  documentFromDraft,
   draftFromDocument,
   emptyArticleDraft,
   formatContentDate,
@@ -41,6 +45,7 @@ const BusySchema = Schema.Literals(['save', 'publish', 'withdraw']);
 type Busy = typeof BusySchema.Type;
 
 interface Notice {
+  readonly detailKey?: string;
   readonly kind: 'error' | 'success';
   readonly messageKey: string;
 }
@@ -54,6 +59,7 @@ interface EditorState {
   readonly notice: Notice | null;
   readonly savedDrafts: Readonly<Record<string, ArticleDraft>>;
   readonly submitted: boolean;
+  readonly unresolved: readonly string[];
   readonly workspace: ArticleWorkspace;
 }
 
@@ -72,7 +78,10 @@ const draftsOf = (data: EditorData): Readonly<Record<string, ArticleDraft>> =>
         onNone: emptyArticleDraft,
         onSome: (value) => draftFromDocument(value, data.workspace.kind),
       });
-      return [variant.language, { ...base, slug: Option.getOrElse(slugOfVariant(data.workspace, variant), () => '') }];
+      return [
+        variant.language,
+        { ...base, slug: variant.draftSlug ?? Option.getOrElse(slugOfVariant(data.workspace, variant), () => '') },
+      ];
     }),
   );
 
@@ -90,6 +99,7 @@ const initialStateOf = (data: EditorData): EditorState => {
     notice: null,
     savedDrafts: drafts,
     submitted: false,
+    unresolved: [],
     workspace: data.workspace,
   };
 };
@@ -193,6 +203,7 @@ const MetadataRow = ({ children, label }: { readonly children: ReactNode; readon
 );
 
 const ArticleMetadata = ({
+  hasDraft,
   kind,
   language,
   lastChange,
@@ -201,6 +212,7 @@ const ArticleMetadata = ({
   status,
   uiLanguage,
 }: {
+  readonly hasDraft: boolean;
   readonly kind: ArticleWorkspace['kind'];
   readonly language: string;
   readonly lastChange: Option.Option<DateTime.Utc>;
@@ -215,12 +227,13 @@ const ArticleMetadata = ({
       <dl className="flex flex-col gap-150 text-sm">
         <MetadataRow label={t(editorKey('metadata.status'))}>
           <ArticleStatusBadge status={status} />
+          {hasDraft && <StatusText>{t('content.pages.system.draftSaved')}</StatusText>}
         </MetadataRow>
         <MetadataRow label={t(editorKey('metadata.language'))}>
           {t(`content.languages.${language}`, { defaultValue: language })}
         </MetadataRow>
         <MetadataRow label={t(editorKey('metadata.slugPreview'))}>
-          {slug === '' ? t(editorKey('metadata.slugPreviewEmpty')) : publicPath(kind, slug)}
+          {slug === '' ? t(editorKey('metadata.slugPreviewEmpty')) : publicPath(kind, slug, language)}
         </MetadataRow>
         <MetadataRow label={t(editorKey('metadata.lastPublished'))}>
           {Option.isNone(lastPublishedAt)
@@ -255,9 +268,42 @@ const editorRunner =
     );
   };
 
+const sameDocument = Schema.toEquivalence(ContentDocumentSchema);
+
+const publicationState = (state: EditorState, draft: ArticleDraft, variant: ArticleVariantState | null) => {
+  const { language, workspace } = state;
+  const pages = workspace.kind !== 'ARTICLE';
+  const blocked = articleDraftIssues(draft, pages).length > 0;
+
+  const baseline = state.savedDrafts[language];
+  const hasRevision = variant !== null && variant.headRevisionId !== null;
+  const slug = draft.slug.trim();
+  const documentSaved =
+    baseline !== undefined &&
+    (baseline === draft || sameDocument(documentFromDraft(baseline), documentFromDraft(draft)));
+  const saved = pages ? documentSaved && baseline?.slug.trim() === slug : baseline === draft;
+  const addressChanged = variant !== null && !Option.contains(slugOfVariant(workspace, variant), slug);
+  const unpublished = hasRevision && variant.headRevisionId !== variant.publication.publishedRevisionId;
+  const canPublish = !blocked && hasRevision && (pages ? unpublished || !documentSaved || addressChanged : saved);
+  const hasDraft = pages && saved && hasRevision && (unpublished || Boolean(variant.draftSlug));
+  return {
+    addressChanged,
+    addressOnly: pages && hasRevision && documentSaved,
+    blocked,
+    canPublish,
+    hasDraft,
+    saved,
+    slug,
+  };
+};
+
 const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
   const { language: uiLanguage, t } = useModernI18n();
   const navigate = useNavigate();
+  const toast = useToast();
+  const addressCheck = useRef(0);
+  const edits = useRef(new Map<string, ArticleDraft>());
+  const [addressIssue, setAddressIssue] = useState<string | null>(null);
   const [state, setState] = useState<EditorState>(() => initialStateOf(initial));
   const patch = (change: Partial<EditorState>) => setState((current) => ({ ...current, ...change }));
   const run = editorRunner(state, patch);
@@ -270,48 +316,152 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
       ? null
       : { contentId: workspace.contentId, variantId: variant.variantId };
   const status = variant === null ? 'draft' : articleStatusOf([variant]);
-  const blocked = articleDraftIssues(draft, pages).length > 0;
-
-  const canPublish =
-    !blocked && variant !== null && variant.headRevisionId !== null && state.savedDrafts[language] === draft;
-  const applySaved = (saved: SavedArticle, notice: string) =>
-    setState((current) => ({
-      ...current,
-      busy: null,
-      lastChange: Option.some(saved.savedAt),
-      notice: { kind: 'success', messageKey: pages ? `content.pages.system.${notice}` : editorKey(notice) },
-      savedDrafts: { ...current.savedDrafts, [language]: draft },
-      workspace: saved.workspace,
-    }));
+  const { addressChanged, addressOnly, blocked, canPublish, hasDraft, saved, slug } = publicationState(
+    state,
+    draft,
+    variant,
+  );
+  const unresolved = state.unresolved.includes(language);
+  const checkAddress = () => {
+    if (!pages) {
+      return;
+    }
+    const issue = articleDraftIssues(draft, pages).find(({ field }) => field === 'slug');
+    if (issue !== undefined) {
+      setAddressIssue(editorKey(`validation.${issue.code}`));
+      return;
+    }
+    if (!addressChanged || variant === null) {
+      return;
+    }
+    addressCheck.current += 1;
+    const check = addressCheck.current;
+    void browserRuntime.runPromise(
+      checkPageAddress(workspace, variant, slug).pipe(
+        Effect.match({
+          onFailure: (failure) => {
+            if (check === addressCheck.current) {
+              setAddressIssue(failureKey(failure));
+            }
+          },
+          onSuccess: () => {
+            if (check === addressCheck.current) {
+              setAddressIssue(null);
+            }
+          },
+        }),
+      ),
+    );
+  };
+  const clearAddressIssue = () => {
+    addressCheck.current += 1;
+    setAddressIssue(null);
+  };
+  const updateDraft = (next: ArticleDraft) => {
+    edits.current.set(language, next);
+    patch({ drafts: { ...drafts, [language]: next } });
+  };
+  const saveDraft = saveArticleDraft(
+    {
+      addressOnly,
+      draft,
+      language,
+      workspace,
+    },
+    (confirmed) => patch({ workspace: confirmed }),
+  ).pipe(
+    Effect.tap((revision) =>
+      Effect.sync(() =>
+        patch({
+          lastChange: Option.orElse(revision.savedAt, () => state.lastChange),
+          savedDrafts: { ...state.savedDrafts, [revision.variant.language]: revision.submitted },
+          workspace: revision.workspace,
+        }),
+      ),
+    ),
+  );
 
   const save = () => {
     patch({ submitted: true });
     if (!blocked) {
-      run('save', saveArticleDraft({ draft, language, workspace }), (saved) => applySaved(saved, 'actions.saved'));
+      run('save', saveDraft, () =>
+        patch({
+          busy: null,
+          notice: {
+            kind: 'success',
+            messageKey: pages ? 'content.pages.system.actions.saved' : editorKey('actions.saved'),
+          },
+        }),
+      );
     }
   };
 
   const publish = () => {
     patch({ submitted: true });
-    if (!canPublish || workspace.contentId === null || variant === null) {
+    if (unresolved || !canPublish || workspace.contentId === null || variant === null) {
       return;
     }
-    run(
-      'publish',
-      publishArticle(workspace, workspace.contentId, variant, draft.slug.trim()),
-      ({ at, published, selections }) =>
-        setState((current) => ({
-          ...current,
-          busy: null,
-          lastChange: Option.some(at),
-          lastPublishedAt: Option.some(at),
-          notice: {
-            kind: 'success',
-            messageKey: pages ? 'content.pages.system.actions.published' : editorKey('actions.published'),
-          },
-          workspace: { ...workspace, selections, variants: upsertVariant(workspace.variants, published) },
-        })),
-    );
+    clearAddressIssue();
+    const check = addressCheck.current;
+    const whenSubmitted = edits.current.get(language);
+    let draftCommitted = hasDraft;
+    const work = saved
+      ? publishArticle(workspace, workspace.contentId, variant, slug)
+      : saveDraft.pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              draftCommitted = true;
+            }),
+          ),
+          Effect.flatMap((revision) =>
+            revision.submitted === draft && edits.current.get(language) === whenSubmitted
+              ? publishArticle(revision.workspace, revision.workspace.contentId, revision.variant, slug)
+              : Effect.fail('newerEdits' as const),
+          ),
+        );
+    run('publish', Effect.result(work), (result) => {
+      if (Result.isFailure(result)) {
+        const { failure } = result;
+        if (failure === 'publicationUnknown') {
+          patch({ busy: null, unresolved: [...state.unresolved, language] });
+          return;
+        }
+        if (pages) {
+          const messageKey = 'content.pages.system.publishFailed';
+          const detailKey = failureKey(failure);
+          if (check === addressCheck.current && (failure === 'occupied' || failure === 'reserved')) {
+            setAddressIssue(detailKey);
+          }
+          toast.create({
+            description:
+              draftCommitted && failure !== 'newerEdits'
+                ? t('content.pages.system.savedFailure', { detail: t(detailKey) })
+                : t(detailKey),
+            title: t(messageKey),
+            type: 'error',
+          });
+          patch({ busy: null, notice: { detailKey, kind: 'error', messageKey } });
+        } else {
+          patch({ busy: null, notice: { kind: 'error', messageKey: failureKey(failure) } });
+        }
+        return;
+      }
+      const { addressFailure, at, lastChange, published, selections } = result.success;
+      setState((current) => ({
+        ...current,
+        busy: null,
+        lastChange: Option.isSome(lastChange) ? lastChange : current.lastChange,
+        lastPublishedAt: Option.isSome(at) ? at : current.lastPublishedAt,
+        notice:
+          addressFailure === null
+            ? {
+                kind: 'success',
+                messageKey: pages ? 'content.pages.system.actions.published' : editorKey('actions.published'),
+              }
+            : { detailKey: failureKey(addressFailure), kind: 'error', messageKey: editorKey('errors.address') },
+        workspace: { ...current.workspace, selections, variants: upsertVariant(current.workspace.variants, published) },
+      }));
+    });
   };
 
   const withdraw = () => {
@@ -355,8 +505,8 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-250 px-200 py-400 sm:px-400 lg:px-550">
       <EditorHeader
         busy={state.busy}
-        canPublish={canPublish}
-        canWithdraw={workspace.contentId !== null && status === 'published'}
+        canPublish={canPublish && !unresolved}
+        canWithdraw={!unresolved && workspace.contentId !== null && status === 'published'}
         isNew={workspace.contentId === null}
         onBack={() => {
           void navigate({ to: `/${uiLanguage}/obsah/${pages ? 'stranky' : 'clanky'}` });
@@ -366,9 +516,15 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
         onWithdraw={withdraw}
         pages={pages}
       />
+      {unresolved && (
+        <StatusText aria-live="polite" showIcon status="error">
+          {t(failureKey('publicationUnknown'))}
+        </StatusText>
+      )}
       {state.notice === null ? null : (
         <StatusText aria-live="polite" showIcon status={state.notice.kind}>
           {t(state.notice.messageKey)}
+          {state.notice.detailKey !== undefined && ` ${t(state.notice.detailKey)}`}
         </StatusText>
       )}
       <div className="grid grid-cols-1 items-start gap-300 lg:grid-cols-3">
@@ -378,9 +534,19 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
             issuesShown={state.submitted}
             language={language}
             languages={articleLanguagesFor(workspace.variants.map((candidate) => candidate.language))}
-            onDraftChange={(next) => patch({ drafts: { ...drafts, [language]: next } })}
-            onLanguageChange={changeLanguage}
+            onDraftChange={(next) => {
+              if (next.slug !== draft.slug) {
+                clearAddressIssue();
+              }
+              updateDraft(next);
+            }}
+            onLanguageChange={(next) => {
+              clearAddressIssue();
+              changeLanguage(next);
+            }}
+            onSlugBlur={checkAddress}
             pages={pages}
+            slugIssue={addressIssue === null ? '' : t(addressIssue)}
           />
           <aside className="flex min-w-0 flex-col gap-250">
             {pages && (
@@ -399,6 +565,7 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
               />
             )}
             <ArticleMetadata
+              hasDraft={hasDraft}
               kind={workspace.kind}
               language={language}
               lastChange={state.lastChange}
@@ -407,11 +574,7 @@ const ArticleWorkbench = ({ initial }: { readonly initial: EditorData }) => {
               status={status}
               uiLanguage={uiLanguage}
             />
-            <ArticleImages
-              draft={draft}
-              key={language}
-              onChange={(next) => patch({ drafts: { ...drafts, [language]: next } })}
-            />
+            <ArticleImages draft={draft} key={language} onChange={updateDraft} />
           </aside>
         </ArticleMediaOwner>
       </div>

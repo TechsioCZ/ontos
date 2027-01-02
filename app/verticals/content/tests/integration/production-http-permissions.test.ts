@@ -49,6 +49,76 @@ it.layer(nativeServices, { excludeTestServices: true })(
   'Content permissions over the production HTTP assembly',
   (suite) => {
     suite.effect(
+      'page publication requires permission for both the old and new address',
+      () =>
+        Effect.gen(function* addressPermissions() {
+          const content = yield* mountContent(makeContentApiRuntime);
+          const { administrator, fixture, post, read } = content;
+          const { manager, reader, tenantId } = fixture;
+          yield* grantContentCapabilities(fixture, [
+            { capabilityKeys: CONTENT_CAPABILITIES, principalId: manager.principalId },
+          ]);
+          const { contentId, revisionId, variantId } = yield* publishedPage(content, manager);
+          const original = yield* post(manager, 'change-selection', {
+            choice: 'VARIANT',
+            expectedVersion: 0,
+            language: 'cs',
+            target: { kind: 'TENANT' },
+            use: { useKey: 'page-stara' },
+            variantId,
+          });
+          expect(original.status, original.text).toBe(200);
+          const draft = yield* acceptedBody(
+            SaveRevisionResultSchema,
+            yield* post(manager, 'save-revision', {
+              contentId,
+              document: { blocks: [], title: 'Nové znění' },
+              expectedHeadRevisionId: revisionId,
+              pageAddress: { addressOnly: false, slug: 'nova' },
+              variantId,
+            }),
+          );
+          yield* insertRestrictedRole(administrator, {
+            capabilityKeys: ['commerce.content.selection.change'],
+            principalId: reader.principalId,
+            recordKeys: ['page-nova|||cs|TENANT||'],
+            tenantId,
+          });
+          yield* grantContentCapabilities(fixture, [
+            {
+              capabilityKeys: ['commerce.content.publication.publish', 'commerce.content.selection.read'],
+              principalId: reader.principalId,
+            },
+          ]);
+          const command = {
+            contentId,
+            expectedPublicationVersion: 1,
+            pageAddress: {
+              destination: { expectedVersion: 0, slug: 'nova' },
+              language: 'cs',
+              source: { expectedVersion: 1, slug: 'stara' },
+            },
+            revisionId: draft.revisionId,
+            variantId,
+          };
+          const denied = yield* post(reader, 'publish-revision', command);
+          expect(denied.status, denied.text).toBe(403);
+          const detail = yield* acceptedBody(
+            ContentManagementDetailResponseSchema,
+            yield* read(manager, 'content-management-detail', { contentId }),
+          );
+          expect(detail.variants[0]).toMatchObject({
+            draftSlug: 'nova',
+            headRevisionId: draft.revisionId,
+            publication: { publishedRevisionId: revisionId },
+          });
+          expect(detail.selections.map(({ use }) => use.useKey)).toEqual(['page-stara']);
+          const applied = yield* post(manager, 'publish-revision', command);
+          expect(applied.status, applied.text).toBe(200);
+        }),
+      60_000,
+    );
+    suite.effect(
       '1459-S02/S12 admits each operation with exactly its own capability and with no other one',
       () =>
         Effect.gen(function* matrix() {
