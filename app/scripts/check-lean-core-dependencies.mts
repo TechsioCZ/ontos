@@ -765,6 +765,23 @@ const allowedCompositionSeams: readonly AllowedCompositionSeam[] = [
       'The B2B customer screen composes generated Customer Context clients; Commerce owns profile creation, invitations and access grants.',
     specifier: `${commercePackageSpecifierPrefix}/api/${operation}/client`,
   })),
+  ...[
+    '/api/customer-portal-accounts',
+    '/api/customer-portal-accounts/client',
+    '/api/start-customer-impersonation-action/client',
+    '/domain/customer-impersonation',
+  ].map((subpath) => ({
+    importer: 'verticals/party-registry/src/routes/[lang]/prodej/zakaznici/customer-impersonation.tsx',
+    reason:
+      'The customer detail starts a staff session acting as the customer through generated Customer Context clients; Commerce owns the portal accounts and sessions.',
+    specifier: `${commercePackageSpecifierPrefix}${subpath}`,
+  })),
+  ...['/api/customer-impersonation-sessions', '/api/customer-impersonation-sessions/client'].map((subpath) => ({
+    importer: 'verticals/party-registry/src/routes/[lang]/prodej/zakaznici/customer-impersonation-history.tsx',
+    reason:
+      'The customers screen shows the audit of staff acting as customers through the generated Customer Context read; Commerce owns that record.',
+    specifier: `${commercePackageSpecifierPrefix}${subpath}`,
+  })),
   ...['create-counterparty-access-invitation-action', 'create-counterparty-purchasing-profile-action'].map(
     (operation) => ({
       importer: 'verticals/party-registry/src/routes/[lang]/prodej/b2b-zadosti/page.tsx',

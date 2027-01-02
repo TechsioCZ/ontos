@@ -8785,18 +8785,23 @@
         },
         "body.email": {
           "enum": [],
-          "required": true,
+          "required": false,
           "type": "string"
         },
         "body.password": {
           "enum": [],
-          "required": true,
+          "required": false,
           "type": "string"
         },
         "body.rememberMe": {
           "enum": [],
           "required": false,
           "type": "boolean"
+        },
+        "body.staffCode": {
+          "enum": [],
+          "required": false,
+          "type": "string"
         },
         "header.idempotency-key": {
           "enum": [],
@@ -9458,6 +9463,26 @@
           "enum": [],
           "required": false,
           "type": "string"
+        },
+        "200.impersonation": {
+          "enum": [],
+          "required": false,
+          "type": "object"
+        },
+        "200.impersonation.expiresAt": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.impersonation.staffName": {
+          "enum": [],
+          "required": false,
+          "type": "string"
+        },
+        "200.impersonation.testOrders": {
+          "enum": [],
+          "required": false,
+          "type": "boolean"
         },
         "200.state": {
           "enum": [

@@ -1088,6 +1088,14 @@ export type OrderHistoryEntry = typeof OrderHistoryEntrySchema.Type;
 export const OrderChannelSchema = Schema.Literals(['STAFF', 'STOREFRONT']);
 export type OrderChannel = typeof OrderChannelSchema.Type;
 
+/** Who of the staff placed an order on the shop on behalf of its customer, and whether it is only a test order. */
+export const OrderPlacedByStaffSchema = Schema.Struct({
+  staffName: TextSchema(300),
+  staffPrincipalId: PrincipalRefSchema.fields.principalId,
+  testOrders: Schema.Boolean,
+});
+export type OrderPlacedByStaff = typeof OrderPlacedByStaffSchema.Type;
+
 export const OrderSchema = Schema.Struct({
   billingAddress: Schema.optionalKey(OrderAddressSchema),
   billingCompany: Schema.optionalKey(OrderBillingCompanySchema),
@@ -1101,6 +1109,8 @@ export const OrderSchema = Schema.Struct({
   channel: Schema.optionalKey(OrderChannelSchema),
   customerAccountId: Schema.optionalKey(TextSchema(300)),
   storefrontAppId: Schema.optionalKey(StorefrontAppIdSchema),
+  /** The staff member who placed this storefront order acting as the customer; absent on the customer's own order. */
+  placedByStaff: Schema.optionalKey(OrderPlacedByStaffSchema),
   /** Caller-supplied storefront submission id; one id maps to exactly one order. */
   clientRequestId: Schema.optionalKey(ClientRequestIdSchema),
   contact: Schema.optionalKey(OrderContactSchema),

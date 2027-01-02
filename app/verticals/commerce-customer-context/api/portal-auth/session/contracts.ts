@@ -25,6 +25,7 @@ export const COMMERCE_PORTAL_AUTH_SESSION_PUBLIC_ROUTE_ALLOWLIST = Object.freeze
   '/catalog-page-prices',
   '/refresh',
   '/sign-in/email',
+  '/sign-in/staff-impersonation',
   '/sign-out',
 ] as const);
 

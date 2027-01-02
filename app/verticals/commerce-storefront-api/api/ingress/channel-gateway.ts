@@ -1047,7 +1047,11 @@ const admitCustomer = Effect.fn('ChannelGateway.admitCustomer')(function* admitC
   if (presented === undefined) {
     return yield* refuse({ code: change ? 'ACTION_AUTHENTICATION_REQUIRED' : 'CUSTOMER_SESSION_REQUIRED' });
   }
-  const session = yield* verifyCustomerSession(Redacted.make(presented), correlationId).pipe(
+  const session = yield* verifyCustomerSession(
+    Redacted.make(presented),
+    correlationId,
+    change ? routeKey : undefined,
+  ).pipe(
     Effect.provideContext(credentialTransport(input)),
     Effect.catchTag('CustomerSessionRefused', ({ code }) => refuse({ code })),
   );

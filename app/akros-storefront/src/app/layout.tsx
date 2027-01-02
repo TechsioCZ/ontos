@@ -1,5 +1,6 @@
 import { headers } from "next/headers";
 import { portalCookie } from "@/ontos/account";
+import { StaffSession } from "@/components/staff-session";
 import { readSessionCompany } from "@/ontos/session-company";
 import { getShellSnapshot } from "@/ontos/catalog-server";
 import { CatalogProvider } from "@/ontos/catalog-provider";
@@ -73,7 +74,10 @@ const RootLayout = async ({ children }: Readonly<{ children: ReactNode }>) => {
   if (path.startsWith("/pozvanka/")) {
     return (
       <html className={`${inter.variable} light bg-base`} lang="cs">
-        <body>{children}</body>
+        <body>
+          <StaffSession />
+          {children}
+        </body>
       </html>
     );
   }
@@ -107,6 +111,7 @@ const RootLayout = async ({ children }: Readonly<{ children: ReactNode }>) => {
         lang={dictionaryLanguage(resolution.locale)}
       >
         <body>
+          <StaffSession />
           {themeSelector}
           <SroubshopMarketGate
             brandName={brand.name}
@@ -154,6 +159,7 @@ const RootLayout = async ({ children }: Readonly<{ children: ReactNode }>) => {
         data-sf-cart-quote={hasPortalCookie && path.startsWith("/kosik") ? "" : undefined}
         data-sf-guest={hasPortalCookie ? undefined : ""}
       >
+        <StaffSession />
         {themeSelector}
         <BrandProvider brand={toClientBrand(brand, market.locale)}>
           {hasSeveralMarkets() ? (

@@ -8,6 +8,7 @@ import { useDictionary, useStoreHref } from "@/ontos/market-context";
 import type { Dictionary } from "@/i18n";
 import { Button } from "@techsio/ui-kit/atoms/button";
 import { refreshHeaderSession } from "@/features/account/header-session";
+import { staffSessionHeaders } from "@/lib/staff-session";
 import StoreLink from "@/components/store-link";
 import { withReturn } from "@/ontos/return-address";
 
@@ -43,7 +44,7 @@ const loadProgress = async (
   const options: RequestInit = { cache: "no-store", method: methods[operation], signal };
   if (operation === "resume" || operation === "restart") {
     options.body = "{}";
-    options.headers = { "content-type": "application/json" };
+    options.headers = { "content-type": "application/json", ...staffSessionHeaders() };
   }
   const response = await fetch("/api/ontos/enrollment", options);
   if (!response.ok) {

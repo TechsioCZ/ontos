@@ -6,6 +6,7 @@
  */
 
 import { Schema } from "effect";
+import { staffSessionHeaders } from "@/lib/staff-session";
 
 /** Request header carrying the path locale: set by the proxy for pages, sent by the browser to API routes. */
 export const MARKET_LOCALE_HEADER = "x-akros-market-locale";
@@ -121,12 +122,17 @@ export const isPaymentPagePath = (href: string): boolean => {
 export const isCatalogPath = (path: string): boolean =>
   /^\/(?:$|kategorie\/|produkt\/|vyhledavani$|novinky-a-akce$)/u.test(path);
 
-/** Browser only: the market header for `/api/ontos/*` calls, derived from the current location's path. */
+/**
+ * Browser only: the headers of `/api/ontos/*` calls: the market of the current location's path, and the staff session
+ * the page shows.
+ */
 export const marketRequestHeaders = (): Record<string, string> => {
   const pathname = globalThis.window?.location.pathname;
   if (pathname === undefined) {
     return {};
   }
   const { locale } = splitLocale(pathname);
-  return locale === undefined ? {} : { [MARKET_LOCALE_HEADER]: locale };
+  return locale === undefined
+    ? staffSessionHeaders()
+    : { [MARKET_LOCALE_HEADER]: locale, ...staffSessionHeaders() };
 };

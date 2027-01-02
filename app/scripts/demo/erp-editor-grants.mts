@@ -342,6 +342,9 @@ export const AKROS_SHOP_OPERATOR_ADDED_CAPABILITIES: readonly string[] = [
   // The approve flow creates the invitation, and the company access panel revokes access.
   'commerce.customer-context.counterparty-access-invitation.create',
   'commerce.customer-context.counterparty-commerce-access.revoke',
+  // "Přihlásit se jako zákazník" of a customer's detail; the audit of it stays with the tenant owner.
+  'commerce.customer-context.customer-portal-accounts.read',
+  'commerce.customer-context.customer-session.impersonate',
 ];
 
 export class ErpEditorGrantsFailure extends Schema.TaggedError<ErpEditorGrantsFailure>()('ErpEditorGrantsFailure', {

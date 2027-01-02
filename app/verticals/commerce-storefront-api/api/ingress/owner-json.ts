@@ -1,5 +1,6 @@
 import type { StorefrontProblemCause } from '@app/commerce-storefront-api-contracts';
 import type { StorefrontChannelRequestContext } from '@app/commerce-storefront-api-contracts/channel-request';
+import { CUSTOMER_WRITE_HEADER } from '@app/commerce-customer-context-contracts/portal-session';
 import { ByteSize, Context, Data, Duration, Effect, Match, Option, Record, Redacted, Schema } from 'effect';
 import { HttpClient, HttpClientRequest, HttpIncomingMessage } from 'effect/http';
 
@@ -47,7 +48,12 @@ export interface OwnerJsonRequest<Answer> {
   readonly owner: string;
   readonly path: string;
   /** For the portal realm only: the shopper's portal cookies and the origin the boundary admitted. */
-  readonly shopper?: { readonly cookie: Redacted.Redacted; readonly origin: string | undefined };
+  readonly shopper?: {
+    readonly cookie: Redacted.Redacted;
+    readonly origin: string | undefined;
+    /** The change about to be made for this customer, by its operation name; absent for a read. */
+    readonly write?: string | undefined;
+  };
 }
 
 /**
@@ -67,6 +73,9 @@ export const ownerJson = Effect.fnUntraced(function* ownerJson<Answer>(
         Record.getSomes({
           authorization: delegation.authorization.pipe(Redacted.value, Option.some),
           cookie: Option.map(Option.fromNullishOr(call.shopper), ({ cookie }) => Redacted.value(cookie)),
+          [CUSTOMER_WRITE_HEADER]: Option.flatMap(Option.fromNullishOr(call.shopper), ({ write }) =>
+            Option.fromNullishOr(write),
+          ),
           'idempotency-key': Option.fromNullishOr(call.idempotencyKey),
           origin: Option.flatMap(Option.fromNullishOr(call.shopper), ({ origin }) => Option.fromNullishOr(origin)),
           'x-correlation-id': Option.some(channel.correlationId),

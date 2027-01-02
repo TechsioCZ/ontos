@@ -12668,6 +12668,33 @@
         },
         {
           "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.customer-context.customer-impersonation-sessions.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "customer-impersonation",
+              "level": "manage"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.customer-context.api.customer-impersonation-sessions",
+            "moduleKey": "commerce.customer-context",
+            "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
             "key": "commerce.customer-context.customer-payment-term-entitlement.read",
             "kind": "read",
             "modes": [
@@ -12745,6 +12772,33 @@
             "entrypointKey": "commerce.customer-context.change-customer-payment-terms",
             "moduleKey": "commerce.customer-context",
             "role": "action",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.customer-context.customer-portal-accounts.read",
+            "kind": "read",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "customer-impersonation",
+              "level": "manage"
+            },
+            "risk": "sensitive",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "read",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.customer-context.api.customer-portal-accounts",
+            "moduleKey": "commerce.customer-context",
+            "role": "api",
             "scope": "tenant"
           }
         },
@@ -13420,6 +13474,33 @@
             "entrypointKey": "commerce.customer-context.api.customer-record-visibility",
             "moduleKey": "commerce.customer-context",
             "role": "api",
+            "scope": "tenant"
+          }
+        },
+        {
+          "accessDeclaration": {
+            "meaningVersion": "scope.required",
+            "key": "commerce.customer-context.customer-session.impersonate",
+            "kind": "admin",
+            "modes": [
+              "run"
+            ],
+            "placement": {
+              "group": "customer-impersonation",
+              "level": "manage"
+            },
+            "risk": "critical",
+            "selectors": []
+          },
+          "accessFieldGroups": [],
+          "entrypoint": {
+            "access": "write",
+            "authorization": {
+              "kind": "protected"
+            },
+            "entrypointKey": "commerce.customer-context.start-customer-impersonation",
+            "moduleKey": "commerce.customer-context",
+            "role": "action",
             "scope": "tenant"
           }
         },

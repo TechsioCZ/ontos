@@ -7,6 +7,7 @@ import type { OwnerRequestOptions } from "./gateway";
 import type { OperationOptions } from "@ontos/storefront-runtime";
 import type { Dictionary } from "@/i18n";
 import { cs } from "@/i18n/cs";
+import { staffSessionCookieName } from "@/lib/staff-session";
 import { RequestError } from "./http";
 import { signInHref } from "./active-market";
 
@@ -53,12 +54,32 @@ const customerAccountSchema = Schema.Struct({
   tenantId: accountText,
 });
 export type CustomerAccount = typeof customerAccountSchema.Type;
+/** A staff member acting as this customer: the shop says so on every page until `expiresAt`. */
+const impersonationSchema = Schema.Struct({
+  expiresAt: accountText,
+  staffName: Schema.String,
+  testOrders: Schema.Boolean,
+});
+export type StaffImpersonation = typeof impersonationSchema.Type;
 const decodeAccount = Schema.decodeUnknownOption(
   Schema.Union([
     Schema.Struct({ state: Schema.Literal("anonymous") }),
-    Schema.Struct({ account: customerAccountSchema, state: Schema.Literal("authenticated") }),
+    Schema.Struct({
+      account: customerAccountSchema,
+      impersonation: Schema.optionalKey(impersonationSchema),
+      state: Schema.Literal("authenticated"),
+    }),
   ]),
 );
+
+/**
+ * Marks a browser whose portal session was opened by a staff member, for exactly as long as that session may live. It
+ * only tells the layout to ask the owner who acts here, so a page of any other shopper never waits for that answer, and
+ * every open tab which session the browser holds now: scripts read it, it admits nobody.
+ */
+const STAFF_SESSION_SECONDS = 1800;
+export const staffSessionCookie = (origin: string, active: boolean): string =>
+  `${staffSessionCookieName}=${active ? crypto.randomUUID() : ""}; Max-Age=${active ? STAFF_SESSION_SECONDS : 0}; Path=/; SameSite=Lax${new URL(origin).protocol === "https:" ? "; Secure" : ""}`;
 
 /**
  * The Storefront API routes this storefront reaches the Commerce Portal realm through (demo `portal-account*` groups,
@@ -336,7 +357,11 @@ export const registrationInput = (
 export type AccountState =
   | { readonly account: null; readonly state: "anonymous" }
   | { readonly account: null; readonly state: "enrollment" }
-  | { readonly account: CustomerAccount; readonly state: "authenticated" };
+  | {
+      readonly account: CustomerAccount;
+      readonly impersonation?: StaffImpersonation;
+      readonly state: "authenticated";
+    };
 
 export const readAccountState = async (
   origin: string,
@@ -362,7 +387,10 @@ export const readAccountState = async (
   if (value.state === "anonymous") {
     return { account: null, state: "anonymous" };
   }
-  return { account: value.account, state: "authenticated" };
+  const { account, impersonation } = value;
+  return impersonation === undefined
+    ? { account, state: "authenticated" }
+    : { account, impersonation, state: "authenticated" };
 };
 
 /** The admitted customer, or null: a guest and a signed-in person Commerce does not admit have no customer context. */

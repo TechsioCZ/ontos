@@ -16,6 +16,7 @@ import {
   grantedCompany,
 } from '../../api/portal-auth/session/session-company.ts';
 import { CounterpartyInvitationProofSealer } from '../../shared/domain/access-port.ts';
+import { staffImpersonationSessionId } from '../../shared/domain/customer-impersonation.ts';
 import { EnrollmentResourceIdSchema } from '../../shared/enrollment-contracts.ts';
 import { CommerceEnrollmentOwnerTransactionRunner } from '../../src/enrollment/orchestration/owner-transition-production.ts';
 import { CommercePortalAuthVerifiedAddressService } from '../../src/portal-auth/persistence/portal-auth-verified-address.ts';
@@ -25,6 +26,7 @@ const legalEntityId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const counterpartyId = '22222222-2222-4222-8222-222222222222';
 const profileId = '33333333-3333-4333-8333-333333333333';
 const customerPrincipalId = '44444444-4444-4444-8444-444444444444';
+const otherPrincipalId = '44444444-4444-4444-8444-444444444445';
 const authBindingId = '55555555-5555-4555-8555-555555555555';
 const revision = 'c'.repeat(64);
 const ref = (moduleId: string, name: string, resourceId: string) => ({
@@ -71,7 +73,7 @@ it('takes exactly one ACTIVE company with the price permission, and no other for
 });
 
 const sessionRef = (name: string) => `better-auth-session:ontos.commerce.portal.better-auth.v1:${name}`;
-const principal = (authMethod: 'api_key' | 'session', authContextRef: string) =>
+const principal = (authMethod: 'api_key' | 'session', authContextRef: string, principalId = customerPrincipalId) =>
   trustVerifiedGatewayPrincipalContext(
     Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
       authBindingId,
@@ -80,18 +82,18 @@ const principal = (authMethod: 'api_key' | 'session', authContextRef: string) =>
         authMethod === 'session' ? 'ontos.commerce.portal.better-auth.v1' : 'ontos.staff.better-auth.v1',
       authMethod,
       legalEntityId,
-      principalId: customerPrincipalId,
+      principalId,
       tenantId,
     }),
     revision,
     { assertion: Redacted.make('verified-assertion'), audience: 'commerce-customer-context' },
   );
-const scopeOf = (session: string) => ({
+const scopeOf = (session: string, principalId = customerPrincipalId) => ({
   authority: {
     authBindingId,
     partyId: EnrollmentResourceIdSchema.make('66666666-6666-4666-8666-666666666666'),
-    principal: principal('session', sessionRef(session)),
-    principalId: customerPrincipalId,
+    principal: principal('session', sessionRef(session), principalId),
+    principalId,
     profileId: '77777777-7777-4777-8777-777777777777',
   },
   legalEntityId,
@@ -204,16 +206,18 @@ const inWorld = Effect.fnUntraced(function* inWorld(world: World) {
     state: enrolledAt === undefined ? 'IN_PROGRESS' : 'COMPLETE',
     updated_at: DateTime.formatIso(enrolledAt ?? signedInAt),
   });
-  const grantRow = () => ({
+  /** Only `customerPrincipalId` acts for the company. */
+  const grantRow = (params: readonly unknown[]) => ({
     outcome: 'PRINCIPAL_COUNTERPARTIES_AVAILABLE',
     payload: {
-      counterparties: held
-        ? [{ counterpartyId, permissions: counterparty.permissions, profileId, state: 'ACTIVE' }]
-        : [],
+      counterparties:
+        held && params.includes(customerPrincipalId)
+          ? [{ counterpartyId, permissions: counterparty.permissions, profileId, state: 'ACTIVE' }]
+          : [],
     },
   });
   const dialect = new PgDialect();
-  const rowsOf = (query: string): readonly object[] => {
+  const rowsOf = ({ params, sql: query }: ReturnType<PgDialect['sqlToQuery']>): readonly object[] => {
     if (query.includes('read_current_retail_enrollment')) {
       return [{ attempt_id: attemptId }];
     }
@@ -222,7 +226,7 @@ const inWorld = Effect.fnUntraced(function* inWorld(world: World) {
     }
     return query.includes('read_portal_enrollment_originator')
       ? [{ originator_action_invocation_id: null }]
-      : [grantRow()];
+      : [grantRow(params)];
   };
   const services = yield* Layer.build(
     Layer.mergeAll(
@@ -235,10 +239,10 @@ const inWorld = Effect.fnUntraced(function* inWorld(world: World) {
       Layer.mock(CommerceEnrollmentOwnerTransactionRunner, {
         run: (_scope, body) =>
           body(
-            scopedRoutineInvokerFromTransaction(
-              (statement) => Effect.succeed(rowsOf(dialect.sqlToQuery(statement).sql)),
-              { legalEntityId, tenantId },
-            ),
+            scopedRoutineInvokerFromTransaction((statement) => Effect.succeed(rowsOf(dialect.sqlToQuery(statement))), {
+              legalEntityId,
+              tenantId,
+            }),
           ),
       }),
       Layer.mock(CommercePortalAuthVerifiedAddressService, {
@@ -271,7 +275,8 @@ const inWorld = Effect.fnUntraced(function* inWorld(world: World) {
     accountRead: (session: string) => ask((companies) => companies.claimAfterEnrollment(scopeOf(session), signedInAt)),
     asked,
     claims,
-    companyOf: (session: string) => ask((companies) => companies.of(scopeOf(session))),
+    companyOf: (session: string, principalId?: string) =>
+      ask((companies) => companies.of(scopeOf(session, principalId))),
     finishEnrollment: (at: DateTime.Utc) => {
       enrolledAt = at;
     },
@@ -321,6 +326,17 @@ it.live('keeps the company after its ERP e-mail changed', () =>
   Effect.gen(function* changedMailbox() {
     const { claims, companyOf } = yield* inWorld({ byEmail: unmatched('NONE'), held: true });
     expect(yield* companyOf('one')).toEqual(claimed);
+    expect(claims).toEqual([]);
+  }).pipe(Effect.scoped),
+);
+
+it.live('answers a staff session with the company of its customer, and an ordinary session next to it with none', () =>
+  Effect.gen(function* staffSession() {
+    const { claims, companyOf } = yield* inWorld({ byEmail: company, held: true });
+    const staff = staffImpersonationSessionId('one');
+    expect(yield* companyOf(staff)).toEqual(yield* companyOf('own'));
+    expect(yield* companyOf(staff)).toEqual(claimed);
+    expect(yield* companyOf('other', otherPrincipalId)).toEqual({ state: 'NONE' });
     expect(claims).toEqual([]);
   }).pipe(Effect.scoped),
 );

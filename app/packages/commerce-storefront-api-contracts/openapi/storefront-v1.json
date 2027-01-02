@@ -67420,6 +67420,27 @@
                           ],
                           "additionalProperties": false
                         },
+                        "impersonation": {
+                          "type": "object",
+                          "properties": {
+                            "expiresAt": {
+                              "type": "string"
+                            },
+                            "staffName": {
+                              "type": "string",
+                              "maxLength": 300
+                            },
+                            "testOrders": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "expiresAt",
+                            "staffName",
+                            "testOrders"
+                          ],
+                          "additionalProperties": false
+                        },
                         "state": {
                           "type": "string",
                           "enum": [
@@ -70693,33 +70714,50 @@
             }
           }
         },
-        "description": "Demo storefronts only. Signs the shopper in with e-mail and password; answers `201` with `Location` of the portal account and the new session’s cookies. `MFA_REQUIRED` names the second factors the realm asks first. A wrong e-mail or password is `401` PORTAL_CREDENTIALS_INVALID, an unverified address `403` PORTAL_EMAIL_UNVERIFIED. The password is never answered or logged. The storefront forwards the shopper’s `Origin` (`403` ORIGIN_NOT_ALLOWED without one) and an Idempotency-Key; the change is sent once and the realm does not answer a repeat from it. Cookies the realm sets or clears come back in `Ontos-Portal-Set-Cookies`.",
+        "description": "Demo storefronts only. Signs the shopper in with e-mail and password; answers `201` with `Location` of the portal account and the new session’s cookies. `MFA_REQUIRED` names the second factors the realm asks first. A wrong e-mail or password is `401` PORTAL_CREDENTIALS_INVALID, an unverified address `403` PORTAL_EMAIL_UNVERIFIED. The password is never answered or logged. A staff member acting as a customer sends the one-time `staffCode` of the administration instead; a used or late one is `401` PORTAL_CREDENTIALS_INVALID. The storefront forwards the shopper’s `Origin` (`403` ORIGIN_NOT_ALLOWED without one) and an Idempotency-Key; the change is sent once and the realm does not answer a repeat from it. Cookies the realm sets or clears come back in `Ontos-Portal-Set-Cookies`.",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "properties": {
-                  "email": {
-                    "type": "string",
-                    "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
-                    "minLength": 2,
-                    "maxLength": 320
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "email": {
+                        "type": "string",
+                        "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+                        "minLength": 2,
+                        "maxLength": 320
+                      },
+                      "password": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 2048
+                      },
+                      "rememberMe": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "email",
+                      "password"
+                    ],
+                    "additionalProperties": false
                   },
-                  "password": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 2048
-                  },
-                  "rememberMe": {
-                    "type": "boolean"
+                  {
+                    "type": "object",
+                    "properties": {
+                      "staffCode": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9_-]{43}$"
+                      }
+                    },
+                    "required": [
+                      "staffCode"
+                    ],
+                    "additionalProperties": false
                   }
-                },
-                "required": [
-                  "email",
-                  "password"
-                ],
-                "additionalProperties": false
+                ]
               }
             }
           },

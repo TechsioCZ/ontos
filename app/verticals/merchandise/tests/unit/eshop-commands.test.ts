@@ -147,6 +147,44 @@ it.effect('stores the admitted storefront registration with the order and keeps 
   }),
 );
 
+it.effect('marks an order staff placed as the customer, and its note only when it is a test order', () =>
+  Effect.gen(function* placedByStaff() {
+    const staff = {
+      staffName: 'Eva Obsluha',
+      staffPrincipalId: '22222222-2222-4222-8222-222222222222',
+    };
+    const placedWith = (testOrders: boolean, note: string) =>
+      Effect.gen(function* placeAs() {
+        const result = yield* evolveMerchandiseState(yield* seeded, decodeCommand(guestOrder({ note })), {
+          actor,
+          now: t0,
+          placedByStaff: { ...staff, testOrders },
+          resourceId: 'order-1',
+          tax: TEST_TAX,
+        });
+        return EffectArray.getUnsafe(result.state.orders, 0);
+      });
+    const test = yield* placedWith(true, 'Volejte předem');
+    expect(test.note).toBe('TESTOVACÍ OBJEDNÁVKA Volejte předem');
+    expect(test.placedByStaff).toEqual({ ...staff, testOrders: true });
+    expect(test.history?.[0]?.actorLabel).toBe('Eva Obsluha – obsluha jménem zákazníka');
+    expect((yield* placedWith(true, '')).note).toBe('TESTOVACÍ OBJEDNÁVKA');
+    // The mark survives the longest note a shopper may write.
+    const long = yield* placedWith(true, 'x'.repeat(1000));
+    expect(long.note).toHaveLength(1000);
+    expect(long.note?.startsWith('TESTOVACÍ OBJEDNÁVKA x')).toBe(true);
+    const real = yield* placedWith(false, 'Volejte předem');
+    expect(real.note).toBe('Volejte předem');
+    expect(real.placedByStaff?.testOrders).toBe(false);
+    const answer = yield* Schema.encodeEffect(StorefrontRecordsAnswerSchema)({
+      orders: [test],
+      products: [],
+      revision: 1,
+    });
+    expect(answer.orders[0]).not.toHaveProperty('placedByStaff');
+  }),
+);
+
 it.effect('the owner applies the dealer rate after the group net only for eligible ERP variants', () =>
   Effect.gen(function* dealerPrice() {
     const state = yield* seeded;

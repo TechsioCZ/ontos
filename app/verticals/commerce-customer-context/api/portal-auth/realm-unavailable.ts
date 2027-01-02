@@ -24,6 +24,8 @@ import { CommercePortalAuthRecoveryUnavailable } from './provider/recovery/unava
 import { CommercePortalAuthMfaService, commercePortalAuthMfaProviderUnavailable } from './provider/mfa/service.ts';
 import { CommercePortalAuthStepUpService } from './provider/step-up/step-up-service.ts';
 import { CommercePortalAuthStepUpUnavailable } from './provider/step-up/unavailable.ts';
+import type { StaffImpersonations } from '../../src/portal-auth/impersonation/staff-impersonation-service.ts';
+import { StaffImpersonationsUnavailableLive } from '../../src/portal-auth/impersonation/staff-impersonation-store.ts';
 import { CommercePortalAuthStepUpHttpProviderUnavailableLive } from './provider/step-up/http-provider-unavailable.ts';
 import { CommercePortalAuthSessionLifecycle } from './session/lifecycle-service.ts';
 import { CommercePortalAuthProviderUnavailable, CommercePortalAuthSessionUnavailable } from './session/errors.ts';
@@ -202,6 +204,7 @@ export type CommercePortalAuthHandlerServices =
   | CommercePortalAuthStepUpService
   | CommercePortalAuthVerificationService
   | CommercePortalAuthVerificationResendService
+  | StaffImpersonations
   | Layer.Success<typeof CommercePortalAuthStepUpHttpProviderUnavailableLive>;
 
 export const commercePortalAuthRealmUnavailableLive = (
@@ -223,4 +226,5 @@ export const commercePortalAuthRealmUnavailableLive = (
     Layer.succeed(CommercePortalAuthVerificationService, unavailableVerification),
     Layer.succeed(CommercePortalAuthVerificationResendService, unavailableVerificationResend),
     CommercePortalAuthStepUpHttpProviderUnavailableLive,
+    StaffImpersonationsUnavailableLive,
   );

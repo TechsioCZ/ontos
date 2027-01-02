@@ -1529,6 +1529,16 @@ export const en: Dictionary = {
     unavailable: "OntOS search is unavailable right now.",
     variantMatch: (label: string, sku: string) => `Variant: ${label} · SKU ${sku}`,
   },
+  staffSession: {
+    actingAs: (customer: string, staff: string) =>
+      `You are signed in as customer ${customer} (staff member ${staff})`,
+    actingUnknown: "You are signed in as a customer (staff)",
+    end: "End",
+    endFailed: "Ending failed. Try again.",
+    ending: "Ending…",
+    label: "Staff acting as a customer",
+    testOrders: "Orders are marked as TEST ORDERS.",
+  },
   /** Messages the storefront server (route handlers, cart quote) sends to the browser. */
   server: {
     account: {
@@ -1548,6 +1558,8 @@ export const en: Dictionary = {
         "This password link has expired or was already used. Please request a new one.",
       sessionLimit:
         "This account is signed in on too many devices. Please sign out on another device and try again.",
+      staffCodeInvalid:
+        "The link for acting as a customer is no longer valid. Open it again from the administration.",
       tooManyAttempts: "Too many attempts. Please try again later.",
       twoFactorRequired: "This account requires two-factor authentication in the customer portal.",
       unavailable: "The account service is temporarily unavailable. Please try again.",
@@ -1718,6 +1730,7 @@ export const en: Dictionary = {
       invalid: "Invalid request.",
       invalidFormat: "Invalid request format.",
       noAccountIdentifier: "The request must not contain an account identifier.",
+      staffSessionChanged: "The sign-in in this browser has changed meanwhile. Reload the page.",
       tooLarge: "The request is too large.",
       unknown: "Unknown request.",
     },
