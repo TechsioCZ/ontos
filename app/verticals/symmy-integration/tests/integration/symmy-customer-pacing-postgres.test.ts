@@ -25,6 +25,7 @@ const openDatabase = (connectionString: string) =>
   );
 type JobStore = Effect.Success<ReturnType<typeof symmyJobStoreFactory>>;
 
+const topic = 'integration.symmy.job-admitted.v1';
 const fixtureId = 'internal-pacing';
 /** Each job of this plan holds four effects. */
 const fixturePlan = Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)({
@@ -69,9 +70,15 @@ const makeFixture = Effect.fn('CustomerPacingFixture.make')(function* makeFixtur
   const { principalId, tenantId } = scope;
   yield* Effect.addFinalizer(() =>
     admin
-      .delete(symmyJobEffects)
-      .where(eq(symmyJobEffects.tenantId, tenantId))
+      .execute(
+        sql`delete from core.outbox_deliveries d using core.outbox_messages m
+          where m.outbox_message_id = d.outbox_message_id and m.tenant_id = ${tenantId}::uuid`,
+      )
       .pipe(
+        Effect.andThen(admin.execute(sql`delete from core.outbox_messages where tenant_id = ${tenantId}::uuid`)),
+        Effect.andThen(admin.execute(sql`delete from core.domain_events where tenant_id = ${tenantId}::uuid`)),
+        Effect.andThen(admin.execute(sql`delete from core.tenants where tenant_id = ${tenantId}::uuid`)),
+        Effect.andThen(admin.delete(symmyJobEffects).where(eq(symmyJobEffects.tenantId, tenantId))),
         Effect.andThen(admin.delete(symmyImportJobs).where(eq(symmyImportJobs.tenantId, tenantId))),
         Effect.andThen(admin.delete(symmyJobRoutes).where(eq(symmyJobRoutes.tenantId, tenantId))),
         Effect.orDie,
@@ -113,6 +120,27 @@ const makeFixture = Effect.fn('CustomerPacingFixture.make')(function* makeFixtur
           routeKey: 'customersBatch',
         }),
       ),
+    /** Moves the execution delivery of every job to this status. */
+    deliver: Effect.fnUntraced(function* deliver(status: 'dead' | 'pending') {
+      yield* admin.execute(sql`insert into core.tenants (tenant_id, name, slug, status, default_locale)
+        values (${tenantId}::uuid, 'Customer pacing', ${tenantId}, 'active', 'en') on conflict do nothing`);
+      // The event, message and delivery of a job take the job's own id.
+      yield* admin.execute(sql`insert into core.domain_events
+        (domain_event_id, tenant_id, producer_module_key, event_type, subject_module_key, subject_resource_type,
+          subject_resource_id)
+        select job_id, tenant_id, 'integration.symmy', ${topic}, 'integration.symmy', 'integration.symmy.import-job',
+          job_id::text
+        from symmy_integration.import_jobs where tenant_id = ${tenantId}::uuid on conflict do nothing`);
+      yield* admin.execute(sql`insert into core.outbox_messages
+        (outbox_message_id, tenant_id, domain_event_id, producer_module_key, topic, payload_json, matched_at)
+        select job_id, tenant_id, job_id, 'integration.symmy', ${topic}, jsonb_build_object('jobId', job_id), now()
+        from symmy_integration.import_jobs where tenant_id = ${tenantId}::uuid on conflict do nothing`);
+      yield* admin.execute(sql`insert into core.outbox_deliveries
+        (outbox_delivery_id, outbox_message_id, worker_key, consumer_module_key, status)
+        select job_id, job_id, 'integration.symmy.execute-symmy-job', 'integration.symmy', ${status}
+        from symmy_integration.import_jobs where tenant_id = ${tenantId}::uuid
+        on conflict (outbox_delivery_id) do update set status = excluded.status`);
+    }),
     jobs: admin.$count(symmyImportJobs, eq(symmyImportJobs.tenantId, tenantId)),
     settle: Effect.fnUntraced(function* settle(amount: number) {
       const open = (yield* effects).filter(({ state }) => state !== 'settled').slice(0, amount);
@@ -195,6 +223,36 @@ it.layer(NodeServices.layer)((suite) => {
         // Open again, it takes requests up to the limit.
         yield* admitPart('cut', 1, 2).pipe(Effect.andThen(settle(3)));
         expect(yield* wait('new')).toBeUndefined();
+      }),
+    ),
+  );
+
+  suite.effect('leaves out the work of dead jobs, blocked effects too, and counts it again once it is redriven', () =>
+    paced(
+      '4',
+      Effect.gen(function* deadJobs() {
+        const { admin, admit, deliver, tenantId, wait } = yield* makeFixture();
+        yield* admit('first');
+        yield* admit('second');
+        yield* deliver('pending');
+        expect(yield* wait('new')).toBe(60);
+
+        yield* admin
+          .update(symmyJobEffects)
+          .set({
+            outcome: sql`jsonb_build_object('effectId', effect_id, 'owner', 'integration.symmy', 'status', 'denied')`,
+            state: 'blocked',
+          })
+          .where(eq(symmyJobEffects.tenantId, tenantId));
+        expect(yield* wait('new')).toBe(60);
+        yield* deliver('dead');
+        expect(yield* wait('new')).toBeUndefined();
+
+        // Four effects of a live job are at the limit: the dead ones beside them do not add up.
+        yield* admit('third');
+        expect(yield* wait('new')).toBeUndefined();
+        yield* deliver('pending');
+        expect(yield* wait('new')).toBe(60);
       }),
     ),
   );

@@ -65,7 +65,8 @@ Repeating a \`POST\` with the same \`idempotency-key\` and the same body is safe
 writes nothing twice. A changed body needs a new key.
 For a timeout, lost response, \`429\`, \`500\` or \`503\`, retry the same body with the same key. The first call may have
 committed even if its response never arrived. A new key submits a separate job. Once you have a job ID, poll it
-instead of resubmitting. Check individual effects before sending a correction.
+instead of resubmitting. Check individual effects before sending a correction. Customers are repeated this way only
+within a few minutes: see "Repeating customers" in section 4.
 
 ## 2. First run
 
@@ -131,7 +132,18 @@ Every refusal is \`application/problem+json\` with \`title\`, \`status\` and \`d
 | 428 | \`idempotency-key\` is missing. |
 | 429 | Too many requests, retry later. |
 | 500 | The result may be unknown. If you have a job ID, poll it. Otherwise retry the same body and key. |
-| 503 | Temporarily unavailable, retry the same body with the same \`idempotency-key\`. \`reason: privacy_authority_not_current\` means no current Privacy authorization covers this customer data yet; it needs an operator, not a retry. With a \`retry-after\` header, earlier customers are still being processed: nothing was saved, wait that many seconds and repeat. Only \`POST /customers/batch\` with more than 3 customers answers this. |
+| 503 | Temporarily unavailable, retry the same body with the same \`idempotency-key\`; a part of it may already be saved. \`reason: privacy_authority_not_current\` means no current Privacy authorization covers this customer data yet; it needs an operator, not a retry. With a \`retry-after\` header, \`POST /customers/batch\` was refused before admission and nothing was saved: wait that many seconds and repeat. For customers see below. |
+
+### Repeating customers
+
+OntOS orders customer data by when it receives it, so an old body sent hours later overwrites newer values.
+
+- Within a few minutes, repeat \`POST /customers/batch\` with the same body and the same \`idempotency-key\`.
+- After a longer interruption, load the current data of every customer in the batch again and send it as a new batch
+  with a new key, not the stored old body. Do not skip any customer.
+- Before you replace a batch, know its outcome. A \`503\` with \`retry-after\` saved nothing: replace it. After any other
+  \`503\`, a \`500\`, a timeout or a lost response the outcome is unknown: read its job, or repeat it with the same key
+  when you have no \`jobId\`, then send the new batch.
 
 ## 5. Choose the product model
 
@@ -368,7 +380,7 @@ returns one \`jobId\`, and \`GET /jobs/{id}\` answers for every row; the other r
 A very large request takes longer to accept. OntOS answers within 25 seconds: a request it could not finish accepting
 in that time answers \`503\`, and a part of it may already be saved. After a \`503\`, a timeout, a lost response or a
 \`500\`, send the same body, rows in the same order, with the same \`idempotency-key\`: nothing is written twice, and
-OntOS carries on with the rest.
+OntOS carries on with the rest. For customers this holds for a few minutes only (section 4).
 
 A key names one request body on its route. The same key with the same body answers the saved result; the same key
 with any other body, with more, fewer or different rows, answers \`409\` and nothing of it is imported. This holds on

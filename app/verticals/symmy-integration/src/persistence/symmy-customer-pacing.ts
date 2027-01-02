@@ -4,6 +4,7 @@ import { and, count, eq, sql } from 'drizzle-orm';
 import { Clock, Context, Duration, Effect, Option, Semaphore } from 'effect';
 
 import { symmyImportJobs, symmyJobEffects } from '../db/schema.ts';
+import { symmyJobWorkerKey } from '../services/symmy-worker-identity.service.ts';
 
 /**
  * Refusing ends at three quarters of the limit. Measured on stage on 2027-01-02, about 4,500 effects settle in an hour,
@@ -36,6 +37,10 @@ export const SymmyCustomerPaces = Context.Reference<Map<string, TenantPace>>(
 /**
  * The open effects of the customers route, however long ago they were admitted: work that does not settle is the very
  * reason to hold new work back. Only the partial index of unsettled effects is read, never the large table itself.
+ *
+ * A job whose delivery is dead, or was released by an operator, is left out with all its effects, blocked ones too: no
+ * worker runs it, so waiting for it would never end. A redrive makes the delivery pending and its effects count again.
+ * Those deliveries are found by the Core index on worker and status, and each costs one message read by its key.
  */
 const countOpenEffects = Effect.fn('SymmyCustomerPacing.countOpenEffects')(function* countOpenEffects(
   transaction: Pick<ScopedTransactionExecutor, 'select'>,
@@ -53,6 +58,12 @@ const countOpenEffects = Effect.fn('SymmyCustomerPacing.countOpenEffects')(funct
         eq(symmyJobEffects.tenantId, tenantId),
         sql`${symmyJobEffects.state} <> 'settled'`,
         eq(symmyImportJobs.routeKey, 'customersBatch'),
+        sql`not exists (
+          select 1 from core.outbox_deliveries d
+          join core.outbox_messages m on m.outbox_message_id = d.outbox_message_id
+          where d.worker_key = ${symmyJobWorkerKey} and d.status in ('dead', 'released')
+            and m.tenant_id = ${tenantId}::uuid and m.payload_json->>'jobId' = ${symmyImportJobs.jobId}::text
+        )`,
       ),
     );
   return row?.effects ?? 0;

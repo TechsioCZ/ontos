@@ -121,15 +121,25 @@ different operation, a stale revision and an idempotency conflict need different
 ## Pacing of a bulk customer import
 
 Off by default: without `ONTOS_SYMMY_CUSTOMER_OPEN_EFFECTS_LIMIT`, or with `0`, nothing is counted and nothing is
-refused. Do not enable it until Symmy is confirmed to keep a refused batch and repeat it for as long as the open work
-takes (hours); otherwise customers are lost.
+refused. Do not enable it until Symmy is confirmed to come back to every refused customer for as long as the open work
+takes (hours), with current data as below; otherwise customers are lost or get old values.
 
 A positive number on the `app` service, followed by a restart, enables it. A new `POST /customers/batch` with more than
 3 customers is then refused with `503`, `retryable: true` and `retry-after: 60` while the tenant has more customer
-effects open than that number, until they fall to three quarters of it. Nothing is saved, and the same request is
-admitted later under the same key. Smaller batches, repeats of an admitted batch and every other route pass; the
-effects of small batches still count. Blocked effects count until an operator settles or releases them, or raises the
-limit. Each process counts for itself and forgets its decision at a restart, so the limit is a soft one.
+effects open than that number, until they fall to three quarters of it. Nothing is saved. Smaller batches, repeats of
+an admitted batch and every other route pass; the effects of small batches still count. Each process counts for itself
+and forgets its decision at a restart, so the limit is a soft one.
+
+Blocked effects count while their job still has a live delivery. Effects of a job whose delivery is `dead` or
+`released` do not count, blocked ones included, because no worker runs them; a redrive makes them count again.
+
+Customer data is ordered by when OntOS receives it, so an old batch sent hours later overwrites newer values:
+
+- Within a few minutes, the caller repeats the same body with the same idempotency key; a part may already be saved.
+- After a longer interruption, it skips no customer, loads their current data again and sends it as a new batch with a
+  new key, not the stored old body.
+- A refusal with `retry-after` is made before admission, so the batch can be replaced at once. After a generic `503` or
+  an unknown outcome, the caller first checks the job, or repeats with the same key, before it creates a replacement.
 
 The log names `symmy-customer-pacing` with `openEffects` at each count (at most every 30 seconds while bulk batches
 arrive) and `bulk_customers_wait` for each refusal. A count that fails or takes over 2 seconds is logged as
