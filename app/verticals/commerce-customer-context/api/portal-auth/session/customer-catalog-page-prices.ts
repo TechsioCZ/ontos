@@ -84,16 +84,16 @@ const pricingTransport = (
   });
 };
 
-/** Whom the page is priced for: the session's company, or the customer's own retail profile. Never the page's Channel. */
+/**
+ * Whom the page is priced for: the session's company, or the customer's own retail profile. Never the page's Channel.
+ * An account without one usable company buys for itself, as its orders name its own Party: no company price or discount.
+ */
 const priceCustomer = Effect.fn('CustomerOwnCatalogPagePrices.customer')(function* priceCustomer(
   scope: CustomerOwnPortalScope,
 ) {
   yield* admittedCustomerPrincipal(scope, unavailable);
   const companies = yield* CommerceSessionCompany;
   const session = yield* companies.of(scope);
-  if (session.state === 'UNUSABLE') {
-    return yield* unavailable();
-  }
   if (session.state === 'COMPANY') {
     const { counterpartyRef, profileRef } = session.company;
     return {
