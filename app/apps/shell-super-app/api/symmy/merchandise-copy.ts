@@ -1462,7 +1462,8 @@ const BUSY_WRITE_MS = 2000;
 const BUSY_WRITES = 2;
 /**
  * What a run that only checks products may ask of Merchandise, whether or not an import runs: so many writes, a repeated
- * one and one of several products alike, for so long together. A group the shop refuses as a whole is first sent one by one.
+ * one and one of several products alike. Both are read before each write: once so long was written none is begun, and the
+ * one under way then is waited for, as long as its transport allows.
  */
 const CHECK_WRITES = 20;
 const CHECK_WRITING_MS = 20_000;
@@ -1544,11 +1545,12 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
     ['REFUSED', 0],
   ]);
   const count = (outcome: string) => outcomes.set(outcome, (outcomes.get(outcome) ?? 0) + 1);
-  const pressure = { busy: false, slow: 0, writes: 0, writingMs: 0 };
+  const pressure = { alone: 0, busy: false, longestMs: 0, slow: 0, writes: 0, writingMs: 0 };
   /** What a write says of the shop: a failed one shows it busy, and so do slow ones in a row. */
   const noteWrite = (isFailed: boolean, ms: number, slowMs: number) => {
     pressure.writes += 1;
     pressure.writingMs += ms;
+    pressure.longestMs = Math.max(pressure.longestMs, ms);
     pressure.slow = ms > slowMs ? pressure.slow + 1 : 0;
     pressure.busy ||= isFailed || pressure.slow >= BUSY_WRITES;
   };
@@ -1561,9 +1563,39 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
     shop.answered ||= isAnswer;
     shop.unanswered = isAnswer ? 0 : shop.unanswered + sent;
   };
-  const isSpent = () => pressure.writes >= CHECK_WRITES || pressure.writingMs >= CHECK_WRITING_MS;
-  const isOver = () => (checks && (pressure.busy || isSpent())) || shop.unanswered >= UNANSWERED_WRITES;
+  /** Why the run may begin no other write, or null while it may. */
+  const stopReason = () => {
+    if (shop.unanswered >= UNANSWERED_WRITES) {
+      return 'busy';
+    }
+    if (!checks) {
+      return null;
+    }
+    if (pressure.slow >= BUSY_WRITES) {
+      return 'two_slow';
+    }
+    if (pressure.busy) {
+      return 'busy';
+    }
+    if (pressure.writes >= CHECK_WRITES) {
+      return 'count';
+    }
+    return pressure.writingMs >= CHECK_WRITING_MS ? 'time' : null;
+  };
+  const isOver = () => stopReason() !== null;
   const unreached: ProductName[] = [];
+  /** What kept the run from a product it read; `done` when nothing did. */
+  let stop: 'done' | NonNullable<ReturnType<typeof stopReason>> = 'done';
+  /** Leaves the product due as it is when the run may begin no other write. */
+  const leavesDue = (named: ProductName) => {
+    const reason = stopReason();
+    if (reason === null) {
+      return false;
+    }
+    stop = reason;
+    unreached.push(named);
+    return true;
+  };
   let failedForThemselves = 0;
   const refused: string[] = [];
   const identityRefusals: { readonly reason: SourceSkuRefusal; readonly sourceRecordId: string }[] = [];
@@ -1576,8 +1608,7 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
   const readyWrite = Effect.fnUntraced(function* readyWrite(item: SourceProduct) {
     const { resourceId } = item.product.productRef;
     const named: ProductName = { codes: codesNaming(item), productId: resourceId };
-    if (isOver()) {
-      unreached.push(named);
+    if (leavesDue(named)) {
       return null;
     }
     const nextPriceChangeAt = nextPriceChangeOf(item, figures);
@@ -1670,7 +1701,8 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
   });
   /**
    * Several products in one write. When the shop refuses the write as a whole, each is sent alone at once, so one
-   * product never fails its neighbours. Without an answer for every product none is taken for
+   * product never fails its neighbours; those the run may not write any more stay due, and their kept writes are sent
+   * alone by a later run. Such a refusal is of a product and does not show the shop busy. Without an answer for every product none is taken for
    * copied: the shop may hold all of them or none. Their writes are kept, so the next run sends each alone, and the shop
    * compares it with what it holds.
    */
@@ -1695,11 +1727,20 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
     );
     // Every product of a group counts, so a shop that falls silent is sent no more of them than one by one.
     noteAnswer(isAnswer || answers !== 'FAILED', group.length);
-    noteWrite(answers === 'FAILED', (yield* Clock.currentTimeMillis) - askedAt, 2 * BUSY_WRITE_MS);
+    noteWrite(answers === 'FAILED' && !isAnswer, (yield* Clock.currentTimeMillis) - askedAt, 2 * BUSY_WRITE_MS);
     if (answers === 'FAILED' || answers === null) {
       shop.taken = 0;
       if (isAnswer) {
-        yield* Effect.forEach(group, writeOne, { concurrency: 1, discard: true });
+        yield* Effect.forEach(
+          group,
+          Effect.fnUntraced(function* writeAlone(ready) {
+            if (!leavesDue(ready.reported)) {
+              pressure.alone += 1;
+              yield* writeOne(ready);
+            }
+          }),
+          { concurrency: 1, discard: true },
+        );
         return;
       }
       for (const ready of group) {
@@ -1808,6 +1849,7 @@ const copyProducts = Effect.fn('SymmyMerchandiseCopy.run')(function* copyRun<Rec
   yield* Console.log(
     `${LOG} company=${legalEntityId} ${checks ? 'checked' : 'targeted'}=[${[...only.codes, ...only.productIds].slice(0, 20).join(', ')}] products=${String(products.length)}` +
       ` ms=${String(ms)} read=${String(readMs)} ${summary}` +
+      ` attempts=${String(pressure.writes)} fallback=${String(pressure.alone)} writeSum=${String(pressure.writingMs)} writeMax=${String(pressure.longestMs)} stop=${stop}` +
       ` refused=[${refused.join(', ')}] withoutPrice=[${withoutPrice.join(', ')}]`,
   );
   const result = { outcomes: Object.fromEntries(outcomes) } as const;

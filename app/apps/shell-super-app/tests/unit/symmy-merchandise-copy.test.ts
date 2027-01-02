@@ -1720,14 +1720,21 @@ const codesOf = (written: readonly { readonly code: string }[]) => written.map((
 /** One Shell process: its own copies, the commits a test publishes to it, and what it logs as an error. */
 const shellProcess = Effect.fn('test.SymmyCopy.process')(function* shellProcess(
   owners: ReturnType<typeof ownersOf>,
-  test: (shell: { readonly commit: Effect.Effect<void>; readonly errors: readonly string[] }) => Effect.Effect<void>,
+  test: (shell: {
+    readonly commit: Effect.Effect<void>;
+    readonly errors: readonly string[];
+    readonly logs: readonly string[];
+  }) => Effect.Effect<void>,
 ) {
   const errors: string[] = [];
+  const logs: string[] = [];
   const quiet: Console.Console = Object.assign(Object.create(yield* Console.Console), {
     error: (line: string) => {
       errors.push(line);
     },
-    log: () => null,
+    log: (line: string) => {
+      logs.push(line);
+    },
   });
   const sinks: LiveChangeSink[] = [];
   const hub = Layer.mock(LiveChangeHub, {
@@ -1744,7 +1751,7 @@ const shellProcess = Effect.fn('test.SymmyCopy.process')(function* shellProcess(
   yield* Effect.gen(function* runProcess() {
     yield* Layer.build(SymmyMerchandiseCopyLive.pipe(Layer.provide(hub)));
     yield* settle;
-    yield* test({ commit, errors });
+    yield* test({ commit, errors, logs });
   }).pipe(
     Effect.scoped,
     Effect.provideService(SymmyCopyProcess, makeSymmyCopyProcess()),
@@ -3294,6 +3301,90 @@ for (const { kept, name, products: most, writeMs, writes } of [
   });
 }
 
+const NOTHING_LEFT = { differing: 0, due: 0, failed: 0 };
+/** The products of these positions, each in a write of its own. */
+const aloneFrom = (from: number, to: number) => codesOf(ownedProducts(to).slice(from)).map((code) => [code]);
+for (const { alone, figures, name, next, refusedAt, refusesAlone, writeMs } of [
+  {
+    alone: [],
+    figures: /attempts=20 fallback=0 writeSum=\d+ writeMax=\d+ stop=count /u,
+    name: 'none after the 20th',
+    next: aloneFrom(40, 44),
+    refusedAt: 20,
+    refusesAlone: null,
+    writeMs: () => 60,
+  },
+  {
+    alone: aloneFrom(12, 13),
+    figures: /attempts=14 fallback=1 writeSum=21000 writeMax=2000 stop=time /u,
+    name: 'none once one of them crosses 20 s',
+    next: aloneFrom(13, 16),
+    refusedAt: 13,
+    refusesAlone: null,
+    // 18 s of single writes and a second of the group: the first product sent alone ends at 21 s.
+    writeMs: (write: number) => (write <= 6 || write === 14 ? 2000 : 1000),
+  },
+  {
+    alone: aloneFrom(12, 14),
+    figures: /attempts=15 fallback=2 writeSum=\d+ writeMax=\d+ stop=busy /u,
+    name: 'none after one the shop refuses alone too',
+    // The refused one fails for itself and is tried again, and its neighbours are only sent.
+    next: aloneFrom(13, 16),
+    refusedAt: 13,
+    refusesAlone: 'P-0013',
+    writeMs: () => 60,
+  },
+  {
+    // The four of the group, and three more while the shop has to show again that it takes them.
+    alone: aloneFrom(12, 19),
+    figures: /attempts=20 fallback=4 writeSum=\d+ writeMax=\d+ stop=count /u,
+    name: 'all of them while it may still write',
+    next: aloneFrom(19, 20),
+    refusedAt: 13,
+    refusesAlone: null,
+    writeMs: () => 60,
+  },
+]) {
+  it.effect(
+    `sends the products of a group refused in a run of checks alone within what the run may write: ${name}`,
+    () => {
+      const owners = ownersOf(ownedProducts(100));
+      let asked = 0;
+      let isFirstRun = true;
+      owners.hooks.asked = (audience) => {
+        asked += audience === 'merchandise' ? 1 : 0;
+        return audience === 'merchandise' ? Effect.sleep(writeMs(asked)) : Effect.void;
+      };
+      owners.hooks.refusesWrite = (code) =>
+        owners.sentTogether.length === refusedAt || (isFirstRun && code === refusesAlone);
+      owners.hooks.refusal = () => conflict('merchandise_lifecycle_conflict');
+      for (let index = 0; index < 100; index += 1) {
+        owners.ledger.priced(owners.productIdOf(index), true);
+      }
+      return shellProcess(owners, ({ logs }) =>
+        Effect.gen(function* refusedCheck() {
+          yield* recoverSymmyCopies(owners.admission);
+          // The run is over, and the rest after it is not.
+          yield* seconds(writeMs(1) === 60 ? 4 : 24);
+          expect(owners.sentTogether[refusedAt - 1]).toHaveLength(4);
+          expect(owners.sentTogether.slice(refusedAt)).toEqual(alone);
+          expect(logs.filter((line) => line.includes('attempts='))).toEqual([expect.stringMatching(figures)]);
+          const first = owners.sentTogether.length;
+          // Nothing the run did not write is settled: only what it wrote or was refused alone left the checks.
+          expect(owners.ledger.unchecked()).toBe(100 - owners.writes.length - (refusesAlone === null ? 0 : 1));
+          isFirstRun = false;
+          yield* minutes(15);
+          expect(owners.sentTogether.slice(first, first + next.length)).toEqual(next);
+          expect(new Set(codesOf(owners.writes)).size).toBe(100);
+          expect(owners.ledger.unchecked()).toBe(0);
+          expect(owners.ledger.counts()).toEqual(NOTHING_LEFT);
+        }),
+      );
+    },
+    LONG_TEST_MS,
+  );
+}
+
 it.effect(
   'finds stock no record asks for within hours in a catalogue of 21,500 products, with a third of the time for it at most',
   () => {
@@ -3653,7 +3744,6 @@ const makeDue = (owners: ReturnType<typeof ownersOf>, products: readonly OwnedPr
 };
 /** Twelve products answered one by one, and the three under way beside the twelfth: the next ones go together. */
 const ALONE = 15;
-const NOTHING_LEFT = { differing: 0, due: 0, failed: 0 };
 
 type OwnerChange = Effect.Success<ReturnType<typeof evolveMerchandiseState>>;
 /** The shop as its owner keeps it: every product a write brings goes through the owner's own rules, in its order. */
