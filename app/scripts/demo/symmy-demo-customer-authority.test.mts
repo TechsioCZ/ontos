@@ -26,6 +26,7 @@ import { mapSymmyCustomersBatchRequest } from '../../apps/shell-super-app/api/sy
 import { SymmyFixtureExecutionPlanSchema } from '../../verticals/symmy-integration/shared/domain/symmy-job-execution.ts';
 import { buildSymmyCustomerPlan } from '../../verticals/symmy-integration/src/persistence/symmy-customer-plan.ts';
 
+import { symmyRouteExtensionExamples } from '../integration/support/symmy-route-extension-examples.mts';
 import {
   buildSymmyDemoCustomerRoutes,
   buildSymmySourceSyncProcessingPolicy,
@@ -558,43 +559,19 @@ it.effect('the bootstrap customers route plans a company, a person and a name-on
   }),
 );
 
-const enrolledEffect = (key: string, entrypointKey: string) => ({
-  effectKey: key,
-  operation: { entrypointKey, moduleId: 'party.registry', schemaVersion: '1' },
-});
-const templateSource = {
-  entityKind: 'CUSTOMER',
-  issuerId: 'i',
-  sourceNamespace: 'n',
-  sourceRecordId: 'ENROLLMENT_TEMPLATE',
-};
-const storedConfiguration = (
-  effects: readonly ReturnType<typeof enrolledEffect>[],
-  sourceNamespace = templateSource.sourceNamespace,
-  sourceRouteRevision = 'v1',
-) =>
-  Option.getOrThrow(
-    decodeSymmyDemoRouteConfiguration({
-      items: [{ effects, itemKey: 'source-template', source: { ...templateSource, sourceNamespace } }],
-      sourceMappingVersion: 'v1',
-      sourceRouteId: SYMMY_DEMO_CUSTOMERS_ROUTE,
-      sourceRouteRevision,
-    }),
-  );
-
 it('brings only a bootstrap-owned earlier route configuration to the appended operations', () => {
-  const [first, second] = [enrolledEffect('operation-0', 'a'), enrolledEffect('operation-1', 'b')];
-  const current = storedConfiguration([first, second]);
-  // The earlier release enrolled a prefix of today's effects: it is brought current.
-  expect(symmyDemoRouteConfigurationExtends(storedConfiguration([first]), current)).toBe(true);
-  // A reordered, rekeyed, removed, re-sourced or otherwise changed configuration is an operator's: never replaced.
-  expect(symmyDemoRouteConfigurationExtends(storedConfiguration([second, first]), current)).toBe(false);
-  expect(
-    symmyDemoRouteConfigurationExtends(storedConfiguration([enrolledEffect('operator-0', 'a'), second]), current),
-  ).toBe(false);
-  expect(symmyDemoRouteConfigurationExtends(current, storedConfiguration([first]))).toBe(false);
-  expect(symmyDemoRouteConfigurationExtends(storedConfiguration([first], 'operator'), current)).toBe(false);
-  expect(symmyDemoRouteConfigurationExtends(storedConfiguration([first], 'n', 'c7'), current)).toBe(false);
+  for (const { extends: expected, name, planned, stored } of symmyRouteExtensionExamples) {
+    const [earlier, current] = [stored, planned].map((value) =>
+      Option.getOrThrow(decodeSymmyDemoRouteConfiguration(value)),
+    );
+    if (earlier === undefined || current === undefined) {
+      throw new Error(`The example ${name} has no configuration`);
+    }
+    expect({ extends: symmyDemoRouteConfigurationExtends(earlier, current), name }).toEqual({
+      extends: expected,
+      name,
+    });
+  }
   expect(Option.isNone(decodeSymmyDemoRouteConfiguration(null))).toBe(true);
 });
 

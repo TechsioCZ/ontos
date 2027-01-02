@@ -279,6 +279,7 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'forget_shop_copies',
     'guard_route_enrollment_record',
     'guard_symmy_membership_route',
+    'is_operation_extension',
     'is_unit_extension',
     'lock_membership_pin_authority',
     'lock_symmy_enrollment_snapshot',
@@ -345,6 +346,7 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'forget_shop_copies',
     'guard_route_enrollment_record',
     'guard_symmy_membership_route',
+    'is_operation_extension',
     'is_unit_extension',
     'lock_membership_pin_authority',
     'materialize_demo_group_membership_route',
@@ -372,6 +374,7 @@ export const symmyExecutionRoutineMismatches = (routines: readonly SymmyExecutio
     'erase_symmy_plan_payload',
     'forget_shop_copies',
     'guard_route_enrollment_record',
+    'is_operation_extension',
     'is_unit_extension',
     'pin_symmy_fixture_plan',
     'restore_symmy_job_plan',
@@ -625,9 +628,10 @@ const verification = Effect.gen(function* verifySymmySchema() {
       exists(select 1 from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
         where a.grantee = 0 and a.privilege_type = 'EXECUTE') as public_execute,
       has_function_privilege('ontos_runtime', p.oid, 'EXECUTE') as runtime_execute,
-      case when p.proname = 'is_unit_extension' then
+      case when p.proname in ('is_operation_extension', 'is_unit_extension') then
           p.proconfig = array['search_path=pg_catalog, pg_temp']
-          and p.oid = to_regprocedure('symmy_integration.is_unit_extension(text,jsonb,jsonb)')
+          and p.oid in (to_regprocedure('symmy_integration.is_operation_extension(text,jsonb,jsonb)'),
+            to_regprocedure('symmy_integration.is_unit_extension(text,jsonb,jsonb)'))
           and p.prorettype = 'boolean'::regtype and p.provolatile = 'i' and p.proisstrict
         else p.proconfig @> array['search_path=pg_catalog, symmy_integration, pg_temp'] end
         and (not p.prosecdef or p.proconfig @> array['row_security=on'])

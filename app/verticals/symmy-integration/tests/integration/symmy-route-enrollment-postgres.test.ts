@@ -611,6 +611,17 @@ type PinnedJob = ReturnType<typeof pinnedJob>;
 const codesOf = <A, E, R>(attempt: Effect.Effect<A, E, R>) =>
   refusals(attempt).pipe(Effect.map((found) => found.map(({ code }) => code)));
 
+const routeEffect = (key: string, entrypointKey = key) => ({
+  effectKey: key,
+  operation: { entrypointKey, moduleId: 'party.registry', schemaVersion: '1' },
+});
+const routeItem = (effects: Schema.Json, itemKey = 'source-template') => ({
+  effects,
+  itemKey,
+  source: { issuerId: 'i' },
+});
+const routePlan = (...items: readonly Schema.Json[]) => ({ items, sourceMappingVersion: 'v1' });
+
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))((suite) => {
   suite.effect('an additive stock dictionary preserves the product gate, not a stop or issuer change', () =>
     Effect.gen(function* extendUnits() {
@@ -643,6 +654,127 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))((suite) => {
       expect(stopped.active).toBe(false);
       expect(stopped.epoch).not.toBe(changed.epoch);
     }),
+  );
+  suite.effect(
+    'operations appended to the customers route keep its epoch and open fences; any other change rotates',
+    () =>
+      Effect.gen(function* appendOperations() {
+        const { admin, integrationId, legalEntityId, otherLegalEntityId, tenantId } = yield* makeFixture();
+        const [first, second, third] = [
+          routeEffect('operation-0'),
+          routeEffect('operation-1'),
+          routeEffect('operation-2'),
+        ];
+        const earlier = routePlan(routeItem([first, second]));
+        const appended = routePlan(routeItem([first, second, third]));
+        const openRoute = Effect.fn('SymmyRouteEnrollmentPostgres.openCustomersRoute')(function* openRoute(
+          routeKey: string,
+          previous: Schema.JsonObject,
+        ) {
+          const routeId = crypto.randomUUID();
+          // A principal has one active customers route.
+          yield* admin`update symmy_integration.job_routes set active=false where tenant_id=${tenantId} and active`;
+          yield* admin`insert into symmy_integration.job_routes(active,fixture_ids,fixture_plan,legal_entity_id,
+            mapping_version,principal_id,route_id,route_key,route_revision,tenant_id)
+          values(true,array['INTERNAL_C14'],${admin.json(previous)},${legalEntityId},'v1',${integrationId},${routeId},
+            ${routeKey},'v1',${tenantId})`;
+          const gate = admin`select active, epoch::text as epoch, revision from core.source_execution_gates
+          where tenant_id=${tenantId} and gate_id=${routeId}`.pipe(
+            Effect.flatMap(Schema.decodeUnknownEffect(GateSchema)),
+            Effect.map(([row]) => row),
+          );
+          // The fence an admitted job's effects are executed under, opened at the epoch of its admission.
+          const admissionId = crypto.randomUUID();
+          yield* admin`insert into core.action_invocations(action_invocation_id,tenant_id,principal_id,action_key,status,
+            request_hash,auth_context_ref,idempotency_key)
+          values(${admissionId},${tenantId},${integrationId},'integration.symmy.admit-symmy-job','succeeded',
+            ${digest('a')},'api-key:route-enrollment-test',${admissionId})`;
+          yield* admin`insert into core.source_execution_fences(tenant_id,admission_invocation_id,state,gate_id,gate_epoch)
+          select tenant_id,${admissionId},'open',gate_id,epoch from core.source_execution_gates
+          where tenant_id=${tenantId} and gate_id=${routeId}`;
+          const fenceHolds = admin.withTransaction(
+            admin`select set_config('ontos.tenant_id',${tenantId},true)`.pipe(
+              Effect.andThen(admin`select trust.lock_source_execution_fence(${tenantId},${admissionId}) as holds`),
+              Effect.map(([row]) => row?.['holds']),
+            ),
+          );
+          return { before: yield* gate, fenceHolds, gate, routeId };
+        });
+
+        const live = yield* openRoute('customersBatch', earlier);
+        expect(yield* live.fenceHolds).toBe(true);
+        const token = admin`select change_token from symmy_integration.job_routes
+        where tenant_id=${tenantId} and route_id=${live.routeId}`.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(TokenSchema)),
+          Effect.map(([row]) => row.change_token),
+        );
+        const beforeToken = yield* token;
+        yield* admin`update symmy_integration.job_routes set fixture_plan=${admin.json(appended)}
+        where tenant_id=${tenantId} and route_id=${live.routeId}`;
+        expect(yield* token).toBeGreaterThan(beforeToken);
+        expect(yield* live.gate).toEqual(live.before);
+        expect(yield* live.fenceHolds).toBe(true);
+
+        const rotations: readonly (readonly [
+          name: string,
+          previous: Schema.JsonObject,
+          proposed: Schema.Json,
+          routeKey?: string,
+        ])[] = [
+          ['removal', appended, earlier],
+          ['reorder', earlier, routePlan(routeItem([second, first, third]))],
+          ['edited effect', earlier, routePlan(routeItem([first, routeEffect('operation-1', 'another'), third]))],
+          [
+            'duplicate appended key',
+            earlier,
+            routePlan(routeItem([first, second, routeEffect('operation-0', 'another')])),
+          ],
+          ['key appended twice', earlier, routePlan(routeItem([first, second, third, third]))],
+          [
+            'appended effect without a key',
+            earlier,
+            routePlan(routeItem([first, second, { operation: third.operation }])),
+          ],
+          ['changed item field', earlier, routePlan(routeItem([first, second, third], 'another'))],
+          ['changed plan field', earlier, { ...appended, sourceMappingVersion: 'v2' }],
+          ['added item', earlier, routePlan(routeItem([first, second, third]), routeItem([first]))],
+          ['malformed effects', earlier, routePlan(routeItem('effects'))],
+          ['malformed item', earlier, routePlan('item')],
+          ['malformed items', earlier, { ...earlier, items: 'items' }],
+          ['malformed plan', earlier, 'plan'],
+          ['no items', routePlan(), { ...routePlan(), added: true }],
+          ['another route', earlier, appended, 'adminCustomers'],
+        ];
+        for (const [name, previous, proposed, routeKey = 'customersBatch'] of rotations) {
+          const route = yield* openRoute(routeKey, previous);
+          yield* admin`update symmy_integration.job_routes set fixture_plan=${admin.json(proposed)}
+          where tenant_id=${tenantId} and route_id=${route.routeId}`;
+          expect({ name, rotated: (yield* route.gate).epoch !== route.before.epoch }).toEqual({ name, rotated: true });
+          expect({ holds: yield* route.fenceHolds, name }).toEqual({ holds: false, name });
+        }
+        // The same append beside any other change of the row is a replacement.
+        for (const [name, change] of [
+          ['fixtures', { fixture_ids: ['ANOTHER'] }],
+          ['revision', { route_revision: 'v2' }],
+          ['mapping', { mapping_version: 'v2' }],
+          ['company', { legal_entity_id: otherLegalEntityId }],
+          ['stop', { active: false }],
+        ] as const) {
+          const route = yield* openRoute('customersBatch', earlier);
+          yield* admin`update symmy_integration.job_routes set ${admin.update({ ...change, fixture_plan: admin.json(appended) })}
+          where tenant_id=${tenantId} and route_id=${route.routeId}`;
+          expect({ name, rotated: (yield* route.gate).epoch !== route.before.epoch }).toEqual({ name, rotated: true });
+          expect({ holds: yield* route.fenceHolds, name }).toEqual({ holds: false, name });
+        }
+        // A stopped route is never extended in place.
+        const stopped = yield* openRoute('customersBatch', earlier);
+        yield* admin`update symmy_integration.job_routes set active=false
+        where tenant_id=${tenantId} and route_id=${stopped.routeId}`;
+        const inactive = yield* stopped.gate;
+        yield* admin`update symmy_integration.job_routes set fixture_plan=${admin.json(appended)}
+        where tenant_id=${tenantId} and route_id=${stopped.routeId}`;
+        expect((yield* stopped.gate).epoch).not.toBe(inactive.epoch);
+      }),
   );
   suite.effect(
     'enrolls, replays, replaces and deactivates a route at its change token, recording who did each and why',
