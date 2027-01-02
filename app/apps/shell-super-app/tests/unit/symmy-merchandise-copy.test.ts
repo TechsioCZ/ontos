@@ -2617,6 +2617,32 @@ it.effect('leaves stock Inventory has not answered for, and keeps an item the sh
   );
 });
 
+it.effect('brings held stock with the import of its product, without the stock being sent again', () => {
+  const [other, late] = ownedProducts(2);
+  assert.isOk(other);
+  assert.isOk(late);
+  const products = [other];
+  const owners = ownersOf(products);
+  return shellProcess(owners, ({ commit }) =>
+    Effect.gen(function* lateProduct() {
+      owners.ledger.stock(['P-0001-V1']);
+      yield* copySymmyStockOnAccepted(owners.admission);
+      yield* seconds(60);
+      expect(owners.ledger.reasons()).toEqual(['NOT_IN_CATALOG']);
+      expect(owners.ledger.stockHeld()).toBe(1);
+      expect(owners.writes).toEqual([]);
+      // The product import brings it to Catalog and records the product alone.
+      products.push({ ...late, stock: '7' });
+      owners.ledger.due('P-0001');
+      yield* commit;
+      yield* seconds(60);
+      expect(owners.writes).toEqual([{ code: 'P-0001', price: 1000, sku: 'SKU-0001', stock: 7 }]);
+      expect(owners.ledger.stockHeld()).toBe(0);
+      expect(owners.ledger.waiting()).toEqual([]);
+    }),
+  );
+});
+
 it.effect(
   'copies nothing while the records of what is due cannot be read, and all of it afterwards',
   () => {
