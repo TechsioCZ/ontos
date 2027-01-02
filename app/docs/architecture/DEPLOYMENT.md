@@ -276,7 +276,7 @@ Rotation (human operator, during stage maintenance):
 
 `zerops.yaml` is shared with any future production project, which stays blocked until the same `app` secrets exist there.
 
-`ONTOS_STAFF_IMPERSONATION_ENABLED` (not secret, set nowhere) turns on staff signing in to the shop as a customer; unless it is `true`, Customer Context refuses every start, one-time code and staff session.
+`ONTOS_STAFF_IMPERSONATION_ENABLED` (not secret, set nowhere) turns on staff signing in to the shop as a customer; unless it is `true`, Customer Context refuses every start, one-time code and staff session, and a process that boots without it ends every such session still open. Turn it on only in this order: the security review of the release, the grant of `commerce.customer-context.customer-session.act-as-customer` for the shop's `ONTOS_AKROS_STOREFRONT_APP_ID` to one account ([Rights only an explicit grant gives](AUTHORIZATION.md#rights-only-an-explicit-grant-gives)), then the switch. Taking the right away ends running sessions at their next request.
 
 ### Order-flow owner credentials
 
