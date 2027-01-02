@@ -4,10 +4,28 @@ import { makeProblemDetailsSchema, makeRetryableProblemDetailsSchema } from '@ap
 import { Schema } from 'effect';
 import { HttpApi, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 
+import type { SourceProcessingEligibilityRequest } from './source-processing-eligibility.ts';
 import {
+  SymmyCustomerSourceIntakeConsumerModule,
+  SymmyCustomerSourceIntakeOperation,
   SourceProcessingEligibilityRequestSchema,
   SourceProcessingEligibilityResponseSchema,
 } from './source-processing-eligibility.ts';
+
+/** Only targetless personal customer checks can be resolved without a call to another owner. */
+export const SYMMY_INTAKE_SET_MAX = 16;
+export const isSymmyIntakeSetItem = (request: SourceProcessingEligibilityRequest): boolean =>
+  request.consumerModuleId === SymmyCustomerSourceIntakeConsumerModule &&
+  request.operation === SymmyCustomerSourceIntakeOperation &&
+  request.source?.recordType === 'CUSTOMER' &&
+  request.target === null &&
+  request.nativeOrganizationFacts === undefined &&
+  request.organizationBusinessUse === undefined &&
+  request.partySourceReference === undefined &&
+  request.intendedUse === undefined &&
+  (request.describedSubjectSource === undefined
+    ? request.preparation === undefined
+    : request.describedSubjectSource.recordType === 'CUSTOMER' && request.preparation !== undefined);
 
 /** The most requests one set decision answers: two Privacy checks for each of the 100 customers of a source page. */
 export const SOURCE_PROCESSING_ELIGIBILITY_SET_MAX = 200;

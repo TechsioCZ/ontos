@@ -35735,7 +35735,8 @@
           "actor": {
             "callers": [
               "commerce-customer-context",
-              "party-registry"
+              "party-registry",
+              "symmy-integration"
             ],
             "subject": "identity",
             "subjectWorkloads": [

@@ -8,7 +8,7 @@ import {
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { getReadHandler, getReadServiceFactory } from '@app/core-runtime/testing/reads';
 import { TestClock } from 'effect/testing';
-import { TrustedPrincipalContextSchema } from '@app/core-runtime';
+import { ReadHandlerUnavailable, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
 import { Layer, Effect, Option, Redacted, Schema } from 'effect';
@@ -22,6 +22,7 @@ import {
   SourceProcessingEligibilityResponseSchema,
 } from '@app/privacy-contracts/source-processing-eligibility';
 import type { SourceProcessingEligibilityRequest } from '@app/privacy-contracts/source-processing-eligibility';
+import { SYMMY_INTAKE_SET_MAX } from '@app/privacy-contracts/source-processing-eligibility-set';
 import {
   SourceSyncProcessingEvidenceSchema,
   SourceSyncProcessingPolicySchema,
@@ -828,7 +829,7 @@ it('answers under the group membership route only the reads and the write a memb
   const { organizationBusinessUse: _business, ...personIntake } = organizationIntake;
   const personMembership = {
     ...personIntake,
-    target: { kind: 'RETAIL_CUSTOMER_PROFILE', resourceId: 'person-profile' },
+    target: { kind: 'RETAIL_CUSTOMER_PROFILE' as const, resourceId: 'person-profile' },
   };
   expect(decide('customerGroupCustomersBatch', decode(personMembership))).toBe(true);
   expect(decide('customersBatch', decode(personMembership))).toBe(false);
@@ -877,7 +878,7 @@ it.effect(
       const { organizationBusinessUse: _business, ...person } = organization;
       const personMembership = yield* Schema.decodeUnknownEffect(SourceProcessingEligibilityRequestSchema)({
         ...person,
-        target: { kind: 'RETAIL_CUSTOMER_PROFILE', resourceId: 'person-profile' },
+        target: { kind: 'RETAIL_CUSTOMER_PROFILE' as const, resourceId: 'person-profile' },
       });
       expect(yield* decide(personMembership)).toBe('ALLOWED');
       expect(yield* decide(personMembership, policy)).toBe('DENIED');
@@ -897,7 +898,7 @@ const customerProfileRead = {
   operation: 'customer-profile-source.read',
   partySourceReference: { occurrenceId: 'party-occurrence', recordId: customerRecord, source: customerSource },
   source,
-  target: { kind: 'RETAIL_CUSTOMER_PROFILE', resourceId: 'person-profile' },
+  target: { kind: 'RETAIL_CUSTOMER_PROFILE' as const, resourceId: 'person-profile' },
 };
 const partyEvidence = { consumerModuleId: 'party.registry', operation: 'EVIDENCE_READ', source, target: null };
 const customerMembership = {
@@ -969,13 +970,13 @@ it.effect(
         'party EVIDENCE_READ of a party',
       ];
       const customerReads = ['party EVIDENCE_READ', 'party EVIDENCE_READ of a party'];
-      // Symmy's own intake is no customer prerequisite: Privacy decides each alone and never as a set.
+      // Symmy's own customer intake is a set on the customers route only; a membership intake is decided alone.
       expect(yield* allowedUses(membershipRoute)).toEqual({
         set: membershipReads,
         single: [...membershipReads, 'symmy CUSTOMER_SOURCE_INTAKE of a membership'],
       });
       expect(yield* allowedUses(customersRoute)).toEqual({
-        set: customerReads,
+        set: [...customerReads, 'symmy CUSTOMER_SOURCE_INTAKE'],
         single: [...customerReads, 'symmy CUSTOMER_SOURCE_INTAKE'],
       });
       // No route selected by a code it needs or refuses, and no other original workload, is allowed either form.
@@ -1029,3 +1030,213 @@ it.effect('answers each request of a set under both routes for itself and binds 
     }
   }).pipe(withStandInDatabaseClock),
 );
+
+const signedFor = (requests: readonly SourceProcessingEligibilityRequest[], appId = symmy) =>
+  nativeScope(customersRoute, { requests }, appId);
+const intakeOf = (recordId: string, changed: Partial<typeof SourceProcessingEligibilityRequestSchema.Encoded> = {}) =>
+  Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)({
+    ...request,
+    source: { ...source, recordId },
+    ...changed,
+  });
+const intakes = (count: number) => Array.from({ length: count }, (_, index) => intakeOf(`customer-${index}`));
+
+it.effect('allows Symmy one signed set of customer intakes, in order, up to its maximum', () =>
+  Effect.gen(function* intakeSets() {
+    yield* TestClock.setTime(Date.parse(at));
+    for (const count of [1, 2, SYMMY_INTAKE_SET_MAX]) {
+      const requests = intakes(count);
+      const caller = nativeScope(customersRoute, { requests }, symmy);
+      expect(yield* runSourceSyncSet(caller, enrolledPolicy, requests)).toEqual(requests.map(() => 'ALLOWED'));
+    }
+    // One foreign source is answered for itself, at its own position.
+    const foreign = intakeOf('foreign', { source: { ...source, namespace: 'another-source' } });
+    const requests = [intakeOf('first'), foreign, intakeOf('last')];
+    expect(yield* runSourceSyncSet(nativeScope(customersRoute, { requests }, symmy), enrolledPolicy, requests)).toEqual(
+      ['ALLOWED', 'DENIED', 'ALLOWED'],
+    );
+  }).pipe(withStandInDatabaseClock),
+);
+
+it.effect('decides an intake set under an ended policy by the standing authorizations, as the single check does', () =>
+  Effect.gen(function* endedPolicy() {
+    yield* TestClock.setTime(Date.parse(at));
+    const ended = { ...enrolledPolicy, validUntil: '2026-11-23T00:30:00.000Z' };
+    const requests = intakes(2);
+    expect(yield* runSourceSyncSet(nativeScope(customersRoute, { requests }, symmy), ended, requests)).toEqual([
+      'DENIED',
+      'DENIED',
+    ]);
+    for (const use of requests) {
+      expect(yield* runSourceSyncRead(nativeScope(customersRoute, use, symmy), ended, use)).toBe('DENIED');
+    }
+  }).pipe(withStandInDatabaseClock),
+);
+
+/** Runs the set handler on services that count every fact an envelope makes Privacy read. */
+const decideCounted = Effect.fnUntraced(function* decideCounted(
+  authority: OperationalScope,
+  requests: readonly SourceProcessingEligibilityRequest[],
+) {
+  const facts = { consulted: 0 };
+  const counted: SourceProcessingEligibilityServices = {
+    ...services(false, enrolledPolicy, facts),
+    sourceSync: {
+      hasScopeProtections: () =>
+        Effect.sync(() => {
+          facts.consulted += 1;
+          return false;
+        }),
+      policy: enrolledPolicy,
+    },
+  };
+  const { result } = yield* getReadHandler(sourceProcessingEligibilitySetRead)(
+    { requests },
+    { readKey: sourceProcessingEligibilitySetRead.descriptor.readKey, scope: authority, services: counted },
+  );
+  return { consulted: facts.consulted, decisions: result.decisions };
+});
+
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('refuses every item of an altered, mixed or foreign intake envelope before reading any fact', () =>
+    Effect.gen(function* refusedEnvelopes() {
+      yield* TestClock.setTime(Date.parse(at));
+      const first = intakeOf('first');
+      const last = intakeOf('last');
+      const both = [first, last];
+      const evidence = yield* Schema.decodeUnknownEffect(SourceProcessingEligibilityRequestSchema)(partyEvidence);
+      const mixed = [first, evidence];
+      const membership = [
+        first,
+        intakeOf('member', { source: customerMembership, target: customerProfileRead.target }),
+      ];
+      const business = [
+        first,
+        intakeOf('company', {
+          organizationBusinessUse: 'COMPANY_NAME',
+          target: { kind: 'PARTY', resourceId: 'company' },
+        }),
+      ];
+      const targeted = [first, intakeOf('party', { target: { kind: 'PARTY', resourceId: 'party' } })];
+      const otherRoute = [first, intakeOf('other-route', { source: { ...source, routeRef: policy.groupRouteId } })];
+      const tooMany = intakes(SYMMY_INTAKE_SET_MAX + 1);
+      for (const [name, caller, requests] of [
+        ['reordered', signedFor(both), [last, first]],
+        ['shortened', signedFor(both), [first]],
+        ['extended', signedFor([first]), both],
+        ['replaced', signedFor(both), [first, intakeOf('another')]],
+        ['signed for a single request', nativeScope(customersRoute, first, symmy), [first]],
+        ['mixed with a Party use', signedFor(mixed), mixed],
+        ['mixed with a Party use and asked by Party', signedFor(mixed, party), mixed],
+        ['only a Party use asked by Symmy', signedFor([evidence]), [evidence]],
+        ['with a membership', signedFor(membership), membership],
+        ['with an organisation business use', signedFor(business), business],
+        ['with an external target', signedFor(targeted), targeted],
+        ['with a record of another route', signedFor(otherRoute), otherRoute],
+        ['over the maximum', signedFor(tooMany), tooMany],
+        ['asked by Party', signedFor(both, party), both],
+        ['asked by Commerce', signedFor(both, commerce), both],
+        ['under the membership route', nativeScope(membershipRoute, { requests: both }, symmy), both],
+        [
+          'under a selected customers route',
+          nativeScope({ ...customersRoute, routeCode: 'MALOOBCHOD' }, { requests: both }, symmy),
+          both,
+        ],
+        [
+          'of another original workload',
+          nativeScope(customersRoute, { requests: both }, symmy, 'integration.symmy-poll'),
+          both,
+        ],
+        ['without a native receiver', scope, both],
+      ] as const) {
+        const { consulted, decisions } = yield* decideCounted(caller, requests);
+        expect({ consulted, decisions, name }).toEqual({
+          consulted: 0,
+          decisions: requests.map(() => ({ evaluatedAt: at, outcome: 'DENIED', reason: 'AUTHORITY_NOT_CURRENT' })),
+          name,
+        });
+      }
+    }).pipe(withStandInDatabaseClock),
+  );
+
+  suite.effect('refuses an intake set signed for another version, more operations, audience or custody', () =>
+    Effect.gen(function* refusedReceivers() {
+      yield* TestClock.setTime(Date.parse(at));
+      const requests = intakes(2);
+      const setKey = 'privacy.core.api.source-processing-eligibility-set';
+      const exact = [{ entrypointKey: setKey, schemaVersion: '1' }];
+      const sealed = (operations: readonly object[], audience = 'privacy', custody = true) =>
+        trustVerifiedGatewayPrincipalContext(
+          {
+            ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+              authContextRef: 'job:integration.symmy.route-read:run:intake-set',
+              authMethod: 'system',
+              principalId: intakePrincipalId,
+              tenantId: scope.tenantId,
+            }),
+            correlationId: scope.correlationId,
+            legalEntityId: policy.legalEntityId,
+          },
+          'a'.repeat(64),
+          { assertion: Redacted.make('fixture'), audience },
+          { appId: symmy, buildMarker: 'test-build', principalId: '72000000-0000-4000-8000-000000000029' },
+          undefined,
+          Schema.decodeUnknownSync(RegisteredGatewayRouteScopeSchema)({
+            legalEntityId: policy.legalEntityId,
+            nativeReadReceiver: {
+              bindingIncarnation: scope.principalId,
+              enrollmentLegalEntityId: policy.legalEntityId,
+              originalPrincipalId: scope.principalId,
+              originalWorkloadBindingIncarnation: scope.principalId,
+              originalWorkloadKey: 'integration.symmy-admit',
+              requestHash: computeCanonicalValueHash({ requests }),
+              workloadKey: 'privacy.core.source-processing-check',
+            },
+            operations,
+            principalId: intakePrincipalId,
+            routeId: policy.customerRouteId,
+            routeKey: 'customersBatch',
+            routeRevision: '1',
+            sourceRouteId: policy.customerRouteId,
+            sourceRouteRevision: '1',
+            tenantId: scope.tenantId,
+          }),
+          undefined,
+          undefined,
+          custody ? 'native_tenant' : undefined,
+        );
+      expect(yield* runSourceSyncSet(sealed(exact), enrolledPolicy, requests)).toEqual(['ALLOWED', 'ALLOWED']);
+      const single = { entrypointKey: 'privacy.core.api.source-processing-eligibility', schemaVersion: '2' };
+      for (const caller of [
+        sealed([{ entrypointKey: setKey, schemaVersion: '2' }]),
+        sealed([single]),
+        sealed([...exact, single]),
+        sealed(exact, 'commerce-customer-context'),
+        sealed(exact, 'privacy', false),
+      ]) {
+        const { consulted, decisions } = yield* decideCounted(caller, requests);
+        expect({ consulted, outcomes: decisions.map(({ outcome }) => outcome) }).toEqual({
+          consulted: 0,
+          outcomes: ['DENIED', 'DENIED'],
+        });
+      }
+    }).pipe(withStandInDatabaseClock),
+  );
+
+  suite.effect('answers no intake set while source synchronization is absent', () =>
+    Effect.gen(function* withoutSourceSync() {
+      yield* TestClock.setTime(Date.parse(at));
+      const requests = intakes(2);
+      const { sourceSync: _absent, ...ordinary } = services();
+      const failure = yield* getReadHandler(sourceProcessingEligibilitySetRead)(
+        { requests },
+        {
+          readKey: sourceProcessingEligibilitySetRead.descriptor.readKey,
+          scope: nativeScope(customersRoute, { requests }, symmy),
+          services: ordinary,
+        },
+      ).pipe(Effect.flip);
+      expect(failure).toBeInstanceOf(ReadHandlerUnavailable);
+    }).pipe(withStandInDatabaseClock),
+  );
+});

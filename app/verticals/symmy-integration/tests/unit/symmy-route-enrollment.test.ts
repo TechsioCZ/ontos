@@ -458,6 +458,29 @@ describe('Symmy route inventories', () => {
     expect(enrollable.filter((routeKey) => isSymmyCustomerIntakeRoute(routeKey))).not.toEqual([]);
   });
 
+  it('names the Privacy set check as a native read of the customers route alone, never as a connector operation', () => {
+    const set = 'privacy.core.api.source-processing-eligibility-set';
+    for (const routeKey of enrollable) {
+      const { admissionOperations = [], nativeReads = [], operations } = inventoryOf(routeKey);
+      expect(nativeReads, routeKey).toEqual(
+        routeKey === 'customersBatch'
+          ? [
+              {
+                ...operation('privacy.core', set),
+                legalEntityScope: 'required',
+                requirementKey: 'integration.symmy.requirement.customer-intake-privacy-set',
+                workloadKey: 'privacy.core.source-processing-check',
+              },
+            ]
+          : [],
+      );
+      expect(
+        [...admissionOperations, ...operations].filter(({ entrypointKey }) => entrypointKey === set),
+        routeKey,
+      ).toEqual([]);
+    }
+  });
+
   it('needs no personal data admission for stock, which is resolved and written by a synchronous admission', () => {
     const { admission, admissionOperations } = inventoryOf('inventoryStockBatch');
     expect(admission).toBe('sync');

@@ -449,6 +449,15 @@ export const symmyIntegrationRuntimeManifest: VerticalRuntimeRegistrationInput['
       },
       {
         ...personalCustomerSourceIntake,
+        key: 'integration.symmy.requirement.customer-intake-privacy-set',
+        provider: {
+          entrypointKey: 'privacy.core.api.source-processing-eligibility-set',
+          moduleId: privacyModuleId,
+          schemaVersion: '1',
+        },
+      },
+      {
+        ...personalCustomerSourceIntake,
         key: 'integration.symmy.requirement.customer-intake-subject-admission',
         provider: {
           entrypointKey: 'privacy.core.admit-source-processing-subjects',

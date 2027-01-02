@@ -575,6 +575,8 @@ it.effect(
       const intakeAction = 'integration.symmy.admit-symmy-job';
       const requirementKey = 'integration.symmy.requirement.customer-intake-privacy';
       const privacyRead = 'privacy.core.api.source-processing-eligibility';
+      const setRequirementKey = 'integration.symmy.requirement.customer-intake-privacy-set';
+      const privacySetRead = 'privacy.core.api.source-processing-eligibility-set';
       const symmy = makeModuleContractFixture({
         appId: 'symmy-integration',
         buildMarker: 'native-route-build',
@@ -634,6 +636,13 @@ it.effect(
                   condition: 'integration.symmy.condition.personal-customer-source-intake',
                   entrypointKey: intakeAction,
                   evidence: ['integration.symmy.evidence.qualified-customer-source'],
+                  key: setRequirementKey,
+                  provider: { entrypointKey: privacySetRead, moduleId: 'privacy.core', schemaVersion: '1' },
+                },
+                {
+                  condition: 'integration.symmy.condition.personal-customer-source-intake',
+                  entrypointKey: intakeAction,
+                  evidence: ['integration.symmy.evidence.qualified-customer-source'],
                   key: 'integration.symmy.requirement.customer-intake-subject-admission',
                   provider: { entrypointKey: admission, moduleId: 'privacy.core', schemaVersion: '1' },
                 },
@@ -669,7 +678,12 @@ it.effect(
                   schemaVersion: '1',
                 },
               ],
-              api: [{ key: 'privacy.core.api.processing', operationKeys: ['eligibility.execute'] }],
+              api: [
+                {
+                  key: 'privacy.core.api.processing',
+                  operationKeys: ['eligibility.execute', 'eligibilitySet.execute'],
+                },
+              ],
               operationContracts: [
                 {
                   apiKey: 'privacy.core.api.processing',
@@ -682,6 +696,18 @@ it.effect(
                   }),
                   operationKey: 'eligibility.execute',
                   schemaVersion: '2',
+                },
+                {
+                  apiKey: 'privacy.core.api.processing',
+                  entrypoint: defineTenantModuleEntrypoint({
+                    access: 'read',
+                    authorization: { kind: 'protected' },
+                    entrypointKey: privacySetRead,
+                    moduleKey: 'privacy.core',
+                    role: 'api',
+                  }),
+                  operationKey: 'eligibilitySet.execute',
+                  schemaVersion: '1',
                 },
               ],
             },
@@ -734,6 +760,41 @@ it.effect(
         ...(yield* buildApplicationCompositionCatalog(snapshot.composition)),
         composition: snapshot.composition,
       };
+      const withSetProviders = (
+        providers: readonly {
+          readonly entrypointKey: string;
+          readonly moduleId: string;
+          readonly schemaVersion: string;
+        }[],
+      ) => ({
+        ...installed,
+        contracts: installed.contracts.map((contract) => {
+          const { requirements } = contract.manifest;
+          if (contract.deployment.appId !== 'symmy-integration' || requirements === undefined) {
+            return contract;
+          }
+          const operations = [];
+          for (const requirement of requirements.operations) {
+            if (requirement.key === setRequirementKey) {
+              for (const provider of providers) {
+                operations.push({ ...requirement, provider });
+              }
+            } else {
+              operations.push(requirement);
+            }
+          }
+          return {
+            ...contract,
+            manifest: {
+              ...contract.manifest,
+              requirements: {
+                ...requirements,
+                operations,
+              },
+            },
+          };
+        }),
+      });
       const binding = yield* Schema.decodeUnknownEffect(GatewayModuleBindingSchema)({
         compositionRevision: snapshot.composition.revision,
         providerKeyId: 'symmy-module-key',
@@ -870,6 +931,67 @@ it.effect(
             { ...input, binding: { ...binding, sourceBuildMarker: 'stale-source-build' } },
           ]) {
             expect(yield* admitNativeRouteRead(invalid).pipe(Effect.flip)).toMatchObject({ code: 'forbidden' });
+          }
+          const setInput = { ...input, operationRequirementKey: setRequirementKey };
+          if (routeKey === 'customersBatch') {
+            const setAnswer = yield* issueNativeRouteReadGatewayContextAssertion(yield* admitNativeRouteRead(setInput));
+            const redeemedSet = yield* bindGatewayPrincipalVerifier('privacy', privacy.deployment)
+              .verifyAndRedeem(Redacted.make(`Bearer ${setAnswer.token}`), {
+                environment: {
+                  ONTOS_GATEWAY_ISSUER: 'https://shell.test',
+                  ONTOS_GATEWAY_PUBLIC_JWKS: JSON.stringify({
+                    keys: [{ ...publicJwk, alg: 'EdDSA', kid: 'route-test', use: 'sig' }],
+                  }),
+                },
+                redemption: { consume: () => Effect.void },
+              })
+              .pipe(Effect.provideContext(release));
+            const setRoute = readVerifiedGatewayRouteScope(redeemedSet);
+            expect(setRoute).toMatchObject({
+              legalEntityId,
+              nativeReadReceiver: {
+                originalPrincipalId: principal.principalId,
+                originalWorkloadKey: 'integration.symmy-admit',
+                requestHash: setInput.requestHash,
+                workloadKey: 'privacy.core.source-processing-check',
+              },
+              routeKey,
+            });
+            expect(setRoute?.operations).toEqual([{ entrypointKey: privacySetRead, schemaVersion: '1' }]);
+            const setProvider = { entrypointKey: privacySetRead, moduleId: 'privacy.core', schemaVersion: '1' };
+            // The rebuilt catalog admits the exact provider, so each refusal below is caused by its one change.
+            expect(
+              yield* symmyNativeRoutePolicy.admitIntake(
+                { ...setInput, installed: withSetProviders([setProvider]) },
+                source,
+                source.routeScope,
+              ),
+            ).toMatchObject({ entrypointKey: privacySetRead, schemaVersion: '1' });
+            for (const providers of [
+              [],
+              [setProvider, setProvider],
+              [{ ...setProvider, schemaVersion: '2' }],
+              [{ ...setProvider, entrypointKey: privacyRead, schemaVersion: '2' }],
+              [{ ...setProvider, moduleId: 'party.registry' }],
+            ]) {
+              expect(
+                yield* symmyNativeRoutePolicy
+                  .admitIntake({ ...setInput, installed: withSetProviders(providers) }, source, source.routeScope)
+                  .pipe(Effect.flip),
+              ).toMatchObject({ code: 'forbidden' });
+            }
+            expect(
+              yield* symmyNativeRoutePolicy.admitIntake(setInput, source, invalidRoute).pipe(Effect.flip),
+              'a set never accepts a group selector',
+            ).toMatchObject({ code: 'forbidden' });
+            for (const invalid of [
+              { ...setInput, audience: 'party-registry' },
+              { ...setInput, binding: { ...binding, sourceBuildMarker: 'stale-source-build' } },
+            ]) {
+              expect(yield* admitNativeRouteRead(invalid).pipe(Effect.flip)).toMatchObject({ code: 'forbidden' });
+            }
+          } else {
+            expect(yield* admitNativeRouteRead(setInput).pipe(Effect.flip)).toMatchObject({ code: 'forbidden' });
           }
           if (permitsProfile) {
             const delegated = yield* issueMembershipAdmissionAssertion(actor, input.source);

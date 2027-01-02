@@ -40,7 +40,11 @@ import {
   SymmyCustomerSourceIntakeConsumerModule,
   SymmyCustomerSourceIntakeOperation,
 } from '@app/privacy-contracts/source-processing-eligibility';
-import { sourceProcessingEligibilitySetOperation } from '@app/privacy-contracts/source-processing-eligibility-set';
+import { loadIntakeSubjectFacts } from './intake-subject-facts.ts';
+import {
+  isSymmyIntakeSetItem,
+  sourceProcessingEligibilitySetOperation,
+} from '@app/privacy-contracts/source-processing-eligibility-set';
 import { SourceProcessingContextSchema } from '../../shared/domain/source-processing-context.ts';
 import type {
   PersonalProfileExportCoverage,
@@ -91,7 +95,10 @@ import {
   PrivacySubjectPartyOwner,
   privacySubjectPartyOwnerUnavailable,
 } from '../persistence/privacy-subject-party-owner.ts';
-import { privacyOperationRepositoryForScope } from '../persistence/privacy-operation-postgres-repository.ts';
+import {
+  privacyIntakeRepositoryForScope,
+  privacyOperationRepositoryForScope,
+} from '../persistence/privacy-operation-postgres-repository.ts';
 import type { PrivacyOperationRepositoryService } from '../persistence/privacy-operation-repository.ts';
 import { processingPurposeRepositoryForScope } from '../persistence/processing-purpose-postgres-repository.ts';
 import type { ProcessingPurposeRepositoryService } from '../persistence/processing-purpose-repository.ts';
@@ -113,7 +120,10 @@ import {
 } from '../services/organization-business-applicability.service.ts';
 import type { PrivacyEligibilityEvidence } from '@app/privacy-contracts/domain/privacy-eligibility-evidence';
 
-import { sourceProcessingAuthorizationRepositoryForScope } from '../persistence/source-processing-authorization-postgres-repository.ts';
+import {
+  loadIntakeAdmissions,
+  sourceProcessingAuthorizationRepositoryForScope,
+} from '../persistence/source-processing-authorization-postgres-repository.ts';
 import type { SourceProcessingAuthorizationRepositoryService } from '../persistence/source-processing-authorization-repository.ts';
 import type { ProfileTarget } from '../services/source-profile-subject.ts';
 import { isProfileTarget, readProfileSubject } from '../services/source-profile-subject.ts';
@@ -192,6 +202,13 @@ export interface SourceProcessingEligibilityServices {
     ReadHandlerUnavailable,
     SecureRandom.SecureRandom
   >;
+  readonly prepareIntake?: (
+    requests: readonly SourceProcessingEligibilityRequest[],
+  ) => Effect.Effect<
+    Pick<SourceProcessingEligibilityServices, 'protections' | 'repository' | 'resolveSubject' | 'subjectExists'>,
+    ReadHandlerUnavailable,
+    SecureRandom.SecureRandom
+  >;
   readonly profileExportFields?: (
     context: SourceProcessingContext,
     evidence: PrivacyEligibilityEvidence,
@@ -212,6 +229,7 @@ export interface SourceProcessingEligibilityServices {
   >;
   /** Computed once by the set handler from the complete ordered envelope, never from an individual item. */
   readonly requestSetHash?: string;
+
   readonly resolveSubject: (
     request: SourceProcessingEligibilityRequest,
     targetAdmission: TargetAdmission,
@@ -570,10 +588,10 @@ const customerPageReadMatches = (
 };
 
 /**
- * The original integration is the intake policy subject, not the native receiver or the distinct module actor. A set
- * carries only the two customer prerequisites, each judged as its single check is; Symmy's own intake is never one.
+ * The original integration is the intake policy subject, not the native receiver or the distinct module actor. Only the
+ * customer route can carry Symmy intake sets. Owner prerequisites retain their own actor-specific checks.
  */
-const nativeIntakePrincipal = (
+export const nativeIntakePrincipal = (
   scope: OperationalScope,
   request: SourceProcessingEligibilityRequest,
   requestSetHash: string | undefined,
@@ -583,7 +601,9 @@ const nativeIntakePrincipal = (
   return route?.nativeReadReceiver?.originalWorkloadKey === 'integration.symmy-admit' &&
     readVerifiedOriginalAdmissionCustody(scope) === 'native_tenant' &&
     (actor === symmyIntegrationAppId
-      ? requestSetHash === undefined && nativeIntakeRequestMatches(route, request)
+      ? (requestSetHash === undefined ||
+          (route.routeKey === 'customersBatch' && route.routeCode === undefined && isSymmyIntakeSetItem(request))) &&
+        nativeIntakeRequestMatches(route, request)
       : nativeCustomerProofMatches(route, request, actor)) &&
     nativeSourceReadMatches(route, request, scope, requestSetHash)
     ? route.nativeReadReceiver.originalPrincipalId
@@ -1987,6 +2007,39 @@ const resolveUseAdmission = Effect.fn('Privacy.resolveUseAdmission')(function* r
     : Option.some<UseAdmission>({ role: 'CHILD', subjectId: root.value.subjectId });
 });
 
+const selectSourceSubject = (
+  records: readonly PrivacySubjectRecord[],
+  request: SourceProcessingEligibilityRequest,
+  targetAdmission: TargetAdmission,
+  admittedAs: ResolvedSourceSubject['admittedAs'],
+) => {
+  const matching = (kind: PrivacySubjectRecord['subject']['kind']) =>
+    records.filter(
+      (record) =>
+        record.subject.kind === kind && sourceSubjectMatchesRequest(record, request, targetAdmission, admittedAs),
+    );
+  const reconciled = matching('DATA_SUBJECT');
+  const asserted = matching('SOURCE_ASSERTED');
+  const dataSubjects = records.filter(({ subject }) => subject.kind === 'DATA_SUBJECT');
+  if (
+    request.target?.kind === 'PARTY' &&
+    targetAdmission === undefined &&
+    reconciled.length === 0 &&
+    dataSubjects.length > 0
+  ) {
+    return Option.none<ResolvedSourceSubject>();
+  }
+  const [selected] = reconciled.length > 0 ? reconciled : asserted;
+  // One asserted source reconciles to at most one Data Subject; more than one is an identity conflict, never a choice.
+  return dataSubjects.length > 1 || asserted.length > 1 || selected === undefined
+    ? Option.none<ResolvedSourceSubject>()
+    : Option.some<ResolvedSourceSubject>({
+        admittedAs,
+        otherSubjectIds: records.flatMap((record) => (record === selected ? [] : [record.subjectRef.resourceId])),
+        subjectId: selected.subjectRef.resourceId,
+      });
+};
+
 /**
  * Resolves the subject of the request's source record under one authorization: the admitted SOURCE_ASSERTED subject,
  * or the one Data Subject the Party owner reconciled from it when the request names that subject's Party. Both are
@@ -2045,31 +2098,7 @@ const resolveSourceSubject = Effect.fn('Privacy.resolveSourceSubject')(function*
       ),
     { concurrency: 1 },
   );
-  const matching = (kind: PrivacySubjectRecord['subject']['kind']) =>
-    records.filter(
-      (record) =>
-        record.subject.kind === kind && sourceSubjectMatchesRequest(record, request, targetAdmission, admittedAs),
-    );
-  const reconciled = matching('DATA_SUBJECT');
-  const asserted = matching('SOURCE_ASSERTED');
-  const dataSubjects = records.filter(({ subject }) => subject.kind === 'DATA_SUBJECT');
-  if (
-    request.target?.kind === 'PARTY' &&
-    targetAdmission === undefined &&
-    reconciled.length === 0 &&
-    dataSubjects.length > 0
-  ) {
-    return Option.none<ResolvedSourceSubject>();
-  }
-  const [selected] = reconciled.length > 0 ? reconciled : asserted;
-  // One asserted source reconciles to at most one Data Subject; more than one is an identity conflict, never a choice.
-  return dataSubjects.length > 1 || asserted.length > 1 || selected === undefined
-    ? Option.none<ResolvedSourceSubject>()
-    : Option.some<ResolvedSourceSubject>({
-        admittedAs,
-        otherSubjectIds: records.flatMap((record) => (record === selected ? [] : [record.subjectRef.resourceId])),
-        subjectId: selected.subjectRef.resourceId,
-      });
+  return selectSourceSubject(records, request, targetAdmission, admittedAs);
 });
 
 const sourceConfigurationUnavailable = (cause: unknown) =>
@@ -2165,6 +2194,114 @@ export const runSourceProcessingEligibility = Effect.fn('Privacy.runSourceProces
   },
 );
 
+/** Each map lives for just one signed envelope. Only raw facts, never authorizations to act, are shared. */
+const shareIntakeRead = <Args extends readonly unknown[], A, E>(
+  read: (...args: Args) => Effect.Effect<A, E>,
+  key: (...args: Args) => string = (...args) => computeCanonicalValueHash(args),
+) => {
+  const facts = new Map<string, Effect.Effect<A, E>>();
+  return Effect.fnUntraced(function* share(...args: Args) {
+    const id = key(...args);
+    const existing = facts.get(id);
+    if (existing !== undefined) {
+      return yield* existing;
+    }
+    const cached = yield* Effect.cached(read(...args));
+    facts.set(id, cached);
+    return yield* cached;
+  });
+};
+
+export const prepareIntakeSetServices = Effect.fn('Privacy.prepareIntakeSetServices')(function* prepare(
+  services: SourceProcessingEligibilityServices,
+  requests: readonly SourceProcessingEligibilityRequest[],
+): Effect.fn.Return<SourceProcessingEligibilityServices, ReadHandlerUnavailable, SecureRandom.SecureRandom> {
+  if (
+    services.prepareIntake === undefined ||
+    services.sourceSync === undefined ||
+    services.requestSetHash === undefined
+  ) {
+    return yield* unavailable();
+  }
+  const intake = yield* services.prepareIntake(requests);
+  const { repository } = intake;
+  return {
+    ...services,
+    ...intake,
+    authorizations: shareIntakeRead(services.authorizations, ({ issuer, namespace, routeRef }) =>
+      computeCanonicalValueHash([issuer, namespace, routeRef]),
+    ),
+    purposes: { get: shareIntakeRead(services.purposes.get) },
+    repository: {
+      listApplicabilityDecisions: shareIntakeRead(repository.listApplicabilityDecisions),
+      listApplicabilityPolicies: shareIntakeRead(repository.listApplicabilityPolicies),
+      listResponsibilities: shareIntakeRead(repository.listResponsibilities),
+      resolveEligibilityInputs: repository.resolveEligibilityInputs,
+    },
+    sourceSync: {
+      hasScopeProtections: shareIntakeRead(services.sourceSync.hasScopeProtections),
+      policy: services.sourceSync.policy,
+    },
+  };
+});
+
+/** A matching sync policy needs no standing facts. Load them only on the first standing evaluation. */
+const prepareStandingIntake = Effect.fn('Privacy.prepareStandingIntake')(function* prepareStanding(
+  transaction: SourceTransaction,
+  scope: OperationalScope,
+  profileOwnerRecord: ProfileOwnerRecord,
+  requests: readonly SourceProcessingEligibilityRequest[],
+) {
+  const repository = yield* privacyIntakeRepositoryForScope(transaction, scope).pipe(Effect.mapError(unavailable));
+  const facts = yield* Effect.cached(
+    Effect.gen(function* load() {
+      const { authorizations, subjectIds } = yield* loadIntakeAdmissions(transaction, scope, requests).pipe(
+        Effect.mapError(unavailable),
+      );
+      const subjects = yield* loadIntakeSubjectFacts(transaction, scope, requests, subjectIds);
+      return { authorizations, subjects };
+    }),
+  );
+  return {
+    protections: (subjectRef, request) =>
+      facts.pipe(Effect.flatMap(({ subjects }) => subjects.protections(subjectRef, request))),
+    repository,
+    resolveSubject: Effect.fn('Privacy.resolveIntakeSubject')(function* resolve(request, targetAdmission) {
+      if (request.source === null) {
+        return Option.none<ResolvedSourceSubject>();
+      }
+      const { authorizations, subjects } = yield* facts;
+      const { occurrenceId: _occurrenceId, ...source } = request.source;
+      const admission = yield* resolveUseAdmission(authorizations, request, source, profileOwnerRecord);
+      return Option.isNone(admission)
+        ? Option.none<ResolvedSourceSubject>()
+        : selectSourceSubject(
+            subjects.recordsFor(admission.value.subjectId),
+            request,
+            targetAdmission,
+            admission.value.role,
+          );
+    }),
+    subjectExists: (subjectRef, request, targetAdmission, admittedAs) =>
+      facts.pipe(
+        Effect.map(({ subjects }) => {
+          const record = subjects.byId(subjectRef);
+          // Unlike a Party target, a targetless intake can only match its asserted source, never an owner proof.
+          return (
+            record !== undefined &&
+            record.subject.kind === 'SOURCE_ASSERTED' &&
+            record.subjectRef.resourceId === subjectRef &&
+            record.subjectRef.tenantId === scope.tenantId &&
+            sourceSubjectMatchesRequest(record, request, targetAdmission, admittedAs)
+          );
+        }),
+      ),
+  } satisfies Pick<
+    SourceProcessingEligibilityServices,
+    'repository' | 'protections' | 'resolveSubject' | 'subjectExists'
+  >;
+});
+
 /** The owner-local services of the governed Read: current ledgers, admissions and owner proofs of one transaction. */
 const sourceProcessingEligibilityServicesWithProofs = Effect.fn('Privacy.sourceProcessingEligibilityServices')(
   function* sourceServices(transaction: SourceTransaction, scope: OperationalScope, proofs: StandingProofs) {
@@ -2258,6 +2395,8 @@ const sourceProcessingEligibilityServicesWithProofs = Effect.fn('Privacy.sourceP
           return yield* evaluateNativeOrganizationProfileExport(request, scope, originalPrincipalId, business, asOf);
         },
       ),
+      prepareIntake: (requests: readonly SourceProcessingEligibilityRequest[]) =>
+        prepareStandingIntake(transaction, scope, profileOwnerRecord, requests),
       profileExportFields: (
         context: SourceProcessingContext,
         evidence: PrivacyEligibilityEvidence,

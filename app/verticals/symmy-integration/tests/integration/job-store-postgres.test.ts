@@ -4,19 +4,26 @@ import {
   RegisteredGatewayRouteScopeSchema,
   trustVerifiedGatewayPrincipalContext,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
-import { installOperationalScope } from '@app/core-runtime/testing/actions';
+import { getActionHandler, installOperationalScope } from '@app/core-runtime/testing/actions';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { eq, inArray, sql } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { DateTime, Effect, Layer, Option, Predicate, Redacted, Result, Schema } from 'effect';
+import { ConfigProvider, DateTime, Effect, Layer, Option, Predicate, Redacted, Result, Schema } from 'effect';
+import { FetchHttpClient } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 import type { SqlError } from 'effect/sql/SqlError';
 import { expect, it } from 'effect-rstest';
 
 import { AdmitSymmyJobPayloadSchema } from '../../shared/actions/admit-symmy-job.ts';
 import { symmyRouteInventoryOf } from '../../src/ops/symmy-route-enrollment.ts';
-import { projectSymmyCustomerIntake } from '../../src/services/symmy-customer-intake-privacy.ts';
+import { createActionCollector } from '../../../../packages/core-runtime/src/actions/collector.ts';
+import { admitSymmyJobAction } from '../../src/actions/admit-symmy-job.action.ts';
+import {
+  planSymmyIntakeReads,
+  projectSymmyCustomerIntake,
+  recheckSymmyCustomerIntake,
+} from '../../src/services/symmy-customer-intake-privacy.ts';
 import { SymmyFixtureExecutionPlanSchema, SymmyPinnedEffectSchema } from '../../shared/domain/symmy-job-execution.ts';
 import type { SymmyPinnedJobPlan } from '../../shared/domain/symmy-job-execution.ts';
 import {
@@ -238,6 +245,106 @@ const receivedAgainScenario = Effect.gen(function* receivedAgain() {
   const receivedAt = DateTime.toEpochMillis(DateTime.makeUnsafe(created.payload.candidate.validFrom));
   expect(receivedAt).toBeGreaterThanOrEqual(committedAt.getTime());
   return yield* Effect.void;
+});
+
+/** The Action, its real prepared store and Core's event collector. Only gateway issuance and the remote
+ * Privacy answer are stood in here; the Privacy ledger suite changes the actual protection and grant. */
+const withdrawnAtInsert = Effect.gen(function* withdrawnAtInsert() {
+  const { admin, route, scope } = yield* customerIntake;
+  const revision = 'a'.repeat(64);
+  const request = yield* Schema.decodeUnknownEffect(AdmitSymmyJobPayloadSchema)({
+    customers: ['one', 'two'].map((customerId) => ({
+      addresses: [],
+      contacts: [],
+      customerId,
+      firstName: 'Jana',
+      kind: 'PERSON',
+      lastName: 'Nováková',
+      officialIdentifiers: [],
+    })),
+    idempotencyKey: 'withdrawn-at-insert',
+    routeKey: route.routeKey,
+  });
+  const clients = yield* testDatabaseClients;
+  const runtime = yield* makeTestDatabaseFromClient(clients.runtime, coreRelations);
+  const factory = yield* prepareSymmyJobAdmissionServices(request);
+  const prepare = Option.getOrThrow(Option.fromUndefinedOr(factory.beforeTenantLock));
+  const { descriptor } = admitSymmyJobAction;
+  for (const [reason, refusal] of [
+    ['PROTECTED_MATERIAL', 'privacy_use_refused'],
+    ['AUTHORITY_NOT_CURRENT', 'privacy_authority_not_current'],
+  ] as const) {
+    const collector = createActionCollector(
+      descriptor.domainEvents,
+      'integration.symmy',
+      descriptor.accessEvidencePolicy,
+      descriptor.auditEvidenceSchema,
+    );
+    const asked: string[] = [];
+    const answer: typeof globalThis.fetch = async (input, init) => {
+      const message = new Request(input, init);
+      asked.push(new URL(message.url).pathname);
+      return Response.json({
+        decisions: [1, 2].map(() => ({ evaluatedAt: '2026-11-03T00:00:00.000Z', outcome: 'DENIED', reason })),
+      });
+    };
+    const check = Effect.fnUntraced(function* check(plan: SymmyPinnedJobPlan) {
+      const intake = yield* projectSymmyCustomerIntake(scope, plan);
+      const reads = yield* planSymmyIntakeReads(scope, intake.requests);
+      expect(reads.map((uses) => uses.length)).toEqual([2]);
+      const gateway = {
+        apiBaseUrl: 'https://privacy.example.test/privacy-api',
+        authorization: Redacted.make('Bearer fixture'),
+        compositionRevision: revision,
+        requestCorrelation: 'withdrawn',
+      };
+      yield* recheckSymmyCustomerIntake(reads.map((uses) => ({ gateway, uses })));
+      return Option.none();
+    });
+    const failure = yield* runtime
+      .transaction((transaction) =>
+        Effect.gen(function* admission() {
+          const owner = yield* installOperationalScope(transaction, scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT);
+          const confirm = yield* readOnlySavepoint(
+            transaction,
+            prepare({ scope: owner.scope, select: owner.select }, scope, revision),
+          );
+          const services = yield* confirm(owner, scope, revision);
+          expect(services.prepared).toBeDefined();
+          return yield* getActionHandler(admitSymmyJobAction)(request, {
+            actionInvocationId: crypto.randomUUID(),
+            addDomainEvent: collector.addDomainEvent,
+            addOutboxMessage: collector.addOutboxMessage,
+            compositionRevision: revision,
+            recordAuditEvidence: collector.recordAuditEvidence,
+            recordDataAccess: collector.recordDataAccess,
+            scope,
+            services: {
+              ...services,
+              admit: (payload, invocation, _authorize, prepared) =>
+                services.admit(payload, invocation, check, prepared),
+              readPrincipalKind: () => Effect.succeed(Option.some('integration' as const)),
+            },
+          }).pipe(
+            Effect.provideService(FetchHttpClient.Fetch, answer),
+            Effect.provideService(
+              ConfigProvider.ConfigProvider,
+              ConfigProvider.fromUnknown({ ONTOS_PRIVACY_SOURCE_SYNC_PROCESSING_ENABLED: 'true' }),
+            ),
+          );
+        }).pipe(withTrustedClock(transaction)),
+      )
+      .pipe(Effect.flip);
+    expect(failure).toMatchObject({ refusal });
+    expect(asked).toEqual(['/privacy-api/reads/source-processing-eligibility-set']);
+    expect(collector.snapshot()).toMatchObject({ domainEvents: [], outboxMessages: [] });
+    expect(
+      yield* admin
+        .select({ id: symmyImportJobs.jobId })
+        .from(symmyImportJobs)
+        .where(eq(symmyImportJobs.tenantId, route.tenantId)),
+    ).toEqual([]);
+  }
 });
 
 it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layer))((suite) => {
@@ -485,6 +592,13 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layer))((suite) => {
       }
       return yield* Effect.void;
     }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make), withStandInDatabaseClock),
+  );
+
+  suite.effect('leaves no job, event or outbox when a prepared customer set loses authority at insert', () =>
+    withdrawnAtInsert.pipe(
+      Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+      Effect.provideContext(unrecordedStaffContext),
+    ),
   );
 
   suite.effect('receives a job it plans again under the lock after the admission that committed meanwhile', () =>
