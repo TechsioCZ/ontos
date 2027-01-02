@@ -19,8 +19,8 @@ const KEY = 'party-registry.pages.customers.bulkEdit';
  * One tag action opens the shared BulkTagDialog, which asks for the tag and owns the add/remove choice,
  * so the next step never repeats a choice made here.
  */
-export const BulkEditActionSchema = Schema.Literals(['archive', 'tags']);
-export type BulkEditAction = typeof BulkEditActionSchema.Type;
+const BulkEditActionSchema = Schema.Literals(['archive', 'tags']);
+type BulkEditAction = typeof BulkEditActionSchema.Type;
 
 const parseAction = (value: string): BulkEditAction => (value === 'archive' ? 'archive' : 'tags');
 
