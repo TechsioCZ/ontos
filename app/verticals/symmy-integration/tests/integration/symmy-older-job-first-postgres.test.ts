@@ -97,6 +97,37 @@ const customerPlan = {
   ],
 };
 
+const catalog = (entrypointKey: string) => ({ entrypointKey, moduleId: 'commerce.catalog', schemaVersion: '1' });
+const assignSku = catalog('commerce.catalog.assign-sku');
+const setText = catalog('commerce.catalog.set-variant-localized-facts');
+const definePrice = {
+  entrypointKey: 'commerce.pricing.define-price',
+  moduleId: 'commerce.pricing',
+  schemaVersion: '2',
+};
+/** One variant as an import of products plans it: its SKU and a text, which Catalog itself orders by admission. */
+const productPlan = {
+  items: [
+    {
+      effects: [
+        { effectKey: 'sku', operation: assignSku },
+        { effectKey: 'text', operation: setText },
+      ],
+      itemKey: 'variant',
+      source: { ...customerSource('variant-1'), entityKind: 'VARIANT' },
+    },
+  ],
+};
+const pricePlan = {
+  items: [
+    {
+      effects: [{ effectKey: 'price', operation: definePrice }],
+      itemKey: 'price',
+      source: { ...customerSource('price-1'), entityKind: 'PRICE' },
+    },
+  ],
+};
+
 const openDatabase = (connectionString: string) =>
   PgClient.makeClient({ url: Redacted.make(connectionString) }).pipe(
     Effect.flatMap((client) =>
@@ -104,7 +135,9 @@ const openDatabase = (connectionString: string) =>
     ),
   );
 
-const makeFixture = Effect.fn('OlderJobFirstFixture.make')(function* makeFixture(customers?: typeof customerPlan) {
+const makeFixture = Effect.fn('OlderJobFirstFixture.make')(function* makeFixture(
+  planned: Partial<Record<PlannedRoute, typeof customerPlan | typeof pricePlan | typeof productPlan>> = {},
+) {
   const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
   const admin = yield* openDatabase(connections.admin.connectionString);
   const core = yield* PgClient.makeClient({ url: Redacted.make(connections.admin.connectionString) }).pipe(
@@ -158,15 +191,13 @@ const makeFixture = Effect.fn('OlderJobFirstFixture.make')(function* makeFixture
       active: true,
       fixtureIds: [fixtureId],
       fixturePlan: yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)(
-        customers !== undefined && routeKey === 'customersBatch'
-          ? customers
-          : {
-              items: plans[routeKey].map((sourceRecordId, index) => ({
-                effects: [{ effectKey: 'write', operation }],
-                itemKey: `item-${index}`,
-                source: customerSource(sourceRecordId),
-              })),
-            },
+        planned[routeKey] ?? {
+          items: plans[routeKey].map((sourceRecordId, index) => ({
+            effects: [{ effectKey: 'write', operation }],
+            itemKey: `item-${index}`,
+            source: customerSource(sourceRecordId),
+          })),
+        },
       ),
       mappingVersion: 'mapping-1',
       principalId,
@@ -236,6 +267,11 @@ const makeFixture = Effect.fn('OlderJobFirstFixture.make')(function* makeFixture
         .pipe(Effect.map(([row]) => Option.fromUndefinedOr(row?.job))),
     principalId,
     run,
+    /** What Core does with a job that only waited: pending again, due in a minute. */
+    rest: (jobId: string) =>
+      admin.execute(sql`update core.outbox_deliveries d set status = 'pending', available_at = now() + interval '1 minute'
+        from core.outbox_messages m where m.outbox_message_id = d.outbox_message_id and m.tenant_id = ${tenantId}::uuid
+          and m.payload_json ->> 'jobId' = ${jobId}`),
     setDelivery: (jobId: string, status: string) =>
       admin.execute(sql`update core.outbox_deliveries d set status = ${status} from core.outbox_messages m
         where m.outbox_message_id = d.outbox_message_id and m.tenant_id = ${tenantId}::uuid
@@ -425,6 +461,29 @@ const partyOwner = (principalId: string, older: string, became: 'lost' | 'unsent
   };
 };
 
+/** Catalog as a product job calls it: it accepts all it is sent, and `calls` keeps what that was. */
+const catalogOwner = (name: string, calls: string[]): readonly SymmyEffectAdapter[] =>
+  [assignSku, setText].map((owned) => ({
+    execute: ({ effect }) =>
+      Effect.sync(() => {
+        calls.push(`${name}:${effect.effectKey}`);
+        return accepted(effect);
+      }),
+    operation: owned,
+    recover: () => Effect.succeed({ status: 'retry_original_key' }),
+  }));
+
+/** Whether a newer job has overtaken a step of this one. */
+const isOvertaken = Effect.fnUntraced(function* isOvertaken({ admin, run }: Fixture, jobId: string) {
+  const steps = yield* admin
+    .select({ effectId: symmyJobEffects.effectId })
+    .from(symmyJobEffects)
+    .where(eq(symmyJobEffects.jobId, jobId));
+  const ids = steps.map(({ effectId }) => effectId);
+  const overtaken = yield* run((executor) => symmyJobExecutionStore(executor).supersededSteps(jobId, ids));
+  return overtaken.size > 0;
+});
+
 it.layer(NodeServices.layer)((suite) => {
   suite.effect(
     'keeps the newer values when an older job of the same customer failed and comes back behind a newer one',
@@ -475,7 +534,7 @@ it.layer(NodeServices.layer)((suite) => {
   ] as const) {
     suite.effect(says, () =>
       Effect.gen(function* overtakenOlderJob() {
-        const fixture = yield* makeFixture(customerPlan);
+        const fixture = yield* makeFixture({ customersBatch: customerPlan });
         const older = yield* fixture.admit('customersBatch', 'older');
         const newer = yield* fixture.admit('customersBatch', 'newer');
         const owner = partyOwner(fixture.principalId, older, became);
@@ -515,7 +574,7 @@ it.layer(NodeServices.layer)((suite) => {
 
   suite.effect('lets newer customer jobs pass one whose worker a release cut off, and ends what they overtook', () =>
     Effect.gen(function* interruptedJob() {
-      const fixture = yield* makeFixture(customerPlan);
+      const fixture = yield* makeFixture({ customersBatch: customerPlan });
       const { admin, admit, delivered, waits } = fixture;
       const older = yield* admit('customersBatch', 'older');
       const newer = yield* admit('customersBatch', 'newer');
@@ -538,10 +597,6 @@ it.layer(NodeServices.layer)((suite) => {
       // Handed back, it waits in the queue and nobody runs it.
       yield* fixture.setDelivery(older, 'pending');
       expect(yield* waits(newer)).toBe(false);
-      // A product has no rule that ends an overtaken step, so its interrupted job still goes first.
-      yield* admin.update(symmyImportJobs).set({ routeKey: 'productsBatch' }).where(eq(symmyImportJobs.jobId, older));
-      expect(yield* waits(newer)).toBe(true);
-      yield* admin.update(symmyImportJobs).set({ routeKey: 'customersBatch' }).where(eq(symmyImportJobs.jobId, older));
 
       const owner = partyOwner(fixture.principalId, older, 'unsent');
       owner.up();
@@ -558,9 +613,91 @@ it.layer(NodeServices.layer)((suite) => {
     ),
   );
 
+  suite.effect('lets a newer product job pass an abandoned one, which then leaves the newer SKU alone', () =>
+    Effect.gen(function* abandonedProduct() {
+      const fixture = yield* makeFixture({ productsBatch: productPlan });
+      const { admin, admit, delivered, waits } = fixture;
+      const older = yield* admit('productsBatch', 'older');
+      const newer = yield* admit('productsBatch', 'newer');
+      // Its next attempt is not due for half an hour, so its place in the queue cannot end the hold.
+      yield* delivered(older, 'pending', [[0, failed]], -30);
+      expect(yield* waits(newer)).toBe(true);
+      yield* admin.execute(sql`update symmy_integration.job_effects set state = 'attempting', version = version + 1,
+          claim_token = ${crypto.randomUUID()}::uuid, lease_until = clock_timestamp() - interval '1 minute'
+        where job_id = ${older}::uuid and effect ->> 'effectKey' = 'sku'`);
+      expect(yield* waits(newer)).toBe(false);
+
+      const calls: string[] = [];
+      const worker = yield* makeDelivery(fixture, (jobId) => catalogOwner(jobId === older ? 'older' : 'newer', calls));
+      yield* worker.deliver(newer);
+      yield* worker.deliver(older);
+      // The text still goes to Catalog, which keeps the newer one itself.
+      expect(calls.toSorted()).toEqual(['newer:sku', 'newer:text', 'older:text']);
+      expect(yield* statusesOf(fixture, older)).toEqual({ sku: 'stale', text: 'accepted_change' });
+    }).pipe(
+      Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+      withStandInDatabaseClock,
+      Effect.scoped,
+    ),
+  );
+
+  suite.effect('overtakes a price only by a newer one in force that starts no earlier', () =>
+    Effect.gen(function* overtakenPrice() {
+      const fixture = yield* makeFixture({ priceListsBatchUpsert: pricePlan });
+      const { admin, admit } = fixture;
+      const older = yield* admit('priceListsBatchUpsert', 'older');
+      const newer = yield* admit('priceListsBatchUpsert', 'newer');
+      const starts = (jobId: string, effectiveFrom: string) =>
+        admin.execute(sql`update symmy_integration.job_effects set effect = jsonb_set(effect, '{intent}',
+          ${JSON.stringify({ _tag: 'PriceDefine', payload: { effectiveFrom } })}::jsonb) where job_id = ${jobId}::uuid`);
+      const [january, february, later] = [
+        '2026-01-01T00:00:00.000Z',
+        '2026-02-01T00:00:00.000Z',
+        '2999-01-01T00:00:00.000Z',
+      ] as const;
+      yield* starts(older, january);
+      yield* starts(newer, february);
+      expect(yield* isOvertaken(fixture, older)).toBe(false);
+      // Sent, and nobody knows yet whether it was written.
+      yield* admin
+        .update(symmyJobEffects)
+        .set({ ownerRequestHash: 'b'.repeat(64), state: 'indeterminate' })
+        .where(eq(symmyJobEffects.jobId, newer));
+      expect(yield* isOvertaken(fixture, older)).toBe(true);
+      yield* admin
+        .update(symmyJobEffects)
+        .set({
+          outcome: sql`jsonb_build_object('effectId', effect_id, 'owner', 'commerce.pricing', 'status', 'accepted_change')`,
+          state: 'settled',
+        })
+        .where(eq(symmyJobEffects.jobId, newer));
+      for (const { expected, newerStarts, olderStarts } of [
+        { expected: true, newerStarts: february, olderStarts: january },
+        { expected: true, newerStarts: january, olderStarts: january },
+        // The older price was planned for after the newer one.
+        { expected: false, newerStarts: january, olderStarts: february },
+        // The newer price is not in force yet.
+        { expected: false, newerStarts: later, olderStarts: january },
+      ]) {
+        yield* starts(older, olderStarts);
+        yield* starts(newer, newerStarts);
+        expect({ newerStarts, olderStarts, overtaken: yield* isOvertaken(fixture, older) }).toEqual({
+          newerStarts,
+          olderStarts,
+          overtaken: expected,
+        });
+      }
+      expect(yield* isOvertaken(fixture, newer)).toBe(false);
+    }).pipe(
+      Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+      withStandInDatabaseClock,
+      Effect.scoped,
+    ),
+  );
+
   suite.effect('ends the overtaken steps of a job that lost its authority and runs again once it is back', () =>
     Effect.gen(function* reopenedJob() {
-      const fixture = yield* makeFixture(customerPlan);
+      const fixture = yield* makeFixture({ customersBatch: customerPlan });
       const { admin, admit, waits } = fixture;
       const older = yield* admit('customersBatch', 'older');
       const newer = yield* admit('customersBatch', 'newer');
@@ -657,6 +794,44 @@ it.layer(NodeServices.layer)((suite) => {
       Effect.scoped,
     ),
   );
+
+  for (const { runs, waiting } of [
+    { runs: 'customersBatch', waiting: 'priceListsBatchUpsert' },
+    { runs: 'priceListsBatchUpsert', waiting: 'customersBatch' },
+  ] as const) {
+    suite.effect(`gives ${runs} its turns while every due job of ${waiting} only waits for an older one`, () =>
+      Effect.gen(function* waitingBacklog() {
+        const fixture = yield* makeFixture();
+        const { admit, delivered, nextJob, rest, setDelivery } = fixture;
+        const worker = yield* makeDelivery(fixture);
+        // The job they all wait for failed and is due only in half an hour.
+        yield* delivered(yield* admit(waiting, 'failed'), 'pending', [[0, failed]], -30);
+        const ran: string[] = [];
+        // A new waiting job arrives for every delivery, so there is always one of them due, and the longest due.
+        yield* delivered(yield* admit(waiting, 'waiting'), 'pending', [], 60);
+        for (let index = 0; index < 11; index += 1) {
+          yield* delivered(yield* admit(waiting, `waiting-${index}`), 'pending', [], 59);
+          yield* delivered(yield* admit(runs, `runs-${index}`), 'pending', [], 5);
+          const jobId = yield* nextJob().pipe(Effect.flatMap(Effect.fromOption));
+          yield* setDelivery(jobId, 'processing');
+          const ended = yield* Effect.result(worker.deliver(jobId));
+          if (Result.isSuccess(ended)) {
+            ran.push(jobId);
+            yield* setDelivery(jobId, 'done');
+          } else {
+            expect(Schema.is(OutboxWorkerDeferred)(ended.failure)).toBe(true);
+            yield* rest(jobId);
+          }
+        }
+        // The longest due job starts, then customers have one delivery in five and prices the other four.
+        expect(ran).toHaveLength(runs === 'customersBatch' ? 2 : 8);
+      }).pipe(
+        Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+        withStandInDatabaseClock,
+        Effect.scoped,
+      ),
+    );
+  }
 
   suite.effect('holds a job for the whole older job of its record, and for no other', () =>
     Effect.gen(function* wholeOlderJob() {

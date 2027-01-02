@@ -501,23 +501,47 @@ interface EffectAttempt {
 
 /** A step with its parents, as the question whether a newer job has overtaken it needs it. */
 type WrittenStep = Pick<EffectAttempt, 'dependencies' | 'effect'>;
-/** The step that names the customer a step writes: a contact and an address are records of their own, their parent's not. */
-const customerStepOf = ({ dependencies: [parent], effect }: WrittenStep): string =>
-  (parent?.effect ?? effect).ref.effectId;
-/** The steps about a customer that a newer job has written. Only an import of customers has any. */
+/**
+ * The step to ask about: of an import of customers the one that names the customer, since a contact and an address are
+ * records of their own. In any other job each step stands for itself.
+ */
+const supersedableStepOf = ({ routeKey }: SymmyExecutionJob, { dependencies: [parent], effect }: WrittenStep): string =>
+  (routeKey === 'customersBatch' ? (parent?.effect ?? effect) : effect).ref.effectId;
+/**
+ * What a job other than an import of customers writes over whatever its owner holds. Catalog itself orders texts and
+ * lifecycles by the admission of their jobs, a create only finds what is there, and memberships have their own order.
+ */
+const replacesValue = Schema.is(
+  Schema.Literals([
+    'commerce.assortment.import-symmy-rule',
+    'commerce.catalog.assign-catalog-media',
+    'commerce.catalog.assign-sku',
+    'commerce.catalog.confirm-gtin',
+    'commerce.pricing.define-price',
+    'commerce.pricing.revise-price',
+    'commerce.tax.import-seller-vat-regime-declarations',
+  ]),
+);
+/** The steps a newer job has overtaken. */
 const supersededSteps = Effect.fn('SymmyJobWorker.supersededSteps')(function* superseded(
   store: SymmyJobExecutionStore,
   job: SymmyExecutionJob,
   steps: readonly WrittenStep[],
 ) {
-  if (job.routeKey !== 'customersBatch') {
+  const asked = steps.flatMap((step) => {
+    const { effectId, operation } = step.effect.ref;
+    return job.routeKey === 'customersBatch' || replacesValue(operation.entrypointKey)
+      ? [{ about: supersedableStepOf(job, step), effectId }]
+      : [];
+  });
+  if (asked.length === 0) {
     return new Set<string>();
   }
-  const customers = yield* store.supersededCustomers(job.jobId, [...new Set(steps.map(customerStepOf))]);
-  return new Set(steps.flatMap((step) => (customers.has(customerStepOf(step)) ? [step.effect.ref.effectId] : [])));
+  const overtaken = yield* store.supersededSteps(job.jobId, [...new Set(asked.map(({ about }) => about))]);
+  return new Set(asked.flatMap(({ about, effectId }) => (overtaken.has(about) ? [effectId] : [])));
 });
 /**
- * How a step ends that a newer job has overtaken: its value is older than what the customer holds. Only one its owner
+ * How a step ends that a newer job has overtaken: its value is older than what the record holds. Only one its owner
  * has not written; what the owner did write is recovered as ever.
  */
 const supersededOutcome = ({ ref }: SymmyPinnedEffect): SymmyExecutionOutcome => ({
@@ -1421,7 +1445,7 @@ type ReopenedCall =
   | { readonly opened: OpenedCall; readonly status: 'send' }
   /** Core rejected the call for good before it wrote anything. */
   | { readonly status: 'rejected' }
-  /** Core holds no answer of the call, and a newer job has written the customers of these effects since. */
+  /** Core holds no answer of the call, and a newer job has overtaken these effects since. */
   | { readonly status: 'overtaken'; readonly superseded: ReadonlySet<string> };
 /**
  * A pinned call after its answer was lost. The resend carries every effect it was sent with, whether or not this
@@ -2427,6 +2451,19 @@ const loadDelivered = Effect.fn('SymmyJobWorker.loadDelivered')(function* loadDe
     : yield* job.failure;
 });
 
+/**
+ * Counts a delivery toward the turns of the two classes, one that only waits for an older job too: a queue of waiting
+ * jobs must not keep the other class from its turn. One whose job was not read counts for the class it was called for.
+ */
+const takeTurn = (otherJobsInARow: Ref.Ref<number>, job: Option.Option<SymmyExecutionJob>) =>
+  Ref.update(otherJobsInARow, (count) => {
+    const customers = Option.match(job, {
+      onNone: () => count >= OTHER_JOBS_IN_A_ROW,
+      onSome: ({ routeKey }) => isSymmyCustomerIntakeRoute(routeKey),
+    });
+    return customers ? 0 : count + 1;
+  });
+
 const executeJob = Effect.fn('SymmyJobWorker.execute')(function* execute(
   payload: { readonly jobId: string },
   context: OutboxWorkerHandlerContext,
@@ -2451,7 +2488,8 @@ const executeJob = Effect.fn('SymmyJobWorker.execute')(function* execute(
         waits: writes && (yield* store.waitsForOlder(payload.jobId)),
       };
     }),
-  );
+  ).pipe(Effect.tapError(() => takeTurn(otherJobsInARow, Option.none())));
+  yield* takeTurn(otherJobsInARow, snapshot.pipe(Option.map(({ current }) => current)));
   // Cached lazily: the effects of a delivery share one identity resolution and eligibility read for a bounded time,
   // while a job that needs no owner call or notification still performs none.
   const readPrincipal = yield* Effect.cachedWithTTL(systemPrincipal(context), systemPrincipalMaxAge);
@@ -2463,8 +2501,6 @@ const executeJob = Effect.fn('SymmyJobWorker.execute')(function* execute(
     // The deferral spends none of the delivery's retries, so a job outlasts whatever holds the older one.
     return yield* new OutboxWorkerDeferred({ wakeAtMs: (yield* Clock.currentTimeMillis) + olderJobWaitMs });
   }
-  // A job that only waited took no turn.
-  yield* Ref.update(otherJobsInARow, (count) => (isSymmyCustomerIntakeRoute(initial.current.routeKey) ? 0 : count + 1));
   const links = dependencyLinksOf(initial.current);
   const runDelivery = Effect.gen(function* runDeliveryEffects() {
     const progress = yield* Ref.make<ExecutionWave>({

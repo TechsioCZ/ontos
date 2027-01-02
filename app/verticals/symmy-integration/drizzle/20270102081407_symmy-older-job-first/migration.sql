@@ -16,9 +16,9 @@ SET LOCAL statement_timeout TO DEFAULT;--> statement-breakpoint
 -- stopped as denied before its owner was called (state blocked: its route or principal lost the authority) holds nobody,
 -- and neither does one whose delivery an operator released. One that keeps failing holds the newer ones for six hours
 -- from its first failed attempt, or for a day when it was not tried again since: a long queue may reach the second
--- attempt late. Waiting for an older job is no failure. A customer job whose worker is gone, with a step still marked as
--- attempted under a lease that ended, holds nobody either: it may be far back in the queue, and when it comes back
--- symmy_superseded_customers ends what a newer job has written since. Other jobs have no such rule, so they still hold.
+-- attempt late. Waiting for an older job is no failure. A job whose worker is gone, with a step still marked as attempted
+-- under a lease that ended, holds nobody either: it may be far back in the queue, and when it comes back
+-- symmy_superseded_steps ends what a newer job has written since.
 CREATE FUNCTION symmy_integration.symmy_job_waits_for_older(p_tenant uuid, p_job uuid)
 RETURNS TABLE(waits boolean) LANGUAGE plpgsql STABLE SECURITY DEFINER
 SET search_path = pg_catalog, symmy_integration, pg_temp SET row_security = on AS $$
@@ -97,10 +97,8 @@ BEGIN
       )
       AND NOT (
         EXISTS (
-          SELECT 1 FROM symmy_integration.import_jobs abandoned
-          JOIN symmy_integration.job_effects e ON e.tenant_id = abandoned.tenant_id AND e.job_id = abandoned.job_id
-          WHERE abandoned.tenant_id = p_tenant AND abandoned.job_id = u.job_id AND abandoned.route_key = 'customersBatch'
-            AND e.state = 'attempting' AND e.lease_until <= clock_timestamp()
+          SELECT 1 FROM symmy_integration.job_effects e
+          WHERE e.tenant_id = p_tenant AND e.job_id = u.job_id AND e.state = 'attempting' AND e.lease_until <= clock_timestamp()
         )
         AND NOT EXISTS (
           SELECT 1 FROM symmy_integration.job_effects e
@@ -127,11 +125,17 @@ REVOKE ALL ON FUNCTION symmy_integration.symmy_job_waits_for_older(uuid, uuid) F
 --> statement-breakpoint
 GRANT EXECUTE ON FUNCTION symmy_integration.symmy_job_waits_for_older(uuid, uuid) TO ontos_runtime;
 --> statement-breakpoint
--- The customers of a job, each named by one of its steps, that a newer job has written. A job let past an older one
--- that kept failing must stay the last word when the older one comes back, also when it changed nothing: an owner that
--- finds the value it holds keeps no trace of who confirmed it last. The ledger does. Every other write of a customer
--- waits for its create-party, so that step is settled as accepted before the newer job sends anything else.
-CREATE FUNCTION symmy_integration.symmy_superseded_customers(p_tenant uuid, p_job uuid, p_effects uuid[])
+-- Those of the given steps that a newer job has overtaken. A job let past an older one that kept failing or lost its
+-- worker must stay the last word when the older one comes back, also when it changed nothing: an owner that finds the
+-- value it holds keeps no trace of who confirmed it last. The ledger does.
+-- An import of customers asks about the steps that name its customers. Every other write of a customer waits for its
+-- create-party, so that step is settled as accepted before the newer job sends anything else.
+-- Any other job asks about each step that replaces a value (the worker names those operations). Overtaken is one the
+-- newer job has written for the same record, or sent without knowing the answer yet. What the newer job does not state stays the older one's
+-- to write. A price counts from its start: one planned for later overtakes nothing before that, and a later start
+-- outlasts an earlier one. Catalog itself orders texts and lifecycles of a record by the admission of their jobs, and a
+-- create only finds what is there.
+CREATE FUNCTION symmy_integration.symmy_superseded_steps(p_tenant uuid, p_job uuid, p_effects uuid[])
 RETURNS TABLE(effect_id uuid) LANGUAGE plpgsql STABLE SECURITY DEFINER
 SET search_path = pg_catalog, symmy_integration, pg_temp SET row_security = on AS $$
 BEGIN
@@ -141,24 +145,43 @@ BEGIN
   RETURN QUERY
   SELECT mine.effect_id FROM symmy_integration.import_jobs j
   JOIN symmy_integration.job_effects mine ON mine.tenant_id = j.tenant_id AND mine.job_id = j.job_id
+  CROSS JOIN LATERAL (
+    SELECT mine.effect #>> '{ref,operation,entrypointKey}' AS operation,
+      coalesce(mine.effect #>> '{intent,request,payload,effectiveFrom}', mine.effect #>> '{intent,payload,effectiveFrom}') AS starts
+  ) own
   WHERE j.tenant_id = p_tenant AND j.job_id = p_job AND mine.effect_id = ANY(p_effects)
     AND EXISTS (
       SELECT 1 FROM symmy_integration.job_effects e
       JOIN symmy_integration.import_jobs newer ON newer.tenant_id = e.tenant_id AND newer.job_id = e.job_id
+      CROSS JOIN LATERAL (
+        SELECT e.effect #>> '{ref,operation,entrypointKey}' AS operation,
+          coalesce(e.effect #>> '{intent,request,payload,effectiveFrom}', e.effect #>> '{intent,payload,effectiveFrom}') AS starts,
+          e.state = 'settled' AND e.outcome ->> 'status' IN ('accepted_change', 'accepted_no_change', 'duplicate') AS accepted
+      ) its
       WHERE e.tenant_id = p_tenant
         AND e.effect #>> '{ref,occurrence,record,sourceRecordId}' = mine.effect #>> '{ref,occurrence,record,sourceRecordId}'
         AND (e.effect #> '{ref,occurrence,record}') - 'route' = (mine.effect #> '{ref,occurrence,record}') - 'route'
-        AND e.effect #>> '{ref,operation,entrypointKey}' = 'party.registry.create-party'
-        AND e.state = 'settled' AND e.outcome ->> 'status' IN ('accepted_change', 'accepted_no_change', 'duplicate')
         AND (newer.admitted_at, coalesce(newer.request_part, 0), newer.job_id)
           > (j.admitted_at, coalesce(j.request_part, 0), j.job_id)
+        AND CASE WHEN j.route_key = 'customersBatch' THEN
+          its.operation = 'party.registry.create-party' AND its.accepted
+        ELSE
+          (its.accepted OR (e.state IN ('attempting', 'indeterminate') AND e.owner_request_hash IS NOT NULL))
+          AND CASE
+            -- A record of a price is one price, whether a job defines or revises it.
+            WHEN own.operation IN ('commerce.pricing.define-price', 'commerce.pricing.revise-price') THEN
+              its.operation IN ('commerce.pricing.define-price', 'commerce.pricing.revise-price')
+              AND its.starts::timestamptz BETWEEN own.starts::timestamptz AND clock_timestamp()
+            ELSE its.operation = own.operation
+          END
+        END
     );
 END;
 $$;
 --> statement-breakpoint
-REVOKE ALL ON FUNCTION symmy_integration.symmy_superseded_customers(uuid, uuid, uuid[]) FROM PUBLIC;
+REVOKE ALL ON FUNCTION symmy_integration.symmy_superseded_steps(uuid, uuid, uuid[]) FROM PUBLIC;
 --> statement-breakpoint
-GRANT EXECUTE ON FUNCTION symmy_integration.symmy_superseded_customers(uuid, uuid, uuid[]) TO ontos_runtime;
+GRANT EXECUTE ON FUNCTION symmy_integration.symmy_superseded_steps(uuid, uuid, uuid[]) TO ontos_runtime;
 --> statement-breakpoint
 -- The due job that runs next before its time, and the due time that puts it in front of the Tenant's other due jobs.
 -- A job that a release interrupted comes first, whatever it imports: it is nearly finished, and the release gave it a new

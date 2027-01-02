@@ -159,16 +159,16 @@ const nextJobInTurn = defineScopedRoutine({
   resultSchema: Schema.Struct({ due_at: Schema.Date, job_id: SymmyJobIdSchema }),
   routineKey: 'symmy-job.next-in-turn',
 });
-const supersededCustomers = defineScopedRoutine({
+const supersededSteps = defineScopedRoutine({
   ...routineBase,
-  name: 'symmy_superseded_customers',
+  name: 'symmy_superseded_steps',
   parameters: [
     { source: 'tenantId', type: 'uuid' },
     { source: 'input', type: 'uuid' },
     { source: 'input', type: 'uuid[]' },
   ],
   resultSchema: Schema.Struct({ effect_id: Schema.String }),
-  routineKey: 'symmy-job.superseded-customers',
+  routineKey: 'symmy-job.superseded-steps',
 });
 const refusedItemsSchema = Schema.OptionFromNullOr(Schema.Int);
 const readOutcomes = defineScopedRoutine({
@@ -677,8 +677,8 @@ interface SymmyJobExecutionStore {
     version: number,
     outcome: SymmyExecutionOutcome,
   ) => Effect.Effect<boolean, SymmyJobExecutionStoreError>;
-  /** Those of the given steps whose own source record is a customer that a newer job has written. */
-  readonly supersededCustomers: (
+  /** Those of the given steps a newer job has overtaken. An import of customers names the steps of its customers. */
+  readonly supersededSteps: (
     jobId: string,
     effectIds: readonly string[],
   ) => Effect.Effect<ReadonlySet<string>, SymmyJobExecutionStoreError>;
@@ -950,11 +950,11 @@ export const symmyJobExecutionStore = (transaction: ScopedRoutineInvoker): Symmy
       .pipe(Effect.mapError(unavailable));
     return row?.applied ?? false;
   }),
-  supersededCustomers: Effect.fn('SymmyJobExecution.supersededCustomers')(function* supersededCustomersOf(
+  supersededSteps: Effect.fn('SymmyJobExecution.supersededSteps')(function* supersededStepsOf(
     jobId: string,
     effectIds: readonly string[],
   ) {
-    const rows = yield* transaction.invoke(supersededCustomers, [jobId, effectIds]).pipe(Effect.mapError(unavailable));
+    const rows = yield* transaction.invoke(supersededSteps, [jobId, effectIds]).pipe(Effect.mapError(unavailable));
     return new Set(rows.map(({ effect_id: effectId }) => effectId));
   }),
   waitsForOlder: Effect.fn('SymmyJobExecution.waitsForOlder')(function* waitsForOlderJob(jobId: string) {

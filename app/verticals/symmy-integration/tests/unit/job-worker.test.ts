@@ -408,8 +408,8 @@ const harness = () => {
   let orderReady = true;
   /** Whether an older job that names a record of this one is still open. */
   let olderJobOpen = false;
-  /** The steps that name a customer a newer job has written. */
-  const supersededCustomers = new Set<string>();
+  /** The steps a newer job has overtaken. */
+  const supersededSteps = new Set<string>();
   /** What the claim makes of one effect: held by another delivery, waiting for an earlier order, or refused for good. */
   const lineage = new Map<string, 'busy' | 'free' | 'waiting' | 'refused'>();
   let notified = 0;
@@ -882,10 +882,10 @@ const harness = () => {
         };
         return true;
       }),
-    supersededCustomers: (_jobId: string, ids: readonly string[]) =>
+    supersededSteps: (_jobId: string, ids: readonly string[]) =>
       Effect.sync(() => {
         statements += 1;
-        return new Set(ids.filter((id) => supersededCustomers.has(id)));
+        return new Set(ids.filter((id) => supersededSteps.has(id)));
       }),
     waitsForOlder: () =>
       Effect.sync(() => {
@@ -1104,7 +1104,7 @@ const harness = () => {
     },
     stateRefreshes: () => stateRefreshes,
     stateRefreshRows: () => stateRefreshRows,
-    supersededCustomers,
+    supersededSteps,
     systemEligibilityReads: () => systemEligibilityReads,
     systemEligible: (value: boolean) => {
       systemEligible = value;
@@ -3754,7 +3754,7 @@ describe('Symmy bulk owner calls', () => {
     Effect.gen(function* leavesOutSuperseded() {
       const overtaken = harness();
       overtaken.replaceJob({ ...customersJob(group(3)), routeKey: 'customersBatch' });
-      overtaken.supersededCustomers.add(customerId(1));
+      overtaken.supersededSteps.add(customerId(1));
       const owner = bulkOwner(overtaken, [{ bulkActionKey, operation }]);
       yield* (yield* owner.worker).execute({ jobId }, context);
       expect(owner.calls.map(({ effectIds }) => effectIds)).toEqual([[customerId(0), customerId(2)]]);
@@ -3784,7 +3784,7 @@ describe('Symmy bulk owner calls', () => {
         lost.deliver(delivery);
         const worker = yield* lost.worker;
         yield* worker.execute({ jobId }, context).pipe(Effect.flip);
-        sent.supersededCustomers.add(customerId(0));
+        sent.supersededSteps.add(customerId(0));
         const next = yield* Effect.forkChild(worker.execute({ jobId }, context));
         yield* TestClock.adjust('30 seconds');
         yield* Fiber.join(next);
