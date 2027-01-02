@@ -13,6 +13,31 @@ const decodeSitemap = Schema.decodeUnknownPromise(
     Schema.Struct({ products: Schema.Array(Schema.String), texts: Schema.Array(Schema.String) }),
   ),
 );
+const copiedPagesFile = fileURLToPath(
+  new URL("../../../scripts/demo/fixtures/akros-legacy-pages/posts.json", import.meta.url),
+);
+const decodeCopiedPages = Schema.decodeUnknownPromise(
+  Schema.fromJsonString(Schema.Array(Schema.Struct({ url: Schema.String }))),
+);
+
+const HELD_PAGES = [
+  "filter",
+  "kariera",
+  "kategorie2",
+  "kategorie3",
+  "klicova-slova",
+  "list",
+  "motivation_sold_out",
+  "nabidka-partnerskych-banneru",
+  "optimalizator",
+  "podkategorie-1-1",
+  "podkategorie-2",
+  "podkategorie-4",
+  "svatky-26",
+  "upozorneni3",
+  "vyroba-skladovacich-systemu",
+  "welcometext",
+];
 
 const build = (live: string[], products: string[], texts: string[] = []) =>
   buildLegacyRedirects({
@@ -91,6 +116,25 @@ describe("legacy redirects", () => {
     const { redirects } = build(["/kategorie/prime-kontakty"], [], ["prime-kontakty"]);
     expect(redirects.categories).toEqual([]);
     expect(redirects.pages).toEqual(["/kontakty prime-kontakty"]);
+  });
+
+  it("sends an information page copied from the old shop to its copy and leaves a held one gone", async () => {
+    const copied = await decodeCopiedPages(await readFile(copiedPagesFile, "utf-8"));
+    rstest.stubEnv("STOREFRONT_BRAND", "akros");
+    try {
+      const slugs = copied.map(({ url }) => new URL(url).pathname.slice(1));
+      expect(slugs).toHaveLength(16);
+      for (const slug of slugs) {
+        expect(legacyAddress(`/${slug}`, "")).toEqual({ href: `/${slug}`, kind: "moved" });
+      }
+      // Test, foreign, empty and outdated pages wait for AKROS, so nothing may point to them.
+      for (const slug of HELD_PAGES) {
+        expect(slugs).not.toContain(slug);
+        expect(legacyAddress(`/${slug}`, "")).toEqual({ kind: "gone" });
+      }
+    } finally {
+      rstest.unstubAllEnvs();
+    }
   });
 
   it("knows every address of the old sitemap", async () => {

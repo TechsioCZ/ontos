@@ -2,6 +2,7 @@
 // the CDN keep them for a year. The catalogue then names the CDN address instead of the old shop's.
 import { detectImageMimeType } from '@app/core-runtime/media/image-contract';
 import type { MediaImageMimeType } from '@app/core-runtime/media/image-contract';
+import type { MediaDocumentMimeType } from '@app/core-runtime/media/document-contract';
 import { ByteSize, Config, Console, DateTime, Effect, FileSystem, Option, Path, Schema } from 'effect';
 import type { Duration } from 'effect';
 import { HttpClient, HttpClientRequest, HttpIncomingMessage } from 'effect/http';
@@ -201,7 +202,8 @@ export const cdnConfig = Config.all({
   secretAccessKey: Config.Redacted('MEDIA_CDN_S3_SECRET_ACCESS_KEY'),
 });
 type CdnConfig = Config.Success<typeof cdnConfig>;
-export const cdnKey = (hash: string, mime: MediaImageMimeType) => `images/${hash}.${EXTENSIONS[mime]}`;
+export const cdnKey = (hash: string, mime: MediaDocumentMimeType | MediaImageMimeType) =>
+  mime === 'application/pdf' ? `files/${hash}.pdf` : `images/${hash}.${EXTENSIONS[mime]}`;
 
 const s3 = Effect.fn('AkrosCdn.s3')(function* s3(
   config: CdnConfig,
@@ -231,7 +233,11 @@ const s3 = Effect.fn('AkrosCdn.s3')(function* s3(
 /** Uploads once, then proves the public address answers with the same bytes before anything may name it. */
 export const publishPhoto = Effect.fn('AkrosCdn.publish')(function* publish(
   config: CdnConfig,
-  photo: { readonly bytes: Uint8Array; readonly hash: string; readonly mime: MediaImageMimeType },
+  photo: {
+    readonly bytes: Uint8Array;
+    readonly hash: string;
+    readonly mime: MediaDocumentMimeType | MediaImageMimeType;
+  },
 ) {
   const key = cdnKey(photo.hash, photo.mime);
   const stored = yield* s3(config, 'HEAD', key);
