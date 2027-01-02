@@ -508,9 +508,13 @@ describe("the verdict on a cart whose products were read before", () => {
       }),
     ];
     const quote = await quoteInRequest(cart(1, 121));
-    expect(quote).toMatchObject({ canCheckout: false, priceChanged: true, totals: null });
+    expect(quote).toMatchObject({
+      canCheckout: true,
+      cart: { lines: [{ priceExcludingVatMinor: 90, priceMinor: 109 }] },
+      priceChanged: true,
+    });
     expect(reported()).toMatchObject([
-      { decision: "price-refused", outcome: "completed", ownerCalls: 1, speculation: "asked" },
+      { decision: "corrected", mismatch: ["price"], outcome: "completed", ownerCalls: 2 },
     ]);
   });
 
@@ -594,14 +598,14 @@ describe("the verdict on a cart whose products were read before", () => {
 
   it("is not asked for early about a cart the known products refuse", async () => {
     const held = cart(1, 121);
-    // No published price: the shopper has to accept the current one first.
+    // No published price: only the fresh products say the current one.
     await quoteInRequest({
       ...held,
       lines: held.lines.map((line) => ({ ...line, priceExcludingVatMinor: 101 })),
     });
-    expect(actionSent).toHaveLength(0);
+    expect(actionSent).toHaveLength(1);
     expect(reported()).toMatchObject([
-      { decision: "price-refused", ownerCalls: 0, speculation: "products-refused" },
+      { decision: "fresh", ownerCalls: 1, speculation: "products-refused" },
     ]);
   });
 });
@@ -789,18 +793,18 @@ describe("server cart quote", () => {
     expect(JSON.stringify(first)).not.toContain(priceGroupId);
     priceGroupId = "44444444-4444-4444-8444-444444444444";
     const changed = await quoteInRequest(first.cart);
-    expect(changed.priceChanged).toBe(true);
-    expect(changed.canCheckout).toBe(false);
+    // Another group at the same amounts: only the internal stamp moved.
+    expect(changed.cart.lines[0].priceGroupStamp).not.toBe(first.cart.lines[0].priceGroupStamp);
+    expect(changed.priceChanged).toBe(false);
+    expect(changed.canCheckout).toBe(true);
     expect(JSON.stringify(changed)).not.toContain(priceGroupId);
-    expect(actionSent).toHaveLength(1);
-    const accepted = await quoteInRequest(changed.cart);
-    expect(accepted.canCheckout).toBe(true);
+    expect(actionSent).toHaveLength(2);
     expect(await actionSent.at(-1)?.json()).toMatchObject({
       command: { dryRun: true, lines: [{ customerGroupPrice: { priceGroupId } }] },
     });
   });
 
-  it("returns the owner's breakdown and requires confirmation if the cutting charge changes", async () => {
+  it("returns the owner's breakdown and reports a changed cutting charge with its current total", async () => {
     const cut = { cutLengthMm: 1000, pieceCount: 2 };
     const cutQuote = {
       ...cut,
@@ -836,9 +840,10 @@ describe("server cart quote", () => {
       lines: [{ ...line, cutQuote: { ...cutQuote, cuttingGrossMinor: 2000 } }],
     });
     expect(changed).toMatchObject({
-      canCheckout: false,
+      canCheckout: true,
       cart: { lines: [{ cutQuote }] },
       priceChanged: true,
+      totals: { totalMinor: 2662 },
     });
   });
 
@@ -1090,7 +1095,7 @@ describe("server cart quote", () => {
     });
   });
 
-  it("moves a line whose quantity reached a break to that break without asking to accept a new price", async () => {
+  it("moves a line whose quantity reached a break to that break without calling it a price change", async () => {
     catalog = { products: [product({})], revision: 3 };
     // The line kept its base price when the shopper raised the quantity in the cart.
     const quote = await quoteInRequest(cart(500, 121), "PPL");
@@ -1106,7 +1111,7 @@ describe("server cart quote", () => {
     expect(payload.command.lines[0]).toMatchObject({ expectedUnitPriceMinor: 90, quantity: 500 });
   });
 
-  it("still asks to accept a price the catalog no longer publishes", async () => {
+  it("totals the current price when the catalog no longer publishes the held one, in one owner check", async () => {
     catalog = {
       products: [
         product({
@@ -1122,9 +1127,11 @@ describe("server cart quote", () => {
     };
     const quote = await quoteInRequest(cart(500, 121));
     expect(quote.priceChanged).toBe(true);
-    expect(quote.canCheckout).toBe(false);
+    expect(quote.canCheckout).toBe(true);
     expect(quote.cart.lines[0]).toMatchObject({ priceExcludingVatMinor: 99, priceMinor: 120 });
-    expect(actionRequests()).toHaveLength(0);
+    expect(actionRequests()).toHaveLength(1);
+    const payload = await actionRequests()[0]?.json();
+    expect(payload.command.lines[0]).toMatchObject({ expectedUnitPriceMinor: 99, quantity: 500 });
   });
 
   it("keeps the cart blocked when OntOS itself rejects a line", async () => {

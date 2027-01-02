@@ -15,14 +15,9 @@ import {
   useCheckoutDeliveryId,
   useCheckoutPaymentMethodId,
 } from "@/features/checkout/checkout-provider";
-import {
-  cartLineKey,
-  getCartSubtotal,
-  getLineTotal,
-  formatQuantity,
-} from "@/features/cart/cart-state";
-import type { CartState } from "@/features/cart/cart-state";
-import { useDictionary, useFormatPrice, useStorePathname } from "./market-context";
+import { cartLineKey } from "@/features/cart/cart-state";
+import type { CartLine, CartState } from "@/features/cart/cart-state";
+import { useDictionary, useStorePathname } from "./market-context";
 import { marketRequestHeaders } from "./market-locale";
 import { hasVerifiedPrices, isCartQuote } from "./cart-quote";
 import type { Quote, QuoteLineIssue } from "./cart-quote";
@@ -47,8 +42,10 @@ export interface CartQuoteState {
    */
   lastQuote: Quote | null;
   lineIssues: (productId: string, variantId?: string) => QuoteLineIssue[];
+  /** The line with the price it had when the shopper last changed the cart, before checks brought the current ones. */
+  previousLine: (line: CartLine) => CartLine | undefined;
   quote: Quote | null;
-  /** Shows a quote the order check read itself (for example new prices to accept). */
+  /** Shows a quote the order check read itself (for example new prices). */
   receive: ReceiveCartQuote;
   retry: () => void;
   status: "checking" | "ready" | "error";
@@ -121,7 +118,7 @@ const getBlockedReason = (
   if (quote?.belowMinimum === true) {
     return quote.issues[0] ?? blocked.issues;
   }
-  return quote?.priceChanged === true ? blocked.priceChanged : blocked.issues;
+  return blocked.issues;
 };
 
 /** The cart, delivery and payment a quote answered for. */
@@ -148,21 +145,24 @@ interface QuoteSink {
   guestMarket: string | null;
   /** The refreshed cart this answer already covers: its subscription needs no check of its own. */
   handOver: (fingerprint: string) => void;
+  /** Keeps the prices a check replaces, until the shopper changes the cart. */
+  keepPrevious: (cart: CartState, nextCart: CartState) => void;
   update: (snapshot: Partial<QuoteSnapshot>) => void;
 }
 
-/** Shows a quote and takes its refreshed sales limits (or accepted cart) into the cart. */
+/** Shows a quote and takes its current prices (or only its sales limits, when refused) into the cart. */
 const applyQuote = (
   { cart, deliveryId, paymentMethodId }: QuotedScope,
   quote: Quote,
-  { dispatch, guestMarket, handOver, update }: QuoteSink,
+  { dispatch, guestMarket, handOver, keepPrevious, update }: QuoteSink,
 ) => {
-  // A rejected quote refreshes limits and measurements, never quantities or unaccepted prices.
+  // A rejected quote refreshes limits and measurements, never quantities or prices.
   // The account schema and the quote can serialize identical lines in different key orders.
   // Keep the cart and its fingerprint in that case: a read must not advance the account revision.
   const refreshed = refreshSalesLimits(cart, quote);
   const nextCart = Equal.equals(cart, refreshed) ? cart : refreshed;
   const fingerprint = scopeFingerprint({ cart: nextCart, deliveryId, paymentMethodId });
+  keepPrevious(cart, nextCart);
   update({ error: "", verified: { fingerprint, guestMarket, quote } });
   if (nextCart !== cart) {
     // The updated cart starts its own subscription.
@@ -188,6 +188,8 @@ interface QuoteSnapshot {
   /** The current scope is waiting for its quote: one is in flight, or due as soon as the tab is visible. */
   checking: boolean;
   error: string;
+  /** `cart` as the latest check left it, `previous` as the shopper did. */
+  prices: { cart: CartState; previous: CartState } | null;
   receive?: ReceiveCartQuote;
   verified: VerifiedQuote | null;
 }
@@ -249,6 +251,7 @@ const subscribeCartQuote = ({
   dispatch,
   enabled,
   handOver,
+  keepPrevious,
   paymentMethodId,
   quoteFailure,
   settleMs,
@@ -281,7 +284,13 @@ const subscribeCartQuote = ({
         return;
       }
       cancel();
-      applyQuote(scope, quote, { dispatch, guestMarket, handOver, update: settle });
+      applyQuote(scope, quote, {
+        dispatch,
+        guestMarket,
+        handOver,
+        keepPrevious,
+        update: settle,
+      });
     };
     currentReceiver = receive;
     update({ ...snapshot, receive });
@@ -308,6 +317,7 @@ const subscribeCartQuote = ({
           dispatch,
           guestMarket,
           handOver,
+          keepPrevious,
           update: settle,
         });
       }
@@ -343,8 +353,13 @@ const subscribeCartQuote = ({
 };
 
 /** The newest answer stays until a newer one replaces it: a request in flight or a failed one never blanks prices. */
-const createQuoteStore = (verified: VerifiedQuote | null = null) => {
-  const initialSnapshot: QuoteSnapshot = { checking: false, error: "", verified };
+const createQuoteStore = (held?: Pick<QuoteSnapshot, "prices" | "verified">) => {
+  const initialSnapshot: QuoteSnapshot = {
+    checking: false,
+    error: "",
+    prices: held?.prices ?? null,
+    verified: held?.verified ?? null,
+  };
   let snapshot = initialSnapshot;
   const listeners = new Set<() => void>();
   const update = (patch: Partial<QuoteSnapshot>) => {
@@ -357,6 +372,12 @@ const createQuoteStore = (verified: VerifiedQuote | null = null) => {
   let step: string | null = null;
   const handOver = (fingerprint: string) => {
     handedOver = fingerprint;
+  };
+  const keepPrevious = (cart: CartState, nextCart: CartState) => {
+    const { prices } = snapshot;
+    update({
+      prices: { cart: nextCart, previous: prices?.cart === cart ? prices.previous : cart },
+    });
   };
   /** The latest check confirmed exactly this scope for this session: none is pending and none failed since. */
   const confirms = (fingerprint: string) =>
@@ -379,7 +400,14 @@ const createQuoteStore = (verified: VerifiedQuote | null = null) => {
       ({ step } = scope);
     }
     handedOver = null;
-    return subscribeCartQuote({ ...scope, checkNow, handOver, settleMs: opened ? 0 : 100, update });
+    return subscribeCartQuote({
+      ...scope,
+      checkNow,
+      handOver,
+      keepPrevious,
+      settleMs: opened ? 0 : 100,
+      update,
+    });
   };
   const subscribe = (listener: () => void) => {
     listeners.add(listener);
@@ -409,8 +437,8 @@ const useCartQuoteValue = (): CartQuoteState => {
   const fingerprint = scopeFingerprint({ cart, deliveryId, paymentMethodId });
   // Entering the recap always checks the cart again: the shopper decides on what OntOS says now.
   const step = useStorePathname();
-  const [store, setStore] = useState(createQuoteStore);
-  const { checking, error, receive, verified } = useSyncExternalStore(
+  const [store, setStore] = useState(() => createQuoteStore());
+  const { checking, error, prices, receive, verified } = useSyncExternalStore(
     store.subscribe,
     store.getSnapshot,
     store.getServerSnapshot,
@@ -466,11 +494,15 @@ const useCartQuoteValue = (): CartQuoteState => {
           issue.productId === productId &&
           (issue.variantId ?? undefined) === (variantId ?? undefined),
       ),
+    previousLine: (line) =>
+      prices?.cart === cart
+        ? prices.previous.lines.find((candidate) => cartLineKey(candidate) === cartLineKey(line))
+        : undefined,
     quote,
     receive: (scope, answer) => receive?.(scope, answer),
     // A retry starts a new subscription but retains any still-fresh verification.
     retry: () => {
-      setStore(createQuoteStore(store.getSnapshot().verified));
+      setStore(createQuoteStore(store.getSnapshot()));
     },
     status,
   };
@@ -484,66 +516,6 @@ export const CartQuoteProvider = ({ children }: { children: ReactNode }) => {
 
 /** null outside the checkout (or in tests without a provider): callers behave as before. */
 export const useCartQuote = (): CartQuoteState | null => useContext(CartQuoteContext);
-
-const QuotePriceChanges = ({ checking, quote }: { checking: boolean; quote: Quote }) => {
-  const cs = useDictionary();
-  const { cart, dispatch } = useCart();
-  const formatPrice = useFormatPrice();
-  const formatTotal = (minor: number | null) => (minor === null ? "—" : formatPrice(minor));
-  return (
-    <div role="alert">
-      <p className="font-bold">{cs.cart.quote.priceChangedTitle}</p>
-      <p>{cs.cart.quote.priceChangedHint}</p>
-      <ul className="my-4 grid gap-4">
-        {quote.cart.lines.map((next) => {
-          const previous = cart.lines.find((line) => cartLineKey(line) === cartLineKey(next));
-          if (!previous) {
-            return null;
-          }
-          const before = getLineTotal(previous);
-          const after = getLineTotal(next);
-          if (
-            previous.priceMinor === next.priceMinor &&
-            before === after &&
-            previous.priceGroupStamp === next.priceGroupStamp
-          ) {
-            return null;
-          }
-          return (
-            <li className="min-w-0 wrap-anywhere" key={cartLineKey(next)}>
-              <p className="font-bold">
-                {next.name}
-                {next.variantLabel !== undefined && next.variantLabel !== ""
-                  ? ` – ${next.variantLabel}`
-                  : ""}
-              </p>
-              <p>
-                {cs.cart.quote.unitPriceLine(next.unit)} {formatPrice(previous.priceMinor)} →{" "}
-                <strong>{formatPrice(next.priceMinor)}</strong>
-              </p>
-              <p>
-                {cs.cart.quote.priceChangeLine(formatQuantity(next.quantity), next.unit)}{" "}
-                {formatTotal(before)} → <strong>{formatTotal(after)}</strong>
-              </p>
-            </li>
-          );
-        })}
-      </ul>
-      <p className="mb-4 font-bold">
-        {cs.cart.quote.goodsTotal}: {formatTotal(getCartSubtotal(cart))} →{" "}
-        {formatTotal(getCartSubtotal(quote.cart))}
-      </p>
-      <Button
-        disabled={checking}
-        onClick={() => dispatch({ cart: quote.cart, expectedCart: cart, type: "revalidate" })}
-        size="sm"
-        type="button"
-      >
-        {cs.cart.quote.acceptPrices}
-      </Button>
-    </div>
-  );
-};
 
 const QuoteStatus = ({ checking }: { checking: boolean }) => {
   const { checking: pending, verified } = useDictionary().cart.quote;
@@ -559,6 +531,12 @@ const QuoteStatus = ({ checking }: { checking: boolean }) => {
   );
 };
 
+/** The owner refused only a price that moved during the check itself: no edit helps, another check does. */
+const movedDuringCheck = ({ lineIssues = [], priceChanged }: Quote) =>
+  priceChanged &&
+  lineIssues.length > 0 &&
+  lineIssues.every(({ code }) => code === "OWNER_REJECTED");
+
 const QuoteDetails = ({
   checking,
   error,
@@ -570,12 +548,10 @@ const QuoteDetails = ({
     return <output>{cs.checkout.errors.minimumGoods}</output>;
   }
   let confirmation: ReactNode = null;
-  if (quote.priceChanged) {
-    confirmation = <QuotePriceChanges checking={checking} quote={quote} />;
-  } else if (quote.canCheckout) {
+  if (quote.canCheckout) {
     // A previous confirmation is no longer authoritative after a failed refresh.
     confirmation = checking || error === "" ? <QuoteStatus checking={checking} /> : null;
-  } else if (quote.issues.length === 0) {
+  } else if (quote.issues.length === 0 || movedDuringCheck(quote)) {
     confirmation = (
       <div className="grid gap-3" role="alert">
         <p>{cs.cart.quote.notConfirmed(error)}</p>

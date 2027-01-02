@@ -251,10 +251,8 @@ reason codes: the storefront words the code at the edge.
 - `src/ontos/quote.ts`: the dry-run issues use it (the BFF's own checks were already localized).
 - `src/app/api/ontos/orders/route.ts`: a 409 rejection rewrites each `issues[].message` and the joined `message`, so
   `checkout-response.ts` (`errors.stockAdjust(...)`) shows the market language too.
-- `src/ontos/cart-revalidation.tsx`: the last literal of the price-change panel („Za {unit}:“) is
-  `cart.quote.unitPriceLine(unit)`.
 - Dictionaries: `server.cart.{variantRequired, stockShort, quantityRejected, priceChanged, priceChangedPlain,
-  shippingPriceChanged, marketUnavailable, ownerRejected}` and `cart.quote.unitPriceLine` in cs/sk/en. Czech output for
+  shippingPriceChanged, marketUnavailable, ownerRejected}` in cs/sk/en. Czech output for
   the owner codes reads like before (the owner's own Czech sentences, now from `cs.ts`).
 - Tests: `tests/unit/ontos-owner-issues.test.ts` (every code in sk/en without Czech, numbers kept, English dry run,
   Slovak 409 order).

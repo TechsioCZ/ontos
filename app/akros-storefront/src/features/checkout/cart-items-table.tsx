@@ -17,6 +17,7 @@ import {
   getLineNet,
   getLineTotal,
   getMaximumOrderQuantity,
+  getPriceRise,
   stockSplit,
   typedOrderQuantity,
 } from "@/features/cart/cart-state";
@@ -324,6 +325,31 @@ const QuantityPrice = ({ confirmed }: { confirmed: ConfirmedLine | null }) => {
   );
 };
 
+/** The shop raised the line's price since the customer last changed the cart; the cart already charges the new one. */
+const PriceRise = ({ line, quote }: { line: CartLine; quote: CartQuoteState | null }) => {
+  const cs = useDictionary();
+  const money = useMoney();
+  const business = useMarket()?.business === true;
+  const previous = quote?.previousLine(line);
+  const rise = previous === undefined ? null : getPriceRise(previous, line, business);
+  if (rise === null) {
+    return null;
+  }
+  const now = formatPrice(rise.to, money);
+  return (
+    <output className="basis-full" data-sf-price-rise>
+      <StatusText size="sm" status="warning">
+        {cs.cart.priceRaised(
+          formatPrice(rise.from, money),
+          business ? `${now} ${cs.product.excludingVat}` : now,
+          line.quantity.toLocaleString(money.locale, { maximumFractionDigits: 6 }),
+          line.unit,
+        )}
+      </StatusText>
+    </output>
+  );
+};
+
 const CartTransfer = ({ line }: { line: CartLine }) => {
   const { activeCartId, carts, ready, transfer } = useCart();
   const copy = useDictionary().checkout.selector;
@@ -499,6 +525,7 @@ export const CartItemsTable = ({ showHeader = false }: { showHeader?: boolean })
                         {line.variantLabel}
                       </span>
                     )}
+                    <PriceRise line={line} quote={quote} />
                     {line.cut === undefined && line.yourPrice && (
                       <YourPrice confirmed={confirmedLine(line)} />
                     )}

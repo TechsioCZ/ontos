@@ -12,7 +12,7 @@ import {
   ShippingMethodSchema,
 } from "@app/merchandise-storefront-contracts/merchandise-model";
 import type { ShippingMethod } from "@app/merchandise-storefront-contracts/merchandise-model";
-import { cartLineKey, CartPriceGroupStampSchema } from "@/features/cart/cart-state";
+import { cartLineKey, CartPriceGroupStampSchema, getLineTotal } from "@/features/cart/cart-state";
 import { getConfig } from "./config";
 import { Option, Schema } from "effect";
 import { createOperation } from "@ontos/storefront-runtime";
@@ -182,6 +182,7 @@ export interface CartQuote {
   cart: CartState;
   issues: string[];
   lineIssues: QuoteLineIssue[];
+  /** The cart asked about carries another price than `cart`, which has the current ones `totals` was computed from. */
   priceChanged: boolean;
   totals: QuoteTotals | null;
 }
@@ -368,7 +369,7 @@ interface QuoteFacts {
    * The verdict the check used: the early one, one asked without an early one, or one asked because the early question
    * was another. A refusal by the fresh products needs none; `none`: the check ended before it got that far.
    */
-  decision: "corrected" | "fresh" | "none" | "price-refused" | "products-refused" | "reused";
+  decision: "corrected" | "fresh" | "none" | "products-refused" | "reused";
   /** How the early owner call stood when the check ended. */
   earlyAnswer?: "answered" | "failed" | "pending";
   /** From the start of the check to its early owner call. */
@@ -690,9 +691,10 @@ const quoteLine = (
     line: verified,
     // Net first: the net unit price is what the order is checked against; the gross shown follows it. A line priced
     // at another break of the same published tiers (its quantity changed in the cart) only moves to the break its
-    // quantity reaches: the catalog price did not change, so the shopper has nothing to accept.
+    // quantity reaches: the catalog price did not change. Another price group is a change only when it charges another
+    // amount (its discount can change the line without changing the rounded unit price).
     priceChanged:
-      groupChanged ||
+      (groupChanged && getLineTotal(line) !== getLineTotal(verified)) ||
       (tier === undefined
         ? line.priceExcludingVatMinor !== undefined || line.priceMinor !== price
         : !tiers.some(
@@ -985,9 +987,7 @@ export const quoteCart = async <DeliveryId>(
     let priceChanged = quoted.some((line) => line.priceChanged);
     let totals: QuoteTotals | null = null;
     let belowMinimum = false;
-    if (priceChanged) {
-      facts.decision = "price-refused";
-    } else if (lineIssues.length > 0) {
+    if (lineIssues.length > 0) {
       facts.decision = "products-refused";
     } else {
       // Same lines the order will send; OntOS has the final word on availability and totals.
@@ -1015,21 +1015,22 @@ export const quoteCart = async <DeliveryId>(
         money,
       );
       lineIssues.push(...verdict.lineIssues);
-      ({ belowMinimum, priceChanged, totals } = verdict);
+      priceChanged ||= verdict.priceChanged;
+      ({ belowMinimum, totals } = verdict);
     }
     const issues = lineIssues.map((issue) => issue.message);
     if (belowMinimum) {
       issues.push(t.checkout.errors.minimumGoods);
     }
     const result: CartQuote = {
-      canCheckout: !priceChanged && issues.length === 0 && totals !== null,
+      canCheckout: issues.length === 0 && totals !== null,
       cart: { lines, version: 3 },
       issues,
       lineIssues,
       priceChanged,
       totals,
     };
-    if (belowMinimum && totals !== null && lineIssues.length === 0 && !priceChanged) {
+    if (belowMinimum && totals !== null && lineIssues.length === 0) {
       result.belowMinimum = true;
     }
     facts.outcome = "completed";

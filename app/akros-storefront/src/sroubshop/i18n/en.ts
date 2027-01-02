@@ -675,6 +675,8 @@ export const en: Dictionary = {
     orderLimit: (quantity: string, unit: string) => `You can order at most ${quantity} ${unit}.`,
     price: "Price",
     priceCheckNote: "The cart verifies the current price",
+    priceRaised: (before: string, now: string, quantity: string, unit: string) =>
+      `The price rose from ${before} to ${now} for ${quantity} ${unit}.`,
     product: "Product",
     quantity: "Quantity",
     quantityAdjusted: (requested: string, quantity: string, unit: string) =>
@@ -685,12 +687,10 @@ export const en: Dictionary = {
     quantityStep: (quantity: string, unit: string) => `In steps of ${quantity} ${unit}`,
     quantityStockLimit: (quantity: string, unit: string) => `Only ${quantity} ${unit} in stock.`,
     quote: {
-      acceptPrices: "Accept the new prices",
       blocked: {
         checking: "Please wait, the cart is being verified in OntOS…",
         error: "You can continue once the cart verification succeeds.",
         issues: "Resolve the items that cannot be ordered first.",
-        priceChanged: "Confirm the new prices first.",
       },
       blockedHint:
         "Adjust the quantity or remove the blocked items from the cart. You can continue once OntOS confirms the whole cart.",
@@ -700,18 +700,12 @@ export const en: Dictionary = {
         `${error} You can continue to shipping and payment once the verification succeeds.`,
       errorTitle: "Prices and availability could not be verified right now.",
       failure: "Cart verification in OntOS failed. Your cart has been kept.",
-      goodsTotal: "Goods total",
       label: "Current prices and availability from OntOS",
       notConfirmed: (failure: string) => `OntOS did not confirm the cart. ${failure}`,
-      priceChangedHint:
-        "Prices incl. VAT. We apply the new prices only after you agree; the order has not been submitted.",
-      priceChangedTitle: "The price has changed – accept the new price",
-      priceChangeLine: (quantity: string, unit: string) => `Per ${quantity} ${unit}:`,
       refreshFailed:
         "The cart check failed. The prices shown are from the last successful check. Try again to continue.",
       retry: "Try again",
       sectionLabel: "Cart verification in OntOS",
-      unitPriceLine: (unit: string) => `Per ${unit}:`,
       verified: "Prices, quantities and availability were verified in OntOS.",
     },
     remove: "Remove",
@@ -877,12 +871,10 @@ export const en: Dictionary = {
         "Some items are not offered in this market. Remove them from the cart and send the order again.",
       notPlaced:
         "The previous order was not placed in OntOS: nothing was ordered or charged. You can continue with your current cart and send the order again.",
-      ownerPriceChanged:
-        "The price of the goods or delivery has changed. Go back to the cart, check the current prices and send the order again.",
       ownerRejected:
         "OntOS rejected the order. Check the items, quantities and current prices in your cart and send the order again.",
       priceChanged:
-        "The price has changed – accept the new price in the cart verification and try again.",
+        "Prices in your cart have changed, so the order was not sent. Check the current prices and send it again.",
       saveUnconfirmed:
         "We could not confirm that the order was saved. Your cart has been kept. Try again; sending it again will not create another order.",
       stockAdjust: (messages: string) =>
@@ -1601,9 +1593,9 @@ export const en: Dictionary = {
       paymentShippingMismatch:
         "The chosen payment method cannot be used with the chosen delivery. Please choose another one.",
       priceChanged: (label: string, previous: string, current: string) =>
-        `${label}: the price changed from ${previous} to ${current}. Please confirm the new price.`,
+        `${label}: the price changed from ${previous} to ${current}. Please check the cart again.`,
       priceChangedPlain: (label: string) =>
-        `${label}: the price changed. Please confirm the new price.`,
+        `${label}: the price changed. Please check the cart again.`,
       priceUnavailable: (label: string, reason: string) =>
         `${label}: price not available. ${reason}`.trim(),
       quantityRejected: (label: string) =>

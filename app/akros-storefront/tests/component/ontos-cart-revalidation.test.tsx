@@ -1,14 +1,25 @@
 import { settleBrowser } from "../support/browser";
-import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render as renderPlain,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, it, expect, rstest } from "@rstest/core";
 import { CartProvider, useCart } from "@/features/cart/cart-provider";
 import { CartQuoteProvider, CartRevalidation } from "@/ontos/cart-revalidation";
 import { CartNavigation } from "@/features/cart/cart-content";
 import { CartItemsTable } from "@/features/checkout/cart-items-table";
-import type { CartState } from "@/features/cart/cart-state";
+import { getCartSubtotal } from "@/features/cart/cart-state";
+import type { CartLine, CartState } from "@/features/cart/cart-state";
+import type { ClientMarket } from "@/ontos/market-context";
 import { browserAt, serveHttp } from "../support/http";
-import { renderStorefront as render } from "../support/storefront";
+import { testMarket } from "../support/market-fixture";
+import { renderStorefront as render, StorefrontProviders } from "../support/storefront";
 
 const cart: CartState = {
   lines: [
@@ -52,6 +63,10 @@ const Harness = () => {
     </>
   );
 };
+const shownCart = (): CartState => JSON.parse(screen.getByTestId<HTMLDataElement>("cart").value);
+const plainText = (element: Element) =>
+  (element.textContent ?? "").replaceAll(/[\u00A0\u202F]/gu, " ");
+const rises = () => [...document.querySelectorAll("[data-sf-price-rise]")].map(plainText);
 let network: Awaited<ReturnType<typeof serveHttp>> | null = null;
 afterEach(async () => {
   cleanup();
@@ -62,41 +77,6 @@ afterEach(async () => {
     network = null;
   }
 });
-it("discloses old/new unit, line and cart totals BEFORE acceptance and changes nothing until clicked", async () => {
-  const quoted = {
-    ...cart,
-    lines: [{ ...cart.lines[0], priceExcludingVatMinor: 101, priceMinor: 122 }],
-  };
-  network = await serveHttp((request) => {
-    if (request.method !== "POST" || new URL(request.url).pathname !== "/api/ontos/cart") {
-      return new Response("Unknown endpoint", { status: 404 });
-    }
-    return Response.json({ canCheckout: false, cart: quoted, issues: [], priceChanged: true });
-  });
-  browserAt(network.origin);
-  const user = userEvent.setup();
-  render(
-    <CartProvider storage={null}>
-      <CartQuoteProvider>
-        <Harness />
-      </CartQuoteProvider>
-    </CartProvider>,
-  );
-  await user.click(screen.getByTestId("load"));
-  const changes = await screen.findByRole("alert");
-  expect(within(changes).getAllByRole("listitem")).toHaveLength(1);
-  await settleBrowser();
-  expect(JSON.parse(screen.getByTestId<HTMLDataElement>("cart").value).lines[0].priceMinor).toBe(
-    121,
-  );
-  await user.click(within(screen.getByRole("alert")).getByRole("button"));
-  await waitFor(() =>
-    expect(JSON.parse(screen.getByTestId<HTMLDataElement>("cart").value).lines[0].priceMinor).toBe(
-      122,
-    ),
-  );
-});
-
 it("shows an explicit error with 'Zkusit znovu' and keeps the continue action disabled until a quote succeeds", async () => {
   let attempts = 0;
   network = await serveHttp((request) => {
@@ -275,7 +255,7 @@ it("marks a blocked line with its unavailable state and names the variant", asyn
 });
 
 it.each([false, true])(
-  "refreshes a blocked cart's sales limits so 200 can be corrected to 80 without accepting a changed price (%s)",
+  "refreshes a blocked cart's sales limits so 200 can be corrected to 80, then charges the current price (price changed: %s)",
   async (changePrice: boolean) => {
     const message = "Vruty (3,5 × 16): skladem je pouze 95 ks.";
     network = await serveHttp(async (request) => {
@@ -288,7 +268,7 @@ it.each([false, true])(
       const priceMinor = changePrice ? 122 : 121;
       const priceChanged = line.priceMinor !== priceMinor;
       return Response.json({
-        canCheckout: !insufficientStock && !priceChanged,
+        canCheckout: !insufficientStock,
         cart: {
           ...requested,
           lines: [
@@ -328,11 +308,6 @@ it.each([false, true])(
     expect(blockedLine.quantity).toBe(200);
     expect(blockedLine.priceMinor).toBe(121);
     expect(blockedLine.priceExcludingVatMinor).toBe(100);
-    const alerts = screen.getAllByRole("alert");
-    expect(alerts).toHaveLength(changePrice ? 2 : 1);
-    expect(alerts.filter((alert) => within(alert).queryByRole("button"))).toHaveLength(
-      changePrice ? 1 : 0,
-    );
     expect(blockedDelivery()?.disabled).toBe(true);
 
     await user.clear(input);
@@ -343,19 +318,11 @@ it.each([false, true])(
         80,
       ),
     );
-    await waitFor(() =>
-      expect(
-        changePrice ? within(screen.getByRole("alert")).getByRole("button") : deliveryLink(),
-      ).not.toBeNull(),
-    );
-    expect(JSON.parse(screen.getByTestId<HTMLDataElement>("cart").value).lines[0].priceMinor).toBe(
-      121,
-    );
-    expect(blockedDelivery()?.disabled ?? false).toBe(changePrice);
-    if (changePrice) {
-      await user.click(within(screen.getByRole("alert")).getByRole("button"));
-    }
     await waitFor(() => expect(deliveryLink()).not.toBeNull());
+    expect(shownCart().lines[0].priceMinor).toBe(changePrice ? 122 : 121);
+    expect(rises()).toEqual(
+      changePrice ? ["Cena se zvýšila z 96,80 Kč na 97,77 Kč za 80 ks."] : [],
+    );
     expect(JSON.parse(screen.getByTestId<HTMLDataElement>("cart").value).lines[0].quantity).toBe(
       80,
     );
@@ -363,7 +330,6 @@ it.each([false, true])(
   },
 );
 
-const shownCart = (): CartState => JSON.parse(screen.getByTestId<HTMLDataElement>("cart").value);
 const withLine = (quoted: CartState, change: Partial<CartState["lines"][number]>): CartState => ({
   ...quoted,
   lines: quoted.lines.map((line) => ({ ...line, ...change })),
@@ -549,52 +515,159 @@ it.each([false, true])(
   },
 );
 
-it("neither accepts a changed price on a failed refresh nor unlocks checkout by the acceptance alone", async () => {
-  const held = Promise.withResolvers<null>();
-  const prices: number[] = [];
+// The price service and the owner answer with the current prices; `totals` are the owner's.
+const [{ variantId: _variant, variantLabel: _label, ...plainGoods }] = cart.lines;
+const line = (name: string, change: Partial<CartLine>): CartLine => ({
+  ...plainGoods,
+  minimumQuantity: 1,
+  name,
+  productId: name,
+  quantity: 1000,
+  quantityStep: 1,
+  slug: name,
+  stockCount: 10_000,
+  ...change,
+});
+const cartOf = (...lines: CartLine[]): CartState => ({ lines, version: 3 });
+const repriced = (quoted: CartState) => ({ ...confirmed(quoted), priceChanged: true });
+const washer = line("Podložka 13", { priceExcludingVatMinor: 136, priceMinor: 165 });
+const raisedWasher = { ...washer, priceExcludingVatMinor: 141, priceMinor: 171 };
+const washerRise = "Cena se zvýšila z 1 645,60 Kč na 1 706,10 Kč za 1 000 ks.";
+const screw = line("Šroub M 3 × 16", { priceExcludingVatMinor: 84, priceMinor: 102 });
+/** Serves the given answers in turn (the last one again) and opens the cart with `held`. */
+const openCart = async (
+  held: CartState,
+  answers: ((posted: CartState) => object)[],
+  market?: ClientMarket,
+) => {
+  const posted: CartState[] = [];
   network = await serveHttp(async (request) => {
-    const { cart: posted }: { cart: CartState } = await request.json();
-    prices.push(posted.lines[0].priceMinor);
-    if (prices.length === 1) {
-      return Response.json({
-        ...refused(withLine(posted, { priceExcludingVatMinor: 101, priceMinor: 122 })),
-        issues: [],
-        priceChanged: true,
-      });
-    }
-    if (prices.length === 2) {
-      return new Response("owner unavailable", { status: 503 });
-    }
-    await held.promise;
-    return Response.json(confirmed(posted));
+    const { cart: asked }: { cart: CartState } = await request.json();
+    posted.push(asked);
+    return Response.json(answers[Math.min(posted.length, answers.length) - 1](asked));
   });
   browserAt(network.origin);
-  const user = userEvent.setup();
-  render(
-    <CartProvider storage={null}>
-      <CartQuoteProvider>
-        <Harness />
-        <CartNavigation />
-      </CartQuoteProvider>
-    </CartProvider>,
+  renderPlain(
+    <StorefrontProviders market={market}>
+      <CartProvider storage={null}>
+        <CartQuoteProvider>
+          <Harness />
+          <LoadCart next={held} />
+          <CartItemsTable />
+          <CartNavigation />
+        </CartQuoteProvider>
+      </CartProvider>
+    </StorefrontProviders>,
   );
-  try {
-    await user.click(screen.getByTestId("load"));
-    await screen.findByRole("button", { name: "Přijmout nové ceny" });
-    act(() => {
-      window.dispatchEvent(new Event("focus"));
-    });
-    await network.idle();
-    expect(prices).toEqual([121, 121]);
-    expect(shownCart()).toEqual(cart);
-    expect(blockedDelivery()?.disabled).toBe(true);
-
-    await user.click(screen.getByRole("button", { name: "Přijmout nové ceny" }));
-    await waitFor(() => expect(prices).toEqual([121, 121, 122]));
-    expect(blockedDelivery()?.disabled).toBe(true);
-  } finally {
-    held.resolve(null);
-  }
+  await userEvent.setup().click(screen.getByTestId("load-next"));
   await waitFor(() => expect(deliveryLink()).not.toBeNull());
-  expect(shownCart()).toEqual(withLine(cart, { priceExcludingVatMinor: 101, priceMinor: 122 }));
+  await settleBrowser();
+  return posted;
+};
+const refocus = async () => {
+  act(() => {
+    window.dispatchEvent(new Event("focus"));
+  });
+  await network?.idle();
+  await settleBrowser();
+};
+
+it("applies the one dearer washer of four lines at once and says so only under its name", async () => {
+  const held = cartOf(
+    washer,
+    screw,
+    line("Šroub M 2 × 6", { priceExcludingVatMinor: 49, priceMinor: 59, quantity: 340 }),
+    line("Podložka 1,7", { priceExcludingVatMinor: 9, priceMinor: 11, quantity: 8000 }),
+  );
+  const quoted = cartOf(
+    ...[raisedWasher, ...held.lines.slice(1)].map((item, index) => ({
+      ...item,
+      priceGroupStamp: String(index).repeat(64),
+    })),
+  );
+  expect(getCartSubtotal(held)).toBe(373_479);
+  const posted = await openCart(held, [() => repriced(quoted)]);
+  expect(posted).toHaveLength(1);
+  expect(shownCart()).toEqual(quoted);
+  expect(getCartSubtotal(shownCart())).toBe(379_529);
+  expect(rises()).toEqual([washerRise]);
+  const [notice] = document.querySelectorAll("[data-sf-price-rise]");
+  expect(notice.previousElementSibling?.textContent).toBe("Podložka 13");
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByRole("button", { name: /Přijmout/u })).toBeNull();
+
+  // The notice outlives the render with the new price and a later check of the same cart.
+  await refocus();
+  expect(posted).toHaveLength(2);
+  expect(rises()).toEqual([washerRise]);
+  // The customer's next change of the cart ends it.
+  await userEvent.setup().click(screen.getByRole("button", { name: /Zvýšit.*Šroub M 3/u }));
+  await waitFor(() => expect(rises()).toEqual([]));
+  await network?.idle();
+  await settleBrowser();
+  expect(rises()).toEqual([]);
+});
+
+it.each([
+  {
+    change: { priceExcludingVatMinor: 130, priceMinor: 157 },
+    name: "a cheaper line",
+    total: 157_300,
+  },
+  {
+    change: { priceGroupStamp: "b".repeat(64) },
+    name: "the same price under another internal id",
+    total: 164_560,
+  },
+])("says nothing about $name", async ({ change, total }) => {
+  await openCart(cartOf({ ...washer, priceGroupStamp: "a".repeat(64) }), [
+    () => repriced(cartOf({ ...washer, priceGroupStamp: "a".repeat(64), ...change })),
+  ]);
+  expect(rises()).toEqual([]);
+  expect(getCartSubtotal(shownCart())).toBe(total);
+});
+
+it("names both lines when two became dearer", async () => {
+  await openCart(cartOf(washer, screw), [
+    () => repriced(cartOf(raisedWasher, { ...screw, priceExcludingVatMinor: 85, priceMinor: 103 })),
+  ]);
+  expect(rises()).toEqual([
+    washerRise,
+    "Cena se zvýšila z 1 016,40 Kč na 1 028,50 Kč za 1 000 ks.",
+  ]);
+});
+
+it("shows a company the rise of its discounted net line even when the rounded unit price stays", async () => {
+  const company = {
+    ...washer,
+    dealerDiscount: { baseNetMinor: 151, bps: 1000 },
+    priceGroupStamp: "a".repeat(64),
+    yourPrice: true as const,
+  };
+  await openCart(
+    cartOf(company),
+    [
+      () =>
+        repriced(
+          cartOf({
+            ...company,
+            dealerDiscount: { baseNetMinor: 160, bps: 1500 },
+            priceGroupStamp: "b".repeat(64),
+          }),
+        ),
+    ],
+    { ...testMarket, brand: "akros", business: true },
+  );
+  expect(rises()).toEqual(["Cena se zvýšila z 1 359,00 Kč na 1 360,00 Kč bez DPH za 1 000 ks."]);
+});
+
+it("does not call a lower quantity's own tier a price rise", async () => {
+  const tiered = { ...washer, quantityPriceFrom: 1000 };
+  const base = { ...washer, priceExcludingVatMinor: 180, priceMinor: 218, quantity: 999 };
+  await openCart(cartOf(tiered), [confirmed, () => confirmed(cartOf(base))]);
+  await userEvent.setup().click(screen.getByRole("button", { name: /Snížit/u }));
+  await waitFor(() => expect(shownCart().lines[0].priceMinor).toBe(218));
+  await settleBrowser();
+  expect(shownCart().lines[0].quantity).toBe(999);
+  expect(rises()).toEqual([]);
 });

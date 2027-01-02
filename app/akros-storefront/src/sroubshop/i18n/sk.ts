@@ -670,6 +670,8 @@ export const sk: Dictionary = {
     orderLimit: (quantity: string, unit: string) => `Možno objednať najviac ${quantity} ${unit}.`,
     price: "Cena",
     priceCheckNote: "Aktuálnu cenu overí košík",
+    priceRaised: (before: string, now: string, quantity: string, unit: string) =>
+      `Cena sa zvýšila z ${before} na ${now} za ${quantity} ${unit}.`,
     product: "Produkt",
     quantity: "Množstvo",
     quantityAdjusted: (requested: string, quantity: string, unit: string) =>
@@ -679,12 +681,10 @@ export const sk: Dictionary = {
     quantityStep: (quantity: string, unit: string) => `Po ${quantity} ${unit}`,
     quantityStockLimit: (quantity: string, unit: string) => `Na sklade je len ${quantity} ${unit}.`,
     quote: {
-      acceptPrices: "Prijať nové ceny",
       blocked: {
         checking: "Počkajte, overujem košík v OntOS…",
         error: "Pokračovať možno až po úspešnom overení košíka.",
         issues: "Najprv vyriešte položky, ktoré nemožno objednať.",
-        priceChanged: "Najprv potvrďte nové ceny.",
       },
       blockedHint:
         "Upravte množstvo alebo blokované položky z košíka odoberte. Pokračovať môžete, až keď OntOS potvrdí celý košík.",
@@ -694,18 +694,12 @@ export const sk: Dictionary = {
         `${error} Pokračovať k doprave a platbe možno až po úspešnom overení.`,
       errorTitle: "Ceny a dostupnosť sa teraz nepodarilo overiť.",
       failure: "Overenie košíka v OntOS sa nepodarilo. Košík zostáva zachovaný.",
-      goodsTotal: "Spolu za tovar",
       label: "Aktuálne ceny a dostupnosť z OntOS",
       notConfirmed: (failure: string) => `OntOS košík nepotvrdil. ${failure}`,
-      priceChangedHint:
-        "Ceny s DPH. Nové ceny použijeme až po vašom súhlase; objednávka zatiaľ nebola odoslaná.",
-      priceChangedTitle: "Cena sa zmenila – prijať novú cenu",
-      priceChangeLine: (quantity: string, unit: string) => `Za ${quantity} ${unit}:`,
       refreshFailed:
         "Overenie sa nepodarilo. Zobrazené ceny sú z posledného overenia. Ak chcete pokračovať, skúste to znova.",
       retry: retryLabel,
       sectionLabel: "Overenie košíka v OntOS",
-      unitPriceLine: (unit: string) => `Za ${unit}:`,
       verified: "Ceny, množstvo a dostupnosť boli overené v OntOS.",
     },
     remove: "Odobrať",
@@ -872,11 +866,10 @@ export const sk: Dictionary = {
         "Časť tovaru nie je v ponuke tohto trhu. Odoberte ho z košíka a objednávku odošlite znova.",
       notPlaced:
         "Predchádzajúca objednávka nebola v OntOS vytvorená: nič nebolo objednané ani zaplatené. Môžete pokračovať s aktuálnym košíkom a objednávku odoslať znova.",
-      ownerPriceChanged:
-        "Cena tovaru alebo dopravy sa zmenila. Vráťte sa do košíka, overte aktuálne ceny a odošlite objednávku znova.",
       ownerRejected:
         "OntOS objednávku odmietol. Skontrolujte položky, množstvá a aktuálne ceny v košíku a odošlite objednávku znova.",
-      priceChanged: "Cena sa zmenila – prijmite novú cenu v overení košíka a skúste to znova.",
+      priceChanged:
+        "Ceny v košíku sa zmenili, objednávku sme preto neodoslali. Skontrolujte aktuálne ceny a odošlite ju znova.",
       saveUnconfirmed:
         "Uloženie objednávky sa nepodarilo potvrdiť. Košík zostáva zachovaný. Skúste to znova; opakované odoslanie nevytvorí ďalšiu objednávku.",
       stockAdjust: (messages: string) =>
@@ -1594,9 +1587,9 @@ export const sk: Dictionary = {
       paymentShippingMismatch:
         "Zvolený spôsob platby nie je možné použiť so zvolenou dopravou. Vyberte, prosím, iný.",
       priceChanged: (label: string, previous: string, current: string) =>
-        `${label}: cena sa zmenila z ${previous} na ${current}. Potvrďte, prosím, novú cenu.`,
+        `${label}: cena sa zmenila z ${previous} na ${current}. Overte, prosím, košík znova.`,
       priceChangedPlain: (label: string) =>
-        `${label}: cena sa zmenila. Potvrďte, prosím, novú cenu.`,
+        `${label}: cena sa zmenila. Overte, prosím, košík znova.`,
       priceUnavailable: (label: string, reason: string) =>
         `${label}: cena nie je dostupná. ${reason}`.trim(),
       quantityRejected: (label: string) =>

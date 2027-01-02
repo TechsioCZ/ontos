@@ -358,13 +358,13 @@ describe.each(shoppers)("the early total of $shopper", (shopper) => {
     await checkAtOnce(shopper);
   });
 
-  it("leaves a changed price to the shopper, without any total", async () => {
+  it("totals a changed price once, at the current price", async () => {
     await landed();
     changed(110);
     await found("other-size");
     const quote = await check(shopper);
-    expect(totals()).toEqual([]);
-    expect(quote).toMatchObject({ canCheckout: false, priceChanged: true, totals: null });
+    expect(totals()).toEqual(["total asked at 4"]);
+    expect(quote).toMatchObject({ canCheckout: true, priceChanged: true, totals: totalAt(4) });
     expect(quote.cart.lines[0]?.priceExcludingVatMinor).toBe(110);
   });
 
