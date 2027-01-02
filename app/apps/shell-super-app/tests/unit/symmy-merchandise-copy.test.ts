@@ -2603,6 +2603,7 @@ it.effect('leaves stock Inventory has not answered for, and keeps an item the sh
       expect(owners.ledger.waiting()).toHaveLength(2);
       expect(owners.ledger.waiting()).toContainEqual(['P-0000']);
       expect(owners.ledger.reasons()).toEqual(['NOT_IN_CATALOG']);
+      expect(owners.ledger.stockHeld()).toBe(1);
     }),
   );
 });
@@ -3632,13 +3633,20 @@ const nativeShop = () => {
 it.effect(
   'links every product the shop sells on its own under a SKU of the catalogue with the first check of every product',
   () => {
-    const products = ownedProducts(95);
+    const products = ownedProducts(1500);
+    // The last ones of a catalogue: the first check comes to them too, in minutes here.
+    const unlinked = products.slice(-95);
+    const skus = new Set(unlinked.map(({ sku }) => sku));
     const owners = ownersOf(products);
     const shop = nativeShop();
-    owners.hooks.saved = shop.save;
+    owners.hooks.saved = (command) => {
+      if (command.variants.some(({ sku }) => skus.has(sku))) {
+        shop.save(command);
+      }
+    };
     owners.ledger.everyProductAt(0);
     return Effect.gen(function* linkAll() {
-      for (const { sku } of products) {
+      for (const sku of skus) {
         yield* shop.apply(
           yield* Schema.decodeEffect(MerchandiseCommandSchema)({
             _tag: 'CreateProduct',
@@ -3653,7 +3661,7 @@ it.effect(
           }).pipe(Effect.orDie),
         );
       }
-      yield* shellProcess(owners, () => recoverSymmyCopies(owners.admission).pipe(Effect.andThen(minutes(3))));
+      yield* shellProcess(owners, () => recoverSymmyCopies(owners.admission).pipe(Effect.andThen(minutes(4))));
       yield* shop.settled;
       const stored = shop.state().products;
       expect(stored).toHaveLength(95);
