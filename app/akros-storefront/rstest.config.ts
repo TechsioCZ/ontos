@@ -27,7 +27,6 @@ const browserUnits = [
   "tests/unit/cart-file.test.ts",
   "tests/unit/cart-import.test.ts",
   "tests/unit/cart-xlsx.test.ts",
-  "tests/unit/company-memberships.test.ts",
   "tests/unit/market-selection.test.ts",
   "tests/unit/ontos-catalog-server.test.ts",
   "tests/unit/ontos-inquiry-route.test.ts",

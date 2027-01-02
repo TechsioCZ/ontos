@@ -185,7 +185,11 @@ const jsonOf = async (request: Request): Promise<Schema.Json> =>
   Schema.decodeUnknownSync(Schema.Json)(await request.clone().json());
 
 const AccountSchema = Schema.Struct({
-  account: Schema.Struct({ id: Schema.String, partyId: Schema.String }),
+  account: Schema.Struct({
+    company: Schema.optionalKey(Schema.Struct({ partyId: Schema.optionalKey(Schema.String) })),
+    id: Schema.String,
+    partyId: Schema.String,
+  }),
 });
 
 /** The account the portal realm admits for the session presented on the route, as the edge asks for it. */
@@ -392,7 +396,9 @@ const governedRoutes = new Map<string, GovernedRoute>([
         }
         if (
           command.customerAccountId !== shopper.success.id ||
-          (command.partyId !== undefined && command.partyId !== shopper.success.partyId)
+          (command.partyId !== undefined &&
+            command.partyId !== shopper.success.partyId &&
+            command.partyId !== shopper.success.company?.partyId)
         ) {
           return Response.json({ code: "CUSTOMER_SESSION_INVALID", status: 401 }, { status: 401 });
         }

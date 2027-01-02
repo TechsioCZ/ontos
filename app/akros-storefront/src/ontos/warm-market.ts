@@ -1,6 +1,6 @@
 import "server-only";
 import { createOperation } from "@ontos/storefront-runtime";
-import { inChannel } from "./channel";
+import { inDetached } from "./detached";
 import { createMarketReadOperation, loadMarketDirectory, selectMarketEntry } from "./market";
 import type { MarketDirectory } from "./market";
 import { DEFAULT_MARKET_LOCALE } from "./market-locale";
@@ -32,7 +32,7 @@ export const warmMarketOf = (directory: MarketDirectory): WarmMarket => {
  * shares.
  */
 export const readWarmMarket = async (open: boolean): Promise<WarmMarket> =>
-  await inChannel("B2C", async () => {
+  await inDetached(async () => {
     const operation = storefrontRuntime.runSync(createOperation());
     try {
       return warmMarketOf(

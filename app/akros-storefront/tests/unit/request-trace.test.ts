@@ -1,7 +1,7 @@
 import { stdout } from "node:process";
 import { afterEach, beforeEach, describe, expect, it, rstest } from "@rstest/core";
 import { portalRoute, storefrontAction, storefrontRead } from "@/ontos/gateway";
-import { inChannel } from "@/ontos/channel";
+import { inDetached } from "@/ontos/detached";
 import { ingressTimer, observeIngress } from "@/ontos/request-trace";
 import type { IngressEvent } from "@/ontos/request-trace";
 import { clearSharedReads, createSharedReader } from "@/ontos/shared-read";
@@ -96,7 +96,7 @@ describe("joining an independent Question root to its visit", () => {
     await inRequest({ traceparent: sentBy(FIRST) }, async () => {
       await storefrontAction("/currency-aware/orders", {}, "once");
       await storefrontRead(PATH, undefined, { once: true });
-      await inChannel("B2C", ask);
+      await inDetached(ask);
     });
     correlation = null;
     await visitQuestion();
@@ -229,7 +229,7 @@ describe("the trace of a storefront request", () => {
   it("is not put on detached work a request starts", async () => {
     await inRequest(
       { traceparent: sentBy(FIRST) },
-      async () => await inChannel("B2C", async () => await storefrontRead(PATH, {})),
+      async () => await inDetached(async () => await storefrontRead(PATH, {})),
     );
     expect(traces()).toEqual([null]);
   });

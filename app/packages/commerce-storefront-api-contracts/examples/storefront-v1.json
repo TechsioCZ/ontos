@@ -2468,13 +2468,13 @@
             "status": 403,
             "body": {
               "_tag": "StorefrontForbiddenProblem",
-              "detail": "Tento prodejní kanál není pro e-shop povolen.",
+              "detail": "K požadovaným údajům nemáte oprávnění.",
               "status": 403,
-              "title": "storefront channel forbidden",
-              "type": "https://ontos.dev/problems/commerce-storefront/storefront-channel-forbidden",
-              "code": "STOREFRONT_CHANNEL_FORBIDDEN",
+              "title": "profile access denied",
+              "type": "https://ontos.dev/problems/commerce-storefront/profile-access-denied",
+              "code": "PROFILE_ACCESS_DENIED",
               "correlationId": "example-correlation-1",
-              "messageKey": "storefront.app.channelForbidden",
+              "messageKey": "storefront.profile.accessDenied",
               "severity": "error"
             }
           }

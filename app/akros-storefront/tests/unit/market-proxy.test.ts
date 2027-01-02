@@ -221,8 +221,6 @@ describe("market routing proxy", () => {
       ["//evil.com/x", "/"],
       ["/srouby-s-metrickym-zavitem?password=secret", "/kategorie/srouby-s-metrickym-zavitem"],
     ])("moves b2b.akros.cz%s to the login form in one 301", async (path, returnTo) => {
-      // Even while the host is still configured as the separate B2B shop.
-      rstest.stubEnv("AKROS_B2B_HOSTS", "b2b.akros.cz");
       const response = await run(`https://b2b.akros.cz${path}`);
       expect(response.status).toBe(301);
       const login = new URL(response.headers.get("location") ?? "");
@@ -250,13 +248,6 @@ describe("market routing proxy", () => {
       expect(response.status).toBe(308);
       expect(response.headers.get("location")).toBe(`${host}${target}`);
       expect(rewrite(response)).toBeNull();
-    });
-
-    it("removes the trailing slash of a B2B address before its gate", async () => {
-      rstest.stubEnv("AKROS_B2B_HOSTS", "b2b.shop.test");
-      const response = await run("https://b2b.shop.test/cs/kosik/?x=1");
-      expect(response.status).toBe(308);
-      expect(response.headers.get("location")).toBe("https://b2b.shop.test/cs/kosik?x=1");
     });
 
     it.each(["//evil.com/x", "//evil.com/", String.raw`/\evil.com`, "/cs//evil.com"])(

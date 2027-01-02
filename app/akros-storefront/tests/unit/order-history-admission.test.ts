@@ -38,7 +38,7 @@ const pages = {
     }),
   loginAlone: () => LoginPage({ searchParams: Promise.resolve({}) }),
   loginElsewhere: () => LoginPage({ searchParams: Promise.resolve({ returnTo: "//evil.test" }) }),
-  profile: () => AccountPage({}),
+  profile: () => AccountPage(),
   tracking: () => TrackingPage({ searchParams: Promise.resolve({ order: order.id }) }),
 };
 const names = ["detail", "history", "invoices", "tracking"] as const;

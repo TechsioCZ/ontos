@@ -85,9 +85,6 @@ export const cs = {
       addressesTitle: "Adresy firmy",
       addressManageForbidden:
         "Firemní adresy můžete jen zobrazit. Pro jejich úpravu potřebujete oprávnění spravovat adresy.",
-      chooseCompany: "Vyberte firmu, jejíž účet chcete otevřít.",
-      companiesLabel: "Firemní účty",
-      companyIdLabel: "Identifikátor firmy",
       companyLabel: "Firma",
       completeness: { FULL: "Úplný", PARTIAL: "Částečný" },
       completenessLabel: "Úplnost profilu",
@@ -137,8 +134,6 @@ export const cs = {
         return labels[state];
       },
       invitationsTitle: "Pozvánky",
-      loadFailed: "Firemní účet se nepodařilo načíst.",
-      noCompanies: "Nemáte aktivní přístup k firemnímu účtu.",
       noGrants: "Firma zatím nemá žádná oprávnění.",
       permissionLabel: (code: HeldCompanyPermission) => {
         const labels = {

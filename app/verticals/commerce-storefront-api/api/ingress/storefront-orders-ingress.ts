@@ -81,7 +81,8 @@ const provesOutcome = ({ entityIds, storefrontOrder }: typeof PlacedOrderAnswerS
 };
 
 /**
- * A guest order names no customer; one that does names exactly the proven account and, if any, its Party. Settling a
+ * A guest order names no customer; one that does names exactly the proven account and, if any, its Party or the Party of
+ * the company the realm states it buys for now. Settling a
  * submission or opening a payment names the account its order may belong to: the same proof, so no client learns
  * another customer's order. Answers the channel the order is forwarded on.
  */
@@ -110,8 +111,9 @@ const admitCustomer = (
   return shopperAccount(channel, request, MERCHANDISE).pipe(
     Effect.flatMap(({ account, delegateNext }) => {
       const provenAccount: string = account.id;
-      const provenParty: string = account.partyId;
-      return namedAccount === provenAccount && (namedParty === undefined || namedParty === provenParty)
+      const provenParties: readonly string[] =
+        account.company?.state === 'ACTIVE' ? [account.partyId, account.company.partyId] : [account.partyId];
+      return namedAccount === provenAccount && (namedParty === undefined || provenParties.includes(namedParty))
         ? Effect.succeed({ ...channel, delegate: delegateNext })
         : channel.refuse({ code: 'CUSTOMER_SESSION_INVALID' });
     }),

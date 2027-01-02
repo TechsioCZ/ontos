@@ -1,7 +1,6 @@
 "use client";
 
 import Image from "next/image";
-import { needsMediaSession } from "@/ontos/media-path";
 import StoreLink from "@/components/store-link";
 import { Badge } from "@techsio/ui-kit/atoms/badge";
 import { LinkButton } from "@techsio/ui-kit/atoms/link-button";
@@ -304,7 +303,6 @@ export const ProductGrid = ({
                     loading={index < eagerImages ? "eager" : "lazy"}
                     sizes={imageSizes}
                     src={product.imageSrc}
-                    unoptimized={needsMediaSession(product.imageSrc, channel?.business)}
                     width={480}
                   />
                   <ProductTags cs={cs} product={product} />

@@ -1,4 +1,4 @@
-import { cleanup, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it } from "@rstest/core";
 
@@ -10,7 +10,8 @@ import {
   PathnameContext,
   SearchParamsContext,
 } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
-import { renderStorefront } from "../support/storefront";
+import { renderStorefront, StorefrontProviders } from "../support/storefront";
+import { testMarket } from "../support/market-fixture";
 import { browserAt, serveHttp } from "../support/http";
 
 let network: Awaited<ReturnType<typeof serveHttp>>;
@@ -161,6 +162,24 @@ it("shows a customer their account and a sign-out", async () => {
   });
   expect(account.getAttribute("href")).toBe("/cs/muj-ucet");
   expect(screen.getByRole("button")).toBeTruthy();
+});
+
+it("names the company only to its signed-in buyer", async () => {
+  const buyer = {
+    ...testMarket,
+    brand: "akros",
+    business: true,
+    companyName: "První čestná s.r.o.",
+  } as const;
+  accountState = "authenticated";
+  render(<StorefrontProviders market={buyer}>{header()}</StorefrontProviders>);
+  expect(screen.queryByText(buyer.companyName)).toBeNull();
+  await waitFor(() => expect(screen.getByText(buyer.companyName)).toBeTruthy());
+  cleanup();
+  accountState = "anonymous";
+  render(<StorefrontProviders market={buyer}>{header()}</StorefrontProviders>);
+  await waitFor(() => expect(sessionShown()).toBe("anonymous"));
+  expect(screen.queryByText(buyer.companyName)).toBeNull();
 });
 
 it("stops showing a customer once a page was priced for a refused session", async () => {

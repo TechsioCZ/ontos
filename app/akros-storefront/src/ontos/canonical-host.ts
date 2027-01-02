@@ -2,7 +2,7 @@ import "server-only";
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { AKROS_ORIGIN, getBrandId } from "@/brand/market-policy";
-import { hostname } from "./channel";
+import { hostname } from "./hostname";
 import { requestOrigin } from "./http";
 
 const WWW_HOST = `www.${new URL(AKROS_ORIGIN).hostname}`;

@@ -1,6 +1,6 @@
 # AKROS storefront: market, channels and brands (for Kai Uwe)
 
-AKROS sells only in Czechia: Czech, CZK, every page under `/cs/…`. It has two channels, B2C and B2B.
+AKROS sells only in Czechia: Czech, CZK, every page under `/cs/…`. It has one channel, B2C; a company's buyer is recognised by the session.
 
 ## The market (`src/ontos/market.ts`, `src/ontos/active-market.ts`)
 
@@ -21,9 +21,10 @@ AKROS sells only in Czechia: Czech, CZK, every page under `/cs/…`. It has two 
 
 ## B2C and B2B
 
-The Host selects the channel (`src/ontos/channel.ts`), `src/ontos/config.ts` gives each channel its storefront
-application and client, and `src/ontos/b2b.ts` guards the B2B host. Each channel has its own market record, so prices and
-carts (`akros-demo-cart-v3:<market code>`) stay apart. Browser code sees one flag, `market.business`.
+One shop on one address. `src/ontos/session-company.ts` names the company the signed-in visitor buys for, once per
+request; Commerce decides it. Shared answers hold only the public shop: company prices and warehouses are laid over a
+copy for that request, and shared work (`src/ontos/detached.ts`) never sees a session. Browser code sees one flag,
+`market.business`.
 
 ## ŠroubShop's other markets (`src/sroubshop/`)
 

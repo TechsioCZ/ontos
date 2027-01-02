@@ -163,8 +163,8 @@ const warmLanding = (
         markLandingAnswered();
       }
       // Read here, not by a request: the B2B shop answers no search without a signed-in customer.
-      const { fillSuggestionIndexes } = await import("./ontos/suggestion-index.ts");
-      await fillSuggestionIndexes(locale);
+      const { fillSuggestionIndex } = await import("./ontos/suggestion-index.ts");
+      await fillSuggestionIndex(locale);
       const search = await fetch(`${origin}/api/ontos/search`, {
         body: JSON.stringify({ q: "vrut" }),
         cache: "no-store",

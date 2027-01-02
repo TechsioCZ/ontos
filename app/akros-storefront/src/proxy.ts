@@ -1,5 +1,3 @@
-import { channelFor, inChannel } from "@/ontos/channel";
-import { b2bGate } from "@/ontos/b2b";
 import { isOldCompanyHost, onCanonicalHost } from "@/ontos/canonical-host";
 import { NextRequest, NextResponse } from "next/server";
 import {
@@ -8,6 +6,7 @@ import {
   THEME_COOKIE,
   THEME_HEADER,
 } from "@/theme-preview/config";
+import { portalCookie } from "@/ontos/account";
 import { hasCredentialQuery } from "@/ontos/credential-url";
 import { requestOrigin } from "@/ontos/http";
 import { isIndexable } from "@/ontos/indexing";
@@ -64,12 +63,11 @@ type ItemProbe =
  */
 const probeItem = async (
   internal: string,
-  b2b: boolean,
   headers: Headers,
   signal: AbortSignal,
 ): Promise<ItemProbe> => {
-  // A loopback probe has no customer session and addresses the retail host.
-  if (b2b || !ITEM_PATH.test(internal) || internal.startsWith("/kategorie/akroscz-vyroba")) {
+  // The probe carries no session: what the shop sells does not depend on who asks.
+  if (!ITEM_PATH.test(internal) || internal.startsWith("/kategorie/akroscz-vyroba")) {
     return undefined;
   }
   if (headers.has("next-action") || headers.has("rsc") || headers.has("next-router-prefetch")) {
@@ -138,12 +136,11 @@ const RETIRED_AKROS_LOCALES: ReadonlySet<string> = new Set(["en", "sk"]);
 const fromRetiredMarket = async (
   request: NextRequest,
   { locale, rest }: { locale: string; rest: string },
-  b2b: boolean,
 ) => {
   const internal = internalPath(rest, locale);
   const headers = new Headers(request.headers);
   headers.set(MARKET_LOCALE_HEADER, DEFAULT_MARKET_LOCALE);
-  const item = await probeItem(internal, b2b, headers, request.signal);
+  const item = await probeItem(internal, headers, request.signal);
   return item?.kind === "missing"
     ? intoCzechMarket(request, "/", "")
     : intoCzechMarket(request, withShownSlug(internal, item), request.nextUrl.search);
@@ -191,11 +188,11 @@ const withoutPage = (request: NextRequest, locale: string | undefined) =>
   (locale === undefined ? fromOldShop(request) : undefined) ?? publicResponse(request, locale);
 
 /** An address that names no market: an old one of a retired AKROS market, or one from before the shop had `/cs`. */
-const withoutMarket = async (request: NextRequest, b2b: boolean) => {
+const withoutMarket = async (request: NextRequest) => {
   const { pathname, search } = request.nextUrl;
   const { locale, rest } = splitLocale(pathname);
   return !hasSeveralMarkets() && locale !== undefined && RETIRED_AKROS_LOCALES.has(locale)
-    ? await fromRetiredMarket(request, { locale, rest }, b2b)
+    ? await fromRetiredMarket(request, { locale, rest })
     : intoCzechMarket(request, pathname, search);
 };
 
@@ -220,7 +217,7 @@ const addressOf = (pathname: string) => {
  * request header (a browser-sent header of the same name is overwritten). Legacy URLs without a locale
  * redirect permanently (308) into the Czech market, keeping the query.
  */
-const route = async (request: NextRequest, b2b: boolean) => {
+const route = async (request: NextRequest) => {
   const { pathname, search } = request.nextUrl;
   const { locale, rest } = addressOf(pathname);
   if (hasCredentialQuery(request.nextUrl)) {
@@ -249,7 +246,7 @@ const route = async (request: NextRequest, b2b: boolean) => {
     return response;
   }
   if (locale === undefined) {
-    return await withoutMarket(request, b2b);
+    return await withoutMarket(request);
   }
   const kind = await marketKind(locale, request.signal);
   // NextURL normalizes loopback IPs to localhost. Rewrites must keep the receiving
@@ -272,8 +269,7 @@ const route = async (request: NextRequest, b2b: boolean) => {
   headers.set(STORE_PATH_HEADER, internal);
   headers.set(STORE_SEARCH_HEADER, search);
   // The loading shell streams a 200 before the page can call notFound(): decide existence first for documents.
-  const item =
-    kind === "live" ? await probeItem(internal, b2b, headers, request.signal) : undefined;
+  const item = kind === "live" ? await probeItem(internal, headers, request.signal) : undefined;
   if (item?.kind === "missing") {
     target.pathname = UNKNOWN_MARKET_PATH;
   }
@@ -322,12 +318,12 @@ const toAddressOf = (request: NextRequest) =>
   );
 
 /**
- * The retail shop's answer. Next's own trailing-slash redirect is off (next.config.ts) because it runs before this proxy
+ * The shop's answer. Next's own trailing-slash redirect is off (next.config.ts) because it runs before this proxy
  * and would add a hop: an address that moves goes straight to its final one, any other page only loses its slash.
  */
-const retailResponse = async (request: NextRequest) => {
+const shopResponse = async (request: NextRequest) => {
   const slashless = withoutTrailingSlash(request);
-  const response = await route(slashless, false);
+  const response = await route(slashless);
   const answered =
     slashless === request ||
     response.headers.has("location") ||
@@ -336,32 +332,25 @@ const retailResponse = async (request: NextRequest) => {
   return onCanonicalHost(slashless, answered ? response : toAddressOf(slashless));
 };
 
-/** The B2B shop's answer: the slash goes before the gate, as the gate reads the address. */
-const companyResponse = async (request: NextRequest) => {
-  const slashless = withoutTrailingSlash(request);
-  return slashless === request
-    ? ((await b2bGate(request)) ?? (await route(request, true)))
-    : toAddressOf(slashless);
-};
+/** Build files and optimized public images: the same bytes for every visitor, and read with no session. */
+const SAME_FOR_EVERYONE = /^\/_next\/(?:static\/|image\/?$)/u;
 
 export const proxy = async (request: NextRequest) => {
   if (isOldCompanyHost(request)) {
     return fromOldCompanyShop(request);
   }
+  const response = await shopResponse(request);
   const host = request.headers.get("host") ?? request.nextUrl.host;
-  const channel = channelFor(host);
-  return await inChannel(channel, async () => {
-    if (channel === "B2C") {
-      const response = await retailResponse(request);
-      if (isIndexable(addressOf(request.nextUrl.pathname).rest, host)) {
-        // next.config.ts says noindex on every response, and a proxy can replace that header but not remove it.
-        response.headers.set("x-robots-tag", "all");
-      }
-      return response;
-    }
-    const response = await companyResponse(request);
+  if (isIndexable(addressOf(request.nextUrl.pathname).rest, host)) {
+    // next.config.ts says noindex on every response, and a proxy can replace that header but not remove it.
+    response.headers.set("x-robots-tag", "all");
+  }
+  // A signed-in visitor may be shown a company's prices and stock: no cache between the shop and them may keep that.
+  if (
+    portalCookie(request.headers.get("cookie")) !== "" &&
+    !SAME_FOR_EVERYONE.test(request.nextUrl.pathname)
+  ) {
     response.headers.set(CACHE_CONTROL, PRIVATE);
-    response.headers.set("x-robots-tag", "noindex, nofollow, noarchive");
-    return response;
-  });
+  }
+  return response;
 };

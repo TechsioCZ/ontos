@@ -28,6 +28,7 @@ import { getSellingMarket, marketReadsFor } from "@/ontos/active-market";
 import { isOrderMinimum, ownerIssueText } from "@/ontos/owner-issues";
 import type { OwnerIssue } from "@/ontos/owner-issues";
 import { dealerDiscountOf, groupPriceClaimOf } from "@/ontos/customer-prices";
+import { orderPartyOf } from "@/ontos/session-company";
 import { storefrontRuntime } from "@/ontos/runtime";
 import type { CheckoutDraft } from "@/features/checkout/checkout-state";
 import {
@@ -218,7 +219,7 @@ export const POST = async (request: Request) => {
       locale: market.locale,
       // Preserve the serialized command field order: it is part of the idempotency digest.
       customerAccountId: account?.id,
-      partyId: account?.partyId,
+      partyId: orderPartyOf(account),
       // The contact follows the optional admitted identity in the idempotency payload.
       contact: {
         name: `${draft.billing.firstName} ${draft.billing.lastName}`,

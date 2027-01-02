@@ -9,7 +9,7 @@ import { projectProducts } from "./catalog-projection";
 import type { ProductPage } from "./catalog-projection";
 import { readCatalog } from "./catalog-server";
 import type { CatalogProduct } from "./catalog-types";
-import { inChannel, requestChannel } from "./channel";
+import { inDetached } from "./detached";
 import { withSearchHitPrices } from "./customer-prices";
 import { storefrontRuntime } from "./runtime";
 import { MAX_STALE_MS } from "./shared-read";
@@ -72,7 +72,7 @@ const cardOf = (scope: SuggestionScope, product: CatalogProduct): Card => {
   const { searchMatch } = product;
   const variantId = searchMatch?.kind === "single" ? searchMatch.variant.id : undefined;
   return {
-    key: JSON.stringify([scope.channel, scope.marketId, scope.locale, product.id, variantId]),
+    key: JSON.stringify([scope.marketId, scope.locale, product.id, variantId]),
     productId: product.id,
     ...(variantId !== undefined && { variantId }),
   };
@@ -135,7 +135,7 @@ const readCards = async (scope: SuggestionScope, cards: readonly Card[], operati
 const refresh = async (scope: SuggestionScope, cards: readonly Card[]): Promise<void> => {
   const operation = storefrontRuntime.runSync(createOperation());
   try {
-    await inChannel(scope.channel, async () => await readCards(scope, cards, operation));
+    await inDetached(async () => await readCards(scope, cards, operation));
   } catch {
     // The hits stand without these texts; the next visit asks again.
   } finally {
@@ -205,11 +205,8 @@ const withCardTexts = async (scope: SuggestionScope, page: ProductPage): Promise
 
 /** One page of hits for a word, as the header's index finds, orders and counts them. A page past the end is the last. */
 export const readSearchPage = async (query: string, requested: number, operation: Operation) => {
-  const [channel, { locale, marketId }] = await Promise.all([
-    requestChannel(),
-    getActiveMarketEntry(marketReadsFor(operation)),
-  ]);
-  const scope = { channel, locale, marketId };
+  const { locale, marketId } = await getActiveMarketEntry(marketReadsFor(operation));
+  const scope = { locale, marketId };
   const { page: hits, readAs } = await searchSuggestions(
     scope,
     query,

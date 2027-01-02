@@ -173,7 +173,7 @@ describe('Storefront API documentation routes', () => {
 it('preserves the approved OpenAPI including additive item URLs, headers, errors and schema constraints', () => {
   const published = readFileSync(documentFile);
   expect(createHash('sha256').update(published).digest('hex')).toBe(
-    'bd854900eeb1459aad3d3f3377a915ae5e5e183baf711d6507ed571430532d30',
+    'b7ff1cdb79b6dcc8045e5833ed7e8cf5d55e6aee1ac013d47740c86cc91ea552',
   );
   const cart = '/storefront/v1/carts/current';
   expect(JSON.parse(published.toString('utf-8')).paths[cart]).toStrictEqual(generated.paths[cart]);

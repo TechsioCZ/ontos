@@ -118,6 +118,8 @@ export const LoginForm = ({
           refreshHeaderSession(true);
           router.push(storeHref(returnTo));
         }
+        // What this tab already rendered is the guest's shop; a company's buyer now gets the company's.
+        router.refresh();
       } else {
         setErrorMessage(copy.loginNotConfirmed);
       }

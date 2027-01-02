@@ -24,13 +24,22 @@ const unavailable = { code: 'AUTHORIZATION_UNAVAILABLE' } as const;
 
 const ShopperAccountAnswerSchema = Schema.Struct({
   account: Schema.Struct({
+    company: Schema.optionalKey(
+      Schema.Union([
+        Schema.Struct({
+          partyId: Schema.String.check(Schema.isMinLength(1)).pipe(Schema.brand('PartyId')),
+          state: Schema.Literal('ACTIVE'),
+        }),
+        Schema.Struct({ state: Schema.Literal('UNAVAILABLE') }),
+      ]),
+    ),
     id: Schema.String.check(Schema.isMinLength(1)).pipe(Schema.brand('CustomerAccountId')),
     partyId: Schema.String.check(Schema.isMinLength(1)).pipe(Schema.brand('PartyId')),
   }),
   state: Schema.Literal('authenticated'),
 });
 
-/** The account the portal realm admits for the presented session: its id and its Party. */
+/** The account the portal realm admits for the presented session: its id, its Party and the company it buys for. */
 export type ShopperAccount = (typeof ShopperAccountAnswerSchema.Type)['account'];
 
 /** The realm's refusal of the session as the public problem; anything else leaves the account unproven. */

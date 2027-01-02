@@ -54,19 +54,19 @@ export const counterpartyProfileChannelIngressLive = HttpApiBuilder.group(
   'counterparty-profile',
   (handlers) =>
     handlers
-      .handle('read', customerRead({ channels: ['B2B'], routeKey: 'counterparty-profile.read' }, answerRead))
+      .handle('read', customerRead({ channels: ['B2C', 'B2B'], routeKey: 'counterparty-profile.read' }, answerRead))
       .handle(
         'address.list',
-        customerRead({ channels: ['B2B'], routeKey: 'counterparty-profile.address.list' }, addresses.list),
+        customerRead({ channels: ['B2C', 'B2B'], routeKey: 'counterparty-profile.address.list' }, addresses.list),
       )
       .handle(
         'address.read',
-        customerRead({ channels: ['B2B'], routeKey: 'counterparty-profile.address.read' }, addresses.read),
+        customerRead({ channels: ['B2C', 'B2B'], routeKey: 'counterparty-profile.address.read' }, addresses.read),
       )
       .handle(
         'address-defaults.read',
         customerRead(
-          { channels: ['B2B'], routeKey: 'counterparty-profile.address-defaults.read' },
+          { channels: ['B2C', 'B2B'], routeKey: 'counterparty-profile.address-defaults.read' },
           addresses.readDefaults,
         ),
       ),

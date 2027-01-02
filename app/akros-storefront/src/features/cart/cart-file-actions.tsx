@@ -38,7 +38,7 @@ export const CartFileActions = () => {
   const market = useMarket();
   const { accountBacked, activeCartId, cart, ready } = useCart();
   const akros = market?.brand === "akros";
-  // The B2B proxy checks company membership on the page and on each preview request.
+  // The import route checks on each preview that the session still buys for a company.
   if (!ready || !market?.brand || (akros && (market.business !== true || !accountBacked))) {
     return null;
   }

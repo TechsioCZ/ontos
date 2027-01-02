@@ -43,5 +43,8 @@ export const counterpartyAccessChannelIngressLive = HttpApiBuilder.group(
   commerceStorefrontApiApi,
   'counterparty-access',
   (handlers) =>
-    handlers.handle('list', customerRead({ channels: ['B2B'], routeKey: 'counterparty-access.list' }, answerList)),
+    handlers.handle(
+      'list',
+      customerRead({ channels: ['B2C', 'B2B'], routeKey: 'counterparty-access.list' }, answerList),
+    ),
 ).pipe(Layer.provide(storefrontChannelBoundaryLive(counterpartyAccessChannelEntrypoint)));

@@ -134,7 +134,7 @@ it.live('saves only the selected shop’s order emails, including an explicit em
   Effect.gen(function* saveOrderEmails() {
     yield* Layer.build(network);
     const catalog = yield* Schema.decodeUnknownEffect(StorefrontCatalogSettingsSchema)({
-      'akros-b2b': { mainSourceProductsOnly: false, orderEmails: ['CONFIRMED'] },
+      'n1-storefront': { mainSourceProductsOnly: false, orderEmails: ['CONFIRMED'] },
     });
     yield* mount(true, 'akros-storefront', catalog);
     const created = Option.getOrThrow(Option.fromNullOr(tariff('order-email-akros-storefront-ORDER_CREATED')));
@@ -147,10 +147,10 @@ it.live('saves only the selected shop’s order emails, including an explicit em
     yield* waitUntil(saved);
     expect(commands[0]?.command).toMatchObject({ orderEmails: [], storefrontAppId: 'akros-storefront' });
     unmountAll();
-    yield* mount(false, 'akros-b2b', catalog);
-    expect(tariff('order-email-akros-b2b-CONFIRMED')?.checked).toBe(true);
-    expect(tariff('order-email-akros-b2b-ORDER_CREATED')?.checked).toBe(false);
-    expect(tariff('order-email-akros-b2b-CONFIRMED')?.disabled).toBe(true);
+    yield* mount(false, 'n1-storefront', catalog);
+    expect(tariff('order-email-n1-storefront-CONFIRMED')?.checked).toBe(true);
+    expect(tariff('order-email-n1-storefront-ORDER_CREATED')?.checked).toBe(false);
+    expect(tariff('order-email-n1-storefront-CONFIRMED')?.disabled).toBe(true);
   }),
 );
 

@@ -4,6 +4,7 @@ import { nextRequest } from "../support/next-request";
 import { serveHttp } from "../support/http";
 import { stubStorefrontClient } from "../support/owner-relay";
 import { activeMarketCatalog, catalogMarket } from "../support/active-market-catalog";
+import { activeCompany, portalAccountAnswer } from "../support/portal-account";
 import { storefrontApiDouble } from "../support/storefront-api";
 import type { RouteCall } from "../support/storefront-api";
 import { GET as accessGet, POST as accessPost } from "@/app/api/ontos/account/company/access/route";
@@ -74,11 +75,12 @@ const answerStorefront = (call: RouteCall, state: AnswerState): Response => {
   const base = `/counterparties/${counterpartyId}`;
   const suffix = call.path.startsWith(base) ? call.path.slice(base.length) : call.path;
   switch (`${call.method} ${suffix}`) {
-    case "GET /me": {
-      return Response.json({
-        counterparties: [
-          { counterpartyId, permissions: state.permissions, profileId, state: "ACTIVE" },
-        ],
+    case "GET /portal-account": {
+      return portalAccountAnswer({
+        ...activeCompany,
+        counterpartyId,
+        permissions: [...state.permissions],
+        profileId,
       });
     }
     case "GET /access-grants": {
@@ -220,7 +222,7 @@ describe("company account BFF", () => {
     });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ grants: [grant] });
-    expect(callsAt("/me")).toHaveLength(1);
+    expect(callsAt("/portal-account")).toHaveLength(1);
     const [list] = callsAt(`/counterparties/${counterpartyId}/access-grants`);
     expect(list?.call.cookie).toBe("commerce-portal.session_token=company");
     expect(list?.call.origin).toBe(network.origin);
@@ -337,7 +339,7 @@ describe("company account BFF", () => {
     expect(
       callsAt(`/counterparties/${counterpartyId}/profiles/${profileId}/default-addresses`),
     ).toHaveLength(1);
-    expect(callsAt("/me")).toHaveLength(1);
+    expect(callsAt("/portal-account")).toHaveLength(1);
   });
 
   it("forwards only managed company address changes with profile, revision and idempotency", async () => {

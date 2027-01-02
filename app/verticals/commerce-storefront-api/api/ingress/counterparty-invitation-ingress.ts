@@ -293,13 +293,16 @@ export const counterpartyInvitationChannelIngressLive = HttpApiBuilder.group(
   'counterparty-invitation',
   (handlers) =>
     handlers
-      .handle('create', customerAction({ channels: ['B2B'], routeKey: 'counterparty-invitation.create' }, answerCreate))
+      .handle(
+        'create',
+        customerAction({ channels: ['B2C', 'B2B'], routeKey: 'counterparty-invitation.create' }, answerCreate),
+      )
       .handle(
         'deliver',
-        customerAction({ channels: ['B2B'], routeKey: 'counterparty-invitation.deliver' }, answerDeliver),
+        customerAction({ channels: ['B2C', 'B2B'], routeKey: 'counterparty-invitation.deliver' }, answerDeliver),
       )
       .handle(
         'revoke',
-        customerAction({ channels: ['B2B'], routeKey: 'counterparty-invitation.revoke' }, answerRevoke),
+        customerAction({ channels: ['B2C', 'B2B'], routeKey: 'counterparty-invitation.revoke' }, answerRevoke),
       ),
 ).pipe(Layer.provide(storefrontChannelBoundaryLive(counterpartyInvitationChannelEntrypoint)));

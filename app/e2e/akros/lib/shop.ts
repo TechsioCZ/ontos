@@ -65,7 +65,6 @@ const SUMMARY = '[aria-labelledby="checkout-summary-title"]';
 
 export class Shop {
   private customer = false;
-  private businessOrigin?: string;
 
   constructor(private readonly ctx: ShopCtx) {}
 
@@ -73,11 +72,7 @@ export class Shop {
 
   /** Opens a path and waits until React owns the page (the header search form carries data-sf-hydrated once it does). */
   async open(path: string): Promise<void> {
-    if (this.businessOrigin) {
-      await this.ctx.browser.goto(new URL(path, this.businessOrigin).href, { waitUntil: 'domcontentloaded' });
-    } else {
-      await this.ctx.app.open(path);
-    }
+    await this.ctx.app.open(path);
     await this.waitHydrated();
   }
 
@@ -168,6 +163,27 @@ export class Shop {
       available: (await row.filter({ has: this.ctx.browser.locator('[data-available="true"]') }).count()) === 1,
       orderableMax: Number(max),
     };
+  }
+
+  /** Opens a product with its variant table narrowed to one code, which a long table otherwise has on a later page. */
+  openVariant({ slug, code }: { slug: string; code: string }): Promise<void> {
+    return this.open(`/cs/produkt/${slug}?variant=${encodeURIComponent(code)}`);
+  }
+
+  /** The headline price of a variant row, as shown: retail reads it with VAT, a company's buyer without. */
+  async variantPrice(code: string): Promise<{ minor: number; net: boolean; own: boolean }> {
+    const row = this.variantSelector(code);
+    const text = await this.ctx.browser.locator(`${row} .sf-variant-table__amount`).textContent();
+    if (!text?.includes('DPH')) throw new Error(`Missing unit price for ${code}`);
+    return {
+      minor: parseCzk(text),
+      net: text.includes('bez DPH'),
+      own: (await this.ctx.browser.locator(`${row} [data-sf-your-price]`).count()) === 1,
+    };
+  }
+
+  variantStock(code: string): Locator {
+    return this.ctx.browser.locator(`${this.variantSelector(code)} .sf-variant-table__stock-cell`);
   }
 
   private variantSelector(code: string): string {
@@ -312,6 +328,12 @@ export class Shop {
 
   async startGuestCheckout(): Promise<void> {
     await this.ctx.browser.locator('[aria-labelledby="checkout-choice"] button[data-sf-checkout-action]').click();
+    await this.ctx.browser.waitForURL(/\/cs\/kosik\/doprava-platba(?:[/?#]|$)/u, { timeout: 20_000 });
+  }
+
+  /** A signed-in customer is not asked about guest checkout. */
+  async startAccountCheckout(): Promise<void> {
+    await this.ctx.browser.locator('[data-sf-cart-navigation] a[href$="/kosik/doprava-platba"]').click();
     await this.ctx.browser.waitForURL(/\/cs\/kosik\/doprava-platba(?:[/?#]|$)/u, { timeout: 20_000 });
   }
 
@@ -509,20 +531,12 @@ export class Shop {
     return { status: answer.status, body: JSON.parse(await answer.text()) as Record<string, unknown> };
   }
 
-  /** The company host has its own admission page, not retail registration or enrollment. */
-  async signInCompany(origin: string, email: string, password: string): Promise<void> {
-    const { browser } = this.ctx;
-    await browser.goto(new URL(LABELS.login, origin).href, { waitUntil: 'domcontentloaded' });
-    expect(await browser.evaluate(() => location.origin)).toBe(new URL(origin).origin);
-    const login = 'form[action="/api/ontos/account"]';
-    await browser.locator(`${login} input[name="email"]`).fill(email);
-    await browser.locator(`${login} input[name="password"]`).fill(password);
-    await browser.locator(login).getByRole('button', 'Přihlásit se').click();
-    await browser.waitForURL(/\/cs\/?$/u, { timeout: 30_000 });
-    await this.waitHydrated();
-    this.businessOrigin = origin;
-    await this.open('/cs/muj-ucet');
+  /** A company's buyer signs in where everyone does; the account then shows the company without a reload. */
+  async signInCompany(email: string, password: string): Promise<void> {
+    const { status } = await this.signIn(email, password);
+    expect(status, "sign-in of a company's buyer").toBe(200);
     await this.waitForReturningAccount();
+    await expect(this.ctx.browser.locator('[data-company-account]')).toBeVisible({ timeout: 30_000 });
   }
 
   /** Only for the enrolled fixture. Incomplete registrations belong on the enrollment page. */

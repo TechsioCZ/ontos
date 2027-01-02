@@ -86,6 +86,6 @@ export const invitationAcceptanceChannelIngressLive = HttpApiBuilder.group(
   (handlers) =>
     handlers.handle(
       'accept',
-      customerAction({ channels: ['B2B'], routeKey: 'invitation-acceptance.accept' }, answerAccept),
+      customerAction({ channels: ['B2C', 'B2B'], routeKey: 'invitation-acceptance.accept' }, answerAccept),
     ),
 ).pipe(Layer.provide(storefrontChannelBoundaryLive(invitationAcceptanceChannelEntrypoint)));

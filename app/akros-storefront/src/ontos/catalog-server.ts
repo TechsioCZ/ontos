@@ -1,5 +1,4 @@
 import { getBrandId } from "@/brand/market-policy";
-import { inChannel, requestChannel } from "./channel";
 import { Effect, Option, Result, Schema } from "effect";
 import { StorefrontCatalogQuerySchema } from "@app/merchandise-storefront-contracts/storefront-records";
 import { storefrontRuntime } from "./runtime";
@@ -14,6 +13,7 @@ import { getActiveMarketEntry, marketReadsFor } from "./active-market";
 import { createCatalog, toProductSummary, withCategoryContent } from "./catalog-model";
 import { getConfig } from "./config";
 import { storefrontRead } from "./gateway";
+import { inDetached } from "./detached";
 import { createFreshReader } from "./fresh-read";
 import { MERCHANDISE_OWNERS } from "./live-changes";
 import {
@@ -36,7 +36,7 @@ import {
   withCustomerPrices,
 } from "./customer-prices";
 import { isImagePlaceholder } from "./media-path";
-import { warehouseDisplayForChannel, withWarehouseStock } from "./warehouse-stock";
+import { warehouseDisplayFor, withWarehouseStock } from "./warehouse-stock";
 import { projectCategories, projectProducts } from "./catalog-projection";
 import type { CatalogSnapshot, ProductPage } from "./catalog-projection";
 
@@ -87,12 +87,12 @@ const homeQuery: CatalogQuery = { featured: true, pageSize: 20 };
 // Public catalogue reads are equal for every shopper of a market: shared across requests, served stale while refreshing.
 const CATALOG_TTL_MS = 4 * 60_000;
 // The document slug probe and the page must join the same public read, even across Next bundles.
-// Share entries, not request-channel accessors or customer overlays.
+// Share entries, never customer overlays.
 const CATALOG = Symbol.for("ontos.akros-storefront.public-catalog");
 const publicCatalog = () => ({
   category: sharedEntries<CategoryPage>(),
   products: sharedEntries<ProductPage>(),
-  revisions: { B2B: createFreshReader<number>(), B2C: createFreshReader<number>() },
+  revision: createFreshReader<number>(),
   tree: sharedEntries<CatalogCategory[]>(),
 });
 // SAFETY: this module alone initializes the process-wide CATALOG symbol with the declared type.
@@ -199,7 +199,7 @@ const readOwnerCatalog = async (
   operation: Operation,
 ) => {
   // Merchandise applies the company's saved listing policy for this e-shop.
-  const query = { ...storefrontCatalog, storefrontAppId: getConfig(await requestChannel()).appId };
+  const query = { ...storefrontCatalog, storefrontAppId: getConfig().appId };
   const body = await storefrontRead(
     "/currency-aware/merchandise/records",
     {
@@ -280,16 +280,15 @@ const loadRevision = async (operation: Operation): Promise<number> => {
 };
 // One revision per operation, so every shared answer of one render belongs to the same revision.
 const revisions = new WeakMap<Operation, Promise<number>>();
-const revisionReads = entries.revisions;
+const revisionRead = entries.revision;
 export const catalogRevision = async (operation: Operation): Promise<number> => {
   const held = revisions.get(operation);
   if (held !== undefined) {
     return await held;
   }
-  const channel = await requestChannel();
-  const revision = revisionReads[channel].read(
-    { ...REVISION_TIMING, channel, waitMs: waitMsOf(operation) },
-    async (detached) => await inChannel(channel, async () => await loadRevision(detached)),
+  const revision = revisionRead.read(
+    { ...REVISION_TIMING, waitMs: waitMsOf(operation) },
+    async (detached) => await inDetached(async () => await loadRevision(detached)),
     operation,
   );
   revisions.set(operation, revision);
@@ -340,6 +339,8 @@ const loadProducts = (key: string, operation: Operation) => async () => {
 };
 
 type ProductReadOptions = OperationOptions & {
+  /** The reader buys for a company (`isBusinessSession`): AKROS names it every warehouse and its exact quantity. */
+  business?: boolean;
   /** False: the answer is not read again in the background when the catalogue changes. */
   renewable?: boolean;
   /** Return only shared facts when a caller applies the customer prices itself. */
@@ -356,7 +357,13 @@ export const readProducts = async (
   query: CatalogQuery,
   fields: CatalogFields,
   fresh = false,
-  { renewable = true, shared = false, warehouses = false, ...options }: ProductReadOptions = {},
+  {
+    business = false,
+    renewable = true,
+    shared = false,
+    warehouses = false,
+    ...options
+  }: ProductReadOptions = {},
 ): Promise<ProductPage> =>
   await catalogWork(options, async (operation) => {
     // A fresh read needs no revision: it is the owner's current state.
@@ -381,21 +388,14 @@ export const readProducts = async (
             waitMs: waitMsOf(operation),
           },
         );
-    // Stale data never grants warehouse access, and AKROS only shows warehouses to signed-in B2B.
-    const channel = await requestChannel();
+    // Stale data never grants warehouse access, and AKROS only shows warehouses to a company's buyer.
     const stale =
-      !fresh &&
-      fields === "full" &&
-      revisionReads[channel].latest(REVISION_TIMING) !== result.revision;
+      !fresh && fields === "full" && revisionRead.latest(REVISION_TIMING) !== result.revision;
     const page = stale
       ? { ...result, warehouseDisplay: "hidden" as const }
       : {
           ...result,
-          warehouseDisplay: warehouseDisplayForChannel(
-            getBrandId(),
-            channel,
-            result.warehouseDisplay,
-          ),
+          warehouseDisplay: warehouseDisplayFor(getBrandId(), business, result.warehouseDisplay),
         };
     const stocked = warehouses ? await withWarehouseStock(page, operation) : page;
     return shared ? stocked : await withCustomerPrices(stocked, operation);
@@ -421,9 +421,9 @@ const checkedUnits = checkedStore[CHECKED];
 export const clearCheckedUnits = () => {
   checkedUnits.clear();
 };
-/** The channel, market and language a unit was read for. */
-const checkedScope = async (entry: { locale: string; marketId: string | undefined }) =>
-  JSON.stringify([await requestChannel(), entry.locale, entry.marketId]);
+/** The market and language a unit was read for. */
+const checkedScope = (entry: { locale: string; marketId: string | undefined }) =>
+  JSON.stringify([entry.locale, entry.marketId]);
 const checkedKey = (scope: string, { productId, variantId = "" }: CartUnit) =>
   JSON.stringify([scope, productId, variantId]);
 
@@ -470,7 +470,7 @@ export const readChargedCartProducts = async (lines: CartSelection, options: Ope
     ]);
     const { currency } = marketOfferOf(page, entry.marketId);
     // The next check of this cart may start from these public products (`knownCartProducts`).
-    rememberChecked(await checkedScope(entry), page);
+    rememberChecked(checkedScope(entry), page);
     return {
       marketId: entry.marketId,
       money: { currency, locale: entry.formatLocale },
@@ -523,8 +523,8 @@ const visitedProduct = (
 export const knownCartProducts = async (lines: CartSelection, options: OperationOptions) =>
   await catalogWork(options, async (operation) => {
     const entry = await getActiveMarketEntry(marketReadsFor(operation));
-    const scope = await checkedScope(entry);
-    const prefix = `${await requestChannel()}:products:`;
+    const scope = checkedScope(entry);
+    const prefix = "products:";
     const suffix = productKey(entry, {}, "full").slice(1);
     const reads: Promise<ProductPage>[] = [];
     for (const [key, { done, value }] of entries.products) {
@@ -549,7 +549,7 @@ export const knownCartProducts = async (lines: CartSelection, options: Operation
     }
     const [first] = known;
     // Of several revisions, none is the one the fresh read will name; nor is one older than the catalog's head.
-    const head = revisionReads[await requestChannel()].latest(REVISION_TIMING);
+    const head = revisionRead.latest(REVISION_TIMING);
     if (
       first === undefined ||
       (head !== undefined && first.page.revision < head) ||

@@ -11,7 +11,6 @@ import type {
 import { isOperationError } from "@ontos/storefront-runtime";
 import { Array as Arr, BigDecimal, Effect, Option, Schema } from "effect";
 import type { CatalogProductVariant } from "./catalog-types";
-import { requestChannel } from "./channel";
 import { OntosError, storefrontRead } from "./gateway";
 import type { OperationOptions } from "./gateway";
 
@@ -109,7 +108,7 @@ const readPage = Effect.fn("akros.readStockPage")(function* readPage(
   return page;
 });
 
-/** One call per bounded Availability set. A public B2B offer does not prove a reusable amount. */
+/** One call per bounded Availability set. */
 export const readOwnerStock = Effect.fn("akros.readOwnerStock")(function* readOwnerStock(
   marketId: string,
   variants: readonly OwnerStockVariant[],
@@ -132,13 +131,6 @@ export const readOwnerStock = Effect.fn("akros.readOwnerStock")(function* readOw
   }
   const stock = new Map<string, OwnerStock>();
   if (unique.size === 0) {
-    return stock;
-  }
-  const channel = yield* Effect.tryPromise({ catch: readFailure, try: requestChannel });
-  if (channel === "B2B") {
-    for (const variantId of unique.keys()) {
-      stock.set(variantId, unknown);
-    }
     return stock;
   }
   for (const page of Arr.chunksOf([...unique.values()], STOREFRONT_STOCK_MAXIMUM)) {

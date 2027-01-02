@@ -14,7 +14,6 @@ import { StorefrontBreadcrumbs } from "@/components/storefront-breadcrumbs";
 import { StorefrontShell } from "@/components/storefront-shell";
 import { CategoryBranch } from "@/ontos/category-branch";
 import { toProductCard } from "@/ontos/catalog-model";
-import { requestChannel } from "@/ontos/channel";
 import { getDictionary, getStoreLocale } from "@/ontos/active-market";
 import { brandLocale, getBrand } from "@/brand";
 import {
@@ -110,12 +109,7 @@ export const generateMetadata = async ({
 };
 
 const CategoryPage = async ({ params, searchParams }: CategoryPageProps) => {
-  const [{ slug }, query, cs, channel] = await Promise.all([
-    params,
-    searchParams,
-    getDictionary(),
-    requestChannel(),
-  ]);
+  const [{ slug }, query, cs] = await Promise.all([params, searchParams, getDictionary()]);
   const filters = parseCategoryFilters(query);
   const requested = catalogPageNumber(String(query.page ?? "1"));
   const filtersActive = filters.q !== "";
@@ -217,7 +211,7 @@ const CategoryPage = async ({ params, searchParams }: CategoryPageProps) => {
             <h1 id="category-title">{heading === "" ? category.name : heading}</h1>
             {description !== undefined && <p>{description}</p>}
           </div>
-          <CategoryGrid business={channel === "B2B"} categories={childCategories} dictionary={cs} />
+          <CategoryGrid categories={childCategories} dictionary={cs} />
         </section>
 
         <CustomerPriceSection label={cs.product.priceLoading}>

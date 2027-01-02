@@ -173,7 +173,7 @@ const orderOf = (legalEntityId: string, number: string, completed: boolean, city
     },
     purchaseValue: { amount: '1000', currency: 'CZK' },
     status: completed ? 'COMPLETED' : 'COMMITTED',
-    storefrontId: 'akros-b2b',
+    storefrontId: 'akros-storefront',
     totals: {
       subtotal: { amount: '1000', currency: 'CZK' },
       tax: { amount: '210', currency: 'CZK' },

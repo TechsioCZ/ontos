@@ -220,6 +220,8 @@ class EnrollmentCheck {
       if (result.state === "ADMITTED") {
         refreshHeaderSession();
         check.router.replace(check.storeHref(check.returnTo ?? "/muj-ucet"));
+        // The finished registration may have made the person a company's buyer.
+        check.router.refresh();
       }
     } catch (error) {
       if (!signal.aborted) {

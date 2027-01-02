@@ -56,10 +56,11 @@ const book: AddressBook = {
   defaults: { revision: 1 },
 };
 const company = (permissions: readonly HeldCompanyPermission[]): CompanySummary => ({
+  companyId: "25579126",
   counterpartyId,
+  name: "První čestná s.r.o.",
   permissions,
   profileId,
-  state: "ACTIVE",
 });
 const allPermissions: readonly HeldCompanyPermission[] = [
   "counterparty.profile.read",
@@ -220,6 +221,7 @@ describe("company account UI", () => {
     const next = {
       ...company(allPermissions),
       counterpartyId: crypto.randomUUID(),
+      name: "Druhá čestná s.r.o.",
       profileId: crypto.randomUUID(),
     };
     rerender(
@@ -230,7 +232,7 @@ describe("company account UI", () => {
         profile={{ ...profile, counterpartyId: next.counterpartyId, profileId: next.profileId }}
       />,
     );
-    expect(screen.getByText(next.counterpartyId)).toBeTruthy();
+    expect(screen.getByText(next.name)).toBeTruthy();
     expect(screen.queryByText(principalId)).toBeNull();
     expect(document.querySelector("[data-account-address]")).toBeNull();
     expect(input("company-grant-principal").value).toBe("");

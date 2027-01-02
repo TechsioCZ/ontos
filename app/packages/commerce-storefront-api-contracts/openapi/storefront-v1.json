@@ -817,6 +817,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -1193,6 +1194,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -1523,6 +1525,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -2060,6 +2063,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -2479,6 +2483,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -3027,6 +3032,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -3386,6 +3392,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -3822,6 +3829,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -4236,6 +4244,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -4585,6 +4594,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -5009,6 +5019,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -5358,6 +5369,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -5790,6 +5802,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -6169,6 +6182,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -6524,6 +6538,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -28910,6 +28925,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -29836,6 +29852,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -30186,6 +30203,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -31074,6 +31092,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -31484,6 +31503,7 @@
             "b2b"
           ],
           "channels": [
+            "B2C",
             "B2B"
           ]
         },
@@ -67298,6 +67318,75 @@
                         "account": {
                           "type": "object",
                           "properties": {
+                            "company": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "companyId": {
+                                      "type": "string",
+                                      "maxLength": 64
+                                    },
+                                    "counterpartyId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 300
+                                    },
+                                    "name": {
+                                      "type": "string",
+                                      "maxLength": 300
+                                    },
+                                    "partyId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 300
+                                    },
+                                    "permissions": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string",
+                                        "maxLength": 200
+                                      }
+                                    },
+                                    "profileId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 300
+                                    },
+                                    "state": {
+                                      "type": "string",
+                                      "enum": [
+                                        "ACTIVE"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "counterpartyId",
+                                    "name",
+                                    "partyId",
+                                    "permissions",
+                                    "profileId",
+                                    "state"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "state": {
+                                      "type": "string",
+                                      "enum": [
+                                        "UNAVAILABLE"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "state"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              ]
+                            },
                             "email": {
                               "type": "string",
                               "maxLength": 320

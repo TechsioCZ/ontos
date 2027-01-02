@@ -150,7 +150,7 @@ describe("real customer forms", () => {
     expect(localStorage).toHaveLength(0);
   });
   // `/muj-ucet` admits the session on the server and redirects an unfinished registration (order-history-admission).
-  it("leaves admission to one account page render and drops the previous customer's data", async () => {
+  it("leaves admission to the account page, refreshes the shop around it and drops the previous customer's data", async () => {
     responses.push(Response.json({ outcome: "SESSION_CREATED" }));
     // A previous customer's cart and checkout on this device are gone once someone signs in.
     localStorage.setItem("akros-demo-carts-v1:AKROS-CZ", "{}");
@@ -164,7 +164,8 @@ describe("real customer forms", () => {
     const destinationRequests = network.requests.filter(
       (request) => request.method === "GET" && new URL(request.url).pathname === "/muj-ucet",
     );
-    expect(destinationRequests).toHaveLength(1);
+    // The page itself, then the refresh that shows a company's buyer the company's shop.
+    expect(destinationRequests).toHaveLength(2);
     expect(localStorage).toHaveLength(0);
     expect(sessionStorage.getItem("sf-checkout-v2:AKROS-CZ:default")).toBeNull();
   });
