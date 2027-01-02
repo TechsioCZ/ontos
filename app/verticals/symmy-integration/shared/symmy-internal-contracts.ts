@@ -29,7 +29,6 @@ export {
   SymmyKeptVariantSalesTermsSchema,
   SymmyProductRowSchema,
   SymmyProductRowsSchema,
-  SymmyProductSeoSchema,
   SymmyVariantSalesTermsSchema,
   isSymmyBasePrice,
 } from './domain/symmy-product-batch.ts';

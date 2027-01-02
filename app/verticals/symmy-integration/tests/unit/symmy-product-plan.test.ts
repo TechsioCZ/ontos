@@ -648,23 +648,6 @@ describe('Symmy product plan from the public rows', () => {
       }),
   );
 
-  it.effect('keeps the SEO texts a product states for each of its variants', () =>
-    Effect.gen(function* seoByVariant() {
-      const rows = rowsOf(
-        product({ seoDescription: null, seoTitle: 'Titulek' }, [
-          variant({ salesTerms: { orderMultiple: '10' } }),
-          variant(),
-        ]),
-        product({}, [variant()]),
-      );
-      const terms = yield* symmyProductVariantSalesTerms({ digest, prices: Option.none(), rows, tenantId });
-      expect(terms.map(({ salesTerms }) => salesTerms)).toEqual([
-        { orderMultiple: '10', seoDescription: null, seoTitle: 'Titulek' },
-        { seoDescription: null, seoTitle: 'Titulek' },
-      ]);
-    }),
-  );
-
   it('refuses a sales term that is not a positive decimal text', () => {
     for (const orderMultiple of ['0', '-1', '1.0000001', '2000000', 5]) {
       expect(Result.isFailure(decodeRows([product({}, [variant({ salesTerms: { orderMultiple } })])]))).toBe(true);

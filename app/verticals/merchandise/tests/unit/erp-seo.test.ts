@@ -1,5 +1,5 @@
-// The ERP (ABRA through Symmy) is the source of SEO texts: a text it sends replaces the shop's, null returns to the
-// automatic one, and a sync that sends none keeps what the shop has, staff edits included.
+// SEO texts are managed only in the e-shop administration: no import writes, replaces or resets one, also when it still
+// sends a text, an empty one or null. Without a manual text the page keeps its automatic one.
 import { DateTime, Effect, Schema } from 'effect';
 import { assert, expect, it } from 'effect-rstest';
 import {
@@ -9,7 +9,6 @@ import {
 } from '../../shared/actions/apply-command.ts';
 import type { MerchandiseState } from '../../shared/apis/records.ts';
 import { evolveMerchandiseState, evolveNativeRows } from '../../src/services/persistence.service.ts';
-import type { TakenSourcePrice } from '../../src/services/source-price-order.ts';
 import { TEST_TAX } from '../support/tax-fixtures.ts';
 
 const input = {
@@ -20,7 +19,6 @@ const input = {
   now: DateTime.makeUnsafe('2027-01-01T10:00:00Z'),
   tax: TEST_TAX,
 };
-const at = (minute: number) => `2026-12-31T05:0${String(minute)}:00.000Z`;
 const empty: MerchandiseState = { categories: [], movements: [], orders: [], products: [] };
 const seo = { seoDescription: 'Ruční SEO popis', seoTitle: 'Ruční SEO titulek' };
 const source = {
@@ -34,7 +32,7 @@ const source = {
   variants: [{ catalogVariantId: 'catalog-variant-1', priceNetMinor: 10_000, sku: 'ERP-1', stockOnHand: 7 }],
 } as const;
 const renamed = { ...source, description: 'Nový popis z ABRY', name: 'Nový název z ABRY' } as const;
-const native = {
+const nativeProduct = {
   _tag: 'CreateProduct',
   active: true,
   category: 'Import',
@@ -54,160 +52,108 @@ const category = {
   slug: 'kategorie',
 } as const;
 
-const apply = (
-  state: MerchandiseState,
-  command: typeof MerchandiseCommandSchema.Encoded,
-  resourceId: string,
-  takenSourcePrices: ReadonlyMap<string, TakenSourcePrice> = new Map(),
-) =>
+const apply = (state: MerchandiseState, command: typeof MerchandiseCommandSchema.Encoded, resourceId: string) =>
   evolveMerchandiseState(state, Schema.decodeUnknownSync(MerchandiseCommandSchema)(command), {
     ...input,
     resourceId,
-    takenSourcePrices,
   });
-const decodeRow = Schema.decodeSync(ImportNativeRowSchema);
-const importRows = (state: MerchandiseState, rows: readonly (typeof ImportNativeRowSchema.Encoded)[]) =>
+const decodeRow = Schema.decodeUnknownSync(ImportNativeRowSchema);
+const importRows = (state: MerchandiseState, rows: readonly unknown[]) =>
   evolveNativeRows(
     { revision: 0, state, synced: false },
     rows.map((row) => decodeRow(row)),
     { ...input, resourceId: 'native' },
   );
+/** What an import may still send: a text, an empty one and null, each as a plain field and as the dated statement. */
+const sentTexts = ['Titulek z ABRY', '', null].flatMap((text) => {
+  const dated = { statedAt: '2026-12-31T05:00:00.000Z', text };
+  return [
+    { seoDescription: text, seoTitle: text },
+    { seoDescription: dated, seoTitle: dated },
+  ];
+});
 const onlyProduct = ({ products }: MerchandiseState) => {
   const [product] = products;
   assert.ok(product);
   expect(products).toHaveLength(1);
   return product;
 };
-const editOf = (
-  state: MerchandiseState,
-  patch: Extract<typeof ImportNativeRowSchema.Encoded, { readonly _tag: 'UpdateNativeProduct' }>['patch'],
+const expectAutomatic = (
+  record: MerchandiseState['products'][number] | NonNullable<MerchandiseState['categories']>[number] | undefined,
 ) => {
-  const { id, updatedAt } = onlyProduct(state);
-  return { _tag: 'UpdateNativeProduct', expectedUpdatedAt: DateTime.formatIso(updatedAt), id, patch } as const;
+  assert.ok(record);
+  expect(record).not.toHaveProperty('seoTitle');
+  expect(record).not.toHaveProperty('seoDescription');
 };
 
-it.effect(
-  'the regular sync and a full re-import change the ERP name and description and keep the staff SEO texts',
-  () =>
-    Effect.gen(function* syncedProduct() {
-      const imported = yield* apply(empty, source, 'import');
+it.effect('a manual SEO text survives every product import, whatever SEO the import sends', () =>
+  Effect.gen(function* importedProduct() {
+    for (const native of [false, true]) {
+      const start = native ? (yield* importRows(empty, [nativeProduct])).state : empty;
+      const imported = yield* apply(start, source, 'import');
       const { id } = onlyProduct(imported.state);
-      const edited = yield* apply(imported.state, { _tag: 'UpdateProduct', id, patch: seo }, 'staff');
-      const synced = yield* apply(edited.state, renamed, 'sync');
-      expect(synced.sourceUpsert?.outcome).toBe('UPDATED');
-      expect(onlyProduct(synced.state)).toMatchObject({ ...seo, description: renamed.description, name: renamed.name });
-      // A full re-import sends every product again, also one the ERP retired and brought back.
-      const retired = yield* apply(synced.state, { ...renamed, lifecycle: 'RETIRED' }, 'retire');
-      const again = yield* apply(retired.state, source, 'again');
-      expect(onlyProduct(again.state)).toMatchObject({ ...seo, description: source.description, name: source.name });
-    }),
-);
-
-it.effect('linking a shop product to the ERP and every later sync keep its staff SEO texts', () =>
-  Effect.gen(function* linkedProduct() {
-    const created = yield* importRows(empty, [{ ...native, ...seo }]);
-    const linked = yield* apply(created.state, source, 'link');
-    expect(onlyProduct(linked.state)).toMatchObject({ ...seo, importedVia: 'symmy' });
-    const synced = yield* apply(
-      linked.state,
-      { ...renamed, variants: [{ ...source.variants[0], priceNetMinor: 11_000 }] },
-      'sync',
-    );
-    expect(onlyProduct(synced.state)).toMatchObject({ ...seo, currentPriceMinor: 11_000 });
-  }),
-);
-
-/** The product as a copy sends it when the ERP last stated terms at `minute` and SEO texts as given. */
-const stated = (
-  minute: number,
-  texts: Pick<
-    Extract<typeof MerchandiseCommandSchema.Encoded, { readonly _tag: 'UpsertSourceProduct' }>['variants'][number],
-    'seoDescription' | 'seoTitle'
-  >,
-) => ({
-  ...source,
-  variants: [{ ...source.variants[0], ...texts, termsStatedAt: at(minute) }],
-});
-
-it.effect('a stated SEO text replaces the staff one once, null returns to the automatic one', () =>
-  Effect.gen(function* statedSeo() {
-    for (const shopRow of [false, true]) {
-      const start = shopRow ? (yield* importRows(empty, [{ ...native, ...seo }])).state : empty;
-      const title = { statedAt: at(1), text: ' Titulek z ABRY ' };
-      const first = yield* apply(start, stated(1, { seoTitle: title }), 'first');
-      expect(onlyProduct(first.state)).toMatchObject({ seoTitle: 'Titulek z ABRY' });
-      expect(onlyProduct(first.state).seoDescription).toBe(shopRow ? seo.seoDescription : undefined);
-      const taken = new Map((first.takenSourcePrices ?? []).map((row) => [row.catalogVariantId, row]));
-      const { id } = onlyProduct(first.state);
-
-      // The same statement copied again, also beside newer terms, is not stated anew: what staff wrote since stays.
-      const edited = yield* apply(first.state, { _tag: 'UpdateProduct', id, patch: seo }, 'staff');
-      const again = yield* apply(edited.state, stated(2, { seoTitle: title }), 'again', taken);
-      expect(onlyProduct(again.state)).toMatchObject(seo);
-
-      const later = yield* apply(
-        again.state,
-        stated(3, { seoDescription: { statedAt: at(3), text: null }, seoTitle: { statedAt: at(3), text: 'Nový' } }),
-        'later',
-        taken,
-      );
-      expect(later.sourceUpsert?.outcome).toBe('UPDATED');
-      expect(onlyProduct(later.state).seoTitle).toBe('Nový');
-      expect(onlyProduct(later.state)).not.toHaveProperty('seoDescription');
+      let { state } = yield* apply(imported.state, { _tag: 'UpdateProduct', id, patch: seo }, 'staff');
+      for (const [index, texts] of sentTexts.entries()) {
+        const named = index % 2 === 0 ? renamed : source;
+        const sent = { ...named, variants: [{ ...source.variants[0], ...texts }] };
+        // Twice: the changed product, then its exact repetition.
+        for (const run of ['first', 'again']) {
+          ({ state } = yield* apply(state, sent, `${run}-${String(index)}`));
+          expect(onlyProduct(state)).toMatchObject({ ...seo, description: named.description, name: named.name });
+        }
+      }
+      const retired = yield* apply(state, { ...renamed, lifecycle: 'RETIRED' }, 'retire');
+      const back = yield* apply(retired.state, source, 'back');
+      expect(onlyProduct(back.state)).toMatchObject({ ...seo, description: source.description, name: source.name });
     }
   }),
 );
 
-it.effect('the newest statement among the variants names the product', () =>
-  Effect.gen(function* newestStatement() {
-    const [first] = source.variants;
-    const change = yield* apply(
-      empty,
-      {
-        ...source,
-        variants: [
-          { ...first, seoTitle: { statedAt: at(1), text: 'Starší' } },
-          {
-            ...first,
-            catalogVariantId: 'catalog-variant-2',
-            seoTitle: { statedAt: at(2), text: 'Novější' },
-            sku: 'ERP-2',
-          },
-        ],
-      },
-      'variants',
-    );
-    expect(onlyProduct(change.state).seoTitle).toBe('Novější');
+it.effect('linking a shop product to the ERP keeps its manual SEO texts', () =>
+  Effect.gen(function* linkedProduct() {
+    const created = yield* importRows(empty, [nativeProduct]);
+    const { id } = onlyProduct(created.state);
+    const edited = yield* apply(created.state, { _tag: 'UpdateProduct', id, patch: seo }, 'staff');
+    const linked = yield* apply(edited.state, source, 'link');
+    expect(onlyProduct(linked.state)).toMatchObject({ ...seo, importedVia: 'symmy' });
   }),
 );
 
-it.effect('a catalog update writes the SEO texts it is sent and keeps the ones it is not', () =>
+it.effect('a catalog update never changes a manual SEO text, also one that sends nothing else', () =>
   Effect.gen(function* nativeUpdate() {
-    const created = yield* importRows(empty, [{ ...native, ...seo }]);
-    const replaced = yield* importRows(created.state, [editOf(created.state, { seoTitle: 'Titulek z ABRY' })]);
-    expect(onlyProduct(replaced.state)).toMatchObject({ ...seo, seoTitle: 'Titulek z ABRY' });
-    const cleared = yield* importRows(replaced.state, [editOf(replaced.state, { seoDescription: '' })]);
-    expect(onlyProduct(cleared.state)).toMatchObject({ seoDescription: '', seoTitle: 'Titulek z ABRY' });
+    const created = yield* importRows(empty, [nativeProduct]);
+    const { id } = onlyProduct(created.state);
+    let { state } = yield* apply(created.state, { _tag: 'UpdateProduct', id, patch: seo }, 'staff');
+    for (const patch of sentTexts.flatMap((texts) => [texts, { ...texts, shortDescription: 'Nerez A2' }])) {
+      const expectedUpdatedAt = DateTime.formatIso(onlyProduct(state).updatedAt);
+      ({ state } = yield* importRows(state, [{ _tag: 'UpdateNativeProduct', expectedUpdatedAt, id, patch }]));
+      expect(onlyProduct(state)).toMatchObject(seo);
+    }
+    expect(onlyProduct(state).shortDescription).toBe('Nerez A2');
   }),
 );
 
-it.effect('a category takes the SEO texts of its import, and later ones without any other change', () =>
-  Effect.gen(function* categorySeo() {
-    const created = yield* importRows(empty, [{ ...category, ...seo }]);
-    expect(created.state.categories?.[0]).toMatchObject(seo);
-    const edited = yield* apply(
-      created.state,
-      { _tag: 'UpdateCategory', id: category.id, patch: { description: 'Ruční popis', name: 'Ruční název' } },
-      'staff',
-    );
-    const resent = yield* importRows(edited.state, [{ ...category, seoTitle: 'Titulek z ABRY' }]);
-    expect(resent.state.categories?.[0]).toMatchObject({
-      ...seo,
-      description: 'Ruční popis',
-      name: 'Ruční název',
-      seoTitle: 'Titulek z ABRY',
-    });
-    const refused = yield* importRows(resent.state, [category]).pipe(Effect.flip);
-    expect(Schema.is(MerchandiseLifecycleConflict)(refused)).toBe(true);
+it.effect('a manual SEO text of a category survives a category import, which refuses an existing category', () =>
+  Effect.gen(function* importedCategory() {
+    const created = yield* importRows(empty, [category]);
+    const edited = yield* apply(created.state, { _tag: 'UpdateCategory', id: category.id, patch: seo }, 'staff');
+    for (const texts of [{}, ...sentTexts]) {
+      const refused = yield* importRows(edited.state, [{ ...category, ...texts }]).pipe(Effect.flip);
+      expect(Schema.is(MerchandiseLifecycleConflict)(refused)).toBe(true);
+    }
+    const other = { ...category, id: 'category-2', seoTitle: 'Titulek z ABRY', slug: 'jina' };
+    const next = yield* importRows(edited.state, [other]);
+    expect(next.state.categories?.find(({ id }) => id === category.id)).toMatchObject(seo);
+  }),
+);
+
+it.effect('an import leaves a product and a category without a manual SEO text on the automatic one', () =>
+  Effect.gen(function* automatic() {
+    for (const texts of sentTexts) {
+      const sent = { ...source, variants: [{ ...source.variants[0], ...texts }] };
+      expectAutomatic(onlyProduct((yield* apply(empty, sent, 'import')).state));
+      expectAutomatic(onlyProduct((yield* importRows(empty, [{ ...nativeProduct, ...texts }])).state));
+      expectAutomatic((yield* importRows(empty, [{ ...category, ...texts }])).state.categories?.[0]);
+    }
   }),
 );

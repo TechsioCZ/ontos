@@ -27,6 +27,7 @@ import {
   symmyDemoCategoryId,
   symmyDemoCategoryPrefix,
 } from './demo-catalog-identity.ts';
+import { withoutSeo } from './ignored-seo.ts';
 
 export { symmyDemoCategoryId } from './demo-catalog-identity.ts';
 export { importSourceCatalogActionErrors } from '@app/merchandise/apis/import-source-catalog-action';
@@ -238,12 +239,9 @@ export const executeSymmyDemoCategoriesBatch = Effect.fn('SymmyDemoCatalog.categ
   const categoryRow = Effect.fn('SymmyDemoCatalog.categoryRow')(function* categoryRow(
     category: SymmyDemoCategoriesBatchRequest['categories'][number],
   ) {
-    const { code, parentCode, seoDescription, seoTitle, ...fields } = category;
-    // The shop stores no text as ''.
-    const titled = seoTitle === undefined ? fields : { ...fields, seoTitle: seoTitle ?? '' };
-    const described = seoDescription === undefined ? titled : { ...titled, seoDescription: seoDescription ?? '' };
+    const { code, parentCode, ...fields } = withoutSeo(category);
     return {
-      ...described,
+      ...fields,
       _tag: 'CreateCategory' as const,
       id: yield* symmyDemoCategoryId(context.scope, code),
       parentId: parentCode === undefined ? null : yield* symmyDemoCategoryId(context.scope, parentCode),
@@ -299,7 +297,7 @@ export const executeSymmyDemoProductUpdates = Effect.fn('SymmyDemoCatalog.update
     _tag: 'UpdateNativeProduct' as const,
     expectedUpdatedAt,
     id: productId,
-    patch,
+    patch: withoutSeo(patch),
   }));
   const { items, revision } = yield* writeRows(
     context,
@@ -319,7 +317,7 @@ export const executeSymmyDemoProductsBatch = Effect.fn('SymmyDemoCatalog.product
     categoryCode,
     ...fields
   }: SymmyDemoProductsBatchRequest['products'][number]) {
-    const row = { ...fields, _tag: 'CreateProduct' as const };
+    const row = { ...withoutSeo(fields), _tag: 'CreateProduct' as const };
     return categoryCode === undefined
       ? row
       : { ...row, categoryId: yield* symmyDemoCategoryId(context.scope, categoryCode) };
