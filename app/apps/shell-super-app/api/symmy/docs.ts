@@ -581,7 +581,7 @@ omission keeps the current list. The company pays the class price less its \`dea
 
 The shop is one: a person whose verified sign-in e-mail equals the \`EMAIL\` contact sent with \`preferred: true\` for exactly
 one company buys as that company from the next sign-in, with no step by staff. Send the firm's main ABRA e-mail
-(\`firms.electronicaddress_id.email\`) so. The \`DOCUMENTS\` e-mail never opens a company's prices, and neither does an
+(\`firms.residenceaddress_id.email\`) so. The \`DOCUMENTS\` e-mail never opens a company's prices, and neither does an
 e-mail two companies share.
 
 Create \`TRIDA_1\` once with \`POST /price-lists/batch-upsert\` and send no prices to it: its companies then pay the base
