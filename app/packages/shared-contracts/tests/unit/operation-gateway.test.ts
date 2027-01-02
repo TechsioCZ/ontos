@@ -234,6 +234,40 @@ it.effect('asks an uncertain commit again until its outcome is known, unless the
 );
 
 it.effect(
+  'reports a conflict met while resolving an uncertain commit as uncertain, an already committed Action as is',
+  () =>
+    Effect.gen(function* conflictWhileResolvingEffect() {
+      yield* pinDocumentCompositionRevision(compositionRevision);
+      const gateway = makeOperationGateway(audience, () =>
+        Effect.succeed({ ...approvedTarget, expiresAt: 1_700_000_300, token: 'test-token' }),
+      );
+      const uncertain = { resolution: 'RESOLVE_COMMIT', retryCommand: false, status: 503 } as const;
+      const conflict = { code: 'revision_conflict', status: 409 } as const;
+      const committed = { resolution: 'REFRESH_GOVERNED_READS', retryCommand: false, status: 409 } as const;
+      const failureAfterUncertainty = Effect.fn(function* failureAfterUncertainty(
+        later: typeof committed | typeof conflict,
+      ) {
+        let attempts = 0;
+        const pending = yield* gateway
+          .invoke(() =>
+            Effect.suspend(() => {
+              attempts += 1;
+              return Effect.fail(attempts === 1 ? uncertain : later);
+            }),
+          )
+          .pipe(Effect.flip, Effect.forkChild);
+        yield* TestClock.adjust('1 second');
+        const failure = yield* Fiber.join(pending);
+        expect(attempts).toBe(2);
+        return failure;
+      });
+      expect(yield* failureAfterUncertainty(conflict)).toEqual(uncertain);
+      expect(yield* failureAfterUncertainty(committed)).toEqual(committed);
+      expect(yield* gateway.invoke(() => Effect.fail(conflict)).pipe(Effect.flip)).toEqual(conflict);
+    }),
+);
+
+it.effect(
   'rejects an off-origin target from a custom issuer before exposing its credential to an owner invocation',
   () =>
     Effect.gen(function* invalidIssuerTargetEffect() {
