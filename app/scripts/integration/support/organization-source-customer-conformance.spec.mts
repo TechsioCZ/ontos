@@ -1228,7 +1228,7 @@ const verifyOrganizationBusinessNameUpdate = Effect.fn('OrganizationSourceCustom
     });
     expect(yield* fixture.submitFor('INTERNAL_ORGANIZATION_COMPANY_NAME_UPDATE', plan)).toEqual(accepted);
     const counts =
-      yield* fixture.admin`select action_key as "actionKey",count(*)::integer as count from core.action_invocations where tenant_id=${fixture.tenantId} and status='succeeded' and action_key in ('party.registry.create-parties-bulk','party.registry.update-party','party.registry.onboard-counterparty-customers-bulk','commerce.customer-context.create-counterparty-purchasing-profiles-bulk') group by action_key order by action_key`;
+      yield* fixture.admin`select action_key as "actionKey",count(*)::integer as count from core.action_invocations where tenant_id=${fixture.tenantId} and status='succeeded' and action_key in ('party.registry.create-parties-bulk','party.registry.update-parties-bulk','party.registry.onboard-counterparty-customers-bulk','commerce.customer-context.create-counterparty-purchasing-profiles-bulk') group by action_key order by action_key`;
     expect(counts).toHaveLength(4);
     expect(counts.every((row) => row['count'] === 1)).toBe(true);
     yield* Effect.logInfo({ phase: 'company-name-updated-and-readback-under-fresh-governance' });
@@ -1239,6 +1239,7 @@ const PARTY_RECEIPT_READ = 'party.registry.party-source-effect-receipt.read';
 const PROFILE_SOURCE_READ = 'commerce.customer-context.customer-profile-source.read';
 const PROFILE_ICO_READ = 'commerce.customer-context.organization-customer-profile-ico.read';
 const PARTY_CREATE_BULK_ACTION = 'party.registry.create-parties-bulk';
+const PARTY_UPDATE_BULK_ACTION = 'party.registry.update-parties-bulk';
 const PROFILE_CREATE_BULK_ACTION = 'commerce.customer-context.create-counterparty-purchasing-profiles-bulk';
 const ICO_CHANGE_ACTION = 'commerce.customer-context.change-organization-customer-profile-ico';
 const originalInvocationIdSchema = Schema.String.check(Schema.isUUID()).pipe(
@@ -1246,7 +1247,6 @@ const originalInvocationIdSchema = Schema.String.check(Schema.isUUID()).pipe(
   Schema.decodeTo(Schema.String),
 );
 const lostResponseRecoveries = [
-  { actionKey: 'party.registry.update-party', audience: PARTY_APP, declarationKey: PARTY_RECEIPT_READ },
   { actionKey: ICO_CHANGE_ACTION, audience: COMMERCE_APP, declarationKey: PROFILE_ICO_READ },
 ] as const;
 const readKeyOf = {
@@ -1285,6 +1285,7 @@ const verifyLostResponseRecoveryAuthority = Effect.fn('OrganizationSourceCustome
       [PROFILE_CREATE_BULK_ACTION, PROFILE_SOURCE_READ, COMMERCE_APP],
       [ICO_CHANGE_ACTION, PROFILE_SOURCE_READ, COMMERCE_APP],
       [PARTY_CREATE_BULK_ACTION, PARTY_RECEIPT_READ, PARTY_APP],
+      [PARTY_UPDATE_BULK_ACTION, PARTY_RECEIPT_READ, PARTY_APP],
     ] as const) {
       const { actionInvocationId } = yield* originalOf(actionKey);
       const refused = yield* fixture
