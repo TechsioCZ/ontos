@@ -2,7 +2,8 @@ import { ActionRuntime, scopedRoutineInvokerFromTransaction, TrustedPrincipalCon
 import { AccessPortalProjection } from '@app/core-runtime/access/portal';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { NodeCrypto } from '@effect/platform-node';
-import { ConfigProvider, Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import { ConfigProvider, DateTime, Effect, Layer, Option, Redacted, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
@@ -109,6 +110,56 @@ const company = {
 };
 const unmatched = (reason: 'NONE' | 'SEVERAL') => ({ _tag: 'NO_STOREFRONT_COMPANY', reason });
 
+const attemptId = '99999999-9999-4999-8999-999999999999';
+const signedInAt = DateTime.makeUnsafe('2027-01-02T10:00:00.000Z');
+const finishedBefore = DateTime.makeUnsafe('2027-01-02T09:00:00.000Z');
+const finishedSignedIn = DateTime.makeUnsafe('2027-01-02T10:01:00.000Z');
+/** The registration as its owner's routine answers it; the state and its time are the world's. */
+const enrollmentRow = {
+  attempt_outcome: 'READ',
+  authentication_namespace_id: 'ontos.commerce.portal.better-auth.v1',
+  completed_at: null,
+  composition_revision: revision,
+  created_at: DateTime.formatIso(finishedBefore),
+  created_by_principal_id: customerPrincipalId,
+  failure_code: null,
+  failure_reason: null,
+  intent_digest: 'd'.repeat(64),
+  intent_key: 'commerce.retail-enrollment:test',
+  invitation_id: null,
+  journey: 'RETAIL_SELF_ENROLLMENT',
+  last_failure_code: null,
+  last_failure_reason: null,
+  last_owner_invocation_id: null,
+  lease_expires_at: null,
+  lease_owner: null,
+  lease_token: null,
+  operation_actor_principal_id: null,
+  operation_id: null,
+  operation_lease_expires_at: null,
+  operation_lease_owner: null,
+  operation_lease_token: null,
+  operation_revision: null,
+  operation_status: null,
+  outcome_code: null,
+  owner_invocation_id: null,
+  owner_module_key: null,
+  portal_enrollment_attempt_id: attemptId,
+  provider_subject_id: 'portal-user-1',
+  reconciliation_ref: null,
+  request_digest: null,
+  required: null,
+  result_digest: null,
+  result_reference: null,
+  revision: 3,
+  subject_type: 'user',
+  target_legal_entity_id: legalEntityId,
+  target_resource_id: null,
+  tenant_id: tenantId,
+  terminated_at: null,
+  transition_key: null,
+};
+
 const asksByEmail = Schema.is(Schema.Struct({ verifiedEmail: Schema.NonEmptyString }));
 
 interface World {
@@ -116,6 +167,10 @@ interface World {
   /** What Party answers to the verified e-mail. */
   readonly byEmail: object;
   readonly claim?: 'COMPANY_HELD' | 'GRANTED' | 'REVOKED_BEFORE' | 'UNAVAILABLE';
+  /** When the registration finished; it still runs while absent. */
+  readonly enrolledAt?: DateTime.Utc;
+  /** The account acts for the company already. */
+  readonly held?: boolean;
   readonly verifiedEmail?: Option.Option<Redacted.Redacted>;
 }
 
@@ -127,7 +182,6 @@ const inWorld = Effect.fnUntraced(function* inWorld(world: World) {
     ),
     Effect.catchTag('HostedModuleCredentialsSealedError', () => Effect.void),
   );
-  let granted = false;
   const claims: unknown[] = [];
   const asked: unknown[] = [];
   const fetch: typeof globalThis.fetch = async (input, init) => {
@@ -144,9 +198,35 @@ const inWorld = Effect.fnUntraced(function* inWorld(world: World) {
     asked.push(question);
     return Response.json(asksByEmail(question) ? world.byEmail : (world.byCounterparty ?? company));
   };
+  let { enrolledAt, held = false } = world;
+  const attemptRow = () => ({
+    ...enrollmentRow,
+    state: enrolledAt === undefined ? 'IN_PROGRESS' : 'COMPLETE',
+    updated_at: DateTime.formatIso(enrolledAt ?? signedInAt),
+  });
+  const grantRow = () => ({
+    outcome: 'PRINCIPAL_COUNTERPARTIES_AVAILABLE',
+    payload: {
+      counterparties: held
+        ? [{ counterpartyId, permissions: counterparty.permissions, profileId, state: 'ACTIVE' }]
+        : [],
+    },
+  });
+  const dialect = new PgDialect();
+  const rowsOf = (query: string): readonly object[] => {
+    if (query.includes('read_current_retail_enrollment')) {
+      return [{ attempt_id: attemptId }];
+    }
+    if (query.includes('read_portal_enrollment_attempt')) {
+      return [attemptRow()];
+    }
+    return query.includes('read_portal_enrollment_originator')
+      ? [{ originator_action_invocation_id: null }]
+      : [grantRow()];
+  };
   const services = yield* Layer.build(
     Layer.mergeAll(
-      commerceSessionCompanyLive,
+      commerceSessionCompanyLive.pipe(Layer.provide(commercePortalAuthPlatformCryptoLive)),
       ConfigProvider.layer(
         ConfigProvider.fromUnknown({
           ONTOS_SHELL_GATEWAY_BASE_URL: 'https://shell.example.test/shell-super-app-api',
@@ -156,17 +236,7 @@ const inWorld = Effect.fnUntraced(function* inWorld(world: World) {
         run: (_scope, body) =>
           body(
             scopedRoutineInvokerFromTransaction(
-              () =>
-                Effect.succeed([
-                  {
-                    outcome: 'PRINCIPAL_COUNTERPARTIES_AVAILABLE',
-                    payload: {
-                      counterparties: granted
-                        ? [{ counterpartyId, permissions: counterparty.permissions, profileId, state: 'ACTIVE' }]
-                        : [],
-                    },
-                  },
-                ]),
+              (statement) => Effect.succeed(rowsOf(dialect.sqlToQuery(statement).sql)),
               { legalEntityId, tenantId },
             ),
           ),
@@ -181,7 +251,7 @@ const inWorld = Effect.fnUntraced(function* inWorld(world: World) {
           if (outcome === 'UNAVAILABLE') {
             return Effect.die('the claim Action was lost');
           }
-          granted = outcome === 'GRANTED';
+          held = outcome === 'GRANTED';
           return Schema.decodeUnknownEffect(input.registration.descriptor.resultSchema)({ outcome }).pipe(Effect.orDie);
         },
       }),
@@ -194,30 +264,38 @@ const inWorld = Effect.fnUntraced(function* inWorld(world: World) {
       commercePortalAuthPlatformCryptoLive,
     ),
   );
-  const companyOf = (session: string) =>
-    CommerceSessionCompany.pipe(
-      Effect.flatMap((companies) => companies.of(scopeOf(session))),
-      Effect.provideContext(services),
-    );
-  return { asked, claims, companyOf };
+  const ask = <Answer, Failure, Requirements>(
+    question: (companies: typeof CommerceSessionCompany.Service) => Effect.Effect<Answer, Failure, Requirements>,
+  ) => CommerceSessionCompany.pipe(Effect.flatMap(question), Effect.provideContext(services));
+  return {
+    accountRead: (session: string) => ask((companies) => companies.claimAfterEnrollment(scopeOf(session), signedInAt)),
+    asked,
+    claims,
+    companyOf: (session: string) => ask((companies) => companies.of(scopeOf(session))),
+    finishEnrollment: (at: DateTime.Utc) => {
+      enrolledAt = at;
+    },
+    signIn: (session: string) => ask((companies) => companies.claimAtSignIn(scopeOf(session))),
+  };
 });
 
-it.live('gives the account of the one company with its verified e-mail that company, asking once', () =>
-  Effect.gen(function* claimed() {
-    const { asked, claims, companyOf } = yield* inWorld({ byEmail: company });
-    const [first, joined] = yield* Effect.all([companyOf('one'), companyOf('one')], { concurrency: 2 });
-    expect(first).toEqual({
-      company: {
-        companyId: '12345678',
-        counterpartyRef: counterparty.counterpartyRef,
-        name: company.name,
-        partyRef: company.partyRef,
-        permissions: counterparty.permissions,
-        profileRef: counterparty.profileRef,
-      },
-      state: 'COMPANY',
-    });
-    expect(joined).toEqual(first);
+const claimed = {
+  company: {
+    companyId: '12345678',
+    counterpartyRef: counterparty.counterpartyRef,
+    name: company.name,
+    partyRef: company.partyRef,
+    permissions: counterparty.permissions,
+    profileRef: counterparty.profileRef,
+  },
+  state: 'COMPANY',
+};
+
+it.live('gives the account of the one company with its verified e-mail that company at the sign-in', () =>
+  Effect.gen(function* signedIn() {
+    const { asked, claims, companyOf, signIn } = yield* inWorld({ byEmail: company });
+    yield* signIn('one');
+    expect(yield* companyOf('one')).toEqual(claimed);
     expect(claims).toMatchObject([
       {
         counterpartyRef: counterparty.counterpartyRef,
@@ -230,6 +308,36 @@ it.live('gives the account of the one company with its verified e-mail that comp
   }).pipe(Effect.scoped),
 );
 
+it.live('never claims from a read: a session signed in before the match stays retail until the next sign-in', () =>
+  Effect.gen(function* reads() {
+    const { accountRead, asked, claims, companyOf } = yield* inWorld({ byEmail: company, enrolledAt: finishedBefore });
+    yield* accountRead('one');
+    expect(yield* companyOf('one')).toEqual({ state: 'NONE' });
+    expect({ asked, claims }).toEqual({ asked: [], claims: [] });
+  }).pipe(Effect.scoped),
+);
+
+it.live('keeps the company after its ERP e-mail changed', () =>
+  Effect.gen(function* changedMailbox() {
+    const { claims, companyOf } = yield* inWorld({ byEmail: unmatched('NONE'), held: true });
+    expect(yield* companyOf('one')).toEqual(claimed);
+    expect(claims).toEqual([]);
+  }).pipe(Effect.scoped),
+);
+
+it.live('claims once for a registration that finished while its owner was signed in', () =>
+  Effect.gen(function* enrolled() {
+    const { accountRead, claims, companyOf, finishEnrollment } = yield* inWorld({ byEmail: company });
+    yield* accountRead('one');
+    expect(claims).toEqual([]);
+    finishEnrollment(finishedSignedIn);
+    yield* Effect.all([accountRead('one'), accountRead('one')], { concurrency: 2 });
+    yield* accountRead('one');
+    expect(claims).toHaveLength(1);
+    expect(yield* companyOf('one')).toEqual(claimed);
+  }).pipe(Effect.scoped),
+);
+
 it.live('keeps a customer retail without one matching company, a verified e-mail or an untouched grant', () =>
   Effect.gen(function* unclaimed() {
     for (const [world, claims] of [
@@ -239,21 +347,19 @@ it.live('keeps a customer retail without one matching company, a verified e-mail
       [{ byEmail: company, claim: 'REVOKED_BEFORE' }, 1],
     ] as const satisfies readonly (readonly [World, number])[]) {
       const tried = yield* inWorld(world);
-      expect(yield* tried.companyOf('one')).toEqual({ state: 'NONE' });
+      yield* tried.signIn('one');
       expect(yield* tried.companyOf('one')).toEqual({ state: 'NONE' });
       expect(tried.claims).toHaveLength(claims);
-      // The next sign-in asks again.
-      yield* tried.companyOf('two');
-      expect(tried.claims).toHaveLength(claims * 2);
     }
   }).pipe(Effect.scoped),
 );
 
-it.live('never fails the session over a failed claim, and prices nobody as a company Party no longer holds', () =>
+it.live('never fails the sign-in over a failed claim, and prices nobody as a company Party no longer holds', () =>
   Effect.gen(function* failures() {
     const broken = yield* inWorld({ byEmail: company, claim: 'UNAVAILABLE' });
+    yield* broken.signIn('one');
     expect(yield* broken.companyOf('one')).toEqual({ state: 'NONE' });
-    const gone = yield* inWorld({ byCounterparty: unmatched('NONE'), byEmail: company });
+    const gone = yield* inWorld({ byCounterparty: unmatched('NONE'), byEmail: company, held: true });
     expect(yield* gone.companyOf('one')).toEqual({ state: 'UNUSABLE' });
   }).pipe(Effect.scoped),
 );
