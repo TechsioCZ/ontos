@@ -72,7 +72,14 @@ const submitAccount = async (
   return { ...Result.getOrElse(decodeAccountResponse(await response.json()), noReply), ok: true };
 };
 
-export const LoginForm = ({ onSignedIn }: { onSignedIn?: () => void }) => {
+export const LoginForm = ({
+  onSignedIn,
+  returnTo = "/muj-ucet",
+}: {
+  onSignedIn?: () => void;
+  /** Where a signed-in visitor continues: an address checked by `returnAddress`. */
+  returnTo?: string;
+}) => {
   const router = useRouter();
   const storeHref = useStoreHref();
   const copy = useDictionary().auth;
@@ -109,7 +116,7 @@ export const LoginForm = ({ onSignedIn }: { onSignedIn?: () => void }) => {
           // The new session's cart read also tells the header who signed in. The account page admits the
           // session itself and sends an unfinished registration on, so opening it waits for neither.
           refreshHeaderSession(true);
-          router.push(storeHref("/muj-ucet"));
+          router.push(storeHref(returnTo));
         }
       } else {
         setErrorMessage(copy.loginNotConfirmed);

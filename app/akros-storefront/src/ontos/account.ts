@@ -8,7 +8,7 @@ import type { OperationOptions } from "@ontos/storefront-runtime";
 import type { Dictionary } from "@/i18n";
 import { cs } from "@/i18n/cs";
 import { RequestError } from "./http";
-import { marketHref } from "./active-market";
+import { signInHref } from "./active-market";
 
 /** `PENDING`: this submission filed the request. `ALREADY_PENDING`: an earlier one did, and nothing new was filed. */
 export type B2bRequestState = "ALREADY_PENDING" | "PENDING";
@@ -397,10 +397,10 @@ export const requireCustomerAccount = async (
   const current = await readAccountState(origin, cookie, options);
   // Signed in with an unfinished registration: the shop offers to finish it rather than a second sign-in.
   if (current.state === "enrollment") {
-    redirect(await marketHref("/dokonceni-registrace"));
+    redirect(await signInHref("/dokonceni-registrace"));
   }
   if (current.state === "anonymous") {
-    redirect(await marketHref("/prihlaseni"));
+    redirect(await signInHref("/prihlaseni"));
   }
   return current.account;
 };
