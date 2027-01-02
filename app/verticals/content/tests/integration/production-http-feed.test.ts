@@ -178,6 +178,7 @@ it.layer(nativeServices, { excludeTestServices: true })(
               },
               language: 'cs',
               outcome: 'PUBLISHED',
+              publishedAt: expect.anything(),
               revisionId: page.revisionId,
               use: { useKey: 'alpha' },
               variantId: page.variantId,

@@ -54,6 +54,7 @@ export const PublishedContentSetEntrySchema = Schema.Union([
     ...determinedFields,
     dependencies: PublishedDependenciesSchema,
     outcome: Schema.Literal('PUBLISHED'),
+    publishedAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
     revisionId: ContentIdSchema,
   }),
   Schema.Struct({ ...determinedFields, outcome: Schema.Literals(['SELECTED_NOT_PUBLISHED', 'SELECTED_WITHDRAWN']) }),

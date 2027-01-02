@@ -9,7 +9,8 @@ import { articleImageTarget, articleAssets } from '../domain/article-images.ts';
 import { storedDocument } from '../domain/stored-document.ts';
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { readScopedAdmittedWorkload } from '@app/core-runtime/access/enforcement';
-import { and, asc, eq, gt, inArray, lte, ne, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, lte, ne, or, sql } from 'drizzle-orm';
+import { QueryBuilder } from 'drizzle-orm/pg-core';
 import { Effect, Option, Schema } from 'effect';
 
 import { committedChangePosition } from '../database/change-position.ts';
@@ -20,6 +21,7 @@ import {
   contentRevisions,
   contentVariants,
   contents,
+  publicationEvents,
   useSelections,
 } from '../database/schema.ts';
 import {
@@ -538,15 +540,31 @@ const makeService = (transaction: ScopedTransactionExecutor, scope: OperationalS
       { after, language, storefrontApplicationId, target, useKey }: SetFilter,
       limit: number,
     ) {
+      const publication = new QueryBuilder()
+        .select({ recordedAt: publicationEvents.recordedAt })
+        .from(publicationEvents)
+        .where(
+          and(
+            eq(publicationEvents.tenantId, contentVariants.tenantId),
+            eq(publicationEvents.variantId, contentVariants.id),
+            eq(publicationEvents.revisionId, contentVariants.publishedRevisionId),
+            eq(publicationEvents.kind, 'PUBLISHED'),
+          ),
+        )
+        .orderBy(desc(publicationEvents.changePosition))
+        .limit(1)
+        .as('publication');
       const rows = yield* transaction
         .select({
           ...determinedColumns,
           bytes: documentBytes,
           language: useSelections.language,
+          publishedAt: publication.recordedAt,
           subjectKey: useSelections.subjectKey,
         })
         .from(useSelections)
         .leftJoin(contentVariants, determinedVariant)
+        .leftJoinLateral(publication, sql`true`)
         .leftJoin(
           contentRevisions,
           and(
@@ -577,6 +595,7 @@ const makeService = (transaction: ScopedTransactionExecutor, scope: OperationalS
               bytes: row.bytes,
               determination,
               language: row.language,
+              publishedAt: row.publishedAt,
               subjectKey: row.subjectKey,
               useKey: row.useKey,
             })),
