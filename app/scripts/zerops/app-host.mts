@@ -153,7 +153,15 @@ import {
   Scope,
   Stream,
 } from 'effect';
-import { FetchHttpClient, HttpClient, HttpServer, HttpServerRequest, HttpServerResponse, UrlParams } from 'effect/http';
+import {
+  Cookies,
+  FetchHttpClient,
+  HttpClient,
+  HttpServer,
+  HttpServerRequest,
+  HttpServerResponse,
+  UrlParams,
+} from 'effect/http';
 import { ChildProcess } from 'effect/process';
 
 import { CoreDatabase, CoreDatabaseLive } from '../../packages/core-runtime/src/db/client.ts';
@@ -1739,11 +1747,17 @@ const relay = Effect.fn('AppHost.relay')(function* relay(
     response.body.resume();
     return yield* new RelayFailure({ code: 'PEER_DRAINING', stage: 'request' });
   }
-  const responseHeaders = relayResponseHeaders(response.statusCode, response.headers, request.url);
+  const { 'set-cookie': setCookie, ...responseHeaders } = relayResponseHeaders(
+    response.statusCode,
+    response.headers,
+    request.url,
+  );
+  // A header map joins repeated values with a comma, which no browser can split again into cookies.
+  const cookies = Cookies.fromSetCookie([setCookie ?? []].flat());
   const noBody = request.method === 'HEAD' || [204, 205, 304].includes(response.statusCode);
   if (noBody) {
     response.body.resume();
-    return HttpServerResponse.empty({ headers: responseHeaders, status: response.statusCode });
+    return HttpServerResponse.empty({ cookies, headers: responseHeaders, status: response.statusCode });
   }
   const cutoff = cutoffOf(isEventStream(response.headers));
   const cutProblem = new RelayFailure({ code: 'DRAIN_ENDED', stage: 'response body' });
@@ -1759,6 +1773,7 @@ const relay = Effect.fn('AppHost.relay')(function* relay(
     body$ = body$.pipe(Stream.interruptWhen(cutoff.cut.pipe(Effect.andThen(Effect.fail(cutProblem)))));
   }
   return HttpServerResponse.stream(body$.pipe(Stream.tapError(reportCut)), {
+    cookies,
     headers: responseHeaders,
     status: response.statusCode,
   });

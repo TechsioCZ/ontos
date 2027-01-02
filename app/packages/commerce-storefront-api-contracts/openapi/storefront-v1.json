@@ -38658,7 +38658,7 @@
             }
           }
         },
-        "description": "Files a visitor’s inquiry with Work Tasks as one new task of the storefront’s company and answers `201` with the task that holds it. Work Tasks files one task per `requestId`: a repeat with the same Idempotency-Key, or another key with the same inquiry, answers the same task; a `requestId` that already holds another inquiry is `ACTION_COMMIT_UNCONFIRMED`, never filed again. The storefront never chooses an assignee, a project or a customer.",
+        "description": "Files a visitor’s inquiry with Work Tasks as one new task of the storefront’s company and answers `201` with the task that holds it. Work Tasks files one task per `requestId`: a repeat with the same Idempotency-Key, or another key with the same inquiry, answers the same task; a `requestId` that already holds another inquiry is `ACTION_COMMIT_UNCONFIRMED`, never filed again. A B2B account request whose e-mail and IČO already have one pending, whatever its `requestId`, is `ACTION_ALREADY_COMMITTED`: nothing new is filed and the pending one stays as it was. The storefront never chooses an assignee, a project or a customer.",
         "requestBody": {
           "content": {
             "application/json": {
@@ -39013,6 +39013,12 @@
                           },
                           "published": {
                             "type": "boolean"
+                          },
+                          "seoDescription": {
+                            "type": "string"
+                          },
+                          "seoTitle": {
+                            "type": "string"
                           },
                           "slug": {
                             "type": "string"
@@ -40480,6 +40486,18 @@
                           "discountsExcluded": {
                             "type": "boolean"
                           },
+                          "sourceLength": {
+                            "type": "boolean",
+                            "enum": [
+                              true
+                            ]
+                          },
+                          "sourceWeight": {
+                            "type": "boolean",
+                            "enum": [
+                              true
+                            ]
+                          },
                           "sourcePackaging": {
                             "type": "boolean",
                             "enum": [
@@ -40933,8 +40951,13 @@
                                 "description": {
                                   "type": "string"
                                 },
-                                "weightGrams": {
+                                "lengthMm": {
                                   "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 1000000000
+                                },
+                                "weightGrams": {
+                                  "type": "number",
                                   "minimum": 0,
                                   "maximum": 1000000000
                                 },
@@ -41047,6 +41070,18 @@
                                 "discountsExcluded": {
                                   "type": "boolean"
                                 },
+                                "sourceLength": {
+                                  "type": "boolean",
+                                  "enum": [
+                                    true
+                                  ]
+                                },
+                                "sourceWeight": {
+                                  "type": "boolean",
+                                  "enum": [
+                                    true
+                                  ]
+                                },
                                 "sourcePackaging": {
                                   "type": "boolean",
                                   "enum": [
@@ -41077,8 +41112,8 @@
                           "weightGrams": {
                             "anyOf": [
                               {
-                                "type": "integer",
-                                "minimum": 1,
+                                "type": "number",
+                                "exclusiveMinimum": 0,
                                 "maximum": 1000000000
                               },
                               {
@@ -41691,6 +41726,9 @@
                                 "description": {
                                   "type": "string"
                                 },
+                                "lengthMm": {
+                                  "type": "number"
+                                },
                                 "weightGrams": {
                                   "type": "number"
                                 },
@@ -42069,8 +42107,537 @@
                       "minimum": 0,
                       "maximum": 9007199254740991
                     },
+                    "storefrontFeeds": {
+                      "type": "array",
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "active": {
+                                "type": "boolean"
+                              },
+                              "categoryMapping": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "categoryId": {
+                                      "type": "string"
+                                    },
+                                    "channelCategory": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "categoryId",
+                                    "channelCategory"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "maxItems": 1000
+                              },
+                              "excludedItems": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "productId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 300
+                                    },
+                                    "variantId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 300
+                                    }
+                                  },
+                                  "required": [
+                                    "productId"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "maxItems": 1000
+                              },
+                              "refreshMinutes": {
+                                "type": "integer",
+                                "minimum": 15,
+                                "maximum": 1440
+                              },
+                              "sourceDomain": {
+                                "type": "string",
+                                "enum": [
+                                  "public",
+                                  "environment"
+                                ]
+                              },
+                              "feed": {
+                                "type": "string",
+                                "enum": [
+                                  "google.xml",
+                                  "heureka.xml",
+                                  "zbozi.xml"
+                                ]
+                              },
+                              "runRequestedAt": {
+                                "type": "string"
+                              },
+                              "sourceOrigin": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "active",
+                              "categoryMapping",
+                              "excludedItems",
+                              "refreshMinutes",
+                              "sourceDomain",
+                              "feed"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "feed": {
+                                "type": "string",
+                                "enum": [
+                                  "google.xml",
+                                  "heureka.xml",
+                                  "zbozi.xml"
+                                ]
+                              },
+                              "settingsInvalid": {
+                                "type": "boolean",
+                                "enum": [
+                                  true
+                                ]
+                              }
+                            },
+                            "required": [
+                              "feed",
+                              "settingsInvalid"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      }
+                    },
                     "storefrontOrigin": {
                       "type": "string"
+                    },
+                    "suggestions": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "hasPhoto": {
+                            "type": "boolean"
+                          },
+                          "nameKey": {
+                            "type": "string"
+                          },
+                          "product": {
+                            "type": "object",
+                            "properties": {
+                              "availability": {
+                                "type": "string",
+                                "enum": [
+                                  "IN_STOCK",
+                                  "LOW_STOCK",
+                                  "OUT_OF_STOCK",
+                                  "UNKNOWN"
+                                ]
+                              },
+                              "catalogProductId": {
+                                "type": "string"
+                              },
+                              "catalogVariantId": {
+                                "type": "string"
+                              },
+                              "currentPriceMinor": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              "discountsExcluded": {
+                                "type": "boolean"
+                              },
+                              "gallery": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "grossPriceMinor": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              "id": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 300
+                              },
+                              "localized": {
+                                "type": "object",
+                                "properties": {
+                                  "en": {
+                                    "type": "object",
+                                    "properties": {
+                                      "name": {
+                                        "type": "string"
+                                      },
+                                      "slug": {
+                                        "type": "string",
+                                        "maxLength": 120,
+                                        "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+                                      }
+                                    },
+                                    "required": [
+                                      "name"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "sk": {
+                                    "type": "object",
+                                    "properties": {
+                                      "name": {
+                                        "type": "string"
+                                      },
+                                      "slug": {
+                                        "type": "string",
+                                        "maxLength": 120,
+                                        "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+                                      }
+                                    },
+                                    "required": [
+                                      "name"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "additionalProperties": false
+                              },
+                              "minimumQuantity": {
+                                "type": "number"
+                              },
+                              "name": {
+                                "type": "string"
+                              },
+                              "orderQuantityMode": {
+                                "type": "string",
+                                "enum": [
+                                  "MINIMUM_MULTIPLE",
+                                  "LEGACY_PACKAGES"
+                                ]
+                              },
+                              "originalPriceMinor": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              "packageQuantity": {
+                                "type": "number"
+                              },
+                              "priceTiers": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "minimumQuantity": {
+                                      "type": "number"
+                                    },
+                                    "priceExcludingVatMinor": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "priceMinor": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    }
+                                  },
+                                  "required": [
+                                    "minimumQuantity",
+                                    "priceExcludingVatMinor",
+                                    "priceMinor"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "sku": {
+                                "type": "string"
+                              },
+                              "slug": {
+                                "type": "string"
+                              },
+                              "sourceOrderMultiple": {
+                                "type": "number"
+                              },
+                              "sourceUnit": {
+                                "type": "string"
+                              },
+                              "stockOnHand": {
+                                "type": "number"
+                              },
+                              "stockTracked": {
+                                "type": "boolean"
+                              },
+                              "unit": {
+                                "type": "string",
+                                "enum": [
+                                  "ks",
+                                  "bal",
+                                  "hod",
+                                  "lic",
+                                  "m",
+                                  "tab",
+                                  "set",
+                                  "kg",
+                                  "l",
+                                  "pár",
+                                  "sada",
+                                  "0",
+                                  "1"
+                                ]
+                              },
+                              "variantSummary": {
+                                "type": "object",
+                                "properties": {
+                                  "count": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "firstOrderableQuantity": {
+                                    "anyOf": [
+                                      {
+                                        "type": "number"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "minGrossPriceMinor": {
+                                    "anyOf": [
+                                      {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "maximum": 9007199254740991
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "minNetPriceMinor": {
+                                    "anyOf": [
+                                      {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "maximum": 9007199254740991
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "stockOnHand": {
+                                    "type": "number"
+                                  },
+                                  "units": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string"
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "count",
+                                  "firstOrderableQuantity",
+                                  "minGrossPriceMinor",
+                                  "stockOnHand",
+                                  "units"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "vatRate": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 100
+                              }
+                            },
+                            "required": [
+                              "currentPriceMinor",
+                              "id",
+                              "name",
+                              "sku",
+                              "stockOnHand",
+                              "unit"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "skuKey": {
+                            "type": "string"
+                          },
+                          "text": {
+                            "type": "string"
+                          },
+                          "variants": {
+                            "type": "array",
+                            "items": {
+                              "type": "array",
+                              "prefixItems": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "string",
+                                  "enum": [
+                                    "IN_STOCK",
+                                    "LOW_STOCK",
+                                    "OUT_OF_STOCK",
+                                    "UNKNOWN"
+                                  ]
+                                },
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                {
+                                  "anyOf": [
+                                    {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "anyOf": [
+                                    {
+                                      "type": "number"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "anyOf": [
+                                    {
+                                      "type": "number"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "enum": [
+                                        "MINIMUM_MULTIPLE",
+                                        "LEGACY_PACKAGES"
+                                      ]
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "anyOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "en": {
+                                          "type": "object",
+                                          "properties": {
+                                            "name": {
+                                              "type": "string"
+                                            }
+                                          },
+                                          "required": [
+                                            "name"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        "sk": {
+                                          "type": "object",
+                                          "properties": {
+                                            "name": {
+                                              "type": "string"
+                                            }
+                                          },
+                                          "required": [
+                                            "name"
+                                          ],
+                                          "additionalProperties": false
+                                        }
+                                      },
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              ],
+                              "maxItems": 15,
+                              "minItems": 15
+                            }
+                          }
+                        },
+                        "required": [
+                          "hasPhoto",
+                          "nameKey",
+                          "product",
+                          "skuKey",
+                          "text",
+                          "variants"
+                        ],
+                        "additionalProperties": false
+                      }
                     },
                     "total": {
                       "type": "integer",
@@ -42275,6 +42842,43 @@
                       {
                         "type": "object",
                         "properties": {
+                          "storefront": {
+                            "type": "boolean",
+                            "enum": [
+                              true
+                            ]
+                          },
+                          "storefrontFeeds": {
+                            "type": "object",
+                            "properties": {
+                              "marketId": {
+                                "type": "string",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                "format": "uuid"
+                              },
+                              "storefrontAppId": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 120,
+                                "pattern": "^[a-z][a-z0-9-]*$"
+                              }
+                            },
+                            "required": [
+                              "marketId",
+                              "storefrontAppId"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "storefront",
+                          "storefrontFeeds"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
                           "includeCategories": {
                             "type": "boolean",
                             "enum": [
@@ -42382,7 +42986,8 @@
                                 "type": "string",
                                 "enum": [
                                   "products",
-                                  "categories"
+                                  "categories",
+                                  "suggestions"
                                 ]
                               },
                               "offset": {
@@ -42752,6 +43357,12 @@
                           },
                           "published": {
                             "type": "boolean"
+                          },
+                          "seoDescription": {
+                            "type": "string"
+                          },
+                          "seoTitle": {
+                            "type": "string"
                           },
                           "slug": {
                             "type": "string"
@@ -44207,6 +44818,18 @@
                           "discountsExcluded": {
                             "type": "boolean"
                           },
+                          "sourceLength": {
+                            "type": "boolean",
+                            "enum": [
+                              true
+                            ]
+                          },
+                          "sourceWeight": {
+                            "type": "boolean",
+                            "enum": [
+                              true
+                            ]
+                          },
                           "sourcePackaging": {
                             "type": "boolean",
                             "enum": [
@@ -44660,8 +45283,13 @@
                                 "description": {
                                   "type": "string"
                                 },
-                                "weightGrams": {
+                                "lengthMm": {
                                   "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 1000000000
+                                },
+                                "weightGrams": {
+                                  "type": "number",
                                   "minimum": 0,
                                   "maximum": 1000000000
                                 },
@@ -44774,6 +45402,18 @@
                                 "discountsExcluded": {
                                   "type": "boolean"
                                 },
+                                "sourceLength": {
+                                  "type": "boolean",
+                                  "enum": [
+                                    true
+                                  ]
+                                },
+                                "sourceWeight": {
+                                  "type": "boolean",
+                                  "enum": [
+                                    true
+                                  ]
+                                },
                                 "sourcePackaging": {
                                   "type": "boolean",
                                   "enum": [
@@ -44804,8 +45444,8 @@
                           "weightGrams": {
                             "anyOf": [
                               {
-                                "type": "integer",
-                                "minimum": 1,
+                                "type": "number",
+                                "exclusiveMinimum": 0,
                                 "maximum": 1000000000
                               },
                               {
@@ -45410,6 +46050,9 @@
                                 "description": {
                                   "type": "string"
                                 },
+                                "lengthMm": {
+                                  "type": "number"
+                                },
                                 "weightGrams": {
                                   "type": "number"
                                 },
@@ -45788,8 +46431,537 @@
                       "minimum": 0,
                       "maximum": 9007199254740991
                     },
+                    "storefrontFeeds": {
+                      "type": "array",
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "active": {
+                                "type": "boolean"
+                              },
+                              "categoryMapping": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "categoryId": {
+                                      "type": "string"
+                                    },
+                                    "channelCategory": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "categoryId",
+                                    "channelCategory"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "maxItems": 1000
+                              },
+                              "excludedItems": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "productId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 300
+                                    },
+                                    "variantId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 300
+                                    }
+                                  },
+                                  "required": [
+                                    "productId"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "maxItems": 1000
+                              },
+                              "refreshMinutes": {
+                                "type": "integer",
+                                "minimum": 15,
+                                "maximum": 1440
+                              },
+                              "sourceDomain": {
+                                "type": "string",
+                                "enum": [
+                                  "public",
+                                  "environment"
+                                ]
+                              },
+                              "feed": {
+                                "type": "string",
+                                "enum": [
+                                  "google.xml",
+                                  "heureka.xml",
+                                  "zbozi.xml"
+                                ]
+                              },
+                              "runRequestedAt": {
+                                "type": "string"
+                              },
+                              "sourceOrigin": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "active",
+                              "categoryMapping",
+                              "excludedItems",
+                              "refreshMinutes",
+                              "sourceDomain",
+                              "feed"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "feed": {
+                                "type": "string",
+                                "enum": [
+                                  "google.xml",
+                                  "heureka.xml",
+                                  "zbozi.xml"
+                                ]
+                              },
+                              "settingsInvalid": {
+                                "type": "boolean",
+                                "enum": [
+                                  true
+                                ]
+                              }
+                            },
+                            "required": [
+                              "feed",
+                              "settingsInvalid"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      }
+                    },
                     "storefrontOrigin": {
                       "type": "string"
+                    },
+                    "suggestions": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "hasPhoto": {
+                            "type": "boolean"
+                          },
+                          "nameKey": {
+                            "type": "string"
+                          },
+                          "product": {
+                            "type": "object",
+                            "properties": {
+                              "availability": {
+                                "type": "string",
+                                "enum": [
+                                  "IN_STOCK",
+                                  "LOW_STOCK",
+                                  "OUT_OF_STOCK",
+                                  "UNKNOWN"
+                                ]
+                              },
+                              "catalogProductId": {
+                                "type": "string"
+                              },
+                              "catalogVariantId": {
+                                "type": "string"
+                              },
+                              "currentPriceMinor": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              "discountsExcluded": {
+                                "type": "boolean"
+                              },
+                              "gallery": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "grossPriceMinor": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              "id": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 300
+                              },
+                              "localized": {
+                                "type": "object",
+                                "properties": {
+                                  "en": {
+                                    "type": "object",
+                                    "properties": {
+                                      "name": {
+                                        "type": "string"
+                                      },
+                                      "slug": {
+                                        "type": "string",
+                                        "maxLength": 120,
+                                        "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+                                      }
+                                    },
+                                    "required": [
+                                      "name"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "sk": {
+                                    "type": "object",
+                                    "properties": {
+                                      "name": {
+                                        "type": "string"
+                                      },
+                                      "slug": {
+                                        "type": "string",
+                                        "maxLength": 120,
+                                        "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+                                      }
+                                    },
+                                    "required": [
+                                      "name"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "additionalProperties": false
+                              },
+                              "minimumQuantity": {
+                                "type": "number"
+                              },
+                              "name": {
+                                "type": "string"
+                              },
+                              "orderQuantityMode": {
+                                "type": "string",
+                                "enum": [
+                                  "MINIMUM_MULTIPLE",
+                                  "LEGACY_PACKAGES"
+                                ]
+                              },
+                              "originalPriceMinor": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              "packageQuantity": {
+                                "type": "number"
+                              },
+                              "priceTiers": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "minimumQuantity": {
+                                      "type": "number"
+                                    },
+                                    "priceExcludingVatMinor": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "priceMinor": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    }
+                                  },
+                                  "required": [
+                                    "minimumQuantity",
+                                    "priceExcludingVatMinor",
+                                    "priceMinor"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "sku": {
+                                "type": "string"
+                              },
+                              "slug": {
+                                "type": "string"
+                              },
+                              "sourceOrderMultiple": {
+                                "type": "number"
+                              },
+                              "sourceUnit": {
+                                "type": "string"
+                              },
+                              "stockOnHand": {
+                                "type": "number"
+                              },
+                              "stockTracked": {
+                                "type": "boolean"
+                              },
+                              "unit": {
+                                "type": "string",
+                                "enum": [
+                                  "ks",
+                                  "bal",
+                                  "hod",
+                                  "lic",
+                                  "m",
+                                  "tab",
+                                  "set",
+                                  "kg",
+                                  "l",
+                                  "pár",
+                                  "sada",
+                                  "0",
+                                  "1"
+                                ]
+                              },
+                              "variantSummary": {
+                                "type": "object",
+                                "properties": {
+                                  "count": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "firstOrderableQuantity": {
+                                    "anyOf": [
+                                      {
+                                        "type": "number"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "minGrossPriceMinor": {
+                                    "anyOf": [
+                                      {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "maximum": 9007199254740991
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "minNetPriceMinor": {
+                                    "anyOf": [
+                                      {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "maximum": 9007199254740991
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "stockOnHand": {
+                                    "type": "number"
+                                  },
+                                  "units": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string"
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "count",
+                                  "firstOrderableQuantity",
+                                  "minGrossPriceMinor",
+                                  "stockOnHand",
+                                  "units"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "vatRate": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 100
+                              }
+                            },
+                            "required": [
+                              "currentPriceMinor",
+                              "id",
+                              "name",
+                              "sku",
+                              "stockOnHand",
+                              "unit"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "skuKey": {
+                            "type": "string"
+                          },
+                          "text": {
+                            "type": "string"
+                          },
+                          "variants": {
+                            "type": "array",
+                            "items": {
+                              "type": "array",
+                              "prefixItems": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "string",
+                                  "enum": [
+                                    "IN_STOCK",
+                                    "LOW_STOCK",
+                                    "OUT_OF_STOCK",
+                                    "UNKNOWN"
+                                  ]
+                                },
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                {
+                                  "anyOf": [
+                                    {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "anyOf": [
+                                    {
+                                      "type": "number"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "anyOf": [
+                                    {
+                                      "type": "number"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "enum": [
+                                        "MINIMUM_MULTIPLE",
+                                        "LEGACY_PACKAGES"
+                                      ]
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "anyOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "en": {
+                                          "type": "object",
+                                          "properties": {
+                                            "name": {
+                                              "type": "string"
+                                            }
+                                          },
+                                          "required": [
+                                            "name"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        "sk": {
+                                          "type": "object",
+                                          "properties": {
+                                            "name": {
+                                              "type": "string"
+                                            }
+                                          },
+                                          "required": [
+                                            "name"
+                                          ],
+                                          "additionalProperties": false
+                                        }
+                                      },
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              ],
+                              "maxItems": 15,
+                              "minItems": 15
+                            }
+                          }
+                        },
+                        "required": [
+                          "hasPhoto",
+                          "nameKey",
+                          "product",
+                          "skuKey",
+                          "text",
+                          "variants"
+                        ],
+                        "additionalProperties": false
+                      }
                     },
                     "total": {
                       "type": "integer",
@@ -45994,6 +47166,43 @@
                       {
                         "type": "object",
                         "properties": {
+                          "storefront": {
+                            "type": "boolean",
+                            "enum": [
+                              true
+                            ]
+                          },
+                          "storefrontFeeds": {
+                            "type": "object",
+                            "properties": {
+                              "marketId": {
+                                "type": "string",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                                "format": "uuid"
+                              },
+                              "storefrontAppId": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 120,
+                                "pattern": "^[a-z][a-z0-9-]*$"
+                              }
+                            },
+                            "required": [
+                              "marketId",
+                              "storefrontAppId"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "storefront",
+                          "storefrontFeeds"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
                           "includeCategories": {
                             "type": "boolean",
                             "enum": [
@@ -46101,7 +47310,8 @@
                                 "type": "string",
                                 "enum": [
                                   "products",
-                                  "categories"
+                                  "categories",
+                                  "suggestions"
                                 ]
                               },
                               "offset": {
@@ -49129,6 +50339,12 @@
                           "published": {
                             "type": "boolean"
                           },
+                          "seoDescription": {
+                            "type": "string"
+                          },
+                          "seoTitle": {
+                            "type": "string"
+                          },
                           "slug": {
                             "type": "string"
                           }
@@ -50595,6 +51811,18 @@
                           "discountsExcluded": {
                             "type": "boolean"
                           },
+                          "sourceLength": {
+                            "type": "boolean",
+                            "enum": [
+                              true
+                            ]
+                          },
+                          "sourceWeight": {
+                            "type": "boolean",
+                            "enum": [
+                              true
+                            ]
+                          },
                           "sourcePackaging": {
                             "type": "boolean",
                             "enum": [
@@ -51048,8 +52276,13 @@
                                 "description": {
                                   "type": "string"
                                 },
-                                "weightGrams": {
+                                "lengthMm": {
                                   "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 1000000000
+                                },
+                                "weightGrams": {
+                                  "type": "number",
                                   "minimum": 0,
                                   "maximum": 1000000000
                                 },
@@ -51162,6 +52395,18 @@
                                 "discountsExcluded": {
                                   "type": "boolean"
                                 },
+                                "sourceLength": {
+                                  "type": "boolean",
+                                  "enum": [
+                                    true
+                                  ]
+                                },
+                                "sourceWeight": {
+                                  "type": "boolean",
+                                  "enum": [
+                                    true
+                                  ]
+                                },
                                 "sourcePackaging": {
                                   "type": "boolean",
                                   "enum": [
@@ -51192,8 +52437,8 @@
                           "weightGrams": {
                             "anyOf": [
                               {
-                                "type": "integer",
-                                "minimum": 1,
+                                "type": "number",
+                                "exclusiveMinimum": 0,
                                 "maximum": 1000000000
                               },
                               {
@@ -51806,6 +53051,9 @@
                                 "description": {
                                   "type": "string"
                                 },
+                                "lengthMm": {
+                                  "type": "number"
+                                },
                                 "weightGrams": {
                                   "type": "number"
                                 },
@@ -52184,8 +53432,537 @@
                       "minimum": 0,
                       "maximum": 9007199254740991
                     },
+                    "storefrontFeeds": {
+                      "type": "array",
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "active": {
+                                "type": "boolean"
+                              },
+                              "categoryMapping": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "categoryId": {
+                                      "type": "string"
+                                    },
+                                    "channelCategory": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "categoryId",
+                                    "channelCategory"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "maxItems": 1000
+                              },
+                              "excludedItems": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "productId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 300
+                                    },
+                                    "variantId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 300
+                                    }
+                                  },
+                                  "required": [
+                                    "productId"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "maxItems": 1000
+                              },
+                              "refreshMinutes": {
+                                "type": "integer",
+                                "minimum": 15,
+                                "maximum": 1440
+                              },
+                              "sourceDomain": {
+                                "type": "string",
+                                "enum": [
+                                  "public",
+                                  "environment"
+                                ]
+                              },
+                              "feed": {
+                                "type": "string",
+                                "enum": [
+                                  "google.xml",
+                                  "heureka.xml",
+                                  "zbozi.xml"
+                                ]
+                              },
+                              "runRequestedAt": {
+                                "type": "string"
+                              },
+                              "sourceOrigin": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "active",
+                              "categoryMapping",
+                              "excludedItems",
+                              "refreshMinutes",
+                              "sourceDomain",
+                              "feed"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "feed": {
+                                "type": "string",
+                                "enum": [
+                                  "google.xml",
+                                  "heureka.xml",
+                                  "zbozi.xml"
+                                ]
+                              },
+                              "settingsInvalid": {
+                                "type": "boolean",
+                                "enum": [
+                                  true
+                                ]
+                              }
+                            },
+                            "required": [
+                              "feed",
+                              "settingsInvalid"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      }
+                    },
                     "storefrontOrigin": {
                       "type": "string"
+                    },
+                    "suggestions": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "hasPhoto": {
+                            "type": "boolean"
+                          },
+                          "nameKey": {
+                            "type": "string"
+                          },
+                          "product": {
+                            "type": "object",
+                            "properties": {
+                              "availability": {
+                                "type": "string",
+                                "enum": [
+                                  "IN_STOCK",
+                                  "LOW_STOCK",
+                                  "OUT_OF_STOCK",
+                                  "UNKNOWN"
+                                ]
+                              },
+                              "catalogProductId": {
+                                "type": "string"
+                              },
+                              "catalogVariantId": {
+                                "type": "string"
+                              },
+                              "currentPriceMinor": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              "discountsExcluded": {
+                                "type": "boolean"
+                              },
+                              "gallery": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "grossPriceMinor": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              "id": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 300
+                              },
+                              "localized": {
+                                "type": "object",
+                                "properties": {
+                                  "en": {
+                                    "type": "object",
+                                    "properties": {
+                                      "name": {
+                                        "type": "string"
+                                      },
+                                      "slug": {
+                                        "type": "string",
+                                        "maxLength": 120,
+                                        "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+                                      }
+                                    },
+                                    "required": [
+                                      "name"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "sk": {
+                                    "type": "object",
+                                    "properties": {
+                                      "name": {
+                                        "type": "string"
+                                      },
+                                      "slug": {
+                                        "type": "string",
+                                        "maxLength": 120,
+                                        "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+                                      }
+                                    },
+                                    "required": [
+                                      "name"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "additionalProperties": false
+                              },
+                              "minimumQuantity": {
+                                "type": "number"
+                              },
+                              "name": {
+                                "type": "string"
+                              },
+                              "orderQuantityMode": {
+                                "type": "string",
+                                "enum": [
+                                  "MINIMUM_MULTIPLE",
+                                  "LEGACY_PACKAGES"
+                                ]
+                              },
+                              "originalPriceMinor": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              "packageQuantity": {
+                                "type": "number"
+                              },
+                              "priceTiers": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "minimumQuantity": {
+                                      "type": "number"
+                                    },
+                                    "priceExcludingVatMinor": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "priceMinor": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    }
+                                  },
+                                  "required": [
+                                    "minimumQuantity",
+                                    "priceExcludingVatMinor",
+                                    "priceMinor"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "sku": {
+                                "type": "string"
+                              },
+                              "slug": {
+                                "type": "string"
+                              },
+                              "sourceOrderMultiple": {
+                                "type": "number"
+                              },
+                              "sourceUnit": {
+                                "type": "string"
+                              },
+                              "stockOnHand": {
+                                "type": "number"
+                              },
+                              "stockTracked": {
+                                "type": "boolean"
+                              },
+                              "unit": {
+                                "type": "string",
+                                "enum": [
+                                  "ks",
+                                  "bal",
+                                  "hod",
+                                  "lic",
+                                  "m",
+                                  "tab",
+                                  "set",
+                                  "kg",
+                                  "l",
+                                  "pár",
+                                  "sada",
+                                  "0",
+                                  "1"
+                                ]
+                              },
+                              "variantSummary": {
+                                "type": "object",
+                                "properties": {
+                                  "count": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "firstOrderableQuantity": {
+                                    "anyOf": [
+                                      {
+                                        "type": "number"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "minGrossPriceMinor": {
+                                    "anyOf": [
+                                      {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "maximum": 9007199254740991
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "minNetPriceMinor": {
+                                    "anyOf": [
+                                      {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "maximum": 9007199254740991
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "stockOnHand": {
+                                    "type": "number"
+                                  },
+                                  "units": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string"
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "count",
+                                  "firstOrderableQuantity",
+                                  "minGrossPriceMinor",
+                                  "stockOnHand",
+                                  "units"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "vatRate": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 100
+                              }
+                            },
+                            "required": [
+                              "currentPriceMinor",
+                              "id",
+                              "name",
+                              "sku",
+                              "stockOnHand",
+                              "unit"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "skuKey": {
+                            "type": "string"
+                          },
+                          "text": {
+                            "type": "string"
+                          },
+                          "variants": {
+                            "type": "array",
+                            "items": {
+                              "type": "array",
+                              "prefixItems": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "string",
+                                  "enum": [
+                                    "IN_STOCK",
+                                    "LOW_STOCK",
+                                    "OUT_OF_STOCK",
+                                    "UNKNOWN"
+                                  ]
+                                },
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                {
+                                  "anyOf": [
+                                    {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "anyOf": [
+                                    {
+                                      "type": "number"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "anyOf": [
+                                    {
+                                      "type": "number"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "enum": [
+                                        "MINIMUM_MULTIPLE",
+                                        "LEGACY_PACKAGES"
+                                      ]
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "anyOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "en": {
+                                          "type": "object",
+                                          "properties": {
+                                            "name": {
+                                              "type": "string"
+                                            }
+                                          },
+                                          "required": [
+                                            "name"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        "sk": {
+                                          "type": "object",
+                                          "properties": {
+                                            "name": {
+                                              "type": "string"
+                                            }
+                                          },
+                                          "required": [
+                                            "name"
+                                          ],
+                                          "additionalProperties": false
+                                        }
+                                      },
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              ],
+                              "maxItems": 15,
+                              "minItems": 15
+                            }
+                          }
+                        },
+                        "required": [
+                          "hasPhoto",
+                          "nameKey",
+                          "product",
+                          "skuKey",
+                          "text",
+                          "variants"
+                        ],
+                        "additionalProperties": false
+                      }
                     },
                     "total": {
                       "type": "integer",
@@ -52647,6 +54424,12 @@
                           },
                           "published": {
                             "type": "boolean"
+                          },
+                          "seoDescription": {
+                            "type": "string"
+                          },
+                          "seoTitle": {
+                            "type": "string"
                           },
                           "slug": {
                             "type": "string"
@@ -54102,6 +55885,18 @@
                           "discountsExcluded": {
                             "type": "boolean"
                           },
+                          "sourceLength": {
+                            "type": "boolean",
+                            "enum": [
+                              true
+                            ]
+                          },
+                          "sourceWeight": {
+                            "type": "boolean",
+                            "enum": [
+                              true
+                            ]
+                          },
                           "sourcePackaging": {
                             "type": "boolean",
                             "enum": [
@@ -54555,8 +56350,13 @@
                                 "description": {
                                   "type": "string"
                                 },
-                                "weightGrams": {
+                                "lengthMm": {
                                   "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 1000000000
+                                },
+                                "weightGrams": {
+                                  "type": "number",
                                   "minimum": 0,
                                   "maximum": 1000000000
                                 },
@@ -54669,6 +56469,18 @@
                                 "discountsExcluded": {
                                   "type": "boolean"
                                 },
+                                "sourceLength": {
+                                  "type": "boolean",
+                                  "enum": [
+                                    true
+                                  ]
+                                },
+                                "sourceWeight": {
+                                  "type": "boolean",
+                                  "enum": [
+                                    true
+                                  ]
+                                },
                                 "sourcePackaging": {
                                   "type": "boolean",
                                   "enum": [
@@ -54699,8 +56511,8 @@
                           "weightGrams": {
                             "anyOf": [
                               {
-                                "type": "integer",
-                                "minimum": 1,
+                                "type": "number",
+                                "exclusiveMinimum": 0,
                                 "maximum": 1000000000
                               },
                               {
@@ -55305,6 +57117,9 @@
                                 "description": {
                                   "type": "string"
                                 },
+                                "lengthMm": {
+                                  "type": "number"
+                                },
                                 "weightGrams": {
                                   "type": "number"
                                 },
@@ -55683,8 +57498,537 @@
                       "minimum": 0,
                       "maximum": 9007199254740991
                     },
+                    "storefrontFeeds": {
+                      "type": "array",
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "active": {
+                                "type": "boolean"
+                              },
+                              "categoryMapping": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "categoryId": {
+                                      "type": "string"
+                                    },
+                                    "channelCategory": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "categoryId",
+                                    "channelCategory"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "maxItems": 1000
+                              },
+                              "excludedItems": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "productId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 300
+                                    },
+                                    "variantId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 300
+                                    }
+                                  },
+                                  "required": [
+                                    "productId"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "maxItems": 1000
+                              },
+                              "refreshMinutes": {
+                                "type": "integer",
+                                "minimum": 15,
+                                "maximum": 1440
+                              },
+                              "sourceDomain": {
+                                "type": "string",
+                                "enum": [
+                                  "public",
+                                  "environment"
+                                ]
+                              },
+                              "feed": {
+                                "type": "string",
+                                "enum": [
+                                  "google.xml",
+                                  "heureka.xml",
+                                  "zbozi.xml"
+                                ]
+                              },
+                              "runRequestedAt": {
+                                "type": "string"
+                              },
+                              "sourceOrigin": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "active",
+                              "categoryMapping",
+                              "excludedItems",
+                              "refreshMinutes",
+                              "sourceDomain",
+                              "feed"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "feed": {
+                                "type": "string",
+                                "enum": [
+                                  "google.xml",
+                                  "heureka.xml",
+                                  "zbozi.xml"
+                                ]
+                              },
+                              "settingsInvalid": {
+                                "type": "boolean",
+                                "enum": [
+                                  true
+                                ]
+                              }
+                            },
+                            "required": [
+                              "feed",
+                              "settingsInvalid"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      }
+                    },
                     "storefrontOrigin": {
                       "type": "string"
+                    },
+                    "suggestions": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "hasPhoto": {
+                            "type": "boolean"
+                          },
+                          "nameKey": {
+                            "type": "string"
+                          },
+                          "product": {
+                            "type": "object",
+                            "properties": {
+                              "availability": {
+                                "type": "string",
+                                "enum": [
+                                  "IN_STOCK",
+                                  "LOW_STOCK",
+                                  "OUT_OF_STOCK",
+                                  "UNKNOWN"
+                                ]
+                              },
+                              "catalogProductId": {
+                                "type": "string"
+                              },
+                              "catalogVariantId": {
+                                "type": "string"
+                              },
+                              "currentPriceMinor": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              "discountsExcluded": {
+                                "type": "boolean"
+                              },
+                              "gallery": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "grossPriceMinor": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              "id": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 300
+                              },
+                              "localized": {
+                                "type": "object",
+                                "properties": {
+                                  "en": {
+                                    "type": "object",
+                                    "properties": {
+                                      "name": {
+                                        "type": "string"
+                                      },
+                                      "slug": {
+                                        "type": "string",
+                                        "maxLength": 120,
+                                        "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+                                      }
+                                    },
+                                    "required": [
+                                      "name"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "sk": {
+                                    "type": "object",
+                                    "properties": {
+                                      "name": {
+                                        "type": "string"
+                                      },
+                                      "slug": {
+                                        "type": "string",
+                                        "maxLength": 120,
+                                        "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+                                      }
+                                    },
+                                    "required": [
+                                      "name"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "additionalProperties": false
+                              },
+                              "minimumQuantity": {
+                                "type": "number"
+                              },
+                              "name": {
+                                "type": "string"
+                              },
+                              "orderQuantityMode": {
+                                "type": "string",
+                                "enum": [
+                                  "MINIMUM_MULTIPLE",
+                                  "LEGACY_PACKAGES"
+                                ]
+                              },
+                              "originalPriceMinor": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              "packageQuantity": {
+                                "type": "number"
+                              },
+                              "priceTiers": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "minimumQuantity": {
+                                      "type": "number"
+                                    },
+                                    "priceExcludingVatMinor": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "priceMinor": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    }
+                                  },
+                                  "required": [
+                                    "minimumQuantity",
+                                    "priceExcludingVatMinor",
+                                    "priceMinor"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "sku": {
+                                "type": "string"
+                              },
+                              "slug": {
+                                "type": "string"
+                              },
+                              "sourceOrderMultiple": {
+                                "type": "number"
+                              },
+                              "sourceUnit": {
+                                "type": "string"
+                              },
+                              "stockOnHand": {
+                                "type": "number"
+                              },
+                              "stockTracked": {
+                                "type": "boolean"
+                              },
+                              "unit": {
+                                "type": "string",
+                                "enum": [
+                                  "ks",
+                                  "bal",
+                                  "hod",
+                                  "lic",
+                                  "m",
+                                  "tab",
+                                  "set",
+                                  "kg",
+                                  "l",
+                                  "pár",
+                                  "sada",
+                                  "0",
+                                  "1"
+                                ]
+                              },
+                              "variantSummary": {
+                                "type": "object",
+                                "properties": {
+                                  "count": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "firstOrderableQuantity": {
+                                    "anyOf": [
+                                      {
+                                        "type": "number"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "minGrossPriceMinor": {
+                                    "anyOf": [
+                                      {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "maximum": 9007199254740991
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "minNetPriceMinor": {
+                                    "anyOf": [
+                                      {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "maximum": 9007199254740991
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "stockOnHand": {
+                                    "type": "number"
+                                  },
+                                  "units": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string"
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "count",
+                                  "firstOrderableQuantity",
+                                  "minGrossPriceMinor",
+                                  "stockOnHand",
+                                  "units"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "vatRate": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 100
+                              }
+                            },
+                            "required": [
+                              "currentPriceMinor",
+                              "id",
+                              "name",
+                              "sku",
+                              "stockOnHand",
+                              "unit"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "skuKey": {
+                            "type": "string"
+                          },
+                          "text": {
+                            "type": "string"
+                          },
+                          "variants": {
+                            "type": "array",
+                            "items": {
+                              "type": "array",
+                              "prefixItems": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "string",
+                                  "enum": [
+                                    "IN_STOCK",
+                                    "LOW_STOCK",
+                                    "OUT_OF_STOCK",
+                                    "UNKNOWN"
+                                  ]
+                                },
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                {
+                                  "anyOf": [
+                                    {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "anyOf": [
+                                    {
+                                      "type": "number"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "anyOf": [
+                                    {
+                                      "type": "number"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "enum": [
+                                        "MINIMUM_MULTIPLE",
+                                        "LEGACY_PACKAGES"
+                                      ]
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "anyOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "en": {
+                                          "type": "object",
+                                          "properties": {
+                                            "name": {
+                                              "type": "string"
+                                            }
+                                          },
+                                          "required": [
+                                            "name"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        "sk": {
+                                          "type": "object",
+                                          "properties": {
+                                            "name": {
+                                              "type": "string"
+                                            }
+                                          },
+                                          "required": [
+                                            "name"
+                                          ],
+                                          "additionalProperties": false
+                                        }
+                                      },
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              ],
+                              "maxItems": 15,
+                              "minItems": 15
+                            }
+                          }
+                        },
+                        "required": [
+                          "hasPhoto",
+                          "nameKey",
+                          "product",
+                          "skuKey",
+                          "text",
+                          "variants"
+                        ],
+                        "additionalProperties": false
+                      }
                     },
                     "total": {
                       "type": "integer",
@@ -55936,6 +58280,460 @@
           "demo.merchandise.api.records"
         ],
         "x-ontos-permission": "commerce.storefront-client workload admitted by each owner accessActor"
+      }
+    },
+    "/storefront/v1/merchandise/feed-runs": {
+      "post": {
+        "tags": [
+          "storefront-orders"
+        ],
+        "operationId": "storefront-orders.record-feed-run",
+        "parameters": [
+          {
+            "name": "ontos-channel",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "B2C",
+                "B2B"
+              ]
+            },
+            "required": true,
+            "description": "The Channel the storefront calls for, `B2C` or `B2B`, exactly so. Required; an absent or unknown value is a `400`, and a Channel the route does not serve is a `403`."
+          },
+          {
+            "name": "traceparent",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}$"
+            },
+            "required": false,
+            "description": "The W3C Trace Context `traceparent`, version 00. The request continues a valid one; an absent or malformed one starts a trace of its own."
+          },
+          {
+            "name": "x-correlation-id",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "maxLength": 128,
+              "pattern": "^[\\w.:-]+$"
+            },
+            "required": false,
+            "description": "A token of up to 128 letters, digits and `.:_-` that identifies the request in logs and authorizes nothing. It is stated back in the `X-Correlation-Id` of the answer; an absent or malformed one is replaced by one the edge makes."
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\P{Cc}{1,200}$"
+            },
+            "required": true,
+            "description": "Names one intended change, 1 to 200 characters without control characters. Required on every change (absent is a `428`, malformed a `400`); a repeat of the change states the same key."
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "recorded": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    }
+                  },
+                  "required": [
+                    "recorded"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "StorefrontInvalidRequestProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "StorefrontAuthenticationProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontAuthenticationProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "StorefrontForbiddenProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontForbiddenProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "StorefrontNotFoundProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontNotFoundProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "StorefrontConflictProblem | StorefrontActionAlreadyCommittedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontConflictProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionAlreadyCommittedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "StorefrontPreconditionFailedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionFailedProblem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "StorefrontRequestTooLargeProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontRequestTooLargeProblem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "StorefrontIneligibleProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontIneligibleProblem"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "StorefrontPreconditionProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontPreconditionProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "StorefrontRateLimitedProblem | StorefrontRetryableRateLimitedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontRateLimitedProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontRetryableRateLimitedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "StorefrontInternalProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontInternalProblem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "StorefrontUnavailableProblem | StorefrontActionUnavailableProblem | StorefrontActionCommitUnconfirmedProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionUnavailableProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionCommitUnconfirmedProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "StorefrontTimeoutProblem | StorefrontActionTimeoutProblem",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StorefrontTimeoutProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StorefrontActionTimeoutProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "Records the last build of one product feed of the calling storefront in one market, for its administration: when it started and finished, its result, the numbers of products, offers, exclusions and problems, and up to 100 of the problems with their product and reason. The storefront is the authenticated one, never one the request names. A run that started before the recorded one changes nothing.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "feed": {
+                    "type": "string",
+                    "enum": [
+                      "google.xml",
+                      "heureka.xml",
+                      "zbozi.xml"
+                    ]
+                  },
+                  "marketId": {
+                    "type": "string",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                    "format": "uuid"
+                  },
+                  "run": {
+                    "type": "object",
+                    "properties": {
+                      "counts": {
+                        "type": "object",
+                        "properties": {
+                          "excluded": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "offers": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "problems": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "products": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          }
+                        },
+                        "required": [
+                          "excluded",
+                          "offers",
+                          "problems",
+                          "products"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "failure": {
+                        "type": "string",
+                        "maxLength": 500
+                      },
+                      "finishedAt": {
+                        "type": "string"
+                      },
+                      "notes": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "SETTINGS_NOT_VALID",
+                            "SOURCE_DOMAIN_NOT_APPROVED"
+                          ]
+                        },
+                        "maxItems": 10
+                      },
+                      "problems": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "name": {
+                              "type": "string",
+                              "maxLength": 200
+                            },
+                            "productId": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 300
+                            },
+                            "reason": {
+                              "type": "string",
+                              "enum": [
+                                "NO_PUBLIC_PRICE",
+                                "NO_VAT_RATE",
+                                "UNKNOWN_AVAILABILITY",
+                                "NO_IMAGE",
+                                "NO_CATEGORY"
+                              ]
+                            },
+                            "sku": {
+                              "type": "string",
+                              "maxLength": 120
+                            },
+                            "variantId": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 300
+                            }
+                          },
+                          "required": [
+                            "name",
+                            "productId",
+                            "reason"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "maxItems": 100
+                      },
+                      "result": {
+                        "type": "string",
+                        "enum": [
+                          "SUCCEEDED",
+                          "FAILED"
+                        ]
+                      },
+                      "startedAt": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "counts",
+                      "finishedAt",
+                      "problems",
+                      "result",
+                      "startedAt"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "feed",
+                  "marketId",
+                  "run"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        },
+        "x-ontos-acceptance": {
+          "negative": [
+            {
+              "file": "verticals/commerce-storefront-api/tests/unit/storefront-orders.test.ts",
+              "rows": [
+                "ID-03",
+                "ID-04",
+                "RD-08"
+              ]
+            }
+          ],
+          "positive": [
+            {
+              "file": "verticals/commerce-storefront-api/tests/unit/storefront-orders.test.ts",
+              "rows": [
+                "ACT-11"
+              ]
+            }
+          ]
+        },
+        "x-ontos-audience": {
+          "actors": [
+            "guest"
+          ],
+          "channels": [
+            "B2C"
+          ]
+        },
+        "x-ontos-availability": {
+          "ownerIssues": [],
+          "state": "available",
+          "waitingComponents": []
+        },
+        "x-ontos-error-codes": [
+          "ACTION_ALREADY_COMMITTED",
+          "ACTION_APPROVAL_REQUIRED",
+          "ACTION_COMMIT_UNCONFIRMED",
+          "ACTION_IDEMPOTENCY_CONFLICT",
+          "ACTION_IDEMPOTENCY_KEY_REQUIRED",
+          "ACTION_INVALID_INPUT",
+          "ACTION_PERMISSION_DENIED",
+          "ACTION_RATE_LIMITED",
+          "ACTION_REVISION_CONFLICT",
+          "ACTION_SERVICE_UNAVAILABLE",
+          "AUTHORIZATION_UNAVAILABLE",
+          "INTERNAL_ERROR",
+          "ORIGIN_NOT_ALLOWED",
+          "REQUEST_INVALID",
+          "REQUEST_LIMIT_EXCEEDED",
+          "REQUEST_TOO_LARGE",
+          "STOREFRONT_AUTHENTICATION_FAILED",
+          "STOREFRONT_CHANNEL_FORBIDDEN",
+          "STOREFRONT_CONFIGURATION_UNAVAILABLE",
+          "STOREFRONT_NOT_CURRENT",
+          "STOREFRONT_NOT_PERMITTED"
+        ],
+        "x-ontos-owner-attempt-budget": 2,
+        "x-ontos-owner-operations": [
+          "commerce.storefront-registry.api.current-storefront-application",
+          "demo.merchandise.place-storefront-order"
+        ],
+        "x-ontos-permission": "demo.merchandise.place-storefront-order; the commerce.storefront-client workload relayed by this edge (accessActor)"
       }
     },
     "/storefront/v1/orders": {

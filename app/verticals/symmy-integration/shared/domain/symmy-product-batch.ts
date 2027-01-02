@@ -124,13 +124,34 @@ export const SymmyKeptPriceTierSchema = Schema.Struct({
 export type SymmyKeptPriceTier = typeof SymmyKeptPriceTierSchema.Type;
 
 /**
- * What the shop keeps per Variant from the ERP: the packaging terms, the shop unit the card's unit code maps to and
+ * The SEO title and meta description the ERP states for a product, at most what the shop stores. `null` (or a blank
+ * text) returns the shop to its automatic text; a text left out is not stated, so the shop keeps what it has.
+ */
+export const SymmyProductSeoSchema = Schema.Struct({
+  // An external codec on purpose: `null` (automatic) and a left-out key (not stated) mean different things.
+  seoDescription: Schema.String.check(Schema.isMaxLength(500)).pipe(
+    Schema.OptionFromNullOr,
+    Schema.toEncoded,
+    Schema.optionalKey,
+  ),
+  seoTitle: Schema.String.check(Schema.isMaxLength(200)).pipe(
+    Schema.OptionFromNullOr,
+    Schema.toEncoded,
+    Schema.optionalKey,
+  ),
+});
+
+/**
+ * What the shop keeps per Variant from the ERP: the product's SEO texts with when each was stated, the packaging terms, the shop unit the card's unit code maps to and
  * the quantity tiers of the shop's base price table. The unit is never a public field: the route maps `unitCode` and
  * only the mapped unit is kept. An empty `priceTiers` states the ERP has no breaks; absent keeps what was kept.
  */
 export const SymmyKeptVariantSalesTermsSchema = Schema.Struct({
   ...SymmyVariantSalesTermsSchema.fields,
+  ...SymmyProductSeoSchema.fields,
   priceTiers: SymmyKeptPriceTierSchema.pipe(Schema.Array, Schema.optionalKey),
+  seoDescriptionStatedAt: Schema.optionalKey(Schema.DateTimeUtcFromString.pipe(Schema.toEncoded)),
+  seoTitleStatedAt: Schema.optionalKey(Schema.DateTimeUtcFromString.pipe(Schema.toEncoded)),
   unit: Schema.optionalKey(SymmyShopUnitSchema),
 });
 export type SymmyKeptVariantSalesTerms = typeof SymmyKeptVariantSalesTermsSchema.Type;
@@ -174,6 +195,8 @@ export const SymmyProductRowSchema = Schema.Struct({
   /** The Product's own texts, one per locale, written as Catalog's localized Product facts. */
   localized: SymmyProductLocalizedSchema.pipe(Schema.Array, Schema.optionalKey),
   name: ProductNameSchema,
+  /** Kept with each Variant's sales terms for the shop (no owner effect). */
+  ...SymmyProductSeoSchema.fields,
   unsupported: Schema.Array(SymmyProductHintKindSchema).check(
     Schema.makeFilter(
       (kinds) => new Set(kinds).size === kinds.length || 'A product names each unsupported group at most once',

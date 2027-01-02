@@ -482,6 +482,9 @@ const runGeneratedReservationThroughActionRuntime = Effect.scoped(
   Effect.gen(function* governedExternalIdentityActionIntegration() {
     const configuration = yield* loadDatabaseConfig({ identity: SHARED_RUNTIME_IDENTITY });
     const database = yield* makeCoreDatabase(configuration, DATABASE_POOLS.ownerRequest);
+    // The application may only append evidence, so its rows are cleaned up by the administrator.
+    const { admin: adminClient } = yield* testDatabaseClients;
+    const admin = yield* makeTestDatabaseFromClient(adminClient, coreRelations);
     const crypto = yield* SecureRandom.SecureRandom;
     const tenantId = yield* Schema.decodeEffect(TenantIdSchema)(yield* nextUuid);
     const actorPrincipalId = yield* Schema.decodeEffect(PrincipalIdSchema)(yield* nextUuid);
@@ -511,7 +514,7 @@ const runGeneratedReservationThroughActionRuntime = Effect.scoped(
         principalAuthBindings,
         principals,
       ]) {
-        yield* database.executor.delete(table).where(eq(table.tenantId, tenantId));
+        yield* admin.delete(table).where(eq(table.tenantId, tenantId));
       }
       // Core retains access intent (D27): the Tenant's scope and fence, and so the Tenant, stay.
     });

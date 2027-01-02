@@ -860,6 +860,38 @@ it('requires a single exact lookup and bounded, versioned, non-destructive produ
   }
 });
 
+it.effect('sends the owner the SEO texts of a category and of a product edit as they came', () =>
+  Effect.gen(function* seoTexts() {
+    const sent: unknown[] = [];
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const body: unknown = await new Request(input, init).json();
+      sent.push(body);
+      const id = /"id":"(?<id>[^"]+)"/u.exec(JSON.stringify(body))?.groups?.['id'];
+      return Response.json({
+        entityIds: [id],
+        revision: 8,
+        rows: [{ entityId: id, revision: 8, updatedAt: '2026-12-02T10:00:00.000Z' }],
+      });
+    };
+    const withFetch = Effect.provideService(FetchHttpClient.Fetch, fetch);
+    const edit = { ...nativeEdit, patch: { seoTitle: 'Titulek' } };
+    const edits = yield* Schema.decodeUnknownEffect(SymmyDemoProductUpdatesSchema)({
+      expectedRevision: 7,
+      products: [edit],
+    });
+    yield* executeSymmyDemoProductUpdates(context, edits).pipe(withFetch);
+    const categories = yield* Schema.decodeUnknownEffect(SymmyDemoCategoriesBatchRequestSchema)({
+      categories: [{ code: 'SEO', name: 'Šrouby', seoDescription: null, seoTitle: 'Nerezové šrouby', slug: 'srouby' }],
+      expectedRevision: 7,
+    });
+    yield* executeSymmyDemoCategoriesBatch(context, categories).pipe(withFetch);
+    expect(sent).toMatchObject([
+      { command: { rows: [{ _tag: 'UpdateNativeProduct', patch: edit.patch }] } },
+      { command: { rows: [{ _tag: 'CreateCategory', seoDescription: '', seoTitle: 'Nerezové šrouby' }] } },
+    ]);
+  }),
+);
+
 it.effect('looks up by variant SKU and returns native versions for idempotent edits under the selected company', () =>
   Effect.gen(function* nativeProducts() {
     const calls: Request[] = [];

@@ -3,14 +3,14 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { Schema } from "effect";
 import { FeedAccessSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
 import { inChannel } from "@/ontos/channel";
-import { getBrandId } from "@/brand/market-policy";
 import { getConfig } from "@/ontos/config";
 import { storefrontRead } from "@/ontos/gateway";
-import type { FeedName, FeedBody } from "@/feeds/feed-cache";
+import type { FeedName } from "@app/merchandise-storefront-contracts/feed-settings";
+import type { FeedBody } from "@/feeds/feed-cache";
 import { isFeedName } from "@/feeds/feed-cache";
 import { feedMarketOf } from "@/feeds/market-pages";
-import { AKROS_ORIGIN, publicFeeds } from "@/feeds/public-feeds";
-import { localeDictionary, problem, requestOrigin, RequestError } from "@/ontos/http";
+import { publicFeed } from "@/feeds/public-feeds";
+import { localeDictionary, problem, RequestError } from "@/ontos/http";
 import { isLocaleSegment } from "@/ontos/market-locale";
 import { resolveActiveStorefrontMarket } from "@/ontos/market";
 
@@ -52,8 +52,12 @@ const allowed = async (request: Request, feed: FeedName, marketId: string | unde
 };
 
 /** Only the HTTP server negotiates compression. The gzip in the cache is a storage detail. */
-const respond = (request: Request, body: FeedBody): Response => {
+const respond = (request: Request, feed: FeedName, body: FeedBody): Response => {
   const headers = new Headers({ "content-type": XML, vary: "accept-encoding" });
+  // Only the download link of the administration asks for a file to save.
+  if (new URL(request.url).searchParams.get("download") === "1") {
+    headers.set("content-disposition", `attachment; filename="${feed}"`);
+  }
   if (body.etag === undefined) {
     // Still being built: streamed as the walk goes, never stored by a cache.
     headers.set("cache-control", "no-store");
@@ -74,7 +78,7 @@ const respond = (request: Request, body: FeedBody): Response => {
 
 /**
  * Product feeds of the market (`/api/feeds/cs/heureka.xml`, `…/google.xml`, `…/zbozi.xml`): every published offer with a
- * known price and stock. Another locale names a market only in ŠroubShop.
+ * known price and stock, by the feed's own settings. A switched-off feed does not exist. Another locale names a market only in ŠroubShop.
  */
 export const GET = async (
   request: Request,
@@ -98,9 +102,11 @@ export const GET = async (
       if (!(await allowed(request, feed, market.marketId))) {
         throw new RequestError(404, t.server.market.unknown);
       }
-      const origin = getBrandId() === "akros" ? AKROS_ORIGIN : requestOrigin(request);
-      const feeds = publicFeeds(market, origin);
-      return respond(request, feeds.bodies[feed]);
+      const body = await publicFeed(market, feed);
+      if (body === undefined) {
+        throw new RequestError(404, t.server.market.unknown);
+      }
+      return respond(request, feed, body);
     } catch (error) {
       return problem(error, t.server.outage.catalog);
     }

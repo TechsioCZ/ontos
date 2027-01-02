@@ -2657,10 +2657,26 @@ const membershipRouteForKey = Effect.fn('SymmyJobStore.membershipRouteForKey')(f
   return yield* retainedRouteContext(row, plan, digest, yield* decodeRouteTemplate(row));
 });
 
+/** When an SEO text is stated, on the database's clock; the row's `updated_at` is taken after it. */
+const seoStatedNow = sql`to_char(clock_timestamp() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
+const titleStatedNow = sql`jsonb_build_object('seoTitleStatedAt', ${seoStatedNow})`;
+const descriptionStatedNow = sql`jsonb_build_object('seoDescriptionStatedAt', ${seoStatedNow})`;
+/** The stated terms, each SEO text among them with the time it was stated. */
+const datedSeo = (stated: SymmyKeptVariantSalesTerms) => {
+  const terms = sql`${sql.param(stated, symmyVariantCompanyTerms.terms)}::jsonb`;
+  const titled = stated.seoTitle === undefined ? terms : sql`${terms} || ${titleStatedNow}`;
+  return stated.seoDescription === undefined ? titled : sql`${titled} || ${descriptionStatedNow}`;
+};
+/** The same of a row that waited for another job's: dated again, as the later one. */
+const redatedSeo = sql`excluded.terms
+  || case when excluded.terms ? 'seoTitle' then ${titleStatedNow} else '{}'::jsonb end
+  || case when excluded.terms ? 'seoDescription' then ${descriptionStatedNow} else '{}'::jsonb end`;
+
 /**
  * Keeps the sales terms a newly admitted products job states, per Catalog Variant, merged term by term into what is
  * kept for the same company and integration: a stated term (null included) replaces the kept one, a term left out stays. A replayed admission keeps nothing
- * again, so a retried old request never brings back terms a newer one replaced.
+ * again, so a retried old request never brings back terms a newer one replaced. An SEO text is kept with its own time:
+ * the shop takes each statement once, so a later job without it never brings it back over what staff wrote since.
  */
 const keepVariantSalesTerms = Effect.fn('SymmyJobStore.keepVariantSalesTerms')(function* keepVariantSalesTerms(
   transaction: ScopedTransactionExecutor,
@@ -2680,14 +2696,15 @@ const keepVariantSalesTerms = Effect.fn('SymmyJobStore.keepVariantSalesTerms')(f
         legalEntityId,
         principalId,
         tenantId,
-        terms: salesTerms,
+        terms: datedSeo(salesTerms),
+        updatedAt: sql`clock_timestamp()`,
         variantId,
       })),
     )
     .onConflictDoUpdate({
       set: {
         jobId: sql`excluded.job_id`,
-        terms: sql`${symmyVariantCompanyTerms.terms} || excluded.terms`,
+        terms: sql`${symmyVariantCompanyTerms.terms} || ${redatedSeo}`,
         // Of two jobs the one that waited for the other's row is the later one, whenever its transaction began.
         updatedAt: sql`clock_timestamp()`,
       },

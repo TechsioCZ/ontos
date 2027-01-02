@@ -306,15 +306,26 @@ export const symmyShopPriceTiersOf = (
     });
 };
 
-/** The sales terms one variant states: its packaging, the shop unit of its unit code and its quantity tiers. */
+/** The SEO texts a product states, as each of its variants keeps them. */
+const withStatedSeo = (
+  { seoDescription, seoTitle }: SymmyProductRow,
+  terms: SymmyKeptVariantSalesTerms | undefined,
+): SymmyKeptVariantSalesTerms | undefined => {
+  const titled = seoTitle === undefined ? terms : { ...terms, seoTitle };
+  return seoDescription === undefined ? titled : { ...titled, seoDescription };
+};
+
+/** What one variant states: its product's SEO texts, its packaging, the shop unit of its unit code and its quantity tiers. */
 const statedSalesTerms = (
+  product: SymmyProductRow,
   variant: Variant,
   prices: Option.Option<PriceContext>,
 ): SymmyKeptVariantSalesTerms | undefined => {
   const unit = variant.unitCode === undefined ? Option.none() : symmyShopUnitOf(variant.unitCode);
+  const own = withStatedSeo(product, variant.salesTerms);
   const withUnit: SymmyKeptVariantSalesTerms | undefined = Option.match(unit, {
-    onNone: () => variant.salesTerms,
-    onSome: (shopUnit) => ({ ...variant.salesTerms, unit: shopUnit }),
+    onNone: () => own,
+    onSome: (shopUnit) => ({ ...own, unit: shopUnit }),
   });
   const priceTiers =
     Option.isSome(prices) && variant.prices.length > 0
@@ -341,7 +352,7 @@ export const symmyProductVariantSalesTerms = Effect.fn('SymmyProductPlan.salesTe
       rows,
       Effect.fnUntraced(function* productTerms(row: SymmyProductRow) {
         const stated = row.variants.flatMap((variant) => {
-          const kept = statedSalesTerms(variant, prices);
+          const kept = statedSalesTerms(row, variant, prices);
           return kept === undefined ? [] : [{ salesTerms: kept, variant }];
         });
         if (stated.length === 0) {

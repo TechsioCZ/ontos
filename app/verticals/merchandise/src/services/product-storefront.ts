@@ -39,11 +39,11 @@ export const productStorefrontOf = Effect.fn('Merchandise.productStorefrontOf')(
 ) {
   const kind = yield* storefrontKindOf(legalEntityId);
   if (kind === 'akros') {
-    return { shop: storefront('akros-storefront', origins.akros), showCatalogTranslations: false };
+    return { kind, shop: storefront('akros-storefront', origins.akros), showCatalogTranslations: false };
   }
   if (kind === 'sroubshop') {
-    return { shop: storefront('sroubshop-storefront', origins.shop), showCatalogTranslations: true };
+    return { kind, shop: storefront('sroubshop-storefront', origins.shop), showCatalogTranslations: true };
   }
   const shop = legalEntityId === ESHOP_LEGAL_ENTITY_ID ? undefined : storefront('n1-storefront', yield* n1Origin);
-  return { shop, showCatalogTranslations: true };
+  return { kind, shop, showCatalogTranslations: true };
 });

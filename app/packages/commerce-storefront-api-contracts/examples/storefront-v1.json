@@ -7510,6 +7510,97 @@
         }
       ]
     },
+    "storefront-orders.record-feed-run": {
+      "availability": "PUBLISHED",
+      "exchanges": [
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/merchandise/feed-runs",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-1"
+            },
+            "body": {
+              "feed": "google.xml",
+              "marketId": "50000000-0000-4000-8000-000000000001",
+              "run": {
+                "counts": {
+                  "excluded": 2,
+                  "offers": 18450,
+                  "problems": 1,
+                  "products": 6210
+                },
+                "finishedAt": "2027-01-01T10:01:30.000Z",
+                "problems": [
+                  {
+                    "name": "Šroub M8",
+                    "productId": "product-1",
+                    "reason": "NO_PUBLIC_PRICE"
+                  }
+                ],
+                "result": "SUCCEEDED",
+                "startedAt": "2027-01-01T10:00:00.000Z"
+              }
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "recorded": true
+            }
+          }
+        },
+        {
+          "request": {
+            "method": "POST",
+            "path": "/storefront/v1/merchandise/feed-runs",
+            "headers": {
+              "ontos-channel": "B2C",
+              "x-correlation-id": "example-correlation-1",
+              "idempotency-key": "example-intent-2"
+            },
+            "body": {
+              "feed": "google.xml",
+              "marketId": "50000000-0000-4000-8000-000000000001",
+              "run": {
+                "counts": {
+                  "excluded": 2,
+                  "offers": 18450,
+                  "problems": 1,
+                  "products": 6210
+                },
+                "finishedAt": "2027-01-01T10:01:30.000Z",
+                "problems": [
+                  {
+                    "name": "Šroub M8",
+                    "productId": "product-1",
+                    "reason": "NO_PUBLIC_PRICE"
+                  }
+                ],
+                "result": "SUCCEEDED",
+                "startedAt": "2027-01-01T10:00:00.000Z"
+              }
+            }
+          },
+          "response": {
+            "status": 400,
+            "body": {
+              "_tag": "StorefrontInvalidRequestProblem",
+              "detail": "Požadavek obsahuje neplatné údaje.",
+              "status": 400,
+              "title": "request invalid",
+              "type": "https://ontos.dev/problems/commerce-storefront/request-invalid",
+              "code": "REQUEST_INVALID",
+              "correlationId": "example-correlation-1",
+              "messageKey": "storefront.request.invalid",
+              "severity": "error"
+            }
+          }
+        }
+      ]
+    },
     "storefront-orders.save-carts": {
       "availability": "PUBLISHED",
       "exchanges": [

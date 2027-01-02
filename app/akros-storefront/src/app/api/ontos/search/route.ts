@@ -50,6 +50,7 @@ export const POST = async (request: Request) => {
     const {
       categories: model,
       page,
+      readAs,
       titles,
     } = await searchSuggestions({ channel, locale, marketId }, term, SUGGESTIONS, lifetime);
     const products = placeholdersLast(page.products);
@@ -78,11 +79,11 @@ export const POST = async (request: Request) => {
     const withheld = new Set(own.flatMap(({ id }) => (decided.has(id) ? [] : [id])));
     const response: RemoteSearchResponse = {
       // The navigation tree is matched here so the browser never needs it.
-      categories: matchCategories(model.getCategories(), model.getCategoryTrail, term),
+      categories: matchCategories(model.getCategories(), model.getCategoryTrail, readAs),
       items: shown.map((product) => {
         const item = toRemoteSuggestion(
           product,
-          term,
+          readAs,
           t,
           matches.get(product.id),
           akrosChannel,
@@ -94,7 +95,7 @@ export const POST = async (request: Request) => {
       }),
       total: page.total,
     };
-    const content = matchContent(titles, term);
+    const content = matchContent(titles, readAs);
     if (content.length > 0) {
       response.content = content;
     }

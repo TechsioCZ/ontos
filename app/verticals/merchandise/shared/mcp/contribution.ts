@@ -37,6 +37,7 @@ export const merchandiseMcpContribution = defineOntosMcpContribution({
     },
     ChangeProductImages: 'hidden',
     ConfigureFeed: 'hidden',
+    ConfigureFeedSettings: 'hidden',
     ConfigureMarket: {
       agentProposalOnly: true,
       description: {
@@ -67,6 +68,7 @@ export const merchandiseMcpContribution = defineOntosMcpContribution({
     },
     LinkOrderCustomer: 'hidden',
     PlaceStorefrontOrder: { title: { cs: 'Přijmout objednávku z e-shopu', en: 'Accept a storefront order' } },
+    RecordFeedRun: 'hidden',
     RecordOrderErpImport: 'hidden',
     RecordStockMovement: { title: { cs: 'Zaznamenat skladový pohyb', en: 'Record a stock movement' } },
     RecordStorefrontPayment: 'hidden',
@@ -81,6 +83,7 @@ export const merchandiseMcpContribution = defineOntosMcpContribution({
       liveRight: 'canManageMarkets',
       title: { cs: 'Odebrat sortiment a ceník trhu', en: 'Remove a market offer and price list' },
     },
+    RequestFeedRun: 'hidden',
     ResetDemoData: 'hidden',
     SaveCustomerCarts: 'hidden',
     SubmitStorefrontWithdrawal: 'hidden',

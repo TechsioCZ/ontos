@@ -47,6 +47,9 @@ status: accepted
 > **Amendment accepted on 30 December 2026: [header-search suggestions](#amendment-30-december-2026-header-search-suggestions-on-the-demo-branch).**
 > The product owner approved one catalogue mode and one optional answer field for the demo branch.
 
+> **Amendment accepted on 1 January 2027: [category SEO texts and product feeds](#amendment-1-january-2027-category-seo-texts-and-product-feeds-on-the-demo-branch).**
+> The product owner approved two optional category fields, one feed settings view and the feed-runs route for the demo branch.
+
 A storefront backend is the only system outside OntOS that this decision concerns. It connects through a standard
 REST API whose routes, fields, headers, errors and access facts are stated once, in Effect HttpApi definitions in
 code. The REST surface, its OpenAPI document and its documentation are artifacts derived from that definition,
@@ -593,6 +596,25 @@ The shared records answer of `storefront-merchandise` states `weightGrams` of a 
 (7.07 g), where it was a whole number. A variant gains an optional `lengthMm`, and products and variants gain the
 optional `sourceLength` and `sourceWeight`, which mark a value the ERP owns. No route, permission, header, error or
 required field changes.
+
+## Amendment, 1 January 2027: category SEO texts and product feeds on the demo branch
+
+> **Status.** Approved by the product owner, Petr Glaser, on 1 January 2027 (#2524, #2530).
+
+**Category SEO texts.** A category in the shared records answer of `records`, `records-currency`, `customer-orders`
+and `customer-orders-currency` gains the optional `seoTitle` and `seoDescription`: the texts staff or the ERP saved.
+A missing field means none is saved and the storefront uses its automatic text.
+
+**Feed settings.** The `view` of the `storefront-merchandise.records` and `records-currency` requests also accepts
+`storefrontFeeds` (`marketId`, `storefrontAppId`). The same shared answer gains an optional `storefrontFeeds` array with
+the settings in force of each product feed: whether it is on, its refresh interval, link origin, excluded items and
+category mapping, and when staff last asked for a run. Only a `storefrontFeeds` request fills the field.
+
+**Feed runs.** The B2C route `POST /storefront/v1/merchandise/feed-runs` (`storefront-orders.record-feed-run`) records the
+last build of one feed in one market for its administration. The storefront is the authenticated one, never one the
+request names, and a run that started before the recorded one changes nothing.
+
+This addition is scoped to the demo branch. Existing requests and answers stay as they are.
 
 ## Considered options
 

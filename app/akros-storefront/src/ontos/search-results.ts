@@ -210,7 +210,7 @@ export const readSearchPage = async (query: string, requested: number, operation
     getActiveMarketEntry(marketReadsFor(operation)),
   ]);
   const scope = { channel, locale, marketId };
-  const { page: hits } = await searchSuggestions(
+  const { page: hits, readAs } = await searchSuggestions(
     scope,
     query,
     SEARCH_PAGE_SIZE,
@@ -219,6 +219,8 @@ export const readSearchPage = async (query: string, requested: number, operation
   );
   return {
     hits,
+    /** What the hits hold: the query, or its correction when a word was misspelled. */
+    readAs,
     /** The hits as cards, at the visitor's own prices. */
     readCards: async (): Promise<ProductPage> => {
       const [texts, priced] = await Promise.all([

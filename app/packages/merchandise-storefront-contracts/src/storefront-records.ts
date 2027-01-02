@@ -6,6 +6,7 @@
  */
 import { AkrosParcelSettingsSchema, AkrosPickupLocationsSchema } from './domain/akros-shipping.ts';
 import { MAX_STOREFRONT_CART_LINES } from './domain/order-quantity.ts';
+import { EffectiveFeedsSchema, FeedMarketLookupSchema } from './feed-settings.ts';
 import { CartLookupSchema, CartSnapshotSchema } from './storefront-order.ts';
 import { Schema, Struct } from 'effect';
 
@@ -195,9 +196,16 @@ const StorefrontCustomerOrdersViewSchema = Schema.Struct({
   storefrontCustomerOrders: StorefrontCustomerOrdersLookupSchema,
 });
 
+/** The settings in force of every product feed of one market (`storefrontFeeds` of the answer), and nothing else. */
+const StorefrontFeedsViewSchema = Schema.Struct({
+  storefront: Schema.Literal(true),
+  storefrontFeeds: FeedMarketLookupSchema,
+});
+
 /** The storefront views of the records read; any other field of the staff view is refused. */
 export const StorefrontRecordsViewSchema = Schema.Union([
   Schema.Struct({ storefront: Schema.Literal(true), storefrontCustomerCarts: CartLookupSchema }),
+  StorefrontFeedsViewSchema,
   StorefrontCustomerOrdersViewSchema,
   StorefrontGuestReceiptViewSchema,
   StorefrontCatalogViewSchema,
@@ -209,10 +217,10 @@ export type StorefrontRecordsRequest = typeof StorefrontRecordsRequestSchema.Typ
 
 /**
  * The views a storefront asks for without naming a customer: a catalog page, the checkout options, a guest order's
- * receipt or status. A customer's own orders are asked for separately, for the account a portal session proves.
+ * receipt or status, or the settings of the product feeds. A customer's own orders are asked for separately, for the account a portal session proves.
  */
 export const StorefrontPublicRecordsRequestSchema = Schema.Struct({
-  view: Schema.Union([StorefrontGuestReceiptViewSchema, StorefrontCatalogViewSchema]),
+  view: Schema.Union([StorefrontFeedsViewSchema, StorefrontGuestReceiptViewSchema, StorefrontCatalogViewSchema]),
 });
 export type StorefrontPublicRecordsRequest = typeof StorefrontPublicRecordsRequestSchema.Type;
 
@@ -360,6 +368,8 @@ export const StorefrontRecordsAnswerSchema = Schema.Struct({
   products: Schema.Array(ProductRecordSchema),
   productsNextOffset: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  /** `storefrontFeeds` view: every feed of the market, in the order of `FEED_NAMES`. */
+  storefrontFeeds: Schema.optionalKey(EffectiveFeedsSchema),
   storefrontOrigin: Schema.optionalKey(Schema.String),
   /** `mode: 'suggestions'`: one page of them; `total` counts them all. */
   suggestions: StorefrontSuggestionSchema.pipe(Schema.Array, Schema.optionalKey),

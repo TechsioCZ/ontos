@@ -452,10 +452,10 @@ interface WorkloadRecheckCase extends WorkloadRecheckOptions {
   readonly name: string;
 }
 const workloadRecheckCases: readonly WorkloadRecheckCase[] = [
-  { fenceStatements: 3, name: 'tenant' },
-  { fenceStatements: 5, legalEntityId: company, name: 'company' },
-  { delegated: true, fenceStatements: 3, name: 'delegated tenant' },
-  { delegated: true, fenceStatements: 5, legalEntityId: company, name: 'delegated company' },
+  { fenceStatements: 2, name: 'tenant' },
+  { fenceStatements: 3, legalEntityId: company, name: 'company' },
+  { delegated: true, fenceStatements: 2, name: 'delegated tenant' },
+  { delegated: true, fenceStatements: 3, legalEntityId: company, name: 'delegated company' },
 ];
 for (const { fenceStatements, name, ...options } of workloadRecheckCases) {
   it.effect(`a ${name} workload recheck installs its scope once and reads its authority fresh every time`, () =>
@@ -477,6 +477,10 @@ for (const { fenceStatements, name, ...options } of workloadRecheckCases) {
         // The fence and its revision first, then one install, the kind and the registry, in this order.
         expect(statements).toHaveLength(fenceStatements + 3);
         expect(statements.slice(0, fenceStatements).some((statement) => statement.includes(SCOPE_INSTALL))).toBe(false);
+        for (const statement of statements.slice(0, fenceStatements - 1)) {
+          expect(statement).toContain('trust.lock_access_scope_fence');
+          expect(statement).toContain('from "core"."access_scopes"');
+        }
         expect(statements[fenceStatements - 1]).toContain('"access_scope_fences"');
         expect(statements[fenceStatements]).toContain(SCOPE_INSTALL);
         expect(statements[fenceStatements + 1]).toContain('"principals"');

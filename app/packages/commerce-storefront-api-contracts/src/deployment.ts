@@ -243,6 +243,7 @@ export const channelEndpoints: Readonly<Record<ChannelRouteKey, StorefrontEndpoi
       'storefront-merchandise.records-currency': declared('storefront-merchandise.records-currency'),
       'storefront-orders.place': declared('storefront-orders.place'),
       'storefront-orders.place-currency': declared('storefront-orders.place-currency'),
+      'storefront-orders.record-feed-run': declared('storefront-orders.record-feed-run'),
       'storefront-orders.save-carts': declared('storefront-orders.save-carts'),
       'storefront-orders.withdraw': declared('storefront-orders.withdraw'),
     },

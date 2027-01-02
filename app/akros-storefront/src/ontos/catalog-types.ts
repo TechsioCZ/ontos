@@ -24,6 +24,8 @@ export interface CatalogCategory {
   name: string;
   parentId: string | null;
   position: number;
+  seoDescription?: string;
+  seoTitle?: string;
   slug: string;
 }
 

@@ -7,6 +7,7 @@ import type { CategoryPatch, MerchandiseCommand } from '../../../../../shared/ac
 import type { CategoryNode } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { CatalogCategoryIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import type { RevisionedSaveResult } from '@app/admin-ui';
+import { manualSeoOf, seoTextOf } from './product-content-extras-draft.ts';
 import { TRANSLATED_LOCALES } from '@app/merchandise-storefront-contracts/localized-names';
 import type { LocalizedNames } from '@app/merchandise-storefront-contracts/localized-names';
 
@@ -24,6 +25,9 @@ export interface CategoryDraft {
   readonly parent: { readonly id: string; readonly trail: string } | null;
   readonly positionText: string;
   readonly published: boolean;
+  /** Manual SEO; null while the e-shop's automatic value applies. */
+  readonly seoDescription: string | null;
+  readonly seoTitle: string | null;
   readonly slug: string;
   readonly slugEn: string;
   readonly slugSk: string;
@@ -32,6 +36,8 @@ export interface CategoryDraft {
 export interface CategoryDraftErrors {
   name?: 'required' | 'tooLong';
   position?: 'negative' | 'notWhole' | 'required';
+  seoDescription?: 'tooLong';
+  seoTitle?: 'tooLong';
   slug?: 'invalid';
   /** An English or Slovak address that is not one; empty is fine (derived from the name). */
   slugEn?: 'invalid';
@@ -58,6 +64,8 @@ export const draftOf = (category: CategoryNode, parentTrail?: string): CategoryD
   }),
   positionText: String(category.position),
   published: category.published !== false,
+  seoDescription: manualSeoOf(category.seoDescription),
+  seoTitle: manualSeoOf(category.seoTitle),
   slug: category.slug,
   slugEn: category.localized?.en?.slug ?? '',
   slugSk: category.localized?.sk?.slug ?? '',
@@ -111,6 +119,12 @@ export const categoryDraftErrors = (draft: CategoryDraft): CategoryDraftErrors =
   if (draft.slugSk.trim() !== '' && !categorySlugValid(draft.slugSk.trim())) {
     errors.slugSk = 'invalid';
   }
+  if (seoTextOf(draft.seoDescription).length > 500) {
+    errors.seoDescription = 'tooLong';
+  }
+  if (seoTextOf(draft.seoTitle).length > 200) {
+    errors.seoTitle = 'tooLong';
+  }
   const text = draft.positionText.trim();
   const position = Number(text);
   if (text === '') {
@@ -137,6 +151,8 @@ export const sameCategoryDraft = (left: CategoryDraft, right: CategoryDraft): bo
   left.name.trim() === right.name.trim() &&
   samePosition(left, right) &&
   left.published === right.published &&
+  seoTextOf(left.seoDescription) === seoTextOf(right.seoDescription) &&
+  seoTextOf(left.seoTitle) === seoTextOf(right.seoTitle) &&
   left.slug.trim() === right.slug.trim() &&
   sameLocalizedNames(left, right) &&
   (left.parent?.id ?? null) === (right.parent?.id ?? null);
@@ -165,6 +181,12 @@ export const categoryPatchOf = (draft: CategoryDraft, category: CategoryNode): C
   }
   if (draft.published !== (category.published !== false)) {
     patch.published = draft.published;
+  }
+  for (const key of ['seoDescription', 'seoTitle'] as const) {
+    const value = seoTextOf(draft[key]);
+    if (value !== (category[key] ?? '')) {
+      patch[key] = value;
+    }
   }
   const slug = draft.slug.trim();
   if (slug !== category.slug && categorySlugValid(slug)) {

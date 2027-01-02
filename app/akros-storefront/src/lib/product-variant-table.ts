@@ -1,5 +1,5 @@
 import type { CatalogPurchaseVariant } from "@/ontos/catalog-types";
-import type { VariantRangeFilter } from "@/lib/product-variant-filters";
+import type { VariantRangeFilter } from "@app/merchandise-storefront-contracts/variant-ranges";
 
 /** Rows per page of a product's variant table; the server renders only the first page. */
 export const VARIANT_PAGE_SIZE = 20;

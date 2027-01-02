@@ -21,7 +21,7 @@ export const heurekaItem = (item: FeedItem, context: FeedContext): string =>
     element("IMGURL", imageUrl(item, context)),
     element("PRICE_VAT", amount(item)),
     element("MANUFACTURER", item.brand),
-    element("CATEGORYTEXT", item.categoryTrail.join(" | ")),
+    element("CATEGORYTEXT", item.channelCategory ?? item.categoryTrail.join(" | ")),
     item.inStock ? "<DELIVERY_DATE>0</DELIVERY_DATE>" : "<DELIVERY_DATE></DELIVERY_DATE>",
     item.groupId === undefined ? "" : element("ITEMGROUP_ID", feedId(item.groupId, HEUREKA_ID)),
     "</SHOPITEM>\n",

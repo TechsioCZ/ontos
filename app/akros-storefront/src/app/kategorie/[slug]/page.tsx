@@ -1,6 +1,6 @@
 import { RefusedSession } from "@/components/refused-session";
 import { CustomerPriceSection } from "@/components/customer-price-section";
-import { Suspense } from "react";
+import { cache, Suspense } from "react";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 
@@ -15,12 +15,18 @@ import { StorefrontShell } from "@/components/storefront-shell";
 import { CategoryBranch } from "@/ontos/category-branch";
 import { toProductCard } from "@/ontos/catalog-model";
 import { requestChannel } from "@/ontos/channel";
-import { getDictionary } from "@/ontos/active-market";
+import { getDictionary, getStoreLocale } from "@/ontos/active-market";
+import { brandLocale, getBrand } from "@/brand";
+import {
+  automaticCategorySeo,
+  effectiveSeo,
+} from "@app/merchandise-storefront-contracts/storefront-seo";
 import {
   CATEGORY_PAGE_SIZE,
   readFeaturedSelection,
   getCategoryModel,
   getCategoryListing,
+  getNavigationModel,
 } from "@/ontos/catalog-server";
 import { renderOperation } from "@/ontos/render-operation";
 import { withCustomerPrices } from "@/ontos/customer-prices";
@@ -39,29 +45,68 @@ interface CategoryPageProps {
 
 const productsPerPage = CATEGORY_PAGE_SIZE;
 
-export const generateMetadata = async ({ params }: CategoryPageProps): Promise<Metadata> => {
-  const [{ slug }, catalog, cs] = await Promise.all([
-    params,
-    getCategoryModel(""),
-    getDictionary(),
-  ]);
-  const category = catalog.getCategoryBySlug(slug);
-  if (category === undefined) {
-    return { title: cs.catalog.title };
-  }
-  const alternates =
-    category.alternateSlugs === undefined
-      ? undefined
-      : await localizedAlternates(categoryPath, category.alternateSlugs);
-  return alternates === undefined ? { title: category.name } : { alternates, title: category.name };
-};
-
 const listingOptions = (categorySlug: string, filters: Filters): CatalogQuery => {
   const query: CatalogQuery = { categorySlug, pageSize: productsPerPage, sort: "name" };
   if (filters.q !== "") {
     query.q = filters.q;
   }
   return query;
+};
+
+/** The listing page a request gets: past the end it is the last one. Metadata and page share the read. */
+const readListing = cache(async (categorySlug: string, q: string, requested: number) => {
+  // OntOS filters, sorts and pages the whole permitted category server-side (descendants included).
+  const listingQuery = listingOptions(categorySlug, { q });
+  let listing = await getCategoryListing({ ...listingQuery, page: requested }, { shared: true });
+  const lastPage = Math.max(1, Math.ceil(listing.total / productsPerPage));
+  if (requested > lastPage && listing.total > 0) {
+    listing = await getCategoryListing({ ...listingQuery, page: lastPage }, { shared: true });
+  }
+  return { currentPage: Math.min(requested, lastPage), itemCount: listing.total, listing };
+});
+
+export const generateMetadata = async ({
+  params,
+  searchParams,
+}: CategoryPageProps): Promise<Metadata> => {
+  const [{ slug }, query, cs] = await Promise.all([params, searchParams, getDictionary()]);
+  const catalog = await getNavigationModel(slug);
+  const category = catalog.getCategoryBySlug(slug);
+  if (category === undefined) {
+    return { title: cs.catalog.title };
+  }
+  // Each page of the listing holds other products, so it is its own canonical; a filtered one is the category's.
+  const requested = catalogPageNumber(String(query.page ?? "1"));
+  const { currentPage } =
+    requested > 1 && parseCategoryFilters(query).q === ""
+      ? await readListing(slug, "", requested)
+      : { currentPage: 1 };
+  const suffix = currentPage > 1 ? `?page=${currentPage}` : "";
+  const alternates =
+    category.alternateSlugs === undefined
+      ? undefined
+      : await localizedAlternates(
+          (categorySlug) => `${categoryPath(categorySlug)}${suffix}`,
+          category.alternateSlugs,
+        );
+  const brand = getBrand();
+  // The navigation tree carries no texts below its main categories: the category's own read, which the page makes too, does.
+  const content = category.seoDescription === undefined ? await getCategoryModel(slug) : catalog;
+  const automatic = automaticCategorySeo(
+    {
+      children: catalog.getChildCategories(category.id).map(({ name }) => name),
+      description: categoryDescription(content.getCategoryBySlug(slug)?.description),
+      name: category.name,
+      parents: catalog
+        .getCategoryTrail(category)
+        .slice(0, -1)
+        .map(({ name }) => name),
+    },
+    brand.id === "akros",
+    brand.metadata.description[brandLocale(await getStoreLocale())],
+  );
+  const seo = effectiveSeo(category, automatic);
+  return alternates === undefined ? seo : { alternates, ...seo };
 };
 
 const CategoryPage = async ({ params, searchParams }: CategoryPageProps) => {
@@ -74,30 +119,11 @@ const CategoryPage = async ({ params, searchParams }: CategoryPageProps) => {
   const filters = parseCategoryFilters(query);
   const requested = catalogPageNumber(String(query.page ?? "1"));
   const filtersActive = filters.q !== "";
-  // OntOS filters, sorts and pages the whole permitted category server-side (descendants included).
-  const listingQuery = listingOptions(slug, filters);
-  const listingRead = Promise.allSettled([
-    getCategoryListing({ ...listingQuery, page: requested }, { shared: true }),
-  ]);
+  const listingResult = Promise.allSettled([readListing(slug, filters.q, requested)]);
   const featuredRead = Promise.allSettled([readFeaturedSelection(renderOperation())]);
-  const readListing = async () => {
-    const [result] = await listingRead;
-    if (result.status === "rejected") {
-      throw result.reason;
-    }
-    let listing = result.value;
-    const lastPage = Math.max(1, Math.ceil(listing.total / productsPerPage));
-    if (requested > lastPage && listing.total > 0) {
-      listing = await getCategoryListing({ ...listingQuery, page: lastPage }, { shared: true });
-    }
-    const { total: itemCount } = listing;
-    const currentPage = Math.min(requested, lastPage);
-    return { currentPage, itemCount, listing };
-  };
-  const listingResult = Promise.allSettled([readListing()]);
   // The warmed navigation tree proves the slug and supplies breadcrumbs. The first cold
   // card/content read is already running; it need not hold back the shell or navigation.
-  const navigation = await getCategoryModel("");
+  const navigation = await getNavigationModel(slug);
   const node = navigation.getCategoryBySlug(slug);
   if (!node) {
     notFound();

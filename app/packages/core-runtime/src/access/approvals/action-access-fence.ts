@@ -34,37 +34,23 @@ export const accessFenceChanging = (cause?: unknown) => fenceUnavailable(cause, 
 export const isAccessFenceChanging = (failure: ActionPermissionCheckError): boolean =>
   failure.reason === FENCE_CHANGING_REASON;
 
-/** The one access scope of a tenant context (no company) or of one company; anything else is the typed 503. */
-const scopeFenceOf = Effect.fn('ActionMandateDispatch.scopeFenceOf')(function* scopeFenceOfEffect(
+/**
+ * Resolve the unique scope and lock its fence in one round trip. The lookup is still subject to the caller's RLS;
+ * only the lock runs with the routine's rights. Keep the two scopes in separate statements: the tenant fence must
+ * be Ready before we even look up the company, and the revision read needs a fresh snapshot after both waits.
+ */
+const lockScopeFence = Effect.fn('ActionMandateDispatch.lockScopeFence')(function* lockScopeFenceEffect(
   transaction: CoreTransaction,
   tenantId: OperationalScope['tenantId'],
   legalEntityId?: OperationalScope['legalEntityId'],
 ) {
-  const scopes = yield* transaction
-    .select({ scopeId: accessScopes.scopeId })
-    .from(accessScopes)
-    .where(
-      and(
-        eq(accessScopes.tenantId, tenantId),
-        legalEntityId === undefined
-          ? isNull(accessScopes.legalEntityId)
-          : eq(accessScopes.legalEntityId, legalEntityId),
-      ),
-    )
-    .pipe(Effect.mapError((cause) => fenceUnavailable(cause)));
-  const [resolved] = scopes;
-  return scopes.length === 1 && resolved !== undefined ? resolved.scopeId : yield* fenceUnavailable();
-});
-
-/** Holds one scope's fence to commit; only a Ready fence admits, so a Changing writer is a 503. */
-const lockScopeFence = Effect.fn('ActionMandateDispatch.lockScopeFence')(function* lockScopeFenceEffect(
-  transaction: CoreTransaction,
-  tenantId: OperationalScope['tenantId'],
-  scopeId: string,
-) {
+  const match = and(
+    eq(accessScopes.tenantId, tenantId),
+    legalEntityId === undefined ? isNull(accessScopes.legalEntityId) : eq(accessScopes.legalEntityId, legalEntityId),
+  );
   const fences = yield* transaction
     .execute<{ readonly state: string | null }>(
-      sql`select trust.lock_access_scope_fence(${tenantId}::uuid, ${scopeId}::uuid) as state`,
+      sql`select trust.lock_access_scope_fence(${accessScopes.tenantId}, ${accessScopes.scopeId}) as state from ${accessScopes} where ${match}`,
       'objects',
     )
     .pipe(Effect.mapError((cause) => fenceUnavailable(cause)));
@@ -99,10 +85,7 @@ export const lockActionAccessFence = Effect.fn('ActionMandateDispatch.lockAccess
     // The projection writer turns the tenant context's fence to Changing for the whole tenant and projects
     // every company under it, so that is the fence a decision must hold. A company Action also holds its
     // own company's fence, taken second in the writer's order, so neither scope can change under it.
-    const tenantFence = yield* scopeFenceOf(transaction, scope.tenantId);
-    yield* lockScopeFence(transaction, scope.tenantId, tenantFence);
-    return company === undefined
-      ? yield* Effect.void
-      : yield* lockScopeFence(transaction, scope.tenantId, yield* scopeFenceOf(transaction, scope.tenantId, company));
+    yield* lockScopeFence(transaction, scope.tenantId);
+    return company === undefined ? yield* Effect.void : yield* lockScopeFence(transaction, scope.tenantId, company);
   },
 );
