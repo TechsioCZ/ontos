@@ -599,6 +599,7 @@
           "partial": "U některých ceníků nelze cenu pro toto SKU ověřit. Ve filtru vyberte „Neověřené ceny“.",
           "noVariants": "Žádná varianta neodpovídá hledání.",
           "empty": "Pro tuto firmu nejsou v OntOS uložené žádné zákaznické ceníky.",
+          "noneCurrent": "Žádný ceník teď neplatí. Ostatní ceníky zobrazíte filtrem stavu.",
           "basis": "Za {{quantity}} {{unit}} · {{channel}} · {{market}} · {{currency}}",
           "list": "Ceník",
           "classLabel": "Třída",
