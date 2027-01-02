@@ -1,7 +1,7 @@
 import { cleanup, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "@rstest/core";
-import { startCartDocument } from "@/features/account/header-session";
+import { startCartDocument } from "@/features/cart/cart-document";
 import { OPENING_QUOTE_HEADER, requestedChoices } from "@/lib/opening-quote";
 import { prepareAccountCarts } from "@/features/cart/account-carts";
 import { CartProvider, SessionCartProvider, useCart } from "@/features/cart/cart-provider";

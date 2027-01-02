@@ -1,8 +1,8 @@
 import { sameStaffSession } from "@/lib/staff-session";
 
-// Next runs this before hydration. Load the cart code only for a signed-in cart document.
+// Next runs this before hydration. Load the request code only for a signed-in cart document.
 const start = async () => {
-  const { startCartDocument } = await import("@/features/account/header-session");
+  const { startCartDocument } = await import("@/features/cart/cart-document");
   startCartDocument();
 };
 if (document.body?.dataset.sfCartQuote !== undefined && sameStaffSession()) {

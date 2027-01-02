@@ -1,6 +1,6 @@
 import { CartSnapshotSchema } from "@app/merchandise-storefront-contracts/storefront-order";
 import { Option, Schema } from "effect";
-import { encodeChoices, NO_CHOICE, OPENING_QUOTE_HEADER } from "@/lib/opening-quote";
+import { NO_CHOICE } from "@/lib/opening-quote";
 import type { CheckoutChoice } from "@/lib/opening-quote";
 import { isCartQuote } from "@/ontos/cart-quote";
 import type { Quote } from "@/ontos/cart-quote";
@@ -9,8 +9,9 @@ import { combineCarts, createCartCollection, snapshotCartCollection } from "./ca
 import type { CartCollection, DefaultCartNames } from "./cart-collection";
 import { createEmptyCart } from "./cart-state";
 import type { CartState } from "./cart-state";
+import { CARTS_ENDPOINT, OPENING_QUOTE_MS, readCartText } from "./cart-document";
+import type { PendingQuote } from "./cart-document";
 
-const endpoint = "/api/ontos/carts";
 const decodeSnapshot = Schema.decodeUnknownOption(Schema.fromJsonString(CartSnapshotSchema));
 const decodeRevision = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ revision: Schema.Int })),
@@ -28,7 +29,7 @@ const cartWriter = (
   let saving: Promise<boolean> | null = null;
   const save = async (collection: CartCollection): Promise<boolean> => {
     try {
-      const response = await fetch(endpoint, {
+      const response = await fetch(CARTS_ENDPOINT, {
         body: JSON.stringify({
           command: {
             _tag: "SaveCustomerCarts",
@@ -98,110 +99,40 @@ const mergeAttempt = (local: Storage | null, key: string, guest: CartState) => {
 
 type Snapshot = typeof CartSnapshotSchema.Type;
 
-const checkoutDraftPrefix = "sf-checkout-v2";
-const decodeChoice = Schema.decodeUnknownOption(
-  Schema.fromJsonString(
-    Schema.Struct({
-      draft: Schema.Struct({ deliveryId: Schema.String, paymentMethodId: Schema.String }),
-    }),
-  ),
-);
-/** What the shopper chose in this tab, by cart id (the last part of the checkout draft's key). */
-const storedChoices = () => {
-  const choices: Record<string, CheckoutChoice> = {};
-  try {
-    for (const [key, value] of Object.entries(window.sessionStorage)) {
-      const choice = key.startsWith(checkoutDraftPrefix)
-        ? Option.getOrUndefined(decodeChoice(value))?.draft
-        : undefined;
-      if (choice !== undefined && (choice.deliveryId !== "" || choice.paymentMethodId !== "")) {
-        choices[key.slice(key.lastIndexOf(":") + 1)] = choice;
-      }
-    }
-  } catch {
-    // Without tab storage the checkout starts without a choice as well.
-  }
-  return choices;
-};
-
-/** The owner's verdict, "failed" when it could not be reached, null when the answer brought none. */
-type OpeningAnswer = Quote | "failed" | null;
-/** The verdict that travels behind a snapshot, and the choices it was asked for. */
-interface PendingQuote {
-  readonly answer: Promise<OpeningAnswer>;
-  answeredAt?: number;
-  readonly choices: Readonly<Record<string, CheckoutChoice>>;
-}
 const pendingQuotes = new WeakMap<Snapshot, PendingQuote>();
 
-/** The first line now, the rest when it arrives. */
-const readLines = async (body: ReadableStream<Uint8Array>) => {
-  const reader = body.getReader();
-  const decoder = new TextDecoder();
-  let text = "";
-  const readUntil = async (ended: () => boolean): Promise<void> => {
-    if (ended()) {
-      return;
-    }
-    const { done, value } = await reader.read();
-    if (!done) {
-      text += decoder.decode(value, { stream: true });
-      await readUntil(ended);
-    }
-  };
-  await readUntil(() => text.includes("\n"));
-  const [first = ""] = text.split("\n", 1);
-  const rest = async () => {
-    await readUntil(() => false);
-    return text.slice(first.length + 1);
-  };
-  return { first, rest };
-};
-
-const readSnapshot = async (signal: AbortSignal, withQuote = false) => {
-  // Only the document of a cart page asks for the verdict too, and only once: later checks have a cart to send.
-  const choices = withQuote ? storedChoices() : undefined;
-  const response = await fetch(endpoint, {
-    cache: "no-store",
-    headers: {
-      ...marketRequestHeaders(),
-      ...(choices !== undefined && { [OPENING_QUOTE_HEADER]: encodeChoices(choices) }),
-    },
-    signal,
-  });
-  if (!response.ok) {
+const readSnapshot = async (signal: AbortSignal, request = readCartText(signal)) => {
+  const response = await request;
+  if (!response || signal.aborted) {
     return null;
   }
-  const lines =
-    choices === undefined || response.body === null ? null : await readLines(response.body);
-  const decoded = decodeSnapshot(lines === null ? await response.text() : lines.first);
-  if (Option.isNone(decoded) || signal.aborted) {
+  const decoded = decodeSnapshot(response.snapshot);
+  if (Option.isNone(decoded)) {
     return null;
   }
-  const snapshot = decoded.value;
-  if (choices !== undefined && lines !== null) {
-    const read = async (): Promise<OpeningAnswer> => {
-      const text = await lines.rest();
-      if (text === "") {
-        return null;
-      }
-      const quote: unknown = JSON.parse(text);
-      return isCartQuote(quote) ? quote : "failed";
-    };
-    const pending: PendingQuote = { answer: read(), choices };
-    pendingQuotes.set(snapshot, pending);
-    // The freshness window starts when the answer arrives, even if hydration or admission is still pending.
-    const settle = async () => {
-      await Promise.allSettled([pending.answer]);
-      pending.answeredAt = performance.now();
-    };
-    void settle();
+  if (response.quote) {
+    pendingQuotes.set(decoded.value, response.quote);
   }
-  return snapshot;
+  return decoded.value;
 };
 
-/** How long an arrived verdict still speaks for the moment the page asks for it. */
-export const OPENING_QUOTE_MS = 5000;
+/** No second line means no verdict. A broken or invalid answer must never confirm a price. */
+const readVerdict = async (pending: PendingQuote): Promise<Quote | "failed" | null> => {
+  const text = await pending.text;
+  if (text === "") {
+    return null;
+  }
+  if (text === null) {
+    return "failed";
+  }
+  try {
+    const quote: unknown = JSON.parse(text);
+    return isCartQuote(quote) ? quote : "failed";
+  } catch {
+    return "failed";
+  }
+};
+
 interface OpeningQuote {
   readonly cart: CartState;
   readonly choice: CheckoutChoice;
@@ -217,7 +148,7 @@ export const openingQuoteFor = (cart: CartState, { deliveryId, paymentMethodId }
   openingQuote.choice.paymentMethodId === paymentMethodId &&
   (openingQuote.pending.answeredAt === undefined ||
     performance.now() - openingQuote.pending.answeredAt < OPENING_QUOTE_MS)
-    ? openingQuote.pending
+    ? { answer: readVerdict(openingQuote.pending) }
     : null;
 /** The page has taken the verdict: the next check asks the owner again. */
 export const closeOpeningQuote = () => {
@@ -227,18 +158,11 @@ export const closeOpeningQuote = () => {
 // One document has one market. Overlap the two independently authorized reads on document load and sign-in,
 // but never merge, show or write a draft before the header proves the same customer.
 let preparedRead: ReturnType<typeof readSnapshot> | null = null;
-export const readOpeningCarts = async (signal: AbortSignal, withQuote: boolean) => {
-  try {
-    return await readSnapshot(signal, withQuote);
-  } catch {
-    return null;
-  }
-};
 
 // The edge obtains this id from fresh portal admission, never from browser storage or a caller.
 // A successful cart read can therefore also answer the header's signed-in question.
 export const admitFromCart = async (signal: AbortSignal) => {
-  const pending = readOpeningCarts(signal, false);
+  const pending = readSnapshot(signal);
   preparedRead = pending;
   const snapshot = await pending;
   if (signal.aborted) {
@@ -261,11 +185,11 @@ export const admitFromCart = async (signal: AbortSignal) => {
 
 export const prepareAccountCarts = (
   { accountId, signal }: { accountId: Promise<string | null>; signal: AbortSignal },
-  opening?: ReturnType<typeof readOpeningCarts>,
+  opening?: ReturnType<typeof readCartText>,
 ) => {
   const read = async () => {
     try {
-      const [id, snapshot] = await Promise.all([accountId, opening ?? readSnapshot(signal)]);
+      const [id, snapshot] = await Promise.all([accountId, readSnapshot(signal, opening)]);
       return !signal.aborted && snapshot?.customerAccountId === id ? snapshot : null;
     } catch {
       return null;

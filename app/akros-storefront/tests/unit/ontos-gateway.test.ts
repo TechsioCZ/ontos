@@ -124,19 +124,15 @@ const render = async (
   if (output === undefined) {
     throw new Error("Missing RSC entry bundle");
   }
-  const child = spawn(
-    process.execPath,
-    ["--conditions=react-server", "--input-type=commonjs", "-e", output.text],
-    {
-      cwd: storefront,
-      env: process.env,
-      signal: AbortSignal.timeout(10_000),
-      stdio: ["ignore", "ignore", "pipe", "ipc"],
-    },
-  );
-  const { stderr: errors } = child;
-  if (!errors) {
-    throw new Error("RSC process stderr pipe was not created");
+  const child = spawn(process.execPath, ["--conditions=react-server", "--input-type=commonjs"], {
+    cwd: storefront,
+    env: process.env,
+    signal: AbortSignal.timeout(10_000),
+    stdio: ["pipe", "ignore", "pipe", "ipc"],
+  });
+  const { stderr: errors, stdin } = child;
+  if (!errors || !stdin) {
+    throw new Error("RSC process pipes were not created");
   }
   let stderr = "";
   errors.on("data", (chunk) => {
@@ -179,6 +175,8 @@ const render = async (
         void handleMessage(message.value);
       }
     });
+    stdin.on("error", result.reject);
+    stdin.end(output.text);
     return await result.promise;
   } finally {
     child.kill();
