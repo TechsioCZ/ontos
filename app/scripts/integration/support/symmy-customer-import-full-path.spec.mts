@@ -417,21 +417,12 @@ const observe = <Value, Failure, Requirements>(
   });
 
 const acceptedStatuses = new Set<string>(['accepted_change', 'accepted_no_change', 'duplicate']);
-/**
- * A finished job that did not accept every step, with each step it did not accept; none when all were accepted. The
- * steps of `unanswered` are left out, and with them the whole job's status.
- */
-const notAllAccepted = (
-  customerId: string,
-  job: typeof SymmyFixtureJobStatusSchema.Type,
-  unanswered: ReadonlySet<unknown> = new Set(),
-) => {
-  const effects = (job.items ?? []).flatMap((item) => item.effects);
-  const counted = effects.filter((effect) => !('effectId' in effect && unanswered.has(effect.effectId)));
-  const refused = counted.filter((effect) => !acceptedStatuses.has(effect.status));
-  return (job.status === 'completed_all' || counted.length < effects.length) && refused.length === 0
-    ? []
-    : [{ customerId, refused, status: job.status }];
+/** A finished job that did not accept every step, with each step it did not accept; none when all were accepted. */
+const notAllAccepted = (customerId: string, job: typeof SymmyFixtureJobStatusSchema.Type) => {
+  const refused = (job.items ?? [])
+    .flatMap((item) => item.effects)
+    .filter((effect) => !acceptedStatuses.has(effect.status));
+  return job.status === 'completed_all' && refused.length === 0 ? [] : [{ customerId, refused, status: job.status }];
 };
 
 const expectUnchangedOrganization = (
@@ -737,15 +728,35 @@ const sendPricedCompany = Effect.fn('SymmyCustomerImport.sendPricedCompany')(fun
   return [{ customer: pricedCustomer, jobId: yield* input.submit(pricedCustomer, 'AKROS-E2E-stable-priced') }];
 });
 
-/**
- * The price class steps of the jobs so far. Privacy's source-sync policy does not answer PRICE_GROUP_ASSIGN yet, so the
- * owner refuses that step: this import proves the route, the admission read and every other step of the company.
- */
+/** The price class steps of the jobs so far. */
 const priceAssignmentSteps = (admin: PgClient.PgClient) =>
   admin`select e.effect_id as id, c.record_key as code from symmy_integration.job_effects e
     left join price_group_catalog.price_group_source_correlations c on c.tenant_id=e.tenant_id
       and c.price_group_id::text=e.effect#>>'{intent,payload,priceGroupRef,resourceId}'
     where e.tenant_id=${tenantId} and e.effect#>>'{ref,operation,entrypointKey}'=${priceGroupAssignment}`;
+
+/**
+ * KNOWN GAP, not a working price class: Privacy's source-sync policy does not answer PRICE_GROUP_ASSIGN, which only the
+ * owner may authorize. Exactly that one step is denied and the company has no price group. Once it is authorized this
+ * fails: then expect completed_all and one stored assignment of the class.
+ */
+const expectPriceClassDenied = Effect.fn('SymmyCustomerImport.expectPriceClassDenied')(function* expectPriceClassDenied(
+  admin: PgClient.PgClient,
+  job: typeof SymmyFixtureJobStatusSchema.Type,
+  priceSteps: readonly { readonly id?: unknown }[],
+) {
+  const refused = notAllAccepted(pricedCustomer.customerId, job).flatMap((unaccepted) =>
+    unaccepted.refused.map((effect) => ({ id: 'effectId' in effect ? effect.effectId : null, status: effect.status })),
+  );
+  expect({ refused, status: job.status }).toEqual({
+    refused: priceSteps.map(({ id }) => ({ id, status: 'denied' })),
+    status: 'completed_partial',
+  });
+  expect(
+    yield* admin`select price_group_resource_id from commerce_customer_context.customer_price_group_assignments
+      where tenant_id=${tenantId}`,
+  ).toEqual([]);
+});
 
 export const runSymmyCustomerImportFullPath = Effect.fn('SymmyCustomerImport.fullPath')(function* fullPath(
   history: 'fresh' | 'stable',
@@ -1022,14 +1033,8 @@ export const runSymmyCustomerImportFullPath = Effect.fn('SymmyCustomerImport.ful
   const priceSteps = yield* priceAssignmentSteps(admin);
   // The price class the admission read is the one the company's one assignment step names.
   expect(priceSteps.map(({ code }) => code)).toEqual(pricedJobs.map(({ customer }) => customer.priceGroupCode));
-  const priceStepIds = new Set(priceSteps.map(({ id }) => id));
   const unfinished: unknown[] = [];
-  for (const { customer, jobId } of [
-    ...jobs,
-    { customer: batchLead, jobId: batchJobId },
-    ...stuckJobs,
-    ...releasedJobs,
-  ]) {
+  for (const { customer, jobId } of [...jobs, { customer: batchLead, jobId: batchJobId }, ...stuckJobs, ...liveJobs]) {
     const status = yield* observe(
       jobStatus(jobId),
       ({ status: phase }) => finished(phase),
@@ -1042,7 +1047,7 @@ export const runSymmyCustomerImportFullPath = Effect.fn('SymmyCustomerImport.ful
       ),
     );
     // Every step of every documented customer succeeded: the job finished with all of them accepted.
-    unfinished.push(...notAllAccepted(customer.customerId, status, priceStepIds));
+    unfinished.push(...notAllAccepted(customer.customerId, status));
   }
   yield* Effect.all([worker.diagnostic, diagnostics, accessDiagnostics]).pipe(
     Effect.flatMap((text) => Effect.logError(JSON.stringify(unfinished), text)),
@@ -1054,6 +1059,17 @@ export const runSymmyCustomerImportFullPath = Effect.fn('SymmyCustomerImport.ful
   }
   // Every job, the batch and the resumed one included, finished with every step accepted: the refused steps are named.
   expect(JSON.stringify(unfinished)).toBe('[]');
+
+  yield* Effect.forEach(
+    pricedJobs,
+    ({ customer, jobId }) =>
+      observe(
+        jobStatus(jobId),
+        ({ status }) => finished(status),
+        `The job of ${customer.customerId} did not finish`,
+      ).pipe(Effect.flatMap((job) => expectPriceClassDenied(admin, job, priceSteps))),
+    { discard: true },
+  );
 
   const batch = yield* jobStatus(batchJobId);
   expect(batch.items ?? []).toHaveLength(batchedCustomerRequest.length);
